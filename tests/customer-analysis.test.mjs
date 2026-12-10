@@ -97,7 +97,7 @@ function fixture(t, options = {}) {
   const readMessages = workspace.readMessages;
   const fallback = [];
   const chatGrading = options.shareGrade && createChatGrading({ storage, readMessages, now: () => now, scanEvery: 0,
-    load: () => [current], generate(input) { fallback.push(input); return { result: { grade: 'B', evidence: [{ ref: 'M2' }] } }; } });
+    load: () => [current], generate(input) { fallback.push(input); return { result: { identity: 'single_owner', scale: 'single', grade: 'B', evidence: [{ ref: 'M2', quote: input.messages.find(row => row.ref === 'M2').text }] } }; } });
   const dossiers = createCustomerDossiers({ file: file('customer-dossiers'), readMessages, hasModel,
     fieldVersion: 'fixture-fields', generate: options.historyModel });
   const analysis = createCustomerAnalysis({ folder, chatGrading, ...(options.historyModel && { dossiers }), readMessages, readContext: workspace.readAnalysisContext,
@@ -775,7 +775,7 @@ test('revoking the only manual source reopens the review window to clear its for
 
 test('one combined model response feeds the portrait, reply context and standalone grade queue', async t => {
   const env = fixture(t, { shareGrade: true, adjust(result) {
-    result.chatGrade = { grade: 'S', reason: '客户确认实施', evidence: [{ ref: 'M3', quote: '先谈具体实施方案' }] };
+    result.chatGrade = { identity: 'single_owner', scale: 'single', grade: 'S', reason: '客户确认实施', evidence: [{ ref: 'M3', quote: '先谈具体实施方案' }] };
   } });
   await env.ingest();
   env.chatGrading.scan();
@@ -792,7 +792,7 @@ test('one combined model response feeds the portrait, reply context and standalo
 
 test('combined grade with a seller ref is rejected and standalone fallback still completes', async t => {
   const env = fixture(t, { shareGrade: true, adjust(result) {
-    result.chatGrade = { grade: 'S', evidence: [{ ref: 'M1' }] };
+    result.chatGrade = { identity: 'single_owner', scale: 'single', grade: 'S', evidence: [{ ref: 'M1' }] };
   } });
   await env.ingest();
   await env.analysis.analyze(env.lead());

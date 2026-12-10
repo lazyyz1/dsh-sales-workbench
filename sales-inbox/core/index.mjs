@@ -25,6 +25,7 @@ import { createWeComEnvironment } from './wecom-environment.mjs';
 import { createAccountServices, createAccountsRoute } from './accounts.mjs';
 import { createOfficeApi } from './office-api.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
+import { isTopProspect } from '../modules/crm-v2/grade-review.mjs';
 import { createChatGrading } from '../chat-grading.mjs';
 import { createAnalysisProjections, createAnalysisServices, analyzeLeads } from './analysis.mjs';
 import { createDailyGroupNotice, createDailyService, createReportServices } from './reports.mjs';
@@ -308,8 +309,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   const chatGrading = createChatGrading({ storage, load, getLead,
-    readMessages: analysisMessages, readRecordings, hasModel, now, logger,
-    hasChats: lead => analysisMessages(lead).length > 0,
+    readMessages: analysisMessages, readRecordings, hasModel: () => !pauseAi && hasModel(), now,
     deferStandalone: lead => {
       const job = dossierQueue.dossierJob(lead.id);
       return customerAnalysis.isRunning(lead.id) || Boolean(job && !job.issue && /^(WECOM-|local-wecom-)/.test(lead.id));
@@ -389,6 +389,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return noContactPermission(readWeComSyncState(), at).filter(row => !excluded.has(row.memberId));
   }
   const speakerModelFetch = ai.wrapModel(sandbox.guard(rawFetch), { attempts: 1, timeoutMs: 45000 });
+  function queueGradeEvidence(id, db) {
+    dossierQueue.queueDossier(id, db);
+    refreshGradeEvidence(id, db);
+  }
+  function refreshGradeEvidence(id, db) {
+    if (portraitAcceptance) return;
+    storage.runOn(db, () => {
+      const lead = getLead(id);
+      if (lead) chatGrading.inspect(lead, undefined, now());
+    });
+  }
   const recordings = createRecordings({ storage, folder, getLead, now,
     tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
     canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
@@ -403,7 +414,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return labelRecordingSpeakers({ ...transcript, duration: row.duration, salesName,
         customerName: lead.name }, { apiKey: key, model: profileModel(env), fetchImpl: speakerModelFetch, signal });
     },
-    onEvidence: (row, db) => dossierQueue.queueDossier(row.customerId, db),
+    onUploaded: (row, db) => refreshGradeEvidence(row.customerId, db),
+    onEvidence: (row, db) => queueGradeEvidence(row.customerId, db),
   });
   const loadFeishuReplyKnowledge = createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets);
   const mobileTenant = () => companyIdentity()?.tenantKey;
@@ -439,7 +451,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const onRedlineAlert = config.redlineOnAlert ?? configuredDelivery?.onAlert;
   const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
     mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox,
-    queueDossier: dossierQueue.queueDossier, onRedlineAlert,
+    queueDossier: queueGradeEvidence, onRedlineAlert,
     reviewOwnerForCard: configuredDelivery && redlineCustomerOwner,
     onRedlineResolve: config.redlineOnResolve ?? configuredDelivery?.onResolve });
   const chatWorkspace = createChatWorkspace({
@@ -483,10 +495,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       purchase: gradeSuggestions?.rating?.(lead) || undefined,
       firstOutgoingAt: facts?.firstOutgoingAt || undefined, lastIncomingAt: facts?.lastIncomingAt || undefined };
   } });
-  // 等级统一用聊天评级（chat-sabc-v1，AI 优先、人工可改）：日报「手上SA级客户」、催跟提醒、一户一档都看这一个
+  // 等级统一用聊天评级（chat-sabc-v2，人工定级优先）：日报「手上SA级客户」、催跟提醒、一户一档都看这一个
   const gradeOf = lead => chatGrading.view(lead).grade;
   const dailyExtras = person => projectionValue([dailyExtras, person.id], () => ({
-    pipeline: load().filter(lead => lead.owner?.id === person.id && !lead.wecom?.removed && /^[SA]$/.test(gradeOf(lead)) &&
+    pipeline: load().filter(lead => lead.owner?.id === person.id && !lead.wecom?.removed && isTopProspect(chatGrading.view(lead)) &&
       followStatusOf(lead).queueStatus !== 'closed').length,
   }));
   function followSync(ownerId) {
@@ -521,9 +533,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const lastIn = Date.parse(facts.lastIncomingAt);
       const lastOut = Date.parse(facts.lastOutgoingAt);
       const owner = lead.owner?.name || '负责人';
-      const grade = gradeOf(lead);
+      const rating = chatGrading.view(lead);
+      const grade = rating.grade;
       const last = Math.max(Number.isFinite(lastIn) ? lastIn : 0, Number.isFinite(lastOut) ? lastOut : 0);
-      if (/^[SA]$/.test(grade) && last && until - last > 2 * DAY) {
+      if (isTopProspect(rating) && last && until - last > 2 * DAY) {
         customers.push({ kind: 'cold', personId: lead.owner?.id, customerId: lead.id, watermark: new Date(last).toISOString(), order: 2,
           label: grade + ' 级客户 ' + lead.name + ' 已经 ' + days(until - last) + ' 天没人跟（' + owner + '）' });
       }
@@ -582,7 +595,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     dossierQueue, leadBusy: id => leadServices.busy(id), readSyncConfig, uploadConfigured: () => reportServices().dailyConfigured,
     now, logger, ai,
     portraitAcceptance, readProfile, dateFor, uploadTargetVersion: () => reportServices().key,
-    gradeOf });
+    gradeOf, gradeView: chatGrading.view });
   const mutes = createNotificationMutes();
   const retiredConfirmation = { confirm: retiredResponseAction };
   const pulseDevices = config.workPulseBridge && createPulseDevices({ storage, now });
@@ -609,7 +622,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const retiredInstaller = createRetiredInstaller(gatewayConfig);
   const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
     publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
-  feishuBot = createFeishuBot({ gradeOf, storage, mutes, accounts, load, getLead, firstResponse: retiredConfirmation, followupResponse: retiredConfirmation, notices,
+  feishuBot = createFeishuBot({ gradeOf: lead => {
+    const rating = chatGrading.view(lead);
+    return rating.nonTarget ? 'C' : rating.grade;
+  }, storage, mutes, accounts, load, getLead, firstResponse: retiredConfirmation, followupResponse: retiredConfirmation, notices,
     daily, collection: () => [], onCard: payload => cardCallback.handleWs(payload),
     onDirectory: payload => offboarding.feishuEvent(payload),
     loginUrl: () => { const origin = workbenchOrigin(); return origin ? origin + '/sales' : ''; },
@@ -740,7 +756,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, withLeadRefresh, importWeCom, changeWeComLifecycle } = leadServices;
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
-  const mobileCustomers = createMobileCustomersRoutes({ storage, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
+  const mobileCustomers = createMobileCustomersRoutes({ storage,
+    regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
   const journal = config.createWorkJournal?.({ storage, accounts, feishuLogin, companyIdentity, officeConfig: config.office,

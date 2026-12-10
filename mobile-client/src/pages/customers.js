@@ -1,4 +1,4 @@
-import { bucketLabels, bucketReasons, createCustomerList, filterParams, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
+import { bucketLabels, bucketReasons, createCustomerList, filterParams, gradeMarks, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, choiceSelect, element, emptyState } from '../ui.js';
 import { homePath } from '../router.js';
@@ -13,14 +13,14 @@ export function customerCard(card) {
   avatar.dataset.tone = String(avatarTone(card.name));
   const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
-  heading.append(element('strong', card.name || '未命名客户'), gradeBadge(card.grade?.grade),
+  heading.append(element('strong', card.name || '未命名客户'), gradeBadge(card.grade?.grade), ...gradeMarks(card.grade).map(label => element('span', label, 'attention')),
     element('span', stageLabels[card.stage], 'stage-label'));
   const description = [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
   body.append(heading, element('p', description, 'row-description'));
   const badges = element('div', undefined, 'badges');
   if (card.grade?.decayed) badges.append(element('span', '已降级'));
   if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
-  if (card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
+  if (card.gradeSuggestion || card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
   // 只是提示：沟通中的重点客户 7 天没上传聊天截图，不拦截任何操作
   if (card.screenshotUpload?.suggested) badges.append(element('span', '建议上传截图'));
   if (badges.childElementCount) body.append(badges);

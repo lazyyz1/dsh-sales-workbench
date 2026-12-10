@@ -399,7 +399,7 @@ test('客户列表地址保留中文筛选和分组，默认分组与后端顺�
   const filters = { bucket: 'P2_WAITING', stage: 'appointed', grade: 'pending', q: '小陈 + 李&A' };
   assert.deepEqual(readFilters(filterParams(filters)), filters);
   assert.deepEqual(readFilters('?grade=D&stage=x&bucket=y'), { bucket: '', stage: '', grade: '', q: '' });
-  assert.deepEqual(Object.keys(bucketLabels), bucketOrder);
+  assert.deepEqual(Object.keys(bucketLabels), [...bucketOrder, 'GRADE_UPDATE']);
   assert.equal(defaultBucket({ P2_WAITING: 2, P1_DUE: 1 }), 'P1_DUE');
   assert.equal(defaultBucket(Object.fromEntries(bucketOrder.map(key => [key, 0]))), 'P0_URGENT');
   assert.equal(parseRoute('/sales/m/c/WECOM-123'), 'customer');

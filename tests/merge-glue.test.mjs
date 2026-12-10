@@ -739,7 +739,8 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
   f.bind();
   const token = await f.token();
   const { id, path } = evidenceCustomer(f);
-  f.storage.updateCustomer(id, row => ({ ...row, crmV2: { ...row.crmV2, stage: 'contacting' } }));
+  f.storage.updateCustomer(id, row => ({ ...row, crmV2: { ...row.crmV2, stage: 'contacting',
+    sabcGrade: 'A', gradeSource: 'manual', gradeReviewAt: new Date(f.now() - 86400000).toISOString() } }));
   const login = f.accounts.loginCompanyFeishu({ appId, tenantKey, openId: 'ou_merge', userId: 'employee' }, { tenantKey }, true);
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const workspace = async () => {
@@ -757,6 +758,8 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
       assert.deepEqual(card.screenshotUpload, expected);
     }
   };
+  const reviewList = async () => (await (await f.http(api + '/customers?bucket=GRADE_UPDATE', { token })).json()).items.map(card => card.id);
+  assert.ok((await reviewList()).includes(id));
   await cards({ suggested: true, lastUploadedAt: null });
   f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: { content: JSON.stringify({
     chatPartnerTitle: '张老师', messages: [{ direction: 'incoming', content: '想了解课程', timeText: '昨天 10:21' },
@@ -771,8 +774,10 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
     const result = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
     assert.deepEqual(await result.json(), { status: 'committed', batchId: pendingBatchId, insertedCount: 2, dedupedCount: 0, customerId: id });
     assert.deepEqual(await workspace(), [{ id: 'shot-' + pendingBatchId + '-00000000', at: '2026-12-08T02:21:00.000Z',
-      direction: 'incoming', text: '想了解课程', source: '截图', type: 'text' }]);
+      direction: 'incoming', text: '想了解课程', source: '截图', type: 'text', observedAt: new Date(f.now()).toISOString() }]);
   });
+  assert.equal((await reviewList()).includes(id), false);
+  assert.equal(f.storage.getCustomer(id).body.crmV2.gradeReviewAt, new Date(f.now()).toISOString());
   const db = f.storage.open();
   assert.ok(db.prepare('SELECT generation FROM customer_dossier_jobs WHERE lead=?').get(id).generation > 0);
   assert.equal(db.prepare("SELECT count(*) AS n FROM evidence_messages WHERE direction='unknown'").get().n, 1);

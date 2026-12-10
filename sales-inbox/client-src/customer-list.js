@@ -54,7 +54,7 @@
         h('span', { className: 'sales-item-main' },
           h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade ? gradeLabel(grade) :
             suggested && h('span', { className: 'sales-grade-suggest', title: 'AI 建议的等级，还没确认' }, 'AI 建议 ' + suggested),
-            moved && h('span', { className: 'sales-transfer-tag', title: moved.via + (moved.by ? ' · ' + moved.by + ' 操作' : '') },
+            ...crmGradeMarks(item.chatGrade), moved && h('span', { className: 'sales-transfer-tag', title: moved.via + (moved.by ? ' · ' + moved.by + ' 操作' : '') },
               (manager ? (moved.from?.name || '?') + ' → ' + (moved.to?.name || '?') : '从 ' + (moved.from?.name || '?') + ' 转来') + ' · ' + monthDay(moved.at))),
           h('span', { className: 'sales-item-desc sales-row-headline' }, desc),
           meta && h('span', { className: 'sales-row-meta' }, meta)),
@@ -241,12 +241,15 @@
       const matchesQuery = item => [item.name, item.owner?.name, item.source, item.note, item.contact, item.phone]
         .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query));
       const gradeOf = item => /^[SABC]$/.test(displayGrade(item) || '') ? displayGrade(item) : 'none';
-      const gradeCounts = filtered.reduce((counts, item) => ({ ...counts, [gradeOf(item)]: (counts[gradeOf(item)] || 0) + 1 }), {});
-      const byGrade = gradeFilter === 'all' ? filtered : filtered.filter(item => gradeOf(item) === gradeFilter);
+      const counted = filtered.filter(item => !item.chatGrade?.nonTarget || !['S','A'].includes(gradeOf(item)));
+      const gradeCounts = counted.reduce((counts, item) => ({ ...counts, [gradeOf(item)]: (counts[gradeOf(item)] || 0) + 1 }), {});
+      const byGrade = gradeFilter === 'all' ? filtered : counted.filter(item => gradeOf(item) === gradeFilter);
       const away = manager ? [] : data?.transferredAway || [];
       const movedIn = byGrade.filter(item => transferIn(item));
       const byTransfer = transferFilter === 'in' ? movedIn : byGrade;
-      const displayed = query ? byTransfer.filter(matchesQuery) : byTransfer;
+      const displayed = (query ? byTransfer.filter(matchesQuery) : byTransfer).slice().sort((a, b) =>
+        'SABC~'.indexOf(displayGrade(a) || '~') - 'SABC~'.indexOf(displayGrade(b) || '~') ||
+        Number(b.chatGrade?.scale === 'chain') - Number(a.chatGrade?.scale === 'chain'));
       const awayShown = query ? away.filter(row => [row.name, row.to].some(value => String(value || '').toLocaleLowerCase().includes(query))) : away;
       const lead = leads.find(item => item.id === (detailId || openId));
       const conversation = leads.find(item => item.id === openId);

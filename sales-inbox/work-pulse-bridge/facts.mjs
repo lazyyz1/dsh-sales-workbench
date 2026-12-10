@@ -18,7 +18,7 @@ export function salesFacts({ leads, deals, recordings, dateFor }) {
     for (const event of lead.events || []) {
       const grade = event.type === 'grade' ? event.toGrade : event.type === 'purchase-grade' ? event.grade : null;
       const previousGrade = event.fromGrade || event.oldGrade;
-      if (!['S', 'A'].includes(grade) || grade === previousGrade || previousGrade === 'S') continue;
+      if (lead.crmV2?.nonTarget || !['S', 'A'].includes(grade) || grade === previousGrade || previousGrade === 'S') continue;
       const at = event.occurredAt || event.at;
       add(lead.id, 'grade', event.id || [event.type, at, event.purchaseId, grade], businessOwnerAt(lead, at),
         dateFor(at), '客户推进至 ' + grade + ' 级', at, event.version, Boolean(event.revokedAt));

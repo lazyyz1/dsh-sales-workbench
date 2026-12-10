@@ -22,15 +22,17 @@ export function suggestionFromAnalysis({ outcome, outcomeStatus, lastIncomingAt,
 }
 
 // 没有建议时也需要本次分析的签名，才能判断原建议是否过期。
-export function mergeSuggestion(crmV2, suggestion, { at, signature }) {
+export function mergeSuggestion(crmV2, suggestion, { at, signature, type }) {
   if (!crmV2 || ['won', 'lost'].includes(crmV2.terminalType)) return;
-  const pending = crmV2.aiPendingSuggestion ?? null;
+  const grade = suggestion?.type === 'grade' || type === 'grade';
+  const slot = grade ? 'gradeSuggestion' : 'aiPendingSuggestion';
+  const pending = crmV2[slot] ?? null;
   if (suggestion) {
     if (crmV2.terminalType === 'sleeping' && suggestion.type === 'sleeping') return;
     const matches = prior => prior?.type === suggestion.type && prior.signature === suggestion.signature;
-    if (matches(pending) || matches(crmV2.suggestionDismissed)) return;
+    if (matches(pending) || matches(grade ? crmV2.gradeSuggestionDismissed : crmV2.suggestionDismissed)) return;
   } else if (!pending || signature == null || pending.signature === signature) return;
 
-  const changes = { aiPendingSuggestion: [pending, suggestion] };
-  return { ...crmV2, aiPendingSuggestion: suggestion, audit: appendAudit(crmV2, { at, source: 'ai', changes }) };
+  const changes = { [slot]: [pending, suggestion] };
+  return { ...crmV2, [slot]: suggestion, audit: appendAudit(crmV2, { at, source: 'ai', changes }) };
 }

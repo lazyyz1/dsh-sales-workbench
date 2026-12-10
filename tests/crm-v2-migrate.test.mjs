@@ -134,7 +134,7 @@ test('只读模式拒绝迁移', () => {
   assert.throws(() => migration.run(), { status: 503 });
 });
 
-test('CLI 预览与正式迁移都采用人工评级之后的电话转写', () => withStorage((storage, dir) => {
+test('CLI 预览与正式迁移保留人工原始评级和复核时钟', () => withStorage((storage, dir) => {
   const tenant = 'tenant', customerId = ids[0];
   storage.insertCustomer({ id: customerId, tenantKey: tenant, name: '客户', owner, stage: '已跟进',
     events: [{ type: 'grade', decision: 'manual', toGrade: 'A', at: '2026-10-01T00:00:00Z' }] });
@@ -149,9 +149,10 @@ test('CLI 预览与正式迁移都采用人工评级之后的电话转写', () =
   assert.deepEqual(readFileSync(join(dir, databaseName)), before);
   const applied = migrationJson(dir, '--apply');
   assert.deepEqual(JSON.parse(readFileSync(preview.report)).report, JSON.parse(readFileSync(applied.report)).report);
-  assert.deepEqual(preview.summary.grades, { pending: 1 });
+  assert.deepEqual(preview.summary.grades, { A: 1 });
   assert.equal(preview.summary.contextFallback, 0);
-  assert.equal(crmOf(storage, customerId).sabcGrade, 'pending');
+  assert.equal(crmOf(storage, customerId).sabcGrade, 'A');
+  assert.equal(crmOf(storage, customerId).gradeSource, 'manual');
 }));
 
 test('报告路径已存在时保留原件，在备份和迁移前拒绝', () => withStorage((storage, dir) => {

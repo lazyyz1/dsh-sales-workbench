@@ -1,6 +1,6 @@
 import { businessTimezone, dateInTimezone, shiftBusinessDate, validBusinessDate } from '../../sales-inbox/business-clock.mjs';
 
-export const bucketLabels = Object.freeze({ P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案' });
+export const bucketLabels = Object.freeze({ P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案', GRADE_UPDATE: '今日待更新' });
 export const stageLabels = Object.freeze({ new: '新客户', contacting: '跟进中', proposal: '方案沟通', appointed: '已预约', sleeping: '休眠', lost: '已结束', won: '已成交' });
 export const gradeLabels = Object.freeze({ S: 'S', A: 'A', B: 'B', C: 'C', pending: '待评估' });
 export const endReasons = Object.freeze({ refused: '明确拒绝', budget: '预算不符', irrelevant: '同行或广告', customer_deleted: '客户删好友' });
@@ -182,3 +182,6 @@ export function createCustomerDetail(request, id, signal) {
   }
   return { load, write, get detail() { return detail; } };
 }
+
+export const gradeMarks = grade => [grade?.reviewDue && '待复核 · 今日待更新', grade?.scale === 'chain' && '连锁',
+  grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);

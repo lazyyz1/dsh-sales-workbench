@@ -1,4 +1,5 @@
 import { crmBusinessDate, dateInTimezone } from '../../business-clock.mjs';
+import { isTopProspect } from './grade-review.mjs';
 import { sabcGradeView, terminalTypes } from './legacy-mapping.mjs';
 
 export const bucketOrder = Object.freeze(['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED']);
@@ -47,7 +48,7 @@ export function screenshotUploadStatus(lead, committedAt, now) {
   const owner = lead?.owner?.id;
   const assigned = typeof owner === 'string' && owner.trim() && !owner.startsWith('unclaimed-');
   const eligible = ['contacting', 'proposal', 'appointed'].includes(crm?.stage) ||
-    ['S', 'A'].includes(sabcGradeView(crm, now).grade);
+    isTopProspect(sabcGradeView(crm, now));
   return { lastUploadedAt: committedAt == null ? null : new Date(committedAt).toISOString(),
     suggested: Boolean(assigned && crm && !terminalTypes.includes(crm.terminalType) && !terminalTypes.includes(crm.stage) &&
       eligible && (committedAt == null || committedAt <= now - 7 * 86400000)) };
@@ -56,11 +57,12 @@ export function screenshotUploadStatus(lead, committedAt, now) {
 export function crmCardView(lead, facts, { now, lastScreenshotAt } = {}) {
   const crm = lead?.crmV2;
   if (!crm) return null;
+  const grade = sabcGradeView(crm, now);
   return {
     id: lead.id, name: lead.name, ownerId: lead.owner?.id ?? null, stage: crm.stage,
     terminalType: crm.terminalType ?? null, terminalReason: crm.terminalReason ?? '',
     wakeAt: crmBusinessDate(crm.wakeAt), nextFollowAt: crmBusinessDate(crm.nextFollowAt), nextStep: crm.nextStep ?? '',
-    grade: sabcGradeView(crm, new Date(now).getTime()), tags: crm.tags ?? [],
+    grade, ...(crm.gradeSuggestion && { gradeSuggestion: crm.gradeSuggestion }), tags: crm.tags ?? [],
     contactRestricted: Boolean(crm.contactRestricted), aiPendingSuggestion: crm.aiPendingSuggestion ?? null,
     ...(lastScreenshotAt !== undefined && { screenshotUpload: screenshotUploadStatus(lead, lastScreenshotAt, now) }),
     actionBucket: actionBucket(crm, facts, { now }),

@@ -189,7 +189,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
   commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, ai, funnelLedger, deals,
-  readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily, dailyAllowed = () => true, gradeOf,
+  readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily, dailyAllowed = () => true, gradeOf, gradeView,
   corrections = new Map(), reportDailyInfo }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
   const dateTime = (date, time) => instantForDate(date, time, readProfile?.().timezone);
@@ -476,8 +476,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       // 有统一的聊天评级就用它；没有时沿用旧的购买事项评级
       const rating = gradeOf ? null : input.rating?.(lead);
       const item = rating?.active;
-      const grade = gradeOf ? gradeOf(lead) : item ? item.effective?.cleared ? '' : item.effective?.grade || item.candidate?.grade : lead.grade;
-      return ['S', 'A'].includes(grade) ? [{ id: lead.id, name: lead.name, personId: lead.owner?.id, grade,
+      const view = gradeView?.(lead);
+      const grade = view ? view.grade : gradeOf ? gradeOf(lead) : item ? item.effective?.cleared ? '' : item.effective?.grade || item.candidate?.grade : lead.grade;
+      return !(view?.nonTarget ?? lead.crmV2?.nonTarget ?? lead.chatGrade?.nonTarget) && ['S', 'A'].includes(grade) ? [{ id: lead.id, name: lead.name, personId: lead.owner?.id, grade,
         nextAt: customerLifecycle(lead).activePlan.nextAt || null }] : [];
     });
     return { reports, people, focus };

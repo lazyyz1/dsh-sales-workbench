@@ -20,7 +20,7 @@ const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase(
 function listQuery(params) {
   const { bucket = '', stage = '', grade = '', q = '', limit = '20', asOf, cursor } =
     parameters(params, ['bucket', 'stage', 'grade', 'q', 'limit', 'asOf', 'cursor']);
-  if ((bucket && !bucketOrder.includes(bucket)) || (stage && !crmStages.includes(stage)) ||
+  if ((bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
       (grade && !sabcGrades.includes(grade)) || Array.from(q).length > 40 ||
       !/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))) throw invalid();
   return { bucket, stage, grade, q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
@@ -53,12 +53,12 @@ function createCursors(storage) {
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 function compareKeys(a, b) {
-  // 业务日期升序、来信毫秒数降序；两列的空值都排在有值之后。
-  return compare(a[0], b[0]) || compare(a[1] ?? '\uffff', b[1] ?? '\uffff') ||
-    compare(b[2] ?? -Infinity, a[2] ?? -Infinity) || compare(a[3], b[3]);
+  // 每个待办分组内按等级、连锁优先，再按业务日期、最近来信和编号稳定翻页。
+  return compare(a[0], b[0]) || compare(a[1], b[1]) || compare(a[2], b[2]) ||
+    compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now }) {
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, regrade, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, deals, now });
@@ -71,7 +71,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const { bucket, stage, grade, q, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
-    const query = createHash('sha256').update(JSON.stringify([actor.realActorId, tenant, session.corpId, bucket, stage, grade, q, limit])).digest('hex');
+    const query = createHash('sha256').update(JSON.stringify(['grade-order-v2', actor.realActorId, tenant, session.corpId, bucket, stage, grade, q, limit])).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
     const asOf = saved?.asOf ?? new Date(time).toISOString();
@@ -81,15 +81,17 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     for (const { body: lead } of rows) {
       if (!lead.crmV2 || !inScope(lead, identity, canReadOwner, tenant) || (stage && stage !== lead.crmV2.stage)) continue;
       if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
-      if (grade && sabcGradeView(lead.crmV2, instant).grade !== grade) continue;
+      if (grade && (sabcGradeView(lead.crmV2, instant).grade !== grade || ['S', 'A'].includes(grade) && lead.crmV2.nonTarget)) continue;
       const facts = customerFactsCompact(lead);
       const customer = card(lead, instant, facts);
       const incoming = Date.parse(facts?.lastIncomingAt);
       cards.push({ customer, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
+        sabcGrades.indexOf(customer.grade.grade), customer.grade.scale === 'chain' ? 0 : 1,
         customer.actionBucket.dueDate, Number.isFinite(incoming) ? incoming : null, customer.id] });
     }
     const counts = bucketCounts(cards);
-    const matches = cards.filter(row => (!bucket || row.actionBucket.bucket === bucket) &&
+    counts.GRADE_UPDATE = cards.filter(row => row.customer.grade.reviewDue).length;
+    const matches = cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? row.customer.grade.reviewDue : row.actionBucket.bucket === bucket)) &&
       (!saved || compareKeys(row.key, saved.last) > 0)).sort((a, b) => compareKeys(a.key, b.key));
     const page = matches.slice(0, limit);
     return reply(200, { asOf, counts, items: page.map(row => row.customer),
@@ -124,7 +126,8 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
         (entry.dealId || receipt.suggestionResolved === undefined)) return { dealId, clearedSuggestion: cleared };
   }
 
-  function write(id, identity, body, suggestion) {
+  function write(id, identity, body, mutation) {
+    const suggestion = mutation === '/crm/suggestion';
     const { actor, person } = identity;
     const authorize = lead => authorizeWrite(lead, identity);
     const result = storage.transaction(() => {
@@ -138,7 +141,8 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       const registered = suggestion && body.decision === 'accept' && registeredSuggestion(row, body);
       if (body.version !== row.version && !(registered && body.version === row.version - 1)) return { conflict: row.version };
       const input = { id, expectedVersion: row.version, actor: { id: actor.realActorId, name: person.name }, authorize };
-      if (suggestion) {
+      if (mutation === '/crm/confirm-grade') command.confirmGrade(input);
+      else if (suggestion) {
         const { decision, signature, wakeAt, dealId } = body;
         command.resolveSuggestion({ ...input, decision, signature, wakeAt, dealId, ...registered });
       } else {
@@ -159,7 +163,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return salesRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
-    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/suggestion)?|\/handoffs|\/deals)?$/.exec(suffix);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
     if (mutation === '/deals') {
@@ -179,7 +183,19 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       return detail(weComCustomerId(corpId, externalId), identity, externalId);
     }
     parameters(searchParams, []);
-    if (mutation) return write(route[1], identity, await jsonBody(request), mutation === '/crm/suggestion');
+    if (mutation === '/crm/regrade') {
+      if (!identity.actor.roles?.some(role => ['admin', 'platform_admin'].includes(role))) {
+        throw new RequestError(403, '批量重评仅限管理员');
+      }
+      const body = await jsonBody(request);
+      if (typeof body.apply !== 'boolean') throw invalid();
+      return storage.transaction(() => {
+        const lead = storage.getCustomer(route[1])?.body;
+        authorizeWrite(lead, identity);
+        return reply(200, { id: lead.id, status: regrade(lead, body.apply) });
+      });
+    }
+    if (mutation) return write(route[1], identity, await jsonBody(request), mutation);
     return detail(route[1], identity);
   });
 }

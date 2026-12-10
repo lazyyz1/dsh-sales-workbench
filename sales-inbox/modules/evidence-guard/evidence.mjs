@@ -111,7 +111,7 @@ export function readScreenshotMessages(db, tenant, corp, customer) {
   const args = [tenant, corp, customer];
   const { count, latest } = db.prepare(`SELECT count(*) AS count,max(rowid) AS latest FROM evidence_messages WHERE ${filter}`).get(...args);
   return projectionValue([readScreenshotMessages, db, ...args, count, latest], () => count ? db.prepare(
-    `SELECT 'shot-' || id AS id, occurred_at AS at, direction, content AS text, '截图' AS source, 'text' AS type
+    `SELECT 'shot-' || id AS id, occurred_at AS at, observed_at AS observedAt, direction, content AS text, '截图' AS source, 'text' AS type
      FROM evidence_messages WHERE ${filter} ORDER BY occurred_at, id`).all(...args) : []);
 }
 

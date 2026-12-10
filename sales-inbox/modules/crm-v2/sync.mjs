@@ -4,6 +4,7 @@
 import { dateInTimezone } from '../../business-clock.mjs';
 import { contactStopPattern } from '../../purchase-grading.mjs';
 import { legacyToCrmV2 } from './legacy-mapping.mjs';
+import { manualGradeFields, settleGradeReview } from './grade-review.mjs';
 import { appendAudit } from './audit.mjs';
 
 export { appendAudit, auditLimit } from './audit.mjs';
@@ -27,12 +28,12 @@ function contactedAfter(lead) {
 
 function closeAs(crm, reason, at) {
   return { ...crm, stage: 'lost', terminalType: 'lost', terminalReason: reason, terminalAt: at,
-    wakeAt: null, nextFollowAt: null, nextStep: '', aiPendingSuggestion: null };
+    wakeAt: null, nextFollowAt: null, nextStep: '', aiPendingSuggestion: null, gradeSuggestion: null };
 }
 
-function reopen(crm, lead) {
-  return { ...crm, stage: contactedAfter(lead) ? 'contacting' : 'new', terminalType: null, terminalReason: '', terminalAt: null,
-    wakeAt: null, nextFollowAt: validDay(lead.nextAt), nextStep: String(lead.nextStep || '').slice(0, 200), aiPendingSuggestion: null };
+function reopen(crm, lead, at) {
+  return { ...crm, gradeReviewAt: at, gradeReturnReason: '', stage: contactedAfter(lead) ? 'contacting' : 'new', terminalType: null, terminalReason: '', terminalAt: null,
+    wakeAt: null, nextFollowAt: validDay(lead.nextAt), nextStep: String(lead.nextStep || '').slice(0, 200), aiPendingSuggestion: null, gradeSuggestion: null };
 }
 
 // 新追加的事件：旧代码都是往 events 头部插入
@@ -49,12 +50,12 @@ function syncChanges(before, after, crm0, at, today) {
 
   if (removedChanged) {
     if (after.wecom?.removed && crm.terminalType !== 'won') crm = closeAs(crm, 'customer_deleted', at);
-    else if (!after.wecom?.removed && crm.terminalReason === 'customer_deleted') crm = reopen(crm, after);
+    else if (!after.wecom?.removed && crm.terminalReason === 'customer_deleted') crm = reopen(crm, after, at);
   } else {
     const wasClosed = before.queueOverride === 'closed' || before.stage === '已结束';
     const nowClosed = after.queueOverride === 'closed' || (after.stage === '已结束' && !['following', 'reactivate'].includes(after.queueOverride));
     if (!wasClosed && nowClosed && !terminal()) crm = closeAs(crm, 'pc_closed', at);
-    else if (wasClosed && !nowClosed && terminal()) crm = reopen(crm, after);
+    else if (wasClosed && !nowClosed && terminal()) crm = reopen(crm, after, at);
     else if (after.queueOverride === 'reactivate' && before.queueOverride !== 'reactivate' && !crm.terminalType) {
       crm.nextFollowAt = validDay(after.nextAt) || today;
     }
@@ -64,16 +65,17 @@ function syncChanges(before, after, crm0, at, today) {
 
   if (before.grade !== after.grade) {
     if (after.grade === 'D') {
-      Object.assign(crm, { sabcGrade: 'C', gradeSource: 'manual', gradeLastCustomerAt: null, contactRestricted: true,
-        contactRestrictionReason: String(after.cReason || after.contactRestriction || '旧 D 级拒联').slice(0, 240), nextFollowAt: null, nextStep: '' });
-    } else if (gradeLetters.includes(after.grade)) {
-      Object.assign(crm, { sabcGrade: after.grade, gradeSource: 'manual', gradeLastCustomerAt: null });
+      if (crm.stage !== 'won') Object.assign(crm, manualGradeFields('C', at));
+      Object.assign(crm, { contactRestricted: true, contactRestrictionReason:
+        String(after.cReason || after.contactRestriction || '旧 D 级拒联').slice(0, 240), nextFollowAt: null, nextStep: '' });
+    } else if (crm.stage !== 'won' && gradeLetters.includes(after.grade)) {
+      Object.assign(crm, manualGradeFields(after.grade, at));
     }
   }
   const graded = addedEvents(before, after).find(event => event?.type === 'grade' &&
     ['manual', 'adopted'].includes(event.decision) && gradeLetters.includes(String(event.toGrade || '').toUpperCase()));
-  if (graded && after.grade !== 'D') {
-    Object.assign(crm, { sabcGrade: String(graded.toGrade).toUpperCase(), gradeSource: 'manual', gradeLastCustomerAt: null });
+  if (crm.stage !== 'won' && graded && after.grade !== 'D') {
+    Object.assign(crm, manualGradeFields(String(graded.toGrade).toUpperCase(), at));
   }
 
   if ((before.contactRestriction || '') !== (after.contactRestriction || '') && after.grade !== 'D') {
@@ -92,7 +94,7 @@ function syncChanges(before, after, crm0, at, today) {
     if (crm.terminalType === 'sleeping') {
       // 旧 PC 看到的休眠是「跟进中 + 下次跟进日 = 唤醒日」：改日期即改唤醒日，清空日期则唤醒
       if (nextAt) Object.assign(crm, { wakeAt: nextAt, nextStep });
-      else crm = { ...reopen(crm, after), nextStep };
+      else crm = { ...reopen(crm, after, at), nextStep };
     } else if (!crm.terminalType) {
       // 待二次激活且没写日期：仍算今天到期
       Object.assign(crm, { nextFollowAt: nextAt || (after.queueOverride === 'reactivate' ? today : null), nextStep });
@@ -130,18 +132,20 @@ export function applyDealState(lead, confirmedDeal, { now }) {
   if (!lead?.crmV2) return undefined;
   const at = new Date(now).toISOString();
   const crm = lead.crmV2;
-  let next = crm;
+  let next = crm, event;
   if (confirmedDeal && crm.terminalType !== 'won') {
     const amount = Number(confirmedDeal.amount);
-    next = { ...crm, stage: 'won', terminalType: 'won', terminalAt: confirmedDeal.confirmedAt || at,
+    const frozen = settleGradeReview(crm, confirmedDeal.confirmedAt || at);
+    event = frozen.event;
+    next = { ...frozen.crm, gradeReturnReason: '', stage: 'won', terminalType: 'won', terminalAt: confirmedDeal.confirmedAt || at,
       terminalReason: '已成交' + (Number.isFinite(amount) && amount > 0 ? ' ¥' + amount : '') +
         (confirmedDeal.product ? '（' + String(confirmedDeal.product).slice(0, 30) + '）' : ''),
-      wakeAt: null, nextFollowAt: null, nextStep: '', aiPendingSuggestion: null };
+      wakeAt: null, nextFollowAt: null, nextStep: '', aiPendingSuggestion: null, gradeSuggestion: null };
   } else if (!confirmedDeal && crm.terminalType === 'won') {
-    next = reopen(crm, lead);
+    next = reopen(crm, lead, at);
   }
   if (next === crm) return undefined;
-  return { ...lead, crmV2: { ...next, audit: appendAudit(next, { at, source: 'deal', changes: diff(crm, next) }) } };
+  return { ...lead, ...(event && { events: [event, ...(lead.events || [])] }), crmV2: { ...next, audit: appendAudit(next, { at, source: 'deal', changes: diff(crm, next) }) } };
 }
 
 export const crmV2MigrationName = 'crm-v2-v1';

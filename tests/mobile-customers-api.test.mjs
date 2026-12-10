@@ -49,7 +49,7 @@ function fixture(t) {
   const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now, companyIdentity: () => company });
   const calls = [];
   const deals = createCustomerDeals({ storage, now, dateFor: dateInTimezone });
-  const newHandler = () => createMobileCustomersRoutes({ storage, mobileAuth, now, deals, customerFactsCompact(lead) {
+  const newHandler = () => createMobileCustomersRoutes({ storage, mobileAuth, now, deals, regrade: (_lead, apply) => apply ? 'queued' : 'dry-run', customerFactsCompact(lead) {
     calls.push(lead.id);
     return chat.customerFactsCompact(lead);
   } });
@@ -156,7 +156,7 @@ test('五组计数、日期/来信/id 排序、跨上海午夜逐页与持久签
   assert.deepEqual(all.items.map(c => c.id), ordered);
   assert.deepEqual(f.calls.toSorted(), ordered.toSorted());
   const tab = await f.http('?bucket=P1_DUE');
-  assert.deepEqual(tab.counts, { P0_URGENT: 3, P1_OVERDUE: 2, P1_DUE: 1, P2_WAITING: 2, P3_CLOSED: 1 });
+  assert.deepEqual(tab.counts, { P0_URGENT: 3, P1_OVERDUE: 2, P1_DUE: 1, P2_WAITING: 2, P3_CLOSED: 1, GRADE_UPDATE: 0 });
   assert.deepEqual(tab.items.map(c => c.id), ['due']);
   const first = await f.http('?limit=2');
   f.advance(2000);
@@ -350,4 +350,22 @@ test('成交回执落库失败时，成交、客户推进和采纳审计一起�
   assert.deepEqual(f.storage.doc('customer-deals').entries(), []);
   f.storage.open().exec('DROP TRIGGER fail_receipt');
   assert.equal((await f.http('/mine/deals', { body })).suggestionResolved, true);
+});
+
+test('待更新的同级连锁在前，确认需要本人、主管或管理员权限，非目标不进入 S/A 筛选', async t => {
+  const f = fixture(t);
+  const due = { sabcGrade: 'A', gradeReviewAt: '2026-12-07T10:00:00+08:00', gradeSource: 'manual' };
+  f.add('a', due);
+  f.add('z', { ...due, scale: 'chain' });
+  f.add('parent', { ...due, nonTarget: true });
+  const page = await f.http('?bucket=GRADE_UPDATE&grade=A');
+  assert.deepEqual(page.items.map(row => row.id), ['z','a']);
+  assert.equal(page.counts.GRADE_UPDATE, 2);
+  const version = (await f.http('/z')).version;
+  await f.http('/z/crm/confirm-grade', { auth: f.token(f.other), body: { version }, status: 404 });
+  await f.http('/z/crm/confirm-grade', { auth: f.token(f.manager), body: { version } });
+  assert.deepEqual((await f.http('?bucket=GRADE_UPDATE&grade=A')).items.map(row => row.id), ['a']);
+  await f.http('/a/crm/regrade', { body: { apply: true }, status: 403 });
+  const admin = f.token(f.employee('grading-admin', 'admin', 'east'));
+  assert.equal((await f.http('/a/crm/regrade', { auth: admin, body: { apply: false } })).status, 'dry-run');
 });

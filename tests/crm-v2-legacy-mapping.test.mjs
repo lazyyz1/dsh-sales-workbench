@@ -172,7 +172,7 @@ test('AI 等级存原始值，读的时候按同一规则降级，不会重复�
   const lastCustomerAt = '2026-12-01T02:00:00Z';
   const { crmV2 } = map({ stage: '已跟进' }, { chatGrade: { grade: 'A', aiGrade: 'S', source: 'AI', lastCustomerAt } });
   assert.deepEqual([crmV2.sabcGrade, crmV2.gradeLastCustomerAt], ['S', lastCustomerAt]);
-  assert.equal(sabcGradeView(crmV2, Date.parse('2026-12-05T02:00:00Z')).grade, 'S');
+  assert.equal(sabcGradeView(crmV2, Date.parse('2026-12-03T02:00:00Z')).grade, 'S');
   assert.equal(sabcGradeView(crmV2, Date.parse('2026-12-10T02:00:00Z')).grade, 'A');
   const manual = map({}, { chatGrade: { grade: 'B', source: '人工', lastCustomerAt } }).crmV2;
   assert.equal(sabcGradeView(manual, Date.parse('2027-01-10T02:00:00Z')).grade, 'B');

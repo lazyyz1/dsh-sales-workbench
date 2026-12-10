@@ -39,7 +39,7 @@ export function normalizeTranscript(value, duration, { strict = false } = {}) {
 }
 
 export function createRecordings({ storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
-  transcribe, cloud, diarize, bridge = false, onEvidence = () => {}, maxBytes }) {
+  transcribe, cloud, diarize, bridge = false, onUploaded = () => {}, onEvidence = () => {}, maxBytes }) {
   let active, pending;
   const directory = tenant => join(folder, 'recordings', hash(tenant));
   const fileFor = row => join(directory(row.tenant), row.sha256);
@@ -160,6 +160,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         try { linkSync(staged.file, fileFor(row)); } catch (error) { if (error.code !== 'EEXIST') throw error; }
         db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)').run(row.id, customerId, tenant, sha256, occurredAt, JSON.stringify(row));
         enqueue(db, row, 1);
+        onUploaded(row, db);
         return { row, duplicate: false };
       }));
       return reply(result.duplicate ? 200 : 202, { recording: view(result.row), duplicate: result.duplicate });

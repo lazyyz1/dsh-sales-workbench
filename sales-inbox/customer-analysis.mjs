@@ -483,7 +483,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           !qualityEvidence.some(row => row.recordingId && row.from === '未知'));
       const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + portraitCardInstructions +
         (qualityContext ? '\n\n' + qualityInstructions : '') +
-        (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
+        (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,identity,scale,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
       answer = await generate({ instructions, messages: window.messages,
         customerContext: { ...customerContext, ...(snapshot.profile && enablePurchases && {
           productCatalog: snapshot.profile.products.map(({ productId, name, aliases }) => ({ productId, name, aliases })),

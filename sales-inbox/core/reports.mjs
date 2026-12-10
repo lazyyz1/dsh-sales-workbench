@@ -175,10 +175,10 @@ export function createDailyGroupNotice({ storage, dailyAllowed = () => true, rea
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   dossierQueue, leadBusy, readSyncConfig, uploadConfigured, ai, logger = console, now = Date.now,
-  portraitAcceptance = false, readProfile, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf }) {
+  portraitAcceptance = false, readProfile, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf, gradeView }) {
   const logBook = storage.doc('daily-scheduler-log');
   return createSalesDaily({
-    gradeOf,
+    gradeOf, gradeView,
     deals,
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,

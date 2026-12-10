@@ -48,11 +48,16 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
   }
   const omitNulls = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null));
 
-  function statusFields(lead) {
+  function readGrade(lead) {
+    try { return gradeView?.(lead) || null; } catch { return { grade: '待评估' }; }
+  }
+  function statusFields(lead, view = readGrade(lead)) {
     let follow = null;
     try { follow = followStatusOf(lead); } catch { follow = null; }
     const deal = deals?.latestConfirmed(lead.id);
-    return { ...(follow ? { 跟进状态: followStatusLabels[follow.queueStatus], 状态理由: clip(follow.reason + (follow.uncertain ? '（' + follow.uncertain + '）' : ''), 120) } : {}),
+    const reason = [view?.reviewDue && '待复核：1 个工作日无新依据', view?.decayed,
+      follow && follow.reason + (follow.uncertain ? '（' + follow.uncertain + '）' : '')].filter(Boolean).join('；');
+    return { ...(follow && { 跟进状态: followStatusLabels[follow.queueStatus] }), ...((view || follow) && { 状态理由: clip(reason, 120) }),
       成交日期: deal ? Date.parse(deal.date + 'T00:00:00+08:00') : null, 成交金额: deal?.amount ?? null };
   }
 
@@ -68,8 +73,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     const heat = !meaningful.length || days > 7 ? '冷' : days <= 2 && (asked >= 2 || meaningful.length >= 4) ? '热' : '温';
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
     // 等级统一用「只看聊天记录」的 SABC（AI 优先、人工可改）；没接入时沿用旧逻辑
-    let view = null;
-    try { view = gradeView?.(lead) || null; } catch { view = { grade: '待评估' }; }
+    const view = readGrade(lead);
     const grade = view ? view.grade : (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
       (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '';
     const questions = Array.isArray(card.questions) ? card.questions : [];
@@ -115,7 +119,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     if (lastOut) fields.我们最后发消息 = stamp(lastOut.at);
     const entered = stamp(lead.enteredAt);
     if (entered) fields.加好友时间 = entered;
-    return { ...omitNulls(fields), ...statusFields(lead) };
+    return { ...omitNulls(fields), ...statusFields(lead, view) };
   }
 
   const unconfigured = { status: 'unconfigured' };

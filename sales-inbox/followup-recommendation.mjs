@@ -19,9 +19,13 @@ const topics = [
 ];
 const compact = value => redactConversationText(value).replace(/\s+/g, ' ').trim().slice(0, 180);
 const addDays = (day, delta) => new Date(Date.parse(day + 'T00:00:00Z') + delta * dayMs).toISOString().slice(0, 10);
+export function isSalesWorkday(day, weekdays = process.env.DSH_SALES_WORKDAYS || '1,2,3,4,5') {
+  const configured = weekdays.split(',').map(value => value.trim()).filter(value => /^[0-6]$/.test(value));
+  return (configured.length ? configured : ['1','2','3','4','5']).includes(String(new Date(day + 'T00:00:00Z').getUTCDay()));
+}
 function workDay(day) {
-  const weekend = new Date(day + 'T00:00:00Z').getUTCDay();
-  return addDays(day, weekend === 6 ? 2 : weekend === 0 ? 1 : 0);
+  while (!isSalesWorkday(day)) day = addDays(day, 1);
+  return day;
 }
 const maxDay = (left, right) => left > right ? left : right;
 

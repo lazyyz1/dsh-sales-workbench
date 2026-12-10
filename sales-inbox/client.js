@@ -2556,7 +2556,7 @@ const bundle = {
 
     // —— 电脑端 V2 客户跟进：五个待办分组的列表、客户状态卡、改阶段 / 计划 / 评级 / 标签、AI 建议采纳或忽略、登记成交 ——
     // 接口与手机端相同（/sales/m-api/customers…），经 v2Request 带电脑端换来的销售令牌调用。
-    const crmBuckets = { P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案' };
+    const crmBuckets = { P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案', GRADE_UPDATE: '今日待更新' };
     const crmBucketTone = { P0_URGENT: 'orange', P1_OVERDUE: 'red', P1_DUE: 'red' };
     const crmReasons = { terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
       sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
@@ -2567,7 +2567,7 @@ const bundle = {
     const crmLegacyEnd = { legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' };
     const crmTagKinds = { need: '需求', budget: '预算', decision: '决策人', other: '其他' };
     const crmTagCaption = kind => crmTagKinds[kind] || ({ channel: '渠道', product: '产品' })[kind] || kind;
-    const crmEventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'queue-status': '跟进状态变更',
+    const crmEventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'grade-confirmed': '确认等级不变', 'grade-downgrade': '评级自动降级', 'queue-status': '跟进状态变更',
       handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注', memo: '客户备注',
       'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
       'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
@@ -2632,6 +2632,8 @@ const bundle = {
       : code === 'CURSOR_INVALID' ? 'firstPage'
         : status === 409 && ['VERSION_CONFLICT', 'NO_SUGGESTION', 'SUGGESTION_CHANGED'].includes(code) ? 'refresh' : 'message';
     const crmDefaultBucket = counts => Object.keys(crmBuckets).find(key => counts?.[key] > 0) || 'P0_URGENT';
+    const crmGradeMarks = grade => [grade?.reviewDue && '待复核 · 今日待更新', grade?.scale === 'chain' && '连锁',
+      grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean).map(label => pill(label, 'orange'));
     const crmGradeLabel = grade => gradeLabel(/^[SABC]$/.test(grade || '') ? grade : '');
 
     function crmListQuery(filters, page) {
@@ -2649,11 +2651,11 @@ const bundle = {
         onClick: () => onOpen(card.id) },
         avatarTile(card.name),
         h('span', { className: 'sales-item-main' },
-          h('span', { className: 'sales-item-title' }, h('span', null, card.name || '未命名客户'), crmGradeLabel(card.grade?.grade),
+          h('span', { className: 'sales-item-title' }, h('span', null, card.name || '未命名客户'), crmGradeLabel(card.grade?.grade), ...crmGradeMarks(card.grade),
             h('span', { className: 'sales-label' }, crmStages[card.stage] || '')),
           h('span', { className: 'sales-item-desc sales-row-headline' }, meta),
-          (card.grade?.decayed || card.contactRestricted || card.aiPendingSuggestion) && h('span', { className: 'sales-row-meta' },
-            [card.aiPendingSuggestion && 'AI 建议待确认', card.contactRestricted && '限制联系', card.grade?.decayed && '已降级'].filter(Boolean).join(' · '))),
+          (card.grade?.decayed || card.contactRestricted || card.gradeSuggestion || card.aiPendingSuggestion) && h('span', { className: 'sales-row-meta' },
+            [(card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认', card.contactRestricted && '限制联系', card.grade?.decayed && '已降级'].filter(Boolean).join(' · '))),
         h('span', { className: 'sales-item-side' },
           h('span', { className: 'sales-pill', 'data-tone': crmBucketTone[bucket] || '' }, bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认'),
           crmDateOk(date) && h('span', null, '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8))))));
@@ -2946,7 +2948,7 @@ const bundle = {
           : caption('正在读取新版跟进状态…', { role: 'status' }));
       const card = detail.customer;
       const bucket = card.actionBucket;
-      const suggestion = card.aiPendingSuggestion;
+      const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
       const edit = (type, label) => canEdit && quietButton(label, { disabled: busy || (type === 'plan' && Boolean(blocked)),
         'aria-label': label === '改' ? '修改' + ({ stage: '阶段', plan: '跟进计划', grade: '评级', tags: '标签' })[type] : undefined,
@@ -2957,22 +2959,24 @@ const bundle = {
       const tags = (card.tags || []).map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value).join('，');
       return h('section', { className: 'sales-v2-status', 'aria-label': '客户状态' },
         h('div', { className: 'sales-actions' }, h('span', { className: 'sales-pill', 'data-tone': crmBucketTone[bucket.bucket] || '' },
-          crmBuckets[bucket.bucket] || '待确认'), crmGradeLabel(card.grade?.grade), h('span', { className: 'sales-label' },
+          crmBuckets[bucket.bucket] || '待确认'), crmGradeLabel(card.grade?.grade), ...crmGradeMarks(card.grade), h('span', { className: 'sales-label' },
           [crmStages[card.stage], detail.evidenceCoverage === 'none' && '暂无聊天记录，判断仅供参考'].filter(Boolean).join(' · '))),
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
-        suggestion && h('section', { className: 'sales-soft-card sales-ai-card', 'aria-label': 'AI 建议' },
+        ...suggestions.map(suggestion => h('section', { key: suggestion.type, className: 'sales-soft-card sales-ai-card', 'aria-label': 'AI 建议' },
           h('div', { className: 'sales-actions' }, pill(h(Fragment, null, glyph('sparkle', 12), 'AI 建议'), 'blue'),
-            h('strong', null, crmStages[suggestion.type] || '待确认')),
+            h('strong', null, suggestion.type === 'grade' ? 'AI 建议改为 ' + suggestion.grade + ' 级' : crmStages[suggestion.type] || '待确认')),
           (suggestion.reason || !suggestion.quote) && h('p', null, crmEndReasons[suggestion.reason] || suggestion.reason || '暂无判断依据'),
           suggestion.quote && caption('“' + suggestion.quote + '”', { className: 'sales-muted sales-ai-quote' }),
           suggestion.wakeAt && caption('建议唤醒日 · ' + suggestion.wakeAt),
           !suggestion.signature && caption('建议缺少签名，暂时无法确认。'),
           canEdit && h('div', { className: 'sales-actions' },
             button('采纳', { className: 'sales-button sales-primary', disabled: busy || !suggestion.signature, onClick: () => accept(suggestion) }),
-            button('忽略', { disabled: busy || !suggestion.signature, onClick: () => dismiss(suggestion) }))),
+            button('忽略', { disabled: busy || !suggestion.signature, onClick: () => dismiss(suggestion) })))),
         h('div', { className: 'sales-setting-list' },
           row('阶段', crmStages[card.stage] || card.stage, edit('stage', '改')),
           row('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), edit('grade', '改')),
+          canEdit && !card.terminalType && /^[SABC]$/.test(card.grade.grade) && quietButton('确认等级不变', { disabled: busy,
+            onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })) }),
           row('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || '')),
           card.stage === 'sleeping' ? row('唤醒日', card.wakeAt || '未安排')
             : row('下次跟进日', card.nextFollowAt ? card.nextFollowAt + '（' + crmDue(card.nextFollowAt) + '）' : '未安排'),
@@ -4890,15 +4894,15 @@ const bundle = {
             h('ul', { className: 'sales-items' }, ...preview.opportunities.map(row =>
               h('li', { key: row.leadId + row.opportunityId }, row.name + ' → ' + (row.productId || '对不上')))))),
         group('客户怎么分 S / A / B / C（全公司统一标准，只看聊天记录）',
-          caption('这是固定标准，不用设置，也不看知识库。AI 每天按它给客户定级，并写出客户原话作依据；主管可以在客户上手动改，改了以人工为准，客户再说新的话时重新评。'),
-          ...[['S', '即将成交', '明确说要买、要报名、要付款；在谈具体价格、优惠、付款方式、合同或开课时间；已约好签约、付款或到场（满足任意一条）'],
-            ['A', '高意向', '说清了自己的具体需求或问题，并且主动问了方案、价格、课程内容、时间安排等细节'],
-            ['B', '有兴趣待培养', '有回应、有兴趣但需求还不明确；在比较观望；或说先放一放、过段时间再说'],
-            ['C', '低意向或无效', '只有寒暄、表情、好的收到；明确说不需要；同行、广告、找错人；加好友后 3 天以上一直没回']]
+          caption('AI 根据聊天和录音转写定级，S、A、B 须有客户原话。人工定过级后，AI 有不同判断会给出可采纳或忽略的建议。'),
+          ...[['S', '即将成交', '机构老板说清卡点并主动问产品、价格、开课或线下，或已约电话、到访、谈定金'],
+            ['A', '高意向', '机构老板有真实需求，或小机构、个人老师主动问产品。个人老师最高 A'],
+            ['B', '有回应', '回复了地区、规模等信息，但还没有说需求'],
+            ['C', '低意向或非目标', '只了解、寒暄或明确无意向。家长、同行、其他非目标客户固定 C']]
             .map(([grade, name, rule]) => h('div', { className: 'sales-signal-row', key: grade },
               h('div', { className: 'sales-signal-head' }, h('b', { 'data-grade': grade }, grade), h('span', null, grade + ' 级 · ' + name)),
               caption(rule))),
-          caption('自动降级：S、A、B 客户超过 7 天没回话均自动降一级（S→A、A→B、B→C）。刚加好友还没回话的显示「待回复」。')),
+          caption('S/A 满 1 个工作日待复核，满 3 个工作日降一级。B 满 7 天降为 C。上传有客户发言的新截图、新录音或确认等级不变后重新计时。没有依据的客户待评估。')),
         group('销售必须问的问题',
           caption('AI 抽查聊天时，会看销售有没有问到这些。用顿号隔开。'),
           ...Object.entries(draft.quality.discovery).map(([stage, values]) => list(stageNames[stage] || stage,
@@ -5147,7 +5151,7 @@ const bundle = {
         h('span', { className: 'sales-item-main' },
           h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade ? gradeLabel(grade) :
             suggested && h('span', { className: 'sales-grade-suggest', title: 'AI 建议的等级，还没确认' }, 'AI 建议 ' + suggested),
-            moved && h('span', { className: 'sales-transfer-tag', title: moved.via + (moved.by ? ' · ' + moved.by + ' 操作' : '') },
+            ...crmGradeMarks(item.chatGrade), moved && h('span', { className: 'sales-transfer-tag', title: moved.via + (moved.by ? ' · ' + moved.by + ' 操作' : '') },
               (manager ? (moved.from?.name || '?') + ' → ' + (moved.to?.name || '?') : '从 ' + (moved.from?.name || '?') + ' 转来') + ' · ' + monthDay(moved.at))),
           h('span', { className: 'sales-item-desc sales-row-headline' }, desc),
           meta && h('span', { className: 'sales-row-meta' }, meta)),
@@ -5334,12 +5338,15 @@ const bundle = {
       const matchesQuery = item => [item.name, item.owner?.name, item.source, item.note, item.contact, item.phone]
         .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query));
       const gradeOf = item => /^[SABC]$/.test(displayGrade(item) || '') ? displayGrade(item) : 'none';
-      const gradeCounts = filtered.reduce((counts, item) => ({ ...counts, [gradeOf(item)]: (counts[gradeOf(item)] || 0) + 1 }), {});
-      const byGrade = gradeFilter === 'all' ? filtered : filtered.filter(item => gradeOf(item) === gradeFilter);
+      const counted = filtered.filter(item => !item.chatGrade?.nonTarget || !['S','A'].includes(gradeOf(item)));
+      const gradeCounts = counted.reduce((counts, item) => ({ ...counts, [gradeOf(item)]: (counts[gradeOf(item)] || 0) + 1 }), {});
+      const byGrade = gradeFilter === 'all' ? filtered : counted.filter(item => gradeOf(item) === gradeFilter);
       const away = manager ? [] : data?.transferredAway || [];
       const movedIn = byGrade.filter(item => transferIn(item));
       const byTransfer = transferFilter === 'in' ? movedIn : byGrade;
-      const displayed = query ? byTransfer.filter(matchesQuery) : byTransfer;
+      const displayed = (query ? byTransfer.filter(matchesQuery) : byTransfer).slice().sort((a, b) =>
+        'SABC~'.indexOf(displayGrade(a) || '~') - 'SABC~'.indexOf(displayGrade(b) || '~') ||
+        Number(b.chatGrade?.scale === 'chain') - Number(a.chatGrade?.scale === 'chain'));
       const awayShown = query ? away.filter(row => [row.name, row.to].some(value => String(value || '').toLocaleLowerCase().includes(query))) : away;
       const lead = leads.find(item => item.id === (detailId || openId));
       const conversation = leads.find(item => item.id === openId);

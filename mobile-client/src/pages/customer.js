@@ -1,4 +1,4 @@
-import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
+import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, gradeMarks, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
 import { gradeBadge, statusBadge } from '../customer-presentation.js';
 import { createEvidenceList, evidenceCoverageText, evidenceSide, evidenceSourceLabels, evidenceText, hasWeComEvidence } from '../evidence-logic.js';
 import { actionButton, actionLink, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
@@ -6,7 +6,7 @@ import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
 import { screenshotImport } from './screenshot-import.js';
 
-const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'queue-status': '跟进状态变更',
+const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'grade-confirmed': '确认等级不变', 'grade-downgrade': '评级自动降级', 'queue-status': '跟进状态变更',
   handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
   'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
   'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
@@ -189,7 +189,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   function suggestionCard(suggestion) {
     const box = element('section', undefined, 'detail-card soft-card suggestion-card');
     const title = element('h2', undefined, 'card-heading');
-    title.append(element('span', 'AI 建议', 'ai-label'), element('span', stageLabels[suggestion.type] || '待确认'));
+    title.append(element('span', 'AI 建议', 'ai-label'), element('span', suggestion.type === 'grade' ? 'AI 建议改为 ' + suggestion.grade + ' 级' : stageLabels[suggestion.type] || '待确认'));
     box.append(title);
     if (suggestion.reason || !suggestion.quote) box.append(element('p', endReasons[suggestion.reason] || suggestion.reason || '暂无判断依据'));
     if (suggestion.quote) box.append(element('blockquote', '“' + suggestion.quote + '”'));
@@ -231,6 +231,11 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       detailRow('下一步', detailFieldText('nextStep', card.nextStep), editButton('plan', '改')),
       detailRow('标签', detailFieldText('tags', tags), editButton('tags', '改')),
     );
+    if (!card.terminalType && /^[SABC]$/.test(card.grade.grade)) {
+      const confirm = actionButton('确认等级不变', () => submit(() => model.write('crm/confirm-grade', {}), null, '已确认等级'));
+      confirm.disabled = busy;
+      rows.append(detailRow('等级复核', card.grade.decayed || '', confirm));
+    }
     if (card.terminalReason) rows.append(detailRow('结案原因', endReasons[card.terminalReason]
       || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason));
     if (card.contactRestricted) rows.append(detailRow('联系许可', '限制联系'));
@@ -242,13 +247,14 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     const state = emptyState(customer.name || '未命名客户');
     state.className = 'crm-page customer-detail';
     const title = element('div', undefined, 'card-heading detail-heading');
-    title.append(state.querySelector('h1'), gradeBadge(customer.grade.grade), statusBadge(customer.actionBucket.bucket));
+    title.append(state.querySelector('h1'), gradeBadge(customer.grade.grade), ...gradeMarks(customer.grade).map(label => element('span', label, 'attention')), statusBadge(customer.actionBucket.bucket));
     // 详情接口只给负责人编号：本人显示姓名，其他人不展示编号。
     const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
     if (person?.id && customer.ownerId === person.id) meta.push('负责人 ' + (person.name || '我'));
     state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
     if (evidenceCoverage === 'none') state.append(element('p', '还没有聊天记录，判断仅供参考。沟通多的客户可以在「聊天记录」里上传截图。', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
+    if (customer.gradeSuggestion) state.append(suggestionCard(customer.gradeSuggestion));
     // 非企微客户没有会话存档：不显示聊天记录；问军师仍可用（只能粘贴聊天，不能上传截图）。
     const wecom = hasWeComEvidence(id);
     state.append(statusCard(customer), customerTimeline(customer.events || []));

@@ -3,7 +3,7 @@
 // 热度、AI outcome。这里把它们收敛成 crmV2 的 3 个维度，并给出反向写回旧字段的规则，供迁移和双向兼容写入共用。
 import { customerLifecycle } from '../../customer-lifecycle.mjs';
 import { contactStopPattern } from '../../purchase-grading.mjs';
-import { applyChatDecay } from '../../chat-grading.mjs';
+import { gradeReview } from './grade-review.mjs';
 import { aiSuggestion } from './suggestion.mjs';
 
 export const crmV2Schema = 1;
@@ -42,7 +42,7 @@ function gradeOf(lead, chatGrade, notes) {
     if (gradeSource === 'ai' && ['S', 'A', 'B', 'C'].includes(chatGrade.aiGrade)) {
       return { sabcGrade: chatGrade.aiGrade, gradeSource, gradeLastCustomerAt: chatGrade.lastCustomerAt || null };
     }
-    return { sabcGrade: chatGrade.grade, gradeSource, gradeLastCustomerAt: null };
+    return { sabcGrade: chatGrade.rawGrade || chatGrade.grade, gradeSource, gradeLastCustomerAt: null };
   }
   // 聊天评级未开启（如画像验收模式）时才退回旧人工等级
   if (!chatGrade && ['S', 'A', 'B', 'C'].includes(lead.grade)) return { sabcGrade: lead.grade, gradeSource: 'manual', gradeLastCustomerAt: null };
@@ -149,6 +149,8 @@ export function legacyToCrmV2({ lead, chatGrade, confirmedDeal, outcome, outcome
       wakeAt: null,
       nextFollowAt, nextStep,
       ...gradeOf(lead, chatGrade, notes),
+      ...(chatGrade?.identity && { identity: chatGrade.identity, nonTarget: chatGrade.nonTarget, scale: chatGrade.scale }),
+      ...(chatGrade?.at && { gradeReviewAt: chatGrade.reviewAt || chatGrade.at }),
       tags: tagsOf(lead, purchase),
       ...restriction,
       aiPendingSuggestion: suggestion,
@@ -181,12 +183,7 @@ export function legacyFieldsFor(crmV2, lead = {}) {
   };
 }
 
-/** 读侧展示的 SABC：AI 等级按聊天评级同一规则（chat-sabc-v1）随客户沉默降级，人工和规则等级原样 */
-export function sabcGradeView(crmV2, now) {
-  const grade = crmV2?.sabcGrade || 'pending';
-  if (crmV2?.gradeSource !== 'ai') return { grade, decayed: '' };
-  return applyChatDecay(grade, crmV2.gradeLastCustomerAt, now);
-}
+export const sabcGradeView = (crm, now) => gradeReview(crm ?? {}, now);
 
 /** 已成交 / 已流失的客户在结案之后又发了消息：只提示销售，不自动重开 */
 export function newMessageAfterTerminal(crmV2, lastIncomingAt) {
