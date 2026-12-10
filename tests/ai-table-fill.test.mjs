@@ -30,7 +30,7 @@ test('AI output mapping is normalized and rejects collisions with any default ou
   assert.deepEqual(targets.aiTable().fieldMap, { 移交记录: '客户编号', 客户编号: '唯一 ID' });
 });
 
-function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false, gradeView } = {}) {
+function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false, gradeView, rowsByIntake } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const requests = [];
@@ -57,7 +57,7 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals,
   const service = createAiTableFill({ folder, load: () => leads, analysis: analysis ?? { latest: () => null }, feishu: () => app,
     readMessages: messages || (() => [{ direction: 'incoming', text: '课程多少钱？', at: new Date(at).toISOString() }]),
     readRecordings, hasModel, now: () => at, dateFor: () => '2026-11-27', timezoneClock: () => '18:30',
-    deals, gradeView, logger: {}, settings: () => ({ base: 'mockBase', table: 'tblMock', at: '18:30' }) });
+    deals, gradeView, rowsByIntake, logger: {}, settings: () => ({ base: 'mockBase', table: 'tblMock', at: '18:30' }) });
   return { service, requests, rows, advance: minutes => { at += minutes * 60000; } };
 }
 
@@ -352,4 +352,21 @@ test('a failed daily fill waits 30 minutes before the scheduled tick rebuilds ev
   await assert.rejects(service.tick(() => false), /重复客户编号/);
   assert.ok(requests.length > searched);
   assert.equal(service.status().lastRunDate, undefined);
+});
+
+test('with rowsByIntake, WeCom intake customers only get rows from M1: the workbench updates existing rows and never creates them', async t => {
+  const fresh = { ...fixtureLead(), id: 'WECOM-aaaaaaaaaaaaaaaaaaaaaaaa' };
+  const known = { ...fixtureLead(), id: 'WECOM-bbbbbbbbbbbbbbbbbbbbbbbb' };
+  const manual = { ...fixtureLead(), id: 'C-manual' };
+  const { service, requests, rows } = makeFixture(t, { leads: [fresh, known, manual], existing: [known.id], rowsByIntake: true });
+  await service.basics(() => false);
+  await service.run();
+  const created = requests.filter(row => row.path.includes('batch_create')).flatMap(row => row.payload.records.map(r => r.fields.客户编号));
+  assert.equal(created.includes(fresh.id), false);
+  assert.equal(created.includes(known.id), false);
+  assert.ok(created.includes(manual.id));
+  assert.equal(rows.has(fresh.id), false);
+  assert.ok(requests.some(row => row.path.includes('batch_update') &&
+    row.payload.records.some(record => record.record_id === 'rec_' + known.id)));
+  assert.equal(rows.get(known.id).fields.负责销售, '甲');
 });

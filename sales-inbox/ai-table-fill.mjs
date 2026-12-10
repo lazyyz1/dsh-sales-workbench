@@ -6,6 +6,11 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { transferText } from './customer-transfers.mjs';
 import { followStatusLabels } from './follow-status.mjs';
+import { isWeComCustomerId } from './wecom-leads.mjs';
+
+// 建行权：rowsByIntake 打开时（生产由 M1 进线负责建行），企微进线客户（WECOM-）的行只由 M1 创建，工作台只更新；
+// 其他来源 M1 不写，仍由工作台建行。两边同时给新客户建行会出现重复客户编号，导致每日刷新整表失败。
+export const workbenchCreatesRow = (id, rowsByIntake = false) => !(rowsByIntake && isWeComCustomerId(id));
 
 export const aiTableDefaults = { base: 'UIX5bxioGa3d70sz3hqc1Sw0n6g', table: 'tblmR9Nnw69fpwK4', at: '18:30' };
 export const aiTableOutputColumns = Object.freeze([
@@ -27,7 +32,7 @@ const clip = (value, max = 500) => String(value ?? '').replace(/\s+/g, ' ').trim
 const stamp = at => { const n = Date.parse(at); return Number.isFinite(n) ? n : null; };
 
 export function createAiTableFill({ folder, isManagedByIntakeMaster = () => false, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), followStatusOf = () => null, deals = null,
-  logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null }) {
+  logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null, rowsByIntake = false }) {
   const statePath = join(folder, 'ai-table-fill.json');
   const readState = () => { try { return existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {}; } catch { return {}; } };
   const writeState = value => writeFileSync(statePath, JSON.stringify(value, null, 2));
@@ -292,7 +297,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         for (const { id, fields, updateOnly } of prepared) {
           const recordId = rows.get(id);
           if (recordId) updates.push({ id, record_id: recordId, fields });
-          else if (!updateOnly) creates.push({ fields: omitNulls(fields) });
+          else if (!updateOnly && workbenchCreatesRow(id, rowsByIntake)) creates.push({ fields: omitNulls(fields) });
         }
         for (let index = 0; index < creates.length && !cancelled(); index += 100) {
           report.written += await writeBatch(app, config, 'batch_create', creates.slice(index, index + 100), cancelled);
@@ -363,7 +368,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         await writeBatch(app, config, 'batch_update', batch, cancelled);
         logger.info?.('[sales-inbox] 客户跟进总表更新移交', batch.length);
       }
-      const missing = leads.filter(lead => !rows.has(lead.id));
+      const missing = leads.filter(lead => !rows.has(lead.id) && workbenchCreatesRow(lead.id, rowsByIntake));
       for (let index = 0; index < missing.length && !cancelled(); index += 100) {
         const batch = missing.slice(index, index + 100);
         const records = batch.map(lead => ({ fields: Object.fromEntries(Object.entries({
