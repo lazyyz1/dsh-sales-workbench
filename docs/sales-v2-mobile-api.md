@@ -143,12 +143,39 @@
 | `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
 | `POST /customers/:id/screenshots` | `multipart/form-data`，重复提交带 filename 的图片文件部分。支持 JPEG、PNG、WebP，按文件内容识别。最多 9 张，单张 10 MiB，含 multipart 边界的整包最多 30 MiB | 标题匹配时返回 `{status:"committed", batchId, insertedCount, dedupedCount, mismatchWarning:false, messages}`。需人工确认时返回 `{status:"pending_confirmation", code:"SCREENSHOT_MISMATCH", pendingBatchId, partnerTitle, customerName, mismatchReason, mismatchWarning:true, messages}` |
 | `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId}`，最多 16 KiB；使用发起上传的员工和绑定，在 10 分钟内确认 | `{status:"committed", batchId, insertedCount, dedupedCount}`。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
-| `GET /redline/alerts` | 可选 `status=open\|confirmed\|dismissed\|remediated`、正整数 `limit`，默认 open 和 50 | 告警数组，包含 `id, customerId, ownerId, category, level, quoteRedacted, evidenceId, evidenceVersion, status, version` 等字段。仅返回当前租户和审核人权限范围内的行 |
+| `GET /redline/alerts` | 可选 `status, limit, level, category, ownerId, customerId, cursor, paged` | 默认返回告警数组。传 `paged=1` 返回 `{items, nextCursor, counts}`。两种模式的告警行字段一致 |
 | `POST /redline/alerts/:id/resolve` | JSON `{expectedVersion, expectedEvidenceVersion, action, note?}`，最多 16 KiB。两个版本取告警行，action 为 `confirm / dismiss / remediate` | 更新后的告警行，含递增的 version、处置人、动作、备注和时间 |
 
 核心错误体为 `{error, code}`，A 服务未指定业务码时 code 为 null。会话错误为 401/403。读取缺失、跨主体、跨租户或无读权限的客户统一返回 404 `CUSTOMER_NOT_FOUND`。红线要求 `quality:review`，团队主管按团队范围查询或处置，越权返回 403 `FORBIDDEN_SCOPE`。
 
 截图超过张数、单张或整包字节数，核心返回 413 `BODY_TOO_LARGE`。格式不支持为 415，未识别到消息为 422 `EMPTY_EXTRACTION`，频控为 429 `RATE_LIMITED`。确认过期或不存在为 404，确认人或绑定不匹配为 403，重复确认为 409 `ALREADY_RESOLVED`。告警处置可能返回 409 `VERSION_CONFLICT`、`EVIDENCE_REVOKED` 或 `ALREADY_RESOLVED`。
+
+### 红线列表与原因
+
+| 查询参数 | 取值与行为 |
+|---|---|
+| `status` | 默认 `open`，也可选 `confirmed / dismissed / remediated` |
+| `limit` | 默认 50，正整数，超过 200 按 200 处理 |
+| `level` | `P0 / P1 / P2`，只筛选列表 |
+| `category` | 按下表的分类标识精确匹配 |
+| `ownerId`、`customerId` | 分别按告警行的负责人和客户 ID 精确匹配，可组合使用。审核人查询范围外的负责人时返回 HTTP 200，列表为空，分页计数均为零 |
+| `paged` | 仅 `1` 切换为分页对象，原手机和 PC 调用继续接收数组 |
+| `cursor` | 首页省略。续页原样传回上一页的 `nextCursor`，保留原筛选条件。切换查看者或筛选条件时从首页开始 |
+
+列表按 P0、P1、P2 排列，同级按 `createdAt` 降序，同一时间按 `id` 升序。告警行含 `id, customerId, ownerId, ownerName, category, reason, level, quoteRedacted, evidenceId, evidenceVersion, status, version, createdAt` 等字段。`quoteRedacted` 仅含命中片段，手机号和卡号已脱敏。
+
+`items` 为本页可见告警。`nextCursor` 为不透明字符串，末页和空页均为 `null`。`counts` 始终含 `P0, P1, P2` 三个整数。计数使用当前租户、审核权限及 `status, category, ownerId, customerId`，切换 `level` 或翻页均保留这些条件下的各级总数。非法游标返回 HTTP 400 `{"code":"CURSOR_INVALID"}`，非法枚举、非法条数、重复或未知参数返回 HTTP 400 `INVALID_ARGUMENT`，缺少审核权限返回 HTTP 403 `FORBIDDEN_SCOPE`。
+
+| level | category | reason |
+|---|---|---|
+| P0 | `private_contact` | 引导私下联系 |
+| P0 | `private_payment` | 引导向个人账户付款 |
+| P0 | `illegal_promise` | 绝对化或违规承诺 |
+| P0 | `outcome_promise` | 承诺效果 |
+| P1 | `ad_absolute` | 广告法极限词 |
+| P1 | `service_attitude` | 辱骂或人身攻击 |
+
+告警沿用现有入档和重新确认扫描时机，仅检查销售发出的有效证据。已保存告警保留原有分类、原因和处置记录。
 
 ### 截图模型和文件留存
 

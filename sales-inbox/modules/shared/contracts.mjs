@@ -192,6 +192,14 @@ export const ACTION_BUCKETS = bucketOrder;
 export const EVIDENCE_SOURCES = Object.freeze(['screenshot_vlm', 'phone_asr', 'wecom_archive']);
 export const EVIDENCE_COVERAGE = Object.freeze(['covered', 'partial', 'none']);
 export const REDLINE_LEVELS = Object.freeze(['P0', 'P1', 'P2']);
+export const REDLINE_CATEGORIES = Object.freeze({
+  private_contact: '引导私下联系',
+  private_payment: '引导向个人账户付款',
+  illegal_promise: '绝对化或违规承诺',
+  outcome_promise: '承诺效果',
+  ad_absolute: '广告法极限词',
+  service_attitude: '辱骂或人身攻击',
+});
 export const REDLINE_ACTIONS = Object.freeze(['confirm', 'dismiss', 'remediate']);
 
 export function isValidStageTerminal(stage, terminalType) {

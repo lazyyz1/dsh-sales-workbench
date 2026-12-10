@@ -4,7 +4,7 @@ import { isMasterCustomer } from '../../customer-master.mjs';
 import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
 import { authorizeWrite, customerTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
-import { DEFAULT_LIMITS, SESSION_KINDS } from '../shared/contracts.mjs';
+import { DEFAULT_LIMITS, REDLINE_CATEGORIES, REDLINE_LEVELS, SESSION_KINDS } from '../shared/contracts.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
 function operation(path, method, contentType, bodyLimit) {
@@ -83,9 +83,13 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     const { db, redline, screenshots, evidence: store } = mobile.services();
     if (review) {
       if (spec === alerts) {
-        const { status, limit } = parameters(url.searchParams, ['status', 'limit']);
+        const { status, limit, level, category, ownerId, customerId, cursor, paged } = parameters(url.searchParams,
+          ['status', 'limit', 'level', 'category', 'ownerId', 'customerId', 'cursor', 'paged']);
         if (status !== undefined && !['open', 'confirmed', 'dismissed', 'remediated'].includes(status)) throw invalid();
-        return mobile.snapshot(() => redline.listAlerts({ actor, tenantKey: tenantKey(), status, limit: pageLimit(limit) }));
+        if (level !== undefined && !REDLINE_LEVELS.includes(level)) throw invalid();
+        if (category !== undefined && !Object.hasOwn(REDLINE_CATEGORIES, category)) throw invalid();
+        return mobile.snapshot(() => redline.listAlerts({ actor, tenantKey: tenantKey(), status, limit: pageLimit(limit),
+          level, category, ownerId, customerId, cursor, paged: paged === '1' }));
       }
       parameters(url.searchParams, []);
       const authorizeAlert = () => {
@@ -162,6 +166,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     try { return reply(200, await handle(spec, request)); }
     catch (error) {
       if (!(error instanceof RequestError)) throw error;
+      if (error.code === 'CURSOR_INVALID') return reply(400, { code: error.code });
       return reply(error.status, { error: error.message, code: error.status === 413 ? 'BODY_TOO_LARGE' : error.code ?? null, ...error.customerFlags });
     }
   }]);
