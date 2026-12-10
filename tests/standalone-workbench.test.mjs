@@ -317,14 +317,14 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     const state = await response.json();
     assert.deepEqual(state, {
       storage: { status: 'ready' },
-      scheduler: { running: true, timers: ['office-offboarding', 'ai-table-fill', 'ai-table-basics', 'deal-suggest',
+      scheduler: { running: true, timers: ['office-offboarding', 'ai-table-fill', 'ai-table-basics', 'ai-table-sync', 'deal-suggest',
         'audio-transcription', 'chat-grading', 'notifications', 'behavior-quality', 'intake', 'recording-cleanup', 'daily-upload', 'customer-analysis', 'wecom-sync', 'redline-scan', 'screenshot-cleanup'], inFlight: 0 },
       wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' },
       feishuBot: { mode: 'off', aiMode: 'rules', state: 'off', lastAckAt: null, failures: 0, nextReconnectAt: null, pendingReplies: 0 },
       model: { configured: true },
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 60000, 120000, 300000, 2000, 60000, 15000, 15000, 5000, 60000, 60000, 10000, 15000, 300000, 3600000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 60000, 120000, 120000, 300000, 2000, 60000, 15000, 15000, 5000, 60000, 60000, 10000, 15000, 300000, 3600000]);
     const storage = workbenchFor(folder);
     const customer = { id: weComCustomerId('wwFixture', 'quality-smoke'), owner, name: '冒烟客户', enteredAt: new Date(due).toISOString(), events: [] };
     storage.insertCustomer(customer);

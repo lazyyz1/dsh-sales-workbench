@@ -1,6 +1,6 @@
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -30,8 +30,8 @@ test('AI output mapping is normalized and rejects collisions with any default ou
   assert.deepEqual(targets.aiTable().fieldMap, { 移交记录: '客户编号', 客户编号: '唯一 ID' });
 });
 
-function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false, gradeView, rowsByIntake } = {}) {
-  const folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-'));
+function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false,
+  gradeView, rowsByIntake, settings, isManagedByIntakeMaster, deferred, logger = {}, folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-')) } = {}) {
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const requests = [];
   const rows = new Map(existing.map(id => [id, { record_id: 'rec_' + id, fields: { 客户编号: [{ text: id }], 成交金额: 500, 第一次回复: '历史值' } }]));
@@ -57,8 +57,10 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals,
   const service = createAiTableFill({ folder, load: () => leads, analysis: analysis ?? { latest: () => null }, feishu: () => app,
     readMessages: messages || (() => [{ direction: 'incoming', text: '课程多少钱？', at: new Date(at).toISOString() }]),
     readRecordings, hasModel, now: () => at, dateFor: () => '2026-11-27', timezoneClock: () => '18:30',
-    deals, gradeView, rowsByIntake, logger: {}, settings: () => ({ base: 'mockBase', table: 'tblMock', at: '18:30' }) });
-  return { service, requests, rows, advance: minutes => { at += minutes * 60000; } };
+    deals, gradeView, rowsByIntake, isManagedByIntakeMaster, deferred, logger,
+    settings: settings || (() => ({ base: 'mockBase', table: 'tblMock', at: '18:30' })) });
+  return { service, requests, rows, folder, state: () => JSON.parse(readFileSync(join(folder, 'ai-table-fill.json'), 'utf8')),
+    advance: minutes => { at += minutes * 60000; } };
 }
 
 test('a ready phone transcript is enough to analyze and write a customer with no chat history', async t => {
@@ -76,7 +78,7 @@ test('a ready phone transcript is enough to analyze and write a customer with no
       return { summary: ready.transcript.text };
     } },
   });
-  const report = await service.run();
+  const report = await service.run({ reason: 'manual' });
   assert.deepEqual(analyzed, [lead.id]);
   assert.equal(report.analyzed, 1);
   assert.equal(report.written, 1);
@@ -96,7 +98,7 @@ test('pagination only projects customer IDs, and only an update sends null deal 
       return params.has('page_token') ? { data: { total: 0, has_more: false } } :
         { data: { items: [{ record_id: 'rec_C-1', fields: { 客户编号: [{ text: 'C-1' }] } }], has_more: true, page_token: 'nextPage' } };
     } });
-  assert.equal((await service.run()).written, 2);
+  assert.equal((await service.run({ reason: 'manual' })).written, 2);
   assert.equal(requests.filter(row => row.path.includes('page_token=nextPage')).length, 1);
   assert.equal(rows.get('C-1').fields.成交金额, null);
   assert.equal(rows.get('C-1').fields.第一次回复, '历史值');
@@ -104,6 +106,7 @@ test('pagination only projects customer IDs, and only an update sends null deal 
   assert.equal(rows.get('C-1').fields.成交日期, null);
   assert.equal(Object.hasOwn(rows.get('C-2').fields, '成交金额'), false);
   assert.equal(Object.hasOwn(rows.get('C-2').fields, '成交日期'), false);
+  await service.tick(() => false);
   assert.equal(service.status().lastRunDate, '2026-11-27');
 });
 
@@ -119,7 +122,7 @@ test('an invalid or ambiguous index stops all writes and leaves the daily run in
   ];
   for (const [response, message] of cases) {
     const { service, requests } = makeFixture(t, { handle: () => response });
-    await assert.rejects(service.run(), message);
+    await assert.rejects(service.run({ reason: 'manual' }), message);
     assert.ok(requests.every(row => matchesSearch(row.path)));
     assert.equal(service.status().lastRunDate, undefined);
   }
@@ -138,7 +141,7 @@ test('concurrent basics and full fill serialize index and creation for the same 
   } });
   const basics = service.basics();
   await entered.promise;
-  const run = service.run();
+  const run = service.run({ reason: 'manual' });
   assert.equal(service.status().running, true);
   const another = service.basics();
   assert.equal(requests.length, 1);
@@ -151,7 +154,7 @@ test('concurrent basics and full fill serialize index and creation for the same 
 test('a confirmed create remains linked while the next search still returns an empty index', async t => {
   const { service, requests } = makeFixture(t, { handle: path => matchesSearch(path)
     ? { data: { items: [], has_more: false } } : undefined });
-  await service.run();
+  await service.run({ reason: 'manual' });
   await service.basics();
   assert.equal(requests.filter(row => row.path.endsWith('/batch_create')).length, 1);
   assert.match(service.recordUrl('C-1'), /record=rec_C-1$/);
@@ -163,7 +166,7 @@ test('basics creates a new arrival while the full fill is waiting for analysis',
   const { service, requests } = makeFixture(t, { leads, hasModel: () => true, analysis: {
     latest: () => null, async analyze() { entered.resolve(); await resume.promise; return {}; },
   } });
-  const full = service.run();
+  const full = service.run({ reason: 'manual' });
   await entered.promise;
   leads.push({ ...fixtureLead(), id: 'C-2' });
   await service.basics();
@@ -220,9 +223,9 @@ test('a stopped run and a failed or unconfirmed batch never mark the schedule co
     if (reject) throw new Error('mock write failed');
     return { data: { records: [] } };
   } });
-  await assert.rejects(failure.service.run(), /mock write failed/);
+  await assert.rejects(failure.service.run({ reason: 'manual' }), /mock write failed/);
   reject = false;
-  await assert.rejects(failure.service.run(), /批次未获完整确认/);
+  await assert.rejects(failure.service.run({ reason: 'manual' }), /批次未获完整确认/);
   assert.equal(failure.service.status().lastRunDate, undefined);
 });
 
@@ -334,23 +337,23 @@ test('the new-customer notice can link straight to the customer row in the maste
 test('customers without chats get their current grade instead of keeping the imported placeholder', async t => {
   const { service, requests } = makeFixture(t, { existing: ['C-1'], messages: () => [],
     gradeView: () => ({ grade: '待评估' }) });
-  await service.run();
+  await service.run({ reason: 'manual' });
   const update = requests.find(row => row.path.endsWith('/batch_update'));
   assert.equal(update.payload.records[0].fields.等级, '待评估');
 });
 
-test('a failed daily fill waits 30 minutes before the scheduled tick rebuilds every customer again', async t => {
-  const item = { record_id: 'rec1', fields: { 客户编号: 'C-1' } };
-  const { service, requests, advance } = makeFixture(t, {
-    handle: () => ({ data: { items: [item, { ...item, record_id: 'rec2' }], has_more: false } }) });
-  await assert.rejects(service.tick(() => false), /重复客户编号 C-1/);
-  const searched = requests.length;
+test('a failed daily analysis waits 30 minutes before the scheduled tick tries again', async t => {
+  let attempts = 0;
+  const { service, requests, advance } = makeFixture(t, { hasModel: () => true,
+    analysis: { latest() { attempts++; throw new Error('failed to read analysis'); } } });
+  await assert.rejects(service.tick(() => false), /failed to read analysis/);
   advance(29);
   await service.tick(() => false);
-  assert.equal(requests.length, searched);
+  assert.equal(attempts, 1);
   advance(2);
-  await assert.rejects(service.tick(() => false), /重复客户编号/);
-  assert.ok(requests.length > searched);
+  await assert.rejects(service.tick(() => false), /failed to read analysis/);
+  assert.equal(attempts, 2);
+  assert.equal(requests.length, 0);
   assert.equal(service.status().lastRunDate, undefined);
 });
 
@@ -360,7 +363,7 @@ test('with rowsByIntake, WeCom intake customers only get rows from M1: the workb
   const manual = { ...fixtureLead(), id: 'C-manual' };
   const { service, requests, rows } = makeFixture(t, { leads: [fresh, known, manual], existing: [known.id], rowsByIntake: true });
   await service.basics(() => false);
-  await service.run();
+  await service.run({ reason: 'manual' });
   const created = requests.filter(row => row.path.includes('batch_create')).flatMap(row => row.payload.records.map(r => r.fields.客户编号));
   assert.equal(created.includes(fresh.id), false);
   assert.equal(created.includes(known.id), false);
@@ -369,4 +372,169 @@ test('with rowsByIntake, WeCom intake customers only get rows from M1: the workb
   assert.ok(requests.some(row => row.path.includes('batch_update') &&
     row.payload.records.some(record => record.record_id === 'rec_' + known.id)));
   assert.equal(rows.get(known.id).fields.负责销售, '甲');
+});
+
+const fixedChat = () => [{ direction: 'incoming', text: '课程多少钱？', at: '2026-11-27T01:00:00Z' }];
+const customers = count => Array.from({ length: count }, (_, index) => ({ ...fixtureLead(), id: 'C-' + index }));
+const updatesOf = fixture => fixture.requests.filter(request => request.path.endsWith('/batch_update'));
+
+test('sync persists only confirmed hashes, skips unchanged rows across restart and notices changed fields and dates', async t => {
+  const leads = customers(2), logs = [];
+  const options = { leads, existing: leads.map(lead => lead.id), messages: fixedChat,
+    hasModel: () => assert.fail('sync checked the model'), logger: { info: (...args) => logs.push(args) } };
+  const first = makeFixture(t, options);
+  assert.equal((await first.service.sync()).written, 2);
+  assert.deepEqual(Object.keys(first.state().fingerprints).sort(), options.existing);
+  assert.ok(Object.values(first.state().fingerprints).every(hash => /^[a-f0-9]{32}$/.test(hash)));
+  assert.ok(updatesOf(first)[0].payload.records.every(record => !Object.hasOwn(record.fields, 'AI更新时间')));
+  first.advance(2);
+  assert.equal((await first.service.sync()).written, 0);
+  assert.equal(logs.length, 1);
+  const restarted = makeFixture(t, { ...options, folder: first.folder });
+  assert.equal((await restarted.service.sync()).written, 0);
+  Object.assign(leads[1], { grade: 'A', nextAt: '2026-12-01T01:00:00Z' });
+  const changed = await restarted.service.sync();
+  assert.equal(changed.written, 1);
+  assert.deepEqual(changed, restarted.service.status().incremental);
+  assert.deepEqual(updatesOf(restarted)[0].payload.records.map(r => [r.record_id, r.fields.等级, r.fields.下次跟进日期]),
+    [['rec_C-1', 'A', Date.parse(leads[1].nextAt)]]);
+  restarted.advance(24 * 60);
+  assert.equal((await restarted.service.sync()).written, 2);
+  assert.equal(restarted.rows.get('C-0').fields.几天没回, 1);
+});
+
+test('M1 missing rows share a negative index cache with basics, and newly seen IDs trigger one refresh', async t => {
+  const id = 'WECOM-aaaaaaaaaaaaaaaaaaaaaaaa', leads = [{ ...fixtureLead(), id }];
+  const f = makeFixture(t, { leads, rowsByIntake: true, messages: fixedChat });
+  assert.equal((await f.service.sync()).written, 0);
+  await f.service.basics();
+  f.advance(2);
+  assert.equal((await f.service.sync()).lastError, null);
+  assert.equal(f.requests.length, 1);
+  leads.push({ ...fixtureLead(), id: 'WECOM-bbbbbbbbbbbbbbbbbbbbbbbb' });
+  await f.service.sync();
+  assert.equal(f.requests.filter(r => matchesSearch(r.path)).length, 2);
+  f.rows.set(id, { record_id: 'rec_new', fields: { 客户编号: id } });
+  f.advance(11);
+  assert.equal((await f.service.sync()).written, 1);
+  assert.equal(f.requests.filter(r => matchesSearch(r.path)).length, 3);
+  assert.ok(f.requests.every(r => !r.path.endsWith('/batch_create')));
+});
+
+test('an unconfirmed second batch keeps only the first 100 hashes and retries with backoff', async t => {
+  const leads = customers(105), warnings = [];
+  let reject = true;
+  const f = makeFixture(t, { leads, existing: leads.map(lead => lead.id), messages: fixedChat,
+    logger: { warn: (...args) => warnings.push(args) },
+    handle(path, options) {
+      if (reject && path.endsWith('/batch_update') && options.payload.records.length === 5) return { data: { records: [] } };
+    } });
+  const first = await f.service.sync();
+  assert.equal(first.written, 100);
+  assert.equal(first.pending, 5);
+  assert.match(first.lastError, /未获完整确认/);
+  assert.equal(Object.keys(f.state().fingerprints).length, 100);
+  // 第一批失败后的下一轮可以立即重试，连续失败才进入退避。
+  assert.match((await f.service.sync()).lastError, /未获完整确认/);
+  f.advance(2);
+  reject = false;
+  await f.service.sync();
+  assert.equal(updatesOf(f).length, 3);
+  f.advance(2);
+  const recovered = await f.service.sync();
+  assert.deepEqual([recovered.written, recovered.pending, recovered.lastError], [5, 0, null]);
+  assert.deepEqual(updatesOf(f).map(r => r.payload.records.length), [100, 5, 5, 5]);
+  assert.equal(Object.keys(f.state().fingerprints).length, 105);
+  assert.equal(warnings.length, 2);
+});
+
+test('changing base or table starts an independent set of fingerprints', async t => {
+  const leads = customers(2);
+  let config = { base: 'first', table: 'table1', at: '18:30' };
+  const f = makeFixture(t, { leads, existing: leads.map(lead => lead.id), settings: () => config, messages: fixedChat });
+  await f.service.sync();
+  const oldTarget = f.state().fingerprintTarget;
+  leads.pop();
+  config = { ...config, table: 'table2' };
+  assert.equal(f.service.status().incremental.lastRunAt, null);
+  assert.equal((await f.service.sync()).written, 1);
+  assert.notEqual(f.state().fingerprintTarget, oldTarget);
+  assert.deepEqual(Object.keys(f.state().fingerprints), ['C-0']);
+  config = { ...config, base: 'second' };
+  assert.equal((await f.service.sync()).written, 1);
+  assert.match(updatesOf(f).at(-1).path, /second\/tables\/table2/);
+  config = { ...config, at: '19:15' };
+  assert.equal((await f.service.sync()).written, 0);
+});
+
+test('scheduled analysis selects stale, missing and incomplete cards, excludes sync while running, and only manual IDs write immediately', async t => {
+  const leads = customers(4), entered = deferred(), resume = deferred(), analyzed = [];
+  const result = { signature: 'ok', at: fixedChat()[0].at, portrait: { card: { outcome: '继续沟通' } } };
+  const results = new Map([['C-0', result], ['C-1', { ...result, signature: 'old' }], ['C-2', { ...result, portrait: {} }]]);
+  const f = makeFixture(t, { leads, messages: fixedChat, existing: leads.map(lead => lead.id), hasModel: () => true,
+    analysis: { latest: lead => results.get(lead.id), signature: () => 'ok', async analyze(lead, _, options) {
+      analyzed.push([lead.id, options.force]);
+      entered.resolve();
+      await resume.promise;
+      if (lead.id === 'C-3') throw new Error('mock analysis failed');
+      results.set(lead.id, result);
+      return result;
+    } } });
+  const scheduled = f.service.tick(() => false);
+  await entered.promise;
+  await f.service.sync();
+  assert.equal(f.service.status().incremental.lastRunAt, null);
+  resume.resolve();
+  await scheduled;
+  assert.deepEqual(analyzed, [['C-1', false], ['C-2', true], ['C-3', true]]);
+  const { last } = f.service.status();
+  assert.deepEqual([last.mode, last.analyzed, last.failed.length, last.written], ['analysis-only', 2, 1, 0]);
+  assert.equal(f.requests.length, 0);
+  const manual = await f.service.run({ reason: 'manual', onlyIds: ['C-1'] });
+  assert.equal(manual.written, 1);
+  assert.deepEqual(Object.keys(f.state().fingerprints), ['C-1']);
+  assert.equal(f.rows.get('C-1').fields.AI更新时间, Date.parse(result.at));
+  assert.equal((await f.service.sync()).written, 3);
+  assert.equal((await f.service.sync()).written, 0);
+});
+
+test('a scheduled run with no model records completion without reading chats or contacting Feishu', async t => {
+  const f = makeFixture(t, { messages: () => assert.fail('unexpected chat read') });
+  await f.service.tick(() => false);
+  assert.equal(f.service.status().lastRunDate, '2026-11-27');
+  assert.deepEqual([f.service.status().last.mode, f.service.status().last.analyzed], ['analysis-only', 0]);
+  assert.equal(f.requests.length, 0);
+});
+
+test('sync excludes deferred and M1-managed customers before reading chats', async t => {
+  const leads = customers(3), scanned = [];
+  const f = makeFixture(t, { leads, existing: leads.map(lead => lead.id), deferred: lead => lead.id === 'C-1',
+    isManagedByIntakeMaster: lead => lead.id === 'C-2', messages: lead => { scanned.push(lead.id); return fixedChat(); } });
+  const report = await f.service.sync();
+  assert.deepEqual([scanned, report.scanned, report.written], [['C-0'], 1, 1]);
+});
+
+test('400 customers yield at least every 20 reads and drain the 300-row write budget over two rounds', async t => {
+  const leads = customers(400), slices = [];
+  let reads = 0, handle, started;
+  const sample = () => {
+    if (reads) slices.push({ reads, ms: performance.now() - started });
+    reads = 0;
+    handle = setImmediate(sample);
+  };
+  const f = makeFixture(t, { leads, existing: leads.map(lead => lead.id), messages() {
+    if (!reads++) started = performance.now();
+    return fixedChat();
+  } });
+  handle = setImmediate(sample);
+  let first;
+  try { first = await f.service.sync(); } finally { clearImmediate(handle); }
+  assert.equal(slices.reduce((sum, s) => sum + s.reads, 0), 400);
+  assert.ok(slices.length >= 400 / 20);
+  assert.ok(slices.every(s => s.reads <= 20));
+  t.diagnostic(`400 mock customers: ${slices.length} read slices, max ${Math.max(...slices.map(s => s.ms)).toFixed(2)} ms`);
+  assert.deepEqual([first.scanned, first.written, first.pending], [400, 300, 100]);
+  const second = await f.service.sync();
+  assert.deepEqual([second.scanned, second.written, second.pending], [400, 100, 0]);
+  assert.deepEqual(updatesOf(f).map(r => r.payload.records.length), [100, 100, 100, 100]);
 });

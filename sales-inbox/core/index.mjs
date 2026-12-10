@@ -571,7 +571,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     if (unknown) denied.push('另外 ' + unknown + ' 个企微账号');
     return { customers: customers.slice(0, 40), pendingLogin, denied };
   }
-  // 每天按目标配置的时间由 DeepSeek Harness 填写飞书「客户跟进总表」
+  // 每日补做客户分析，增量同步单独调度。
   const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），工作台只更新
@@ -1053,6 +1053,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(!portraitAcceptance ? [
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],
       ['ai-table-basics', 120000, stopped => !sandbox.settings().enabled && aiTable.basics(stopped), '客户跟进总表新客户建行失败'],
+      ['ai-table-sync', 120000, stopped => !sandbox.settings().enabled && aiTable.sync(stopped), '客户跟进总表增量同步失败'],
       ['deal-suggest', 300000, () => withReadProjectionSync(() => {
         for (const lead of load()) {
           let outcome = null;

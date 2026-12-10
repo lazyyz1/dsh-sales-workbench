@@ -1,8 +1,6 @@
-// 每天固定时间（默认 18:30，按公司时区）由 DeepSeek Harness 把「客户跟进总表」填完整：
-// 1. 有新聊天、或还没有新版画像卡的客户，先让 AI 重新看一遍聊天（客户分析 / 画像）；
-// 2. 按客户编号把画像、等级、热度、问过的问题、最近动态等写进飞书表（只写这张表自己的字段，不碰其他表）。
+// 每日按公司时区补做 AI 分析，每两分钟把已有客户行的字段变化同步到飞书。
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { transferText } from './customer-transfers.mjs';
 import { followStatusLabels } from './follow-status.mjs';
@@ -31,12 +29,26 @@ const products = [['三天两夜线下营', /三天两夜|线下营|实操营|�
   ['AI经营工具', /经营工具|工具/], ['私董会', /私董/], ['入企定制', /入企|定制/], ['经营实操课', /经营实操/]];
 const clip = (value, max = 500) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const stamp = at => { const n = Date.parse(at); return Number.isFinite(n) ? n : null; };
+const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
+const emptyIncremental = () => ({ lastRunAt: null, scanned: 0, written: 0, pending: 0, lastError: null });
+function stableHash(input) {
+  const json = JSON.stringify(input, (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+  return createHash('sha256').update(json).digest('hex').slice(0, 32);
+}
+// 客户编号相同但飞书行被重建时也要重新写入。调整每日分析时间则可以沿用指纹。
+const fingerprint = (recordId, fields) => stableHash([recordId, fields]);
+const fingerprintTarget = ({ tenantKey, base, table, fieldMap }) => stableHash([tenantKey, base, table, fieldMap || {}]);
 
 export function createAiTableFill({ folder, isManagedByIntakeMaster = () => false, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), followStatusOf = () => null, deals = null,
   logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null, rowsByIntake = false }) {
   const statePath = join(folder, 'ai-table-fill.json');
   const readState = () => { try { return existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {}; } catch { return {}; } };
-  const writeState = value => writeFileSync(statePath, JSON.stringify(value, null, 2));
+  const writeState = value => {
+    writeFileSync(statePath + '.tmp', JSON.stringify(value, null, 2));
+    renameSync(statePath + '.tmp', statePath);
+  };
   let running = null;
   let readFailures = 0;
   let retryBasicsAt = 0;
@@ -106,7 +118,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       客户编号: lead.id,
       移交记录: transferText(lead),
       ...(docUrl && { 跟进档案: { link: docUrl, text: '打开跟进档案' } }),
-      AI更新时间: stamp(result?.at) || now(),
+      AI更新时间: stamp(result?.at),
       ...(view && {
         评级依据: clip(view.reason, 300),
         评级来源: view.source === '人工' ? '人工调整' : view.source === '规则' ? '规则判定' : view.source ? 'AI 评定' : '',
@@ -134,7 +146,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
   }
 
   // 记住每位客户在总表里的行，新客播报直接链到这一行
-  let recordIds = { key: '', rows: new Map(), recentCreates: new Map() };
+  let recordIds = { key: '', rows: new Map(), recentCreates: new Map(), missing: new Set(), at: 0 };
   function recordUrl(id) {
     const config = settings();
     const recordId = config && recordIds.key === targetKey(config) && recordIds.rows.get(id);
@@ -182,9 +194,22 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         if (rows.has(id) || now() - created.at >= 5 * 60000) recentCreates.delete(id);
         else rows.set(id, created.recordId);
       }
-      recordIds = { key, rows, recentCreates };
+      const missing = recordIds.key === key ? recordIds.missing : new Set();
+      for (const id of missing) if (rows.has(id)) missing.delete(id);
+      recordIds = { key, rows, recentCreates, missing, at: now() };
     }
     return rows;
+  }
+
+  async function cachedRows(app, config, stopped, leads, force = false) {
+    if (force || recordIds.key !== targetKey(config) || now() - recordIds.at >= 10 * 60000 ||
+        leads.some(({ id }) => !recordIds.rows.has(id) && !recordIds.missing.has(id))) {
+      await existingRows(app, config, stopped);
+      if (!stopped()) {
+        for (const { id } of leads) if (!recordIds.rows.has(id)) recordIds.missing.add(id);
+      }
+    }
+    return recordIds.rows;
   }
 
   function basicGrade(lead) {
@@ -213,7 +238,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     return names;
   }
 
-  async function writeBatch(app, config, action, records, stopped) {
+  async function writeBatch(app, config, action, records, stopped, { markFields = false, skipDeferred = false } = {}) {
     const columns = await tableColumns(app, config);
     if (action === 'batch_create' && columns && !columns.has(aiTableColumn(config.fieldMap, '客户编号'))) {
       throw new Error('客户跟进总表缺少客户编号列');
@@ -222,12 +247,12 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     const current = new Map(load().map(lead => [lead.id, lead]));
     records = records.filter(record => {
       const lead = current.get(record.id ?? record.fields.客户编号);
-      return lead && !isManagedByIntakeMaster(lead, config);
+      return lead && !isManagedByIntakeMaster(lead, config) && !(skipDeferred && deferred(lead));
     });
     if (!records.length) return 0;
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
       { method: 'POST', payload: { records: records.map(record => ({ ...(record.record_id && { record_id: record.record_id }),
-        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])
+        fields: Object.fromEntries(Object.entries(action === 'batch_create' ? omitNulls(record.fields) : record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])
           .filter(([name]) => !columns || columns.has(name))),
       })) } });
     const returned = body?.data?.records;
@@ -246,7 +271,14 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         recordIds.recentCreates.set(id, { recordId, at: now() });
       }
     }
-    writeState({ ...readState(), lastWriteTarget: targetKey(config), lastWrite: new Date(now()).toISOString() });
+    const saved = readState(), key = fingerprintTarget(config);
+    const marks = saved.fingerprintTarget === key ? saved.fingerprints || {} : {};
+    for (const [index, record] of records.entries()) {
+      const id = record.id ?? record.fields.客户编号;
+      if (markFields) marks[id] = record.hash ?? fingerprint(record.record_id || returned[index].record_id, record.fields);
+      else delete marks[id]; // basics 只写了部分字段，下轮重新核对整行。
+    }
+    writeState({ ...saved, fingerprintTarget: key, fingerprints: marks, lastWriteTarget: targetKey(config), lastWrite: new Date(now()).toISOString() });
     return returned.length;
   }
 
@@ -259,11 +291,15 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       if (!app) return unconfigured;
       const cancelled = guard(app, config, stopped);
       const started = now();
-      const report = { reason, startedAt: new Date(started).toISOString(), analyzed: 0, written: 0, skipped: 0, failed: [] };
-      const leads = load().filter(lead => onlyIds ? onlyIds.includes(lead.id) : !deferred(lead));
+      const analysisOnly = reason === 'schedule';
+      const report = { reason, ...(analysisOnly && { mode: 'analysis-only' }),
+        startedAt: new Date(started).toISOString(), analyzed: 0, written: 0, skipped: 0, failed: [] };
+      const leads = analysisOnly && hasModel?.() === false ? [] :
+        load().filter(lead => onlyIds ? onlyIds.includes(lead.id) : !deferred(lead));
       const prepared = [];
-      const docs = followupUrls();
-      for (const lead of leads) {
+      const docs = analysisOnly ? null : followupUrls();
+      for (const [index, lead] of leads.entries()) {
+        if (index && index % 20 === 0) await yieldTurn();
         if (cancelled()) break;
         if (isManagedByIntakeMaster(lead, config)) { report.skipped++; continue; }
         let messages = [];
@@ -273,7 +309,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
           // 尚无可用沟通内容，只更新基本信息。
           report.skipped++;
           // 没聊天的客户也刷新等级：没采到聊天显示「待评估」，不再停在导入时的「还没定」
-          prepared.push({ id: lead.id, updateOnly: true, fields: { 客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50),
+          if (!analysisOnly) prepared.push({ id: lead.id, updateOnly: true, fields: { 客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50),
             ...(gradeView && { 等级: basicGrade(lead) }),
             移交记录: transferText(lead), ...statusFields(lead) } });
           continue;
@@ -288,24 +324,26 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
             report.analyzed++;
           } catch (error) {
             report.failed.push({ id: lead.id, name: lead.name, issue: clip(error.message, 120) });
-            result = analysis.latest(lead) || result;
+            if (!analysisOnly) result = analysis.latest(lead) || result;
           }
+          await yieldTurn();
         }
+        if (analysisOnly) continue;
         const fields = row(lead, result, messages, analysis.rating?.(lead), docs.get(lead.id));
         prepared.push({ id: lead.id, fields });
       }
       const updates = [];
-      await withRows(async () => {
-        if (cancelled() || !prepared.length) return;
+      if (prepared.length) await withRows(async () => {
+        if (cancelled()) return;
         const rows = await existingRows(app, config, cancelled);
         const creates = [];
         for (const { id, fields, updateOnly } of prepared) {
           const recordId = rows.get(id);
           if (recordId) updates.push({ id, record_id: recordId, fields });
-          else if (!updateOnly && workbenchCreatesRow(id, rowsByIntake)) creates.push({ fields: omitNulls(fields) });
+          else if (!updateOnly && workbenchCreatesRow(id, rowsByIntake)) creates.push({ fields });
         }
         for (let index = 0; index < creates.length && !cancelled(); index += 100) {
-          report.written += await writeBatch(app, config, 'batch_create', creates.slice(index, index + 100), cancelled);
+          report.written += await writeBatch(app, config, 'batch_create', creates.slice(index, index + 100), cancelled, { markFields: true });
         }
       });
       for (let index = 0; index < updates.length && !cancelled(); index += 100) {
@@ -317,19 +355,103 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
             const lead = current.get(record.id);
             if (lead) Object.assign(record.fields, { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) });
           }
-          report.written += await writeBatch(app, config, 'batch_update', batch, cancelled);
+          report.written += await writeBatch(app, config, 'batch_update', batch, cancelled, { markFields: true });
         });
       }
       report.finishedAt = new Date(now()).toISOString();
       report.stopped = cancelled();
       writeState({ ...readState(), ...(reason === 'schedule' && !report.stopped && { lastRunDate: dateFor(started), lastTarget: targetKey(config) }), last: report, lastReportTarget: targetKey(config) });
-      logger.info?.('[sales-inbox] 客户跟进总表已更新', report.written, '行，AI 重新分析', report.analyzed, '位，失败', report.failed.length);
+      if (report.failed.length) logger.warn?.('[sales-inbox] 客户跟进总表分析失败', report.failed.length, '位，写入', report.written, '行');
+      else if (report.written) logger.info?.('[sales-inbox] 客户跟进总表已更新', report.written, '行');
       return report;
     }).finally(() => { running = null; });
     return running;
   }
 
-  // 客户一进来就先建一行基本信息（不调 AI），后面的内容等每天的定时任务补；下班后进来的，第二天补。
+  let syncTarget, syncFailures = 0, retrySyncAt = 0, resumeId;
+  function sync(stopped = () => false) {
+    if (running || stopped()) return;
+    running = withRows(async () => {
+      const config = settings(), app = config && feishu();
+      if (!app) return unconfigured;
+      const key = fingerprintTarget(config);
+      if (syncTarget !== key) {
+        syncTarget = key;
+        syncFailures = retrySyncAt = 0;
+        resumeId = undefined;
+      }
+      const cancelled = guard(app, config, stopped);
+      if (cancelled() || now() < retrySyncAt) return;
+      const saved = readState();
+      const marks = saved.fingerprintTarget === key ? saved.fingerprints || {} : {};
+      const report = { ...emptyIncremental(), lastRunAt: new Date(now()).toISOString() };
+      if (saved.fingerprintTarget !== key) writeState({ ...saved, fingerprintTarget: key, fingerprints: marks });
+      try {
+        const docs = followupUrls(), leads = load(), prepared = [];
+        const start = Math.max(0, leads.findIndex(lead => lead.id === resumeId));
+        let sliceStarted = performance.now();
+        for (let index = 0; index < leads.length; index++) {
+          if (index % 20 === 0 && cancelled()) break;
+          const lead = leads[(start + index) % leads.length];
+          if (!deferred(lead) && !isManagedByIntakeMaster(lead, config)) {
+            report.scanned++;
+            // 单个客户读取失败只跳过这一位，不让整轮同步失败。
+            try {
+              const messages = readMessages(lead).filter(item => item.kind !== 'placeholder');
+              const fields = row(lead, analysis.latest(lead), messages, analysis.rating?.(lead), docs.get(lead.id));
+              prepared.push({ id: lead.id, fields });
+            } catch (error) {
+              report.skipped = (report.skipped || 0) + 1;
+              report.lastSkip ??= lead.id + '：' + clip(error.message, 80);
+            }
+          }
+          // 单个客户的同步读取也可能较慢，花完本段时间就提前让出。
+          if ((index + 1) % 20 === 0 || performance.now() - sliceStarted >= 8) {
+            await yieldTurn();
+            sliceStarted = performance.now();
+          }
+        }
+        if (prepared.length && !cancelled()) {
+          const rows = await cachedRows(app, config, cancelled, prepared);
+          const updates = [];
+          let nextId;
+          for (const [index, record] of prepared.entries()) {
+            if (index % 20 === 0 && cancelled()) break;
+            const recordId = rows.get(record.id);
+            if (recordId) {
+              const hash = fingerprint(recordId, record.fields);
+              if (hash !== marks[record.id]) {
+                report.pending++;
+                if (updates.length < 300) updates.push({ ...record, record_id: recordId, hash });
+                else nextId ??= record.id;
+              }
+            }
+            if ((index + 1) % 20 === 0) await yieldTurn();
+          }
+          for (let index = 0; index < updates.length && !cancelled(); index += 100) {
+            const count = await writeBatch(app, config, 'batch_update', updates.slice(index, index + 100), cancelled,
+              { markFields: true, skipDeferred: true });
+            report.written += count;
+            report.pending -= count;
+          }
+          resumeId = nextId;
+        }
+        syncFailures = retrySyncAt = 0;
+      } catch (error) {
+        syncFailures = Math.min(syncFailures + 1, 4);
+        retrySyncAt = syncFailures === 1 ? 0 : now() + Math.min(10, 2 ** syncFailures) * 60000;
+        report.lastError = clip(error.message, 160);
+      }
+      report.durationMs = Math.round(now() - Date.parse(report.lastRunAt));
+      writeState({ ...readState(), incrementalTarget: key, incremental: report });
+      if (report.lastError) logger.warn?.('[sales-inbox] 客户跟进总表增量同步失败', report.lastError, '已写入', report.written, '行');
+      else if (report.written) logger.info?.('[sales-inbox] 客户跟进总表增量同步', report.written, '行，待写', report.pending, '行');
+      return report;
+    }).finally(() => { running = null; });
+    return running;
+  }
+
+  // 客户一进来就先建一行基本信息，后续由增量同步补全。
   let knownTarget;
   // 客户被移交后，不等 18:30，马上把总表里的「负责销售」「移交记录」改过来
   let ownerMarks = null;
@@ -357,7 +479,8 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         ownerMarks.has(lead.id) && recordIds.rows.has(lead.id))) return;
       let rows;
       try {
-        rows = await existingRows(app, config, cancelled);
+        const mayCreate = leads.some(({ id }) => !recordIds.rows.has(id) && workbenchCreatesRow(id, rowsByIntake));
+        rows = await cachedRows(app, config, cancelled, leads, moved.length > 0 || mayCreate);
         readFailures = 0;
         retryBasicsAt = 0;
       } catch (error) {
@@ -368,10 +491,10 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       if (cancelled()) return;
       const ownerUpdates = moved.filter(lead => rows.has(lead.id)).map(lead => ({ id: lead.id, record_id: rows.get(lead.id),
         fields: { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) } }));
+      let written = 0;
       for (let index = 0; index < ownerUpdates.length && !cancelled(); index += 100) {
         const batch = ownerUpdates.slice(index, index + 100);
-        await writeBatch(app, config, 'batch_update', batch, cancelled);
-        logger.info?.('[sales-inbox] 客户跟进总表更新移交', batch.length);
+        written += await writeBatch(app, config, 'batch_update', batch, cancelled);
       }
       const missing = leads.filter(lead => !rows.has(lead.id) && workbenchCreatesRow(lead.id, rowsByIntake));
       for (let index = 0; index < missing.length && !cancelled(); index += 100) {
@@ -381,15 +504,15 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
           从哪来: clip(lead.source, 120), 客户编号: lead.id, 加好友时间: stamp(lead.enteredAt),
           移交记录: transferText(lead),
         }).filter(([, value]) => value !== null && value !== '')) }));
-        await writeBatch(app, config, 'batch_create', records, cancelled);
-        logger.info?.('[sales-inbox] 客户跟进总表新建基本行', records.length);
+        written += await writeBatch(app, config, 'batch_create', records, cancelled);
       }
       if (!cancelled()) ownerMarks = onlyId ? new Map([...(ownerMarks || []), ...marks]) : marks;
+      if (written) logger.info?.('[sales-inbox] 客户跟进总表基本信息写入', written, '行');
     });
   }
 
   // 每分钟看一次：到了设定时间、今天还没跑过，就跑一次。
-  // 每日全量刷新失败（如总表有重复编号）时，30 分钟后再试；否则每分钟重算全部客户会长时间卡住主线程
+  // 每日分析任务异常退出后，30 分钟再试。
   let retryAfter = 0;
   async function tick(stopped) {
     const config = settings();
@@ -412,13 +535,14 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     });
   }
 
-  return { tick, basics, run, recordUrl, lookupUrl, status: () => {
+  return { tick, basics, sync, run, recordUrl, lookupUrl, status: () => {
     const config = settings();
-    if (!config) return { ...unconfigured, running: false };
-    const { last, lastReportTarget, lastRunDate, lastTarget, lastWrite, lastWriteTarget } = readState();
+    if (!config) return { ...unconfigured, running: false, incremental: emptyIncremental() };
+    const { last, lastReportTarget, lastRunDate, lastTarget, lastWrite, lastWriteTarget, incremental, incrementalTarget } = readState();
     const key = targetKey(config);
     const legacy = config === aiTableDefaults;
     return { ...config, running: Boolean(running), ...(lastWriteTarget === key && { lastWrite }),
+      incremental: incrementalTarget === fingerprintTarget(config) ? incremental : emptyIncremental(),
       ...((lastReportTarget === key || legacy && !lastReportTarget) && { last }),
       ...((lastTarget === key || legacy && !lastTarget) && { lastRunDate }) };
   } };
