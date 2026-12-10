@@ -117,9 +117,8 @@
             h('input', { type: 'checkbox', checked: draft.automation[key], disabled: busy,
               onChange: event => configure('automation', key, event.target.checked) }), label)),
           caption('「自动提醒」要等抽查攒够一定数量、误报够少才会真的发。'),
-          ...[['cutoff', '每天几点算一天结束'], ['uploadAt', '第二天几点自动补传日报']].map(([key, label]) =>
-            field(label, { type: 'time', value: draft.daily[key], onChange: event => configure('daily', key, event.target.value) })),
-          number('电脑关机了，最多往回补传几天', draft.daily.catchupDays, value => configure('daily', 'catchupDays', value), 1, 31)),
+          field('日报统计及播报截点', { type: 'time', value: draft.daily.cutoff,
+            onChange: event => configure('daily', 'cutoff', event.target.value) })),
         group('客户状态怎么自动分',
           number('加好友几天内、还没聊过，算「刚加上」', draft.daily.newDays ?? 2, value => configure('daily', 'newDays', value), 1, 14),
           number('我们发了消息，客户几天没回，算「待二次激活」', draft.daily.waitDays ?? 3, value => configure('daily', 'waitDays', value), 1, 30),
@@ -149,8 +148,8 @@
                 '评级建议', '下一步', '计划日期', '最后同步时间', '接待员工', '首联状态', '首联时间', '下次跟进时间',
                 '最近联系时间', '评级依据'].map(name => mappedField('masterFields', name))),
             h('details', { className: 'sales-config-detail' }, h('summary', null, '日报表的列名'),
-              ...['同步键', '日期', '销售', '新加好友', '跟进客户', '打电话', '有效沟通', '约了时间', '完成诊断',
-                '成交单数', '成交金额', '收款金额', '今天该跟', '过期没跟', '手上SA级客户', '数据状态']
+              ...['同步键', '日期', '销售', '新加好友', '有效沟通', '打电话',
+                '成交单数', '成交金额', '收款金额', '数据状态']
                 .map(name => mappedField('dailyFields', name)))),
           group('其他',
             text('时区', draft.timezone, value => update('timezone', value)),

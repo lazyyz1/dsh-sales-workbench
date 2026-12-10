@@ -168,7 +168,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         withBrowserWrite(null, () => feishuBot?.reconcile());
       }
     } });
-  const defaults = () => defaultBusinessProfile({ dailyCutoff: hostArchiveCollection ? undefined : '19:00', company: settings.get('company'), feishu: settings.get('feishu'), worker: settings.get('worker') });
+  const defaults = () => defaultBusinessProfile({ company: settings.get('company'), feishu: settings.get('feishu'), worker: settings.get('worker') });
   const profile = createBusinessProfile({ settings, storage, defaults, opportunities: () =>
     Object.entries(storage.readFile('sales-grade-suggestions.json', {})).flatMap(([leadId, row]) =>
       (row.purchases?.items || []).map(item => ({ leadId, opportunityId: item.id, name: item.name }))) });
@@ -339,7 +339,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       attachmentTenant: companyIdentity()?.tenantKey,
       gradeView: portraitAcceptance ? undefined : chatGrading.view, folder, originalCustomers: originalCustomers(), wecomReportTable: wecomReportTable(), feishuConfig,
       feishuTransport, storage, dossierConfig, dossierQueue, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env, sandbox, unifiedAnalysis, intakeOverrides,
-      business, dateFor, dailyTarget, masterTarget, wecomTarget, targets: feishuTargets, dailyExtras, atDate: business.timezone === 'Asia/Shanghai' ? undefined : date => instantForDate(date, '00:00', business.timezone),
+      business, dateFor, dailyTarget, masterTarget, wecomTarget, targets: feishuTargets, logger,
+      former: id => {
+        const member = accounts.directory?.get(id);
+        return ['disabled', 'dismissed'].includes(member?.status) || Boolean(member?.sales_removed || member?.roster_dismissed);
+      },
+      atDate: business.timezone === 'Asia/Shanghai' ? undefined : date => instantForDate(date, '00:00', business.timezone),
     }) };
     return reports;
   }
@@ -495,12 +500,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       purchase: gradeSuggestions?.rating?.(lead) || undefined,
       firstOutgoingAt: facts?.firstOutgoingAt || undefined, lastIncomingAt: facts?.lastIncomingAt || undefined };
   } });
-  // 等级统一用聊天评级（chat-sabc-v2，人工定级优先）：日报「手上SA级客户」、催跟提醒、一户一档都看这一个
+  // 催跟提醒和一户一档使用聊天评级（人工定级优先）。
   const gradeOf = lead => chatGrading.view(lead).grade;
-  const dailyExtras = person => projectionValue([dailyExtras, person.id], () => ({
-    pipeline: load().filter(lead => lead.owner?.id === person.id && !lead.wecom?.removed && isTopProspect(chatGrading.view(lead)) &&
-      followStatusOf(lead).queueStatus !== 'closed').length,
-  }));
   function followSync(ownerId) {
     const last = projectionValue([followSync], () => localWeCom.ownerLatest()).get(ownerId);
     return { fresh: false, ever: Number.isFinite(last), until: last, gradeUntil: last };
@@ -587,10 +588,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return ensureAiRow(id);
   }
   const businessLines = createBusinessLines({ storage, readSyncConfig });
-  const notifyDaily = createDailyGroupNotice({ storage, dailyAllowed, readSyncConfig, now, logger, groupTarget: feishuTargets.group,
-    routeChat: businessLines.chatFor,
-    sendFeishuGroupText: args => sendFeishuGroupText(args, feishu.application) });
-  const daily = createDailyService({ dailyAllowed, deals, notifyDaily, load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
+  const notifyDaily = createDailyGroupNotice({ storage, paused: () => pauseDaily, readSyncConfig, now, logger, groupTarget: feishuTargets.group,
+    sendCard: args => sendFeishuGroupText(args, feishu.application) });
+  const dailyPeople = (leads, options) => peopleFor(leads, options).filter(({ id }) => {
+    const member = accounts.directory?.get(id);
+    if (!member) return true;
+    if (member.feishu_tenant && member.feishu_tenant !== companyIdentity()?.tenantKey) return false;
+    if (member.status !== 'active' || member.sales_removed) return true;
+    return accounts.officeRolesFor(member).sales === 'sales';
+  });
+  const daily = createDailyService({ paused: () => pauseDaily, tenantForDaily: () => companyIdentity()?.tenantKey,
+    dailyAllowed, deals, notifyDaily, load, updateLead, storage, peopleFor, dailyPeople, includeDailyLead, projectCustomer, readRecordings,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
     dossierQueue, leadBusy: id => leadServices.busy(id), readSyncConfig, uploadConfigured: () => reportServices().dailyConfigured,
     now, logger, ai,
@@ -605,7 +613,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const lead = getLead(id);
       return lead && !['disabled', 'dismissed', 'placeholder'].includes(accounts.directory?.get(lead.owner?.id)?.status) ? lead : undefined;
     }, peopleFor,
-    includeDailyLead, daily: pauseDaily ? { ...daily, reviewRows: () => [], overdueRows: () => [] } : daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl,
+    includeDailyLead, readWeComSyncState, gatewayConfig, env, now, fetchImpl,
     sandbox,
     readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group, bot: () => feishuBot,
   });
@@ -656,7 +664,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       teamAppId: () => getApp()?.id || null,
       async configureTeamApp() { throw new RequestError(409, '请通过设置向导保存飞书应用凭据'); },
     };
-  const setup = createSetup({ config: settings, storage, sandbox, fetchImpl, gatewayConfig, targets: feishuTargets, publicOrigin: config.publicOrigin,
+  const setup = createSetup({ readProfile, config: settings, storage, sandbox, fetchImpl, gatewayConfig, targets: feishuTargets, publicOrigin: config.publicOrigin,
     readSyncState: readWeComSyncState, accounts, wecomLoginConfig, notifySettings, notificationApplication: feishu.application, onWorkerChange: () => {
       if (active) void daemon.restart().catch(error => logger.warn('[sales-inbox] 同步器重启失败', error.code || error.name));
     }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), modelKey: apiKey,
@@ -760,9 +768,21 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
+  // The journal formerly inherited the platform-specific cutoff. Preserve its existing
+  // schedule across upgrades, independently of subsequent sales report settings.
+  function journalCutoff() {
+    const clockSettings = storage.doc('work-journal-clock');
+    const saved = clockSettings.get('cutoff');
+    if (saved) return saved;
+    const business = readProfile();
+    const cutoff = business.revision > 1 ? business.daily.cutoff : hostArchiveCollection ? '21:30' : '19:00';
+    if (!storage.readOnly) clockSettings.set('cutoff', cutoff);
+    return cutoff;
+  }
+  const journalTime = config.createWorkJournal && journalCutoff();
   const journal = config.createWorkJournal?.({ storage, accounts, feishuLogin, companyIdentity, officeConfig: config.office,
     readTargets: () => settings.get('feishuTargets'), feishuApp: officeApp, fetchImpl, modelKey: apiKey,
-    clock: { now, date: dateFor, at: dateFor.instant, timezone: profile.timezone, cutoff: () => readProfile().daily.cutoff },
+    clock: { now, date: dateFor, at: dateFor.instant, timezone: profile.timezone, cutoff: () => journalTime },
     canPublish: botEditable, logger });
   const platforms = offboardingPlatforms({ getApp: officeApp, readSyncConfig, fetchImpl, now, env: sourceEnv });
   if (config.resolveWeComCorpCredentials) {
@@ -1010,7 +1030,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(journal?.tasks ?? []),
     ...(!portraitAcceptance ? [['office-offboarding', 60000, stopped => botEditable() && offboarding.tick(stopped), '员工离职任务待重试']] : []),
     ...(config.workPulseBridge && !portraitAcceptance ? [['work-pulse-attachments', 60000, async stopped => {
-      if (reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
+      if (!pauseDaily && reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
     }, '工作详报补充字段待重试']] : []),
     ...(!portraitAcceptance ? [
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],

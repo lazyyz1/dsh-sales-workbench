@@ -1,3 +1,4 @@
+import { callViewApi } from './daily-views.mjs';
 // 用飞书应用接口读写多维表格，接口形状模仿飞书命令行的 base +field-list / +record-list / +record-upsert。
 // 人员日报表建在「客户跟进档案（工作台）」知识库里，是应用建的，应用直接有权限，不需要本机飞书登录。
 const typeNames = { 1: 'text', 2: 'number', 3: 'select', 5: 'datetime', 15: 'url' };
@@ -23,10 +24,11 @@ export function createAppBaseCaller({ app, base }) {
     const items = data?.items;
     if (!Array.isArray(items) || data.has_more || items.some(field => typeof field?.field_name !== 'string')) throw malformed();
     types.set(table, new Map(items.map(field => [field.field_name, field.type])));
-    return { fields: items.map(field => ({ name: field.field_name, type: typeNames[field.type] || String(field.type) })) };
+    return { fields: items.map(field => ({ id: field.field_id, name: field.field_name, type: typeNames[field.type] || String(field.type) })) };
   }
   return async function callFeishu(action, args = [], table) {
     const option = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
+    if (action.startsWith('+view-')) return callViewApi(action, args, base(), table, call);
     if (action === '+field-list') return fieldList(table);
     if (action === '+record-list') {
       const names = args.flatMap((value, index) => value === '--field-id' ? [args[index + 1]] : []);

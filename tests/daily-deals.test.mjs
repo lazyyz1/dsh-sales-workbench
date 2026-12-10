@@ -1,13 +1,11 @@
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { actorContext } from '../sales-inbox/core/authorization.mjs';
 import { updateNotificationSettings } from '../sales-inbox/core/notifications.mjs';
-import { createDailyGroupNotice } from '../sales-inbox/core/reports.mjs';
 import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createAppBaseCaller } from '../sales-inbox/feishu-app-base.mjs';
@@ -113,7 +111,7 @@ test('app adapter reads projected fields, writes datetime and rejects malformed 
 });
 
 test('cold recovery prepares schema before reading an unknown write and checks dates', async t => {
-  const remote = remoteTable({ 同步键: 'text', 日期: 'datetime', 销售: 'text' });
+  const remote = remoteTable();
   const { service, setup } = uploader(t, remote);
   remote.failNext();
   await assert.rejects(service.upload(oldOwner, day, () => blankReport), /结果待核对/);
@@ -128,11 +126,10 @@ test('cold recovery prepares schema before reading an unknown write and checks d
   assert.equal((await recoveredService.recover(oldOwner, day)).recordId, 'rec1');
 });
 
-test('bad extras prevent any table call and invalid dates cannot be verified as equal', async t => {
+test('retired pipeline extras are never read and invalid dates cannot be verified as equal', async t => {
   const remote = remoteTable();
   const { service, setup } = uploader(t, remote, { extrasFor() { throw new Error('fixture read failed'); } });
-  assert.throws(() => service.upload(oldOwner, day, () => blankReport), { status: 500 });
-  assert.equal(remote.requests.length, 0);
+  assert.equal(service.status(oldOwner, day, blankReport).receipt, null);
   const invalid = createDailyUpload({ ...setup, extrasFor: undefined, atDate: () => 'invalid-target-date' });
   await assert.rejects(invalid.upload(oldOwner, day, () => blankReport), /可以安全重试/);
   assert.equal(remote.records.size, 0);
@@ -149,7 +146,7 @@ test('bad extras prevent any table call and invalid dates cannot be verified as 
   await assert.rejects(cli.upload(oldOwner, day, () => blankReport), /未读回/);
 });
 
-test('confirmed deals are the sole daily source and a deal-only day writes and verifies exactly 16 fields', async t => {
+test('confirmed deals are the sole daily source and a deal-only day writes and verifies exactly 10 fields', async t => {
   const remote = remoteTable();
   const { service } = uploader(t, remote, { extrasFor: () => ({ pipeline: 2 }) });
   const legacy = { histories: [[{ eventId: 'old-sale', kind: 'sale', businessOwner: oldOwner.id, businessDate: day, status: 'confirmed' }],
@@ -158,17 +155,17 @@ test('confirmed deals are the sole daily source and a deal-only day writes and v
     readDailyConfig: () => ({ autoUpload: true }) });
   deals.add(oldOwner.id, lead, { ...dealInput, amount: '0.10', paid: '0.10' });
   deals.add(oldOwner.id, lead, { ...dealInput, amount: '0.20', paid: '0.20' });
-  const preview = await call(oldOwner.id, null, 'view=personnel-preview&date=' + day);
+  const preview = await call(oldOwner.id, null, 'view=personnel-preview&date=' + today);
   assert.equal(preview.status, 200);
   assert.deepEqual(deals.summary(oldOwner.id, day), { count: 2, amount: 0.30, paid: 0.30 });
   assert.deepEqual([preview.rows[0].sales, preview.rows[0].saleAmount, preview.rows[0].payments, preview.rows[0].paymentAmount],
     [2, 0.30, 2, 0.30]);
   assert.equal(preview.activity[0].hasBusiness, true);
-  await daily.tick();
+  await call(oldOwner.id, { action: 'daily-upload', date: today });
   const { fields } = remote.records.get('rec1');
-  assert.equal(Object.keys(fields).length, 16);
-  assert.deepEqual([fields.成交单数, fields.成交金额, fields.收款金额, fields.手上SA级客户], [2, 0.30, 0.30, 2]);
-  assert.equal(service.status(oldOwner, day, { metrics: preview.rows[0], activity: preview.activity[0] }).syncState, 'synced');
+  assert.equal(Object.keys(fields).length, 10);
+  assert.deepEqual([fields.成交单数, fields.成交金额, fields.收款金额, fields.手上SA级客户], [2, 0.30, 0.30, undefined]);
+  assert.equal(service.status(oldOwner, today, { metrics: preview.rows[0], activity: preview.activity[0] }).syncState, 'synced');
 });
 
 test('deal registration validates Gregorian dates and strict currency and retries one request exactly once', async () => {
@@ -266,70 +263,17 @@ test('group settings default off, preserve the configured group on old clients a
   assert.throws(() => updateNotificationSettings({}, { ...input, dailyChatId: 'wrong' }, at), { status: 400 });
 });
 
-test('group notice runs after readback, survives send failure, dedupes versions and skips withdrawal', async t => {
-  const storage = memoryStorage();
+test('manual upload, revision and withdrawal read back one table row without sending cards', async t => {
   const remote = remoteTable();
   const { service } = uploader(t, remote);
-  const sent = [], warnings = [];
-  let fail = true;
-  let chatId = 'oc_daily_fixture';
-  let clock = now();
-  const config = { storage, now: () => clock, readSyncConfig: () => ({ notify: { feishu: { dailyChatId: chatId } } }),
-    logger: { warn: (...args) => warnings.push(args) }, async sendFeishuGroupText(args) {
-      assert.match(remote.requests.at(-1).path, /\/records\/search\?/);
-      sent.push(args);
-      if (fail) throw new Error('mock send failure');
-    } };
-  const { call, deals, lead } = salesFixture({ storage, dailyUpload: service, notifyDaily: createDailyGroupNotice(config) });
-  const upload = (action = 'daily-upload') => call(oldOwner.id, { action, date: day });
-  deals.add(oldOwner.id, lead, dealInput);
+  const { call, deals, lead } = salesFixture({ dailyUpload: service, notifyDaily: () => assert.fail('manual group notice') });
+  const upload = (action = 'daily-upload') => call(oldOwner.id, { action, date: today });
   const first = await upload();
   assert.equal(first.status, 200);
-  assert.deepEqual(first.groupNotice, { ok: false, error: 'mock send failure' });
-  assert.equal(first.receipt.recordId, 'rec1');
-  assert.equal(warnings.length, 1);
-  fail = false;
-  const resumed = salesFixture({ storage, dailyUpload: service, notifyDaily: createDailyGroupNotice(config) });
-  await resumed.daily.tick();
-  assert.equal(sent.length, 1);
-  clock += 60000;
-  await resumed.daily.tick();
-  await resumed.daily.tick();
-  assert.equal(sent.length, 2);
-  const retried = await upload();
-  assert.deepEqual(retried.groupNotice, { ok: true });
-  assert.equal(retried.receipt.version, first.receipt.version);
-  assert.equal(sent[0].idempotencyKey, sent[1].idempotencyKey);
-  const key = createHash('sha256').update(chatId + '|' + oldOwner.id + '|' + day + '|' + first.receipt.version).digest('hex').slice(0, 32);
-  assert.equal(sent[1].idempotencyKey, 'daily-upload-' + key);
-  assert.equal(storage.doc('daily-group-notices').get(sent[1].idempotencyKey).version, first.receipt.version);
-  for (const text of [day, '甲', '新加好友', '跟进客户', '有效沟通', '约了时间', '完成诊断', '成交 1 单', '¥10.3', '¥1.5',
-    'https://fixture.test/base/daily?table=tblDaily']) assert.ok(sent[1].text.includes(text));
-  assert.doesNotMatch(sent[1].text, /已回复新客户|平均回复|超时没回/);
-  await Promise.all([upload(), createDailyGroupNotice(config)(oldOwner, day, first.receipt)]);
-  assert.equal(sent.length, 2);
   deals.add(oldOwner.id, lead, dealInput);
   const revision = await upload();
+  assert.equal(revision.receipt.recordId, first.receipt.recordId);
   assert.notEqual(revision.receipt.version, first.receipt.version);
-  assert.notEqual(sent[2].idempotencyKey, sent[1].idempotencyKey);
-  assert.equal((await upload('daily-withdraw')).groupNotice, undefined);
-  chatId = '';
-  assert.equal((await upload()).groupNotice, undefined);
-  assert.equal(sent.length, 3);
-});
-
-test('unconfirmed daily group delivery past the UUID window stays visible and is never posted again', async () => {
-  const storage = memoryStorage();
-  let at = now(), calls = 0;
-  const config = { storage, now: () => at, logger: {}, readSyncConfig: () => ({ notify: { feishu: { dailyChatId: 'oc_daily' } } }),
-    async sendFeishuGroupText() { calls++; throw Error('回执超时'); } };
-  const receipt = { version: 'v1', target: 'daily', confirmedFields: {} };
-  const notice = createDailyGroupNotice(config);
-  await notice(oldOwner, day, receipt);
-  assert.equal(notice.status(oldOwner.id, day, receipt.version), 'pending');
-  at += 60 * 60000;
-  await notice.retry(() => false, () => receipt);
-  assert.equal(notice.status(oldOwner.id, day, receipt.version), 'failed');
-  await notice(oldOwner, day, receipt);
-  assert.equal(calls, 1);
+  assert.equal((await upload('daily-withdraw')).receipt.confirmedFields.数据状态, '已撤回');
+  assert.equal(remote.records.size, 1);
 });

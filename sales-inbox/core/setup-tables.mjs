@@ -15,9 +15,9 @@ const responseFields = [
 const token = value => /^[A-Za-z0-9_-]{1,128}$/.test(value || '');
 const fieldsByName = fields => [...new Map(fields.map(field => [field.name, field])).values()];
 const fieldBody = ({ name, type, options }) => ({ field_name: name, type: typeCodes[type], ...(options && { property: { options } }) });
-const columns = Object.entries(dailyUploadFields).map(([name, type]) => ({ name, type }));
 
-export async function reconcileSetupTables({ api, config, targets, provision, signal }) {
+export async function reconcileSetupTables({ api, config, targets, provision, signal, dailyFields = {} }) {
+  const columns = Object.entries(dailyUploadFields).map(([name, type]) => ({ name: dailyFields[name] || name, type }));
   const request = async (path, payload) => {
     signal.throwIfAborted();
     const result = await api.authorized(path, payload === undefined ? {} : { method: 'POST', payload });

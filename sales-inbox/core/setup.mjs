@@ -31,7 +31,7 @@ const text = value => typeof value === 'string' ? value.trim() : '';
 const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group', 'test-notify'];
 
 export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, publicOrigin, readSyncState,
-  accounts, wecomLoginConfig, notifySettings, notificationApplication, targets, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
+  accounts, wecomLoginConfig, notifySettings, notificationApplication, readProfile, targets, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
   const active = new Set();
   const versionKey = randomBytes(32);
   const history = storage.doc('setup-checks');
@@ -337,7 +337,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         if (!signal.aborted && ip && ip !== worker.egressIp) config.setMany({ worker: { ...config.stored('worker'), egressIp: ip } });
       }
     } else if (id === 'tables') {
-      const problems = await reconcileSetupTables({ api: feishuApi(signal), config, targets, provision: action === 'provision-tables', signal });
+      const problems = await reconcileSetupTables({ api: feishuApi(signal), config, targets, dailyFields: readProfile?.().feishu.dailyFields, provision: action === 'provision-tables', signal });
       specsFor('tables').forEach(([key], i) => update(key, problems[i] ? 'warn' : 'ok',
         problems[i] || (key === 'writable' ? '应用具有多维表格编辑权限' : '字段齐全且类型正确')));
     } else if (id === 'notify') {

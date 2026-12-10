@@ -61,7 +61,7 @@ for (const count of [0, 1, 2, 3]) test('existing Sales daily with ' + count + ' 
     const columns = Object.entries(SALES_DAILY_ATTACH_FIELDS).slice(0, count);
     const { upload, records, writes } = tableFixture(dir, Object.fromEntries(columns));
     const base = await upload.upload(rep, date, report);
-    assert.equal(Object.keys(writes[0].fields).length, 16);
+    assert.equal(Object.keys(writes[0].fields).length, 10);
     const before = { ...records.get(base.recordId) };
     const result = await upload.attachExtensions(rep, date, fields);
     assert.equal(result.status, count ? 'attached' : 'skipped-no-columns');
@@ -82,7 +82,7 @@ test('queued fields drain after restart, skip wrong types, preserve omitted fiel
     assert.equal(writes.length, 0);
     const next = createDailyUpload(setup);
     const receipt = await next.upload(rep, date, report);
-    assert.deepEqual(writes.map(w => Object.keys(w.fields).length), [16, 2]);
+    assert.deepEqual(writes.map(w => Object.keys(w.fields).length), [10, 2]);
     assert.deepEqual(writes[1].fields, { 工作详报: values.工作详报, 核心产出摘要: values.核心产出摘要 });
     await next.attachExtensions(other, date, { headlineSummary: '补充结果' });
     assert.deepEqual(writes.at(-1).fields, { 核心产出摘要: '补充结果' });

@@ -342,7 +342,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         if (['daily-overdue', 'overdue'].includes(row.type)) {
           if (!managers(cfg).includes(row.recipient)) reason = '主管收件权限已变化';
         }
-        if (row.type === 'daily-review' && row.batch !== businessDate(time)) reason = '业务日已结束';
+        if (row.type === 'daily-review' && (!dailyReviewRows || row.batch !== businessDate(time))) reason = '业务日已结束';
         if (row.type === 'assigned') {
           const lead = getLead(row.lead);
           if (!eligibleAssignment(lead, cfg, time) || (row.owner_id && lead.owner.id !== row.owner_id)) reason = '客户或负责人已变化';

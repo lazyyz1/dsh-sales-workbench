@@ -216,7 +216,7 @@ test('daily APIs require trusted identity, reject retired views/actions and reta
     dailyUpload: { upload: async (employee, date, readReport) => {
       uploadCount++;
       assert.deepEqual(employee, person);
-      assert.equal(readReport().activity.phoneCustomers, 1);
+      assert.equal(readReport().metrics.phoneCalls, 0);
       return { date, recordId: 'recVerified' };
     } },
   });

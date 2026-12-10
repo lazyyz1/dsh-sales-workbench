@@ -27,7 +27,7 @@ const defaultRules = {
   contact_limit_breach: { severity: 'high', phrases: ['不要再联系', '别再联系', '不要打电话', '别打电话', '只发文字'] },
 };
 
-export function defaultBusinessProfile({ company, feishu, worker, dailyCutoff = '21:30' } = {}) {
+export function defaultBusinessProfile({ company, feishu, worker, dailyCutoff = '22:00' } = {}) {
   return {
     revision: 1, companyName: company?.companyName || company?.name || company?.tenantName || '鑫世界',
     departmentName: '私域销售部', timezone: businessTimezone,
@@ -82,7 +82,7 @@ const time = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/
 const token = value => string(value) && /^[\w-]*$/.test(value);
 const signalKeys = new Set([...Object.values(defaultSignals).flat(), 'interest', 'budget']);
 const dailyColumns = Object.keys(dailyUploadFields);
-const historicalDailyColumns = ['已回复新客户', '平均几分钟回复', '超时没回'];
+const historicalDailyColumns = ['跟进客户', '约了时间', '完成诊断', '今天该跟', '过期没跟', '手上SA级客户', '已回复新客户', '平均几分钟回复', '超时没回'];
 const mappedDailyColumns = [...dailyColumns, ...historicalDailyColumns];
 export function validateBusinessProfile(profile) {
   const { companyName, departmentName, timezone, products, knowledge, grading, quality, feishu, automation, daily } = profile ?? {};
@@ -120,7 +120,9 @@ export function validateBusinessProfile(profile) {
 
 export function createBusinessProfile({ settings, storage, defaults, opportunities = () => [] }) {
   let saved = settings.get('business_profile');
-  const read = () => saved?.revision > 1 ? saved : defaults();
+  // 2026-12-10 日报统一改为 22:00 切日；旧默认 21:30 的已保存配置随之迁移，其他自定义时间保留。
+  const migrated = profile => profile?.daily?.cutoff === '21:30' ? { ...profile, daily: { ...profile.daily, cutoff: '22:00' } } : profile;
+  const read = () => saved?.revision > 1 ? migrated(saved) : defaults();
   if (!storage.readOnly && !saved) {
     saved = defaults();
     settings.setMany({ business_profile: saved });

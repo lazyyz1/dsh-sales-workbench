@@ -1,3 +1,4 @@
+import { createDailyViews } from './daily-views.mjs';
 import { createVersionedUpload, uploadVersion } from './versioned-upload.mjs';
 import { attachWorkPulseFields } from './work-pulse-bridge/daily-attachments.mjs';
 export { attachWorkPulseFields };
@@ -5,23 +6,21 @@ export { attachWorkPulseFields };
 // 人员日报（飞书「客户跟进档案（工作台）」知识库里的「人员日报」表）：一人一天一行，只留看得懂、有数据来源的列。
 export const dailyUploadFields = {
   同步键: 'text', 日期: 'datetime', 销售: 'text',
-  新加好友: 'number', 跟进客户: 'number', 打电话: 'number',
-  有效沟通: 'number', 约了时间: 'number', 完成诊断: 'number',
+  新加好友: 'number', 有效沟通: 'number', 打电话: 'number',
   成交单数: 'number', 成交金额: 'number', 收款金额: 'number',
-  今天该跟: 'number', 过期没跟: 'number', 手上SA级客户: 'number',
   数据状态: 'text',
 };
 export class DailyUploadError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], extrasFor = () => ({}),
-  preflight, fieldMapping = {}, atDate, attachmentTenant = '' }) {
+export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [],
+  viewOptions, preflight, fieldMapping = {}, atDate, attachmentTenant = '' }) {
   const required = dailyUploadFields;
   const columns = Object.keys(required);
   const remoteName = name => fieldMapping[name] || name;
   const encode = fields => Object.fromEntries(Object.entries(fields).map(([key, value]) => [remoteName(key), value]));
-  const coreColumns = ['同步键', '日期', '销售'];
+  const coreColumns = columns;
   let activeColumns = columns;
   let schema;
   const keyFor = (id, date) => date + '|' + id;
@@ -79,16 +78,11 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   }
 
   function reportFields(person, date, { metrics, activity }, mode) {
-    let extras;
-    try { extras = extrasFor(person, date) || {}; }
-    catch (error) { throw new DailyUploadError(error.status === 502 ? 502 : 500, '读取日报补充数据失败，请稍后重试'); }
     return {
       同步键: keyFor(person.id, date), 销售: person.name, 日期: atDate ? atDate(date) : date + 'T00:00:00+08:00',
-      新加好友: metrics.wechatAdded ?? 0, 跟进客户: activity.followed ?? activity.followEvents ?? 0, 打电话: activity.phoneCustomers ?? 0,
-      有效沟通: metrics.communicationConfirmed ?? 0, 约了时间: metrics.appointmentConfirmed ?? 0, 完成诊断: metrics.diagnosisConfirmed ?? 0,
+      新加好友: metrics.wechatAdded ?? 0, 有效沟通: metrics.communicationConfirmed ?? 0, 打电话: metrics.phoneCalls ?? activity.phoneCalls ?? 0,
       成交单数: metrics.sales ?? 0, 成交金额: metrics.saleAmount ?? 0, 收款金额: metrics.paymentAmount ?? 0,
-      今天该跟: activity.due ?? 0, 过期没跟: activity.overdue ?? 0, 手上SA级客户: extras.pipeline ?? 0,
-      数据状态: mode === 'withdrawn' ? '已撤回' : metrics.aiRecognized ? 'AI 识别 ' + metrics.aiRecognized + ' 项，可修改' : '已确认',
+      数据状态: mode === 'withdrawn' ? '已撤回' : '已确认',
     };
   }
 
@@ -112,6 +106,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
     return { ...receipt, confirmedFields };
   }
   const base = {
+    url, ensureViews: viewOptions && createDailyViews({ ...viewOptions, callFeishu, table, fieldMapping }),
     upload(person, date, readReport, { beforeWrite, mode } = {}) {
       return transfer.upload(keyFor(person.id, date), reportFields(person, date, readReport(), mode), { date, beforeWrite, mode,
         beforeSubmit(receipt, remote, operation) {

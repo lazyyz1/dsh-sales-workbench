@@ -255,7 +255,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   const profile = defaultBusinessProfile();
   profile.automation.autoUploadDaily = true;
   const historicalDate = '2026-11-22';
-  let clock = Date.parse(historicalDate + 'T21:30:00+08:00');
+  let clock = Date.parse(historicalDate + 'T22:00:00+08:00');
   const customer = { ...lead, enteredAt: historicalDate + 'T09:00:00+08:00' };
   const documents = new Map();
   const writes = [];
@@ -268,7 +268,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
     readProfile: () => profile, allowLegacyUpload: false,
     reportUploadError: error => errors.push(error),
     readMessages: () => [], readRecordings: () => [], readDailyConfig: () => ({}),
-    deals: { all: () => late ? [{ id: 'deal-fixture', customerId: customer.id, ownerId: owner.id, date: historicalDate,
+    deals: { all: () => late ? [{ id: 'deal-fixture', customerId: customer.id, ownerId: owner.id, date: historicalDate, confirmedAt: historicalDate + 'T20:00:00+08:00',
       status: 'confirmed', amount: 200, paid: 100 }] : [] },
     dailyUpload: createDailyUpload({ file: join(folder, 'personnel-feishu-sync.json'), table: 'fixture',
       url: 'https://fixture.test/base', dateFor: businessDate, fieldMapping: mapping, async callFeishu(action, args) {
@@ -291,12 +291,11 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   assert.equal(writes.length, 1);
   assert.equal(writes[0].统计同步键, historicalDate + '|' + owner.id);
   assert.equal(service.reviewRows(now, historicalDate)[0].operationPending, true);
-  clock = now;
   service = create();
   profile.automation.autoUploadDaily = false;
   await service.tick();
   assert.equal(writes.length, 1);
-  assert.equal(service.reviewRows(now, historicalDate)[0].receipt.revision, 1);
+  assert.equal(service.reviewRows(now, historicalDate)[0].operationPending, true);
   late = true;
   profile.automation.autoUploadDaily = true;
   await service.tick();
@@ -307,7 +306,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   assert.equal((await write('daily-finalize')).status, 200);
   late = false;
   await service.tick();
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 2);
   assert.equal((await write('daily-withdraw')).status, 200);
   assert.equal(writes.at(-1).数据状态, '已撤回');
   assert.equal(service.reviewRows(now, historicalDate)[0].receipt.mode, 'withdrawn');

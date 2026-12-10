@@ -1,3 +1,4 @@
+import { makePersonnelPreview } from '../sales-inbox/personnel-preview.mjs';
 import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
@@ -128,7 +129,8 @@ function fixture(t, options = {}) {
   return { chatGrading, fallback, local, ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
     chat: (action, actor = owner.id, fields) => workspace(request({ action, leadId: lead.id, ...fields }), actor),
     daily: (action, fields = {}) => daily(request({ action, date, id: lead.id, ...fields }), owner.id),
-    dailyView: () => daily(request(null, '?view=personnel-preview&date=' + date), owner.id),
+    reviewProjection: () => makePersonnelPreview([current], [owner], { date, today: date, dateFor: businessDate,
+      readMessages, reviewRecords: communication.load(), appointmentRecords: appointment.load(), diagnosisRecords: diagnosis.load() }),
     advance(ms) { now += ms; }, update(fields) { current = { ...current, ...fields }; }, setModel(value) { requestedModel = value; },
     lead: () => current, folder };
 }
@@ -158,7 +160,7 @@ test('R4 shadows all four judgments and records inferred or explicit verdicts ag
   await env.ingest();
   env.advance(121000);
   await env.tick();
-  const result = await (await env.dailyView()).json();
+  const result = env.reviewProjection();
   const items = [['communication', result.reviews[0]], ['appointment', result.appointments[0]], ['diagnosis', result.diagnoses[0]]];
   for (const [kind, item] of items) {
     assert.equal(item.source, 'ai-shadow', kind);
@@ -180,7 +182,7 @@ test('R4 shadows all four judgments and records inferred or explicit verdicts ag
   }
   const grade = env.grade.inspect(env.lead()).suggestion;
   assert.equal((await env.daily('plan', { grade: grade.grade, adoptedAt: grade.at, cReason: grade.reason })).status, 200);
-  const after = await (await env.dailyView()).json();
+  const after = env.reviewProjection();
   assert.equal(after.reviews[0].source, 'manual');
   assert.equal(after.reviews[0].confirmation.decision, 'effective');
   assert.equal(after.reviews[0].confirmation.aiVerdict, 'adopt');
@@ -250,10 +252,10 @@ test('M5 internal adoption switch leaves valid suggestions visible and only enab
   const env = fixture(t, { readProfile: () => profile });
   await env.ingest();
   await env.analysis.analyze(env.lead());
-  assert.equal((await (await env.dailyView()).json()).reviews[0].source, 'ai-shadow');
+  assert.equal(env.reviewProjection().reviews[0].source, 'ai-shadow');
   profile.automation.autoAdoptInternal = true;
   await env.analysis.analyze(env.lead(), date, { force: true });
-  assert.equal((await (await env.dailyView()).json()).reviews[0].confirmation.by, 'system');
+  assert.equal(env.reviewProjection().reviews[0].confirmation.by, 'system');
   assert.equal(profile.automation.autoQualityAlert, false);
   assert.equal(profile.automation.autoUploadDaily, false);
 });
@@ -295,7 +297,7 @@ test('a valid insufficient communication result saves the portrait without count
   assert.equal(response.status, 200, await response.clone().text());
   const chat = await response.json();
   assert.equal(chat.active.portraitHistory[0].kind, 'portrait');
-  const day = await (await env.dailyView()).json();
+  const day = env.reviewProjection();
   assert.equal(day.reviews[0].suggestion.status, 'insufficient');
   assert.equal(day.reviews[0].confirmation, null);
 });
@@ -317,7 +319,7 @@ test('debounces three ingested batches and publishes every customer projection f
   for (const original of [gradeInstructions, communicationInstructions, appointmentInstructions, diagnosisInstructions, dossierInstructions]) {
     assert.ok(input.instructions.includes(original));
   }
-  const view = await (await env.dailyView()).json();
+  const view = env.reviewProjection();
   assert.deepEqual([view.reviews[0].suggestion.status, view.appointments[0].suggestion.status,
     view.diagnoses[0].suggestion.status], ['effective', 'ready', 'completed']);
   assert.equal(env.analysis.latest(lead).portrait.summary, '客户正在谈销售工作台实施');
@@ -558,7 +560,7 @@ test('a prior-day proposal can support the appointment but cannot prove communic
   const input = env.submissions[0];
   const proposal = input.messages.find(row => row.text.includes('24日'));
   assert.ok(input.days.find(day => day.date === date).appointmentContextRefs.includes(proposal.ref));
-  const { reviews, appointments } = await (await env.dailyView()).json();
+  const { reviews, appointments } = env.reviewProjection();
   assert.ok(reviews[0].suggestion.evidence.every(item => businessDate(item.at) === date));
   assert.equal(appointments[0].confirmation.scheduledAt, '2026-11-24T15:00');
   assert.ok(appointments[0].confirmation.evidence.some(item => item.ref === proposal.ref));
@@ -648,7 +650,7 @@ test('high verified decisions create system facts while changed proof revises sy
   const env = fixture(t);
   await env.ingest();
   await env.analysis.analyze(lead);
-  const preview = async () => (await env.dailyView()).json();
+  const preview = () => env.reviewProjection();
   const first = await preview();
   for (const item of [first.reviews[0], first.appointments[0], first.diagnoses[0]]) {
     assert.equal(item.sourceLabel, '系统判定');
@@ -681,7 +683,7 @@ test('an owner can overturn and revoke system decisions and analysis cannot rest
   const env = fixture(t);
   await env.ingest();
   await env.analysis.analyze(lead);
-  const preview = async () => (await env.dailyView()).json();
+  const preview = () => env.reviewProjection();
   const first = (await preview()).appointments[0].confirmation;
   const edit = await env.daily('appointment-confirm', { manual: true, decision: 'none', occurredAt: time('09:02'),
     reason: '原预约未最终达成', eventId: first.eventId });
@@ -699,18 +701,18 @@ test('an owner can overturn and revoke system decisions and analysis cannot rest
   assert.equal(env.submissions.length, 2);
 });
 
-test('日报直接计入 AI 正项，未达成的预约不计，人工修改覆盖 AI', async t => {
+test('事实核对投影保留 AI 正项，未达成的预约不计，人工修改覆盖 AI', async t => {
   const off = fixture(t, { autoAdopt: false });
   await off.ingest();
   await off.analysis.analyze(lead);
-  const pending = await (await off.dailyView()).json();
+  const pending = off.reviewProjection();
   assert.ok([pending.reviews[0], pending.appointments[0], pending.diagnoses[0]]
     .every(item => item.aiRecognized && item.sourceLabel === 'AI 识别' && !item.needsConfirmation && !item.confirmation));
   const counts = totals => [totals.communicationConfirmed, totals.appointmentConfirmed, totals.diagnosisConfirmed, totals.aiRecognized];
   assert.deepEqual(counts(pending.totals), [1, 1, 1, 3]);
   assert.deepEqual(counts(pending.rows[0]), counts(pending.totals));
   assert.equal((await off.daily('diagnosis-confirm', { decision: 'none', version: pending.diagnoses[0].version })).status, 200);
-  const corrected = await (await off.dailyView()).json();
+  const corrected = off.reviewProjection();
   assert.equal(corrected.diagnoses[0].sourceLabel, '人工确认');
   assert.deepEqual(counts(corrected.totals), [1, 1, 0, 2]);
   assert.equal(off.submissions.length, 1);
@@ -723,7 +725,7 @@ test('日报直接计入 AI 正项，未达成的预约不计，人工修改覆�
   } });
   await mixed.ingest();
   await mixed.analysis.analyze(lead);
-  const result = await (await mixed.dailyView()).json();
+  const result = mixed.reviewProjection();
   assert.equal(result.reviews[0].confirmation.decision, 'none');
   assert.equal(result.rows[0].communicationConfirmed, 0);
   assert.equal(result.appointments[0].suggestion.status, 'pending');
@@ -744,7 +746,7 @@ test('a system result that loses its supporting evidence becomes pending with an
   uncertain = true;
   await env.ingest([{ ...messages[3], text: '昨天诊断已完成，发现报价流程的问题是审批耗时。' }]);
   await env.analysis.analyze(lead);
-  const { diagnoses, rows } = await (await env.dailyView()).json();
+  const { diagnoses, rows } = env.reviewProjection();
   assert.equal(rows[0].diagnosisConfirmed, 0);
   assert.equal(diagnoses[0].confirmation, null);
   assert.equal(diagnoses[0].suggestion.status, 'unclear');
@@ -764,10 +766,10 @@ test('revoking the only manual source reopens the review window to clear its for
   const event = { id: 'manual-proof', type: 'follow', actor: owner.name, text: '客户在电话中确认需要实施工作台', at: time('09:00') };
   env.update({ events: [event] });
   await env.analysis.analyze(env.lead());
-  assert.equal((await (await env.dailyView()).json()).rows[0].communicationConfirmed, 1);
+  assert.equal(env.reviewProjection().rows[0].communicationConfirmed, 1);
   env.update({ events: [{ ...event, revokedAt: time('09:05') }] });
   await env.analysis.analyze(env.lead());
-  const { reviews, rows } = await (await env.dailyView()).json();
+  const { reviews, rows } = env.reviewProjection();
   assert.equal(rows[0].communicationConfirmed, 0);
   assert.equal(reviews[0].factHistory.at(-1).confirmed, false);
   assert.equal(env.submissions.length, 2);

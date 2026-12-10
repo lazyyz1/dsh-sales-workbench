@@ -1,3 +1,4 @@
+import { callViewApi } from '../daily-views.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -50,8 +51,8 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
       const { stdout } = await execute(process.execPath, [
         cli, ...args,
       ], { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024, encoding: 'utf8' });
-      const { ok, data } = JSON.parse(stdout);
-      if (!ok || !data) throw new Error('Invalid Feishu response');
+      const { ok, code, data } = JSON.parse(stdout);
+      if (!(ok || args[0] === 'api' && code === 0) || data == null) throw new Error('Invalid Feishu response');
       return data;
     } catch (error) {
       throw Object.assign(new RequestError(502, errorMessage), { definitelyNotSent: ['ENOENT', 'EACCES'].includes(error.code) });
@@ -66,14 +67,14 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     return feishuTransport.call(args, errorMessage);
   };
 
-  async function sendFeishuGroupText({ chatId, text, idempotencyKey }, application = feishuTransport.application) {
+  async function sendFeishuGroupText({ chatId, text, card, idempotencyKey }, application = feishuTransport.application) {
     const errorMessage = '飞书群消息发送结果未确认';
     const app = application();
     if (app) {
       const uuid = typeof idempotencyKey === 'string' && idempotencyKey && (/^[A-Za-z0-9_-]{1,50}$/.test(idempotencyKey) ? idempotencyKey :
         createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 48));
       const response = await app.authorized('/im/v1/messages?receive_id_type=chat_id', {
-        method: 'POST', payload: { receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text }), ...(uuid && { uuid }) },
+        method: 'POST', payload: { receive_id: chatId, msg_type: card ? 'interactive' : 'text', content: JSON.stringify(card || { text }), ...(uuid && { uuid }) },
       });
       const message = response?.data;
       if (typeof message?.message_id !== 'string' || !/^om_[A-Za-z0-9_-]+$/.test(message.message_id) ||
@@ -81,7 +82,7 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
       return message.message_id;
     }
     const result = await callFeishuCommand(['im', '+messages-send', '--chat-id', chatId, '--as', 'bot',
-      '--text', text, '--idempotency-key', idempotencyKey, '--format', 'json'], errorMessage);
+      ...(card ? ['--msg-type', 'interactive', '--content', JSON.stringify(card)] : ['--text', text]), '--idempotency-key', idempotencyKey, '--format', 'json'], errorMessage);
     const message = result.message ?? result.item ?? result;
     if (!/^om_[A-Za-z0-9_-]+$/.test(message.message_id || '') || message.chat_id && message.chat_id !== chatId) {
       throw new RequestError(502, errorMessage);
@@ -99,6 +100,17 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
       throw new RequestError(410, retiredMessage);
     }
     if (!destination || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。', { code: 'unconfigured' });
+    if (action.startsWith('+view-')) {
+      const app = feishuTransport.application();
+      return callViewApi(action, args, destination, table, async (path, options = {}) => {
+        if (app) return (await app.authorized(path, options)).data;
+        if (options.method) sandbox?.check('feishu', false, '维护日报视图', { path });
+        const [endpoint, query] = path.split('?');
+        return callFeishuCommand(['api', options.method || 'GET', '/open-apis' + endpoint, '--as', 'user',
+          ...(query ? ['--params', JSON.stringify(Object.fromEntries(new URLSearchParams(query)))] : []),
+          ...(options.payload ? ['--data', JSON.stringify(options.payload)] : [])], '飞书视图操作未确认');
+      });
+    }
     return callFeishuCli(['base', action, '--base-token', destination, '--table-id', table, '--as', 'user', ...args],
       '飞书操作未确认，请检查本机飞书登录和表格权限，再重试。');
   }

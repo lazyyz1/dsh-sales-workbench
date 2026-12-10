@@ -77,16 +77,13 @@ test('new friend notices keep the default group for salespeople without a line',
   assert.deepEqual(sent.map(row => row.chatId), [bGroup, defaultGroup]);
 });
 
-test('daily upload notice is posted to the salesperson line group', async () => {
+test('daily team card uses the shared daily group across business lines', async () => {
   const config = { notify: { feishu: { dailyChatId: defaultGroup, lineChatIds: { b: bGroup, c: cGroup } } } };
-  const { storage, service } = lines(config);
+  const { storage } = lines(config);
   const sent = [];
-  const notify = createDailyGroupNotice({ storage, readSyncConfig: () => config, routeChat: service.chatFor,
-    sendFeishuGroupText: async args => { sent.push(args); return 'om_ok'; }, logger: { warn() {} } });
-  const receipt = { mode: 'manual', version: 'v1', target: 'https://team.example.test/daily', confirmedFields: {} };
-  await notify({ id: 'sales-c', name: 'C 销售' }, '2026-11-30', receipt);
-  await notify({ id: 'sales-unset', name: '没分线' }, '2026-11-30', receipt);
-  assert.deepEqual(sent.map(row => row.chatId), [cGroup, defaultGroup]);
+  const notify = createDailyGroupNotice({ storage, readSyncConfig: () => config, sendCard: async args => sent.push(args) });
+  await notify('2026-11-30', { rows: [], totals: {}, window: { label: '测试窗口' } }, 'https://fixture.test/daily');
+  assert.deepEqual(sent.map(row => row.chatId), [defaultGroup]);
 });
 
 test('notification settings save line groups and remember when routing started', () => {

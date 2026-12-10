@@ -57,7 +57,8 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const target = fakeFeishu();
   const dailyUpload = createDailyUpload({ ...target, file: join(folder, 'personnel-feishu-sync.json'),
     dateFor: businessDate });
-  const now = () => Date.parse(time('16:00', following));
+  let clock = Date.parse(time('16:00'));
+  const now = () => clock;
   const deals = createCustomerDeals({ storage, now, dateFor: businessDate, ErrorType: DailyError });
   const daily = createSalesDaily({ loadLeads: () => [lead, another], includeLead: item => item !== another, readMessages,
     peopleFor: () => [former, current], transaction: storage.transaction, communicationReviews: reviews, funnelLedger: ledger, deals,
@@ -73,7 +74,8 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const preview = await ok(formerActor);
   assert.equal(preview.totals.wechatAdded, 1);
   assert.equal(preview.totals.newLeads, 0);
-  assert.deepEqual(preview.coverage.lead, { start: null, missing: true });
+  assert.equal(preview.metrics.some(m => m.id === 'newLeads'), false);
+  clock = Date.parse(time('16:00', following));
   await ok(boss, { action: 'funnel-coverage', kind: 'lead', start: following });
   assert.equal((await call(formerActor, { action: 'funnel-coverage', kind: 'sale', start: day })).status, 403);
   const leadInput = record('lead', { type: 'form', id: 'synthetic-form-1' }, { occurredAt: time('08:00') });
@@ -83,7 +85,9 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   assert.equal((await ok(formerActor, leadInput)).fact.revision, 1);
   assert.equal((await call(formerActor, record('lead', { type: 'wechat-add', id: 'bad-source' }, { occurredAt: time('09:00') }))).status, 400);
 
+  clock = Date.parse(time('16:00'));
   const confirmed = (await ok(formerActor, { action: 'deal-add', id, date: day, amount: '299.90', paid: '199.90' })).deal;
+  clock = Date.parse(time('16:00', following));
   lead.owner = current;
   lead.events.unshift({ type: 'handoff', at: time('13:15'), handoffAt: time('13:00'), fromOwner: former, toOwner: current });
   const raw = await call(formerActor, null, 'customer-dossier&id=' + id);
@@ -111,21 +115,21 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
     assert.deepEqual(reportRow, team.rows.find(row => row.id === former.id));
     assert.ok([...personal.activity, ...team.activity].every(row => !Object.hasOwn(row, 'firstResponse')));
     assert.equal(personal.reviews.length, 0);
-    assert.equal(team.reviews[0].confirmation.businessOwner, former.id);
-    assert.equal(personal.totals.communicationConfirmed, 1);
+    assert.deepEqual(team.reviews, []);
+    assert.equal(personal.totals.communicationConfirmed, 0);
     assert.equal((await ok(currentActor)).totals.communicationConfirmed, 0);
-    assert.equal(personal.leadCohort.added, 1);
+    assert.equal(personal.totals.wechatAdded, 1);
     const { receipt } = await ok(formerActor, { action: 'daily-upload', date: day });
     assert.deepEqual({ ...receipt.confirmedFields, 日期: businessDate(receipt.confirmedFields.日期) }, {
       同步键: day + '|' + former.id, 销售: former.name, 日期: day,
-      新加好友: reportRow.wechatAdded, 有效沟通: reportRow.communicationConfirmed, 约了时间: reportRow.appointmentConfirmed,
-      完成诊断: reportRow.diagnosisConfirmed, 成交单数: reportRow.sales, 成交金额: reportRow.saleAmount, 收款金额: reportRow.paymentAmount,
-      跟进客户: 1, 打电话: 0, 今天该跟: 0, 过期没跟: 0, 手上SA级客户: 0, 数据状态: '已确认',
+      新加好友: reportRow.wechatAdded, 有效沟通: reportRow.communicationConfirmed,
+      成交单数: reportRow.sales, 成交金额: reportRow.saleAmount, 收款金额: reportRow.paymentAmount,
+      打电话: 0, 数据状态: '已确认',
     });
     return { receipt, reportRow };
   }
   const first = await compare();
-  assert.deepEqual([first.reportRow.newLeads, first.reportRow.sales, first.reportRow.payments], [1, 1, 1]);
+  assert.deepEqual([first.reportRow.newLeads, first.reportRow.sales, first.reportRow.payments], [0, 1, 1]);
   assert.deepEqual([first.reportRow.saleAmount, first.reportRow.paymentAmount], [299.90, 199.90]);
   const lateContract = record('sale', { type: 'contract', id: 'synthetic-contract-revised' }, {
     ...purchase, eventId: sale.eventId, operation: 'revise', revision: 1, occurredAt: time('10:25'), reason: '迟到签署凭证校正成交时刻',
@@ -144,7 +148,7 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const refunded = (await ok(currentActor, refund)).fact;
   assert.deepEqual(refunded.changes.status, { from: 'confirmed', to: 'refunded' });
   assert.equal((await ok(currentActor, refund)).fact.revision, 2);
-  assert.equal((await ok(formerActor, null, 'personnel-preview&date=' + following)).totals.refunds, 1);
+  assert.equal((await ok(formerActor, null, 'personnel-preview&date=' + following)).totals.paymentAmount, 0);
   const revoked = (await ok(currentActor, record('sale', { type: 'contract', id: 'synthetic-cancellation' }, {
     ...purchase, eventId: sale.eventId, operation: 'revoke', revision: 2, reason: '合同撤销',
   }))).fact;

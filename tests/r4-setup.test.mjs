@@ -404,10 +404,13 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal(writes.length, 2);
   assert.equal((await jsonOf(app.team('customers', admin))).customerMaster.configured, true);
   tables.get('tbl0').fields.delete('首联时间');
-  tables.get('tbl1').fields.get('跟进客户').type = 1;
-  assert.match((await post('provision-tables')).checks[1].message, /字段类型需调整：跟进客户/);
+  const dailyFields = tables.get('tbl1').fields;
+  assert.equal(dailyFields.has('跟进客户'), false);
+  dailyFields.set('跟进客户', { field_name: '跟进客户', type: 1 });
+  dailyFields.get('有效沟通').type = 1;
+  assert.match((await post('provision-tables')).checks[1].message, /字段类型需调整：有效沟通/);
   assert.ok(writes.includes('首联时间'));
-  assert.equal(tables.get('tbl1').fields.get('跟进客户').type, 1);
+  assert.equal(dailyFields.get('跟进客户').type, 1);
   assert.deepEqual(await post('list-groups'), { groups: [] });
   assert.equal((await checked('notify')).checks[0].status, 'error');
   assert.equal((await post('create-group')).id, 'notify');

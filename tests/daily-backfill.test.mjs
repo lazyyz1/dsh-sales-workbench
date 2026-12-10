@@ -114,13 +114,13 @@ test('补传的预览与执行遵守当天截点，离职人员只补有业务�
   h.people[1].status = 'disabled';
   const dismissed = { id: 'P-dismissed', name: '已移出', status: 'dismissed' };
   h.people.push(dismissed);
-  for (const owner of h.people) h.leads.push({ id: '今天-' + owner.id, name: '客户', owner, enteredAt: '2026-12-03T09:00:00+08:00', events: [] });
+  for (const owner of h.people) h.leads.push({ id: '今天-' + owner.id, name: '客户', owner, wecom: true, enteredAt: '2026-12-03T09:00:00+08:00', events: [] });
   h.leads.push({ id: '旧业务', name: '客户', owner: dismissed, enteredAt: '2026-11-28T09:00:00+08:00', events: [] });
   const preview = async () => (await h.call('GET', '?view=backfill-preview&to=2026-12-03', undefined, boss)).json();
   const run = async () => (await h.call('POST', '', { action: 'daily-backfill', to: '2026-12-03', pacingMs: 0, notify: true }, boss)).json();
   assert.equal((await preview()).to, '2026-12-02');
   assert.deepEqual((await run()).processedDates, ['2026-11-28', '2026-11-30', '2026-12-01']);
-  assert.equal(h.getNotifyCalls(), 2);
+  assert.equal(h.getNotifyCalls(), 0);
   assert.deepEqual([...h.feishuRows.values()].map(row => row.同步键).sort(),
     ['2026-11-28|P-rep1', '2026-11-30|P-rep1', '2026-12-01|P-rep2']);
   const current = await (await h.call('GET', '?view=personnel-preview', undefined, boss)).json();
@@ -131,7 +131,7 @@ test('补传的预览与执行遵守当天截点，离职人员只补有业务�
   assert.equal((await run()).uploaded, 1);
   await h.daily.tick();
   assert.deepEqual([...h.feishuRows.values()].filter(row => row.同步键.startsWith('2026-12-03')).map(row => row.同步键), ['2026-12-03|P-rep1']);
-  assert.equal(h.getNotifyCalls(), 3);
+  assert.equal(h.getNotifyCalls(), 1);
 });
 
 test('历史补传命令可直接导入，无需配置或启动服务', async () => {
@@ -142,7 +142,7 @@ test('补传写入前复核当天截点，配置推迟后不写入已排定的�
   const at = Date.parse('2026-12-03T19:15:00+08:00');
   const profile = { timezone: 'Asia/Shanghai', revision: 1, daily: { cutoff: '19:00' }, automation: {} };
   const h = makeDailyHarness(t, { now: () => at, readProfile: () => profile }, () => { profile.daily.cutoff = '20:00'; });
-  h.leads.push({ id: '新增', name: '客户', owner: h.people[0], enteredAt: '2026-12-03T09:00:00+08:00' });
+  h.leads.push({ id: '新增', name: '客户', owner: h.people[0], wecom: true, enteredAt: '2026-12-03T09:00:00+08:00' });
   const res = await h.call('POST', '', { action: 'daily-backfill', from: '2026-12-03', to: '2026-12-03' },
     actorContext('P-boss', ['boss']));
   const result = await res.json();
@@ -204,8 +204,8 @@ test('admin daily backfill auto-detects earliest lead date, uploads day-by-day i
   const keys = [...h.feishuRows.values()].map(row => row.同步键).sort();
   assert.deepEqual(keys, ['2026-11-28|P-rep1', '2026-11-30|P-rep1', '2026-12-01|P-rep2']);
 
-  // Group notification was NOT spammed by backfill (only the 1 manual finalize notified)
-  assert.equal(h.getNotifyCalls(), 1);
+  // Manual finalization and backfill only update rows.
+  assert.equal(h.getNotifyCalls(), 0);
 
   // Re-running backfill is 100% idempotent (0 uploaded, 2 skippedSynced, 1 skippedLocked)
   const rerun = await (await h.call('POST', '', { action: 'daily-backfill', pacingMs: 0 }, boss)).json();

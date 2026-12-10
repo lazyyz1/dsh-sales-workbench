@@ -1,3 +1,5 @@
+import { dailyInputs, dailyWindow } from '../daily-metrics.mjs';
+import { createDailyChanges } from '../daily-changes.mjs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { validChatId } from '../feishu-notify.mjs';
@@ -12,7 +14,7 @@ import { createAppBaseCaller } from '../feishu-app-base.mjs';
 export function createReportServices({ gradeView, folder, originalCustomers, wecomReportTable, feishuConfig,
   feishuTransport, storage, dossierConfig, dossierQueue, dossiers, autoGradeEnabled, gradeSuggestions,
   callFeishu, getLead, readMessages, env = process.env, sandbox, unifiedAnalysis, intakeOverrides,
-  business, dateFor = businessDate, atDate, dailyExtras, dailyTarget, masterTarget, wecomTarget, targets, attachmentTenant }) {
+  business, dateFor = businessDate, atDate, former, logger, dailyTarget, masterTarget, wecomTarget, targets, attachmentTenant }) {
   const preflight = (destination, key, fields) => sandbox?.check('feishu', false, '写表格',
     { destination, key, fields });
   const masterTable = originalCustomers ? wecomReportTable : env.DSH_SALES_FEISHU_MASTER_TABLE || '';
@@ -83,7 +85,7 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     file: join(folder, 'personnel-feishu-sync.json'), table: dailyTarget.table, url: dailyTarget.url,
     callFeishu: explicit ? (action, args, table) => callFeishu(action, args, table, dailyTarget.base) : env.DSH_SALES_FEISHU_DAILY_BASE
       ? createAppBaseCaller({ app: () => feishuTransport.application(), base: () => dailyTarget.base }) : callFeishu,
-    dateFor, preflight, extrasFor: dailyExtras, attachmentTenant,
+    dateFor, preflight, viewOptions: { former, logger, registry: storage.doc?.('daily-views-' + dailyTarget.base + '-' + dailyTarget.table) }, attachmentTenant,
     fieldMapping: business?.feishu.dailyFields, atDate,
     aliasesFor: id => storage.readOnly ? [] : storage.read(db => db.prepare(
       'SELECT legacy_id FROM people_aliases WHERE person_id = ? ORDER BY legacy_id').all(id).map(row => row.legacy_id)),
@@ -91,118 +93,132 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
   return { masterConfigured, dailyConfigured, customerMaster, intakeMaster, dailyUpload, checkFeishu };
 }
 
-export function createDailyGroupNotice({ storage, dailyAllowed = () => true, readSyncConfig, sendFeishuGroupText, groupTarget = (_, fallback) => fallback,
-  routeChat = (_, fallback) => fallback, now = Date.now, logger = console }) {
-  const ledger = storage.doc('daily-group-notices');
-  const running = new Map();
-  const count = value => Number.isFinite(value) ? value : 0;
-  const versionKey = (id, date, version) => JSON.stringify([id, date, version]);
-  const groupFor = id => routeChat(id, groupTarget('daily', readSyncConfig().notify?.feishu?.dailyChatId));
+export function dailyGroupCard(date, { rows, totals, window }, target) {
+  const [, month, day] = date.split('-').map(Number);
+  const plain = content => ({ tag: 'plain_text', content });
+  const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  const columns = [['name', '销售'], ['communicationConfirmed', '有效沟通'], ['wechatAdded', '新加好友'],
+    ['phoneCalls', '打电话'], ['sales', '成交'], ['amount', '金额']];
+  const active = [], idle = [];
+  for (const row of [...rows].sort((a,b) => b.communicationConfirmed - a.communicationConfirmed || a.name.localeCompare(b.name, 'zh-CN'))) {
+    if ([row.wechatAdded, row.communicationConfirmed, row.phoneCalls, row.sales, row.saleAmount, row.paymentAmount].some(Boolean)) {
+      active.push(Object.fromEntries(columns.map(([key]) => [key, key === 'amount' ? money(row.saleAmount) : String(row[key])])));
+    } else idle.push(row.name);
+  }
+  return { config: { wide_screen_mode: true }, header: { template: 'blue', title: plain('销售日报 · ' + month + '月' + day + '日'),
+    subtitle: plain(window.label + ' · ' + rows.length + ' 人') },
+    elements: [
+      { tag: 'div', text: plain('团队合计\n新加好友 ' + totals.wechatAdded + ' · 有效沟通 ' + totals.communicationConfirmed +
+        ' · 打电话 ' + totals.phoneCalls + ' · 成交 ' + totals.sales + ' 单\n成交金额 ' + money(totals.saleAmount) + ' / 收款 ' + money(totals.paymentAmount)) },
+      ...(active.length ? [{ tag: 'table', page_size: 10, columns: columns.map(([name, display_name]) =>
+        ({ name, display_name, data_type: 'text', width: 'auto' })), rows: active }] : []),
+      ...(idle.length ? [{ tag: 'note', elements: [plain('今日无数据：' + idle.join('、'))] }] : []),
+      { tag: 'action', actions: [{ tag: 'button', type: 'primary', text: plain('打开人员日报表'), url: target }] },
+      { tag: 'note', elements: [plain('有效沟通按时段内上传并确认、有客户发言的截图去重计客户，电话按上传录音计，成交按登记时间计。')] },
+    ] };
+}
 
+export function createDailyGroupNotice({ storage, paused = () => false, readSyncConfig, sendCard, groupTarget = (_, fallback) => fallback,
+  now = Date.now, logger = console }) {
+  const ledger = storage.doc('daily-team-notices');
+  const pending = storage.doc('daily-team-notices-pending');
+  const running = new Map();
+  const group = () => groupTarget('daily', readSyncConfig().notify?.feishu?.dailyChatId);
   async function deliver(key, job) {
+    if (paused() || job.status !== 'pending' || job.retryAt > now()) return;
     if (running.has(key)) return running.get(key);
-    job = ledger.get(key) || job; // 扫描期间，手动上传可能已完成同一条播报。
-    if (job.status === 'superseded') return;
-    if (job.status === 'sent') return { ok: true };
-    if (job.status === 'failed' || job.retryAt > now()) return { ok: false, error: job.error || '群播报待补发' };
-    // 飞书消息 UUID 的去重窗口为一小时。结果不明确时保留五分钟余量。
-    if (groupFor(job.personId) !== job.chatId || job.uncertainSince != null && now() - job.uncertainSince >= 55 * 60000) {
-      const error = '播报群已变化或发送回执待核对，请核对群消息';
-      ledger.set(key, { ...job, status: 'failed', error });
-      return { ok: false, error };
+    if (group() !== job.chatId || job.uncertainSince != null && now() - job.uncertainSince >= 55 * 60000) {
+      storage.transaction(() => { ledger.set(key, { ...job, status: 'needs-review' }); pending.delete(key); });
+      logger.warn?.('[sales-inbox] 日报群或发送回执待人工核对', job.date);
+      return;
     }
     const work = Promise.resolve().then(async () => {
       const attempt = { ...job, attempts: job.attempts + 1, uncertainSince: job.uncertainSince ?? now() };
-      ledger.set(key, attempt); // 进程中断后沿用原消息 UUID。
+      ledger.set(key, attempt);
       try {
-        await sendFeishuGroupText({ chatId: job.chatId, text: job.text.split('\n').filter(line => !line.startsWith('已回复新客户 ')).join('\n'), idempotencyKey: job.idempotencyKey });
+        await sendCard({ chatId: job.chatId, card: job.card, idempotencyKey: key });
       } catch (error) {
-        const message = error?.message || '飞书群播报失败';
-        ledger.set(key, { ...attempt, error: message, retryAt: now() + Math.min(30, 2 ** Math.min(5, job.attempts)) * 60000,
-          uncertainSince: error?.definitelyNotSent ? job.uncertainSince : attempt.uncertainSince });
-        if (!job.attempts) logger.warn?.('[sales-inbox] 日报已上传，群播报待补发', job.personId, job.date, message);
-        return { ok: false, error: message };
+        ledger.set(key, { ...attempt, retryAt: now() + Math.min(30, 2 ** Math.min(job.attempts, 5)) * 60000,
+          uncertainSince: error.definitelyNotSent ? job.uncertainSince : attempt.uncertainSince });
+        logger.warn?.('[sales-inbox] 日报卡片待重试', job.date, error.message);
+        return;
       }
-      storage.transaction(() => {
-        ledger.set(job.idempotencyKey, { version: job.version });
-        ledger.set(key, { status: 'sent', version: job.version });
-      });
-      return { ok: true };
+      storage.transaction(() => { ledger.set(key, { status: 'sent', date: job.date }); pending.delete(key); });
     }).finally(() => running.delete(key));
     running.set(key, work);
-    return work;
+    await work;
   }
-
-  async function notify(person, date, receipt) {
-    if (receipt.mode === 'withdrawn' || !dailyAllowed(person.id, date)) return;
-    const chatId = groupFor(person.id);
-    if (!validChatId(chatId)) return;
-    const key = versionKey(person.id, date, receipt.version);
-    const existing = ledger.get(key);
-    if (existing) return deliver(key, existing);
-    const idempotencyKey = 'daily-upload-' + createHash('sha256')
-      .update([chatId, person.id, date, receipt.version].join('|')).digest('hex').slice(0, 32);
-    if (ledger.get(idempotencyKey)) {
-      ledger.set(key, { status: 'sent', version: receipt.version });
-      return { ok: true };
+  async function notify(date, preview, target) {
+    if (paused()) return;
+    const chatId = group();
+    if (!validChatId(chatId) || !target) {
+      logger.warn?.('[sales-inbox] 日报表已处理，请核对日报群和表格地址', date);
+      return false;
     }
-    const fields = receipt.confirmedFields;
-    const text = [
-      date + ' · ' + person.name + '的日报已上传',
-      '新加好友 ' + count(fields.新加好友) + ' 人，跟进客户 ' + count(fields.跟进客户) + ' 人。',
-      '有效沟通 ' + count(fields.有效沟通) + ' 人，约了时间 ' + count(fields.约了时间) + ' 人，完成诊断 ' + count(fields.完成诊断) + ' 人。',
-      '成交 ' + count(fields.成交单数) + ' 单，成交金额 ¥' + count(fields.成交金额) + '，已收 ¥' + count(fields.收款金额) + '。',
-      '飞书人员日报表 ' + receipt.target,
-    ].join('\n');
-    return deliver(key, { status: 'pending', attempts: 0, date, personId: person.id, target: receipt.target, version: receipt.version, chatId, idempotencyKey, text });
+    const key = createHash('sha256').update(JSON.stringify([date, chatId])).digest('hex').slice(0, 48);
+    const job = storage.transaction(() => {
+      const existing = ledger.get(key);
+      if (existing) return existing;
+      const next = { status: 'pending', date, chatId, attempts: 0, card: dailyGroupCard(date, preview, target) };
+      ledger.set(key, next);
+      pending.set(key, date);
+      return next;
+    });
+    await deliver(key, job);
+    return true;
   }
-  notify.retry = async (stopped, latestReceipt) => {
-    for (const [key, job] of ledger.entries()) {
-      if (stopped()) break;
-      if (job.status !== 'pending' || job.retryAt > now() || !dailyAllowed(job.personId, job.date)) continue;
-      const current = latestReceipt(job.personId, job.date);
-      if (current?.version !== job.version || current.mode === 'withdrawn' || current.target !== job.target) {
-        ledger.set(key, { status: 'superseded', version: job.version });
-        continue;
-      }
-      await deliver(key, job);
+  notify.retry = async (stopped, allowed = () => true) => {
+    if (paused() || stopped()) return;
+    for (const [key] of pending.entries()) {
+      if (stopped() || paused()) break;
+      const job = ledger.get(key);
+      if (job?.status !== 'pending') continue;
+      if (allowed(job.date)) await deliver(key, job);
+      else storage.transaction(() => { ledger.set(key, { ...job, status: 'table-only' }); pending.delete(key); });
     }
   };
-  notify.status = (id, date, version) => ledger.get(versionKey(id, date, version))?.status;
   return notify;
 }
 
-export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
+export function createDailyService({ paused, tenantForDaily, load, updateLead, storage, peopleFor, dailyPeople, includeDailyLead, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   dossierQueue, leadBusy, readSyncConfig, uploadConfigured, ai, logger = console, now = Date.now,
   portraitAcceptance = false, readProfile, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf, gradeView }) {
-  const logBook = storage.doc('daily-scheduler-log');
+  const runState = storage.doc('daily-team-runs');
+  if (!storage.readOnly && paused?.() && !runState.get('paused')) {
+    storage.transaction(() => { runState.set('paused', true); runState.delete('armed-day'); });
+  } else if (!storage.readOnly && !paused?.() && runState.get('paused')) {
+    const at = now(), today = dateFor(at);
+    const window = dailyWindow(today, readProfile?.());
+    const through = at >= window.end ? today : dateFor(window.start);
+    storage.transaction(() => { runState.set('table-only-through', through); runState.delete('paused'); });
+  }
   return createSalesDaily({
     gradeOf, gradeView,
     deals,
     now,
-    loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
-    readMessages: chatWorkspace.readMessages, readRecordings,
+    loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, dailyPeople, includeLead: includeDailyLead,
+    readRecordings,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
     funnelLedger: createFunnelLedger({ storage, dateFor, ErrorType: DailyError }),
     customerMaster, dailyUpload, dossiers, queueDossier: portraitAcceptance ? undefined : dossierQueue.queueDossier,
     leadBusy,
-    readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: dossierQueue.commitCustomerAnalysis,
+    readDailyConfig: () => readSyncConfig().daily,
     readProfile, dateFor, uploadTargetVersion,
     uploadConfigured, ai, notifyDaily, dailyAllowed,
-    corrections: storage.doc('daily-report-corrections'),
-    reportDailyInfo(today, id, date, reason) {
-      const key = JSON.stringify([date, reason]);
-      const fresh = storage.readOnly || storage.transaction(() => {
-        const day = logBook.get(id);
-        const keys = day?.date === today ? day.keys : [];
-        if (keys.includes(key)) return false;
-        logBook.set(id, { date: today, keys: [...keys, key] });
-        return true;
-      });
-      if (fresh) (logger.info || logger.log)?.call(logger, '[sales-inbox] 日报调度', id, date, reason);
-    },
+    paused, runState, changes: createDailyChanges(storage),
+    readInputs: (start, end) => storage.readOnly && !storage.sqlite ? {} :
+      storage.read(db => dailyInputs(db, tenantForDaily?.(), start, end)),
+    sourceTimes: () => storage.readOnly && !storage.sqlite ? [] : storage.read(db => {
+      const tenant = tenantForDaily?.() || '';
+      const times = [];
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get())
+        times.push(...db.prepare('SELECT DISTINCT committed_at AS at FROM confirmed_screenshot_batches WHERE tenant_id=?').all(tenant));
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='intake_event_facts'").get())
+        times.push(...db.prepare("SELECT DISTINCT occurred_at AS at FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')").all(tenant));
+      return times.map(row => row.at);
+    }),
     reportUploadError: (error, id, date) => logger.error('[sales-inbox] 日报自动上传待重试', id, date, error.code || error.message,
       ...(error.diagnostic ? [JSON.stringify(error.diagnostic)] : [])),
   });

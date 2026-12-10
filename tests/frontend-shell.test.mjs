@@ -264,10 +264,10 @@ test('人员管理按状态折叠人员，仅管理员可移出、恢复并选�
   }
 });
 
-test('日报显示计入的 AI 项并允许直接上传，未处理的候选不会锁住上传与锁定按钮', async () => {
+test('日报展示新指标并支持手动上传和锁定', async () => {
   const requests = [];
   const date = '2026-12-03';
-  const report = { today: date, rows: [], availableDates: [], metrics: [], pending: [],
+  const report = { today: date, rows: [], availableDates: [], activity: [], window: { label: '前日 22:00 至当日 22:00', timezone: 'Asia/Shanghai' }, metrics: [{ id: 'communicationConfirmed', label: '有效沟通' }], pending: [],
     totals: { wechatAdded: 0, communicationConfirmed: 2, communicationAiRecognized: 1 },
     reviews: [{ id: 'one', name: '客户甲', aiRecognized: true, canConfirm: true,
       suggestion: { status: 'effective', reason: '客户询问方案' } }],
@@ -279,33 +279,15 @@ test('日报显示计入的 AI 项并允许直接上传，未处理的候选不�
       return Response.json({ receipt: { created: true } });
     } });
   const page = component(DailyDashboard, { role: 'sales', timezone: 'Asia/Shanghai', canUploadDaily: true });
-  assert.match(text(page), /有效沟通2AI 识别 1 项，可修改/);
+  assert.match(text(page), /有效沟通/);
+  assert.match(text(page), /22:00/);
+  assert.doesNotMatch(text(page), /跟进客户|AI 识别|预约|完成诊断/);
   assert.doesNotMatch(text(page), /待你确认|确认完|项待确认/);
   const button = label => findAll(page, node => node.tag === 'button' && text(node) === label)[0];
   assert.equal(button('上传日报到飞书').props.disabled, false);
   assert.equal(button('锁定日报').props.disabled, false);
   button('上传日报到飞书').props.onClick();
   assert.deepEqual(requests, [{ action: 'daily-upload', date }]);
-});
-
-test('销售可从已修改筛选重新登记没有当前 AI 建议的已撤销记录', () => {
-  const date = '2026-12-03';
-  const revised = { id: 'one', name: '客户甲', source: 'manual', canConfirm: true, revokedByOwner: true,
-    factHistory: [{ eventId: 'history', revision: 2, confirmed: false, reason: '原说明' }] };
-  const report = { today: date, rows: [], availableDates: [], metrics: [], pending: [], totals: {},
-    reviews: [revised, { id: 'two', name: '客户乙', source: 'pending' }] };
-  const changes = [];
-  const { DailyDashboard } = loadTeamFactory(['DailyDashboard'], { onState: next => changes.push(next),
-    stateValues: [report, '', 0, date, false, null, null, false, '', 'manual'] });
-  const page = component(DailyDashboard, { role: 'sales', timezone: 'Asia/Shanghai' });
-  assert.equal(findAll(page, node => node.tag === 'button' && text(node) === '已修改')[0].props['aria-pressed'], true);
-  assert.match(text(page), /客户甲.*人工已撤销，未计入日报/);
-  assert.doesNotMatch(text(page), /客户乙/);
-  findAll(page, node => node.tag === 'button' && text(node) === '重新登记')[0].props.onClick();
-  const editor = changes.at(-1);
-  assert.equal(editor.item.id, revised.id);
-  assert.equal(editor.item.factHistory.at(-1).revision, 2);
-  assert.equal(editor.existing, true);
 });
 
 test('主管看板按在册人员展示首响和采集提醒，保留历史客户移交和新发现账号的权限提醒', () => {

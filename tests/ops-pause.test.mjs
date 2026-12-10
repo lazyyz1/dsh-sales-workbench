@@ -28,6 +28,6 @@ test('core wires the ops pause switches to model admission, daily writes, daily 
   assert.match(source, /pauseDaily = sourceEnv\.DSH_SALES_PAUSE_DAILY === '1'/);
   assert.match(source, /paused: \(\) => pauseAi/);
   assert.match(source, /function dailyAllowed\(person\) \{\s*if \(pauseDaily\) return false;/);
-  assert.match(source, /daily: pauseDaily \? \{ \.\.\.daily, reviewRows: \(\) => \[\], overdueRows: \(\) => \[\] \} : daily/);
+  assert.match(source, /createDailyService\(\{ paused: \(\) => pauseDaily/);
   assert.match(source, /'daily-upload', 60000, stopped => !pauseDaily && daily\.tick\(stopped\)/);
 });

@@ -49,7 +49,7 @@ export function notificationFields(notify = {}) {
 }
 
 export function createNotificationServices({ gradeOf, folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, peopleFor,
-  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now,
+  includeDailyLead, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now,
   sandbox, readRating, groupTarget = (_, fallback) => fallback, bot = () => undefined }) {
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
   const isBoss = person => accounts.rolesFor(person).some(role => ['boss', 'admin'].includes(role));
@@ -69,7 +69,6 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
     folder, fetchImpl, now, loadLeads: load, getLead, gradeOf, feishu, gatewayOrigin, sandbox,
     peopleFor, includeDailyLead, readRating, readConfig: notificationConfig,
     trustedIpChanges: () => readWeComSyncState().trustedIpChanges || [],
-    dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
       admins() {
         return accounts.members().filter(person => isBoss(person) && person.status === 'active' && !person.sales_removed &&

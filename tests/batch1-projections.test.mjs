@@ -136,7 +136,7 @@ test('bootstrap omits customer projections and date receipt returns the same met
   const preview = await (await f.request(teamPath + '/daily?view=personnel-preview&date=' + yesterday, sales)).json();
   const light = await (await f.request(teamPath + '/daily?view=receipt&date=' + yesterday, sales)).json();
   assert.deepEqual(light, { date: yesterday, receipt: preview.receipt });
-  assert.deepEqual(light.receipt, receipt);
+  assert.deepEqual(light.receipt, { ...receipt, confirmedFields: {} });
   assert.equal((await f.request(teamPath + '/daily?view=receipt&date=2026-11-28', sales)).status, 400);
 });
 

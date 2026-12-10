@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dailyInputs, dailyPreview, dailyWindow, screenshotCustomers } from '../sales-inbox/daily-metrics.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
+import { callViewApi, createDailyViews } from '../sales-inbox/daily-views.mjs';
+import { createDailyChanges } from '../sales-inbox/daily-changes.mjs';
+import { createFeishuServices } from '../sales-inbox/core/feishu.mjs';
+import { createDailyGroupNotice, createDailyService } from '../sales-inbox/core/reports.mjs';
+import { createSalesDaily, businessDate } from '../sales-inbox/sales-daily.mjs';
+import { ensureEvidenceSchema } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+
+const day = '2026-12-10';
+const window = dailyWindow(day);
+const people = ['甲','乙','丙','丁'].map((name, i) => ({ id: 'p' + i, name }));
+const instant = (date, time) => date + 'T' + time + ':00+08:00';
+const target = 'https://fixture.test/base?table=daily';
+const preview = (inputs = {}) => dailyPreview({ date: day, today: day, window, people, leads: [], screenshots: [], ...inputs });
+
+test('22:00 starts the next report for friends, recording uploads and deal registration', () => {
+  const times = ['21:59','22:00','22:01'].map(t => instant(day, t));
+  const leads = times.map((enteredAt, i) => ({ id: 'c' + i, wecom: true, enteredAt, owner: people[0] }));
+  const inputs = { leads, recordings: lead => [{ uploadedAt: lead.enteredAt, uploadedBy: people[0].id }],
+    deals: times.map(confirmedAt => ({ ownerId: people[0].id, date: day, confirmedAt, status: 'confirmed', amount: 3.1, paid: 2.1 })) };
+  for (const [date, expected] of [[day, 1], ['2026-12-11', 2]]) {
+    const { totals } = preview({ ...inputs, date, window: dailyWindow(date) });
+    assert.deepEqual([totals.wechatAdded, totals.phoneCalls, totals.sales, totals.saleAmount, totals.paymentAmount],
+      [expected, expected, expected, expected * 3.1, expected * 2.1]);
+  }
+  assert.equal(dailyWindow(day, { timezone: 'UTC' }).end, Date.parse(day + 'T22:00Z'));
+});
+
+test('confirmed screenshots count by confirm time, allow drafts spanning the cutoff, skip stale deduplicated messages, require customer speech', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  ensureEvidenceSchema(db);
+  function batch(id, customer, uploaded, confirmed, direction, { reference = id, revoked = null, tenant = 't' } = {}) {
+    if (reference === id) db.prepare(`INSERT INTO evidence_messages
+      (id,tenant_key,corp_id,customer_id,direction,content,source,batch_id,observed_at,occurred_at)
+      VALUES (?,?,'corp',?,?,'fixture','screenshot_vlm',?,?,?)`).run(id, tenant, customer, direction, id, new Date(uploaded).toISOString(), '2020-01-01');
+    db.prepare(`INSERT INTO pending_screenshot_batches
+      (batch_id,person_id,tenant_key,corp_id,customer_id,mismatch_reason,payload_json,media_refs_json,created_at,expires_at)
+      VALUES (?,'p0',?,'corp',?,'','{}','[]',?,?)`).run(id, tenant, customer, uploaded, confirmed+1);
+    db.prepare(`INSERT INTO confirmed_screenshot_batches
+      (batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at,owner_id,revoked_at)
+      VALUES (?,?,'corp',?,?,?,'p0',?)`).run(id, tenant, customer, JSON.stringify([reference]), confirmed, revoked);
+  }
+  const {start,end} = window;
+  batch('a','one',start,start,'incoming');
+  batch('b','one',end-2,end-1,'incoming',{ reference:'a' });
+  batch('c','two',start,start,'outgoing');
+  batch('d','three',start-1,start,'incoming');
+  db.prepare("UPDATE pending_screenshot_batches SET created_at=? WHERE batch_id='d'").run(start);
+  batch('e','four',end-1,end,'incoming');
+  batch('f','five',start,start,'incoming',{ revoked:end });
+  batch('g','six',start,start,'incoming',{ tenant:'other' });
+  batch('h','seven',start-7*3600000,start,'incoming');
+  const screenshots = screenshotCustomers(db, 't', start, end);
+  assert.deepEqual(screenshots.map(r => [r.customerId,r.ownerId]), [['one','p0'],['one','p0'],['three','p0']]);
+  assert.equal(preview({ screenshots, leads: [{ id:'one', owner:people[0] }] }).totals.communicationConfirmed, 1);
+});
+
+function ledger() {
+  const docs = new Map();
+  return { transaction: fn => fn(), doc(name) {
+    if (!docs.has(name)) docs.set(name, new Map());
+    return docs.get(name);
+  } };
+}
+
+test('one team card, ordered detail, grouped idle people, retry backoff and immutable date/group UUID', async () => {
+  const storage = ledger(), sent = [];
+  let at = window.end;
+  const cfg = { storage, now: () => at, logger: {}, readSyncConfig: () => ({ notify:{ feishu:{ dailyChatId:'oc_team' } } }),
+    sendCard: async args => { sent.push(args); if (sent.length === 1) throw Error('lost response'); } };
+  const data = preview({ leads: ['1','2','3'].map(id => ({id})), screenshots:
+    ['1','2','3'].map((customerId,i) => ({ customerId, ownerId:people[i === 0 ? 0 : 1].id })) });
+  await createDailyGroupNotice(cfg)(day, data, target);
+  const resumed = createDailyGroupNotice(cfg);
+  await resumed.retry(() => false);
+  assert.equal(sent.length, 1);
+  at += 60000;
+  await Promise.all([resumed.retry(() => false), resumed(day, preview(), target)]);
+  await resumed(day, preview(), target);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], sent[0]);
+  const card = sent[0].card;
+  assert.equal(card.header.template,'blue');
+  assert.equal(card.header.title.content,'销售日报 · 12月10日');
+  assert.match(card.header.subtitle.content,/22:00.*22:00.*4 人/);
+  assert.deepEqual(card.elements.find(el => el.tag === 'table').rows.map(r => r.name), ['乙','甲']);
+  assert.deepEqual(card.elements.flatMap(el => el.actions || []).map(a => [a.text.content,a.url]), [['打开人员日报表',target]]);
+  assert.match(JSON.stringify(card), /今日无数据：丙、丁/);
+  assert.doesNotMatch(JSON.stringify(card),/我的日报视图|跟进客户|手上SA级客户|工作详报/);
+  await createFeishuServices({ env: {} }).sendFeishuGroupText(sent[1], () => ({
+    async authorized(path, { method, payload }) {
+      assert.equal(path, '/im/v1/messages?receive_id_type=chat_id');
+      assert.equal(method, 'POST');
+      assert.equal(payload.msg_type, 'interactive');
+      assert.equal(payload.uuid, sent[0].idempotencyKey);
+      assert.deepEqual(JSON.parse(payload.content), card);
+      return { data: { message_id: 'om_fixture', chat_id: 'oc_team' } };
+    },
+  }));
+  assert.equal(storage.doc('daily-team-notices').get(sent[0].idempotencyKey).status,'sent');
+});
+
+test('uncertain card after Feishu UUID lifetime stays pending human reconciliation', async () => {
+  const storage = ledger();
+  let at=window.end, sends=0;
+  const cfg={storage, logger:{}, now:()=>at, readSyncConfig:()=>({notify:{feishu:{dailyChatId:'oc_team'}}}),
+    sendCard:async()=>{ sends++; throw Error('timeout'); }};
+  await createDailyGroupNotice(cfg)(day, preview(), target);
+  at+=3600000;
+  await createDailyGroupNotice(cfg).retry(()=>false);
+  assert.equal(sends,1);
+  assert.equal([...storage.doc('daily-team-notices').values()][0].status,'needs-review');
+});
+
+test('pause stops stats, manual writes, backfill, scheduled work and views', async () => {
+  const unexpected = () => assert.fail('paused service performed work');
+  const daily=createSalesDaily({paused:()=>true, loadLeads:unexpected, peopleFor:unexpected, readScreenshots:unexpected,
+    dailyUpload:{upload:unexpected,ensureViews:unexpected}, notifyDaily:unexpected });
+  await daily.tick();
+  assert.deepEqual(daily.aggregate([day]).people, []);
+  for (const action of [null,'daily-upload','daily-backfill']) {
+    const response=await daily(new Request('https://fixture.test/daily?view=personnel-preview', action ? {
+      method:'POST', headers:{'content-type':'application/json'},body:JSON.stringify({action,date:day}) }:{}),'manager');
+    assert.equal(response.status,503);
+  }
+});
+
+test('one scheduled run survives restart, late changes only update the affected table row', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'daily-run-')), storage=initializeWorkbench(dir);
+  t.after(()=>{storage.close();rmSync(dir,{recursive:true,force:true});});
+  const customer={id:'fixture',owner:people[0],wecom:true,enteredAt:instant(day,'10:00')};
+  storage.insertCustomer(customer);
+  let at=window.end-1, scans=0, sends=0;
+  const remote=new Map(), writes=[];
+  const upload={url:target,status(p,date,{metrics}) {
+    const prior=remote.get(p.id);
+    return {receipt:prior && {target},syncState:prior===JSON.stringify(metrics)?'synced':'updated'};
+  }, async upload(p,date,snapshot) {writes.push(p.id);remote.set(p.id,JSON.stringify(snapshot().metrics));return {target};}};
+  const create=()=>createSalesDaily({now:()=>at, loadLeads:()=>{scans++;return storage.listCustomers().map(r=>r.body);},
+    peopleFor:()=>people, dailyUpload:upload, readDailyConfig:()=>({autoUpload:true}), changes:createDailyChanges(storage),
+    runState:storage.doc('runs'), deals:{all:()=>storage.doc('customer-deals').entries().map(([,r])=>r)},
+    notifyDaily:()=>{sends++;}});
+  let service=create();
+  await service.tick();
+  assert.equal(scans,0);
+  at+=61000;
+  await Promise.all([service.tick(),service.tick()]);
+  assert.equal(writes.length,4);
+  const before=scans;
+  service=create();
+  await service.tick();
+  assert.equal(scans,before);
+  storage.doc('customer-deals').set('late',{ status:'confirmed', ownerId:people[0].id, amount:6,paid:4,confirmedAt:instant(day,'21:59') });
+  await service.tick();
+  await service.tick();
+  assert.deepEqual(writes,[...people.map(p=>p.id),people[0].id]);
+  assert.equal(sends,1);
+});
+
+test('individual grid filters use field IDs, date sorting persists and departure renames the original grid', async () => {
+  const views=new Map([['vewAll',{view_id:'vewAll',view_name:'全部日报',view_type:'grid'}]]);
+  const paths=[];
+  let sortConfig = [];
+  async function request(path,opts={}) {
+    paths.push([path,opts]);
+    if (path.includes('?')) return {items:[...views.values()]};
+    if (opts.method==='POST') {
+      const view={...opts.payload,view_id:'vewPerson'};
+      views.set(view.view_id,view); return {view};
+    }
+    if (path.endsWith('/sort')) {
+      if (opts.method === 'PUT') sortConfig = opts.payload.sort_config;
+      return { sort_config: sortConfig };
+    }
+    const view=views.get(path.split('/').at(-1));
+    if (opts.payload) Object.assign(view,opts.payload);
+    return {view};
+  }
+  const options={ table:'tblDaily', registry:new Map(), fieldMapping:{日期:'业务日'}, logger:{warn:assert.fail},
+    callFeishu:(action,args,table)=>action==='+field-list'?{fields:[{name:'销售',id:'fldSales'},{name:'业务日',id:'fldDate'},
+      {name:'跟进客户',id:'fldOld'}]}:callViewApi(action,args,'base',table,request) };
+  await createDailyViews(options)([people[0]]);
+  await createDailyViews(options)([people[0]]);
+  assert.equal(paths.filter(([,o])=>o.method==='POST').length,1);
+  assert.deepEqual(views.get('vewPerson').property,{filter_info:{conjunction:'and',conditions:[
+    {field_id:'fldSales',operator:'is',value:'["甲"]'}]},hidden_fields:['fldOld']});
+  const writes = paths.filter(([p,o])=>p.endsWith('/sort') && o.method === 'PUT');
+  assert.equal(writes.length, 1);
+  const [sort] = writes;
+  assert.deepEqual(sort,['/base/v3/bases/base/tables/tblDaily/views/vewPerson/sort',{method:'PUT',payload:{sort_config:[{field:'业务日',desc:true}]}}]);
+  await createDailyViews(options)([{...people[0],status:'disabled'}]);
+  assert.equal(views.get('vewPerson').view_name,'甲（已离职）');
+  assert.equal(views.get('vewAll').view_name,'全部日报');
+  assert.equal(views.size,2);
+});
+
+test('an update keeps old field values and writes just the ten current columns', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'daily-fields-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const names=Object.keys(dailyUploadFields);
+  const row={跟进客户:9,约了时间:4,同步键:day+'|p0'};
+  let written;
+  const upload=createDailyUpload({table:'tblDaily',url:target,file:join(dir,'personnel-feishu-sync.json'),dateFor:businessDate,
+    async callFeishu(action,args) {
+      if(action==='+field-list') return {fields:Object.entries({...dailyUploadFields,跟进客户:'number',约了时间:'number'}).map(([name,type])=>({name,type}))};
+      if(action==='+record-list') return {fields:names,data:[names.map(k=>row[k])],record_id_list:['rec1']};
+      assert.equal(action,'+record-upsert');
+      assert.ok(args.includes('rec1'));
+      written=JSON.parse(args.at(-1));Object.assign(row,written);return {record_id:'rec1'};
+    }});
+  await upload.upload(people[0],day,()=>({metrics:{phoneCalls:2},activity:{}}));
+  assert.deepEqual(Object.keys(written).sort(),['同步键','日期','销售','新加好友','有效沟通','打电话','成交单数','成交金额','收款金额','数据状态'].sort());
+  assert.deepEqual([row.跟进客户,row.约了时间,row.打电话],[9,4,2]);
+});
+
+test('catch up the last armed cutoff on a morning restart without broadcasting pause-period history', async () => {
+  const state = new Map(), sent = [];
+  let at = window.end - 1000;
+  const make = () => createSalesDaily({ now: () => at, runState: state, loadLeads: () => [], peopleFor: () => people,
+    readDailyConfig: () => ({ autoUpload: true }), dailyUpload: { url: target, upload: () => ({target}) },
+    notifyDaily: date => sent.push(date) });
+  await make().tick();
+  assert.deepEqual(sent, []);
+  at = Date.parse('2026-12-11T09:00:00+08:00');
+  await make().tick();
+  await make().tick();
+  assert.deepEqual(sent, [day]);
+  state.clear();
+  await make().tick();
+  assert.deepEqual(sent, [day]);
+});
+
+test('intake re-adds are deduplicated, metadata events are excluded, and multiple recordings count separately', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE intake_event_facts(tenant_key, customer_id, owner_id, state_changed, event_type, occurred_at);
+    CREATE TABLE phone_recordings(tenant, customer_id, body)`);
+  const at = instant(day,'12:00');
+  const insert = db.prepare("INSERT INTO intake_event_facts VALUES (?, 'c1','p0',?,?,?)");
+  for (const [tenant, changed, type] of [['t',1,'added'],['t',1,'re_added'],['t',0,'added'],['other',1,'added']])
+    insert.run(tenant, changed, type, at);
+  for (let i=0;i<2;i++) db.prepare("INSERT INTO phone_recordings VALUES ('t','c1',?)")
+    .run(JSON.stringify({ uploadedAt: at, uploadedBy: 'p0' }));
+  const inputs = dailyInputs(db, 't', window.start, window.end);
+  const {totals} = preview({ ...inputs, leads:[{id:'c1', wecom:true, owner:people[0], enteredAt:at}] });
+  assert.equal(totals.wechatAdded,1);
+  assert.equal(totals.phoneCalls,2);
+});
+
+test('view permission failure is logged after a verified row and does not prevent card delivery', async () => {
+  const warnings = [], posted = [];
+  const ensureViews = createDailyViews({ table:'tblDaily', callFeishu:async()=>{throw Error('denied');},
+    logger:{warn:(...args)=>warnings.push(args)} });
+  const daily = createSalesDaily({ now:()=>window.end, loadLeads:()=>[],peopleFor:()=>people,readDailyConfig:()=>({autoUpload:true}),
+    dailyUpload:{url:target, upload:()=>({target}),ensureViews},notifyDaily:date=>posted.push(date) });
+  await daily.tick();
+  assert.equal(warnings.length,1);
+  assert.deepEqual(posted,[day]);
+});
+
+test('lifting an observed pause after cutoff fills that day without replaying its card', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'daily-resume-'));
+  const storage = initializeWorkbench(dir);
+  t.after(() => { storage.close(); rmSync(dir, { recursive: true, force: true }); });
+  const rows = [], cards = [];
+  let at = window.end;
+  const make = paused => createDailyService({ storage, paused: () => paused, now: () => at,
+    readProfile: () => ({ timezone: 'Asia/Shanghai', daily: {cutoff:'22:00'}, automation:{autoUploadDaily:true} }),
+    load: () => [], peopleFor: () => people, readSyncConfig: () => ({}), dossierQueue:{},
+    dailyUpload:{url:target,upload:async (p,date)=>{rows.push([p.id,date]);return {target};}},
+    notifyDaily: async date => cards.push(date), dailyAllowed:()=>true, uploadConfigured:true });
+  await make(true).tick();
+  const service = make(false);
+  await service.tick();
+  assert.equal(rows.length, people.length);
+  assert.deepEqual(cards, []);
+  at += 86400000;
+  await service.tick();
+  assert.deepEqual(cards, ['2026-12-11']);
+});
+
+test('saved business profile with the old 21:30 cutoff reads as 22:00; other custom cutoffs stay', async () => {
+  const { createBusinessProfile, defaultBusinessProfile } = await import('../sales-inbox/business-profile.mjs');
+  for (const [stored, expected] of [['21:30', '22:00'], ['20:00', '20:00']]) {
+    const base = defaultBusinessProfile();
+    const saved = { ...base, revision: 3, daily: { ...base.daily, cutoff: stored } };
+    const settings = { get: () => saved, setMany() {} };
+    const profile = createBusinessProfile({ settings, storage: { readOnly: true }, defaults: defaultBusinessProfile });
+    assert.equal(profile.read().daily.cutoff, expected);
+  }
+  assert.equal(defaultBusinessProfile().daily.cutoff, '22:00');
+});
