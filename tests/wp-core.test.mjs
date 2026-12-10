@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign, createHmac, createHash } from 'node:crypto';
 import { createWorkPulseCore, startWorkPulseServer } from '../plugins/dsh-work-pulse/service/index.mjs';
+import { createScheduler } from '../plugins/dsh-work-pulse/service/scheduler.mjs';
 import { createWorkPulseRevoker } from '../sales-inbox/work-pulse-bridge/revoke.mjs';
 import { verifyGatewayIdentity, verifyOfficeOffboarding } from '../integrations/work-pulse/adapter.mjs';
 import { agentSignatureInput, MAX_JPEG_BYTES } from '../plugins/dsh-work-pulse/service/agent-api.mjs';
@@ -1207,4 +1208,84 @@ test('native Feishu adapter paginates fields, validates bindings before modifyin
   assert.equal((await api.upsertRow(row)).recordId, 'rec1');
   assert.equal(rows, 2);
   assert.equal(authCalls, 1);
+});
+
+test('nightly scheduler normalizes HTTP errors without code, backs off failed job, and completes healthy peers in same tick', async (t) => {
+  let bridgeCalls = 0;
+  const api = remote();
+  const s = await setup(t, {
+    feishuApi: api,
+    config: { profiles: [sales, editor], schedulerRetryMs: 300000 },
+    salesBridge: {
+      async attachDaily() {
+        bridgeCalls++;
+        throw Object.assign(new Error('upstream HTTP 503'), { status: 503 });
+      },
+    },
+  });
+  await s.core.archive.provision(tenant, sales.departmentId, {
+    wikiSpaceId: 'space',
+    wikiParentNode: 'sales',
+  });
+  await s.core.archive.provision(tenant, editor.departmentId, {
+    wikiSpaceId: 'space',
+    wikiParentNode: 'production',
+    bitableAppToken: 'base',
+  });
+  s.setTime(date + 'T13:30:00Z');
+  await s.core.scheduler.tick();
+  assert.equal(bridgeCalls, 1);
+  const salesJob = s.core.store.one(
+    "SELECT status, error FROM wp_jobs WHERE person_id=? AND job_kind='nightly_daily_publish'",
+    sales.personId,
+  );
+  assert.equal(salesJob.status, 'failed');
+  assert.equal(salesJob.error, 'NIGHTLY_PUBLISH_FAILED');
+  const editorJob = s.core.store.one(
+    "SELECT status, error FROM wp_jobs WHERE person_id=? AND job_kind='nightly_daily_publish'",
+    editor.personId,
+  );
+  assert.equal(editorJob.status, 'completed');
+  assert.equal(api.pubs.filter((p) => p.personId === editor.personId).length, 1);
+  s.setTime(date + 'T13:31:00Z');
+  await s.core.scheduler.tick();
+  assert.equal(bridgeCalls, 1);
+  s.setTime(date + 'T13:35:01Z');
+  await s.core.scheduler.tick();
+  assert.equal(bridgeCalls, 2);
+});
+
+test('scheduler.start logs stage and safe error code without leaking error message or PII when tick fails', async () => {
+  const warnings = [];
+  const logger = { warn: (...args) => warnings.push(args) };
+  const store = {
+    held: true,
+    one: () => null,
+    run: () => {},
+    transaction: (fn) => fn(),
+    all: (sql) => {
+      if (sql.includes('DISTINCT tenant_id')) return [];
+      if (sql.includes('FROM wp_profiles')) {
+        throw Object.assign(new Error('sensitive phone 13800138000 token=secret-xyz'), { code: 'SQLITE_BUSY' });
+      }
+      return [];
+    },
+  };
+  const sched = createScheduler({
+    store,
+    reports: {},
+    archive: {},
+    now: () => Date.parse(date + 'T13:30:00Z'),
+    config: { schedulerIntervalMs: 60000 },
+    logger,
+  });
+  sched.start();
+  await new Promise((r) => setTimeout(r, 20));
+  await sched.stop();
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][0], 'Work Pulse scheduler tick failed');
+  assert.deepEqual(warnings[0][1], { stage: 'schedule', error: 'SQLITE_BUSY' });
+  const serialized = JSON.stringify(warnings);
+  assert.ok(!serialized.includes('13800138000'));
+  assert.ok(!serialized.includes('secret-xyz'));
 });
