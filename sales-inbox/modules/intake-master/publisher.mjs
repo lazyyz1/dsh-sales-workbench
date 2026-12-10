@@ -37,7 +37,8 @@ function recordId(id) {
 }
 
 async function ensureTableColumns(feishu, base, table) {
-  const path = tablePath(base, table) + '/fields';
+  const basePath = tablePath(base, table);
+  const path = basePath + '/fields';
   const present = new Set();
   const cursors = new Set();
   let cursor = '';
@@ -51,6 +52,19 @@ async function ensureTableColumns(feishu, base, table) {
     if (data.has_more && (!cursor || cursors.has(cursor))) throw new Error('飞书字段分页不完整');
     cursors.add(cursor);
   } while (cursor);
+
+  const idSpec = columnSpecs.find(spec => spec.key === 'customerId');
+  const hasIdColumn = idSpec.aliases.some(name => present.has(name));
+  if (!hasIdColumn) {
+    const { data: probe } = await feishu(basePath + '/records/search?page_size=1', { method: 'POST', payload: {} });
+    const probeItems = probe?.items;
+    const isEmptyTable = Array.isArray(probeItems) && probeItems.length === 0 &&
+      probe?.has_more === false && (probe?.total === undefined || probe.total === 0);
+    if (!isEmptyTable) {
+      throw new Error('飞书非空表缺少客户编号列，拒绝自动新建空列以防重复建行');
+    }
+  }
+
   const cols = {};
   for (const spec of columnSpecs) {
     const matched = spec.aliases.find(name => present.has(name));
@@ -71,7 +85,11 @@ async function findRecord(feishu, path, customerId, idField = '客户编号') {
     field_names: [idField], filter: { conjunction: 'and', conditions: [{ field_name: idField, operator: 'is', value: [customerId] }] },
   } });
   const items = data?.items ?? (data?.total === 0 ? [] : null);
-  if (!Array.isArray(items) || data.has_more !== false || items.length > 1) throw new Error('飞书客户编号查询结果不唯一或不完整');
+  const totalInvalid = data?.total !== undefined && (!Number.isSafeInteger(data.total) || data.total < 0 ||
+    !Array.isArray(items) || data.total !== items.length || data.total > 1);
+  if (!Array.isArray(items) || data?.has_more !== false || items.length > 1 || totalInvalid) {
+    throw new Error('飞书客户编号查询结果不唯一或不完整');
+  }
   if (!items.length) return null;
   const value = items[0].fields?.[idField];
   if ((Array.isArray(value) ? value.map(v => v.text).join('') : value) !== customerId) throw new Error('飞书客户编号不匹配');

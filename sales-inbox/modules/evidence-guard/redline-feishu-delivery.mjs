@@ -10,7 +10,15 @@ const ACTION_META = Object.freeze({
   dismiss: { label: '误报驳回', type: 'default', statusLabel: '已驳回（误报）' },
 });
 
-const safeScalar = (value, max = 160) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+const redactDigits = value => String(value ?? '').replace(/(?<!\d)\d(?:[ -]?\d){10,18}(?!\d)/g, match => {
+  const digits = match.replace(/\D/g, '');
+  return digits.slice(0, 3) + '****' + digits.slice(-4);
+});
+const safeScalar = (value, max = 160) => typeof value === 'string'
+  ? redactDigits(value).replace(/[\r\n]+/g, ' ').trim().slice(0, max)
+  : '';
+// 不转义 '_'，兼容诸如 ou_manager 类的标识断言
+const safeMd = (value, max = 160) => safeScalar(value, max).replace(/([\\*~[\]()<>])/g, '\\$1');
 
 function idempotencyUuid(alertId, openId) {
   return createHash('sha256').update(JSON.stringify(['redline-alert', alertId, openId])).digest('hex').slice(0, 48);
@@ -25,30 +33,32 @@ function idempotencyUuid(alertId, openId) {
 export function buildRedlineCard(alert, { resolved = false } = {}) {
   const level = safeScalar(alert?.level, 16) || 'P0';
   const reason = safeScalar(alert?.reason, 120) || '触发合规红线';
-  const quoteRedacted = safeScalar(alert?.quoteRedacted, 200) || '（已脱敏）';
-  const ownerLabel = safeScalar(alert?.ownerName || alert?.ownerId, 60) || '未分配';
-  const customerLabel = safeScalar(alert?.customerName || alert?.customerId, 80) || '未知客户';
-  const createdAt = safeScalar(alert?.createdAt, 40);
+  const reasonMd = safeMd(alert?.reason, 120) || '触发合规红线';
+  const levelMd = safeMd(alert?.level, 16) || 'P0';
+  const quoteRedactedMd = safeMd(alert?.quoteRedacted, 200) || '（已脱敏）';
+  const ownerLabelMd = safeMd(alert?.ownerName || alert?.ownerId, 60) || '未分配';
+  const customerLabelMd = safeMd(alert?.customerName || alert?.customerId, 80) || '未知客户';
+  const createdAtMd = safeMd(alert?.createdAt, 40);
   const resolvedMeta = ACTION_META[alert?.resolvedAction];
   const isDone = Boolean(resolved || (alert?.status && alert.status !== 'open'));
 
   const lines = [
-    `**风险级别**：${level} · ${reason}`,
-    `**责任销售**：${ownerLabel}`,
-    `**涉及客户**：${customerLabel}`,
-    `**脱敏摘录**：${quoteRedacted}`,
+    `**风险级别**：${levelMd} · ${reasonMd}`,
+    `**责任销售**：${ownerLabelMd}`,
+    `**涉及客户**：${customerLabelMd}`,
+    `**脱敏摘录**：${quoteRedactedMd}`,
   ];
-  if (createdAt) lines.push(`**触发时间**：${createdAt}`);
+  if (createdAtMd) lines.push(`**触发时间**：${createdAtMd}`);
 
   const elements = [{ tag: 'markdown', content: lines.join('\n') }];
 
   if (isDone) {
     const statusText = resolvedMeta?.statusLabel || '已处置';
-    const resolver = safeScalar(alert?.resolvedByName || alert?.resolvedBy, 60);
-    const resolvedAt = safeScalar(alert?.resolvedAt, 40);
+    const resolverMd = safeMd(alert?.resolvedByName || alert?.resolvedBy, 60);
+    const resolvedAtMd = safeMd(alert?.resolvedAt, 40);
     const summaryParts = [`**处置结果**：${statusText}`];
-    if (resolver) summaryParts.push(`**处置人**：${resolver}`);
-    if (resolvedAt) summaryParts.push(`**处置时间**：${resolvedAt}`);
+    if (resolverMd) summaryParts.push(`**处置人**：${resolverMd}`);
+    if (resolvedAtMd) summaryParts.push(`**处置时间**：${resolvedAtMd}`);
     elements.push({ tag: 'markdown', content: summaryParts.join(' · ') });
   } else {
     const columns = REDLINE_ACTIONS.map(decision => {
