@@ -1,6 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { iso, localTime, shiftDate } from './db.mjs';
 
+function safeTickErrorMeta(err, stage) {
+  const code =
+    typeof err?.code === 'string' && err.code.trim()
+      ? err.code.trim().slice(0, 64)
+      : typeof err?.status === 'number'
+        ? `HTTP_${err.status}`
+        : err?.name && typeof err.name === 'string'
+          ? err.name.slice(0, 64)
+          : 'UNKNOWN_ERROR';
+  return {
+    stage: stage || 'unknown',
+    error: code,
+    ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+  };
+}
+
 export function createScheduler({
   store,
   reports,
@@ -15,7 +31,8 @@ export function createScheduler({
   const { one, all, run, transaction } = store;
   let timer,
     flight,
-    stopping = false;
+    stopping = false,
+    tickStage = 'init';
   function enqueue(person, date, dirty) {
     const { tenant_id: t, person_id: p } = person,
       at = iso(now());
@@ -51,7 +68,7 @@ export function createScheduler({
       transaction(() => {
         for (let i = 0; day <= due && i < 366; i++, day = shiftDate(day, 1)) {
           enqueue(person, day, false);
-          run('INSERT INTO wp_schema_meta VALUES(?,?) ON CONFLICT DO UPDATE SET value=excluded.value', key, day);
+          run('INSERT INTO wp_schema_meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, day);
         }
         for (const dirty of all(
           'SELECT business_date FROM wp_dirty_days WHERE tenant_id=? AND person_id=? AND business_date<=?',
@@ -117,17 +134,22 @@ export function createScheduler({
       const published = await archive.publish(t, p, id);
       finish({ ...published, generation: dirty });
     } catch (e) {
-      const review = e.status === 409 && !['PUBLICATION_IN_PROGRESS', 'REPORT_VERSION_CONFLICT'].includes(e.code);
+      const review = e?.status === 409 && !['PUBLICATION_IN_PROGRESS', 'REPORT_VERSION_CONFLICT'].includes(e?.code);
+      const errorCode =
+        typeof e?.status === 'number' && typeof e?.code === 'string' && e.code.trim()
+          ? e.code.trim().slice(0, 64)
+          : 'NIGHTLY_PUBLISH_FAILED';
       run(
         'UPDATE wp_jobs SET status=?,error=?,updated_at=? WHERE job_id=?',
         review ? 'needs_review' : 'failed',
-        typeof e.status === 'number' ? e.code : 'NIGHTLY_PUBLISH_FAILED',
+        errorCode,
         iso(now()),
         j.job_id,
       );
     }
   }
   async function work() {
+    tickStage = 'bridge-sync';
     for (const { tenant_id } of all("SELECT DISTINCT tenant_id FROM wp_profiles WHERE status='active'")) {
       for (const [source, bridge] of [
         ['sales', salesBridge],
@@ -143,12 +165,14 @@ export function createScheduler({
         }
       }
     }
+    tickStage = 'schedule';
     schedule();
+    tickStage = 'jobs';
     const retry = iso(now() - (config.schedulerRetryMs ?? 300000));
     for (const j of all(
       `SELECT j.* FROM wp_jobs j JOIN wp_profiles p USING(tenant_id,person_id) WHERE p.status='active'
       AND job_kind='nightly_daily_publish' AND (j.status IN ('queued','running') OR (j.status='failed' AND j.updated_at<=?))
-      ORDER BY business_date,created_at LIMIT 200`,
+      ORDER BY j.business_date,j.created_at LIMIT 200`,
       retry,
     )) {
       if (stopping || !store.held) break;
@@ -167,7 +191,8 @@ export function createScheduler({
   }
   function start() {
     if (timer || stopping || !store.held) return;
-    const go = () => tick().catch(() => logger?.warn?.('Work Pulse scheduler tick failed'));
+    const go = () =>
+      tick().catch((err) => logger?.warn?.('Work Pulse scheduler tick failed', safeTickErrorMeta(err, tickStage)));
     go();
     timer = setInterval(go, config.schedulerIntervalMs ?? 60000);
     timer.unref();
