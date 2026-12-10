@@ -71,6 +71,7 @@
 1. **飞书总表 18:30 全量刷新性能债（B 线后续优化，日报重构同理）**：目前每次全量同步约耗时 46 秒并阻塞主线程，暂已改为失败后 30 分钟重试，后续需改为异步/增量刷新。
 2. **清理首响残留兜底死代码**：`sales-inbox/core/index.mjs` 内的 `retiredConfirmation`、`sales-inbox/store/notification-mutes.mjs` 与 `sales-inbox/profile.mjs` 中的「响应考核已下线」临时兜底（不影响运行，后续顺手删净）。
 3. **销售 SOP 规则落地**：现行规则见 [sales-sop-rules.md](sales-sop-rules.md)。**2026-12-10 业务决定：SABC 方案继续优化、第 5 批评级将重新构建；第 6 批（跟进节奏等）暂缓执行**；当前优先优化日报。线上仍运行第 5 批 v2 评级直至新方案上线。
+4. **日报重构**（已定稿，待开发）：方案见 [sales-daily-rebuild.md](sales-daily-rebuild.md)。每晚 22:00 一张卡片播报全员，只展示新加好友、有效沟通（截图客户数）、打电话、成交、收款；飞书表每个销售一个视图。上线前 `DSH_SALES_PAUSE_DAILY=1` 保持暂停。
 4. **主管权限边界拍板**：确认是否恢复“按团队限定范围的销售主管”角色（当前该角色被禁用，主管默认可看全公司客户）。
 5. **分支纪律**：每次部署上线后把 `integration/sales-rebuild` 同步到 `main`；已合入的功能分支及时删除。
 
