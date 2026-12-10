@@ -187,12 +187,12 @@ test('individual grid filters use field IDs, date sorting persists and departure
   }
   const options={ table:'tblDaily', registry:new Map(), fieldMapping:{日期:'业务日'}, logger:{warn:assert.fail},
     callFeishu:(action,args,table)=>action==='+field-list'?{fields:[{name:'销售',id:'fldSales'},{name:'业务日',id:'fldDate'},
-      {name:'跟进客户',id:'fldOld'}]}:callViewApi(action,args,'base',table,request) };
+      {name:'跟进客户',id:'fldOld'},{name:'超时没回',id:'fldFr'}]}:callViewApi(action,args,'base',table,request) };
   await createDailyViews(options)([people[0]]);
   await createDailyViews(options)([people[0]]);
   assert.equal(paths.filter(([,o])=>o.method==='POST').length,1);
   assert.deepEqual(views.get('vewPerson').property,{filter_info:{conjunction:'and',conditions:[
-    {field_id:'fldSales',operator:'is',value:'["甲"]'}]},hidden_fields:['fldOld']});
+    {field_id:'fldSales',operator:'is',value:'["甲"]'}]},hidden_fields:['fldOld','fldFr']});
   const writes = paths.filter(([p,o])=>p.endsWith('/sort') && o.method === 'PUT');
   assert.equal(writes.length, 1);
   const [sort] = writes;

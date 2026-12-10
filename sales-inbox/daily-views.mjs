@@ -1,5 +1,6 @@
 const shared = new Set(['全部日报', '今天', '按销售']);
-const retired = ['跟进客户', '约了时间', '完成诊断', '今天该跟', '过期没跟', '手上SA级客户'];
+// 不再统计的旧列：保留数据，只在视图里隐藏（含首响下线留下的 3 列）。
+export const retired = ['跟进客户', '约了时间', '完成诊断', '今天该跟', '过期没跟', '手上SA级客户', '已回复新客户', '平均几分钟回复', '超时没回'];
 
 // Both Feishu transports use the same v1 view shape. Persisted sorting uses Base v3.
 export async function callViewApi(action, args, base, table, request) {
