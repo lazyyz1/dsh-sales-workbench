@@ -11,7 +11,7 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
   handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
   'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
   'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
-  'identity-claim': '客户身份认领', memo: '客户备注',
+  'identity-claim': '客户身份认领', memo: '客户备注', touch: '触达记录',
 };
 
 const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
@@ -497,10 +497,11 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       pick.disabled = true;
       syncPickLabel(true);
       try {
-        await request('/customers/' + encodeURIComponent(id) + '/recordings?' + new URLSearchParams({ extension }), {
+        const uploaded = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + new URLSearchParams({ extension }), {
           method: 'POST', body: file, signal, timeoutMs: 120000,
         });
         if (signal.aborted) return;
+        model.syncVersion?.(uploaded?.version);
         toast('录音已上传，正在转写中…');
         evidence.reset();
         void loadEvidence();
@@ -722,9 +723,11 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
           customerId: id,
           customerName: customer.name,
           signal,
-          onSaved() {
+          onSaved(result) {
+            model.syncVersion?.(result?.customerVersion);
             evidence.reset();
             void loadEvidence();
+            void model.load().then(() => { if (!signal.aborted) draw(); }).catch(() => undefined);
           },
         }));
       } else if (!wecom) {

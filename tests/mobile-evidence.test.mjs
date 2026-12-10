@@ -67,8 +67,9 @@ test('加载失败不改变已有记录，可重试；并发调用只发一次�
   assert.deepEqual(list.state.messages.map(row => row.id), [1]);
 });
 
-test('详情页挂了聊天记录面板，展开时才请求', () => {
+test('详情页采用 4-Tab 一客一档结构，聊天记录与录音均在切到对应分页时才懒加载', () => {
   const page = readFileSync(new URL('../mobile-client/src/pages/customer.js', import.meta.url), 'utf8');
-  assert.match(page, /const panel = evidencePanel\(\);\s*state\.append\(screenshotImport\(/);
-  assert.match(page, /addEventListener\('toggle'[\s\S]*?if \(panel\.open && !evidence\.state\.loaded/);
+  assert.match(page, /let activeTab = restoreTab \|\| 'overview';/);
+  assert.match(page, /onChange\(nextTab\)\s*\{[\s\S]*?if \(\(nextTab === 'evidence' \|\| nextTab === 'recordings'\) && !evidence\.state\.loaded && !evidence\.state\.loading\)[\s\S]*?void loadEvidence\(\);/);
+  assert.match(page, /else if \(activeTab === 'evidence'\)[\s\S]*?screenshotImport\(/);
 });

@@ -167,6 +167,10 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       askHead.append(detailLink);
     }
     form.append(askHead);
+    const isRestricted = Boolean(customer.contactRestricted);
+    if (isRestricted) {
+      form.append(element('p', '客户已设勿扰，军师不再给主动跟进建议（仍可粘贴聊天后点击「顺便记跟进」留档）。', 'coverage warn'));
+    }
     const pasted = element('textarea');
     Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
     const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
@@ -279,7 +283,11 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
               { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
         }
         if (!result || signal.aborted) return;
-        batches.push({ batchId: result.batchId, count: result.insertedCount + result.dedupedCount });
+        if (Number.isSafeInteger(result.customerVersion) && detail) {
+          detail = { ...detail, version: result.customerVersion };
+        }
+        const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
+        batches.push({ batchId: result.batchId, count: (result.insertedCount || 0) + dedup });
         drawBatches();
         toast('截图已识别，可以问军师了');
       } catch (error) {
@@ -315,6 +323,10 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     submit.type = 'submit';
     submit.classList.add('primary');
     submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
+    if (isRestricted) {
+      submit.dataset.locked = 'true';
+      submit.disabled = true;
+    }
 
     const quickSave = actionButton('', async () => {
       const text = pasted.value.trim();

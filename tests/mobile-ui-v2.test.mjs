@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { buildClient } from '../scripts/build-client.mjs';
-import { addBusinessDays, extractTagGroups, filterParams, lastUploadHint, readFilters } from '../mobile-client/src/customer-logic.js';
+import { addBusinessDays, bucketReasons, extractTagGroups, filterParams, gradeMarks, lastUploadHint, readFilters } from '../mobile-client/src/customer-logic.js';
 import { errorMessages } from '../mobile-client/src/errors.js';
 import { parseRoute } from '../mobile-client/src/router.js';
 import { savedText } from '../mobile-client/src/screenshot-logic.js';
@@ -75,6 +75,11 @@ test('截图保存提示兼容 dedupSkippedCount 与 dedupedCount，错误表含
   assert.match(errorMessages.MEDIA_EXPIRED, /留存期/);
   assert.equal(parseRoute('/sales/m/boss'), 'boss');
   assert.equal(parseRoute('/sales/m/boss?range=week'), 'boss');
+  assert.equal(bucketReasons.returning, '回流待联系');
+  assert.equal(bucketReasons.contact_restricted, '客户已设勿扰');
+  assert.equal(bucketReasons.touched_today, '今日已跟进');
+  assert.equal(Object.hasOwn(bucketReasons, 'awaiting_reply'), false);
+  assert.ok(gradeMarks({ scale: 'small' }).includes('小校区(封顶B)'));
 });
 
 test('PC 工作台支持企微工作号筛选、工作日推算、自定义标签、30秒速记与只读态保护', () => {
@@ -105,7 +110,7 @@ test('PC 工作台支持企微工作号筛选、工作日推算、自定义标�
   const sampleCard = {
     id: 'WECOM-0123456789abcdef01234567', name: '王校长', stage: 'contacting', terminalType: null,
     grade: { grade: 'S' }, tags: [], productTags: ['AI 招生获客坊'], customTags: ['展会来电'],
-    wecomAccountName: '小陈企微1号', actionBucket: { bucket: 'P0_URGENT', reason: 'awaiting_reply' }, events: [],
+    wecomAccountName: '小陈企微1号', actionBucket: { bucket: 'P0_URGENT', reason: 'returning' }, events: [],
   };
   const editableApi = factory(() => makeReact([{ version: 2, customer: sampleCard }]), { team: true });
   assert.equal(editableApi.crmListQuery({ bucket: 'P0_URGENT', wecomAccount: 'ww1:u1' }).toString(), 'bucket=P0_URGENT&wecomAccount=ww1%3Au1');
