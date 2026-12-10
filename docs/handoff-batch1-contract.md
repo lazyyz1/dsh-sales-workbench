@@ -89,7 +89,7 @@
 ## 五、B 方 Batch 1 交付顺序
 
 1. 企微工作号查询（只读）+ 自定义标签存储与联想 —— **✅ 已上线 `9da348f`（2026-12-10）**，实际字段与示例见 [long-task/b1-wecom-accounts-tags-report.md](long-task/b1-wecom-accounts-tags-report.md)
-2. 快速补记 / 粘贴入跟进
+2. 快速补记 / 粘贴入跟进 —— **✅ 已上线 `b1221ae`（2026-12-10）**，见 [long-task/b1-quick-note-report.md](long-task/b1-quick-note-report.md)
 3. 老板只读穿透（含审计表、白名单验证）
 4. 手机录音上传（含 Caddy）+ 批内截图去重
 5. SABC 重建 + 唯一 `actionBucket`（未首联、今日已跟进、勿扰锁、约期冻结）
@@ -104,3 +104,9 @@
 - `POST /sales/m-api/customers/:id/crm` 支持 `customTags` / `productTags`，须带 `version`，冲突 `409 VERSION_CONFLICT`，只读 `403 READ_ONLY`
 - `GET /sales/m-api/tags/suggestions` → `{ customHot: [{tag,count}], productTags: [] }`
 - 线上：358 个客户分布在 10 个接待企微号；已绑定 6 个号、待认领 22 个
+
+### ✅ 第 2 项（`b1221ae`，2026-12-10）
+- `POST /sales/m-api/customers/:id/quick-note`：`{ version, text?, quickTags?, nextFollowAt?, source?: note|paste }`；`text` ≤2000 字，`quickTags` 限 已核规模/挖出痛点/已约时间/未接通/嫌贵/需商量，二者至少其一
+- `nextFollowAt` 今天及以后任意日期；结案客户 409 `CUSTOMER_CLOSED`、勿扰客户 409 `CONTACT_RESTRICTED`（记录本身仍允许）
+- 版本冲突 409 `VERSION_CONFLICT`；只读 403 `READ_ONLY`；每人每分钟 20 次，超出 429 `RATE_LIMITED`
+- 效果：新客户推进为已首联（`firstContactAt`），记 `lastTouchAt`；不进入评级；进入一户一档。返回最新客户详情与 `version`
