@@ -326,7 +326,7 @@ test('M5 sales aggregation shares daily facts and leaves retired board samples e
   const preview = await (await daily(new Request('https://fixture.test/daily?view=personnel-preview&date=' + day), 'manager')).json();
   assert.equal(metric('funnel.wechatAdded').value, preview.totals.wechatAdded);
   assert.equal(board.members[0].attendance, 'unknown');
-  assert.equal(board.members[0].deviceOnline, true);
-  assert.equal(board.members[0].lastSyncAt, new Date(now - 360000).toISOString());
+  assert.equal(board.members[0].deviceOnline, null);
+  assert.equal(board.members[0].lastSyncAt, null);
   assert.equal(board.focus[0].grade, 'S');
 });

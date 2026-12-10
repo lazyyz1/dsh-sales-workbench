@@ -92,14 +92,12 @@
               h('thead', null, h('tr', null,
                 h('th', null, '成员'),
                 hasAttendance && h('th', null, '今日考勤'),
-                h('th', null, '采集在线'),
                 h('th', null, '业务动态'),
                 hasPulse && h('th', null, '专注时长'),
                 hasPulse && h('th', null, '工作摘要'),
                 h('th', null, '日报'))),
               h('tbody', null, ...members.map(row => {
                 const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
-                const syncDot = row.deviceOnline === true ? 'green' : row.deviceOnline === false ? 'red' : '';
                 const seconds = row.attributes?.['wp.active_seconds'];
                 const link = memberReportLink(row);
                 return h('tr', { key: row.personId },
@@ -107,9 +105,6 @@
                     h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '员')][0]),
                     row.name)),
                   hasAttendance && h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)),
-                  h('td', null, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
-                    h('span', { className: 'bb-dot', 'data-tone': syncDot }),
-                    row.deviceOnline === true ? '在线' : row.deviceOnline === false ? '离线' : '未装助手')),
                   h('td', { className: 'bb-num' }, row.businessActivity
                     ? '跟进 ' + (row.businessActivity.followed ?? 0) + ' · 电话 ' + (row.businessActivity.phoneCalls ?? 0)
                     : '—'),

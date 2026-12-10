@@ -38,10 +38,6 @@ const targets = new Map([
     department: 'sales',
     build: () => ({ webHref: '/sales/team#sales-team', harnessHash: '#sales-team' }),
   }],
-  ['sales.device', {
-    department: 'sales',
-    build: () => ({ webHref: '/sales/team?collector=1', harnessHash: '#sales-settings' }),
-  }],
   ['hr.attendance', {
     department: 'hr',
     build: ref => safeRef(ref) ? {

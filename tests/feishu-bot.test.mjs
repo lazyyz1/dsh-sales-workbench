@@ -16,7 +16,7 @@ import { botEvent, discovered, fakeClock, fakeSockets, memoryStorage, signedEven
 const timezone = () => 'Asia/Shanghai';
 const dateFor = Object.assign(dateInTimezone, { instant: instantForDate });
 
-function fixture(t, gradeOf, { daily = null } = {}) {
+function fixture(t, gradeOf, { daily = null, collection = null } = {}) {
   const clock = fakeClock();
   const now = clock.now;
   const storage = memoryStorage(t);
@@ -70,7 +70,7 @@ function fixture(t, gradeOf, { daily = null } = {}) {
   const ai = createAiShadow({ storage, now });
   const bot = createFeishuBot({ gradeOf, storage, accounts: { directory, members: directory.list, rolesFor: person => directory.access(person.id).roles },
     load: () => leads, getLead: id => leads.find(lead => lead.id === id), readConfig: () => cfg, now, clock, timezone, dateFor,
-    daily, isSandbox: () => sandbox, editable: () => !sandbox, ai, apiKey: () => 'mock-model-key',
+    daily, collection, isSandbox: () => sandbox, editable: () => !sandbox, ai, apiKey: () => 'mock-model-key',
     modelFetch: (...args) => model(...args), fetchImpl: () => { throw new Error('Unexpected WS discovery'); },
     replyMessage: noticeApi.replyMessage, firstResponse: { confirm: (...args) => confirmations.push(args) },
     followupResponse: { confirm: (...args) => confirmations.push(args) },
@@ -276,7 +276,14 @@ test('multi-turn thread memory resolves follow-ups and qaFacts reads real previe
       };
     },
   };
-  const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A', { daily });
+  let collectionCalls = 0;
+  const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A', {
+    daily,
+    collection() {
+      collectionCalls++;
+      return [{ ownerId: f.people.rep.id, name: '周销售', freshness: 'stale', paired: false }];
+    },
+  });
   // Patch daily fixture owner IDs to real people.rep.id
   const origAggregate = daily.aggregate;
   daily.aggregate = dates => {
@@ -297,7 +304,9 @@ test('multi-turn thread memory resolves follow-ups and qaFacts reads real previe
     const userPayload = JSON.parse(body.messages.at(-1).content);
     if (userPayload.question) {
       assert.equal(body.messages[0].content.includes('activeMutes'), false);
-      assert.equal(body.messages[0].content.includes('collection'), true);
+      assert.equal(body.messages[0].content.includes('collection'), false);
+      assert.equal(collectionCalls, 0);
+      assert.equal(userPayload.facts.collection, undefined);
       assert.equal(userPayload.facts.focus.totalSA, 2);
       assert.equal(userPayload.facts.focus.overdueSA, 1);
       assert.equal(userPayload.facts.today.enteredLeads, 2);

@@ -17,7 +17,7 @@ const unsupportedText = '这条指令我无法执行哦。如果需要查看今�
 
 export function createFeishuBotActions({ storage, mutes: _mutes, events, accounts, load, gradeOf, getLead: _getLead,
   firstResponse: _firstResponse, followupResponse: _followupResponse, notices: _notices,
-  readConfig, editable, now, dateFor, timezone: _timezone, daily = null, collection = null }) {
+  readConfig, editable, now, dateFor, timezone: _timezone, daily = null, collection: _collection = null }) {
   const directory = accounts.directory;
   const teamsFor = id => id ? directory.access(id).teamIds ?? [] : [];
   const inTenant = (person, tenant) => person?.status === 'active' && !person.sales_removed && person.feishu_tenant === tenant;
@@ -59,15 +59,6 @@ export function createFeishuBotActions({ storage, mutes: _mutes, events, account
     const date = dateFor(now());
     const yesterday = shiftBusinessDate(date, -1);
     const { enteredLeads, focusLeads, overdueFocus } = visibleSummary(actor, cfg.tenant, date);
-    let collectionSummary = [];
-    try {
-      const rows = collection ? collection() : [];
-      collectionSummary = rows.filter(row => canAccessOwner(actor, row.ownerId, summaryRead)).slice(0, 20).map(row => ({
-        name: String(row.name || directory.get(row.ownerId)?.name || row.ownerId).slice(0, 40),
-        freshness: row.freshness || 'unknown',
-        paired: row.paired !== false,
-      }));
-    } catch { collectionSummary = []; }
     let funnel = null;
     let dailyStatus = [];
     try {
@@ -108,7 +99,6 @@ export function createFeishuBotActions({ storage, mutes: _mutes, events, account
         totalSA: focusLeads.length,
         overdueSA: overdueFocus.length,
       },
-      ...(collectionSummary.length && { collection: collectionSummary }),
       ...(dailyStatus.length && { dailyReports: dailyStatus }),
     };
   }
