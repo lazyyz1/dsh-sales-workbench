@@ -7,6 +7,7 @@ import { validBusinessTime } from './business-facts.mjs';
 import { readBody, reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { recordingMedia, recordingMediaPath, stageRecording } from './recording-media.mjs';
+import { recordMediaTouch } from './modules/crm-v2/touch.mjs';
 
 const leaseMs = 240000;
 const callIdFormat = /^[A-Za-z0-9_-]{1,100}$/;
@@ -174,9 +175,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
           ...(explicitCall && { manualCallId: explicitCall }), occurredAt, note, sha256, size, type, extension, duration,
           participants: [...new Set(participants.length ? participants : [lead.name, actorId(actor)].filter(Boolean))],
           uploadedBy: actorId(actor), businessOwner, uploadedAt: stamp(), transcriptVersion: 0, state: 'queued' };
-        try { linkSync(staged.file, fileFor(row)); } catch (error) { if (error.code !== 'EEXIST') throw error; }
         db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)').run(row.id, customerId, tenant, sha256, occurredAt, JSON.stringify(row));
         enqueue(db, row, 1);
+        recordMediaTouch(storage, customerId, { at: row.uploadedAt, source: 'recording', sourceId: row.id, employeeId: row.uploadedBy });
+        try { linkSync(staged.file, fileFor(row)); } catch (error) { if (error.code !== 'EEXIST') throw error; }
         onUploaded(row, db);
         return { row, duplicate: false, version: mobile && storage.getCustomer(customerId).version };
       }));

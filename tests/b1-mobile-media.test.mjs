@@ -173,7 +173,8 @@ test('详情和证据原图绑定当前票据与客户，打开时复查授权�
   const page = await result(request(f, path + '/evidence', viewer), 200);
   const link = page.messages[0].imageUrl;
   assert.ok(link);
-  assert.deepEqual(detail.customer.events.map(m => m.imageUrl), [link, link]);
+  assert.equal(detail.customer.events.filter(m => m.type === 'touch').length, 1);
+  assert.deepEqual(detail.customer.events.filter(m => m.type !== 'touch').map(m => m.imageUrl), [link, link]);
   assert.deepEqual(page.messages.map(m => m.imageUrl), [link, link]);
   assert.equal(page.latestActive.imageUrl, link);
   const url = new URL(link, 'https://offline.example'), ref = url.searchParams.get('ref');

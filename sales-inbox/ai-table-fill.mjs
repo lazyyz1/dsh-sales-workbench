@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { transferText } from './customer-transfers.mjs';
 import { followStatusLabels } from './follow-status.mjs';
+import { reviewDueText } from './modules/crm-v2/grade-review.mjs';
 import { isWeComCustomerId } from './wecom-leads.mjs';
 
 // 建行权：rowsByIntake 打开时（生产由 M1 进线负责建行），企微进线客户（WECOM-）的行只由 M1 创建，工作台只更新；
@@ -55,7 +56,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     let follow = null;
     try { follow = followStatusOf(lead); } catch { follow = null; }
     const deal = deals?.latestConfirmed(lead.id);
-    const reason = [view?.reviewDue && '待复核：1 个工作日无新依据', view?.decayed,
+    const reason = [view?.reviewDue && reviewDueText, view?.decayed,
       follow && follow.reason + (follow.uncertain ? '（' + follow.uncertain + '）' : '')].filter(Boolean).join('；');
     return { ...(follow && { 跟进状态: followStatusLabels[follow.queueStatus] }), ...((view || follow) && { 状态理由: clip(reason, 120) }),
       成交日期: deal ? Date.parse(deal.date + 'T00:00:00+08:00') : null, 成交金额: deal?.amount ?? null };

@@ -242,7 +242,7 @@ async function ignoreMissing(operation) {
 }
 
 export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, storageDir, limits = DEFAULT_LIMITS,
-  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, queueDossier, now = Date.now }) {
+  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, customerVersion, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
   if (typeof assertCanWrite !== 'function') throw forbidden();
@@ -424,6 +424,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const draft = JSON.parse(batch.payload_json);
       const rows = messages === undefined ? draft : editedRows(messages, draft, at);
       const result = commitRows(rows, { ...context, personId, bindingId, ownerId: ownerOf(authorized, { ownerId: batch.owner_id }) }, at);
+      if (result.inserted > 0) recordTouch?.(customerId, { at: new Date(at).toISOString(), source: 'screenshot',
+        sourceId: pendingBatchId, employeeId: personId, actor: input.actor.personName });
       queueDossier?.(customerId, db);
       const receipt = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at };
       db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')
@@ -431,7 +433,10 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       return { result, rows };
     });
     notify({ ...context, personId, bindingId }, result, rows);
-    return { status: 'committed', batchId: pendingBatchId, insertedCount: result.inserted, dedupedCount: result.deduped, customerId };
+    // 截图入档会更新客户的首联/最近跟进（提交后钩子也可能再写一次），响应时读最新版本号给前端。
+    const version = result.inserted > 0 ? customerVersion?.(customerId) : undefined;
+    return { status: 'committed', batchId: pendingBatchId, insertedCount: result.inserted, dedupedCount: result.deduped, customerId,
+      ...(version !== undefined && { customerVersion: version }) };
   }
 
   async function discard({ customerId, pendingBatchId, ...identity }) {

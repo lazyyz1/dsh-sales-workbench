@@ -4,13 +4,14 @@ import { sabcGradeView, terminalTypes } from './legacy-mapping.mjs';
 
 export const bucketOrder = Object.freeze(['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED']);
 
-export function actionBucket(crmV2, facts, { now } = {}) {
+export function actionBucket(crmV2, facts, { now, grade } = {}) {
   if (!crmV2) return null;
   const today = dateInTimezone(now);
   if (!today) throw new TypeError('now must be a valid instant');
   const chat = facts && facts.count !== 0 ? facts : null;
+  const touchedToday = dateInTimezone(crmV2.lastTouchAt) === today;
   const result = (bucket, reason, dueDate = null) => ({
-    bucket, reason, dueDate, evidenceCoverage: chat ? 'chat' : 'none',
+    bucket, reason, dueDate, touchedToday, evidenceCoverage: chat ? 'chat' : 'none',
     ...(crmV2.contactRestricted ? { contactRestricted: true } : {}),
   });
 
@@ -22,12 +23,10 @@ export function actionBucket(crmV2, facts, { now } = {}) {
     return result('P1_DUE', 'sleeping_due', wake);
   }
 
+  if (crmV2.contactRestricted) return result('P2_WAITING', 'contact_restricted');
   if (crmV2.stage === 'new' && !crmV2.firstContactAt && !chat?.firstOutgoingAt) return result('P0_URGENT', 'never_contacted');
-  const incoming = Date.parse(chat?.lastIncomingAt);
-  const outgoing = Date.parse(chat?.lastOutgoingAt);
-  if (Number.isFinite(incoming) && (!Number.isFinite(outgoing) || incoming > outgoing)) {
-    return result('P0_URGENT', 'awaiting_reply');
-  }
+  if ((grade ?? sabcGradeView(crmV2, now)).returning) return result('P0_URGENT', 'returning');
+  if (touchedToday) return result('P2_WAITING', 'touched_today');
   const follow = crmBusinessDate(crmV2.nextFollowAt);
   if (follow && follow < today) return result('P1_OVERDUE', 'follow_overdue', follow);
   if (follow === today) return result('P1_DUE', 'follow_due', follow);
@@ -65,6 +64,6 @@ export function crmCardView(lead, facts, { now, lastScreenshotAt } = {}) {
     grade, ...(crm.gradeSuggestion && { gradeSuggestion: crm.gradeSuggestion }), tags: crm.tags ?? [],
     contactRestricted: Boolean(crm.contactRestricted), aiPendingSuggestion: crm.aiPendingSuggestion ?? null,
     ...(lastScreenshotAt !== undefined && { screenshotUpload: screenshotUploadStatus(lead, lastScreenshotAt, now) }),
-    actionBucket: actionBucket(crm, facts, { now }),
+    actionBucket: actionBucket(crm, facts, { now, grade }),
   };
 }

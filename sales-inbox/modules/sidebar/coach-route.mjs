@@ -51,6 +51,7 @@ export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, l
       if (!inScope(lead, current, canReadOwner) || !lead.crmV2 || lead.wecom.removed || (externalId && lead.wecom.externalId !== externalId)) {
         throw streaming ? accessLost() : missing();
       }
+      if (lead.crmV2.contactRestricted) throw new RequestError(409, '客户已设勿扰，军师不再给主动跟进建议', { code: 'CONTACT_RESTRICTED' });
       return lead;
     };
     currentLead();

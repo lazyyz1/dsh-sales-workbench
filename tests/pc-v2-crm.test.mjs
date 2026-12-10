@@ -32,7 +32,7 @@ const card = {
   id: 'WECOM-0123456789abcdef01234567', name: '李老师', ownerId: 'sales', stage: 'contacting', terminalType: null, terminalReason: '',
   wakeAt: null, nextFollowAt: '2026-12-10', nextStep: '发报价单', grade: { grade: 'A', decayed: true }, tags: [{ kind: 'need', value: '企业培训' }],
   contactRestricted: false, aiPendingSuggestion: { type: 'sleeping', reason: '客户说过年后再说', quote: '年后再联系吧', wakeAt: '2027-02-20', signature: 's' },
-  actionBucket: { bucket: 'P0_URGENT', reason: 'awaiting_reply', dueDate: '2026-12-10', evidenceCoverage: 'covered' },
+  actionBucket: { bucket: 'P1_DUE', reason: 'follow_due', dueDate: '2026-12-10', evidenceCoverage: 'chat', touchedToday: false },
   events: [{ type: 'follow', at: '2026-12-08T03:00:00Z', text: '电话沟通了需求', actor: '周佳玥' }],
 };
 
@@ -45,7 +45,7 @@ test('客户详情新增「客户状态」分区', () => {
 test('待办行显示分组、原因、下一步和提醒标记', () => {
   const { CrmRow } = load(['CrmRow']);
   const row = text(component(CrmRow, { card, onOpen() {} }));
-  for (const label of ['李老师', 'A 级', '跟进中', '客户来信待回复', '下一步 · 发报价单', 'AI 建议待确认', '已降级', '等我回', '下次 12/10']) {
+  for (const label of ['李老师', 'A 级', '跟进中', '今天需跟进', '下一步 · 发报价单', 'AI 建议待确认', '已降级', '今天到期', '下次 12/10']) {
     assert.ok(row.includes(label), label);
   }
   const pending = text(component(CrmRow, { card: { ...card, grade: { grade: 'pending' }, aiPendingSuggestion: null,
@@ -58,7 +58,7 @@ test('客户状态卡显示 AI 建议、状态行、编辑入口和最近动态�
   const { CrmStatusPanel } = load(['CrmStatusPanel'], { states: [{ version: 3, evidenceCoverage: 'covered', customer: card }] });
   const view = text(component(CrmStatusPanel, { id: card.id, canEdit: true }));
   for (const label of ['AI 建议', '休眠', '年后再联系吧', '建议唤醒日 · 2027-02-20', '采纳', '忽略', '阶段', '评级', 'A · 已降级',
-    '待办分组', '等我回 · 客户来信待回复', '下一步', '发报价单', '需求 · 企业培训', '登记成交', '最近动态', '电话沟通了需求']) {
+    '待办分组', '今天跟进 · 今天需跟进', '下一步', '发报价单', '需求 · 企业培训', '登记成交', '最近动态', '电话沟通了需求']) {
     assert.ok(view.includes(label), label);
   }
   const { CrmStatusPanel: readOnlyPanel } = load(['CrmStatusPanel'], { states: [{ version: 3, customer: card }] });

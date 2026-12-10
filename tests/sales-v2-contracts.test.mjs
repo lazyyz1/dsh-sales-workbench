@@ -220,21 +220,21 @@ test('closed and sleeping customers take priority over evidence, first contact a
     assert.equal(bucket({ terminalType }, outgoing, false), 'P3_CLOSED');
   }
   for (const [wakeAt, expected] of [
-    [undefined, 'P3_CLOSED'], [null, 'P3_CLOSED'], ['not-a-date', 'P3_CLOSED'], [todayEndMs + 1, 'P3_CLOSED'],
-    [todayEndMs, 'P1_DUE'], [nowMs + 1, 'P1_DUE'], [nowMs, 'P1_DUE'], [nowMs - 1, 'P1_OVERDUE'],
+    [undefined, 'P1_DUE'], [null, 'P1_DUE'], ['not-a-date', 'P1_DUE'], [todayEndMs + 1, 'P3_CLOSED'],
+    [todayEndMs, 'P1_DUE'], [nowMs + 1, 'P1_DUE'], [nowMs, 'P1_DUE'], [nowMs - 1, 'P1_DUE'], [nowMs - 86400000, 'P1_OVERDUE'],
   ]) assert.equal(bucket({ terminalType: 'sleeping', wakeAt, nextFollowAt: nowMs - 1 }, incoming, false), expected, String(wakeAt));
 });
 
-test('active customers use unrevoked incoming evidence and inclusive due-time boundaries', () => {
-  const overdue = { terminalType: null, nextFollowAt: nowMs - 1 };
-  assert.equal(bucket(overdue, outgoing, false), 'P0_URGENT');
-  assert.equal(bucket(overdue, incoming), 'P0_URGENT');
-  assert.equal(bucket(overdue, { ...incoming, revokedAt: null }), 'P0_URGENT');
+test('active customers use first contact and the Shanghai due date regardless of latest message direction', () => {
+  const overdue = { stage: 'contacting', terminalType: null, nextFollowAt: nowMs - 86400000 };
+  assert.equal(bucket({ ...overdue, stage: 'new' }, outgoing, false), 'P0_URGENT');
+  assert.equal(bucket(overdue, incoming), 'P1_OVERDUE');
+  assert.equal(bucket(overdue, { ...incoming, revokedAt: null }), 'P1_OVERDUE');
   for (const latest of [outgoing, null, { ...incoming, revokedAt: 0 }, { ...incoming, revoked: true }, { ...incoming, status: 'revoked' }]) {
     assert.equal(bucket(overdue, latest), 'P1_OVERDUE');
   }
   for (const [nextFollowAt, expected] of [
-    ['2026-12-07T09:59:59.999+08:00', 'P1_OVERDUE'], [nowMs, 'P1_DUE'], [nowMs + 1, 'P1_DUE'],
+    ['2026-12-07T09:59:59.999+08:00', 'P1_DUE'], [nowMs, 'P1_DUE'], [nowMs + 1, 'P1_DUE'],
     ['2026-12-07T23:59:59.999+08:00', 'P1_DUE'], [todayEndMs + 1, 'P2_WAITING'],
     [undefined, 'P2_WAITING'], [null, 'P2_WAITING'], ['', 'P2_WAITING'], ['invalid', 'P2_WAITING'],
   ]) assert.equal(bucket({ terminalType: null, nextFollowAt }), expected, String(nextFollowAt));

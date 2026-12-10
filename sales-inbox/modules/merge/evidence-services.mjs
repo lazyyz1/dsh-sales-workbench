@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
+import { recordMediaTouch } from '../crm-v2/touch.mjs';
 import { createEvidenceStore, lastScreenshotCommit, readScreenshotMessages } from '../evidence-guard/evidence.mjs';
 import { createRedlineService } from '../evidence-guard/redline.mjs';
 import { createScreenshotService } from '../evidence-guard/screenshots.mjs';
@@ -9,7 +10,7 @@ import { confirmedBatchFromEvidence } from './callbacks.mjs';
 import { createScreenshotVlm } from './screenshot-vlm.mjs';
 
 export function evidenceActor({ actor, person, session, ownerTenantFor, customerAccess }) {
-  return { ...actor, ownerTenantFor, customerAccess, sessionCorpId: session.corpId, personId: person.id, sessionKind: session.sessionKind, corpId: session.corpId,
+  return { ...actor, ownerTenantFor, customerAccess, sessionCorpId: session.corpId, personId: person.id, personName: person.name, sessionKind: session.sessionKind, corpId: session.corpId,
     bindingId: session.bindingId, sessionEpoch: session.credentialEpoch, expiresAt: session.expiresAt };
 }
 
@@ -39,6 +40,8 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
     const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
+      recordTouch: (id, event) => storage.runOn(db, () => recordMediaTouch(storage, id, event)),
+      customerVersion: id => storage.getCustomer(id)?.version,
       storageDir: join(folder, 'sales-screenshots'), parseWithVlm({ images }) {
         const { signal, actor, scope } = operations.getStore();
         // 落原图期间权限可能变化，发送给模型前再核对一次。

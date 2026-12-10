@@ -1,7 +1,8 @@
-import { dateInTimezone, shiftBusinessDate } from '../../business-clock.mjs';
+import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../../business-clock.mjs';
 import { isSalesWorkday } from '../../followup-recommendation.mjs';
 
 const lower = { S: 'A', A: 'B', B: 'C' };
+export const reviewDueText = '待复核：已有 1 个工作日无新依据，第 2 个工作日仍无新依据将降一级';
 export const isTopProspect = grade => !grade.nonTarget && ['S', 'A'].includes(grade.grade);
 
 export function manualGradeFields(grade, at) {
@@ -17,26 +18,36 @@ export function reviewStart(at, since = process.env.DSH_SALES_SABC_V2_SINCE) {
   return Number.isFinite(floor) && Date.parse(at) < floor ? new Date(floor).toISOString() : at;
 }
 
-export function gradeReview(crm = {}, now = Date.now()) {
+function gradeBeforeReview(crm) {
   const grade = crm.sabcGrade || 'pending';
-  const view = { grade, nonTarget: Boolean(crm.nonTarget), scale: crm.scale || 'unknown',
+  if (crm.gradeSource === 'manual') return grade;
+  if (crm.identity === 'teacher') return 'C';
+  return crm.scale === 'small' && ['S', 'A'].includes(grade) ? 'B' : grade;
+}
+
+export function gradeReview(crm = {}, now = Date.now()) {
+  const grade = gradeBeforeReview(crm);
+  const view = { grade, nonTarget: Boolean(crm.nonTarget || crm.gradeSource !== 'manual' && crm.identity === 'teacher'), scale: crm.scale || 'unknown',
     reviewDue: false, autoDowngraded: Boolean(crm.autoDowngraded), returning: Boolean(!['won','lost'].includes(crm.terminalType) && (crm.gradeReturnReason || crm.gradeSuggestion?.returning)),
     decayed: crm.gradeDowngradeReason || '' };
-  const start = reviewStart(crm.gradeReviewAt || crm.gradeLastCustomerAt);
-  if (!lower[grade] || !start || crm.terminalType || ['won', 'sleeping', 'lost'].includes(crm.stage)) return view;
-  const last = dateInTimezone(start), today = dateInTimezone(now);
+  const anchor = reviewStart(crm.gradeReviewAt || crm.gradeLastCustomerAt);
+  if (!lower[grade] || !anchor || crm.terminalType || ['won', 'sleeping', 'lost'].includes(crm.stage)) return view;
+  const today = dateInTimezone(now), follow = crmBusinessDate(crm.nextFollowAt);
+  if (follow && follow > today) return view;
+  const start = follow ? Math.max(+new Date(anchor), instantForDate(follow)) : anchor;
+  const last = dateInTimezone(start);
   if (!last || !today || last > today) return view;
   let reason;
   if (grade === 'B') {
     if (new Date(now) - new Date(start) >= 7 * 86400000) reason = '连续 7 天无新依据，B 自动降为 C';
   } else {
     let count = 0;
-    for (let day = last; day < today && count < 3;) {
+    for (let day = last; day < today && count < 2;) {
       day = shiftBusinessDate(day, 1);
       if (isSalesWorkday(day)) count++;
     }
-    view.reviewDue = count >= 1 && count < 3;
-    if (count === 3) reason = '连续 3 个工作日无新依据，' + grade + ' 自动降为 ' + lower[grade];
+    view.reviewDue = count === 1;
+    if (count === 2) reason = '连续 2 个工作日无新依据，' + grade + ' 自动降为 ' + lower[grade];
   }
   return reason ? { ...view, grade: lower[grade], decayed: reason, autoDowngraded: true } : view;
 }
@@ -44,8 +55,9 @@ export function gradeReview(crm = {}, now = Date.now()) {
 // 在扫描或命令事务内兑现读侧已经到期的一级降级，下一次复核从落账时重新计时。
 export function settleGradeReview(crm, at) {
   const review = gradeReview(crm, at);
-  if (!crm.sabcGrade || review.grade === crm.sabcGrade) return { crm };
-  const event = { type: 'grade-downgrade', fromGrade: crm.sabcGrade, toGrade: review.grade,
+  const fromGrade = gradeBeforeReview(crm);
+  if (review.grade === fromGrade) return { crm };
+  const event = { type: 'grade-downgrade', fromGrade, toGrade: review.grade,
     at, text: review.decayed, source: 'chat-sabc-v2' };
   return { crm: { ...crm, sabcGrade: review.grade, autoDowngraded: true, gradeReviewAt: at,
     gradeSinceAt: at, gradeDowngradeReason: review.decayed, gradeSuggestion: null }, event };

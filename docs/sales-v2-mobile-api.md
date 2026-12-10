@@ -33,14 +33,14 @@
 - 列表取同一企微主体下已迁移的正式客户，按现有负责人读取权限过滤。销售查看本人客户，具有团队权限的主管可查看本团队客户。缺少企微主体、尚未迁移的客户均从列表排除。
 - `stage` 支持 `new / contacting / proposal / appointed / sleeping / lost / won`。`grade` 支持 `S / A / B / C / pending`，取 `sabcGradeView` 的显示等级，包括 AI 等级的时间衰减。`q` 最长 40 个 Unicode 码点，在客户称呼、企微名称和企微备注中查找子串，忽略空白和大小写。
 - `counts` 始终含 `P0_URGENT / P1_OVERDUE / P1_DUE / P2_WAITING / P3_CLOSED` 五个整数，包含零值。`stage / grade / q` 同时影响计数和列表；`bucket` 只筛选列表。空的文本筛选项按未筛选处理。
-- `items` 依次按上述分组顺序、业务到期日升序、最近来信时间降序、客户 ID 升序排列。日期和来信时间的空值排在同组有值之后。
+- `items` 依次按分组、S/A/B/C/pending、连锁优先、业务到期日升序、最近跟进时间（`crmV2.lastTouchAt`）降序、客户 ID 升序排列。日期和跟进时间的空值排在同组有值之后。
 - 首次请求省略 `asOf` 和 `cursor`。服务器返回 UTC ISO 时间戳 `asOf`，按该时刻的上海业务日分组。后续请求带回 `nextCursor` 及原筛选条件和页大小，也可原样带回 `asOf`。末页的 `nextCursor` 为 `null`。
 - `limit` 默认 20，正整数超过 50 按 50 处理。重复、未知或非法查询参数返回 400。切换员工、企业、筛选条件、页大小或刷新时间时，从第一页重新请求。
 - 游标使用工作台数据目录内 SQLite 保存的随机密钥进行 HMAC-SHA256 签名，绑定员工、企业、归一化的查询及末条排序键，自首页 `asOf` 起超过 24 小时失效。分页固定分组和评级使用的时钟，各页仍读取当时有效的权限、聊天和客户状态。
 
 ## 客户卡与详情
 
-`Card` 沿用 `crmCardView`，字段为 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 是 `{grade, decayed}`。`actionBucket` 含 `bucket, reason, dueDate, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。
+`Card` 沿用 `crmCardView`，字段包括 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 包含展示等级、降级原因、待复核和回流等标记。`actionBucket` 含 `bucket, reason, dueDate, touchedToday, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。完整 reason 和优先级见[第五项交接报告](long-task/b1-sabc-bucket-report.md)。
 
 `Detail` 结构为 `{version, customer, evidenceCoverage}`。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。
 

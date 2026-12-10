@@ -1,11 +1,10 @@
 import { dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { sabcGradeView, terminalTypes } from '../modules/crm-v2/legacy-mapping.mjs';
-import { screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
-import { computeActionBucket } from '../modules/shared/contracts.mjs';
+import { actionBucket, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
-  accounts, reviewAllowed, canReviewOwner }) {
+  accounts, reviewAllowed, canReviewOwner, customerFactsCompact }) {
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
   return storage.read(db => {
     const tables = new Set(db.prepare(`SELECT name FROM sqlite_master WHERE type='table'
@@ -67,7 +66,6 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         }
       }
     }
-    const todayEndMs = instantForDate(shiftBusinessDate(dateInTimezone(at), 1)) - 1;
     const cards = hasCustomers ? storage.listCustomers({ ownerIds: authorizedIds }) : [];
     for (const { body: lead } of cards) {
       if (!isMasterCustomer(lead) || (lead.tenantKey && lead.tenantKey !== tenantKey)) continue;
@@ -81,11 +79,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       }
       const crmV2 = lead.crmV2;
       if (!crmV2) continue;
-      const firstContacted = lead.firstContacted ?? crmV2.firstContacted ??
-        Boolean(lead.firstFollowAt || lead.followStat?.outgoingCount > 0 ||
-          ['contacting', 'proposal', 'appointed'].includes(crmV2.stage));
-      const bucket = computeActionBucket({ crmV2, firstContacted, latestEvidence: lead.latestEvidence ?? crmV2.latestEvidence,
-        nowMs: at, todayEndMs });
+      const facts = crmV2.stage === 'new' && !crmV2.firstContactAt ? customerFactsCompact?.(lead) : null;
+      const { bucket } = actionBucket(crmV2, facts, { now: at });
       if (bucket === 'P0_URGENT') result.p0Urgent++;
       if (bucket === 'P1_OVERDUE') result.p1Overdue++;
       const viewGrade = sabcGradeView(crmV2, at).grade;

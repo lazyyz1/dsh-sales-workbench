@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { dateInTimezone, validBusinessDate } from '../../business-clock.mjs';
 import { RequestError } from '../../core/request-error.mjs';
+import { touchedCustomer } from '../crm-v2/touch.mjs';
 import { fields, invalid } from './shared.mjs';
 
 const allowedTags = new Set(['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量']);
@@ -31,9 +32,9 @@ export function recordQuickNote({ storage, queueDossier, id, identity, body, now
     // 与 crm-v2/command.mjs 一致：结案客户、勿扰客户不能排下次跟进（记录本身仍允许）。
     if (nextFollowAt !== undefined && crm.terminalType) throw new RequestError(409, '客户已结案，重新激活后才能安排跟进', { code: 'CUSTOMER_CLOSED' });
     if (nextFollowAt !== undefined && crm.contactRestricted) throw new RequestError(409, '客户已设勿扰，不能安排主动跟进', { code: 'CONTACT_RESTRICTED' });
-    return { ...lead, events: [event, ...(lead.events ?? [])], crmV2: { ...crm,
-      ...(crm.stage === 'new' && { stage: 'contacting', firstContactAt: crm.firstContactAt || at }),
-      ...(nextFollowAt !== undefined && { nextFollowAt }), lastTouchAt: at, lastTouchSource: 'quick-note' } };
+    const updated = touchedCustomer(lead, 'quick-note', event);
+    if (nextFollowAt !== undefined) updated.crmV2.nextFollowAt = nextFollowAt;
+    return updated;
   }, { expectedVersion: body.version, crmV2Written: true });
   storage.read(db => queueDossier(id, db));
   return row;

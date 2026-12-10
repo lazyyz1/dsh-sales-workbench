@@ -141,7 +141,7 @@ test('全范围销售只看到负责人可证实为本租户的历史卡', async
   }
 });
 
-test('五组计数、日期/来信/id 排序、跨上海午夜逐页与持久签名', async t => {
+test('五组计数、日期/最近跟进/id 排序、跨上海午夜逐页与持久签名', async t => {
   const f = fixture(t);
   const ordered = ['urgent-a', 'urgent-b', 'urgent-old', 'over-early', 'over-late', 'due', 'waiting-date', 'waiting-null', 'closed'];
   f.add('closed', { stage: 'lost', terminalType: 'lost' });
@@ -150,9 +150,9 @@ test('五组计数、日期/来信/id 排序、跨上海午夜逐页与持久签
   f.add('due', { nextFollowAt: today });
   f.add('over-late', { nextFollowAt: '2026-12-07' });
   f.add('over-early', { nextFollowAt: '2026-12-01' });
-  f.add('urgent-old', {}, chatAt('2026-12-01T01:00:00Z'));
-  f.add('urgent-b', {}, chatAt('2026-12-05T01:00:00Z'));
-  f.add('urgent-a', {}, chatAt('2026-12-05T01:00:00Z'));
+  f.add('urgent-old', { gradeReturnReason: '询问产品', lastTouchAt: '2026-12-01T01:00:00Z' }, chatAt('2026-12-07T01:00:00Z'));
+  f.add('urgent-b', { gradeReturnReason: '询问产品', lastTouchAt: '2026-12-05T01:00:00Z' }, chatAt('2026-12-05T01:00:00Z'));
+  f.add('urgent-a', { gradeReturnReason: '询问产品', lastTouchAt: '2026-12-05T01:00:00Z' }, chatAt('2026-12-05T01:00:00Z'));
   const all = await f.http('?limit=50');
   assert.deepEqual(all.items.map(c => c.id), ordered);
   assert.deepEqual(f.calls.toSorted(), ordered.toSorted());

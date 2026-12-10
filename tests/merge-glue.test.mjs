@@ -424,7 +424,8 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
   const response = await board.handleWeb(new Request(origin + bossSalesPath, { headers: { authorization: 'Bearer ' + boss } }));
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
-    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
+    // 逾期客户今天刚确认截图入档 → 今日已跟进，不再计入逾期。
+    p0Urgent: 1, p1Overdue: 0, saPipeline: 2, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
 });
 
 test('证据分页使用主库；客户转交、跨租户或跨主体均返回同一 404', async t => {
@@ -773,7 +774,7 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
     assert.deepEqual(await workspace(), []);
     const result = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
     assert.deepEqual(await result.json(), { status: 'committed', batchId: pendingBatchId,
-      insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id });
+      insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version });
     assert.deepEqual(await workspace(), [{ id: 'shot-' + pendingBatchId + '-00000000', at: '2026-12-08T02:21:00.000Z',
       direction: 'incoming', text: '想了解课程', source: '截图', type: 'text', observedAt: new Date(f.now()).toISOString() }]);
   });

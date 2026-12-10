@@ -725,7 +725,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board');
     const reviewAllowed = can(actor, 'quality:review');
     const v2Signals = collectSalesBoardV2Signals({ storage, tenantKey: companyIdentity()?.tenantKey, at, dates,
-      allowedPersonIds: allowed, scoped, accounts, reviewAllowed,
+      allowedPersonIds: allowed, scoped, accounts, reviewAllowed, customerFactsCompact: chatWorkspace.customerFactsCompact,
       canReviewOwner: id => canAccessOwner(actor, id, 'quality:review') });
     const board = salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null), collection: () => [],
       circuitAlerts: () => [],

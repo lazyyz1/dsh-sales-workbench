@@ -155,14 +155,17 @@ node scripts/migrate-crm-v2.mjs --data-dir <数据目录> --apply --force       
 |---|---|---|---|---|
 | 1 | 成交或流失，包括结案后客户再次来信 | P3_CLOSED | terminal_closed | null |
 | 2 | 休眠，唤醒日在未来 / 过去 / 今天或缺失 | P3_CLOSED / P1_OVERDUE / P1_DUE | sleeping_waiting / sleeping_overdue / sleeping_due | 唤醒日，缺失为 null |
-| 3 | 活跃且阶段为 new、没有首次外发；或客户来信晚于最后外发（含只有来信） | P0_URGENT | never_contacted / awaiting_reply | null |
-| 4 | 跟进日早于今天 | P1_OVERDUE | follow_overdue | 跟进日 |
-| 5 | 跟进日等于今天 | P1_DUE | follow_due | 跟进日 |
-| 6 | 其余活跃客户 | P2_WAITING | waiting | 未来跟进日或 null |
+| 3 | 联系受限 | P2_WAITING | contact_restricted | null |
+| 4 | 阶段为 new，且 CRM 首联时间和聊天首次外发时间均为空 | P0_URGENT | never_contacted | null |
+| 5 | 评级视图标记回流 | P0_URGENT | returning | null |
+| 6 | CRM 最近跟进在今天 | P2_WAITING | touched_today | null |
+| 7 | 跟进日早于今天 | P1_OVERDUE | follow_overdue | 跟进日 |
+| 8 | 跟进日等于今天 | P1_DUE | follow_due | 跟进日 |
+| 9 | 其余活跃客户 | P2_WAITING | waiting | 未来跟进日或 null |
 
 - 业务日按 Asia/Shanghai 划分。日期字段支持 `YYYY-MM-DD` 和 ISO 时间，卡片的日期字段及 `dueDate` 统一返回业务日。
-- 联系受限客户仍按表分组。分组结果附带 `contactRestricted: true`，手机端据此禁用“排计划”，客户主动来信仍可触发待回复。
-- `facts` 缺失或 `count === 0` 时，`evidenceCoverage` 为 `none`，第 3 步仅按新客未首联判断。有聊天数据时为 `chat`，收发时间相同不触发待回复。
+- 每个分组都返回布尔字段 `touchedToday`。联系受限时另附 `contactRestricted: true`。
+- `facts` 缺失或 `count === 0` 时，`evidenceCoverage` 为 `none`。有聊天数据时为 `chat`，首次外发时间参与首联判断。
 - `crmCardView(lead, facts, { now })` 只返回 `id / name / ownerId / stage / terminalType / terminalReason / wakeAt / nextFollowAt / nextStep / grade / tags / contactRestricted / aiPendingSuggestion / actionBucket`。其中 `grade` 为 `sabcGradeView` 的展示对象，`actionBucket` 为完整分组结果。两种投影对未迁移客户均返回 `null`。
 - `bucketOrder` 的顺序是 P0_URGENT、P1_OVERDUE、P1_DUE、P2_WAITING、P3_CLOSED。`bucketCounts(items)` 可统计卡片或分组结果，忽略空投影，始终返回这五个键的数量。
 

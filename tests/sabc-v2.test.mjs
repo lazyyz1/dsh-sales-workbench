@@ -20,7 +20,7 @@ test('v2 校验身份、规模与客户原话', () => {
     const result = validateChatGrade({ ...model, identity, evidence: [] }, conversation);
     assert.deepEqual([result.grade, result.nonTarget], ['C', true]);
   }
-  assert.equal(validateChatGrade({ ...model, identity: 'teacher' }, conversation).grade, 'A');
+  assert.equal(validateChatGrade({ ...model, identity: 'teacher' }, conversation).grade, 'C');
   assert.equal(validateChatGrade({ ...model, grade: 'B' }, conversation).grade, 'B');
   assert.equal(validateChatGrade(model, conversation).scale, 'chain');
   for (const grade of ['S','A','B']) {
@@ -53,21 +53,21 @@ function fixture(t, crm = {}, existing = []) {
     move: at => { clock = Date.parse(at); }, available: value => { available = value; }, answer: value => { result = value; } };
 }
 
-test('复核跨周末，S/A 第三个工作日只降一次并记录原因，B 满七天降 C', async t => {
+test('复核跨周末，S/A 第二个工作日只降一次并记录原因，B 满七天降 C', async t => {
   for (const [start, lower] of [['S','A'],['A','B']]) {
     const f = fixture(t, { sabcGrade: start, gradeSource: 'manual', gradeReviewAt: friday });
     f.move('2026-12-06T10:00:00+08:00');
     assert.equal(f.grading.view(f.lead()).reviewDue, false);
     f.move(monday);
     assert.equal(f.grading.view(f.lead()).reviewDue, true);
-    f.move(wednesday);
+    f.move('2026-12-08T10:00:00+08:00');
     assert.equal(f.grading.view(f.lead()).grade, lower);
     await f.grading.tick();
     await f.grading.tick();
     assert.equal(f.lead().crmV2.sabcGrade, lower);
     assert.equal(f.lead().crmV2.gradeSource, 'manual');
     assert.equal(f.lead().events.length, 1);
-    assert.match(f.lead().events[0].text, /3 个工作日/);
+    assert.match(f.lead().events[0].text, /2 个工作日/);
     assert.equal(f.grading.view(f.lead()).autoDowngraded, true);
   }
   const b = { sabcGrade: 'B', gradeReviewAt: friday };

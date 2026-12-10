@@ -97,7 +97,7 @@ test('both actual keyset page queries seek in the time index at 10,000 rows and 
   }
 });
 
-test('native revisions, replays, scope and revocation keep the action bucket on the latest active evidence', t => {
+test('native revisions, replays, scope and revocation preserve the latest active evidence independently of the action bucket', t => {
   const { store } = fixture(t);
   const row = { ...scope, nativeId: 'recording', source: 'phone_asr', direction: 'incoming', content: '旧转写' };
   const append = (...rows) => store.appendMessages(rows);
@@ -105,7 +105,7 @@ test('native revisions, replays, scope and revocation keep the action bucket on 
   assert.equal(append(row, row).deduped, 1);
   assert.equal(list().coverage, 'partial');
   const action = () => computeActionBucket({ crmV2: {}, firstContacted: true, latestEvidence: list().latestActive, nowMs: epoch, todayEndMs: epoch });
-  assert.equal(action(), 'P0_URGENT');
+  assert.equal(action(), 'P2_WAITING');
   const revision = { ...row, version: 2, direction: 'outgoing', content: '修正转写' };
   assert.equal(append(revision, row, revision).inserted, 1);
   assert.deepEqual(list().messages.map(r => r.content), ['修正转写']);

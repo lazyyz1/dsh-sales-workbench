@@ -17,30 +17,30 @@ const group = (crm, facts) => actionBucket(crm, facts, { now });
 test('成交、流失和休眠优先于客户来信和跟进计划', () => {
   for (const terminalType of ['won', 'lost']) {
     assert.deepEqual(group({ terminalType, nextFollowAt: today }, reply),
-      { bucket: 'P3_CLOSED', reason: 'terminal_closed', dueDate: null, evidenceCoverage: 'chat' });
+      { bucket: 'P3_CLOSED', reason: 'terminal_closed', dueDate: null, touchedToday: false, evidenceCoverage: 'chat' });
   }
   for (const [wakeAt, bucket, reason] of [
     ['2026-12-09', 'P3_CLOSED', 'sleeping_waiting'], ['2026-12-07', 'P1_OVERDUE', 'sleeping_overdue'],
     [today, 'P1_DUE', 'sleeping_due'], [null, 'P1_DUE', 'sleeping_due'],
   ]) {
     assert.deepEqual(group({ terminalType: 'sleeping', wakeAt, nextFollowAt: '2026-12-01' }, reply),
-      { bucket, reason, dueDate: wakeAt, evidenceCoverage: 'chat' });
+      { bucket, reason, dueDate: wakeAt, touchedToday: false, evidenceCoverage: 'chat' });
   }
 });
 
-test('未首联与待回复优先于计划；限制联系保留待回复', () => {
+test('未首联优先于计划；勿扰客户和只有来信的已首联客户等待', () => {
   assert.deepEqual(group({ stage: 'new' }), {
-    bucket: 'P0_URGENT', reason: 'never_contacted', dueDate: null, evidenceCoverage: 'none',
+    bucket: 'P0_URGENT', reason: 'never_contacted', dueDate: null, touchedToday: false, evidenceCoverage: 'none',
   });
   assert.deepEqual(group({ ...active, contactRestricted: true, nextFollowAt: '2026-12-01' }, reply), {
-    bucket: 'P0_URGENT', reason: 'awaiting_reply', dueDate: null, evidenceCoverage: 'chat', contactRestricted: true,
+    bucket: 'P2_WAITING', reason: 'contact_restricted', dueDate: null, touchedToday: false, evidenceCoverage: 'chat', contactRestricted: true,
   });
-  assert.equal(group(active, { ...reply, firstOutgoingAt: '', lastOutgoingAt: '' }).reason, 'awaiting_reply');
+  assert.equal(group(active, { ...reply, firstOutgoingAt: '', lastOutgoingAt: '' }).reason, 'waiting');
   for (const lastOutgoingAt of ['2026-12-07T10:00:01Z', '2026-12-07T10:00:00Z']) {
     assert.equal(group({ stage: 'new' }, { ...reply, lastOutgoingAt }).bucket, 'P2_WAITING');
   }
   assert.deepEqual(group(active, { ...reply, count: 0 }),
-    { bucket: 'P2_WAITING', reason: 'waiting', dueDate: null, evidenceCoverage: 'none' });
+    { bucket: 'P2_WAITING', reason: 'waiting', dueDate: null, touchedToday: false, evidenceCoverage: 'none' });
   assert.equal(group(null, reply), null);
 });
 
@@ -48,12 +48,12 @@ test('按上海午夜和注入的 now 判定逾期、当日和等待，两个日
   const before = { now: Date.parse(now) - 1 };
   const crm = { ...active, nextFollowAt: '2026-12-07T15:59:59.999Z' };
   assert.deepEqual(actionBucket(crm, null, before),
-    { bucket: 'P1_DUE', reason: 'follow_due', dueDate: '2026-12-07', evidenceCoverage: 'none' });
+    { bucket: 'P1_DUE', reason: 'follow_due', dueDate: '2026-12-07', touchedToday: false, evidenceCoverage: 'none' });
   assert.deepEqual(group(crm),
-    { bucket: 'P1_OVERDUE', reason: 'follow_overdue', dueDate: '2026-12-07', evidenceCoverage: 'none' });
+    { bucket: 'P1_OVERDUE', reason: 'follow_overdue', dueDate: '2026-12-07', touchedToday: false, evidenceCoverage: 'none' });
   assert.equal(group({ ...active, nextFollowAt: now }).bucket, 'P1_DUE');
   assert.deepEqual(actionBucket({ ...active, nextFollowAt: today }, null, before),
-    { bucket: 'P2_WAITING', reason: 'waiting', dueDate: today, evidenceCoverage: 'none' });
+    { bucket: 'P2_WAITING', reason: 'waiting', dueDate: today, touchedToday: false, evidenceCoverage: 'none' });
   assert.equal(group({ terminalType: 'sleeping', wakeAt: now }).dueDate, today);
 });
 
@@ -64,8 +64,8 @@ test('手机卡只投影约定字段，评级与待办使用同一时刻，计�
     aiPendingSuggestion: suggestion } };
   const card = crmCardView(lead, null, { now });
   assert.deepEqual(card, { id: 'C1', name: '客户甲', ownerId: 'P1', stage: 'contacting', terminalType: null,
-    terminalReason: '', wakeAt: null, nextFollowAt: today, nextStep: '回电', grade: { grade: 'A', decayed: '连续 3 个工作日无新依据，S 自动降为 A',
-      reviewDue: false, autoDowngraded: true, returning: false, scale: 'unknown', nonTarget: false },
+    terminalReason: '', wakeAt: null, nextFollowAt: today, nextStep: '回电', grade: { grade: 'S', decayed: '',
+      reviewDue: false, autoDowngraded: false, returning: false, scale: 'unknown', nonTarget: false },
     tags, contactRestricted: false, aiPendingSuggestion: suggestion, actionBucket: group(lead.crmV2) });
   assert.equal(crmCardView({ id: 'old' }, reply, { now }), null);
   const empty = { P0_URGENT: 0, P1_OVERDUE: 0, P1_DUE: 0, P2_WAITING: 0, P3_CLOSED: 0 };

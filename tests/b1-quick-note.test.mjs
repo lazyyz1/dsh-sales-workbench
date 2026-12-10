@@ -45,7 +45,7 @@ test('粘贴首联、事件、下一次跟进与档案任务同次写入，响�
   assert.equal(first.version, version + 1);
   assert.equal(first.customer.version, first.version);
   assert.deepEqual([first.customer.stage, first.customer.nextFollowAt, first.customer.actionBucket.reason, first.evidenceCoverage],
-    ['contacting', '2026-12-10', 'follow_due', 'none']);
+    ['contacting', '2026-12-10', 'touched_today', 'none']);
   const row = f.storage.getCustomer('lead').body;
   const { id, ...event } = row.events[0];
   assert.ok(id);
@@ -55,7 +55,7 @@ test('粘贴首联、事件、下一次跟进与档案任务同次写入，响�
   assert.deepEqual({ ...job(f) }, { generation: 1, due: f.now() + 120000 });
   // 兼容旧数据：即使 stage 仍为 new，也应识别已有的首联时间。
   const reset = f.storage.updateCustomer('lead', lead => ({ ...lead, crmV2: { ...lead.crmV2, stage: 'new' } }));
-  assert.equal((await f.http('customers')).items[0].actionBucket.reason, 'follow_due');
+  assert.equal((await f.http('customers')).items[0].actionBucket.reason, 'touched_today');
   f.advance(2000);
   const second = await f.http(path, { body: { version: reset.version, text: '补充' } });
   assert.equal(second.customer.nextFollowAt, '2026-12-10');

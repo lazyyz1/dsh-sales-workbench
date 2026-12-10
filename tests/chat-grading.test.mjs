@@ -164,7 +164,7 @@ test('the customer table takes the chat grade, basis, source, time and change, a
   assert.deepEqual([fields.等级, fields.评级来源, fields.等级变化], ['S', 'AI 评定', 'A → S（12月10日，问了怎么付款）']);
   assert.match(fields.状态理由, /待复核/);
   written.length = 0;
-  Object.assign(view, { grade: 'A', reviewDue: false, decayed: '连续 3 个工作日无新依据，S 自动降为 A' });
+  Object.assign(view, { grade: 'A', reviewDue: false, decayed: '连续 2 个工作日无新依据，S 自动降为 A' });
   await service.run({ reason: 'test' });
   assert.match(written.at(-1).fields.状态理由, /S 自动降为 A/);
   assert.match(fields.评级依据, /客户说「怎么付款」/);

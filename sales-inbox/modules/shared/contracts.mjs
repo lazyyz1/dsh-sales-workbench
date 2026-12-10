@@ -1,4 +1,4 @@
-import { dateInTimezone, validBusinessDate } from '../../business-clock.mjs';
+import { actionBucket, bucketOrder } from '../crm-v2/view.mjs';
 import { bossSalesPath } from '../../platform/boss-board.mjs';
 import { wecomEventPath } from '../../wecom-callback.mjs';
 import { validWeComId } from '../../wecom-leads.mjs';
@@ -187,7 +187,7 @@ export const TERMINAL_TYPES = Object.freeze(['won', 'sleeping', 'lost']);
 export const TERMINAL_REASONS = Object.freeze(['明确拒绝', '预算不符', '同行广告', '客户单删', '销售删除', '其他']);
 export const SABC_GRADES = Object.freeze(['S', 'A', 'B', 'C', 'pending']);
 export const GRADE_SOURCES = Object.freeze(['ai', 'manual', 'rule']);
-export const ACTION_BUCKETS = Object.freeze(['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED']);
+export const ACTION_BUCKETS = bucketOrder;
 export const EVIDENCE_SOURCES = Object.freeze(['screenshot_vlm', 'phone_asr', 'wecom_archive']);
 export const EVIDENCE_COVERAGE = Object.freeze(['covered', 'partial', 'none']);
 export const REDLINE_LEVELS = Object.freeze(['P0', 'P1', 'P2']);
@@ -197,24 +197,9 @@ export function isValidStageTerminal(stage, terminalType) {
   return CRM_STAGES.includes(stage) && (TERMINAL_TYPES.includes(stage) ? terminalType === stage : terminalType === null);
 }
 
-function dueBucket(value, nowMs, todayEndMs, waiting) {
-  // 纯日期在上海业务日内都算今天到期，带偏移的时间仍精确到毫秒。
-  if (validBusinessDate(value)) {
-    const today = dateInTimezone(nowMs);
-    if (value < today) return 'P1_OVERDUE';
-    return value === today ? 'P1_DUE' : waiting;
-  }
-  const due = timestampMs(value);
-  if (due < nowMs) return 'P1_OVERDUE';
-  return due <= todayEndMs ? 'P1_DUE' : waiting;
-}
-
-export function computeActionBucket({ crmV2, firstContacted, latestEvidence, nowMs, todayEndMs }) {
-  const { terminalType, wakeAt, nextFollowAt } = crmV2;
-  if (terminalType === 'won' || terminalType === 'lost') return 'P3_CLOSED';
-  if (terminalType === 'sleeping') return dueBucket(wakeAt, nowMs, todayEndMs, 'P3_CLOSED');
-  const incoming = latestEvidence?.direction === 'incoming' && latestEvidence.revokedAt == null &&
-    !latestEvidence.revoked && latestEvidence.status !== 'revoked';
-  if (!firstContacted || incoming) return 'P0_URGENT';
-  return dueBucket(nextFollowAt, nowMs, todayEndMs, 'P2_WAITING');
+// 兼容原契约的毫秒日期和首联标记，所有优先级均由 CRM 卡片决定。
+export function computeActionBucket({ crmV2, firstContacted, nowMs }) {
+  const date = value => typeof value === 'number' && Number.isFinite(timestampMs(value)) ? new Date(value).toISOString() : value;
+  return actionBucket({ ...crmV2, wakeAt: date(crmV2.wakeAt), nextFollowAt: date(crmV2.nextFollowAt) },
+    { firstOutgoingAt: firstContacted }, { now: nowMs }).bucket;
 }

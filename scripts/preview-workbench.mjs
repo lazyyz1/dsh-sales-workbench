@@ -282,11 +282,12 @@ export const previewServer = createServer(async (req, res) => {
       const card = (id, name, bucket, reason, extra = {}) => ({ id, name, ownerId: 'sales', stage: 'contacting', terminalType: null,
         terminalReason: '', wakeAt: null, nextFollowAt: '2026-12-10', nextStep: '发报价单', grade: { grade: 'A', decayed: false },
         tags: [{ kind: 'need', value: '企业培训' }], contactRestricted: false, aiPendingSuggestion: null,
-        actionBucket: { bucket, reason, dueDate: '2026-12-10', evidenceCoverage: 'covered' }, ...extra });
-      const cards = [card('WECOM-0123456789abcdef01234567', '李老师', 'P0_URGENT', 'awaiting_reply', {
+        actionBucket: { bucket, reason, dueDate: null, touchedToday: false, evidenceCoverage: 'chat' }, ...extra });
+      const cards = [card('WECOM-0123456789abcdef01234567', '李老师', 'P0_URGENT', 'returning', {
+        grade: { grade: 'A', returning: true },
         aiPendingSuggestion: { type: 'sleeping', reason: '客户说过年后再说', quote: '年后再联系吧', wakeAt: '2027-02-20', signature: 'sig' } }),
-      card('lead-2', '王女士', 'P0_URGENT', 'never_contacted', { grade: { grade: 'pending' }, nextStep: '' }),
-      card('lead-3', '刘先生', 'P1_DUE', 'follow_due', { stage: 'won', terminalType: 'won' })];
+      card('lead-2', '王女士', 'P0_URGENT', 'never_contacted', { stage: 'new', grade: { grade: 'pending' }, nextStep: '' }),
+      card('lead-3', '刘先生', 'P3_CLOSED', 'terminal_closed', { stage: 'won', terminalType: 'won' })];
       const alert = (id, level, category, quote, status = 'open') => ({ id, level, category, reason: '', quoteRedacted: quote, customerId: 'WECOM-0123456789abcdef01234567',
         ownerId: 'sales', status, version: 1, evidenceVersion: 1, createdAt: '2026-12-08T06:00:00Z',
         ...(status !== 'open' && { resolvedAction: 'confirm', resolvedBy: '老板', resolvedAt: '2026-12-08T08:00:00Z', resolvedNote: '已提醒' }) });

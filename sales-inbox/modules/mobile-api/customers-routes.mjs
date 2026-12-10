@@ -65,7 +65,7 @@ function createCursors(storage) {
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 function compareKeys(a, b) {
-  // 每个待办分组内按等级、连锁优先，再按业务日期、最近来信和编号稳定翻页。
+  // 每个待办分组内按等级、连锁优先，再按业务日期、最近跟进和编号稳定翻页。
   return compare(a[0], b[0]) || compare(a[1], b[1]) || compare(a[2], b[2]) ||
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
@@ -94,7 +94,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (ownerId && ownerId !== actor.realActorId && !scope.viewer) {
       throw new RequestError(403, '无权筛选其他负责人的客户', { code: 'MOBILE_SCOPE_FORBIDDEN' });
     }
-    const keys = ['grade-order-v2', actor.realActorId, tenant, session.corpId, bucket, stage, grade, q, limit];
+    const keys = ['touch-order-v1', actor.realActorId, tenant, session.corpId, bucket, stage, grade, q, limit];
     if (scope.viewer || scope.hasDeputies || ownerId || wecomAccount || tag || targetOnly) {
       keys.push(session.sessionKind, scope.viewer, scope.hasDeputies, ownerId, wecomAccount, tag, targetOnly);
     }
@@ -110,22 +110,25 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       const access = scope.access(lead);
       if (!lead.crmV2 || !access || (stage && stage !== lead.crmV2.stage)) continue;
       if (ownerId && ownerId !== lead.owner?.id || wecomAccount && wecomAccount !== lead.wecom.corpId + ':' + lead.wecom.memberId ||
-          tag && !lead.crmV2.tags?.some(item => item.value === tag) ||
-          ['true','1'].includes(targetOnly) && lead.crmV2.nonTarget) continue;
+          tag && !lead.crmV2.tags?.some(item => item.value === tag)) continue;
       if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
-      if (grade && (sabcGradeView(lead.crmV2, instant).grade !== grade || ['S', 'A'].includes(grade) && lead.crmV2.nonTarget)) continue;
+      if (grade || ['true', '1'].includes(targetOnly)) {
+        const view = sabcGradeView(lead.crmV2, instant);
+        if (grade && grade !== view.grade || view.nonTarget && (['S', 'A'].includes(grade) || ['true', '1'].includes(targetOnly))) continue;
+      }
       const facts = customerFactsCompact(lead);
       const customer = { ...card(lead, instant, facts), version, readOnly: access.readOnly, canEdit: access.canEdit,
         ownerName: lead.owner?.name ?? '', wecomAccountName: access.wecomAccountName };
       customer.lastUploadedAt = customer.screenshotUpload.lastUploadedAt;
-      const incoming = Date.parse(facts?.lastIncomingAt);
+      const touched = Date.parse(lead.crmV2.lastTouchAt);
       cards.push({ customer, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
         sabcGrades.indexOf(customer.grade.grade), customer.grade.scale === 'chain' ? 0 : 1,
-        customer.actionBucket.dueDate, Number.isFinite(incoming) ? incoming : null, customer.id] });
+        customer.actionBucket.dueDate, Number.isFinite(touched) ? touched : null, customer.id] });
     }
     const counts = bucketCounts(cards);
-    counts.GRADE_UPDATE = cards.filter(row => row.customer.grade.reviewDue).length;
-    const matches = cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? row.customer.grade.reviewDue : row.actionBucket.bucket === bucket)) &&
+    const needsGradeReview = ({ customer }) => customer.grade.reviewDue && !customer.contactRestricted;
+    counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
+    const matches = cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket)) &&
       (!saved || compareKeys(row.key, saved.last) > 0)).sort((a, b) => compareKeys(a.key, b.key));
     const page = matches.slice(0, limit);
     const unnamed = page.map(row => row.customer).filter(customer => customer.ownerId && !customer.ownerName);
