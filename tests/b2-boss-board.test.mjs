@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fixture } from './fixtures/b1-mobile.mjs';
+import { createBossBoardPluginService } from '../boss-board/service.mjs';
+import { actorContext } from '../sales-inbox/platform/authorization.mjs';
+import { collectSalesBoardV2Signals } from '../sales-inbox/platform/boss-board-v2-signals.mjs';
+import { dailyInputs, dailyPreview, dailyWindow } from '../sales-inbox/daily-metrics.mjs';
+import { ensureEvidenceSchema } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { ensureRedlineSchema } from '../sales-inbox/modules/evidence-guard/redline.mjs';
+import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
+import { createIntakeHostSync } from '../sales-inbox/modules/intake-master/host-sync.mjs';
+
+const tenant = 'tenant';
+const date = '2026-12-10';
+const time = value => Date.parse(value + '+08:00');
+const values = rows => Object.fromEntries(rows.map(row => [row.key,row.count]));
+const sum = (rows,key) => rows.reduce((n,row) => n + row[key],0);
+
+function setup(t) {
+  const f = fixture(t);
+  const { seller, manager, corp, storage, directory, now } = f;
+  directory.bind(seller.id,{ corpId: 'wwSecond',userId: seller.name,name: '第二企微' });
+  directory.forWeCom(corp,'queue','待认领');
+  directory.forWeCom(corp,'unused','空待认领号');
+  directory.forWeCom(corp,'hidden','忽略号');
+  directory.ignoreUnclaimed(corp,'hidden',f.admin.id);
+  const outsider = f.employee('outside','sales_rep');
+  f.employee('hr-only','hr_admin');
+  const foreign = f.employee('foreign','sales_rep','elsewhere','wwForeign');
+  f.write(db => {
+    db.prepare(`INSERT INTO wecom_account_profiles(corp_id,user_id,display_name,deputy_id,deputy_until,updated_at,updated_by)
+      VALUES ('wwSecond',?,'直播号',?,?,?,?)`).run(seller.name,manager.id,new Date(now()+86400000).toISOString(),
+        new Date(now()).toISOString(),seller.id);
+    ensureEvidenceSchema(db);
+    ensureRedlineSchema(db);
+    createAccountHealthMonitor(db);
+    const health = db.prepare('INSERT INTO account_health(corp_id,userid,status,updated_at) VALUES(?,?,?,?)');
+    for (const [c,u,status] of [[corp,seller.name,'healthy'],['wwSecond',seller.name,'danger'],[corp,'queue','warning']])
+      health.run(c,u,status,new Date(now()).toISOString());
+  });
+  createIntakeHostSync({ storage,tenantKey: tenant });
+  const contact = new Date(time('2026-12-10T00:00')).toISOString();
+  function card(id,p,user,stage,extra = {}) {
+    storage.insertCustomer({ id,name: id,owner: { id: p.id,name: p.name },tenantKey: tenant,events: [],
+      wecom: user == null ? {} : { corpId: corp, memberId: user },
+      crmV2: { stage,terminalType: ['won','sleeping','lost'].includes(stage) ? stage : null,
+        sabcGrade: 'A', gradeSource: 'manual', ...(stage !== 'new' && { firstContactAt: contact }) }, ...extra });
+  }
+  card('first',seller,seller.name,'new');
+  card('second',seller,seller.name,'contacting',{ wecom: { corpId: 'wwSecond',memberId: seller.name } });
+  card('unclaimed',seller,'queue','proposal');
+  card('unlinked',manager,null,'appointed');
+  card('won',seller,'card-only','won');
+  card('sleep',seller,seller.name,'sleeping');
+  card('lost',seller,seller.name,'lost');
+  card('deleted',seller,seller.name,'proposal',{ wecom: { corpId: corp,memberId: seller.name,removed: true,removedBy: 'customer' } });
+  card('legacy',seller,seller.name,'new',{ crmV2: null });
+  card('past',seller,seller.name,'contacting',{ crmV2: { stage: 'contacting',firstContactAt: '2026-12-09T15:59:59Z',
+    nextFollowAt: '2026-12-01' } });
+  card('outside-card',outsider,outsider.name,'new');
+  card('foreign',foreign,foreign.name,'new',{ tenantKey: 'elsewhere' });
+  card('foreign-tenant',seller,seller.name,'new',{ tenantKey: 'elsewhere' });
+  card('DEMO-1',seller,seller.name,'new');
+
+  function batch(id,customer,corpId,owner,confirmed,direction,options = {}) {
+    const observed = options.observed ?? confirmed;
+    const stamp = new Date(observed).toISOString();
+    f.write(db => {
+      db.prepare(`INSERT INTO evidence_messages(id,tenant_key,corp_id,customer_id,direction,content,source,
+        batch_id,observed_at,occurred_at) VALUES(?,?,?,?,?,'fixture','screenshot_vlm',?,?,?)`)
+        .run(id,tenant,corpId,customer,direction,id,stamp,stamp);
+      db.prepare(`INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,
+        committed_at,owner_id,revoked_at) VALUES(?,?,?,?,?,?,?,?)`)
+        .run(id,tenant,corpId,customer,JSON.stringify([id]),confirmed,owner,options.revoked ?? null);
+    });
+  }
+  const today = dailyWindow(date);
+  batch('s1','second','wwSecond',seller.id,today.start,'incoming');
+  batch('s2','second','wwSecond',manager.id,now()-10,'incoming');
+  batch('s3','second','wwSecond',seller.id,today.start-1,'incoming');
+  batch('s4','unclaimed',corp,null,now()-8,'incoming');
+  batch('out','first',corp,seller.id,now()-6,'outgoing');
+  batch('revoked','sleep',corp,seller.id,now()-5,'incoming',{ revoked: now() });
+  batch('stale','lost',corp,seller.id,now()-4,'incoming',{ observed: today.start-7*3600000 });
+  batch('wrong-corp','first','wwOther',seller.id,now()-3,'incoming');
+  batch('day-end','won',corp,seller.id,today.end,'incoming');
+  batch('private-owner','legacy',corp,outsider.id,now()-1,'incoming');
+  f.write(db => {
+    const fact = db.prepare(`INSERT INTO intake_event_facts(event_key,tenant_key,corp_id,customer_id,follow_userid,
+      owner_id,event_type,occurred_at,business_date,state_changed,created_at) VALUES(?,?,?,?,?,?,?,'2026-12-10',?,?,'2026-12-10')`);
+    for (const [key,customer,c,user,owner,type,day,changed] of [
+      ['a','first',corp,seller.name,seller.id,'added'],['b','first',corp,'queue',seller.id,'re_added'],
+      ['c','second','wwSecond',seller.name,seller.id,'added'],['d','first',corp,seller.name,seller.id,'deleted_by_customer'],
+      ['e','unlinked',corp,'',manager.id,'added'],['f','old',corp,seller.name,seller.id,'added','2026-12-01'],
+      ['g','outside',corp,seller.name,outsider.id,'added'],['h','noise',corp,seller.name,seller.id,'added',date,0],
+    ]) fact.run(key,tenant,c,customer,user,owner,type,day ?? date,changed ?? 1);
+    const alert = db.prepare(`INSERT INTO redline_alerts(id,tenant_key,corp_id,customer_id,owner_id,level,category,
+      evidence_id,quote_redacted,reason,status,created_at) VALUES(?,?,?,?,?,'P0','risk',?,'private','private',?,'2026-12-10')`);
+    for (const [id,c,customer,owner,status] of [['r1','wwSecond','second',seller.id],['r2','wwSecond','second',seller.id],
+      ['r3',corp,'missing',manager.id],['r4',corp,'outside-card',outsider.id],['r5',corp,'first',seller.id,'dismissed']])
+      alert.run(id,tenant,c,customer,owner,id,status ?? 'open');
+  });
+  for (const [id,owner,at,status] of [['d1',seller.id,today.start,'confirmed'],['d2',seller.id,now(),'confirmed'],
+    ['out',seller.id,today.start-1,'confirmed'],['end',seller.id,today.end,'confirmed'],['revoked',seller.id,now(),'revoked'],
+    ['other',outsider.id,now(),'confirmed']]) {
+    storage.doc('customer-deals').set(id,{ customerId: 'second',ownerId: owner,source: 'manual',status,amount: 1,
+      createdAt: new Date(at).toISOString() });
+  }
+  const boss = actorContext(f.boss.id,'boss',null,{ tenantId: tenant });
+  const team = { ...boss, realActorId: manager.id, dataScope: 'TEAM', teamIds: ['ours'],
+    scopeOf: () => 'TEAM', teamsFor: id => id === seller.id ? ['ours'] : [] };
+  const board = (actor = team,query = {}) => f.core.bossBoardHost.readSalesBoard({
+    asOf: new Date(now()).toISOString(), timezone: 'Asia/Shanghai',range: 'today',...query },actor);
+  return { ...f, board,boss,team,outsider };
+}
+
+test('V2 snapshot, four date-scoped flows, daily screenshot and deal boundaries', async t => {
+  const f = setup(t);
+  const board = await f.board();
+  assert.deepEqual(values(board.v2Funnel.stages),{ new: 1,contacting: 2,proposal: 1,appointed: 1,won: 1 });
+  assert.deepEqual(board.v2Funnel.stages.map(s => s.label),['未首联','沟通中','方案报价','已约时间','已成交']);
+  assert.deepEqual(board.v2Funnel.closed,{ sleeping: 1,lost: 1 });
+  assert.deepEqual(values(board.v2Funnel.flow),{ added: 3,firstContacted: 7,effectiveComm: 2,won: 2 });
+  assert.ok(board.v2Funnel.flow.every(s => s.definition));
+  const leads = f.storage.listCustomers().map(r => r.body).filter(l => l.tenantKey === tenant);
+  const window = dailyWindow(date);
+  const daily = f.storage.read(db => dailyPreview({ window, date, today: date, people: [f.seller,f.manager],leads,
+    ...dailyInputs(db,tenant,window.start,window.end), deals: f.storage.doc('customer-deals').entries().map(([,d]) => d) }));
+  assert.equal(values(board.v2Funnel.flow).effectiveComm,daily.totals.communicationConfirmed);
+  assert.equal(values(board.v2Funnel.flow).won,daily.totals.sales);
+  const week = await f.board(f.team,{ range: 'week' });
+  assert.deepEqual(values(week.v2Funnel.flow),{ added: 3,firstContacted: 8,effectiveComm: 2,won: 3 });
+  assert.deepEqual(week.v2Funnel.stages,board.v2Funnel.stages);
+});
+
+test('account and sales matrices reconcile with summary, period flow and health', async t => {
+  const f = setup(t);
+  const board = await f.board();
+  const { byWecomAccount: rows,bySales:sales,v2Summary:summary } = board;
+  const second = rows.find(a => a.corpId === 'wwSecond');
+  assert.deepEqual([second.userId,second.displayName,second.personId,second.personName,second.deputyId,second.deputyName,
+    second.customers,second.newCustomers,second.firstContacted,second.effectiveComm,second.redlineOpen,second.health],
+    [f.seller.name,'直播号',f.seller.id,f.seller.name,f.manager.id,f.manager.name,1,1,1,1,2,'danger']);
+  const queue = rows.find(a => a.userId === 'queue');
+  assert.deepEqual([queue.personId,queue.displayName,queue.customers,queue.effectiveComm,queue.health],[null,'待认领',1,1,'warning']);
+  assert.equal(rows.find(a => a.userId === 'card-only').customers,1);
+  const fallback = rows.at(-1);
+  assert.deepEqual([fallback.corpId,fallback.userId,fallback.displayName,fallback.customers,fallback.newCustomers,fallback.redlineOpen],
+    [null,null,'未关联企微号',1,1,1]);
+  const rep = sales.find(p => p.personId === f.seller.id);
+  assert.deepEqual(rep.accounts,rows.filter(a => a.personId === f.seller.id)
+    .map(({corpId,userId,displayName}) => ({corpId,userId,displayName})));
+  assert.equal(rep.accounts.length,2);
+  assert.equal(rep.health,'danger');
+  assert.equal(rep.effectiveComm,2);
+  assert.equal(summary.riskyAccounts,2);
+  assert.equal(rows.filter(a => ['warning','danger'].includes(a.health)).length,summary.riskyAccounts);
+  for (const key of ['newCustomers','deletedByCustomer','p0Urgent','p1Overdue','saPipeline','uploadWeekDone','uploadSuggested','redlineOpen']) {
+    assert.equal(sum(rows,key),summary[key],key);
+    assert.equal(sum(sales,key),summary[key],key);
+  }
+  for (const key of ['firstContacted','effectiveComm']) {
+    assert.equal(sum(rows,key),values(board.v2Funnel.flow)[key]);
+    assert.equal(sum(sales,key),sum(rows,key));
+  }
+  assert.equal(sum(rows,'customers'),10);
+  assert.equal(sum(sales,'customers'),10);
+  assert.equal(summary.singleDeleteRate,1/3);
+  assert.equal(board.alerts.find(a => a.id.startsWith('v2:redline:')).count,3);
+});
+
+test('team, explicit roster, review scopes and tenant keep rows and metadata scoped', async t => {
+  const f = setup(t);
+  const full = await f.board(f.boss);
+  assert.ok(full.byWecomAccount.some(a => a.userId === 'unused' && a.customers === 0));
+  assert.ok(!full.byWecomAccount.some(a => ['foreign','hidden','hr-only'].includes(a.userId)));
+  const narrow = await f.board(f.team,{ personIds:[f.seller.id,f.outsider.id] });
+  assert.deepEqual(narrow.bySales.map(p => p.personId),[f.seller.id]);
+  assert.ok(!narrow.byWecomAccount.some(a => ['outside','unused','supervisor'].includes(a.userId) || a.userId === null));
+  assert.equal(narrow.byWecomAccount.find(a => a.corpId === 'wwSecond').deputyId,null);
+  assert.equal(narrow.v2Summary.newCustomers,2);
+  assert.equal(narrow.v2Summary.redlineOpen,2);
+  assert.equal(narrow.bySales[0].effectiveComm,2);
+  const partialReview = await f.board({ ...f.team,scopeOf: p => p === 'quality:review' ? 'SELF' : 'TEAM' });
+  assert.equal(partialReview.v2Summary.redlineOpen,1);
+  assert.equal(partialReview.byWecomAccount.find(a => a.corpId === 'wwSecond').redlineOpen,0);
+  const noReview = await f.board({ ...f.team,permissions: f.team.permissions.filter(p => p !== 'quality:review') });
+  assert.ok([...noReview.byWecomAccount,...noReview.bySales].every(r => r.redlineOpen === null));
+  assert.ok(!noReview.alerts.some(a => a.id?.startsWith('v2:redline:')));
+  assert.ok(!JSON.stringify(noReview).includes('private'));
+  const empty = await f.board(f.boss,{ personIds:[] });
+  assert.deepEqual([empty.bySales,empty.byWecomAccount],[[],[]]);
+  assert.deepEqual(Object.values(values(empty.v2Funnel.flow)),[0,0,0,0]);
+  f.advance(86400000);
+  const expired = await f.board();
+  assert.equal(expired.byWecomAccount.find(a => a.corpId === 'wwSecond').deputyId,null);
+});
+
+test('V2 aggregation loads customer cards once and groups each fact source once for all accounts', t => {
+  const f = setup(t);
+  const queries = [];
+  let reads = 0;
+  const storage = { read: fn => f.storage.read(db => fn({ prepare(sql) { queries.push(sql); return db.prepare(sql); } })),
+    listCustomers(opts) { reads++; return f.storage.listCustomers(opts); } };
+  const signals = collectSalesBoardV2Signals({ storage, accounts: f.accounts,tenantKey: tenant,at: f.now(),
+    dates: ['2026-12-08','2026-12-10'],allowedPersonIds: [f.seller.id],scoped: () => true,
+    reviewAllowed: true,canReviewOwner: () => true });
+  assert.equal(reads,1);
+  for (const table of ['intake_event_facts','confirmed_screenshot_batches','redline_alerts']) {
+    const grouped = queries.filter(q => q.includes('FROM ' + table) && q.includes('GROUP BY'));
+    assert.equal(grouped.length,1,table);
+  }
+  assert.equal(signals.effectiveComm,2);
+});
+
+test('sales department HTTP response includes zero-activity accounts and both matrices', async t => {
+  const f = fixture(t);
+  const service = createBossBoardPluginService({ getHost: () => f.core.bossBoardHost, now: f.now });
+  const request = new Request('https://offline.example/api/boss-board/v1/departments/sales?range=week');
+  const response = await service.handleApi(request, actorContext(f.boss.id,'boss',null,{ tenantId: tenant }));
+  assert.equal(response.status,200);
+  const body = await response.json();
+  assert.equal(body.status,'ok');
+  assert.ok(body.bySales.some(p => p.personId === f.seller.id && p.accounts.length === 1));
+  assert.ok(body.byWecomAccount.some(a => a.personId === f.seller.id && a.customers === 0 && a.health === null));
+  assert.ok(body.byWecomAccount.every(a => a.userId !== null));
+  assert.equal(body.v2Summary.newCustomers,0);
+  assert.ok([...body.v2Funnel.flow,...body.v2Funnel.stages].every(s => s.count === 0));
+});

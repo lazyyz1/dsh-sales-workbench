@@ -10,17 +10,18 @@ export const wecomAccountsRouteSpec = { path: root, kind: 'prefix', transport: '
 const denied = () => new RequestError(403, '没有工作号管理权限', { code: 'MOBILE_SCOPE_FORBIDDEN' });
 
 // A binding can have several historical owners. Return one current state per corporate account.
-const accountQuery = `WITH bindings AS (
+function directoryQuery(board = false) {
+  return `WITH bindings AS (
   SELECT a.*, p.feishu_tenant, p.name AS owner_name,
     row_number() OVER (PARTITION BY corp_id,user_id ORDER BY (a.status='active') DESC,a.id DESC) AS seq
     FROM employee_wecom_accounts a JOIN people p ON p.id=a.employee_id
 ), customers_by_account AS (
-  SELECT json_extract(c.body,'$.wecom.corpId') AS corp_id, json_extract(c.body,'$.wecom.memberId') AS user_id,
+  ${board ? 'SELECT value->>0 AS corp_id,value->>1 AS user_id,$tenant AS tenant,value->>2 AS n FROM json_each($customerAccounts)' : `SELECT json_extract(c.body,'$.wecom.corpId') AS corp_id, json_extract(c.body,'$.wecom.memberId') AS user_id,
     coalesce(json_extract(c.body,'$.tenantKey'),p.feishu_tenant) AS tenant, count(*) AS n
   FROM customers c LEFT JOIN people p ON p.id=c.owner_id
   WHERE NOT coalesce(json_extract(c.body,'$.feishuPilot'),0)
     AND upper(c.id) NOT GLOB 'TEST-*' AND upper(c.id) NOT GLOB 'DEMO-*' AND upper(c.id) NOT IN ('TEST','DEMO')
-  GROUP BY corp_id,user_id,tenant
+  GROUP BY corp_id,user_id,tenant`}
 ), tenant_corps AS (
   SELECT corp_id FROM bindings WHERE feishu_tenant=$tenant
   UNION SELECT corp_id FROM customers_by_account WHERE tenant=$tenant
@@ -38,8 +39,15 @@ const accountQuery = `WITH bindings AS (
   FROM unclaimed_wecom_accounts u WHERE u.ignored=0 AND (u.tenant_key=$tenant
     OR (u.tenant_key IS NULL AND (u.corp_id IN tenant_corps OR (
       NOT EXISTS (SELECT 1 FROM people WHERE feishu_tenant<>$tenant)
-      AND NOT EXISTS (SELECT 1 FROM customers_by_account c WHERE c.corp_id=u.corp_id AND c.tenant<>$tenant)))))
+      AND u.corp_id NOT IN (SELECT DISTINCT corp FROM (
+        ${board ? "SELECT body->>'$.wecom.corpId' AS corp FROM customers WHERE body->>'$.tenantKey'<>$tenant" :
+          'SELECT corp_id AS corp FROM customers_by_account WHERE tenant<>$tenant'}
+      ) WHERE corp IS NOT NULL)))))
     AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.corp_id=u.corp_id AND b.user_id=u.user_id AND b.status='active')
+  ${board ? `UNION ALL
+    SELECT c.corp_id,c.user_id,c.user_id,'customer','pending-verify',NULL,'',0 FROM customers_by_account c
+    WHERE NOT EXISTS (SELECT 1 FROM bindings b WHERE b.corp_id=c.corp_id AND b.user_id=c.user_id)
+      AND NOT EXISTS (SELECT 1 FROM unclaimed_wecom_accounts u WHERE u.corp_id=c.corp_id AND u.user_id=c.user_id)` : ''}
 ), counts AS (
   SELECT c.corp_id,c.user_id,sum(c.n) AS n FROM customers_by_account c
   WHERE c.tenant=$tenant OR c.tenant IS NULL
@@ -51,6 +59,8 @@ LEFT JOIN people d ON d.id=f.deputy_id AND d.feishu_tenant=$tenant AND d.status=
 LEFT JOIN counts c USING(corp_id,user_id)
 WHERE ($self IS NULL OR a.owner_id=$self) AND ($corp IS NULL OR (a.corp_id=$corp AND a.user_id=$user))
 ORDER BY a.corp_id,a.user_id`;
+}
+const accountQuery = directoryQuery();
 
 function accountView(row, time) {
   return { corpId: row.corp_id, userId: row.user_id, name: row.name, displayName: row.display_name ?? row.name,
@@ -58,6 +68,12 @@ function accountView(row, time) {
     bindingStatus: row.binding_status, status: row.status, deputy: row.deputy_name != null && Date.parse(row.deputy_until) > time
       ? { personId: row.deputy_id, name: row.deputy_name, until: row.deputy_until } : null,
     customerCount: row.n, healthStatus: null };
+}
+
+export function boardWecomDirectory(db, tenant, customerAccounts, time, corps) {
+  const rows = db.prepare(directoryQuery(true)).all({ tenant, self: null, corp: null, user: null,
+    corps: JSON.stringify(corps), customerAccounts: JSON.stringify(customerAccounts) });
+  return rows.map(row => accountView(row, time));
 }
 
 export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps = () => [], now = Date.now }) {

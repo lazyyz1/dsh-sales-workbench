@@ -17,8 +17,7 @@ export function dailyWindow(date, profile) {
 
 // 按确认时间归日；草稿可跨 22:00（21:50 上传、22:05 确认计入次日），但识别出的消息若是旧截图去重回来的则不计。
 const DRAFT_GRACE_MS = 6 * 3600000;
-export function screenshotCustomers(db, tenant, start, end) {
-  if (!tenant || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get()) return [];
+function screenshotSource(db) {
   const columns = new Set(db.prepare("PRAGMA table_info(confirmed_screenshot_batches)").all().map(r => r.name));
   const hasDrafts = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='pending_screenshot_batches'").get();
   const owners = ['owner_id','person_id'].filter(key => columns.has(key)).map(key => "nullif(b." + key + ",'')");
@@ -27,15 +26,43 @@ export function screenshotCustomers(db, tenant, start, end) {
   const observed = `(SELECT round(unixepoch(min(e.observed_at),'subsec')*1000) FROM evidence_messages e
     WHERE e.batch_id=b.batch_id AND e.tenant_key=b.tenant_id AND e.corp_id=b.corp_id AND e.customer_id=b.customer_id)`;
   const uploaded = hasDrafts ? 'coalesce(' + observed + ',p.created_at)' : observed;
-  return db.prepare(`SELECT b.corp_id AS corpId, b.customer_id AS customerId, b.committed_at AS confirmedAt,
-      ${owners.length ? 'coalesce(' + [...owners,'NULL'].join(',') + ')' : 'NULL'} AS ownerId
-    FROM confirmed_screenshot_batches b
-    ${hasDrafts ? 'LEFT JOIN pending_screenshot_batches p ON p.batch_id=b.batch_id AND p.tenant_key=b.tenant_id AND p.corp_id=b.corp_id AND p.customer_id=b.customer_id' : ''}
-    WHERE b.tenant_id=? AND ${columns.has('revoked_at') ? 'b.revoked_at IS NULL AND' : ''} b.committed_at>=? AND b.committed_at<?
-      AND ${uploaded}>=? AND EXISTS (
+  return { owner: owners.length ? 'coalesce(' + [...owners,'NULL'].join(',') + ')' : 'NULL',
+    from: `FROM confirmed_screenshot_batches b
+      ${hasDrafts ? 'LEFT JOIN pending_screenshot_batches p ON p.batch_id=b.batch_id AND p.tenant_key=b.tenant_id AND p.corp_id=b.corp_id AND p.customer_id=b.customer_id' : ''}`,
+    active: columns.has('revoked_at') ? 'b.revoked_at IS NULL' : '1',
+    effectiveSince: start => `${uploaded} >= (${start} - ${DRAFT_GRACE_MS}) AND EXISTS (
         SELECT 1 FROM json_each(b.evidence_ids_json) ref JOIN evidence_messages e ON e.id=ref.value
         WHERE e.tenant_key=b.tenant_id AND e.corp_id=b.corp_id AND e.customer_id=b.customer_id
-          AND e.direction='incoming' AND e.revoked_at IS NULL)`).all(tenant, start, end, start - DRAFT_GRACE_MS);
+          AND e.direction='incoming' AND e.revoked_at IS NULL)` };
+}
+
+export function screenshotCustomers(db, tenant, start, end) {
+  if (!tenant || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get()) return [];
+  const source = screenshotSource(db);
+  return db.prepare(`SELECT b.corp_id AS corpId,b.customer_id AS customerId,b.committed_at AS confirmedAt,
+    ${source.owner} AS ownerId ${source.from} WHERE b.tenant_id=? AND ${source.active}
+    AND b.committed_at>=? AND b.committed_at<? AND ${source.effectiveSince('?')}`).all(tenant,start,end,start);
+}
+
+// One group per customer and corp, retaining receipt ownership for historical handoffs.
+export function boardScreenshotStats(db, tenant, windows, weekStart, at) {
+  const source = screenshotSource(db);
+  const evidence = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='evidence_messages'").get();
+  const effective = evidence ? `w.start IS NOT NULL AND ${source.effectiveSince('w.start')}` : '0';
+  return db.prepare(`WITH windows AS MATERIALIZED (
+      SELECT value->>0 AS start,value->>1 AS end FROM json_each(?))
+    SELECT b.corp_id AS corpId,b.customer_id AS customerId,max(b.committed_at) AS lastAt,
+      max(b.committed_at BETWEEN ? AND ?) AS doneThisWeek,
+      json_group_array(json_object('ownerId',${source.owner},'confirmedAt',b.committed_at)
+        ORDER BY b.committed_at,b.batch_id) FILTER (WHERE ${effective}) AS receipts
+    ${source.from} LEFT JOIN windows w ON b.committed_at>=w.start AND b.committed_at<w.end
+    WHERE b.tenant_id=? AND ${source.active} GROUP BY b.corp_id,b.customer_id`)
+    .all(JSON.stringify(windows.map(w => [w.start,w.end])),weekStart,at,tenant);
+}
+
+export function screenshotOwner(lead, batch) {
+  if (!lead || (lead.wecom?.corpId && lead.wecom.corpId !== batch.corpId)) return null;
+  return batch.ownerId || businessOwnerAt(lead, new Date(batch.confirmedAt).toISOString());
 }
 
 export function dailyInputs(db, tenant, start, end) {
@@ -82,10 +109,9 @@ export function dailyPreview({ date, today, window, people, leads, recordings, s
   }
   const customers = new Map();
   for (const batch of screenshots) {
-    const { customerId, corpId } = batch;
-    const lead = included.get(customerId);
-    const ownerId = batch.ownerId || (lead && businessOwnerAt(lead, new Date(batch.confirmedAt).toISOString()));
-    if (!byId.has(ownerId) || !lead || (lead.wecom?.corpId && lead.wecom.corpId !== corpId)) continue;
+    const { customerId } = batch;
+    const ownerId = screenshotOwner(included.get(customerId), batch);
+    if (!byId.has(ownerId)) continue;
     if (!customers.has(ownerId)) customers.set(ownerId, new Set());
     customers.get(ownerId).add(customerId);
   }

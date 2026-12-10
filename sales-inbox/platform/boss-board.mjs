@@ -182,10 +182,29 @@ export function salesBoardProjection({ daily, radar, collection: _collection, ci
     metric('sales.focus', 'S/A 重点客户', focus.length, '位', focus.length, '按现在的等级算（包括还没确认的）'),
   ];
   let v2Summary;
+  let matrix;
+  const persons = allowedPersonIds == null ? null : new Set(allowedPersonIds);
+  const accounts = allowedAccounts == null ? null : new Set([...allowedAccounts].map(pair =>
+    typeof pair === 'string' ? pair : pair.corpId + '\0' + pair.userid));
+  if (v2Signals?.scopedToActor && v2Signals.bySales && v2Signals.byWecomAccount &&
+      v2Signals.bySales.every(p => scoped(p.personId) && (!persons || persons.has(p.personId))) &&
+      v2Signals.byWecomAccount.every(a => (a.corpId == null || !accounts || accounts.has(a.corpId + '\0' + a.userId)) &&
+        (!a.deputyId || (scoped(a.deputyId) && (!persons || persons.has(a.deputyId)))))) {
+    const salesIds = new Set(v2Signals.bySales.map(p => p.personId));
+    const won = sum(r => (r.preview.rows ?? []).reduce((n,p) => n + (salesIds.has(p.id) ? count(p.sales) : 0),0));
+    const flow = [
+      ['added','新加好友',v2Signals.newCustomers,'按接待事实的业务日期，新增或重新添加的同一企业客户同日计一次。'],
+      ['firstContacted','已首联',v2Signals.firstContacted,'按 CRM 首次联系时间的业务日期，每位客户计一次。'],
+      ['effectiveComm','有效沟通',v2Signals.effectiveComm,'按日报结算窗口统计有客户发言的有效确认截图，整个所选期间每位客户计一次。'],
+      ['won','成交',won,'按日报结算窗口汇总销售已确认的成交登记单数。'],
+    ].map(([key,label,count,definition]) => ({ key,label,count,definition }));
+    const rows = list => reviewAllowed ? list : list.map(row => ({ ...row, redlineOpen: null }));
+    const byWecomAccount = rows(v2Signals.byWecomAccount).filter(a => a.corpId != null ||
+      Object.values(a).some(v => typeof v === 'number' && v > 0));
+    matrix = { v2Funnel: { stages: v2Signals.stages, closed: v2Signals.closed, flow },
+      byWecomAccount, bySales: rows(v2Signals.bySales) };
+  }
   if (v2Signals) {
-    const persons = allowedPersonIds == null ? null : new Set(allowedPersonIds);
-    const accounts = allowedAccounts == null ? null : new Set([...allowedAccounts].map(pair =>
-      typeof pair === 'string' ? pair : pair.corpId + '\0' + pair.userid));
     const scopedTotals = v2Signals.scopedToActor === true && persons?.size !== 0;
     function inScope(row) {
       const person = row.personId ?? row.ownerId;
@@ -205,7 +224,9 @@ export function salesBoardProjection({ daily, radar, collection: _collection, ci
     const hasInjectedHealth = health != null || (Array.isArray(v2Signals.riskyAccounts) && v2Signals.riskyAccounts.length > 0);
     const accountHealthEnabled = v2Signals.accountHealthEnabled ?? hasInjectedHealth;
     const healthAlerts = accountHealthEnabled ? (riskAccounts ?? health?.alerts ?? []).filter(row =>
-      (riskAccounts || row.status === 'warning' || row.status === 'danger') && row.personId && inScope(row)) : [];
+      (riskAccounts || row.status === 'warning' || row.status === 'danger') && (row.personId ? inScope(row) :
+        matrix && accounts?.has(row.corpId + '\0' + row.userid))) : [];
+    const alertCount = list => list.reduce((n,row) => n + count(row.count ?? 1),0);
     const added = total('newCustomers');
     const deleted = total('deletedByCustomer');
     const uploadSuggested = total('uploadSuggested');
@@ -213,7 +234,7 @@ export function salesBoardProjection({ daily, radar, collection: _collection, ci
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
       p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline: total('saPipeline'),
       uploadSuggested, uploadWeekDone,
-      redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? redlines.length : total('redlineOpen'),
+      redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? alertCount(redlines) : total('redlineOpen'),
       ...(accountHealthEnabled && {
         riskyAccounts: riskAccounts || health?.alerts ? healthAlerts.length : total('riskyAccounts', health?.riskyAccounts),
       }) };
@@ -229,14 +250,14 @@ export function salesBoardProjection({ daily, radar, collection: _collection, ci
       ['v2_redline_open', '待处置红线', v2Summary.redlineOpen, '条', '待处置红线'],
       ...(accountHealthEnabled ? [['v2_risky_accounts', '风险企微账号', v2Summary.riskyAccounts, '个', '风险企微账号']] : []),
     ];
-    for (const [id, label, value, unit, desc] of rows) {
+    for (const [id, label, value, unit, desc] of v2Signals.legacyMetricsEnabled === false ? [] : rows) {
       const rate = id === 'v2_single_delete_rate';
       metrics.push(metric(id, label, value, unit, rate ? added : value, desc));
     }
     function signalAlert(kind, category, severity, amount, label) {
       if (amount) alerts.push({ id: 'v2:' + kind + ':' + todayKey, category, severity, count: amount, label });
     }
-    signalAlert('redline', 'quality', 'danger', redlines.filter(row => row.level === 'P0').length, 'P0 红线待处置');
+    signalAlert('redline', 'quality', 'danger', alertCount(redlines.filter(row => row.level === 'P0')), 'P0 红线待处置');
     if (accountHealthEnabled) {
       for (const severity of ['warning', 'danger']) {
         signalAlert('account-' + severity, 'system', severity,
@@ -251,5 +272,5 @@ export function salesBoardProjection({ daily, radar, collection: _collection, ci
   });
   return { label: profile.departmentName, watermark: null, coverage: {
     sources: latest?.preview.coverage || {} }, status: 'ok', metrics, alerts: decoratedAlerts, members,
-    ...(customerDetails && { focus }), ...(v2Summary && { v2Summary }) };
+    ...(customerDetails && { focus }), ...(v2Summary && { v2Summary }), ...matrix };
 }

@@ -33,6 +33,14 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const memberName = row => row.wecomAccounts?.find(account => account.primary)?.name ||
     memberNames.get(JSON.stringify([row.id, row.wecom_corp_id, row.wecom_user_id]));
   const members = options => directory?.list(options) ?? [];
+  function activeSalesMembers(tenant) {
+    const people = members().filter(p => p.feishu_tenant === tenant && p.status === 'active' && !p.sales_removed);
+    if (!people.length) return [];
+    const assigned = storage.read(db => new Map(db.prepare(`SELECT a.person_id,a.roles FROM people_access a
+      JOIN people p ON p.id=a.person_id WHERE p.feishu_tenant=?`).all(tenant)
+      .map(row => [row.person_id,JSON.parse(row.roles)])));
+    return people.filter(p => pluginRolesFor(p,assigned.get(p.id),office).sales);
+  }
   function accessFor(person) {
     const access = directory.access(person.id);
     const configured = configuredOfficeRoles(person, office);
@@ -298,7 +306,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+  return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }

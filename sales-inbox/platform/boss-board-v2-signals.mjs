@@ -1,113 +1,195 @@
-import { dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
+import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
+import { boardScreenshotStats, dailyWindow, screenshotOwner } from '../daily-metrics.mjs';
 import { sabcGradeView, terminalTypes } from '../modules/crm-v2/legacy-mapping.mjs';
 import { actionBucket, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
+import { boardWecomDirectory } from '../modules/mobile-api/wecom-accounts-routes.mjs';
+import { CRM_STAGES } from '../modules/shared/contracts.mjs';
+
+const stageLabels = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', won: '已成交' };
+const counters = () => ({ customers: 0, newCustomers: 0, deletedByCustomer: 0, firstContacted: 0,
+  effectiveComm: 0, p0Urgent: 0, p1Overdue: 0, saPipeline: 0, uploadWeekDone: 0, uploadSuggested: 0, redlineOpen: 0 });
+const accountKey = (corp, user) => corp && user ? JSON.stringify([corp,user]) : null;
+const byName = (a,b) => a.localeCompare(b, 'zh-CN');
+const healthOrder = ['healthy','warning','danger'];
+
+// A handoff can leave valid receipts for several people. Credit the first authorized receipt in the period.
+function effectiveOwner(lead, groups, sales) {
+  let first;
+  for (const group of groups) {
+    if (lead.wecom?.corpId && lead.wecom.corpId !== group.corpId) continue;
+    for (const receipt of JSON.parse(group.receipts)) {
+      const person = screenshotOwner(lead, { ...receipt, corpId: group.corpId });
+      if (!sales.has(person)) continue;
+      if (!first || receipt.confirmedAt < first.at) first = { at: receipt.confirmedAt, person };
+      break;
+    }
+  }
+  return first?.person;
+}
+
+function visibleAccounts(directory, sales, canSeePerson, includeUnclaimed) {
+  const visible = new Map();
+  for (const a of directory) {
+    const key = accountKey(a.corpId, a.userId);
+    const inScope = a.ownerId ? sales.has(a.ownerId) : a.customerCount > 0 || (includeUnclaimed && a.status === 'unclaimed');
+    if (!inScope || visible.has(key)) continue;
+    const deputy = a.deputy && canSeePerson(a.deputy.personId) ? a.deputy : null;
+    visible.set(key, { corpId: a.corpId, userId: a.userId, displayName: a.displayName, personId: a.ownerId ?? null,
+      personName: a.ownerName || null, deputyId: deputy?.personId ?? null, deputyName: deputy?.name ?? null, health: null });
+  }
+  return visible;
+}
+
+function intakeCounts(db, tenant, dates, ids, verified) {
+  // Preserve team DISTINCT (corp, customer, business date, event class) across re-adds and multi-account events.
+  return db.prepare(`WITH bindings AS (
+      SELECT value->>0 AS corp,value->>1 AS userid,value->>2 AS person FROM json_each(?)
+    ), ranked AS (
+      SELECT f.corp_id,f.follow_userid,coalesce(nullif(f.owner_id,''),b.person) AS ownerId,
+        f.event_type='deleted_by_customer' AS deleted,
+        row_number() OVER (PARTITION BY f.corp_id,f.customer_id,f.business_date,f.event_type='deleted_by_customer'
+          ORDER BY f.occurred_at,f.event_key) AS seq
+      FROM intake_event_facts f LEFT JOIN bindings b ON f.corp_id=b.corp AND f.follow_userid=b.userid
+      WHERE f.tenant_key=? AND f.business_date IN (SELECT value FROM json_each(?)) AND f.state_changed=1
+        AND f.event_type IN ('added','re_added','deleted_by_customer')
+        AND coalesce(nullif(f.owner_id,''),b.person) IN (SELECT value FROM json_each(?))
+    ) SELECT corp_id,follow_userid,ownerId,deleted,count(*) AS n FROM ranked WHERE seq=1
+      GROUP BY corp_id,follow_userid,ownerId,deleted`).all(JSON.stringify(verified),tenant,JSON.stringify(dates),ids);
+}
 
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
-  accounts, reviewAllowed, canReviewOwner, customerFactsCompact }) {
+  accounts, reviewAllowed, canReviewOwner, customerFactsCompact, profile, fullDirectory = allowedPersonIds == null,
+  configuredCorps = [] }) {
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
   return storage.read(db => {
-    const tables = new Set(db.prepare(`SELECT name FROM sqlite_master WHERE type='table'
-      AND name IN ('intake_event_facts','account_health','redline_alerts','customers')`).all().map(row => row.name));
-    const hasBatches = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='confirmed_screenshot_batches'").get());
-    const hasCustomers = tables.delete('customers');
-    if (!tables.size && (!hasCustomers || !db.prepare(`SELECT 1 FROM customers WHERE json_type(body,'$.crmV2')='object'
-      AND (json_extract(body,'$.tenantKey') IS NULL OR json_extract(body,'$.tenantKey')=?) LIMIT 1`).get(tenantKey))) return;
-
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
     const allowed = allowedPersonIds == null ? null : new Set(allowedPersonIds);
-    const people = accounts.members().filter(person => person.feishu_tenant === tenantKey && person.status === 'active' &&
-      !person.sales_removed && (!allowed || allowed.has(person.id)) && scoped(person.id));
-    const authorizedIds = new Set(people.map(person => person.id));
-    const pairs = [];
-    for (const person of people) {
-      for (const binding of person.wecomAccounts ?? []) {
-        if (binding.status === 'active' && binding.bindingStatus === 'verified')
-          pairs.push([binding.corpId, binding.userId, person.id]);
-      }
-    }
-    const uploadByPerson = Object.fromEntries([...authorizedIds].map(id => [id, { suggested: 0, weekDone: 0 }]));
-    const result = { scopedToActor: true, allowedPersonIds: authorizedIds,
-      allowedAccounts: pairs.map(([corpId, userid]) => ({ corpId, userid })),
-      newCustomers: 0, deletedByCustomer: 0, p0Urgent: 0, p1Overdue: 0, saPipeline: 0,
-      uploadSuggested: 0, uploadWeekDone: 0, uploadByPerson,
-      accountHealthEnabled: false, riskyAccounts: [], redlineOpen: 0, redlineAlerts: [] };
-    if (!authorizedIds.size) return result;
+    const roster = accounts.activeSalesMembers?.(tenantKey) ?? accounts.members().filter(p =>
+      p.feishu_tenant === tenantKey && p.status === 'active' && !p.sales_removed);
+    const canSeePerson = id => (!allowed || allowed.has(id)) && scoped(id);
+    const people = roster.filter(p => canSeePerson(p.id));
+    const sales = new Map(people.map(p => [p.id, { personId: p.id, personName: p.name, accounts: [], health: null, ...counters() }]));
+    const authorizedIds = new Set(sales.keys());
     const ids = JSON.stringify([...authorizedIds]);
-    const accountScope = `SELECT value->>0 AS corp,value->>1 AS userid,value->>2 AS person FROM json_each(?)`;
-    if (tables.has('intake_event_facts')) {
-      const counts = db.prepare(`WITH pairs AS (${accountScope}), events AS (
-        SELECT DISTINCT corp_id,customer_id,business_date,event_type='deleted_by_customer' AS deleted
-        FROM intake_event_facts WHERE tenant_key=? AND business_date IN (SELECT value FROM json_each(?))
-          AND state_changed=1 AND event_type IN ('added','re_added','deleted_by_customer')
-          AND (owner_id IN (SELECT value FROM json_each(?)) OR (corp_id,follow_userid) IN (SELECT corp,userid FROM pairs)))
-        SELECT count(*) FILTER (WHERE NOT deleted) AS newCustomers,
-          count(*) FILTER (WHERE deleted) AS deletedByCustomer FROM events`)
-        .get(JSON.stringify(pairs), tenantKey, JSON.stringify(dates), ids);
-      Object.assign(result, counts);
+    const totals = counters();
+    const accountCounts = new Map([[null,counters()]]);
+    const stageCounts = new Map(CRM_STAGES.map(key => [key,0]));
+    const selectedDates = new Set(dates);
+    const customerAccounts = new Map();
+    const verified = [];
+    const bindings = [];
+    for (const p of people) for (const binding of p.wecomAccounts ?? []) {
+      if (binding.status !== 'active') continue;
+      bindings.push({ ...binding, displayName: binding.name || binding.userId, ownerId: p.id, ownerName: p.name });
+      if (binding.bindingStatus === 'verified') verified.push([binding.corpId,binding.userId,p.id]);
     }
-    const batchStats = new Map();
-    if (hasBatches && hasCustomers) {
-      const hasRevokedAt = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('confirmed_screenshot_batches') WHERE name='revoked_at'").get());
-      const today = dateInTimezone(at);
-      const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
-      const monday = shiftBusinessDate(today, -(weekday + 6) % 7);
-      const weekStartMs = instantForDate(monday);
-      const sql = `SELECT corp_id, customer_id, max(committed_at) AS last_at,
-        max(CASE WHEN committed_at >= ? AND committed_at <= ? THEN 1 ELSE 0 END) AS done_this_week
-        FROM confirmed_screenshot_batches
-        WHERE tenant_id=? ${hasRevokedAt ? 'AND revoked_at IS NULL' : ''}
-        GROUP BY corp_id, customer_id`;
-      for (const row of db.prepare(sql).all(weekStartMs, at, tenantKey)) {
-        if (row.corp_id && row.customer_id) {
-          batchStats.set(row.corp_id + '\0' + row.customer_id, {
-            lastAt: row.last_at ?? null,
-            doneThisWeek: row.done_this_week === 1,
-          });
-        }
-      }
+    function add(key, ownerId, field, n = 1) {
+      if (!accountCounts.has(key)) accountCounts.set(key,counters());
+      accountCounts.get(key)[field] += n;
+      sales.get(ownerId)[field] += n;
+      totals[field] += n;
     }
-    const cards = hasCustomers ? storage.listCustomers({ ownerIds: authorizedIds }) : [];
+
+    const today = dateInTimezone(at);
+    const monday = shiftBusinessDate(today, -(new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7);
+    const batches = tables.has('confirmed_screenshot_batches') && sales.size ? Map.groupBy(
+      boardScreenshotStats(db, tenantKey, [...selectedDates].map(date => dailyWindow(date,profile)), instantForDate(monday), at),
+      b => b.customerId) : new Map();
+    let legacyMetricsEnabled = ['intake_event_facts','account_health','redline_alerts'].some(t => tables.has(t));
+    const cards = tables.has('customers') && sales.size ? storage.listCustomers({ ownerIds: authorizedIds }) : [];
     for (const { body: lead } of cards) {
-      if (!isMasterCustomer(lead) || (lead.tenantKey && lead.tenantKey !== tenantKey)) continue;
-      const ownerId = lead.owner?.id;
-      if (!ownerId || !authorizedIds.has(ownerId) || !scoped(ownerId)) continue;
-      const corp = lead.wecom?.corpId;
-      const batch = corp ? batchStats.get(corp + '\0' + lead.id) : null;
-      if (batch?.doneThisWeek) {
-        result.uploadWeekDone++;
-        uploadByPerson[ownerId].weekDone++;
-      }
-      const crmV2 = lead.crmV2;
-      if (!crmV2) continue;
-      const facts = crmV2.stage === 'new' && !crmV2.firstContactAt ? customerFactsCompact?.(lead) : null;
-      const { bucket } = actionBucket(crmV2, facts, { now: at });
-      if (bucket === 'P0_URGENT') result.p0Urgent++;
-      if (bucket === 'P1_OVERDUE') result.p1Overdue++;
-      const viewGrade = sabcGradeView(crmV2, at).grade;
-      if (!terminalTypes.includes(crmV2.terminalType) && !terminalTypes.includes(crmV2.stage) &&
-          !lead.wecom?.removed && ['S', 'A'].includes(viewGrade)) result.saPipeline++;
-      if (screenshotUploadStatus(lead, batch ? batch.lastAt : null, at).suggested) {
-        result.uploadSuggested++;
-        uploadByPerson[ownerId].suggested++;
+      const owner = lead.owner?.id;
+      if (!sales.has(owner) || !isMasterCustomer(lead) || (lead.tenantKey && lead.tenantKey !== tenantKey)) continue;
+      const wecom = lead.wecom;
+      const key = accountKey(wecom?.corpId,wecom?.memberId);
+      customerAccounts.set(lead.id, { key, corpId: wecom?.corpId });
+      add(key,owner,'customers');
+      const groups = batches.get(lead.id) ?? [];
+      const batch = groups.find(b => b.corpId === wecom?.corpId);
+      if (batch?.doneThisWeek) add(key,owner,'uploadWeekDone');
+      const contactedBy = effectiveOwner(lead, groups, sales);
+      if (contactedBy) add(key, contactedBy, 'effectiveComm');
+
+      const crm = lead.crmV2;
+      if (!crm) continue;
+      legacyMetricsEnabled = true;
+      const deleted = wecom?.removed && (!wecom.removedBy || wecom.removedBy === 'customer');
+      if (!deleted && stageCounts.has(crm.stage)) stageCounts.set(crm.stage,stageCounts.get(crm.stage) + 1);
+      if (selectedDates.has(crmBusinessDate(crm.firstContactAt))) add(key,owner,'firstContacted');
+      const facts = crm.stage === 'new' && !crm.firstContactAt ? customerFactsCompact?.(lead) : null;
+      const grade = sabcGradeView(crm,at);
+      const { bucket } = actionBucket(crm,facts,{ now: at, grade });
+      if (bucket === 'P0_URGENT') add(key,owner,'p0Urgent');
+      if (bucket === 'P1_OVERDUE') add(key,owner,'p1Overdue');
+      if (!terminalTypes.includes(crm.terminalType) && !terminalTypes.includes(crm.stage) &&
+          !wecom?.removed && ['S','A'].includes(grade.grade)) add(key,owner,'saPipeline');
+      if (screenshotUploadStatus(lead,batch?.lastAt,at).suggested) add(key,owner,'uploadSuggested');
+    }
+
+    const customerPairs = [...accountCounts].filter(([key]) => key).map(([key,c]) => [...JSON.parse(key),c.customers]);
+    const directory = tables.has('wecom_account_profiles') ? boardWecomDirectory(db,tenantKey,customerPairs,at,configuredCorps)
+      : [...bindings, ...customerPairs.map(([corpId,userId,customerCount]) => ({ corpId,userId,customerCount,displayName: userId }))];
+    const includeUnclaimed = fullDirectory && roster.length === people.length && (!allowed || allowed.size > 0);
+    const visible = visibleAccounts(directory, sales, canSeePerson, includeUnclaimed);
+    if (tables.has('intake_event_facts') && sales.size) {
+      for (const r of intakeCounts(db,tenantKey,dates,ids,verified)) {
+        add(accountKey(r.corp_id,r.follow_userid),r.ownerId,r.deleted ? 'deletedByCustomer' : 'newCustomers',r.n);
       }
     }
-    if (tables.has('account_health') && pairs.length) {
-      const pairJson = JSON.stringify(pairs);
-      result.accountHealthEnabled = Boolean(db.prepare(`WITH pairs AS (${accountScope})
-        SELECT 1 FROM pairs p JOIN account_health h ON h.corp_id=p.corp AND h.userid=p.userid LIMIT 1`).get(pairJson));
-      if (result.accountHealthEnabled) {
-        result.riskyAccounts = db.prepare(`WITH pairs AS (${accountScope})
-          SELECT h.corp_id AS corpId,h.userid,h.status,p.person AS personId FROM pairs p
-          JOIN account_health h ON h.corp_id=p.corp AND h.userid=p.userid WHERE h.status IN ('warning','danger')`)
-          .all(pairJson);
+    const redlineAlerts = [];
+    if (reviewAllowed && tables.has('redline_alerts') && sales.size) {
+      const reviewIds = JSON.stringify([...authorizedIds].filter(id => canReviewOwner(id)));
+      const rows = db.prepare(`SELECT owner_id AS ownerId,corp_id,customer_id,level,count(*) AS n FROM redline_alerts
+        WHERE tenant_key=? AND status='open' AND owner_id IN (SELECT value FROM json_each(?))
+        GROUP BY owner_id,corp_id,customer_id,level`).all(tenantKey,reviewIds);
+      for (const r of rows) {
+        const card = customerAccounts.get(r.customer_id);
+        add(card?.corpId === r.corp_id ? card.key : null,r.ownerId,'redlineOpen',r.n);
+        redlineAlerts.push({ ownerId: r.ownerId, level: r.level, status: 'open', count: r.n });
       }
     }
-    if (reviewAllowed === true && tables.has('redline_alerts')) {
-      result.redlineAlerts = db.prepare(`SELECT owner_id AS ownerId,level,status FROM redline_alerts
-        WHERE tenant_key=? AND status='open' AND owner_id IN (SELECT value FROM json_each(?))`)
-        .all(tenantKey, ids).filter(row => canReviewOwner(row.ownerId));
-      result.redlineOpen = result.redlineAlerts.length;
+    const riskyAccounts = [];
+    let accountHealthEnabled = false;
+    if (tables.has('account_health') && visible.size) {
+      const keys = JSON.stringify([...visible.values()].map(a => [a.corpId,a.userId]));
+      for (const h of db.prepare(`SELECT corp_id,userid,status FROM account_health
+        WHERE (corp_id,userid) IN (SELECT value->>0,value->>1 FROM json_each(?))`).all(keys)) {
+        accountHealthEnabled = true;
+        const a = visible.get(accountKey(h.corp_id,h.userid));
+        a.health = h.status;
+        const person = sales.get(a.personId);
+        if (person && healthOrder.indexOf(h.status) > healthOrder.indexOf(person.health)) person.health = h.status;
+        if (['warning','danger'].includes(h.status)) riskyAccounts.push({
+          corpId: a.corpId, userid: a.userId, personId: a.personId, status: h.status });
+      }
     }
-    return result;
+    // Fold missing and out-of-scope account keys into one anonymous row, preserving the authorized totals.
+    const unlinked = accountCounts.get(null);
+    for (const [key,counts] of accountCounts) {
+      if (key && !visible.has(key)) for (const field of Object.keys(counts)) unlinked[field] += counts[field];
+    }
+    const byWecomAccount = [...visible].map(([key,a]) => ({ ...a,...(accountCounts.get(key) ?? counters()) }))
+      .sort((a,b) => Number(!a.personId) - Number(!b.personId) || byName(a.displayName,b.displayName) ||
+        byName(a.corpId,b.corpId) || byName(a.userId,b.userId));
+    for (const { personId,corpId,userId,displayName } of byWecomAccount) {
+      sales.get(personId)?.accounts.push({ corpId,userId,displayName });
+    }
+    if (Object.values(unlinked).some(Boolean)) byWecomAccount.push({ corpId: null,userId: null,displayName: '未关联企微号',
+      personId: null,personName: null,deputyId: null,deputyName: null,health: null,...unlinked });
+    const bySales = [...sales.values()].sort((a,b) => byName(a.personName,b.personName) || byName(a.personId,b.personId));
+    if (!reviewAllowed) for (const row of [...byWecomAccount,...bySales]) row.redlineOpen = null;
+    // Legacy clients switch metric sets tenant-wide, even for a seller with no V2 cards of their own.
+    if (!legacyMetricsEnabled && tables.has('customers')) {
+      legacyMetricsEnabled = Boolean(db.prepare(`SELECT 1 FROM customers WHERE json_type(body,'$.crmV2')='object'
+        AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?) LIMIT 1`).get(tenantKey));
+    }
+    return { ...totals, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
+      allowedAccounts: [...visible.values()].map(a => ({ corpId: a.corpId, userid: a.userId })),
+      accountHealthEnabled, riskyAccounts, redlineAlerts, byWecomAccount, bySales,
+      stages: CRM_STAGES.filter(k => !['sleeping','lost'].includes(k)).map(key => ({
+        key, label: stageLabels[key] ?? key, count: stageCounts.get(key) })),
+      closed: { sleeping: stageCounts.get('sleeping'), lost: stageCounts.get('lost') },
+      uploadByPerson: Object.fromEntries(bySales.map(p => [p.personId,{ suggested: p.uploadSuggested, weekDone: p.uploadWeekDone }])) };
   });
 }
