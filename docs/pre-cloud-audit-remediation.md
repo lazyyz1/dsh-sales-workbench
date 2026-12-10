@@ -1,3 +1,5 @@
+> **⚠️ 历史归档**：本文档为早期过程稿，部分设计与当前线上已不一致。最新真实状态、已下线功能与有效文档入口请统一以 [CURRENT-STATUS.md](CURRENT-STATUS.md) 为准。
+
 # Pre-cloud audit remediation
 
 Base commit `e56c2c4` · verification on Node `v24.18.0`

@@ -1,3 +1,5 @@
+> **⚠️ 历史归档**：本文档为早期过程稿，部分设计与当前线上已不一致。最新真实状态、已下线功能与有效文档入口请统一以 [CURRENT-STATUS.md](CURRENT-STATUS.md) 为准。
+
 # 方案 B 前端分工与合并计划（交接给开发 A）
 
 > 前提：B 线后端（任务 01–07）已完成，在本地分支 `feat/b-sales-v2`；契约见 `sales-v2-mobile-auth.md`、`sales-v2-mobile-api.md`、`sales-v2-sidebar-coach.md`、`sales-v2-crmv2-mapping.md`，对齐清单见 `sales-v2-dev-a-alignment.md`。

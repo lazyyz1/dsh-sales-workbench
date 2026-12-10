@@ -1,3 +1,5 @@
+> **⚠️ 历史归档**：本文档为早期过程稿，部分设计与当前线上已不一致。最新真实状态、已下线功能与有效文档入口请统一以 [CURRENT-STATUS.md](CURRENT-STATUS.md) 为准。
+
 # 销售首次补齐批次交接
 
 分支 `claude/first-backfill`，基线 `9edb06a1dcbd1e9fb815b792a2c6b78050e15ef8`。变更限于销售工作台、助手、云端配置示例和对应测试。
