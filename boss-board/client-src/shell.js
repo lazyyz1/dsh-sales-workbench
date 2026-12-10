@@ -22,6 +22,24 @@
       const [healthOpen, setHealthOpen] = useState(false);
       const [viewTick, setViewTick] = useState(0);
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
+      const [theme, setTheme] = useState(() => {
+        try {
+          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_boss_theme_mode') : '';
+          return ['dark', 'light', 'auto'].includes(saved) ? saved : 'dark';
+        } catch {
+          return 'dark';
+        }
+      });
+
+      const cycleTheme = () => {
+        setTheme(cur => {
+          const next = cur === 'dark' ? 'light' : cur === 'light' ? 'auto' : 'dark';
+          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_boss_theme_mode', next); } catch {}
+          return next;
+        });
+      };
+      const themeAttr = theme === 'auto' ? undefined : theme;
+      const themeLabel = theme === 'dark' ? '暗黑' : theme === 'light' ? '亮色' : '自动';
 
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 
@@ -116,7 +134,7 @@
 
       if (accessDenied) {
         const isLogin = accessDenied.status === 401;
-        return h('div', { className: 'bb-root' },
+        return h('div', { className: 'bb-root', 'data-theme': themeAttr },
           h('style', null, boardStyles),
           h('div', { className: 'bb-shell' },
             h('section', { className: 'bb-access-gate', role: 'alert' },
@@ -143,7 +161,7 @@
                 }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
       }
 
-      return h('div', { className: 'bb-root' },
+      return h('div', { className: 'bb-root', 'data-theme': themeAttr },
         h('style', null, boardStyles),
         h('div', { className: 'bb-shell' },
           h('header', { className: 'bb-topbar' },
@@ -168,6 +186,13 @@
                   className: 'bb-btn bb-num',
                   onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
                 }, h(Icon, { name: 'plug', size: 14 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
+                h('button', {
+                  type: 'button',
+                  className: 'bb-btn',
+                  onClick: cycleTheme,
+                  'aria-label': '切换看板主题',
+                  title: '切换暗黑 / 亮色 / 跟随系统',
+                }, h(Icon, { name: theme === 'light' ? 'sun' : 'moon', size: 14 }), themeLabel),
                 h('button', {
                   type: 'button',
                   className: 'bb-btn',

@@ -58,6 +58,12 @@ export const errorMessages = Object.freeze({
   CLIENT_DISCONNECTED: '连接已中断。',
   BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
   CUSTOMER_ACCESS_REVOKED: '客户访问权限已变更。',
+  READ_ONLY: '当前为只读模式，无法保存修改。',
+  WECOM_ACCOUNT_NOT_FOUND: '企微工作号不存在，已刷新列表。',
+  CUSTOMER_CLOSED: '客户已结案，不能安排新的跟进日期。',
+  MEDIA_EXPIRED: '原图或录音已过留存期。',
+  MEDIA_LINK_INVALID: '查看链接已过期，请刷新后重试。',
+  MEDIA_NOT_FOUND: '找不到对应的原图或录音文件。',
 });
 
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',

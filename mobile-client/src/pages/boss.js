@@ -1,11 +1,19 @@
 import { bossAlerts, bossAttendanceLabels, bossAttendanceTone, bossRangeFrom, bossRanges, bossStatusNote, bossTiles, bossWatermark, formatBossValue } from '../boss-logic.js';
 import { avatarInitial, avatarTone } from '../customer-presentation.js';
+import { ringGauge } from '../components.js';
 import { homePath } from '../router.js';
-import { actionButton, actionLink, element, emptyState, loading } from '../ui.js';
+import { actionButton, actionLink, bossBottomDock, element, emptyState, iconSvg, loading } from '../ui.js';
 
-// 老板手机端汇总（F7）：时间范围 → 关键数字 → 待关注提醒 → 团队成员。只读，处理动作仍在电脑端老板看板。
+// 老板手机端驾驶舱（F7 + Phase 2 穿透）：时间范围 → 环形健康度 → 关键数字（可下钻）→ 动态企微号矩阵 → 待关注提醒 → 团队穿透。
 
-function bossMemberRow(member) {
+const bossTileDrillTargets = Object.freeze({
+  v2_p0_urgent: homePath + '?from=boss&bucket=P0_URGENT',
+  v2_p1_overdue: homePath + '?from=boss&bucket=P1_OVERDUE',
+  v2_sa_pipeline: homePath + '?from=boss&view=workbench',
+  v2_redline_open: homePath + 'redline',
+});
+
+function bossMemberRow(member, navigate) {
   const row = element('li', undefined, 'boss-member');
   const name = member.name || member.personId;
   const avatar = element('span', avatarInitial(name), 'customer-avatar');
@@ -29,6 +37,12 @@ function bossMemberRow(member) {
   if (typeof member.daily === 'string' && member.daily) parts.push('日报 ' + member.daily);
   body.append(element('p', parts.join(' · ') || '暂无业务动作', 'row-description'));
   row.append(avatar, body);
+  if (member.personId && typeof navigate === 'function') {
+    const drill = actionButton('', () => navigate(homePath + '?from=boss&ownerId=' + encodeURIComponent(member.personId)));
+    drill.classList.add('boss-member-drill');
+    drill.append(element('span', '客户'), iconSvg('arrowRight', 12));
+    row.append(drill);
+  }
   return row;
 }
 
@@ -47,11 +61,16 @@ function bossAlertRow(alert, names) {
   return row;
 }
 
-export function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
+export function bossPage({ bossRequest, request, person, signal, show, navigate, logout }) {
   const range = bossRangeFrom(location.search);
   const redlineLink = actionLink('红线处置', homePath + 'redline');
   redlineLink.classList.add('nav-link');
-  show(loading('正在读取销售汇总…'), redlineLink, logout);
+  const workbenchLink = actionLink('真实工作台', homePath + '?from=boss&view=workbench');
+  workbenchLink.classList.add('nav-link');
+  show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
+
+  let latestBoard = null;
+  let wecomAccounts = [];
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -68,21 +87,85 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
   function blocked(title, text) {
     const state = emptyState(title, text);
     state.className = 'crm-page boss-page';
-    // 只是这个时间范围没数据时，仍可切到别的范围。
     state.querySelector('h1').after(tabs());
     state.append(actionButton('重试', load));
-    show(state, redlineLink, logout);
+    show(state, workbenchLink, redlineLink, logout);
+  }
+
+  function buildRingRow(metricById) {
+    const done = metricById.get('v2_upload_week_done')?.value;
+    const suggested = metricById.get('v2_upload_suggested')?.value;
+    const sa = metricById.get('v2_sa_pipeline')?.value;
+    const overdue = metricById.get('v2_p1_overdue')?.value;
+    const rings = [];
+    if (Number.isFinite(done) && Number.isFinite(suggested) && (done + suggested) > 0) {
+      const pct = Math.round((done / (done + suggested)) * 100);
+      rings.push(ringGauge({
+        percent: pct,
+        label: '本周传图覆盖',
+        sublabel: '已传 ' + done + ' / 需关注 ' + (done + suggested),
+        tone: pct >= 80 ? 'green' : pct >= 55 ? 'amber' : 'danger',
+        size: 68,
+      }));
+    }
+    if (Number.isFinite(sa) && Number.isFinite(overdue) && sa > 0) {
+      const health = Math.max(0, Math.round(((sa - Math.min(sa, overdue)) / sa) * 100));
+      rings.push(ringGauge({
+        percent: health,
+        label: 'S/A 推进健康',
+        sublabel: '跟进中 ' + sa + ' · 逾期 ' + overdue,
+        tone: health >= 85 ? 'cyan' : health >= 65 ? 'amber' : 'danger',
+        size: 68,
+      }));
+    }
+    if (!rings.length) return null;
+    const row = element('section', undefined, 'boss-rings');
+    row.setAttribute('aria-label', '核心健康度');
+    row.append(...rings);
+    return row;
+  }
+
+  function buildWecomMatrix() {
+    if (!wecomAccounts.length) return null;
+    const sec = element('section', undefined, 'boss-section');
+    sec.append(element('h2', '企微工作号 · ' + wecomAccounts.length + ' 个（点穿透查实景）'));
+    const grid = element('div', undefined, 'boss-accounts-grid');
+    for (const acc of wecomAccounts) {
+      const card = element('button', undefined, 'glass-card boss-account-card');
+      card.type = 'button';
+      const top = element('div', undefined, 'boss-acc-top');
+      top.append(element('strong', acc.displayName || acc.name || acc.userId), iconSvg('arrowRight', 13));
+      const metaParts = [];
+      if (acc.ownerName) metaParts.push(acc.ownerName);
+      if (Number.isFinite(acc.customerCount)) metaParts.push(acc.customerCount + ' 客');
+      if (acc.deputy?.name) metaParts.push('代班 ' + acc.deputy.name);
+      card.append(top, element('small', metaParts.join(' · ') || '待认领'));
+      card.addEventListener('click', () => {
+        const key = acc.corpId + ':' + acc.userId;
+        navigate(homePath + '?from=boss&wecomAccount=' + encodeURIComponent(key));
+      });
+      grid.append(card);
+    }
+    sec.append(grid);
+    return sec;
   }
 
   function draw(board) {
+    latestBoard = board;
     const note = bossStatusNote(board);
     if (note?.tone === 'blocked') return blocked(note.title, note.text);
     const main = element('main', undefined, 'crm-page boss-page');
-    const head = element('div', undefined, 'boss-head');
-    head.append(element('h1', '销售汇总'));
-    // 只用数据水位：asOf 是请求时刻，拿它当「更新时间」会让延迟的数据看起来是最新的。
+    const head = element('div', undefined, 'boss-head-row');
+    const headCopy = element('div', undefined, 'boss-head');
+    headCopy.append(element('h1', '销售汇总'));
     const stamp = bossWatermark(board.watermark);
-    head.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
+    headCopy.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
+    head.append(headCopy);
+    const openWorkbench = actionButton('', () => navigate(homePath + '?from=boss&view=workbench'));
+    openWorkbench.classList.add('primary', 'boss-drill-btn');
+    openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
+    head.append(openWorkbench);
+
     main.append(head, tabs());
     if (note) main.append(element('p', note.text, 'coverage warn'));
 
@@ -106,6 +189,10 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
       });
       seenIds.add(id);
     }
+
+    const ringRow = buildRingRow(metricById);
+    if (ringRow) main.append(ringRow);
+
     if (tiles.length) {
       const grid = element('section', undefined, 'boss-stats');
       grid.setAttribute('aria-label', '关键数字');
@@ -116,16 +203,26 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
         if (tile.unit && tile.value !== '—') value.append(element('small', tile.unit));
         card.append(element('span', tile.label), value);
         if (tile.note) card.append(element('small', tile.note, 'boss-stat-note'));
+        const drillTarget = bossTileDrillTargets[tile.id];
+        if (drillTarget && typeof navigate === 'function') {
+          card.setAttribute('role', 'button');
+          card.setAttribute('tabindex', '0');
+          card.addEventListener('click', () => navigate(drillTarget));
+        }
         grid.append(card);
       }
       main.append(grid);
     }
 
+    const wecomMatrix = buildWecomMatrix();
+    if (wecomMatrix) main.append(wecomMatrix);
+
     const members = board.members || [];
     const names = new Map(members.map(member => [member.personId, member.name || member.personId]));
     const alerts = bossAlerts(board);
     const open = alerts.filter(alert => !alert.handled).length;
-    const alertCard = element('section', undefined, 'boss-section');
+    const alertCard = element('section', undefined, 'boss-section glass-card');
+    if (open > 0) alertCard.dataset.rim = 'amber';
     alertCard.append(element('h2', open ? '待关注 ' + open : '待关注'));
     if (alerts.length) {
       const list = element('ul', undefined, 'boss-alerts');
@@ -134,29 +231,43 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
     } else alertCard.append(element('p', '暂时没有需要关注的事项。', 'list-state'));
     main.append(alertCard);
 
-    const team = element('section', undefined, 'boss-section');
+    const team = element('section', undefined, 'boss-section glass-card');
     team.append(element('h2', '团队 ' + members.length + ' 人'));
     if (members.length) {
       const list = element('ul', undefined, 'boss-members');
-      list.append(...members.map(bossMemberRow));
+      list.append(...members.map(member => bossMemberRow(member, navigate)));
       team.append(list);
     } else team.append(element('p', '还没有销售成员。', 'list-state'));
     main.append(team);
-    main.append(element('p', '红线告警可直接点击下方「红线处置」处理，其他明细请在电脑端老板看板查看。', 'boss-foot'));
-    show(main, redlineLink, logout);
+    main.append(element('p', '点击任意企微号或销售成员，可直接只读穿透查看真实销售工作台与一客一档。', 'boss-foot'));
+    if (typeof main.classList?.add === 'function') {
+      main.classList.add('has-boss-dock');
+      main.append(bossBottomDock('boss', navigate));
+    }
+    show(main, workbenchLink, redlineLink, logout);
   }
 
   async function load() {
-    show(loading('正在读取销售汇总…'), redlineLink, logout);
+    show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
       if (!signal.aborted) draw(board);
     } catch (error) {
       if (signal.aborted || error.code === 'PAGE_LEFT') return;
-      if (error.status === 401) return; // 登录失效已由请求层处理并跳转登录。
+      if (error.status === 401) return;
       if (error.status === 403) return blocked('没有销售看板权限', error.details?.error || '请联系管理员开通老板看板的销售权限。');
       blocked('暂时读不到销售汇总', error.message);
     }
+  }
+
+  if (typeof request === 'function') {
+    request('/wecom-accounts', { signal })
+      .then(data => {
+        if (signal.aborted || !Array.isArray(data?.accounts)) return;
+        wecomAccounts = data.accounts;
+        if (latestBoard) draw(latestBoard);
+      })
+      .catch(() => undefined);
   }
 
   load();

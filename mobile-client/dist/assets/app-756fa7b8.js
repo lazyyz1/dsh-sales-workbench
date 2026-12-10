@@ -60,6 +60,12 @@ const errorMessages = Object.freeze({
   CLIENT_DISCONNECTED: '连接已中断。',
   BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
   CUSTOMER_ACCESS_REVOKED: '客户访问权限已变更。',
+  READ_ONLY: '当前为只读模式，无法保存修改。',
+  WECOM_ACCOUNT_NOT_FOUND: '企微工作号不存在，已刷新列表。',
+  CUSTOMER_CLOSED: '客户已结案，不能安排新的跟进日期。',
+  MEDIA_EXPIRED: '原图或录音已过留存期。',
+  MEDIA_LINK_INVALID: '查看链接已过期，请刷新后重试。',
+  MEDIA_NOT_FOUND: '找不到对应的原图或录音文件。',
 });
 
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
@@ -93,7 +99,7 @@ class MobileRequestError extends Error {
 function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
   // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
-  return async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
+  async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated ? (bound || session.read()?.token || null) : null;
     if (authenticated && !token) {
       const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
@@ -137,7 +143,45 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
       clearTimeout(timer);
       signal?.removeEventListener('abort', leave);
     }
+  }
+  request.fetchBlob = async function fetchBlob(url, { signal, timeoutMs: deadline = 30000 } = {}) {
+    const token = session.read()?.token || null;
+    if (!token) {
+      const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
+      if (!signal?.aborted) onInvalidSession?.(error);
+      throw error;
+    }
+    const target = /^https?:|^\/sales\/m-api\//.test(url) ? url : (url.startsWith('/') ? url : base + '/' + url);
+    const controller = new AbortController();
+    const leave = () => controller.abort('leave');
+    if (signal?.aborted) leave();
+    else signal?.addEventListener('abort', leave, { once: true });
+    const timer = setTimeout(() => controller.abort('timeout'), deadline);
+    try {
+      const response = await fetchImpl(target, {
+        method: 'GET',
+        headers: new Headers({ authorization: 'Bearer ' + token }),
+        signal: controller.signal,
+        redirect: 'error',
+        credentials: 'omit',
+      });
+      if (response.ok) return await response.blob();
+      let data = null;
+      try { data = JSON.parse(await response.text()); } catch {}
+      const code = data?.code || (response.status === 410 ? 'MEDIA_EXPIRED' : response.status === 403 ? 'MEDIA_LINK_INVALID' : null);
+      const message = Object.hasOwn(errorMessages, code) ? errorMessages[code] : data?.error || '媒体加载失败，请刷新重试。';
+      throw new MobileRequestError(message, code, response.status, data);
+    } catch (error) {
+      if (error instanceof MobileRequestError) throw error;
+      if (controller.signal.reason === 'leave') throw new MobileRequestError('已离开页面。', 'PAGE_LEFT');
+      if (controller.signal.reason === 'timeout') throw new MobileRequestError('媒体加载超时，请重试。', 'REQUEST_TIMEOUT');
+      throw new MobileRequestError('网络连接失败，请稍后重试。', 'NETWORK_ERROR');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', leave);
+    }
   };
+  return request;
 }
 
 // 读取失败响应的 JSON 错误体，转成与 request 相同的错误对象。
@@ -280,6 +324,7 @@ function parseRoute(path) {
     case homePath + 'moments': return 'moments';
     case homePath + 'sidebar': return 'sidebar';
     case homePath + 'redline': return 'redline';
+    case homePath + 'boss': return 'boss';
     default: return 'missing';
   }
 }
@@ -318,6 +363,9 @@ function createRouter(render) {
     }
     if (!replace && from === 'customer' && path === location.pathname + '/coach') state = { fromCustomerDetail: true };
     if (!replace && from === 'home' && to === 'redline') state = { fromRedlineParent: true };
+    if (!replace && (from === 'boss' || from === 'home') && (to === 'boss' || to === 'home' || to === 'customer')) {
+      if (from === 'boss' && to !== 'boss') state = { ...(state || {}), fromBoss: true };
+    }
     history[replace ? 'replaceState' : 'pushState'](state, '', path);
     render();
   }
@@ -367,13 +415,147 @@ function actionButton(text, onClick) {
   return button;
 }
 
-function topBar(title, back) {
+const iconSvgNs = 'http://www.w3.org/2000/svg';
+const uiIconPaths = Object.freeze({
+  auto: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', 'M12 3v18'],
+  moon: ['M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z'],
+  sun: ['M12 4V2', 'M12 22v-2', 'M4.93 4.93 3.51 3.51', 'M20.49 20.49l-1.42-1.42', 'M2 12h2', 'M20 12h2', 'M4.93 19.07l-1.42 1.42', 'M20.49 3.51l-1.42 1.42', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z'],
+  eye: ['M2.2 12S5.8 5.5 12 5.5 21.8 12 21.8 12 18.2 18.5 12 18.5 2.2 12 2.2 12Z', 'M12 9.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Z'],
+  bolt: ['M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2Z'],
+  camera: ['M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.2-2h4.6l1.2 2h2A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-9Z', 'M12 10a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z'],
+  mic: ['M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z', 'M19 11a7 7 0 0 1-14 0', 'M12 18v3', 'M8.5 21h7'],
+  sparkles: ['M12 3l1.7 4.7L18.5 9.5l-4.8 1.8L12 16l-1.7-4.7-4.8-1.8 4.8-1.8L12 3Z', 'M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z'],
+  check: ['M5 12.5 9.5 17 19 7.5'],
+  x: ['M6 6l12 12', 'M18 6 6 18'],
+  arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
+  copy: ['M9 9h10v10H9V9Z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'],
+  tag: ['M4 10.5V5a1 1 0 0 1 1-1h5.5l8.8 8.8a1.5 1.5 0 0 1 0 2.1l-4.4 4.4a1.5 1.5 0 0 1-2.1 0L4 10.5Z', 'M8.2 8.2h.01'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  refresh: ['M20 12a8 8 0 1 1-2.3-5.6', 'M20 4v5h-5'],
+  alert: ['M12 3 2.8 19a1.2 1.2 0 0 0 1 1.8h16.4a1.2 1.2 0 0 0 1-1.8L12 3Z', 'M12 9.5v4.5', 'M12 17h.01'],
+});
+
+function iconSvg(name, size = 15) {
+  const create = tag => typeof document.createElementNS === 'function'
+    ? document.createElementNS(iconSvgNs, tag)
+    : document.createElement(tag);
+  const svg = create('svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.7');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'ui-icon');
+  for (const d of uiIconPaths[name] || uiIconPaths.auto) {
+    const path = create('path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const themeStorageKey = 'dsh_sales_theme_mode';
+const themeModes = ['auto', 'dark', 'light'];
+const themeMeta = Object.freeze({
+  auto: { icon: 'auto', label: '自动' },
+  dark: { icon: 'moon', label: '暗黑' },
+  light: { icon: 'sun', label: '亮色' },
+});
+
+function getThemeMode() {
+  try {
+    const saved = localStorage.getItem(themeStorageKey);
+    return themeModes.includes(saved) ? saved : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function applyTheme(defaultMode = 'auto') {
+  const pref = getThemeMode();
+  const effective = pref === 'auto' ? defaultMode : pref;
+  const root = document.documentElement;
+  if (effective === 'dark' || effective === 'light') root.dataset.theme = effective;
+  else root.removeAttribute('data-theme');
+  return pref;
+}
+
+function themeToggleButton(defaultMode = 'auto') {
+  const button = element('button', undefined, 'action quiet theme-toggle');
+  button.type = 'button';
+  button.setAttribute('aria-label', '切换外观主题');
+  const syncLabel = mode => {
+    const meta = themeMeta[mode] || themeMeta.auto;
+    button.replaceChildren(iconSvg(meta.icon, 13), element('span', meta.label));
+  };
+  syncLabel(applyTheme(defaultMode));
+  button.addEventListener('click', () => {
+    const current = getThemeMode();
+    const next = themeModes[(themeModes.indexOf(current) + 1) % themeModes.length];
+    try { localStorage.setItem(themeStorageKey, next); } catch { /* 存储受限时只更新本次视图 */ }
+    applyTheme(defaultMode);
+    syncLabel(next);
+  });
+  return button;
+}
+
+function topBar(title, back, options = {}) {
   const header = element('header');
   const bar = element('div', undefined, 'top-bar');
   if (back) bar.append(actionButton('返回', back));
   bar.append(element('span', title, 'brand'));
+  const tools = element('div', undefined, 'top-bar-tools');
+  if (Array.isArray(options.actions) && options.actions.length) tools.append(...options.actions);
+  tools.append(themeToggleButton(options.defaultTheme || 'auto'));
+  bar.append(tools);
   header.append(bar);
   return header;
+}
+
+function readOnlyBanner({ label = '', backHref = '', backLabel = '返回老板看板', onBack } = {}) {
+  const banner = element('div', undefined, 'readonly-banner');
+  const copy = element('span', undefined, 'readonly-copy');
+  copy.append(iconSvg('eye', 14), element('span', '老板只读视角' + (label ? ' · ' + label : '')));
+  banner.append(copy);
+  if (onBack) {
+    const back = actionButton(backLabel, onBack);
+    back.classList.add('readonly-back');
+    banner.append(back);
+  } else if (backHref) {
+    const link = actionLink(backLabel, backHref);
+    link.classList.add('readonly-back');
+    banner.append(link);
+  }
+  return banner;
+}
+
+function bossBottomDock(activeTab, navigate) {
+  const nav = element('nav', undefined, 'boss-dock');
+  nav.setAttribute('aria-label', '老板导航');
+  const items = [
+    { key: 'boss', label: '老板看板', icon: 'sparkle', href: '/sales/m/boss' },
+    { key: 'workbench', label: '销售工作台', icon: 'briefcase', href: '/sales/m/?from=boss&view=workbench' },
+    { key: 'redline', label: '红线处置', icon: 'shield', href: '/sales/m/redline' },
+  ];
+  for (const item of items) {
+    const link = element('a', undefined, 'boss-dock-btn');
+    link.href = item.href;
+    if (activeTab === item.key) link.setAttribute('aria-current', 'page');
+    link.append(iconSvg(item.icon, 16), element('span', item.label));
+    if (typeof navigate === 'function') {
+      link.addEventListener('click', event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        navigate(item.href);
+      });
+    }
+    nav.append(link);
+  }
+  return nav;
 }
 
 function emptyState(title, detail) {
@@ -533,13 +715,24 @@ function detailFieldText(field, value) {
 function readFilters(search) {
   const p = new URLSearchParams(search);
   const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';
-  return { bucket: option('bucket', bucketLabels), stage: option('stage', stageLabels), grade: option('grade', gradeLabels),
-    q: Array.from(p.get('q') || '').slice(0, 40).join('') };
+  const result = {
+    bucket: option('bucket', bucketLabels),
+    stage: option('stage', stageLabels),
+    grade: option('grade', gradeLabels),
+    q: Array.from(p.get('q') || '').slice(0, 40).join(''),
+  };
+  for (const key of ['wecomAccount', 'ownerId', 'tag']) {
+    const val = (p.get(key) || '').trim();
+    if (val) result[key] = Array.from(val).slice(0, 80).join('');
+  }
+  return result;
 }
 
 function filterParams(filters) {
   const query = new URLSearchParams();
-  for (const key of ['bucket', 'stage', 'grade', 'q']) if (filters[key]) query.set(key, filters[key]);
+  for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) {
+    if (filters[key]) query.set(key, filters[key]);
+  }
   return query;
 }
 
@@ -549,6 +742,63 @@ function defaultBucket(counts) {
 
 const shanghaiDay = (now = Date.now()) => dateInTimezone(now);
 const nextBusinessDay = (now = Date.now()) => shiftBusinessDate(shanghaiDay(now), 1);
+function addBusinessDays(dateStr, workdays = 1) {
+  let cursor = validBusinessDate(dateStr) ? dateStr : shanghaiDay();
+  let left = Math.max(0, Math.floor(workdays));
+  while (left > 0) {
+    cursor = shiftBusinessDate(cursor, 1);
+    const weekday = new Date(cursor + 'T00:00:00Z').getUTCDay();
+    if (weekday !== 0 && weekday !== 6) left--;
+  }
+  return cursor;
+}
+function extractTagGroups(customer) {
+  const hasStructured = Array.isArray(customer?.customTags) || Array.isArray(customer?.productTags) || Array.isArray(customer?.systemTags);
+  const systemTags = [];
+  const productTags = [];
+  const customTags = [];
+  if (hasStructured) {
+    for (const val of customer.systemTags || []) {
+      const text = typeof val === 'string' ? val.trim() : String(val?.value || '').trim();
+      if (text && !systemTags.includes(text)) systemTags.push(text);
+    }
+    for (const val of customer.productTags || []) {
+      const text = typeof val === 'string' ? val.trim() : String(val?.value || '').trim();
+      if (text && !productTags.includes(text)) productTags.push(text);
+    }
+    for (const val of customer.customTags || []) {
+      const text = typeof val === 'string' ? val.trim() : String(val?.value || '').trim();
+      if (text && !customTags.includes(text)) customTags.push(text);
+    }
+  }
+  for (const tag of customer?.tags || []) {
+    const val = String(tag?.value || '').trim();
+    if (!val) continue;
+    if (tag.kind === 'custom') {
+      if (!customTags.includes(val)) customTags.push(val);
+    } else if (tag.kind === 'product') {
+      if (!productTags.includes(val)) productTags.push(val);
+    } else if (!hasStructured || !Array.isArray(customer?.systemTags)) {
+      const caption = tagCaption(tag.kind);
+      const label = caption && caption !== val ? caption + ' · ' + val : val;
+      if (!systemTags.includes(label)) systemTags.push(label);
+    }
+  }
+  return { systemTags, productTags, customTags };
+}
+function lastUploadHint(customer, now = Date.now()) {
+  const raw = customer?.lastUploadedAt;
+  if (!raw) return null;
+  const uploadDay = crmBusinessDate(raw) || dateInTimezone(raw);
+  if (!validBusinessDate(uploadDay)) return null;
+  const today = shanghaiDay(now);
+  const days = Math.max(0, Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(uploadDay + 'T00:00:00Z')) / 86400000));
+  return {
+    days,
+    stale: days >= 7,
+    text: days === 0 ? '今日已传图' : days + ' 天未传图',
+  };
+}
 function dueText(date, now = Date.now()) {
   if (!validBusinessDate(date)) return '未设置';
   if (date === shanghaiDay(now)) return '今天';
@@ -720,42 +970,87 @@ function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
   const { bucket, reason, dueDate } = card.actionBucket;
-  if (bucket === 'P0_URGENT') link.classList.add('awaiting-reply');
+  let dotTone = '';
+  if (bucket === 'P0_URGENT') {
+    link.classList.add('awaiting-reply');
+    link.dataset.rim = 'amber';
+    dotTone = 'amber';
+  } else if (bucket === 'P1_OVERDUE') {
+    link.dataset.rim = 'danger';
+    dotTone = 'danger';
+  } else if (card.grade?.reviewDue || card.gradeSuggestion || card.aiPendingSuggestion) {
+    link.dataset.rim = 'amber';
+    dotTone = 'amber';
+  } else if (bucket === 'P1_DUE') {
+    dotTone = 'cyan';
+  }
+
   const avatar = element('span', avatarInitial(card.name), 'customer-avatar');
   avatar.setAttribute('aria-hidden', 'true');
   avatar.dataset.tone = String(avatarTone(card.name));
+
   const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
-  heading.append(element('strong', card.name || '未命名客户'), gradeBadge(card.grade?.grade), ...gradeMarks(card.grade).map(label => element('span', label, 'attention')),
-    element('span', stageLabels[card.stage], 'stage-label'));
+  heading.append(
+    element('strong', card.name || '未命名客户'),
+    gradeBadge(card.grade?.grade),
+    element('span', stageLabels[card.stage], 'stage-label')
+  );
+
+  const line2 = element('div', undefined, 'row-line-2');
+  const dot = element('i', undefined, 'status-dot');
+  if (dotTone) dot.dataset.tone = dotTone;
   const description = [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
-  body.append(heading, element('p', description, 'row-description'));
+  line2.append(dot, element('p', description, 'row-description'));
+  body.append(heading, line2);
+
+  // 严格降噪：最多展示 2 枚高优先级微标，避免徽章堆积。
   const badges = element('div', undefined, 'badges');
-  if (card.grade?.decayed) badges.append(element('span', '已降级'));
-  if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
-  if (card.gradeSuggestion || card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
-  // 只是提示：沟通中的重点客户 7 天没上传聊天截图，不拦截任何操作
-  if (card.screenshotUpload?.suggested) badges.append(element('span', '建议上传截图'));
+  const pushMicro = (text, cls = '') => {
+    if (badges.childElementCount < 3) badges.append(element('span', text, cls));
+  };
+  if (card.contactRestricted) pushMicro('限制联系', 'attention');
+  if (card.grade?.reviewDue) pushMicro('待复核', 'attention');
+  else if (card.gradeSuggestion || card.aiPendingSuggestion) pushMicro('AI 建议', 'attention');
+  const uploadHint = lastUploadHint(card);
+  if (uploadHint?.stale) pushMicro(uploadHint.text, 'attention');
+  const { productTags, customTags } = extractTagGroups(card);
+  for (const prod of productTags.slice(0, 1)) pushMicro(prod, 'tag-mini');
+  for (const custom of customTags.slice(0, 1)) pushMicro(custom, 'tag-mini custom');
   if (badges.childElementCount) body.append(badges);
+
   const side = element('div', undefined, 'customer-aside');
   side.append(statusBadge(bucket));
+  const subParts = [];
+  if (card.wecomAccountName) subParts.push(card.wecomAccountName);
   const date = compactDate(dueDate || card.nextFollowAt);
-  if (date) side.append(element('small', '下次 ' + date));
+  if (date) subParts.push('下次 ' + date);
+  if (subParts.length) side.append(element('small', subParts.join(' · ')));
+
   link.append(avatar, body, side);
   return link;
 }
 
-function customersPage({ request, signal, show, logout }) {
+function customersPage({ request, signal, show, logout, navigate, bossReturnHref = homePath + 'boss' }) {
   const main = emptyState('客户列表');
   main.className = 'crm-page';
+  const readonlySlot = element('div');
+  const accountBar = element('div', undefined, 'account-pills');
+  accountBar.hidden = true;
+  accountBar.setAttribute('role', 'tablist');
+  accountBar.setAttribute('aria-label', '企微接待号');
+
   const tabs = element('nav', undefined, 'bucket-tabs');
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
+  const fromBoss = new URLSearchParams(location.search).get('from') === 'boss';
+
   const search = element('input');
   search.type = 'search';
-  search.placeholder = '搜索客户称呼、企微名称或备注';
+  search.placeholder = '搜索客户称呼、企微名称、标签或备注';
   search.setAttribute('aria-label', '搜索客户');
   search.value = filters.q;
+
   const panel = element('details', undefined, 'filter-panel');
   const summary = element('summary', '筛选', 'action');
   const stage = choiceSelect(stageLabels, filters.stage, '全部阶段');
@@ -767,30 +1062,38 @@ function customersPage({ request, signal, show, logout }) {
     panel.append(label);
   }
   const refresh = actionButton('刷新', () => reset());
-  // 朋友圈文案与客户无关，放在列表工具行，和筛选、刷新同级，一眼可见。
   const moments = actionLink('朋友圈文案', homePath + 'moments');
   const tools = element('div', undefined, 'list-tools');
   tools.append(panel, refresh, moments, logout);
+
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
+  const footerStrip = element('div', undefined, 'list-footer-strip');
+  footerStrip.hidden = true;
   const tail = element('div', undefined, 'list-tail');
   const searchBox = element('div', undefined, 'search-box');
   searchBox.append(search);
-  main.append(searchBox, tools, tabs, results, tail);
 
+  main.append(readonlySlot, searchBox, accountBar, tools, tabs, results, footerStrip, tail);
+
+  let accounts = [];
   let list, cycle, observer, debounce, scrollTimer, busy;
   let restoring = true;
   const saved = history.state?.customerList;
   history.scrollRestoration = 'manual';
+
   function remember() {
-    if (!restoring && !signal.aborted) history.replaceState({ ...history.state, customerList: { y: window.scrollY, pages: list.pageCount } }, '');
+    if (!restoring && !signal.aborted) {
+      history.replaceState({ ...history.state, customerList: { y: window.scrollY, pages: list.pageCount } }, '');
+    }
   }
   function syncUrl() {
     const url = new URL(location.href);
-    for (const key of ['bucket', 'stage', 'grade', 'q']) url.searchParams.delete(key);
+    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) url.searchParams.delete(key);
     for (const [key, value] of filterParams(filters)) url.searchParams.set(key, value);
     history.replaceState(history.state, '', url);
   }
+
   window.addEventListener('scroll', () => {
     if (!scrollTimer && !restoring) scrollTimer = setTimeout(() => { scrollTimer = null; remember(); }, 500);
   }, { signal, passive: true });
@@ -803,6 +1106,40 @@ function customersPage({ request, signal, show, logout }) {
     clearTimeout(scrollTimer);
   }, { once: true });
 
+  function drawAccounts() {
+    if (!accounts.length) {
+      accountBar.hidden = true;
+      return;
+    }
+    accountBar.hidden = false;
+    accountBar.replaceChildren();
+    const totalCount = accounts.reduce((sum, acc) => sum + (Number(acc.customerCount) || 0), 0);
+    const allBtn = element('button', undefined, 'account-pill');
+    allBtn.type = 'button';
+    allBtn.setAttribute('aria-pressed', String(!filters.wecomAccount));
+    allBtn.append(element('span', '全部企微号'), element('small', String(totalCount)));
+    allBtn.addEventListener('click', () => {
+      filters.wecomAccount = '';
+      reset();
+    });
+    accountBar.append(allBtn);
+
+    for (const acc of accounts) {
+      const key = acc.corpId + ':' + acc.userId;
+      const btn = element('button', undefined, 'account-pill');
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(filters.wecomAccount === key));
+      const title = acc.displayName || acc.name || acc.userId;
+      btn.append(element('span', title));
+      if (Number.isFinite(acc.customerCount)) btn.append(element('small', String(acc.customerCount)));
+      btn.addEventListener('click', () => {
+        filters.wecomAccount = filters.wecomAccount === key ? '' : key;
+        reset();
+      });
+      accountBar.append(btn);
+    }
+  }
+
   function drawTabs(counts) {
     tabs.replaceChildren();
     for (const [key, label] of Object.entries(bucketLabels)) {
@@ -813,11 +1150,37 @@ function customersPage({ request, signal, show, logout }) {
       tabs.append(button);
     }
   }
+
+  function drawFooterStrip(page) {
+    const counts = page?.counts || {};
+    const total = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    footerStrip.hidden = !page?.items?.length && !total;
+    if (footerStrip.hidden) return;
+    footerStrip.replaceChildren(
+      element('span', (page.items.length || 0) + ' 位已加载 · 分组共 ' + total + ' 位'),
+      element('span', '等我回 ' + (counts.P0_URGENT || 0) + ' · 逾期 ' + (counts.P1_OVERDUE || 0) + ' · 待更新 ' + (counts.GRADE_UPDATE || 0))
+    );
+  }
+
   function drawPage() {
     const { page } = list;
+    const isReadOnly = Boolean(fromBoss || page?.readOnly || page?.items?.some(item => item.readOnly === true));
+    readonlySlot.replaceChildren();
+    if (isReadOnly) {
+      const scopeName = filters.ownerId ? '指定销售视图' : filters.wecomAccount ? '企微号只读穿透' : '只读查看';
+      readonlySlot.append(readOnlyBanner({
+        label: scopeName,
+        onBack: () => {
+          if (typeof navigate === 'function') navigate(bossReturnHref);
+          else location.href = bossReturnHref;
+        },
+      }));
+    }
+    drawAccounts();
     drawTabs(page.counts);
     results.replaceChildren(...page.items.map(customerCard));
     if (!page.items.length) results.append(element('p', '当前分组没有符合条件的客户。', 'list-state'));
+    drawFooterStrip(page);
     tail.replaceChildren();
     observer?.disconnect();
     if (!page.nextCursor) return;
@@ -830,6 +1193,7 @@ function customersPage({ request, signal, show, logout }) {
       observer.observe(more);
     }
   }
+
   async function load(append, restore) {
     if (busy || signal.aborted) return;
     const current = cycle;
@@ -841,7 +1205,6 @@ function customersPage({ request, signal, show, logout }) {
       if (current.signal.aborted) return;
       Object.assign(filters, list.filters);
       syncUrl();
-      // 只保存页数和位置，返回时重新验权读取，不把客户资料写进浏览器历史。
       while (restore?.y > 0 && list.pageCount < restore.pages && list.page.nextCursor) {
         await list.more();
         if (current.signal.aborted) return;
@@ -859,6 +1222,7 @@ function customersPage({ request, signal, show, logout }) {
       if (!current.signal.aborted) busy = false;
     }
   }
+
   function reset(restore) {
     clearTimeout(debounce);
     observer?.disconnect();
@@ -877,11 +1241,14 @@ function customersPage({ request, signal, show, logout }) {
       history.replaceState({ ...history.state, customerList: { y: 0, pages: 1 } }, '');
     }
     syncUrl();
+    drawAccounts();
     drawTabs();
+    footerStrip.hidden = true;
     results.replaceChildren(element('div', '正在加载客户…', 'skeleton'));
     tail.replaceChildren();
     load(false, restore);
   }
+
   function refilter() {
     filters.bucket = '';
     reset();
@@ -893,6 +1260,7 @@ function customersPage({ request, signal, show, logout }) {
   search.addEventListener('input', scheduleSearch);
   search.addEventListener('compositionend', scheduleSearch);
   for (const select of [stage, grade]) select.addEventListener('change', refilter);
+
   let touch;
   main.addEventListener('touchstart', event => {
     touch = window.scrollY <= 0 && event.touches.length === 1 ? event.touches[0] : null;
@@ -902,9 +1270,22 @@ function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  // 朋友圈文案在列表工具行；红线处置（F9）在底栏。
+
+  // 非阻塞拉取动态企微工作号（老后端不存在此接口时静默降级）。
+  request('/wecom-accounts', { signal })
+    .then(data => {
+      if (signal.aborted || !Array.isArray(data?.accounts)) return;
+      accounts = data.accounts;
+      drawAccounts();
+    })
+    .catch(() => undefined);
+
   const redline = actionLink('红线处置', homePath + 'redline');
   redline.classList.add('nav-link');
+  if (fromBoss && typeof main.classList?.add === 'function') {
+    main.classList.add('has-boss-dock');
+    main.append(bossBottomDock('workbench', navigate));
+  }
   show(main, redline);
   reset(saved);
 }
@@ -948,8 +1329,9 @@ function evidencePath(customerId, cursor) {
  * 「更早的记录」往前补。同一 id 只保留一条（翻页期间有新消息写入时可能重复）。
  */
 function createEvidenceList(request, customerId, signal) {
-  const state = { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false };
+  const state = { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false };
   const seen = new Set();
+  const seenRec = new Set();
   let inflight = null;
   // 正在读时再次调用返回同一个 Promise：页面重绘后的新面板也能等到这次结果。
   function load() {
@@ -965,6 +1347,11 @@ function createEvidenceList(request, customerId, signal) {
       const older = (page.messages || []).filter(message => message?.id != null && !seen.has(message.id));
       for (const message of older) seen.add(message.id);
       state.messages = [...older.reverse(), ...state.messages];
+      if (Array.isArray(page.recordings)) {
+        const added = page.recordings.filter(rec => rec?.recordingId && !seenRec.has(rec.recordingId));
+        for (const rec of added) seenRec.add(rec.recordingId);
+        state.recordings = [...state.recordings, ...added];
+      }
       state.nextCursor = page.nextCursor || null;
       if (!state.loaded) state.coverage = page.coverage || 'none';
       state.loaded = true;
@@ -977,9 +1364,483 @@ function createEvidenceList(request, customerId, signal) {
   function reset() {
     if (inflight) return;
     seen.clear();
-    Object.assign(state, { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false });
+    seenRec.clear();
+    Object.assign(state, { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false });
   }
   return { state, load, reset };
+}
+
+
+const svgNs = 'http://www.w3.org/2000/svg';
+
+function svgElement(tag, attrs = {}) {
+  const node = typeof document.createElementNS === 'function'
+    ? document.createElementNS(svgNs, tag)
+    : document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value !== undefined && value !== null) node.setAttribute(key, String(value));
+  }
+  return node;
+}
+
+function segmentedTabs({ items, activeKey, onChange, ariaLabel = '切换视图' }) {
+  const nav = element('div', undefined, 'segmented-tabs');
+  nav.setAttribute('role', 'tablist');
+  nav.setAttribute('aria-label', ariaLabel);
+  for (const item of items) {
+    const btn = element('button', undefined, 'seg-tab');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    const selected = item.key === activeKey;
+    btn.setAttribute('aria-selected', String(selected));
+    if (selected) btn.classList.add('is-active');
+    btn.append(element('span', item.label));
+    if (item.count !== undefined && item.count !== null && item.count !== '') {
+      btn.append(element('small', String(item.count), 'seg-count'));
+    }
+    btn.addEventListener('click', () => {
+      if (item.key !== activeKey) onChange?.(item.key);
+    });
+    nav.append(btn);
+  }
+  return nav;
+}
+
+function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green', size = 76 }) {
+  const card = element('div', undefined, 'ring-card glass-card');
+  card.dataset.tone = tone;
+  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+  const strokeWidth = 7.5;
+  const r = (size - strokeWidth) / 2;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - clamped / 100);
+
+  const wrap = element('div', undefined, 'ring-wrap');
+  if (wrap.style) {
+    wrap.style.width = size + 'px';
+    wrap.style.height = size + 'px';
+  }
+
+  const svg = svgElement('svg', { viewBox: '0 0 ' + size + ' ' + size, width: size, height: size, class: 'ring-svg', 'aria-hidden': 'true' });
+  const center = size / 2;
+  svg.append(svgElement('circle', { cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth, class: 'ring-track' }));
+  if (clamped > 0) {
+    svg.append(svgElement('circle', {
+      cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth,
+      'stroke-linecap': 'round', 'stroke-dasharray': c.toFixed(2), 'stroke-dashoffset': offset.toFixed(2),
+      transform: 'rotate(-90 ' + center + ' ' + center + ')',
+      class: 'ring-arc',
+    }));
+  }
+  const centerLabel = element('span', valueText ?? (Math.round(clamped) + '%'), 'ring-val');
+  wrap.append(svg, centerLabel);
+
+  card.append(wrap, element('strong', label, 'ring-label'));
+  if (sublabel) card.append(element('small', sublabel, 'ring-sub'));
+  return card;
+}
+
+function proportionalBar({ segments = [], title = '', totalText = '' }) {
+  const box = element('section', undefined, 'glass-card prop-box');
+  if (title || totalText) {
+    const head = element('div', undefined, 'prop-head');
+    head.append(element('span', title, 'prop-title'));
+    if (totalText) head.append(element('small', totalText, 'prop-total'));
+    box.append(head);
+  }
+  const total = segments.reduce((sum, seg) => sum + Math.max(0, Number(seg.value) || 0), 0);
+  const track = element('div', undefined, 'prop-bar');
+  const legend = element('div', undefined, 'prop-legend');
+
+  for (const seg of segments) {
+    const val = Math.max(0, Number(seg.value) || 0);
+    const pct = total > 0 ? Math.round((val / total) * 100) : 0;
+    if (val > 0) {
+      const slice = element('div', pct >= 14 ? (seg.shortLabel || seg.label) + ' ' + pct + '%' : '', 'prop-seg');
+      if (slice.style) slice.style.flexGrow = String(val);
+      slice.dataset.tone = seg.tone || 'brand';
+      slice.title = seg.label + '：' + val + '（' + pct + '%）';
+      track.append(slice);
+    }
+    const item = element('span', undefined, 'prop-dot-item');
+    const dot = element('i', undefined, 'prop-dot');
+    dot.dataset.tone = seg.tone || 'brand';
+    item.append(dot, element('span', seg.label + ' ' + (total > 0 ? pct + '%' : val)));
+    legend.append(item);
+  }
+  if (!total) track.append(element('div', '暂无数据', 'prop-empty'));
+  box.append(track, legend);
+  return box;
+}
+
+function miniBarChart({ values = [], leftLabel = '', leftValue = '', rightLabel = '', rightValue = '' }) {
+  const box = element('div', undefined, 'mini-chart-box glass-card');
+  const row = element('div', undefined, 'mini-chart-row');
+  if (leftLabel || leftValue) {
+    const left = element('div', undefined, 'mini-chart-stat');
+    if (leftLabel) left.append(element('small', leftLabel));
+    if (leftValue) left.append(element('strong', leftValue));
+    row.append(left);
+  }
+  const bars = element('div', undefined, 'mini-bars');
+  const max = Math.max(1, ...values.map(v => Number(v?.value ?? v) || 0));
+  for (const entry of values) {
+    const num = Number(entry?.value ?? entry) || 0;
+    const h = Math.max(10, Math.round((num / max) * 100));
+    const bar = element('span', undefined, 'mini-bar');
+    if (bar.style) bar.style.height = h + '%';
+    if (entry?.label) bar.title = entry.label + '：' + num;
+    if (entry?.active) bar.classList.add('is-active');
+    bars.append(bar);
+  }
+  row.append(bars);
+  if (rightLabel || rightValue) {
+    const right = element('div', undefined, 'mini-chart-stat is-right');
+    if (rightLabel) right.append(element('small', rightLabel));
+    if (rightValue) right.append(element('strong', rightValue));
+    row.append(right);
+  }
+  box.append(row);
+  return box;
+}
+
+function activityHeatmap({ cells = [], title = '' }) {
+  const box = element('section', undefined, 'glass-card heatmap-box');
+  if (title) box.append(element('div', title, 'heatmap-title'));
+  const grid = element('div', undefined, 'heatmap-grid');
+  const max = Math.max(1, ...cells.map(c => Number(c?.value ?? c) || 0));
+  for (const cell of cells) {
+    const val = Number(cell?.value ?? cell) || 0;
+    const ratio = val / max;
+    const level = val <= 0 ? 0 : ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : 1;
+    const dot = element('span', undefined, 'heatmap-cell');
+    dot.dataset.level = String(level);
+    if (cell?.label) dot.title = cell.label + '：' + val;
+    grid.append(dot);
+  }
+  box.append(grid);
+  return box;
+}
+
+function quickDateChips({ input, baseDate, minDate, onPick }) {
+  const base = baseDate || shanghaiDay();
+  const earliest = minDate || nextBusinessDay();
+  const nextBiz = nextBusinessDay();
+  const plus3Biz = addBusinessDays(base, 3);
+  const plus7Days = shiftBusinessDate(base, 7);
+  const presets = [
+    { label: '明天', value: nextBiz >= earliest ? nextBiz : earliest },
+    { label: '+3 工作日', value: plus3Biz >= earliest ? plus3Biz : earliest },
+    { label: '+7 天', value: plus7Days >= earliest ? plus7Days : earliest },
+  ];
+  const bar = element('div', undefined, 'quick-chips');
+  const buttons = [];
+  function syncActive() {
+    for (const { button, value } of buttons) {
+      button.setAttribute('aria-pressed', String(input.value === value));
+    }
+  }
+  for (const preset of presets) {
+    const btn = actionButton(preset.label, () => {
+      input.value = preset.value;
+      syncActive();
+      onPick?.(preset.value);
+    });
+    btn.classList.add('quick-chip');
+    btn.setAttribute('aria-pressed', String(input.value === preset.value));
+    buttons.push({ button: btn, value: preset.value });
+    bar.append(btn);
+  }
+  input.addEventListener('change', syncActive);
+  input.addEventListener('input', syncActive);
+  return bar;
+}
+
+function tagPillBar({ systemTags = [], productTags = [], customTags = [], suggestions = null, readOnly = false, onSave }) {
+  const wrap = element('div', undefined, 'tag-bar-wrap');
+  const pills = element('div', undefined, 'tag-pills');
+
+  for (const label of systemTags) {
+    pills.append(element('span', label, 'tag-pill is-system'));
+  }
+  for (const label of productTags) {
+    const chip = element('span', undefined, 'tag-pill is-product');
+    chip.append(element('span', label));
+    if (!readOnly && onSave) {
+      const rm = element('button', '×', 'tag-remove');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', '移除产品标签 ' + label);
+      rm.addEventListener('click', () => {
+        const nextProducts = productTags.filter(item => item !== label);
+        void commitTags(customTags, nextProducts);
+      });
+      chip.append(rm);
+    }
+    pills.append(chip);
+  }
+  for (const label of customTags) {
+    const chip = element('span', undefined, 'tag-pill is-custom');
+    chip.append(element('span', label));
+    if (!readOnly && onSave) {
+      const rm = element('button', '×', 'tag-remove');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', '删除自定义标签 ' + label);
+      rm.addEventListener('click', () => {
+        const nextCustom = customTags.filter(item => item !== label);
+        void commitTags(nextCustom, productTags);
+      });
+      chip.append(rm);
+    }
+    pills.append(chip);
+  }
+
+  let saving = false;
+  let editorOpen = false;
+  const editor = element('div', undefined, 'tag-inline-editor glass-well');
+  editor.hidden = true;
+
+  async function commitTags(nextCustom, nextProducts) {
+    if (saving || readOnly || !onSave) return;
+    saving = true;
+    wrap.classList.add('is-busy');
+    try {
+      await onSave({ customTags: nextCustom, productTags: nextProducts });
+    } finally {
+      saving = false;
+      wrap.classList.remove('is-busy');
+    }
+  }
+
+  if (!readOnly && onSave) {
+    const addBtn = element('button', '+ 标签', 'tag-pill tag-add-trigger');
+    addBtn.type = 'button';
+    addBtn.setAttribute('aria-expanded', 'false');
+    addBtn.addEventListener('click', () => {
+      editorOpen = !editorOpen;
+      editor.hidden = !editorOpen;
+      addBtn.setAttribute('aria-expanded', String(editorOpen));
+      if (editorOpen) input.focus();
+    });
+    pills.append(addBtn);
+
+    const inputRow = element('form', undefined, 'tag-input-row');
+    const input = element('input');
+    input.type = 'text';
+    input.placeholder = '输入自定义标签（≤20字，最多15个）';
+    input.maxLength = 20;
+    input.setAttribute('aria-label', '自定义标签名');
+    const submitBtn = element('button', '添加', 'action primary');
+    submitBtn.type = 'submit';
+    inputRow.append(input, submitBtn);
+
+    function submitNewTag() {
+      const normalized = input.value.normalize('NFKC').trim();
+      if (!normalized) return;
+      if (Array.from(normalized).length > 20) return toast('单个标签最多 20 个字');
+      const exists = customTags.some(item => item.normalize('NFKC').toLowerCase() === normalized.toLowerCase());
+      if (exists) { input.value = ''; return toast('已有相同标签'); }
+      if (customTags.length >= 15) return toast('每位客户最多 15 个自定义标签');
+      input.value = '';
+      void commitTags([...customTags, normalized], productTags);
+    }
+    inputRow.addEventListener('submit', event => {
+      event.preventDefault();
+      submitNewTag();
+    });
+    editor.append(inputRow);
+
+    const hotList = (suggestions?.customHot || []).filter(item => {
+      const word = String(item?.tag || '').trim();
+      return word && !customTags.some(existing => existing.toLowerCase() === word.toLowerCase());
+    });
+    if (hotList.length) {
+      const hotGroup = element('div', undefined, 'tag-suggest-group');
+      hotGroup.append(element('small', '团队常用（点击即加）'));
+      const hotRow = element('div', undefined, 'tag-suggest-chips');
+      for (const item of hotList.slice(0, 12)) {
+        const chip = element('button', '+ ' + item.tag, 'tag-suggest-chip');
+        chip.type = 'button';
+        chip.addEventListener('click', () => {
+          if (customTags.length >= 15) return toast('每位客户最多 15 个自定义标签');
+          void commitTags([...customTags, item.tag], productTags);
+        });
+        hotRow.append(chip);
+      }
+      hotGroup.append(hotRow);
+      editor.append(hotGroup);
+    }
+
+    const availProducts = (suggestions?.productTags || []).filter(p => !productTags.includes(p));
+    if (availProducts.length) {
+      const prodGroup = element('div', undefined, 'tag-suggest-group');
+      prodGroup.append(element('small', '意向产品'));
+      const prodRow = element('div', undefined, 'tag-suggest-chips');
+      for (const prod of availProducts) {
+        const chip = element('button', '+ ' + prod, 'tag-suggest-chip is-product');
+        chip.type = 'button';
+        chip.addEventListener('click', () => void commitTags(customTags, [...productTags, prod]));
+        prodRow.append(chip);
+      }
+      prodGroup.append(prodRow);
+      editor.append(prodGroup);
+    }
+  }
+
+  wrap.append(pills);
+  if (!readOnly && onSave) wrap.append(editor);
+  return wrap;
+}
+
+function decisionSheet({
+  title,
+  badgeText = '',
+  badgeTone = 'amber',
+  prompt = '',
+  evidenceText = '',
+  copyable = false,
+  reasonText = '',
+  options = [],
+  initialValue = '',
+  primaryLabel = '确认执行 →',
+  dangerLabel = '',
+  cancelLabel = '取消',
+  onPrimary,
+  onDanger,
+  signal,
+}) {
+  const dialog = element('dialog', undefined, 'decision-sheet');
+  dialog.dataset.tone = badgeTone;
+  dialog.setAttribute('aria-label', title || '确认操作');
+
+  const head = element('div', undefined, 'sheet-head');
+  const titleWrap = element('div', undefined, 'sheet-title-wrap');
+  if (badgeText) {
+    const badge = element('span', badgeText, 'status-badge');
+    badge.dataset.tone = badgeTone;
+    titleWrap.append(badge);
+  }
+  titleWrap.append(element('h2', title));
+  const closeIcon = element('button', undefined, 'sheet-close');
+  closeIcon.type = 'button';
+  closeIcon.setAttribute('aria-label', '关闭');
+  closeIcon.append(iconSvg('x', 13));
+  head.append(titleWrap, closeIcon);
+  dialog.append(head);
+
+  if (prompt) dialog.append(element('p', prompt, 'sheet-prompt'));
+
+  if (evidenceText) {
+    const well = element('div', undefined, 'glass-well sheet-well');
+    const wellHead = element('div', undefined, 'sheet-well-head');
+    wellHead.append(element('small', '依据内容'));
+    if (copyable) {
+      const copyBtn = element('button', '复制', 'sheet-copy');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(evidenceText);
+          copyBtn.textContent = '已复制';
+          setTimeout(() => { copyBtn.textContent = '复制'; }, 1600);
+        } catch {
+          toast('请长按下方文字复制');
+        }
+      });
+      wellHead.append(copyBtn);
+    }
+    well.append(wellHead, element('p', evidenceText, 'sheet-evidence pre-line'));
+    dialog.append(well);
+  }
+
+  if (reasonText) dialog.append(element('p', reasonText, 'sheet-reason'));
+
+  let selectedValue = initialValue || options[0]?.value || '';
+  if (options.length) {
+    const cards = element('div', undefined, 'radio-cards');
+    const cardNodes = [];
+    for (const opt of options) {
+      const card = element('button', undefined, 'radio-card');
+      card.type = 'button';
+      card.setAttribute('role', 'radio');
+      const isSelected = opt.value === selectedValue;
+      card.setAttribute('aria-checked', String(isSelected));
+      if (isSelected) card.classList.add('is-selected');
+      const top = element('div', undefined, 'radio-card-top');
+      const indicator = element('span', undefined, 'radio-indicator');
+      if (isSelected) indicator.append(iconSvg('check', 10));
+      top.append(element('strong', opt.title), indicator);
+      card.append(top);
+      if (opt.desc) card.append(element('small', opt.desc));
+      card.addEventListener('click', () => {
+        selectedValue = opt.value;
+        for (const item of cardNodes) {
+          const active = item.value === selectedValue;
+          item.node.setAttribute('aria-checked', String(active));
+          item.node.classList.toggle('is-selected', active);
+          const ind = item.node.querySelector('.radio-indicator');
+          if (active) ind.replaceChildren(iconSvg('check', 10));
+          else ind.replaceChildren();
+        }
+      });
+      cardNodes.push({ value: opt.value, node: card });
+      cards.append(card);
+    }
+    dialog.append(cards);
+  }
+
+  const alertNode = element('p', '', 'form-error');
+  alertNode.setAttribute('role', 'alert');
+  dialog.append(alertNode);
+
+  const actions = element('div', undefined, 'sheet-actions');
+  const cancelBtn = actionButton(cancelLabel, () => dialog.close('cancel'));
+  cancelBtn.classList.add('sheet-btn-muted');
+  actions.append(cancelBtn);
+
+  let dangerBtn = null;
+  if (dangerLabel && onDanger) {
+    dangerBtn = actionButton(dangerLabel, () => runAction(onDanger));
+    dangerBtn.classList.add('sheet-btn-danger');
+    actions.append(dangerBtn);
+  }
+
+  const primaryBtn = actionButton(primaryLabel, () => runAction(onPrimary));
+  primaryBtn.classList.add('action', 'primary', 'sheet-btn-primary');
+  actions.append(primaryBtn);
+  dialog.append(actions);
+
+  let busy = false;
+  function setBusyState(next) {
+    busy = next;
+    cancelBtn.disabled = closeIcon.disabled = primaryBtn.disabled = next;
+    if (dangerBtn) dangerBtn.disabled = next;
+  }
+
+  async function runAction(handler) {
+    if (busy || !handler) return dialog.close('confirm');
+    alertNode.textContent = '';
+    setBusyState(true);
+    try {
+      await handler(selectedValue, () => { if (dialog.open) dialog.close('confirm'); });
+      if (dialog.open) dialog.close('confirm');
+    } catch (error) {
+      if (!signal?.aborted) alertNode.textContent = error?.message || '操作失败，请重试';
+    } finally {
+      if (dialog.open) setBusyState(false);
+    }
+  }
+
+  closeIcon.addEventListener('click', () => { if (!busy) dialog.close('cancel'); });
+  const closeOnAbort = () => { if (dialog.open) dialog.close('abort'); };
+  signal?.addEventListener('abort', closeOnAbort, { once: true });
+  dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+  dialog.addEventListener('close', () => {
+    signal?.removeEventListener('abort', closeOnAbort);
+    dialog.remove();
+  }, { once: true });
+
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
 }
 
 
@@ -1011,7 +1872,11 @@ function editStage(parent, card, submit) {
     if (required === 'terminalReason') {
       value = field(extra, '结束原因', choiceSelect(endReasons, card.terminalReason, '请选择原因'));
       value.required = true;
-    } else if (required === 'wakeAt') value = field(extra, '唤醒日', wakeInput(card.wakeAt));
+    } else if (required === 'wakeAt') {
+      const initialWake = card.wakeAt && card.wakeAt >= nextBusinessDay() ? card.wakeAt : nextBusinessDay();
+      value = field(extra, '唤醒日（默认下一工作日，可手动修改）', wakeInput(initialWake));
+      value.parentNode.append(quickDateChips({ input: value, minDate: nextBusinessDay() }));
+    }
   }
   stage.addEventListener('change', selectStage);
   selectStage();
@@ -1022,7 +1887,7 @@ function editTags(parent, card) {
   const tags = (card.tags || []).map(({ kind, value }) => ({ kind, value }));
   const list = element('ul', undefined, 'tag-editor');
   parent.append(list);
-  const kind = field(parent, '标签类型', choiceSelect(tagKinds, 'need'));
+  const kind = field(parent, '标签类型', choiceSelect({ custom: '自定义', ...tagKinds }, 'custom'));
   const value = field(parent, '标签内容', formInput('text', '', { maxLength: 60 }));
   function draw() {
     list.replaceChildren();
@@ -1053,6 +1918,7 @@ function editFields(type, parent, card, suggestion, submit) {
   if (type === 'tags') return editTags(parent, card);
   if (type === 'plan') {
     const date = field(parent, '下次跟进日', formInput('date', card.nextFollowAt));
+    date.parentNode.append(quickDateChips({ input: date, minDate: shanghaiDay() }));
     const step = field(parent, '下一步', formInput('text', card.nextStep, { maxLength: 200 }));
     parent.append(actionButton('清空计划', () => { date.value = ''; step.value = ''; }));
     return () => ({ patch: { nextFollowAt: date.value || null, nextStep: step.value.trim() || null } });
@@ -1065,6 +1931,7 @@ function editFields(type, parent, card, suggestion, submit) {
   }
   if (type === 'wake') {
     const date = field(parent, '确认唤醒日', wakeInput(suggestion.wakeAt >= nextBusinessDay() ? suggestion.wakeAt : nextBusinessDay()));
+    date.parentNode.append(quickDateChips({ input: date, minDate: nextBusinessDay() }));
     return () => ({ wakeAt: stagePatch('sleeping', date.value, card).wakeAt });
   }
   const requestId = crypto.randomUUID();
@@ -1281,7 +2148,7 @@ function draftRows(messages) {
   return (messages || []).map((message, index) => ({ key: index + ':' + (message.index ?? index),
     direction: message.direction === 'incoming' || message.direction === 'outgoing' ? message.direction : '',
     content: message.content || '', time: localTimeValue(message.occurredAt), timeText: message.timeText || '',
-    estimated: message.timeEstimated === true }));
+    estimated: message.timeEstimated === true, alreadyUploaded: message.alreadyUploaded === true }));
 }
 
 /** 保存前的检查：返回第一条问题，没有问题返回空串。 */
@@ -1302,23 +2169,28 @@ const shotMismatchReasons = Object.freeze({ title_mismatch: '截图里的聊天�
   missing_title: '截图里没有识别到聊天对象的名字', ambiguous_name: '有同名客户，需要你确认是这一位' });
 
 function savedText(result) {
-  const skipped = result?.dedupedCount ? '，重复的 ' + result.dedupedCount + ' 条已跳过' : '';
+  const dedup = Number(result?.dedupSkippedCount ?? result?.dedupedCount) || 0;
+  const skipped = dedup ? '，重复的 ' + dedup + ' 条已跳过' : '';
   return '已保存 ' + (result?.insertedCount || 0) + ' 条到聊天记录' + skipped;
 }
 
 
-// 聊天截图入档：选图 → 识别 → 全屏核对修改 → 保存到聊天记录。哪些客户值得上传由销售自己判断。
+// 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
 function screenshotImport({ request, customerId, customerName, signal, onSaved }) {
   const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
-  const box = element('div', undefined, 'shot-import');
+  const box = element('div', undefined, 'shot-import glass-card');
   const input = element('input');
   input.type = 'file';
   input.accept = 'image/jpeg,image/png,image/webp';
   input.multiple = true;
   input.hidden = true;
-  const pick = actionButton('上传聊天截图', () => input.click());
+  const pick = actionButton('', () => input.click());
   pick.classList.add('primary');
-  box.append(input, pick, element('p', '沟通多的客户才需要上传。识别后先核对再保存。', 'muted'));
+  const setPickState = busyFlag => {
+    pick.replaceChildren(iconSvg('camera', 14), element('span', busyFlag ? '正在识别截图…' : '上传聊天截图'));
+  };
+  setPickState(false);
+  box.append(input, pick, element('p', '支持多张长截图（自动去重首尾重叠）；识别后先核对再归档。', 'muted'));
   input.addEventListener('change', () => {
     const files = Array.from(input.files || []);
     input.value = '';
@@ -1331,7 +2203,7 @@ function screenshotImport({ request, customerId, customerName, signal, onSaved }
     const body = new FormData();
     for (const file of files) body.append('images', file, file.name || 'screenshot');
     pick.disabled = true;
-    pick.textContent = '正在识别…';
+    setPickState(true);
     try {
       const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
       if (!signal.aborted) review(draft);
@@ -1339,43 +2211,95 @@ function screenshotImport({ request, customerId, customerName, signal, onSaved }
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {
       pick.disabled = false;
-      pick.textContent = '上传聊天截图';
+      setPickState(false);
     }
   }
 
   function review(draft) {
     let rows = draftRows(draft.messages);
-    const dialog = element('dialog', undefined, 'customer-editor shot-review');
+    const dialog = element('dialog', undefined, 'customer-editor shot-review decision-sheet');
+    dialog.dataset.tone = draft.mismatchWarning ? 'amber' : 'cyan';
     dialog.setAttribute('aria-label', '核对截图识别结果');
+
+    const head = element('div', undefined, 'sheet-head');
     const heading = element('h2');
+    const closeBtn = element('button', undefined, 'sheet-close');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.append(iconSvg('x', 13));
+    head.append(heading, closeBtn);
+
+    const confirmBox = element('div', undefined, 'glass-well shot-confirm-box');
     const warn = element('p', '', 'form-error');
     warn.setAttribute('role', 'alert');
-    const list = element('ol', undefined, 'shot-rows');
-    const alert = element('p', '', 'form-error');
-    alert.setAttribute('role', 'alert');
-    const save = actionButton('保存到聊天记录', () => void commit());
-    save.classList.add('primary');
-    const discard = actionButton('放弃这批', () => void drop());
-    const actions = element('div', undefined, 'editor-actions');
-    actions.append(discard, save);
-    dialog.append(heading, warn, list, alert, actions);
-    if (draft.mismatchWarning) {
-      warn.textContent = (shotMismatchReasons[draft.mismatchReason] || '截图和当前客户需要确认') + '。截图聊天对象：' +
-        (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || customerName) + '。确认是这位再保存。';
+    let matchConfirmed = !draft.mismatchWarning;
+    const matchCheckbox = element('input');
+    matchCheckbox.type = 'checkbox';
+    matchCheckbox.checked = matchConfirmed;
+
+    const dupCount = Array.isArray(draft.duplicateImages) ? draft.duplicateImages.length : 0;
+    const hasNotices = draft.mismatchWarning || draft.candidateCustomers?.length || dupCount > 0 || draft.alreadyUploaded;
+    if (hasNotices) {
+      if (draft.mismatchWarning) {
+        warn.textContent = (shotMismatchReasons[draft.mismatchReason] || '截图与当前客户需人工核对')
+          + '。截图对象：' + (draft.partnerTitle || '未识别')
+          + '；当前客户：' + (draft.customerName || customerName) + '。';
+        confirmBox.append(warn);
+      }
+      if (dupCount > 0) {
+        confirmBox.append(element('small', '本批检测到 ' + dupCount + ' 张重复截图，已自动跳过重复识别。', 'muted'));
+      }
+      if (draft.alreadyUploaded) {
+        confirmBox.append(element('small', '提示：部分截图之前已上传入档，请核对下方内容避免重复。', 'form-error'));
+      }
+      if (Array.isArray(draft.candidateCustomers) && draft.candidateCustomers.length) {
+        const hint = draft.candidateCustomers.map(c => c.name || c.id).filter(Boolean).slice(0, 4).join('、');
+        if (hint) confirmBox.append(element('small', '系统参考候选客户：' + hint + '（请人工确认后再保存）', 'muted'));
+      }
+      if (draft.mismatchWarning) {
+        const label = element('label', undefined, 'shot-confirm-check');
+        label.append(matchCheckbox, element('span', '我已核对聊天内容，确认归属给「' + (draft.customerName || customerName) + '」'));
+        confirmBox.append(label);
+      }
+    } else {
+      confirmBox.hidden = true;
     }
+
+    const list = element('ol', undefined, 'shot-rows');
+    const alertNode = element('p', '', 'form-error');
+    alertNode.setAttribute('role', 'alert');
+
+    const save = actionButton('确认入档 →', () => void commit());
+    save.classList.add('primary', 'sheet-btn-primary');
+    const discard = actionButton('放弃这批', () => void drop());
+    discard.classList.add('sheet-btn-danger');
+    const actions = element('div', undefined, 'sheet-actions');
+    actions.append(discard, save);
+
+    dialog.append(head, confirmBox, list, alertNode, actions);
+
     let busy = false;
     function setBusy(value) {
       busy = value;
-      save.disabled = discard.disabled = value || !rows.length;
-      discard.disabled = value;
+      discard.disabled = closeBtn.disabled = value;
+      save.disabled = value || !rows.length || !matchConfirmed;
+      matchCheckbox.disabled = value;
       for (const control of list.querySelectorAll('select, input, textarea, button')) control.disabled = value;
     }
+
+    matchCheckbox.addEventListener('change', () => {
+      matchConfirmed = matchCheckbox.checked;
+      setBusy(busy);
+    });
+
     function draw() {
-      heading.textContent = '核对识别结果 · ' + rows.length + ' 条';
+      heading.textContent = '核对截图消息 · ' + rows.length + ' 条';
       const unknown = rows.filter(row => !row.direction).length;
-      alert.textContent = unknown ? '有 ' + unknown + ' 条识别不出是谁说的，请选「客户」或「我方」。' : '';
+      alertNode.textContent = unknown ? '有 ' + unknown + ' 条未识别发言方，请点选「客户」或「我方」。' : '';
       list.replaceChildren(...rows.map(row => {
-        const item = element('li', undefined, 'shot-row' + (row.direction ? '' : ' missing'));
+        const sideClass = row.direction === 'incoming' ? ' is-incoming' : row.direction === 'outgoing' ? ' is-outgoing' : ' missing';
+        const item = element('li', undefined, 'shot-row' + sideClass);
+
         const who = element('select');
         who.setAttribute('aria-label', '谁说的');
         for (const [value, label] of [['', '谁说的？'], ['incoming', '客户'], ['outgoing', '我方']]) {
@@ -1385,54 +2309,84 @@ function screenshotImport({ request, customerId, customerName, signal, onSaved }
         }
         who.value = row.direction;
         who.addEventListener('change', () => { row.direction = who.value; draw(); });
+
+        const pills = element('div', undefined, 'shot-speaker-pills');
+        for (const [val, label] of [['incoming', '客户'], ['outgoing', '我方']]) {
+          const pill = element('button', label, 'shot-speaker-pill');
+          pill.type = 'button';
+          pill.setAttribute('aria-pressed', String(row.direction === val));
+          pill.addEventListener('click', () => {
+            row.direction = val;
+            draw();
+          });
+          pills.append(pill);
+        }
+
         const time = element('input');
         time.type = 'datetime-local';
         time.value = row.time;
         time.setAttribute('aria-label', '时间');
         time.addEventListener('change', () => { row.time = time.value; row.estimated = false; });
-        const remove = actionButton('删除', () => { rows = rows.filter(item => item !== row); draw(); });
-        const head = element('div', undefined, 'shot-row-head');
-        head.append(who, time, remove);
+
+        const remove = actionButton('删除', () => { rows = rows.filter(r => r !== row); draw(); });
+        const rowHead = element('div', undefined, 'shot-row-head');
+        rowHead.append(pills, who, time, remove);
+
         const text = element('textarea');
         text.value = row.content;
         text.maxLength = 2000;
         text.rows = Math.min(6, Math.max(2, Math.ceil(row.content.length / 18)));
         text.setAttribute('aria-label', '消息内容');
         text.addEventListener('input', () => { row.content = text.value; });
-        item.append(head);
+
+        item.append(rowHead);
+        if (row.alreadyUploaded) {
+          item.append(element('small', '此图此前已上传过（确认时重复消息将自动跳过）', 'muted'));
+        }
         if (row.timeText || row.estimated) {
-          item.append(element('small', row.estimated ? '截图上没看到时间，按前一条推算，请核对' : '截图上的时间：' + row.timeText, 'muted'));
+          item.append(element('small', row.estimated ? '未识别到时间（按前条推算），请核对' : '截图时间：' + row.timeText, 'muted'));
         }
         item.append(text);
         return item;
       }));
       setBusy(busy);
     }
+
     async function commit() {
+      if (!matchConfirmed) {
+        alertNode.textContent = '请先勾选确认此批截图归属当前客户。';
+        return;
+      }
       const problem = draftProblem(rows);
-      if (problem) { alert.textContent = problem; return; }
+      if (problem) { alertNode.textContent = problem; return; }
       setBusy(true);
       try {
-        const result = await request(path + '/confirm', { method: 'POST', json: { pendingBatchId: draft.pendingBatchId, messages: draftPayload(rows) }, signal });
+        const result = await request(path + '/confirm', {
+          method: 'POST',
+          json: { pendingBatchId: draft.pendingBatchId, messages: draftPayload(rows) },
+          signal,
+        });
         if (signal.aborted) return;
         dialog.close();
         toast(savedText(result) + '。');
         onSaved?.(result);
       } catch (error) {
-        if (!signal.aborted) alert.textContent = error.message;
+        if (!signal.aborted) alertNode.textContent = error.message;
       } finally {
         if (dialog.open) setBusy(false);
       }
     }
+
     async function drop() {
       dialog.close();
       toast('已放弃这批截图');
       await request(path + '/discard', { method: 'POST', json: { pendingBatchId: draft.pendingBatchId }, signal }).catch(() => undefined);
     }
+
     const close = () => { if (dialog.open) dialog.close(); };
+    closeBtn.addEventListener('click', () => { if (!busy) close(); });
     signal.addEventListener('abort', close, { once: true });
     dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
-    // 返回键不直接关掉：草稿还在服务端，误关后可以重新上传；保存中不许关。
     dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
     document.body.append(dialog);
     draw();
@@ -1446,18 +2400,29 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
   handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
   'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
   'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
-  'identity-claim': '客户身份认领', memo: '客户备注' };
+  'identity-claim': '客户身份认领', memo: '客户备注',
+};
+
+const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
+const maxRecordingBytes = 50 * 1024 * 1024;
+const recordingExtensions = new Set(['m4a', 'mp3', 'wav', 'amr', 'aac', 'ogg', 'webm', 'flac']);
+const dossierLabels = Object.freeze({
+  identity: '客户身份', role: '身份职务', scale: '校区规模', students: '在读学员数',
+  campusCount: '校区数量', schoolName: '机构名称', region: '所在区域', city: '所在城市', painPoint: '核心痛点',
+});
 
 function customerTimeline(events) {
-  const section = element('section', undefined, 'detail-card');
+  const section = element('section', undefined, 'detail-card glass-card');
   section.append(element('h2', '最近动态'));
-  if (!events.length) section.append(element('p', '暂无动态'));
+  if (!events.length) section.append(element('p', '暂无动态', 'list-state'));
   const list = element('ol', undefined, 'timeline');
-  for (const event of events.slice(0, 20)) {
+  for (const event of events.slice(0, 25)) {
     const row = element('li');
-    row.append(element('small', businessTimestamp(event.at) + ' · ' + (event.actor || '未记录操作人')),
+    row.append(
+      element('small', businessTimestamp(event.at) + ' · ' + (event.actor || '未记录操作人')),
       element('strong', eventNames[event.type] || (/[\u3400-\u9fff]/.test(event.type) ? event.type : '客户动态')),
-      element('p', event.text || '未记录内容'));
+      element('p', event.text || '未记录内容')
+    );
     list.append(row);
   }
   section.append(list);
@@ -1465,85 +2430,253 @@ function customerTimeline(events) {
 }
 
 function customerPage({ id, request, signal: pageSignal, show, back, person }) {
-  // 本页自己的取消范围：客户已不可见时终止，编辑框、读取和迟到的重绘都停下，避免再显示旧资料。
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
   else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
-  // 聊天记录在页面内保留：编辑后重绘详情不重新拉取，也不收起。
+
+  let restoreY = Number.isFinite(history.state?.detailScrollY) ? history.state.detailScrollY : null;
+  const restoreTab = history.state?.detailTab || (history.state?.detailEvidencePages > 0 ? 'evidence' : '');
+  if (restoreY !== null) {
+    const { detailScrollY, detailEvidencePages, detailTab, ...rest } = history.state;
+    history.replaceState(Object.keys(rest).length ? rest : null, '');
+  }
   const evidence = createEvidenceList(request, id, signal);
-  let evidenceOpen = false, evidencePages = 0;
-  // 详情会因编辑等原因整页重绘：加载结果总是画进当前这块面板。
-  let evidenceBody = null, renderEvidence = () => {};
+  let activeTab = restoreTab || 'overview';
+  let evidenceBody = null;
+  let recordingBody = null;
+  let tagSuggestions = null;
+  let tagSuggestionsLoaded = false;
+
+  async function loadTagSuggestions() {
+    if (tagSuggestionsLoaded) return;
+    tagSuggestionsLoaded = true;
+    try {
+      const data = await request('/tags/suggestions', { signal });
+      if (!signal.aborted && data) {
+        tagSuggestions = data;
+        if (model.detail) draw();
+      }
+    } catch { /* 接口未就绪或无权限时仅本地编辑 */ }
+  }
+
   async function loadEvidence() {
     const first = !evidence.state.loaded;
     const list = evidenceBody?.querySelector('.evidence-list');
     const before = list ? list.scrollHeight : 0;
     const pending = evidence.load();
-    renderEvidence();
+    renderEvidencePane();
+    renderRecordingPane();
     try {
       await pending;
       if (signal.aborted) return;
-      evidencePages = Math.max(evidencePages, first ? 1 : evidencePages + 1);
-      renderEvidence();
-      // 往前补更早的记录时保持当前阅读位置。
+      renderEvidencePane();
+      renderRecordingPane();
       const now = evidenceBody?.querySelector('.evidence-list');
       if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
     } catch (error) {
       if (signal.aborted || error.code === 'PAGE_LEFT') return;
-      // 客户已不可见时不能继续显示缓存的聊天，整页换成「不存在或无权查看」。
       if (customerErrorAction(error) === 'missing') return failure(error);
-      renderEvidence(error);
+      renderEvidencePane(error);
+      renderRecordingPane(error);
     }
   }
-  function evidencePanel() {
-    const panel = element('details', undefined, 'detail-card evidence-panel');
-    panel.open = evidenceOpen;
-    const summary = element('summary');
-    summary.append(element('h2', '聊天记录'));
-    const body = element('div', undefined, 'evidence-body');
-    panel.append(summary, body);
-    evidenceBody = body;
-    renderEvidence = render;
-    function render(error) {
-      const { messages, nextCursor, coverage, loaded, loading: busy } = evidence.state;
-      const parts = [];
-      if (coverage) parts.push(element('p', evidenceCoverageText[coverage] || '', 'coverage' + (coverage === 'partial' ? ' warn' : '')));
-      if (loaded && nextCursor) {
-        const more = actionButton(busy ? '正在加载…' : '更早的记录', () => loadEvidence());
-        more.disabled = busy;
-        more.classList.add('evidence-more');
-        parts.push(more);
+
+  const activeBlobUrls = new Set();
+  signal.addEventListener('abort', () => {
+    for (const url of activeBlobUrls) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    activeBlobUrls.clear();
+  }, { once: true });
+
+  async function openImageLightbox(imageUrl) {
+    if (!request.fetchBlob) return toast('当前环境不支持预览原图');
+    const dialog = element('dialog', undefined, 'decision-sheet media-lightbox');
+    dialog.setAttribute('aria-label', '查看聊天截图原图');
+    const head = element('div', undefined, 'sheet-head');
+    head.append(element('h2', '截图原图'));
+    const closeBtn = element('button', undefined, 'sheet-close');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.append(iconSvg('x', 13));
+    head.append(closeBtn);
+    const body = element('div', undefined, 'lightbox-body');
+    body.append(element('p', '正在加载加密原图…', 'list-state'));
+    dialog.append(head, body);
+
+    let objUrl = null;
+    const cleanup = () => {
+      if (objUrl) {
+        try { URL.revokeObjectURL(objUrl); } catch {}
+        activeBlobUrls.delete(objUrl);
+        objUrl = null;
       }
-      if (messages.length) {
-        const list = element('ol', undefined, 'evidence-list');
-        for (const message of messages) {
-          const item = element('li', undefined, 'evidence-item ' + evidenceSide(message.direction));
-          item.append(element('p', evidenceText(message), 'evidence-bubble pre-line'),
-            element('small', businessTimestamp(message.occurredAt) + ' · ' + (evidenceSourceLabels[message.source] || '其他来源')));
-          list.append(item);
+      signal.removeEventListener('abort', close);
+      dialog.remove();
+    };
+    const close = () => { if (dialog.open) dialog.close(); };
+    closeBtn.addEventListener('click', close);
+    signal.addEventListener('abort', close, { once: true });
+    dialog.addEventListener('close', cleanup, { once: true });
+    document.body.append(dialog);
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+
+    try {
+      const blob = await request.fetchBlob(imageUrl, { signal });
+      if (signal.aborted || !dialog.isConnected) return;
+      objUrl = URL.createObjectURL(blob);
+      activeBlobUrls.add(objUrl);
+      const img = element('img', undefined, 'lightbox-img');
+      img.alt = '聊天截图原图';
+      img.src = objUrl;
+      body.replaceChildren(img);
+    } catch (err) {
+      if (signal.aborted || !dialog.isConnected) return;
+      const msg = err?.code === 'MEDIA_EXPIRED' ? '原图已过 30 天留存期，保留聊天文字记录。'
+        : err?.code === 'MEDIA_LINK_INVALID' ? '原图链接已过期，请刷新聊天记录后重开。'
+          : err?.message || '原图加载失败';
+      body.replaceChildren(element('p', msg, 'coverage warn'));
+    }
+  }
+
+  function renderEvidencePane(error) {
+    if (!evidenceBody) return;
+    const { messages, nextCursor, coverage, loaded, loading: fetching } = evidence.state;
+    const parts = [];
+    if (coverage) parts.push(element('p', evidenceCoverageText[coverage] || '', 'coverage' + (coverage === 'partial' ? ' warn' : '')));
+    if (loaded && nextCursor) {
+      const more = actionButton(fetching ? '正在加载…' : '更早的记录', () => loadEvidence());
+      more.disabled = fetching;
+      more.classList.add('evidence-more');
+      parts.push(more);
+    }
+    if (messages.length) {
+      const list = element('ol', undefined, 'evidence-list');
+      for (const message of messages) {
+        const item = element('li', undefined, 'evidence-item ' + evidenceSide(message.direction));
+        item.append(element('p', evidenceText(message), 'evidence-bubble pre-line'));
+        const metaRow = element('div', undefined, 'evidence-meta-row');
+        metaRow.append(element('small', businessTimestamp(message.occurredAt) + ' · ' + (evidenceSourceLabels[message.source] || '其他来源')));
+        if (message.imageUrl) {
+          const viewImg = actionButton('查看原图', () => void openImageLightbox(message.imageUrl));
+          viewImg.classList.add('quiet', 'inline-mini-btn');
+          metaRow.append(viewImg);
         }
-        parts.push(list);
-      } else if (!loaded && !error) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
-      if (error) {
-        const retry = actionButton('重试', () => loadEvidence());
-        const box = element('div', undefined, 'coverage danger');
-        box.append(element('p', error.message), retry);
-        parts.push(box);
+        item.append(metaRow);
+        list.append(item);
       }
-      body.replaceChildren(...parts);
+      parts.push(list);
+    } else if (!loaded && !error) {
+      parts.push(element('p', '正在读取聊天记录…', 'list-state'));
+    } else if (!error) {
+      parts.push(element('p', '暂无聊天记录，可在上方上传企微聊天截图。', 'list-state'));
     }
-    panel.addEventListener('toggle', () => {
-      evidenceOpen = panel.open;
-      if (panel.open && !evidence.state.loaded && !evidence.state.loading) loadEvidence();
-    });
-    if (evidence.state.loaded || evidenceOpen) render();
-    return panel;
+    if (error) {
+      const retry = actionButton('重试', () => loadEvidence());
+      const box = element('div', undefined, 'coverage danger');
+      box.append(element('p', error.message), retry);
+      parts.push(box);
+    }
+    evidenceBody.replaceChildren(...parts);
   }
+
+  function renderRecordingPane(error) {
+    if (!recordingBody) return;
+    const { messages, recordings: signedRecordings = [], loaded, loading: fetching, nextCursor } = evidence.state;
+    const byId = new Map();
+    for (const rec of signedRecordings) {
+      if (rec?.recordingId) byId.set(rec.recordingId, rec);
+    }
+    const asrMsgs = messages.filter(m =>
+      ['recording', 'call', 'phone', 'audio', 'phone_asr'].includes(m.source) || m.type === 'recording' || m.audioUrl || m.signedAudioUrl
+    );
+    const items = [];
+    for (const rec of signedRecordings) {
+      const dur = Number.isFinite(rec.duration) ? Math.round(rec.duration) + ' 秒' : '';
+      items.push({
+        title: '通话录音' + (dur ? ' · ' + dur : ''),
+        occurredAt: rec.occurredAt,
+        mediaUrl: rec.mediaUrl,
+        transcript: rec.transcript || '',
+      });
+    }
+    for (const m of asrMsgs) {
+      if (m.recordingId && byId.has(m.recordingId)) continue;
+      items.push({
+        title: evidenceSourceLabels[m.source] || '电话转写',
+        occurredAt: m.occurredAt,
+        mediaUrl: m.mediaUrl || m.signedAudioUrl || m.audioUrl || '',
+        transcript: evidenceText(m),
+      });
+    }
+    const parts = [];
+    if (items.length) {
+      for (const rec of items) {
+        const card = element('div', undefined, 'glass-card recording-card');
+        const head = element('div', undefined, 'recording-head');
+        head.append(
+          element('strong', rec.title),
+          element('small', businessTimestamp(rec.occurredAt))
+        );
+        card.append(head);
+        if (rec.mediaUrl) {
+          const playerSlot = element('div', undefined, 'recording-player-slot');
+          const playBtn = actionButton('加载播放录音', async () => {
+            if (!request.fetchBlob) return toast('当前环境不支持播放加密录音');
+            playBtn.disabled = true;
+            playBtn.textContent = '加载音频中…';
+            try {
+              const blob = await request.fetchBlob(rec.mediaUrl, { signal });
+              if (signal.aborted) return;
+              const objUrl = URL.createObjectURL(blob);
+              activeBlobUrls.add(objUrl);
+              const audio = element('audio', undefined, 'audio-player');
+              audio.controls = true;
+              audio.autoplay = true;
+              audio.src = objUrl;
+              playerSlot.replaceChildren(audio);
+            } catch (err) {
+              if (signal.aborted) return;
+              playBtn.disabled = false;
+              playBtn.textContent = '重试播放';
+              toast(err?.code === 'MEDIA_LINK_INVALID' ? '录音链接已过期，请刷新后重试' : err?.message || '录音加载失败');
+            }
+          });
+          playBtn.classList.add('quiet');
+          playerSlot.append(playBtn);
+          card.append(playerSlot);
+        }
+        if (rec.transcript) card.append(element('p', rec.transcript, 'glass-well pre-line'));
+        parts.push(card);
+      }
+    } else if (!loaded && !error) {
+      parts.push(element('p', '正在读取通话录音与转写…', 'list-state'));
+    } else if (!error) {
+      parts.push(element('p', '暂无通话录音记录。', 'list-state'));
+    }
+    if (loaded && nextCursor) {
+      const more = actionButton(fetching ? '正在加载…' : '加载更早记录中的录音', () => loadEvidence());
+      more.disabled = fetching;
+      more.classList.add('evidence-more');
+      parts.push(more);
+    }
+    if (error) {
+      const retry = actionButton('重试', () => loadEvidence());
+      const box = element('div', undefined, 'coverage danger');
+      box.append(element('p', error.message), retry);
+      parts.push(box);
+    }
+    recordingBody.replaceChildren(...parts);
+  }
+
   const model = createCustomerDetail(request, id, signal);
   let busy = false;
+  let uploadingAudio = false;
   let registered;
   const listButton = () => pageBack('回客户列表', back);
+
   function failure(error) {
     if (signal.aborted) return;
     const missing = customerErrorAction(error) === 'missing';
@@ -1553,6 +2686,7 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     if (missing) show(state);
     else show(state, actionButton('重试', readDetail));
   }
+
   async function readDetail() {
     show(loading('正在加载客户详情…'));
     try {
@@ -1560,31 +2694,37 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
       if (!signal.aborted) draw();
     } catch (error) { failure(error); }
   }
+
   function edit(type, suggestion) {
     if (busy) return;
     let dealSaved = false;
-    customerEditor({ type, card: model.detail.customer, signal, suggestion, async save(data, close) {
-      if (data.openDeal) { close(); edit('deal'); return; }
-      await submit(async () => {
-        if (type === 'wake') return decide(suggestion, 'accept', data);
-        if (type !== 'deal') return model.write('crm', data);
-        // 从 AI 建议发起的成交带上建议签名，服务端在同一次登记里完成采纳
-        const receipt = await model.write('deals', suggestion ? { ...data, suggestionSignature: suggestion.signature } : data);
-        dealSaved = true;
-        if (suggestion && !signal.aborted) {
-          // 即使登记已清掉建议，后续错误也不能把已确认的成交变成待重试的登记。
-          registered = { signature: suggestion.signature, dealId: receipt.deal.id };
-          // 旧服务端不认签名时才补一次采纳，且只在建议还在时补
-          if (receipt.suggestionResolved === undefined && receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
-            await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+    customerEditor({
+      type,
+      card: model.detail.customer,
+      signal,
+      suggestion,
+      async save(data, close) {
+        if (data.openDeal) { close(); edit('deal'); return; }
+        await submit(async () => {
+          if (type === 'wake') return decide(suggestion, 'accept', data);
+          if (type !== 'deal') return model.write('crm', data);
+          const receipt = await model.write('deals', suggestion ? { ...data, suggestionSignature: suggestion.signature } : data);
+          dealSaved = true;
+          if (suggestion && !signal.aborted) {
+            registered = { signature: suggestion.signature, dealId: receipt.deal.id };
+            if (receipt.suggestionResolved === undefined && receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
+              await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+            }
           }
-        }
-      }, close, type === 'deal' ? '成交已登记' : '已保存', true, () => dealSaved);
-    } });
+        }, close, type === 'deal' ? '成交已登记' : '已保存', true, () => dealSaved);
+      },
+    });
   }
+
   function decide(suggestion, decision, fields = {}) {
     return model.write('crm/suggestion', { signature: suggestion.signature, decision, ...fields });
   }
+
   async function submit(task, close, success, inForm = false, isDealSaved = () => false) {
     if (busy) return;
     busy = true;
@@ -1596,7 +2736,6 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
       close?.();
       draw();
       toast(success);
-      // 回执是 Card，时间线只在 Detail 中提供。
       try { await model.load(); }
       catch (error) {
         if (customerErrorAction(error) === 'missing') { showCustomer = false; failure(error); return; }
@@ -1622,129 +2761,429 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
       if (!signal.aborted && showCustomer && model.detail) draw();
     }
   }
-  function suggestionCard(suggestion) {
-    const box = element('section', undefined, 'detail-card soft-card suggestion-card');
-    const title = element('h2', undefined, 'card-heading');
-    title.append(element('span', 'AI 建议', 'ai-label'), element('span', suggestion.type === 'grade' ? 'AI 建议改为 ' + suggestion.grade + ' 级' : stageLabels[suggestion.type] || '待确认'));
-    box.append(title);
-    if (suggestion.reason || !suggestion.quote) box.append(element('p', endReasons[suggestion.reason] || suggestion.reason || '暂无判断依据'));
-    if (suggestion.quote) box.append(element('blockquote', '“' + suggestion.quote + '”'));
-    if (suggestion.wakeAt) box.append(element('p', '建议唤醒日 · ' + suggestion.wakeAt));
-    const accept = actionButton('采纳', () => {
-      if (suggestion.type === 'sleeping') return edit('wake', suggestion);
-      if (suggestion.type === 'won' && registered?.signature !== suggestion.signature) return edit('deal', suggestion);
-      const fields = suggestion.type === 'won' ? { dealId: registered.dealId } : {};
-      submit(() => decide(suggestion, 'accept', fields), null, '已采纳');
+
+  function openQuickNote() {
+    if (busy) return;
+    const dialog = element('dialog', undefined, 'decision-sheet');
+    dialog.dataset.tone = 'cyan';
+    dialog.setAttribute('aria-label', '30秒跟进速记');
+
+    const head = element('div', undefined, 'sheet-head');
+    const titleWrap = element('div', undefined, 'sheet-title-wrap');
+    const badge = element('span', '30秒速记', 'status-badge');
+    badge.dataset.tone = 'cyan';
+    titleWrap.append(badge, element('h2', '记一条跟进'));
+    const closeIcon = element('button', undefined, 'sheet-close');
+    closeIcon.type = 'button';
+    closeIcon.setAttribute('aria-label', '关闭');
+    closeIcon.append(iconSvg('x', 13));
+    head.append(titleWrap, closeIcon);
+
+    const form = element('form');
+    const textWrap = element('label', '本次沟通要点（记入已首联与跟进动态，不触发 SABC 升级）');
+    const textarea = element('textarea');
+    textarea.maxLength = 2000;
+    textarea.rows = 4;
+    textarea.placeholder = '例如：刚通完电话，校长关注师资和收费，下周三发对比方案（也可仅点选下方标签）…';
+    textWrap.append(textarea);
+
+    const selectedTags = new Set();
+    const chipBox = element('div', undefined, 'tag-suggest-chips');
+    for (const label of quickNoteTags) {
+      const chip = element('button', label, 'tag-suggest-chip');
+      chip.type = 'button';
+      chip.setAttribute('aria-pressed', 'false');
+      chip.addEventListener('click', () => {
+        if (selectedTags.has(label)) selectedTags.delete(label);
+        else selectedTags.add(label);
+        const active = selectedTags.has(label);
+        chip.setAttribute('aria-pressed', String(active));
+        chip.classList.toggle('is-product', active);
+      });
+      chipBox.append(chip);
+    }
+
+    const followWrap = element('label', '下次跟进日（选填）');
+    const followInput = element('input');
+    followInput.type = 'date';
+    followWrap.append(followInput, quickDateChips({ input: followInput }));
+
+    const alertNode = element('p', '', 'form-error');
+    alertNode.setAttribute('role', 'alert');
+
+    const actions = element('div', undefined, 'sheet-actions');
+    const cancelBtn = actionButton('取消', () => dialog.close());
+    cancelBtn.classList.add('sheet-btn-muted');
+    const submitBtn = element('button', '保存跟进 →', 'action primary sheet-btn-primary');
+    submitBtn.type = 'submit';
+    actions.append(cancelBtn, submitBtn);
+
+    form.append(textWrap, chipBox, followWrap, alertNode, actions);
+    dialog.append(head, form);
+
+    const close = () => { if (dialog.open) dialog.close(); };
+    closeIcon.addEventListener('click', () => { if (!submitBtn.disabled) close(); });
+    signal.addEventListener('abort', close, { once: true });
+    dialog.addEventListener('cancel', event => { if (submitBtn.disabled) event.preventDefault(); });
+    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (submitBtn.disabled) return;
+      const text = textarea.value.trim();
+      if (!text && !selectedTags.size) {
+        alertNode.textContent = '请填写沟通要点或至少选择一个快捷标签';
+        return;
+      }
+      alertNode.textContent = '';
+      submitBtn.disabled = cancelBtn.disabled = closeIcon.disabled = true;
+      try {
+        const payload = { version: model.detail.version, text, source: 'note' };
+        if (selectedTags.size) payload.quickTags = [...selectedTags];
+        if (followInput.value) payload.nextFollowAt = followInput.value;
+        await request('/customers/' + encodeURIComponent(id) + '/quick-note', { method: 'POST', json: payload, signal });
+        if (signal.aborted) return;
+        close();
+        toast('已记入跟进动态');
+        await model.load().catch(() => undefined);
+        if (!signal.aborted) draw();
+      } catch (error) {
+        if (!signal.aborted) alertNode.textContent = error?.message || '保存失败，请重试';
+      } finally {
+        if (dialog.open) submitBtn.disabled = cancelBtn.disabled = closeIcon.disabled = false;
+      }
     });
-    const dismiss = actionButton('忽略', () => submit(() => decide(suggestion, 'dismiss'), null, '已忽略'));
-    accept.classList.add('primary');
-    accept.disabled = dismiss.disabled = busy || !suggestion.signature;
-    if (!suggestion.signature) box.append(element('p', '建议缺少签名，暂时无法确认。'));
-    const actions = element('div', undefined, 'inline-actions');
-    actions.append(accept, dismiss);
-    box.append(actions);
+
+    document.body.append(dialog);
+    dialog.showModal();
+    textarea.focus();
+  }
+
+  function createRecordingUploader(isReadOnly) {
+    const box = element('div', undefined, 'recording-uploader glass-card');
+    if (isReadOnly) return null;
+    const input = element('input');
+    input.type = 'file';
+    input.accept = 'audio/*,.m4a,.mp3,.wav,.amr,.aac,.ogg';
+    input.hidden = true;
+    const pick = actionButton('', () => input.click());
+    pick.classList.add('primary');
+    pick.disabled = uploadingAudio || busy;
+    const syncPickLabel = busyState => {
+      pick.replaceChildren(iconSvg('mic', 14), element('span', busyState ? '正在上传录音…' : '上传通话录音（≤50 MB）'));
+    };
+    syncPickLabel(uploadingAudio);
+    box.append(input, pick, element('small', '支持 m4a / mp3 / wav / amr；上传后自动转写并同步到证据流。'));
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      input.value = '';
+      if (!file) return;
+      if (file.size <= 0) return toast('录音文件为空，请重新选择');
+      if (file.size > maxRecordingBytes) return toast('录音文件不能超过 50 MB');
+      const rawExt = (file.name || '').split('.').pop()?.toLowerCase() || '';
+      const extension = recordingExtensions.has(rawExt) ? rawExt : 'm4a';
+      uploadingAudio = true;
+      pick.disabled = true;
+      syncPickLabel(true);
+      try {
+        await request('/customers/' + encodeURIComponent(id) + '/recordings?' + new URLSearchParams({ extension }), {
+          method: 'POST', body: file, signal, timeoutMs: 120000,
+        });
+        if (signal.aborted) return;
+        toast('录音已上传，正在转写中…');
+        evidence.reset();
+        void loadEvidence();
+        await model.load().catch(() => undefined);
+        if (!signal.aborted) draw();
+      } catch (error) {
+        if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message || '录音上传失败');
+      } finally {
+        uploadingAudio = false;
+        if (!signal.aborted) {
+          pick.disabled = busy;
+          syncPickLabel(false);
+        }
+      }
+    });
     return box;
   }
-  function editButton(type, label) {
+
+  function suggestionCard(suggestion, isReadOnly) {
+    const box = element('section', undefined, 'detail-card glass-card suggestion-card');
+    box.dataset.rim = 'amber';
+    const title = element('h2', undefined, 'card-heading');
+    const badge = element('span', 'AI 建议', 'ai-label');
+    title.append(badge, element('span', suggestion.type === 'grade' ? 'AI 建议改为 ' + suggestion.grade + ' 级' : stageLabels[suggestion.type] || '待确认'));
+    box.append(title);
+    if (suggestion.reason || !suggestion.quote) box.append(element('p', endReasons[suggestion.reason] || suggestion.reason || '暂无判断依据'));
+    if (suggestion.quote) {
+      const quoteWell = element('div', undefined, 'glass-well');
+      quoteWell.append(element('blockquote', '“' + suggestion.quote + '”'));
+      box.append(quoteWell);
+    }
+    if (suggestion.wakeAt) box.append(element('p', '建议唤醒日 · ' + suggestion.wakeAt));
+    if (!isReadOnly) {
+      const accept = actionButton('采纳', () => {
+        if (suggestion.type === 'sleeping') return edit('wake', suggestion);
+        if (suggestion.type === 'won' && registered?.signature !== suggestion.signature) return edit('deal', suggestion);
+        const fields = suggestion.type === 'won' ? { dealId: registered.dealId } : {};
+        submit(() => decide(suggestion, 'accept', fields), null, '已采纳');
+      });
+      const dismiss = actionButton('忽略', () => submit(() => decide(suggestion, 'dismiss'), null, '已忽略'));
+      accept.classList.add('primary');
+      accept.disabled = dismiss.disabled = busy || !suggestion.signature;
+      if (!suggestion.signature) box.append(element('p', '建议缺少签名，暂时无法确认。'));
+      const actions = element('div', undefined, 'inline-actions');
+      actions.append(accept, dismiss);
+      box.append(actions);
+    }
+    return box;
+  }
+
+  function editButton(type, label, isReadOnly) {
     const button = actionButton(label, () => edit(type));
-    button.disabled = busy || (type === 'plan' && Boolean(planRestriction(model.detail.customer)));
+    button.disabled = busy || isReadOnly || (type === 'plan' && Boolean(planRestriction(model.detail.customer)));
     if (label === '改') button.setAttribute('aria-label', '修改' + ({ stage: '阶段', plan: '跟进计划', grade: '评级', tags: '标签' })[type]);
     if (type === 'deal') button.classList.add('primary');
     return button;
   }
-  function statusCard(card) {
-    const section = element('section', undefined, 'detail-card');
+
+  function statusCard(card, isReadOnly) {
+    const section = element('section', undefined, 'detail-card glass-card');
     const rows = element('dl');
     const bucket = card.actionBucket;
-    const tags = card.tags.map(tag => tagCaption(tag.kind) + ' · ' + tag.value).join('，');
+    const mod = type => isReadOnly ? null : editButton(type, '改', false);
     rows.append(
-      detailRow('阶段', stageLabels[card.stage], editButton('stage', '改')),
-      detailRow('评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : ''), editButton('grade', '改')),
+      detailRow('阶段', stageLabels[card.stage], mod('stage')),
+      detailRow('评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : ''), mod('grade')),
       detailRow('待办分组', bucketLabels[bucket.bucket]),
       detailRow('分组原因', bucketReasons[bucket.reason] || bucket.reason),
-      card.stage === 'sleeping' ? detailRow('唤醒日', detailFieldText('wakeAt', card.wakeAt))
+      card.stage === 'sleeping'
+        ? detailRow('唤醒日', detailFieldText('wakeAt', card.wakeAt))
         : detailRow('下次跟进日', detailFieldText('nextFollowAt', card.nextFollowAt)),
-      detailRow('下一步', detailFieldText('nextStep', card.nextStep), editButton('plan', '改')),
-      detailRow('标签', detailFieldText('tags', tags), editButton('tags', '改')),
+      detailRow('下一步', detailFieldText('nextStep', card.nextStep), mod('plan'))
     );
-    if (!card.terminalType && /^[SABC]$/.test(card.grade.grade)) {
+    if (!isReadOnly && !card.terminalType && /^[SABC]$/.test(card.grade.grade)) {
       const confirm = actionButton('确认等级不变', () => submit(() => model.write('crm/confirm-grade', {}), null, '已确认等级'));
       confirm.disabled = busy;
       rows.append(detailRow('等级复核', card.grade.decayed || '', confirm));
     }
-    if (card.terminalReason) rows.append(detailRow('结案原因', endReasons[card.terminalReason]
-      || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason));
+    if (card.terminalReason) {
+      rows.append(detailRow('结案原因', endReasons[card.terminalReason]
+        || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason));
+    }
     if (card.contactRestricted) rows.append(detailRow('联系许可', '限制联系'));
     section.append(element('h2', '客户状态'), rows);
     return section;
   }
+
+  function dossierCard(card) {
+    const src = card.profile || card.dossier;
+    if (!src || typeof src !== 'object') return null;
+    const rows = element('dl');
+    for (const [key, label] of Object.entries(dossierLabels)) {
+      if (src[key]) rows.append(detailRow(label, String(src[key])));
+    }
+    if (!rows.childElementCount) return null;
+    const section = element('section', undefined, 'detail-card glass-card');
+    section.append(element('h2', '客户档案'), rows);
+    return section;
+  }
+
   function draw() {
     const { customer, evidenceCoverage } = model.detail;
+    const isReadOnly = Boolean(model.detail?.readOnly || customer.readOnly || customer.canEdit === false);
+    if (!isReadOnly && !tagSuggestionsLoaded) void loadTagSuggestions();
+
     const state = emptyState(customer.name || '未命名客户');
     state.className = 'crm-page customer-detail';
+    state.prepend(listButton());
+    if (isReadOnly) {
+      state.prepend(readOnlyBanner({ label: customer.ownerName || customer.wecomAccountName || '', onBack: back }));
+    }
+
+    const headerCard = element('section', undefined, 'glass-card detail-header-card');
+    if (customer.actionBucket?.bucket === 'P0_URGENT' || customer.grade?.reviewDue) headerCard.dataset.rim = 'amber';
+    else if (customer.actionBucket?.bucket === 'P1_OVERDUE') headerCard.dataset.rim = 'danger';
+
     const title = element('div', undefined, 'card-heading detail-heading');
-    title.append(state.querySelector('h1'), gradeBadge(customer.grade.grade), ...gradeMarks(customer.grade).map(label => element('span', label, 'attention')), statusBadge(customer.actionBucket.bucket));
-    // 详情接口只给负责人编号：本人显示姓名，其他人不展示编号。
+    title.append(
+      state.querySelector('h1'),
+      gradeBadge(customer.grade.grade),
+      ...gradeMarks(customer.grade).map(label => element('span', label, 'attention')),
+      statusBadge(customer.actionBucket.bucket)
+    );
+
     const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
-    if (person?.id && customer.ownerId === person.id) meta.push('负责人 ' + (person.name || '我'));
-    state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
-    if (evidenceCoverage === 'none') state.append(element('p', '还没有聊天记录，判断仅供参考。沟通多的客户可以在「聊天记录」里上传截图。', 'coverage'));
-    if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
-    if (customer.gradeSuggestion) state.append(suggestionCard(customer.gradeSuggestion));
-    // 非企微客户没有会话存档：不显示聊天记录；问军师仍可用（只能粘贴聊天，不能上传截图）。
+    if (customer.wecomAccountName) meta.push(customer.wecomAccountName);
+    if (customer.ownerName) meta.push('负责人 ' + customer.ownerName);
+    else if (person?.id && customer.ownerId === person.id) meta.push('负责人 ' + (person.name || '我'));
+    const uploadHint = lastUploadHint(customer);
+    if (uploadHint) meta.push(uploadHint.text);
+
+    const { systemTags, productTags, customTags } = extractTagGroups(customer);
+    const tagEditor = tagPillBar({
+      systemTags,
+      productTags,
+      customTags,
+      suggestions: tagSuggestions,
+      readOnly: isReadOnly,
+      onSave: ({ customTags: nextCustom, productTags: nextProducts }) =>
+        submit(() => model.write('crm', { customTags: nextCustom, productTags: nextProducts }), null, '标签已更新'),
+    });
+
+    headerCard.append(title, element('p', meta.join(' · '), 'detail-meta'), tagEditor);
+    state.append(headerCard);
+
+    if (evidenceCoverage === 'none') {
+      state.append(element('p', '还没有聊天记录，判断仅供参考。沟通多的客户可以在「聊天证据」里上传截图。', 'coverage'));
+    }
+    if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion, isReadOnly));
+    if (customer.gradeSuggestion) state.append(suggestionCard(customer.gradeSuggestion, isReadOnly));
+
     const wecom = hasWeComEvidence(id);
-    state.append(statusCard(customer), customerTimeline(customer.events || []));
-    if (wecom) {
-      // 聊天记录只来自销售上传的截图：上传入口放在面板外，折叠时也看得到；保存后展开并从头重读
-      const panel = evidencePanel();
-      state.append(screenshotImport({ request, customerId: id, customerName: customer.name, signal, onSaved() {
-        evidence.reset();
-        evidenceOpen = true;
-        panel.open = true;
-        void loadEvidence();
-      } }), panel);
+    const nav = segmentedTabs({
+      ariaLabel: '一客一档分页',
+      activeKey: activeTab,
+      items: [
+        { key: 'overview', label: '概览档案' },
+        { key: 'evidence', label: '聊天证据', count: evidence.state.loaded ? evidence.state.messages.length : '' },
+        { key: 'recordings', label: '录音电话' },
+        { key: 'activity', label: '动态与AI', count: (customer.events || []).length || '' },
+      ],
+      onChange(nextTab) {
+        activeTab = nextTab;
+        draw();
+        if ((nextTab === 'evidence' || nextTab === 'recordings') && !evidence.state.loaded && !evidence.state.loading) {
+          void loadEvidence();
+        }
+      },
+    });
+    state.append(nav);
+
+    const pane = element('div', undefined, 'detail-tab-pane');
+    if (activeTab === 'overview') {
+      if (!isReadOnly) {
+        const strip = element('div', undefined, 'quick-action-strip');
+        const noteBtn = element('button', undefined, 'quick-action-btn');
+        noteBtn.type = 'button';
+        noteBtn.append(iconSvg('bolt', 16), element('span', '30秒速记'));
+        noteBtn.addEventListener('click', openQuickNote);
+        strip.append(noteBtn);
+
+        if (wecom) {
+          const shotBtn = element('button', undefined, 'quick-action-btn');
+          shotBtn.type = 'button';
+          shotBtn.append(iconSvg('camera', 16), element('span', '传聊天截图'));
+          shotBtn.addEventListener('click', () => {
+            activeTab = 'evidence';
+            draw();
+            if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
+          });
+          strip.append(shotBtn);
+        }
+
+        const recBtn = element('button', undefined, 'quick-action-btn');
+        recBtn.type = 'button';
+        recBtn.append(iconSvg('mic', 16), element('span', '传通话录音'));
+        recBtn.addEventListener('click', () => {
+          activeTab = 'recordings';
+          draw();
+          if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
+        });
+        strip.append(recBtn);
+
+        const aiBtn = element('a', undefined, 'quick-action-btn');
+        aiBtn.href = homePath + 'c/' + encodeURIComponent(id) + '/coach';
+        aiBtn.append(iconSvg('sparkles', 16), element('span', '问 AI 军师'));
+        strip.append(aiBtn);
+        pane.append(strip);
+      }
+      pane.append(statusCard(customer, isReadOnly));
+      const dossier = dossierCard(customer);
+      if (dossier) pane.append(dossier);
+    } else if (activeTab === 'evidence') {
+      evidenceBody = element('div', undefined, 'evidence-body');
+      recordingBody = null;
+      if (wecom && !isReadOnly) {
+        pane.append(screenshotImport({
+          request,
+          customerId: id,
+          customerName: customer.name,
+          signal,
+          onSaved() {
+            evidence.reset();
+            void loadEvidence();
+          },
+        }));
+      } else if (!wecom) {
+        pane.append(element('p', '非企微客户暂不支持上传截图，可用「30秒速记」或「问 AI 军师」粘贴聊天。', 'coverage'));
+      }
+      pane.append(evidenceBody);
+      if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
+      else renderEvidencePane();
+    } else if (activeTab === 'recordings') {
+      evidenceBody = null;
+      recordingBody = element('div', undefined, 'evidence-body');
+      const uploader = createRecordingUploader(isReadOnly);
+      if (uploader) pane.append(uploader);
+      pane.append(recordingBody);
+      if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
+      else renderRecordingPane();
+    } else {
+      evidenceBody = null;
+      recordingBody = null;
+      pane.append(customerTimeline(customer.events || []));
     }
-    const menu = element('details', undefined, 'customer-actions');
-    menu.append(element('summary', '客户操作', 'action'));
-    const group = element('div', undefined, 'operation-grid');
-    const restriction = planRestriction(customer);
-    for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) {
-      group.append(editButton(type, editorTitles[type]));
+
+    state.append(pane);
+
+    const actions = [];
+    if (!isReadOnly) {
+      const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
+      coach.addEventListener('click', () => history.replaceState({
+        ...history.state,
+        detailScrollY: window.scrollY,
+        detailTab: activeTab,
+        detailEvidencePages: evidence.state.loaded ? 1 : 0,
+      }, ''));
+      actions.push(coach);
+
+      const quickNoteBtn = actionButton('', openQuickNote);
+      quickNoteBtn.append(iconSvg('bolt', 13), element('span', '速记'));
+      actions.push(quickNoteBtn);
+
+      if (customer.terminalType === 'won') {
+        actions.push(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
+      }
+
+      const menu = element('details', undefined, 'customer-actions');
+      menu.append(element('summary', '客户操作', 'action'));
+      const group = element('div', undefined, 'operation-grid');
+      const restriction = planRestriction(customer);
+      for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) {
+        group.append(editButton(type, editorTitles[type], false));
+      }
+      menu.append(group);
+      if (restriction) menu.append(element('p', restriction));
+      actions.push(menu);
+    } else if (customer.terminalType === 'won') {
+      actions.push(actionLink('查看成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
     }
-    menu.append(group);
-    if (restriction) menu.append(element('p', restriction));
-    // 问 AI 军师：粘贴聊天或上传截图分析，和企微侧边栏同一套流程。
-    const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
-    // 记下阅读位置，从军师返回时回到原处。
-    // 聊天记录展开着时连同已读页数一起记下：返回后先补回这些页，否则文档变短，滚不回原位。
-    coach.addEventListener('click', () => history.replaceState({ ...history.state, detailScrollY: window.scrollY,
-      detailEvidencePages: evidenceOpen ? evidencePages : 0 }, ''));
-    const actions = [coach];
-    if (customer.terminalType === 'won') actions.push(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
-    actions.push(menu);
+
     show(state, ...actions);
+
     if (restoreY !== null) {
       const y = restoreY;
       restoreY = null;
-      if (restorePages > 0 && wecom) restoreEvidence(restorePages).then(() => { if (!signal.aborted) window.scrollTo(0, y); });
-      else window.scrollTo(0, y);
+      if ((activeTab === 'evidence' || activeTab === 'recordings') && !evidence.state.loaded) {
+        void loadEvidence().then(() => { if (!signal.aborted) window.scrollTo(0, y); });
+      } else {
+        window.scrollTo(0, y);
+      }
     }
   }
-  async function restoreEvidence(pages) {
-    // 依次补回离开前已读的页（共用同一次在途请求），失败就停在已有内容上。
-    while (!signal.aborted && evidencePages < pages && (!evidence.state.loaded || evidence.state.nextCursor)) {
-      const before = evidencePages;
-      await loadEvidence();
-      if (evidencePages === before) break;
-    }
-  }
-  let restoreY = Number.isFinite(history.state?.detailScrollY) ? history.state.detailScrollY : null;
-  const restorePages = Number.isInteger(history.state?.detailEvidencePages) ? history.state.detailEvidencePages : 0;
-  if (restorePages > 0) evidenceOpen = true;
-  if (restoreY !== null) {
-    const { detailScrollY, detailEvidencePages, ...rest } = history.state;
-    history.replaceState(Object.keys(rest).length ? rest : null, '');
-  }
+
   window.scrollTo(0, 0);
   readDetail();
 }
@@ -2065,6 +3504,7 @@ function momentResult(result, signal) {
   const references = new Map(result.knowledge.map(item => [item.ref, item]));
   for (const draft of result.drafts) {
     const card = element('article', undefined, 'detail-card soft-card');
+    card.dataset.rim = 'cyan';
     const content = element('p', draft.text, 'draft-text');
     const copy = actionButton('复制', async () => {
       const status = await copyDraftText(draft.text, navigator.clipboard, () => {
@@ -2118,7 +3558,7 @@ function momentsPage({ request, signal, show, back }) {
   labeled('场景', scene);
   const styleGroup = element('fieldset', undefined, 'style-options');
   styleGroup.append(element('legend', '风格（选填，最多 3 种）'));
-  const presets = ['自然', '简洁'].map(style => {
+  const presets = ['自然', '简洁', '专业干货', '温暖走心'].map(style => {
     const label = element('label');
     const input = element('input');
     Object.assign(input, { type: 'checkbox', value: style });
@@ -2274,6 +3714,8 @@ async function connectWecom({ ww, request, href, signal }) {
 }
 
 
+const sidebarCoachPresets = ['客户嫌贵怎么回', '推进约电话', '催定金/锁名额', '如何挖出痛点'];
+
 // 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
 // 从客户详情进入时（customerId + back）按客户 ID 定位，同一套流程，只是没有「发到聊天」，草稿用复制。
 
@@ -2384,6 +3826,35 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     const head = element('section', undefined, 'sidebar-customer');
     const row = customerCard(customer);
     head.append(row);
+
+    const isReadOnly = Boolean(detail?.readOnly || customer.readOnly || customer.canEdit === false);
+    const { systemTags, productTags, customTags } = extractTagGroups(customer);
+    if (systemTags.length || productTags.length || customTags.length || !isReadOnly) {
+      const tagBox = element('div', undefined, 'glass-card sidebar-tags');
+      tagBox.append(tagPillBar({
+        systemTags,
+        productTags,
+        customTags,
+        readOnly: isReadOnly,
+        onSave: async ({ customTags: nextCustom, productTags: nextProducts }) => {
+          try {
+            const res = await request('/customers/' + encodeURIComponent(customer.id) + '/crm', {
+              method: 'POST',
+              json: { version: detail.version, customTags: nextCustom, productTags: nextProducts },
+              signal,
+            });
+            if (signal.aborted) return;
+            detail = { ...detail, version: res.version, customer: { ...detail.customer, ...res.customer } };
+            toast('标签已更新');
+            draw();
+          } catch (error) {
+            if (!signal.aborted) toast(error.message || '标签保存失败');
+          }
+        },
+      }));
+      head.append(tagBox);
+    }
+
     // 截图只能挂到企微客户（WECOM- 编号）名下；其他客户只能粘贴聊天提问。
     const screenshotsAllowed = hasWeComEvidence(customer.id);
     if (detail.evidenceCoverage === 'none') {
@@ -2391,9 +3862,16 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     }
 
     // —— 输入区 ——
-    const form = element('form', undefined, 'sidebar-ask soft-card');
+    const form = element('form', undefined, 'sidebar-ask glass-card');
     form.noValidate = true;
-    form.append(element('h2', '问 AI 军师'));
+    const askHead = element('div', undefined, 'sidebar-ask-head');
+    askHead.append(element('h2', 'AI 军师与速记'));
+    if (!customerId) {
+      const detailLink = actionLink('一客一档', homePath + 'c/' + encodeURIComponent(customer.id));
+      detailLink.classList.add('readonly-back');
+      askHead.append(detailLink);
+    }
+    form.append(askHead);
     const pasted = element('textarea');
     Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
     const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
@@ -2527,16 +4005,51 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     const questionLabel = element('label', '想问什么');
     questionLabel.append(question, questionCount.note);
 
-    const submit = actionButton('问军师', () => {});
+    const presetRow = element('div', undefined, 'quick-chips');
+    for (const preset of sidebarCoachPresets) {
+      const chip = actionButton(preset, () => {
+        question.value = preset;
+        questionCount.update();
+        question.focus();
+      });
+      chip.classList.add('quick-chip');
+      presetRow.append(chip);
+    }
+
+    const submit = actionButton('', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
+    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
+
+    const quickSave = actionButton('', async () => {
+      const text = pasted.value.trim();
+      if (!text) return toast('请先粘贴聊天内容再记入跟进');
+      if (Array.from(text).length > 2000) return toast('速记内容请控制在 2000 字以内');
+      quickSave.disabled = true;
+      try {
+        const updated = await request('/customers/' + encodeURIComponent(customer.id) + '/quick-note', {
+          method: 'POST', json: { version: detail.version, text, quickTags: [], source: 'paste' }, signal,
+        });
+        if (!signal.aborted && updated?.customer) detail = updated;
+        if (!signal.aborted) toast('已顺便记入跟进动态（计入首联，不触发 SABC 升级）');
+      } catch (error) {
+        if (!signal.aborted) toast(error.message || '跟进记入失败');
+      } finally {
+        if (!signal.aborted) quickSave.disabled = isReadOnly;
+      }
+    });
+    quickSave.disabled = isReadOnly;
+    quickSave.append(iconSvg('bolt', 13), element('span', '顺便记跟进'));
+
     const stop = actionButton('停止', () => running?.abort());
     stop.hidden = true;
     const formActions = element('div', undefined, 'inline-actions');
-    formActions.append(submit, stop);
+    formActions.append(submit);
+    if (!isReadOnly) formActions.append(quickSave);
+    formActions.append(stop);
     form.append(pastedLabel);
     if (screenshotsAllowed) form.append(shots, shotList);
-    form.append(questionLabel, formActions);
+    form.append(questionLabel, presetRow, formActions);
 
     // —— 回答区 ——
     const answer = element('section', undefined, 'sidebar-answer');
@@ -2558,7 +4071,8 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在看聊天…', 'list-state'));
       const knowledge = state.meta?.knowledge || [];
       state.drafts.forEach((draft, index) => {
-        const card = element('article', undefined, 'draft-card soft-card');
+        const card = element('article', undefined, 'draft-card glass-card');
+        card.dataset.rim = 'cyan';
         const content = element('p', draft.text, 'draft-text pre-line');
         card.append(element('h3', '回复草稿 ' + (index + 1)), content);
         if (draft.refs.length) card.append(sidebarReferences(knowledge, draft.refs));
@@ -2763,9 +4277,16 @@ function bossWatermark(value, now = new Date()) {
 }
 
 
-// 老板手机端汇总（F7）：时间范围 → 关键数字 → 待关注提醒 → 团队成员。只读，处理动作仍在电脑端老板看板。
+// 老板手机端驾驶舱（F7 + Phase 2 穿透）：时间范围 → 环形健康度 → 关键数字（可下钻）→ 动态企微号矩阵 → 待关注提醒 → 团队穿透。
 
-function bossMemberRow(member) {
+const bossTileDrillTargets = Object.freeze({
+  v2_p0_urgent: homePath + '?from=boss&bucket=P0_URGENT',
+  v2_p1_overdue: homePath + '?from=boss&bucket=P1_OVERDUE',
+  v2_sa_pipeline: homePath + '?from=boss&view=workbench',
+  v2_redline_open: homePath + 'redline',
+});
+
+function bossMemberRow(member, navigate) {
   const row = element('li', undefined, 'boss-member');
   const name = member.name || member.personId;
   const avatar = element('span', avatarInitial(name), 'customer-avatar');
@@ -2789,6 +4310,12 @@ function bossMemberRow(member) {
   if (typeof member.daily === 'string' && member.daily) parts.push('日报 ' + member.daily);
   body.append(element('p', parts.join(' · ') || '暂无业务动作', 'row-description'));
   row.append(avatar, body);
+  if (member.personId && typeof navigate === 'function') {
+    const drill = actionButton('', () => navigate(homePath + '?from=boss&ownerId=' + encodeURIComponent(member.personId)));
+    drill.classList.add('boss-member-drill');
+    drill.append(element('span', '客户'), iconSvg('arrowRight', 12));
+    row.append(drill);
+  }
   return row;
 }
 
@@ -2807,11 +4334,16 @@ function bossAlertRow(alert, names) {
   return row;
 }
 
-function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
+function bossPage({ bossRequest, request, person, signal, show, navigate, logout }) {
   const range = bossRangeFrom(location.search);
   const redlineLink = actionLink('红线处置', homePath + 'redline');
   redlineLink.classList.add('nav-link');
-  show(loading('正在读取销售汇总…'), redlineLink, logout);
+  const workbenchLink = actionLink('真实工作台', homePath + '?from=boss&view=workbench');
+  workbenchLink.classList.add('nav-link');
+  show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
+
+  let latestBoard = null;
+  let wecomAccounts = [];
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -2828,21 +4360,85 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
   function blocked(title, text) {
     const state = emptyState(title, text);
     state.className = 'crm-page boss-page';
-    // 只是这个时间范围没数据时，仍可切到别的范围。
     state.querySelector('h1').after(tabs());
     state.append(actionButton('重试', load));
-    show(state, redlineLink, logout);
+    show(state, workbenchLink, redlineLink, logout);
+  }
+
+  function buildRingRow(metricById) {
+    const done = metricById.get('v2_upload_week_done')?.value;
+    const suggested = metricById.get('v2_upload_suggested')?.value;
+    const sa = metricById.get('v2_sa_pipeline')?.value;
+    const overdue = metricById.get('v2_p1_overdue')?.value;
+    const rings = [];
+    if (Number.isFinite(done) && Number.isFinite(suggested) && (done + suggested) > 0) {
+      const pct = Math.round((done / (done + suggested)) * 100);
+      rings.push(ringGauge({
+        percent: pct,
+        label: '本周传图覆盖',
+        sublabel: '已传 ' + done + ' / 需关注 ' + (done + suggested),
+        tone: pct >= 80 ? 'green' : pct >= 55 ? 'amber' : 'danger',
+        size: 68,
+      }));
+    }
+    if (Number.isFinite(sa) && Number.isFinite(overdue) && sa > 0) {
+      const health = Math.max(0, Math.round(((sa - Math.min(sa, overdue)) / sa) * 100));
+      rings.push(ringGauge({
+        percent: health,
+        label: 'S/A 推进健康',
+        sublabel: '跟进中 ' + sa + ' · 逾期 ' + overdue,
+        tone: health >= 85 ? 'cyan' : health >= 65 ? 'amber' : 'danger',
+        size: 68,
+      }));
+    }
+    if (!rings.length) return null;
+    const row = element('section', undefined, 'boss-rings');
+    row.setAttribute('aria-label', '核心健康度');
+    row.append(...rings);
+    return row;
+  }
+
+  function buildWecomMatrix() {
+    if (!wecomAccounts.length) return null;
+    const sec = element('section', undefined, 'boss-section');
+    sec.append(element('h2', '企微工作号 · ' + wecomAccounts.length + ' 个（点穿透查实景）'));
+    const grid = element('div', undefined, 'boss-accounts-grid');
+    for (const acc of wecomAccounts) {
+      const card = element('button', undefined, 'glass-card boss-account-card');
+      card.type = 'button';
+      const top = element('div', undefined, 'boss-acc-top');
+      top.append(element('strong', acc.displayName || acc.name || acc.userId), iconSvg('arrowRight', 13));
+      const metaParts = [];
+      if (acc.ownerName) metaParts.push(acc.ownerName);
+      if (Number.isFinite(acc.customerCount)) metaParts.push(acc.customerCount + ' 客');
+      if (acc.deputy?.name) metaParts.push('代班 ' + acc.deputy.name);
+      card.append(top, element('small', metaParts.join(' · ') || '待认领'));
+      card.addEventListener('click', () => {
+        const key = acc.corpId + ':' + acc.userId;
+        navigate(homePath + '?from=boss&wecomAccount=' + encodeURIComponent(key));
+      });
+      grid.append(card);
+    }
+    sec.append(grid);
+    return sec;
   }
 
   function draw(board) {
+    latestBoard = board;
     const note = bossStatusNote(board);
     if (note?.tone === 'blocked') return blocked(note.title, note.text);
     const main = element('main', undefined, 'crm-page boss-page');
-    const head = element('div', undefined, 'boss-head');
-    head.append(element('h1', '销售汇总'));
-    // 只用数据水位：asOf 是请求时刻，拿它当「更新时间」会让延迟的数据看起来是最新的。
+    const head = element('div', undefined, 'boss-head-row');
+    const headCopy = element('div', undefined, 'boss-head');
+    headCopy.append(element('h1', '销售汇总'));
     const stamp = bossWatermark(board.watermark);
-    head.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
+    headCopy.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
+    head.append(headCopy);
+    const openWorkbench = actionButton('', () => navigate(homePath + '?from=boss&view=workbench'));
+    openWorkbench.classList.add('primary', 'boss-drill-btn');
+    openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
+    head.append(openWorkbench);
+
     main.append(head, tabs());
     if (note) main.append(element('p', note.text, 'coverage warn'));
 
@@ -2866,6 +4462,10 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
       });
       seenIds.add(id);
     }
+
+    const ringRow = buildRingRow(metricById);
+    if (ringRow) main.append(ringRow);
+
     if (tiles.length) {
       const grid = element('section', undefined, 'boss-stats');
       grid.setAttribute('aria-label', '关键数字');
@@ -2876,16 +4476,26 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
         if (tile.unit && tile.value !== '—') value.append(element('small', tile.unit));
         card.append(element('span', tile.label), value);
         if (tile.note) card.append(element('small', tile.note, 'boss-stat-note'));
+        const drillTarget = bossTileDrillTargets[tile.id];
+        if (drillTarget && typeof navigate === 'function') {
+          card.setAttribute('role', 'button');
+          card.setAttribute('tabindex', '0');
+          card.addEventListener('click', () => navigate(drillTarget));
+        }
         grid.append(card);
       }
       main.append(grid);
     }
 
+    const wecomMatrix = buildWecomMatrix();
+    if (wecomMatrix) main.append(wecomMatrix);
+
     const members = board.members || [];
     const names = new Map(members.map(member => [member.personId, member.name || member.personId]));
     const alerts = bossAlerts(board);
     const open = alerts.filter(alert => !alert.handled).length;
-    const alertCard = element('section', undefined, 'boss-section');
+    const alertCard = element('section', undefined, 'boss-section glass-card');
+    if (open > 0) alertCard.dataset.rim = 'amber';
     alertCard.append(element('h2', open ? '待关注 ' + open : '待关注'));
     if (alerts.length) {
       const list = element('ul', undefined, 'boss-alerts');
@@ -2894,29 +4504,43 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
     } else alertCard.append(element('p', '暂时没有需要关注的事项。', 'list-state'));
     main.append(alertCard);
 
-    const team = element('section', undefined, 'boss-section');
+    const team = element('section', undefined, 'boss-section glass-card');
     team.append(element('h2', '团队 ' + members.length + ' 人'));
     if (members.length) {
       const list = element('ul', undefined, 'boss-members');
-      list.append(...members.map(bossMemberRow));
+      list.append(...members.map(member => bossMemberRow(member, navigate)));
       team.append(list);
     } else team.append(element('p', '还没有销售成员。', 'list-state'));
     main.append(team);
-    main.append(element('p', '红线告警可直接点击下方「红线处置」处理，其他明细请在电脑端老板看板查看。', 'boss-foot'));
-    show(main, redlineLink, logout);
+    main.append(element('p', '点击任意企微号或销售成员，可直接只读穿透查看真实销售工作台与一客一档。', 'boss-foot'));
+    if (typeof main.classList?.add === 'function') {
+      main.classList.add('has-boss-dock');
+      main.append(bossBottomDock('boss', navigate));
+    }
+    show(main, workbenchLink, redlineLink, logout);
   }
 
   async function load() {
-    show(loading('正在读取销售汇总…'), redlineLink, logout);
+    show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
       if (!signal.aborted) draw(board);
     } catch (error) {
       if (signal.aborted || error.code === 'PAGE_LEFT') return;
-      if (error.status === 401) return; // 登录失效已由请求层处理并跳转登录。
+      if (error.status === 401) return;
       if (error.status === 403) return blocked('没有销售看板权限', error.details?.error || '请联系管理员开通老板看板的销售权限。');
       blocked('暂时读不到销售汇总', error.message);
     }
+  }
+
+  if (typeof request === 'function') {
+    request('/wecom-accounts', { signal })
+      .then(data => {
+        if (signal.aborted || !Array.isArray(data?.accounts)) return;
+        wecomAccounts = data.accounts;
+        if (latestBoard) draw(latestBoard);
+      })
+      .catch(() => undefined);
   }
 
   load();
@@ -3120,6 +4744,7 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   const meta = redlineLevelMeta(alert.level);
   const category = redlineCategoryText(alert.category, alert.reason);
   const card = element('article', undefined, 'detail-card soft-card redline-card');
+  if (alert.status === 'open') card.dataset.rim = alert.level === 'P0' ? 'danger' : 'amber';
 
   const heading = element('div', undefined, 'card-heading redline-card-head');
   heading.append(
@@ -3137,8 +4762,10 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   if (alert.reason && alert.reason !== category) {
     details.append(detailRow('命中说明', alert.reason));
   }
-  const customerRow = (sessionKind === 'sales_wecom' && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId))
-    ? detailRow('关联客户', alert.customerId, actionLink('查看客户', homePath + 'c/' + encodeURIComponent(alert.customerId)))
+  const canOpenCustomer = (sessionKind === 'sales_wecom' || sessionKind === 'boss_feishu') && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
+  const customerHref = homePath + 'c/' + encodeURIComponent(alert.customerId || '') + (sessionKind === 'boss_feishu' ? '?from=boss' : '');
+  const customerRow = canOpenCustomer
+    ? detailRow('关联客户', alert.customerId, actionLink(sessionKind === 'boss_feishu' ? '只读查看' : '查看客户', customerHref))
     : detailRow('关联客户', alert.customerId || '—');
   const idSpan = customerRow.querySelector('dd > span');
   if (idSpan && alert.customerId) {
@@ -3190,6 +4817,10 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
   listWrap.setAttribute('aria-label', '红线告警列表');
 
   main.append(head, tabs, listWrap);
+  if (sessionKind === 'boss_feishu') {
+    main.classList?.add('has-boss-dock');
+    main.append(bossBottomDock('redline', navigate));
+  }
 
   function drawTabs() {
     tabs.replaceChildren();
@@ -3279,6 +4910,7 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
 
 
 function startMobile() {
+  applyTheme('auto');
   const app = document.getElementById('app');
   let session;
   try {
@@ -3324,6 +4956,11 @@ function startMobile() {
     app.replaceChildren(topBar('销售工作台'), state);
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
+  }
+  function showBoss(state, ...actions) {
+    app.replaceChildren(topBar('老板驾驶舱', null, { defaultTheme: 'dark' }), state);
+    if (actions.length) app.append(bottomBar(...actions));
+    document.title = (state.querySelector('h1')?.textContent || '销售汇总') + ' · 老板看板';
   }
   function login(next, loggedOut = false) {
     const wecom = authStart('wecom', next);
@@ -3378,19 +5015,32 @@ function startMobile() {
     logout.classList.add('quiet');
     if (active.sessionKind === 'boss_feishu') {
       if (route === 'redline') {
-        const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
+        const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath + 'boss', true);
         return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
       }
-      if (route !== 'home') {
-        // 老板会话看不了单个客户：说明原因，不悄悄跳回首页把要看的客户弄丢。
-        return show(emptyState('老板账号只能看汇总', '客户页面需要负责销售在企业微信中打开。'), actionLink('回到汇总', homePath, true));
+      if (route === 'customer') {
+        const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath + '?from=boss&view=workbench', true);
+        return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
+      }
+      const sp = url?.searchParams;
+      const bossDrill = route === 'home' && Boolean(
+        sp?.get('from') === 'boss' || sp?.get('view') === 'workbench' || sp?.get('wecomAccount') || sp?.get('ownerId') || sp?.get('bucket') || sp?.get('q')
+      );
+      if (bossDrill) {
+        return customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
+      }
+      if (route !== 'home' && route !== 'boss') {
+        return show(emptyState('请从老板看板进入查看', '可回到老板汇总或只读穿透进入客户列表。'), actionLink('回到汇总', homePath + 'boss', true));
       }
       if (url?.searchParams?.get('notice') === 'boss-only') {
         url.searchParams.delete('notice');
         history.replaceState(null, '', url.pathname + url.search + url.hash);
-        toast('你的账号没有绑定企业微信销售身份，只能看汇总。客户页面请在企业微信中打开。');
+        toast('已为你打开老板汇总，点击企微号或成员可只读查看真实工作台。');
       }
-      return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
+      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
+    }
+    if (route === 'boss') {
+      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
     }
     if (route === 'redline') {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
@@ -3414,7 +5064,7 @@ function startMobile() {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
       return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
     }
-    customersPage({ request, signal, show, logout });
+    customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
   }
 
   async function render() {

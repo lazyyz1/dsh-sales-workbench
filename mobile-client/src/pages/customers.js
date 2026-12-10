@@ -1,48 +1,93 @@
-import { bucketLabels, bucketReasons, createCustomerList, filterParams, gradeMarks, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
+import { bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, gradeMarks, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
-import { actionButton, actionLink, choiceSelect, element, emptyState } from '../ui.js';
+import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, readOnlyBanner } from '../ui.js';
 import { homePath } from '../router.js';
 
 export function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
   const { bucket, reason, dueDate } = card.actionBucket;
-  if (bucket === 'P0_URGENT') link.classList.add('awaiting-reply');
+  let dotTone = '';
+  if (bucket === 'P0_URGENT') {
+    link.classList.add('awaiting-reply');
+    link.dataset.rim = 'amber';
+    dotTone = 'amber';
+  } else if (bucket === 'P1_OVERDUE') {
+    link.dataset.rim = 'danger';
+    dotTone = 'danger';
+  } else if (card.grade?.reviewDue || card.gradeSuggestion || card.aiPendingSuggestion) {
+    link.dataset.rim = 'amber';
+    dotTone = 'amber';
+  } else if (bucket === 'P1_DUE') {
+    dotTone = 'cyan';
+  }
+
   const avatar = element('span', avatarInitial(card.name), 'customer-avatar');
   avatar.setAttribute('aria-hidden', 'true');
   avatar.dataset.tone = String(avatarTone(card.name));
+
   const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
-  heading.append(element('strong', card.name || '未命名客户'), gradeBadge(card.grade?.grade), ...gradeMarks(card.grade).map(label => element('span', label, 'attention')),
-    element('span', stageLabels[card.stage], 'stage-label'));
+  heading.append(
+    element('strong', card.name || '未命名客户'),
+    gradeBadge(card.grade?.grade),
+    element('span', stageLabels[card.stage], 'stage-label')
+  );
+
+  const line2 = element('div', undefined, 'row-line-2');
+  const dot = element('i', undefined, 'status-dot');
+  if (dotTone) dot.dataset.tone = dotTone;
   const description = [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
-  body.append(heading, element('p', description, 'row-description'));
+  line2.append(dot, element('p', description, 'row-description'));
+  body.append(heading, line2);
+
+  // 严格降噪：最多展示 2 枚高优先级微标，避免徽章堆积。
   const badges = element('div', undefined, 'badges');
-  if (card.grade?.decayed) badges.append(element('span', '已降级'));
-  if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
-  if (card.gradeSuggestion || card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
-  // 只是提示：沟通中的重点客户 7 天没上传聊天截图，不拦截任何操作
-  if (card.screenshotUpload?.suggested) badges.append(element('span', '建议上传截图'));
+  const pushMicro = (text, cls = '') => {
+    if (badges.childElementCount < 3) badges.append(element('span', text, cls));
+  };
+  if (card.contactRestricted) pushMicro('限制联系', 'attention');
+  if (card.grade?.reviewDue) pushMicro('待复核', 'attention');
+  else if (card.gradeSuggestion || card.aiPendingSuggestion) pushMicro('AI 建议', 'attention');
+  const uploadHint = lastUploadHint(card);
+  if (uploadHint?.stale) pushMicro(uploadHint.text, 'attention');
+  const { productTags, customTags } = extractTagGroups(card);
+  for (const prod of productTags.slice(0, 1)) pushMicro(prod, 'tag-mini');
+  for (const custom of customTags.slice(0, 1)) pushMicro(custom, 'tag-mini custom');
   if (badges.childElementCount) body.append(badges);
+
   const side = element('div', undefined, 'customer-aside');
   side.append(statusBadge(bucket));
+  const subParts = [];
+  if (card.wecomAccountName) subParts.push(card.wecomAccountName);
   const date = compactDate(dueDate || card.nextFollowAt);
-  if (date) side.append(element('small', '下次 ' + date));
+  if (date) subParts.push('下次 ' + date);
+  if (subParts.length) side.append(element('small', subParts.join(' · ')));
+
   link.append(avatar, body, side);
   return link;
 }
 
-export function customersPage({ request, signal, show, logout }) {
+export function customersPage({ request, signal, show, logout, navigate, bossReturnHref = homePath + 'boss' }) {
   const main = emptyState('客户列表');
   main.className = 'crm-page';
+  const readonlySlot = element('div');
+  const accountBar = element('div', undefined, 'account-pills');
+  accountBar.hidden = true;
+  accountBar.setAttribute('role', 'tablist');
+  accountBar.setAttribute('aria-label', '企微接待号');
+
   const tabs = element('nav', undefined, 'bucket-tabs');
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
+  const fromBoss = new URLSearchParams(location.search).get('from') === 'boss';
+
   const search = element('input');
   search.type = 'search';
-  search.placeholder = '搜索客户称呼、企微名称或备注';
+  search.placeholder = '搜索客户称呼、企微名称、标签或备注';
   search.setAttribute('aria-label', '搜索客户');
   search.value = filters.q;
+
   const panel = element('details', undefined, 'filter-panel');
   const summary = element('summary', '筛选', 'action');
   const stage = choiceSelect(stageLabels, filters.stage, '全部阶段');
@@ -54,30 +99,38 @@ export function customersPage({ request, signal, show, logout }) {
     panel.append(label);
   }
   const refresh = actionButton('刷新', () => reset());
-  // 朋友圈文案与客户无关，放在列表工具行，和筛选、刷新同级，一眼可见。
   const moments = actionLink('朋友圈文案', homePath + 'moments');
   const tools = element('div', undefined, 'list-tools');
   tools.append(panel, refresh, moments, logout);
+
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
+  const footerStrip = element('div', undefined, 'list-footer-strip');
+  footerStrip.hidden = true;
   const tail = element('div', undefined, 'list-tail');
   const searchBox = element('div', undefined, 'search-box');
   searchBox.append(search);
-  main.append(searchBox, tools, tabs, results, tail);
 
+  main.append(readonlySlot, searchBox, accountBar, tools, tabs, results, footerStrip, tail);
+
+  let accounts = [];
   let list, cycle, observer, debounce, scrollTimer, busy;
   let restoring = true;
   const saved = history.state?.customerList;
   history.scrollRestoration = 'manual';
+
   function remember() {
-    if (!restoring && !signal.aborted) history.replaceState({ ...history.state, customerList: { y: window.scrollY, pages: list.pageCount } }, '');
+    if (!restoring && !signal.aborted) {
+      history.replaceState({ ...history.state, customerList: { y: window.scrollY, pages: list.pageCount } }, '');
+    }
   }
   function syncUrl() {
     const url = new URL(location.href);
-    for (const key of ['bucket', 'stage', 'grade', 'q']) url.searchParams.delete(key);
+    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) url.searchParams.delete(key);
     for (const [key, value] of filterParams(filters)) url.searchParams.set(key, value);
     history.replaceState(history.state, '', url);
   }
+
   window.addEventListener('scroll', () => {
     if (!scrollTimer && !restoring) scrollTimer = setTimeout(() => { scrollTimer = null; remember(); }, 500);
   }, { signal, passive: true });
@@ -90,6 +143,40 @@ export function customersPage({ request, signal, show, logout }) {
     clearTimeout(scrollTimer);
   }, { once: true });
 
+  function drawAccounts() {
+    if (!accounts.length) {
+      accountBar.hidden = true;
+      return;
+    }
+    accountBar.hidden = false;
+    accountBar.replaceChildren();
+    const totalCount = accounts.reduce((sum, acc) => sum + (Number(acc.customerCount) || 0), 0);
+    const allBtn = element('button', undefined, 'account-pill');
+    allBtn.type = 'button';
+    allBtn.setAttribute('aria-pressed', String(!filters.wecomAccount));
+    allBtn.append(element('span', '全部企微号'), element('small', String(totalCount)));
+    allBtn.addEventListener('click', () => {
+      filters.wecomAccount = '';
+      reset();
+    });
+    accountBar.append(allBtn);
+
+    for (const acc of accounts) {
+      const key = acc.corpId + ':' + acc.userId;
+      const btn = element('button', undefined, 'account-pill');
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(filters.wecomAccount === key));
+      const title = acc.displayName || acc.name || acc.userId;
+      btn.append(element('span', title));
+      if (Number.isFinite(acc.customerCount)) btn.append(element('small', String(acc.customerCount)));
+      btn.addEventListener('click', () => {
+        filters.wecomAccount = filters.wecomAccount === key ? '' : key;
+        reset();
+      });
+      accountBar.append(btn);
+    }
+  }
+
   function drawTabs(counts) {
     tabs.replaceChildren();
     for (const [key, label] of Object.entries(bucketLabels)) {
@@ -100,11 +187,37 @@ export function customersPage({ request, signal, show, logout }) {
       tabs.append(button);
     }
   }
+
+  function drawFooterStrip(page) {
+    const counts = page?.counts || {};
+    const total = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    footerStrip.hidden = !page?.items?.length && !total;
+    if (footerStrip.hidden) return;
+    footerStrip.replaceChildren(
+      element('span', (page.items.length || 0) + ' 位已加载 · 分组共 ' + total + ' 位'),
+      element('span', '等我回 ' + (counts.P0_URGENT || 0) + ' · 逾期 ' + (counts.P1_OVERDUE || 0) + ' · 待更新 ' + (counts.GRADE_UPDATE || 0))
+    );
+  }
+
   function drawPage() {
     const { page } = list;
+    const isReadOnly = Boolean(fromBoss || page?.readOnly || page?.items?.some(item => item.readOnly === true));
+    readonlySlot.replaceChildren();
+    if (isReadOnly) {
+      const scopeName = filters.ownerId ? '指定销售视图' : filters.wecomAccount ? '企微号只读穿透' : '只读查看';
+      readonlySlot.append(readOnlyBanner({
+        label: scopeName,
+        onBack: () => {
+          if (typeof navigate === 'function') navigate(bossReturnHref);
+          else location.href = bossReturnHref;
+        },
+      }));
+    }
+    drawAccounts();
     drawTabs(page.counts);
     results.replaceChildren(...page.items.map(customerCard));
     if (!page.items.length) results.append(element('p', '当前分组没有符合条件的客户。', 'list-state'));
+    drawFooterStrip(page);
     tail.replaceChildren();
     observer?.disconnect();
     if (!page.nextCursor) return;
@@ -117,6 +230,7 @@ export function customersPage({ request, signal, show, logout }) {
       observer.observe(more);
     }
   }
+
   async function load(append, restore) {
     if (busy || signal.aborted) return;
     const current = cycle;
@@ -128,7 +242,6 @@ export function customersPage({ request, signal, show, logout }) {
       if (current.signal.aborted) return;
       Object.assign(filters, list.filters);
       syncUrl();
-      // 只保存页数和位置，返回时重新验权读取，不把客户资料写进浏览器历史。
       while (restore?.y > 0 && list.pageCount < restore.pages && list.page.nextCursor) {
         await list.more();
         if (current.signal.aborted) return;
@@ -146,6 +259,7 @@ export function customersPage({ request, signal, show, logout }) {
       if (!current.signal.aborted) busy = false;
     }
   }
+
   function reset(restore) {
     clearTimeout(debounce);
     observer?.disconnect();
@@ -164,11 +278,14 @@ export function customersPage({ request, signal, show, logout }) {
       history.replaceState({ ...history.state, customerList: { y: 0, pages: 1 } }, '');
     }
     syncUrl();
+    drawAccounts();
     drawTabs();
+    footerStrip.hidden = true;
     results.replaceChildren(element('div', '正在加载客户…', 'skeleton'));
     tail.replaceChildren();
     load(false, restore);
   }
+
   function refilter() {
     filters.bucket = '';
     reset();
@@ -180,6 +297,7 @@ export function customersPage({ request, signal, show, logout }) {
   search.addEventListener('input', scheduleSearch);
   search.addEventListener('compositionend', scheduleSearch);
   for (const select of [stage, grade]) select.addEventListener('change', refilter);
+
   let touch;
   main.addEventListener('touchstart', event => {
     touch = window.scrollY <= 0 && event.touches.length === 1 ? event.touches[0] : null;
@@ -189,9 +307,22 @@ export function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  // 朋友圈文案在列表工具行；红线处置（F9）在底栏。
+
+  // 非阻塞拉取动态企微工作号（老后端不存在此接口时静默降级）。
+  request('/wecom-accounts', { signal })
+    .then(data => {
+      if (signal.aborted || !Array.isArray(data?.accounts)) return;
+      accounts = data.accounts;
+      drawAccounts();
+    })
+    .catch(() => undefined);
+
   const redline = actionLink('红线处置', homePath + 'redline');
   redline.classList.add('nav-link');
+  if (fromBoss && typeof main.classList?.add === 'function') {
+    main.classList.add('has-boss-dock');
+    main.append(bossBottomDock('workbench', navigate));
+  }
   show(main, redline);
   reset(saved);
 }

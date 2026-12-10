@@ -14,7 +14,7 @@ export function draftRows(messages) {
   return (messages || []).map((message, index) => ({ key: index + ':' + (message.index ?? index),
     direction: message.direction === 'incoming' || message.direction === 'outgoing' ? message.direction : '',
     content: message.content || '', time: localTimeValue(message.occurredAt), timeText: message.timeText || '',
-    estimated: message.timeEstimated === true }));
+    estimated: message.timeEstimated === true, alreadyUploaded: message.alreadyUploaded === true }));
 }
 
 /** 保存前的检查：返回第一条问题，没有问题返回空串。 */
@@ -35,6 +35,7 @@ export const shotMismatchReasons = Object.freeze({ title_mismatch: '截图里的
   missing_title: '截图里没有识别到聊天对象的名字', ambiguous_name: '有同名客户，需要你确认是这一位' });
 
 export function savedText(result) {
-  const skipped = result?.dedupedCount ? '，重复的 ' + result.dedupedCount + ' 条已跳过' : '';
+  const dedup = Number(result?.dedupSkippedCount ?? result?.dedupedCount) || 0;
+  const skipped = dedup ? '，重复的 ' + dedup + ' 条已跳过' : '';
   return '已保存 ' + (result?.insertedCount || 0) + ' 条到聊天记录' + skipped;
 }

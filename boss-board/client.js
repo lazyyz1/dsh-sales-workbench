@@ -8,37 +8,63 @@ const bundle = {
 
     const boardStyles = `
       .bb-root {
-        --bb-bg: var(--dsw-alias-bg-base, light-dark(#f6f7f9, #111317));
-        --bb-surface: var(--dsw-alias-bg-layer-1, light-dark(#ffffff, #191c22));
-        --bb-surface-2: var(--dsw-alias-bg-layer-2, light-dark(#f8f9fb, #20242c));
-        --bb-ink: var(--dsw-alias-label-primary, light-dark(#0f1115, #f2f4f8));
-        --bb-muted: var(--dsw-alias-label-secondary, light-dark(#5b626d, #a0a8b6));
-        --bb-subtle: var(--dsw-alias-label-tertiary, light-dark(#868e9a, #717987));
-        --bb-line: var(--dsw-alias-border-l2, light-dark(rgba(15, 17, 21, 0.09), rgba(255, 255, 255, 0.10)));
-        --bb-line-strong: var(--dsw-alias-border-l3, light-dark(rgba(15, 17, 21, 0.16), rgba(255, 255, 255, 0.18)));
-        --bb-hover: var(--dsw-alias-interactive-bg-hover, light-dark(rgba(38, 49, 72, 0.055), rgba(255, 255, 255, 0.07)));
-        --bb-brand: light-dark(#2f66e0, #7ca6ff);
-        --bb-brand-soft: light-dark(rgba(47, 102, 224, 0.10), rgba(124, 166, 255, 0.16));
-        --bb-green: light-dark(#1b7f3c, #5bd48a);
-        --bb-green-soft: light-dark(rgba(27, 127, 60, 0.11), rgba(91, 212, 138, 0.16));
-        --bb-orange: light-dark(#b35900, #f6ad55);
-        --bb-orange-soft: light-dark(rgba(230, 126, 0, 0.12), rgba(246, 173, 85, 0.16));
-        --bb-red: light-dark(#c92a2a, #ff8787);
-        --bb-red-soft: light-dark(rgba(201, 42, 42, 0.11), rgba(255, 135, 135, 0.16));
-        --bb-purple: light-dark(#5b4bc4, #a5b4fc);
-        --bb-purple-soft: light-dark(rgba(91, 75, 196, 0.11), rgba(165, 180, 252, 0.16));
+        color-scheme: light dark;
+        --bb-bg: var(--dsw-alias-bg-base, light-dark(#eef1f7, #07090e));
+        --bb-surface: var(--dsw-alias-bg-layer-1, light-dark(rgba(255, 255, 255, 0.88), rgba(18, 22, 31, 0.84)));
+        --bb-surface-2: var(--dsw-alias-bg-layer-2, light-dark(rgba(226, 232, 244, 0.66), rgba(6, 8, 13, 0.72)));
+        --bb-sheen: light-dark(
+          linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.76) 100%),
+          linear-gradient(180deg, rgba(255, 255, 255, 0.068) 0%, rgba(255, 255, 255, 0.018) 38%, rgba(255, 255, 255, 0.006) 100%)
+        );
+        --bb-highlight: light-dark(
+          inset 0 1px 0 rgba(255, 255, 255, 0.98),
+          inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 0 0 0.5px rgba(255, 255, 255, 0.04)
+        );
+        --bb-bleed-amber: light-dark(
+          radial-gradient(ellipse 85% 48% at 50% 0%, rgba(217, 119, 6, 0.08), transparent 72%),
+          radial-gradient(ellipse 85% 48% at 50% 0%, rgba(251, 191, 36, 0.15), transparent 72%)
+        );
+        --bb-bleed-cyan: light-dark(
+          radial-gradient(ellipse 85% 48% at 50% 0%, rgba(43, 96, 219, 0.07), transparent 72%),
+          radial-gradient(ellipse 85% 48% at 50% 0%, rgba(96, 165, 250, 0.14), transparent 72%)
+        );
+        --bb-rim-amber: light-dark(rgba(217, 119, 6, 0.44), rgba(251, 191, 36, 0.52));
+        --bb-rim-cyan: light-dark(rgba(43, 96, 219, 0.42), rgba(96, 165, 250, 0.54));
+        --bb-ink: var(--dsw-alias-label-primary, light-dark(#0f1115, #f4f6fb));
+        --bb-muted: var(--dsw-alias-label-secondary, light-dark(#56606d, #a1a9b8));
+        --bb-subtle: var(--dsw-alias-label-tertiary, light-dark(#7c8594, #6c7585));
+        --bb-line: var(--dsw-alias-border-l2, light-dark(rgba(15, 23, 42, 0.075), rgba(255, 255, 255, 0.095)));
+        --bb-line-strong: var(--dsw-alias-border-l3, light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.16)));
+        --bb-hover: var(--dsw-alias-interactive-bg-hover, light-dark(rgba(30, 41, 59, 0.055), rgba(255, 255, 255, 0.075)));
+        --bb-brand: light-dark(#2b60db, #68a4ff);
+        --bb-brand-soft: light-dark(rgba(43, 96, 219, 0.11), rgba(104, 164, 255, 0.16));
+        --bb-green: light-dark(#157a4a, #4ade80);
+        --bb-green-soft: light-dark(rgba(21, 122, 74, 0.12), rgba(74, 222, 128, 0.16));
+        --bb-orange: light-dark(#b45309, #fbbf24);
+        --bb-orange-soft: light-dark(rgba(245, 158, 11, 0.13), rgba(251, 191, 36, 0.16));
+        --bb-red: light-dark(#c62828, #ff7b86);
+        --bb-red-soft: light-dark(rgba(220, 38, 38, 0.11), rgba(255, 123, 134, 0.16));
+        --bb-purple: light-dark(#5b4bc4, #a78bfa);
+        --bb-purple-soft: light-dark(rgba(91, 75, 196, 0.11), rgba(167, 139, 250, 0.16));
         --bb-gold: light-dark(#9a5b00, #fbbf24);
         --bb-gold-soft: light-dark(rgba(245, 158, 11, 0.15), rgba(251, 191, 36, 0.18));
         --bb-coral: light-dark(#c42b3a, #ff7b86);
         --bb-coral-soft: light-dark(rgba(239, 68, 68, 0.12), rgba(255, 123, 134, 0.18));
-        --bb-shadow: light-dark(0 1px 2px rgba(15, 17, 21, 0.04), 0 1px 3px rgba(0, 0, 0, 0.28));
-        --bb-shadow-pop: light-dark(0 12px 32px rgba(15, 17, 21, 0.12), 0 14px 36px rgba(0, 0, 0, 0.48));
+        --bb-shadow: light-dark(0 2px 8px rgba(15, 23, 42, 0.04), 0 12px 32px rgba(0, 0, 0, 0.48));
+        --bb-shadow-pop: light-dark(0 12px 32px rgba(15, 23, 42, 0.12), 0 18px 44px rgba(0, 0, 0, 0.56));
         min-height: 100%;
         background: var(--bb-bg);
+        background-image:
+          radial-gradient(circle at 14% 0%, color-mix(in srgb, var(--bb-brand) 9%, transparent), transparent 44%),
+          radial-gradient(circle at 86% 12%, color-mix(in srgb, var(--bb-orange) 6%, transparent), transparent 38%);
         color: var(--bb-ink);
-        font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         box-sizing: border-box;
       }
+      .bb-root[data-theme="dark"] { color-scheme: dark; --dsw-alias-bg-base: #07090e; --dsw-alias-bg-layer-1: rgba(18, 22, 31, 0.84); --dsw-alias-bg-layer-2: rgba(6, 8, 13, 0.72); --dsw-alias-label-primary: #f4f6fb; --dsw-alias-label-secondary: #a1a9b8; --dsw-alias-label-tertiary: #6c7585; --dsw-alias-border-l2: rgba(255, 255, 255, 0.095); --dsw-alias-border-l3: rgba(255, 255, 255, 0.16); --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.075); }
+      .bb-root[data-theme="light"] { color-scheme: light; --dsw-alias-bg-base: #eef1f7; --dsw-alias-bg-layer-1: rgba(255, 255, 255, 0.88); --dsw-alias-bg-layer-2: rgba(226, 232, 244, 0.66); --dsw-alias-label-primary: #0f1115; --dsw-alias-label-secondary: #56606d; --dsw-alias-label-tertiary: #7c8594; --dsw-alias-border-l2: rgba(15, 23, 42, 0.075); --dsw-alias-border-l3: rgba(15, 23, 42, 0.14); --dsw-alias-interactive-bg-hover: rgba(30, 41, 59, 0.055); }
+      .bb-root ::-webkit-scrollbar { width: 5px; height: 5px; }
+      .bb-root ::-webkit-scrollbar-thumb { background: var(--bb-line-strong); border-radius: 999px; }
       .bb-root *, .bb-root *::before, .bb-root *::after { box-sizing: border-box; }
       .bb-root button, .bb-root input { font: inherit; color: inherit; }
       .bb-root button { cursor: pointer; }
@@ -261,17 +287,69 @@ const bundle = {
       }
       .bb-body[data-refreshing="true"] { opacity: 0.68; }
 
-      /* Cards */
+      /* Cards（Apple Liquid-Glass 折射与顶光流光） */
       .bb-card {
-        background: var(--bb-surface);
+        background: var(--bb-sheen), var(--bb-surface);
+        backdrop-filter: blur(22px) saturate(160%);
+        -webkit-backdrop-filter: blur(22px) saturate(160%);
         border: 1px solid var(--bb-line);
-        border-radius: 16px;
-        padding: 18px 20px;
-        box-shadow: var(--bb-shadow);
+        border-radius: 14px;
+        padding: 15px 17px;
+        box-shadow: var(--bb-highlight), var(--bb-shadow);
         display: grid;
-        gap: 14px;
+        gap: 12px;
         align-content: start;
       }
+      .bb-card[data-rim="amber"] { border-color: var(--bb-rim-amber); background: var(--bb-bleed-amber), var(--bb-sheen), var(--bb-surface); }
+      .bb-card[data-rim="cyan"] { border-color: var(--bb-rim-cyan); background: var(--bb-bleed-cyan), var(--bb-sheen), var(--bb-surface); }
+      .bb-rings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+      .bb-ring-card {
+        display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px;
+        background: var(--bb-sheen), var(--bb-surface); border: 1px solid var(--bb-line);
+        box-shadow: var(--bb-highlight), var(--bb-shadow);
+      }
+      .bb-ring-wrap { position: relative; width: 54px; height: 54px; flex: none; display: grid; place-items: center; }
+      .bb-ring-val { position: absolute; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+      .bb-ring-arc { transition: stroke-dashoffset 280ms ease; }
+      .bb-ring-arc[data-tone="green"] { stroke: var(--bb-green); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--bb-green) 42%, transparent)); }
+      .bb-ring-arc[data-tone="orange"] { stroke: var(--bb-orange); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--bb-orange) 42%, transparent)); }
+      .bb-ring-arc[data-tone="blue"] { stroke: var(--bb-brand); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--bb-brand) 42%, transparent)); }
+      .bb-ring-arc[data-tone="red"] { stroke: var(--bb-red); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--bb-red) 42%, transparent)); }
+      .bb-ring-meta { display: grid; gap: 2px; min-width: 0; }
+      .bb-ring-meta strong { font-size: 13px; font-weight: 600; }
+      .bb-ring-meta small { font-size: 11.5px; color: var(--bb-subtle); }
+      .bb-prop-bar { display: flex; gap: 4px; height: 24px; width: 100%; }
+      .bb-prop-seg {
+        display: flex; align-items: center; justify-content: center; min-width: 14px; border-radius: 7px;
+        font-size: 11px; font-weight: 600; padding: 0 6px; overflow: hidden; white-space: nowrap;
+        background: var(--bb-brand-soft); border: 1px solid color-mix(in srgb, var(--bb-brand) 36%, transparent); color: var(--bb-brand);
+      }
+      .bb-prop-seg[data-tone="gold"] { background: var(--bb-gold-soft); border-color: color-mix(in srgb, var(--bb-gold) 38%, transparent); color: var(--bb-gold); }
+      .bb-prop-seg[data-tone="coral"] { background: var(--bb-coral-soft); border-color: color-mix(in srgb, var(--bb-coral) 38%, transparent); color: var(--bb-coral); }
+      .bb-prop-seg[data-tone="green"] { background: var(--bb-green-soft); border-color: color-mix(in srgb, var(--bb-green) 38%, transparent); color: var(--bb-green); }
+      /* Right-sliding Read-Only Customer Drawer (Batch 1/2 Boss Penetration) */
+      .bb-drawer-backdrop {
+        position: fixed; inset: 0; z-index: 60;
+        background: rgba(5, 7, 12, 0.56); backdrop-filter: blur(8px);
+        display: flex; justify-content: flex-end;
+      }
+      .bb-drawer {
+        width: min(500px, 96vw); height: 100%; overflow-y: auto;
+        background: var(--bb-sheen), var(--bb-surface);
+        backdrop-filter: blur(28px) saturate(170%); -webkit-backdrop-filter: blur(28px) saturate(170%);
+        border-left: 1px solid var(--bb-line-strong);
+        box-shadow: var(--bb-highlight), -18px 0 48px rgba(0, 0, 0, 0.52);
+        padding: 18px 20px 28px; display: grid; gap: 14px; align-content: start;
+      }
+      .bb-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--bb-line); padding-bottom: 12px; }
+      .bb-drawer-head h3 { margin: 0; font-size: 16px; font-weight: 600; }
+      .bb-drawer-section { display: grid; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--bb-surface-2); border: 1px solid var(--bb-line); }
+      .bb-drawer-section h4 { margin: 0; font-size: 12.5px; color: var(--bb-muted); font-weight: 600; }
+      .bb-drawer-bubbles { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 300px; overflow-y: auto; }
+      .bb-drawer-bubble { padding: 8px 11px; border-radius: 11px; font-size: 13px; line-height: 1.45; border: 1px solid var(--bb-line); background: var(--bb-surface); display: grid; gap: 4px; }
+      .bb-drawer-bubble[data-side="outgoing"] { background: var(--bb-brand-soft); border-color: color-mix(in srgb, var(--bb-brand) 28%, transparent); }
+      .bb-drawer-bubble small { font-size: 11px; color: var(--bb-subtle); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .bb-drawer-img { max-width: 100%; max-height: 320px; border-radius: 10px; object-fit: contain; border: 1px solid var(--bb-line); }
       .bb-card-dashed {
         border-style: dashed;
         box-shadow: none;
@@ -320,11 +398,11 @@ const bundle = {
         gap: 12px;
       }
       .bb-kpi {
-        background: var(--bb-surface);
+        background: var(--bb-sheen), var(--bb-surface);
         border: 1px solid var(--bb-line);
-        border-radius: 16px;
-        padding: 16px 18px;
-        box-shadow: var(--bb-shadow);
+        border-radius: 14px;
+        padding: 14px 16px;
+        box-shadow: var(--bb-highlight), var(--bb-shadow);
         display: grid;
         gap: 8px;
         align-content: space-between;
@@ -806,6 +884,8 @@ const bundle = {
       shield: 'M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.5-4.3-.9-7.5-4-7.5-8.5V6.5zM9 12l2 2 4-4',
       lock: 'M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zm2 0V8a4 4 0 1 1 8 0v3',
       funnel: 'M3 5h18l-7 8v5l-4 2v-7L3 5z',
+      sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+      moon: 'M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z',
     };
 
     const Icon = ({ name, size = 16, className = '' }) => h('svg', {
@@ -971,6 +1051,169 @@ const bundle = {
       return { text: day.slice(5), tone: 'blue' };
     }
 
+    function RingGaugeCard({ pct, tone = 'green', title, sub }) {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      const r = 21;
+      const c = 2 * Math.PI * r;
+      const offset = c * (1 - clamped / 100);
+      return h('div', { className: 'bb-ring-card' },
+        h('div', { className: 'bb-ring-wrap' },
+          h('svg', { width: 54, height: 54, viewBox: '0 0 54 54', 'aria-hidden': true },
+            h('circle', { cx: 27, cy: 27, r, fill: 'none', stroke: 'var(--bb-line-strong)', strokeWidth: 4.5 }),
+            h('circle', {
+              cx: 27, cy: 27, r, fill: 'none', strokeWidth: 4.5, strokeLinecap: 'round',
+              className: 'bb-ring-arc', 'data-tone': tone,
+              strokeDasharray: c.toFixed(1), strokeDashoffset: offset.toFixed(1),
+              transform: 'rotate(-90 27 27)',
+            })),
+          h('span', { className: 'bb-ring-val' }, clamped + '%')),
+        h('div', { className: 'bb-ring-meta' },
+          h('strong', null, title),
+          sub && h('small', { className: 'bb-num' }, sub)));
+    }
+
+    let bbMobileToken = null;
+    async function bbGetMobileToken() {
+      if (bbMobileToken && bbMobileToken.expiresAt - Date.now() > 60000) return bbMobileToken.token;
+      const res = await fetch('/sales/team-api/pc-mobile-session', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.token) throw new Error(data?.error || '只读查看通道暂未开通');
+      bbMobileToken = { token: data.token, expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : Date.now() + 25 * 60000 };
+      return bbMobileToken.token;
+    }
+    async function bbMobileJson(path, signal) {
+      const token = await bbGetMobileToken();
+      const res = await fetch('/sales/m-api' + path, { headers: { accept: 'application/json', authorization: 'Bearer ' + token }, signal });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw Object.assign(new Error(data?.error || '读取客户档案失败'), { status: res.status, code: data?.code });
+      return data;
+    }
+    async function bbMobileBlob(url, signal) {
+      const token = await bbGetMobileToken();
+      const res = await fetch(url, { headers: { authorization: 'Bearer ' + token }, signal });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw Object.assign(new Error(res.status === 410 ? '原图已过 30 天留存期' : data?.error || '媒体加载失败'), { status: res.status, code: data?.code });
+      }
+      return res.blob();
+    }
+
+    function ReadOnlyCustomerDrawer({ target, onClose, onNavigate }) {
+      const [detail, setDetail] = useState(null);
+      const [evidence, setEvidence] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [error, setError] = useState('');
+      const [imgPreview, setImgPreview] = useState(null);
+      const [audioMap, setAudioMap] = useState({});
+      const blobs = useRef([]);
+
+      useEffect(() => {
+        const controller = new AbortController();
+        setLoading(true); setError(''); setDetail(null); setEvidence(null); setImgPreview(null); setAudioMap({});
+        const cid = encodeURIComponent(target.id);
+        Promise.all([
+          bbMobileJson('/customers/' + cid, controller.signal),
+          bbMobileJson('/customers/' + cid + '/evidence?limit=30', controller.signal).catch(() => null),
+        ]).then(([d, ev]) => {
+          if (controller.signal.aborted) return;
+          setDetail(d); setEvidence(ev); setLoading(false);
+        }, err => {
+          if (!controller.signal.aborted) { setError(err?.message || '暂无法读取客户详情'); setLoading(false); }
+        });
+        return () => {
+          controller.abort();
+          for (const u of blobs.current) { try { URL.revokeObjectURL(u); } catch {} }
+          blobs.current = [];
+        };
+      }, [target.id]);
+
+      async function openImage(url) {
+        setImgPreview({ loading: true, url: '', error: '' });
+        try {
+          const blob = await bbMobileBlob(url);
+          const obj = URL.createObjectURL(blob);
+          blobs.current.push(obj);
+          setImgPreview({ loading: false, url: obj, error: '' });
+        } catch (err) {
+          setImgPreview({ loading: false, url: '', error: err?.message || '原图加载失败' });
+        }
+      }
+      async function loadAudio(rec) {
+        if (!rec?.mediaUrl || audioMap[rec.recordingId]?.url) return;
+        setAudioMap(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
+        try {
+          const blob = await bbMobileBlob(rec.mediaUrl);
+          const obj = URL.createObjectURL(blob);
+          blobs.current.push(obj);
+          setAudioMap(cur => ({ ...cur, [rec.recordingId]: { url: obj } }));
+        } catch (err) {
+          setAudioMap(cur => ({ ...cur, [rec.recordingId]: { error: err?.message || '录音加载失败' } }));
+        }
+      }
+
+      const cust = detail?.customer;
+      const stageMap = { new: '新客户', contacting: '跟进中', proposal: '方案沟通', appointed: '已预约', sleeping: '休眠', lost: '已结束', won: '已成交' };
+      const messages = evidence?.messages || [];
+      const recordings = evidence?.recordings || [];
+      return h('div', { className: 'bb-drawer-backdrop', onClick: e => { if (e.target === e.currentTarget) onClose(); } },
+        h('aside', { className: 'bb-drawer', role: 'dialog', 'aria-label': '只读客户档案抽屉' },
+          h('div', { className: 'bb-drawer-head' },
+            h('div', { style: { display: 'grid', gap: '4px' } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                target.grade && h('span', { className: 'bb-pill', 'data-grade': target.grade }, target.grade + ' 级'),
+                h('h3', null, cust?.name || target.name),
+                h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '老板只读穿透')),
+              h('span', { className: 'bb-meta-line' }, [cust?.wecomAccountName, cust?.ownerName && '负责：' + cust.ownerName, cust?.stage && (stageMap[cust.stage] || cust.stage)].filter(Boolean).join(' · '))),
+            h('div', { style: { display: 'flex', gap: '6px', flex: 'none' } },
+              target.drilldown && h('button', { type: 'button', className: 'bb-btn', onClick: () => onNavigate?.(target.drilldown) }, '工作台打开', h(Icon, { name: 'arrowUpRight', size: 13 })),
+              h('button', { type: 'button', className: 'bb-btn', onClick: onClose, 'aria-label': '关闭抽屉' }, h(Icon, { name: 'x', size: 14 })))),
+          loading && h('div', { className: 'bb-meta-line' }, '正在通过只读通道读取一客一档与聊天证据…'),
+          error && h('div', { className: 'bb-drawer-section' },
+            h('span', { className: 'bb-meta-line' }, error),
+            target.drilldown && h('button', { type: 'button', className: 'bb-btn', onClick: () => onNavigate?.(target.drilldown) }, '直接跳往工作台查看', h(Icon, { name: 'arrowUpRight', size: 13 }))),
+          cust && h(Fragment, null,
+            h('div', { className: 'bb-drawer-section' },
+              h('h4', null, '推进状态与三层标签'),
+              h('div', { style: { fontSize: '13px' } }, '下一步：' + (cust.nextStep?.trim() || '未安排') + (cust.nextFollowAt ? '（' + cust.nextFollowAt + '）' : '')),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
+                ...(cust.systemTags || []).map(t => h('span', { key: 's:' + t, className: 'bb-pill', 'data-tone': 'orange' }, t)),
+                ...(cust.productTags || []).map(t => h('span', { key: 'p:' + t, className: 'bb-pill', 'data-tone': 'blue' }, t)),
+                ...(cust.customTags || []).map(t => h('span', { key: 'c:' + t, className: 'bb-pill' }, t)))),
+            recordings.length > 0 && h('div', { className: 'bb-drawer-section' },
+              h('h4', null, '通话录音（' + recordings.length + ' 条）'),
+              ...recordings.map(rec => {
+                const slot = audioMap[rec.recordingId];
+                return h('div', { key: rec.recordingId, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
+                  h('span', { className: 'bb-meta-line bb-num' }, String(rec.occurredAt || '').slice(0, 16).replace('T', ' ') + (Number.isFinite(rec.duration) ? ' · ' + Math.round(rec.duration) + '秒' : '')),
+                  slot?.url ? h('audio', { controls: true, autoPlay: true, src: slot.url, style: { height: '30px', width: '100%' } })
+                    : slot?.error ? h('span', { className: 'bb-meta-line' }, slot.error)
+                      : h('button', { type: 'button', className: 'bb-btn', disabled: Boolean(slot?.loading), onClick: () => void loadAudio(rec) }, slot?.loading ? '加载中…' : '播放录音'));
+              })),
+            imgPreview && h('div', { className: 'bb-drawer-section' },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+                h('h4', null, '聊天截图原图'),
+                h('button', { type: 'button', className: 'bb-btn', onClick: () => setImgPreview(null) }, '收起')),
+              imgPreview.loading && h('span', { className: 'bb-meta-line' }, '正在加载加密原图…'),
+              imgPreview.error && h('span', { className: 'bb-meta-line' }, imgPreview.error),
+              imgPreview.url && h('img', { src: imgPreview.url, alt: '截图原图', className: 'bb-drawer-img' })),
+            h('div', { className: 'bb-drawer-section' },
+              h('h4', null, '最近聊天证据（' + messages.length + ' 条）'),
+              messages.length > 0
+                ? h('ul', { className: 'bb-drawer-bubbles' }, ...messages.slice(-15).map(m => h('li', { key: m.id, className: 'bb-drawer-bubble', 'data-side': m.direction === 'outgoing' ? 'outgoing' : 'incoming' },
+                  h('span', null, m.content || '[非文本消息]'),
+                  h('small', null,
+                    h('span', null, (m.direction === 'outgoing' ? '销售' : '客户') + ' · ' + String(m.occurredAt || '').slice(5, 16).replace('T', ' ')),
+                    m.imageUrl && h('button', { type: 'button', className: 'bb-btn-link', onClick: () => void openImage(m.imageUrl) }, '查看原图')))))
+                : h('span', { className: 'bb-meta-line' }, '暂无已入档聊天证据')),
+            (cust.events || []).length > 0 && h('div', { className: 'bb-drawer-section' },
+              h('h4', null, '最近跟进动态'),
+              ...cust.events.slice(0, 6).map((ev, i) => h('div', { key: i, style: { fontSize: '12.5px', display: 'grid', gap: '2px', borderTop: i ? '1px solid var(--bb-line)' : 'none', paddingTop: i ? '6px' : 0 } },
+                h('span', { className: 'bb-meta-line' }, (ev.actor || '系统') + ' · ' + String(ev.at || '').slice(5, 16).replace('T', ' ')),
+                h('span', null, ev.text || '—')))))));
+    }
+
     function SalesExecutiveView({ dept, period, timezone, onNavigate }) {
       const [alertFilter, setAlertFilter] = useState('all');
       const [focusGrade, setFocusGrade] = useState('all');
@@ -978,6 +1221,17 @@ const bundle = {
       const [onlyIssues, setOnlyIssues] = useState(false);
       const [handledOverrides, setHandledOverrides] = useState({});
       const [radarBusy, setRadarBusy] = useState(false);
+      const [teamViewMode, setTeamViewMode] = useState('members');
+      const [wecomAccounts, setWecomAccounts] = useState([]);
+      const [drawerCustomer, setDrawerCustomer] = useState(null);
+
+      useEffect(() => {
+        const controller = new AbortController();
+        bbMobileJson('/wecom-accounts', controller.signal).then(data => {
+          if (!controller.signal.aborted && Array.isArray(data?.accounts)) setWecomAccounts(data.accounts);
+        }).catch(() => {});
+        return () => controller.abort();
+      }, []);
 
       const metricsById = useMemo(
         () => new Map((dept.metrics || []).map(row => [row.metricId, row])),
@@ -1128,6 +1382,42 @@ const bundle = {
       }).filter(Boolean);
       const hasV2Alert = v2Signals.some(s => s.tone === 'red' || s.tone === 'orange');
 
+      const uploadDone = uploadWeekDoneMetric?.value ?? 0;
+      const uploadSug = uploadSuggestedMetric?.value ?? 0;
+      const uploadTotal = uploadDone + uploadSug;
+      const ringCards = [];
+      if (uploadWeekDoneMetric?.value != null || uploadSuggestedMetric?.value != null) {
+        const pct = uploadTotal > 0 ? Math.round((uploadDone / uploadTotal) * 100) : 100;
+        ringCards.push({
+          key: 'upload',
+          pct,
+          tone: pct >= 70 ? 'green' : pct >= 40 ? 'orange' : 'red',
+          title: '本周传图覆盖',
+          sub: '已传 ' + uploadDone + ' / 建议 ' + uploadSug + ' 户',
+        });
+      }
+      if (focusRows.length > 0) {
+        const healthy = Math.max(0, focusRows.length - overdueFocus);
+        const pct = Math.round((healthy / focusRows.length) * 100);
+        ringCards.push({
+          key: 'focus-health',
+          pct,
+          tone: overdueFocus === 0 ? 'green' : pct >= 60 ? 'orange' : 'red',
+          title: 'S/A 推进健康度',
+          sub: overdueFocus > 0 ? '逾期 ' + overdueFocus + ' / 共 ' + focusRows.length + ' 位' : '全部按计划推进',
+        });
+      }
+      if ((wechatAdded?.value || 0) > 0) {
+        const pct = Math.min(100, Math.round(((commConfirmed?.value || 0) / wechatAdded.value) * 100));
+        ringCards.push({
+          key: 'comm-rate',
+          pct,
+          tone: pct >= 55 ? 'blue' : 'orange',
+          title: '建联有效沟通率',
+          sub: '有效沟通 ' + (commConfirmed?.value ?? 0) + ' / 新好友 ' + wechatAdded.value,
+        });
+      }
+
       const kpiCards = [
         {
           key: 'deals',
@@ -1229,8 +1519,12 @@ const bundle = {
               h('span', { className: 'bb-num' }, card.sub),
               h('span', { className: 'bb-pill', 'data-tone': card.pillTone }, card.pillText))))),
 
+        // Bento SVG Ring Gauges Strip
+        ringCards.length > 0 && h('section', { className: 'bb-rings-grid', 'aria-label': '关键执行健康环' },
+          ...ringCards.map(item => h(RingGaugeCard, { key: item.key, pct: item.pct, tone: item.tone, title: item.title, sub: item.sub }))),
+
         // Incremental V2 Risk & Operations Strip (keeps all legacy KPI/funnel/radar/team views untouched)
-        v2Signals.length > 0 && h('section', { className: 'bb-card', 'aria-label': '企微风控与 V2 运营信号' },
+        v2Signals.length > 0 && h('section', { className: 'bb-card', 'data-rim': hasV2Alert ? 'amber' : undefined, 'aria-label': '企微风控与 V2 运营信号' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
               h('span', { className: 'bb-icon-tile', 'data-tone': hasV2Alert ? 'orange' : 'green' },
@@ -1270,7 +1564,7 @@ const bundle = {
             funnelStages.some(s => s.note) && h('div', { className: 'bb-meta-line' },
               '数据覆盖提示：' + [...new Set(funnelStages.map(s => s.note).filter(Boolean))].join(' · '))),
 
-          h('section', { className: 'bb-card', 'aria-label': '老板关注雷达' },
+          h('section', { className: 'bb-card', 'data-rim': alerts.length > 0 ? 'amber' : undefined, 'aria-label': '老板关注雷达' },
             h('div', { className: 'bb-card-head' },
               h('div', { className: 'bb-card-title' },
                 h('span', { className: 'bb-icon-tile', 'data-tone': alerts.length ? 'orange' : 'green' },
@@ -1337,8 +1631,11 @@ const bundle = {
               h('div', { className: 'bb-card-title' },
                 h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'hr', size: 15 })),
                 h('h2', null, '销售团队战报'),
-                h('span', { className: 'bb-pill bb-num' }, members.length + ' 人')),
-              h('div', { className: 'bb-toolbar' },
+                h('span', { className: 'bb-pill bb-num' }, teamViewMode === 'accounts' ? wecomAccounts.length + ' 个企微号' : members.length + ' 人'),
+                wecomAccounts.length > 0 && h('div', { className: 'bb-chips', role: 'group', 'aria-label': '切换人员或企微号矩阵' },
+                  h('button', { type: 'button', className: 'bb-chip', 'aria-pressed': teamViewMode === 'members', onClick: () => setTeamViewMode('members') }, '按人员'),
+                  h('button', { type: 'button', className: 'bb-chip', 'aria-pressed': teamViewMode === 'accounts', onClick: () => setTeamViewMode('accounts') }, '按企微号'))),
+              teamViewMode === 'members' && h('div', { className: 'bb-toolbar' },
                 h('label', { className: 'bb-search' },
                   h(Icon, { name: 'search', size: 13 }),
                   h('input', {
@@ -1354,7 +1651,23 @@ const bundle = {
                   'aria-pressed': onlyIssues,
                   onClick: () => setOnlyIssues(v => !v),
                 }, '仅看有异常'))),
-            filteredMembers.length > 0
+            teamViewMode === 'accounts'
+              ? h('div', { className: 'bb-table-wrap' },
+                h('table', { className: 'bb-table' },
+                  h('thead', null, h('tr', null,
+                    h('th', null, '企微工作号'),
+                    h('th', null, '负责销售'),
+                    h('th', null, '请假代管'),
+                    h('th', null, '名下客户'),
+                    h('th', null, '绑定状态'))),
+                  h('tbody', null, ...wecomAccounts.map(acc => h('tr', { key: acc.corpId + ':' + acc.userId },
+                    h('td', null, h('strong', null, acc.displayName || acc.name || acc.userId)),
+                    h('td', null, acc.ownerName || '未认领'),
+                    h('td', null, acc.deputy?.name ? h('span', { className: 'bb-pill', 'data-tone': 'orange' }, acc.deputy.name + ' 代管') : '—'),
+                    h('td', { className: 'bb-num' }, (acc.customerCount ?? 0) + ' 户'),
+                    h('td', null, h('span', { className: 'bb-pill', 'data-tone': acc.bindingStatus === 'verified' ? 'green' : 'orange' },
+                      acc.bindingStatus === 'verified' ? '已验证' : acc.status || '待确认')))))))
+              : filteredMembers.length > 0
               ? h('div', { className: 'bb-table-wrap' },
                 h('table', { className: 'bb-table' },
                   h('thead', null, h('tr', null,
@@ -1397,6 +1710,9 @@ const bundle = {
                   'aria-pressed': focusGrade === key,
                   onClick: () => setFocusGrade(key),
                 }, label)))),
+            focusRows.length > 0 && (sCount > 0 || aCount > 0) && h('div', { className: 'bb-prop-bar', 'aria-label': 'S/A 客户占比分布' },
+              sCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'gold', style: { flex: sCount } }, 'S 级 ' + Math.round((sCount / focusRows.length) * 100) + '%'),
+              aCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'coral', style: { flex: aCount } }, 'A 级 ' + Math.round((aCount / focusRows.length) * 100) + '%')),
             filteredFocus.length > 0
               ? h('ul', { className: 'bb-list' },
                 ...filteredFocus.map(row => {
@@ -1406,7 +1722,7 @@ const bundle = {
                     h('button', {
                       type: 'button',
                       className: 'bb-focus-btn',
-                      onClick: () => row.drilldown && onNavigate?.(row.drilldown),
+                      onClick: () => setDrawerCustomer({ id: row.id, name: row.name, grade: row.grade, drilldown: row.drilldown }),
                     },
                       h('span', { className: 'bb-pill', 'data-grade': row.grade }, row.grade + ' 级'),
                       h('span', { className: 'bb-list-main' },
@@ -1415,7 +1731,12 @@ const bundle = {
                       h('span', { className: 'bb-pill bb-num', 'data-tone': plan.tone }, plan.text),
                       h(Icon, { name: 'chevronRight', size: 14 })));
                 }))
-              : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户'))));
+              : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户'))),
+        drawerCustomer && h(ReadOnlyCustomerDrawer, {
+          target: drawerCustomer,
+          onClose: () => setDrawerCustomer(null),
+          onNavigate,
+        }));
     }
 
     function DepartmentFallbackView({ dept, healthItem, timezone, onNavigate }) {
@@ -1680,6 +2001,24 @@ const bundle = {
       const [healthOpen, setHealthOpen] = useState(false);
       const [viewTick, setViewTick] = useState(0);
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
+      const [theme, setTheme] = useState(() => {
+        try {
+          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_boss_theme_mode') : '';
+          return ['dark', 'light', 'auto'].includes(saved) ? saved : 'dark';
+        } catch {
+          return 'dark';
+        }
+      });
+
+      const cycleTheme = () => {
+        setTheme(cur => {
+          const next = cur === 'dark' ? 'light' : cur === 'light' ? 'auto' : 'dark';
+          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_boss_theme_mode', next); } catch {}
+          return next;
+        });
+      };
+      const themeAttr = theme === 'auto' ? undefined : theme;
+      const themeLabel = theme === 'dark' ? '暗黑' : theme === 'light' ? '亮色' : '自动';
 
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 
@@ -1774,7 +2113,7 @@ const bundle = {
 
       if (accessDenied) {
         const isLogin = accessDenied.status === 401;
-        return h('div', { className: 'bb-root' },
+        return h('div', { className: 'bb-root', 'data-theme': themeAttr },
           h('style', null, boardStyles),
           h('div', { className: 'bb-shell' },
             h('section', { className: 'bb-access-gate', role: 'alert' },
@@ -1801,7 +2140,7 @@ const bundle = {
                 }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
       }
 
-      return h('div', { className: 'bb-root' },
+      return h('div', { className: 'bb-root', 'data-theme': themeAttr },
         h('style', null, boardStyles),
         h('div', { className: 'bb-shell' },
           h('header', { className: 'bb-topbar' },
@@ -1826,6 +2165,13 @@ const bundle = {
                   className: 'bb-btn bb-num',
                   onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
                 }, h(Icon, { name: 'plug', size: 14 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
+                h('button', {
+                  type: 'button',
+                  className: 'bb-btn',
+                  onClick: cycleTheme,
+                  'aria-label': '切换看板主题',
+                  title: '切换暗黑 / 亮色 / 跟随系统',
+                }, h(Icon, { name: theme === 'light' ? 'sun' : 'moon', size: 14 }), themeLabel),
                 h('button', {
                   type: 'button',
                   className: 'bb-btn',

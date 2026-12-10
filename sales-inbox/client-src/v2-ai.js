@@ -114,6 +114,13 @@
       } finally { release(); }
     }
 
+    async function v2FetchBlob(url, { signal, timeoutMs = 30000 } = {}) {
+      const rel = typeof url === 'string' && url.startsWith(v2Base) ? url.slice(v2Base.length) : url;
+      const { response, release } = await v2Fetch(rel, { method: 'GET', headers: {} }, signal, timeoutMs);
+      try { return await response.blob(); }
+      finally { release(); }
+    }
+
     // SSE：首字节前最多等 75 秒（服务端要先读客户、检索知识库），之后 40 秒没有任何数据（含心跳）判为断流。
     async function v2Stream(path, { json, signal, onChunk }) {
       const { response, controller, release } = await v2Fetch(path, {
