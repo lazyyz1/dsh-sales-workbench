@@ -88,10 +88,19 @@
 
 ## 五、B 方 Batch 1 交付顺序
 
-1. 企微工作号查询（只读）+ 自定义标签存储与联想
+1. 企微工作号查询（只读）+ 自定义标签存储与联想 —— **✅ 已上线 `9da348f`（2026-12-10）**，实际字段与示例见 [long-task/b1-wecom-accounts-tags-report.md](long-task/b1-wecom-accounts-tags-report.md)
 2. 快速补记 / 粘贴入跟进
 3. 老板只读穿透（含审计表、白名单验证）
 4. 手机录音上传（含 Caddy）+ 批内截图去重
 5. SABC 重建 + 唯一 `actionBucket`（未首联、今日已跟进、勿扰锁、约期冻结）
 
 每项完成后在本文件追加「已上线」标记和实际字段，A 方以此联调。
+
+
+## 已上线记录
+
+### ✅ 第 1 项（`9da348f`，2026-12-10 14:46）
+- `GET /sales/m-api/wecom-accounts`、`POST /sales/m-api/wecom-accounts/:corpId/:userId`（管理员；改别名 / 托管；`ownerId` 一律 400）
+- `POST /sales/m-api/customers/:id/crm` 支持 `customTags` / `productTags`，须带 `version`，冲突 `409 VERSION_CONFLICT`，只读 `403 READ_ONLY`
+- `GET /sales/m-api/tags/suggestions` → `{ customHot: [{tag,count}], productTags: [] }`
+- 线上：358 个客户分布在 10 个接待企微号；已绑定 6 个号、待认领 22 个
