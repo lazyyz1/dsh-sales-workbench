@@ -430,12 +430,12 @@ test('preflight executes the staging and production port checks in proxy and cor
   const module = new URL('data:text/javascript,' + encodeURIComponent(script));
   const folder = mkdtempSync(join(tmpdir(), 'sales-preflight-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const staging = parseEnv(read('config/staging.env.example'));
+  const staging = { ...parseEnv(read('config/staging.env.example')), DEEPSEEK_API_KEY: 'offline-preflight-fixture' };
   const sample = name => fileURLToPath(new URL('../deploy/linux/config/' + name + '.example', import.meta.url));
   assert.equal(staging.DSH_SALES_CORE_CONFIG, '/etc/dsh-sales/staging.core.json');
   const stagingFile = sample('staging.core.json'), productionFile = sample('core.json');
   assert.equal(JSON.parse(readFileSync(stagingFile)).proxyToken, staging.DSH_SALES_CORE_PROXY_TOKEN);
-  const prod = { DSH_SALES_CORE_URL: 'http://127.0.0.1:3093', DSH_SALES_GATEWAY_UPSTREAM: '127.0.0.1:3443',
+  const prod = { DEEPSEEK_API_KEY: 'offline-preflight-fixture', DSH_SALES_CORE_URL: 'http://127.0.0.1:3093', DSH_SALES_GATEWAY_UPSTREAM: '127.0.0.1:3443',
     DSH_SALES_CORE_PROXY_TOKEN: 'p'.repeat(32), DSH_SALES_REVERSE_PROXY_SECRET: 's'.repeat(32), DSH_SALES_OAUTH_APP_SECRET: 'test-only-secret' };
   function run(mode, env, file) {
     const worker = new Worker(module, { argv: ['-', mode, file, folder], env });

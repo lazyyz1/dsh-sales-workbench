@@ -38,7 +38,9 @@ if [[ "$mode" != proxy ]]; then
 fi
 "$node" --input-type=module - "$mode" "${DSH_SALES_CORE_CONFIG:-}" "${DSH_SALES_LAB_DATA:-}" <<'JS'
 import { readServiceConfig } from './sales-inbox/service-config.mjs';
-import { checkWorkbenchKey } from './sales-inbox/workbench-config.mjs';
+import { checkWorkbenchKey, createWorkbenchConfig } from './sales-inbox/workbench-config.mjs';
+import { profileModel, readApiKey } from './sales-inbox/profile.mjs';
+import { resolveScreenshotVlm } from './sales-inbox/modules/merge/screenshot-vlm.mjs';
 const [mode, configFile, data] = process.argv.slice(2);
 const env = process.env;
 const staging = env.DSH_SALES_ENV === 'staging';
@@ -75,5 +77,12 @@ if (mode === 'proxy') {
     throw new Error('feishuTargets must be an object');
   if (!data) throw new Error('Set DSH_SALES_LAB_DATA');
   checkWorkbenchKey(data, { env: config.env });
+  if (mode === 'core') {
+    resolveScreenshotVlm(config.screenshotVlm, () => {
+      const settings = createWorkbenchConfig(data, { env: config.env, readOnly: true });
+      try { return { apiKey: readApiKey(settings.env, false), model: profileModel(settings.env) }; }
+      finally { settings.clear(); }
+    });
+  }
 }
 JS

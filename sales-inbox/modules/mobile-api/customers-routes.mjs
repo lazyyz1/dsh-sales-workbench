@@ -13,6 +13,8 @@ import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
 import { recordQuickNote } from './quick-note.mjs';
+import { createPortraitRoute } from './portrait.mjs';
+import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { maxRecordingBytes } from '../../recording-media.mjs';
 import { mobileRecordingUploadPath } from './recording-links.mjs';
 
@@ -70,7 +72,7 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   customerAccess = createCustomerAccess({ storage, now }), recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
@@ -82,6 +84,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       productTags: view.tags.filter(tag => tag.kind === 'product').map(tag => tag.value) };
   }
   const registerDeal = createDealRegistration({ storage, command, card, now });
+  const portrait = createPortraitRoute({ storage, dossiers, queueDossier, now });
 
   function listPage(params, identity) {
     identity.actor.assertCurrent();
@@ -160,7 +163,12 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       events.push(...screenshotLinks.events(lead, identity));
       events.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     }
-    return reply(200, { version: row.version, readOnly, canEdit, customer: { ...customer, version: row.version, readOnly, canEdit, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
+    let portraitSummary = '';
+    if (dossiers) {
+      try { portraitSummary = projectPortrait(dossiers.view(lead)).summary; }
+      catch { /* A dossier read failure must not hide the customer card. */ }
+    }
+    return reply(200, { version: row.version, readOnly, canEdit, portraitSummary, customer: { ...customer, version: row.version, readOnly, canEdit, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
       wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: events.slice(0, 20) },
       evidenceCoverage: customer.actionBucket.evidenceCoverage });
   }
@@ -231,9 +239,13 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
-    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
+    if (mutation === '/portrait') {
+      parameters(searchParams, []);
+      return portrait(request, identity, route[1]);
+    }
     if (mutation === '/recording-media' || mutation === '/screenshot-media') {
       const links = mutation === '/recording-media' ? recordingLinks : screenshotLinks;
       if (!links) throw missing();

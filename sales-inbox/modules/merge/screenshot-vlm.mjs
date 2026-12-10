@@ -3,26 +3,37 @@ import { deepseekChatUrl } from '../../profile.mjs';
 
 const configured = value => typeof value === 'string' && Boolean(value.trim());
 
+export function resolveScreenshotVlm(config, modelOptions) {
+  const supplied = value => value != null && (typeof value !== 'string' || Boolean(value.trim()));
+  // 地址和密钥成套切换（防止把工作台密钥发给只填了地址的服务）；只填 model 表示沿用 DeepSeek 但换模型。
+  if (config != null && (typeof config !== 'object' || Array.isArray(config) || supplied(config.apiBaseUrl) || supplied(config.apiKey))) {
+    const { apiBaseUrl, apiKey, model } = config;
+    if (![apiBaseUrl, apiKey, model].every(configured)) {
+      throw new RequestError(503, '截图识别配置不完整：须同时配置 apiBaseUrl、apiKey、model', { code: 'VLM_CONFIG_INVALID' });
+    }
+    const base = URL.parse(apiBaseUrl);
+    if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+      throw new RequestError(503, '截图识别配置不完整：apiBaseUrl 须为不含凭据、查询串和片段的 HTTPS URL', { code: 'VLM_CONFIG_INVALID' });
+    }
+    base.pathname = base.pathname.replace(/\/+$/, '') + '/chat/completions';
+    return { url: base.href, apiKey, model, provider: 'screenshot-vlm' };
+  }
+  const { apiKey, model } = modelOptions();
+  if (!configured(apiKey)) throw new RequestError(503, '截图识别未配置：既没有 screenshotVlm，也没有 DeepSeek 密钥', { code: 'VLM_UNCONFIGURED' });
+  return { url: deepseekChatUrl, apiKey, model: configured(config?.model) ? config.model : model, provider: 'deepseek' };
+}
+
+export function screenshotServiceLabel({ provider, model, apiKey }) {
+  // A misconfigured model name may itself contain credentials, a URL, or a newline.
+  const display = /^[\p{L}\p{N}._:/-]{1,120}$/u.test(model) && !model.includes('://') && !model.includes(apiKey)
+    ? model : '（模型名已隐藏）';
+  return '截图识别服务：' + provider + ' / ' + display;
+}
+
 export function createScreenshotVlm({ screenshotVlm = {}, mobileAi, modelOptions, fetchImpl, ai, sandbox }) {
   function requireVlm() {
     if (mobileAi?.enabled !== true) throw new RequestError(503, '手机端 AI 未启用', { code: 'AI_DISABLED' });
-    const { apiBaseUrl, apiKey, model } = screenshotVlm ?? {};
-    // 端点和密钥成套切换，防止把工作台密钥发送给只填了地址的服务。
-    const supplied = value => value != null && (typeof value !== 'string' || Boolean(value.trim()));
-    if (supplied(apiBaseUrl) || supplied(apiKey)) {
-      if (![apiBaseUrl, apiKey, model].every(configured)) {
-        throw new RequestError(503, '截图模型地址、密钥和模型名须配齐', { code: 'VLM_CONFIG_INVALID' });
-      }
-      const base = URL.parse(apiBaseUrl);
-      if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
-        throw new RequestError(503, '截图模型接口地址无效', { code: 'VLM_CONFIG_INVALID' });
-      }
-      base.pathname = base.pathname.replace(/\/+$/, '') + '/chat/completions';
-      return { url: base.href, apiKey, model, provider: 'screenshot-vlm' };
-    }
-    const defaults = modelOptions();
-    if (!configured(defaults.apiKey)) throw new RequestError(503, '尚未配置截图识别服务', { code: 'VLM_UNCONFIGURED' });
-    return { url: deepseekChatUrl, apiKey: defaults.apiKey, model: configured(model) ? model : defaults.model, provider: 'deepseek' };
+    return resolveScreenshotVlm(screenshotVlm, modelOptions);
   }
 
   async function parse(images, signal) {

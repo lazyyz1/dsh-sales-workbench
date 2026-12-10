@@ -276,8 +276,9 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
     };
   }
 
-  function edit(lead, actor, { version, changes } = {}) {
-    if (actor !== lead.owner?.id) throw new DossierError(403, '请由负责销售修正资料。');
+  function edit(lead, actor, { version, changes } = {}, authorize) {
+    if (authorize) authorize(lead);
+    else if (actor !== lead.owner?.id) throw new DossierError(403, '请由负责销售修正资料。');
     const current = view(lead);
     if (version !== current.version) throw new DossierError(409, '档案有新变化，请刷新后再修改。');
     const entries = Object.entries(changes || {});

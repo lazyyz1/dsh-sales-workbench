@@ -40,7 +40,8 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
     ['mobileSession', 'B', ['POST /sales/m-api/auth/exchange exchange_code', 'POST /sales/m-api/auth/logout mobile_bearer']],
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
     ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
-    ['customerDetail', 'B', ['GET /sales/m-api/customers/:id mobile_bearer', 'GET /sales/m-api/customers/by-external mobile_bearer']],
+    ['customerDetail', 'B', ['GET /sales/m-api/customers/:id mobile_bearer', 'GET /sales/m-api/customers/by-external mobile_bearer',
+      'GET /sales/m-api/customers/:id/portrait mobile_bearer', 'POST /sales/m-api/customers/:id/portrait mobile_bearer']],
     ['crm', 'B', [
       'POST /sales/m-api/customers/:id/crm sales_wecom',
       'POST /sales/m-api/customers/:id/crm/suggestion sales_wecom',

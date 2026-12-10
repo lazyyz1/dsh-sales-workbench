@@ -71,6 +71,14 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], view
     const scope = snapshot(identity);
     const result = scope.access(lead);
     if (result?.canEdit) return;
+    if (mutation === '/portrait') {
+      if (!result) throw missing();
+      // Explicit read-only viewers keep that restriction even when their role has ALL scope.
+      if (!scope.viewer && identity.session.sessionKind === 'sales_wecom' &&
+          (identity.actor.scopeOf?.('customers:write') ?? identity.actor.dataScope) === 'ALL' &&
+          canWriteOwner(identity.actor, lead.owner?.id)) return;
+      throw Object.assign(readOnly(), { customerFlags: readOnlyFlags });
+    }
     if (mutation === '/recordings' || scope.viewer || identity.session.sessionKind !== 'sales_wecom') {
       if (result) throw Object.assign(readOnly(), { customerFlags: readOnlyFlags });
       throw missing();

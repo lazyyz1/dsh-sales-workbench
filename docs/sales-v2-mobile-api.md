@@ -152,7 +152,7 @@
 
 ### 截图模型和文件留存
 
-开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。仅设置 `screenshotVlm.model` 可为截图指定模型。要切换到其他 OpenAI 兼容接口，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为 HTTPS 根地址（如 `https://vision.example/v1`）。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
+开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。设置独立截图模型时，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为 HTTPS 根地址（如 `https://vision.example/v1`）。仅填写模型名会导致 Core 部署预检失败。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
 
 默认和覆盖通道均执行工作台沙箱检查、全局额度检查及熔断。截图沿用截图服务的频控，每次模型调用计入全局额度，员工的手机 AI 每日次数不扣减。
 

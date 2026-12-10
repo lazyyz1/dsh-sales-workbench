@@ -414,7 +414,10 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
     assert.deepEqual(alerts.all(id), []);
     await f.restart();
     assert.deepEqual(statuses(), [{ ...expected, status: 'pending' }]);
+    const info = t.mock.method(console, 'info', () => {});
     await f.core.start();
+    assert.deepEqual(info.mock.calls.map(call => call.arguments[0]).filter(line =>
+      typeof line === 'string' && line.startsWith('截图识别服务：')), ['截图识别服务：screenshot-vlm / fixture-vision']);
     await new Promise(setImmediate);
     assert.deepEqual(statuses(), [{ ...expected, status: 'done' }]);
     assert.deepEqual(alerts.all(id).map(row => row.category), ['illegal_promise']);
@@ -478,10 +481,10 @@ test('截图模型缺失与大小限制在发起模型调用前返回，确认 J
   assert.equal(configured.calls.length, 0);
 });
 
-test('截图复用当前 DeepSeek 模型或单独指定模型，只扣全局额度', async t => {
-  for (const overrideModel of [undefined, 'fixture-screenshot-model']) {
+test('截图配置缺省或全空时复用当前 DeepSeek 模型，只扣全局额度', async t => {
+  for (const screenshotVlm of [undefined, { apiBaseUrl: ' ', apiKey: '', model: '' }]) {
     const f = fixture(t, { mobileAi: { enabled: true, dailyLimit: 0 }, modelQuota: 1,
-      screenshotVlm: overrideModel && { model: overrideModel },
+      screenshotVlm,
       env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'workbench-test-key', SALES_PROFILE_MODEL: 'workbench-test-model' } });
     f.bind();
     const token = await f.token();
@@ -491,7 +494,7 @@ test('截图复用当前 DeepSeek 模型或单独指定模型，只扣全局额�
       assert.equal(String(url), 'https://api.deepseek.com/chat/completions');
       assert.equal(init.headers.authorization, 'Bearer workbench-test-key');
       const { model, messages } = JSON.parse(init.body);
-      assert.equal(model, overrideModel ?? 'workbench-test-model');
+      assert.equal(model, 'workbench-test-model');
       const [instruction, image] = messages[0].content;
       assert.equal(instruction.type, 'text');
       assert.ok(instruction.text.length);
@@ -515,7 +518,7 @@ test('截图复用当前 DeepSeek 模型或单独指定模型，只扣全局额�
 
 test('截图覆盖地址只支持 HTTPS 且地址密钥模型须配齐', async t => {
   for (const override of [{ apiBaseUrl: 'http://vision.example', model: 'm', apiKey: 'k' },
-    { apiBaseUrl: screenshotVlm.apiBaseUrl }, { apiKey: 'k' }, { apiKey: 'k', model: 'm' },
+    { apiBaseUrl: screenshotVlm.apiBaseUrl }, { model: 'm' }, { apiKey: 'k' }, { apiKey: 'k', model: 'm' },
     { apiBaseUrl: screenshotVlm.apiBaseUrl, apiKey: 'k' }]) {
     const f = fixture(t, { screenshotVlm: override, mobileAi: { enabled: true },
       env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'fixture-default' } });

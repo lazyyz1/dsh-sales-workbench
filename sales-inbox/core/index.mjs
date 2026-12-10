@@ -111,6 +111,7 @@ import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardP
 import { MOBILE_BEARER_PATTERN } from '../modules/shared/contracts.mjs';
 import { createMobileSpaHandler } from '../modules/mobile-web/spa-handler.mjs';
 import { createWeComContactApi } from '../wecom-contact-api.mjs';
+import { resolveScreenshotVlm, screenshotServiceLabel } from '../modules/merge/screenshot-vlm.mjs';
 
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
@@ -774,7 +775,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const customerAccess = createCustomerAccess({ storage, now, configuredCorps, viewers: () => sourceEnv.DSH_SALES_READONLY_VIEWERS });
   const recordingLinks = createRecordingLinks({ storage, now, recordings, signingKey: settings.recordingSigningKey });
   const screenshotLinks = createScreenshotLinks({ storage, now, directory: join(folder, 'sales-screenshots'), signingKey: settings.screenshotSigningKey });
-  const mobileCustomers = createMobileCustomersRoutes({ storage, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
+  const mobileCustomers = createMobileCustomersRoutes({ storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
@@ -1105,6 +1106,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     release = config.schedulerLeaseHeld ? null : acquireSchedulerLease(folder);
     try {
       storage.open();
+      try {
+        const service = resolveScreenshotVlm(config.screenshotVlm, modelOptions);
+        (logger.info ?? logger.log)?.call(logger, screenshotServiceLabel(service));
+      } catch (error) {
+        if (!(error instanceof RequestError)) throw error;
+        logger.warn?.(error.message);
+      }
       mobileEvidence.start();
     } catch (error) {
       storage.close();
