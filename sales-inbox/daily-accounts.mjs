@@ -40,18 +40,17 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
     const id = dailyAccountId(p.corp_id,p.user_id);
     accounts.set(id, { ...accounts.get(id), alias: p.display_name });
   }
-  let legacyTenantsLoaded = false;
+  // 旧客户卡没有租户也没有已知负责人时，靠企业→租户清单判断。必须在本次读库期间查完：
+  // 返回的 includes 会在 storage.read 结束、连接关闭之后才被调用。
+  if (tables.has('customers')) {
+    for (const row of db.prepare(`SELECT DISTINCT body->>'$.wecom.corpId' AS corp, body->>'$.tenantKey' AS tenant
+      FROM customers WHERE body->>'$.tenantKey' IS NOT NULL`).all()) remember(row.corp, row.tenant);
+  }
   return { accounts, includes(lead) {
     const account = accounts.get(dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId));
     const ownerTenant = ownerTenants.get(lead.owner?.id);
     const key = lead.tenantKey ?? ownerTenant ?? account?.tenant;
     if (key != null) return key === tenant && (!account?.tenant || account.tenant === tenant);
-    if (!legacyTenantsLoaded) {
-      // Only legacy cards without a tenant or a known owner need the tenant-to-corp inventory.
-      for (const row of db.prepare(`SELECT DISTINCT body->>'$.wecom.corpId' AS corp, body->>'$.tenantKey' AS tenant
-        FROM customers WHERE body->>'$.tenantKey' IS NOT NULL`).all()) remember(row.corp, row.tenant);
-      legacyTenantsLoaded = true;
-    }
     const keys = corpTenants.get(lead.wecom?.corpId);
     return keys ? keys.size === 1 && keys.has(tenant) : knownTenants.size === 1 && knownTenants.has(tenant);
   } };

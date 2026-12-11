@@ -375,3 +375,15 @@ test('synthetic 168-customer workload measures authenticated projection paths', 
     t.diagnostic(name + ' median ' + timings.sort((a, b) => a - b)[1].toFixed(1) + ' ms');
   }
 });
+
+test('日报号名单的 includes 在读库连接关闭后仍可调用（旧客户卡无租户）', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { dailyAccountDirectory } = await import('../sales-inbox/daily-accounts.mjs');
+  const db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE customers (id TEXT, body TEXT); CREATE TABLE people (id TEXT, feishu_tenant TEXT)");
+  db.prepare('INSERT INTO customers VALUES (?, ?)').run('C1', JSON.stringify({ tenantKey: 'T1', wecom: { corpId: 'wwA', memberId: 'u1' } }));
+  const directory = dailyAccountDirectory(db, 'T1', 'wwA');
+  db.close();
+  assert.equal(directory.includes({ id: 'C2', wecom: { corpId: 'wwA', memberId: 'u2' } }), true);
+  assert.equal(directory.includes({ id: 'C3', wecom: { corpId: 'wwB', memberId: 'u3' } }), true);
+});
