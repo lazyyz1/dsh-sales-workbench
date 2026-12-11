@@ -6,7 +6,7 @@
 1. 飞书客户总表 2 分钟增量同步 —— **✅ 已上线 `05551af`（2026-12-10）**（纯后端，无前端字段；`/api/sales/...` 的总表状态多了 `incremental`）
 2. AI 军师 v2 —— **✅ 已上线（2026-12-11）**，见 [long-task/b3-coach-v2-report.md](long-task/b3-coach-v2-report.md)
 3. 朋友圈 v2（4 栏目 + 节拍打卡 + 养号模式） —— **✅ 已上线（2026-12-11）**，见 [long-task/b3-moments-v2-report.md](long-task/b3-moments-v2-report.md)
-4. 飞书一户一档 5 段式（权限探针降级）+ 知识库多槽位预留 —— 待开发
+4. 飞书一户一档 5 段式 + 知识库多槽位 —— **✅ 已上线（2026-12-11）**，见 [long-task/b3-dossier-5part-report.md](long-task/b3-dossier-5part-report.md)
 
 ## ✅ 第 2 项：AI 军师 v2
 - 接口不变：`POST /sales/m-api/sidebar/coach`（SSE：`meta` → `section`/`delta` → `drafts` → `done`，出错 `error`）。
@@ -23,3 +23,9 @@
 - `GET /sales/m-api/moments/today`：`{ slots[4]: {key, at, label, required, done, postedAt?}, warnings[]: {code: TOO_MANY_PROMOS|TOO_CLOSE, message}, ratio: {promo, daily, case, target:'4:4:2', hint?}, nurture: {active, since, until} }`。档位 09:40 视频号①（必发）/ 12:10 日常或案例① / 17:40 干货或转发② / 20:40 脱敏案例②（必发）。
 - `POST /sales/m-api/moments/checkin` `{ column, postedAt? }` 记一条发圈（1 分钟内重复 409 `DUPLICATE_CHECKIN`），返回 today 结构；撤销 `POST /sales/m-api/moments/checkin/:id/undo`。
 - `POST /sales/m-api/moments/nurture` `{ active }`：开启 14 天，到期自动失效，可提前关闭。按人员保存（会话只有人员身份）。
+
+## ✅ 第 4 项：飞书一户一档 5 段式（纯后端，前端无需改动）
+- 版式：① 状态名片（负责人/接待企微号/SABC 与系统标签/阶段/最近上传/下次跟进约定）+ ② 6 字段画像原话表 → ④ 沟通与电话纪要（按日期分组）→ ③ AI 诊断与下一步约定 → 相关链接 → ⑤ 人工与主管批注区（永不改动）。沿用老文档 5 个分区锚点，老档标题文字不改，新档用新标题。
+- 自动建档门槛：非目标不建；S/A/B、已成交、或目标客户且有已确认截图/录音/补记 才自动建；手动建档不受限。
+- 权限：核对结果与上次相同时不再新增审计；同一档 30 分钟内最多重核一次；飞书无写权限的档 30 分钟退避，不影响其他档。
+- 知识库：`feishuTargets.knowledge.slots: [{ key, title, token }]`（最多 8 个，key ∈ company/pricing/cases/faq/scripts/custom1..3），不配置时行为不变。

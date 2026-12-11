@@ -4,7 +4,9 @@ import { contextHash } from './customer-ai-context.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { validBusinessDate } from './business-clock.mjs';
 import { outreachPlanMatches, purchasePlanApplies } from './purchase-grading.mjs';
-import { redactConversationText } from './sales-grading.mjs';
+import { crmCardView } from './modules/crm-v2/view.mjs';
+import { projectPortrait } from './modules/crm-v2/portrait.mjs';
+import { redactFollowupText } from './sales-grading.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { readBody, reply } from './core/http.mjs';
 import { followupRecommendation } from './followup-recommendation.mjs';
@@ -17,7 +19,7 @@ const batchMessages = 24;
 const leaseMs = 180000;
 const guard = (ok, status, message) => { if (!ok) throw new RequestError(status, message); };
 const iso = at => Number.isFinite(Date.parse(at)) ? new Date(at).toISOString() : null;
-const clean = (value, max = 220) => redactConversationText(value).slice(0, max);
+const clean = (value, max = 220) => redactFollowupText(value, Math.min(max, 500));
 const currentName = (owner) => ({ id: owner?.id || '', name: clean(owner?.name, 100) || '待分派' });
 const simpleState = item => item.restriction?.status || 'open';
 const versionKey = (id, version) => id + '|' + version;
@@ -47,7 +49,7 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   const legacy = rating?.legacy || (lead.grade === 'D' ? { grade: 'D', reason: lead.cReason || '' } : null);
   const scope = rating?.items || [];
   const stop = Boolean(rating?.globalStop || legacy?.grade === 'D' || /(?:不要|别|请勿)(?:再|主动)?联系/.test(lead.contactRestriction || ''));
-  const canProactiveOutreach = rating?.canProactiveOutreach ?? !stop;
+  const canProactiveOutreach = !lead.crmV2?.contactRestricted && (rating?.canProactiveOutreach ?? !stop);
   const canFollow = canProactiveOutreach;
   const contact = { stopped: stop && !canProactiveOutreach, canFollow,
     canProactiveOutreach, canReply: true, canRecordInternalWork: true,
@@ -298,7 +300,11 @@ export function followupWorth({ messages, recordings, analysis, grade }) {
   return { ok: false, reason: '意向较低' };
 }
 
-export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
+export function qualifiesForAutoDossier({ nonTarget, grade, won, target, confirmedEvidence }) {
+  return !nonTarget && (won === true || ['S', 'A', 'B'].includes(grade) || (target === true && confirmedEvidence === true));
+}
+
+export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, lastScreenshotAt = () => null, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
   listLeads = () => [], deferred = () => false, analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
@@ -401,7 +407,21 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const dossier = dossierFor(lead, messages);
     const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions, dateFor);
     // 档案里的等级和客户总表、日报用同一个聊天评级
-    if (gradeFor) picture.customerGrade = gradeOf(lead) || '待评估';
+    const facts = dossierFacts(lead);
+    if (gradeFor) picture.customerGrade = facts.grade || '待评估';
+    const fields = projectPortrait(dossier || {}).fields;
+    picture.portrait = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, {
+      label: field.label, value: clean(field.value, 400), quote: clean(field.quote), at: field.at,
+      state: field.state, manual: field.manual,
+    }]));
+    picture.wecomAccount = clean(lead.wecom?.memberId, 100);
+    picture.systemTags = facts.card?.systemTags || [];
+    picture.lastUploadedAt = facts.lastUploadedAt;
+    if (facts.card) {
+      picture.customerGrade = facts.card.grade.grade === 'pending' ? '待评估' : facts.card.grade.grade;
+      picture.crmStage = ({ new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间',
+        won: '已成交', sleeping: '休眠', lost: '已流失' })[facts.card.stage];
+    }
     const chronology = readTimeline(lead, messages, dateFor, readRecordings);
     const sources = new Map(chronology.units.flatMap(unit => unit.sources.map(source => [source.ref, source])));
     const chosen = Object.values(row.selectedUnits || {}).flatMap(unit => {
@@ -414,7 +434,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       row.notes[unit.id] && !row.notes[unit.id].selected) : chronology.units;
     const timeline = { ...chronology, units: [...legacy, ...chosen] };
     const organizeUnits = row.selectionMode ? [...chosen, ...calls] : chronology.units;
-    const inputVersion = contextHash([rule, lead.id, lead.name, picture, timeline.events,
+    const inputVersion = contextHash([rule, lead.id, lead.name, picture, facts.eligible, timeline.events,
       timeline.units.map(unit => [unit.id, unit.version]), row.corrections]);
     const included = note => {
       const allowed = eligibleSuggestion(picture, note.purchaseIds);
@@ -428,7 +448,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const pending = organizeUnits.filter(unit => row.notes[unit.id]?.sourceVersion !== unit.version);
     const progress = [...notes.flatMap(note => note.correction ? [{ at: note.at, text: note.correction.text }] :
       [...note.results, ...note.customer, ...note.sales].map(item => ({ ...item, text: item.from + ' · ' + item.text })))].find(item => item.text) || null;
-    return { inputVersion, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, publicationNotes, progress,
+    return { inputVersion, autoEligible: facts.eligible, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, publicationNotes, progress,
       recommendation: followupRecommendation({ lead, messages, picture, dateFor, now: now() }),
       identityPending: Boolean(dossier?.unresolvedIdentity), name: clean(lead.name, 100) };
   }
@@ -461,7 +481,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         return next;
       }
       if (!reviewGroup && !refresh && row.inputVersion === input.inputVersion && !input.pending.length && prior?.state === 'saved') return prior;
-      if (!input.timeline.units.length && !Object.keys(row.notes).length) return null;
+      if (!input.timeline.units.length && !Object.keys(row.notes).length && !input.autoEligible && !manual && !publish?.isBound?.(id)) return null;
       const refetch = refresh && !row.selectionMode && !input.pending.length && input.organizeUnits.length > 0;
       const parts = (reviewParts || (refetch ? input.organizeUnits.slice(-maxParts) : input.pending.slice(0, maxParts))).map(unit => unit.id);
       const idempotency = contextHash([id, input.inputVersion, parts, ...(refetch || reviewGroup ? [randomUUID()] : [])]);
@@ -635,7 +655,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         const at = stamp();
         if (!versions.get(versionKey(lead.id, version))) versions.set(versionKey(lead.id, version), { ...content, version, at });
         if (!outbox.get(operationId)) outbox.set(operationId, { id: operationId, customerId: lead.id, owner: task.owner, version,
-          inputVersion: task.inputVersion, targetId: target?.id || null, phase: 'queued', createdAt: at });
+          manual: Boolean(task.manual), inputVersion: task.inputVersion, targetId: target?.id || null, phase: 'queued', createdAt: at });
         const saved = { ...task, digest, state: 'saved', savedVersion: version, operationId, trace: traceFor(task, trace) };
         tasks.set(task.id, saved);
         files.set(lead.id, { ...row, notes, ...(minutes && { minutes }), inputVersion: next.inputVersion, latestTask: task.id, version, operationId });
@@ -685,14 +705,32 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     manualWork = withBrowserWrite(undefined, () => tick({ id })).catch(() => {});
   }
   function gradeOf(lead) {
-    if (gradeFor) { try { return gradeFor(lead) || ''; } catch { return ''; } }
+    if (gradeFor) {
+      try {
+        const grade = gradeFor(lead);
+        return typeof grade === 'string' ? { grade } : grade || {};
+      } catch { return {}; }
+    }
     let rating = null;
     try { rating = ratingFor(lead); } catch { rating = null; }
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
-    return (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
-      (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '';
+    return { grade: (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
+      (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '' };
   }
-  // 一户一档只给有价值的客户自动建：见 followupWorth；不够格的过几分钟再看，AI 分析更新后会自动补建
+  function dossierFacts(lead) {
+    const screenshot = lastScreenshotAt(lead);
+    const card = crmCardView(lead, null, { now: now() });
+    // rowsFor returns committed audio uploads. Transcription can still be queued.
+    const recordings = (readRecordings?.(lead) || []).filter(row => !row.revokedAt);
+    const uploads = [screenshot, ...recordings.map(row => Date.parse(row.uploadedAt))].filter(Number.isFinite);
+    const note = (lead.events || []).some(event => event.type === 'follow' && !event.revokedAt &&
+      event.actor !== '企微归档' && (event.text?.trim() || event.quickTags?.length));
+    const grade = card?.grade || gradeOf(lead);
+    const eligible = qualifiesForAutoDossier({ nonTarget: grade.nonTarget ?? lead.nonTarget,
+      grade: grade.grade, won: card ? card.terminalType === 'won' || card.stage === 'won' : lead.stage === '已成交',
+      target: ['chain_owner', 'single_owner'].includes(lead.crmV2?.identity ?? grade.identity), confirmedEvidence: screenshot != null || recordings.length > 0 || note });
+    return { card, eligible, grade: grade.grade, lastUploadedAt: uploads.length ? new Date(Math.max(...uploads)).toISOString() : null };
+  }
   async function enrollReplied(stopped) {
     let enrolled = 0;
     const leads = [...listLeads()].filter(lead => lead?.id && lead.owner?.id && !files.get(lead.id)?.enrolled && !deferred(lead))
@@ -701,11 +739,13 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       await yieldToLoop();
       if (stopped() || paused || enrolled >= autoEnrollLimit) return;
       if (files.get(lead.id)?.enrolled) continue;
-      let messages;
-      try { messages = readMessages(lead); } catch { continue; }
-      let analysis = null;
-      try { analysis = analysisFor(lead); } catch { analysis = null; }
-      if (!followupWorth({ messages, recordings: readRecordings?.(lead), analysis, grade: gradeOf(lead) }).ok) continue;
+      if (!dossierFacts(lead).eligible && !publish?.isBound?.(lead.id)) {
+        // Local-only organizers can still process legacy chats without a Feishu publication target.
+        if (lead.crmV2 || lead.nonTarget || publish) continue;
+        let messages, analysis;
+        try { messages = readMessages(lead); analysis = analysisFor(lead); } catch { continue; }
+        if (!followupWorth({ messages, recordings: readRecordings?.(lead), analysis, grade: gradeOf(lead).grade }).ok) continue;
+      }
       try { if (requestTask(lead.id, lead.owner.id)) enrolled++; }
       catch (error) { if (!(error instanceof RequestError)) throw error; }
     }
@@ -851,6 +891,9 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         manualQueue.add(task.id);
         drainManualQueue();
       }
+      if (task.state === 'saved' && task.operationId && autoPublish() && outbox.get(task.operationId)?.phase === 'ineligible') {
+        await publish?.run(task.operationId, { retry: true, manual: true });
+      }
       const view = currentView();
       return reply(202, { ...view, organizeResult: task.state === 'saved' ? 'up-to-date' : view.task?.state });
     }
@@ -871,7 +914,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           files.set(lead.id, { ...row, operationId });
         });
       }
-      await publish.run(operationId, { retry: true });
+      await publish.run(operationId, { retry: true, manual: true });
       return reply(200, currentView());
     }
     if (['keep-feishu', 'overwrite-ai'].includes(body.action)) {
@@ -906,7 +949,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const lead = getLead(id);
     if (!lead) return null;
     const input = current(lead);
-    return { inputVersion: input.inputVersion, identityPending: input.identityPending, owner: lead.owner?.id || null };
+    return { inputVersion: input.inputVersion, autoEligible: input.autoEligible, identityPending: input.identityPending, owner: lead.owner?.id || null };
   }, source: { files, versions, tasks, outbox } };
 }
 
@@ -917,7 +960,7 @@ function coverage(input) {
 }
 
 function safeReceipt(row) {
-  return { id: row.id, version: row.version, phase: row.phase, issue: row.issue || null, url: row.url || null,
+  return { id: row.id, version: row.version, phase: row.phase, ...(row.phase === 'permission-denied' && { status: row.phase, retryAt: row.due }), issue: row.issue || null, url: row.url || null,
     document: row.document ? { verifiedAt: row.document.verifiedAt, version: row.document.version,
       overview: row.document.overview, pages: row.document.pages, rich: Boolean(row.document.rich) } : null,
     table: row.table ? { verifiedAt: row.table.verifiedAt, version: row.table.version } : null,

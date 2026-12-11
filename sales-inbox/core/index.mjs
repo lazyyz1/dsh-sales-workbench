@@ -686,13 +686,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   };
   const r4 = createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, storage, logger, profile, quality,
     connectionStatus: () => connections.status(), connect: ensureSyncDaemon, teamLogin });
-  followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings, dossiers, gradeSuggestions,
+  followup = createFollowupServices({ lastScreenshotAt: mobileEvidence.lastScreenshotAt, storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
     harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel, model: () => profileModel(env),
       generate: input => generateFollowupNotes(input, modelOptions()) }) : undefined), canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
-    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead).grade,
+    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead),
     analysisFor: lead => unifiedAnalysis()?.latest(lead) || null });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createFollowupFeishuTransport } from '../sales-inbox/followup-feishu.mjs';
+import { createFollowupPublisher, createFollowupFeishuTransport } from '../sales-inbox/followup-feishu.mjs';
 import { syncFollowupBitable } from '../sales-inbox/followup-bitable.mjs';
 import { splitFollowupField } from '../sales-inbox/followup-docx-ledger.mjs';
 import { createFeishuApi } from '../sales-inbox/feishu-api.mjs';
@@ -245,9 +245,23 @@ test('M4a reconciles ACL before the next publish, records inherited exposure and
   assert.ok(env.api.calls.some(call => call.op === 'probe' && call.person === owner.id && call.resource.type === 'docx'));
   const blocked = await saveFixture(env);
   assert.equal(blocked.saved.publish.document, null);
+  const audit = env.storage.doc('customer-followup-acl-audit');
+  const count = audit.entries().length;
+  const auditBinding = env.storage.doc('customer-followup-bindings');
+  const [key, legacy] = auditBinding.entries()[0];
+  delete legacy.lastAclAuditHash;
+  auditBinding.set(key, legacy);
+  env.advance(30 * 60000);
+  await env.publisher.tickAcl();
+  assert.equal(audit.entries().length, count, '忽略核验时间，沿用升级前最后一条审计');
+  assert.notEqual(auditBinding.get(key).acl.at, legacy.acl.at);
   env.api.permissions.delete(env.target.rootNode);
   env.api.probes.set(binding.nodeToken + '|' + owner.id, 'denied');
   env.advance(61000);
+  const calls = env.api.calls.length;
+  await env.publisher.tick();
+  assert.equal(env.api.calls.length, calls);
+  env.advance(30 * 60000 - 61000);
   await env.publisher.tick();
   assert.equal(env.view().acl.status, 'verified');
   assert.equal(env.view().sync.synced, true);
@@ -285,4 +299,66 @@ test('M4a Bitable preflights paginated fields, preserves unrelated columns and v
   assert.equal(row.fields.人工备注, '人工保留');
   wrongReadback = true;
   await assert.rejects(syncFollowupBitable({ ...options, previous: receipt, progress: '更新摘要' }), /未能读回/);
+});
+
+test('编辑权限拒绝跨版本退避，其他客户可继续发布，恢复后清除跳过计数', async t => {
+  const env = fixture(t);
+  const { saved } = await saveFixture(env);
+  const { files, versions, outbox } = env.service.source;
+  const seed = outbox.get(saved.publish.id);
+  const content = versions.get(customer + '|' + seed.version);
+  const target = { ...env.target, bitableEnabled: false };
+  let clock = Date.parse(baseAt);
+  const input = { owner: owner.id, inputVersion: seed.inputVersion, autoEligible: true };
+  const publisher = createFollowupPublisher({ storage: env.storage, source: env.service.source, transport: () => env.api,
+    readTarget: () => target, checkInput: () => input, now: () => clock });
+  const attempts = [];
+  let deny = true;
+  const deniedId = bindingFor(env).documentId;
+  env.api.probeWrite = async id => {
+    attempts.push(id);
+    if (id === deniedId && deny) throw Object.assign(new Error('mock permission'), { code: 1770032 });
+  };
+  function enqueue(customerId, id) {
+    files.set(customerId, { operationId: id });
+    versions.set(customerId + '|' + seed.version, { ...content, name: customerId, customerId });
+    outbox.set(id, { ...seed, id, customerId, lease: null, document: null, table: null, phase: 'queued' });
+  }
+  enqueue(customer, 'denied-v1');
+  enqueue('other', 'other-v1');
+  await publisher.tick();
+  assert.equal(outbox.get('denied-v1').phase, 'permission-denied');
+  assert.equal(publisher.permissionDeniedCount(), 1);
+  await publisher.tick();
+  assert.equal(outbox.get('other-v1').phase, 'synced');
+  enqueue(customer, 'denied-v2');
+  clock += 30 * 60000 - 1;
+  await publisher.run('denied-v2', { retry: true });
+  assert.equal(attempts.filter(id => id === deniedId).length, 1);
+  deny = false;
+  clock++;
+  await publisher.run('denied-v2');
+  assert.equal(outbox.get('denied-v2').phase, 'synced');
+  assert.equal(publisher.permissionDeniedCount(), 0);
+  assert.equal(attempts.filter(id => id === deniedId).length, 2);
+
+  const probe = createFollowupFeishuTransport({ authorized: async path => {
+    assert.match(path, /members\/auth\?type=docx&action=edit$/);
+    return { data: { auth_result: false } };
+  } });
+  await assert.rejects(probe.probeWrite('fake-doc'), { status: 403 });
+  const broken = createFollowupFeishuTransport({ authorized: async () => { throw Object.assign(new Error('scope missing'), { code: 99991672 }); } });
+  await broken.probeWrite('fake-doc');
+});
+
+test('自动发布在创建前再次检查门槛，手动重试和已有绑定继续同步', async t => {
+  const env = fixture(t, { gradeFor: () => 'C' });
+  const result = await saveFixture(env);
+  assert.equal(result.saved.publish.phase, 'ineligible');
+  assert.equal(env.api.documents.size, 0);
+  await env.service.handle(request('retry-sync'), owner.id);
+  assert.equal(env.view().sync.synced, true);
+  env.setLead({ name: '已有绑定的 C 级客户' });
+  assert.equal((await saveFixture(env)).saved.publish.synced, true);
+  assert.equal(env.api.documents.size, 1);
 });

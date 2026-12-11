@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { buildRichMemoUnitBlocks, buildRichOverviewBlocks, buildRichTodoAndLinksBlocks, richSectionHeadings } from './followup-minutes-renderer.mjs';
+import { redactFollowupText } from './sales-grading.mjs';
+import { dateInTimezone } from './business-clock.mjs';
 import { renderFollowupGraphics } from './followup-graphics.mjs';
 
 export const sections = ['AI 概览', '跟进纪要', '人工备注'];
@@ -14,7 +16,7 @@ const order = (doc, id) => doc.blocks.filter(block => block.parent === id);
 
 export function splitFollowupField(value) {
   const parts = [];
-  for (const line of String(value).split(/\r\n|\r|\n/)) {
+  for (const line of redactFollowupText(value, Infinity).split(/\r\n|\r|\n/)) {
     let part = '';
     for (const char of line) {
       if (part.length + char.length > 1200) {
@@ -330,7 +332,7 @@ export function createDocxLedger({ storage, safeCapacity = 3500, now = Date.now 
   };
 }
 
-export function createRichMinutesLedger({ storage, now = Date.now, generateGraphics = renderFollowupGraphics }) {
+export function createRichMinutesLedger({ storage, now = Date.now, dateFor = dateInTimezone, generateGraphics = renderFollowupGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
   const receipts = storage.doc('customer-followup-memo-receipts');
   const backups = storage.doc('customer-followup-overview-backups');
@@ -360,23 +362,31 @@ export function createRichMinutesLedger({ storage, now = Date.now, generateGraph
 
     let doc = await read();
 
-    // 1. Initialize the 5 Heading-1 anchors (总结 / 跟进纪要 / 待办 / 相关链接 / 人工备注)
+    // Existing documents keep their original heading IDs and text.
     if (!ledger.anchors) {
-      const headings = [...richSectionHeadings, ...(doc.blocks.length ? ['旧版档案（历史归档）'] : [])];
+      const headings = richSectionHeadings;
       const nodes = headings.map((text, idx) => ({
         block_id: 'sec_' + idx, block_type: 3, heading1: { elements: [{ text_run: { content: text, text_element_style: {} } }], style: {} },
       }));
-      active();
-      const res = await api.appendRich(binding.documentId, doc.revision, randomUUID(), {
-        childrenId: nodes.map(n => n.block_id), descendants: nodes, index: 0,
-      });
-      const idMap = new Map((res?.block_id_relations || []).map(rel => [rel.temporary_block_id, rel.block_id]));
-      const ids = richSectionHeadings.map((_, idx) => idMap.get('sec_' + idx)).filter(Boolean);
-      doc = await read();
-      const resolved = ids.length === richSectionHeadings.length ? ids :
-        rootBlocks(doc).slice(0, richSectionHeadings.length).map(block => block.id);
-      requireDoc(resolved.length === richSectionHeadings.length, '飞书智能纪要分区初始化失败');
-      ledger.anchors = resolved;
+      const matchingHeadings = remote => {
+        const first = rootBlocks(remote).slice(0, headings.length);
+        return first.length === headings.length && first.every((block, i) => block.type === 3 && block.text === headings[i])
+          ? first.map(block => block.id) : null;
+      };
+      if (!ledger.layoutRequest) {
+        ledger.layoutRequest = { revision: doc.revision, token: randomUUID() };
+        save();
+      }
+      if (doc.revision === ledger.layoutRequest.revision) {
+        active();
+        await api.appendRich(binding.documentId, doc.revision, ledger.layoutRequest.token, {
+          childrenId: nodes.map(node => node.block_id), descendants: nodes, index: 0,
+        });
+        doc = await read();
+      }
+      ledger.anchors = matchingHeadings(doc);
+      requireDoc(ledger.anchors, '飞书智能纪要分区初始化结果待核对');
+      delete ledger.layoutRequest;
       save();
     }
 
@@ -388,7 +398,8 @@ export function createRichMinutesLedger({ storage, now = Date.now, generateGraph
         feishu: current.map(({ id, text, type, style }) => ({
           blockId: id, text, type, changed: byId.get(id)?.style !== style || byId.get(id)?.text !== text,
         })),
-        ai: [content.minutes?.tldr || content.progress?.text || ('客户全景档案：' + content.name)],
+        ai: buildRichOverviewBlocks(content).descendants.filter(node => node.text)
+          .map(node => node.text.elements.map(el => el.text_run.content).join('')),
         removed: (ledger.overview || []).filter(block => !current.some(item => item.id === block.id)).map(proof),
       };
     };
@@ -461,7 +472,7 @@ export function createRichMinutesLedger({ storage, now = Date.now, generateGraph
       return payload.childrenId.map(temp => relations.get(temp)).filter(Boolean);
     }
 
-    // 2. Update 「总结」 section (with 1+3+2 Summary Card PNG + Native Table + Grid 2-Col Journey Flowchart PNG)
+    // The first machine-owned range contains the status card, portrait and optional graphics.
     const graphics = target.enableGraphics !== false ? await generateGraphics(content) : { specs: null, summaryPng: null, journeyPng: null };
     const overviewPayload = buildRichOverviewBlocks(content, {
       includeSummaryImage: Boolean(graphics.summaryPng?.buffer),
@@ -476,6 +487,9 @@ export function createRichMinutesLedger({ storage, now = Date.now, generateGraph
       } else if (ledger.overviewHash !== nextOverviewHash || ledger.overwrite) {
         try {
           await clearRange(0, 1);
+          ledger.overview = rangeProofs(doc, 0, 1);
+          ledger.overviewHash = null;
+          save();
           await insertRichAt(1, overviewPayload, { summary: graphics.summaryPng, journey: graphics.journeyPng });
           ledger.overview = rangeProofs(doc, 0, 1);
           ledger.overviewHash = nextOverviewHash;
@@ -494,24 +508,70 @@ export function createRichMinutesLedger({ storage, now = Date.now, generateGraph
       }
     }
 
-    // 3. Append new or revised 「跟进纪要」 units chronologically before 「待办」
-    for (const unit of units(ledger.units || {})) {
-      const previous = Object.hasOwn(ledger.units || {}, unit.id) ? ledger.units[unit.id] : null;
-      if (previous?.version === unit.version) continue;
-      const revision = (previous?.revision || 0) + 1;
-      const payload = buildRichMemoUnitBlocks({
-        ...unit,
-        richTitle: (unit.richTitle || unit.label) + (revision > 1 ? ' · 第 ' + revision + ' 版' : ''),
-      });
-      const addedIds = await insertRichAt(2, payload);
+    // A date heading and its first unit share one Feishu request and one local receipt.
+    const days = ledger.days ||= {};
+    async function finishRichMemo(step) {
+      const { payload, day, newDay, unitId, version, revision, label, at } = step;
+      const range = () => {
+        const { blocks, indexes } = sectionIndexes(doc);
+        const before = blocks.findIndex(block => block.id === step.before);
+        const after = blocks.findIndex(block => block.id === step.after);
+        requireDoc(before >= indexes[1] && before < after && after <= indexes[2], '飞书纪要写入位置已变化，请核对');
+        return { index: after, added: blocks.slice(before + 1, after) };
+      };
+      let { index, added } = range();
+      if (!added.length) {
+        active();
+        await api.appendRich(binding.documentId, doc.revision, step.token, { ...payload, index });
+        doc = await read();
+        ({ added } = range());
+      }
+      const nodes = new Map(payload.descendants.map(node => [node.block_id, node]));
+      requireDoc(added.length === payload.childrenId.length && added.every((block, i) => {
+        const node = nodes.get(payload.childrenId[i]);
+        const content = Object.values(node).find(value => Array.isArray(value?.elements));
+        const text = content?.elements.map(el => el.text_run.content).join('') || '';
+        return block.type === node.block_type && block.text === text;
+      }), '飞书纪要写入结果待核对');
+      const ids = added.map(block => block.id);
       storage.transaction(() => {
-        receipts.set(binding.documentId + '|' + contextHash([unit.id, revision]), {
-          id: unit.id, version: unit.version, revision, label: unit.label,
-          anchor: addedIds[0] || null, blocks: addedIds, complete: true, verifiedAt: date(),
+        if (newDay) days[day] = ids.shift();
+        const entry = { version, revision, label, day, at, anchor: ids[0] };
+        ledger.units[unitId] = entry;
+        receipts.set(binding.documentId + '|' + contextHash([unitId, revision]), {
+          ...entry, id: unitId, blocks: ids, complete: true, verifiedAt: date(),
         });
-        ledger.units[unit.id] = { version: unit.version, revision, label: unit.label, anchor: addedIds[0] || null };
+        delete ledger.pendingRichMemo;
         save();
       });
+    }
+    if (ledger.pendingRichMemo) await finishRichMemo(ledger.pendingRichMemo);
+    for (const unit of units(ledger.units)) {
+      const previous = ledger.units[unit.id];
+      if (previous?.version === unit.version) continue;
+      const revision = (previous?.revision || 0) + 1;
+      const day = (unit.at && dateFor(unit.at)) || previous?.day || dateFor(op.createdAt || now());
+      const { blocks, indexes } = sectionIndexes(doc);
+      const later = Object.keys(days).filter(key => key > day).sort()[0];
+      let end = later ? blocks.findIndex(block => block.id === days[later]) : indexes[2];
+      const start = days[day] ? blocks.findIndex(block => block.id === days[day]) : indexes[1];
+      requireDoc(start >= indexes[1] && end <= indexes[2] && end > start, '飞书纪要日期分组已移动或删除');
+      const at = unit.at || previous?.at || null;
+      if (at && days[day]) {
+        const laterAnchors = new Set(Object.values(ledger.units).filter(entry => entry.day === day &&
+          Date.parse(entry.at) > Date.parse(at)).map(entry => entry.anchor));
+        const next = blocks.findIndex((block, i) => i > start && i < end && laterAnchors.has(block.id));
+        if (next >= 0) end = next;
+      }
+      const newDay = !days[day];
+      const payload = buildRichMemoUnitBlocks({ ...unit,
+        richTitle: (unit.richTitle || unit.label) + (revision > 1 ? ' · 第 ' + revision + ' 版' : ''),
+      }, newDay && day);
+      ledger.pendingRichMemo = { unitId: unit.id, version: unit.version, revision, label: unit.label, at, day, newDay,
+        payload: { childrenId: payload.childrenId, descendants: payload.descendants },
+        before: blocks[end - 1].id, after: blocks[end].id, token: randomUUID() };
+      save();
+      await finishRichMemo(ledger.pendingRichMemo);
     }
 
     // 4. Refresh 「待办」 and 「相关链接」 sections (leaving 「人工备注」 untouched)

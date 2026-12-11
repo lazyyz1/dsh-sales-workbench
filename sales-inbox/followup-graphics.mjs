@@ -1,4 +1,5 @@
 import { customerGradeText } from './chat-grading.mjs';
+import { redactFollowupText } from './sales-grading.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { renderJourneyFlowSvg, renderSummaryCardSvg } from './followup-graphics-
 const exec = promisify(execFile);
 const scriptPath = fileURLToPath(new URL('./followup-graphics-win.ps1', import.meta.url));
 const short = (value, max = 52) => {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const text = redactFollowupText(value, Infinity).replace(/\s+/g, ' ').trim();
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 };
 const list = (items, fallback, max = 4, maxLen = 46) => {
@@ -73,7 +74,7 @@ export function buildFollowupGraphicSpecs(snapshot) {
     fields.decision?.value ? '决策链：' + fields.decision.value : '',
     picture.contact?.stopped ? '联系限制：客户要求停止主动联系' : picture.contact?.description ? '联系偏好：' + picture.contact.description : '',
   ];
-  const strategyItems = card?.strategy?.length ? card.strategy : [
+  const strategyItems = picture.contact?.canFollow === false ? ['勿扰，仅保留已确认约定与内部安排'] : card?.strategy?.length ? card.strategy : [
     advice ? advice.label + '：' + advice.action : '',
     ...(picture.actions || []).filter(item => item.state === 'pending').slice(0, 2).map(item =>
       (item.type === 'appointment' ? '已确认预约：' : '跟进计划：') + item.text + (item.at ? ' (' + String(item.at).slice(0, 10) + ')' : '')),
@@ -117,7 +118,7 @@ export function buildFollowupGraphicSpecs(snapshot) {
       };
     });
 
-  if (advice && rawSteps.length < 7) {
+  if (picture.contact?.canFollow !== false && advice && rawSteps.length < 7) {
     rawSteps.push({
       label: short('下一步：' + advice.label, 18),
       at: advice.time?.date || '待安排',

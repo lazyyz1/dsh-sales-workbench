@@ -1,10 +1,11 @@
 import { contextHash } from './customer-ai-context.mjs';
 import { defaultBusinessProfile, retiredProducts } from './business-profile.mjs';
 
-export const replyKnowledgeFor = (env = process.env) => [
+export const replyKnowledgeFor = (env = process.env, slots = []) => [
   { title: '产品卖点与产品介绍', token: env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
   { title: '销售原则', token: env.DSH_SALES_FEISHU_PRINCIPLES_NODE || '' },
   { title: '行业速查', token: env.DSH_SALES_FEISHU_INDUSTRY_NODE || '' },
+  ...(slots || []),
 ];
 
 export const replyKnowledgeSources = replyKnowledgeFor();
@@ -33,7 +34,7 @@ export function paragraphs(source, doc, wiki) {
   function append(id, text, firstCell) {
     if (!id && firstCell === undefined) return;
     result.push({
-      title: source.title, section: sections.filter(Boolean).join(' / ') || '正文',
+      ...(source.key && { slotKey: source.key }), title: source.title, section: sections.filter(Boolean).join(' / ') || '正文',
       url: wiki + source.token + (id ? '#' + id : ''), excerpt: text.slice(0, firstCell !== undefined ? 700 : 520),
       revision: doc.revision_id, version, readAt: doc.readAt, products: source.products,
       ...(firstCell !== undefined && { firstCell }),
@@ -64,7 +65,7 @@ export function paragraphs(source, doc, wiki) {
 }
 
 function matchIndustry(blocks, sources) {
-  const rows = blocks.filter(block => block.title === '行业速查' && block.firstCell).map(block => ({
+  const rows = blocks.filter(block => !block.slotKey && block.title === '行业速查' && block.firstCell).map(block => ({
     block, aliases: normalize(block.firstCell).split(/[:、]/).map(alias => alias.trim())
       .filter(alias => alias.length >= 2 && !genericTerms.has(alias)),
   }));
@@ -110,7 +111,7 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
     const text = heading + ' ' + normalize(block.excerpt);
     const matches = [...terms].filter(term => text.includes(term));
     const relevance = matches.reduce((sum, term) => sum + (heading.includes(term) ? 2 : 1) + (term.length >= 4 ? 2 : 0), 0);
-    if (block.title === '销售原则') {
+    if (!block.slotKey && block.title === '销售原则') {
       if (askingEnrollmentResult && (/招.{0,6}多少学生/.test(heading) || /不能承诺招生|保证招生/.test(block.excerpt))) return 24 + relevance;
       if (policyTerms.some(term => text.includes(term))) return relevance + (policyTerms.some(term => heading.includes(term)) ? 12 : 6);
       return !askingPrice && (matches.length >= 2 || matches.some(term => term.length >= 4)) ? relevance : 0;
@@ -129,7 +130,7 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
     return (named ? 7 : 0) + (namedSection ? 3 : 0) + (priceSection ? 5 : 0) +
       (askingPrice && productRow && /元/.test(block.excerpt) ? 10 : 0) + relevance;
   };
-  const primary = blocks.filter(item => item.title !== '行业速查').map(item => ({ item, score: score(item) }))
+  const primary = blocks.filter(item => item.slotKey || item.title !== '行业速查').map(item => ({ item, score: score(item) }))
     .filter(item => item.score > 0).sort((a, b) => b.score - a.score).map(row => row.item);
   const industry = matchIndustry(blocks, [anchor?.direction === 'incoming' ? focus : '',
     ...earlier.filter(row => row.direction === 'incoming').map(row => row.text),
@@ -152,10 +153,10 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const targetScope = strict ? targets.knowledge() : null;
     const wiki = (strict ? targetScope?.url : current.knowledge.wikiUrl) || 'https://open.feishu.cn/wiki/';
     const byDocument = new Map();
-    function add(title, token, productIds) {
+    function add(title, token, productIds, slotKey) {
       if (!token) return;
-      const key = title + ':' + token;
-      if (!byDocument.has(key)) byDocument.set(key, { title, token, products: [] });
+      const key = JSON.stringify([slotKey, title, token]);
+      if (!byDocument.has(key)) byDocument.set(key, { title, token, key: slotKey, products: [] });
       byDocument.get(key).products.push(...productIds);
     }
     if (strict) {
@@ -169,6 +170,7 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
       }
     }
     add('行业速查', strict ? targetScope?.industry : legacySources[2].token, []);
+    for (const slot of targetScope?.slots || []) add(slot.title, slot.token, [], slot.key);
     const configured = [...byDocument.values()];
     const ttl = current.knowledge.ttlSeconds * 1000;
     const docs = await Promise.allSettled(configured.map(async source => {
@@ -196,7 +198,7 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const candidates = matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier, limit);
     latestVersion = contextHash([current.products, configured.map((source, index) => [source.title, docs[index].status,
       docs[index].value?.map(item => [item.url, item.version])])]);
-    return { readCount: read.length, failedCount: docs.length - read.length, candidates, principles: blocks.filter(item => item.title === '销售原则').slice(0, 12),
+    return { readCount: read.length, failedCount: docs.length - read.length, candidates, principles: blocks.filter(item => !item.slotKey && item.title === '销售原则').slice(0, 12),
       version: latestVersion, status: !configured.length ? 'unconfigured' : !read.length ? 'failed'
         : candidates.length ? 'matched' : 'no-match' };
   };

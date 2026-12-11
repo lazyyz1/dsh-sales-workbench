@@ -5,6 +5,8 @@ const refreshEarlyMs = 5 * 60_000;
 const frequencyCodes = new Set([99991400, 1254290]);
 const expiredCodes = new Set([99991663, 99991665, 99991677]);
 const permissionCodes = new Set([99991672, 99991676, 99991679, 1254302, 1254304, 131006, 1770032, 91403]);
+export const isFeishuPermissionDenied = failure => failure?.status === 403 || failure?.forbidden === true ||
+  permissionCodes.has(Number(failure?.code));
 const revisionCodes = new Set([1770021]);
 const connectionErrors = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED']);

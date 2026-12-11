@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { defaultBusinessProfile, retiredProducts } from '../sales-inbox/business-profile.mjs';
 import { createFeishuTargets } from '../sales-inbox/core/feishu-targets.mjs';
-import { createFeishuReplyKnowledge, paragraphs } from '../sales-inbox/feishu-reply-knowledge.mjs';
+import { createFeishuReplyKnowledge, paragraphs, sidebarKnowledge } from '../sales-inbox/feishu-reply-knowledge.mjs';
 import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
 
 const fixture = name => readFileSync(new URL('./fixtures/' + name, import.meta.url), 'utf8');
@@ -112,4 +112,28 @@ test('加密业务配置迁移预演、首次保存与重复执行，保留自�
   assert.equal(again.changed, false);
   assert.deepEqual(again.before, again.after);
   assert.deepEqual(config.get('business_profile'), after);
+});
+
+test('可选知识槽位校验、去重、跨租户隔离和单篇读取失败', async () => {
+  assert.equal(Object.hasOwn(target().knowledge(), 'slots'), false);
+  const keys = ['company', 'pricing', 'cases', 'faq', 'scripts', 'custom1', 'custom2', 'custom3'];
+  const slots = keys.map(key => ({ key, title: '文档 ' + key, token: 'test-' + key }));
+  const config = { ...tokens, slots: [
+    { key: 'faq', token: 'bad/url', title: '无效' }, { key: 'unknown', token: 'extra', title: '未允许' },
+    ...slots, { key: 'company', token: 'duplicate', title: '重复' }] };
+  assert.deepEqual(target(config).knowledge().slots, slots);
+  assert.equal(target(config, 'other').knowledge(), null);
+  const urls = [];
+  const fetch = createFeishuReplyKnowledge(async args => {
+    const url = args[args.indexOf('--doc') + 1];
+    urls.push(url);
+    if (url.endsWith('test-pricing')) throw new Error('替身拒绝读取');
+    return { document: { content: url.endsWith('test-faq')
+      ? '<p id="answer">开班流程登记需要核对负责人、校区以及每期的教室安排。</p>'
+      : docs[url.slice(wiki.length)] || '<p id="other">这一页记录公司内部的联系时间以及办公地点。</p>' } };
+  }, {}, undefined, Date.now, target(config));
+  const result = await sidebarKnowledge(fetch, { messages: [incoming('开班流程登记怎么操作')] });
+  assert.equal(result.knowledgeStatus, 'partial');
+  assert.ok(result.knowledge.some(row => row.url === wiki + 'test-faq#answer'));
+  assert.deepEqual(urls.sort(), [...Object.keys(docs), ...slots.map(slot => slot.token)].map(token => wiki + token).sort());
 });

@@ -7,6 +7,8 @@ import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createFeishuApi } from '../sales-inbox/feishu-api.mjs';
 import { createFollowupBitable, syncFollowupBitable } from '../sales-inbox/followup-bitable.mjs';
 import { createFollowupFeishuTransport, createFollowupPublisher, parseWikiNodeToken, validateFollowupTarget, verifyWikiNodeInScope } from '../sales-inbox/followup-feishu.mjs';
+import { createRichMinutesLedger } from '../sales-inbox/followup-docx-ledger.mjs';
+import { buildRichTodoAndLinksBlocks } from '../sales-inbox/followup-minutes-renderer.mjs';
 import { createCustomerFollowup } from '../sales-inbox/customer-followup.mjs';
 import { createFollowupServices } from '../sales-inbox/core/followup.mjs';
 import { renderFollowupGraphics } from '../sales-inbox/followup-graphics.mjs';
@@ -432,4 +434,69 @@ test('Sales self-service wiki location enforces scope ancestor chain, prevents d
   }), owner.id)).json();
   assert.equal(movedA.migration.moved, 1);
   assert.equal(api.nodes.get(boundDoc.node_token).parent_node_token, movedA.current.nodeToken);
+});
+
+test('五个新标题、旧锚点刷新、迟到纪要按公司日期归组，批注始终保留', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-days-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const storage = initializeWorkbench(dir);
+  const api = richFakeFeishu();
+  const node = await api.create('space-100', 'folder-a', '测试');
+  const key = 'fixture|target', id = node.obj_token;
+  const bindings = storage.doc('customer-followup-bindings');
+  bindings.set(key, { documentId: id });
+  const publish = createRichMinutesLedger({ storage });
+  const content = { owner, notes: [], picture: { wecomAccount: '接待乙', stage: '方案报价', purchases: [],
+    customerGrade: 'B', systemTags: ['待复核'], contact: { canFollow: false },
+    fields: { region: { state: 'value', value: '杭州', manual: true },
+      scale: { state: 'value', value: '两所校区', items: [{ at: baseAt, excerpt: '两所校区，手机13800001111，卡号6222 0000 0000 1234' }] } },
+    actions: [] }, recommendation: { label: '联络', action: '主动推销测试' }, minutes: {
+      tldr: '已经核对校区', todos: [{ kind: 'ai_suggestion', text: '主动推销测试' }, { kind: 'confirmed', text: '客户已约明日交付' }] } };
+  let units = [];
+  const run = () => publish({ key, binding: bindings.get(key), api, target: { enableGraphics: false },
+    op: { version: 'demo' }, content, units: () => units, active() {} });
+  const doc = api.documents.get(id);
+  const roots = () => doc.blocks.filter(block => block.parent === id);
+  await run();
+  const anchors = [...bindings.get(key).ledger.anchors];
+  assert.deepEqual(roots().filter(block => block.type === 3).map(block => block.text),
+    ['状态名片与画像', '沟通与电话纪要', 'AI 诊断与下一步约定', '相关链接', '人工与主管批注区']);
+  const table = doc.blocks.find(block => block.type === 31);
+  const byId = new Map(doc.blocks.map(block => [block.id, block]));
+  const cells = table.raw.children.map(id => byId.get(byId.get(id).raw.children[0]).text);
+  assert.deepEqual(cells.slice(0, 10), ['字段', '当前值', '客户原话', '时间', '来源', '所在城市', '杭州', '待确认', '待确认', '人工']);
+  assert.equal(cells.length, 35);
+  assert.match(cells[17], /两所校区.*号码已隐藏.*卡号已隐藏/);
+  assert.equal(cells[19], 'AI');
+  const text = doc.blocks.map(block => block.text).join(' ');
+  for (const label of ['接待乙', '待复核', '勿扰', '已约明日交付', '已经核对校区']) assert.ok(text.includes(label));
+  assert.doesNotMatch(text, /主动推销测试|13800001111|6222/);
+  const normal = buildRichTodoAndLinksBlocks({ ...content, picture: { ...content.picture, contact: { canFollow: true } } });
+  assert.match(JSON.stringify(normal.todoPayload), /AI建议·未执行/);
+
+  const human = structuredClone(roots().at(-1));
+  const revision = doc.revision;
+  await run();
+  assert.equal(doc.revision, revision, '相同输入没有正文写入');
+  const old = ['总结', '跟进纪要', '待办', '相关链接', '人工备注'];
+  anchors.forEach((anchor, i) => { byId.get(anchor).text = old[i]; });
+  const unit = (id, at) => ({ id, at, version: id, label: id, quotes: [] });
+  units.push(unit('第一通', '2026-12-09T16:01:00Z'), unit('次日来电', '2026-12-10T16:05:00Z'));
+  content.picture.wecomAccount = '接待丙';
+  await run();
+  units.push(unit('补记', '2026-12-10T06:00:00Z'));
+  const append = api.appendRich;
+  api.appendRich = async (...args) => {
+    await append(...args);
+    throw new Error('模拟成功插入后回包中断');
+  };
+  await assert.rejects(run(), /回包中断/);
+  api.appendRich = append;
+  await run();
+  await run();
+  assert.deepEqual(roots().filter(block => [4, 5].includes(block.type)).map(block => block.text),
+    ['2026-12-10', '第一通', '补记', '2026-12-11', '次日来电']);
+  assert.deepEqual(roots().filter(block => block.type === 3).map(block => [block.id, block.text]), anchors.map((id, i) => [id, old[i]]));
+  assert.deepEqual(roots().at(-1), human);
+  assert.ok(doc.blocks.some(block => block.text.includes('接待丙')));
 });

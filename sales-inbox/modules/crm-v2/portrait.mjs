@@ -21,12 +21,12 @@ function category(value) {
 export function projectPortrait(view) {
   const fields = {};
   for (const [key, [label, source]] of Object.entries(mapping)) {
-    let field = view.fields[source];
-    if (key === 'needDirection' && field.state === 'unknown') {
-      field = view.fields.needs;
+    let field = view.fields?.[source];
+    if (key === 'needDirection' && (!field || field.state === 'unknown')) {
+      field = view.fields?.needs;
     }
-    const { value, state, manual, candidates } = field;
-    const latest = manual ? null : field.items.reduce((last, item) =>
+    const { value = '', state = 'unknown', manual = false, candidates = [] } = field || {};
+    const latest = manual ? null : (field?.items || []).reduce((last, item) =>
       !last || Date.parse(item.at) >= Date.parse(last.at) ? item : last, null);
     fields[key] = { label, value, state, manual, quote: latest?.excerpt ?? null, at: latest?.at ?? null, candidates };
     if (key === 'needDirection') fields[key].category = category(value);

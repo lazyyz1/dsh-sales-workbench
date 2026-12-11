@@ -8,7 +8,7 @@ import { readBody, reply } from './http.mjs';
 import { actorId, can, canReadOwner, canWriteOwner } from './authorization.mjs';
 import { meterHarnessPublication } from '../followup-harness.mjs';
 
-export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
+export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, lastScreenshotAt, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, workbenchOrigin, dateFor = businessDate,
   env = settings.env, targets, listLeads, analysisFor, gradeFor, deferred }) {
@@ -87,7 +87,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   } };
   let publisher;
   const followup = createCustomerFollowup({
-    storage, getLead, readMessages, readRecordings, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating, listLeads, analysisFor, gradeFor, deferred,
+    storage, getLead, readMessages, readRecordings, lastScreenshotAt, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating, listLeads, analysisFor, gradeFor, deferred,
     credentialEpoch: accounts.credentialEpoch, ownerLocationFor,
     appointmentsFor(lead, messages) {
       const saved = appointmentReviews.load();
@@ -107,11 +107,11 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     publicationBlock: ownerId => !canWrite() ? '只读验收，档案留在工作台' : !readTarget() ? '飞书档案位置待配置' :
       !transport() ? '飞书发布应用待配置' : !ownerLocationFor(ownerId)?.nodeToken ?
         (readTarget().allowSalesSelfSelect ? '请先在「我的飞书档案位置」选择你在知识库中的个人目录' : '未配置当前负责销售的客户跟进目录') : '',
-    publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick(),
+    publish: { isBound: id => publisher.isBound(id), run: (...args) => publisher.run(...args), tick: () => publisher.tick(),
       aclStatus: (...args) => publisher.aclStatus(...args), needsMigration: id => publisher.needsMigration(id) }, now, dateFor,
   });
   publisher = createFollowupPublisher({
-    storage, source: followup.source, readTarget, transport, ownerLocationFor,
+    storage, source: followup.source, dateFor, readTarget, transport, ownerLocationFor,
     workbenchUrlFor: id => {
       const base = typeof workbenchOrigin === 'function' ? workbenchOrigin() : '';
       return base ? base.replace(/\/$/, '') + '/sales/team?customer=' + encodeURIComponent(id) : '';
@@ -250,7 +250,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
         original: { configured: Boolean(original().base && original().table),
           table: original().table || null, keyField: original().keyField },
         people, locations,
-        targetReady: Boolean(target), transportReady: Boolean(transport()), writePermitted: canWrite(),
+        permissionDeniedCount: publisher.permissionDeniedCount(), targetReady: Boolean(target), transportReady: Boolean(transport()), writePermitted: canWrite(),
         runtime: harness?.status() || proxyRunner.status(),
       });
     }

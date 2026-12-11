@@ -1,4 +1,5 @@
 import { customerGradeText } from './chat-grading.mjs';
+import { FeishuApiError, isFeishuPermissionDenied } from './feishu-api.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -260,6 +261,12 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
   }
   return {
     readRevision,
+    async probeWrite(id) {
+      // 探针只在飞书明确答复「无编辑权限」时拦截；探针本身失败（应用没开该接口权限、网络抖动）不拦，交给真实写入判断。
+      let result;
+      try { result = await data('/drive/v1/permissions/' + enc(id) + '/members/auth?type=docx&action=edit'); } catch { return; }
+      if (result?.auth_result === false) throw new FeishuApiError(403, '飞书档案缺少编辑权限');
+    },
     ...createFollowupBitable((path, { method, query, payload } = {}) =>
       data(path + (query ? '?' + new URLSearchParams(query) : ''), method, payload)),
     ...api.followupPermissions?.(accessTokenFor),
@@ -328,12 +335,16 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
   ownerLocationFor = () => null, workbenchUrlFor = () => '', canWrite = () => true,
-  now = Date.now, safeCapacity, autoPublish = () => true, generateGraphics }) {
+  now = Date.now, safeCapacity, dateFor, autoPublish = () => true, generateGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
   const creates = storage.doc('customer-followup-create-claims');
   const publishClassicDoc = createDocxLedger({ storage, safeCapacity, now });
-  const publishRichDoc = createRichMinutesLedger({ storage, now, ...(generateGraphics && { generateGraphics }) });
+  const publishRichDoc = createRichMinutesLedger({ storage, now, dateFor, ...(generateGraphics && { generateGraphics }) });
   const aclAudit = storage.doc('customer-followup-acl-audit');
+  const denied = storage.doc('customer-followup-write-denials');
+  const cooldown = 30 * 60000;
+  const aclCooling = (binding, owner) => binding.acl?.status === 'acl-review-needed' && binding.acl.owner === owner &&
+    Date.parse(binding.acl.at) + cooldown > now();
   const running = new Set();
   const { outbox, versions, files } = source;
   const date = () => new Date(now()).toISOString();
@@ -373,6 +384,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       targetNow?.id === target.id && (!expectedParent || parentNow === expectedParent) &&
       op.lease.until > now(), 409, '客户、负责人或配置已变化，旧发布待核对');
     if (op.lease.until - now() < 60000) hold(op, { lease: { ...op.lease, until: now() + leaseLength } });
+    return current;
   }
   function saveBinding(key, op, target, node, parent) {
     guard(node?.obj_type === 'docx' && atom(node.obj_token) && atom(node.node_token) &&
@@ -402,7 +414,25 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       String(verified.space_id) === target.space, 409, '原文档已移动、删除或权限待核对，保留原绑定');
     return verified;
   }
+  function recordAcl(key, next) {
+    const signature = ({ status, owner, former, moved, granted, issues }) =>
+      contextHash({ status, owner, former, moved, granted, issues });
+    storage.transaction(() => {
+      const hash = signature(next.acl);
+      let previous = bindings.get(key)?.lastAclAuditHash;
+      if (!previous) {
+        // Old bindings have no fingerprint. Read only the newest audit for this binding.
+        const row = storage.read(db => db.prepare(`SELECT body FROM documents
+          WHERE namespace = ? AND key >= ? AND key < ? ORDER BY rowid DESC LIMIT 1`)
+          .get('customer-followup-acl-audit', key + '|', key + '}'));
+        if (row) previous = signature(JSON.parse(row.body));
+      }
+      if (hash !== previous) aclAudit.set(key + '|' + randomUUID(), next.acl);
+      bindings.set(key, { ...next, lastAclAuditHash: hash });
+    });
+  }
   async function reconcile(key, binding, owner, parent, target, api, checked, force = false) {
+    if (aclCooling(binding, owner)) return binding;
     const verified = await verifyBinding(binding, target, api);
     if (!force && binding.owner === owner && binding.acl?.status !== 'acl-review-needed') {
       guard(verified.parent_node_token === parent || verified.parent_node_token === binding.parent, 409, '原文档位置有变化，请核对目录权限，保留原绑定');
@@ -412,17 +442,20 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const previous = binding.acl?.owner === owner ? binding.acl : null;
     const knownFormer = [...new Set([...(previous?.former || []), binding.owner, ...formerOwnersFor(key.split('|')[0])])]
       .filter(id => id && id !== owner);
-    const pending = { status: 'acl-review-needed', owner, former: knownFormer,
+    const pending = { status: 'acl-review-needed', owner, at: date(), former: knownFormer,
       fromDirectory: previous?.fromDirectory || binding.parent, issues: ['客户转接后正在核对原档案权限'] };
-    bindings.set(key, { ...binding, acl: pending });
+    const cooling = storage.transaction(() => {
+      const latest = bindings.get(key);
+      if (aclCooling(latest, owner)) return latest;
+      bindings.set(key, { ...latest, acl: pending });
+      return null;
+    });
+    if (cooling) return cooling;
     const acl = await reconcileFollowupAcl({ api, binding: { ...binding, acl: pending }, target, owner, parent, verified,
       membersFor, active: checked, now, formerOwners: knownFormer });
     checked();
     const next = { ...bindings.get(key), acl, ...(acl.moved && { owner, parent }) };
-    storage.transaction(() => {
-      bindings.set(key, next);
-      aclAudit.set(key + '|' + randomUUID(), acl);
-    });
+    recordAcl(key, next);
     return next;
   }
   async function locate(op, snapshot, target, api, key, parent) {
@@ -442,7 +475,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       let node;
       try { node = await api.create(target.space, parent, docTitle); }
       catch (failure) {
-        if (failure.definitelyNotSent) storage.transaction(() => {
+        if (failure.definitelyNotSent || isFeishuPermissionDenied(failure)) storage.transaction(() => {
           creates.delete(key);
           hold(op, { createRequested: false });
         });
@@ -474,7 +507,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       hold(op, { table: { version: op.version, verifiedAt: date(), recordId: row.id }, tableSkipped: false, phase: 'synced', issue: null, tableIssue: null });
     });
   }
-  async function run(id, { retry = false, decision } = {}) {
+  async function run(id, { retry = false, manual = false, decision } = {}) {
     if (storage.readOnly) return;
     const customerId = outbox.get(id)?.customerId;
     if (!customerId || running.has(customerId)) {
@@ -487,6 +520,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       return;
     }
     running.add(customerId);
+    let documentKey;
     try {
       const target = readTarget();
       if (!target || !canWrite()) {
@@ -505,12 +539,27 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       guard(api, 409, '未配置飞书发布应用');
       const content = versions.get(op.customerId + '|' + op.version);
       guard(content?.version === op.version, 409, '找不到本次已保存的档案版本');
-      active(op, target);
+      const current = active(op, target);
       const key = boundKey(op.customerId, target);
       const existing = bindings.get(key);
+      if (manual && !op.manual) hold(op, { manual: true });
+      documentKey = key;
+      const denial = denied.get(key);
+      if (denial?.due > now()) {
+        hold(op, { phase: 'permission-denied', issue: '飞书档案缺少编辑权限', due: denial.due });
+        return;
+      }
+      const oldTask = !existing && op.manual == null && source.tasks?.get(files.get(customerId)?.latestTask);
+      const manualCreation = op.manual ?? (oldTask && oldTask.operationId === op.id ? oldTask.manual : !target.auto);
+      if (!existing && !manualCreation && !current.autoEligible) {
+        hold(op, { phase: 'ineligible', issue: '未达到自动建档条件' });
+        return;
+      }
       let binding;
       let resolvedParent;
-      if (op.document && existing?.owner === op.owner && existing.acl?.status !== 'acl-review-needed') {
+      if (existing && aclCooling(existing, op.owner)) {
+        binding = existing;
+      } else if (op.document && existing?.owner === op.owner && existing.acl?.status !== 'acl-review-needed') {
         binding = existing;
       } else {
         resolvedParent = await parentFor(op, target, api);
@@ -528,6 +577,8 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
         const rowUrl = target.bitableEnabled ? target.origin + '/base/' + target.base + '?table=' + target.table +
           (binding.row?.id ? '&record=' + binding.row.id : '') : '';
         const workbenchUrl = workbenchUrlFor(op.customerId) || '';
+        await api.probeWrite?.(binding.documentId);
+        checked();
         const result = useRich
           ? await publishRichDoc({
             key, binding, api, target, op, content, units: previous => memoUnits(content, previous),
@@ -555,8 +606,18 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
           rich: Boolean(result.rich), overview: result.frozen ? 'kept-feishu' : 'synced' },
         url: binding.url, conflict: null, phase: 'partial', issue: null });
       }
+      if (denial) denied.delete(key);
+      documentKey = null;
       await writeTable(op, api, target, key, binding, content);
     } catch (failure) {
+      if (documentKey && isFeishuPermissionDenied(failure) && !(decision && failure instanceof RequestError)) {
+        const due = now() + cooldown;
+        storage.transaction(() => {
+          denied.set(documentKey, { status: 'permission-denied', due });
+          hold(op, { phase: 'permission-denied', issue: '飞书档案缺少编辑权限', due });
+        });
+        return;
+      }
       if (decision && failure.status === 409 && op.conflict) throw failure;
       const known = Boolean(op.targetId && bindings.get(boundKey(op.customerId, { id: op.targetId })));
       const canRetry = failure.status === 429 || failure.status === 502 && (known || !op.createRequested) ||
@@ -627,6 +688,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     if (binding.acl?.owner !== owner && binding.owner !== owner) {
       return { status: 'acl-review-needed', issues: ['客户已转接，飞书档案权限待核对'] };
     }
+    if (denied.get(key)) return { status: 'permission-denied', issues: ['飞书档案缺少编辑权限'] };
     return binding.acl ? { status: binding.acl.status, issues: binding.acl.issues, at: binding.acl.at } : null;
   }
   function needsMigration(customer) {
@@ -642,7 +704,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       if (targetId !== target.id || running.has(customer)) continue;
       const owner = ownerFor(customer);
       if (!owner || binding.owner === owner && binding.acl?.status !== 'acl-review-needed' ||
-          binding.acl?.owner === owner && Date.parse(binding.acl.at || 0) + 60000 > now()) continue;
+          aclCooling(binding, owner)) continue;
       running.add(customer);
       const checked = () => guard(canWrite() && readTarget()?.id === target.id &&
         resolveParentToken(owner, readTarget()) === resolveParentToken(owner, target) && ownerFor(customer) === owner &&
@@ -663,10 +725,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
           checked();
           const acl = { ...bindings.get(key)?.acl, status: 'acl-review-needed', owner, at: date(),
             issues: ['原档案或新负责人目录无法核验'] };
-          storage.transaction(() => {
-            bindings.set(key, { ...bindings.get(key), acl });
-            aclAudit.set(key + '|' + randomUUID(), acl);
-          });
+          recordAcl(key, { ...bindings.get(key), acl });
         } catch { /* A newer handoff will be reconciled on the next pass. */ }
       } finally {
         running.delete(customer);
@@ -674,12 +733,20 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       break;
     }
   }
-  return { run, bind, aclStatus, needsMigration, tickAcl, migrateOwnerDocuments, syncLinkBackfill, async tick() {
+  function permissionDeniedCount() {
+    const target = readTarget();
+    return target ? denied.entries().filter(([key]) => key.endsWith('|' + target.id)).length : 0;
+  }
+  function isBound(customer) {
+    const target = readTarget();
+    return Boolean(target && bindings.get(boundKey(customer, target)));
+  }
+  return { run, bind, aclStatus, isBound, permissionDeniedCount, needsMigration, tickAcl, migrateOwnerDocuments, syncLinkBackfill, async tick() {
     const target = readTarget();
     if (!target || !canWrite() || storage.readOnly) return;
     await tickAcl();
     if (!autoPublish()) return;
-    const found = outbox.entries().find(([, row]) => ['queued', 'waiting-target', 'retry', 'partial', 'creating', 'writing-document'].includes(row.phase) &&
+    const found = outbox.entries().find(([, row]) => ['queued', 'waiting-target', 'retry', 'permission-denied', 'partial', 'creating', 'writing-document'].includes(row.phase) &&
       (!row.lease || row.lease.until <= now()) && (!row.due || row.due <= now()));
     if (found) await run(found[0]);
   } };

@@ -29,7 +29,7 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     const wiki = (!explicit && business?.knowledge.wikiUrl) || env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
     const tokens = !explicit && business
       ? [...business.products.flatMap(row => [row.knowledgeNode, row.principlesNode]), env.DSH_SALES_FEISHU_INDUSTRY_NODE]
-      : replyKnowledgeFor(env).map(source => source.token);
+      : replyKnowledgeFor(env, explicit ? targets.knowledge()?.slots : undefined).map(source => source.token);
     const docs = [...new Set(tokens.filter(Boolean))];
     const tableTargets = [explicit && targets.aiTable(), wecomTarget || { base: feishuConfig.base, table: wecomReportTable },
       masterTarget || { base: masterBase, table: masterTable }, dailyTarget]

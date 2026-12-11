@@ -54,7 +54,13 @@ export function createFeishuTargets({ readConfig, tenantKey, legacy = true, lega
   function knowledge() {
     const row = scoped('knowledge');
     if (!row) return null;
-    return { tenantKey: tenantKey(), url: httpsUrl(row.url), space: token(row.space) ? row.space : undefined,
+    const slots = new Map();
+    for (const slot of Array.isArray(row.slots) ? row.slots : []) {
+      if (typeof slot?.key !== 'string' || !/^(company|pricing|cases|faq|scripts|custom[1-3])$/.test(slot?.key) || slots.has(slot.key) ||
+          !token(slot.token) || typeof slot.title !== 'string' || !slot.title.trim()) continue;
+      slots.set(slot.key, { key: slot.key, title: slot.title.trim(), token: slot.token });
+    }
+    return { ...(slots.size && { slots: [...slots.values()] }), tenantKey: tenantKey(), url: httpsUrl(row.url), space: token(row.space) ? row.space : undefined,
       product: token(row.product) ? row.product : undefined,
       industry: token(row.industry) ? row.industry : undefined,
       principles: token(row.principles) ? row.principles : undefined };

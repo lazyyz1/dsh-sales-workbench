@@ -41,6 +41,12 @@ export const gradeInstructions = [
 ].join('\n');
 
 const limit = (text, max) => typeof text === 'string' ? text.trim().slice(0, max) : '';
+// Mask complete numbers before truncating an excerpt for a published document.
+export const redactFollowupText = (value, max = 500) => {
+  const text = String(value ?? '').replace(/(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)/g, '[卡号已隐藏]');
+  return redactConversationText(text, text.length).slice(0, max);
+};
+
 export const redactConversationText = (text, maxLength = 500) => limit(text, maxLength)
   .replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[邮箱已隐藏]')
   .replace(/(?<![a-z0-9])(?:(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|(?:\(0\d{2,3}\)|0\d{2,3}[- ])\d{7,8}|0\d{9,11}|\d{7,8})(?![a-z0-9])/gi,

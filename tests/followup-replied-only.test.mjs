@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
-import { createCustomerFollowup, customerReplied, followupWorth } from '../sales-inbox/customer-followup.mjs';
+import { createCustomerFollowup, customerReplied, followupWorth, qualifiesForAutoDossier } from '../sales-inbox/customer-followup.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 import { msg, owner, baseAt } from './fixtures/followup-data.mjs';
 
@@ -109,4 +109,31 @@ test('自动重扫已建档客户每分钟最多一次，并在客户之间让�
   await followup.tick();
   assert.ok(yields >= 2, '每户之间都让出主线程');
   assert.ok(lookups >= 2);
+});
+
+test('CRM 自动建档只接受目标且有证据、S/A/B 或成交；非目标优先排除', async t => {
+  for (const grade of ['S', 'A', 'B']) assert.equal(qualifiesForAutoDossier({ grade }), true);
+  assert.equal(qualifiesForAutoDossier({ nonTarget: true, grade: 'A', won: true }), false);
+  assert.equal(qualifiesForAutoDossier({ won: true }), true);
+  assert.equal(qualifiesForAutoDossier({ grade: 'C', target: true }), false);
+  assert.equal(qualifiesForAutoDossier({ target: true, grade: 'C', confirmedEvidence: true }), true);
+  assert.equal(qualifiesForAutoDossier({ grade: 'C', confirmedEvidence: true }), false);
+  const rows = ['high', 'won', 'target-note', 'target-shot', 'target-call', 'empty', 'non-target', 'revoked'].map(id =>
+    ({ ...lead(id, baseAt), crmV2: { identity: 'single_owner', stage: 'contacting', sabcGrade: 'C' } }));
+  rows[0].crmV2.sabcGrade = 'B';
+  rows[1].crmV2.terminalType = 'won';
+  rows[2].events.push({ type: 'follow', channel: '速记', text: '已核规模', at: baseAt });
+  rows[6].crmV2.nonTarget = true;
+  rows[6].crmV2.sabcGrade = 'S';
+  rows[7].events.push({ type: 'follow', text: '旧补记', revokedAt: baseAt });
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-gate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const service = createCustomerFollowup({ storage: initializeWorkbench(dir), listLeads: () => rows,
+    getLead: id => rows.find(row => row.id === id), readMessages: () => [], dossierFor: () => ({ fields: {} }),
+    lastScreenshotAt: lead => lead.id === 'target-shot' ? Date.parse(baseAt) : null,
+    readRecordings: lead => lead.id === 'target-call' ? [{ state: 'queued', uploadedAt: baseAt }] : [],
+    readTarget: () => ({ auto: true }), dateFor: businessDate });
+  await service.tick();
+  assert.deepEqual(service.source.files.entries().map(([key]) => key).sort(), ['high', 'target-call', 'target-note', 'target-shot', 'won']);
+  assert.ok(service.requestTask('non-target', owner.id, false, undefined, { manual: true }));
 });
