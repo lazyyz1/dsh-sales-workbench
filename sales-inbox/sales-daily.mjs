@@ -1,3 +1,4 @@
+import { dailyAccountPreview } from './daily-accounts.mjs';
 import { dailyMetrics, dailyPreview, dailyWindow, dealRegistrationTime } from './daily-metrics.mjs';
 import { latestDealState } from './modules/crm-v2/sync.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
@@ -181,12 +182,12 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
   };
 }
 
-export function createSalesDaily({ loadLeads, updateLead, transaction = work => work(), peopleFor: listPeople, dailyPeople = listPeople, gradeSuggestions, communicationReviews, readRecordings,
+export function createSalesDaily({ loadLeads, updateLead, transaction = work => work(), peopleFor: listPeople, dailyPeople = () => ({ accounts: new Map() }), gradeSuggestions, communicationReviews, readRecordings,
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
   uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, ai, funnelLedger, deals,
-  readProfile, dateFor = value => dateInTimezone(value, readProfile?.().timezone), uploadTargetVersion, notifyDaily, dailyAllowed = () => true, gradeOf, gradeView,
+  readProfile, dateFor = value => dateInTimezone(value, readProfile?.().timezone), uploadTargetVersion, notifyDaily, gradeOf, gradeView,
   paused = () => false, readInputs, readScreenshots = () => [], sourceTimes = () => [], runState = new Map(),
   changes }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
@@ -419,11 +420,26 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const window = dailyWindow(date, readProfile?.());
     const preview = dailyPreview({ date, today, window, people, leads, recordings: input.recordings || readRecordings,
       screenshots: readScreenshots(window.start, window.end), ...readInputs?.(window.start, window.end), deals: input.deals ?? deals?.all() });
+    return reportWithStatus(preview);
+  }
+
+  function accountReport(date, today, visible, directory = dailyPeople()) {
+    const profile = readProfile?.();
+    const window = dailyWindow(date, profile);
+    const rosterStart = dailyWindow(shiftBusinessDate(date, -29), profile).start;
+    const preview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible,
+      leads: loadLeads().filter(includeLead), deals: deals?.all(), recordings: readRecordings,
+      screenshots: readScreenshots(window.start, window.end), ...readInputs?.(window.start, window.end, rosterStart) });
+    return reportWithStatus(preview);
+  }
+
+  function reportWithStatus(preview) {
+    const { date } = preview;
     const snapshots = preview.rows.map(metrics => ({ metrics, activity: { id: metrics.id, name: metrics.name,
       ...(metrics.status && { status: metrics.status }), newCustomers: metrics.wechatAdded, phoneCalls: metrics.phoneCalls,
       recordingsImported: metrics.phoneCalls, followed: 0, due: 0, overdue: 0 } }));
     const activity = snapshots.map(({ metrics, activity: row }, i) => {
-      const sync = dailyUpload?.status?.(people[i], date, snapshots[i]) ||
+      const sync = dailyUpload?.status?.(metrics, date, snapshots[i]) ||
         { receipt: dailyUpload?.receipt?.(row.id, date) ?? null };
       const hasBusiness = dailyMetrics.some(({ id }) => metrics[id] > 0);
       const dailyStatus = sync.receipt?.mode === 'withdrawn' ? '已撤回' : sync.receipt?.mode === 'manual' ? '已手动锁定' :
@@ -439,7 +455,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     if (paused()) return { people: [], focus: [], reports: dates.map(date => ({ preview: { date, rows: [], totals: {}, coverage: {} },
       activity: [], snapshots: [], activityTotal: {}, pendingPlans: [], firstResponseSamples: [] })) };
     const leads = loadLeads().filter(includeLead);
-    const people = peopleFor(leads, includeDisabled, includeDisabled ? dailyPeople : listPeople)
+    const people = peopleFor(leads, includeDisabled)
       .filter(person => person.id !== 'manager' && scoped(person.id));
     const cache = new Map();
     const input = { deals: deals?.all() || [], recordings: lead => {
@@ -463,16 +479,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
 
   function reviewRows(at, date = dateFor(at)) {
     if (paused()) return [];
-    return withReadProjectionSync(() => aggregate([date], id => dailyAllowed(id, date)).reports[0].activity);
+    return withReadProjectionSync(() => accountReport(date, dateFor(at)).activity);
   }
 
   function overdueRows() {
     return [];
-  }
-
-  function uploadSnapshot(person, date, today) {
-    const leads = loadLeads().filter(includeLead);
-    return reportFor(leads, [person], date, today).snapshots[0];
   }
 
   function confirmReview(review, leadId, actor, date, body) {
@@ -491,32 +502,35 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
 
   async function uploadDaily(person, date, today, actor, { mode, snapshot, roster } = {}) {
     if (paused()) throw new DailyError(503, '日报已暂停');
-    const frozen = snapshot || uploadSnapshot(person, date, today);
+    const visible = (id, account) => id === person.id && (['automatic', 'backfill'].includes(mode) || account?.employeeId === actorId(actor));
+    const current = () => accountReport(date, today, visible).snapshots[0];
+    const frozen = snapshot || current();
+    if (!frozen) throw new DailyError(409, '该号已不在可上传的日报名单');
     const targetVersion = uploadTargetVersion?.();
     const businessRevision = readProfile?.().revision;
     function validateSnapshot() {
       assertActorCurrent(actor);
       if (paused()) throw new DailyError(503, '日报已暂停');
       if (mode === 'backfill' && date > lastBackfillDate(now())) throw new DailyError(409, '未到当前日报截点，请稍后补传');
-      const currentRoster = roster || peopleFor(loadLeads().filter(includeLead), mode === 'backfill' && date < today, dailyPeople);
-      if (!currentRoster.some(row => row.id === person.id && (row.status === 'disabled') === (person.status === 'disabled')) || leadBusy() ||
-          readProfile?.().revision !== businessRevision || uploadTargetVersion?.() !== targetVersion ||
-          (!snapshot && JSON.stringify(uploadSnapshot(person, date, today)) !== JSON.stringify(frozen))) {
+      if (leadBusy() || readProfile?.().revision !== businessRevision || uploadTargetVersion?.() !== targetVersion ||
+          (!snapshot && JSON.stringify(current()) !== JSON.stringify(frozen))) {
         throw new DailyError(409, '日报证据有更新，请刷新后再上传');
       }
-      if (mode === 'automatic' && (!dailyAllowed(person.id, date) || (readProfile && !readProfile().automation.autoUploadDaily))) {
+      if (mode === 'automatic' && readProfile && !readProfile().automation.autoUploadDaily) {
         throw new DailyError(409, '当前人员或日报设置不允许自动上传');
       }
     }
-    const receipt = await dailyUpload.upload(person, date, () => frozen, { beforeWrite: validateSnapshot, mode });
-    if (!roster) await dailyUpload.ensureViews?.(dailyPeople(loadLeads(), { includeDisabled: true }));
+    const receipt = await dailyUpload.upload(frozen.metrics, date, () => frozen, { beforeWrite: validateSnapshot, mode });
+    if (!roster) await dailyUpload.ensureViews?.([frozen.metrics]);
     return { receipt };
   }
 
   function backfillScope(today, { from, to, personIds } = {}) {
-    const leads = loadLeads().filter(includeLead);
+    const directory = dailyPeople();
+    const leads = loadLeads().filter(lead => includeLead(lead) && (!directory.includes || directory.includes(lead)));
+    const customerIds = new Set(leads.map(lead => lead.id));
     const filterSet = Array.isArray(personIds) && personIds.length ? new Set(personIds.map(String)) : null;
-    const people = peopleFor(leads, true, dailyPeople).filter(person => person.id !== 'manager' && (!filterSet || filterSet.has(person.id)));
+    const visible = id => !filterSet || filterSet.has(id);
     const lastDate = lastBackfillDate(now());
     const active = new Set();
     const addDate = value => {
@@ -530,9 +544,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       if (day) addDate(new Date(value).getTime() >= dailyWindow(day, readProfile?.()).end ? shiftBusinessDate(day, 1) : day);
     };
     for (const at of sourceTimes()) addInstant(at);
-    for (const deal of deals?.all() || []) addInstant(dealRegistrationTime(deal));
+    for (const deal of deals?.all() || []) {
+      if (customerIds.has(deal.customerId)) addInstant(dealRegistrationTime(deal));
+    }
     for (const lead of leads) {
-      if (lead.wecom) addInstant(lead.wecom.addedAt || lead.enteredAt);
+      addInstant(lead.wecom?.addedAt || lead.enteredAt);
       for (const call of readRecordings?.(lead) || []) addInstant(call.uploadedAt);
     }
     const allDates = [...active].sort();
@@ -544,28 +560,27 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     }
     const end = resolvedTo < lastDate ? resolvedTo : lastDate;
     const dates = allDates.filter(day => day >= resolvedFrom && day <= end);
-    return { people, earliestDate, from: resolvedFrom, to: resolvedFrom > end ? resolvedTo : end, dates };
+    if (from === to && validDate(from) && from <= end && !dates.includes(from)) dates.push(from);
+    return { visible, earliestDate, from: resolvedFrom, to: resolvedFrom > end ? resolvedTo : end, dates };
   }
 
-  function backfillRows(rows, date, today) {
-    return rows.filter(row => row.status === 'disabled' ? date < today && row.hasBusiness : row.hasBusiness || row.receipt);
+  function backfillRows(rows, singleDay) {
+    return singleDay ? rows : rows.filter(row => row.hasBusiness || row.receipt);
   }
 
   function backfillPreview(today, options = {}) {
     return withReadProjectionSync(() => {
-      const { people, earliestDate, from, to, dates } = backfillScope(today, options);
-      const personIds = new Set(people.map(person => person.id));
-      const { reports } = aggregate(dates, id => personIds.has(id), true);
+      const { visible, earliestDate, from, to, dates } = backfillScope(today, options);
+      const directory = dailyPeople();
       let totalRows = 0;
       let toUpload = 0;
       let alreadySynced = 0;
       let skippedLocked = 0;
       const byPerson = new Map();
       const activeDates = [];
-      for (let index = 0; index < dates.length; index++) {
-        const date = dates[index];
+      for (const date of dates) {
         let dateHasRows = false;
-        for (const row of backfillRows(reports[index].activity, date, today)) {
+        for (const row of backfillRows(accountReport(date, today, visible, directory).activity, options.from === date && options.to === date)) {
           dateHasRows = true;
           totalRows++;
           const stat = byPerson.get(row.id) || { id: row.id, name: row.name, total: 0, toUpload: 0, synced: 0 };
@@ -606,7 +621,6 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const limit = Math.max(1, Math.min(50, Number.isFinite(Number(maxUploads)) ? Math.floor(Number(maxUploads)) : 15));
     const pace = Math.max(0, Math.min(1000, Number.isFinite(Number(pacingMs)) ? Math.floor(Number(pacingMs)) : 120));
     const scope = withReadProjectionSync(() => backfillScope(today, { from, to, personIds }));
-    const personSet = new Set(scope.people.map(person => person.id));
     const startCursor = cursorDate && validDate(cursorDate) ? cursorDate : scope.from;
     const pendingDates = scope.dates.filter(day => day >= startCursor && day <= scope.to);
     let uploaded = 0;
@@ -621,8 +635,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
 
     for (let i = 0; i < pendingDates.length; i++) {
       const date = pendingDates[i];
-      const report = withReadProjectionSync(() => aggregate([date], id => personSet.has(id), true).reports[0]);
-      const rows = backfillRows(report.activity, date, today);
+      const report = withReadProjectionSync(() => accountReport(date, today, scope.visible));
+      const rows = backfillRows(report.activity, from === date && to === date);
       for (const row of rows) {
         if (['manual', 'withdrawn'].includes(row.receipt?.mode)) {
           skippedLocked++;
@@ -706,10 +720,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         const previous = runState.get(date);
         if (previous?.retryAt > at) continue;
         const version = changes?.watch(date, dailyWindow(date, profile));
-        const leads = loadLeads().filter(includeLead);
-        const roster = dailyPeople(leads, { includeDisabled: true });
-        const people = roster.filter(p => p.id !== 'manager' && !['dismissed','disabled','placeholder'].includes(p.status) && dailyAllowed(p.id, date));
-        const report = withReadProjectionSync(() => reportFor(leads, people, date, today));
+        const report = withReadProjectionSync(() => accountReport(date, today));
+        const roster = report.preview.rows;
         let complete = true;
         let target = dailyUpload.url;
         for (const [i, row] of report.activity.entries()) {
@@ -717,8 +729,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           target ||= row.receipt?.target;
           if (locked(row.receipt?.mode) || row.syncState === 'synced') continue;
           try {
-            if (row.syncState === 'needs-review' && dailyUpload.recover) await dailyUpload.recover(people[i], date);
-            const { receipt } = await uploadDaily(people[i], date, today, undefined,
+            if (row.syncState === 'needs-review' && dailyUpload.recover) await dailyUpload.recover(roster[i], date);
+            const { receipt } = await uploadDaily(roster[i], date, today, undefined,
               { mode: 'automatic', snapshot: report.snapshots[i], roster });
             target ||= receipt.target;
           } catch (error) {
@@ -734,7 +746,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         }
         if (changes && changes.current(date) !== version) continue;
         await dailyUpload.ensureViews?.(roster);
-        if (date === scheduled && date > suppressedThrough && !runState.get(date)?.done && people.length && !stopped() && !paused()) {
+        if (date === scheduled && date > suppressedThrough && !runState.get(date)?.done && roster.length && !stopped() && !paused()) {
           await notifyDaily?.(date, report.preview, target);
         }
         runState.set(date, { done: true });
@@ -780,7 +792,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           const today = dateFor(at);
           const date = url.searchParams.get('date') ?? today;
           if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
-          const receipt = ownWrites ? dailyUpload?.receipt?.(owner, date) ?? null : null;
+          const receipt = ownWrites ? [...dailyPeople().accounts].filter(([, a]) => a.employeeId === owner && !a.ignored)
+            .sort(([a], [b]) => a.localeCompare(b)).map(([id]) => dailyUpload?.receipt?.(id, date)).find(Boolean) ?? null : null;
           return Response.json({ date, receipt }, { headers: noCache });
         }
         // 成交：AI 发现的「可能成交」等确认，加上最近 30 天确认过的成交
@@ -843,27 +856,27 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           });
           return Response.json({ date, events, coverage }, { headers: noCache });
         }
-        const leads = loadLeads().filter(includeLead);
-        const people = peopleFor(leads, false, url.searchParams.get('view') === 'grade-suggestion' ? listPeople : dailyPeople);
-        if (!all && !team && !people.some(p => p.id === owner)) throw new DailyError(403, '销售账号无效');
-        const scopedPeople = people.filter(person => canReadOwner(actor, person.id));
+        const visible = (_id, account) => all || team || account?.employeeId === owner;
         if (url.searchParams.get('view') === 'personnel-preview') {
           const today = dateFor(at);
           const date = url.searchParams.get('date') ?? today;
           if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
-          const report = reportFor(leads, scopedPeople, date, today);
+          const directory = dailyPeople();
+          const report = accountReport(date, today, visible, directory);
           const { preview, activity, activityTotal } = report;
-          const receipt = ownWrites ? activity.find(row => row.id === owner)?.receipt : null;
+          const receipt = ownWrites ? activity.find(row => row.receipt && directory.accounts.get(row.id)?.employeeId === owner)?.receipt ?? null : null;
           return Response.json({ ...preview, pending: [], activity, activityTotal, receipt, at, pendingReviews: [], overdueDaily: [],
           }, { headers: noCache });
         }
         if (url.searchParams.get('view') === 'grade-suggestion') {
           if (!gradeSuggestions) throw new DailyError(404, '此工作台暂未开启 AI 初评');
+          const leads = loadLeads().filter(includeLead);
+          if (!all && !team && !peopleFor(leads).some(p => p.id === owner)) throw new DailyError(403, '销售账号无效');
           const lead = checkLead(leads.find(item => item.id === url.searchParams.get('id')), actor);
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
         const date = dateFor(at);
-        const report = reportFor(leads, scopedPeople, date, date);
+        const report = accountReport(date, date, visible);
         return Response.json({ date, at, rows: report.activity.map((row, i) => ({ ...row, ...report.preview.rows[i] })),
           total: report.activityTotal, pending: [] }, { headers: noCache });
       }
@@ -972,18 +985,24 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       }
       if (['daily-upload', 'daily-confirm-upload', 'daily-finalize', 'daily-withdraw'].includes(body.action)) {
         if (!dailyUpload || !ownWrites) throw new DailyError(403, '请由销售上传自己的日报');
-        if (!canUpload()) throw new DailyError(503, '日报上传尚未配置');
         const today = dateFor(at);
         const date = clean(body.date);
         if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
-        const leads = loadLeads().filter(includeLead);
-        const person = peopleFor(leads, false, dailyPeople).find(item => item.id === owner);
-        if (!person) throw new DailyError(403, '销售账号无效');
+        const owned = accountReport(date, today, (id, account) => account?.employeeId === owner &&
+          (!body.accountId || id === body.accountId)).preview.rows;
+        if (body.accountId && !owned.length) throw new DailyError(403, '无权上传该号日报');
+        if (!owned.length) return Response.json({ rows: [], receipt: null }, { headers: noCache });
+        if (!canUpload()) throw new DailyError(503, '日报上传尚未配置');
         if (leadBusy()) throw new DailyError(409, '客户资料正在更新，请稍后上传');
         if (body.action === 'daily-confirm-upload' && body.decisions?.length)
           throw new DailyError(409, '日报口径已更新，请刷新后上传');
         const mode = body.action === 'daily-finalize' ? 'manual' : body.action === 'daily-withdraw' ? 'withdrawn' : undefined;
-        return Response.json(await uploadDaily(person, date, today, actor, { mode }), { headers: noCache });
+        const rows = [];
+        for (const account of owned) {
+          const { receipt } = await uploadDaily(account, date, today, actor, { mode });
+          rows.push({ id: account.id, name: account.name, receipt });
+        }
+        return Response.json({ rows, receipt: rows[0]?.receipt ?? null }, { headers: noCache });
       }
       const leads = loadLeads();
       const reportLeads = leads.filter(includeLead);

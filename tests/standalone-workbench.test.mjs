@@ -578,10 +578,11 @@ test('Harness proxy maps only admitted manager requests, preserves worker and se
   const folder = tempRoot();
   let service;
   try {
+    writeFileSync(join(folder,'sales-feishu-company.json'), JSON.stringify({tenantKey:'fixture-tenant'}));
     const storage = initializeWorkbench(folder);
     for (const id of ['employeeA', 'employeeB']) storage.insertCustomer({
       id: 'WECOM-' + createHash('sha256').update(id).digest('hex').slice(0, 24), name: id, owner: { id, name: id },
-      enteredAt: '2026-11-20T10:00:00.000Z', stage: '待首联', wecom: { externalId: 'ext-' + id }, events: [],
+      enteredAt: '2026-11-20T10:00:00.000Z', stage: '待首联', wecom: { corpId:'wwFixture',memberId:id,externalId: 'ext-' + id }, events: [],
     });
     const secret = 'fixture-worker-secret-no-network';
     writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ secret, corpId: 'wwFixture' }));
@@ -592,7 +593,7 @@ test('Harness proxy maps only admitted manager requests, preserves worker and se
     const daily = await harnessPlugin.registered.get(dailyPath)(routeRequest(dailyPath + '?actor=employeeA',
       { headers: { 'x-sales-actor': 'employeeA', authorization: 'Bearer not-the-proxy-token' } }));
     assert.equal(daily.status, 200);
-    assert.deepEqual((await daily.json()).rows.map(row => row.id).sort(), ['employeeA', 'employeeB']);
+    assert.deepEqual((await daily.json()).rows.map(row => row.id).sort(), ['WA-wwFixture-employeeA','WA-wwFixture-employeeB']);
     assert.equal((await request(harnessPlugin.origin, '/sales/api/config', { headers: { authorization: 'Bearer ' + proxyToken } })).status, 401);
     assert.equal((await request(harnessPlugin.origin, '/sales/api/config', { headers: { cookie: 'harness_session=fixture' } })).status, 200);
     const signature = createHash('sha256').update('sales-wecom-import:' + secret).digest('hex');

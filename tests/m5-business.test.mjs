@@ -256,7 +256,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   profile.automation.autoUploadDaily = true;
   const historicalDate = '2026-11-22';
   let clock = Date.parse(historicalDate + 'T22:00:00+08:00');
-  const customer = { ...lead, enteredAt: historicalDate + 'T09:00:00+08:00' };
+  const customer = { ...lead, wecom:{corpId:'corp',memberId:'rep'}, enteredAt: historicalDate + 'T09:00:00+08:00' };
   const documents = new Map();
   const writes = [];
   const errors = [];
@@ -265,6 +265,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   const mapping = { 同步键: '统计同步键' };
   const fields = Object.keys(dailyUploadFields).map(name => mapping[name] || name);
   const create = () => createSalesDaily({ now: () => clock, loadLeads: () => [customer], peopleFor: () => [owner],
+    dailyPeople: () => ({ accounts: new Map([['WA-corp-rep', {employeeId:owner.id}]]) }),
     readProfile: () => profile, allowLegacyUpload: false,
     reportUploadError: error => errors.push(error),
     readMessages: () => [], readRecordings: () => [], readDailyConfig: () => ({}),
@@ -289,7 +290,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   await service.tick();
   assert.equal(errors.length, 1);
   assert.equal(writes.length, 1);
-  assert.equal(writes[0].统计同步键, historicalDate + '|' + owner.id);
+  assert.equal(writes[0].统计同步键, historicalDate + '|WA-corp-rep');
   assert.equal(service.reviewRows(now, historicalDate)[0].operationPending, true);
   service = create();
   profile.automation.autoUploadDaily = false;
@@ -315,7 +316,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
 test('M5 sales aggregation shares daily facts and leaves retired board samples empty', async () => {
   const other = { id: 'P-other', name: '其他销售' };
   const profile = defaultBusinessProfile();
-  const daily = createSalesDaily({ loadLeads: () => [{ ...lead, enteredAt: at(0), grade: 'S' }], peopleFor: () => [owner, other],
+  const daily = createSalesDaily({ loadLeads: () => [{ ...lead, wecom:{corpId:'corp',memberId:'rep'}, enteredAt: at(0), grade: 'S' }], peopleFor: () => [owner, other],
     now: () => now, readProfile: () => profile });
   const board = salesBoardProjection({ daily, collection: () => [{ ownerId: owner.id, lastHeartbeatAt: now - 60000, lastSuccessAt: now - 360000,
     evidenceCutoffAt: now - 360000 }], quality: () => [], profile, reviewAllowed: false, customerDetails: true,

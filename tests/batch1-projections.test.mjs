@@ -68,7 +68,7 @@ function customer({ id, name }, index, extra = {}) {
   const externalId = 'customer-' + index;
   return { id: weComCustomerId(corpId, externalId), name: 'Customer ' + index, owner: { id, name }, source: '企微',
     enteredAt: stamp(at - 22 * 86400000), stage: '跟进中', grade: index % 3 === 0 ? 'A' : 'B',
-    wecom: { corpId, externalId }, nextStep: '核对联系人', nextAt: yesterday, events: [], ...extra };
+    wecom: { corpId, externalId, memberId:name }, nextStep: '核对联系人', nextAt: yesterday, events: [], ...extra };
 }
 
 function insertMessages(storage, write) {
@@ -125,7 +125,7 @@ test('bootstrap omits customer projections and date receipt returns the same met
   const sales = await f.person('sales');
   f.storage.insertCustomer(customer(sales, 1));
   const receipt = { version: 'original-version', recordId: 'rec-day', at: stamp(at), mode: 'manual', confirmedFields: { 跟进客户: 2 } };
-  f.storage.doc('personnel-feishu-sync').set(yesterday + '|' + sales.id, { receipt });
+  f.storage.doc('personnel-feishu-sync').set(yesterday + '|WA-' + corpId + '-sales', { receipt });
   const bootstrap = await (await f.request(teamPath + '/customers?view=bootstrap', sales)).json();
   assert.equal(bootstrap.bootstrap, true);
   assert.equal(bootstrap.person.id, sales.id);
@@ -138,6 +138,42 @@ test('bootstrap omits customer projections and date receipt returns the same met
   assert.deepEqual(light, { date: yesterday, receipt: preview.receipt });
   assert.deepEqual(light.receipt, { ...receipt, confirmedFields: {} });
   assert.equal((await f.request(teamPath + '/daily?view=receipt&date=2026-11-28', sales)).status, 400);
+});
+
+test('authenticated daily routes credit receiving accounts, enforce tenant and active bindings, and combine ignored activity', async t => {
+  const f = fixture(t);
+  const rep = await f.person('x'), boss = await f.person('boss','boss'), manager = await f.person('supervisor','sales_manager');
+  f.accounts.directory.bind(rep.id,{corpId,userId:'second',name:'副号'});
+  const queue = { id:'unclaimed-y', name:'队列负责人' };
+  f.storage.transaction(() => f.storage.read(db => {
+    const add = db.prepare(`INSERT INTO unclaimed_wecom_accounts
+      (corp_id,user_id,name,discovered_at,owner_key,ignored,tenant_key) VALUES (?,?,?,?,?,?,?)`);
+    for (const [user, ignored] of [['y',0],['ignored',1]])
+      add.run(corpId,user,'工作号' + user,stamp(at),queue.id + user,ignored,tenant.tenantKey);
+    db.prepare(`INSERT INTO wecom_account_profiles (corp_id,user_id,display_name,updated_at,updated_by)
+      VALUES (?,?,?,?,?)`).run(corpId,'y','管理员别名',stamp(at),boss.id);
+  }));
+  for (const [i, [owner, memberId, tenantKey]] of [
+    [queue,'y'], [rep,'y'], [queue,'x'], [queue,'second'], [rep,'ignored'], [rep,null], [rep,'y','foreign'],
+  ].entries()) f.storage.insertCustomer(customer(owner,i,{ enteredAt:stamp(at), tenantKey: tenantKey || tenant.tenantKey,
+    wecom: memberId ? {corpId,memberId} : undefined }));
+  const path = teamPath + '/daily';
+  for (const actor of [boss, manager]) {
+    const result = await (await f.request(path + '?view=personnel-preview',actor)).json();
+    assert.deepEqual(result.rows.map(r => [r.name,r.wechatAdded]).sort(), [['x',1],['副号',1],['其他来源',2],['管理员别名',2]].sort());
+    assert.equal(result.totals.wechatAdded,6);
+  }
+  for (const view of ['', '?view=personnel-preview']) {
+    const result = await (await f.request(path + view,rep)).json();
+    assert.deepEqual(result.rows.map(r => [r.id,r.wechatAdded]), [['WA-' + corpId + '-second',1],['WA-' + corpId + '-x',1]]);
+  }
+  f.storage.transaction(() => f.storage.read(db =>
+    db.prepare("UPDATE employee_wecom_accounts SET status='unbound' WHERE employee_id=?").run(rep.id)));
+  for (const options of [{}, {post:{action:'daily-upload',date:today}}]) {
+    const res = await f.request(path,rep,options);
+    assert.equal(res.status,200);
+    assert.deepEqual((await res.json()).rows,[]);
+  }
 });
 
 test('former owner history uses the actual handoff time before applying the message limit', async t => {

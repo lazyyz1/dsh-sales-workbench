@@ -1,3 +1,4 @@
+import { dailyAccountDirectory } from '../daily-accounts.mjs';
 import { eligibleForDailyReport } from '../sales-role.mjs';
 import { createRetiredInstaller } from '../setup/staff-installer.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -347,10 +348,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       gradeView: portraitAcceptance ? undefined : chatGrading.view, folder, originalCustomers: originalCustomers(), wecomReportTable: wecomReportTable(), feishuConfig,
       feishuTransport, storage, dossierConfig, dossierQueue, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env, sandbox, unifiedAnalysis, intakeOverrides,
       business, dateFor, dailyTarget, masterTarget, wecomTarget, targets: feishuTargets, logger,
-      former: id => {
-        const member = accounts.directory?.get(id);
-        return ['disabled', 'dismissed'].includes(member?.status) || Boolean(member?.sales_removed || member?.roster_dismissed);
-      },
       atDate: business.timezone === 'Asia/Shanghai' ? undefined : date => instantForDate(date, '00:00', business.timezone),
     }) };
     return reports;
@@ -597,15 +594,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const businessLines = createBusinessLines({ storage, readSyncConfig });
   const notifyDaily = createDailyGroupNotice({ storage, paused: () => pauseDaily, readSyncConfig, now, logger, groupTarget: feishuTargets.group,
     sendCard: args => sendFeishuGroupText(args, feishu.application) });
-  const dailyPeople = (leads, options) => peopleFor(leads, options).filter(({ id }) => {
-    const member = accounts.directory?.get(id);
-    if (!member) return true;
-    if (member.feishu_tenant && member.feishu_tenant !== companyIdentity()?.tenantKey) return false;
-    if (member.status !== 'active' || member.sales_removed) return true;
-    return accounts.officeRolesFor(member).sales === 'sales';
-  });
+  const dailyPeople = () => storage.readOnly && !storage.sqlite ? { accounts: new Map(),
+    includes: lead => Boolean(companyIdentity()?.tenantKey) && (!lead.tenantKey || lead.tenantKey === companyIdentity().tenantKey) } :
+    storage.read(db => dailyAccountDirectory(db, companyIdentity()?.tenantKey, readSyncConfig().corpId));
   const daily = createDailyService({ paused: () => pauseDaily, tenantForDaily: () => companyIdentity()?.tenantKey,
-    dailyAllowed, deals, notifyDaily, load, updateLead, storage, peopleFor, dailyPeople, includeDailyLead, projectCustomer, readRecordings,
+    deals, notifyDaily, load, updateLead, storage, peopleFor, dailyPeople, includeDailyLead, projectCustomer, readRecordings,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
     dossierQueue, leadBusy: id => leadServices.busy(id), readSyncConfig, uploadConfigured: () => reportServices().dailyConfigured,
     now, logger, ai,

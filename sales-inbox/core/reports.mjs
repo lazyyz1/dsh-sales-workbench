@@ -1,3 +1,4 @@
+import { otherDailyAccountId } from '../daily-accounts.mjs';
 import { dailyInputs, dailyWindow } from '../daily-metrics.mjs';
 import { createDailyChanges } from '../daily-changes.mjs';
 import { join } from 'node:path';
@@ -14,7 +15,7 @@ import { createAppBaseCaller } from '../feishu-app-base.mjs';
 export function createReportServices({ gradeView, folder, originalCustomers, wecomReportTable, feishuConfig,
   feishuTransport, storage, dossierConfig, dossierQueue, dossiers, autoGradeEnabled, gradeSuggestions,
   callFeishu, getLead, readMessages, env = process.env, sandbox, unifiedAnalysis, intakeOverrides,
-  business, dateFor = businessDate, atDate, former, logger, dailyTarget, masterTarget, wecomTarget, targets, attachmentTenant }) {
+  business, dateFor = businessDate, atDate, logger, dailyTarget, masterTarget, wecomTarget, targets, attachmentTenant }) {
   const preflight = (destination, key, fields) => sandbox?.check('feishu', false, '写表格',
     { destination, key, fields });
   const masterTable = originalCustomers ? wecomReportTable : env.DSH_SALES_FEISHU_MASTER_TABLE || '';
@@ -85,7 +86,7 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     file: join(folder, 'personnel-feishu-sync.json'), table: dailyTarget.table, url: dailyTarget.url,
     callFeishu: explicit ? (action, args, table) => callFeishu(action, args, table, dailyTarget.base) : env.DSH_SALES_FEISHU_DAILY_BASE
       ? createAppBaseCaller({ app: () => feishuTransport.application(), base: () => dailyTarget.base }) : callFeishu,
-    dateFor, preflight, viewOptions: { former, logger, registry: storage.doc?.('daily-views-' + dailyTarget.base + '-' + dailyTarget.table) }, attachmentTenant,
+    dateFor, preflight, viewOptions: { logger, registry: storage.doc?.('daily-views-' + dailyTarget.base + '-' + dailyTarget.table) }, attachmentTenant,
     fieldMapping: business?.feishu.dailyFields, atDate,
     aliasesFor: id => storage.readOnly ? [] : storage.read(db => db.prepare(
       'SELECT legacy_id FROM people_aliases WHERE person_id = ? ORDER BY legacy_id').all(id).map(row => row.legacy_id)),
@@ -106,7 +107,7 @@ export function dailyGroupCard(date, { rows, totals, window }, target) {
     } else idle.push(row.name);
   }
   return { config: { wide_screen_mode: true }, header: { template: 'blue', title: plain('销售日报 · ' + month + '月' + day + '日'),
-    subtitle: plain(window.label + ' · ' + rows.length + ' 人') },
+    subtitle: plain(window.label + ' · ' + rows.filter(row => row.id !== otherDailyAccountId).length + ' 个号') },
     elements: [
       { tag: 'div', text: plain('团队合计\n新加好友 ' + totals.wechatAdded + ' · 有效沟通 ' + totals.communicationConfirmed +
         ' · 打电话 ' + totals.phoneCalls + ' · 成交 ' + totals.sales + ' 单\n成交金额 ' + money(totals.saleAmount) + ' / 收款 ' + money(totals.paymentAmount)) },
@@ -183,7 +184,7 @@ export function createDailyGroupNotice({ storage, paused = () => false, readSync
 export function createDailyService({ paused, tenantForDaily, load, updateLead, storage, peopleFor, dailyPeople, includeDailyLead, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   dossierQueue, leadBusy, readSyncConfig, uploadConfigured, ai, logger = console, now = Date.now,
-  portraitAcceptance = false, readProfile, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf, gradeView }) {
+  portraitAcceptance = false, readProfile, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, gradeOf, gradeView }) {
   const runState = storage.doc('daily-team-runs');
   if (!storage.readOnly && paused?.() && !runState.get('paused')) {
     storage.transaction(() => { runState.set('paused', true); runState.delete('armed-day'); });
@@ -206,10 +207,10 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     leadBusy,
     readDailyConfig: () => readSyncConfig().daily,
     readProfile, dateFor, uploadTargetVersion,
-    uploadConfigured, ai, notifyDaily, dailyAllowed,
+    uploadConfigured, ai, notifyDaily,
     paused, runState, changes: createDailyChanges(storage),
-    readInputs: (start, end) => storage.readOnly && !storage.sqlite ? {} :
-      storage.read(db => dailyInputs(db, tenantForDaily?.(), start, end)),
+    readInputs: (start, end, rosterStart) => storage.readOnly && !storage.sqlite ? {} :
+      storage.read(db => dailyInputs(db, tenantForDaily?.(), start, end, rosterStart)),
     sourceTimes: () => storage.readOnly && !storage.sqlite ? [] : storage.read(db => {
       const tenant = tenantForDaily?.() || '';
       const times = [];

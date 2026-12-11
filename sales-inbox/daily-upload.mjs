@@ -3,7 +3,7 @@ import { createVersionedUpload, uploadVersion } from './versioned-upload.mjs';
 import { attachWorkPulseFields } from './work-pulse-bridge/daily-attachments.mjs';
 export { attachWorkPulseFields };
 
-// 人员日报（飞书「客户跟进档案（工作台）」知识库里的「人员日报」表）：一人一天一行，只留看得懂、有数据来源的列。
+// 人员日报（飞书「客户跟进档案（工作台）」知识库里的「人员日报」表）：一个接待企微号一天一行，只留看得懂、有数据来源的列。
 export const dailyUploadFields = {
   同步键: 'text', 日期: 'datetime', 销售: 'text',
   新加好友: 'number', 有效沟通: 'number', 打电话: 'number',
@@ -67,6 +67,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   async function lookup(key) {
     const direct = await lookupExact(key);
     const split = key.indexOf('|');
+    if (key.slice(split + 1).startsWith('WA-')) return direct;
     const oldKeys = aliasesFor(key.slice(split + 1)).map(id => key.slice(0, split + 1) + id);
     let remote = direct;
     for (const old of oldKeys) {

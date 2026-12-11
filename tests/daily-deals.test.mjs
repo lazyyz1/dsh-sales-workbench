@@ -69,8 +69,9 @@ function uploader(t, remote, options = {}) {
 function salesFixture(options = {}) {
   const storage = options.storage || memoryStorage();
   const deals = createCustomerDeals({ storage, now, dateFor: businessDate, ErrorType: DailyError });
-  const lead = { id: 'C-123', owner: oldOwner, name: '客户', events: [] };
+  const lead = { id: 'C-123', wecom:{corpId:'corp',memberId:'rep'}, owner: oldOwner, name: '客户', events: [] };
   const daily = createSalesDaily({ loadLeads: () => [lead], peopleFor: () => [oldOwner, newOwner],
+    dailyPeople: () => ({ accounts: new Map([['WA-corp-rep', { employeeId:oldOwner.id }]]) }),
     readMessages: () => [], readRecordings: () => [], now, deals, ...options });
   const call = async (actor, body, query = '') => {
     const response = await daily(new Request('http://fixture.test/daily?' + query,
@@ -165,7 +166,7 @@ test('confirmed deals are the sole daily source and a deal-only day writes and v
   const { fields } = remote.records.get('rec1');
   assert.equal(Object.keys(fields).length, 10);
   assert.deepEqual([fields.成交单数, fields.成交金额, fields.收款金额, fields.手上SA级客户], [2, 0.30, 0.30, undefined]);
-  assert.equal(service.status(oldOwner, today, { metrics: preview.rows[0], activity: preview.activity[0] }).syncState, 'synced');
+  assert.equal(service.status(preview.rows[0], today, { metrics: preview.rows[0], activity: preview.activity[0] }).syncState, 'synced');
 });
 
 test('deal registration validates Gregorian dates and strict currency and retries one request exactly once', async () => {
@@ -268,6 +269,7 @@ test('manual upload, revision and withdrawal read back one table row without sen
   const { service } = uploader(t, remote);
   const { call, deals, lead } = salesFixture({ dailyUpload: service, notifyDaily: () => assert.fail('manual group notice') });
   const upload = (action = 'daily-upload') => call(oldOwner.id, { action, date: today });
+  lead.enteredAt = day + 'T10:00:00+08:00';
   const first = await upload();
   assert.equal(first.status, 200);
   deals.add(oldOwner.id, lead, dealInput);

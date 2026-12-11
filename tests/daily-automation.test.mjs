@@ -49,7 +49,7 @@ function fixture(t, includeLead = () => true, readProfile, dailyOptions = {}) {
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const corpId = 'wwFixture';
   const idle = { id: 'idle', name: '空闲销售' };
-  const make = (person, id, limit = 4) => ({ id, name: '测试客户' + id, owner: person,
+  const make = (person, id, limit = 4) => ({ id, name: '测试客户' + id, owner: person, enteredAt:'2026-11-20T08:00:00+08:00',
     wecom: { backfill: true, corpId, memberId: person.id }, messages: [
       { id: 'proposal', at: time('08:00'), from: '我', text: '约明天下午3点电话可以吗？' },
       { id: 'accepted', at: time('08:01'), from: '客户', text: '好，先谈具体实施方案。' },
@@ -103,7 +103,7 @@ function fixture(t, includeLead = () => true, readProfile, dailyOptions = {}) {
         return {};
       },
     });
-    return createSalesDaily({ ...reviews, loadLeads: () => leads, peopleFor: () => people, readMessages, dailyUpload, includeLead,
+    return createSalesDaily({ dailyPeople: () => ({ accounts: new Map(people.map(p => ['WA-wwFixture-' + p.id, {employeeId:p.id, name:p.name}])) }), ...reviews, loadLeads: () => leads, peopleFor: () => people, readMessages, dailyUpload, includeLead,
       readDailyConfig: () => config.daily, readProfile, now: () => now,
       reportUploadError: error => uploadErrors.push(error), ...dailyOptions });
   };
@@ -149,7 +149,7 @@ test('无设备、无首次整理的在职销售在日报截点正常上传且�
   env.clock(time('19:00'));
   await env.use.tick();
   await env.use.tick();
-  assert.deepEqual(env.writes.map(row => row.同步键), [sales, other, { id: 'idle' }].map(p => date + '|' + p.id));
+  assert.deepEqual(env.writes.map(row => row.同步键), [date + '|WA-wwFixture-sales']);
 });
 
 test('manual upload rejects a changed input before writing', async t => {

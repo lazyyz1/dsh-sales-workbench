@@ -46,7 +46,7 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const folder = mkdtempSync(join(tmpdir(), 'm2-funnel-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const storage = workbenchFor(folder);
-  const wecom = { corpId: 'wwM2Only', externalId: 'fixture' };
+  const wecom = { corpId: 'wwM2Only', memberId:'rep', externalId: 'fixture' };
   const id = weComCustomerId(wecom.corpId, wecom.externalId);
   const lead = { id, owner: former, name: '合成客户', enteredAt: time('09:00'), wecom,
     events: [], messages: [{ from: '我', at: time('09:04'), text: '合成证据' }] };
@@ -62,6 +62,7 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const deals = createCustomerDeals({ storage, now, dateFor: businessDate, ErrorType: DailyError });
   const daily = createSalesDaily({ loadLeads: () => [lead, another], includeLead: item => item !== another, readMessages,
     peopleFor: () => [former, current], transaction: storage.transaction, communicationReviews: reviews, funnelLedger: ledger, deals,
+    dailyPeople: () => ({ accounts: new Map([['WA-wwM2Only-rep', { employeeId:former.id, name:former.name }]]) }),
     dailyUpload, now, dossiers: { view() { assert.fail('cross-scope dossier read'); } }, customerMaster: {} });
   const call = (actor, body, view = 'personnel-preview&date=' + day) => daily(new Request('https://fixture.test/daily?view=' + view,
     body ? { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}), actor);
@@ -112,7 +113,7 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
     const personal = await ok(formerActor);
     const team = await ok(boss);
     const reportRow = personal.rows[0];
-    assert.deepEqual(reportRow, team.rows.find(row => row.id === former.id));
+    assert.deepEqual(reportRow, team.rows.find(row => row.id === 'WA-wwM2Only-rep'));
     assert.ok([...personal.activity, ...team.activity].every(row => !Object.hasOwn(row, 'firstResponse')));
     assert.equal(personal.reviews.length, 0);
     assert.deepEqual(team.reviews, []);
@@ -121,7 +122,7 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
     assert.equal(personal.totals.wechatAdded, 1);
     const { receipt } = await ok(formerActor, { action: 'daily-upload', date: day });
     assert.deepEqual({ ...receipt.confirmedFields, 日期: businessDate(receipt.confirmedFields.日期) }, {
-      同步键: day + '|' + former.id, 销售: former.name, 日期: day,
+      同步键: day + '|WA-wwM2Only-rep', 销售: former.name, 日期: day,
       新加好友: reportRow.wechatAdded, 有效沟通: reportRow.communicationConfirmed,
       成交单数: reportRow.sales, 成交金额: reportRow.saleAmount, 收款金额: reportRow.paymentAmount,
       打电话: 0, 数据状态: '已确认',

@@ -63,17 +63,17 @@ function makeDailyHarness(t, options = {}, beforeLookup) {
   const leads = [
     {
       id: 'L-1', name: '客户A', owner: people[0], enteredAt: '2026-11-28T09:15:00+08:00',
-      wecom: { externalUserId: 'wm_1', memberId: 'rep1' },
+      wecom: { corpId:'corp', externalUserId: 'wm_1', memberId: 'rep1' },
       events: [{ type: 'follow', occurredAt: '2026-11-28T10:00:00+08:00', recordedAt: '2026-11-28T10:05:00+08:00', recordedBy: 'P-rep1', channel: '企微', text: '首次沟通' }],
     },
     {
       id: 'L-2', name: '客户B', owner: people[0], enteredAt: '2026-11-30T11:00:00+08:00',
-      wecom: { externalUserId: 'wm_2', memberId: 'rep1' },
+      wecom: { corpId:'corp', externalUserId: 'wm_2', memberId: 'rep1' },
       events: [],
     },
     {
       id: 'L-3', name: '客户C', owner: people[1], enteredAt: '2026-12-01T14:30:00+08:00',
-      wecom: { externalUserId: 'wm_3', memberId: 'rep2' },
+      wecom: { corpId:'corp', externalUserId: 'wm_3', memberId: 'rep2' },
       events: [],
     },
   ];
@@ -89,6 +89,7 @@ function makeDailyHarness(t, options = {}, beforeLookup) {
   const daily = createSalesDaily({
     loadLeads: () => leads,
     peopleFor: () => people,
+    dailyPeople: () => ({ accounts: new Map(people.map(p => ['WA-corp-' + p.id.slice(2), { name:p.name, employeeId:p.id }])) }),
     readMessages: lead => messagesByLead.get(lead.id) || [],
     dailyUpload,
     notifyDaily: async () => { notifyCalls++; return { status: 'sent' }; },
@@ -105,7 +106,7 @@ function makeDailyHarness(t, options = {}, beforeLookup) {
   return { daily, call, feishuRows, getNotifyCalls: () => notifyCalls, people, leads };
 }
 
-test('补传的预览与执行遵守当天截点，离职人员只补有业务的历史日期，移出人员不参与', async t => {
+test('补传的预览与执行遵守当天截点，人员离职或移出岗位仍按客户所在号计入', async t => {
   let clock = Date.parse('2026-12-03T18:59:59+08:00');
   const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },
     daily: { catchupDays: 7, cutoff: '19:00', uploadAt: '10:00' } };
@@ -114,7 +115,7 @@ test('补传的预览与执行遵守当天截点，离职人员只补有业务�
   h.people[1].status = 'disabled';
   const dismissed = { id: 'P-dismissed', name: '已移出', status: 'dismissed' };
   h.people.push(dismissed);
-  for (const owner of h.people) h.leads.push({ id: '今天-' + owner.id, name: '客户', owner, wecom: true, enteredAt: '2026-12-03T09:00:00+08:00', events: [] });
+  for (const owner of h.people) h.leads.push({ id: '今天-' + owner.id, name: '客户', owner, wecom: { corpId:'corp', memberId:owner.id.slice(2) }, enteredAt: '2026-12-03T09:00:00+08:00', events: [] });
   h.leads.push({ id: '旧业务', name: '客户', owner: dismissed, enteredAt: '2026-11-28T09:00:00+08:00', events: [] });
   const preview = async () => (await h.call('GET', '?view=backfill-preview&to=2026-12-03', undefined, boss)).json();
   const run = async () => (await h.call('POST', '', { action: 'daily-backfill', to: '2026-12-03', pacingMs: 0, notify: true }, boss)).json();
@@ -122,16 +123,30 @@ test('补传的预览与执行遵守当天截点，离职人员只补有业务�
   assert.deepEqual((await run()).processedDates, ['2026-11-28', '2026-11-30', '2026-12-01']);
   assert.equal(h.getNotifyCalls(), 0);
   assert.deepEqual([...h.feishuRows.values()].map(row => row.同步键).sort(),
-    ['2026-11-28|P-rep1', '2026-11-30|P-rep1', '2026-12-01|P-rep2']);
+    ['2026-11-28|WA-corp-rep1', '2026-11-28|WA-other', '2026-11-30|WA-corp-rep1', '2026-12-01|WA-corp-rep2']);
   const current = await (await h.call('GET', '?view=personnel-preview', undefined, boss)).json();
-  assert.deepEqual(current.activity.map(person => person.id), ['P-rep1']);
+  assert.deepEqual(current.activity.map(person => person.id), ['WA-corp-dismissed','WA-corp-rep1','WA-corp-rep2']);
   assert.deepEqual(h.daily.aggregate(['2026-12-01']).people.map(person => person.id), ['P-rep1']);
   clock += 1000;
   assert.equal((await preview()).to, '2026-12-03');
-  assert.equal((await run()).uploaded, 1);
+  assert.equal((await run()).uploaded, 3);
   await h.daily.tick();
-  assert.deepEqual([...h.feishuRows.values()].filter(row => row.同步键.startsWith('2026-12-03')).map(row => row.同步键), ['2026-12-03|P-rep1']);
+  assert.deepEqual([...h.feishuRows.values()].filter(row => row.同步键.startsWith('2026-12-03')).map(row => row.同步键), ['2026-12-03|WA-corp-dismissed','2026-12-03|WA-corp-rep1','2026-12-03|WA-corp-rep2']);
   assert.equal(h.getNotifyCalls(), 1);
+});
+
+test('single-date recompute adds account rows including idle accounts, preserves a same-name person row and never sends a card', async t => {
+  const h = makeDailyHarness(t);
+  const boss = actorContext('P-boss',['boss']);
+  const old = Object.freeze({ 同步键:'2026-12-01|P-rep2', 销售:'李俊臣', 新加好友:8, 数据状态:'旧行' });
+  h.feishuRows.set('recLegacy',old);
+  const run = async () => (await h.call('POST','',{action:'daily-backfill',from:'2026-12-01',to:'2026-12-01',pacingMs:0},boss)).json();
+  assert.equal((await run()).uploaded,2);
+  assert.equal((await run()).skippedSynced,2);
+  assert.equal(h.feishuRows.get('recLegacy'),old);
+  assert.deepEqual([...h.feishuRows.values()].filter(r => r !== old).map(r => [r.同步键,r.新加好友]),
+    [['2026-12-01|WA-corp-rep1',0],['2026-12-01|WA-corp-rep2',1]]);
+  assert.equal(h.getNotifyCalls(),0);
 });
 
 test('历史补传命令可直接导入，无需配置或启动服务', async () => {
@@ -142,8 +157,8 @@ test('补传写入前复核当天截点，配置推迟后不写入已排定的�
   const at = Date.parse('2026-12-03T19:15:00+08:00');
   const profile = { timezone: 'Asia/Shanghai', revision: 1, daily: { cutoff: '19:00' }, automation: {} };
   const h = makeDailyHarness(t, { now: () => at, readProfile: () => profile }, () => { profile.daily.cutoff = '20:00'; });
-  h.leads.push({ id: '新增', name: '客户', owner: h.people[0], wecom: true, enteredAt: '2026-12-03T09:00:00+08:00' });
-  const res = await h.call('POST', '', { action: 'daily-backfill', from: '2026-12-03', to: '2026-12-03' },
+  h.leads.push({ id: '新增', name: '客户', owner: h.people[0], wecom: {corpId:'corp',memberId:'rep1'}, enteredAt: '2026-12-03T09:00:00+08:00' });
+  const res = await h.call('POST', '', { action: 'daily-backfill', from: '2026-12-03', to: '2026-12-03', personIds:['WA-corp-rep1'] },
     actorContext('P-boss', ['boss']));
   const result = await res.json();
   assert.equal(result.failed, 1);
@@ -187,7 +202,7 @@ test('admin daily backfill auto-detects earliest lead date, uploads day-by-day i
   assert.equal(firstBatch.done, false);
   assert.equal(firstBatch.nextDate, '2026-12-01');
   assert.equal(firstBatch.details[0].date, '2026-11-28');
-  assert.equal(firstBatch.details[0].personId, 'P-rep1');
+  assert.equal(firstBatch.details[0].personId, 'WA-corp-rep1');
 
   const secondBatch = await (await h.call('POST', '', {
     action: 'daily-backfill', cursorDate: firstBatch.nextDate, maxUploads: 10, pacingMs: 0,
@@ -197,12 +212,12 @@ test('admin daily backfill auto-detects earliest lead date, uploads day-by-day i
   assert.equal(secondBatch.uploaded, 1);
   assert.equal(secondBatch.skippedLocked, 0);
   assert.equal(secondBatch.details[0].date, '2026-12-01');
-  assert.equal(secondBatch.details[0].personId, 'P-rep2');
+  assert.equal(secondBatch.details[0].personId, 'WA-corp-rep2');
 
   // Verify Feishu rows: 3 unique rows total (11-28 pending included, 11-30 locked preserved, 12-01 uploaded)
   assert.equal(h.feishuRows.size, 3);
   const keys = [...h.feishuRows.values()].map(row => row.同步键).sort();
-  assert.deepEqual(keys, ['2026-11-28|P-rep1', '2026-11-30|P-rep1', '2026-12-01|P-rep2']);
+  assert.deepEqual(keys, ['2026-11-28|WA-corp-rep1', '2026-11-30|WA-corp-rep1', '2026-12-01|WA-corp-rep2']);
 
   // Manual finalization and backfill only update rows.
   assert.equal(h.getNotifyCalls(), 0);

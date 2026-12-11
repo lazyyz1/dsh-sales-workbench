@@ -394,9 +394,8 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
   assert.equal(cards.leads.length, 4);
   assert.equal(cards.localIdentityPending, 1);
   assert.equal(cards.leads.find(row => row.id === local).chatFacts.count, 1);
-  const daily = await (await route('/api/sales/daily', request('/api/sales/daily'))).json();
-  assert.equal(daily.rows.length, 2);
-  assert.equal(new Set(daily.rows.map(row => row.id)).size, 2);
+  const daily = await (await route('/api/sales/daily', request('/api/sales/daily?view=personnel-preview&date=' + day))).json();
+  assert.deepEqual(daily.rows.map(row => [row.id,row.wechatAdded]), [['WA-wwFixture-fixture%2Duser',1]]);
   const sales = await login(accounts, 'seller');
   const legacyPlanGrade = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
   assert.equal(legacyPlanGrade.status, 409);

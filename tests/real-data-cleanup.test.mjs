@@ -205,17 +205,19 @@ test('empty and missing stores remain empty; unreadable JSON is reported and pre
 
 test('daily APIs require trusted identity, reject retired views/actions and retain real follow-up and upload', async () => {
   const person = { id: 'employee-real', name: '真实销售' };
-  let leads = [{ id: 'real-lead', owner: person, name: '真实客户', events: [] }];
+  let leads = [{ id: 'real-lead', owner: person, name: '真实客户', events: [],
+    wecom:{corpId:'corp',memberId:'rep'}, enteredAt:'2020-01-02T09:00:00+08:00' }];
   let uploadCount = 0;
   const daily = createSalesDaily({ loadLeads: () => leads, updateLead: (id, update) => {
       const index = leads.findIndex(lead => lead.id === id);
       const saved = update(leads[index]);
       leads[index] = saved;
       return saved;
-    }, peopleFor: () => [person],
+    }, peopleFor: () => [person], dailyPeople: () => ({accounts:new Map([['WA-corp-rep',{employeeId:person.id}]])}),
     dailyUpload: { upload: async (employee, date, readReport) => {
       uploadCount++;
-      assert.deepEqual(employee, person);
+      assert.equal(employee.id,'WA-corp-rep');
+      assert.equal(employee.name,person.name);
       assert.equal(readReport().metrics.phoneCalls, 0);
       return { date, recordId: 'recVerified' };
     } },
@@ -236,7 +238,9 @@ test('daily APIs require trusted identity, reject retired views/actions and reta
   assert.equal(upload.status, 200);
   assert.equal((await upload.json()).receipt.recordId, 'recVerified');
   assert.equal(uploadCount, 1);
-  assert.equal((await daily(request({ action: 'daily-upload', date: '2020-01-02' }), 'manager')).status, 403);
+  const unbound = await daily(request({ action: 'daily-upload', date: '2020-01-02' }), 'manager');
+  assert.deepEqual(await unbound.json(), { rows:[], receipt:null });
+  assert.equal(uploadCount,1);
   const managerBackfill = await daily(request({ action: 'backfill', id: 'real-lead',
     occurredAt: '2020-01-02T10:30', channel: '电话', note: '管理员协助补录电话记录' }), 'manager');
   assert.equal(managerBackfill.status, 200);

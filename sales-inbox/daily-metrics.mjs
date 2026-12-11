@@ -65,9 +65,10 @@ export function screenshotOwner(lead, batch) {
   return batch.ownerId || businessOwnerAt(lead, new Date(batch.confirmedAt).toISOString());
 }
 
-export function dailyInputs(db, tenant, start, end) {
+export function dailyInputs(db, tenant, start, end, rosterStart) {
   const exists = name => db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name);
-  const friends = tenant && exists('intake_event_facts') ? db.prepare(`SELECT DISTINCT customer_id AS customerId, owner_id AS ownerId
+  const hasIntake = tenant && exists('intake_event_facts');
+  const friends = rosterStart == null && hasIntake ? db.prepare(`SELECT DISTINCT customer_id AS customerId, owner_id AS ownerId
     FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')
       AND unixepoch(occurred_at,'subsec')*1000>=? AND unixepoch(occurred_at,'subsec')*1000<?`).all(tenant,start,end) : [];
   const recordings = tenant && exists('phone_recordings') ? db.prepare(`SELECT customer_id AS customerId,
@@ -75,7 +76,14 @@ export function dailyInputs(db, tenant, start, end) {
     FROM phone_recordings WHERE tenant=? AND body->>'$.revokedAt' IS NULL
       AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<?`).all(tenant, start, end) : [];
   const byCustomer = Map.groupBy(recordings, r => r.customerId);
-  return { friends, screenshots: screenshotCustomers(db, tenant, start, end), recordings: lead => byCustomer.get(lead.id) };
+  // Keep customers with older facts too, so a fallback timestamp cannot count them a second time.
+  const additions = rosterStart != null && hasIntake ? db.prepare(`WITH added AS (
+    SELECT customer_id, round(unixepoch(occurred_at,'subsec')*1000) AS at FROM intake_event_facts
+    WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added'))
+    SELECT customer_id, max(at>=? AND at<?) AS today, max(at>=? AND at<?) AS recent
+    FROM added GROUP BY customer_id`).all(tenant,start,end,rosterStart,end) : [];
+  return { friends, additions: new Map(additions.map(row => [row.customer_id,row])),
+    screenshots: screenshotCustomers(db, tenant, start, end), recordings: lead => byCustomer.get(lead.id) };
 }
 
 export const dealRegistrationTime = row => row.confirmedAt || (row.source === 'manual' && row.createdAt);
