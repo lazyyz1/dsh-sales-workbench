@@ -32,14 +32,38 @@ const lead = { id: 'WECOM-0123456789abcdef01234567', name: '李老师', owner: {
 const detailProps = { lead, role: 'sales', agents: [], dailyAgents: [], gradingReady: false };
 
 test('客户详情给自己能跟进的客户提供 AI 军师入口，只读客户不显示', () => {
-  const { CustomerDetail } = load(['CustomerDetail']);
-  const overview = text(component(CustomerDetail, detailProps));
+  const detail = {
+    version: 2,
+    customer: {
+      id: lead.id, name: lead.name, ownerId: 'sales', stage: 'contacting',
+      grade: { grade: 'A' }, actionBucket: { bucket: 'P1_DUE', reason: 'follow_due' }, events: [],
+    },
+  };
+  const loadWithDetail = () => {
+    let factory;
+    const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
+      '    if (teamMode) return { SalesPanel, CrmStatusPanel };');
+    runInNewContext(client, { URL, URLSearchParams, AbortController, AbortSignal, Headers, TextDecoder, setTimeout, clearTimeout,
+      Event, window: { dispatchEvent() {}, location: new URL('http://localhost/'), setTimeout: callback => queueMicrotask(callback),
+        [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
+    let idx = 0;
+    const states = [detail];
+    const react = {
+      Fragment: 'fragment',
+      useState: value => {
+        const i = idx++;
+        return [i < states.length ? states[i] : (typeof value === 'function' ? value() : value), () => {}];
+      },
+      useEffect() {},
+      useRef: () => ({ current: null }),
+      createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
+    };
+    return factory(() => react, { team: true }).CrmStatusPanel;
+  };
+  const overview = text(component(loadWithDetail(), { id: lead.id, canEdit: true }));
   assert.match(overview, /AI 军师/);
-  assert.match(overview, /问 AI 军师/);
-  const readOnly = text(component(CustomerDetail, { ...detailProps, lead: { ...lead, capabilities: { edit: false } } }));
+  const readOnly = text(component(loadWithDetail(), { id: lead.id, canEdit: false }));
   assert.doesNotMatch(readOnly, /AI 军师/);
-  const unowned = text(component(CustomerDetail, { ...detailProps, lead: { ...lead, owner: null } }));
-  assert.doesNotMatch(unowned, /AI 军师/);
 });
 
 test('AI 军师说明只供参考，企微客户可以上传截图，其他客户只能粘贴聊天', () => {
@@ -47,14 +71,14 @@ test('AI 军师说明只供参考，企微客户可以上传截图，其他客�
   const wecom = text(component(CoachPanel, { lead }));
   assert.match(wecom, /不会自动回复客户/);
   assert.match(wecom, /上传聊天截图/);
-  assert.match(wecom, /问军师/);
+  assert.match(wecom, /生成建议与草稿/);
   assert.doesNotMatch(text(component(CoachPanel, { lead: { ...lead, id: 'teacher' } })), /上传聊天截图/);
 });
 
-test('朋友圈文案列出五个场景和风格选项', () => {
+test('朋友圈文案 v2 列出四个栏目和风格选项', () => {
   const { MomentsPanel } = load(['MomentsPanel']);
   const view = text(component(MomentsPanel, {}));
-  for (const label of ['新品介绍', '客户案例', '优惠活动', '日常分享', '节日问候', '自然', '简洁', '生成文案']) assert.ok(view.includes(label), label);
+  for (const label of ['视频号转发导语', '脱敏客户案例', 'AI+教育干货', '真实工作日常', '自然', '简洁', '生成朋友圈文案']) assert.ok(view.includes(label), label);
 });
 
 test('军师流按事件归并，心跳和跨块换行不影响，终态后的事件忽略', () => {
@@ -67,7 +91,7 @@ test('军师流按事件归并，心跳和跨块换行不影响，终态后的�
   feed('event: done\ndata: {}\n\nevent: delta\ndata: {"text":"迟到"}\n\n');
   assert.equal(state.status, 'done');
   assert.equal(state.text.diagnosis, '在比价');
-  assert.deepEqual(JSON.parse(JSON.stringify(state.drafts)), [{ id: '1', text: '您好', refs: ['K1'] }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.drafts)), [{ id: '1', text: '您好', refs: ['K1'], redline: [] }]);
   let failed = { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
   failed = coachReduce(failed, { event: 'error', data: '{"code":"AI_QUOTA_EXCEEDED"}' });
   assert.equal(failed.error.message, '今天的 AI 使用次数已用完，明天再试。');

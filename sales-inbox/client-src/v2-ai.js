@@ -420,7 +420,7 @@
         },
         h('div', { className: 'sales-toolbar' },
           h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师 v2'),
-          h('span', { className: 'sales-label' }, '自动结合 6 维画像、最近通话与在售产品 · 草稿限 180 字')),
+          h('span', { className: 'sales-label' }, '自动结合 6 维画像与最近通话，供参考、不会自动回复客户 · 草稿限 180 字')),
         h('div', { style: { display: 'grid', gap: '5px' } },
           h('span', { className: 'sales-label' }, '快捷场景（点一下选中，可直接问军师）'),
           h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '军师快捷问题' },

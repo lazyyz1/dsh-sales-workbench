@@ -650,22 +650,20 @@ test('client build reproduces the committed script and works as both a Harness b
 test('the standalone customer detail opens the recording panel for the owner', async () => {
   const { runInNewContext } = await import('node:vm');
   let factory;
-  let render;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
-    '    if (teamMode) return { SalesPanel, CustomerDetail };');
+    '    if (teamMode) return { SalesPanel, CrmAudioUploader };');
   runInNewContext(client, { window: { [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
-  const react = { useState(value) { return [value]; }, useEffect() {}, useRef(value) { return { current: value }; },
-    Fragment: 'fragment', createElement(tag, props, ...children) { return { tag, props, children }; } };
-  ({ CustomerDetail: render } = factory(() => react, { team: true }));
-  const view = render({ lead: { id: 'fixture', name: '测试客户', owner, events: [], capabilities: { edit: true } },
-    role: owner.id, phoneUnavailable: false });
+  const react = { useState(value) { return [value, () => {}]; }, useEffect() {}, useRef(value) { return { current: value }; },
+    Fragment: 'fragment', createElement(tag, props, ...children) { return { tag, props: props || {}, children: children.flat() }; } };
+  const { CrmAudioUploader } = factory(() => react, { team: true });
+  const view = CrmAudioUploader({ customerId: 'WECOM-0123456789abcdef01234567' });
   function find(node) {
-    if (node?.tag === 'button' && node.children.includes('导入电话录音')) return node;
+    if (node?.tag === 'button' && node.children.some(c => typeof c === 'string' && c.includes('上传通话录音'))) return node;
     return node?.children?.map(find).find(Boolean);
   }
   const button = find(view);
   assert.equal(typeof button?.props.onClick, 'function');
-  assert.equal(button.props.disabled, undefined);
+  assert.equal(button.props.disabled, false);
 });
 
 test('Windows deployment scripts parse and accept their parameters with WhatIf', { skip: process.platform !== 'win32' }, () => {

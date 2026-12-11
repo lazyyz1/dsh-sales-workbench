@@ -2941,7 +2941,7 @@ const bundle = {
         },
         h('div', { className: 'sales-toolbar' },
           h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师 v2'),
-          h('span', { className: 'sales-label' }, '自动结合 6 维画像、最近通话与在售产品 · 草稿限 180 字')),
+          h('span', { className: 'sales-label' }, '自动结合 6 维画像与最近通话，供参考、不会自动回复客户 · 草稿限 180 字')),
         h('div', { style: { display: 'grid', gap: '5px' } },
           h('span', { className: 'sales-label' }, '快捷场景（点一下选中，可直接问军师）'),
           h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '军师快捷问题' },
@@ -4287,12 +4287,12 @@ const bundle = {
 
       const events = Array.isArray(card.events) ? card.events : [];
       const railTab = activeTab === 'timeline' || activeTab === 'handoff' ? 'handoff'
-        : activeTab === 'coach' ? 'coach' : 'portrait';
+        : editable && activeTab === 'coach' ? 'coach' : 'portrait';
       const railTabs = [
         ['portrait', '画像与标签'],
-        ['coach', 'AI 军师'],
+        editable && ['coach', 'AI 军师'],
         ['handoff', '成交与交接'],
-      ];
+      ].filter(Boolean);
       const todayStr = crmToday();
       const quickFollowDates = [
         ['明天', crmTomorrow()],
@@ -4562,7 +4562,7 @@ const bundle = {
                       onClick: () => addInlineCustomTag(t),
                     }, '+ ' + t)))))),
 
-            railTab === 'coach' && (card.contactRestricted
+            railTab === 'coach' && editable && (card.contactRestricted
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
