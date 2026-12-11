@@ -20,6 +20,11 @@
       INVALID_ARGUMENT: '提交内容有误，请检查后重试。',
       CUSTOMER_NOT_FOUND: '只能对自己名下的客户使用，客户可能已转交。',
       CUSTOMER_ACCESS_REVOKED: '这位客户已不在你名下。',
+      CONTACT_RESTRICTED: '客户已设勿扰，暂停主动跟进与军师话术建议。',
+      DRAFTS_BLOCKED: '草稿含违规承诺或极限词，已自动拦截，请换个问法或补充素材。',
+      NURTURE_MODE: '当前处于 14 天养号期，暂停视频号转发导语，仅支持生活化内容。',
+      DUPLICATE_CHECKIN: '1 分钟内已有重复打卡记录，无需重复提交。',
+      CHECKIN_NOT_FOUND: '未找到今日对应打卡记录或已撤销。',
       BODY_TOO_LARGE: '提交内容过大，请缩小后重试。',
       PAYLOAD_TOO_LARGE: '提交内容过大，请缩小后重试。',
       AI_QUOTA_EXCEEDED: '今天的 AI 使用次数已用完，明天再试。',
@@ -45,7 +50,6 @@
       new Error(Object.hasOwn(v2Messages, code) ? v2Messages[code] : fallback || '请求失败，请稍后重试。'), { code, status });
     const v2Revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
       'MOBILE_BINDING_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT']);
-    // session：令牌已失效，换一张再试；customer：这位客户已不可见。
     const v2Revocation = code => typeof code !== 'string' ? null
       : /^MOBILE_SESSION_/.test(code) || v2Revoked.has(code) ? 'session'
         : ['CUSTOMER_ACCESS_REVOKED', 'CUSTOMER_NOT_FOUND'].includes(code) ? 'customer' : null;
@@ -59,7 +63,6 @@
         const response = await fetch(teamApi + 'pc-mobile-session', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
         });
-        // 只有电脑端登录失效（401）才回到登录页；没绑企微等 409 只在当前功能区提示，不整页跳走
         if (response.status === 401) checkSession(response);
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
@@ -71,7 +74,6 @@
       return v2TokenRead;
     }
 
-    // 发请求；令牌过期或被撤时换一张新令牌重试一次（电脑端登录仍有效时才能换到）。
     async function v2Fetch(path, init, signal, timeoutMs) {
       const controller = new AbortController();
       const leave = () => controller.abort('leave');
@@ -121,7 +123,6 @@
       finally { release(); }
     }
 
-    // SSE：首字节前最多等 75 秒（服务端要先读客户、检索知识库），之后 40 秒没有任何数据（含心跳）判为断流。
     async function v2Stream(path, { json, signal, onChunk }) {
       const { response, controller, release } = await v2Fetch(path, {
         method: 'POST', headers: { accept: 'text/event-stream', 'content-type': 'application/json' }, body: JSON.stringify(json),
@@ -151,7 +152,6 @@
       }
     }
 
-    // 逐块解析 SSE：注释行（心跳）忽略，同一事件的多行 data 以换行拼接，跨块的 \r\n 正确拼接。
     function v2SseParser(onEvent) {
       let buffer = '', event = '', data = [], pendingCr = false;
       const line = text => {
@@ -182,6 +182,23 @@
       };
     }
 
+    // Batch 3 ② AI 军师 v2：5 大官方快捷 preset + 出站红线分类
+    const coachPresets = [
+      ['icebreak', '破冰五问', '了解机构现状'],
+      ['pain_call', '挖痛点约电话', '推进电话沟通'],
+      ['objection', '嫌贵 / 太远应对', '异议化解'],
+      ['group_lock', '团报锁位', '推进定金名额'],
+      ['after_call', '通话后巩固留言', '复述需求约下步'],
+    ];
+    const coachPresetLabel = key => coachPresets.find(([k]) => k === key)?.[1] || key;
+    const draftRedlineNames = {
+      private_contact: '私下联系',
+      private_payment: '私下收款',
+      illegal_promise: '违规承诺',
+      outcome_promise: '承诺效果',
+      ad_absolute: '广告法极限词',
+      service_attitude: '服务态度',
+    };
     const coachSectionNames = { diagnosis: '诊断', approach: '跟进做法' };
     const coachFail = (state, code, message) => ({ ...state, status: 'error',
       error: { code, message: Object.hasOwn(v2Messages, code) ? v2Messages[code] : message || '生成失败，请重试。' } });
@@ -189,20 +206,37 @@
       if (state.status !== 'streaming') return state;
       let payload;
       try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
-      if (event === 'meta') return { ...state, meta: { knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
-        knowledgeStatus: payload.knowledgeStatus, evidenceCoverage: payload.evidenceCoverage } };
+      if (event === 'meta') {
+        return {
+          ...state,
+          meta: {
+            knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
+            knowledgeStatus: payload.knowledgeStatus,
+            evidenceCoverage: payload.evidenceCoverage,
+            preset: payload.preset || null,
+          },
+        };
+      }
       if (event === 'section') return Object.hasOwn(coachSectionNames, payload.name) ? { ...state, section: payload.name } : coachFail(state, 'AI_OUTPUT_INVALID');
       if (event === 'delta') return state.section && typeof payload.text === 'string'
         ? { ...state, text: { ...state.text, [state.section]: state.text[state.section] + payload.text } } : coachFail(state, 'AI_OUTPUT_INVALID');
-      if (event === 'drafts') return Array.isArray(payload.items) ? { ...state, drafts: payload.items.filter(item => typeof item?.text === 'string')
-        .map(item => ({ id: String(item.id), text: item.text, refs: Array.isArray(item.refs) ? item.refs : [] })) } : coachFail(state, 'AI_OUTPUT_INVALID');
+      if (event === 'drafts') {
+        return Array.isArray(payload.items) ? {
+          ...state,
+          drafts: payload.items.filter(item => typeof item?.text === 'string').map(item => ({
+            id: String(item.id),
+            text: item.text,
+            refs: Array.isArray(item.refs) ? item.refs : [],
+            redline: Array.isArray(item.redline) ? item.redline : [],
+          })),
+        } : coachFail(state, 'AI_OUTPUT_INVALID');
+      }
       if (event === 'done') return { ...state, status: 'done' };
       if (event === 'error') return coachFail(state, typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR', payload.message);
       return state;
     }
 
     const v2Length = value => Array.from(value).length;
-    // 电脑端经公司网关上传，整包按 10 MB 控制（网关单次请求上限 11 MB）。
     const pcShotLimits = { count: 9, total: 10 * 1024 * 1024 };
     const shotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
     function pcShotError(files) {
@@ -244,19 +278,29 @@
       }));
     }
 
-    function DraftCard({ title, text, refs, knowledge }) {
+    function DraftCard({ title, badge, text, refs, knowledge, redline }) {
       const body = useRef(null);
       const [note, setNote] = useState('');
+      const hits = Array.isArray(redline) ? redline : [];
       return h('article', { className: 'sales-soft-card sales-v2-draft' },
-        h('div', { className: 'sales-v2-draft-head' }, h('strong', null, title),
-          quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }),
-          note && h('small', { role: 'status' }, note)),
+        h('div', { className: 'sales-v2-draft-head' },
+          h('div', { className: 'sales-actions', style: { gap: '6px' } },
+            h('strong', { style: { fontSize: '12.5px' } }, title),
+            badge && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, badge),
+            h('span', { className: 'sales-label' }, v2Length(text) + ' 字')),
+          h('div', { className: 'sales-actions', style: { gap: '6px' } },
+            note && h('small', { role: 'status', className: 'sales-label' }, note),
+            quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
+        hits.length > 0 && h('div', { className: 'sales-redline-warn', role: 'alert' },
+          glyph('shield', 13),
+          h('span', null, '发送前请检查措辞：' + hits.map(hit => (hit.level || 'P1') + ' ' + (draftRedlineNames[hit.category] || hit.category)).join('、'))),
         h('p', { ref: body, className: 'sales-v2-text' }, text),
         refs?.length > 0 && h(KnowledgeRefs, { knowledge, refs }));
     }
 
-    // —— 客户详情里的「AI 军师」：粘贴聊天 / 上传截图 → 流式给出诊断、跟进做法和回复草稿，只供参考，不会自动发送 ——
+    // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
     function CoachPanel({ lead }) {
+      const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
       const [batches, setBatches] = useState([]);
@@ -272,7 +316,7 @@
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        setPasted(''); setQuestion(''); setBatches([]); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
+        setPreset(''); setPasted(''); setQuestion(''); setBatches([]); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
         return () => controller.abort();
       }, [lead.id]);
       const screenshotsAllowed = wecomCustomerId(lead.id);
@@ -289,7 +333,6 @@
         try {
           const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
           let result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-          // 服务端一律先给识别草稿；军师这里不逐条修改，名字对得上就直接入档，对不上才问
           if (result?.status === 'pending_confirmation') {
             const ok = !result.mismatchWarning || await askConfirm((mismatchText[result.mismatchReason] || '截图与当前客户需要确认') +
               '\n截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || lead.name), '是这位，继续');
@@ -308,14 +351,19 @@
         }
       }
 
-      async function ask(event) {
-        event.preventDefault();
+      async function askCoach(overridePreset = null) {
         if (running || uploading || locked) return;
+        const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = question.trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
         if (v2Length(ask) > 300) return setNotice({ error: true, text: '问题最多 300 字' });
-        const json = { customerId: lead.id, batchIds: batches.map(batch => batch.batchId),
-          ...(pastedText && { pastedText }), ...(ask && { question: ask }) };
+        const json = {
+          customerId: lead.id,
+          batchIds: batches.map(batch => batch.batchId),
+          ...(activePreset && { preset: activePreset }),
+          ...(pastedText && { pastedText }),
+          ...(ask && { question: ask }),
+        };
         const controller = new AbortController();
         const leave = () => controller.abort();
         scope.current.signal.addEventListener('abort', leave, { once: true });
@@ -344,87 +392,207 @@
         const code = state.error?.code;
         if (v2Revocation(code) === 'customer') return setGone(true);
         if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED', 'WECOM_BINDING_REQUIRED',
-          'WECOM_BINDING_AMBIGUOUS'].includes(code)) setLocked(state.error.message);
+          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) setLocked(state.error.message);
         if (code === 'BATCH_NOT_CONFIRMED') setBatches([]);
         setAnswer(state);
       }
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
-        caption('这位客户已不在你名下，或已转交给别人。请关闭详情后刷新客户列表。', { role: 'alert' }));
+        caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
       const knowledge = answer?.meta?.knowledge || [];
+      const kStatus = answer?.meta?.knowledgeStatus;
       return h(Fragment, null,
-        h('form', { className: 'sales-soft-card sales-ai-card sales-form sales-v2-coach', 'aria-label': '问 AI 军师', onSubmit: ask, noValidate: true },
-          h('h3', { className: 'sales-card-title' }, h('span', { className: 'sales-row-icon', 'aria-hidden': true }, glyph('sparkle', 13)), '问 AI 军师'),
-          caption('军师只给建议和回复草稿，供你参考后自己发送，不会自动回复客户。'),
-          h('label', null, '聊天内容（选填）', h('textarea', { rows: 5, value: pasted, disabled: running, placeholder: '把最近的聊天粘贴进来，军师判断会更准',
+        h('form', {
+          className: 'sales-soft-card sales-ai-card sales-form sales-v2-coach',
+          'aria-label': '问 AI 军师',
+          onSubmit: event => { event.preventDefault(); void askCoach(); },
+          noValidate: true,
+        },
+        h('div', { className: 'sales-toolbar' },
+          h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师 v2'),
+          h('span', { className: 'sales-label' }, '自动结合 6 维画像、最近通话与在售产品 · 草稿限 180 字')),
+        h('div', { style: { display: 'grid', gap: '5px' } },
+          h('span', { className: 'sales-label' }, '快捷场景（点一下选中，可直接问军师）'),
+          h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '军师快捷问题' },
+            ...coachPresets.map(([key, label, hint]) => h('button', {
+              key, type: 'button', className: 'sales-quick-chip',
+              'aria-pressed': preset === key,
+              disabled: running || Boolean(locked),
+              title: hint,
+              onClick: () => setPreset(cur => cur === key ? '' : key),
+            }, label)))),
+        h('label', null, '补充问题（选填，优先于快捷场景）', h('input', {
+          type: 'text', value: question, maxLength: 600, disabled: running,
+          placeholder: '比如：客户担心老师不会用 AI 怎么回应？',
+          onChange: event => setQuestion(event.target.value),
+        }),
+        h('small', { className: v2Length(question) > 300 ? 'sales-warning' : 'sales-label' }, v2Length(question) + '/300 字')),
+        h('details', { className: 'sales-disclosure', style: { padding: '6px 0 0', borderTop: '1px solid var(--line-soft)' } },
+          h('summary', null, '附加聊天记录或临时截图（选填）'),
+          h('label', null, '粘贴聊天文本', h('textarea', { rows: 4, value: pasted, disabled: running, placeholder: '把最近的聊天粘贴进来，军师判断会更准',
             onChange: event => setPasted(event.target.value) }),
-          h('small', { className: v2Length(pasted) > 6000 ? 'sales-warning' : 'sales-muted' }, v2Length(pasted) + '/6000 字')),
+          h('small', { className: v2Length(pasted) > 6000 ? 'sales-warning' : 'sales-label' }, v2Length(pasted) + '/6000 字')),
           screenshotsAllowed && h('div', { className: 'sales-actions' },
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
               onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
             button(uploading ? '正在识别…' : '上传聊天截图', { disabled: uploading || running, onClick: () => picker.current?.click() }),
-            caption('最多 9 张，合计 10 MB，识别后作为聊天依据')),
+            caption('最多 9 张，合计 10 MB')),
           batches.length > 0 && h('div', { className: 'sales-actions', 'aria-label': '已识别的截图' },
             ...batches.map((batch, index) => h('span', { key: batch.batchId, className: 'sales-pill', 'data-tone': 'blue' },
               '截图 ' + batch.count + ' 条消息',
               h('button', { type: 'button', className: 'sales-v2-chip-remove', 'aria-label': '移除这批截图', disabled: running,
-                onClick: () => setBatches(list => list.filter((_, at) => at !== index)) }, '×')))),
-          h('label', null, '想问什么（选填）', h('input', { type: 'text', value: question, maxLength: 600, disabled: running,
-            placeholder: '比如：客户嫌贵怎么回？', onChange: event => setQuestion(event.target.value) }),
-          h('small', { className: v2Length(question) > 300 ? 'sales-warning' : 'sales-muted' }, v2Length(question) + '/300 字')),
-          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
-          locked && caption(locked, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-          h('div', { className: 'sales-actions' },
-            button(running ? '军师正在想…' : answer ? '重新生成' : '问军师', { type: 'submit', className: 'sales-button sales-primary',
-              disabled: running || uploading || Boolean(locked) }),
-            running && button('停止', { onClick: () => stream.current?.abort() }))),
+                onClick: () => setBatches(list => list.filter((_, at) => at !== index)) }, '×'))))),
+        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+        locked && caption(locked, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+        h('div', { className: 'sales-actions' },
+          button(running ? '军师正在想…' : answer ? '重新生成' : '生成建议与草稿', {
+            type: 'submit', className: 'sales-button sales-primary',
+            disabled: running || uploading || Boolean(locked),
+          }),
+          running && button('停止', { onClick: () => stream.current?.abort() }))),
         answer && h('section', { className: 'sales-v2-answer', 'aria-live': 'polite', 'aria-label': '军师的回答' },
-          answer.meta?.knowledgeStatus && answer.meta.knowledgeStatus !== 'matched' && caption('没有匹配到知识库，下面是通用建议。'),
-          answer.status === 'streaming' && !answer.section && caption('军师正在看聊天…', { role: 'status' }),
+          h('div', { className: 'sales-actions' },
+            answer.meta?.preset && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, '场景 · ' + coachPresetLabel(answer.meta.preset)),
+            kStatus === 'partial' && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '部分知识库未读取，已参考已连通资料'),
+            kStatus && !['matched', 'partial'].includes(kStatus) && h('span', { className: 'sales-pill' }, '未匹配知识库，已给通用建议')),
+          answer.status === 'streaming' && !answer.section && caption('军师正在阅读画像、录音与最近聊天…', { role: 'status' }),
           ...['diagnosis', 'approach'].filter(name => answer.text[name] || answer.section === name).map(name =>
-            h('article', { key: name, className: 'sales-soft-card' }, h('strong', null, coachSectionNames[name]),
+            h('article', { key: name, className: 'sales-soft-card' }, h('strong', { style: { fontSize: '12.5px' } }, coachSectionNames[name]),
               h('p', { className: 'sales-v2-text' }, answer.text[name]))),
-          ...answer.drafts.map((draft, index) => h(DraftCard, { key: draft.id + ':' + index, title: '回复草稿 ' + (index + 1),
-            text: draft.text, refs: draft.refs, knowledge })),
+          ...answer.drafts.map((draft, index) => h(DraftCard, {
+            key: draft.id + ':' + index,
+            title: '回复草稿 ' + (index + 1),
+            text: draft.text,
+            refs: draft.refs,
+            knowledge,
+            redline: draft.redline,
+          })),
           answer.status === 'error' && caption(answer.error.message, { role: 'alert', className: 'sales-feedback', 'data-error': true })));
     }
 
-    // —— 朋友圈文案：选场景和风格，按知识库生成几条文案供复制 ——
-    const momentScenes = { new_product: '新品介绍', customer_case: '客户案例', promotion: '优惠活动', daily_share: '日常分享', holiday: '节日问候' };
+    // —— Batch 3 ③ 朋友圈管家 v2：4 大教培栏目 + 今日 4 档节拍打卡/撤销 + 4:4:2 配比 + 14 天养号 ——
+    const momentColumns = [
+      ['video_forward', '视频号转发导语', '09:40 必发 · 养号期禁用'],
+      ['case', '脱敏客户案例', '20:40 必发 · 自动防实名'],
+      ['insight', 'AI+教育干货', '周末自动 4 段式'],
+      ['daily', '真实工作日常', '养号期推荐 · 破冰信任'],
+    ];
+    const momentColumnName = key => momentColumns.find(([k]) => k === key)?.[1] || key;
+
     function MomentsPanel() {
-      const [scene, setScene] = useState('');
+      const [todayInfo, setTodayInfo] = useState(null);
+      const [todayError, setTodayError] = useState('');
+      const [column, setColumn] = useState('daily');
       const [presets, setPresets] = useState([]);
       const [custom, setCustom] = useState('');
       const [product, setProduct] = useState('');
       const [extra, setExtra] = useState('');
       const [busy, setBusy] = useState(false);
+      const [scheduleBusy, setScheduleBusy] = useState(false);
       const [result, setResult] = useState(null);
       const [notice, setNotice] = useState(null);
       const [locked, setLocked] = useState(false);
       const scope = useRef(null);
+
+      async function loadToday(signal = scope.current?.signal) {
+        try {
+          const data = await v2Request('/moments/today', { signal });
+          if (!signal?.aborted) { setTodayInfo(data); setTodayError(''); }
+        } catch (error) {
+          if (!signal?.aborted) setTodayError(error.message || '读取今日发圈节拍失败');
+        }
+      }
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
+        void loadToday(controller.signal);
         return () => controller.abort();
       }, []);
+
+      const nurtureActive = Boolean(todayInfo?.nurture?.active);
+      useEffect(() => {
+        if (nurtureActive && column === 'video_forward') setColumn('daily');
+      }, [nurtureActive, column]);
+
+      async function toggleNurture() {
+        if (scheduleBusy) return;
+        setScheduleBusy(true);
+        setNotice(null);
+        try {
+          const next = !nurtureActive;
+          await v2Request('/moments/nurture', { method: 'POST', json: { active: next }, signal: scope.current?.signal });
+          await loadToday();
+          setNotice({ text: next ? '已开启 14 天养号模式：暂停转发导语，仅出生活化内容。' : '已关闭养号模式，恢复全部 4 个栏目。' });
+        } catch (error) {
+          setNotice({ error: true, text: error.message });
+        } finally {
+          setScheduleBusy(false);
+        }
+      }
+
+      async function recordCheckin(col = column) {
+        if (scheduleBusy) return;
+        setScheduleBusy(true);
+        setNotice(null);
+        try {
+          const nextToday = await v2Request('/moments/checkin', {
+            method: 'POST', json: { column: col }, signal: scope.current?.signal,
+          });
+          if (!scope.current?.signal.aborted) {
+            setTodayInfo(nextToday);
+            setNotice({ text: '已打卡一条「' + momentColumnName(col) + '」发圈记录。' });
+          }
+        } catch (error) {
+          if (!scope.current?.signal.aborted) setNotice({ error: true, text: error.message });
+        } finally {
+          if (!scope.current?.signal.aborted) setScheduleBusy(false);
+        }
+      }
+
+      async function undoCheckin(checkinId) {
+        if (scheduleBusy) return;
+        setScheduleBusy(true);
+        setNotice(null);
+        try {
+          const nextToday = await v2Request('/moments/checkin/' + encodeURIComponent(checkinId) + '/undo', {
+            method: 'POST', json: {}, signal: scope.current?.signal,
+          });
+          if (!scope.current?.signal.aborted) {
+            setTodayInfo(nextToday);
+            setNotice({ text: '已撤销该条打卡记录。' });
+          }
+        } catch (error) {
+          if (!scope.current?.signal.aborted) setNotice({ error: true, text: error.message });
+        } finally {
+          if (!scope.current?.signal.aborted) setScheduleBusy(false);
+        }
+      }
+
       async function generate(event) {
         event.preventDefault();
         if (busy || locked) return;
         const styles = [...new Set([...presets, ...custom.split('、').map(value => value.trim()).filter(Boolean)])];
-        if (!Object.hasOwn(momentScenes, scene)) return setNotice({ error: true, text: '请选择场景。' });
+        if (!momentColumns.some(([k]) => k === column)) return setNotice({ error: true, text: '请选择栏目。' });
         if (styles.length > 3 || styles.some(value => v2Length(value) > 40)) return setNotice({ error: true, text: '最多 3 种风格，每种限 40 字。' });
         if (v2Length(product) > 128) return setNotice({ error: true, text: '产品编号不能超过 128 字。' });
         if (v2Length(extra) > 500) return setNotice({ error: true, text: '补充说明不能超过 500 字。' });
         const signal = scope.current.signal;
         setBusy(true);
         setResult(null);
-        setNotice({ text: '正在生成，最多约 30 秒…' });
+        setNotice({ text: '正在生成朋友圈文案，最多约 30 秒…' });
         try {
-          const data = await v2Request('/moments/draft', { method: 'POST', signal, timeoutMs: 35000,
-            json: { scene, styles, productId: product.trim(), extra: extra.trim() } });
+          const data = await v2Request('/moments/draft', {
+            method: 'POST', signal, timeoutMs: 35000,
+            json: {
+              column,
+              styles,
+              ...(!nurtureActive && product.trim() && { productId: product.trim() }),
+              ...(extra.trim() && { extra: extra.trim() }),
+            },
+          });
           if (signal.aborted) return;
           setResult(data);
-          setNotice({ text: '已生成 ' + data.drafts.length + ' 条文案。' });
+          setNotice({ text: '已生成 ' + data.drafts.length + ' 条文案。复制发布后可点下方「记已发圈」打卡。' });
         } catch (error) {
           if (signal.aborted) return;
           if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED', 'WECOM_BINDING_REQUIRED',
@@ -434,27 +602,113 @@
           if (!signal.aborted) setBusy(false);
         }
       }
+
       const knowledge = result?.knowledge || [];
-      return h('div', { className: 'sales-v2-modal' },
+      const slots = todayInfo?.slots || [];
+      const warnings = todayInfo?.warnings || [];
+      const ratio = todayInfo?.ratio || null;
+      const checkins = todayInfo?.checkins || [];
+      const ratioTotal = ratio ? (ratio.promo || 0) + (ratio.daily || 0) + (ratio.case || 0) : 0;
+
+      return h('div', { className: 'sales-moments-wrap' },
+        // Top Rhythm & 14-Day Nurture Bar
+        h('div', { className: 'sales-nurture-bar', 'data-active': nurtureActive ? 'true' : undefined },
+          h('div', { style: { display: 'grid', gap: '2px' } },
+            h('strong', { style: { fontSize: '12.5px' } }, nurtureActive ? '14 天养号模式已开启' : '14 天新号 / 养号模式'),
+            h('span', { className: 'sales-label' }, nurtureActive && todayInfo?.nurture?.until
+              ? '养号期内禁用视频号转发导语，自动到期日：' + String(todayInfo.nurture.until).slice(0, 10)
+              : '新注册企微号或刚解封号建议开启，仅出生活化内容防折叠。')),
+          button(nurtureActive ? '关闭养号模式' : '开启 14 天养号', {
+            disabled: scheduleBusy,
+            onClick: () => void toggleNurture(),
+          })),
+
+        todayError && caption(todayError, { className: 'sales-warning' }),
+
+        // 4 Daily Slots Rhythm Strip
+        slots.length > 0 && h('div', { style: { display: 'grid', gap: '7px' } },
+          h('div', { className: 'sales-toolbar' },
+            h('strong', { style: { fontSize: '12.5px' } }, '今日发圈节拍（4 档）'),
+            h('div', { className: 'sales-actions' },
+              button('记已发圈 · ' + momentColumnName(column), { disabled: scheduleBusy, onClick: () => void recordCheckin(column) }))),
+          h('div', { className: 'sales-slots-grid' },
+            ...slots.map(slot => h('div', { key: slot.key, className: 'sales-slot-card', 'data-done': slot.done ? 'true' : undefined },
+              h('div', { className: 'sales-slot-time' },
+                h('span', null, slot.at),
+                slot.done ? h('span', { className: 'sales-pill', 'data-tone': 'green' }, '已发 ' + clock(slot.postedAt))
+                  : slot.required ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '必发') : h('span', null, '选发')),
+              h('span', { className: 'sales-slot-label' }, slot.label))))),
+
+        // Anti-Folding Yellow Warnings
+        ...warnings.map((w, idx) => h('div', { key: w.code + ':' + idx, className: 'sales-redline-warn', role: 'alert' },
+          glyph('shield', 13), h('span', null, w.message))),
+
+        // 4:4:2 Ratio Bar + Today's Checkins Undo
+        ratio && h('div', { className: 'sales-soft-card', style: { padding: '10px 12px', gap: '6px' } },
+          h('div', { className: 'sales-toolbar' },
+            h('span', { className: 'sales-label' }, '近 10 条配比（目标 4:4:2）：转发/干货 ' + (ratio.promo || 0) + ' · 日常 ' + (ratio.daily || 0) + ' · 案例 ' + (ratio.case || 0)),
+            ratio.hint && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, ratio.hint)),
+          ratioTotal > 0 && h('div', { className: 'sales-ratio-bar' },
+            (ratio.promo || 0) > 0 && h('span', { style: { flex: ratio.promo, background: '#266df0' }, title: '转发/干货 ' + ratio.promo }),
+            (ratio.daily || 0) > 0 && h('span', { style: { flex: ratio.daily, background: '#18a058' }, title: '日常 ' + ratio.daily }),
+            (ratio.case || 0) > 0 && h('span', { style: { flex: ratio.case, background: '#f59e0b' }, title: '案例 ' + ratio.case })),
+          checkins.length > 0 && h('div', { className: 'sales-actions', style: { gap: '6px' } },
+            h('span', { className: 'sales-label' }, '今日打卡：'),
+            ...checkins.map(ck => h('span', { key: ck.id, className: 'sales-pill' },
+              clock(ck.postedAt) + ' ' + momentColumnName(ck.column),
+              h('button', {
+                type: 'button', className: 'sales-v2-chip-remove', disabled: scheduleBusy, title: '撤销此打卡',
+                onClick: () => void undoCheckin(ck.id),
+              }, '×'))))),
+
+        // 4-Column Copy Generator Form
         h('form', { className: 'sales-form sales-v2-moments', onSubmit: generate, noValidate: true },
-          h('h2', null, '朋友圈文案'),
-          caption('按公司知识库生成几条朋友圈文案，复制后自己发布。'),
+          h('div', { style: { display: 'grid', gap: '5px' } },
+            h('span', { className: 'sales-label' }, '选择教培栏目（朋友圈 v2）'),
+            h('div', { className: 'sales-col-grid', role: 'group', 'aria-label': '朋友圈栏目' },
+              ...momentColumns.map(([key, label, sub]) => {
+                const disabled = busy || (nurtureActive && key === 'video_forward');
+                return h('button', {
+                  key, type: 'button', className: 'sales-col-btn',
+                  'aria-pressed': column === key, disabled,
+                  onClick: () => setColumn(key),
+                }, h('strong', null, label), h('small', null, sub));
+              }))),
           h('div', { className: 'sales-daily-plan' },
-            h('label', null, '场景', h('select', { value: scene, disabled: busy, onChange: event => setScene(event.target.value) },
-              h('option', { value: '' }, '请选择场景'),
-              ...Object.entries(momentScenes).map(([value, label]) => h('option', { key: value, value }, label)))),
-            h('label', null, '产品编号（选填）', h('input', { value: product, maxLength: 128, disabled: busy, onChange: event => setProduct(event.target.value) }))),
-          h('fieldset', { className: 'sales-v2-styles', disabled: busy }, h('legend', null, '风格（选填，最多 3 种）'),
-            ...['自然', '简洁'].map(style => h('label', { key: style }, h('input', { type: 'checkbox', checked: presets.includes(style),
-              onChange: event => setPresets(list => event.target.checked ? [...list, style] : list.filter(item => item !== style)) }), style))),
-          h('label', null, '自定义风格（多项用顿号分隔）', h('input', { value: custom, disabled: busy, onChange: event => setCustom(event.target.value) })),
-          h('label', null, '补充说明（选填）', h('textarea', { rows: 3, value: extra, disabled: busy, onChange: event => setExtra(event.target.value) }),
-            h('small', { className: v2Length(extra) > 500 ? 'sales-warning' : 'sales-muted' }, v2Length(extra) + '/500 字')),
+            h('div', { style: { display: 'grid', gap: '4px' } },
+              h('span', { className: 'sales-label' }, '语气风格（选填，最多 3 种）'),
+              h('div', { className: 'sales-quick-chips' },
+                ...['自然', '简洁', '专业干货', '温暖走心'].map(style => {
+                  const active = presets.includes(style);
+                  return h('button', {
+                    key: style, type: 'button', className: 'sales-quick-chip', 'aria-pressed': active, disabled: busy,
+                    onClick: () => setPresets(list => active ? list.filter(x => x !== style) : [...list, style].slice(0, 3)),
+                  }, style);
+                }))),
+            !nurtureActive && h('label', null, '关联产品编号（选填）',
+              h('input', { value: product, maxLength: 128, disabled: busy, placeholder: '留空按通用产品知识生成', onChange: event => setProduct(event.target.value) }))),
+          h('div', { className: 'sales-daily-plan' },
+            h('label', null, '自定义风格（顿号分隔）', h('input', { value: custom, disabled: busy, placeholder: '如：幽默、校长视角', onChange: event => setCustom(event.target.value) })),
+            h('label', null, '补充素材 / 案例要点（选填）', h('input', { value: extra, maxLength: 500, disabled: busy, placeholder: '系统会自动脱敏客户姓名与金额', onChange: event => setExtra(event.target.value) }))),
           notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
           h('div', { className: 'sales-actions' },
-            button(busy ? '生成中…' : result ? '重新生成' : '生成文案', { type: 'submit', className: 'sales-button sales-primary', disabled: busy || locked }))),
+            button(busy ? '生成中…' : result ? '重新生成文案' : '生成朋友圈文案', {
+              type: 'submit', className: 'sales-button sales-primary', disabled: busy || locked,
+            }))),
+
         result && h('section', { className: 'sales-v2-answer', 'aria-label': '生成结果' },
-          result.knowledgeStatus !== 'matched' && caption('未匹配到知识库，文案为通用版本。'),
-          ...result.drafts.map((draft, index) => h(DraftCard, { key: index, title: draft.style || '文案 ' + (index + 1),
-            text: draft.text, refs: draft.refs, knowledge }))));
+          h('div', { className: 'sales-actions' },
+            result.format === 'weekend_4part' && h('span', { className: 'sales-pill', 'data-tone': 'purple' }, '周末 4 段式结构'),
+            result.nurture && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '养号生活化模式'),
+            result.knowledgeStatus === 'partial' && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '部分知识库未读取'),
+            result.knowledgeStatus && !['matched', 'partial', 'skipped'].includes(result.knowledgeStatus) && h('span', { className: 'sales-pill' }, '未匹配知识库，已生成通用版本')),
+          ...result.drafts.map((draft, index) => h(DraftCard, {
+            key: index,
+            title: draft.style || '文案 ' + (index + 1),
+            badge: result.format === 'weekend_4part' ? '周末 4 段式' : null,
+            text: draft.text,
+            refs: draft.refs,
+            knowledge,
+            redline: draft.redline,
+          }))));
     }

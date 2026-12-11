@@ -352,7 +352,7 @@
             onChange: event => { setTo(event.target.value); void loadPreview(from, event.target.value); },
           })),
           quietButton(loading ? '计算中…' : '重新计算范围', { disabled: running || loading, onClick: () => void loadPreview(from, to) })),
-        preview && !preview.configured && caption('尚未配置飞书「人员日报」表，请先在「设置 → 飞书表格」完成配置。', { role: 'alert' }),
+        preview && !preview.configured && caption('尚未配置飞书「人员日报」表，请先在「设置 → 连接 → 飞书表格」完成配置。', { role: 'alert' }),
         preview && preview.configured && caption(
           '覆盖 ' + preview.totalDays + ' 个有业务日期（' + preview.from + ' 至 ' + preview.to + '），共 ' + preview.totalRows +
           ' 条：待补传 ' + preview.toUpload + ' 条 · 已同步 ' + preview.alreadySynced + ' 条' +
@@ -425,8 +425,17 @@
         } }));
       const activityById = new Map(report.activity.map(row => [row.id, row]));
       const cells = row => report.metrics.map(({ id }) => h('td', { key: id },
-        ['saleAmount', 'paymentAmount'].includes(id) ? '¥' + row[id].toLocaleString('zh-CN') : row[id]));
+        /amount/i.test(id) ? '¥' + Number(row[id] || 0).toLocaleString('zh-CN') : row[id]));
+      const totals = report.totals || {};
+      const totalSaleAmt = totals.saleAmount ?? totals.salesAmount ?? 0;
+      const totalPayAmt = totals.paymentAmount ?? totals.paidAmount ?? 0;
       return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
+        h('div', { className: 'sales-stats', 'aria-label': '当日战报汇总' },
+          stat('新加好友', totals.wechatAdded ?? 0, report.rows.length + ' 条统计主体'),
+          stat('有效沟通', totals.communicationConfirmed ?? 0, '确认入档含客户回复'),
+          stat('通话录音', totals.phoneCalls ?? 0, '按上传录音计'),
+          stat('确认成交', '¥' + Number(totalSaleAmt).toLocaleString('zh-CN'),
+            (totals.sales ?? 0) + ' 单 · 收款 ¥' + Number(totalPayAmt).toLocaleString('zh-CN'))),
         role === 'manager' && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
         canUploadDaily && h('div', { className: 'sales-daily-upload' }, button(uploading ? '正在上传…' : '上传日报到飞书', {
@@ -450,15 +459,17 @@
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
         uploadFeedback && caption(uploadFeedback.text, { role: uploadFeedback.error ? 'alert' : 'status' }),
         h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '人员日报' },
-          h('thead', null, h('tr', null, ...['销售', ...report.metrics.map(m => m.label), '日报状态'].map(label =>
+          h('thead', null, h('tr', null, ...['接待企微号 / 销售', ...report.metrics.map(m => m.label), '日报状态'].map(label =>
             h('th', { key: label, scope: 'col' }, label)))),
           h('tbody', null, ...report.rows.map(row => {
             const { receipt, dailyStatus } = activityById.get(row.id) || {};
             const href = httpsLink(receipt?.url);
+            const stTone = dailyStatus === '已上传' ? 'green' : dailyStatus && dailyStatus !== '今天没业务' ? 'orange' : '';
             return h('tr', { key: row.id }, h('th', { scope: 'row' }, row.name), ...cells(row),
-              h('td', null, dailyStatus, href && h('a', { href, target: '_blank', rel: 'noreferrer' }, ' · 上次结果')));
+              h('td', null, h('span', { className: 'sales-pill', 'data-tone': stTone || undefined }, dailyStatus || '—'),
+                href && h('a', { href, target: '_blank', rel: 'noreferrer', style: { marginLeft: '6px', color: 'var(--blue)', textDecoration: 'none' } }, '查看 ↗')));
           })),
-          h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(report.totals), h('td'))))),
+          h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals), h('td'))))),
         caption('有效沟通按时段内上传并确认、含客户发言的截图去重计客户。电话按上传录音计，成交和收款按登记时间计。'));
     }
 

@@ -132,19 +132,19 @@
       const [setupError, setSetupError] = useState('');
       const [theme, setTheme] = useState(() => {
         try {
-          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_sales_theme_mode') : '';
-          return ['dark', 'light'].includes(saved) ? saved : 'dark';
-        } catch { return 'dark'; }
+          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_sales_theme_v2') : '';
+          return ['light', 'dark'].includes(saved) ? saved : 'light';
+        } catch { return 'light'; }
       });
       const cycleTheme = () => {
         setTheme(cur => {
-          const next = cur === 'dark' ? 'light' : 'dark';
-          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_sales_theme_mode', next); } catch {}
+          const next = cur === 'light' ? 'dark' : 'light';
+          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_sales_theme_v2', next); } catch {}
           return next;
         });
       };
       const themeAttr = theme;
-      const themeLabel = theme === 'dark' ? '暗黑玻璃' : '磨砂亮色';
+      const themeLabel = theme === 'light' ? '浅色精密' : '深色炭黑';
 
       const [wecomAccount, setWecomAccount] = useState('');
       const [wecomAccounts, setWecomAccounts] = useState([]);
@@ -382,7 +382,7 @@
         }
         if (tab === 'reports') {
           return h(Fragment, null,
-            h('div', { className: 'sales-toolbar' },
+            h('div', { className: 'sales-reports-subbar' },
               h('div', { className: 'sales-chips', role: 'group', 'aria-label': '报表视图切换' },
                 h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === '', onClick: () => go('reports', '') }, '每日战报（按企微号）'),
                 manager && h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'team', onClick: () => go('reports', 'team') }, '团队总览'),
@@ -429,12 +429,13 @@
 
       return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles),
         h('div', { className: 'sales-page' },
-          // Harness-Native Single-Row 48px Top Command Bar (NO extra left sidebar!)
+          // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
           h('header', { className: 'sales-cmdbar' },
             h('div', { className: 'sales-cmdbar-left' },
               h('span', { className: 'sales-brand-pill' },
                 h('span', { className: 'sales-brand-dot', 'aria-hidden': true }),
                 temporarySalesView ? data.person.name + ' · 销售视角' : '销售工作台'),
+              salesAccess && h('span', { className: 'sales-vdiv', 'aria-hidden': true }),
               salesAccess && h('nav', { className: 'sales-tabs', 'aria-label': '销售主视图' },
                 h('button', {
                   type: 'button', className: 'sales-tab', 'aria-current': tab === 'workbench' ? 'page' : undefined,
@@ -487,13 +488,14 @@
                 onClick: () => showSettings(''),
               }, glyph('sliders', 13), '设置'),
               h('button', {
-                type: 'button', className: 'sales-cmd-btn',
-                title: '切换自动 / 暗黑玻璃 / 磨砂亮色',
+                type: 'button', className: 'sales-cmd-btn', 'data-icon-only': 'true',
+                'aria-label': theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
+                title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
                 onClick: cycleTheme,
-              }, glyph(theme === 'light' ? 'sun' : 'moon', 13), themeLabel),
+              }, glyph(theme === 'light' ? 'moon' : 'sun', 13)),
               h('button', {
-                type: 'button', className: 'sales-cmd-btn', disabled: busy || !data,
-                'aria-label': '刷新数据',
+                type: 'button', className: 'sales-cmd-btn', 'data-icon-only': 'true', disabled: busy || !data,
+                'aria-label': '刷新数据', title: '刷新数据',
                 onClick: () => void chatSync(),
               }, glyph('refresh', 13)),
               data?.boardOnly && h('a', { className: 'sales-cmd-btn', href: '/sales/team?bind=1' }, '绑定企微'))),
@@ -505,9 +507,13 @@
         // Overlay 1: Floating Liquid-Glass Settings Center (renders OVER live blurred workbench!)
         renderSettingsModal(),
 
-        // Overlay 2: Moments Copy Generator
-        momentsOpen && h(Modal, { title: '朋友圈文案', onClose: () => setMomentsOpen(false) },
-          h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginBottom: '6px' } }, h(CloseButton, { onClose: () => setMomentsOpen(false) })),
+        // Overlay 2: Batch 3 Moments v2 Copy & Rhythm Manager
+        momentsOpen && h(Modal, { title: '朋友圈管家 v2', onClose: () => setMomentsOpen(false) },
+          h('div', { className: 'sales-moments-top' },
+            h('div', { style: { display: 'grid', gap: '2px' } },
+              h('h2', null, '朋友圈管家 v2'),
+              h('span', { className: 'sales-label' }, '4 大教培栏目 · 今日 4 档节拍打卡 · 4:4:2 配比 · 14 天养号')),
+            h(CloseButton, { onClose: () => setMomentsOpen(false) })),
           h(MomentsPanel)),
 
         // Overlay 3: Quick Screenshot Upload Modal

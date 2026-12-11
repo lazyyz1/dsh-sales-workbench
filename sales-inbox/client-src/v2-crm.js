@@ -141,7 +141,7 @@
           crmDateOk(date) && h('span', null, '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8))))));
     }
 
-    // 个人销售脉搏条（可折叠：今日清零环 + 核心待办数字 + 可点击宝石比例条）
+    // 个人销售脉搏条（Attio 发丝线 4 区紧凑条：42px 清零环 + 4 格可点 KPI + 8px 扁平分段筛选条）
     function PersonalPulseStrip({ counts, activeBucket, onSelectBucket, collapsed, onToggle }) {
       const p0 = counts?.P0_URGENT ?? 0;
       const p1o = counts?.P1_OVERDUE ?? 0;
@@ -152,7 +152,7 @@
       const dueNow = p0 + p1o + p1d;
       const activePool = dueNow + p2;
       const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
-      const r = 20;
+      const r = 17;
       const c = 2 * Math.PI * r;
       const offset = c * (1 - clearPct / 100);
       const ringColor = clearPct >= 75 ? 'var(--green)' : clearPct >= 45 ? 'var(--orange)' : 'var(--red)';
@@ -165,41 +165,56 @@
       ].filter(([, , n]) => n > 0);
 
       if (collapsed) {
-        return h('div', { className: 'sales-toolbar', style: { padding: '0 4px' } },
-          h('span', { className: 'sales-muted' }, '今日待处理 ' + dueNow + ' 位（等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日 ' + p1d + '）'),
+        return h('div', { className: 'sales-pulse-collapsed' },
+          h('span', { className: 'sales-muted' }, '今日清零 ' + clearPct + '% · 待处理 ' + dueNow + ' 位（等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日 ' + p1d + '）'),
           quietButton('展开今日脉搏', { onClick: onToggle }));
       }
       return h('section', { className: 'sales-pulse-bar', 'aria-label': '个人销售脉搏' },
-        h('div', { className: 'sales-pulse-ring' },
-          h('div', { className: 'sales-ring-box' },
-            h('svg', { width: 52, height: 52, viewBox: '0 0 52 52', 'aria-hidden': true },
-              h('circle', { cx: 26, cy: 26, r, fill: 'none', stroke: 'var(--line-strong)', strokeWidth: 4 }),
-              h('circle', {
-                cx: 26, cy: 26, r, fill: 'none', stroke: ringColor, strokeWidth: 4, strokeLinecap: 'round',
-                strokeDasharray: c.toFixed(1), strokeDashoffset: offset.toFixed(1),
-                transform: 'rotate(-90 26 26)',
-              })),
-            h('span', { className: 'sales-ring-num' }, clearPct + '%')),
-          h('div', { style: { display: 'grid', gap: '2px' } },
-            h('strong', { style: { fontSize: '13px' } }, '今日跟进清零'),
-            h('span', { className: 'sales-label' }, dueNow > 0 ? '剩余 ' + dueNow + ' 位待触达' : '今日急跟已清零'))),
+        h('button', {
+          type: 'button', className: 'sales-pulse-ring',
+          title: '点击直达等我回客户',
+          onClick: () => onSelectBucket('P0_URGENT'),
+        },
+        h('div', { className: 'sales-ring-box' },
+          h('svg', { width: 42, height: 42, viewBox: '0 0 42 42', 'aria-hidden': true },
+            h('circle', { cx: 21, cy: 21, r, fill: 'none', stroke: 'var(--track)', strokeWidth: 3.5 }),
+            h('circle', {
+              cx: 21, cy: 21, r, fill: 'none', stroke: ringColor, strokeWidth: 3.5, strokeLinecap: 'round',
+              strokeDasharray: c.toFixed(1), strokeDashoffset: offset.toFixed(1),
+              transform: 'rotate(-90 21 21)',
+            })),
+          h('span', { className: 'sales-ring-num' }, clearPct + '%')),
+        h('div', { style: { display: 'grid', gap: '2px' } },
+          h('strong', { style: { fontSize: '12.5px', fontWeight: 600 } }, '今日清零'),
+          h('span', { className: 'sales-label' }, dueNow > 0 ? '剩余 ' + dueNow + ' 位待触达' : '急跟已清零'))),
         h('div', { className: 'sales-pulse-kpi' },
-          h('div', { className: 'sales-pk-cell' }, h('span', null, '等我回'), h('strong', { 'data-tone': p0 > 0 ? 'orange' : 'green' }, p0)),
-          h('div', { className: 'sales-pk-cell' }, h('span', null, '已逾期'), h('strong', { 'data-tone': p1o > 0 ? 'red' : undefined }, p1o)),
-          h('div', { className: 'sales-pk-cell' }, h('span', null, '今天跟进'), h('strong', null, p1d)),
-          h('div', { className: 'sales-pk-cell' }, h('span', null, '今日待更新'), h('strong', { 'data-tone': gu > 0 ? 'orange' : undefined }, gu))),
+          h('button', { type: 'button', className: 'sales-pk-cell', 'aria-pressed': activeBucket === 'P0_URGENT', onClick: () => onSelectBucket('P0_URGENT') },
+            h('span', null, '等我回'), h('strong', { 'data-tone': p0 > 0 ? 'orange' : 'green' }, p0)),
+          h('button', { type: 'button', className: 'sales-pk-cell', 'aria-pressed': activeBucket === 'P1_OVERDUE', onClick: () => onSelectBucket('P1_OVERDUE') },
+            h('span', null, '已逾期'), h('strong', { 'data-tone': p1o > 0 ? 'red' : undefined }, p1o)),
+          h('button', { type: 'button', className: 'sales-pk-cell', 'aria-pressed': activeBucket === 'P1_DUE', onClick: () => onSelectBucket('P1_DUE') },
+            h('span', null, '今天跟进'), h('strong', null, p1d)),
+          h('button', { type: 'button', className: 'sales-pk-cell', 'aria-pressed': activeBucket === 'GRADE_UPDATE', onClick: () => onSelectBucket('GRADE_UPDATE') },
+            h('span', null, '今日待更新'), h('strong', { 'data-tone': gu > 0 ? 'orange' : undefined }, gu))),
         h('div', { className: 'sales-prop-wrap' },
-          h('span', { className: 'sales-label' }, '点击分段直达分组'),
+          h('div', { className: 'sales-prop-head' },
+            h('span', { className: 'sales-label' }, '客池分布（点击色段筛选）'),
+            activeBucket && activeBucket !== 'ALL' && h('span', { className: 'sales-label' }, '当前：' + (crmBuckets[activeBucket] || activeBucket))),
           segments.length > 0
-            ? h('div', { className: 'sales-prop-bar', role: 'group', 'aria-label': '客池分布比例条' },
-              ...segments.map(([key, label, n, tone]) => h('button', {
-                key, type: 'button', className: 'sales-prop-seg', 'data-tone': tone,
-                style: { flex: n, outline: activeBucket === key ? '2px solid var(--ink)' : 'none' },
-                title: label + '：' + n + ' 位',
-                onClick: () => onSelectBucket(key),
-              }, label + ' ' + n)))
+            ? h(Fragment, null,
+              h('div', { className: 'sales-prop-bar', role: 'group', 'aria-label': '客池分布比例条' },
+                ...segments.map(([key, label, n, tone]) => h('button', {
+                  key, type: 'button', className: 'sales-prop-seg', 'data-tone': tone,
+                  style: { flex: n, opacity: activeBucket && activeBucket !== 'ALL' && activeBucket !== key ? 0.35 : 1 },
+                  title: label + '：' + n + ' 位',
+                  onClick: () => onSelectBucket(key),
+                }))),
+              h('div', { className: 'sales-prop-legend' },
+                ...segments.map(([key, label, n, tone]) => h('button', {
+                  key, type: 'button', 'aria-pressed': activeBucket === key, onClick: () => onSelectBucket(key),
+                }, h('span', { className: 'sales-dot-state', style: { marginRight: 0, background: tone === 'orange' ? '#f59e0b' : tone === 'red' ? '#e5484d' : tone === 'purple' ? '#7c5cff' : tone === 'blue' ? '#266df0' : '#18a058' } }), label + ' ' + n))))
             : h('span', { className: 'sales-label' }, '暂无客池分布')),
-        quietButton('收起', { onClick: onToggle }));
+        h('div', { className: 'sales-pulse-toggle' }, quietButton('收起', { onClick: onToggle })));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait）
@@ -400,12 +415,17 @@
         : (externalSelectedId && items.some(c => c.id === externalSelectedId) ? externalSelectedId : (items[0]?.id || externalSelectedId || ''));
       const activeCard = items.find(c => c.id === activeId) || null;
 
-      // 键盘 ↑/↓ 快速切客户
+      // 键盘 ↑/↓ 快速切客户，N 键快速聚焦 30 秒速记输入框
       useEffect(() => {
         const onKey = event => {
           if (event.metaKey || event.ctrlKey || event.altKey) return;
           const tag = event.target?.tagName;
           if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || event.target?.isContentEditable) return;
+          if (event.key === 'n' || event.key === 'N') {
+            const noteInput = document.querySelector('.sales-quick-note-row input');
+            if (noteInput) { event.preventDefault(); noteInput.focus(); }
+            return;
+          }
           if (!items.length) return;
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
@@ -437,38 +457,39 @@
           quietButton('重试', { onClick: () => void first(filters) })),
         h('div', { className: 'sales-todo-split' },
           h('div', { className: 'sales-todo-list-col' },
-            h('label', { className: 'sales-search-field' }, glyph('search', 14), h('input', {
-              type: 'search', placeholder: '搜索客户称呼、企微名称或备注（↑↓ 切换）',
-              'aria-label': '搜索待办客户', value: search, onChange: event => setSearch(event.target.value),
-            })),
-            h('div', { className: 'sales-chips', role: 'group', 'aria-label': '待办分组' },
-              ...Object.entries(crmBuckets).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',
-                'aria-pressed': filters.bucket === key, disabled: loading, onClick: () => void first({ ...filters, bucket: key }) },
-              label, h('small', null, counts ? counts[key] ?? 0 : '—'))),
-              h('button', {
-                type: 'button', className: 'sales-chip', 'aria-pressed': filters.bucket === 'ALL', disabled: loading,
-                onClick: () => void first({ ...filters, bucket: 'ALL' }),
-              }, '全部', totalAll != null && h('small', null, totalAll))),
-            h('div', { className: 'sales-filter-row', role: 'group', 'aria-label': '按阶段和评级筛选' },
-              h('select', { 'aria-label': '阶段', value: filters.stage, disabled: loading, onChange: event => refilter({ stage: event.target.value }) },
-                h('option', { value: '' }, '全部阶段'), ...Object.entries(crmStages).map(([value, label]) => h('option', { key: value, value }, label))),
-              h('select', { 'aria-label': '评级', value: filters.grade, disabled: loading, onChange: event => refilter({ grade: event.target.value }) },
-                h('option', { value: '' }, '全部评级'), ...Object.entries(crmGrades).map(([value, label]) => h('option', { key: value, value }, label))),
-              h('button', {
-                type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'ai',
-                onClick: () => setSopFilter(cur => cur === 'ai' ? '' : 'ai'),
-              }, 'AI 待确认'),
-              h('button', {
-                type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'upload',
-                onClick: () => setSopFilter(cur => cur === 'upload' ? '' : 'upload'),
-              }, '建议传图')),
+            h('div', { className: 'sales-list-controls' },
+              h('label', { className: 'sales-search-field' }, glyph('search', 13), h('input', {
+                type: 'search', placeholder: '搜索客户称呼或企微名称（↑↓ 切客 · N 速记）',
+                'aria-label': '搜索待办客户', value: search, onChange: event => setSearch(event.target.value),
+              })),
+              h('div', { className: 'sales-chips', role: 'group', 'aria-label': '待办分组' },
+                ...Object.entries(crmBuckets).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',
+                  'aria-pressed': filters.bucket === key, disabled: loading, onClick: () => void first({ ...filters, bucket: key }) },
+                label, h('small', null, counts ? counts[key] ?? 0 : '—'))),
+                h('button', {
+                  type: 'button', className: 'sales-chip', 'aria-pressed': filters.bucket === 'ALL', disabled: loading,
+                  onClick: () => void first({ ...filters, bucket: 'ALL' }),
+                }, '全部', totalAll != null && h('small', null, totalAll))),
+              h('div', { className: 'sales-filter-row', role: 'group', 'aria-label': '按阶段和评级筛选' },
+                h('select', { 'aria-label': '阶段', value: filters.stage, disabled: loading, onChange: event => refilter({ stage: event.target.value }) },
+                  h('option', { value: '' }, '全部阶段'), ...Object.entries(crmStages).map(([value, label]) => h('option', { key: value, value }, label))),
+                h('select', { 'aria-label': '评级', value: filters.grade, disabled: loading, onChange: event => refilter({ grade: event.target.value }) },
+                  h('option', { value: '' }, '全部评级'), ...Object.entries(crmGrades).map(([value, label]) => h('option', { key: value, value }, label))),
+                h('button', {
+                  type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'ai',
+                  onClick: () => setSopFilter(cur => cur === 'ai' ? '' : 'ai'),
+                }, 'AI 待确认'),
+                h('button', {
+                  type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'upload',
+                  onClick: () => setSopFilter(cur => cur === 'upload' ? '' : 'upload'),
+                }, '建议传图'))),
             page ? items.length ? h('ul', { className: 'sales-items' }, ...items.map(card => h(CrmRow, {
               key: card.id, card, selected: card.id === activeId,
               onOpen: id => { setSelectedId(id); onSelectCustomer?.(id); },
             })))
               : h('p', { className: 'sales-empty' }, '当前分组没有符合条件的客户。')
               : !error && h('p', { className: 'sales-empty' }, '正在读取客户队列…'),
-            page?.nextCursor && h('div', { className: 'sales-actions', style: { justifyContent: 'center' } },
+            page?.nextCursor && h('div', { className: 'sales-actions', style: { justifyContent: 'center', padding: '12px' } },
               quietButton(loading ? '加载中…' : '加载更多', { disabled: loading, onClick: () => void more() }))),
 
           h('aside', { className: 'sales-todo-detail-col', 'aria-label': '分屏一客一档' },
@@ -799,39 +820,40 @@
         !editable && (detail.readOnly || card.readOnly) && h('div', { className: 'sales-readonly-bar', role: 'status' },
           h('span', null, '只读视角 · 仅支持查看客户档案与沟通记录')),
 
-        // Unified Customer Hero Header
-        h('header', { className: 'sales-inspector-hero' },
-          h('div', { className: 'sales-inspector-title' },
-            h('h2', null,
-              card.name || '未命名客户',
-              crmGradeLabel(card.grade?.grade),
-              h('span', { className: 'sales-pill', 'data-tone': crmBucketTone[bucket.bucket] || '' }, crmBuckets[bucket.bucket] || '待确认')),
-            h('div', { className: 'sales-actions', style: { gap: '6px' } },
-              h('span', { className: 'sales-label' }, [
-                crmStages[card.stage],
-                card.wecomAccountName,
-                detail.portraitSummary,
-                detail.evidenceCoverage === 'none' && '暂无聊天记录',
-              ].filter(Boolean).join(' · ')),
-              ...crmGradeMarks(card.grade))),
-          h('div', { className: 'sales-actions' },
-            editable && !editor && card.terminalType !== 'won' && button('登记成交', {
-              className: 'sales-button sales-primary', disabled: busy,
-              onClick: () => { setActiveTab('overview'); setEditor({ type: 'deal' }); },
-            }))),
+        // Pinned Customer Hero Header + 5 Underline Tabs
+        h('div', { className: 'sales-inspector-sticky' },
+          h('header', { className: 'sales-inspector-hero' },
+            h('div', { className: 'sales-inspector-title' },
+              h('h2', null,
+                card.name || '未命名客户',
+                crmGradeLabel(card.grade?.grade),
+                h('span', { className: 'sales-pill', 'data-tone': crmBucketTone[bucket.bucket] || '' }, crmBuckets[bucket.bucket] || '待确认')),
+              h('div', { className: 'sales-actions', style: { gap: '6px' } },
+                h('span', { className: 'sales-label' }, [
+                  crmStages[card.stage],
+                  card.wecomAccountName,
+                  detail.portraitSummary,
+                  detail.evidenceCoverage === 'none' && '暂无聊天记录',
+                ].filter(Boolean).join(' · ')),
+                ...crmGradeMarks(card.grade))),
+            h('div', { className: 'sales-actions' },
+              editable && !editor && card.terminalType !== 'won' && button('登记成交', {
+                className: 'sales-button sales-primary', disabled: busy,
+                onClick: () => { setActiveTab('overview'); setEditor({ type: 'deal' }); },
+              }))),
 
-        // 5-Tab Bar
-        h('div', { className: 'sales-inspector-tabs', role: 'tablist', 'aria-label': '客户检查器分组' },
-          ...inspectorTabs.map(([tabKey, label]) => h('button', {
-            key: tabKey, type: 'button', role: 'tab', className: 'sales-inspector-tab',
-            'aria-selected': activeTab === tabKey,
-            onClick: () => setActiveTab(tabKey),
-          }, label))),
+          h('div', { className: 'sales-inspector-tabs', role: 'tablist', 'aria-label': '客户检查器分组' },
+            ...inspectorTabs.map(([tabKey, label]) => h('button', {
+              key: tabKey, type: 'button', role: 'tab', className: 'sales-inspector-tab',
+              'aria-selected': activeTab === tabKey,
+              onClick: () => setActiveTab(tabKey),
+            }, label)))),
 
-        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+        h('div', { className: 'sales-inspector-body' },
+          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
 
-        // TAB 1: 跟进概览
-        activeTab === 'overview' && h(Fragment, null,
+          // TAB 1: 跟进概览
+          activeTab === 'overview' && h(Fragment, null,
           ...suggestions.map(suggestion => h('section', { key: suggestion.type, className: 'sales-soft-card sales-ai-card', 'aria-label': 'AI 建议' },
             h('div', { className: 'sales-actions' }, pill(h(Fragment, null, glyph('sparkle', 12), 'AI 建议'), 'blue'),
               h('strong', null, suggestion.type === 'grade' ? 'AI 建议改为 ' + suggestion.grade + ' 级' : crmStages[suggestion.type] || '待确认')),
@@ -949,5 +971,5 @@
                 h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || ev.type || '跟进') + ' · ' + (ev.actor || '系统') + ' · ' + crmStamp(ev.at)),
                 h('span', null, ev.text || '—'))))
               : caption('暂无跟进动态。')),
-          h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, onVersion: () => load() })));
+          h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, onVersion: () => load() }))));
     }

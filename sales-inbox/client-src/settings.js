@@ -37,6 +37,7 @@
           row('同步器', !sync ? '等待读取' : sync.running ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
             (sync.lastPoll ? ' · 最近同步 ' + when(sync.lastPoll) : Number.isInteger(sync.seen) ? ' · 存量 ' + sync.seen + ' 位' : '') : '未运行'),
           row('飞书', !feishu ? '等待读取' : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
+            (feishu.incremental ? ' · 2 分钟增量同步中' : '') +
             (feishu.failed ? ' · ' + feishu.failed + ' 条异常' : '')),
           status && h('details', null, h('summary', null, '连接明细'),
             wecom?.corpId && row('企业 ID', wecom.corpId),

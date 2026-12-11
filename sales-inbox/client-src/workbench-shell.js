@@ -84,6 +84,9 @@
         h('span', null, h('span', null, label), note && h('small', null, note)),
         h('input', { name, type: 'checkbox', defaultChecked: checked, disabled: busy }));
       return h('div', { className: 'sales-set-stack', 'aria-label': '客户跟进档案设置' },
+        status?.permissionDeniedCount > 0 && h('div', { className: 'sales-redline-warn', role: 'status' },
+          glyph('shield', 13),
+          h('span', null, '当前有 ' + status.permissionDeniedCount + ' 份飞书档案缺少编辑权限，已自动 30 分钟退避冷却，不影响其他档案正常写入。')),
         status && h('form', { className: 'sales-set-stack', onSubmit: save },
           h('section', { className: 'sales-set-card' }, h('h3', null, '跟进档案存到哪'),
             h('div', { className: 'sales-set-row' },
@@ -541,6 +544,10 @@
                 glyph(icon || 'overview', 16), h('span', null, label),
                 id === 'connect' && pendingCount > 0 && h('small', { className: 'sales-set-badge' }, pendingCount)))] : [];
           }),
+          admin && teamMode && h('a', {
+            className: 'sales-set-item sales-set-admin-link', href: '/office-admin', target: '_blank', rel: 'noreferrer',
+            style: { marginTop: '8px' },
+          }, glyph('arrowUpRight', 15), h('span', null, '公司管理后台')),
           onLogout && h('button', { type: 'button', className: 'sales-set-item sales-set-logout',
             onClick: async () => await askConfirm('确定退出登录？退出后要重新用飞书扫码登录。') && onLogout() }, glyph('back', 16), h('span', null, '退出登录'))),
         h('main', { className: 'sales-set-main' },

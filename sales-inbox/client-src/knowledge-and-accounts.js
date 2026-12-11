@@ -42,15 +42,20 @@
               h('p', null, content.sample.content.replace(/^#+\s*/gm, '')))
               : caption('正文预览暂不可读，可从目录打开飞书原文。'))),
         h('section', { className: 'sales-set-card', 'aria-label': '飞书知识库多槽位预留' },
-          h('h3', null, '知识库业务槽位规划（销售底座 / 公用底座）'),
-          caption('为后续公司飞书知识库全量落地预留的槽位映射，已连通目录自动作为 AI 军师与朋友圈参考源。'),
+          h('h3', null, '知识库 8 槽位映射（Batch 3 官方槽位）'),
+          caption('对齐后端 feishuTargets.knowledge.slots 配置（最多 8 槽）；已连通文档自动供 AI 军师 v2 与朋友圈 v2 检索，单篇不可读自动降级为 partial 不阻断回答。'),
           h('div', { className: 'sales-account-pills' },
             ...[
-              ['销售底座 · SOP 与话术库', content?.nodes?.length ? '已接通' : '待配置'],
-              ['公用底座 · 教培产品目录', content?.sample ? '已接通' : '预留'],
-              ['脱敏成交案例库', '预留'],
-              ['异议处理与红线词典', '预留'],
-            ].map(([slot, status]) => h('span', { key: slot, className: 'sales-pill', 'data-tone': status === '已接通' ? 'green' : '' }, slot + ' · ' + status)))));
+              ['company', '公司与品牌底座', content?.nodes?.length ? '已接通' : '待配置'],
+              ['pricing', '产品与报价体系', content?.sample ? '已接通' : '预留'],
+              ['cases', '脱敏客户案例库', '预留'],
+              ['faq', '常见问题与异议', '预留'],
+              ['scripts', '教培话术与原则', '预留'],
+              ['custom1', '扩展槽位 1', '预留'],
+              ['custom2', '扩展槽位 2', '预留'],
+              ['custom3', '扩展槽位 3', '预留'],
+            ].map(([key, label, st]) => h('span', { key, className: 'sales-pill', 'data-tone': st === '已接通' ? 'green' : '' },
+              label + ' (' + key + ') · ' + st)))));
     }
 
     // 动态企微工作号管理（改显示别名 / 请假托管，直接对接 Batch 1 接口 POST /wecom-accounts/:corpId/:userId）。
