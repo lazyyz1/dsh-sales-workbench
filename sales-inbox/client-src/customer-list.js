@@ -101,8 +101,7 @@
       const settingsSections = [
         salesAccess && teamMode && ['my-followup-location', '我的飞书目录', '我的', 'folder', '你名下客户的跟进档案，存到飞书知识库的哪个目录。'],
         salesAccess && !teamAccounts && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
-        companySetup && ['status', '连接状态', '公司', 'plug', '查看企业微信、同步器和飞书的运行情况。'],
-        companySetup && ['connect', '连接', '公司', 'plug', '工作台用到的外部服务。有问题的排在最前面，点一项进去处理。'],
+        companySetup && ['connect', '连接状态', '公司', 'plug', '查看企业微信、同步器和飞书运行状态，点击任一服务进去配置或检测。'],
         (companySetup || readOnlyCompany) && ['business', '客户规则', '公司', 'sliders', '产品、客户分级、客户状态和日报时间怎么算。'],
         (companySetup || readOnlyCompany) && ['ai', 'AI 与跟进档案', '公司', 'sparkle', 'AI 的判断要不要人工确认，客户跟进档案存到飞书哪里。'],
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '销售资料库', '公司', 'book', 'AI 写回复时参考的产品和话术资料。'],
@@ -111,7 +110,7 @@
         data?.qualityReview && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
         teamMode && data?.qualityReview && data?.person && ['redline', '红线处置', '团队', 'shield', '销售会话命中红线规则的告警，确认违规、标记整改或误报忽略。'],
       ].filter(Boolean);
-      const sectionAlias = { followup: 'ai', people: 'accounts' };
+      const sectionAlias = { followup: 'ai', people: 'accounts', status: 'connect' };
 
       const initialState = () => {
         const linked = linkedSettingsSection();
@@ -346,7 +345,7 @@
           h('p', { className: 'sales-readonly-note' }, '这里只有超级管理员能改，你只能看。'), content);
         const renderSection = section => {
           const back = () => selectSection(admin ? '' : 'accounts');
-          return section === 'status' ? h(StatusBlock)
+          return section === 'status' ? (companySetup ? h(StatusBlock) : null)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
             : section === 'redline' ? h(RedlineBoard, { onCustomer(id) { setSelectedCustomerId(id); go('workbench'); } })
@@ -392,29 +391,17 @@
             caption('点击右上角「设置」或前往「老板看板」查看全公司数据。'));
         }
         if (tab === 'reports') {
-          return h(Fragment, null,
-            h('div', { className: 'sales-reports-subbar' },
-              h('div', { className: 'sales-chips', role: 'group', 'aria-label': '报表视图切换' },
-                h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === '', onClick: () => go('reports', '') }, '每日战报（按企微号）'),
-                manager && h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'team', onClick: () => go('reports', 'team') }, '团队总览'),
-                masterCustomers && h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'master', onClick: () => go('reports', 'master') }, masterName))),
-            subView === 'team' && manager
-              ? h(TeamDashboard, {
-                data, admin, masterName,
-                onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
-                onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
-                onReports: view => go('reports', view === 'team' ? 'team' : ''),
-                onMaster: masterCustomers ? () => go('reports', 'master') : null,
-              })
-              : canViewDaily
-                ? h(DailyDashboard, {
-                  role, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master',
-                  selectedId: selectedCustomerId,
-                  canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
-                  onBack: () => go('reports', ''),
-                  onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
-                })
-                : caption('当前身份没有人员日报。'));
+          return canViewDaily
+            ? h(DailyDashboard, {
+              role, leads, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master',
+              selectedId: selectedCustomerId,
+              canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
+              onBack: () => go('reports', ''),
+              onMaster: masterCustomers ? () => go('reports', 'master') : null,
+              onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
+              onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
+            })
+            : caption('当前身份没有人员日报。');
         }
         if (useV2Workbench) {
           return h(CrmTodoBoard, {
@@ -455,7 +442,7 @@
                 h('button', {
                   type: 'button', className: 'sales-tab', 'aria-current': tab === 'reports' ? 'page' : undefined,
                   onClick: () => go('reports'),
-                }, '日报与总表'))),
+                }, '日报与成交'))),
 
             h('div', { className: 'sales-cmdbar-right' },
               useV2Workbench && wecomAccounts.length > 0 && h('select', {

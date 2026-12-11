@@ -145,11 +145,12 @@
     .error { color: var(--danger); font-size: 12px; text-align: center; margin: 0 0 10px; }
     .notice { margin: -6px 0 14px; padding: 8px 12px; border-radius: 7px; background: var(--green-soft); color: var(--green); font-size: 12px; text-align: center; }
     .notice.error { background: var(--danger-soft); color: var(--danger); }
-    .accounts { display: grid; gap: 7px; margin-bottom: 16px; }
+    .accounts { display: grid; gap: 0; margin-bottom: 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
     .account {
-      display: flex; align-items: center; gap: 10px; padding: 10px 12px;
-      border: 1px solid var(--line); border-radius: 9px; background: var(--l2);
+      display: flex; align-items: center; gap: 10px; padding: 11px 2px;
+      border-bottom: 1px solid var(--line); background: transparent;
     }
+    .account:last-child { border-bottom: 0; }
     .account-orb { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--green); }
     .account .text { flex: 1; min-width: 0; }
     .account b { display: block; font-size: 13px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }

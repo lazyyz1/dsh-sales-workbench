@@ -415,6 +415,8 @@ const bundle = {
         overflow: hidden;
       }
       .bb-kpi-bar-fill { height: 100%; border-radius: 999px; background: var(--bb-green); transition: width 320ms ease; }
+      .bb-kpi-bar-fill[data-tone="orange"] { background: var(--bb-orange); }
+      .bb-kpi-bar-fill[data-tone="red"] { background: var(--bb-red); }
       .bb-mini-ring {
         flex: none;
         width: 46px;
@@ -1009,10 +1011,11 @@ const bundle = {
       }
       .bb-drawer-section:first-of-type { border-top: 0; padding-top: 0; }
       .bb-drawer-section h4 { margin: 0; font-size: 11px; font-weight: 600; color: var(--bb-subtle); text-transform: uppercase; letter-spacing: 0.03em; }
-      .bb-portrait-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
-      .bb-portrait-cell { display: grid; gap: 2px; }
+      .bb-portrait-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; border-top: 1px solid var(--bb-line-soft); }
+      .bb-portrait-cell { display: grid; gap: 2px; padding: 9px 0; border-bottom: 1px solid var(--bb-line-soft); align-content: start; }
       .bb-portrait-cell small { font-size: 11px; color: var(--bb-subtle); }
-      .bb-portrait-cell strong { font-size: 12.5px; font-weight: 500; color: var(--bb-text); }
+      .bb-portrait-cell strong { font-size: 12.5px; font-weight: 500; color: var(--bb-text); line-height: 1.4; }
+      .bb-portrait-quote { font-size: 11px; color: var(--bb-muted); line-height: 1.4; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bb-drawer-img { width: 100%; max-height: 360px; object-fit: contain; border-radius: 8px; background: #111318; }
       .bb-drawer-bubbles { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
       .bb-drawer-bubble { padding: 8px 11px; border-radius: 8px; font-size: 12.5px; line-height: 1.5; display: grid; gap: 4px; max-width: 90%; }
@@ -1420,7 +1423,8 @@ const bundle = {
                   const val = f?.value || '未明确';
                   return h('div', { key, className: 'bb-portrait-cell', title: f?.quote ? '原文依据：' + f.quote : undefined },
                     h('small', null, f?.label || fallbackLabel),
-                    h('strong', { style: { opacity: f?.value ? 1 : 0.45 } }, val));
+                    h('strong', { style: { opacity: f?.value ? 1 : 0.42 } }, val),
+                    f?.quote && h('span', { className: 'bb-portrait-quote' }, '“' + f.quote + '”'));
                 }))),
             h('div', { className: 'bb-drawer-section' },
               h('h4', null, '推进计划与三层标签'),
@@ -1796,7 +1800,13 @@ const bundle = {
                 onClick: () => setRailTab('radar'),
               }, urgentRiskTotal, h('small', null, '项')),
               h('div', { className: 'bb-kpi-sub bb-num' },
-                'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : ' · 重点跟进正常'))))),
+                'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : ' · 重点跟进正常')),
+              h('div', { className: 'bb-kpi-bar-wrap', title: urgentRiskTotal > 0 ? '待处理急跟与风险占比' : '风险清零' },
+                h('div', {
+                  className: 'bb-kpi-bar-fill',
+                  'data-tone': p0Urgent > 0 || (redlineTotal || 0) > 0 ? 'red' : p1Overdue > 0 ? 'orange' : 'green',
+                  style: { width: urgentRiskTotal > 0 ? Math.min(100, Math.max(12, urgentRiskTotal * 14)) + '%' : '100%' },
+                }))))),
 
         // ROW 2: 56% / 44% Hairline Analytics Band
         h('div', { className: 'bb-grid-row bb-row-analytics' },
@@ -1829,7 +1839,7 @@ const bundle = {
                     })),
                   h('span', { className: 'bb-funnel-val bb-num' }, stage.count ?? 0, h('small', null, stage.key === 'won' ? '单' : '位')),
                   h('span', { className: 'bb-funnel-conv bb-num', 'data-bottleneck': isWorst ? 'true' : undefined },
-                    i === 0 ? '基线' : (rate !== null ? (rate + '%') : '—')));
+                    i === 0 ? '基线' : (rate !== null ? ('→ ' + rate + '%') : '—')));
               }))),
 
           // Right: Chart 2 — Attio 10px Flat Stage Segmented Bar + 5-Stage Legend

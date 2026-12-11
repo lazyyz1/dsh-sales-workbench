@@ -338,13 +338,13 @@ const bundle = {
          Slim 38px Personal Focus Ribbon (Single Source of Truth, Zero Duplication)
          ====================================================================== */
       .sales-pulse-ribbon {
-        min-height: 38px;
-        padding: 6px 20px;
+        min-height: 34px;
+        padding: 4px 20px;
         background: var(--surface);
         border-bottom: 1px solid var(--line);
         display: flex;
         align-items: center;
-        gap: 16px;
+        gap: 14px;
         flex-wrap: wrap;
       }
       .sales-ribbon-clear {
@@ -595,16 +595,25 @@ const bundle = {
         color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
       }
 
-      /* 1-Line Clickable Status Context Bar (Zero 6-Row Form Bloat!) */
+      /* 1-Line Attio Borderless Inline Property Strip (Zero Heavy Box Bloat) */
       .sales-ctx-strip {
-        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
+        margin-left: -6px;
       }
       .sales-ctx-chip {
-        display: inline-flex; align-items: center; gap: 4px;
-        min-height: 24px; padding: 2px 7px; border-radius: 6px;
-        background: var(--surface); border: 1px solid var(--line);
-        font-size: 11.5px; color: var(--heading); max-width: 100%;
+        position: relative;
+        display: inline-flex; align-items: center; gap: 5px;
+        min-height: 26px; padding: 2px 8px; border-radius: 6px;
+        background: transparent; border: 1px solid transparent;
+        font-size: 12px; color: var(--heading); max-width: 100%;
+        transition: background 110ms ease, border-color 110ms ease;
       }
+      .sales-ctx-chip + .sales-ctx-chip::before {
+        content: ""; position: absolute; left: -1px; top: 6px; bottom: 6px;
+        width: 1px; background: var(--line);
+      }
+      .sales-ctx-chip:hover { background: var(--surface); border-color: var(--line); }
+      .sales-ctx-chip:hover::before, .sales-ctx-chip:hover + .sales-ctx-chip::before { opacity: 0; }
       .sales-ctx-k { color: var(--subtle); font-size: 11px; flex: none; }
       .sales-ctx-val { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
       .sales-ctx-btn {
@@ -614,7 +623,7 @@ const bundle = {
       }
       .sales-ctx-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-ctx-btn:hover { color: var(--blue); }
-      .sales-ctx-caret { color: var(--subtle); font-size: 10px; }
+      .sales-ctx-caret { color: var(--subtle); font-size: 10px; opacity: 0.65; }
 
       .sales-stream-bar {
         display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -719,10 +728,16 @@ const bundle = {
       .sales-portrait-card {
         padding: 10px 12px; border-bottom: 1px solid var(--line-soft);
         display: grid; gap: 4px; align-content: start;
+        transition: background 110ms ease;
       }
+      .sales-portrait-card:hover { background: var(--surface); }
       .sales-portrait-card:last-child { border-bottom: 0; }
-      .sales-portrait-card.is-empty-card { background: var(--surface); }
+      .sales-portrait-card.is-empty-card { background: transparent; }
+      .sales-portrait-card.is-empty-card:hover { background: var(--surface); }
       .sales-portrait-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--subtle); }
+      .sales-portrait-head .sales-actions { opacity: 0.35; transition: opacity 120ms ease; }
+      .sales-portrait-card:hover .sales-portrait-head .sales-actions,
+      .sales-portrait-card:focus-within .sales-portrait-head .sales-actions { opacity: 1; }
       .sales-portrait-label { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
       .sales-portrait-val { font-size: 12.5px; font-weight: 500; line-height: 1.45; color: var(--ink); }
       .sales-portrait-val.is-empty { color: var(--subtle); font-weight: 400; font-size: 12px; }
@@ -2239,7 +2254,7 @@ const bundle = {
           h('div', { className: 'sales-cell-fill', 'data-tone': tone || undefined, style: { width: width + '%' } })));
     }
 
-    function DailyDashboard({ role, masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
+    function DailyDashboard({ role, leads = [], masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -2247,6 +2262,7 @@ const bundle = {
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [showBackfill, setShowBackfill] = useState(false);
+      const [ledger, setLedger] = useState(null);
       const today = businessTimeInput(timezone).slice(0, 10);
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
@@ -2258,6 +2274,11 @@ const bundle = {
         dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(setReport).catch(error => {
           if (!request.signal.aborted) setError(error.message);
         });
+        if (role === 'manager' && teamMode) {
+          salesApi('notification-status', null, request.signal).then(res => {
+            if (!request.signal.aborted) setLedger(res);
+          }, () => {});
+        }
         return () => request.abort();
       }, [role, revision, date, showMaster]);
       function chooseDate(day) {
@@ -2302,6 +2323,15 @@ const bundle = {
           : (/amount/i.test(id) ? '¥' + Number(row[id] || 0).toLocaleString('zh-CN') : row[id])));
       const totals = report.totals || {};
       const uploadedCount = (report.activity || []).filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length;
+      const mgrAlerts = role === 'manager' ? teamAlerts({
+        ledger, report,
+        onSettings: s => onSettings?.(s),
+        onReports: () => {},
+      }).filter(a => a.key.startsWith('permission:') || a.key.startsWith('report:')) : [];
+      const transfers = role === 'manager'
+        ? (leads || []).flatMap(lead => (lead.transfers || []).map(row => ({ ...row, lead }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+        : [];
+      const mdShort = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : ''; };
       return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
@@ -2315,8 +2345,14 @@ const bundle = {
                 onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
           h('div', { className: 'sales-actions' },
             h('span', { className: 'sales-label' }, report.window.label),
+            onMaster && quietButton(masterName, { onClick: onMaster }),
             role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
+
+        mgrAlerts.length > 0 && h('div', { className: 'sales-redline-warn', role: 'status' },
+          glyph('shield', 13),
+          h('span', null, '待处理提醒：' + mgrAlerts.slice(0, 3).map(a => a.text).join('；') + (mgrAlerts.length > 3 ? ' 等 ' + mgrAlerts.length + ' 项' : '')),
+          mgrAlerts.some(a => a.key.startsWith('permission:')) && quietButton('查看企微权限', { onClick: () => onSettings?.('wecom') })),
 
         h(ReportFunnelStrip, { totals, title: (role === 'manager' ? '团队战报转化漏斗' : '个人当日转化漏斗') + ' · 已传日报 ' + uploadedCount + '/' + report.rows.length }),
 
@@ -2347,6 +2383,17 @@ const bundle = {
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals, false), h('td'))))),
 
         h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
+        role === 'manager' && h('details', { className: 'sales-disclosure' },
+          h('summary', null, '客户移交记录（' + transfers.length + ' 条）'),
+          transfers.length
+            ? h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '客户移交' },
+              h('thead', null, h('tr', null, ...['时间', '客户', '原负责', '接手人', '途径'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+              h('tbody', null, ...transfers.slice(0, 50).map(row => h('tr', { key: row.lead.id + row.at },
+                h('td', null, mdShort(row.at)),
+                h('th', { scope: 'row' }, h('button', { type: 'button', className: 'sales-link-button', onClick: () => onCustomer?.(row.lead.id) }, row.lead.name)),
+                h('td', null, row.from?.name || '?'), h('td', null, row.to?.name || '?'),
+                h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
+            : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
         role === 'manager' && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         caption('有效沟通按时段内上传并确认、含客户发言的截图去重计客户；电话按录音计；成交与收款按登记时间计。'));
     }
@@ -6184,7 +6231,7 @@ const bundle = {
         h('main', { className: 'sales-set-main' },
           h('header', { className: 'sales-set-head' },
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
-            step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ 连接'),
+            step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ ' + (current[1] || '连接')),
             h('div', { className: 'sales-set-title' }, h('h1', null, heading),
               selected === 'connect' && !step && steps.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
                 pendingCount ? pendingCount + ' 项要处理' : '全部正常'),
@@ -6192,10 +6239,15 @@ const bundle = {
             blurb && h('p', null, blurb)),
           selected === 'connect' || selected === 'notify'
             ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
-              : selected === 'connect' && connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
-              : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
-              : setup ? caption(selected === 'notify' ? '尚未配置通知设置项。' : '当前没有需要配置的外部连接项。', { role: 'status' })
-              : caption('正在读取连接状态…', { role: 'status' }))
+              : selected === 'connect'
+                ? h('div', { className: 'sales-set-stack' },
+                  connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
+                    : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
+                    : setup ? null : caption('正在读取外部服务连接…', { role: 'status' }),
+                  renderSection?.('status'))
+                : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
+                : setup ? caption('尚未配置通知设置项。', { role: 'status' })
+                : caption('正在读取通知设置…', { role: 'status' }))
             : renderSection?.(selected)));
     }
 
@@ -6655,8 +6707,7 @@ const bundle = {
       const settingsSections = [
         salesAccess && teamMode && ['my-followup-location', '我的飞书目录', '我的', 'folder', '你名下客户的跟进档案，存到飞书知识库的哪个目录。'],
         salesAccess && !teamAccounts && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
-        companySetup && ['status', '连接状态', '公司', 'plug', '查看企业微信、同步器和飞书的运行情况。'],
-        companySetup && ['connect', '连接', '公司', 'plug', '工作台用到的外部服务。有问题的排在最前面，点一项进去处理。'],
+        companySetup && ['connect', '连接状态', '公司', 'plug', '查看企业微信、同步器和飞书运行状态，点击任一服务进去配置或检测。'],
         (companySetup || readOnlyCompany) && ['business', '客户规则', '公司', 'sliders', '产品、客户分级、客户状态和日报时间怎么算。'],
         (companySetup || readOnlyCompany) && ['ai', 'AI 与跟进档案', '公司', 'sparkle', 'AI 的判断要不要人工确认，客户跟进档案存到飞书哪里。'],
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '销售资料库', '公司', 'book', 'AI 写回复时参考的产品和话术资料。'],
@@ -6665,7 +6716,7 @@ const bundle = {
         data?.qualityReview && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
         teamMode && data?.qualityReview && data?.person && ['redline', '红线处置', '团队', 'shield', '销售会话命中红线规则的告警，确认违规、标记整改或误报忽略。'],
       ].filter(Boolean);
-      const sectionAlias = { followup: 'ai', people: 'accounts' };
+      const sectionAlias = { followup: 'ai', people: 'accounts', status: 'connect' };
 
       const initialState = () => {
         const linked = linkedSettingsSection();
@@ -6900,7 +6951,7 @@ const bundle = {
           h('p', { className: 'sales-readonly-note' }, '这里只有超级管理员能改，你只能看。'), content);
         const renderSection = section => {
           const back = () => selectSection(admin ? '' : 'accounts');
-          return section === 'status' ? h(StatusBlock)
+          return section === 'status' ? (companySetup ? h(StatusBlock) : null)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
             : section === 'redline' ? h(RedlineBoard, { onCustomer(id) { setSelectedCustomerId(id); go('workbench'); } })
@@ -6946,29 +6997,17 @@ const bundle = {
             caption('点击右上角「设置」或前往「老板看板」查看全公司数据。'));
         }
         if (tab === 'reports') {
-          return h(Fragment, null,
-            h('div', { className: 'sales-reports-subbar' },
-              h('div', { className: 'sales-chips', role: 'group', 'aria-label': '报表视图切换' },
-                h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === '', onClick: () => go('reports', '') }, '每日战报（按企微号）'),
-                manager && h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'team', onClick: () => go('reports', 'team') }, '团队总览'),
-                masterCustomers && h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'master', onClick: () => go('reports', 'master') }, masterName))),
-            subView === 'team' && manager
-              ? h(TeamDashboard, {
-                data, admin, masterName,
-                onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
-                onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
-                onReports: view => go('reports', view === 'team' ? 'team' : ''),
-                onMaster: masterCustomers ? () => go('reports', 'master') : null,
-              })
-              : canViewDaily
-                ? h(DailyDashboard, {
-                  role, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master',
-                  selectedId: selectedCustomerId,
-                  canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
-                  onBack: () => go('reports', ''),
-                  onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
-                })
-                : caption('当前身份没有人员日报。'));
+          return canViewDaily
+            ? h(DailyDashboard, {
+              role, leads, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master',
+              selectedId: selectedCustomerId,
+              canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
+              onBack: () => go('reports', ''),
+              onMaster: masterCustomers ? () => go('reports', 'master') : null,
+              onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
+              onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
+            })
+            : caption('当前身份没有人员日报。');
         }
         if (useV2Workbench) {
           return h(CrmTodoBoard, {
@@ -7009,7 +7048,7 @@ const bundle = {
                 h('button', {
                   type: 'button', className: 'sales-tab', 'aria-current': tab === 'reports' ? 'page' : undefined,
                   onClick: () => go('reports'),
-                }, '日报与总表'))),
+                }, '日报与成交'))),
 
             h('div', { className: 'sales-cmdbar-right' },
               useV2Workbench && wecomAccounts.length > 0 && h('select', {
@@ -7202,10 +7241,11 @@ const bundle = {
               feishu?.lastWrite && kvRow('最近写入飞书', when(feishu.lastWrite)))),
           error && h('p', { className: 'sales-nset-hint', role: 'alert' }, error),
           message && h('p', { className: 'sales-nset-hint', role: 'status' }, message)),
-        status && h('section', { className: 'sales-nset-section', 'aria-label': '同步明细' },
-          h('div', { className: 'sales-nset-heading' }, h('h3', null, '同步与通知明细')),
-          h(NotificationLedger, { notifications: status.notifications, newFriendGroup: status.newFriendGroup,
-            denied: sync?.noContactPermission, analysisCalls: status.analysisCalls, feishu, intake: status.intake })));
+        status && h('details', { className: 'sales-nset-disclosure', 'aria-label': '同步明细', style: { marginTop: '8px' } },
+          h('summary', null, '同步与通知明细'),
+          h('div', { className: 'sales-nset-disclosure-body' },
+            h(NotificationLedger, { notifications: status.notifications, newFriendGroup: status.newFriendGroup,
+              denied: sync?.noContactPermission, analysisCalls: status.analysisCalls, feishu, intake: status.intake }))));
     }
 
     function TeamSalesPanel() {

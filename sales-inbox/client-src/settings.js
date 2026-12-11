@@ -70,8 +70,9 @@
               feishu?.lastWrite && kvRow('最近写入飞书', when(feishu.lastWrite)))),
           error && h('p', { className: 'sales-nset-hint', role: 'alert' }, error),
           message && h('p', { className: 'sales-nset-hint', role: 'status' }, message)),
-        status && h('section', { className: 'sales-nset-section', 'aria-label': '同步明细' },
-          h('div', { className: 'sales-nset-heading' }, h('h3', null, '同步与通知明细')),
-          h(NotificationLedger, { notifications: status.notifications, newFriendGroup: status.newFriendGroup,
-            denied: sync?.noContactPermission, analysisCalls: status.analysisCalls, feishu, intake: status.intake })));
+        status && h('details', { className: 'sales-nset-disclosure', 'aria-label': '同步明细', style: { marginTop: '8px' } },
+          h('summary', null, '同步与通知明细'),
+          h('div', { className: 'sales-nset-disclosure-body' },
+            h(NotificationLedger, { notifications: status.notifications, newFriendGroup: status.newFriendGroup,
+              denied: sync?.noContactPermission, analysisCalls: status.analysisCalls, feishu, intake: status.intake }))));
     }

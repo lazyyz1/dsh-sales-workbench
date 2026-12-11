@@ -320,13 +320,13 @@
          Slim 38px Personal Focus Ribbon (Single Source of Truth, Zero Duplication)
          ====================================================================== */
       .sales-pulse-ribbon {
-        min-height: 38px;
-        padding: 6px 20px;
+        min-height: 34px;
+        padding: 4px 20px;
         background: var(--surface);
         border-bottom: 1px solid var(--line);
         display: flex;
         align-items: center;
-        gap: 16px;
+        gap: 14px;
         flex-wrap: wrap;
       }
       .sales-ribbon-clear {
@@ -577,16 +577,25 @@
         color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
       }
 
-      /* 1-Line Clickable Status Context Bar (Zero 6-Row Form Bloat!) */
+      /* 1-Line Attio Borderless Inline Property Strip (Zero Heavy Box Bloat) */
       .sales-ctx-strip {
-        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
+        margin-left: -6px;
       }
       .sales-ctx-chip {
-        display: inline-flex; align-items: center; gap: 4px;
-        min-height: 24px; padding: 2px 7px; border-radius: 6px;
-        background: var(--surface); border: 1px solid var(--line);
-        font-size: 11.5px; color: var(--heading); max-width: 100%;
+        position: relative;
+        display: inline-flex; align-items: center; gap: 5px;
+        min-height: 26px; padding: 2px 8px; border-radius: 6px;
+        background: transparent; border: 1px solid transparent;
+        font-size: 12px; color: var(--heading); max-width: 100%;
+        transition: background 110ms ease, border-color 110ms ease;
       }
+      .sales-ctx-chip + .sales-ctx-chip::before {
+        content: ""; position: absolute; left: -1px; top: 6px; bottom: 6px;
+        width: 1px; background: var(--line);
+      }
+      .sales-ctx-chip:hover { background: var(--surface); border-color: var(--line); }
+      .sales-ctx-chip:hover::before, .sales-ctx-chip:hover + .sales-ctx-chip::before { opacity: 0; }
       .sales-ctx-k { color: var(--subtle); font-size: 11px; flex: none; }
       .sales-ctx-val { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
       .sales-ctx-btn {
@@ -596,7 +605,7 @@
       }
       .sales-ctx-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-ctx-btn:hover { color: var(--blue); }
-      .sales-ctx-caret { color: var(--subtle); font-size: 10px; }
+      .sales-ctx-caret { color: var(--subtle); font-size: 10px; opacity: 0.65; }
 
       .sales-stream-bar {
         display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -701,10 +710,16 @@
       .sales-portrait-card {
         padding: 10px 12px; border-bottom: 1px solid var(--line-soft);
         display: grid; gap: 4px; align-content: start;
+        transition: background 110ms ease;
       }
+      .sales-portrait-card:hover { background: var(--surface); }
       .sales-portrait-card:last-child { border-bottom: 0; }
-      .sales-portrait-card.is-empty-card { background: var(--surface); }
+      .sales-portrait-card.is-empty-card { background: transparent; }
+      .sales-portrait-card.is-empty-card:hover { background: var(--surface); }
       .sales-portrait-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--subtle); }
+      .sales-portrait-head .sales-actions { opacity: 0.35; transition: opacity 120ms ease; }
+      .sales-portrait-card:hover .sales-portrait-head .sales-actions,
+      .sales-portrait-card:focus-within .sales-portrait-head .sales-actions { opacity: 1; }
       .sales-portrait-label { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
       .sales-portrait-val { font-size: 12.5px; font-weight: 500; line-height: 1.45; color: var(--ink); }
       .sales-portrait-val.is-empty { color: var(--subtle); font-weight: 400; font-size: 12px; }

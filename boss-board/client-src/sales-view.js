@@ -197,7 +197,8 @@
                   const val = f?.value || '未明确';
                   return h('div', { key, className: 'bb-portrait-cell', title: f?.quote ? '原文依据：' + f.quote : undefined },
                     h('small', null, f?.label || fallbackLabel),
-                    h('strong', { style: { opacity: f?.value ? 1 : 0.45 } }, val));
+                    h('strong', { style: { opacity: f?.value ? 1 : 0.42 } }, val),
+                    f?.quote && h('span', { className: 'bb-portrait-quote' }, '“' + f.quote + '”'));
                 }))),
             h('div', { className: 'bb-drawer-section' },
               h('h4', null, '推进计划与三层标签'),
@@ -573,7 +574,13 @@
                 onClick: () => setRailTab('radar'),
               }, urgentRiskTotal, h('small', null, '项')),
               h('div', { className: 'bb-kpi-sub bb-num' },
-                'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : ' · 重点跟进正常'))))),
+                'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : ' · 重点跟进正常')),
+              h('div', { className: 'bb-kpi-bar-wrap', title: urgentRiskTotal > 0 ? '待处理急跟与风险占比' : '风险清零' },
+                h('div', {
+                  className: 'bb-kpi-bar-fill',
+                  'data-tone': p0Urgent > 0 || (redlineTotal || 0) > 0 ? 'red' : p1Overdue > 0 ? 'orange' : 'green',
+                  style: { width: urgentRiskTotal > 0 ? Math.min(100, Math.max(12, urgentRiskTotal * 14)) + '%' : '100%' },
+                }))))),
 
         // ROW 2: 56% / 44% Hairline Analytics Band
         h('div', { className: 'bb-grid-row bb-row-analytics' },
@@ -606,7 +613,7 @@
                     })),
                   h('span', { className: 'bb-funnel-val bb-num' }, stage.count ?? 0, h('small', null, stage.key === 'won' ? '单' : '位')),
                   h('span', { className: 'bb-funnel-conv bb-num', 'data-bottleneck': isWorst ? 'true' : undefined },
-                    i === 0 ? '基线' : (rate !== null ? (rate + '%') : '—')));
+                    i === 0 ? '基线' : (rate !== null ? ('→ ' + rate + '%') : '—')));
               }))),
 
           // Right: Chart 2 — Attio 10px Flat Stage Segmented Bar + 5-Stage Legend

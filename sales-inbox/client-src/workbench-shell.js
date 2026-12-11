@@ -622,7 +622,7 @@
         h('main', { className: 'sales-set-main' },
           h('header', { className: 'sales-set-head' },
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
-            step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ 连接'),
+            step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ ' + (current[1] || '连接')),
             h('div', { className: 'sales-set-title' }, h('h1', null, heading),
               selected === 'connect' && !step && steps.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
                 pendingCount ? pendingCount + ' 项要处理' : '全部正常'),
@@ -630,10 +630,15 @@
             blurb && h('p', null, blurb)),
           selected === 'connect' || selected === 'notify'
             ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
-              : selected === 'connect' && connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
-              : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
-              : setup ? caption(selected === 'notify' ? '尚未配置通知设置项。' : '当前没有需要配置的外部连接项。', { role: 'status' })
-              : caption('正在读取连接状态…', { role: 'status' }))
+              : selected === 'connect'
+                ? h('div', { className: 'sales-set-stack' },
+                  connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
+                    : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
+                    : setup ? null : caption('正在读取外部服务连接…', { role: 'status' }),
+                  renderSection?.('status'))
+                : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
+                : setup ? caption('尚未配置通知设置项。', { role: 'status' })
+                : caption('正在读取通知设置…', { role: 'status' }))
             : renderSection?.(selected)));
     }
 

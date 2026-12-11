@@ -415,7 +415,7 @@
           h('div', { className: 'sales-cell-fill', 'data-tone': tone || undefined, style: { width: width + '%' } })));
     }
 
-    function DailyDashboard({ role, masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
+    function DailyDashboard({ role, leads = [], masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -423,6 +423,7 @@
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [showBackfill, setShowBackfill] = useState(false);
+      const [ledger, setLedger] = useState(null);
       const today = businessTimeInput(timezone).slice(0, 10);
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
@@ -434,6 +435,11 @@
         dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(setReport).catch(error => {
           if (!request.signal.aborted) setError(error.message);
         });
+        if (role === 'manager' && teamMode) {
+          salesApi('notification-status', null, request.signal).then(res => {
+            if (!request.signal.aborted) setLedger(res);
+          }, () => {});
+        }
         return () => request.abort();
       }, [role, revision, date, showMaster]);
       function chooseDate(day) {
@@ -478,6 +484,15 @@
           : (/amount/i.test(id) ? '¥' + Number(row[id] || 0).toLocaleString('zh-CN') : row[id])));
       const totals = report.totals || {};
       const uploadedCount = (report.activity || []).filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length;
+      const mgrAlerts = role === 'manager' ? teamAlerts({
+        ledger, report,
+        onSettings: s => onSettings?.(s),
+        onReports: () => {},
+      }).filter(a => a.key.startsWith('permission:') || a.key.startsWith('report:')) : [];
+      const transfers = role === 'manager'
+        ? (leads || []).flatMap(lead => (lead.transfers || []).map(row => ({ ...row, lead }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+        : [];
+      const mdShort = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : ''; };
       return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
@@ -491,8 +506,14 @@
                 onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
           h('div', { className: 'sales-actions' },
             h('span', { className: 'sales-label' }, report.window.label),
+            onMaster && quietButton(masterName, { onClick: onMaster }),
             role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
+
+        mgrAlerts.length > 0 && h('div', { className: 'sales-redline-warn', role: 'status' },
+          glyph('shield', 13),
+          h('span', null, '待处理提醒：' + mgrAlerts.slice(0, 3).map(a => a.text).join('；') + (mgrAlerts.length > 3 ? ' 等 ' + mgrAlerts.length + ' 项' : '')),
+          mgrAlerts.some(a => a.key.startsWith('permission:')) && quietButton('查看企微权限', { onClick: () => onSettings?.('wecom') })),
 
         h(ReportFunnelStrip, { totals, title: (role === 'manager' ? '团队战报转化漏斗' : '个人当日转化漏斗') + ' · 已传日报 ' + uploadedCount + '/' + report.rows.length }),
 
@@ -523,6 +544,17 @@
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals, false), h('td'))))),
 
         h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
+        role === 'manager' && h('details', { className: 'sales-disclosure' },
+          h('summary', null, '客户移交记录（' + transfers.length + ' 条）'),
+          transfers.length
+            ? h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '客户移交' },
+              h('thead', null, h('tr', null, ...['时间', '客户', '原负责', '接手人', '途径'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+              h('tbody', null, ...transfers.slice(0, 50).map(row => h('tr', { key: row.lead.id + row.at },
+                h('td', null, mdShort(row.at)),
+                h('th', { scope: 'row' }, h('button', { type: 'button', className: 'sales-link-button', onClick: () => onCustomer?.(row.lead.id) }, row.lead.name)),
+                h('td', null, row.from?.name || '?'), h('td', null, row.to?.name || '?'),
+                h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
+            : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
         role === 'manager' && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         caption('有效沟通按时段内上传并确认、含客户发言的截图去重计客户；电话按录音计；成交与收款按登记时间计。'));
     }

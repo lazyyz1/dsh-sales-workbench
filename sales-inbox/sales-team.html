@@ -27,6 +27,25 @@
       --primary-ink: #ffffff;
       --danger: #e5484d;
     }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0b0c0e;
+      --surface: #0b0c0e;
+      --l1: #111317;
+      --l2: #16181d;
+      --shadow: none;
+      --ink: #f3f4f6;
+      --heading: #e4e6eb;
+      --muted: #98a0ad;
+      --subtle: #6d7482;
+      --line: #1e2128;
+      --line-strong: #2b303a;
+      --hover: #1e2128;
+      --accent: #5c9dff;
+      --primary-bg: #f3f4f6;
+      --primary-ink: #0b0c0e;
+      --danger: #f87171;
+    }
     body {
       margin: 0;
       color: var(--ink);
@@ -116,6 +135,7 @@
       .sales-login { padding: 26px 20px 22px; }
     }
   </style>
+  <script>try{var t=localStorage.getItem('dsh_sales_theme_v2');if(t==='dark')document.documentElement.dataset.theme='dark';}catch(e){}</script>
   <link rel="modulepreload" href="/sales/team-static/sales-team-renderer.js">
   <link rel="modulepreload" href="/sales/team-static/workbench.js">
   <script type="module" src="/sales/team-static/sales-team.js"></script>
