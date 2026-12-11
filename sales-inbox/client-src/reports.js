@@ -376,6 +376,45 @@
           running && quietButton('停止', { onClick: () => { cancelRef.current = true; } })));
     }
 
+    // 日报 / 团队页共享的 4 步转化漏斗条 + 单元格内嵌横向对比条
+    function ReportFunnelStrip({ totals, title = '当日转化漏斗' }) {
+      const added = Number(totals?.wechatAdded || 0);
+      const comm = Number(totals?.communicationConfirmed || 0);
+      const calls = Number(totals?.phoneCalls || 0);
+      const deals = Number(totals?.sales || 0);
+      const saleAmt = Number(totals?.saleAmount ?? totals?.salesAmount ?? 0);
+      const payAmt = Number(totals?.paymentAmount ?? totals?.paidAmount ?? 0);
+      const base = Math.max(1, added, comm, calls, deals);
+      const pct = (num, den) => den > 0 ? Math.min(100, Math.round((num / den) * 100)) + '%' : '—';
+      const steps = [
+        { key: 'added', label: '新加好友', value: added + ' 位', sub: '漏斗基数', ratio: added ? Math.round((added / base) * 100) : 0, tone: '' },
+        { key: 'comm', label: '有效沟通', value: comm + ' 位', sub: '沟通转化 ' + pct(comm, added), ratio: comm ? Math.round((comm / base) * 100) : 0, tone: 'purple' },
+        { key: 'calls', label: '通话录音', value: calls + ' 通', sub: '通话占比 ' + pct(calls, comm || added), ratio: calls ? Math.round((calls / base) * 100) : 0, tone: 'orange' },
+        { key: 'deals', label: '确认成交', value: '¥' + saleAmt.toLocaleString('zh-CN'), sub: deals + ' 单 · 收款 ¥' + payAmt.toLocaleString('zh-CN'), ratio: deals ? Math.max(8, Math.round((deals / base) * 100)) : 0, tone: 'green' },
+      ];
+      return h('section', { className: 'sales-report-funnel', 'aria-label': title },
+        h('div', { className: 'sales-toolbar' },
+          h('strong', { style: { fontSize: '12.5px', color: 'var(--heading)' } }, title),
+          h('span', { className: 'sales-label' }, '新客 → 有效沟通 ' + pct(comm, added) + ' · 成交 ' + deals + ' 单')),
+        h('div', { className: 'sales-funnel-steps' },
+          ...steps.map(step => h('div', { key: step.key, className: 'sales-funnel-step' },
+            h('div', { className: 'sales-funnel-step-head' },
+              h('span', null, step.label),
+              h('span', { className: 'sales-label' }, step.sub)),
+            h('strong', null, step.value),
+            h('div', { className: 'sales-funnel-track' },
+              h('div', { className: 'sales-funnel-fill', 'data-tone': step.tone || undefined, style: { width: step.ratio + '%' } }))))));
+    }
+
+    function reportBarCell(val, maxVal, tone = '', isMoney = false) {
+      const num = Number(val || 0);
+      const width = maxVal > 0 && num > 0 ? Math.max(6, Math.min(100, Math.round((num / maxVal) * 100))) : 0;
+      return h('div', { className: 'sales-cell-bar' },
+        h('span', { className: 'sales-cell-bar-val' }, isMoney ? '¥' + num.toLocaleString('zh-CN') : num),
+        h('div', { className: 'sales-cell-track' },
+          h('div', { className: 'sales-cell-fill', 'data-tone': tone || undefined, style: { width: width + '%' } })));
+    }
+
     function DailyDashboard({ role, masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
@@ -383,6 +422,7 @@
       const [date, setDate] = useState(() => businessTimeInput(timezone).slice(0, 10));
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
+      const [showBackfill, setShowBackfill] = useState(false);
       const today = businessTimeInput(timezone).slice(0, 10);
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
@@ -426,27 +466,19 @@
           setRevision(value => value + 1);
         } }));
       const activityById = new Map((report.activity || []).map(row => [row.id, row]));
-      const cells = row => (report.metrics || []).map(({ id }) => h('td', { key: id },
-        /amount/i.test(id) ? '¥' + Number(row[id] || 0).toLocaleString('zh-CN') : row[id]));
+      const maxByMetric = Object.fromEntries((report.metrics || []).map(({ id }) => [
+        id,
+        Math.max(1, ...(report.rows || []).map(row => Number(row[id] || 0))),
+      ]));
+      const metricTone = id => /amount|sales$/i.test(id) ? 'green' : /comm/i.test(id) ? 'purple' : /phone|call/i.test(id) ? 'orange' : '';
+      const barMetrics = new Set(['wechatAdded', 'communicationConfirmed', 'phoneCalls', 'salesAmount', 'saleAmount']);
+      const cells = (row, withBars = false) => (report.metrics || []).map(({ id }) => h('td', { key: id },
+        withBars && barMetrics.has(id)
+          ? reportBarCell(row[id], maxByMetric[id], metricTone(id), /amount/i.test(id))
+          : (/amount/i.test(id) ? '¥' + Number(row[id] || 0).toLocaleString('zh-CN') : row[id])));
       const totals = report.totals || {};
-      const totalSaleAmt = totals.saleAmount ?? totals.salesAmount ?? 0;
-      const totalPayAmt = totals.paymentAmount ?? totals.paidAmount ?? 0;
+      const uploadedCount = (report.activity || []).filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length;
       return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
-        h('div', { className: 'sales-stats', 'aria-label': '当日战报汇总' },
-          stat('新加好友', totals.wechatAdded ?? 0, report.rows.length + ' 条统计主体'),
-          stat('有效沟通', totals.communicationConfirmed ?? 0, '确认入档含客户回复'),
-          stat('通话录音', totals.phoneCalls ?? 0, '按上传录音计'),
-          stat('确认成交', '¥' + Number(totalSaleAmt).toLocaleString('zh-CN'),
-            (totals.sales ?? 0) + ' 单 · 收款 ¥' + Number(totalPayAmt).toLocaleString('zh-CN'))),
-        role === 'manager' && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
-        h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
-        canUploadDaily && h('div', { className: 'sales-daily-upload' }, button(uploading ? '正在上传…' : '上传日报到飞书', {
-          className: 'sales-button sales-primary', disabled: uploading, onClick: () => void uploadDaily(),
-        }), h('div', { className: 'sales-actions' },
-          quietButton('锁定日报', { disabled: uploading,
-            onClick: async () => { if (await askConfirm('锁定后，系统不会再自动改这份日报。')) void uploadDaily('daily-finalize'); } }),
-          report.receipt && report.receipt.mode !== 'withdrawn' && quietButton('撤回日报', { disabled: uploading,
-            onClick: async () => { if (await askConfirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
             ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天']]
@@ -457,22 +489,42 @@
               h('input', { type: 'date', 'aria-label': '选择日期', value: date, max: report.today, disabled: uploading,
                 onClick: event => { try { event.currentTarget.showPicker?.(); } catch { /* native date control remains available */ } },
                 onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
-          h('div', { className: 'sales-actions' }, h('span', { className: 'sales-label' }, report.window.label + '（' + report.window.timezone + '）'),
+          h('div', { className: 'sales-actions' },
+            h('span', { className: 'sales-label' }, report.window.label),
+            role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
+
+        h(ReportFunnelStrip, { totals, title: (role === 'manager' ? '团队战报转化漏斗' : '个人当日转化漏斗') + ' · 已传日报 ' + uploadedCount + '/' + report.rows.length }),
+
+        canUploadDaily && h('div', { className: 'sales-daily-upload' },
+          h('div', { className: 'sales-actions' },
+            button(uploading ? '正在上传…' : '上传日报到飞书', {
+              className: 'sales-button sales-primary', disabled: uploading, onClick: () => void uploadDaily(),
+            }),
+            h('span', { className: 'sales-label' }, '自动汇总当日入档新客、有效沟通、录音与成交')),
+          h('div', { className: 'sales-actions' },
+            quietButton('锁定日报', { disabled: uploading,
+              onClick: async () => { if (await askConfirm('锁定后，系统不会再自动改这份日报。')) void uploadDaily('daily-finalize'); } }),
+            report.receipt && report.receipt.mode !== 'withdrawn' && quietButton('撤回日报', { disabled: uploading,
+              onClick: async () => { if (await askConfirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
         uploadFeedback && caption(uploadFeedback.text, { role: uploadFeedback.error ? 'alert' : 'status' }),
+
         h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '人员日报' },
           h('thead', null, h('tr', null, ...['接待企微号 / 销售', ...report.metrics.map(m => m.label), '日报状态'].map(label =>
             h('th', { key: label, scope: 'col' }, label)))),
           h('tbody', null, ...report.rows.map(row => {
             const { receipt, dailyStatus } = activityById.get(row.id) || {};
             const href = httpsLink(receipt?.url);
-            const stTone = dailyStatus === '已上传' ? 'green' : dailyStatus && dailyStatus !== '今天没业务' ? 'orange' : '';
-            return h('tr', { key: row.id }, h('th', { scope: 'row' }, row.name), ...cells(row),
+            const stTone = dailyStatus && dailyStatus.includes('已上传') ? 'green' : dailyStatus && dailyStatus !== '今天没业务' ? 'orange' : '';
+            return h('tr', { key: row.id }, h('th', { scope: 'row' }, row.name), ...cells(row, true),
               h('td', null, h('span', { className: 'sales-pill', 'data-tone': stTone || undefined }, dailyStatus || '—'),
                 href && h('a', { href, target: '_blank', rel: 'noreferrer', style: { marginLeft: '6px', color: 'var(--blue)', textDecoration: 'none' } }, '查看 ↗')));
           })),
-          h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals), h('td'))))),
-        caption('有效沟通按时段内上传并确认、含客户发言的截图去重计客户。电话按上传录音计，成交和收款按登记时间计。'));
+          h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals, false), h('td'))))),
+
+        h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
+        role === 'manager' && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
+        caption('有效沟通按时段内上传并确认、含客户发言的截图去重计客户；电话按录音计；成交与收款按登记时间计。'));
     }
 
     function teamAlerts({ ledger, report, onSettings, onReports }) {
@@ -528,34 +580,36 @@
         onCustomer, onSettings, onReports });
       const activityById = new Map(activity.map(row => [row.id, row]));
       const summaryRows = new Map(report.rows.map(row => [row.id, row]));
+      const rosterList = [...roster.values()];
+      const maxAdded = Math.max(1, ...rosterList.map(p => Number(summaryRows.get(p.id)?.wechatAdded || 0)));
+      const maxComm = Math.max(1, ...rosterList.map(p => Number(summaryRows.get(p.id)?.communicationConfirmed || 0)));
+      const uploadedTeam = activity.filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length;
       return h('section', { className: 'sales-daily sales-team-overview', 'aria-label': '团队' },
-        h('div', { className: 'sales-stats', 'data-columns': 3 },
-          stat('今天新客', report.totals.wechatAdded, roster.size + ' 人'),
-          stat('有效沟通', report.totals.communicationConfirmed, '打电话 ' + report.totals.phoneCalls + ' 通'),
-          stat('日报', activity.filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length + ' / ' + roster.size, '已上传 / 团队人数')),
+        h(ReportFunnelStrip, { totals: report.totals, title: '今日团队战报 · 日报已传 ' + uploadedTeam + ' / ' + roster.size }),
         h('div', { className: 'sales-section-title' }, h('h3', null, '需要你处理')),
         (error || ledgerError) && caption(error || ledgerError, { role: 'alert' }),
         alerts.length ? h('ul', { className: 'sales-items' }, ...alerts.map(row =>
           h('li', { className: 'sales-team-alert', key: row.key },
             h('span', null, h('i', { className: 'sales-dot-state', 'data-tone': row.tone, 'aria-hidden': true }), row.text),
             quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '没有要处理的事。' : '正在读取…'),
-        h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人')),
+        h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人（横向对比）')),
         h('div', { className: 'sales-daily-table sales-team-table' }, h('table', { 'aria-label': '今天每个人' },
           h('thead', null, h('tr', null, ...['人员', '新客', '有效沟通', '日报']
             .map(label => h('th', { key: label, scope: 'col' }, label)))),
-          h('tbody', null, ...[...roster.values()].map(person => {
+          h('tbody', null, ...rosterList.map(person => {
             const row = activityById.get(person.id);
-            const synced = row?.dailyStatus === '已上传' && row?.syncState !== 'updated';
+            const synced = row?.dailyStatus && row.dailyStatus.includes('已上传');
             const wecom = person.status === 'pending-login' ? '企微 · 未登录' : person.wecomBound ? '企微已绑定' : '';
             return h('tr', { key: person.id },
               h('th', { scope: 'row' }, h('span', { className: 'sales-team-person' },
                 h('span', { className: 'sales-tile', 'aria-hidden': true }, [...person.name][0]),
                 h('span', null, h('strong', null, person.name), wecom && h('small', null, wecom)))),
-              h('td', null, summaryRows.get(person.id)?.wechatAdded ?? '—'),
-              h('td', null, summaryRows.get(person.id)?.communicationConfirmed ?? '—'),
-              h('td', { className: synced ? 'sales-positive' : undefined },
-                row?.dailyStatus || '—',
-                row?.aiRecognized > 0 && caption('AI 识别 ' + row.aiRecognized + ' 项，可修改')));
+              h('td', null, reportBarCell(summaryRows.get(person.id)?.wechatAdded ?? 0, maxAdded)),
+              h('td', null, reportBarCell(summaryRows.get(person.id)?.communicationConfirmed ?? 0, maxComm, 'purple')),
+              h('td', null,
+                h('span', { className: 'sales-pill', 'data-tone': synced ? 'green' : row?.dailyStatus && row.dailyStatus !== '今天没业务' ? 'orange' : undefined },
+                  row?.dailyStatus || '—'),
+                row?.aiRecognized > 0 && caption('AI 识别 ' + row.aiRecognized + ' 项')));
           })))),
         (() => {
           // 客户移交记录：企微后台移交的、工作台转交的，都在这里

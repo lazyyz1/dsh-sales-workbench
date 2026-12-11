@@ -5,76 +5,82 @@
 
 :root {
   color-scheme: light;
+  --canvas: #f3f5f8;
   --bg: #ffffff;
+  --card: #ffffff;
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), 0 0 0 1px rgba(15, 23, 42, 0.055);
   --surface: #f8f9fb;
-  --surface-hover: #f3f5f8;
-  --well: #f4f5f8;
+  --surface-hover: #f0f2f6;
+  --well: #f2f4f7;
   --ink: #111318;
   --heading: #1c1f26;
   --muted: #5c6370;
   --subtle: #8b93a2;
-  --line: #eaecef;
-  --line-soft: #f2f3f6;
-  --line-strong: #d9dde5;
-  --track: #eceef2;
+  --line: #e6e9ef;
+  --line-soft: #f0f2f6;
+  --line-strong: #d5dae3;
+  --track: #eaedf2;
   --cta-bg: #111318;
   --cta-fg: #ffffff;
   --blue: #266df0;
-  --blue-soft: rgba(38, 109, 240, 0.08);
+  --blue-soft: rgba(38, 109, 240, 0.09);
   --blue-stroke: rgba(38, 109, 240, 0.22);
   --green: #18a058;
-  --green-soft: rgba(24, 160, 88, 0.08);
+  --green-soft: rgba(24, 160, 88, 0.09);
   --green-stroke: rgba(24, 160, 88, 0.22);
   --amber: #d97706;
-  --amber-soft: rgba(217, 119, 6, 0.09);
+  --amber-soft: rgba(217, 119, 6, 0.10);
   --amber-stroke: rgba(217, 119, 6, 0.24);
   --red: #e5484d;
-  --red-soft: rgba(229, 72, 77, 0.08);
+  --red-soft: rgba(229, 72, 77, 0.09);
   --red-stroke: rgba(229, 72, 77, 0.24);
   --purple: #7c5cff;
-  --purple-soft: rgba(124, 92, 255, 0.08);
+  --purple-soft: rgba(124, 92, 255, 0.09);
   --purple-stroke: rgba(124, 92, 255, 0.22);
   --gold: #b45309;
-  --gold-soft: rgba(245, 158, 11, 0.10);
+  --gold-soft: rgba(245, 158, 11, 0.11);
   --gold-stroke: rgba(217, 119, 6, 0.28);
-  --radius: 10px;
-  --radius-sm: 7px;
+  --radius: 14px;
+  --radius-sm: 9px;
   --font: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --canvas: #0b0c0e;
   --bg: #0b0c0e;
-  --surface: #111317;
-  --surface-hover: #17191f;
-  --well: #16181d;
+  --card: #121419;
+  --card-shadow: 0 0 0 1px #1e2128;
+  --surface: #16181f;
+  --surface-hover: #1d2029;
+  --well: #1a1d24;
   --ink: #f3f4f6;
   --heading: #e4e6eb;
   --muted: #98a0ad;
   --subtle: #6d7482;
-  --line: #1e2128;
-  --line-soft: #171a20;
-  --line-strong: #2b303a;
-  --track: #1f2229;
+  --line: #1f232c;
+  --line-soft: #181b22;
+  --line-strong: #2d323e;
+  --track: #20242d;
   --cta-bg: #f3f4f6;
   --cta-fg: #0b0c0e;
   --blue: #5c9dff;
-  --blue-soft: rgba(92, 157, 255, 0.12);
+  --blue-soft: rgba(92, 157, 255, 0.13);
   --blue-stroke: rgba(92, 157, 255, 0.28);
   --green: #30c472;
-  --green-soft: rgba(48, 196, 114, 0.12);
+  --green-soft: rgba(48, 196, 114, 0.13);
   --green-stroke: rgba(48, 196, 114, 0.28);
   --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.12);
+  --amber-soft: rgba(245, 158, 11, 0.13);
   --amber-stroke: rgba(245, 158, 11, 0.28);
   --red: #f87171;
-  --red-soft: rgba(248, 113, 113, 0.13);
+  --red-soft: rgba(248, 113, 113, 0.14);
   --red-stroke: rgba(248, 113, 113, 0.28);
   --purple: #a78bfa;
-  --purple-soft: rgba(167, 139, 250, 0.12);
+  --purple-soft: rgba(167, 139, 250, 0.13);
   --purple-stroke: rgba(167, 139, 250, 0.28);
   --gold: #fbbf24;
-  --gold-soft: rgba(251, 191, 36, 0.13);
+  --gold-soft: rgba(251, 191, 36, 0.14);
   --gold-stroke: rgba(251, 191, 36, 0.30);
 }
 
@@ -84,7 +90,7 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: var(--bg);
+  background: var(--canvas);
   color: var(--ink);
   font: 14px/1.5 var(--font);
   -webkit-font-smoothing: antialiased;
@@ -95,7 +101,7 @@ html, body {
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--canvas);
 }
 
 a { color: var(--blue); text-decoration: none; }
@@ -106,12 +112,12 @@ button { cursor: pointer; }
 .pre-line { white-space: pre-line; }
 .ui-icon { flex: none; display: inline-block; vertical-align: -0.14em; }
 
-/* Sticky 48px Attio Top Bar */
+/* Sticky 48px Elevated Top Bar */
 header {
   position: sticky;
   top: 0;
   z-index: 30;
-  background: var(--bg);
+  background: var(--card);
   border-bottom: 1px solid var(--line);
 }
 .top-bar {
@@ -348,16 +354,17 @@ footer .actions > details.customer-actions > summary::-webkit-details-marker { d
 .readonly-copy { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .readonly-back { height: 26px !important; padding: 0 9px !important; font-size: 11.5px !important; flex: none; }
 
-/* Cards & Surfaces (Flat Hairline Attio Architecture — Zero Glow, Zero Nesting) */
+/* Elevated Mobile App Cards (Soft Cool-Gray Canvas + Crisp White Cards) */
 .detail-card, .soft-card, .glass-card {
-  background: var(--bg);
-  border: 1px solid var(--line);
+  background: var(--card);
+  border: 0;
+  box-shadow: var(--card-shadow);
   border-radius: var(--radius);
-  padding: 13px 14px;
+  padding: 14px 15px;
   display: grid;
   gap: 10px;
 }
-.soft-card { background: var(--surface); }
+.soft-card { background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
 .glass-well {
   padding: 8px 10px;
   border-radius: 6px;
@@ -616,26 +623,51 @@ footer .actions > details.customer-actions > summary::-webkit-details-marker { d
   background: var(--blue);
 }
 
-/* Customer List Rows (Flat Hairline List — Calm 3-Line Ceiling) */
+/* Customer List Rows (Elevated Card List with Urgency Left Accents) */
 .results {
-  border: 1px solid var(--line);
+  border: 0;
+  box-shadow: var(--card-shadow);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--card);
   overflow: hidden;
   display: grid;
 }
 .customer-card {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
   align-items: start;
   gap: 10px;
-  padding: 12px 13px;
+  padding: 13px 14px;
   border-bottom: 1px solid var(--line-soft);
   color: var(--ink);
   text-decoration: none;
-  background: var(--bg);
+  background: var(--card);
   transition: background 100ms ease;
 }
+.customer-card[data-rim="danger"] { box-shadow: inset 3px 0 0 var(--red); }
+.customer-card[data-rim="amber"] { box-shadow: inset 3px 0 0 var(--amber); }
+
+/* Mobile Customer List Compact Today Pulse Card */
+.mobile-pulse-card {
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--card-shadow);
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+}
+.mobile-pulse-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mobile-pulse-left { display: flex; align-items: center; gap: 10px; }
+.mobile-pulse-copy { display: grid; gap: 1px; }
+.mobile-pulse-copy strong { font-size: 13px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.mobile-pulse-copy small { font-size: 11px; color: var(--muted); }
+.mobile-pulse-bar { display: flex; gap: 2px; height: 6px; border-radius: 99px; overflow: hidden; background: var(--track); }
+.mobile-pulse-seg { min-width: 6px; height: 100%; border: 0; padding: 0; }
 .customer-card:last-child { border-bottom: 0; }
 .customer-card:active, .customer-card:hover { background: var(--surface); }
 .customer-summary { display: grid; gap: 3px; min-width: 0; }
@@ -704,13 +736,14 @@ footer .actions > details.customer-actions > summary::-webkit-details-marker { d
 .boss-head small { font-size: 11.5px; color: var(--subtle); font-variant-numeric: tabular-nums; }
 .boss-drill-btn { height: 30px !important; padding: 0 10px !important; font-size: 12px !important; }
 
-/* Boss Health Ring Strip (Flat Hairline, Zero Neon Glow) */
+/* Boss Health Ring Strip (Elevated White Card) */
 .boss-rings {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  border: 1px solid var(--line);
+  border: 0;
+  box-shadow: var(--card-shadow);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--card);
   overflow: hidden;
 }
 .ring-gauge {
@@ -733,15 +766,90 @@ footer .actions > details.customer-actions > summary::-webkit-details-marker { d
 .ring-meta strong { font-size: 12px; font-weight: 600; color: var(--heading); }
 .ring-meta small { font-size: 10.5px; color: var(--subtle); line-height: 1.3; }
 
-/* Boss 2-Col Hairline KPI Grid */
+/* Boss 2-Col Elevated KPI Grid + Collapsible Secondary Metrics */
 .boss-stats {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  border: 1px solid var(--line);
+  border: 0;
+  box-shadow: var(--card-shadow);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--card);
   overflow: hidden;
 }
+.boss-stats-more {
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+.boss-stats-more > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.boss-stats-more > summary::-webkit-details-marker { display: none; }
+.boss-stats-more > summary::after { content: "▾"; font-size: 11px; color: var(--subtle); }
+.boss-stats-more[open] > summary { border-bottom: 1px solid var(--line-soft); color: var(--ink); }
+.boss-stats-more[open] > summary::after { content: "▴"; }
+.boss-stats-more .boss-stats { box-shadow: none; border-radius: 0; }
+
+/* Batch 2 Mobile Boss Period Funnel Flow */
+.boss-funnel-flow { display: grid; gap: 9px; }
+.boss-flow-row { display: grid; gap: 4px; }
+.boss-flow-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.boss-flow-head strong { font-variant-numeric: tabular-nums; color: var(--ink); }
+.boss-flow-track { height: 7px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.boss-flow-fill { height: 100%; border-radius: 99px; background: var(--blue); }
+
+/* Batch 2 Mobile Boss Dual Matrix (By WeCom Account | By Sales) */
+.boss-matrix-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--well);
+  gap: 2px;
+}
+.boss-matrix-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.boss-matrix-tab[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.boss-matrix-list { display: grid; gap: 8px; }
+.boss-matrix-card {
+  width: 100%;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 7px;
+}
+.boss-matrix-card:active { background: var(--surface-hover); }
+.boss-matrix-bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.boss-mini-metric { display: grid; gap: 3px; font-size: 11px; color: var(--muted); }
+.boss-mini-metric-head { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.boss-mini-metric-head b { color: var(--ink); font-weight: 600; }
+.boss-mini-track { height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.boss-mini-fill { height: 100%; border-radius: 99px; background: var(--blue); }
+.boss-mini-fill.comm { background: var(--purple); }
 .boss-stat {
   padding: 11px 13px;
   border-bottom: 1px solid var(--line-soft);
@@ -1029,30 +1137,59 @@ form input:focus, form select:focus, form textarea:focus { outline: none; border
   font-weight: 500;
 }
 
-/* Batch 3 Moments v2 Rhythm, Slots & Nurture */
+/* Batch 3 Moments v2 Vertical Timeline Stepper */
 .nurture-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--radius);
+  border: 0;
+  box-shadow: var(--card-shadow);
+  background: var(--card);
+}
+.nurture-banner[data-active="true"] { background: var(--amber-soft); box-shadow: 0 0 0 1px var(--amber-stroke); }
+.slots-timeline { display: grid; gap: 8px; position: relative; padding-left: 16px; }
+.slots-timeline::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 14px;
+  bottom: 14px;
+  width: 2px;
+  background: var(--line);
+  border-radius: 99px;
+}
+.slot-card {
+  position: relative;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
-.nurture-banner[data-active="true"] { background: var(--amber-soft); border-color: var(--amber-stroke); }
-.slots-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.slot-card {
-  padding: 9px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  display: grid;
-  gap: 4px;
+.slot-card::before {
+  content: "";
+  position: absolute;
+  left: -15px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  border: 2px solid var(--card);
 }
+.slot-card[data-required="true"]::before { background: var(--amber); }
 .slot-card[data-done="true"] { background: var(--green-soft); border-color: var(--green-stroke); }
-.slot-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
-.slot-card strong { font-size: 12.5px; color: var(--heading); }
+.slot-card[data-done="true"]::before { background: var(--green); }
+.slot-main { display: grid; gap: 2px; min-width: 0; }
+.slot-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.slot-card strong { font-size: 13px; color: var(--heading); }
 .ratio-bar { display: flex; gap: 2px; height: 7px; border-radius: 6px; overflow: hidden; background: var(--track); }
 .col-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .col-btn {

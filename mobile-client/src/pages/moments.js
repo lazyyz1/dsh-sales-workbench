@@ -167,13 +167,19 @@ export function momentsPage({ request, signal, show, back }) {
     rHead.append(element('h2', '今日 4 档发圈打卡'), element('span', doneCount + ' / ' + (todayState.slots?.length || 4), 'status-badge ' + (doneCount >= 2 ? 'ok' : '')));
     rhythmCard.append(rHead);
 
-    const grid = element('div', undefined, 'slots-grid');
+    const grid = element('div', undefined, 'slots-timeline');
     for (const slot of todayState.slots || []) {
       const card = element('div', undefined, 'slot-card');
       card.dataset.done = String(Boolean(slot.done));
+      if (slot.required) card.dataset.required = 'true';
+      const mainCol = element('div', undefined, 'slot-main');
       const sh = element('div', undefined, 'slot-head');
-      sh.append(element('span', slot.at || ''), element('span', slot.done ? '已打卡' : (slot.required ? '必发' : '选发')));
-      card.append(sh, element('strong', slot.label || ''));
+      sh.append(
+        element('span', slot.at || ''),
+        element('span', slot.done ? '已打卡' : (slot.required ? '必发' : '选发'), 'status-badge ' + (slot.done ? 'ok' : slot.required ? 'warn' : ''))
+      );
+      mainCol.append(sh, element('strong', slot.label || ''));
+      card.append(mainCol);
       if (!slot.done) {
         const col = /视频号/.test(slot.label || '') ? (nurturing ? 'daily' : 'video_forward') : /案例/.test(slot.label || '') ? 'case' : 'insight';
         const btn = actionButton('标记已发', () => doCheckin(col));
@@ -185,10 +191,15 @@ export function momentsPage({ request, signal, show, back }) {
     rhythmCard.append(grid);
 
     if (todayState.ratio) {
-      const { promo = 0, daily = 0, case: cases = 0, target = '4:4:2', hint = '' } = todayState.ratio;
+      const { promo = 0, daily = 0, case: cases = 0, target, hint = '' } = todayState.ratio;
+      const targetText = typeof target === 'string' && target
+        ? target
+        : target && typeof target === 'object'
+          ? [target.promo ?? 4, target.daily ?? 4, target.case ?? 2].join(':')
+          : '4:4:2';
       const sum = promo + daily + cases;
       const rRow = element('div', undefined, 'detail-meta');
-      rRow.textContent = '近 10 条配比（目标 ' + target + '）：营销 ' + promo + ' · 日常/干货 ' + daily + ' · 案例 ' + cases;
+      rRow.textContent = '近 10 条配比（目标 ' + targetText + '）：转发/干货 ' + promo + ' · 日常 ' + daily + ' · 案例 ' + cases;
       const bar = element('div', undefined, 'ratio-bar');
       for (const [val, color] of [[promo, '#f59e0b'], [daily, '#266df0'], [cases, '#18a058']]) {
         if (val > 0) {

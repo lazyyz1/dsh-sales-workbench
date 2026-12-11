@@ -607,6 +607,11 @@
       const slots = todayInfo?.slots || [];
       const warnings = todayInfo?.warnings || [];
       const ratio = todayInfo?.ratio || null;
+      const ratioTargetText = typeof ratio?.target === 'string' && ratio.target
+        ? ratio.target
+        : ratio?.target && typeof ratio.target === 'object'
+          ? [ratio.target.promo ?? 4, ratio.target.daily ?? 4, ratio.target.case ?? 2].join(':')
+          : '4:4:2';
       const checkins = todayInfo?.checkins || [];
       const ratioTotal = ratio ? (ratio.promo || 0) + (ratio.daily || 0) + (ratio.case || 0) : 0;
 
@@ -646,7 +651,7 @@
         // 4:4:2 Ratio Bar + Today's Checkins Undo
         ratio && h('div', { className: 'sales-soft-card', style: { padding: '10px 12px', gap: '6px' } },
           h('div', { className: 'sales-toolbar' },
-            h('span', { className: 'sales-label' }, '近 10 条配比（目标 4:4:2）：转发/干货 ' + (ratio.promo || 0) + ' · 日常 ' + (ratio.daily || 0) + ' · 案例 ' + (ratio.case || 0)),
+            h('span', { className: 'sales-label' }, '近 10 条配比（目标 ' + ratioTargetText + '）：转发/干货 ' + (ratio.promo || 0) + ' · 日常 ' + (ratio.daily || 0) + ' · 案例 ' + (ratio.case || 0)),
             ratio.hint && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, ratio.hint)),
           ratioTotal > 0 && h('div', { className: 'sales-ratio-bar' },
             (ratio.promo || 0) > 0 && h('span', { style: { flex: ratio.promo, background: '#266df0' }, title: '转发/干货 ' + ratio.promo }),

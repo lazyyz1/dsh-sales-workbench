@@ -77,6 +77,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const main = emptyState('客户列表');
   main.className = 'crm-page';
   const readonlySlot = element('div');
+  const pulseSlot = element('div');
   const accountBar = element('div', undefined, 'account-pills');
   accountBar.hidden = true;
   accountBar.setAttribute('role', 'tablist');
@@ -121,7 +122,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const tools = element('div', undefined, 'list-tools');
   tools.append(panel);
 
-  main.append(readonlySlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
+  main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
   let list, cycle, observer, debounce, scrollTimer, busy;
@@ -209,6 +210,52 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     );
   }
 
+  function drawPulse(counts) {
+    pulseSlot.replaceChildren();
+    if (!counts) return;
+    const p0 = Number(counts.P0_URGENT) || 0;
+    const p1o = Number(counts.P1_OVERDUE) || 0;
+    const p1d = Number(counts.P1_DUE) || 0;
+    const p2 = Number(counts.P2_WAITING) || 0;
+    const p3 = Number(counts.P3_CLOSED) || 0;
+    const dueNow = p0 + p1o + p1d;
+    const activePool = dueNow + p2;
+    const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
+    const card = element('section', undefined, 'mobile-pulse-card');
+    card.setAttribute('aria-label', '今日跟进脉搏');
+    const top = element('div', undefined, 'mobile-pulse-top');
+    const left = element('div', undefined, 'mobile-pulse-left');
+    const copy = element('div', undefined, 'mobile-pulse-copy');
+    copy.append(
+      element('strong', '今日急跟清零 ' + clearPct + '%'),
+      element('small', dueNow > 0 ? '等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日到期 ' + p1d : '今日急跟已全部清零')
+    );
+    left.append(copy);
+    const pill = element('span', dueNow > 0 ? '剩余 ' + dueNow + ' 位' : '已清零', 'status-badge ' + (dueNow === 0 ? 'ok' : p1o > 0 ? 'danger' : 'warn'));
+    top.append(left, pill);
+    card.append(top);
+    const segs = [
+      ['P0_URGENT', p0, '#d97706'],
+      ['P1_OVERDUE', p1o, '#e5484d'],
+      ['P1_DUE', p1d, '#7c5cff'],
+      ['P2_WAITING', p2, '#266df0'],
+      ['P3_CLOSED', p3, '#18a058'],
+    ].filter(([, n]) => n > 0);
+    if (segs.length) {
+      const bar = element('div', undefined, 'mobile-pulse-bar');
+      for (const [key, n, color] of segs) {
+        const seg = element('button', undefined, 'mobile-pulse-seg');
+        seg.type = 'button';
+        seg.setAttribute('aria-label', (bucketLabels[key] || key) + ' ' + n);
+        if (seg.style) { seg.style.flex = String(n); seg.style.background = color; }
+        seg.addEventListener('click', () => { filters.bucket = key; reset(); });
+        bar.append(seg);
+      }
+      card.append(bar);
+    }
+    pulseSlot.append(card);
+  }
+
   function drawPage() {
     const { page } = list;
     const isReadOnly = Boolean(fromBoss || page?.readOnly || page?.items?.some(item => item.readOnly === true));
@@ -223,6 +270,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
         },
       }));
     }
+    drawPulse(page.counts);
     drawAccounts();
     drawTabs(page.counts);
     results.replaceChildren(...page.items.map(customerCard));

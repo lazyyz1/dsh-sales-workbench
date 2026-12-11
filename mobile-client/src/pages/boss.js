@@ -71,6 +71,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
 
   let latestBoard = null;
   let wecomAccounts = [];
+  let matrixMode = 'accounts';
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -103,7 +104,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       rings.push(ringGauge({
         percent: pct,
         label: '本周传图覆盖',
-        sublabel: '已传 ' + done + ' / 需关注 ' + (done + suggested),
+        sublabel: '已传 ' + done + ' / 应传 ' + (done + suggested),
         tone: pct >= 80 ? 'green' : pct >= 55 ? 'amber' : 'danger',
         size: 48,
       }));
@@ -125,28 +126,131 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     return row;
   }
 
-  function buildWecomMatrix() {
-    if (!wecomAccounts.length) return null;
-    const sec = element('section', undefined, 'boss-section');
-    sec.append(element('h2', '企微工作号 · ' + wecomAccounts.length + ' 个（点穿透查实景）'));
-    const grid = element('div', undefined, 'boss-accounts-grid');
-    for (const acc of wecomAccounts) {
-      const card = element('button', undefined, 'glass-card boss-account-card');
+  function buildPeriodFunnel(board) {
+    const flow = board.v2Funnel?.flow;
+    if (!Array.isArray(flow) || !flow.length) return null;
+    const maxVal = Math.max(1, ...flow.map(step => Number(step.count) || 0));
+    let worst = null;
+    for (let i = 1; i < flow.length; i += 1) {
+      const prev = Number(flow[i - 1]?.count) || 0;
+      const cur = Number(flow[i]?.count) || 0;
+      if (prev > 0) {
+        const rate = Math.round((cur / prev) * 100);
+        if (!worst || rate < worst.rate) worst = { from: flow[i - 1].label, to: flow[i].label, rate };
+      }
+    }
+    const sec = element('section', undefined, 'detail-card boss-section');
+    const head = element('div', undefined, 'card-heading');
+    head.append(element('h2', '周期转化漏斗'));
+    if (worst && worst.rate < 65) head.append(element('span', '卡点：' + worst.from + '→' + worst.to + ' ' + worst.rate + '%', 'status-badge warn'));
+    sec.append(head);
+    const list = element('div', undefined, 'boss-funnel-flow');
+    const colors = ['#266df0', '#4f46e5', '#7c5cff', '#18a058'];
+    flow.forEach((step, idx) => {
+      const val = Number(step.count) || 0;
+      const prev = idx > 0 ? Number(flow[idx - 1]?.count) || 0 : 0;
+      const pct = idx === 0 ? '基准' : prev > 0 ? Math.round((val / prev) * 100) + '%' : '—';
+      const row = element('div', undefined, 'boss-flow-row');
+      const rHead = element('div', undefined, 'boss-flow-head');
+      rHead.append(element('span', step.label + ' · ' + pct), element('strong', String(val)));
+      const track = element('div', undefined, 'boss-flow-track');
+      const fill = element('div', undefined, 'boss-flow-fill');
+      const w = val > 0 ? Math.max(8, Math.round((val / maxVal) * 100)) : 0;
+      if (fill.style) { fill.style.width = w + '%'; fill.style.background = colors[idx % colors.length]; }
+      track.append(fill);
+      row.append(rHead, track);
+      list.append(row);
+    });
+    sec.append(list);
+    return sec;
+  }
+
+  function buildWecomMatrix(board) {
+    const accRows = Array.isArray(board?.byWecomAccount) && board.byWecomAccount.length
+      ? board.byWecomAccount
+      : wecomAccounts.map(acc => ({
+        corpId: acc.corpId, userId: acc.userId, displayName: acc.displayName || acc.name || acc.userId,
+        personName: acc.ownerName, deputyName: acc.deputy?.name, customers: acc.customerCount,
+        newCustomers: null, effectiveComm: null, p0Urgent: 0, p1Overdue: 0, health: acc.healthStatus,
+      }));
+    const salesRows = Array.isArray(board?.bySales) ? board.bySales : [];
+    if (!accRows.length && !salesRows.length) return null;
+    if (matrixMode === 'accounts' && !accRows.length) matrixMode = 'sales';
+    if (matrixMode === 'sales' && !salesRows.length) matrixMode = 'accounts';
+
+    const sec = element('section', undefined, 'detail-card boss-section');
+    const topBar = element('div', undefined, 'card-heading');
+    topBar.append(element('h2', matrixMode === 'accounts' ? '企微号战报 · ' + accRows.length + ' 个' : '销售战报 · ' + salesRows.length + ' 人'));
+    if (accRows.length && salesRows.length) {
+      const sw = element('div', undefined, 'boss-matrix-switch');
+      for (const [key, label] of [['accounts', '按企微号'], ['sales', '按销售']]) {
+        const b = actionButton(label, () => { matrixMode = key; if (latestBoard) draw(latestBoard); });
+        b.className = 'boss-matrix-tab';
+        b.setAttribute('aria-pressed', String(matrixMode === key));
+        sw.append(b);
+      }
+      topBar.append(sw);
+    }
+    sec.append(topBar);
+
+    const rows = matrixMode === 'accounts' ? accRows : salesRows;
+    const maxNew = Math.max(1, ...rows.map(r => Number(r.newCustomers) || 0));
+    const maxComm = Math.max(1, ...rows.map(r => Number(r.effectiveComm) || 0));
+    const list = element('div', undefined, 'boss-matrix-list');
+
+    for (const row of rows) {
+      const card = element('button', undefined, 'boss-matrix-card');
       card.type = 'button';
       const top = element('div', undefined, 'boss-acc-top');
-      top.append(element('strong', acc.displayName || acc.name || acc.userId), iconSvg('arrowRight', 13));
-      const metaParts = [];
-      if (acc.ownerName) metaParts.push(acc.ownerName);
-      if (Number.isFinite(acc.customerCount)) metaParts.push(acc.customerCount + ' 客');
-      if (acc.deputy?.name) metaParts.push('代班 ' + acc.deputy.name);
-      card.append(top, element('small', metaParts.join(' · ') || '待认领'));
+      const titleWrap = element('div', undefined, 'card-heading');
+      const hDot = element('i', undefined, 'status-dot');
+      if (row.health === 'healthy') hDot.dataset.tone = 'green';
+      else if (row.health === 'warning') hDot.dataset.tone = 'amber';
+      else if (row.health === 'danger') hDot.dataset.tone = 'danger';
+      titleWrap.append(hDot, element('strong', matrixMode === 'accounts' ? (row.displayName || row.userId || '未关联企微号') : (row.personName || row.personId)));
+      if ((row.p0Urgent || 0) + (row.p1Overdue || 0) > 0) {
+        titleWrap.append(element('span', '急跟 ' + ((row.p0Urgent || 0) + (row.p1Overdue || 0)), 'status-badge danger'));
+      }
+      top.append(titleWrap, iconSvg('arrowRight', 13));
+
+      const subParts = [];
+      if (matrixMode === 'accounts' && row.personName) subParts.push(row.personName);
+      if (matrixMode === 'accounts' && row.deputyName) subParts.push('代班 ' + row.deputyName);
+      if (matrixMode === 'sales' && Array.isArray(row.accounts) && row.accounts.length) subParts.push(row.accounts.length + ' 个企微号');
+      if (Number.isFinite(row.customers)) subParts.push('池内 ' + row.customers + ' 户');
+      if (Number.isFinite(row.saPipeline) && row.saPipeline > 0) subParts.push('S/A ' + row.saPipeline);
+      card.append(top);
+      if (subParts.length) card.append(element('small', subParts.join(' · '), 'detail-meta'));
+
+      if (Number.isFinite(row.newCustomers) || Number.isFinite(row.effectiveComm)) {
+        const bars = element('div', undefined, 'boss-matrix-bars');
+        for (const [label, val, max, cls] of [
+          ['新加好友', Number(row.newCustomers) || 0, maxNew, ''],
+          ['有效沟通', Number(row.effectiveComm) || 0, maxComm, 'comm'],
+        ]) {
+          const box = element('div', undefined, 'boss-mini-metric');
+          const mh = element('div', undefined, 'boss-mini-metric-head');
+          mh.append(element('span', label), element('b', String(val)));
+          const tr = element('div', undefined, 'boss-mini-track');
+          const fl = element('div', undefined, 'boss-mini-fill' + (cls ? ' ' + cls : ''));
+          if (fl.style) fl.style.width = (val > 0 ? Math.max(8, Math.round((val / max) * 100)) : 0) + '%';
+          tr.append(fl);
+          box.append(mh, tr);
+          bars.append(box);
+        }
+        card.append(bars);
+      }
+
       card.addEventListener('click', () => {
-        const key = acc.corpId + ':' + acc.userId;
-        navigate(homePath + '?from=boss&wecomAccount=' + encodeURIComponent(key));
+        if (matrixMode === 'accounts' && row.corpId && row.userId) {
+          navigate(homePath + '?from=boss&wecomAccount=' + encodeURIComponent(row.corpId + ':' + row.userId));
+        } else if (row.personId) {
+          navigate(homePath + '?from=boss&ownerId=' + encodeURIComponent(row.personId));
+        }
       });
-      grid.append(card);
+      list.append(card);
     }
-    sec.append(grid);
+    sec.append(list);
     return sec;
   }
 
@@ -194,9 +298,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     if (ringRow) main.append(ringRow);
 
     if (tiles.length) {
-      const grid = element('section', undefined, 'boss-stats');
-      grid.setAttribute('aria-label', '关键数字');
-      for (const tile of tiles) {
+      const makeTile = tile => {
         const card = element('div', undefined, 'boss-stat');
         card.dataset.tone = tile.tone;
         const value = element('strong', tile.value);
@@ -209,10 +311,25 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
           card.setAttribute('tabindex', '0');
           card.addEventListener('click', () => navigate(drillTarget));
         }
-        grid.append(card);
+        return card;
+      };
+      const heroGrid = element('section', undefined, 'boss-stats');
+      heroGrid.setAttribute('aria-label', '核心关键数字');
+      for (const tile of tiles.slice(0, 4)) heroGrid.append(makeTile(tile));
+      main.append(heroGrid);
+      if (tiles.length > 4) {
+        const more = element('details', undefined, 'boss-stats-more');
+        more.append(element('summary', '展开更多运行指标（' + (tiles.length - 4) + ' 项）'));
+        const extraGrid = element('section', undefined, 'boss-stats');
+        extraGrid.setAttribute('aria-label', '其余关键数字');
+        for (const tile of tiles.slice(4)) extraGrid.append(makeTile(tile));
+        more.append(extraGrid);
+        main.append(more);
       }
-      main.append(grid);
     }
+
+    const periodFunnel = buildPeriodFunnel(board);
+    if (periodFunnel) main.append(periodFunnel);
 
     const stages = board.v2Funnel?.stages;
     if (Array.isArray(stages) && stages.some(s => (s.count || 0) > 0)) {
@@ -232,14 +349,14 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
         const item = element('span');
         const dot = element('i', undefined, 'status-dot');
         if (dot.style) dot.style.background = c;
-        item.append(dot, document.createTextNode(s.label + ' ' + (s.count || 0)));
+        item.append(dot, element('span', s.label + ' ' + (s.count || 0)));
         legend.append(item);
       }
       stageSec.append(bar, legend);
       main.append(stageSec);
     }
 
-    const wecomMatrix = buildWecomMatrix();
+    const wecomMatrix = buildWecomMatrix(board);
     if (wecomMatrix) main.append(wecomMatrix);
 
     const members = board.members || [];

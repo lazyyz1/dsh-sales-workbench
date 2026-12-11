@@ -43,21 +43,30 @@
               link(content.sample.title, content.sample.url),
               h('p', null, String(content.sample.content || '').replace(/^#+\s*/gm, '')))
               : caption('正文预览暂不可读，可从目录打开飞书原文。'))),
-        h('section', { className: 'sales-set-card', 'aria-label': '飞书知识库多槽位预留' },
-          h('h3', null, '知识库 8 槽位映射（Batch 3 官方槽位）'),
-          caption('对齐后端 feishuTargets.knowledge.slots 配置（最多 8 槽）；已连通文档自动供 AI 军师 v2 与朋友圈 v2 检索，单篇不可读自动降级为 partial 不阻断回答。'),
-          h('div', { className: 'sales-account-pills' },
-            ...[
-              ['company', '公司与品牌底座', content?.nodes?.length ? '已接通' : '待配置'],
-              ['pricing', '产品与报价体系', content?.sample ? '已接通' : '预留'],
-              ['cases', '脱敏客户案例库', '预留'],
-              ['faq', '常见问题与异议', '预留'],
-              ['scripts', '教培话术与原则', '预留'],
-              ['custom1', '扩展槽位 1', '预留'],
-              ['custom2', '扩展槽位 2', '预留'],
-              ['custom3', '扩展槽位 3', '预留'],
-            ].map(([key, label, st]) => h('span', { key, className: 'sales-pill', 'data-tone': st === '已接通' ? 'green' : '' },
-              label + ' (' + key + ') · ' + st)))));
+        (() => {
+          const configuredSlots = new Map((Array.isArray(content?.slots) ? content.slots : []).map(s => [s.key, s]));
+          const slotDefs = [
+            ['company', '公司底座'],
+            ['pricing', '产品报价'],
+            ['cases', '脱敏案例'],
+            ['faq', '异议问答'],
+            ['scripts', '教培话术'],
+            ['custom1', '扩展 1'],
+            ['custom2', '扩展 2'],
+            ['custom3', '扩展 3'],
+          ];
+          return h('section', { className: 'sales-set-card', 'aria-label': '知识库 8 槽位' },
+            h('div', { className: 'sales-toolbar' },
+              h('h3', null, '知识库 8 槽位状态'),
+              h('span', { className: 'sales-label' }, '供 AI 军师 v2 与朋友圈 v2 自动检索')),
+            h('div', { className: 'sales-account-pills' },
+              ...slotDefs.map(([key, fallbackLabel]) => {
+                const live = configuredSlots.get(key);
+                const connected = Boolean(live?.token || (key === 'company' && content?.nodes?.length) || (key === 'pricing' && content?.sample));
+                return h('span', { key, className: 'sales-pill', 'data-tone': connected ? 'green' : '' },
+                  (live?.title || fallbackLabel) + ' · ' + (connected ? '已接通' : '待配置'));
+              })));
+        })());
     }
 
     // 动态企微工作号管理（改显示别名 / 请假托管，直接对接 Batch 1 接口 POST /wecom-accounts/:corpId/:userId）。
@@ -107,9 +116,14 @@
         setBusyKey(key);
         setNotice('');
         try {
-          const body = { displayName: (draft.displayName || '').trim() };
+          const cleanName = (draft.displayName || '').trim();
+          if ([...cleanName].length > 20) throw new Error('展示别名最多 20 字。');
+          const body = { displayName: cleanName };
+          const minDate = crmToday();
+          const maxDate = crmShift(minDate, 60);
           if (draft.deputyId) {
             if (!draft.deputyUntil) throw new Error('设置请假代管时必须选择截止日期。');
+            if (draft.deputyUntil < minDate || draft.deputyUntil > maxDate) throw new Error('代管截止日须在今天至 60 天以内。');
             body.deputy = { personId: draft.deputyId, until: draft.deputyUntil + 'T23:59:59+08:00' };
           } else {
             body.deputy = null;
@@ -131,7 +145,7 @@
         h('div', { className: 'sales-actions', style: { justifyContent: 'space-between' } },
           h('h3', null, '动态企微工作号（' + accounts.length + ' 个）'),
           quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void reload() })),
-        caption('不限账号数量。可修改展示别名，或在销售请假时临时指定代管人及截止日期（改绑负责人请走下方人员交接流程）。'),
+        caption('支持任意数量工作号：修改展示别名（≤20 字）或配置请假代管（60 天内）。'),
         notice && caption(notice, { role: 'status', className: 'sales-feedback' }),
         accounts.length === 0 && !loading && caption('当前暂无已登记企微工作号。'),
         ...accounts.map(acc => {
@@ -146,21 +160,21 @@
                 pill((acc.customerCount ?? 0) + ' 户', 'blue'),
                 acc.deputy?.name && pill('代管 · ' + acc.deputy.name, 'orange'))),
             h('div', { className: 'sales-daily-plan' },
-              h('label', null, '展示别名',
+              h('label', null, '展示别名（≤20 字）',
                 h('input', {
-                  type: 'text', value: draft.displayName, maxLength: 40, disabled: saving,
+                  type: 'text', value: draft.displayName, maxLength: 20, disabled: saving,
                   onChange: e => patchDraft(key, { displayName: e.target.value }),
                 })),
-              h('label', null, '请假代管人（选填）',
+              h('label', null, '请假代管人',
                 h('select', {
                   value: draft.deputyId, disabled: saving,
                   onChange: e => patchDraft(key, { deputyId: e.target.value }),
                 },
                 h('option', { value: '' }, '不设代管'),
                 ...people.filter(p => p.id !== acc.ownerId).map(p => h('option', { key: p.id, value: p.id }, p.name)))),
-              draft.deputyId && h('label', null, '代管截止日',
+              draft.deputyId && h('label', null, '代管截止日（60 天内）',
                 h('input', {
-                  type: 'date', value: draft.deputyUntil, disabled: saving,
+                  type: 'date', value: draft.deputyUntil, min: crmToday(), max: crmShift(crmToday(), 60), disabled: saving,
                   onChange: e => patchDraft(key, { deputyUntil: e.target.value }),
                 }))),
             h('div', { className: 'sales-actions' },

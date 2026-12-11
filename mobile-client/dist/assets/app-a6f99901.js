@@ -1054,6 +1054,7 @@ function customersPage({ request, signal, show, logout, navigate, bossReturnHref
   const main = emptyState('客户列表');
   main.className = 'crm-page';
   const readonlySlot = element('div');
+  const pulseSlot = element('div');
   const accountBar = element('div', undefined, 'account-pills');
   accountBar.hidden = true;
   accountBar.setAttribute('role', 'tablist');
@@ -1098,7 +1099,7 @@ function customersPage({ request, signal, show, logout, navigate, bossReturnHref
   const tools = element('div', undefined, 'list-tools');
   tools.append(panel);
 
-  main.append(readonlySlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
+  main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
   let list, cycle, observer, debounce, scrollTimer, busy;
@@ -1186,6 +1187,52 @@ function customersPage({ request, signal, show, logout, navigate, bossReturnHref
     );
   }
 
+  function drawPulse(counts) {
+    pulseSlot.replaceChildren();
+    if (!counts) return;
+    const p0 = Number(counts.P0_URGENT) || 0;
+    const p1o = Number(counts.P1_OVERDUE) || 0;
+    const p1d = Number(counts.P1_DUE) || 0;
+    const p2 = Number(counts.P2_WAITING) || 0;
+    const p3 = Number(counts.P3_CLOSED) || 0;
+    const dueNow = p0 + p1o + p1d;
+    const activePool = dueNow + p2;
+    const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
+    const card = element('section', undefined, 'mobile-pulse-card');
+    card.setAttribute('aria-label', '今日跟进脉搏');
+    const top = element('div', undefined, 'mobile-pulse-top');
+    const left = element('div', undefined, 'mobile-pulse-left');
+    const copy = element('div', undefined, 'mobile-pulse-copy');
+    copy.append(
+      element('strong', '今日急跟清零 ' + clearPct + '%'),
+      element('small', dueNow > 0 ? '等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日到期 ' + p1d : '今日急跟已全部清零')
+    );
+    left.append(copy);
+    const pill = element('span', dueNow > 0 ? '剩余 ' + dueNow + ' 位' : '已清零', 'status-badge ' + (dueNow === 0 ? 'ok' : p1o > 0 ? 'danger' : 'warn'));
+    top.append(left, pill);
+    card.append(top);
+    const segs = [
+      ['P0_URGENT', p0, '#d97706'],
+      ['P1_OVERDUE', p1o, '#e5484d'],
+      ['P1_DUE', p1d, '#7c5cff'],
+      ['P2_WAITING', p2, '#266df0'],
+      ['P3_CLOSED', p3, '#18a058'],
+    ].filter(([, n]) => n > 0);
+    if (segs.length) {
+      const bar = element('div', undefined, 'mobile-pulse-bar');
+      for (const [key, n, color] of segs) {
+        const seg = element('button', undefined, 'mobile-pulse-seg');
+        seg.type = 'button';
+        seg.setAttribute('aria-label', (bucketLabels[key] || key) + ' ' + n);
+        if (seg.style) { seg.style.flex = String(n); seg.style.background = color; }
+        seg.addEventListener('click', () => { filters.bucket = key; reset(); });
+        bar.append(seg);
+      }
+      card.append(bar);
+    }
+    pulseSlot.append(card);
+  }
+
   function drawPage() {
     const { page } = list;
     const isReadOnly = Boolean(fromBoss || page?.readOnly || page?.items?.some(item => item.readOnly === true));
@@ -1200,6 +1247,7 @@ function customersPage({ request, signal, show, logout, navigate, bossReturnHref
         },
       }));
     }
+    drawPulse(page.counts);
     drawAccounts();
     drawTabs(page.counts);
     results.replaceChildren(...page.items.map(customerCard));
@@ -2545,7 +2593,8 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     input.type = 'text';
     input.maxLength = 60;
     input.value = currentVal || '';
-    input.placeholder = '输入内容（留空清除）';
+    input.placeholder = '输入 1–60 字内容（如需还原请点恢复 AI）';
+    input.required = true;
     const fld = element('label', label);
     fld.append(input);
     const cancel = actionButton('取消', () => dialog.close());
@@ -2556,8 +2605,14 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     form.append(element('h2', '编辑 · ' + label), fld, ops);
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      const cleaned = input.value.trim();
+      if (!cleaned) {
+        toast('请输入 1–60 字内容；如需还原请点「恢复 AI 提取」');
+        input.focus();
+        return;
+      }
       dialog.close();
-      await mutatePortrait({ [key]: { value: input.value.trim() } }, label + '已保存');
+      await mutatePortrait({ [key]: { value: cleaned } }, label + '已保存');
     });
     dialog.append(form);
     document.body.append(dialog);
@@ -3103,7 +3158,10 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     if (!portraitData?.fields) return null;
     const wrap = element('section', undefined, 'detail-card');
     wrap.setAttribute('aria-label', '6 维客户画像');
-    wrap.append(element('h2', '6 维客户画像'));
+    const filled = portraitFieldSpecs.filter(([k]) => Boolean(portraitData.fields[k]?.value)).length;
+    const pHead = element('div', undefined, 'card-heading');
+    pHead.append(element('h2', '6 维客户画像'), element('span', 'AI 已提取 ' + filled + '/6', 'status-badge ' + (filled >= 4 ? 'ok' : 'info')));
+    wrap.append(pHead);
     if (portraitData.summary) wrap.append(element('p', portraitData.summary, 'detail-meta'));
     const grid = element('div', undefined, 'portrait-grid');
     for (const [key, fallbackLabel] of portraitFieldSpecs) {
@@ -3111,7 +3169,10 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
       const label = f.label || fallbackLabel;
       const cell = element('div', undefined, 'portrait-cell');
       const head = element('div', undefined, 'portrait-cell-head');
-      head.append(element('span', label + (f.manual ? ' · 手动' : '')));
+      const lbl = element('span', undefined, 'card-heading');
+      lbl.append(element('span', label));
+      if (f.value) lbl.append(element('span', f.manual ? '手动' : 'AI', 'status-badge ' + (f.manual ? '' : 'info')));
+      head.append(lbl);
       if (!isReadOnly) {
         const ops = element('span', undefined, 'inline-actions');
         if (f.manual) {
@@ -3817,13 +3878,19 @@ function momentsPage({ request, signal, show, back }) {
     rHead.append(element('h2', '今日 4 档发圈打卡'), element('span', doneCount + ' / ' + (todayState.slots?.length || 4), 'status-badge ' + (doneCount >= 2 ? 'ok' : '')));
     rhythmCard.append(rHead);
 
-    const grid = element('div', undefined, 'slots-grid');
+    const grid = element('div', undefined, 'slots-timeline');
     for (const slot of todayState.slots || []) {
       const card = element('div', undefined, 'slot-card');
       card.dataset.done = String(Boolean(slot.done));
+      if (slot.required) card.dataset.required = 'true';
+      const mainCol = element('div', undefined, 'slot-main');
       const sh = element('div', undefined, 'slot-head');
-      sh.append(element('span', slot.at || ''), element('span', slot.done ? '已打卡' : (slot.required ? '必发' : '选发')));
-      card.append(sh, element('strong', slot.label || ''));
+      sh.append(
+        element('span', slot.at || ''),
+        element('span', slot.done ? '已打卡' : (slot.required ? '必发' : '选发'), 'status-badge ' + (slot.done ? 'ok' : slot.required ? 'warn' : ''))
+      );
+      mainCol.append(sh, element('strong', slot.label || ''));
+      card.append(mainCol);
       if (!slot.done) {
         const col = /视频号/.test(slot.label || '') ? (nurturing ? 'daily' : 'video_forward') : /案例/.test(slot.label || '') ? 'case' : 'insight';
         const btn = actionButton('标记已发', () => doCheckin(col));
@@ -3835,10 +3902,15 @@ function momentsPage({ request, signal, show, back }) {
     rhythmCard.append(grid);
 
     if (todayState.ratio) {
-      const { promo = 0, daily = 0, case: cases = 0, target = '4:4:2', hint = '' } = todayState.ratio;
+      const { promo = 0, daily = 0, case: cases = 0, target, hint = '' } = todayState.ratio;
+      const targetText = typeof target === 'string' && target
+        ? target
+        : target && typeof target === 'object'
+          ? [target.promo ?? 4, target.daily ?? 4, target.case ?? 2].join(':')
+          : '4:4:2';
       const sum = promo + daily + cases;
       const rRow = element('div', undefined, 'detail-meta');
-      rRow.textContent = '近 10 条配比（目标 ' + target + '）：营销 ' + promo + ' · 日常/干货 ' + daily + ' · 案例 ' + cases;
+      rRow.textContent = '近 10 条配比（目标 ' + targetText + '）：转发/干货 ' + promo + ' · 日常 ' + daily + ' · 案例 ' + cases;
       const bar = element('div', undefined, 'ratio-bar');
       for (const [val, color] of [[promo, '#f59e0b'], [daily, '#266df0'], [cases, '#18a058']]) {
         if (val > 0) {
@@ -4737,6 +4809,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
 
   let latestBoard = null;
   let wecomAccounts = [];
+  let matrixMode = 'accounts';
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -4769,7 +4842,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
       rings.push(ringGauge({
         percent: pct,
         label: '本周传图覆盖',
-        sublabel: '已传 ' + done + ' / 需关注 ' + (done + suggested),
+        sublabel: '已传 ' + done + ' / 应传 ' + (done + suggested),
         tone: pct >= 80 ? 'green' : pct >= 55 ? 'amber' : 'danger',
         size: 48,
       }));
@@ -4791,28 +4864,131 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     return row;
   }
 
-  function buildWecomMatrix() {
-    if (!wecomAccounts.length) return null;
-    const sec = element('section', undefined, 'boss-section');
-    sec.append(element('h2', '企微工作号 · ' + wecomAccounts.length + ' 个（点穿透查实景）'));
-    const grid = element('div', undefined, 'boss-accounts-grid');
-    for (const acc of wecomAccounts) {
-      const card = element('button', undefined, 'glass-card boss-account-card');
+  function buildPeriodFunnel(board) {
+    const flow = board.v2Funnel?.flow;
+    if (!Array.isArray(flow) || !flow.length) return null;
+    const maxVal = Math.max(1, ...flow.map(step => Number(step.count) || 0));
+    let worst = null;
+    for (let i = 1; i < flow.length; i += 1) {
+      const prev = Number(flow[i - 1]?.count) || 0;
+      const cur = Number(flow[i]?.count) || 0;
+      if (prev > 0) {
+        const rate = Math.round((cur / prev) * 100);
+        if (!worst || rate < worst.rate) worst = { from: flow[i - 1].label, to: flow[i].label, rate };
+      }
+    }
+    const sec = element('section', undefined, 'detail-card boss-section');
+    const head = element('div', undefined, 'card-heading');
+    head.append(element('h2', '周期转化漏斗'));
+    if (worst && worst.rate < 65) head.append(element('span', '卡点：' + worst.from + '→' + worst.to + ' ' + worst.rate + '%', 'status-badge warn'));
+    sec.append(head);
+    const list = element('div', undefined, 'boss-funnel-flow');
+    const colors = ['#266df0', '#4f46e5', '#7c5cff', '#18a058'];
+    flow.forEach((step, idx) => {
+      const val = Number(step.count) || 0;
+      const prev = idx > 0 ? Number(flow[idx - 1]?.count) || 0 : 0;
+      const pct = idx === 0 ? '基准' : prev > 0 ? Math.round((val / prev) * 100) + '%' : '—';
+      const row = element('div', undefined, 'boss-flow-row');
+      const rHead = element('div', undefined, 'boss-flow-head');
+      rHead.append(element('span', step.label + ' · ' + pct), element('strong', String(val)));
+      const track = element('div', undefined, 'boss-flow-track');
+      const fill = element('div', undefined, 'boss-flow-fill');
+      const w = val > 0 ? Math.max(8, Math.round((val / maxVal) * 100)) : 0;
+      if (fill.style) { fill.style.width = w + '%'; fill.style.background = colors[idx % colors.length]; }
+      track.append(fill);
+      row.append(rHead, track);
+      list.append(row);
+    });
+    sec.append(list);
+    return sec;
+  }
+
+  function buildWecomMatrix(board) {
+    const accRows = Array.isArray(board?.byWecomAccount) && board.byWecomAccount.length
+      ? board.byWecomAccount
+      : wecomAccounts.map(acc => ({
+        corpId: acc.corpId, userId: acc.userId, displayName: acc.displayName || acc.name || acc.userId,
+        personName: acc.ownerName, deputyName: acc.deputy?.name, customers: acc.customerCount,
+        newCustomers: null, effectiveComm: null, p0Urgent: 0, p1Overdue: 0, health: acc.healthStatus,
+      }));
+    const salesRows = Array.isArray(board?.bySales) ? board.bySales : [];
+    if (!accRows.length && !salesRows.length) return null;
+    if (matrixMode === 'accounts' && !accRows.length) matrixMode = 'sales';
+    if (matrixMode === 'sales' && !salesRows.length) matrixMode = 'accounts';
+
+    const sec = element('section', undefined, 'detail-card boss-section');
+    const topBar = element('div', undefined, 'card-heading');
+    topBar.append(element('h2', matrixMode === 'accounts' ? '企微号战报 · ' + accRows.length + ' 个' : '销售战报 · ' + salesRows.length + ' 人'));
+    if (accRows.length && salesRows.length) {
+      const sw = element('div', undefined, 'boss-matrix-switch');
+      for (const [key, label] of [['accounts', '按企微号'], ['sales', '按销售']]) {
+        const b = actionButton(label, () => { matrixMode = key; if (latestBoard) draw(latestBoard); });
+        b.className = 'boss-matrix-tab';
+        b.setAttribute('aria-pressed', String(matrixMode === key));
+        sw.append(b);
+      }
+      topBar.append(sw);
+    }
+    sec.append(topBar);
+
+    const rows = matrixMode === 'accounts' ? accRows : salesRows;
+    const maxNew = Math.max(1, ...rows.map(r => Number(r.newCustomers) || 0));
+    const maxComm = Math.max(1, ...rows.map(r => Number(r.effectiveComm) || 0));
+    const list = element('div', undefined, 'boss-matrix-list');
+
+    for (const row of rows) {
+      const card = element('button', undefined, 'boss-matrix-card');
       card.type = 'button';
       const top = element('div', undefined, 'boss-acc-top');
-      top.append(element('strong', acc.displayName || acc.name || acc.userId), iconSvg('arrowRight', 13));
-      const metaParts = [];
-      if (acc.ownerName) metaParts.push(acc.ownerName);
-      if (Number.isFinite(acc.customerCount)) metaParts.push(acc.customerCount + ' 客');
-      if (acc.deputy?.name) metaParts.push('代班 ' + acc.deputy.name);
-      card.append(top, element('small', metaParts.join(' · ') || '待认领'));
+      const titleWrap = element('div', undefined, 'card-heading');
+      const hDot = element('i', undefined, 'status-dot');
+      if (row.health === 'healthy') hDot.dataset.tone = 'green';
+      else if (row.health === 'warning') hDot.dataset.tone = 'amber';
+      else if (row.health === 'danger') hDot.dataset.tone = 'danger';
+      titleWrap.append(hDot, element('strong', matrixMode === 'accounts' ? (row.displayName || row.userId || '未关联企微号') : (row.personName || row.personId)));
+      if ((row.p0Urgent || 0) + (row.p1Overdue || 0) > 0) {
+        titleWrap.append(element('span', '急跟 ' + ((row.p0Urgent || 0) + (row.p1Overdue || 0)), 'status-badge danger'));
+      }
+      top.append(titleWrap, iconSvg('arrowRight', 13));
+
+      const subParts = [];
+      if (matrixMode === 'accounts' && row.personName) subParts.push(row.personName);
+      if (matrixMode === 'accounts' && row.deputyName) subParts.push('代班 ' + row.deputyName);
+      if (matrixMode === 'sales' && Array.isArray(row.accounts) && row.accounts.length) subParts.push(row.accounts.length + ' 个企微号');
+      if (Number.isFinite(row.customers)) subParts.push('池内 ' + row.customers + ' 户');
+      if (Number.isFinite(row.saPipeline) && row.saPipeline > 0) subParts.push('S/A ' + row.saPipeline);
+      card.append(top);
+      if (subParts.length) card.append(element('small', subParts.join(' · '), 'detail-meta'));
+
+      if (Number.isFinite(row.newCustomers) || Number.isFinite(row.effectiveComm)) {
+        const bars = element('div', undefined, 'boss-matrix-bars');
+        for (const [label, val, max, cls] of [
+          ['新加好友', Number(row.newCustomers) || 0, maxNew, ''],
+          ['有效沟通', Number(row.effectiveComm) || 0, maxComm, 'comm'],
+        ]) {
+          const box = element('div', undefined, 'boss-mini-metric');
+          const mh = element('div', undefined, 'boss-mini-metric-head');
+          mh.append(element('span', label), element('b', String(val)));
+          const tr = element('div', undefined, 'boss-mini-track');
+          const fl = element('div', undefined, 'boss-mini-fill' + (cls ? ' ' + cls : ''));
+          if (fl.style) fl.style.width = (val > 0 ? Math.max(8, Math.round((val / max) * 100)) : 0) + '%';
+          tr.append(fl);
+          box.append(mh, tr);
+          bars.append(box);
+        }
+        card.append(bars);
+      }
+
       card.addEventListener('click', () => {
-        const key = acc.corpId + ':' + acc.userId;
-        navigate(homePath + '?from=boss&wecomAccount=' + encodeURIComponent(key));
+        if (matrixMode === 'accounts' && row.corpId && row.userId) {
+          navigate(homePath + '?from=boss&wecomAccount=' + encodeURIComponent(row.corpId + ':' + row.userId));
+        } else if (row.personId) {
+          navigate(homePath + '?from=boss&ownerId=' + encodeURIComponent(row.personId));
+        }
       });
-      grid.append(card);
+      list.append(card);
     }
-    sec.append(grid);
+    sec.append(list);
     return sec;
   }
 
@@ -4860,9 +5036,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     if (ringRow) main.append(ringRow);
 
     if (tiles.length) {
-      const grid = element('section', undefined, 'boss-stats');
-      grid.setAttribute('aria-label', '关键数字');
-      for (const tile of tiles) {
+      const makeTile = tile => {
         const card = element('div', undefined, 'boss-stat');
         card.dataset.tone = tile.tone;
         const value = element('strong', tile.value);
@@ -4875,10 +5049,25 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
           card.setAttribute('tabindex', '0');
           card.addEventListener('click', () => navigate(drillTarget));
         }
-        grid.append(card);
+        return card;
+      };
+      const heroGrid = element('section', undefined, 'boss-stats');
+      heroGrid.setAttribute('aria-label', '核心关键数字');
+      for (const tile of tiles.slice(0, 4)) heroGrid.append(makeTile(tile));
+      main.append(heroGrid);
+      if (tiles.length > 4) {
+        const more = element('details', undefined, 'boss-stats-more');
+        more.append(element('summary', '展开更多运行指标（' + (tiles.length - 4) + ' 项）'));
+        const extraGrid = element('section', undefined, 'boss-stats');
+        extraGrid.setAttribute('aria-label', '其余关键数字');
+        for (const tile of tiles.slice(4)) extraGrid.append(makeTile(tile));
+        more.append(extraGrid);
+        main.append(more);
       }
-      main.append(grid);
     }
+
+    const periodFunnel = buildPeriodFunnel(board);
+    if (periodFunnel) main.append(periodFunnel);
 
     const stages = board.v2Funnel?.stages;
     if (Array.isArray(stages) && stages.some(s => (s.count || 0) > 0)) {
@@ -4898,14 +5087,14 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
         const item = element('span');
         const dot = element('i', undefined, 'status-dot');
         if (dot.style) dot.style.background = c;
-        item.append(dot, document.createTextNode(s.label + ' ' + (s.count || 0)));
+        item.append(dot, element('span', s.label + ' ' + (s.count || 0)));
         legend.append(item);
       }
       stageSec.append(bar, legend);
       main.append(stageSec);
     }
 
-    const wecomMatrix = buildWecomMatrix();
+    const wecomMatrix = buildWecomMatrix(board);
     if (wecomMatrix) main.append(wecomMatrix);
 
     const members = board.members || [];

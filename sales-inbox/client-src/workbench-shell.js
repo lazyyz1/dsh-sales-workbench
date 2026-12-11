@@ -80,9 +80,9 @@
       const defaultCreate = config.allowSalesCreateFolder !== undefined ? config.allowSalesCreateFolder === true : true;
       const defaultGraphics = config.enableGraphics !== undefined ? config.enableGraphics === true : true;
       const defaultBitable = config.bitableEnabled !== undefined ? config.bitableEnabled === true : true;
-      const toggle = (name, label, note, checked) => h('label', { key: name, className: 'sales-set-switch sales-set-row' },
-        h('span', null, h('span', null, label), note && h('small', null, note)),
-        h('input', { name, type: 'checkbox', defaultChecked: checked, disabled: busy }));
+      const toggle = (name, label, note, checked) => h('label', { key: name, className: 'sales-switch-row' },
+        h('span', { className: 'sales-switch-copy' }, h('span', null, label), note && h('small', null, note)),
+        h('input', { name, type: 'checkbox', className: 'sales-switch-input', defaultChecked: checked, disabled: busy }));
       return h('div', { className: 'sales-set-stack', 'aria-label': '客户跟进档案设置' },
         status?.permissionDeniedCount > 0 && h('div', { className: 'sales-redline-warn', role: 'status' },
           glyph('shield', 13),
@@ -354,7 +354,7 @@
       const common = { id, name: field.key, disabled };
       let control;
       if (field.type === 'toggle') {
-        control = h('input', { ...common, type: 'checkbox', checked: Boolean(value), onChange: event => onChange(event.target.checked) });
+        control = h('input', { ...common, type: 'checkbox', className: 'sales-switch-input', checked: Boolean(value), onChange: event => onChange(event.target.checked) });
       } else if (field.type === 'select') {
         control = h('select', { ...common, value: value ?? '', onChange: event => onChange(event.target.value), style: { width: '260px' } },
           ...(field.options || []).map(option => h('option', { key: option.value, value: option.value }, option.label)));

@@ -90,7 +90,7 @@
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
               onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
             button(busy === 'reading' ? '正在识别…' : '上传聊天截图', {
-              className: 'sales-button sales-primary', disabled: Boolean(busy), onClick: () => picker.current?.click(),
+              className: 'sales-button', disabled: Boolean(busy), onClick: () => picker.current?.click(),
             }),
             notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
         }

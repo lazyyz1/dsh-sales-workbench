@@ -1012,6 +1012,23 @@
       .bb-drawer-bubble[data-side="outgoing"] { background: var(--bb-blue-fill); border: 1px solid var(--bb-blue-stroke); justify-self: end; }
       .bb-drawer-bubble small { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--bb-subtle); }
 
+      /* V5 Interactive Matrix Scope Sync + Inline Communication Conversion Bar */
+      .bb-pill-btn { cursor: pointer; font-family: inherit; transition: opacity 120ms ease; }
+      .bb-pill-btn:hover { opacity: 0.82; }
+      .bb-row-clickable { cursor: pointer; transition: background 110ms ease; }
+      .bb-row-clickable.is-selected td { background: var(--bb-blue-fill); }
+      .bb-row-clickable.is-selected td:first-child { box-shadow: inset 2.5px 0 0 var(--bb-blue); }
+      .bb-comm-cell { display: grid; gap: 3px; min-width: 60px; }
+      .bb-comm-track { display: block; height: 3px; border-radius: 99px; background: var(--bb-track); overflow: hidden; }
+      .bb-comm-fill { display: block; height: 100%; border-radius: 99px; background: var(--bb-blue); }
+      .bb-comm-fill[data-tone="green"] { background: var(--bb-green); }
+      .bb-comm-fill[data-tone="orange"] { background: var(--bb-orange); }
+      .bb-person-scope-bar {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 6px 10px; border-radius: 7px; font-size: 12px; color: var(--bb-blue);
+        background: var(--bb-blue-fill); border: 1px solid var(--bb-blue-stroke);
+      }
+
       @media (max-width: 1060px) {
         .bb-kpi-band { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .bb-kpi-cell:nth-child(3) { border-left: 0; }

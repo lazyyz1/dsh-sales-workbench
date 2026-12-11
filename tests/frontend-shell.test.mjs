@@ -176,7 +176,7 @@ test('portrait customer remarks quote the last substantive customer text rather 
   assert.equal(latestPortraitCustomerMessage(messages.filter(item => item.id !== 'client')), undefined);
 });
 
-test('v4 客户检查器在跟进概览中整合阶段、评级、AI 建议、30 秒速记与 5 Tab 导航', () => {
+test('v5 三栏聊天中心整合顶部胶囊状态、中栏聊天录音与速记排期、右栏画像与 AI 军师', () => {
   const { CrmStatusPanel } = loadTeamFactory(['CrmStatusPanel'], {
     stateValues: [{
       version: 3, evidenceCoverage: 'covered', portraitSummary: '广州 · 少儿英语 · 120人单店',
@@ -190,8 +190,8 @@ test('v4 客户检查器在跟进概览中整合阶段、评级、AI 建议、30
   });
   const view = component(CrmStatusPanel, { id: 'WECOM-0123456789abcdef01234567', canEdit: true });
   const out = text(view);
-  for (const label of ['跟进概览', '6 维画像与标签', '聊天原图与录音', 'AI 军师', '动态与交接',
-    '广州 · 少儿英语 · 120人单店', '发课表', '登记成交', '记跟进', '电话跟进']) {
+  for (const label of ['聊天与录音', '画像与标签', 'AI 军师', '成交与交接',
+    '广州 · 少儿英语 · 120人单店', '发课表', '登记成交', '记跟进', '明天', '电话跟进']) {
     assert.ok(out.includes(label), label);
   }
   assert.doesNotMatch(out, /第一次回复|我已回复/);

@@ -111,7 +111,8 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     input.type = 'text';
     input.maxLength = 60;
     input.value = currentVal || '';
-    input.placeholder = '输入内容（留空清除）';
+    input.placeholder = '输入 1–60 字内容（如需还原请点恢复 AI）';
+    input.required = true;
     const fld = element('label', label);
     fld.append(input);
     const cancel = actionButton('取消', () => dialog.close());
@@ -122,8 +123,14 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     form.append(element('h2', '编辑 · ' + label), fld, ops);
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      const cleaned = input.value.trim();
+      if (!cleaned) {
+        toast('请输入 1–60 字内容；如需还原请点「恢复 AI 提取」');
+        input.focus();
+        return;
+      }
       dialog.close();
-      await mutatePortrait({ [key]: { value: input.value.trim() } }, label + '已保存');
+      await mutatePortrait({ [key]: { value: cleaned } }, label + '已保存');
     });
     dialog.append(form);
     document.body.append(dialog);
@@ -669,7 +676,10 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     if (!portraitData?.fields) return null;
     const wrap = element('section', undefined, 'detail-card');
     wrap.setAttribute('aria-label', '6 维客户画像');
-    wrap.append(element('h2', '6 维客户画像'));
+    const filled = portraitFieldSpecs.filter(([k]) => Boolean(portraitData.fields[k]?.value)).length;
+    const pHead = element('div', undefined, 'card-heading');
+    pHead.append(element('h2', '6 维客户画像'), element('span', 'AI 已提取 ' + filled + '/6', 'status-badge ' + (filled >= 4 ? 'ok' : 'info')));
+    wrap.append(pHead);
     if (portraitData.summary) wrap.append(element('p', portraitData.summary, 'detail-meta'));
     const grid = element('div', undefined, 'portrait-grid');
     for (const [key, fallbackLabel] of portraitFieldSpecs) {
@@ -677,7 +687,10 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       const label = f.label || fallbackLabel;
       const cell = element('div', undefined, 'portrait-cell');
       const head = element('div', undefined, 'portrait-cell-head');
-      head.append(element('span', label + (f.manual ? ' · 手动' : '')));
+      const lbl = element('span', undefined, 'card-heading');
+      lbl.append(element('span', label));
+      if (f.value) lbl.append(element('span', f.manual ? '手动' : 'AI', 'status-badge ' + (f.manual ? '' : 'info')));
+      head.append(lbl);
       if (!isReadOnly) {
         const ops = element('span', undefined, 'inline-actions');
         if (f.manual) {

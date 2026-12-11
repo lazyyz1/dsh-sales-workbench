@@ -248,6 +248,7 @@
       const [handledOverrides, setHandledOverrides] = useState({});
       const [radarBusy, setRadarBusy] = useState(false);
       const [drawerCustomer, setDrawerCustomer] = useState(null);
+      const [selectedPersonId, setSelectedPersonId] = useState('');
 
       const byWecomAccount = Array.isArray(dept.byWecomAccount) ? dept.byWecomAccount : [];
       const bySales = Array.isArray(dept.bySales) ? dept.bySales : [];
@@ -352,9 +353,10 @@
         system: alerts.filter(a => alertGroup(a.category) === 'system').length,
         handled: handledAlerts.length,
       }), [alerts, handledAlerts]);
-      const shownAlerts = alertFilter === 'handled'
+      const shownAlerts = (alertFilter === 'handled'
         ? handledAlerts
-        : sortedAlerts.filter(a => alertFilter === 'all' || alertGroup(a.category) === alertFilter);
+        : sortedAlerts.filter(a => alertFilter === 'all' || alertGroup(a.category) === alertFilter))
+        .filter(a => !selectedPersonId || !a.personId || a.personId === selectedPersonId);
 
       function formatAlertText(row) {
         const who = memberById.get(row.personId)?.name || '销售成员';
@@ -375,7 +377,28 @@
       const sCount = focusRows.filter(r => r.grade === 'S').length;
       const aCount = focusRows.filter(r => r.grade === 'A').length;
       const overdueFocus = focusRows.filter(r => r.nextAt && String(r.nextAt).slice(0, 10) < todayStr).length;
-      const filteredFocus = focusRows.filter(r => focusGrade === 'all' || r.grade === focusGrade);
+      const filteredFocus = focusRows.filter(r =>
+        (focusGrade === 'all' || r.grade === focusGrade) && (!selectedPersonId || r.personId === selectedPersonId)
+      );
+      const selectedPersonName = selectedPersonId ? (memberById.get(selectedPersonId)?.name || bySales.find(s => s.personId === selectedPersonId)?.personName || '指定销售') : '';
+      const accHealthCounts = byWecomAccount.reduce((acc, r) => {
+        if (r.health === 'healthy') acc.healthy += 1;
+        else if (r.health === 'warning') acc.warning += 1;
+        else if (r.health === 'danger') acc.danger += 1;
+        return acc;
+      }, { healthy: 0, warning: 0, danger: 0 });
+      const endToEndRate = flowRows.length >= 2 && (flowRows[0]?.count || 0) > 0
+        ? Math.round(((flowRows[flowRows.length - 1]?.count || 0) / flowRows[0].count) * 1000) / 10
+        : null;
+      function renderCommCell(first, eff) {
+        const f = Number(first) || 0;
+        const e = Number(eff) || 0;
+        const pct = f > 0 ? Math.min(100, Math.round((e / f) * 100)) : 0;
+        const tone = pct >= 70 ? 'green' : pct >= 45 ? 'blue' : 'orange';
+        return h('div', { className: 'bb-comm-cell bb-num', title: f > 0 ? '首联→有效转化 ' + pct + '%' : undefined },
+          h('span', null, f + ' / ' + e),
+          f > 0 && h('span', { className: 'bb-comm-track' }, h('span', { className: 'bb-comm-fill', 'data-tone': tone, style: { width: pct + '%' } })));
+      }
 
       // Right Action Rail Tab: defaults to 'radar' when active alerts exist, otherwise 'focus'
       const [railTab, setRailTab] = useState(() => (rawAlerts.some(a => !a.handled) ? 'radar' : 'focus'));
@@ -535,11 +558,19 @@
             h('div', { className: 'bb-kpi-main' },
               h('div', { className: 'bb-kpi-eyebrow' },
                 h('span', null, '急跟与风控'),
-                h('span', { className: 'bb-pill bb-num', 'data-tone': overdueFocus > 0 ? 'orange' : undefined },
-                  'S/A ' + saPipeline + (overdueFocus > 0 ? ' · 逾期 ' + overdueFocus : ' 位'))),
+                h('button', {
+                  type: 'button',
+                  className: 'bb-pill bb-pill-btn bb-num',
+                  'data-tone': overdueFocus > 0 ? 'orange' : undefined,
+                  title: '点击查看右侧 S/A 重点客户',
+                  onClick: () => setRailTab('focus'),
+                }, 'S/A ' + saPipeline + (overdueFocus > 0 ? ' · 逾期 ' + overdueFocus : ' 位'))),
               h('div', {
                 className: 'bb-kpi-val bb-num',
                 'data-tone': p0Urgent > 0 || (redlineTotal || 0) > 0 ? 'red' : p1Overdue > 0 ? 'orange' : 'green',
+                style: { cursor: 'pointer' },
+                title: '点击切到右侧待决雷达',
+                onClick: () => setRailTab('radar'),
               }, urgentRiskTotal, h('small', null, '项')),
               h('div', { className: 'bb-kpi-sub bb-num' },
                 'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : ' · 重点跟进正常'))))),
@@ -551,7 +582,9 @@
             h('div', { className: 'bb-pane-head' },
               h('div', { className: 'bb-pane-title' },
                 h('h2', null, '期间转化效率'),
-                h('span', { className: 'bb-meta-line' }, '期间流量口径')),
+                endToEndRate !== null
+                  ? h('span', { className: 'bb-pill bb-num', 'data-tone': endToEndRate >= 8 ? 'green' : 'blue' }, '全链成交 ' + endToEndRate + '%')
+                  : h('span', { className: 'bb-meta-line' }, '期间流量口径')),
               bottleneck
                 ? h('span', { className: 'bb-pill bb-num', 'data-tone': bottleneck.rate < 30 ? 'orange' : undefined },
                   '最大卡点：' + bottleneck.fromLabel + '→' + bottleneck.toLabel + ' ' + bottleneck.rate + '%')
@@ -619,7 +652,9 @@
                 h('h2', null, '团队执行矩阵'),
                 hasV2Matrix && h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换企微号或销售矩阵' },
                   h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => setTeamViewMode('accounts') }, '按企微号 (' + byWecomAccount.length + ')'),
-                  h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => setTeamViewMode('sales') }, '按销售 (' + bySales.length + ')'))),
+                  h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => setTeamViewMode('sales') }, '按销售 (' + bySales.length + ')')),
+                (accHealthCounts.healthy + accHealthCounts.warning + accHealthCounts.danger) > 0 && h('span', { className: 'bb-meta-line bb-num' },
+                  '健康 ' + accHealthCounts.healthy + (accHealthCounts.warning ? ' · 注意 ' + accHealthCounts.warning : '') + (accHealthCounts.danger ? ' · 风险 ' + accHealthCounts.danger : ''))),
               h('div', { className: 'bb-toolbar' },
                 divergeRows.length > 0 && h('button', {
                   type: 'button',
@@ -679,7 +714,13 @@
                     h('tbody', null, ...filteredAccounts.map(row => {
                       const hm = healthMeta(row.health);
                       const rKey = (row.corpId || 'unlinked') + ':' + (row.userId || row.displayName);
-                      return h('tr', { key: rKey },
+                      const isPicked = Boolean(row.personId && selectedPersonId === row.personId);
+                      return h('tr', {
+                        key: rKey,
+                        className: row.personId ? ('bb-row-clickable' + (isPicked ? ' is-selected' : '')) : undefined,
+                        title: row.personId ? '点击联动筛选右侧该成员的预警与 S/A 重点客户' : undefined,
+                        onClick: () => { if (row.personId) setSelectedPersonId(cur => cur === row.personId ? '' : row.personId); },
+                      },
                         h('td', null,
                           h('div', { style: { display: 'grid', gap: '2px' } },
                             h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 500 } },
@@ -690,7 +731,7 @@
                           row.personName ? h('span', null, row.personName) : h('span', { className: 'bb-meta-line' }, '待认领'),
                           row.deputyName && h('span', { className: 'bb-pill', 'data-tone': 'orange', style: { marginLeft: '6px' } }, row.deputyName + ' 代管')),
                         h('td', { className: 'bb-num' }, (row.customers ?? 0) + ' / +' + (row.newCustomers ?? 0) + (row.deletedByCustomer ? ' / -' + row.deletedByCustomer : '')),
-                        h('td', { className: 'bb-num' }, (row.firstContacted ?? 0) + ' / ' + (row.effectiveComm ?? 0)),
+                        h('td', null, renderCommCell(row.firstContacted, row.effectiveComm)),
                         h('td', { className: 'bb-num' },
                           h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 600 : 400 } }, row.p0Urgent ?? 0),
                           ' / ',
@@ -718,7 +759,13 @@
                       h('tbody', null, ...filteredSales.map(row => {
                         const hm = healthMeta(row.health);
                         const daily = dailyByPerson.get(row.personId) || '—';
-                        return h('tr', { key: row.personId },
+                        const isPicked = selectedPersonId === row.personId;
+                        return h('tr', {
+                          key: row.personId,
+                          className: 'bb-row-clickable' + (isPicked ? ' is-selected' : ''),
+                          title: '点击联动筛选右侧该成员的预警与 S/A 重点客户',
+                          onClick: () => setSelectedPersonId(cur => cur === row.personId ? '' : row.personId),
+                        },
                           h('td', null,
                             h('div', { style: { display: 'grid', gap: '2px' } },
                               h('span', { className: 'bb-person-cell' },
@@ -728,7 +775,7 @@
                               (row.accounts || []).length > 0 && h('span', { className: 'bb-meta-line' },
                                 row.accounts.map(a => a.displayName).join(' · ')))),
                           h('td', { className: 'bb-num' }, (row.customers ?? 0) + ' / +' + (row.newCustomers ?? 0) + (row.deletedByCustomer ? ' / -' + row.deletedByCustomer : '')),
-                          h('td', { className: 'bb-num' }, (row.firstContacted ?? 0) + ' / ' + (row.effectiveComm ?? 0)),
+                          h('td', null, renderCommCell(row.firstContacted, row.effectiveComm)),
                           h('td', { className: 'bb-num' },
                             h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 600 : 400 } }, row.p0Urgent ?? 0),
                             ' / ',
@@ -785,6 +832,10 @@
               railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && h('button', {
                 type: 'button', className: 'bb-btn-link', disabled: radarBusy, onClick: markShownHandled,
               }, '全标已处理')),
+
+            selectedPersonId && h('div', { className: 'bb-person-scope-bar' },
+              h('span', null, '已按成员联动：', h('strong', null, selectedPersonName)),
+              h('button', { type: 'button', className: 'bb-btn-link', onClick: () => setSelectedPersonId('') }, '查看全团队 ×')),
 
             railTab === 'radar'
               ? h(Fragment, null,

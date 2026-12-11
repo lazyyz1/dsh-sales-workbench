@@ -123,6 +123,7 @@
         if (['#sales-daily', '#sales-reports', '#sales-team'].includes(window.location.hash)) {
           return { tab: 'reports', sub: window.location.hash === '#sales-team' && manager ? 'team' : '', settingsOpen: false, section: '' };
         }
+        if (linkedSettingsSection() !== null) return { tab: 'workbench', sub: '', settingsOpen: true, section: linkedSettingsSection() };
         return { tab: 'workbench', sub: '', settingsOpen: false, section: '' };
       };
       const init = initialState();
