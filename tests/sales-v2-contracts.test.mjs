@@ -57,6 +57,8 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
     ['handoffsAndMoments', 'B', [
       'GET /sales/m-api/customers/:id/handoffs mobile_bearer', 'POST /sales/m-api/customers/:id/handoffs sales_wecom',
       'POST /sales/m-api/moments/draft sales_wecom',
+      'GET /sales/m-api/moments/today sales_wecom', 'POST /sales/m-api/moments/checkin sales_wecom',
+      'POST /sales/m-api/moments/checkin/:id/undo sales_wecom', 'POST /sales/m-api/moments/nurture sales_wecom',
     ]],
   ];
   assert.equal(contracts.API_CONTRACTS.length, 15);
@@ -124,6 +126,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
     'CONTACT_RESTRICTED', 'NO_SUGGESTION', 'SUGGESTION_CHANGED', 'NOT_WON', 'BATCH_NOT_CONFIRMED',
     'SANDBOX_BLOCKED', 'AI_DISABLED', 'AI_QUOTA_EXCEEDED', 'AI_TIMEOUT', 'AI_OUTPUT_INVALID',
     'AI_UPSTREAM_ERROR', 'MODEL_LIMIT', 'MODEL_PAUSED', 'CLIENT_DISCONNECTED', 'CUSTOMER_ACCESS_REVOKED',
+    'DRAFTS_BLOCKED', 'NURTURE_MODE', 'DUPLICATE_CHECKIN', 'CHECKIN_NOT_FOUND',
   ];
   assert.deepEqual(contracts.MOBILE_ERROR_CODES, Object.fromEntries(errors.map(code => [code, code])));
   assert.deepEqual(contracts.CRM_V2_EXTRA_FIELDS, ['schema', 'terminalAt', 'gradeLastCustomerAt', 'contactRestrictionReason']);

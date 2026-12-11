@@ -62,7 +62,8 @@ import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
-import { createMomentsRoute, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
+import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
+import { createMomentsSchedule } from '../modules/mobile-api/moments-schedule.mjs';
 import { coachRouteSpec, createCoachRoute } from '../modules/sidebar/coach-route.mjs';
 import { createCoachModel } from '../modules/sidebar/coach-model.mjs';
 import { withCustomerStreamAbort } from '../modules/sidebar/customer-streams.mjs';
@@ -878,6 +879,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
+  const momentsSchedule = createMomentsSchedule({ storage, now, timezone: profile.timezone });
   const handlers = new Map([
     ...mobileLogin.handlers,
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
@@ -892,7 +894,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       configuredCorps })],
     [tagSuggestionsRouteSpec.path, createTagSuggestionsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, readProfile, now })],
     [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,
-      loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions })],
+      loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions, now, schedule: momentsSchedule })],
+    ...createMomentsScheduleRoutes({ mobileAuth: mobileLogin.mobileAuth, schedule: momentsSchedule }),
     ['/api/sales/knowledge', () => knowledge()],
     ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality', 'boss-radar'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),

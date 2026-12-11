@@ -69,6 +69,10 @@ export const MOBILE_ERROR_CODES = Object.freeze({
   AI_QUOTA_EXCEEDED: 'AI_QUOTA_EXCEEDED',
   AI_TIMEOUT: 'AI_TIMEOUT',
   AI_OUTPUT_INVALID: 'AI_OUTPUT_INVALID',
+  DRAFTS_BLOCKED: 'DRAFTS_BLOCKED',
+  NURTURE_MODE: 'NURTURE_MODE',
+  DUPLICATE_CHECKIN: 'DUPLICATE_CHECKIN',
+  CHECKIN_NOT_FOUND: 'CHECKIN_NOT_FOUND',
   AI_UPSTREAM_ERROR: 'AI_UPSTREAM_ERROR',
   MODEL_LIMIT: 'MODEL_LIMIT',
   MODEL_PAUSED: 'MODEL_PAUSED',
@@ -146,7 +150,9 @@ export const API_CONTRACTS = Object.freeze([
   group('sidebarCoach', 'B', route('POST', mobile('/sidebar/coach'), sales, { responseType: 'text/event-stream' })),
   group('handoffsAndMoments', 'B',
     route('POST', customer + '/handoffs', sales), route('GET', customer + '/handoffs', 'mobile_bearer'),
-    route('POST', mobile('/moments/draft'), sales)),
+    route('POST', mobile('/moments/draft'), sales), route('GET', mobile('/moments/today'), sales),
+    route('POST', mobile('/moments/checkin'), sales), route('POST', mobile('/moments/checkin/:id/undo'), sales),
+    route('POST', mobile('/moments/nurture'), sales)),
 ]);
 
 export const INTAKE_EVENT_TYPES = Object.freeze([
@@ -158,7 +164,7 @@ export const PUBLISH_STATUSES = Object.freeze(['pending', 'sent', 'needs-review'
 
 // Accept epoch milliseconds, UTC calendar dates and ISO timestamps with explicit offsets.
 // Checking the calendar day also rejects dates Date.parse would roll into the next month.
-function timestampMs(value) {
+export function timestampMs(value) {
   if (Number.isSafeInteger(value)) return new Date(value).getTime();
   if (typeof value !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value)) return NaN;

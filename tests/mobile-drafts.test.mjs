@@ -11,7 +11,8 @@ import { createMobileAuthRoutes } from '../sales-inbox/modules/auth/mobile-auth-
 import { createMobileSessions } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
 import { createMobileAiBudget } from '../sales-inbox/modules/mobile-api/ai-budget.mjs';
 import { createMobileCustomersRoutes } from '../sales-inbox/modules/mobile-api/customers-routes.mjs';
-import { createMomentsRoute } from '../sales-inbox/modules/mobile-api/moments-routes.mjs';
+import { createMomentsRoute, createMomentsScheduleRoutes } from '../sales-inbox/modules/mobile-api/moments-routes.mjs';
+import { createMomentsSchedule } from '../sales-inbox/modules/mobile-api/moments-schedule.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 
@@ -45,11 +46,14 @@ function fixture(t, options = {}) {
   const deals = createCustomerDeals({ storage, now, dateFor: dateInTimezone });
   const customers = createMobileCustomersRoutes({ mobileAuth, storage, now, deals, checkPromises: options.checkPromises });
   const budget = () => createMobileAiBudget({ storage, now, mobileAi: options.mobileAi, timeoutMs: options.timeoutMs });
+  const readProfile = options.readProfile ?? (() => ({ timezone: 'Asia/Shanghai', products: [{ productId: 'p1', name: '新版教材' }] }));
+  const schedule = createMomentsSchedule({ storage, now, timezone: () => readProfile().timezone });
   function momentsRoute() {
-    return createMomentsRoute({ mobileAuth, budget: budget(), readProfile: () => ({ products: [{ productId: 'p1', name: '新版教材' }] }),
+    return createMomentsRoute({ mobileAuth, budget: budget(), readProfile, now, schedule,
       loadKnowledge: async () => ({ status: 'matched', candidates }), generate: async () => drafts(['K1']), ...options });
   }
-  const routes = new Map([[routeFor(moments).path, momentsRoute()], [routeFor(handoffs('mine')).path, customers]]);
+  const routes = new Map([[routeFor(moments).path, momentsRoute()], [routeFor(handoffs('mine')).path, customers],
+    ...createMomentsScheduleRoutes({ mobileAuth, schedule })]);
   function add(id = 'mine', overrides = {}) {
     const body = { id, name: '客户', owner: { id: seller.id, name: '销售' }, wecom: { corpId },
       crmV2: { terminalType: 'won', sabcGrade: 'A', gradeSource: 'manual', tags: [{ kind: 'channel', value: '企微' }] }, ...overrides };
@@ -222,6 +226,169 @@ test('真实核心分发两组草稿路由，默认关闭 AI，老板会话禁�
   } finally { await core.stop(); }
 });
 
+const rhythm = '/sales/m-api/moments/';
+const today = rhythm + 'today', checkin = rhythm + 'checkin', nurture = rhythm + 'nurture';
+const undo = id => checkin + '/' + id + '/undo';
+const texts = (...items) => ({ drafts: items.map(text => ({ style: '自然', text, refs: [] })) });
+
+test('四栏目优先于旧场景，按公司周末生成四段社群动态', async t => {
+  let system, context;
+  const four = '今天一起聊备课。\n先给练习分组。\n大家怎么分组？\n下周聊复盘。';
+  const f = fixture(t, { mobileAi: { enabled: true }, readProfile: () => ({ timezone: 'Asia/Tokyo', products: [] }),
+    generate(ctx, _, prompt) { system = prompt; context = ctx; return texts(four, four); } });
+  for (const [column, expected] of Object.entries({ video_forward: '视频号转发导语', case: '脱敏客户案例', insight: 'AI+教育干货', daily: '真实工作日常' })) {
+    const result = await f.http(moments, { column, scene: 'ignored' }, 200);
+    assert.equal(result.column, column);
+    assert.equal(result.format, undefined);
+    assert.ok(system.includes(expected));
+    assert.equal(context.scene, undefined);
+  }
+  for (const bad of [{}, { column: null }, { column: 'promotion', scene: 'holiday' }]) await f.http(moments, bad, 400);
+  f.advance(Date.parse('2026-12-11T15:10:00Z') - f.now()); // 周五 UTC、上海仍周五，东京已周六
+  for (let day = 0; day < 3; day++) {
+    const seller = f.person('day' + day);
+    const result = await f.http(moments, { column: 'insight' }, 200, seller.token);
+    assert.equal(result.format, day < 2 ? 'weekend_4part' : undefined);
+    assert.equal(system.includes('开场、干货、互动问题、下周预告'), day < 2);
+    f.advance(86400000);
+  }
+});
+
+test('逐条拦截 P0 和广告极限词，保留其余红线的级别和类别，不回传命中原文', async t => {
+  let output;
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: () => output });
+  output = texts('这是最好的。', '全网第一。', '说话别像个白痴。');
+  const result = await f.http(moments, scene, 200);
+  assert.deepEqual(result.drafts, [{ ...output.drafts[2], redline: [{ level: 'P1', category: 'service_attitude' }] }]);
+  output = texts('保证回本', '一起整理课件。');
+  output.drafts[0].style = '不要';
+  assert.deepEqual((await f.http(moments, scene, 200)).drafts, [output.drafts[1]]);
+  output = texts('全网第一', '保证回本');
+  assert.equal((await f.http(moments, scene, 422)).code, 'DRAFTS_BLOCKED');
+  output = texts('访问 https://example.test', '工作日常');
+  assert.equal((await f.http(moments, scene, 502)).code, 'AI_OUTPUT_INVALID');
+  output = texts('资料见 example.cn/class', '工作日常');
+  assert.equal((await f.http(moments, scene, 502)).code, 'AI_OUTPUT_INVALID');
+  const safeCase = '某机构的某老师复盘了XX万预算的分配。';
+  for (const text of ['明德培训学校刚完成了复盘。', '张老师分享了经验。', '花了 12.5 万元。']) {
+    output = texts(text, safeCase);
+    assert.deepEqual((await f.http(moments, { column: 'case' }, 200)).drafts, [output.drafts[1]]);
+  }
+});
+
+test('生成期间开启养号，旧提示词生成的内容不会返回', async t => {
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  const f = fixture(t, { mobileAi: { enabled: true }, async generate() {
+    entered.resolve();
+    await resume.promise;
+    return texts('产品介绍', '今日优惠');
+  } });
+  const pending = f.http(moments, { column: 'video_forward' }, 409);
+  await entered.promise;
+  await f.http(nurture, { active: true }, 200);
+  resume.resolve();
+  assert.equal((await pending).code, 'NURTURE_MODE');
+});
+
+test('养号按人持久化、忽略产品、手动停止，重试不续期，第十四天到期瞬间恢复', async t => {
+  let system, context, queries = 0;
+  const f = fixture(t, { mobileAi: { enabled: true }, loadKnowledge() { queries++; return { status: 'matched', candidates }; },
+    generate(ctx, _, prompt) { system = prompt; context = ctx; return texts('整理了一下书桌。', '今日售价 888 元。'); } });
+  const start = f.now();
+  const other = f.person('other');
+  const state = (await f.http(nurture, { active: true }, 200)).nurture;
+  assert.deepEqual(state, { active: true, since: new Date(start).toISOString(), until: new Date(start + 14 * 86400000).toISOString() });
+  assert.equal((await f.http(today, undefined, 200, other.token)).nurture.active, false);
+  assert.equal((await f.http(moments, { column: 'video_forward' }, 409)).code, 'NURTURE_MODE');
+  const result = await f.http(moments, { ...scene, column: 'daily' }, 200);
+  assert.equal(result.nurture, true);
+  assert.equal(result.drafts.length, 1);
+  assert.equal(context.product, '');
+  assert.ok(!JSON.stringify(context).includes('p1'));
+  assert.match(system, /养号.*不推产品、不报价、不带转发导语/);
+  assert.equal(queries, 0);
+  f.advance(60000);
+  assert.deepEqual((await f.http(nurture, { active: true }, 200)).nurture, state);
+  assert.equal((await f.http(nurture, { active: false }, 200)).nurture.active, false);
+  const again = (await f.http(nurture, { active: true }, 200)).nurture;
+  f.advance(14 * 86400000 - 1);
+  const fresh = f.sessions.issue(f.seller.id, { sessionKind: 'sales_wecom', corpId: 'wwDraft', userId: 'seller' }).token;
+  assert.deepEqual((await f.http(today, undefined, 200, fresh)).nurture, again);
+  f.advance(1);
+  assert.equal((await f.http(moments, { ...scene, column: 'video_forward' }, 200, fresh)).nurture, false);
+  assert.equal(context.product, '新版教材');
+});
+
+test('本人当天打卡按发布时间归档、就近占档，跨人和跨日不能撤销', async t => {
+  const f = fixture(t), other = f.person('other');
+  const original = await f.http(today, undefined, 200);
+  assert.deepEqual(original.slots.map(s => [s.at, s.required, s.done]), [
+    ['09:40', true, false], ['12:10', false, false], ['17:40', false, false], ['20:40', true, false]]);
+  const post = (time, column = 'insight') => ({ postedAt: '2026-12-08T' + time + ':00+08:00', column });
+  await f.http(checkin, post('17:45'), 200);
+  await f.http(checkin, post('09:45'), 200);
+  const r = await f.http(checkin, post('17:46', 'case'), 200);
+  assert.deepEqual(r.slots.map(s => s.done), [true, false, true, true]);
+  assert.equal(r.slots[3].postedAt, r.checkins[2].postedAt);
+  assert.deepEqual(r.warnings.map(w => w.code), ['TOO_MANY_PROMOS']);
+  assert.equal(r.ratio.promo, 2);
+  assert.equal(r.ratio.case, 1);
+  assert.match(r.ratio.hint, /日常/);
+  const id = r.checkins[2].id;
+  await f.http(undo(id), {}, 404, other.token);
+  await f.http(checkin, post('17:46'), 200, other.token);
+  assert.equal((await f.http(undo(id), {}, 200)).slots[3].done, false);
+  await f.http(undo(id), {}, 404);
+  const last = await f.http(checkin, { column: 'daily' }, 200);
+  assert.deepEqual(last.warnings.map(w => w.code), ['TOO_CLOSE']);
+  assert.equal((await f.http(checkin, { column: 'case' }, 409)).code, 'DUPLICATE_CHECKIN');
+  for (const invalid of [{ column: 'daily', postedAt: 'invalid' }, { column: 'daily', postedAt: f.now() + 1 }, { column: 'daily', postedAt: f.now() - 86400000 }, { column: 'wrong' }]) {
+    await f.http(checkin, invalid, 400);
+  }
+  f.advance(1000);
+  const next = await f.http(today, undefined, 200);
+  assert.equal(next.checkins.length, 0);
+  assert.deepEqual(next.warnings.map(w => w.code), ['TOO_CLOSE']);
+  await f.http(undo(last.checkins.at(-1).id), {}, 404);
+  f.advance(2 * 3600000 - 1000);
+  assert.deepEqual((await f.http(today, undefined, 200)).warnings, []);
+});
+
+test('近十条使用互斥类别，目标 4:4:2 时清除提示；并发重复打卡仅一次成功', async t => {
+  const f = fixture(t);
+  const cols = ['daily','insight','video_forward','insight','video_forward','daily','daily','daily','daily','case','case'];
+  for (const [i, column] of cols.entries()) await f.http(checkin, { column, postedAt: f.now() - (cols.length - i) * 60000 }, 200);
+  const r = await f.http(today, undefined, 200);
+  assert.deepEqual(r.ratio, { promo: 4, daily: 4, case: 2, target: { promo: 4, daily: 4, case: 2 }, hint: '' });
+  assert.equal(r.checkins.length, 11);
+  const handler = f.routes.get(checkin);
+  const requests = await Promise.all([0, 1].map(() => handler(new Request('https://example.test' + checkin, {
+    method: 'POST', headers: { authorization: 'Bearer ' + f.seller.token, 'content-type': 'application/json' },
+    body: JSON.stringify({ column: 'daily' }) }))));
+  assert.deepEqual(requests.map(r => r.status).sort(), [200, 409]);
+});
+
+test('朋友圈所有接口经过核心销售会话认证，拒绝匿名、失效租户及跨租户访问', async t => {
+  const f = fixture(t);
+  const core = createWorkbenchCore({ dataDir: f.folder, clock: { now: f.now },
+    config: { company: f.company, workerHome: f.folder, office: f.office, platform: 'linux', syncDaemon: false,
+      env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) } }, fetch: () => { throw Error('禁止联网'); } });
+  try {
+    const cases = [[moments, scene], [today], [checkin, { column: 'daily' }], [nurture, { active: true }], [undo('unknown'), {}]];
+    for (const [path, body] of cases) {
+      const handler = core.routes.get(routeFor(path).path);
+      const res = await handler(new Request('https://example.test' + path, { method: body ? 'POST' : 'GET', body: JSON.stringify(body) }));
+      assert.equal(res.status, 401, path);
+    }
+    const saved = await f.http(checkin, { column: 'daily' }, 200);
+    f.storage.transaction(() => f.storage.read(db => db.prepare("UPDATE moments_checkins SET tenant_key='another' WHERE id=?").run(saved.checkins[0].id)));
+    assert.equal((await f.http(today, undefined, 200)).checkins.length, 0);
+    await f.http(undo(saved.checkins[0].id), {}, 404);
+    f.company.tenantKey = 'another';
+    for (const [path, body] of cases) await f.http(path, body, 403);
+  } finally { await core.stop(); }
+});
+
 test('配额按员工和上海业务日共享，并发不能超额，重建路由不清零', async t => {
   const f = fixture(t, { mobileAi: { enabled: true, dailyLimit: 1 } });
   const statuses = await Promise.all([scene, scene].map(body => f.routes.get(moments)(new Request('https://example.test' + moments,
@@ -296,7 +463,7 @@ test('假模型 HTTP 经过实际 JSON 调用，按产品和场景检索并只�
   const result = await f.http(moments, { ...scene, styles: ['自然'], extra: '练习' }, 200);
   assert.equal(query, '新版教材 新品介绍 练习');
   assert.equal(prompt.knowledge[0].excerpt, candidates[0].excerpt);
-  assert.deepEqual(result, { ...drafts(['K1']), knowledge: [{ ref: 'K1', title: '教材', url: candidates[0].url }], knowledgeStatus: 'matched' });
+  assert.deepEqual(result, { ...drafts(['K1']), knowledge: [{ ref: 'K1', title: '教材', url: candidates[0].url }], knowledgeStatus: 'matched', column: null, nurture: false });
   assert.equal(calls, 1);
 });
 
@@ -335,7 +502,7 @@ test('朋友圈检索期间切换租户，停止生成草稿', async t => {
 test('飞书读取失败仍能返回无引用草稿', async t => {
   const f = fixture(t, { mobileAi: { enabled: true }, loadKnowledge: () => { throw Error('fixture'); },
     generate: ({ knowledge }) => { assert.deepEqual(knowledge, []); return JSON.stringify(drafts([])); } });
-  assert.deepEqual(await f.http(moments, scene, 200), { ...drafts([]), knowledge: [], knowledgeStatus: 'failed' });
+  assert.deepEqual(await f.http(moments, scene, 200), { ...drafts([]), knowledge: [], knowledgeStatus: 'failed', column: null, nurture: false });
 });
 
 test('交接按规范化承诺、备注和客户版本比对摘要，兼容老库记录', async t => {

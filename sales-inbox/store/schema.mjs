@@ -44,6 +44,17 @@ export function ensureSchema(db) {
   ensureFeishuCardEvents(db);
   ensureFeishuBotEvents(db);
   ensureNotificationMutes(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS moments_checkins (
+    id TEXT PRIMARY KEY, tenant_key TEXT NOT NULL, person_id TEXT NOT NULL,
+    column_key TEXT NOT NULL CHECK(column_key IN ('video_forward','case','insight','daily')),
+    posted_at INTEGER NOT NULL, undone_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS moments_person_posts ON moments_checkins(tenant_key,person_id,posted_at)
+    WHERE undone_at IS NULL;
+  CREATE TABLE IF NOT EXISTS moments_nurture (
+    tenant_key TEXT NOT NULL, person_id TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL,
+    PRIMARY KEY(tenant_key,person_id)
+  ) WITHOUT ROWID;`);
   const migration = 'handoff-packets-v1';
   if (!db.prepare('SELECT 1 FROM workbench_migrations WHERE name=?').get(migration)) {
     db.exec(`CREATE TABLE handoff_packets (
