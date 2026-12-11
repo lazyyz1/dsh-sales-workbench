@@ -780,7 +780,7 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
     assert.deepEqual(await result.json(), { status: 'committed', batchId: pendingBatchId,
       insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version });
     assert.deepEqual(await workspace(), [{ id: 'shot-' + pendingBatchId + '-00000000', at: '2026-12-08T02:21:00.000Z',
-      direction: 'incoming', text: '想了解课程', source: '截图', type: 'text', observedAt: new Date(f.now()).toISOString() }]);
+      direction: 'incoming', text: '想了解课程', source: '截图', type: 'text', timeEstimated: false, observedAt: new Date(f.now()).toISOString() }]);
   });
   assert.equal((await reviewList()).includes(id), false);
   assert.equal(f.storage.getCustomer(id).body.crmV2.gradeReviewAt, new Date(f.now()).toISOString());

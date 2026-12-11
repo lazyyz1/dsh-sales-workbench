@@ -194,6 +194,7 @@ function editedRows(messages, draft, at) {
   if (!Array.isArray(messages) || messages.length < 1 || messages.length > 200) {
     throw new RequestError(422, '请确认 1 至 200 条消息');
   }
+  const removed = Math.max(0, draft.length - messages.length);
   return messages.map((message, index) => {
     const content = typeof message?.content === 'string' ? message.content.trim() : '';
     if (!['incoming', 'outgoing'].includes(message?.direction)) {
@@ -204,8 +205,17 @@ function editedRows(messages, draft, at) {
       throw new RequestError(422, '消息内容或时间无效');
     }
     const original = draft[index];
+    // 两端整批回传且没有原行 ID。删除前面的行后，按保留顺序和原文缩小候选范围。
+    const candidates = draft.slice(index, index + removed + 1);
+    const sameContent = candidates.filter(row => row.content.trim() === content);
+    const timeEstimated = (sameContent.length ? sameContent : candidates).some(row => {
+      if (!row.timeEstimated) return false;
+      const originalTime = isoTimestamp(row.occurredAt);
+      // 时间框只回传到分钟，省略秒和毫秒也表示保留原时间。
+      return originalTime !== null && (time === originalTime || time === Math.floor(originalTime / minute) * minute);
+    });
     return { ...(original ?? draft[0]), index, id: draft[0].batchId + '-' + String(index).padStart(8, '0'),
-      imageIndex: original?.imageIndex ?? null, timeText: original?.timeText ?? null, timeEstimated: false,
+      imageIndex: original?.imageIndex ?? null, timeText: original?.timeText ?? null, timeEstimated,
       mediaRef: original?.mediaRef ?? null, msgType: original?.msgType ?? 'text', confidence: original?.confidence ?? null,
       direction: message.direction, content, occurredAt: new Date(time).toISOString() };
   });

@@ -120,6 +120,48 @@ test('request-scoped projection matches uncached JSON for customers, daily repor
   assert.notEqual(next.leads[0].chatFacts.version, profile.leads[0].chatFacts.version);
 });
 
+test('客户卡和 S/A 雷达共用最近跟进时间，无记录的雷达从加好友时起算', async t => {
+  const f = fixture(t);
+  const boss = await f.person('boss', 'boss');
+  const sales = await f.person('sales');
+  const ago = days => stamp(at - days * 86400000);
+  const crm = { sabcGrade: 'A', gradeSource: 'manual' };
+  const leads = [
+    customer(sales, 1, { crmV2: crm, enteredAt: ago(5) }),
+    customer(sales, 2, { crmV2: { ...crm, lastTouchAt: ago(5) }, events: [
+      { type: 'touch', occurredAt: ago(3), at: ago(0) }, { type: 'follow', at: ago(1), revokedAt: ago(0) },
+      { type: 'grade', at: ago(0) }] }),
+    customer(sales, 3, { crmV2: crm, events: [{ type: 'follow', at: ago(1) }] }),
+    customer(sales, 4, { crmV2: { ...crm, lastTouchAt: Date.parse(ago(2)) } }),
+    customer(sales, 5, { crmV2: crm }),
+    customer(sales, 6, { crmV2: crm }),
+  ];
+  for (const lead of leads) f.storage.insertCustomer(lead);
+  insertMessages(f.storage, add => {
+    add(sales.id, leads[1].id, 'older', ago(6), 'outgoing', '跟进前的消息');
+    add(sales.id, leads[4].id, 'incoming', ago(4), 'incoming', '客户消息');
+    add(sales.id, leads[5].id, 'outgoing', ago(4), 'outgoing', '销售消息');
+  });
+  const response = await f.request(teamPath + '/customers', sales);
+  assert.equal(response.status, 200);
+  const cards = (await response.json()).leads;
+  const reasons = ['加了 5 天还没有跟进记录', '3 天没有新的跟进记录', '1 天前有跟进',
+    '2 天前有跟进', '4 天没有新的跟进记录', '4 天没有新的跟进记录'];
+  for (const [i, lead] of leads.entries()) {
+    const card = cards.find(row => row.id === lead.id);
+    assert.equal(card.statusReason, reasons[i]);
+    assert.equal(Object.hasOwn(card, 'statusUncertain'), false);
+  }
+  const board = await (await f.request(bossSalesPath + '?range=today', boss)).json();
+  const cold = board.alerts.filter(row => row.id.startsWith('radar:customer:cold:'));
+  assert.equal(cold.length, 4);
+  for (const [i, days] of [[0, 5], [1, 3], [4, 4], [5, 4]]) {
+    const alert = cold.find(row => row.drilldown.ref === leads[i].id);
+    assert.ok(alert.id.endsWith(ago(days)));
+    assert.match(alert.label, new RegExp('已经 ' + days + ' 天没人跟'));
+  }
+});
+
 test('bootstrap omits customer projections and date receipt returns the same metadata without preparing a report', async t => {
   const f = fixture(t);
   const sales = await f.person('sales');

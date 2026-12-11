@@ -237,21 +237,50 @@ test('evidence IDs dedupe edits and allow repeat purchases, and dismissal and re
   assert.equal(deals.evidenceMatch(lead.id, second).status, 'revoked');
 
   for (const card of [outcome, second]) {
-    const status = followStatus({ lead, facts: { lastIncomingAt: at }, outcome: card,
+    const status = followStatus({ lead, facts: { lastIncomingAt: at }, lastActivityAt: at, outcome: card,
       outcomeStatus: deals.evidenceMatch(lead.id, card).status, now: now() });
     assert.equal(status.queueStatus, 'following');
     assert.doesNotMatch(status.reason, /可能成交/);
   }
-  assert.match(followStatus({ lead, facts: { lastIncomingAt: at }, outcome: third, now: now() }).reason, /可能成交/);
+  assert.match(followStatus({ lead, facts: { lastIncomingAt: at }, lastActivityAt: at, outcome: third, now: now() }).reason, /可能成交/);
 });
 
 test('new inbound chat on the deal day reopens follow-up from confirmation time', () => {
   const deal = { ...dealInput, date: today, amount: 10, confirmedAt: today + 'T12:00:00+08:00' };
   for (const [at, status] of [['11:59', 'closed'], ['12:01', 'following']]) {
-    assert.equal(followStatus({ facts: { lastIncomingAt: today + 'T' + at + ':00+08:00' }, deal, now: now() }).queueStatus, status);
+    const lastIncomingAt = today + 'T' + at + ':00+08:00';
+    assert.equal(followStatus({ facts: { lastIncomingAt }, lastActivityAt: lastIncomingAt, deal, now: now() }).queueStatus, status);
   }
   const backfill = { ...deal, date: day };
-  assert.equal(followStatus({ facts: { lastIncomingAt: today + 'T09:00:00+08:00' }, deal: backfill, now: now() }).queueStatus, 'following');
+  const lastIncomingAt = today + 'T09:00:00+08:00';
+  assert.equal(followStatus({ facts: { lastIncomingAt }, lastActivityAt: lastIncomingAt, deal: backfill, now: now() }).queueStatus, 'following');
+});
+
+test('跟进状态按 newDays 和 waitDays 分界，保留成交和 AI 结论的优先级', () => {
+  const at = now();
+  const ago = days => new Date(at - days * 86400000).toISOString();
+  const status = input => followStatus({ now: at, rules: { newDays: 3, waitDays: 4 }, ...input });
+  for (const [enteredAt, lastActivityAt, queueStatus, reason] of [
+    [undefined, null, 'first', '刚加上，还没聊过'],
+    [ago(0), null, 'first', '今天刚加'],
+    [ago(2), null, 'first', '加了 2 天，还没聊过'],
+    [ago(3), null, 'reactivate', '加了 3 天还没有跟进记录'],
+    [ago(8), at, 'following', '今天有跟进'],
+    [ago(8), ago(3), 'following', '3 天前有跟进'],
+    [ago(8), ago(4), 'reactivate', '4 天没有新的跟进记录'],
+  ]) assert.deepEqual(status({ lead: { enteredAt }, lastActivityAt }), { queueStatus, reason });
+
+  const outcome = { at: ago(1), quote: '原话' };
+  assert.deepEqual(status({ lead: { wecom: { removed: true } }, lastActivityAt: at }), { queueStatus: 'closed', reason: '客户删了好友' });
+  assert.deepEqual(status({ deal: { ...dealInput, date: today } }), { queueStatus: 'closed', reason: '已成交 ¥10.30（课程）', won: true });
+  assert.deepEqual(status({ outcome: { ...outcome, state: 'closed' } }), { queueStatus: 'closed', reason: '客户说「原话」', ai: true });
+  assert.deepEqual(status({ outcome: { ...outcome, state: 'later' } }), { queueStatus: 'reactivate', reason: '客户说「原话」', ai: true });
+  assert.deepEqual(status({ outcome: { ...outcome, state: 'later', until: today } }),
+    { queueStatus: 'reactivate', reason: '客户说「原话」，11/27 再联系', ai: true, suggestedNextAt: today });
+  for (const state of ['closed', 'won', 'later']) {
+    assert.deepEqual(status({ outcome: { ...outcome, state }, facts: { lastIncomingAt: ago(0) }, lastActivityAt: at }),
+      { queueStatus: 'following', reason: '今天有跟进' });
+  }
 });
 
 test('group settings default off, preserve the configured group on old clients and validate both selections', () => {

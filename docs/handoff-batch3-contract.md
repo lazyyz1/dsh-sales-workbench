@@ -29,3 +29,11 @@
 - 自动建档门槛：非目标不建；S/A/B、已成交、或目标客户且有已确认截图/录音/补记 才自动建；手动建档不受限。
 - 权限：核对结果与上次相同时不再新增审计；同一档 30 分钟内最多重核一次；飞书无写权限的档 30 分钟退避，不影响其他档。
 - 知识库：`feishuTargets.knowledge.slots: [{ key, title, token }]`（最多 8 个，key ∈ company/pricing/cases/faq/scripts/custom1..3），不配置时行为不变。
+
+## 附：采集器残留口径调整（后端，feat/b-collector-residue）
+
+- 客户卡不再下发 `statusUncertain`。`queueStatus` 仍取 `first / following / reactivate / closed`。普通跟进按最近的 CRM 触达、有效跟进或触达事件、可确定时间的收发消息计算。
+- `statusReason` 的普通文案为「刚加上，还没聊过」「今天刚加」「加了 N 天，还没聊过」「加了 N 天还没有跟进记录」「今天有跟进」「N 天前有跟进」「N 天没有新的跟进记录」。
+- 删除好友、成交和 AI 结论继续使用「客户删了好友」「已成交 ¥金额」「已成交 ¥金额（产品）」「客户说「原话」」「可能成交了：客户说「原话」，在日报里确认一下」「客户说「原话」，M/D 再联系」。客户说以后再联系但未给日期时，也使用「客户说「原话」」。
+- `coverage` 有任意有效证据即为 `covered`，没有为 `none`。枚举保留 `partial`，本接口不再产生该值。请 A 一并调整前端「会话存档」相关文案。
+- 截图聊天消息新增布尔字段 `timeEstimated`。估算行仍计入条数和最近消息，`firstOutgoingAt`、`lastOutgoingAt`、`lastIncomingAt`、`lastAt` 只取非估算行，没有符合条件的时间时返回空串。历史截图的 NULL 标记按非估算处理。
