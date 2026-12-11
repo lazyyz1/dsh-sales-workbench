@@ -5,73 +5,135 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>公司管理 · 员工与交接</title>
   <style>
-    /* 视觉沿用销售工作台（Harness 中性色板 + 业务蓝 #4176e6，14px 系统字体）。 */
-    :root { color-scheme: light; --blue: #4176e6; --blue-soft: #4176e614; --green: #1f8a4c; --green-soft: #1f8a4c14; --amber: #94641c; --amber-soft: #f7eddd; --red: #b23e46; --red-soft: #f9ebe8; --ink: #0f1115; --mute: #61666b; --line: #0000001a; --hover: #2631480f; --bg: #fff; }
+    /* Attio / Linear Modern Light Precision CRM — Company Admin Console */
+    :root {
+      color-scheme: light;
+      --bg: #ffffff;
+      --surface: #f8f9fb;
+      --well: #f4f5f8;
+      --ink: #111318;
+      --heading: #1c1f26;
+      --mute: #5c6370;
+      --subtle: #8b93a2;
+      --line: #eaecef;
+      --line-soft: #f2f3f6;
+      --line-strong: #d9dde5;
+      --hover: #f3f5f8;
+      --blue: #266df0;
+      --blue-soft: rgba(38, 109, 240, 0.08);
+      --green: #18a058;
+      --green-soft: rgba(24, 160, 88, 0.08);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.09);
+      --red: #e5484d;
+      --red-soft: rgba(229, 72, 77, 0.08);
+    }
     * { box-sizing: border-box; min-width: 0; }
-    html, body { margin: 0; }
-    body { background: var(--bg); color: var(--ink); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
-    button, select { font: inherit; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, select, input { font: inherit; }
     button { cursor: pointer; }
     button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; min-height: 64px; padding: 12px 22px; background: #fff; border-bottom: 1px solid var(--line); }
-    .brand { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; }
-    .brand svg { width: 28px; height: 28px; flex: none; color: var(--ink); }
-    .who { color: var(--mute); font-size: 13px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-    .who a { color: var(--blue); text-decoration: none; }
-    .who a:hover { text-decoration: underline; }
-    main { max-width: 1180px; margin: 0 auto; padding: 24px 22px 48px; }
-    h1 { font-size: 21px; line-height: 1.3; margin: 0 0 6px; font-weight: 600; letter-spacing: -.01em; }
-    .sub { color: var(--mute); margin: 0 0 20px; }
-    .tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
-    .tabs button { border: 0; background: none; padding: 10px 12px; font-size: 14px; color: var(--mute); border-bottom: 3px solid transparent; margin-bottom: -1px; min-height: 44px; }
-    .tabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-color: var(--blue); }
-    .tabs .count { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 6px; border-radius: 99px; background: var(--amber-soft); color: var(--amber); font-size: 12px; font-weight: 700; }
-    .panel { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 6px 0; }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      min-height: 48px; padding: 0 24px; background: var(--bg); border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; letter-spacing: -0.015em; }
+    .brand svg { width: 22px; height: 22px; flex: none; color: var(--ink); }
+    .who { color: var(--mute); font-size: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .who a { color: var(--mute); text-decoration: none; font-weight: 500; padding: 4px 8px; border-radius: 6px; }
+    .who a:hover { color: var(--ink); background: var(--hover); }
+    main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
+    h1 { font-size: 18px; line-height: 1.3; margin: 0 0 4px; font-weight: 600; letter-spacing: -0.02em; }
+    .sub { color: var(--mute); font-size: 12.5px; margin: 0 0 18px; }
+    .tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+    .tabs button {
+      position: relative; border: 0; background: none; padding: 0 10px; height: 38px;
+      font-size: 12.5px; font-weight: 500; color: var(--mute); transition: color 120ms ease;
+    }
+    .tabs button:hover { color: var(--ink); }
+    .tabs button[aria-selected="true"] { color: var(--ink); font-weight: 600; }
+    .tabs button[aria-selected="true"]::after {
+      content: ""; position: absolute; left: 10px; right: 10px; bottom: 0;
+      height: 2px; border-radius: 2px 2px 0 0; background: var(--ink);
+    }
+    .tabs .count {
+      display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px;
+      padding: 0 5px; margin-left: 6px; border-radius: 5px; background: var(--amber-soft);
+      color: var(--amber); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+    }
+    .panel { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
     .scroll { overflow-x: auto; }
-    table { border-collapse: collapse; width: 100%; font-size: 14px; }
-    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    tr:last-child td { border-bottom: 0; }
-    th { color: var(--mute); font-weight: 500; font-size: 13px; white-space: nowrap; }
-    td .muted { color: var(--mute); font-size: 13px; }
-    .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .pill { display: inline-block; padding: 1px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--blue-soft); color: var(--blue); }
+    table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+    th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: var(--surface); }
+    th { color: var(--subtle); font-weight: 500; font-size: 11px; background: var(--surface); border-bottom: 1px solid var(--line); white-space: nowrap; }
+    td .muted { color: var(--subtle); font-size: 11.5px; }
+    .num { text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .pill { display: inline-flex; align-items: center; height: 21px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 500; white-space: nowrap; background: var(--blue-soft); color: var(--blue); }
     .pill.g { background: var(--green-soft); color: var(--green); }
     .pill.a { background: var(--amber-soft); color: var(--amber); }
     .pill.r { background: var(--red-soft); color: var(--red); }
-    .pill.n { background: #eef0f4; color: var(--mute); }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chip { border: 1px solid var(--line); border-radius: 8px; padding: 1px 8px; font-size: 13px; }
-    .chip.p { border-color: var(--green); color: var(--green); }
-    .ops { display: flex; gap: 6px; flex-wrap: wrap; }
-    .btn { border: 1px solid #0000001f; background: #fff; color: var(--ink); border-radius: 7px; padding: 6px 12px; min-height: 36px; font-size: 14px; white-space: nowrap; }
-    .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .pill.n { background: var(--well); color: var(--mute); }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .chip { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 1px 7px; font-size: 11.5px; color: var(--heading); }
+    .chip.p { border-color: rgba(24, 160, 88, 0.25); background: var(--green-soft); color: var(--green); }
+    .ops { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .btn {
+      border: 1px solid var(--line-strong); background: var(--bg); color: var(--heading);
+      border-radius: 7px; padding: 0 11px; height: 28px; font-size: 12px; font-weight: 500; white-space: nowrap;
+      transition: background 120ms ease;
+    }
+    .btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .btn.primary:not([disabled]):hover { opacity: 0.88; }
     .btn:not(.primary):not([disabled]):hover { background: var(--hover); }
-    .btn[disabled] { opacity: .55; cursor: default; }
-    select, input[type=time] { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-height: 36px; background: #fff; max-width: 100%; font-size: 14px; }
-    .settings { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: #fafbfc; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
-    .settings p { margin: 0; flex: 1 1 320px; color: var(--mute); font-size: 14px; }
-    .settings b { color: var(--ink); }
-    .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-    .seg button { border: 0; background: #fff; padding: 8px 14px; min-height: 40px; color: var(--mute); }
-    .seg button[aria-pressed="true"] { background: var(--blue); color: #fff; }
-    .bar { height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; margin-top: 6px; width: 120px; }
-    .bar i { display: block; height: 100%; background: var(--green); }
-    .empty { padding: 36px 16px; text-align: center; color: var(--mute); }
-    .notice { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; font-size: 14px; }
-    .notice.ok { background: var(--green-soft); color: #05793e; }
-    .notice.err { background: var(--red-soft); color: var(--red); }
-    .filter { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
-    .filter input { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 16px; min-height: 40px; width: min(100%, 280px); }
-    dialog { border: 1px solid var(--line); border-radius: 12px; padding: 22px; box-shadow: 0 12px 34px rgb(38 59 103 / 9%); width: min(420px, calc(100% - 32px)); }
-    dialog h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
-    dialog p { margin: 0 0 14px; color: var(--mute); font-size: 14px; }
+    .btn[disabled] { opacity: .45; cursor: not-allowed; }
+    select, input[type=time] {
+      border: 1px solid var(--line-strong); border-radius: 7px; padding: 0 9px; height: 28px;
+      background: var(--bg); color: var(--ink); max-width: 100%; font-size: 12px;
+    }
+    .settings {
+      display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+      padding: 12px 16px; margin-bottom: 12px;
+    }
+    .settings p { margin: 0; flex: 1 1 320px; color: var(--mute); font-size: 12.5px; }
+    .settings b { color: var(--ink); font-weight: 600; }
+    .seg { display: inline-flex; padding: 2px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; gap: 1px; }
+    .seg button { border: 1px solid transparent; background: transparent; padding: 0 11px; height: 24px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--mute); }
+    .seg button[aria-pressed="true"] { background: var(--bg); border-color: var(--line-strong); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(17, 19, 24, 0.06); }
+    .bar { height: 4px; border-radius: 999px; background: var(--line); overflow: hidden; margin-top: 5px; width: 96px; }
+    .bar i { display: block; height: 100%; background: var(--green); border-radius: 999px; }
+    .empty { padding: 36px 16px; text-align: center; color: var(--subtle); font-size: 12.5px; }
+    .notice { margin: 0 0 12px; padding: 9px 12px; border-radius: 8px; font-size: 12.5px; border: 1px solid transparent; }
+    .notice.ok { background: var(--green-soft); color: var(--green); border-color: rgba(24, 160, 88, 0.22); }
+    .notice.err { background: var(--red-soft); color: var(--red); border-color: rgba(229, 72, 77, 0.22); }
+    .filter { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; font-size: 12.5px; color: var(--mute); }
+    .filter input[type="search"] {
+      border: 1px solid var(--line-strong); border-radius: 7px; padding: 0 11px;
+      font-size: 12.5px; height: 30px; width: min(100%, 280px); background: var(--bg); color: var(--ink);
+    }
+    dialog {
+      border: 1px solid var(--line-strong); border-radius: 12px; padding: 20px 22px;
+      box-shadow: 0 18px 48px rgba(17, 19, 24, 0.14); width: min(420px, calc(100% - 32px));
+    }
+    dialog::backdrop { background: rgba(17, 19, 24, 0.28); }
+    dialog h2 { margin: 0 0 6px; font-size: 15.5px; font-weight: 600; }
+    dialog p { margin: 0 0 14px; color: var(--mute); font-size: 12.5px; }
     dialog .ops { justify-content: flex-end; margin-top: 14px; }
     @media (max-width: 720px) {
       .stack thead { display: none; }
       .stack tr { display: grid; padding: 10px 0; border-bottom: 1px solid var(--line); }
       .stack tr:last-child { border-bottom: 0; }
       .stack td { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 10px; border: 0; padding: 4px 14px; text-align: left; }
-      .stack td::before { content: attr(data-l); color: var(--mute); font-size: 13px; }
+      .stack td::before { content: attr(data-l); color: var(--subtle); font-size: 12px; }
       .num { text-align: left; }
     }
   </style>
@@ -176,15 +238,18 @@
       if (!items.length) return [head, schedule, el('div', { class: 'panel' }, el('div', { class: 'empty' }, '目前没有离职交接记录。员工在飞书离职后会自动出现在这里。'))];
       const rows = items.map(item => {
         const [label, tone] = stateLabels[item.state] || [item.state || '处理中', 'n'];
-        const total = item.customers?.total || 0;
-        const moved = item.customers?.transferred || 0;
+        const total = item.customers?.total ?? item.customerCount ?? 0;
+        const moved = item.customers?.transferred ?? item.transferred ?? 0;
         const editable = item.canChangeUntil && Date.parse(item.canChangeUntil) > Date.now();
         const picker = staffSelect(item.successor?.id, item.employeeId);
         const wecom = item.wecom || {};
         return el('tr', {},
           el('td', { 'data-l': '员工' }, el('div', {}, el('b', {}, item.name)), el('div', { class: 'muted' }, (sourceLabels[item.source] || item.source || '') + ' · ' + when(item.detectedAt))),
           el('td', { 'data-l': '进度' }, el('span', { class: 'pill ' + tone }, label)),
-          el('td', { 'data-l': '客户交接' }, el('div', {}, moved + ' / ' + total + ' 位'), el('div', { class: 'bar' }, el('i', { style: 'width:' + (total ? Math.round(moved / total * 100) : 100) + '%' }))),
+          el('td', { 'data-l': '客户交接' }, total > 0
+            ? [el('div', { class: 'num', style: 'text-align:left' }, moved + ' / ' + total + ' 位'),
+              el('div', { class: 'bar' }, el('i', { style: 'width:' + Math.min(100, Math.round(moved / total * 100)) + '%' }))]
+            : el('span', { class: 'muted' }, '无需交接（0 位）')),
           el('td', { 'data-l': '企微客户' }, el('div', {}, wecom.state === 'done' ? '已转 ' + (wecom.done || 0) + ' 位' : wecom.state === 'failed' ? '失败 ' + (wecom.failed || 0) + ' 位' : wecom.waitingReason || '等待处理'),
             wecom.failed ? el('div', { class: 'muted' }, '失败 ' + wecom.failed + ' 位，可重试') : null),
           el('td', { 'data-l': '接手人' }, editable ? el('div', { class: 'ops' }, picker, el('button', { class: 'btn', onclick: async () => {
@@ -201,7 +266,8 @@
                   act('/office-api/admin/offboarding/wecom-confirm', { employeeId: item.employeeId }, '已提交企微离职继承，结果会自动更新。');
               } }, '确认转移企微客户') : null,
             ['wecom-failed', 'detected', 'disabled'].includes(item.state)
-              ? el('button', { class: 'btn', onclick: () => act('/office-api/admin/offboarding/retry', { employeeId: item.employeeId }, '已重新执行。') }, '重试') : null)));
+              ? el('button', { class: 'btn', disabled: !editable && item.state !== 'wecom-failed', title: !editable && item.state !== 'wecom-failed' ? '已超过 7 天锁定期' : undefined,
+                onclick: () => act('/office-api/admin/offboarding/retry', { employeeId: item.employeeId }, '已重新执行。') }, '重试') : null)));
       });
       return [head, schedule, el('div', { class: 'panel scroll' }, el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, ['员工', '进度', '客户交接', '企微客户', '接手人', '操作'].map(text => el('th', {}, text)))),
