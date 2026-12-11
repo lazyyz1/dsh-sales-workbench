@@ -53,5 +53,7 @@ test('upgrades an old SQLite schema, validates kinds and preserves revisions and
   assert.ok(prompt.messages.some(row => row.text === '[客户发送了一条非文本消息]'));
   assert.ok(prompt.messages.some(row => row.kind === 'link' && row.text.includes('[号码已隐藏]')));
   assert.match(readFileSync(new URL('../sales-inbox/workspace.js', import.meta.url), 'utf8'), /msg\.kind === 'placeholder'.+message-placeholder/);
-  assert.match(readFileSync(new URL('../sales-inbox/workspace.css', import.meta.url), 'utf8'), /message-placeholder[^}]+var\(--muted\)/);
+  const v2Records = readFileSync(new URL('../sales-inbox/client-src/v2-records.js', import.meta.url), 'utf8');
+  assert.match(v2Records, /image:\s*'\[图片\]'/);
+  assert.match(v2Records, /evidenceText\s*=.*evidenceTypes\[message\?\.msgType\]\s*\|\|\s*'\[消息\]'/);
 });

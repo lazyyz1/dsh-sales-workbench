@@ -417,8 +417,9 @@
           : sopFilter === 'upload' ? rawItems.filter(c => c.screenshotUpload?.suggested)
             : rawItems;
 
-      const activeId = selectedId && items.some(c => c.id === selectedId) ? selectedId
-        : (externalSelectedId && items.some(c => c.id === externalSelectedId) ? externalSelectedId : (items[0]?.id || externalSelectedId || ''));
+      const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
+        ? selectedId
+        : (externalSelectedId || items[0]?.id || '');
       const activeCard = items.find(c => c.id === activeId) || null;
 
       // 键盘 ↑/↓ 快速切客户，N 键快速聚焦 30 秒速记输入框
@@ -813,6 +814,7 @@
       const card = detail.customer;
       const bucket = card.actionBucket || {};
       const editable = Boolean(canEdit && !detail.readOnly && !card.readOnly && card.canEdit !== false);
+      const canUseCoach = Boolean(editable && card.ownerId);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
       const edit = (type, label) => editable && quietButton(label, { disabled: busy || (type === 'plan' && Boolean(blocked)),
@@ -906,10 +908,10 @@
 
       const events = Array.isArray(card.events) ? card.events : [];
       const railTab = activeTab === 'timeline' || activeTab === 'handoff' ? 'handoff'
-        : editable && activeTab === 'coach' ? 'coach' : 'portrait';
+        : canUseCoach && activeTab === 'coach' ? 'coach' : 'portrait';
       const railTabs = [
         ['portrait', '画像与标签'],
-        editable && ['coach', 'AI 军师'],
+        canUseCoach && ['coach', 'AI 军师'],
         ['handoff', '成交与交接'],
       ].filter(Boolean);
       const todayStr = crmToday();
@@ -1062,7 +1064,7 @@
             pipelineReceipt && h('div', { className: 'sales-pipeline-receipt', role: 'status' },
               h('span', null, '✓ ' + pipelineReceipt),
               h('div', { className: 'sales-actions', style: { gap: '6px' } },
-                !card.contactRestricted && h('button', {
+                canUseCoach && !card.contactRestricted && h('button', {
                   type: 'button', className: 'sales-button sales-ai-accept',
                   onClick: () => triggerCoachFromContext('请结合刚入档的最新对话，给出下一步跟进策略和回复草稿'),
                 }, glyph('sparkle', 12), '让 AI 军师出回复 →'),
@@ -1159,7 +1161,7 @@
             railTab === 'portrait' && h(Fragment, null,
               h(CrmPortraitGrid, {
                 id, editable, onSaved: () => void load(),
-                onAskGap: !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
+                onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
               }),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
                 h('div', { className: 'sales-toolbar' },
@@ -1181,7 +1183,7 @@
                       onClick: () => addInlineCustomTag(t),
                     }, '+ ' + t)))))),
 
-            railTab === 'coach' && editable && (card.contactRestricted
+            railTab === 'coach' && canUseCoach && (card.contactRestricted
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))

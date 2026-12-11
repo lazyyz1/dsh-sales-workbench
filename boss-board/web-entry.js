@@ -1,17 +1,19 @@
 // Standalone Team Web (/boss-board on 3443 / cloud HTTPS) renderer:
 // Fetches /api/boss-board/v1/board and /api/boss-board/v1/departments using the existing
 // HttpOnly sales_workbench session cookie, with zero dependency on Harness __ModuleLoader__.
-const root = document.querySelector('#bb-app');
+const root = typeof document !== 'undefined' ? document.querySelector('#bb-app') : null;
 (() => {
+  const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!docEl?.dataset) return;
   let saved = 'light';
   try { saved = localStorage.getItem('dsh_boss_web_theme_v2') || 'light'; } catch {}
-  document.documentElement.dataset.theme = saved === 'dark' ? 'dark' : 'light';
+  docEl.dataset.theme = saved === 'dark' ? 'dark' : 'light';
   const btn = document.querySelector('#bb-theme-btn');
-  const sync = () => { if (btn) btn.textContent = document.documentElement.dataset.theme === 'light' ? '深色模式' : '浅色模式'; };
+  const sync = () => { if (btn) btn.textContent = docEl.dataset.theme === 'light' ? '深色模式' : '浅色模式'; };
   sync();
   btn?.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-    document.documentElement.dataset.theme = next;
+    const next = docEl.dataset.theme === 'light' ? 'dark' : 'light';
+    docEl.dataset.theme = next;
     try { localStorage.setItem('dsh_boss_web_theme_v2', next); } catch {}
     sync();
   });
@@ -96,6 +98,40 @@ function renderAlertText(row, memberMap) {
   if (row.category === 'daily') return prefix + '日报：' + (row.label || '');
   if (row.category === 'quality') return prefix + (qualityLabel[row.riskCategory] || row.label || '行为质检待核对');
   return prefix + (row.label || '');
+}
+
+const attendanceLabel = { present: '出勤', late: '迟到', absent: '缺勤', leave: '请假', 'off-duty': '休息', unknown: '未知' };
+
+function renderMembersTable(members, department = '') {
+  if (!members?.length) return '';
+  const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
+  const hasPulse = members.some(m => m.attributes?.['wp.active_seconds'] != null || m.attributes?.['wp.headline']);
+  const useUploadCol = department === 'sales' || members.some(m => m.screenshotUpload != null);
+  const pulseLink = m => {
+    const ref = m.attributes?.['wp.report_ref'];
+    if (typeof ref !== 'string' || !/^[\w-]{1,128}$/.test(ref)) return '';
+    const href = '/work-pulse?report=' + encodeURIComponent(ref) + '&personId=' + encodeURIComponent(m.personId);
+    return ' <a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" style="color:var(--blue);text-decoration:none">详报 ↗</a>';
+  };
+  return `<section class="bb-pane" style="overflow-x:auto">
+    <div class="bb-card-head"><h2>团队工作态</h2><span class="bb-pill num">${members.length} 人</span></div>
+    <table class="bb-table"><thead><tr>
+      <th>成员</th>
+      ${hasAttendance ? '<th>今日考勤</th>' : ''}
+      <th>${useUploadCol ? '截图上传情况' : '采集在线'}</th>
+      <th>业务动态</th>
+      ${hasPulse ? '<th>专注时长</th><th>工作摘要</th>' : ''}
+      <th>日报</th>
+    </tr></thead><tbody>${members.map(m => `<tr>
+      <td style="font-weight:500">${esc(m.name)}</td>
+      ${hasAttendance ? `<td>${esc(attendanceLabel[m.attendance] || '未知')}</td>` : ''}
+      <td class="num">${useUploadCol ? (m.screenshotUpload ? `建议上传 ${esc(m.screenshotUpload.suggested ?? 0)} · 本周已传 ${esc(m.screenshotUpload.weekDone ?? 0)}` : '—') : (m.deviceOnline === true ? '在线' : m.deviceOnline === false ? '离线' : '未装助手')}</td>
+      <td class="num">${m.businessActivity ? `跟进 ${esc(m.businessActivity.followed ?? 0)} · 电话 ${esc(m.businessActivity.phoneCalls ?? 0)} · 新客 ${esc(m.businessActivity.newCustomers ?? 0)}` : '—'}</td>
+      ${hasPulse ? `<td class="num">${Number.isFinite(m.attributes?.['wp.active_seconds']) ? (m.attributes['wp.active_seconds'] / 3600).toFixed(1) + 'h' : '—'}</td>
+      <td style="max-width:32ch;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" title="${esc(m.attributes?.['wp.headline'])}">${esc(m.attributes?.['wp.headline'] || '—')}</td>` : ''}
+      <td>${esc(m.daily || '—')}${pulseLink(m)}</td>
+    </tr>`).join('')}</tbody></table>
+  </section>`;
 }
 
 function renderAlertsSection(alerts, memberMap, title) {
@@ -248,7 +284,8 @@ function render() {
             </div>
           </section>`;
         }).join('')}
-      </div>`;
+      </div>
+      ${renderMembersTable(board.members)}`;
   } else if (!active || active.status === 'unconfigured' || active.status === 'disabled') {
     const info = state.health.find(item => item.id === active?.department);
     bodyHtml = `<section class="bb-card" style="border-style:dashed">

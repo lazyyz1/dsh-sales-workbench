@@ -181,7 +181,7 @@ test('v5 三栏聊天中心整合顶部胶囊状态、中栏聊天录音与速�
     stateValues: [{
       version: 3, evidenceCoverage: 'covered', portraitSummary: '广州 · 少儿英语 · 120人单店',
       customer: {
-        id: 'WECOM-0123456789abcdef01234567', name: '李老师', stage: 'contacting',
+        id: 'WECOM-0123456789abcdef01234567', name: '李老师', ownerId: 'sales', stage: 'contacting',
         grade: { grade: 'A' }, nextStep: '发课表', nextFollowAt: '2026-11-24',
         actionBucket: { bucket: 'P1_DUE', reason: 'follow_due' },
         events: [{ id: 'ev1', type: 'follow', actor: '周佳玥', at: '2026-11-23T02:00:00Z', text: '电话跟进' }],

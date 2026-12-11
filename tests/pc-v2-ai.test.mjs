@@ -31,15 +31,13 @@ const lead = { id: 'WECOM-0123456789abcdef01234567', name: '李老师', owner: {
   queueStatus: 'following', capabilities: { edit: true }, events: [] };
 const detailProps = { lead, role: 'sales', agents: [], dailyAgents: [], gradingReady: false };
 
-test('客户详情给自己能跟进的客户提供 AI 军师入口，只读客户不显示', () => {
-  const detail = {
-    version: 2,
-    customer: {
-      id: lead.id, name: lead.name, ownerId: 'sales', stage: 'contacting',
-      grade: { grade: 'A' }, actionBucket: { bucket: 'P1_DUE', reason: 'follow_due' }, events: [],
-    },
+test('客户详情给本人或代管的可编辑有负责人客户提供 AI 军师入口，无负责人或只读客户不显示', () => {
+  const baseCustomer = {
+    id: lead.id, name: lead.name, ownerId: 'sales', stage: 'contacting',
+    grade: { grade: 'A' }, actionBucket: { bucket: 'P1_DUE', reason: 'follow_due' }, events: [],
   };
-  const loadWithDetail = () => {
+  const renderPanel = (customerPatch, detailPatch = {}, props = {}) => {
+    const detail = { version: 2, ...detailPatch, customer: { ...baseCustomer, ...customerPatch } };
     let factory;
     const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
       '    if (teamMode) return { SalesPanel, CrmStatusPanel };');
@@ -58,12 +56,13 @@ test('客户详情给自己能跟进的客户提供 AI 军师入口，只读客�
       useRef: () => ({ current: null }),
       createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
     };
-    return factory(() => react, { team: true }).CrmStatusPanel;
+    const { CrmStatusPanel } = factory(() => react, { team: true });
+    return text(component(CrmStatusPanel, { id: lead.id, canEdit: true, ...props }));
   };
-  const overview = text(component(loadWithDetail(), { id: lead.id, canEdit: true }));
-  assert.match(overview, /AI 军师/);
-  const readOnly = text(component(loadWithDetail(), { id: lead.id, canEdit: false }));
-  assert.doesNotMatch(readOnly, /AI 军师/);
+  assert.match(renderPanel({ ownerId: 'sales' }), /AI 军师/, '本人负责可编辑应显示 AI 军师');
+  assert.match(renderPanel({ ownerId: 'colleague', canEdit: true }, { readOnly: false }), /AI 军师/, '代管有负责人客户应显示 AI 军师');
+  assert.doesNotMatch(renderPanel({ ownerId: null }), /AI 军师/, '无负责人客户不应显示 AI 军师');
+  assert.doesNotMatch(renderPanel({ ownerId: 'sales' }, { readOnly: true }, { canEdit: false }), /AI 军师/, '只读客户不应显示 AI 军师');
 });
 
 test('AI 军师说明只供参考，企微客户可以上传截图，其他客户只能粘贴聊天', () => {

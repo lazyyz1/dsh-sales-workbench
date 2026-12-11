@@ -325,51 +325,138 @@ test('background grading yields after ten customers while explicit scans remain 
   assert.equal(inspected, 50);
 });
 
-test('team detail hydrates the selected compact row and refreshes its open card after a save', async () => {
-  const id = 'test/a&b';
-  const compact = { id, _compact: true, owner: { id: 'rep' }, queueStatus: 'following', events: [] };
-  const full = { id, owner: compact.owner, events: [{ id: 'old' }] };
-  let data = { person: { id: 'rep', role: 'sales' }, wecomBindingStatus: 'verified', leads: [compact], chatWorkspaceReady: false };
-  let factory, detail, effects;
-  const calls = [];
-  const window = { location: new URL('https://work.test/?customer=' + encodeURIComponent(id)),
-    [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; } };
-  const fetch = path => {
-    const deferred = Promise.withResolvers();
-    calls.push({ path, reply: value => deferred.resolve(Response.json(value)) });
-    return deferred.promise;
+test('team detail hydrates the deep-linked V2 customer on demand without loading legacy full list and refreshes after save', async () => {
+  const id = 'WECOM-0123456789abcdef01234567';
+  const otherId = 'WECOM-aaaaaaaaaaaaaaaaaaaaaaaa';
+  const otherCard = { id: otherId, name: '首页其他客户', ownerId: 'rep', stage: 'contacting', grade: { grade: 'B' }, actionBucket: { bucket: 'P0_URGENT', reason: 'awaiting_reply' } };
+  const initialDetail = {
+    version: 1,
+    customer: { id, name: '深链目标客户', ownerId: 'rep', stage: 'proposal', grade: { grade: 'A' }, actionBucket: { bucket: 'P1_DUE', reason: 'follow_due' }, events: [{ id: 'old', text: '旧跟进' }] },
   };
-  const react = { useRef: current => ({ current }), useEffect: (fn, deps) => effects.push({ fn, deps }),
+  const savedDetail = {
+    version: 2,
+    customer: { ...initialDetail.customer, stage: 'won', terminalType: 'won', events: [{ id: 'refreshed', text: '已确认成交' }] },
+  };
+  const calls = [];
+  let boardProps = null;
+  let statusProps = null;
+  let editorProps = null;
+  let factory;
+  const data = { bootstrap: true, person: { id: 'rep', name: '销售', role: 'sales' }, wecomBindingStatus: 'verified', leads: [], salesAccess: true };
+  const window = {
+    location: new URL('https://work.test/?customer=' + encodeURIComponent(id)),
+    history: { replaceState() {} },
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    setTimeout, clearTimeout,
+    [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; },
+  };
+  const fetch = async (path, init = {}) => {
+    calls.push({ path: String(path), method: init.method || 'GET' });
+    if (path === '/sales/team-api/pc-mobile-session') {
+      return Response.json({ token: 'dsh_m_' + '1'.repeat(43), expiresAt: Date.now() + 3600000 });
+    }
+    if (String(path).startsWith('/sales/m-api/customers?')) {
+      return Response.json({ items: [otherCard], counts: { P0_URGENT: 1, ALL: 2 }, asOf: '2026-12-11T00:00:00Z', nextCursor: null });
+    }
+    if (path === '/sales/m-api/wecom-accounts') return Response.json({ accounts: [] });
+    if (path === '/sales/m-api/customers/' + id) {
+      const detailCalls = calls.filter(c => c.path === '/sales/m-api/customers/' + id && c.method === 'GET').length;
+      return Response.json(detailCalls > 1 ? savedDetail : initialDetail);
+    }
+    if (path === '/sales/m-api/customers/' + id + '/deals') {
+      return Response.json({ deal: { id: 'deal-1' }, version: 2, customer: { stage: 'won', terminalType: 'won', events: [{ id: 'saved', text: '回执已写回' }] } });
+    }
+    return Response.json({ ok: true });
+  };
+  runInNewContext(
+    buildClient().replace('    if (teamMode) return { SalesPanel };', '    if (teamMode) return { SalesWorkbench, CrmTodoBoard, CrmStatusPanel };'),
+    { window, URL, URLSearchParams, AbortController, AbortSignal, Headers, fetch, setTimeout, clearTimeout },
+  );
+
+  // 1) SalesWorkbench bootstrap mounts CrmTodoBoard with externalSelectedId and never fetches legacy ?view=list
+  const wbEffects = [];
+  const wbReact = {
+    Fragment: 'fragment',
+    useRef: current => ({ current }),
+    useEffect: fn => wbEffects.push(fn),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    createElement(tag, props, ...children) {
+      if (tag?.name === 'CrmTodoBoard') boardProps = props;
+      return { tag, props, children: children.flat() };
+    },
+  };
+  const { SalesWorkbench } = factory(() => wbReact, { team: true });
+  SalesWorkbench({ initialData: data });
+  for (const fn of wbEffects) { try { fn(); } catch {} }
+  assert.equal(boardProps?.externalSelectedId, id);
+  assert.equal(calls.some(c => c.path.includes('/sales/team-api/customers')), false);
+
+  // 2) CrmTodoBoard keeps deep-linked externalSelectedId even when page 1 only contains otherCard
+  const boardState = [];
+  let bIdx = 0;
+  const boardEffects = [];
+  const boardReact = {
+    Fragment: 'fragment',
+    useRef: current => ({ current }),
+    useEffect: fn => boardEffects.push(fn),
     useState(initial) {
-      const value = typeof initial === 'function' ? initial() : initial;
-      return [value, value === data ? update => { data = update(data); } : () => {}];
+      const i = bIdx++;
+      if (!(i in boardState)) boardState[i] = typeof initial === 'function' ? initial() : initial;
+      return [boardState[i], next => { boardState[i] = typeof next === 'function' ? next(boardState[i]) : next; }];
     },
     createElement(tag, props, ...children) {
-      if (tag?.name === 'CustomerDetail') detail = props;
-      return { tag, props, children };
-    } };
-  runInNewContext(buildClient().replace('if (teamMode) return { SalesPanel };', 'if (teamMode) return { SalesWorkbench };'),
-    { window, URL, URLSearchParams, AbortController, AbortSignal, fetch });
-  const { SalesWorkbench } = factory(() => react, { team: true });
-  const render = () => { effects = []; detail = null; SalesWorkbench({ initialData: data }); };
-  const settle = () => new Promise(resolve => setImmediate(resolve));
-  render();
-  assert.equal(detail, null);
-  const abort = effects.find(effect => effect.deps?.[0] === compact).fn();
-  const endpoint = '/sales/team-api/customers?id=' + encodeURIComponent(id);
-  assert.equal(calls[0].path, endpoint);
-  calls[0].reply({ lead: full });
-  await settle();
-  abort();
-  render();
-  assert.equal(detail.lead.events[0].id, 'old');
-  const saving = detail.onDealSaved({ lead: { ...full, events: [{ id: 'saved' }] } });
-  assert.equal(calls[1].path, '/sales/team-api/customers?view=list');
-  calls[1].reply({ leads: [compact], person: data.person });
-  await settle();
-  assert.equal(calls[2].path, endpoint);
-  assert.equal(data.leads[0].events[0].id, 'saved');
-  calls[2].reply({ lead: { ...full, events: [{ id: 'refreshed' }] } });
-  await saving;
-  assert.equal(data.leads[0].events[0].id, 'refreshed');
+      if (tag?.name === 'CrmStatusPanel') statusProps = props;
+      return { tag, props, children: children.flat() };
+    },
+  };
+  const { CrmTodoBoard } = factory(() => boardReact, { team: true });
+  const drawBoard = () => { bIdx = 0; statusProps = null; CrmTodoBoard({ externalSelectedId: id, revision: 0, wecomAccount: '' }); };
+  drawBoard();
+  for (const fn of boardEffects) fn();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  drawBoard();
+  assert.equal(statusProps?.id, id, 'deep-linked customer outside page 1 must stay selected');
+  assert.equal(calls.some(c => c.path === '/sales/m-api/customers/' + otherId), false);
+
+  // 3) CrmStatusPanel hydrates only selected customer id and reloads updated version/events after deal save
+  const statusState = [];
+  const statusRefs = [];
+  let sIdx = 0, rIdx = 0;
+  const statusEffects = [];
+  let listChanged = 0;
+  const statusReact = {
+    Fragment: 'fragment',
+    useRef(current) {
+      const i = rIdx++;
+      if (!(i in statusRefs)) statusRefs[i] = { current };
+      return statusRefs[i];
+    },
+    useEffect: fn => statusEffects.push(fn),
+    useState(initial) {
+      const i = sIdx++;
+      if (!(i in statusState)) statusState[i] = typeof initial === 'function' ? initial() : initial;
+      return [statusState[i], next => { statusState[i] = typeof next === 'function' ? next(statusState[i]) : next; }];
+    },
+    createElement(tag, props, ...children) {
+      if (tag?.name === 'CrmEditor') editorProps = props;
+      return { tag, props, children: children.flat() };
+    },
+  };
+  const { CrmStatusPanel } = factory(() => statusReact, { team: true });
+  const drawStatus = () => { sIdx = 0; rIdx = 0; editorProps = null; return CrmStatusPanel({ id, canEdit: true, onChanged: () => { listChanged += 1; } }); };
+  drawStatus();
+  for (const fn of statusEffects) fn();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(statusState[0]?.customer?.events?.[0]?.id, 'old');
+  statusState[3] = { type: 'deal' }; // open deal editor
+  drawStatus();
+  assert.ok(editorProps, 'deal editor should mount');
+  await editorProps.onSave('deal', { body: { amount: 12000, paidAmount: 6000, dealDate: '2026-12-11', product: '增长营' } });
+  assert.equal(calls.some(c => c.path === '/sales/m-api/customers/' + id + '/deals' && c.method === 'POST'), true);
+  assert.equal(calls.filter(c => c.path === '/sales/m-api/customers/' + id && c.method === 'GET').length, 2);
+  assert.equal(listChanged, 1);
+  assert.equal(statusState[0]?.version, 2);
+  assert.equal(statusState[0]?.customer?.events?.[0]?.id, 'refreshed');
 });
