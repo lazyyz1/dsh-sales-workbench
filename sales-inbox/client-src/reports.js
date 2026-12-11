@@ -154,7 +154,9 @@
       const edit = (id, key, value) => setEdits(current => ({ ...current, [id]: { ...current[id], [key]: value } }));
       const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
       return h('section', { className: 'sales-deals', 'aria-label': '成交' },
-        h('div', { className: 'sales-actions' }, quietButton('刷新成交', { disabled: Boolean(busy), onClick: refresh })),
+        h('div', { className: 'sales-section-title' },
+          h('h3', null, '成交确认与近 30 天记录'),
+          quietButton('刷新成交', { disabled: Boolean(busy), onClick: refresh })),
         !scoped && !error && caption('正在读取成交…'),
         scoped && !pending.length && !recent.length && caption('近期暂无成交'),
         pending.length > 0 && h(Fragment, null,
@@ -240,8 +242,8 @@
         confirmed.length > 0 && h('div', { className: 'sales-deal-recent' },
           h('h3', null, '已确认成交'),
           h('ul', null, ...confirmed.map(row => h('li', { key: row.id },
-            h('span', null, row.date + ' · ¥' + row.amount + (row.product ? ' · ' + row.product : ''),
-              row.paid > 0 && h('small', null, '已收 ¥' + row.paid)),
+            h('span', null, row.date + ' · ¥' + Number(row.amount || 0).toLocaleString('zh-CN') + (row.product ? ' · ' + row.product : ''),
+              row.paid > 0 && h('small', null, '已收 ¥' + Number(row.paid).toLocaleString('zh-CN'))),
             row.canRevoke && quietButton('撤销', { disabled: busy, onClick: async () => {
               const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
               if (reason?.trim()) void save({ action: 'deal-revoke', dealId: row.id, reason });
@@ -423,8 +425,8 @@
           setDate(businessTimeInput(timezone).slice(0, 10));
           setRevision(value => value + 1);
         } }));
-      const activityById = new Map(report.activity.map(row => [row.id, row]));
-      const cells = row => report.metrics.map(({ id }) => h('td', { key: id },
+      const activityById = new Map((report.activity || []).map(row => [row.id, row]));
+      const cells = row => (report.metrics || []).map(({ id }) => h('td', { key: id },
         /amount/i.test(id) ? '¥' + Number(row[id] || 0).toLocaleString('zh-CN') : row[id]));
       const totals = report.totals || {};
       const totalSaleAmt = totals.saleAmount ?? totals.salesAmount ?? 0;

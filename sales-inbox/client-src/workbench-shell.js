@@ -124,14 +124,14 @@
                 ? (item.location.pathTitles?.join(' / ') || item.location.title) + (item.location.source === 'self' ? ' · 自己选的' : ' · 管理员配的')
                 : '还没选目录')))))),
           h('details', { className: 'sales-set-tech' }, h('summary', null, '技术信息（一般不用改）'),
-            caption(status.runtime.ready ? '整理服务正常' + (status.runtime.model ? ' · ' + status.runtime.model : '') : status.runtime.reason),
+            status.runtime && caption(status.runtime.ready ? '整理服务正常' + (status.runtime.model ? ' · ' + status.runtime.model : '') : (status.runtime.reason || '整理服务未就绪')),
             caption(!status.targetReady ? '还没选存放位置' : !status.writePermitted ? '飞书现在只能读不能写' : status.transportReady ? '飞书应用正常' : '飞书应用还没配好'),
             h('label', null, '知识库空间 ID', h('input', { name: 'space', value: spaceId, disabled: busy, onChange: event => setSpaceId(event.target.value) })),
             h('label', null, '知识库显示名', h('input', { name: 'spaceName', value: spaceName, disabled: busy, onChange: event => setSpaceName(event.target.value) })),
             h('label', null, '总目录节点（Token 或飞书链接，留空表示整个知识库）', h('input', { name: 'rootNode', value: rootNode, disabled: busy, onChange: event => setRootNode(event.target.value) })),
             h('label', null, '整理用的 AI 模型（留空用默认）', h('input', { name: 'model', defaultValue: config.model || '', disabled: busy })),
             h('label', null, '客户表里放档案链接的列名', h('input', { name: 'linkField', value: linkField, disabled: busy, onChange: event => setLinkField(event.target.value) })),
-            status.original.configured && quietButton('在客户表里建这一列', { disabled: busy || !status.transportReady || !status.writePermitted,
+            status.original?.configured && quietButton('在客户表里建这一列', { disabled: busy || !status.transportReady || !status.writePermitted,
               onClick: () => void run({ action: 'ensure-link-field', fieldName: linkField || '跟进纪要' }, false) }),
             h('label', null, '客户表里放跟进摘要的列名（选填）', h('input', { name: 'progressField', defaultValue: config.progressField || '', disabled: busy })),
             h('label', null, '手动指定销售目录（JSON，旧配置兼容用）', h('textarea', { name: 'parents', defaultValue: JSON.stringify(config.parents || {}, null, 2), rows: 3, disabled: busy }))),
@@ -563,6 +563,7 @@
             ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
               : selected === 'connect' && connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
               : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
+              : setup ? caption(selected === 'notify' ? '尚未配置通知设置项。' : '当前没有需要配置的外部连接项。', { role: 'status' })
               : caption('正在读取连接状态…', { role: 'status' }))
             : renderSection?.(selected)));
     }

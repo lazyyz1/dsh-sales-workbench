@@ -33,7 +33,7 @@
       };
     }
 
-    function CrmAudioUploader({ id, onUploaded }) {
+    function CrmAudioUploader({ id, onUploaded, compact = false }) {
       const picker = useRef(null);
       const [busy, setBusy] = useState(false);
       const [notice, setNotice] = useState(null);
@@ -58,6 +58,15 @@
           setBusy(false);
         }
       }
+      if (compact) {
+        return h(Fragment, null,
+          h('input', {
+            ref: picker, type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true,
+            onChange: event => { const f = event.target.files?.[0]; event.target.value = ''; void handleFile(f); },
+          }),
+          button(busy ? '上传中…' : '上传通话录音 (≤50MB)', { disabled: busy, onClick: () => picker.current?.click() }),
+          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
+      }
       return h('section', { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
         h('input', {
           ref: picker, type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true,
@@ -69,7 +78,7 @@
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
     }
 
-    function CrmEvidence({ id, defaultOpen = false }) {
+    function CrmEvidence({ id, defaultOpen = false, bare = false }) {
       const [state, setState] = useState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false });
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
@@ -143,11 +152,9 @@
         if (defaultOpen && !state.loaded) void load();
       }, [id, defaultOpen]);
       const recordings = state.recordings || [];
-      return h('details', { className: 'sales-disclosure', open: defaultOpen || undefined, onToggle: event => {
-        if (event.currentTarget.open && !state.loaded) void load();
-      } }, h('summary', null, '聊天记录（会话存档、截图、电话转写）'),
-        state.coverage && caption(evidenceCoverageNote[state.coverage] || '', { className: state.coverage === 'partial' ? 'sales-warning' : 'sales-muted' }),
-        recordings.length > 0 && h('div', { className: 'sales-v2-recordings' },
+      const content = [
+        state.coverage && caption(evidenceCoverageNote[state.coverage] || '', { key: 'cov', className: state.coverage === 'partial' ? 'sales-warning' : 'sales-muted' }),
+        recordings.length > 0 && h('div', { key: 'recs', className: 'sales-v2-recordings' },
           h('strong', null, '通话录音（' + recordings.length + ' 条）'),
           ...recordings.map(rec => {
             const audio = audioUrls[rec.recordingId];
@@ -160,15 +167,15 @@
                   ? caption(audio.error, { className: 'sales-feedback', 'data-error': true })
                   : quietButton(audio?.loading ? '加载中…' : '播放录音', { disabled: Boolean(audio?.loading), onClick: () => void playRecording(rec) }));
           })),
-        preview && h('div', { className: 'sales-soft-card sales-v2-lightbox', role: 'dialog', 'aria-label': '聊天截图原图' },
+        preview && h('div', { key: 'prev', className: 'sales-soft-card sales-v2-lightbox', role: 'dialog', 'aria-label': '聊天截图原图' },
           h('div', { className: 'sales-actions', style: { justifyContent: 'space-between' } },
             h('strong', null, '截图原图'),
             quietButton('关闭原图', { onClick: closePreview })),
           preview.loading && caption('正在加载加密原图…'),
           preview.error && caption(preview.error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           preview.url && h('img', { src: preview.url, alt: '聊天截图原图', style: { maxWidth: '100%', maxHeight: '420px', borderRadius: '10px', objectFit: 'contain' } })),
-        state.loaded && state.nextCursor && quietButton(loading ? '正在加载…' : '更早的记录', { disabled: loading, onClick: () => void load() }),
-        state.messages.length ? h('ol', { className: 'sales-v2-evidence' }, ...state.messages.map(message =>
+        state.loaded && state.nextCursor && quietButton(loading ? '正在加载…' : '更早的记录', { key: 'more', disabled: loading, onClick: () => void load() }),
+        state.messages.length ? h('ol', { key: 'msgs', className: 'sales-v2-evidence' }, ...state.messages.map(message =>
           h('li', { key: message.id, 'data-side': message.direction === 'incoming' ? 'customer' : message.direction === 'outgoing' ? 'sales' : 'unknown' },
             h('p', null, evidenceText(message)),
             h('small', null, crmStamp(message.occurredAt) + ' · ' + (evidenceSources[message.source] || '其他来源'),
@@ -176,9 +183,17 @@
                 type: 'button', className: 'sales-quiet', style: { marginLeft: '8px', fontSize: '11.5px', height: '22px', padding: '0 7px' },
                 onClick: () => void openImage(message.imageUrl),
               }, '查看原图')))))
-          : !state.loaded && !error && caption('正在读取聊天记录…'),
-        error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-          quietButton('重试', { onClick: () => void load() })));
+          : state.loaded && !error ? caption('暂无聊天记录。', { key: 'empty' })
+          : !state.loaded && !error && caption('正在读取聊天记录…', { key: 'loading' }),
+        error && h('div', { key: 'err', className: 'sales-actions' }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+          quietButton('重试', { onClick: () => void load() })),
+      ];
+      if (bare) {
+        return h('section', { className: 'sales-evidence-stream', 'aria-label': '聊天记录（会话存档、截图、电话转写）' }, ...content);
+      }
+      return h('details', { className: 'sales-disclosure', open: defaultOpen || undefined, onToggle: event => {
+        if (event.currentTarget.open && !state.loaded) void load();
+      } }, h('summary', null, '聊天记录（会话存档、截图、电话转写）'), ...content);
     }
 
     // 成交交接：历史版本 + 新建草稿（承诺逐条，红线命中按条标注；阻断项保存后单独提醒）。
@@ -220,7 +235,7 @@
         h('strong', null, '备注'), h('p', { className: 'sales-v2-text' }, body.notes || '无备注'));
     }
 
-    function CrmHandoff({ id, version, won, personId, onVersion }) {
+    function CrmHandoff({ id, version, won, personId, onVersion, bare = false }) {
       const [packets, setPackets] = useState(null);
       const [promises, setPromises] = useState(['']);
       const [notes, setNotes] = useState('');
@@ -289,17 +304,17 @@
         }
       }
       const ordered = [...(packets || [])].sort((a, b) => b.version - a.version);
-      return h('details', { className: 'sales-disclosure', open: won || undefined }, h('summary', null, '成交交接'),
-        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
-        blocked && h('section', { className: 'sales-soft-card sales-v2-blocked', role: 'alert' },
+      const inner = [
+        notice && caption(notice.text, { key: 'nt', role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+        blocked && h('section', { key: 'blk', className: 'sales-soft-card sales-v2-blocked', role: 'alert' },
           h('strong', null, '版本 ' + blocked.version + ' 已保存，以下承诺命中阻断规则'),
           h('ul', null, ...blocked.lines.map(line => h('li', { key: line.number }, '第 ' + line.number + ' 条 · ' + line.text + '（' +
             line.hits.filter(hit => hit.level === 'block').map(hit => redlineRule(hit.rule)).join('、') + '）'))),
           quietButton('知道了', { onClick: () => setBlocked(null) })),
-        packets === null ? caption('正在读取交接版本…') : ordered.length
-          ? h('div', { className: 'sales-v2-answer' }, ...ordered.map(packet => h(HandoffPacket, { key: packet.id, packet, open: packet.id === openId, personId })))
-          : caption('暂无交接版本。'),
-        won ? h('form', { className: 'sales-soft-card sales-form', onSubmit: submit, 'aria-label': '新建交接草稿' },
+        packets === null ? caption('正在读取交接版本…', { key: 'ld' }) : ordered.length
+          ? h('div', { key: 'list', className: 'sales-v2-answer' }, ...ordered.map(packet => h(HandoffPacket, { key: packet.id, packet, open: packet.id === openId, personId })))
+          : caption('暂无交接版本。', { key: 'none' }),
+        won ? h('form', { key: 'form', className: 'sales-soft-card sales-form', onSubmit: submit, 'aria-label': '新建交接草稿' },
           h('strong', null, '新建交接草稿'),
           caption('写下对客户的承诺，保存时会按红线规则逐条核对。'),
           ...promises.map((value, index) => h('div', { key: index, className: 'sales-v2-promise-row' },
@@ -314,7 +329,14 @@
             h('small', { className: v2Length(notes) > 2000 ? 'sales-warning' : 'sales-muted' }, v2Length(notes) + '/2000 字')),
           h('div', { className: 'sales-actions' }, button(busy ? '保存中…' : pending.current ? '用原内容重试' : '保存交接草稿',
             { type: 'submit', className: 'sales-button sales-primary', disabled: busy })))
-          : caption('仅已成交客户可生成交接。'));
+          : caption('仅已成交客户可生成交接。', { key: 'notwon' }),
+      ];
+      if (bare) {
+        return h('section', { className: 'sales-soft-card', 'aria-label': '成交交接' },
+          h('strong', { style: { fontSize: '13px' } }, '成交交接'),
+          ...inner);
+      }
+      return h('details', { className: 'sales-disclosure', open: won || undefined }, h('summary', null, '成交交接'), ...inner);
     }
 
     // 红线处置：按状态查看告警，待处置的可以确认违规、标记已整改或误报忽略。需要质检复核权限。

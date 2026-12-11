@@ -154,6 +154,7 @@
       const [quickShotCustomerId, setQuickShotCustomerId] = useState('');
       const [cmdkOpen, setCmdkOpen] = useState(false);
       const [cmdkQuery, setCmdkQuery] = useState('');
+      const [cmdkIdx, setCmdkIdx] = useState(0);
       const [crmRevision, setCrmRevision] = useState(0);
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
@@ -232,12 +233,21 @@
         return () => window.removeEventListener('hashchange', onHash);
       }, [manager, boardAccess]);
 
+      useEffect(() => {
+        try {
+          if (typeof document !== 'undefined' && document.documentElement) {
+            document.documentElement.style.colorScheme = theme;
+          }
+        } catch {}
+      }, [theme]);
+
       // 全局 Ctrl+K / Cmd+K 快捷命令面板
       useEffect(() => {
         const onKeyDown = event => {
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
             event.preventDefault();
             setCmdkQuery('');
+            setCmdkIdx(0);
             setCmdkOpen(v => !v);
           }
         };
@@ -459,7 +469,7 @@
                 return h('option', { key, value: key }, (acc.displayName || acc.name || acc.userId) + (acc.customerCount != null ? ' · ' + acc.customerCount : ''));
               })),
               useV2Workbench && h('button', {
-                type: 'button', className: 'sales-cmd-btn', 'data-tone': 'primary',
+                type: 'button', className: 'sales-cmd-btn',
                 onClick: () => { setQuickShotCustomerId(selectedCustomerId || ''); setQuickShotOpen(true); },
               }, glyph('camera', 13), '快传截图'),
               useV2Workbench && h('button', {
@@ -533,21 +543,35 @@
             : caption('请先在左侧选择一位企微客户，再上传聊天截图。')),
 
         // Overlay 4: Ctrl+K Quick Command Palette
-        cmdkOpen && h(Modal, { title: '快捷命令', variant: 'cmdk', onClose: () => setCmdkOpen(false) },
-          h('label', { className: 'sales-search-field' },
-            glyph('search', 14),
-            h('input', {
-              type: 'search', autoFocus: true, value: cmdkQuery,
-              placeholder: '搜索客户姓名、或执行快捷命令…',
-              onChange: event => setCmdkQuery(event.target.value),
-            })),
-          h('ul', { className: 'sales-cmdk-list' },
-            ...cmdkCustomers.map(c => h('li', { key: 'c:' + c.id }, h('button', {
-              type: 'button', className: 'sales-cmdk-item',
-              onClick: () => { setSelectedCustomerId(c.id); go('workbench'); setCmdkOpen(false); },
-            }, h('span', null, c.name), h('span', { className: 'sales-pill', 'data-tone': 'blue' }, '打开客户')))),
-            ...cmdkFiltered.map(act => h('li', { key: act.key }, h('button', {
-              type: 'button', className: 'sales-cmdk-item',
-              onClick: () => { setCmdkOpen(false); act.run(); },
-            }, h('span', null, act.label), h('span', { className: 'sales-pill' }, act.tag)))))));
+        cmdkOpen && (() => {
+          const allItems = [
+            ...cmdkCustomers.map(c => ({ key: 'c:' + c.id, label: c.name, tag: '打开客户', tone: 'blue', run: () => { setSelectedCustomerId(c.id); go('workbench'); } })),
+            ...cmdkFiltered.map(act => ({ key: act.key, label: act.label, tag: act.tag, tone: '', run: act.run })),
+          ];
+          const safeIdx = allItems.length ? Math.min(cmdkIdx, allItems.length - 1) : 0;
+          return h(Modal, { title: '快捷命令', variant: 'cmdk', onClose: () => setCmdkOpen(false) },
+            h('label', { className: 'sales-search-field' },
+              glyph('search', 14),
+              h('input', {
+                type: 'search', autoFocus: true, value: cmdkQuery,
+                placeholder: '搜索客户姓名、或执行快捷命令…',
+                onChange: event => { setCmdkQuery(event.target.value); setCmdkIdx(0); },
+                onKeyDown: event => {
+                  if (!allItems.length) return;
+                  if (event.key === 'ArrowDown') { event.preventDefault(); setCmdkIdx(i => (i + 1) % allItems.length); }
+                  else if (event.key === 'ArrowUp') { event.preventDefault(); setCmdkIdx(i => (i - 1 + allItems.length) % allItems.length); }
+                  else if (event.key === 'Enter') { event.preventDefault(); const pick = allItems[safeIdx]; if (pick) { setCmdkOpen(false); pick.run(); } }
+                },
+              })),
+            h('ul', { className: 'sales-cmdk-list' },
+              ...allItems.map((item, idx) => h('li', { key: item.key }, h('button', {
+                type: 'button', className: 'sales-cmdk-item', 'data-active': idx === safeIdx ? 'true' : undefined,
+                onMouseEnter: () => setCmdkIdx(idx),
+                onClick: () => { setCmdkOpen(false); item.run(); },
+              }, h('span', null, item.label), h('span', { className: 'sales-pill', 'data-tone': item.tone || undefined }, item.tag))))),
+            h('div', { className: 'sales-cmdk-foot' },
+              h('span', null, h('span', { className: 'sales-kbd' }, '↑↓'), ' 选择'),
+              h('span', null, h('span', { className: 'sales-kbd' }, 'Enter'), ' 打开'),
+              h('span', null, h('span', { className: 'sales-kbd' }, 'Esc'), ' 关闭')));
+        })());
     }

@@ -24,7 +24,7 @@
       return '';
     }
 
-    function ScreenshotImport({ lead, onSaved }) {
+    function ScreenshotImport({ lead, onSaved, compact = false }) {
       const picker = useRef(null);
       const scope = useRef(null);
       const [busy, setBusy] = useState('');
@@ -84,13 +84,24 @@
       }
       const change = (key, patch) => setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
 
-      if (!draft) return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '上传聊天截图' },
-        h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
-          onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
-        h('div', { className: 'sales-actions' },
-          button(busy === 'reading' ? '正在识别…' : '上传聊天截图', { className: 'sales-button sales-primary', disabled: Boolean(busy), onClick: () => picker.current?.click() }),
-          caption('沟通多的客户才需要上传。最多 9 张，合计 10 MB；识别后先核对再保存。')),
-        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
+      if (!draft) {
+        if (compact) {
+          return h(Fragment, null,
+            h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
+              onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
+            button(busy === 'reading' ? '正在识别…' : '上传聊天截图', {
+              className: 'sales-button sales-primary', disabled: Boolean(busy), onClick: () => picker.current?.click(),
+            }),
+            notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
+        }
+        return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '上传聊天截图' },
+          h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
+            onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
+          h('div', { className: 'sales-actions' },
+            button(busy === 'reading' ? '正在识别…' : '上传聊天截图', { className: 'sales-button sales-primary', disabled: Boolean(busy), onClick: () => picker.current?.click() }),
+            caption('沟通多的客户才需要上传。最多 9 张，合计 10 MB；识别后先核对再保存。')),
+          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
+      }
 
       const unknown = rows.filter(row => !row.direction).length;
       return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },

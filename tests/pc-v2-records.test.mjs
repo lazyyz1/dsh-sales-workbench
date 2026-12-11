@@ -98,13 +98,19 @@ test('聊天记录按时间正序合并分页，同一条只保留一次，非�
   assert.ok(CrmEvidence);
 });
 
-test('客户状态卡给企微客户显示聊天记录，并附成交交接', () => {
+test('客户状态卡 5-Tab 分流：概览无重复折叠，证据页给企微客户显示聊天记录，时间轴页附成交交接', () => {
   const card = { id: 'WECOM-0123456789abcdef01234567', name: '李老师', stage: 'won', terminalType: 'won', grade: { grade: 'A' }, tags: [],
     actionBucket: { bucket: 'P3_CLOSED' }, events: [] };
-  const { CrmStatusPanel } = load(['CrmStatusPanel'], { states: [{ version: 3, customer: card }] });
-  const view = text(component(CrmStatusPanel, { id: card.id, canEdit: true }));
-  assert.match(view, /聊天记录（会话存档、截图、电话转写）/);
-  assert.match(view, /成交交接/);
-  const local = text(component(load(['CrmStatusPanel'], { states: [{ version: 3, customer: { ...card, id: 'lead-3' } }] }).CrmStatusPanel, { id: 'lead-3', canEdit: true }));
-  assert.doesNotMatch(local, /聊天记录（/);
+  const detailState = { version: 3, customer: card };
+  // Tab 1 (overview): 不再重复渲染底层折叠的聊天记录/成交交接
+  const overview = text(component(load(['CrmStatusPanel'], { states: [detailState] }).CrmStatusPanel, { id: card.id, canEdit: true }));
+  assert.doesNotMatch(overview, /聊天记录（会话存档、截图、电话转写）/);
+  // Tab 3 (evidence): 企微客户直接显示聊天证据流，非企微客户显示提示
+  const wecomEv = text(component(load(['CrmStatusPanel'], { states: [detailState, '', false, null, false, null, 'evidence'] }).CrmStatusPanel, { id: card.id, canEdit: true }));
+  assert.match(wecomEv, /上传聊天截图|正在读取聊天记录/);
+  const localEv = text(component(load(['CrmStatusPanel'], { states: [{ version: 3, customer: { ...card, id: 'lead-3' } }, '', false, null, false, null, 'evidence'] }).CrmStatusPanel, { id: 'lead-3', canEdit: true }));
+  assert.match(localEv, /非企微客户暂不支持聊天原图证据流/);
+  // Tab 5 (timeline): 展示成交交接区
+  const timeline = text(component(load(['CrmStatusPanel'], { states: [detailState, '', false, null, false, null, 'timeline'] }).CrmStatusPanel, { id: card.id, canEdit: true }));
+  assert.match(timeline, /成交交接/);
 });

@@ -427,7 +427,7 @@
           onChange: event => setQuestion(event.target.value),
         }),
         h('small', { className: v2Length(question) > 300 ? 'sales-warning' : 'sales-label' }, v2Length(question) + '/300 字')),
-        h('details', { className: 'sales-disclosure', style: { padding: '6px 0 0', borderTop: '1px solid var(--line-soft)' } },
+        h('details', { className: 'sales-disclosure sales-coach-attach' },
           h('summary', null, '附加聊天记录或临时截图（选填）'),
           h('label', null, '粘贴聊天文本', h('textarea', { rows: 4, value: pasted, disabled: running, placeholder: '把最近的聊天粘贴进来，军师判断会更准',
             onChange: event => setPasted(event.target.value) }),

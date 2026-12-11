@@ -20,9 +20,29 @@
       const [preview, setPreview] = useState(null);
       const [feedback, setFeedback] = useState(null);
       const [busy, setBusy] = useState(false);
+      const normalizeProfile = raw => ({
+        revision: raw?.revision ?? 0,
+        companyName: raw?.companyName || '',
+        departmentName: raw?.departmentName || '',
+        timezone: raw?.timezone || 'Asia/Shanghai',
+        knowledge: { wikiUrl: '', ttlSeconds: 300, ...(raw?.knowledge || {}) },
+        products: Array.isArray(raw?.products) ? raw.products : [],
+        quality: {
+          discovery: raw?.quality?.discovery || {},
+          rules: raw?.quality?.rules || {},
+          ruleVersion: raw?.quality?.ruleVersion || '',
+        },
+        automation: raw?.automation || {},
+        daily: { cutoff: '22:00', newDays: 2, waitDays: 3, ...(raw?.daily || {}) },
+        feishu: {
+          tables: raw?.feishu?.tables || {},
+          masterFields: raw?.feishu?.masterFields || {},
+          dailyFields: raw?.feishu?.dailyFields || {},
+        },
+      });
       async function load() {
         try {
-          const profile = await salesApi('business-profile');
+          const profile = normalizeProfile(await salesApi('business-profile'));
           setSaved(profile);
           setDraft(profile);
           setFeedback(null);
@@ -47,7 +67,7 @@
           } else {
             const values = Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
               key !== 'revision' && JSON.stringify(saved[key]) !== JSON.stringify(value)));
-            const profile = await salesApi('business-profile', { action, revision: saved.revision, profile: values });
+            const profile = normalizeProfile(await salesApi('business-profile', { action, revision: saved.revision, profile: values }));
             setSaved(profile);
             setDraft(profile);
             setPreview(null);
@@ -191,7 +211,8 @@
       }
       // 列表：人名代替内部编号；按类型、按人、是否已核对筛选；一次显示 20 条
       const nameOf = id => people?.get(id) || '同事';
-      const all = state?.rows.slice().sort((a, b) => Number(b.id === initialId) - Number(a.id === initialId)) || [];
+      const all = Array.isArray(state?.rows) ? state.rows.slice().sort((a, b) => Number(b.id === initialId) - Number(a.id === initialId)) : [];
+      const gates = state?.gates || {};
       const peopleIn = [...new Set(all.map(row => row.personId))];
       const rows = all.filter(row => (kind === 'all' || row.category === kind) && (who === 'all' || row.personId === who) &&
         (!pendingOnly || !row.verdict));
@@ -199,7 +220,7 @@
         label, count != null && h('small', null, count));
       return h('div', { className: 'sales-set-stack', 'aria-label': '销售行为抽查' },
         error && caption(error, { role: 'alert' }),
-        state && h('div', { className: 'sales-set-grid' }, ...Object.entries(state.gates).map(([key, gate]) =>
+        state && Object.keys(gates).length > 0 && h('div', { className: 'sales-set-grid' }, ...Object.entries(gates).map(([key, gate]) =>
           h('div', { className: 'sales-set-ok sales-set-gate', key },
             h('span', null, riskLabels[key]),
             h('small', null, (gate.paused ? '提醒已暂停' : gate.ready ? '会发提醒' : '先试运行，不发提醒') +
@@ -210,7 +231,7 @@
         state && all.length > 0 && h('section', { className: 'sales-set-card' },
           h('div', { className: 'sales-set-filters' },
             h('div', { className: 'sales-grade-filter' }, h('span', null, '类型'), chip(kind === 'all', '全部', () => { setKind('all'); setShown(20); }, all.length),
-              ...Object.keys(state.gates).map(key => chip(kind === key, riskLabels[key], () => { setKind(key); setShown(20); },
+              ...Object.keys(gates).map(key => chip(kind === key, riskLabels[key], () => { setKind(key); setShown(20); },
                 all.filter(row => row.category === key).length))),
             h('div', { className: 'sales-grade-filter' }, h('span', null, '销售'),
               h('select', { value: who, onChange: event => { setWho(event.target.value); setShown(20); } },

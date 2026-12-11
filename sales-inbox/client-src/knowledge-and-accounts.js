@@ -33,13 +33,15 @@
         content && h('div', { className: 'sales-knowledge-grid' },
           h('section', { 'aria-label': '知识库目录' },
             h('h3', null, '知识库目录'),
-            h('ul', null, ...content.nodes.map(item => h('li', { key: item.url }, link(item.title, item.url)))),
+            Array.isArray(content.nodes) && content.nodes.length > 0
+              ? h('ul', null, ...content.nodes.map(item => h('li', { key: item.url || item.title }, link(item.title, item.url))))
+              : caption('尚未配置飞书知识库目录节点。'),
             content.hasMore && caption('更多目录可在飞书中查看。')),
           h('section', { 'aria-label': '产品资料预览' },
             h('h3', null, '产品资料预览'),
             content.sample ? h(Fragment, null,
               link(content.sample.title, content.sample.url),
-              h('p', null, content.sample.content.replace(/^#+\s*/gm, '')))
+              h('p', null, String(content.sample.content || '').replace(/^#+\s*/gm, '')))
               : caption('正文预览暂不可读，可从目录打开飞书原文。'))),
         h('section', { className: 'sales-set-card', 'aria-label': '飞书知识库多槽位预留' },
           h('h3', null, '知识库 8 槽位映射（Batch 3 官方槽位）'),
@@ -220,7 +222,7 @@
         checkSession(response);
         const data = await response.json();
         if (!response.ok) throw new Error(data.error);
-        setPeople(data.people);
+        setPeople(Array.isArray(data?.people) ? data.people : []);
         setRolesEditable(data.rolesEditable === true);
         setLinesEditable(data.linesEditable === true);
       }
