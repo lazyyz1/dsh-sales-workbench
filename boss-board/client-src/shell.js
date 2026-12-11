@@ -24,22 +24,21 @@
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
       const [theme, setTheme] = useState(() => {
         try {
-          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_boss_theme_mode') : '';
-          return ['dark', 'light'].includes(saved) ? saved : 'dark';
+          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_boss_theme_v2') : '';
+          return ['light', 'dark'].includes(saved) ? saved : 'light';
         } catch {
-          return 'dark';
+          return 'light';
         }
       });
 
       const cycleTheme = () => {
         setTheme(cur => {
-          const next = cur === 'dark' ? 'light' : 'dark';
-          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_boss_theme_mode', next); } catch {}
+          const next = cur === 'light' ? 'dark' : 'light';
+          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_boss_theme_v2', next); } catch {}
           return next;
         });
       };
       const themeAttr = theme;
-      const themeLabel = theme === 'dark' ? '暗黑玻璃' : '磨砂亮色';
 
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 
@@ -59,8 +58,6 @@
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
             if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
             const active = visible.filter(d => d.status !== 'unconfigured');
-            // Smart default: if 1 department is active (e.g. sales), land directly on it;
-            // once multiple departments connect, boss can switch freely between Overview and each department.
             if (active.length === 1) return active[0].department;
             if (active.length > 1) return 'overview';
             return visible[0]?.department || 'overview';
@@ -102,7 +99,6 @@
       const visibleDepts = useMemo(() => {
         const fromBoard = (board?.departments || []).filter(d => d.status !== 'forbidden');
         const map = new Map(fromBoard.map(d => [d.department, d]));
-        // Merge any custom registered department views so new plugin UIs appear immediately
         for (const custom of viewRegistry.listDepartmentViews()) {
           if (custom.requiresSnapshot && !map.has(custom.id)) continue;
           if (!map.has(custom.id)) {
@@ -119,6 +115,7 @@
       const customDescriptor = selectedTab && selectedTab !== 'overview' && !fallbackDepts.has(selectedTab)
         ? viewRegistry.getDepartmentView(selectedTab)
         : null;
+      const salesWorkbenchLink = visibleDepts.find(d => d.department === 'sales')?.workbenchLink || null;
 
       function handleNavigate(drilldown) {
         if (!drilldown) return;
@@ -139,7 +136,7 @@
           h('div', { className: 'bb-shell' },
             h('section', { className: 'bb-access-gate', role: 'alert' },
               h('div', { className: 'bb-access-icon', 'data-tone': isLogin ? 'blue' : 'orange' },
-                h(Icon, { name: isLogin ? 'shield' : 'lock', size: 24 })),
+                h(Icon, { name: isLogin ? 'shield' : 'lock', size: 22 })),
               h('h2', null, accessDenied.error),
               h('p', { className: 'bb-access-desc' }, accessDenied.hint),
               !isLogin && h('ul', { className: 'bb-access-tips' },
@@ -152,88 +149,96 @@
                     type: 'button',
                     className: 'bb-btn bb-btn-primary',
                     onClick: () => handleNavigate({ harnessHash: accessDenied.fallbackHash, webHref: accessDenied.fallbackHref }),
-                  }, accessDenied.fallbackLabel, h(Icon, { name: 'arrowUpRight', size: 14 })),
+                  }, accessDenied.fallbackLabel, h(Icon, { name: 'arrowUpRight', size: 13 })),
                 h('button', {
                   type: 'button',
                   className: 'bb-btn',
                   disabled: loading,
                   onClick: () => setTick(v => v + 1),
-                }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
+                }, h(Icon, { name: 'refresh', size: 13, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
       }
+
+      const periodLabel = board?.period
+        ? (board.period.from === board.period.to ? board.period.from.slice(5) : board.period.from.slice(5) + ' ~ ' + board.period.to.slice(5))
+          + (board.asOf ? ' · ' + formatClock(board.asOf, timezone) : '')
+        : '';
 
       return h('div', { className: 'bb-root', 'data-theme': themeAttr },
         h('style', null, boardStyles),
         h('div', { className: 'bb-shell' },
           h('header', { className: 'bb-topbar' },
-            h('div', { className: 'bb-topbar-row' },
-              h('div', { className: 'bb-title-group' },
-                h('h1', null, '老板看板'),
-                board?.period && h('span', { className: 'bb-meta-line bb-num' },
-                  board.period.from + (board.period.to !== board.period.from ? ' 至 ' + board.period.to : '') +
-                  ' · ' + timezone +
-                  (board.asOf ? ' · 更新于 ' + formatClock(board.asOf, timezone) : ''))),
-              h('div', { className: 'bb-controls' },
-                h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
-                  ...[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([val, label]) =>
-                    h('button', {
-                      key: val,
-                      type: 'button',
-                      'aria-pressed': range === val,
-                      onClick: () => setRange(val),
-                    }, label))),
+            h('div', { className: 'bb-top-left' },
+              h('span', { className: 'bb-brand-title' }, '老板看板'),
+              visibleDepts.length > 0 && h('span', { className: 'bb-vdiv', 'aria-hidden': true }),
+              visibleDepts.length > 0 && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
+                ...visibleDepts.map(dept => h('button', {
+                  key: dept.department,
+                  type: 'button',
+                  role: 'tab',
+                  className: 'bb-dept-tab',
+                  'aria-selected': selectedTab === dept.department,
+                  'data-unconfigured': dept.status === 'unconfigured' ? 'true' : undefined,
+                  onClick: () => setSelectedTab(dept.department),
+                },
+                  h('span', { className: 'bb-dot', 'data-tone': tabDotTone(dept.status) }),
+                  h('span', null, dept.label))),
                 h('button', {
                   type: 'button',
-                  className: 'bb-btn bb-num',
-                  onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
-                }, h(Icon, { name: 'plug', size: 14 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
-                h('button', {
-                  type: 'button',
-                  className: 'bb-btn',
-                  onClick: cycleTheme,
-                  'aria-label': '切换看板主题',
-                  title: '切换暗黑 / 亮色 / 跟随系统',
-                }, h(Icon, { name: theme === 'light' ? 'sun' : 'moon', size: 14 }), themeLabel),
-                h('button', {
-                  type: 'button',
-                  className: 'bb-btn',
-                  disabled: loading,
-                  onClick: () => setTick(v => v + 1),
-                  'aria-label': '刷新看板数据',
-                }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), '刷新'))),
+                  role: 'tab',
+                  className: 'bb-dept-tab',
+                  'aria-selected': selectedTab === 'overview',
+                  onClick: () => setSelectedTab('overview'),
+                }, h('span', null, '全公司总览')))),
 
-            visibleDepts.length > 0 && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
-              ...visibleDepts.map(dept => h('button', {
-                key: dept.department,
-                type: 'button',
-                role: 'tab',
-                className: 'bb-dept-tab',
-                'aria-selected': selectedTab === dept.department,
-                'data-unconfigured': dept.status === 'unconfigured' ? 'true' : undefined,
-                onClick: () => setSelectedTab(dept.department),
-              },
-                h(Icon, { name: deptIconName(dept.department), size: 15 }),
-                h('span', null, dept.label),
-                h('span', { className: 'bb-dot', 'data-tone': tabDotTone(dept.status) }))),
-              h('span', { className: 'bb-dept-sep', 'aria-hidden': true }),
+            h('div', { className: 'bb-controls' },
+              periodLabel && h('span', { className: 'bb-meta-line bb-num', title: (board?.period?.from || '') + ' 至 ' + (board?.period?.to || '') + ' (' + timezone + ')' }, periodLabel),
+              h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
+                ...[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([val, label]) =>
+                  h('button', {
+                    key: val,
+                    type: 'button',
+                    'aria-pressed': range === val,
+                    onClick: () => setRange(val),
+                  }, label))),
               h('button', {
                 type: 'button',
-                role: 'tab',
-                className: 'bb-dept-tab',
-                'aria-selected': selectedTab === 'overview',
-                onClick: () => setSelectedTab('overview'),
-              }, h(Icon, { name: 'overview', size: 15 }), h('span', null, '全公司总览')))),
+                className: 'bb-btn bb-num',
+                onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
+                title: '查看各部门数据接入状态',
+              }, h(Icon, { name: 'plug', size: 13 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
+              h('button', {
+                type: 'button',
+                className: 'bb-btn bb-btn-icon',
+                onClick: cycleTheme,
+                'aria-label': theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
+                title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
+              }, h(Icon, { name: theme === 'light' ? 'moon' : 'sun', size: 14 })),
+              h('button', {
+                type: 'button',
+                className: 'bb-btn bb-btn-icon',
+                disabled: loading,
+                onClick: () => setTick(v => v + 1),
+                'aria-label': '刷新看板数据',
+                title: '刷新数据',
+              }, h(Icon, { name: 'refresh', size: 13, className: loading ? 'bb-spin' : '' })),
+              salesWorkbenchLink && h('button', {
+                type: 'button',
+                className: 'bb-btn bb-btn-primary',
+                onClick: () => handleNavigate(salesWorkbenchLink),
+              }, '工作台', h(Icon, { name: 'arrowUpRight', size: 13 })))),
 
           h('div', { className: 'bb-progress', 'data-loading': loading ? 'true' : 'false' }),
 
-          error && h('section', { className: 'bb-card', role: 'alert' },
-            h('div', { className: 'bb-card-head' },
-              h('div', { className: 'bb-card-title' },
-                h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 16 })),
-                h('h3', null, error)),
-              h('button', { type: 'button', className: 'bb-btn', onClick: () => setTick(v => v + 1) }, '重试'))),
+          error && h('div', { className: 'bb-container-pad' },
+            h('section', { className: 'bb-card', role: 'alert' },
+              h('div', { className: 'bb-card-head' },
+                h('div', { className: 'bb-card-title' },
+                  h('span', { className: 'bb-dot', 'data-tone': 'orange' }),
+                  h('h3', null, error)),
+                h('button', { type: 'button', className: 'bb-btn', onClick: () => setTick(v => v + 1) }, '重试')))),
 
-          !board && loading && !error && h('section', { className: 'bb-card', role: 'status' },
-            h('div', { className: 'bb-meta-line' }, '正在汇总各部门数据…')),
+          !board && loading && !error && h('div', { className: 'bb-container-pad' },
+            h('div', { className: 'bb-meta-line', role: 'status' }, '正在汇总各部门数据…')),
 
           board && h('main', { className: 'bb-body', 'data-refreshing': loading ? 'true' : 'false' },
             selectedTab === 'overview'

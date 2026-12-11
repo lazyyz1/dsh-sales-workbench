@@ -14,13 +14,12 @@
       const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
       const hasPulse = members.some(m => m.attributes?.['wp.active_seconds'] != null || m.attributes?.['wp.headline']);
 
-      return h(Fragment, null,
-        // Cross-department attention strip
+      return h('div', { className: 'bb-container-pad' },
         allAlerts.length > 0
           ? h('section', { className: 'bb-card', 'aria-label': '全公司重点关注' },
             h('div', { className: 'bb-card-head' },
               h('div', { className: 'bb-card-title' },
-                h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 15 })),
+                h('span', { className: 'bb-dot', 'data-tone': 'orange' }),
                 h('h2', null, '跨部门重点关注'),
                 h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, activeAlerts.length + ' 项'))),
             h('ul', { className: 'bb-list' }, ...allAlerts.map((a, idx) => {
@@ -34,10 +33,9 @@
                   '处理', h(Icon, { name: 'arrowUpRight', size: 13 })));
             })))
           : h('div', { className: 'bb-empty-ok' },
-            h(Icon, { name: 'check', size: 16 }),
+            h(Icon, { name: 'check', size: 15 }),
             h('span', null, '各已接入部门当前运行正常，暂无待处理异常')),
 
-        // Bento grid of active departments
         h('div', { className: 'bb-bento-2' },
           ...activeDepts.map(dept => {
             const st = statusMeta[dept.status] || statusMeta.delayed;
@@ -45,7 +43,7 @@
             return h('section', { key: dept.department, className: 'bb-card' },
               h('div', { className: 'bb-card-head' },
                 h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-icon-tile' }, h(Icon, { name: deptIconName(dept.department), size: 16 })),
+                  h('span', { className: 'bb-dot', 'data-tone': st.tone }),
                   h('h2', null, dept.label),
                   h('span', { className: 'bb-pill', 'data-tone': st.tone }, st.label)),
                 h('button', {
@@ -58,7 +56,7 @@
                   h('span', null, m.label),
                   h('strong', { className: 'bb-num' }, m.value === null ? '—' : m.value + (m.unit ? ' ' + m.unit : '')),
                   m.note && h('small', null, m.note)))),
-              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: 'var(--bb-subtle)' } },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: 'var(--bb-subtle)' } },
                 h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts || []).filter(a => !a.handled).length + ' 项提醒'),
                 dept.watermark && h('span', { className: 'bb-num' }, '截至 ' + formatClock(dept.watermark, timezone))));
           }),
@@ -68,7 +66,7 @@
             return h('section', { key: dept.department, className: 'bb-card bb-card-dashed' },
               h('div', { className: 'bb-card-head' },
                 h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-icon-tile', 'data-tone': 'muted' }, h(Icon, { name: deptIconName(dept.department), size: 16 })),
+                  h('span', { className: 'bb-dot' }),
                   h('h3', null, dept.label),
                   h('span', { className: 'bb-pill' }, '待接入')),
                 h('button', {
@@ -80,14 +78,12 @@
                 info?.description || '该部门独立插件接入后，将在此自动展示指标摘要并支持切换专属前端页面。'));
           })),
 
-        // Unified company member pulse
         members.length > 0 && h('section', { className: 'bb-card', 'aria-label': '全员工作态汇总' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'hr', size: 15 })),
               h('h2', null, '全员工作态总表'),
               h('span', { className: 'bb-pill bb-num' }, members.length + ' 人'))),
-          h('div', { className: 'bb-table-wrap' },
+          h('div', { className: 'bb-table-wrap', style: { margin: '0 -18px' } },
             h('table', { className: 'bb-table' },
               h('thead', null, h('tr', null,
                 h('th', null, '成员'),
@@ -102,7 +98,7 @@
                 const link = memberReportLink(row);
                 return h('tr', { key: row.personId },
                   h('td', null, h('span', { className: 'bb-person-cell' },
-                    h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '员')][0]),
+                    h('span', { className: 'bb-avatar' }, [...(row.name || '员')][0]),
                     row.name)),
                   hasAttendance && h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)),
                   h('td', { className: 'bb-num' }, row.businessActivity

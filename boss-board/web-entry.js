@@ -3,16 +3,16 @@
 // HttpOnly sales_workbench session cookie, with zero dependency on Harness __ModuleLoader__.
 const root = document.querySelector('#bb-app');
 (() => {
-  let saved = 'dark';
-  try { saved = localStorage.getItem('dsh_boss_web_theme') || 'dark'; } catch {}
-  document.documentElement.dataset.theme = saved === 'light' ? 'light' : 'dark';
+  let saved = 'light';
+  try { saved = localStorage.getItem('dsh_boss_web_theme_v2') || 'light'; } catch {}
+  document.documentElement.dataset.theme = saved === 'dark' ? 'dark' : 'light';
   const btn = document.querySelector('#bb-theme-btn');
-  const sync = () => { if (btn) btn.textContent = document.documentElement.dataset.theme === 'dark' ? '暗黑玻璃' : '磨砂亮色'; };
+  const sync = () => { if (btn) btn.textContent = document.documentElement.dataset.theme === 'light' ? '深色模式' : '浅色模式'; };
   sync();
   btn?.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
-    try { localStorage.setItem('dsh_boss_web_theme', next); } catch {}
+    try { localStorage.setItem('dsh_boss_web_theme_v2', next); } catch {}
     sync();
   });
 })();
@@ -33,11 +33,11 @@ const qualityLabel = {
   service_attitude: '服务态度违规',
 };
 const stageColors = {
-  new: 'linear-gradient(180deg,#3b82f6,#2563eb)',
-  contacting: 'linear-gradient(180deg,#f59e0b,#d97706)',
-  proposal: 'linear-gradient(180deg,#8b5cf6,#7c3aed)',
-  appointed: 'linear-gradient(180deg,#06b6d4,#0891b2)',
-  won: 'linear-gradient(180deg,#10b981,#059669)',
+  new: '#266df0',
+  contacting: '#f59e0b',
+  proposal: '#7c5cff',
+  appointed: '#0ea5e9',
+  won: '#18a058',
 };
 
 let loadVersion = 0;
@@ -101,15 +101,15 @@ function renderAlertText(row, memberMap) {
 function renderAlertsSection(alerts, memberMap, title) {
   const active = (alerts || []).filter(a => !a.handled && !state.handled?.[a.id]);
   if (!active.length) return '';
-  return `<section class="bb-card">
+  return `<section class="bb-pane">
     <div class="bb-card-head"><h2>${esc(title)}</h2><span class="bb-pill num" data-tone="orange">${active.length} 项</span></div>
-    <div style="display:grid;gap:7px">
+    <div>
       ${active.slice(0, 12).map(a => {
         const href = a.drilldown?.webHref;
         const text = renderAlertText(a, memberMap);
         return `<div class="bb-row-item">
           <span style="display:flex;align-items:center;gap:8px;min-width:0">
-            ${a.id ? `<button type="button" data-handle-alert="${esc(a.id)}" data-handle-label="${esc(text)}" title="标记为已处理" style="width:20px;height:20px;border-radius:999px;border:1.5px solid var(--line-strong);background:transparent;color:var(--muted);cursor:pointer;flex:none;padding:0">✓</button>` : ''}
+            ${a.id ? `<button type="button" data-handle-alert="${esc(a.id)}" data-handle-label="${esc(text)}" title="标记为已处理" style="width:18px;height:18px;border-radius:999px;border:1.5px solid var(--line-strong);background:transparent;color:var(--muted);cursor:pointer;flex:none;padding:0;font-size:10px">✓</button>` : ''}
             <span>${esc(text)}</span>
           </span>
           ${href ? `<a href="${esc(href)}" style="color:var(--blue);text-decoration:none;white-space:nowrap;font-weight:500">查看 ↗</a>` : ''}
@@ -160,9 +160,9 @@ function renderMatrixSection(dept) {
         <td class="num">${esc(r.uploadWeekDone ?? 0)} / ${esc((r.uploadWeekDone ?? 0) + (r.uploadSuggested ?? 0))}</td>
         ${showRedline ? `<td class="num">${r.redlineOpen === null ? '—' : esc(r.redlineOpen)}</td>` : ''}
       </tr>`).join('');
-  return `<section class="bb-card" style="overflow-x:auto">
+  return `<section class="bb-pane" style="overflow-x:auto">
     <div class="bb-card-head">
-      <h2>销售团队战报</h2>
+      <h2>团队执行矩阵</h2>
       <div class="bb-seg">
         <button type="button" data-matrix="accounts" data-active="${mode === 'accounts' ? '1' : '0'}">按企微号 (${accounts.length})</button>
         <button type="button" data-matrix="sales" data-active="${mode === 'sales' ? '1' : '0'}">按销售 (${sales.length})</button>
@@ -171,8 +171,8 @@ function renderMatrixSection(dept) {
     <table class="bb-table"><thead><tr>
       <th>${mode === 'accounts' ? '接待企微号' : '销售成员'}</th>
       ${mode === 'accounts' ? '<th>负责 / 代管</th>' : ''}
-      <th>在池 / 新增 / 单删</th>
-      <th>首联 / 有效沟通</th>
+      <th>在池 / 新 / 删</th>
+      <th>首联 / 有效</th>
       <th>P0 / P1 / S·A</th>
       <th>本周传图</th>
       ${showRedline ? '<th>红线</th>' : ''}
@@ -274,49 +274,51 @@ function render() {
         <div class="bb-kpi-cell"><span class="lbl">急跟与风控</span><strong class="val num">${esc((v2.p0Urgent ?? 0) + (v2.p1Overdue ?? 0))} 项</strong><span class="sub num">P0 ${esc(v2.p0Urgent ?? 0)} · P1 ${esc(v2.p1Overdue ?? 0)}</span></div>
       </section>
       <div class="bb-split">
-        <section class="bb-card">
-          <div class="bb-card-head"><h2>期间转化漏斗</h2><span class="bb-pill">V2 期间流量</span></div>
-          ${flow.map((s, idx) => `<div style="display:grid;grid-template-columns:76px 1fr 56px;align-items:center;gap:10px;font-size:12.5px">
+        <section class="bb-pane">
+          <div class="bb-card-head"><h2>期间转化效率</h2><span class="bb-pill">V2 期间流量</span></div>
+          ${flow.map((s, idx) => `<div style="display:grid;grid-template-columns:72px 1fr 48px;align-items:center;gap:10px;font-size:12px">
             <span style="color:var(--muted)">${esc(s.label)}</span>
-            <div style="height:24px;border-radius:8px;background:var(--well);border:1px solid var(--line);overflow:hidden"><div style="height:100%;width:${s.count > 0 ? Math.max(8, Math.round(s.count / flowMax * 100)) : 0}%;background:${idx === flow.length - 1 ? 'linear-gradient(90deg,#10b981,#34d399)' : 'linear-gradient(90deg,#3b82f6,#6366f1)'}"></div></div>
+            <div style="height:14px;border-radius:4px;background:var(--surface);border:1px solid var(--line-soft);overflow:hidden"><div style="height:100%;width:${s.count > 0 ? Math.max(6, Math.round(s.count / flowMax * 100)) : 0}%;background:${idx === flow.length - 1 ? '#18a058' : '#266df0'}"></div></div>
             <strong class="num" style="text-align:right">${esc(s.count ?? 0)}</strong>
           </div>`).join('')}
         </section>
-        <section class="bb-card">
+        <section class="bb-pane">
           <div class="bb-card-head"><h2>当前在池阶段分布</h2><span class="bb-pill num">活跃 ${stageTotal} 位</span></div>
-          ${stageTotal > 0 ? `<div class="bb-prop-bar">${stages.filter(s => s.count > 0).map(s => `<div class="bb-prop-seg num" style="flex:${s.count};background:${stageColors[s.key] || '#3b82f6'}">${esc(s.label)} ${Math.round(s.count / stageTotal * 100)}%</div>`).join('')}</div>` : '<div style="font-size:12.5px;color:var(--subtle)">暂无在池阶段快照</div>'}
-          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)"><span>休眠 ${esc(active.v2Funnel?.closed?.sleeping ?? 0)} 位</span><span>流失 ${esc(active.v2Funnel?.closed?.lost ?? 0)} 位</span></div>
+          ${stageTotal > 0 ? `<div class="bb-prop-bar">${stages.filter(s => s.count > 0).map(s => `<div class="bb-prop-seg" style="flex:${s.count};background:${stageColors[s.key] || '#266df0'}" title="${esc(s.label)} ${s.count}位 (${Math.round(s.count / stageTotal * 100)}%)"></div>`).join('')}</div>` : '<div style="font-size:12px;color:var(--subtle)">暂无在池阶段快照</div>'}
+          <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted)">${stages.map(s => `<span><strong class="num" style="color:var(--text)">${esc(s.count ?? 0)}</strong> ${esc(s.label)}</span>`).join('')}</div>
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--subtle);padding-top:8px;border-top:1px solid var(--line-soft)"><span>休眠 ${esc(active.v2Funnel?.closed?.sleeping ?? 0)} 位</span><span>流失 ${esc(active.v2Funnel?.closed?.lost ?? 0)} 位</span></div>
         </section>
       </div>
-      ${renderMatrixSection(active)}
-      ${renderAlertsSection(active.alerts, memberMap, '老板关注雷达')}
-      ${active.focus?.length ? `<section class="bb-card">
-        <div class="bb-card-head"><h2>S/A 重点客户</h2><span class="bb-pill num">${active.focus.length} 位</span></div>
-        <div style="display:grid;gap:7px">
-          ${active.focus.map(f => `<a class="bb-row-item" href="${esc(f.drilldown?.webHref || '/sales/team?customer=' + encodeURIComponent(f.id))}"><span><strong>[${esc(f.grade)}]</strong> ${esc(f.name)}</span><span style="color:var(--muted)">${esc(f.nextAt || '待安排')} ↗</span></a>`).join('')}
+      <div class="bb-split">
+        ${renderMatrixSection(active)}
+        <div>
+          ${renderAlertsSection(active.alerts, memberMap, '待决雷达')}
+          ${active.focus?.length ? `<section class="bb-pane" style="border-top:1px solid var(--line)">
+            <div class="bb-card-head"><h2>S/A 重点客户</h2><span class="bb-pill num">${active.focus.length} 位</span></div>
+            <div>
+              ${active.focus.map(f => `<a class="bb-row-item" href="${esc(f.drilldown?.webHref || '/sales/team?customer=' + encodeURIComponent(f.id))}"><span><strong>[${esc(f.grade)}]</strong> ${esc(f.name)}</span><span style="color:var(--muted)">${esc(f.nextAt || '待安排')} ↗</span></a>`).join('')}
+            </div>
+          </section>` : ''}
         </div>
-      </section>` : ''}`;
+      </div>`;
   }
 
   root.innerHTML = `<div class="bb-shell">
-    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
-      <div>
-        <h1 style="margin:0;font-size:20px;font-weight:700">老板看板</h1>
-        <div class="num" style="font-size:12px;color:var(--muted);margin-top:2px">${esc(board.period.from)} 至 ${esc(board.period.to)} · ${esc(board.timezone)}</div>
+    <div class="bb-toolbar-band">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        ${depts.map(d => `<button type="button" class="bb-gate-btn" style="height:26px;padding:0 10px;${state.tab === d.department ? 'background:var(--cta-bg);color:var(--cta-fg);border-color:transparent' : ''}" data-tab="${esc(d.department)}">${esc(d.label)}</button>`).join('')}
+        <button type="button" class="bb-gate-btn" style="height:26px;padding:0 10px;${state.tab === 'overview' ? 'background:var(--cta-bg);color:var(--cta-fg);border-color:transparent' : ''}" data-tab="overview">全公司总览</button>
+        <span class="num" style="font-size:11.5px;color:var(--subtle);margin-left:6px">${esc(board.period.from)} ~ ${esc(board.period.to)}</span>
       </div>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px">
         <div class="bb-seg">
           ${[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([k, l]) =>
             `<button type="button" data-range="${k}" data-active="${state.range === k ? '1' : '0'}">${l}</button>`).join('')}
         </div>
-        <button type="button" class="bb-gate-btn" style="height:32px;padding:0 12px;font-size:12px" data-refresh="1">${state.loading ? '刷新中…' : '刷新'}</button>
+        <button type="button" class="bb-gate-btn" style="height:28px" data-refresh="1">${state.loading ? '刷新中…' : '刷新'}</button>
       </div>
     </div>
-    ${state.error ? `<div role="alert" class="bb-card" style="color:var(--orange)">${esc(state.error)}</div>` : ''}
-    <div style="display:flex;flex-wrap:wrap;gap:6px">
-      ${depts.map(d => `<button type="button" class="bb-gate-btn" style="height:30px;padding:0 12px;font-size:12.5px;${state.tab === d.department ? 'background:var(--cta-bg);color:var(--cta-fg);border-color:transparent;font-weight:600' : ''}" data-tab="${esc(d.department)}">${esc(d.label)}</button>`).join('')}
-      <button type="button" class="bb-gate-btn" style="height:30px;padding:0 12px;font-size:12.5px;${state.tab === 'overview' ? 'background:var(--cta-bg);color:var(--cta-fg);border-color:transparent;font-weight:600' : ''}" data-tab="overview">全公司总览</button>
-    </div>
+    ${state.error ? `<div role="alert" class="bb-pane" style="color:var(--orange)">${esc(state.error)}</div>` : ''}
     ${bodyHtml}
   </div>`;
 

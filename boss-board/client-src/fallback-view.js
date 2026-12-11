@@ -12,34 +12,36 @@
           `  render({ range, period, data, onNavigate }) { /* 你的部门专属页面 */ }`,
           `});`,
         ].join('\n');
-        return h('section', { className: 'bb-card bb-card-dashed' },
-          h('div', { className: 'bb-card-head' },
-            h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'muted' }, h(Icon, { name: deptIconName(id), size: 17 })),
-              h('h2', null, label + '看板 · ' + st.label)),
-            h('span', { className: 'bb-pill' }, '独立插件插槽已就绪')),
-          h('p', { className: 'bb-meta-line', style: { margin: 0 } },
-            (healthItem?.description ? healthItem.description + '。' : '') +
-            '该部门由负责对应业务的同事独立开发维护：接入后端数据接口后将自动展示，并可通过前端插槽完全自定义页面布局。'),
-          h('pre', { className: 'bb-code' }, snippet));
+        return h('div', { className: 'bb-container-pad' },
+          h('section', { className: 'bb-card bb-card-dashed' },
+            h('div', { className: 'bb-card-head' },
+              h('div', { className: 'bb-card-title' },
+                h('span', { className: 'bb-dot' }),
+                h('h2', null, label + '看板 · ' + st.label)),
+              h('span', { className: 'bb-pill' }, '独立插件插槽已就绪')),
+            h('p', { className: 'bb-meta-line', style: { margin: 0 } },
+              (healthItem?.description ? healthItem.description + '。' : '') +
+              '该部门由负责对应业务的同事独立开发维护：接入后端数据接口后将自动展示，并可通过前端插槽完全自定义页面布局。'),
+            h('pre', { className: 'bb-code' }, snippet)));
       }
 
       if (dept.status === 'forbidden') {
-        return h('section', { className: 'bb-card bb-card-dashed' },
-          h('div', { className: 'bb-card-title' },
-            h('span', { className: 'bb-icon-tile', 'data-tone': 'muted' }, h(Icon, { name: 'shield', size: 16 })),
-            h('h2', null, label + '看板 · 无访问权限')),
-          h('p', { className: 'bb-meta-line', style: { margin: 0 } }, '当前账号未开通该部门看板权限。'));
+        return h('div', { className: 'bb-container-pad' },
+          h('section', { className: 'bb-card bb-card-dashed' },
+            h('div', { className: 'bb-card-title' },
+              h('span', { className: 'bb-dot' }),
+              h('h2', null, label + '看板 · 无访问权限')),
+            h('p', { className: 'bb-meta-line', style: { margin: 0 } }, '当前账号未开通该部门看板权限。')));
       }
 
       const metrics = dept.metrics || [];
       const members = dept.members || [];
       const alerts = dept.alerts || [];
-      return h(Fragment, null,
+      return h('div', { className: 'bb-container-pad' },
         h('section', { className: 'bb-card' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile' }, h(Icon, { name: deptIconName(id), size: 16 })),
+              h('span', { className: 'bb-dot', 'data-tone': st.tone }),
               h('h2', null, label + '指标总览'),
               h('span', { className: 'bb-pill', 'data-tone': st.tone }, st.label)),
             dept.watermark && h('span', { className: 'bb-meta-line bb-num' }, '数据截至 ' + formatTime(dept.watermark, timezone))),
@@ -54,7 +56,7 @@
         alerts.length > 0 && h('section', { className: 'bb-card' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 15 })),
+              h('span', { className: 'bb-dot', 'data-tone': 'orange' }),
               h('h3', null, '异常与提醒'))),
           h('ul', { className: 'bb-list' }, ...alerts.map((a, idx) =>
             h('li', { key: a.alertId || a.id || idx, className: 'bb-list-row' },
@@ -66,17 +68,16 @@
         members.length > 0 && h('section', { className: 'bb-card' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'hr', size: 15 })),
               h('h3', null, label + '成员状态'),
               h('span', { className: 'bb-pill bb-num' }, members.length + ' 人'))),
-          h('div', { className: 'bb-table-wrap' },
+          h('div', { className: 'bb-table-wrap', style: { margin: '0 -18px' } },
             h('table', { className: 'bb-table' },
               h('thead', null, h('tr', null, h('th', null, '成员'), h('th', null, '今日考勤'))),
               h('tbody', null, ...members.map(row => {
                 const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
                 return h('tr', { key: row.personId },
                   h('td', null, h('span', { className: 'bb-person-cell' },
-                    h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '员')][0]),
+                    h('span', { className: 'bb-avatar' }, [...(row.name || '员')][0]),
                     row.name || row.personId)),
                   h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)));
               }))))));

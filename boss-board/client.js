@@ -7,242 +7,278 @@ const bundle = {
     const panelId = 'boss-board';
 
     const boardStyles = `
-      /* Apple Liquid Glass Design Spec — Strict Subtraction, Neutral Charcoal, Zero Neon Glow */
+      /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
-        --bb-bg: #090a0c;
-        --bb-top-light: radial-gradient(60% 200px at 50% 0%, rgba(255, 255, 255, 0.035), transparent);
-        --bb-card: #111215;
-        --bb-card-hover: #16181c;
-        --bb-well: rgba(255, 255, 255, 0.025);
-        --bb-well-hover: rgba(255, 255, 255, 0.06);
-        --bb-glass-ctrl: rgba(255, 255, 255, 0.08);
-        --bb-glass-ctrl-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-        --bb-text: #f5f5f7;
-        --bb-heading: #d1d1d6;
-        --bb-muted: #86868b;
-        --bb-subtle: #6e6e73;
-        --bb-line: rgba(255, 255, 255, 0.06);
-        --bb-line-soft: rgba(255, 255, 255, 0.045);
-        --bb-line-strong: rgba(255, 255, 255, 0.11);
-        --bb-track: rgba(255, 255, 255, 0.08);
-        --bb-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-        --bb-shadow: none;
-        --bb-cta-bg: #f5f5f7;
-        --bb-cta-fg: #090a0c;
-        --bb-blue: #64d2ff;
-        --bb-blue-fill: rgba(100, 210, 255, 0.14);
-        --bb-blue-stroke: rgba(100, 210, 255, 0.28);
-        --bb-green: #32d74b;
-        --bb-green-fill: rgba(50, 215, 75, 0.14);
-        --bb-green-stroke: rgba(50, 215, 75, 0.28);
-        --bb-orange: #ff9f0a;
-        --bb-orange-fill: rgba(255, 159, 10, 0.14);
-        --bb-orange-stroke: rgba(255, 159, 10, 0.28);
-        --bb-red: #ff453a;
-        --bb-red-fill: rgba(255, 69, 58, 0.14);
-        --bb-red-stroke: rgba(255, 69, 58, 0.28);
-        --bb-purple: #bf5af2;
-        --bb-purple-fill: rgba(191, 90, 242, 0.14);
-        --bb-purple-stroke: rgba(191, 90, 242, 0.28);
-        --bb-gold: #ffd60a;
-        --bb-gold-fill: rgba(255, 214, 10, 0.14);
-        --bb-gold-stroke: rgba(255, 214, 10, 0.28);
-        --bb-coral: #ff375f;
-        --bb-radius: 16px;
-        --bb-radius-sm: 10px;
-        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        --bb-bg: #ffffff;
+        --bb-surface: #f8f9fb;
+        --bb-surface-hover: #f3f5f8;
+        --bb-card: #ffffff;
+        --bb-well: #f4f5f8;
+        --bb-well-hover: #eceef3;
+        --bb-text: #111318;
+        --bb-heading: #1c1f26;
+        --bb-muted: #5c6370;
+        --bb-subtle: #8b93a2;
+        --bb-line: #eaecef;
+        --bb-line-soft: #f2f3f6;
+        --bb-line-strong: #d9dde5;
+        --bb-track: #eceef2;
+        --bb-cta-bg: #111318;
+        --bb-cta-fg: #ffffff;
+        --bb-pill-active-bg: #ffffff;
+        --bb-pill-active-shadow: 0 1px 2px rgba(17, 19, 24, 0.06);
+        --bb-blue: #266df0;
+        --bb-blue-fill: rgba(38, 109, 240, 0.08);
+        --bb-blue-stroke: rgba(38, 109, 240, 0.22);
+        --bb-green: #18a058;
+        --bb-green-fill: rgba(24, 160, 88, 0.08);
+        --bb-green-stroke: rgba(24, 160, 88, 0.22);
+        --bb-orange: #d97706;
+        --bb-orange-fill: rgba(217, 119, 6, 0.09);
+        --bb-orange-stroke: rgba(217, 119, 6, 0.24);
+        --bb-red: #e5484d;
+        --bb-red-fill: rgba(229, 72, 77, 0.08);
+        --bb-red-stroke: rgba(229, 72, 77, 0.24);
+        --bb-purple: #7c5cff;
+        --bb-purple-fill: rgba(124, 92, 255, 0.08);
+        --bb-purple-stroke: rgba(124, 92, 255, 0.22);
+        --bb-cyan: #0ea5e9;
+        --bb-gold: #b45309;
+        --bb-gold-fill: rgba(245, 158, 11, 0.10);
+        --bb-gold-stroke: rgba(217, 119, 6, 0.28);
+        --bb-coral: #e5484d;
+        --bb-radius: 10px;
+        --bb-radius-sm: 7px;
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
         color: var(--bb-text);
-        background-color: var(--bb-bg);
-        background-image: var(--bb-top-light);
-        background-repeat: no-repeat;
+        background: var(--bb-bg);
         height: 100%;
         min-height: 100dvh;
         overflow-y: auto;
         box-sizing: border-box;
         -webkit-font-smoothing: antialiased;
+        font-feature-settings: "cv02", "cv03", "cv04", "cv11";
       }
 
-      /* Clean Apple Light Mode (Rule 6: zero dark-mode glow leaks) */
-      .bb-root[data-theme="light"] {
-        --bb-bg: #f5f6f8;
-        --bb-top-light: none;
-        --bb-card: #ffffff;
-        --bb-card-hover: #fafbfc;
-        --bb-well: rgba(0, 0, 0, 0.025);
-        --bb-well-hover: rgba(0, 0, 0, 0.05);
-        --bb-glass-ctrl: rgba(255, 255, 255, 0.78);
-        --bb-glass-ctrl-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.96);
-        --bb-text: #1d1d1f;
-        --bb-heading: #1d1d1f;
-        --bb-muted: #6e6e73;
-        --bb-subtle: #86868b;
-        --bb-line: rgba(0, 0, 0, 0.06);
-        --bb-line-soft: rgba(0, 0, 0, 0.045);
-        --bb-line-strong: rgba(0, 0, 0, 0.11);
-        --bb-track: rgba(0, 0, 0, 0.07);
-        --bb-sheen: none;
-        --bb-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-        --bb-cta-bg: #1d1d1f;
-        --bb-cta-fg: #ffffff;
-        --bb-blue: #0071e3;
-        --bb-blue-fill: rgba(0, 113, 227, 0.10);
-        --bb-blue-stroke: rgba(0, 113, 227, 0.24);
-        --bb-green: #248a3d;
-        --bb-green-fill: rgba(36, 138, 61, 0.10);
-        --bb-green-stroke: rgba(36, 138, 61, 0.24);
-        --bb-orange: #c96400;
-        --bb-orange-fill: rgba(201, 100, 0, 0.10);
-        --bb-orange-stroke: rgba(201, 100, 0, 0.24);
-        --bb-red: #d70015;
-        --bb-red-fill: rgba(215, 0, 21, 0.10);
-        --bb-red-stroke: rgba(215, 0, 21, 0.24);
-        --bb-purple: #8944ab;
-        --bb-purple-fill: rgba(137, 68, 171, 0.10);
-        --bb-purple-stroke: rgba(137, 68, 171, 0.24);
-        --bb-gold: #9a6700;
-        --bb-gold-fill: rgba(154, 103, 0, 0.10);
-        --bb-gold-stroke: rgba(154, 103, 0, 0.24);
-        --bb-coral: #d70015;
+      /* Optional Clean Neutral Charcoal Dark Mode (Zero Neon Glow, Zero Muddy Blue-Purple) */
+      .bb-root[data-theme="dark"] {
+        --bb-bg: #0b0c0e;
+        --bb-surface: #111317;
+        --bb-surface-hover: #17191f;
+        --bb-card: #0b0c0e;
+        --bb-well: #16181d;
+        --bb-well-hover: #1e2128;
+        --bb-text: #f3f4f6;
+        --bb-heading: #e4e6eb;
+        --bb-muted: #98a0ad;
+        --bb-subtle: #6d7482;
+        --bb-line: #1e2128;
+        --bb-line-soft: #171a20;
+        --bb-line-strong: #2b303a;
+        --bb-track: #1f2229;
+        --bb-cta-bg: #f3f4f6;
+        --bb-cta-fg: #0b0c0e;
+        --bb-pill-active-bg: #22252d;
+        --bb-pill-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+        --bb-blue: #5c9dff;
+        --bb-blue-fill: rgba(92, 157, 255, 0.12);
+        --bb-blue-stroke: rgba(92, 157, 255, 0.28);
+        --bb-green: #30c472;
+        --bb-green-fill: rgba(48, 196, 114, 0.12);
+        --bb-green-stroke: rgba(48, 196, 114, 0.28);
+        --bb-orange: #f59e0b;
+        --bb-orange-fill: rgba(245, 158, 11, 0.12);
+        --bb-orange-stroke: rgba(245, 158, 11, 0.28);
+        --bb-red: #f87171;
+        --bb-red-fill: rgba(248, 113, 113, 0.13);
+        --bb-red-stroke: rgba(248, 113, 113, 0.28);
+        --bb-purple: #a78bfa;
+        --bb-purple-fill: rgba(167, 139, 250, 0.12);
+        --bb-purple-stroke: rgba(167, 139, 250, 0.28);
+        --bb-cyan: #38bdf8;
+        --bb-gold: #fbbf24;
+        --bb-gold-fill: rgba(251, 191, 36, 0.13);
+        --bb-gold-stroke: rgba(251, 191, 36, 0.30);
+        --bb-coral: #f87171;
       }
 
       .bb-root *, .bb-root *::before, .bb-root *::after { box-sizing: border-box; }
       .bb-num { font-variant-numeric: tabular-nums; }
 
+      /* Full-bleed architectural canvas — blends seamlessly next to Harness left sidebar */
       .bb-shell {
-        max-width: 1320px;
-        margin: 0 auto;
-        padding: 18px 24px 48px;
-        display: grid;
-        gap: 14px;
+        width: 100%;
+        min-height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: var(--bb-bg);
       }
 
-      /* Top Command Bar — Clean flat bar, Liquid Glass ONLY on interactive capsules */
+      /* Single-Row 48px Attio Sticky Command Topbar */
       .bb-topbar {
         position: sticky;
         top: 0;
-        z-index: 20;
-        padding: 12px 16px;
-        border-radius: var(--bb-radius);
-        background: var(--bb-card);
-        border: 1px solid var(--bb-line);
-        box-shadow: var(--bb-sheen), var(--bb-shadow);
-        display: grid;
-        gap: 10px;
-      }
-      .bb-topbar-row {
+        z-index: 25;
+        min-height: 48px;
+        padding: 0 20px;
+        background: var(--bb-bg);
+        border-bottom: 1px solid var(--bb-line);
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
         flex-wrap: wrap;
       }
-      .bb-title-group { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-      .bb-title-group h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.02em; color: var(--bb-text); }
-      .bb-meta-line { font-size: 12px; color: var(--bb-muted); line-height: 1.45; }
-      .bb-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-      /* TRUE Liquid Glass Control Layer: Period Switcher & Tab Capsules */
-      .bb-seg {
-        display: inline-flex;
-        padding: 3px;
-        border-radius: 999px;
-        background: var(--bb-glass-ctrl);
-        border: 1px solid var(--bb-line);
-        box-shadow: var(--bb-glass-ctrl-sheen);
-        backdrop-filter: blur(16px) saturate(140%);
-        -webkit-backdrop-filter: blur(16px) saturate(140%);
-        gap: 2px;
+      .bb-top-left {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-width: 0;
+        flex-wrap: wrap;
       }
-      .bb-seg button {
+      .bb-brand-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--bb-text);
+        letter-spacing: -0.015em;
+        white-space: nowrap;
+      }
+      .bb-vdiv {
+        width: 1px;
+        height: 16px;
+        background: var(--bb-line);
+        flex: none;
+      }
+      .bb-dept-nav {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex-wrap: wrap;
+      }
+      .bb-dept-tab {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 48px;
+        padding: 0 10px;
         border: 0;
         background: transparent;
         color: var(--bb-muted);
         font: inherit;
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: 500;
-        height: 26px;
-        padding: 0 12px;
-        border-radius: 999px;
         cursor: pointer;
-        transition: background 140ms ease, color 140ms ease;
+        transition: color 120ms ease;
+        white-space: nowrap;
       }
-      .bb-seg button:hover { color: var(--bb-text); }
-      .bb-seg button[aria-pressed="true"] {
-        background: var(--bb-cta-bg);
-        color: var(--bb-cta-fg);
+      .bb-dept-tab:hover { color: var(--bb-text); }
+      .bb-dept-tab[aria-selected="true"] {
+        color: var(--bb-text);
         font-weight: 600;
       }
+      .bb-dept-tab[aria-selected="true"]::after {
+        content: "";
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        bottom: 0;
+        height: 2px;
+        border-radius: 2px 2px 0 0;
+        background: var(--bb-text);
+      }
+      .bb-dept-tab[data-unconfigured="true"] { opacity: 0.45; }
 
-      /* Secondary Department Navigation */
-      .bb-dept-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-      .bb-dept-tab {
+      .bb-controls {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      .bb-meta-line {
+        font-size: 11.5px;
+        color: var(--bb-subtle);
+        line-height: 1.4;
+      }
+
+      /* Hairline Segmented Control (Linear / Attio style) */
+      .bb-seg {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        height: 28px;
-        padding: 0 11px;
-        border-radius: 999px;
+        padding: 2px;
+        border-radius: 8px;
+        background: var(--bb-well);
+        border: 1px solid var(--bb-line);
+        gap: 1px;
+      }
+      .bb-seg button {
         border: 1px solid transparent;
         background: transparent;
         color: var(--bb-muted);
         font: inherit;
         font-size: 12px;
         font-weight: 500;
+        height: 24px;
+        padding: 0 10px;
+        border-radius: 6px;
         cursor: pointer;
-        transition: all 140ms ease;
+        transition: color 120ms ease, background 120ms ease;
+        white-space: nowrap;
       }
-      .bb-dept-tab:hover { color: var(--bb-text); background: var(--bb-well-hover); }
-      .bb-dept-tab[aria-selected="true"] {
-        background: var(--bb-glass-ctrl);
+      .bb-seg button:hover { color: var(--bb-text); }
+      .bb-seg button[aria-pressed="true"] {
+        background: var(--bb-pill-active-bg);
         border-color: var(--bb-line-strong);
-        box-shadow: var(--bb-glass-ctrl-sheen);
-        backdrop-filter: blur(16px) saturate(140%);
-        -webkit-backdrop-filter: blur(16px) saturate(140%);
+        box-shadow: var(--bb-pill-active-shadow);
         color: var(--bb-text);
         font-weight: 600;
       }
-      .bb-dept-tab[data-unconfigured="true"] { opacity: 0.48; }
-      .bb-dept-sep { width: 1px; height: 14px; background: var(--bb-line); margin: 0 2px; }
 
-      /* Clean Buttons */
+      /* Precision Buttons */
       .bb-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 5px;
-        height: 30px;
-        padding: 0 12px;
-        border-radius: 999px;
-        border: 1px solid var(--bb-line);
-        background: var(--bb-glass-ctrl);
-        box-shadow: var(--bb-glass-ctrl-sheen);
-        backdrop-filter: blur(16px) saturate(140%);
-        -webkit-backdrop-filter: blur(16px) saturate(140%);
-        color: var(--bb-text);
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 7px;
+        border: 1px solid var(--bb-line-strong);
+        background: var(--bb-bg);
+        color: var(--bb-heading);
         font: inherit;
         font-size: 12px;
         font-weight: 500;
         text-decoration: none;
         cursor: pointer;
-        transition: background 140ms ease, border-color 140ms ease;
+        transition: background 120ms ease, border-color 120ms ease;
+        white-space: nowrap;
       }
-      .bb-btn:hover:not(:disabled) { background: var(--bb-well-hover); border-color: var(--bb-line-strong); }
+      .bb-btn:hover:not(:disabled) { background: var(--bb-surface-hover); }
       .bb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
       .bb-btn-primary {
         background: var(--bb-cta-bg);
         color: var(--bb-cta-fg);
-        border-color: transparent;
-        box-shadow: none;
-        backdrop-filter: none;
-        font-weight: 600;
-        padding: 0 14px;
+        border-color: var(--bb-cta-bg);
+        font-weight: 500;
+        padding: 0 12px;
       }
       .bb-btn-primary:hover:not(:disabled) { opacity: 0.88; background: var(--bb-cta-bg); }
-      .bb-btn-ghost { background: transparent; border-color: transparent; box-shadow: none; backdrop-filter: none; padding: 0 7px; }
+      .bb-btn-ghost {
+        background: transparent;
+        border-color: transparent;
+        color: var(--bb-muted);
+        padding: 0 6px;
+      }
+      .bb-btn-ghost:hover:not(:disabled) { background: var(--bb-well); color: var(--bb-text); }
+      .bb-btn-icon { width: 28px; padding: 0; }
       .bb-btn-link {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
+        gap: 3px;
         border: 0;
         background: transparent;
         color: var(--bb-blue);
@@ -250,61 +286,56 @@ const bundle = {
         font-size: 12px;
         font-weight: 500;
         cursor: pointer;
-        padding: 4px 6px;
-        border-radius: 6px;
+        padding: 3px 6px;
+        border-radius: 5px;
         white-space: nowrap;
       }
       .bb-btn-link:hover { background: var(--bb-blue-fill); }
       .bb-spin { animation: bb-spin 0.9s linear infinite; }
       @keyframes bb-spin { to { transform: rotate(360deg); } }
 
-      .bb-progress { height: 2px; border-radius: 999px; overflow: hidden; background: transparent; margin-top: -10px; }
+      .bb-progress { height: 2px; background: transparent; overflow: hidden; }
       .bb-progress[data-loading="true"] {
         background: linear-gradient(90deg, transparent, var(--bb-blue), transparent);
-        background-size: 40% 100%;
-        animation: bb-slide 1.1s ease-in-out infinite;
+        background-size: 36% 100%;
+        animation: bb-slide 1.05s ease-in-out infinite;
       }
       @keyframes bb-slide { from { background-position: -40% 0; } to { background-position: 140% 0; } }
 
-      .bb-body { display: grid; gap: 14px; transition: opacity 160ms ease; }
+      .bb-body {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        transition: opacity 150ms ease;
+      }
       .bb-body[data-refreshing="true"] { opacity: 0.72; }
 
-      /* Single-Layer Dark Inset Content Card (Rule 1: NO backdrop-filter, NO neon shadow) */
-      .bb-card {
-        background: var(--bb-card);
-        border: 1px solid var(--bb-line);
-        border-radius: var(--bb-radius);
-        padding: 18px 20px;
-        box-shadow: var(--bb-sheen), var(--bb-shadow);
-        display: grid;
-        gap: 14px;
-        align-content: start;
-        min-width: 0;
-        overflow: hidden;
+      /* Dots & Attio Restrained 22px Badges */
+      .bb-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--bb-subtle);
+        display: inline-block;
+        flex: none;
       }
-      .bb-card-dashed { border-style: dashed; border-color: var(--bb-line-strong); }
-      .bb-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-      .bb-card-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-      .bb-card-title h2, .bb-card-title h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--bb-heading); letter-spacing: -0.01em; }
-
-      /* Subtle Status Dots & Restrained 22px Badges (Rule 3: 14% fill + 28% stroke, ZERO glow) */
-      .bb-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--bb-subtle); display: inline-block; flex: none; }
       .bb-dot[data-tone="green"] { background: var(--bb-green); }
       .bb-dot[data-tone="orange"] { background: var(--bb-orange); }
       .bb-dot[data-tone="red"] { background: var(--bb-red); }
       .bb-dot[data-tone="blue"] { background: var(--bb-blue); }
       .bb-dot[data-tone="purple"] { background: var(--bb-purple); }
+      .bb-dot[data-tone="cyan"] { background: var(--bb-cyan); }
 
       .bb-pill {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        height: 22px;
-        padding: 0 8px;
-        border-radius: 999px;
+        height: 21px;
+        padding: 0 7px;
+        border-radius: 6px;
         font-size: 11px;
         font-weight: 500;
-        background: var(--bb-well);
+        background: var(--bb-surface);
         color: var(--bb-muted);
         border: 1px solid var(--bb-line);
         white-space: nowrap;
@@ -317,276 +348,335 @@ const bundle = {
       .bb-pill[data-grade="S"] { background: var(--bb-gold-fill); color: var(--bb-gold); border-color: var(--bb-gold-stroke); font-weight: 600; }
       .bb-pill[data-grade="A"] { background: var(--bb-red-fill); color: var(--bb-coral); border-color: var(--bb-red-stroke); font-weight: 600; }
 
-      .bb-icon-tile {
-        width: 24px;
-        height: 24px;
-        border-radius: 6px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--bb-well);
-        color: var(--bb-muted);
-        flex: none;
-      }
-      .bb-icon-tile[data-tone="green"] { background: var(--bb-green-fill); color: var(--bb-green); }
-      .bb-icon-tile[data-tone="orange"] { background: var(--bb-orange-fill); color: var(--bb-orange); }
-      .bb-icon-tile[data-tone="red"] { background: var(--bb-red-fill); color: var(--bb-red); }
-      .bb-icon-tile[data-tone="purple"] { background: var(--bb-purple-fill); color: var(--bb-purple); }
-      .bb-icon-tile[data-tone="gold"] { background: var(--bb-gold-fill); color: var(--bb-gold); }
-
-      /* Rule 4: Top 4 Bento Cards — Balanced "Left-Numbers / Right-Vector-Ring" Horizontal Layout */
-      .bb-bento-rings {
+      /* ======================================================================
+         ROW 1: Full-Bleed 4-Col Hairline KPI Strip with Embedded Micro-Visuals
+         ====================================================================== */
+      .bb-kpi-band {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 12px;
+        border-bottom: 1px solid var(--bb-line);
+        background: var(--bb-bg);
       }
-      .bb-ring-tile {
-        padding: 16px 18px;
-        border-radius: var(--bb-radius);
-        background: var(--bb-card);
-        border: 1px solid var(--bb-line);
-        box-shadow: var(--bb-sheen), var(--bb-shadow);
+      .bb-kpi-cell {
+        padding: 15px 20px;
+        border-left: 1px solid var(--bb-line);
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 14px;
-        min-height: 118px;
-      }
-      .bb-ring-left {
-        display: grid;
-        gap: 6px;
+        gap: 12px;
         min-width: 0;
-        align-content: space-between;
-        height: 100%;
+        transition: background 120ms ease;
       }
-      .bb-ring-title-row {
+      .bb-kpi-cell:first-child { border-left: 0; }
+      .bb-kpi-cell:hover { background: var(--bb-surface); }
+      .bb-kpi-main { display: grid; gap: 5px; min-width: 0; flex: 1; }
+      .bb-kpi-eyebrow {
         display: flex;
         align-items: center;
         gap: 6px;
-        flex-wrap: nowrap;
-        white-space: nowrap;
-      }
-      .bb-ring-title {
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 500;
         color: var(--bb-muted);
+        white-space: nowrap;
       }
-      .bb-ring-big {
-        font-size: 30px;
+      .bb-kpi-val {
+        font-size: 26px;
         font-weight: 600;
-        line-height: 1.08;
+        line-height: 1.1;
         letter-spacing: -0.025em;
         color: var(--bb-text);
         display: flex;
         align-items: baseline;
         gap: 5px;
-      }
-      .bb-ring-big small { font-size: 13px; font-weight: 500; color: var(--bb-muted); letter-spacing: 0; }
-      .bb-ring-legend {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 12px;
-        color: var(--bb-subtle);
         white-space: nowrap;
       }
-      .bb-ring-legend span { display: inline-flex; align-items: center; gap: 5px; }
-      .bb-ring-right {
-        flex: none;
+      .bb-kpi-val[data-tone="red"] { color: var(--bb-red); }
+      .bb-kpi-val[data-tone="orange"] { color: var(--bb-orange); }
+      .bb-kpi-val[data-tone="green"] { color: var(--bb-green); }
+      .bb-kpi-val small { font-size: 12.5px; font-weight: 500; color: var(--bb-subtle); letter-spacing: 0; }
+      .bb-kpi-arrow { font-size: 16px; color: var(--bb-subtle); font-weight: 400; margin: 0 1px; }
+      .bb-kpi-sub {
+        font-size: 11.5px;
+        color: var(--bb-subtle);
         display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        justify-content: center;
+        align-items: center;
         gap: 6px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
-      .bb-ring-wrap {
-        width: 80px;
-        height: 80px;
+      .bb-kpi-bar-wrap {
+        margin-top: 2px;
+        width: 100%;
+        max-width: 128px;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--bb-track);
+        overflow: hidden;
+      }
+      .bb-kpi-bar-fill { height: 100%; border-radius: 999px; background: var(--bb-green); transition: width 320ms ease; }
+      .bb-mini-ring {
+        flex: none;
+        width: 46px;
+        height: 46px;
         position: relative;
         display: grid;
         place-items: center;
       }
-      .bb-ring-wrap svg { display: block; }
-      /* Rule 3: Sharp Apple Watch Vector Strokes, ZERO drop-shadow */
-      .bb-ring-arc { transition: stroke-dashoffset 420ms cubic-bezier(.22,1,.36,1); }
+      .bb-mini-ring svg { display: block; }
+      .bb-mini-ring-val {
+        position: absolute;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--bb-heading);
+      }
+      .bb-ring-arc { transition: stroke-dashoffset 360ms cubic-bezier(.22,1,.36,1); }
       .bb-ring-arc[data-tone="green"] { stroke: var(--bb-green); }
       .bb-ring-arc[data-tone="blue"] { stroke: var(--bb-blue); }
       .bb-ring-arc[data-tone="orange"] { stroke: var(--bb-orange); }
       .bb-ring-arc[data-tone="red"] { stroke: var(--bb-red); }
-      .bb-ring-center-icon { color: var(--bb-subtle); display: flex; }
 
-      /* Row 2: Benchmark Borderless 4-Col KPI Strip (Rule 2 Reference Density) */
-      .bb-kpi-strip {
+      /* ======================================================================
+         ROW 2: 56% / 44% Hairline Analytics Band (Funnel + Stage Snapshot)
+         ====================================================================== */
+      .bb-grid-row {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        border-bottom: 1px solid var(--bb-line);
+      }
+      .bb-grid-row:last-child { border-bottom: 0; flex: 1; }
+      .bb-row-analytics { grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr); }
+      .bb-row-exec { grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr); }
+
+      .bb-pane {
         padding: 16px 20px;
-        border-radius: var(--bb-radius);
-        background: var(--bb-card);
-        border: 1px solid var(--bb-line);
-        box-shadow: var(--bb-sheen), var(--bb-shadow);
-      }
-      .bb-kpi-cell { display: grid; gap: 5px; padding: 2px 20px; border-left: 1px solid var(--bb-line-soft); }
-      .bb-kpi-cell:first-child { border-left: 0; padding-left: 2px; }
-      .bb-kpi-cell:last-child { padding-right: 2px; }
-      .bb-kpi-eyebrow { font-size: 12px; color: var(--bb-muted); display: flex; align-items: center; justify-content: space-between; }
-      .bb-kpi-big { font-size: 28px; font-weight: 600; letter-spacing: -0.025em; color: var(--bb-text); display: flex; align-items: baseline; gap: 5px; }
-      .bb-kpi-big[data-tone="red"] { color: var(--bb-red); }
-      .bb-kpi-big[data-tone="orange"] { color: var(--bb-orange); }
-      .bb-kpi-big[data-tone="green"] { color: var(--bb-green); }
-      .bb-kpi-unit { font-size: 12px; font-weight: 500; color: var(--bb-muted); }
-      .bb-kpi-sub { font-size: 11.5px; color: var(--bb-subtle); }
-
-      /* Layouts */
-      .bb-split-58 { display: grid; grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
-      .bb-split-65 { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-      .bb-stack { display: grid; gap: 14px; align-content: start; }
-      .bb-bento-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-
-      /* V2 Period Flow Funnel — Matching 18% tint + 42% crisp border (ZERO glow) */
-      .bb-funnel { display: grid; gap: 10px; }
-      .bb-funnel-row { display: grid; grid-template-columns: 74px minmax(0, 1fr) 64px; align-items: center; gap: 12px; }
-      .bb-funnel-name { font-size: 12.5px; color: var(--bb-muted); }
-      .bb-funnel-track {
-        position: relative;
-        height: 28px;
-        border-radius: 8px;
-        background: var(--bb-well);
-        overflow: hidden;
-        display: flex;
-        align-items: center;
-      }
-      .bb-funnel-bar {
-        height: 100%;
-        border-radius: 8px;
-        transition: width 360ms cubic-bezier(.22,1,.36,1);
-      }
-      .bb-funnel-bar[data-stage="0"] { background: rgba(100, 210, 255, 0.18); border: 1px solid rgba(100, 210, 255, 0.42); }
-      .bb-funnel-bar[data-stage="1"] { background: rgba(191, 90, 242, 0.18); border: 1px solid rgba(191, 90, 242, 0.42); }
-      .bb-funnel-bar[data-stage="2"] { background: rgba(255, 159, 10, 0.18); border: 1px solid rgba(255, 159, 10, 0.42); }
-      .bb-funnel-bar[data-stage="3"] { background: rgba(50, 215, 75, 0.18); border: 1px solid rgba(50, 215, 75, 0.42); }
-      .bb-root[data-theme="light"] .bb-funnel-bar[data-stage="0"] { background: rgba(0, 113, 227, 0.14); border-color: rgba(0, 113, 227, 0.36); }
-      .bb-root[data-theme="light"] .bb-funnel-bar[data-stage="1"] { background: rgba(137, 68, 171, 0.14); border-color: rgba(137, 68, 171, 0.36); }
-      .bb-root[data-theme="light"] .bb-funnel-bar[data-stage="2"] { background: rgba(201, 100, 0, 0.14); border-color: rgba(201, 100, 0, 0.36); }
-      .bb-root[data-theme="light"] .bb-funnel-bar[data-stage="3"] { background: rgba(36, 138, 61, 0.14); border-color: rgba(36, 138, 61, 0.36); }
-      .bb-funnel-rate { position: absolute; right: 10px; font-size: 11px; font-weight: 500; color: var(--bb-muted); }
-      .bb-funnel-val { text-align: right; font-size: 14px; font-weight: 600; color: var(--bb-text); }
-      .bb-funnel-val small { font-size: 11px; font-weight: 400; color: var(--bb-subtle); margin-left: 2px; }
-
-      /* Rule 3: 34px Translucent Gem Segmented Bar (18% fill + 1px 42% crisp stroke, 4px gap, 8px radius, ZERO outer box) */
-      .bb-prop-bar {
-        display: flex;
-        gap: 4px;
-        height: 34px;
         min-width: 0;
-        overflow: hidden;
-      }
-      .bb-prop-seg {
-        min-width: 0;
-        border-radius: 8px;
         display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0 6px;
-        font-size: 11px;
-        font-weight: 600;
-        color: #f5f5f7;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        transition: flex 320ms ease;
+        flex-direction: column;
+        gap: 12px;
       }
-      .bb-root[data-theme="light"] .bb-prop-seg { color: #1d1d1f; }
-      .bb-prop-seg[data-tone="blue"] { background: rgba(100, 210, 255, 0.18); border: 1px solid rgba(100, 210, 255, 0.42); }
-      .bb-prop-seg[data-tone="amber"] { background: rgba(255, 159, 10, 0.18); border: 1px solid rgba(255, 159, 10, 0.42); }
-      .bb-prop-seg[data-tone="purple"] { background: rgba(191, 90, 242, 0.18); border: 1px solid rgba(191, 90, 242, 0.42); }
-      .bb-prop-seg[data-tone="cyan"] { background: rgba(90, 200, 250, 0.18); border: 1px solid rgba(90, 200, 250, 0.42); }
-      .bb-prop-seg[data-tone="green"] { background: rgba(50, 215, 75, 0.18); border: 1px solid rgba(50, 215, 75, 0.42); }
-      .bb-prop-seg[data-tone="gold"] { background: rgba(255, 214, 10, 0.18); border: 1px solid rgba(255, 214, 10, 0.42); }
-      .bb-prop-seg[data-tone="coral"] { background: rgba(255, 55, 95, 0.18); border: 1px solid rgba(255, 55, 95, 0.42); }
-
-      /* Rule 2: Flattened 5-Col Stage Data Strip (NO inner boxes, ONLY 1px 0.05 vertical hairlines!) */
-      .bb-stage-legend {
-        display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        padding-top: 4px;
-      }
-      .bb-stage-cell {
-        padding: 4px 10px;
-        border-left: 1px solid var(--bb-line-soft);
-        display: grid;
-        gap: 4px;
-      }
-      .bb-stage-cell:first-child { border-left: 0; padding-left: 2px; }
-      .bb-stage-cell span { font-size: 11px; color: var(--bb-muted); display: flex; align-items: center; gap: 5px; }
-      .bb-stage-cell strong { font-size: 19px; font-weight: 600; color: var(--bb-text); letter-spacing: -0.02em; }
-      /* Rule 2: Flattened Archive Footer — Top 1px hairline ONLY, NO rounded inner box */
-      .bb-closed-strip {
+      .bb-pane + .bb-pane { border-left: 1px solid var(--bb-line); }
+      .bb-pane-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding-top: 12px;
-        border-top: 1px solid var(--bb-line-soft);
-        font-size: 12px;
-        color: var(--bb-muted);
+        flex-wrap: wrap;
+      }
+      .bb-pane-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        min-width: 0;
+      }
+      .bb-pane-title h2, .bb-pane-title h3 {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--bb-heading);
+        letter-spacing: -0.01em;
       }
 
-      /* Rule 2: Flattened Team Spectrum Summary — NO inner rounded box, ONLY bottom 1px hairline */
-      .bb-spectrum-row {
+      /* Chart 1: Stepped Precision Funnel + Auto Bottleneck Callout */
+      .bb-funnel { display: grid; gap: 8px; }
+      .bb-funnel-row {
         display: grid;
-        grid-template-columns: 108px minmax(0, 1fr) 96px;
+        grid-template-columns: 64px minmax(0, 1fr) 54px 58px;
         align-items: center;
-        gap: 16px;
-        padding: 4px 2px 14px;
-        border-bottom: 1px solid var(--bb-line);
+        gap: 10px;
       }
-      .bb-spectrum-stat { display: grid; gap: 3px; }
-      .bb-spectrum-stat span { font-size: 11px; color: var(--bb-subtle); }
-      .bb-spectrum-stat strong { font-size: 22px; font-weight: 600; color: var(--bb-text); letter-spacing: -0.02em; }
-      .bb-spectrum-bars {
-        display: flex;
-        align-items: flex-end;
-        gap: 8px;
-        height: 54px;
-        padding: 4px 0 0;
+      .bb-funnel-name { font-size: 12px; color: var(--bb-muted); white-space: nowrap; }
+      .bb-funnel-track {
+        height: 16px;
+        border-radius: 5px;
+        background: var(--bb-surface);
+        border: 1px solid var(--bb-line-soft);
+        overflow: hidden;
       }
-      .bb-mbar-col {
-        flex: 1;
-        min-width: 12px;
+      .bb-funnel-bar {
         height: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 5px;
+        border-radius: 4px;
+        transition: width 340ms cubic-bezier(.22,1,.36,1);
       }
-      .bb-mbar {
-        width: 100%;
-        max-width: 16px;
-        min-height: 4px;
-        border-radius: 4px 4px 2px 2px;
-        background: rgba(255, 255, 255, 0.22);
-        transition: height 300ms ease;
+      .bb-funnel-bar[data-stage="0"] { background: #266df0; }
+      .bb-funnel-bar[data-stage="1"] { background: #5a8ef4; }
+      .bb-funnel-bar[data-stage="2"] { background: #89aff7; }
+      .bb-funnel-bar[data-stage="3"] { background: var(--bb-green); }
+      .bb-funnel-bar[data-bottleneck="true"] { background: var(--bb-orange); }
+      .bb-funnel-val {
+        text-align: right;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--bb-text);
+        white-space: nowrap;
       }
-      .bb-root[data-theme="light"] .bb-mbar { background: rgba(0, 0, 0, 0.14); }
-      .bb-mbar[data-peak="true"] { background: #f5f5f7; }
-      .bb-root[data-theme="light"] .bb-mbar[data-peak="true"] { background: #1d1d1f; }
-      .bb-mbar[data-risk="true"] { background: var(--bb-orange); }
-      .bb-mbar-lbl {
-        font-size: 10.5px;
+      .bb-funnel-val small { font-size: 11px; font-weight: 400; color: var(--bb-subtle); margin-left: 2px; }
+      .bb-funnel-conv {
+        text-align: right;
+        font-size: 11px;
         color: var(--bb-subtle);
-        max-width: 78px;
+        white-space: nowrap;
+      }
+      .bb-funnel-conv[data-bottleneck="true"] {
+        color: var(--bb-orange);
+        font-weight: 600;
+      }
+
+      /* Chart 2: Attio 10px Flat Stage Bar + Crisp 5-Col Legend (Overflow-Safe) */
+      .bb-prop-bar {
+        display: flex;
+        gap: 2px;
+        height: 10px;
+        border-radius: 6px;
+        overflow: hidden;
+        background: var(--bb-track);
+        min-width: 0;
+      }
+      .bb-prop-seg {
+        min-width: 0;
+        height: 100%;
+        transition: flex 300ms ease;
+      }
+      .bb-prop-seg:first-child { border-radius: 6px 0 0 6px; }
+      .bb-prop-seg:last-child { border-radius: 0 6px 6px 0; }
+      .bb-prop-seg[data-tone="blue"] { background: #266df0; }
+      .bb-prop-seg[data-tone="amber"] { background: #f59e0b; }
+      .bb-prop-seg[data-tone="purple"] { background: #7c5cff; }
+      .bb-prop-seg[data-tone="cyan"] { background: #0ea5e9; }
+      .bb-prop-seg[data-tone="green"] { background: #18a058; }
+      .bb-prop-seg[data-tone="gold"] { background: #d97706; }
+      .bb-prop-seg[data-tone="coral"] { background: #e5484d; }
+
+      .bb-stage-legend {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 6px 0;
+        padding-top: 2px;
+      }
+      .bb-stage-cell {
+        padding: 2px 10px;
+        border-left: 1px solid var(--bb-line-soft);
+        display: grid;
+        gap: 3px;
+        min-width: 0;
+      }
+      .bb-stage-cell:first-child { border-left: 0; padding-left: 0; }
+      .bb-stage-lbl {
+        font-size: 11px;
+        color: var(--bb-muted);
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        white-space: nowrap;
+      }
+      .bb-stage-num {
+        font-size: 17px;
+        font-weight: 600;
+        color: var(--bb-text);
+        letter-spacing: -0.02em;
+        display: flex;
+        align-items: baseline;
+        gap: 4px;
+      }
+      .bb-stage-num small { font-size: 10.5px; font-weight: 400; color: var(--bb-subtle); }
+
+      .bb-closed-strip {
+        margin-top: auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--bb-line-soft);
+        font-size: 11.5px;
+        color: var(--bb-subtle);
+      }
+
+      /* ======================================================================
+         Chart 3: Symmetric "Output vs Backlog" Diverging Bar Chart (Collapsible)
+         ====================================================================== */
+      .bb-diverge {
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: var(--bb-surface);
+        border: 1px solid var(--bb-line);
+        display: grid;
+        gap: 6px;
+      }
+      .bb-diverge-head {
+        display: grid;
+        grid-template-columns: 132px minmax(0, 1fr) 12px minmax(0, 1fr);
+        align-items: center;
+        font-size: 11px;
+        color: var(--bb-subtle);
+        padding-bottom: 4px;
+        border-bottom: 1px solid var(--bb-line-soft);
+      }
+      .bb-diverge-row {
+        display: grid;
+        grid-template-columns: 132px minmax(0, 1fr) 12px minmax(0, 1fr);
+        align-items: center;
+        gap: 0;
+        height: 22px;
+      }
+      .bb-diverge-name {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--bb-heading);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        padding-right: 8px;
       }
+      .bb-diverge-left {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        min-width: 0;
+      }
+      .bb-diverge-right {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        min-width: 0;
+      }
+      .bb-diverge-axis {
+        display: flex;
+        justify-content: center;
+        height: 100%;
+        align-items: stretch;
+      }
+      .bb-diverge-axis::after {
+        content: "";
+        width: 1px;
+        background: var(--bb-line-strong);
+      }
+      .bb-dbar-out {
+        height: 8px;
+        border-radius: 3px 0 0 3px;
+        background: var(--bb-blue);
+        min-width: 2px;
+        transition: width 280ms ease;
+      }
+      .bb-dbar-risk {
+        height: 8px;
+        border-radius: 0 3px 3px 0;
+        background: var(--bb-orange);
+        min-width: 2px;
+        transition: width 280ms ease;
+      }
+      .bb-dbar-risk[data-danger="true"] { background: var(--bb-red); }
+      .bb-dbar-num { font-size: 11px; color: var(--bb-muted); flex: none; }
 
-      /* Chips, Search & Toolbar */
-      .bb-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      /* Filters, Search & Attio Precision Hairline Table */
+      .bb-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .bb-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
       .bb-chip {
-        height: 25px;
-        padding: 0 10px;
-        border-radius: 999px;
+        height: 24px;
+        padding: 0 9px;
+        border-radius: 6px;
         border: 1px solid var(--bb-line);
         background: transparent;
         color: var(--bb-muted);
@@ -594,76 +684,173 @@ const bundle = {
         font-size: 11.5px;
         font-weight: 500;
         cursor: pointer;
-        transition: all 130ms ease;
+        transition: all 120ms ease;
+        white-space: nowrap;
       }
-      .bb-chip:hover { color: var(--bb-text); border-color: var(--bb-line-strong); }
-      .bb-chip[aria-pressed="true"] { background: var(--bb-cta-bg); color: var(--bb-cta-fg); border-color: transparent; font-weight: 600; }
-      .bb-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .bb-chip:hover { color: var(--bb-text); background: var(--bb-surface); }
+      .bb-chip[aria-pressed="true"] {
+        background: var(--bb-cta-bg);
+        color: var(--bb-cta-fg);
+        border-color: var(--bb-cta-bg);
+        font-weight: 500;
+      }
       .bb-search {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        height: 29px;
-        padding: 0 10px;
-        border-radius: 999px;
-        background: var(--bb-well);
+        gap: 5px;
+        height: 26px;
+        padding: 0 8px;
+        border-radius: 6px;
+        background: var(--bb-surface);
         border: 1px solid var(--bb-line);
         color: var(--bb-subtle);
       }
-      .bb-search input { border: 0; outline: 0; background: transparent; color: var(--bb-text); font: inherit; font-size: 12px; width: 126px; }
+      .bb-search:focus-within { border-color: var(--bb-line-strong); background: var(--bb-bg); }
+      .bb-search input {
+        border: 0;
+        outline: 0;
+        background: transparent;
+        color: var(--bb-text);
+        font: inherit;
+        font-size: 12px;
+        width: 116px;
+      }
 
-      /* Rule 2: Flattened Matrix Table — Hairline Rows ONLY (rgba 0.04), Zero Outer Box */
-      .bb-table-wrap { overflow-x: auto; }
+      .bb-table-wrap { overflow-x: auto; margin: 0 -20px; }
       .bb-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-      .bb-table th { text-align: left; font-size: 11px; font-weight: 500; color: var(--bb-subtle); padding: 6px 8px 10px; border-bottom: 1px solid var(--bb-line); white-space: nowrap; }
-      .bb-table td { padding: 11px 8px; border-bottom: 1px solid var(--bb-line-soft); vertical-align: middle; white-space: nowrap; color: var(--bb-text); }
+      .bb-table th {
+        text-align: left;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--bb-subtle);
+        background: var(--bb-surface);
+        padding: 7px 10px;
+        border-top: 1px solid var(--bb-line);
+        border-bottom: 1px solid var(--bb-line);
+        white-space: nowrap;
+      }
+      .bb-table th:first-child, .bb-table td:first-child { padding-left: 20px; }
+      .bb-table th:last-child, .bb-table td:last-child { padding-right: 20px; }
+      .bb-table td {
+        padding: 10px 10px;
+        border-bottom: 1px solid var(--bb-line-soft);
+        vertical-align: middle;
+        white-space: nowrap;
+        color: var(--bb-text);
+      }
       .bb-table tbody tr:last-child td { border-bottom: 0; }
-      .bb-table tbody tr:hover td { background: var(--bb-well); }
-      .bb-person-cell { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
-      .bb-avatar { width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex: none; }
-      .bb-avatar[data-tone="0"] { background: var(--bb-blue-fill); color: var(--bb-blue); }
-      .bb-avatar[data-tone="1"] { background: var(--bb-green-fill); color: var(--bb-green); }
-      .bb-avatar[data-tone="2"] { background: var(--bb-purple-fill); color: var(--bb-purple); }
-      .bb-avatar[data-tone="3"] { background: var(--bb-orange-fill); color: var(--bb-orange); }
-      .bb-avatar[data-tone="4"] { background: var(--bb-red-fill); color: var(--bb-coral); }
+      .bb-table tbody tr:hover td { background: var(--bb-surface); }
+      .bb-person-cell { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; color: var(--bb-text); }
+      .bb-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11.5px;
+        font-weight: 600;
+        flex: none;
+        background: var(--bb-well);
+        color: var(--bb-heading);
+        border: 1px solid var(--bb-line);
+      }
 
-      .bb-micro-bar { display: inline-flex; align-items: center; gap: 7px; }
-      .bb-micro-track { width: 48px; height: 4px; border-radius: 999px; background: var(--bb-track); overflow: hidden; }
-      .bb-micro-fill { height: 100%; border-radius: 999px; background: var(--bb-green); }
+      .bb-micro-bar { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--bb-muted); }
+      .bb-micro-track { display: block; width: 44px; height: 4px; border-radius: 999px; background: var(--bb-track); overflow: hidden; flex: none; }
+      .bb-micro-fill { display: block; height: 100%; border-radius: 999px; background: var(--bb-blue); }
+      .bb-micro-fill[data-tone="green"] { background: var(--bb-green); }
       .bb-micro-fill[data-tone="orange"] { background: var(--bb-orange); }
       .bb-micro-fill[data-tone="red"] { background: var(--bb-red); }
 
-      /* Rule 2: Flattened Lists (Radar & S/A Wall) — Hairline Separators, NO Nested Card Boxes */
+      /* Right Action Rail: Tabbed [待决雷达 | S/A 重点] */
+      .bb-rail-tabs {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px;
+        border-radius: 8px;
+        background: var(--bb-well);
+        border: 1px solid var(--bb-line);
+      }
+      .bb-rail-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 25px;
+        padding: 0 10px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--bb-muted);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .bb-rail-tab:hover { color: var(--bb-text); }
+      .bb-rail-tab[aria-selected="true"] {
+        background: var(--bb-pill-active-bg);
+        border-color: var(--bb-line-strong);
+        box-shadow: var(--bb-pill-active-shadow);
+        color: var(--bb-text);
+        font-weight: 600;
+      }
+      .bb-rail-badge {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 0 5px;
+        min-width: 18px;
+        height: 16px;
+        border-radius: 4px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--bb-well-hover);
+        color: var(--bb-muted);
+      }
+      .bb-rail-badge[data-tone="orange"] { background: var(--bb-orange-fill); color: var(--bb-orange); }
+      .bb-rail-badge[data-tone="red"] { background: var(--bb-red-fill); color: var(--bb-red); }
+
       .bb-list { list-style: none; margin: 0; padding: 0; display: grid; }
       .bb-list-row {
         display: flex;
         align-items: center;
-        gap: 10px;
-        padding: 11px 2px;
+        gap: 9px;
+        padding: 10px 2px;
         border-bottom: 1px solid var(--bb-line-soft);
       }
-      .bb-list-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+      .bb-list-row:last-child { border-bottom: 0; }
       .bb-list-row.is-handled { opacity: 0.48; }
       .bb-list-main { display: grid; gap: 2px; min-width: 0; flex: 1; }
-      .bb-list-title { font-size: 13px; font-weight: 500; color: var(--bb-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bb-list-title { font-size: 12.5px; font-weight: 500; color: var(--bb-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bb-alert-text { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.45; }
-      .bb-list-sub { font-size: 11.5px; color: var(--bb-subtle); }
+      .bb-list-sub { font-size: 11px; color: var(--bb-subtle); }
       .bb-check-btn {
-        width: 18px; height: 18px; border-radius: 999px;
+        width: 17px;
+        height: 17px;
+        border-radius: 50%;
         border: 1.5px solid var(--bb-line-strong);
-        background: transparent; color: transparent;
-        display: inline-flex; align-items: center; justify-content: center;
-        padding: 0; cursor: pointer; flex: none;
+        background: transparent;
+        color: transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        cursor: pointer;
+        flex: none;
       }
       .bb-check-btn:hover { border-color: var(--bb-green); }
-      .bb-check-btn[aria-checked="true"] { background: var(--bb-green); border-color: var(--bb-green); color: #090a0c; }
+      .bb-check-btn[aria-checked="true"] { background: var(--bb-green); border-color: var(--bb-green); color: #ffffff; }
 
       .bb-focus-btn {
         width: 100%;
         display: flex;
         align-items: center;
-        gap: 10px;
-        padding: 10px 4px;
+        gap: 9px;
+        padding: 9px 6px;
+        margin: 0 -6px;
         border: 0;
         border-bottom: 1px solid var(--bb-line-soft);
         background: transparent;
@@ -672,88 +859,182 @@ const bundle = {
         text-align: left;
         cursor: pointer;
         border-radius: 6px;
-        transition: background 120ms ease;
+        transition: background 110ms ease;
       }
       .bb-list li:last-child .bb-focus-btn { border-bottom: 0; }
-      .bb-focus-btn:hover { background: var(--bb-well); }
+      .bb-focus-btn:hover { background: var(--bb-surface); }
 
-      /* Rule 2: Restrained Inset Green Strip (ZERO glow) & Borderless Empty State */
       .bb-empty-ok {
-        display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-radius: 10px;
-        background: rgba(50, 215, 75, 0.08); color: var(--bb-green); border: 1px solid rgba(50, 215, 75, 0.16);
-        font-size: 12.5px; font-weight: 500;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: var(--bb-green-fill);
+        color: var(--bb-green);
+        border: 1px solid var(--bb-green-stroke);
+        font-size: 12px;
+        font-weight: 500;
       }
-      .bb-empty-muted { padding: 18px 8px; text-align: center; font-size: 12.5px; color: var(--bb-subtle); }
+      .bb-empty-muted { padding: 24px 10px; text-align: center; font-size: 12px; color: var(--bb-subtle); }
 
-      /* Overview & Fallback */
-      .bb-mini-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-      .bb-mini-stat { padding: 6px 0; border-top: 1px solid var(--bb-line-soft); display: grid; gap: 3px; }
+      /* Overview, Fallback & Error Blocks (Clean Attio Surfaces) */
+      .bb-container-pad { padding: 20px; display: grid; gap: 16px; }
+      .bb-card {
+        background: var(--bb-card);
+        border: 1px solid var(--bb-line);
+        border-radius: var(--bb-radius);
+        padding: 16px 18px;
+        display: grid;
+        gap: 12px;
+        align-content: start;
+        min-width: 0;
+      }
+      .bb-card-dashed { border-style: dashed; border-color: var(--bb-line-strong); }
+      .bb-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .bb-card-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .bb-card-title h2, .bb-card-title h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--bb-heading); }
+      .bb-bento-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+      .bb-mini-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+      .bb-mini-stat { padding-top: 8px; border-top: 1px solid var(--bb-line-soft); display: grid; gap: 2px; }
       .bb-mini-stat span { font-size: 11.5px; color: var(--bb-muted); }
       .bb-mini-stat strong { font-size: 19px; font-weight: 600; color: var(--bb-text); letter-spacing: -0.02em; }
       .bb-mini-stat small { font-size: 11px; color: var(--bb-subtle); }
-      .bb-code { margin: 0; padding: 12px 14px; border-radius: 10px; background: var(--bb-well); border: 1px solid var(--bb-line); font-size: 12px; line-height: 1.55; overflow-x: auto; color: var(--bb-muted); }
+      .bb-code {
+        margin: 0;
+        padding: 12px 14px;
+        border-radius: 8px;
+        background: var(--bb-surface);
+        border: 1px solid var(--bb-line);
+        font-size: 12px;
+        line-height: 1.55;
+        overflow-x: auto;
+        color: var(--bb-muted);
+      }
 
       /* Access Gate */
       .bb-access-gate {
-        max-width: 460px; margin: 64px auto; padding: 32px 28px; border-radius: var(--bb-radius);
-        background: var(--bb-card); border: 1px solid var(--bb-line); box-shadow: var(--bb-sheen), var(--bb-shadow);
-        text-align: center; display: grid; justify-items: center; gap: 12px;
+        max-width: 440px;
+        margin: 72px auto;
+        padding: 28px 26px;
+        border-radius: 12px;
+        background: var(--bb-bg);
+        border: 1px solid var(--bb-line);
+        text-align: center;
+        display: grid;
+        justify-items: center;
+        gap: 12px;
       }
-      .bb-access-icon { width: 48px; height: 48px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; }
+      .bb-access-icon { width: 44px; height: 44px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; }
       .bb-access-icon[data-tone="orange"] { background: var(--bb-orange-fill); color: var(--bb-orange); }
       .bb-access-icon[data-tone="blue"] { background: var(--bb-blue-fill); color: var(--bb-blue); }
-      .bb-access-gate h2 { margin: 4px 0 0; font-size: 18px; font-weight: 600; }
-      .bb-access-desc { margin: 0; font-size: 13px; color: var(--bb-muted); line-height: 1.6; }
-      .bb-access-tips { width: 100%; margin: 4px 0; padding: 10px 14px 10px 26px; border-radius: 10px; background: var(--bb-well); text-align: left; font-size: 12px; color: var(--bb-muted); display: grid; gap: 4px; }
-      .bb-access-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 6px; }
+      .bb-access-gate h2 { margin: 4px 0 0; font-size: 17px; font-weight: 600; }
+      .bb-access-desc { margin: 0; font-size: 12.5px; color: var(--bb-muted); line-height: 1.6; }
+      .bb-access-tips {
+        width: 100%;
+        margin: 4px 0;
+        padding: 10px 14px 10px 26px;
+        border-radius: 8px;
+        background: var(--bb-surface);
+        border: 1px solid var(--bb-line);
+        text-align: left;
+        font-size: 12px;
+        color: var(--bb-muted);
+        display: grid;
+        gap: 4px;
+      }
+      .bb-access-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 4px; }
 
-      /* Modals & Right-Sliding Read-Only Drawer */
+      /* Attio Precision Modals & Pure-White Right-Sliding Read-Only Drawer */
       .bb-modal-backdrop, .bb-drawer-backdrop {
-        position: fixed; inset: 0; z-index: 60;
-        background: rgba(0, 0, 0, 0.56);
-        backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        background: rgba(17, 19, 24, 0.28);
         display: flex;
+      }
+      .bb-root[data-theme="dark"] .bb-modal-backdrop,
+      .bb-root[data-theme="dark"] .bb-drawer-backdrop {
+        background: rgba(0, 0, 0, 0.56);
       }
       .bb-modal-backdrop { align-items: center; justify-content: center; padding: 20px; }
       .bb-modal {
-        width: min(560px, 100%); max-height: 85vh; overflow-y: auto; padding: 20px 22px; border-radius: var(--bb-radius);
-        background: var(--bb-card); border: 1px solid var(--bb-line-strong);
-        box-shadow: var(--bb-sheen), 0 24px 60px rgba(0, 0, 0, 0.45); display: grid; gap: 14px;
+        width: min(540px, 100%);
+        max-height: 85vh;
+        overflow-y: auto;
+        padding: 18px 20px;
+        border-radius: 12px;
+        background: var(--bb-bg);
+        border: 1px solid var(--bb-line-strong);
+        box-shadow: 0 18px 48px rgba(17, 19, 24, 0.14);
+        display: grid;
+        gap: 14px;
       }
-      .bb-health-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--bb-line-soft); }
+      .bb-health-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 2px;
+        border-bottom: 1px solid var(--bb-line-soft);
+      }
       .bb-health-item:last-child { border-bottom: 0; }
       .bb-drawer-backdrop { justify-content: flex-end; }
       .bb-drawer {
-        width: min(520px, 94vw); height: 100%; overflow-y: auto; padding: 20px 22px 32px;
-        background: var(--bb-card); border-left: 1px solid var(--bb-line-strong);
-        box-shadow: -16px 0 48px rgba(0, 0, 0, 0.42);
-        display: grid; gap: 16px; align-content: start;
+        width: min(500px, 94vw);
+        height: 100%;
+        overflow-y: auto;
+        padding: 18px 22px 32px;
+        background: var(--bb-bg);
+        border-left: 1px solid var(--bb-line-strong);
+        box-shadow: -12px 0 36px rgba(17, 19, 24, 0.10);
+        display: grid;
+        gap: 16px;
+        align-content: start;
       }
-      .bb-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--bb-line); }
-      .bb-drawer-head h3 { margin: 0; font-size: 16px; font-weight: 600; }
-      .bb-drawer-section { padding-top: 12px; border-top: 1px solid var(--bb-line-soft); display: grid; gap: 10px; }
+      .bb-drawer-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--bb-line);
+      }
+      .bb-drawer-head h3 { margin: 0; font-size: 15.5px; font-weight: 600; color: var(--bb-text); }
+      .bb-drawer-section {
+        padding-top: 12px;
+        border-top: 1px solid var(--bb-line-soft);
+        display: grid;
+        gap: 9px;
+      }
       .bb-drawer-section:first-of-type { border-top: 0; padding-top: 0; }
-      .bb-drawer-section h4 { margin: 0; font-size: 11.5px; font-weight: 600; color: var(--bb-muted); }
+      .bb-drawer-section h4 { margin: 0; font-size: 11px; font-weight: 600; color: var(--bb-subtle); text-transform: uppercase; letter-spacing: 0.03em; }
       .bb-portrait-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
       .bb-portrait-cell { display: grid; gap: 2px; }
       .bb-portrait-cell small { font-size: 11px; color: var(--bb-subtle); }
-      .bb-portrait-cell strong { font-size: 13px; font-weight: 500; }
-      .bb-drawer-img { width: 100%; max-height: 360px; object-fit: contain; border-radius: 10px; background: #000; }
-      .bb-drawer-bubbles { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-      .bb-drawer-bubble { padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.5; display: grid; gap: 4px; max-width: 90%; }
-      .bb-drawer-bubble[data-side="incoming"] { background: var(--bb-well); border: 1px solid var(--bb-line); justify-self: start; }
+      .bb-portrait-cell strong { font-size: 12.5px; font-weight: 500; color: var(--bb-text); }
+      .bb-drawer-img { width: 100%; max-height: 360px; object-fit: contain; border-radius: 8px; background: #111318; }
+      .bb-drawer-bubbles { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+      .bb-drawer-bubble { padding: 8px 11px; border-radius: 8px; font-size: 12.5px; line-height: 1.5; display: grid; gap: 4px; max-width: 90%; }
+      .bb-drawer-bubble[data-side="incoming"] { background: var(--bb-surface); border: 1px solid var(--bb-line); justify-self: start; }
       .bb-drawer-bubble[data-side="outgoing"] { background: var(--bb-blue-fill); border: 1px solid var(--bb-blue-stroke); justify-self: end; }
-      .bb-drawer-bubble small { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--bb-subtle); }
+      .bb-drawer-bubble small { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--bb-subtle); }
 
-      @media (max-width: 1120px) {
-        .bb-bento-rings, .bb-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .bb-kpi-cell:nth-child(3) { border-left: 0; padding-left: 2px; }
-        .bb-split-58, .bb-split-65, .bb-bento-2 { grid-template-columns: 1fr; }
+      @media (max-width: 1060px) {
+        .bb-kpi-band { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .bb-kpi-cell:nth-child(3) { border-left: 0; }
+        .bb-kpi-cell:nth-child(3), .bb-kpi-cell:nth-child(4) { border-top: 1px solid var(--bb-line); }
+        .bb-row-analytics, .bb-row-exec, .bb-bento-2 { grid-template-columns: 1fr; }
+        .bb-pane + .bb-pane { border-left: 0; border-top: 1px solid var(--bb-line); }
         .bb-stage-legend { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       }
       @media (max-width: 640px) {
-        .bb-shell { padding: 12px 12px 32px; }
-        .bb-bento-rings, .bb-kpi-strip, .bb-spectrum-row { grid-template-columns: 1fr; }
+        .bb-topbar { padding: 8px 14px; }
+        .bb-dept-tab { height: 34px; }
+        .bb-kpi-band { grid-template-columns: 1fr; }
+        .bb-kpi-cell { border-left: 0; border-top: 1px solid var(--bb-line); }
+        .bb-kpi-cell:first-child { border-top: 0; }
+        .bb-diverge-head, .bb-diverge-row { grid-template-columns: 84px minmax(0, 1fr) 10px minmax(0, 1fr); }
       }
     `;
 
@@ -962,46 +1243,36 @@ const bundle = {
     function classifyFocusDate(nextAt, todayStr) {
       if (!nextAt) return { text: '待安排', tone: '' };
       const day = String(nextAt).slice(0, 10);
-      if (day < todayStr) return { text: '已逾期 · ' + day.slice(5), tone: 'red' };
+      if (day < todayStr) return { text: '逾期 · ' + day.slice(5), tone: 'red' };
       if (day === todayStr) return { text: '今日待跟', tone: 'orange' };
       return { text: day.slice(5), tone: 'blue' };
     }
 
-    // Rule 4: Compact Horizontal "Left-Numbers / Right-Vector-Ring" Bento Card (Zero Neon Glow)
-    function RingGaugeTile({ pct, innerPct, tone = 'green', innerTone = 'blue', title, badge, badgeTone, footLeft, footRight, centerIcon = 'check' }) {
+    // Embedded 46px Precision Mini Vector Ring for Row 1 KPI cells (Zero Glow)
+    function MiniVectorRing({ pct, innerPct = null, tone = 'blue', innerTone = 'green', label }) {
       const outer = Math.max(0, Math.min(100, Math.round(pct)));
-      const inner = innerPct == null ? Math.max(8, Math.min(100, Math.round(outer * 0.78))) : Math.max(0, Math.min(100, Math.round(innerPct)));
-      const r1 = 33;
+      const inner = innerPct == null ? null : Math.max(0, Math.min(100, Math.round(innerPct)));
+      const r1 = 19;
       const c1 = 2 * Math.PI * r1;
-      const r2 = 22.5;
+      const r2 = 13.5;
       const c2 = 2 * Math.PI * r2;
-      return h('div', { className: 'bb-ring-tile' },
-        h('div', { className: 'bb-ring-left' },
-          h('div', { className: 'bb-ring-title-row' },
-            h('span', { className: 'bb-ring-title' }, title),
-            badge && h('span', { className: 'bb-pill', 'data-tone': badgeTone || undefined }, badge)),
-          h('div', { className: 'bb-ring-big bb-num' }, outer + '%'),
-          h('div', { className: 'bb-ring-legend bb-num' },
-            footLeft && h('span', null, h('span', { className: 'bb-dot', 'data-tone': tone }), footLeft),
-            footRight && h('span', null, h('span', { className: 'bb-dot', 'data-tone': innerTone }), footRight))),
-        h('div', { className: 'bb-ring-right' },
-          h('div', { className: 'bb-ring-wrap' },
-            h('svg', { width: 80, height: 80, viewBox: '0 0 80 80', 'aria-hidden': true },
-              h('circle', { cx: 40, cy: 40, r: r1, fill: 'none', stroke: 'var(--bb-track)', strokeWidth: 7 }),
-              h('circle', { cx: 40, cy: 40, r: r2, fill: 'none', stroke: 'var(--bb-track)', strokeWidth: 5.5 }),
-              h('circle', {
-                cx: 40, cy: 40, r: r1, fill: 'none', strokeWidth: 7, strokeLinecap: 'round',
-                className: 'bb-ring-arc', 'data-tone': tone,
-                strokeDasharray: c1.toFixed(1), strokeDashoffset: (c1 * (1 - outer / 100)).toFixed(1),
-                transform: 'rotate(-90 40 40)',
-              }),
-              h('circle', {
-                cx: 40, cy: 40, r: r2, fill: 'none', strokeWidth: 5.5, strokeLinecap: 'round',
-                className: 'bb-ring-arc', 'data-tone': innerTone,
-                strokeDasharray: c2.toFixed(1), strokeDashoffset: (c2 * (1 - inner / 100)).toFixed(1),
-                transform: 'rotate(-90 40 40)',
-              })),
-            h('span', { className: 'bb-ring-center-icon', style: { position: 'absolute' } }, h(Icon, { name: centerIcon, size: 15 })))));
+      return h('div', { className: 'bb-mini-ring', 'aria-hidden': true },
+        h('svg', { width: 46, height: 46, viewBox: '0 0 46 46' },
+          h('circle', { cx: 23, cy: 23, r: r1, fill: 'none', stroke: 'var(--bb-track)', strokeWidth: 4 }),
+          inner !== null && h('circle', { cx: 23, cy: 23, r: r2, fill: 'none', stroke: 'var(--bb-track)', strokeWidth: 3 }),
+          h('circle', {
+            cx: 23, cy: 23, r: r1, fill: 'none', strokeWidth: 4, strokeLinecap: 'round',
+            className: 'bb-ring-arc', 'data-tone': tone,
+            strokeDasharray: c1.toFixed(1), strokeDashoffset: (c1 * (1 - outer / 100)).toFixed(1),
+            transform: 'rotate(-90 23 23)',
+          }),
+          inner !== null && h('circle', {
+            cx: 23, cy: 23, r: r2, fill: 'none', strokeWidth: 3, strokeLinecap: 'round',
+            className: 'bb-ring-arc', 'data-tone': innerTone,
+            strokeDasharray: c2.toFixed(1), strokeDashoffset: (c2 * (1 - inner / 100)).toFixed(1),
+            transform: 'rotate(-90 23 23)',
+          })),
+        label != null && h('span', { className: 'bb-mini-ring-val bb-num' }, label));
     }
 
     let bbMobileToken = null;
@@ -1136,8 +1407,8 @@ const bundle = {
                 }))),
             h('div', { className: 'bb-drawer-section' },
               h('h4', null, '推进计划与三层标签'),
-              h('div', { style: { fontSize: '13px', fontWeight: 500 } }, '下一步：' + (cust.nextStep?.trim() || '未安排') + (cust.nextFollowAt ? '（' + cust.nextFollowAt + '）' : '')),
-              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
+              h('div', { style: { fontSize: '12.5px', fontWeight: 500 } }, '下一步：' + (cust.nextStep?.trim() || '未安排') + (cust.nextFollowAt ? '（' + cust.nextFollowAt + '）' : '')),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '5px' } },
                 ...(cust.systemTags || []).map(t => h('span', { key: 's:' + t, className: 'bb-pill', 'data-tone': 'orange' }, t)),
                 ...(cust.productTags || []).map(t => h('span', { key: 'p:' + t, className: 'bb-pill', 'data-tone': 'blue' }, t)),
                 ...(cust.customTags || []).map(t => h('span', { key: 'c:' + t, className: 'bb-pill' }, t)))),
@@ -1169,7 +1440,7 @@ const bundle = {
                 : h('span', { className: 'bb-meta-line' }, '暂无已入档聊天证据')),
             (cust.events || []).length > 0 && h('div', { className: 'bb-drawer-section' },
               h('h4', null, '最近跟进动态'),
-              ...cust.events.slice(0, 6).map((ev, i) => h('div', { key: i, style: { fontSize: '12.5px', display: 'grid', gap: '2px', borderTop: i ? '1px solid var(--bb-line)' : 'none', paddingTop: i ? '6px' : 0 } },
+              ...cust.events.slice(0, 6).map((ev, i) => h('div', { key: i, style: { fontSize: '12.5px', display: 'grid', gap: '2px', borderTop: i ? '1px solid var(--bb-line-soft)' : 'none', paddingTop: i ? '6px' : 0 } },
                 h('span', { className: 'bb-meta-line' }, (ev.actor || '系统') + ' · ' + String(ev.at || '').slice(5, 16).replace('T', ' ')),
                 h('span', null, ev.text || '—')))))));
     }
@@ -1179,6 +1450,7 @@ const bundle = {
       const [focusGrade, setFocusGrade] = useState('all');
       const [matrixQuery, setMatrixQuery] = useState('');
       const [onlyIssues, setOnlyIssues] = useState(false);
+      const [showDiverge, setShowDiverge] = useState(true);
       const [handledOverrides, setHandledOverrides] = useState({});
       const [radarBusy, setRadarBusy] = useState(false);
       const [drawerCustomer, setDrawerCustomer] = useState(null);
@@ -1198,7 +1470,7 @@ const bundle = {
       const memberById = useMemo(() => new Map(members.map(m => [m.personId, m])), [members]);
       const dailyByPerson = useMemo(() => new Map(members.map(m => [m.personId, m.daily || '—'])), [members]);
 
-      // V2 Funnel: Period Flow (4 stages) + Current Stage Snapshot (5 active + 2 closed)
+      // V2 Funnel: Period Flow (4 stages) + Auto Bottleneck Detection
       const flowRows = useMemo(() => {
         if (Array.isArray(dept.v2Funnel?.flow) && dept.v2Funnel.flow.length > 0) {
           return dept.v2Funnel.flow;
@@ -1212,12 +1484,23 @@ const bundle = {
       }, [dept.v2Funnel, v2Summary, metricsById]);
       const flowMax = Math.max(1, ...flowRows.map(s => s.count || 0));
 
-      const stageSnapshot = useMemo(() => {
-        if (Array.isArray(dept.v2Funnel?.stages) && dept.v2Funnel.stages.length > 0) {
-          return dept.v2Funnel.stages;
+      const bottleneck = useMemo(() => {
+        let worst = null;
+        for (let i = 1; i < flowRows.length; i++) {
+          const prev = flowRows[i - 1]?.count || 0;
+          const cur = flowRows[i]?.count || 0;
+          if (prev <= 0) continue;
+          const rate = Math.round((cur / prev) * 100);
+          if (!worst || rate < worst.rate) {
+            worst = { index: i, fromLabel: flowRows[i - 1].label, toLabel: flowRows[i].label, rate };
+          }
         }
-        return [];
-      }, [dept.v2Funnel]);
+        return worst;
+      }, [flowRows]);
+
+      const stageSnapshot = useMemo(() => (
+        Array.isArray(dept.v2Funnel?.stages) && dept.v2Funnel.stages.length > 0 ? dept.v2Funnel.stages : []
+      ), [dept.v2Funnel]);
       const stageTotal = stageSnapshot.reduce((sum, s) => sum + (s.count || 0), 0);
       const closedCounts = dept.v2Funnel?.closed || { sleeping: 0, lost: 0 };
 
@@ -1300,12 +1583,31 @@ const bundle = {
       const overdueFocus = focusRows.filter(r => r.nextAt && String(r.nextAt).slice(0, 10) < todayStr).length;
       const filteredFocus = focusRows.filter(r => focusGrade === 'all' || r.grade === focusGrade);
 
-      // KPI Strip Values (aligned with V2 Summary + Flow + Legacy metrics)
+      // Right Action Rail Tab: defaults to 'radar' when active alerts exist, otherwise 'focus'
+      const [railTab, setRailTab] = useState(() => (rawAlerts.some(a => !a.handled) ? 'radar' : 'focus'));
+
+      // Row 1 KPI Metrics (Deduplicated, 4 Executive Dimensions)
       const wonDeals = flowRows.find(f => f.key === 'won')?.count ?? getMetric('sales.funnel.sales')?.value ?? 0;
       const payCount = getMetric('sales.funnel.payments')?.value ?? 0;
+      const payPct = wonDeals > 0 ? Math.min(100, Math.round((payCount / wonDeals) * 100)) : 0;
       const newAdded = flowRows.find(f => f.key === 'added')?.count ?? v2Summary.newCustomers ?? getMetric('sales.funnel.wechatAdded')?.value ?? 0;
       const firstContacted = flowRows.find(f => f.key === 'firstContacted')?.count ?? 0;
       const effectiveComm = flowRows.find(f => f.key === 'effectiveComm')?.count ?? getMetric('sales.funnel.communicationConfirmed')?.value ?? 0;
+      const commRate = newAdded > 0 ? Math.min(100, Math.round((effectiveComm / newAdded) * 100)) : (effectiveComm > 0 ? 100 : 0);
+
+      const uploadDone = v2Summary.uploadWeekDone ?? getMetric('v2_upload_week_done')?.value ?? 0;
+      const uploadSug = v2Summary.uploadSuggested ?? getMetric('v2_upload_suggested')?.value ?? 0;
+      const uploadDenom = uploadDone + uploadSug;
+      const uploadPct = uploadDenom > 0 ? Math.round((uploadDone / uploadDenom) * 100) : 100;
+
+      const riskyAccCount = v2Summary.riskyAccounts ?? getMetric('v2_risky_accounts')?.value ?? 0;
+      const deletedCount = v2Summary.deletedByCustomer ?? getMetric('v2_deleted_by_customer')?.value ?? 0;
+      const delRate = typeof v2Summary.singleDeleteRate === 'number'
+        ? v2Summary.singleDeleteRate
+        : (typeof getMetric('v2_single_delete_rate')?.value === 'number' ? getMetric('v2_single_delete_rate').value : null);
+      const retentionPct = delRate !== null ? Math.max(0, Math.round((1 - delRate) * 100))
+        : (byWecomAccount.length > 0 ? Math.round(((byWecomAccount.length - riskyAccCount) / byWecomAccount.length) * 100) : 100);
+
       const saPipeline = v2Summary.saPipeline ?? focusRows.length;
       const p0Urgent = v2Summary.p0Urgent ?? getMetric('v2_p0_urgent')?.value ?? 0;
       const p1Overdue = v2Summary.p1Overdue ?? getMetric('v2_p1_overdue')?.value ?? 0;
@@ -1317,23 +1619,7 @@ const bundle = {
         : null;
       const urgentRiskTotal = p0Urgent + p1Overdue + (redlineTotal || 0);
 
-      // 3-Col Bento Concentric Ring Gauges
-      const uploadDone = v2Summary.uploadWeekDone ?? getMetric('v2_upload_week_done')?.value ?? 0;
-      const uploadSug = v2Summary.uploadSuggested ?? getMetric('v2_upload_suggested')?.value ?? 0;
-      const uploadDenom = uploadDone + uploadSug;
-      const uploadPct = uploadDenom > 0 ? Math.round((uploadDone / uploadDenom) * 100) : 100;
-
-      const focusHealthPct = focusRows.length > 0 ? Math.round(((focusRows.length - overdueFocus) / focusRows.length) * 100) : 100;
-
-      const riskyAccCount = v2Summary.riskyAccounts ?? getMetric('v2_risky_accounts')?.value ?? 0;
-      const deletedCount = v2Summary.deletedByCustomer ?? getMetric('v2_deleted_by_customer')?.value ?? 0;
-      const delRate = typeof v2Summary.singleDeleteRate === 'number'
-        ? v2Summary.singleDeleteRate
-        : (typeof getMetric('v2_single_delete_rate')?.value === 'number' ? getMetric('v2_single_delete_rate').value : null);
-      const retentionPct = delRate !== null ? Math.max(0, Math.round((1 - delRate) * 100))
-        : (byWecomAccount.length > 0 ? Math.round(((byWecomAccount.length - riskyAccCount) / byWecomAccount.length) * 100) : 100);
-
-      // Matrix filtering & Team Momentum Bars
+      // Matrix filtering & Chart 3 (Symmetric Output vs Backlog Diverging Bars)
       const activeMode = hasV2Matrix ? teamViewMode : 'legacy';
       const queryLower = matrixQuery.trim().toLowerCase();
       const hasRowIssue = row => (row.p0Urgent || 0) > 0 || (row.p1Overdue || 0) > 0 || (row.redlineOpen || 0) > 0 || ['warning', 'danger'].includes(row.health) || (row.uploadSuggested || 0) > 0;
@@ -1353,163 +1639,153 @@ const bundle = {
         return true;
       });
 
-      const momentumItems = useMemo(() => {
-        const list = activeMode === 'accounts'
-          ? byWecomAccount.slice(0, 12).map(r => ({
+      const divergeRows = useMemo(() => {
+        const raw = activeMode === 'accounts'
+          ? filteredAccounts.slice(0, 8).map(r => ({
             key: (r.corpId || 'x') + ':' + (r.userId || r.displayName),
             label: r.displayName || '未关联',
-            score: (r.effectiveComm || 0) + (r.uploadWeekDone || 0) + (r.newCustomers || 0),
-            detail: '有效沟通 ' + (r.effectiveComm || 0) + ' · 传图 ' + (r.uploadWeekDone || 0) + ' · 新增 ' + (r.newCustomers || 0),
-            risk: ['warning', 'danger'].includes(r.health) || (r.p0Urgent || 0) > 0,
+            output: (r.effectiveComm || 0) + (r.uploadWeekDone || 0),
+            outputTip: '有效沟通 ' + (r.effectiveComm || 0) + ' + 传图 ' + (r.uploadWeekDone || 0),
+            risk: (r.p0Urgent || 0) + (r.p1Overdue || 0) + (r.deletedByCustomer || 0),
+            riskTip: 'P0 ' + (r.p0Urgent || 0) + ' · P1 ' + (r.p1Overdue || 0) + ' · 单删 ' + (r.deletedByCustomer || 0),
+            danger: (r.p0Urgent || 0) > 0 || r.health === 'danger',
           }))
           : activeMode === 'sales'
-            ? bySales.slice(0, 12).map(r => ({
+            ? filteredSales.slice(0, 8).map(r => ({
               key: r.personId,
               label: r.personName,
-              score: (r.effectiveComm || 0) + (r.uploadWeekDone || 0) + (r.newCustomers || 0),
-              detail: '有效沟通 ' + (r.effectiveComm || 0) + ' · 传图 ' + (r.uploadWeekDone || 0) + ' · 新增 ' + (r.newCustomers || 0),
-              risk: ['warning', 'danger'].includes(r.health) || (r.p0Urgent || 0) > 0,
+              output: (r.effectiveComm || 0) + (r.uploadWeekDone || 0),
+              outputTip: '有效沟通 ' + (r.effectiveComm || 0) + ' + 传图 ' + (r.uploadWeekDone || 0),
+              risk: (r.p0Urgent || 0) + (r.p1Overdue || 0) + (r.deletedByCustomer || 0),
+              riskTip: 'P0 ' + (r.p0Urgent || 0) + ' · P1 ' + (r.p1Overdue || 0) + ' · 单删 ' + (r.deletedByCustomer || 0),
+              danger: (r.p0Urgent || 0) > 0 || r.health === 'danger',
             }))
-            : members.slice(0, 12).map(m => ({
+            : filteredLegacyMembers.slice(0, 8).map(m => ({
               key: m.personId,
               label: m.name,
-              score: (m.businessActivity?.followed || 0) + (m.screenshotUpload?.weekDone || 0),
-              detail: '跟进 ' + (m.businessActivity?.followed || 0) + ' · 传图 ' + (m.screenshotUpload?.weekDone || 0),
-              risk: (m.screenshotUpload?.suggested || 0) > 0,
+              output: (m.businessActivity?.followed || 0) + (m.screenshotUpload?.weekDone || 0),
+              outputTip: '跟进 ' + (m.businessActivity?.followed || 0) + ' + 传图 ' + (m.screenshotUpload?.weekDone || 0),
+              risk: m.screenshotUpload?.suggested || 0,
+              riskTip: '建议补传 ' + (m.screenshotUpload?.suggested || 0),
+              danger: false,
             }));
-        const max = Math.max(1, ...list.map(i => i.score));
-        return list.map(i => ({ ...i, pct: Math.max(12, Math.round((i.score / max) * 100)), isPeak: i.score === max && i.score > 0 }));
-      }, [activeMode, byWecomAccount, bySales, members]);
-
-      const deptStatus = statusMeta[dept.status] || statusMeta.delayed;
+        const maxOut = Math.max(1, ...raw.map(i => i.output));
+        const maxRisk = Math.max(1, ...raw.map(i => i.risk));
+        return raw.map(i => ({
+          ...i,
+          outPct: i.output > 0 ? Math.max(6, Math.round((i.output / maxOut) * 100)) : 0,
+          riskPct: i.risk > 0 ? Math.max(6, Math.round((i.risk / maxRisk) * 100)) : 0,
+        }));
+      }, [activeMode, filteredAccounts, filteredSales, filteredLegacyMembers]);
 
       function renderUploadProgress(done, suggested) {
         const total = (done || 0) + (suggested || 0);
-        const pct = total > 0 ? Math.round(((done || 0) / total) * 100) : 100;
-        const tone = pct >= 70 ? '' : pct >= 40 ? 'orange' : 'red';
+        if (total === 0) {
+          return h('span', { className: 'bb-meta-line bb-num', title: '本周暂无建议补传任务' }, '无需补传');
+        }
+        const pct = Math.round(((done || 0) / total) * 100);
+        const tone = pct >= 75 ? 'green' : pct >= 45 ? 'orange' : 'red';
         return h('span', { className: 'bb-micro-bar bb-num', title: '本周已传 ' + (done || 0) + ' 户 / 待补传 ' + (suggested || 0) + ' 户' },
-          h('span', { className: 'bb-micro-track' }, h('span', { className: 'bb-micro-fill', 'data-tone': tone || undefined, style: { width: pct + '%' } })),
+          h('span', { className: 'bb-micro-track' }, h('span', { className: 'bb-micro-fill', 'data-tone': tone, style: { width: pct + '%' } })),
           h('span', null, (done || 0) + '/' + total));
       }
 
       return h(Fragment, null,
-        // Compact Executive Status Bar
-        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' } },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-            h('span', { className: 'bb-pill', 'data-tone': deptStatus.tone },
-              h('span', { className: 'bb-dot', 'data-tone': deptStatus.tone }), deptStatus.label),
-            h('span', { className: 'bb-meta-line bb-num' },
-              '在池 S/A ' + saPipeline + ' 位 · 客户单删 ' + deletedCount + ' 位' + (riskyAccCount > 0 ? ' · 风险企微号 ' + riskyAccCount : ''))),
-          dept.workbenchLink && h('button', {
-            type: 'button',
-            className: 'bb-btn bb-btn-primary',
-            onClick: () => onNavigate?.(dept.workbenchLink),
-          }, '进入销售工作台', h(Icon, { name: 'arrowUpRight', size: 14 }))),
-
-        // Layer 1: Rule 4 — 4 Balanced "Left-Number / Right-Vector-Ring" Bento Cards
-        h('section', { className: 'bb-bento-rings', 'aria-label': '核心执行健康环' },
-          h(RingGaugeTile, {
-            pct: uploadPct,
-            innerPct: newAdded > 0 ? Math.min(100, Math.round((firstContacted / newAdded) * 100)) : 100,
-            tone: uploadPct >= 70 ? 'green' : uploadPct >= 40 ? 'orange' : 'red',
-            innerTone: 'blue',
-            title: '传图覆盖率',
-            badge: uploadSug > 0 ? '待补 ' + uploadSug : '健康',
-            badgeTone: uploadSug > 0 ? 'orange' : 'green',
-            footLeft: '已传 ' + uploadDone,
-            footRight: '建议 ' + uploadSug,
-            centerIcon: 'zap',
-          }),
-          h(RingGaugeTile, {
-            pct: focusHealthPct,
-            innerPct: focusRows.length > 0 ? Math.round((sCount / focusRows.length) * 100) : 0,
-            tone: overdueFocus === 0 ? 'green' : focusHealthPct >= 65 ? 'orange' : 'red',
-            innerTone: 'blue',
-            title: 'S/A 推进健康',
-            badge: overdueFocus > 0 ? '逾期 ' + overdueFocus : '按计划',
-            badgeTone: overdueFocus > 0 ? 'orange' : 'green',
-            footLeft: 'S 级 ' + sCount,
-            footRight: 'A 级 ' + aCount,
-            centerIcon: 'target',
-          }),
-          h(RingGaugeTile, {
-            pct: retentionPct,
-            innerPct: byWecomAccount.length > 0 ? Math.round(((byWecomAccount.length - riskyAccCount) / byWecomAccount.length) * 100) : 100,
-            tone: riskyAccCount > 0 ? 'orange' : 'blue',
-            innerTone: 'green',
-            title: delRate !== null ? '好友留存率' : '企微健康率',
-            badge: riskyAccCount > 0 ? '风险 ' + riskyAccCount : '稳定',
-            badgeTone: riskyAccCount > 0 ? 'orange' : 'green',
-            footLeft: '风险号 ' + riskyAccCount,
-            footRight: '单删 ' + deletedCount,
-            centerIcon: 'shield',
-          }),
-          h('div', { className: 'bb-ring-tile' },
-            h('div', { className: 'bb-ring-left' },
-              h('div', { className: 'bb-ring-title-row' },
-                h('span', { className: 'bb-ring-title' }, '确认成交'),
+        // ROW 1: Full-Bleed 4-Col Hairline KPI Strip with Embedded Micro-Visuals
+        h('section', { className: 'bb-kpi-band', 'aria-label': '核心经营指标' },
+          // Col 1: Confirmed Deals
+          h('div', { className: 'bb-kpi-cell' },
+            h('div', { className: 'bb-kpi-main' },
+              h('div', { className: 'bb-kpi-eyebrow' },
+                h('span', null, '确认成交'),
                 h('span', { className: 'bb-pill', 'data-tone': 'green' }, '已核实')),
-              h('div', { className: 'bb-ring-big bb-num' }, wonDeals, h('small', null, '单')),
-              h('div', { className: 'bb-ring-legend bb-num' },
-                h('span', null, h('span', { className: 'bb-dot', 'data-tone': 'green' }), '确认付款 ' + payCount + ' 笔'))),
-            h('div', { className: 'bb-ring-right' },
-              h('div', { className: 'bb-ring-wrap' },
-                h('svg', { width: 80, height: 80, viewBox: '0 0 80 80', 'aria-hidden': true },
-                  h('circle', { cx: 40, cy: 40, r: 33, fill: 'none', stroke: 'var(--bb-track)', strokeWidth: 7 }),
-                  h('circle', {
-                    cx: 40, cy: 40, r: 33, fill: 'none', strokeWidth: 7, strokeLinecap: 'round',
-                    className: 'bb-ring-arc', 'data-tone': 'green',
-                    strokeDasharray: (2 * Math.PI * 33).toFixed(1),
-                    strokeDashoffset: (2 * Math.PI * 33 * (1 - (wonDeals > 0 ? Math.min(1, payCount / wonDeals) : 0))).toFixed(1),
-                    transform: 'rotate(-90 40 40)',
-                  })),
-                h('span', { className: 'bb-ring-center-icon', style: { position: 'absolute' } }, h(Icon, { name: 'wallet', size: 16 })))))),
+              h('div', { className: 'bb-kpi-val bb-num' }, wonDeals, h('small', null, '单')),
+              h('div', { className: 'bb-kpi-sub bb-num' }, '确认付款 ' + payCount + ' 笔'),
+              h('div', { className: 'bb-kpi-bar-wrap', title: '付款核实率 ' + payPct + '%' },
+                h('div', { className: 'bb-kpi-bar-fill', style: { width: payPct + '%' } })))),
 
-        // Layer 2: Ref 1 Borderless Typographic KPI Strip
-        h('section', { className: 'bb-kpi-strip', 'aria-label': '销售核心结果指标' },
+          // Col 2: New Added & Effective Communication
           h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-eyebrow' }, h('span', null, '新增好友'), h(Icon, { name: 'sales', size: 13 })),
-            h('div', { className: 'bb-kpi-big bb-num' }, h('span', null, newAdded), h('span', { className: 'bb-kpi-unit' }, '位')),
-            h('div', { className: 'bb-kpi-sub bb-num' }, '已首联 ' + firstContacted + ' 位')),
-          h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-eyebrow' }, h('span', null, '有效沟通'), h(Icon, { name: 'zap', size: 13 })),
-            h('div', { className: 'bb-kpi-big bb-num' }, h('span', null, effectiveComm), h('span', { className: 'bb-kpi-unit' }, '位')),
-            h('div', { className: 'bb-kpi-sub bb-num' }, '确认入档含客户回复')),
-          h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-eyebrow' }, h('span', null, 'S / A 储备'), h(Icon, { name: 'target', size: 13 })),
-            h('div', { className: 'bb-kpi-big bb-num' }, h('span', null, saPipeline), h('span', { className: 'bb-kpi-unit' }, '位')),
-            h('div', { className: 'bb-kpi-sub bb-num' }, 'S 级 ' + sCount + ' · A 级 ' + aCount)),
-          h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-eyebrow' }, h('span', null, '急跟与风控'), h(Icon, { name: 'shield', size: 13 })),
-            h('div', { className: 'bb-kpi-big bb-num', 'data-tone': p0Urgent > 0 || (redlineTotal || 0) > 0 ? 'red' : p1Overdue > 0 ? 'orange' : 'green' },
-              h('span', null, urgentRiskTotal), h('span', { className: 'bb-kpi-unit' }, '项')),
-            h('div', { className: 'bb-kpi-sub bb-num' }, 'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : '')))),
+            h('div', { className: 'bb-kpi-main' },
+              h('div', { className: 'bb-kpi-eyebrow' }, h('span', null, '新增与有效沟通')),
+              h('div', { className: 'bb-kpi-val bb-num' },
+                newAdded,
+                h('span', { className: 'bb-kpi-arrow' }, '→'),
+                effectiveComm,
+                h('small', null, '位')),
+              h('div', { className: 'bb-kpi-sub bb-num' }, '已首联 ' + firstContacted + ' 位 · 沟通率 ' + commRate + '%')),
+            h(MiniVectorRing, { pct: commRate, tone: commRate >= 60 ? 'blue' : 'orange', label: commRate + '%' })),
 
-        // Layer 3: V2 Dual Funnel (Period Flow + Current Stage Snapshot Proportional Bar)
-        h('div', { className: 'bb-split-58' },
-          h('section', { className: 'bb-card', 'aria-label': '期间转化漏斗' },
-            h('div', { className: 'bb-card-head' },
-              h('div', { className: 'bb-card-title' },
-                h('span', { className: 'bb-icon-tile' }, h(Icon, { name: 'funnel', size: 15 })),
-                h('h2', null, '期间转化漏斗')),
-              h('span', { className: 'bb-meta-line' }, 'V2 期间流量口径 · 悬停查看定义')),
+          // Col 3: Upload Coverage & WeCom Health
+          h('div', { className: 'bb-kpi-cell' },
+            h('div', { className: 'bb-kpi-main' },
+              h('div', { className: 'bb-kpi-eyebrow' },
+                h('span', null, '传图与企微健康'),
+                riskyAccCount > 0
+                  ? h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '风险号 ' + riskyAccCount)
+                  : uploadSug > 0
+                    ? h('span', { className: 'bb-pill' }, '待补 ' + uploadSug)
+                    : h('span', { className: 'bb-pill', 'data-tone': 'green' }, '健康')),
+              h('div', { className: 'bb-kpi-val bb-num' }, uploadPct + '%', h('small', null, '覆盖')),
+              h('div', { className: 'bb-kpi-sub bb-num' },
+                '已传 ' + uploadDone + ' / 待补 ' + uploadSug + ' · 留存 ' + retentionPct + '%' + (deletedCount > 0 ? ' (-' + deletedCount + ')' : ''))),
+            h(MiniVectorRing, {
+              pct: uploadPct,
+              innerPct: retentionPct,
+              tone: uploadPct >= 70 ? 'green' : uploadPct >= 45 ? 'orange' : 'red',
+              innerTone: riskyAccCount > 0 ? 'orange' : 'blue',
+            })),
+
+          // Col 4: Urgent & Risk Governance + S/A Count
+          h('div', { className: 'bb-kpi-cell' },
+            h('div', { className: 'bb-kpi-main' },
+              h('div', { className: 'bb-kpi-eyebrow' },
+                h('span', null, '急跟与风控'),
+                h('span', { className: 'bb-pill bb-num', 'data-tone': overdueFocus > 0 ? 'orange' : undefined },
+                  'S/A ' + saPipeline + (overdueFocus > 0 ? ' · 逾期 ' + overdueFocus : ' 位'))),
+              h('div', {
+                className: 'bb-kpi-val bb-num',
+                'data-tone': p0Urgent > 0 || (redlineTotal || 0) > 0 ? 'red' : p1Overdue > 0 ? 'orange' : 'green',
+              }, urgentRiskTotal, h('small', null, '项')),
+              h('div', { className: 'bb-kpi-sub bb-num' },
+                'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : ' · 重点跟进正常'))))),
+
+        // ROW 2: 56% / 44% Hairline Analytics Band
+        h('div', { className: 'bb-grid-row bb-row-analytics' },
+          // Left: Chart 1 — Stepped Precision Funnel + Auto Bottleneck Callout
+          h('section', { className: 'bb-pane', 'aria-label': '期间转化效率' },
+            h('div', { className: 'bb-pane-head' },
+              h('div', { className: 'bb-pane-title' },
+                h('h2', null, '期间转化效率'),
+                h('span', { className: 'bb-meta-line' }, '期间流量口径')),
+              bottleneck
+                ? h('span', { className: 'bb-pill bb-num', 'data-tone': bottleneck.rate < 30 ? 'orange' : undefined },
+                  '最大卡点：' + bottleneck.fromLabel + '→' + bottleneck.toLabel + ' ' + bottleneck.rate + '%')
+                : h('span', { className: 'bb-meta-line' }, '悬停行可查看指标定义')),
             h('div', { className: 'bb-funnel' },
               ...flowRows.map((stage, i) => {
                 const prev = i > 0 ? flowRows[i - 1].count : null;
                 const rate = prev && prev > 0 ? Math.min(999, Math.round(((stage.count || 0) / prev) * 100)) : null;
-                const pct = (stage.count || 0) > 0 ? Math.max(8, Math.round(((stage.count || 0) / flowMax) * 100)) : 0;
+                const pct = (stage.count || 0) > 0 ? Math.max(4, Math.round(((stage.count || 0) / flowMax) * 100)) : 0;
+                const isWorst = Boolean(bottleneck && bottleneck.index === i && bottleneck.rate < 50);
                 return h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition || undefined },
                   h('span', { className: 'bb-funnel-name' }, stage.label),
                   h('div', { className: 'bb-funnel-track' },
-                    pct > 0 && h('div', { className: 'bb-funnel-bar', 'data-stage': String(i), style: { width: pct + '%' } }),
-                    rate !== null && h('span', { className: 'bb-funnel-rate bb-num' }, '转化 ' + rate + '%')),
-                  h('span', { className: 'bb-funnel-val bb-num' }, stage.count ?? 0, h('small', null, stage.key === 'won' ? '单' : '位')));
+                    pct > 0 && h('div', {
+                      className: 'bb-funnel-bar',
+                      'data-stage': String(i),
+                      'data-bottleneck': isWorst ? 'true' : undefined,
+                      style: { width: pct + '%' },
+                    })),
+                  h('span', { className: 'bb-funnel-val bb-num' }, stage.count ?? 0, h('small', null, stage.key === 'won' ? '单' : '位')),
+                  h('span', { className: 'bb-funnel-conv bb-num', 'data-bottleneck': isWorst ? 'true' : undefined },
+                    i === 0 ? '基线' : (rate !== null ? (rate + '%') : '—')));
               }))),
 
-          h('section', { className: 'bb-card', 'aria-label': '当前在池阶段分布' },
-            h('div', { className: 'bb-card-head' },
-              h('div', { className: 'bb-card-title' },
-                h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'overview', size: 15 })),
+          // Right: Chart 2 — Attio 10px Flat Stage Segmented Bar + 5-Stage Legend
+          h('section', { className: 'bb-pane', 'aria-label': '当前在池阶段分布' },
+            h('div', { className: 'bb-pane-head' },
+              h('div', { className: 'bb-pane-title' },
                 h('h2', null, '当前在池阶段分布')),
               h('span', { className: 'bb-pill bb-num' }, '活跃 ' + stageTotal + ' 位')),
             stageTotal > 0
@@ -1518,40 +1794,51 @@ const bundle = {
                   const pct = Math.round((s.count / stageTotal) * 100);
                   return h('div', {
                     key: s.key,
-                    className: 'bb-prop-seg bb-num',
+                    className: 'bb-prop-seg',
                     'data-tone': stageToneMap[s.key] || 'blue',
                     style: { flex: s.count },
                     title: s.label + ' ' + s.count + ' 位（' + pct + '%）',
-                  }, pct >= 24 ? (s.label + ' ' + pct + '%') : (pct + '%'));
+                  });
                 }))
-              : h('div', { className: 'bb-empty-muted', style: { padding: '12px' } }, '当前暂无在池客户阶段快照'),
+              : h('div', { className: 'bb-meta-line', style: { padding: '6px 0' } }, '当前暂无在池客户阶段快照'),
             stageSnapshot.length > 0 && h('div', { className: 'bb-stage-legend' },
-              ...stageSnapshot.map(s => h('div', { key: s.key, className: 'bb-stage-cell' },
-                h('span', null,
-                  h('span', { className: 'bb-dot', 'data-tone': stageToneMap[s.key] === 'amber' ? 'orange' : stageToneMap[s.key] === 'cyan' ? 'blue' : stageToneMap[s.key] }),
-                  s.label),
-                h('strong', { className: 'bb-num' }, s.count ?? 0)))),
+              ...stageSnapshot.map(s => {
+                const pct = stageTotal > 0 ? Math.round(((s.count || 0) / stageTotal) * 100) : 0;
+                const dotTone = stageToneMap[s.key] === 'amber' ? 'orange' : stageToneMap[s.key];
+                return h('div', { key: s.key, className: 'bb-stage-cell' },
+                  h('span', { className: 'bb-stage-lbl' },
+                    h('span', { className: 'bb-dot', 'data-tone': dotTone }),
+                    s.label),
+                  h('div', { className: 'bb-stage-num bb-num' },
+                    s.count ?? 0,
+                    stageTotal > 0 && h('small', null, pct + '%')));
+              })),
             h('div', { className: 'bb-closed-strip bb-num' },
               h('span', null, '已结案归档'),
               h('span', null, '休眠 ' + (closedCounts.sleeping ?? 0) + ' 位 · 流失 ' + (closedCounts.lost ?? 0) + ' 位')))),
 
-        // Layer 4: 65% Team Momentum + Dual Matrix (byWecomAccount / bySales) | 35% Boss Radar + S/A Wall
-        h('div', { className: 'bb-split-65' },
-          h('section', { className: 'bb-card', 'aria-label': '战报与企微号矩阵' },
-            h('div', { className: 'bb-card-head' },
-              h('div', { className: 'bb-card-title' },
-                h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'hr', size: 15 })),
-                h('h2', null, '销售团队战报'),
+        // ROW 3: 62% Team Execution Matrix + Diverging Chart | 38% Tabbed Attention Rail
+        h('div', { className: 'bb-grid-row bb-row-exec' },
+          h('section', { className: 'bb-pane', 'aria-label': '团队执行矩阵' },
+            h('div', { className: 'bb-pane-head' },
+              h('div', { className: 'bb-pane-title' },
+                h('h2', null, '团队执行矩阵'),
                 hasV2Matrix && h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换企微号或销售矩阵' },
                   h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => setTeamViewMode('accounts') }, '按企微号 (' + byWecomAccount.length + ')'),
                   h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => setTeamViewMode('sales') }, '按销售 (' + bySales.length + ')'))),
               h('div', { className: 'bb-toolbar' },
+                divergeRows.length > 0 && h('button', {
+                  type: 'button',
+                  className: 'bb-chip',
+                  'aria-pressed': showDiverge,
+                  onClick: () => setShowDiverge(v => !v),
+                }, '产出/积压图'),
                 h('label', { className: 'bb-search' },
-                  h(Icon, { name: 'search', size: 13 }),
+                  h(Icon, { name: 'search', size: 12 }),
                   h('input', {
                     type: 'search',
-                    placeholder: activeMode === 'accounts' ? '搜企微号 / 负责人' : '搜索销售姓名',
-                    'aria-label': '搜索战报矩阵',
+                    placeholder: activeMode === 'accounts' ? '搜企微号 / 负责人' : '搜销售姓名',
+                    'aria-label': '搜索团队矩阵',
                     value: matrixQuery,
                     onChange: e => setMatrixQuery(e.target.value),
                   })),
@@ -1562,25 +1849,25 @@ const bundle = {
                   onClick: () => setOnlyIssues(v => !v),
                 }, '仅看异常'))),
 
-            // Ref 2 Exact Monochrome Glowing Spectrum Bars
-            momentumItems.length > 0 && h('div', { className: 'bb-spectrum-row', 'aria-label': '团队活跃势能分布' },
-              h('div', { className: 'bb-spectrum-stat' },
-                h('span', null, '有效沟通'),
-                h('strong', { className: 'bb-num' }, effectiveComm + ' 位'),
-                h('span', null, activeMode === 'accounts' ? byWecomAccount.length + ' 个企微号' : bySales.length + ' 位销售')),
-              h('div', { className: 'bb-spectrum-bars' },
-                ...momentumItems.map(item => h('div', { key: item.key, className: 'bb-mbar-col', title: item.label + '：' + item.detail },
-                  h('div', {
-                    className: 'bb-mbar',
-                    'data-peak': item.isPeak ? 'true' : undefined,
-                    'data-risk': !item.isPeak && item.risk ? 'true' : undefined,
-                    style: { height: item.pct + '%' },
-                  }),
-                  h('span', { className: 'bb-mbar-lbl' }, item.label)))),
-              h('div', { className: 'bb-spectrum-stat', style: { textAlign: 'right' } },
-                h('span', null, '本周传图'),
-                h('strong', { className: 'bb-num' }, uploadDone + ' 户'),
-                h('span', null, '待补 ' + uploadSug + ' 户'))),
+            // Chart 3: Symmetric "Output vs Backlog" Diverging Bar Chart
+            showDiverge && divergeRows.length > 0 && h('div', { className: 'bb-diverge', 'aria-label': '产出与风险积压双向对比图' },
+              h('div', { className: 'bb-diverge-head' },
+                h('span', null, activeMode === 'accounts' ? '接待企微号' : '销售成员'),
+                h('span', { style: { textAlign: 'right', paddingRight: '4px' } }, '正向产出（有效沟通 + 传图）'),
+                h('span', null),
+                h('span', { style: { paddingLeft: '4px' } }, '风险积压（P0 + P1 + 单删）')),
+              ...divergeRows.map(item => h('div', { key: item.key, className: 'bb-diverge-row' },
+                h('span', { className: 'bb-diverge-name', title: item.label }, item.label),
+                h('div', { className: 'bb-diverge-left', title: item.outputTip },
+                  h('span', { className: 'bb-dbar-num bb-num' }, item.output),
+                  item.outPct > 0 && h('span', { className: 'bb-dbar-out', style: { width: Math.round(item.outPct * 0.78) + '%' } })),
+                h('span', { className: 'bb-diverge-axis', 'aria-hidden': true }),
+                h('div', { className: 'bb-diverge-right', title: item.riskTip },
+                  item.riskPct > 0 && h('span', { className: 'bb-dbar-risk', 'data-danger': item.danger ? 'true' : undefined, style: { width: Math.round(item.riskPct * 0.78) + '%' } }),
+                  h('span', {
+                    className: 'bb-dbar-num bb-num',
+                    style: { color: item.danger ? 'var(--bb-red)' : item.risk > 0 ? 'var(--bb-orange)' : undefined },
+                  }, item.risk))))),
 
             // Matrix Table
             activeMode === 'accounts'
@@ -1590,8 +1877,8 @@ const bundle = {
                     h('thead', null, h('tr', null,
                       h('th', null, '接待企微号'),
                       h('th', null, '负责 / 代管'),
-                      h('th', null, '在池 / 新增 / 单删'),
-                      h('th', null, '首联 / 有效沟通'),
+                      h('th', null, '在池 / 新 / 删'),
+                      h('th', null, '首联 / 有效'),
                       h('th', null, 'P0 / P1 / S·A'),
                       h('th', null, '本周传图'),
                       canViewRedline && h('th', null, '红线'))),
@@ -1601,7 +1888,7 @@ const bundle = {
                       return h('tr', { key: rKey },
                         h('td', null,
                           h('div', { style: { display: 'grid', gap: '2px' } },
-                            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 600 } },
+                            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 500 } },
                               h('span', { className: 'bb-dot', 'data-tone': hm.tone, title: '账号健康：' + hm.label }),
                               row.displayName || '未关联企微号'),
                             h('span', { className: 'bb-meta-line' }, hm.label))),
@@ -1611,7 +1898,7 @@ const bundle = {
                         h('td', { className: 'bb-num' }, (row.customers ?? 0) + ' / +' + (row.newCustomers ?? 0) + (row.deletedByCustomer ? ' / -' + row.deletedByCustomer : '')),
                         h('td', { className: 'bb-num' }, (row.firstContacted ?? 0) + ' / ' + (row.effectiveComm ?? 0)),
                         h('td', { className: 'bb-num' },
-                          h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 700 : 400 } }, row.p0Urgent ?? 0),
+                          h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 600 : 400 } }, row.p0Urgent ?? 0),
                           ' / ',
                           h('span', { style: { color: row.p1Overdue > 0 ? 'var(--bb-orange)' : undefined } }, row.p1Overdue ?? 0),
                           ' / ',
@@ -1628,8 +1915,8 @@ const bundle = {
                     h('table', { className: 'bb-table' },
                       h('thead', null, h('tr', null,
                         h('th', null, '销售成员'),
-                        h('th', null, '在池 / 新增 / 单删'),
-                        h('th', null, '首联 / 有效沟通'),
+                        h('th', null, '在池 / 新 / 删'),
+                        h('th', null, '首联 / 有效'),
                         h('th', null, 'P0 / P1 / S·A'),
                         h('th', null, '本周传图'),
                         canViewRedline && h('th', null, '红线'),
@@ -1639,9 +1926,9 @@ const bundle = {
                         const daily = dailyByPerson.get(row.personId) || '—';
                         return h('tr', { key: row.personId },
                           h('td', null,
-                            h('div', { style: { display: 'grid', gap: '3px' } },
+                            h('div', { style: { display: 'grid', gap: '2px' } },
                               h('span', { className: 'bb-person-cell' },
-                                h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.personName)) }, [...(row.personName || '销')][0]),
+                                h('span', { className: 'bb-avatar' }, [...(row.personName || '销')][0]),
                                 row.personName,
                                 row.health && h('span', { className: 'bb-dot', 'data-tone': hm.tone, title: '企微健康：' + hm.label })),
                               (row.accounts || []).length > 0 && h('span', { className: 'bb-meta-line' },
@@ -1649,7 +1936,7 @@ const bundle = {
                           h('td', { className: 'bb-num' }, (row.customers ?? 0) + ' / +' + (row.newCustomers ?? 0) + (row.deletedByCustomer ? ' / -' + row.deletedByCustomer : '')),
                           h('td', { className: 'bb-num' }, (row.firstContacted ?? 0) + ' / ' + (row.effectiveComm ?? 0)),
                           h('td', { className: 'bb-num' },
-                            h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 700 : 400 } }, row.p0Urgent ?? 0),
+                            h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 600 : 400 } }, row.p0Urgent ?? 0),
                             ' / ',
                             h('span', { style: { color: row.p1Overdue > 0 ? 'var(--bb-orange)' : undefined } }, row.p1Overdue ?? 0),
                             ' / ',
@@ -1671,7 +1958,7 @@ const bundle = {
                         h('th', null, '日报状态'))),
                       h('tbody', null, ...filteredLegacyMembers.map(row => h('tr', { key: row.personId },
                         h('td', null, h('span', { className: 'bb-person-cell' },
-                          h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '销')][0]),
+                          h('span', { className: 'bb-avatar' }, [...(row.name || '销')][0]),
                           row.name)),
                         h('td', null, renderUploadProgress(row.screenshotUpload?.weekDone, row.screenshotUpload?.suggested)),
                         h('td', { className: 'bb-num' }, row.businessActivity
@@ -1679,97 +1966,108 @@ const bundle = {
                         h('td', null, h('span', { className: 'bb-pill', 'data-tone': dailyTone(row.daily) }, row.daily || '—')))))))
                   : h('div', { className: 'bb-empty-muted' }, '暂无销售团队数据'))),
 
-          // Right Stack: Boss Radar + S/A Focus Wall
-          h('div', { className: 'bb-stack' },
-            h('section', { className: 'bb-card', 'data-rim': alerts.length > 0 ? 'amber' : undefined, 'aria-label': '老板关注雷达' },
-              h('div', { className: 'bb-card-head' },
-                h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-icon-tile', 'data-tone': alerts.length ? 'orange' : 'green' },
-                    h(Icon, { name: alerts.length ? 'alert' : 'check', size: 15 })),
-                  h('h2', null, '老板关注雷达')),
-                alerts.length > 0 && h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, alerts.length + ' 项')),
-              (alerts.length > 0 || handledAlerts.length > 0) && h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按预警类型筛选' },
-                ...[
-                  ['all', '全部', alertCounts.all],
-                  ['customer', '客户', alertCounts.customer],
-                  ['people', '人', alertCounts.people],
-                  ['system', '系统', alertCounts.system],
-                  ['handled', '已处理', alertCounts.handled],
-                ].filter(([k, , c]) => k === 'all' || c > 0).map(([key, label, c]) =>
-                  h('button', {
-                    key, type: 'button', className: 'bb-chip bb-num',
-                    'aria-pressed': alertFilter === key,
-                    onClick: () => setAlertFilter(key),
-                  }, label + ' ' + c)),
-                alertFilter !== 'handled' && shownAlerts.length > 1 && h('button', {
-                  type: 'button', className: 'bb-chip', disabled: radarBusy,
-                  onClick: markShownHandled,
-                }, '全标已处理')),
-              shownAlerts.length > 0
-                ? h('ul', { className: 'bb-list' },
-                  ...shownAlerts.map((row, idx) => {
-                    const done = isAlertHandled(row, idx);
-                    return h('li', { key: alertKeyOf(row, idx), className: 'bb-list-row' + (done ? ' is-handled' : '') },
-                      h('button', {
-                        type: 'button', role: 'checkbox',
-                        'aria-checked': String(done),
-                        'aria-label': done ? '恢复这条提醒' : '标记为已处理',
-                        className: 'bb-check-btn', disabled: radarBusy,
-                        onClick: () => toggleAlertHandled(row, idx),
-                      }, h(Icon, { name: 'check', size: 11 })),
-                      h('span', { className: 'bb-dot', 'data-tone': done ? 'green' : alertDotTone(row) }),
-                      h('div', { className: 'bb-list-main' },
-                        h('span', { className: 'bb-list-title bb-alert-text', title: formatAlertText(row) }, formatAlertText(row)),
-                        row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
-                      !done && row.drilldown && h('button', {
-                        type: 'button', className: 'bb-btn-link',
-                        onClick: () => onNavigate?.(row.drilldown),
-                      }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 13 })),
-                      done && h('button', {
-                        type: 'button', className: 'bb-btn-link', disabled: radarBusy,
-                        onClick: () => toggleAlertHandled(row, idx),
-                      }, '恢复'));
-                  }))
-                : h('div', { className: 'bb-empty-ok' },
-                  h(Icon, { name: 'check', size: 15 }),
-                  h('span', null, alertFilter === 'handled' ? '暂无已处理项' : '当前没有要你操心的风险项'))),
+          // Right 38% Rail: Balanced Tab Switcher [待决雷达 | S/A 重点]
+          h('section', { className: 'bb-pane', 'aria-label': '需要你关注' },
+            h('div', { className: 'bb-pane-head' },
+              h('div', { className: 'bb-rail-tabs', role: 'tablist', 'aria-label': '切换雷达或重点客户' },
+                h('button', {
+                  type: 'button',
+                  role: 'tab',
+                  className: 'bb-rail-tab',
+                  'aria-selected': railTab === 'radar',
+                  onClick: () => setRailTab('radar'),
+                },
+                  '待决雷达',
+                  h('span', { className: 'bb-rail-badge bb-num', 'data-tone': alerts.length > 0 ? 'orange' : undefined }, alerts.length)),
+                h('button', {
+                  type: 'button',
+                  role: 'tab',
+                  className: 'bb-rail-tab',
+                  'aria-selected': railTab === 'focus',
+                  onClick: () => setRailTab('focus'),
+                },
+                  'S/A 重点',
+                  h('span', { className: 'bb-rail-badge bb-num', 'data-tone': overdueFocus > 0 ? 'red' : undefined }, focusRows.length))),
+              railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && h('button', {
+                type: 'button', className: 'bb-btn-link', disabled: radarBusy, onClick: markShownHandled,
+              }, '全标已处理')),
 
-            h('section', { className: 'bb-card', 'aria-label': 'S/A 重点客户推进墙' },
-              h('div', { className: 'bb-card-head' },
-                h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-icon-tile', 'data-tone': 'gold' }, h(Icon, { name: 'target', size: 15 })),
-                  h('h2', null, 'S/A 重点客户')),
+            railTab === 'radar'
+              ? h(Fragment, null,
+                (alerts.length > 0 || handledAlerts.length > 0) && h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按预警类型筛选' },
+                  ...[
+                    ['all', '全部', alertCounts.all],
+                    ['customer', '客户', alertCounts.customer],
+                    ['people', '人', alertCounts.people],
+                    ['system', '系统', alertCounts.system],
+                    ['handled', '已处理', alertCounts.handled],
+                  ].filter(([k, , c]) => k === 'all' || c > 0).map(([key, label, c]) =>
+                    h('button', {
+                      key, type: 'button', className: 'bb-chip bb-num',
+                      'aria-pressed': alertFilter === key,
+                      onClick: () => setAlertFilter(key),
+                    }, label + ' ' + c))),
+                shownAlerts.length > 0
+                  ? h('ul', { className: 'bb-list' },
+                    ...shownAlerts.map((row, idx) => {
+                      const done = isAlertHandled(row, idx);
+                      return h('li', { key: alertKeyOf(row, idx), className: 'bb-list-row' + (done ? ' is-handled' : '') },
+                        h('button', {
+                          type: 'button', role: 'checkbox',
+                          'aria-checked': String(done),
+                          'aria-label': done ? '恢复这条提醒' : '标记为已处理',
+                          className: 'bb-check-btn', disabled: radarBusy,
+                          onClick: () => toggleAlertHandled(row, idx),
+                        }, h(Icon, { name: 'check', size: 10 })),
+                        h('span', { className: 'bb-dot', 'data-tone': done ? 'green' : alertDotTone(row) }),
+                        h('div', { className: 'bb-list-main' },
+                          h('span', { className: 'bb-list-title bb-alert-text', title: formatAlertText(row) }, formatAlertText(row)),
+                          row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
+                        !done && row.drilldown && h('button', {
+                          type: 'button', className: 'bb-btn-link',
+                          onClick: () => onNavigate?.(row.drilldown),
+                        }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 12 })),
+                        done && h('button', {
+                          type: 'button', className: 'bb-btn-link', disabled: radarBusy,
+                          onClick: () => toggleAlertHandled(row, idx),
+                        }, '恢复'));
+                    }))
+                  : h('div', { className: 'bb-empty-ok' },
+                    h(Icon, { name: 'check', size: 14 }),
+                    h('span', null, alertFilter === 'handled' ? '暂无已处理项' : '当前没有需要你操心的风险项')))
+
+              : h(Fragment, null,
                 h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按客户等级筛选' },
                   ...[
                     ['all', '全部 ' + focusRows.length],
-                    ['S', 'S ' + sCount],
-                    ['A', 'A ' + aCount],
+                    ['S', 'S 级 ' + sCount],
+                    ['A', 'A 级 ' + aCount],
                   ].map(([key, label]) => h('button', {
                     key, type: 'button', className: 'bb-chip bb-num',
                     'aria-pressed': focusGrade === key,
                     onClick: () => setFocusGrade(key),
-                  }, label)))),
-              focusRows.length > 0 && (sCount > 0 || aCount > 0) && h('div', { className: 'bb-prop-bar', style: { height: '28px' }, 'aria-label': 'S/A 客户占比分布' },
-                sCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'gold', style: { flex: sCount } }, 'S ' + Math.round((sCount / focusRows.length) * 100) + '%'),
-                aCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'coral', style: { flex: aCount } }, 'A ' + Math.round((aCount / focusRows.length) * 100) + '%')),
-              filteredFocus.length > 0
-                ? h('ul', { className: 'bb-list' },
-                  ...filteredFocus.map(row => {
-                    const ownerName = memberById.get(row.personId)?.name || '';
-                    const plan = classifyFocusDate(row.nextAt, todayStr);
-                    return h('li', { key: row.id },
-                      h('button', {
-                        type: 'button', className: 'bb-focus-btn',
-                        onClick: () => setDrawerCustomer({ id: row.id, name: row.name, grade: row.grade, drilldown: row.drilldown }),
-                      },
-                        h('span', { className: 'bb-pill', 'data-grade': row.grade }, row.grade + ' 级'),
-                        h('span', { className: 'bb-list-main' },
-                          h('span', { className: 'bb-list-title' }, row.name),
-                          ownerName && h('span', { className: 'bb-list-sub' }, '负责：' + ownerName)),
-                        h('span', { className: 'bb-pill bb-num', 'data-tone': plan.tone }, plan.text),
-                        h(Icon, { name: 'chevronRight', size: 14 })));
-                  }))
-                : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')))),
+                  }, label))),
+                focusRows.length > 0 && (sCount > 0 || aCount > 0) && h('div', { className: 'bb-prop-bar', style: { height: '6px' }, 'aria-label': 'S/A 客户占比分布' },
+                  sCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'gold', style: { flex: sCount }, title: 'S 级 ' + sCount + ' 位' }),
+                  aCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'coral', style: { flex: aCount }, title: 'A 级 ' + aCount + ' 位' })),
+                filteredFocus.length > 0
+                  ? h('ul', { className: 'bb-list' },
+                    ...filteredFocus.map(row => {
+                      const ownerName = memberById.get(row.personId)?.name || '';
+                      const plan = classifyFocusDate(row.nextAt, todayStr);
+                      return h('li', { key: row.id },
+                        h('button', {
+                          type: 'button', className: 'bb-focus-btn',
+                          onClick: () => setDrawerCustomer({ id: row.id, name: row.name, grade: row.grade, drilldown: row.drilldown }),
+                        },
+                          h('span', { className: 'bb-pill', 'data-grade': row.grade }, row.grade + ' 级'),
+                          h('span', { className: 'bb-list-main' },
+                            h('span', { className: 'bb-list-title' }, row.name),
+                            ownerName && h('span', { className: 'bb-list-sub' }, '负责：' + ownerName)),
+                          h('span', { className: 'bb-pill bb-num', 'data-tone': plan.tone }, plan.text),
+                          h(Icon, { name: 'chevronRight', size: 13 })));
+                    }))
+                  : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')))),
 
         drawerCustomer && h(ReadOnlyCustomerDrawer, {
           target: drawerCustomer,
@@ -1792,34 +2090,36 @@ const bundle = {
           `  render({ range, period, data, onNavigate }) { /* 你的部门专属页面 */ }`,
           `});`,
         ].join('\n');
-        return h('section', { className: 'bb-card bb-card-dashed' },
-          h('div', { className: 'bb-card-head' },
-            h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'muted' }, h(Icon, { name: deptIconName(id), size: 17 })),
-              h('h2', null, label + '看板 · ' + st.label)),
-            h('span', { className: 'bb-pill' }, '独立插件插槽已就绪')),
-          h('p', { className: 'bb-meta-line', style: { margin: 0 } },
-            (healthItem?.description ? healthItem.description + '。' : '') +
-            '该部门由负责对应业务的同事独立开发维护：接入后端数据接口后将自动展示，并可通过前端插槽完全自定义页面布局。'),
-          h('pre', { className: 'bb-code' }, snippet));
+        return h('div', { className: 'bb-container-pad' },
+          h('section', { className: 'bb-card bb-card-dashed' },
+            h('div', { className: 'bb-card-head' },
+              h('div', { className: 'bb-card-title' },
+                h('span', { className: 'bb-dot' }),
+                h('h2', null, label + '看板 · ' + st.label)),
+              h('span', { className: 'bb-pill' }, '独立插件插槽已就绪')),
+            h('p', { className: 'bb-meta-line', style: { margin: 0 } },
+              (healthItem?.description ? healthItem.description + '。' : '') +
+              '该部门由负责对应业务的同事独立开发维护：接入后端数据接口后将自动展示，并可通过前端插槽完全自定义页面布局。'),
+            h('pre', { className: 'bb-code' }, snippet)));
       }
 
       if (dept.status === 'forbidden') {
-        return h('section', { className: 'bb-card bb-card-dashed' },
-          h('div', { className: 'bb-card-title' },
-            h('span', { className: 'bb-icon-tile', 'data-tone': 'muted' }, h(Icon, { name: 'shield', size: 16 })),
-            h('h2', null, label + '看板 · 无访问权限')),
-          h('p', { className: 'bb-meta-line', style: { margin: 0 } }, '当前账号未开通该部门看板权限。'));
+        return h('div', { className: 'bb-container-pad' },
+          h('section', { className: 'bb-card bb-card-dashed' },
+            h('div', { className: 'bb-card-title' },
+              h('span', { className: 'bb-dot' }),
+              h('h2', null, label + '看板 · 无访问权限')),
+            h('p', { className: 'bb-meta-line', style: { margin: 0 } }, '当前账号未开通该部门看板权限。')));
       }
 
       const metrics = dept.metrics || [];
       const members = dept.members || [];
       const alerts = dept.alerts || [];
-      return h(Fragment, null,
+      return h('div', { className: 'bb-container-pad' },
         h('section', { className: 'bb-card' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile' }, h(Icon, { name: deptIconName(id), size: 16 })),
+              h('span', { className: 'bb-dot', 'data-tone': st.tone }),
               h('h2', null, label + '指标总览'),
               h('span', { className: 'bb-pill', 'data-tone': st.tone }, st.label)),
             dept.watermark && h('span', { className: 'bb-meta-line bb-num' }, '数据截至 ' + formatTime(dept.watermark, timezone))),
@@ -1834,7 +2134,7 @@ const bundle = {
         alerts.length > 0 && h('section', { className: 'bb-card' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 15 })),
+              h('span', { className: 'bb-dot', 'data-tone': 'orange' }),
               h('h3', null, '异常与提醒'))),
           h('ul', { className: 'bb-list' }, ...alerts.map((a, idx) =>
             h('li', { key: a.alertId || a.id || idx, className: 'bb-list-row' },
@@ -1846,17 +2146,16 @@ const bundle = {
         members.length > 0 && h('section', { className: 'bb-card' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'hr', size: 15 })),
               h('h3', null, label + '成员状态'),
               h('span', { className: 'bb-pill bb-num' }, members.length + ' 人'))),
-          h('div', { className: 'bb-table-wrap' },
+          h('div', { className: 'bb-table-wrap', style: { margin: '0 -18px' } },
             h('table', { className: 'bb-table' },
               h('thead', null, h('tr', null, h('th', null, '成员'), h('th', null, '今日考勤'))),
               h('tbody', null, ...members.map(row => {
                 const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
                 return h('tr', { key: row.personId },
                   h('td', null, h('span', { className: 'bb-person-cell' },
-                    h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '员')][0]),
+                    h('span', { className: 'bb-avatar' }, [...(row.name || '员')][0]),
                     row.name || row.personId)),
                   h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)));
               }))))));
@@ -1878,13 +2177,12 @@ const bundle = {
       const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
       const hasPulse = members.some(m => m.attributes?.['wp.active_seconds'] != null || m.attributes?.['wp.headline']);
 
-      return h(Fragment, null,
-        // Cross-department attention strip
+      return h('div', { className: 'bb-container-pad' },
         allAlerts.length > 0
           ? h('section', { className: 'bb-card', 'aria-label': '全公司重点关注' },
             h('div', { className: 'bb-card-head' },
               h('div', { className: 'bb-card-title' },
-                h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 15 })),
+                h('span', { className: 'bb-dot', 'data-tone': 'orange' }),
                 h('h2', null, '跨部门重点关注'),
                 h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, activeAlerts.length + ' 项'))),
             h('ul', { className: 'bb-list' }, ...allAlerts.map((a, idx) => {
@@ -1898,10 +2196,9 @@ const bundle = {
                   '处理', h(Icon, { name: 'arrowUpRight', size: 13 })));
             })))
           : h('div', { className: 'bb-empty-ok' },
-            h(Icon, { name: 'check', size: 16 }),
+            h(Icon, { name: 'check', size: 15 }),
             h('span', null, '各已接入部门当前运行正常，暂无待处理异常')),
 
-        // Bento grid of active departments
         h('div', { className: 'bb-bento-2' },
           ...activeDepts.map(dept => {
             const st = statusMeta[dept.status] || statusMeta.delayed;
@@ -1909,7 +2206,7 @@ const bundle = {
             return h('section', { key: dept.department, className: 'bb-card' },
               h('div', { className: 'bb-card-head' },
                 h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-icon-tile' }, h(Icon, { name: deptIconName(dept.department), size: 16 })),
+                  h('span', { className: 'bb-dot', 'data-tone': st.tone }),
                   h('h2', null, dept.label),
                   h('span', { className: 'bb-pill', 'data-tone': st.tone }, st.label)),
                 h('button', {
@@ -1922,7 +2219,7 @@ const bundle = {
                   h('span', null, m.label),
                   h('strong', { className: 'bb-num' }, m.value === null ? '—' : m.value + (m.unit ? ' ' + m.unit : '')),
                   m.note && h('small', null, m.note)))),
-              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: 'var(--bb-subtle)' } },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: 'var(--bb-subtle)' } },
                 h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts || []).filter(a => !a.handled).length + ' 项提醒'),
                 dept.watermark && h('span', { className: 'bb-num' }, '截至 ' + formatClock(dept.watermark, timezone))));
           }),
@@ -1932,7 +2229,7 @@ const bundle = {
             return h('section', { key: dept.department, className: 'bb-card bb-card-dashed' },
               h('div', { className: 'bb-card-head' },
                 h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-icon-tile', 'data-tone': 'muted' }, h(Icon, { name: deptIconName(dept.department), size: 16 })),
+                  h('span', { className: 'bb-dot' }),
                   h('h3', null, dept.label),
                   h('span', { className: 'bb-pill' }, '待接入')),
                 h('button', {
@@ -1944,14 +2241,12 @@ const bundle = {
                 info?.description || '该部门独立插件接入后，将在此自动展示指标摘要并支持切换专属前端页面。'));
           })),
 
-        // Unified company member pulse
         members.length > 0 && h('section', { className: 'bb-card', 'aria-label': '全员工作态汇总' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'hr', size: 15 })),
               h('h2', null, '全员工作态总表'),
               h('span', { className: 'bb-pill bb-num' }, members.length + ' 人'))),
-          h('div', { className: 'bb-table-wrap' },
+          h('div', { className: 'bb-table-wrap', style: { margin: '0 -18px' } },
             h('table', { className: 'bb-table' },
               h('thead', null, h('tr', null,
                 h('th', null, '成员'),
@@ -1966,7 +2261,7 @@ const bundle = {
                 const link = memberReportLink(row);
                 return h('tr', { key: row.personId },
                   h('td', null, h('span', { className: 'bb-person-cell' },
-                    h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '员')][0]),
+                    h('span', { className: 'bb-avatar' }, [...(row.name || '员')][0]),
                     row.name)),
                   hasAttendance && h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)),
                   h('td', { className: 'bb-num' }, row.businessActivity
@@ -1990,26 +2285,25 @@ const bundle = {
         h('div', { className: 'bb-modal' },
           h('div', { className: 'bb-card-head' },
             h('div', { className: 'bb-card-title' },
-              h('span', { className: 'bb-icon-tile' }, h(Icon, { name: 'plug', size: 16 })),
               h('h2', null, '各部门插件接入状态')),
             h('div', { className: 'bb-controls' },
               h('button', { type: 'button', className: 'bb-btn', onClick: onRefresh }, h(Icon, { name: 'refresh', size: 13 }), '刷新'),
               h('button', { type: 'button', className: 'bb-btn bb-btn-ghost', 'aria-label': '关闭', onClick: onClose }, h(Icon, { name: 'x', size: 15 })))),
           h('p', { className: 'bb-meta-line', style: { margin: 0 } },
             '老板看板通过标准快照契约（Boss Board v1）聚合各独立部门插件。任一部门超时或故障均自动降级，不影响其他部门。'),
-          h('div', { style: { display: 'grid', gap: '8px' } },
+          h('div', { style: { display: 'grid' } },
             ...(departments || []).map(item => {
               const st = statusMeta[item.status] || statusMeta.unconfigured;
               const customUi = Boolean(viewRegistry.getDepartmentView(item.id));
               return h('div', { key: item.id, className: 'bb-health-item' },
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 } },
-                  h('span', { className: 'bb-icon-tile', 'data-tone': st.tone || 'muted' }, h(Icon, { name: deptIconName(item.id), size: 15 })),
+                  h('span', { className: 'bb-dot', 'data-tone': st.tone }),
                   h('div', { style: { display: 'grid', gap: '2px' } },
-                    h('strong', { style: { fontSize: '13.5px' } }, item.label,
+                    h('strong', { style: { fontSize: '13px', fontWeight: 600 } }, item.label,
                       customUi && h('span', { className: 'bb-pill', 'data-tone': 'blue', style: { marginLeft: '6px' } }, '自定义前端')),
                     h('span', { className: 'bb-meta-line bb-num' },
                       item.watermark ? '水位 ' + formatTime(item.watermark, timezone) : (item.description || '按标准契约接入')))),
-                h('div', { style: { display: 'grid', justifyItems: 'end', gap: '4px' } },
+                h('div', { style: { display: 'grid', justifyItems: 'end', gap: '3px' } },
                   h('span', { className: 'bb-pill', 'data-tone': st.tone }, st.label),
                   item.latencyMs != null && h('span', { className: 'bb-meta-line bb-num' },
                     item.latencyMs + ' ms' + (item.cacheAgeMs != null ? ' · 缓存 ' + Math.round(item.cacheAgeMs / 1000) + 's' : ''))));
@@ -2042,22 +2336,21 @@ const bundle = {
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
       const [theme, setTheme] = useState(() => {
         try {
-          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_boss_theme_mode') : '';
-          return ['dark', 'light'].includes(saved) ? saved : 'dark';
+          const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_boss_theme_v2') : '';
+          return ['light', 'dark'].includes(saved) ? saved : 'light';
         } catch {
-          return 'dark';
+          return 'light';
         }
       });
 
       const cycleTheme = () => {
         setTheme(cur => {
-          const next = cur === 'dark' ? 'light' : 'dark';
-          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_boss_theme_mode', next); } catch {}
+          const next = cur === 'light' ? 'dark' : 'light';
+          try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_boss_theme_v2', next); } catch {}
           return next;
         });
       };
       const themeAttr = theme;
-      const themeLabel = theme === 'dark' ? '暗黑玻璃' : '磨砂亮色';
 
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 
@@ -2077,8 +2370,6 @@ const bundle = {
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
             if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
             const active = visible.filter(d => d.status !== 'unconfigured');
-            // Smart default: if 1 department is active (e.g. sales), land directly on it;
-            // once multiple departments connect, boss can switch freely between Overview and each department.
             if (active.length === 1) return active[0].department;
             if (active.length > 1) return 'overview';
             return visible[0]?.department || 'overview';
@@ -2120,7 +2411,6 @@ const bundle = {
       const visibleDepts = useMemo(() => {
         const fromBoard = (board?.departments || []).filter(d => d.status !== 'forbidden');
         const map = new Map(fromBoard.map(d => [d.department, d]));
-        // Merge any custom registered department views so new plugin UIs appear immediately
         for (const custom of viewRegistry.listDepartmentViews()) {
           if (custom.requiresSnapshot && !map.has(custom.id)) continue;
           if (!map.has(custom.id)) {
@@ -2137,6 +2427,7 @@ const bundle = {
       const customDescriptor = selectedTab && selectedTab !== 'overview' && !fallbackDepts.has(selectedTab)
         ? viewRegistry.getDepartmentView(selectedTab)
         : null;
+      const salesWorkbenchLink = visibleDepts.find(d => d.department === 'sales')?.workbenchLink || null;
 
       function handleNavigate(drilldown) {
         if (!drilldown) return;
@@ -2157,7 +2448,7 @@ const bundle = {
           h('div', { className: 'bb-shell' },
             h('section', { className: 'bb-access-gate', role: 'alert' },
               h('div', { className: 'bb-access-icon', 'data-tone': isLogin ? 'blue' : 'orange' },
-                h(Icon, { name: isLogin ? 'shield' : 'lock', size: 24 })),
+                h(Icon, { name: isLogin ? 'shield' : 'lock', size: 22 })),
               h('h2', null, accessDenied.error),
               h('p', { className: 'bb-access-desc' }, accessDenied.hint),
               !isLogin && h('ul', { className: 'bb-access-tips' },
@@ -2170,88 +2461,96 @@ const bundle = {
                     type: 'button',
                     className: 'bb-btn bb-btn-primary',
                     onClick: () => handleNavigate({ harnessHash: accessDenied.fallbackHash, webHref: accessDenied.fallbackHref }),
-                  }, accessDenied.fallbackLabel, h(Icon, { name: 'arrowUpRight', size: 14 })),
+                  }, accessDenied.fallbackLabel, h(Icon, { name: 'arrowUpRight', size: 13 })),
                 h('button', {
                   type: 'button',
                   className: 'bb-btn',
                   disabled: loading,
                   onClick: () => setTick(v => v + 1),
-                }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
+                }, h(Icon, { name: 'refresh', size: 13, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
       }
+
+      const periodLabel = board?.period
+        ? (board.period.from === board.period.to ? board.period.from.slice(5) : board.period.from.slice(5) + ' ~ ' + board.period.to.slice(5))
+          + (board.asOf ? ' · ' + formatClock(board.asOf, timezone) : '')
+        : '';
 
       return h('div', { className: 'bb-root', 'data-theme': themeAttr },
         h('style', null, boardStyles),
         h('div', { className: 'bb-shell' },
           h('header', { className: 'bb-topbar' },
-            h('div', { className: 'bb-topbar-row' },
-              h('div', { className: 'bb-title-group' },
-                h('h1', null, '老板看板'),
-                board?.period && h('span', { className: 'bb-meta-line bb-num' },
-                  board.period.from + (board.period.to !== board.period.from ? ' 至 ' + board.period.to : '') +
-                  ' · ' + timezone +
-                  (board.asOf ? ' · 更新于 ' + formatClock(board.asOf, timezone) : ''))),
-              h('div', { className: 'bb-controls' },
-                h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
-                  ...[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([val, label]) =>
-                    h('button', {
-                      key: val,
-                      type: 'button',
-                      'aria-pressed': range === val,
-                      onClick: () => setRange(val),
-                    }, label))),
+            h('div', { className: 'bb-top-left' },
+              h('span', { className: 'bb-brand-title' }, '老板看板'),
+              visibleDepts.length > 0 && h('span', { className: 'bb-vdiv', 'aria-hidden': true }),
+              visibleDepts.length > 0 && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
+                ...visibleDepts.map(dept => h('button', {
+                  key: dept.department,
+                  type: 'button',
+                  role: 'tab',
+                  className: 'bb-dept-tab',
+                  'aria-selected': selectedTab === dept.department,
+                  'data-unconfigured': dept.status === 'unconfigured' ? 'true' : undefined,
+                  onClick: () => setSelectedTab(dept.department),
+                },
+                  h('span', { className: 'bb-dot', 'data-tone': tabDotTone(dept.status) }),
+                  h('span', null, dept.label))),
                 h('button', {
                   type: 'button',
-                  className: 'bb-btn bb-num',
-                  onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
-                }, h(Icon, { name: 'plug', size: 14 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
-                h('button', {
-                  type: 'button',
-                  className: 'bb-btn',
-                  onClick: cycleTheme,
-                  'aria-label': '切换看板主题',
-                  title: '切换暗黑 / 亮色 / 跟随系统',
-                }, h(Icon, { name: theme === 'light' ? 'sun' : 'moon', size: 14 }), themeLabel),
-                h('button', {
-                  type: 'button',
-                  className: 'bb-btn',
-                  disabled: loading,
-                  onClick: () => setTick(v => v + 1),
-                  'aria-label': '刷新看板数据',
-                }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), '刷新'))),
+                  role: 'tab',
+                  className: 'bb-dept-tab',
+                  'aria-selected': selectedTab === 'overview',
+                  onClick: () => setSelectedTab('overview'),
+                }, h('span', null, '全公司总览')))),
 
-            visibleDepts.length > 0 && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
-              ...visibleDepts.map(dept => h('button', {
-                key: dept.department,
-                type: 'button',
-                role: 'tab',
-                className: 'bb-dept-tab',
-                'aria-selected': selectedTab === dept.department,
-                'data-unconfigured': dept.status === 'unconfigured' ? 'true' : undefined,
-                onClick: () => setSelectedTab(dept.department),
-              },
-                h(Icon, { name: deptIconName(dept.department), size: 15 }),
-                h('span', null, dept.label),
-                h('span', { className: 'bb-dot', 'data-tone': tabDotTone(dept.status) }))),
-              h('span', { className: 'bb-dept-sep', 'aria-hidden': true }),
+            h('div', { className: 'bb-controls' },
+              periodLabel && h('span', { className: 'bb-meta-line bb-num', title: (board?.period?.from || '') + ' 至 ' + (board?.period?.to || '') + ' (' + timezone + ')' }, periodLabel),
+              h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
+                ...[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([val, label]) =>
+                  h('button', {
+                    key: val,
+                    type: 'button',
+                    'aria-pressed': range === val,
+                    onClick: () => setRange(val),
+                  }, label))),
               h('button', {
                 type: 'button',
-                role: 'tab',
-                className: 'bb-dept-tab',
-                'aria-selected': selectedTab === 'overview',
-                onClick: () => setSelectedTab('overview'),
-              }, h(Icon, { name: 'overview', size: 15 }), h('span', null, '全公司总览')))),
+                className: 'bb-btn bb-num',
+                onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
+                title: '查看各部门数据接入状态',
+              }, h(Icon, { name: 'plug', size: 13 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
+              h('button', {
+                type: 'button',
+                className: 'bb-btn bb-btn-icon',
+                onClick: cycleTheme,
+                'aria-label': theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
+                title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
+              }, h(Icon, { name: theme === 'light' ? 'moon' : 'sun', size: 14 })),
+              h('button', {
+                type: 'button',
+                className: 'bb-btn bb-btn-icon',
+                disabled: loading,
+                onClick: () => setTick(v => v + 1),
+                'aria-label': '刷新看板数据',
+                title: '刷新数据',
+              }, h(Icon, { name: 'refresh', size: 13, className: loading ? 'bb-spin' : '' })),
+              salesWorkbenchLink && h('button', {
+                type: 'button',
+                className: 'bb-btn bb-btn-primary',
+                onClick: () => handleNavigate(salesWorkbenchLink),
+              }, '工作台', h(Icon, { name: 'arrowUpRight', size: 13 })))),
 
           h('div', { className: 'bb-progress', 'data-loading': loading ? 'true' : 'false' }),
 
-          error && h('section', { className: 'bb-card', role: 'alert' },
-            h('div', { className: 'bb-card-head' },
-              h('div', { className: 'bb-card-title' },
-                h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 16 })),
-                h('h3', null, error)),
-              h('button', { type: 'button', className: 'bb-btn', onClick: () => setTick(v => v + 1) }, '重试'))),
+          error && h('div', { className: 'bb-container-pad' },
+            h('section', { className: 'bb-card', role: 'alert' },
+              h('div', { className: 'bb-card-head' },
+                h('div', { className: 'bb-card-title' },
+                  h('span', { className: 'bb-dot', 'data-tone': 'orange' }),
+                  h('h3', null, error)),
+                h('button', { type: 'button', className: 'bb-btn', onClick: () => setTick(v => v + 1) }, '重试')))),
 
-          !board && loading && !error && h('section', { className: 'bb-card', role: 'status' },
-            h('div', { className: 'bb-meta-line' }, '正在汇总各部门数据…')),
+          !board && loading && !error && h('div', { className: 'bb-container-pad' },
+            h('div', { className: 'bb-meta-line', role: 'status' }, '正在汇总各部门数据…')),
 
           board && h('main', { className: 'bb-body', 'data-refreshing': loading ? 'true' : 'false' },
             selectedTab === 'overview'
