@@ -84,6 +84,9 @@ export async function connectWecom({ ww, request, href, signal }) {
     corpId: first.corpId,
     externalId: contact.userId,
     entry,
+    readCurrentContact: async () => {
+      try { return (await ww.getCurExternalContact())?.userId || null; } catch { return null; }
+    },
     sendText: canSend ? async content => {
       let current;
       try { current = await ww.getCurExternalContact(); } catch (error) { throw wecomFailure(error, 'getCurExternalContact'); }

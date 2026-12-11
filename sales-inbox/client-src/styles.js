@@ -337,7 +337,36 @@
       .sales-ribbon-clear:hover { color: var(--blue); }
       .sales-ribbon-clear strong { font-weight: 600; font-variant-numeric: tabular-nums; }
       .sales-ribbon-bar-wrap { flex: 1; min-width: 140px; max-width: 360px; }
-      .sales-ribbon-right { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
+      .sales-ribbon-right { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .sales-closure-chip {
+        height: 23px; padding: 0 9px; border-radius: 6px; font: inherit; font-size: 11px; font-weight: 500;
+        cursor: pointer; border: 1px solid var(--line-strong); background: var(--bg); color: var(--heading);
+        display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+      }
+      .sales-closure-chip[data-tone="orange"] { background: var(--orange-soft); color: var(--orange); border-color: var(--orange-stroke); }
+      .sales-closure-chip[data-tone="blue"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
+      .sales-closure-chip:hover { opacity: 0.85; }
+      .sales-chat-pane { position: relative; }
+      .sales-chat-pane.is-drop-active { box-shadow: inset 0 0 0 2px var(--blue); }
+      .sales-drop-overlay {
+        position: absolute; inset: 10px; z-index: 20; border-radius: 12px;
+        border: 2px dashed var(--blue); background: rgba(38, 109, 240, 0.08);
+        backdrop-filter: blur(4px); display: grid; place-content: center; text-align: center; gap: 4px;
+        pointer-events: none; color: var(--blue);
+      }
+      .sales-drop-overlay strong { font-size: 14px; }
+      .sales-drop-overlay span { font-size: 12px; color: var(--heading); }
+      .sales-pipeline-receipt {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+        padding: 9px 12px; border-radius: 8px; background: var(--green-soft);
+        border: 1px solid var(--green-stroke); color: var(--green); font-size: 12px; font-weight: 500;
+      }
+      .sales-gap-ask-btn {
+        height: 22px; padding: 0 7px; border-radius: 5px; font: inherit; font-size: 11px; font-weight: 500;
+        border: 1px solid var(--blue-stroke); background: var(--blue-soft); color: var(--blue);
+        cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
+      }
+      .sales-gap-ask-btn:hover { background: var(--blue); color: #fff; }
 
       .sales-prop-bar {
         display: flex; gap: 2px; height: 6px; border-radius: 99px;

@@ -299,7 +299,7 @@
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead }) {
+    function CoachPanel({ lead, seedTrigger = null }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -313,10 +313,12 @@
       const scope = useRef(null);
       const stream = useRef(null);
       const picker = useRef(null);
+      const lastSeedId = useRef(null);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
         setPreset(''); setPasted(''); setQuestion(''); setBatches([]); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
+        lastSeedId.current = null;
         return () => controller.abort();
       }, [lead.id]);
       const screenshotsAllowed = wecomCustomerId(lead.id);
@@ -351,10 +353,10 @@
         }
       }
 
-      async function askCoach(overridePreset = null) {
+      async function askCoach(overridePreset = null, overrideQuestion = null) {
         if (running || uploading || locked) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
-        const pastedText = pasted.trim(), ask = question.trim();
+        const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
         if (v2Length(ask) > 300) return setNotice({ error: true, text: '问题最多 300 字' });
         const json = {
@@ -396,6 +398,14 @@
         if (code === 'BATCH_NOT_CONFIRMED') setBatches([]);
         setAnswer(state);
       }
+
+      useEffect(() => {
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
+        lastSeedId.current = seedTrigger.id;
+        const nextQ = seedTrigger.question || '';
+        setQuestion(nextQ);
+        void askCoach(seedTrigger.preset || '', nextQ);
+      }, [seedTrigger?.id]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));

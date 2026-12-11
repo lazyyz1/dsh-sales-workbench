@@ -210,7 +210,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     );
   }
 
-  function drawPulse(counts) {
+  function drawPulse(page) {
+    const counts = page?.counts;
     pulseSlot.replaceChildren();
     if (!counts) return;
     const p0 = Number(counts.P0_URGENT) || 0;
@@ -218,6 +219,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     const p1d = Number(counts.P1_DUE) || 0;
     const p2 = Number(counts.P2_WAITING) || 0;
     const p3 = Number(counts.P3_CLOSED) || 0;
+    const reviewCount = Number(counts.GRADE_UPDATE) || 0;
+    const staleUploads = (page?.items || []).filter(item => lastUploadHint(item)?.stale).length;
     const dueNow = p0 + p1o + p1d;
     const activePool = dueNow + p2;
     const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
@@ -253,6 +256,26 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
       }
       card.append(bar);
     }
+    if (reviewCount > 0 || staleUploads > 0) {
+      const closure = element('div', undefined, 'quick-chips');
+      if (reviewCount > 0) {
+        const b = actionButton('待复核评级 ' + reviewCount + ' 位 →', () => { filters.bucket = 'GRADE_UPDATE'; reset(); });
+        b.classList.add('quick-chip', 'gap-chip');
+        closure.append(b);
+      }
+      if (staleUploads > 0) {
+        const b2 = actionButton('本页 ' + staleUploads + ' 位建议补传截图', () => {
+          const target = (page?.items || []).find(item => lastUploadHint(item)?.stale);
+          if (target) {
+            if (typeof navigate === 'function') navigate(homePath + 'c/' + encodeURIComponent(target.id));
+            else location.href = homePath + 'c/' + encodeURIComponent(target.id);
+          }
+        });
+        b2.classList.add('quick-chip');
+        closure.append(b2);
+      }
+      card.append(closure);
+    }
     pulseSlot.append(card);
   }
 
@@ -270,7 +293,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
         },
       }));
     }
-    drawPulse(page.counts);
+    drawPulse(page);
     drawAccounts();
     drawTabs(page.counts);
     results.replaceChildren(...page.items.map(customerCard));

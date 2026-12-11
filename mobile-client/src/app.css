@@ -1232,18 +1232,86 @@ form input:focus, form select:focus, form textarea:focus { outline: none; border
 .redline-actions .action { width: 100%; height: 32px; padding: 0 6px; font-size: 12px; }
 .level-pills { display: flex; gap: 6px; flex-wrap: wrap; }
 
-/* 360px WeCom Sidebar — Ultra-Compact Single-Column Precision */
-.sidebar-page { padding: 10px 12px 76px; gap: 10px; }
+/* 360px WeCom Sidebar — Smart AI Copilot */
+.sidebar-page { padding: 10px 12px 76px; gap: 10px; transition: box-shadow 140ms ease; }
+.sidebar-page.sidebar-drop-active {
+  box-shadow: inset 0 0 0 2px var(--blue);
+  background: var(--blue-soft);
+}
 .sidebar-strip {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 0;
+  box-shadow: var(--card-shadow);
+  background: var(--card);
+}
+.sidebar-feed-bar {
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--card-shadow);
+  padding: 10px 12px;
+  display: grid;
+  gap: 7px;
+}
+.sidebar-feed-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.sidebar-feed-btn {
+  height: 34px !important;
+  font-size: 12px !important;
+  background: var(--surface) !important;
+  border-color: var(--line-strong) !important;
+  color: var(--ink) !important;
+}
+.sidebar-feed-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
-  background: var(--bg);
+  flex-wrap: wrap;
 }
+.sidebar-feed-foot small { font-size: 10.5px; color: var(--subtle); }
+.sidebar-chain-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.sidebar-receipt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--green-soft);
+  border: 1px solid var(--green-stroke);
+  color: var(--green);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.sidebar-gaps {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px dashed var(--line-strong);
+}
+.sidebar-gaps small { font-size: 11px; color: var(--muted); font-weight: 500; }
+.gap-chip {
+  border-color: var(--blue-stroke) !important;
+  background: var(--blue-soft) !important;
+  color: var(--blue) !important;
+}
+.sidebar-post-follow {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.sidebar-post-follow small { font-size: 11px; color: var(--green); font-weight: 500; }
 .sidebar-strip-main { display: grid; gap: 3px; min-width: 0; flex: 1; }
 .sidebar-strip-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sidebar-strip-name strong { font-size: 14px; font-weight: 600; color: var(--ink); }

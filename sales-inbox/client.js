@@ -355,7 +355,36 @@ const bundle = {
       .sales-ribbon-clear:hover { color: var(--blue); }
       .sales-ribbon-clear strong { font-weight: 600; font-variant-numeric: tabular-nums; }
       .sales-ribbon-bar-wrap { flex: 1; min-width: 140px; max-width: 360px; }
-      .sales-ribbon-right { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
+      .sales-ribbon-right { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .sales-closure-chip {
+        height: 23px; padding: 0 9px; border-radius: 6px; font: inherit; font-size: 11px; font-weight: 500;
+        cursor: pointer; border: 1px solid var(--line-strong); background: var(--bg); color: var(--heading);
+        display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+      }
+      .sales-closure-chip[data-tone="orange"] { background: var(--orange-soft); color: var(--orange); border-color: var(--orange-stroke); }
+      .sales-closure-chip[data-tone="blue"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
+      .sales-closure-chip:hover { opacity: 0.85; }
+      .sales-chat-pane { position: relative; }
+      .sales-chat-pane.is-drop-active { box-shadow: inset 0 0 0 2px var(--blue); }
+      .sales-drop-overlay {
+        position: absolute; inset: 10px; z-index: 20; border-radius: 12px;
+        border: 2px dashed var(--blue); background: rgba(38, 109, 240, 0.08);
+        backdrop-filter: blur(4px); display: grid; place-content: center; text-align: center; gap: 4px;
+        pointer-events: none; color: var(--blue);
+      }
+      .sales-drop-overlay strong { font-size: 14px; }
+      .sales-drop-overlay span { font-size: 12px; color: var(--heading); }
+      .sales-pipeline-receipt {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+        padding: 9px 12px; border-radius: 8px; background: var(--green-soft);
+        border: 1px solid var(--green-stroke); color: var(--green); font-size: 12px; font-weight: 500;
+      }
+      .sales-gap-ask-btn {
+        height: 22px; padding: 0 7px; border-radius: 5px; font: inherit; font-size: 11px; font-weight: 500;
+        border: 1px solid var(--blue-stroke); background: var(--blue-soft); color: var(--blue);
+        cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
+      }
+      .sales-gap-ask-btn:hover { background: var(--blue); color: #fff; }
 
       .sales-prop-bar {
         display: flex; gap: 2px; height: 6px; border-radius: 99px;
@@ -2560,7 +2589,7 @@ const bundle = {
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead }) {
+    function CoachPanel({ lead, seedTrigger = null }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -2574,10 +2603,12 @@ const bundle = {
       const scope = useRef(null);
       const stream = useRef(null);
       const picker = useRef(null);
+      const lastSeedId = useRef(null);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
         setPreset(''); setPasted(''); setQuestion(''); setBatches([]); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
+        lastSeedId.current = null;
         return () => controller.abort();
       }, [lead.id]);
       const screenshotsAllowed = wecomCustomerId(lead.id);
@@ -2612,10 +2643,10 @@ const bundle = {
         }
       }
 
-      async function askCoach(overridePreset = null) {
+      async function askCoach(overridePreset = null, overrideQuestion = null) {
         if (running || uploading || locked) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
-        const pastedText = pasted.trim(), ask = question.trim();
+        const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
         if (v2Length(ask) > 300) return setNotice({ error: true, text: '问题最多 300 字' });
         const json = {
@@ -2657,6 +2688,14 @@ const bundle = {
         if (code === 'BATCH_NOT_CONFIRMED') setBatches([]);
         setAnswer(state);
       }
+
+      useEffect(() => {
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
+        lastSeedId.current = seedTrigger.id;
+        const nextQ = seedTrigger.question || '';
+        setQuestion(nextQ);
+        void askCoach(seedTrigger.preset || '', nextQ);
+      }, [seedTrigger?.id]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
@@ -3004,7 +3043,7 @@ const bundle = {
       return '';
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false }) {
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null }) {
       const picker = useRef(null);
       const scope = useRef(null);
       const [busy, setBusy] = useState('');
@@ -3023,7 +3062,7 @@ const bundle = {
         const problem = pcShotError(files);
         if (problem) return setNotice({ error: true, text: problem });
         const body = new FormData();
-        for (const file of files) body.append('images', file, file.name || 'screenshot');
+        for (const file of files) body.append('images', file, file.name || 'screenshot.png');
         setBusy('reading');
         setNotice({ text: '正在识别截图，大约需要半分钟…' });
         try {
@@ -3038,6 +3077,7 @@ const bundle = {
           if (live()) setBusy('');
         }
       }
+      if (triggerUploadRef) triggerUploadRef.current = files => { if (!busy) void upload(files); };
       async function save() {
         const problem = shotProblem(rows);
         if (problem) return setNotice({ error: true, text: problem });
@@ -3050,7 +3090,7 @@ const bundle = {
           const dedupTotal = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
           const skipped = dedupTotal ? '，重复的 ' + dedupTotal + ' 条已跳过' : '';
           setNotice({ text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + '。画像和飞书档案会随后更新。' });
-          onSaved?.();
+          onSaved?.(result);
         } catch (error) {
           if (live()) setNotice({ error: true, text: error.message });
         } finally {
@@ -3254,13 +3294,14 @@ const bundle = {
           crmDateOk(date) && h('span', null, '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8))))));
     }
 
-    // 精简 38px 个人进度条（去重：只保留清零环 + 一条交互式分布细条，不再与左侧分组重复 3 遍）
-    function PersonalPulseStrip({ counts, activeBucket, onSelectBucket, collapsed, onToggle }) {
+    // 精简 38px 个人进度与今日闭环提醒条
+    function PersonalPulseStrip({ counts, activeBucket, staleUploadCount = 0, onSelectBucket, onSelectUploadFilter, collapsed, onToggle }) {
       const p0 = counts?.P0_URGENT ?? 0;
       const p1o = counts?.P1_OVERDUE ?? 0;
       const p1d = counts?.P1_DUE ?? 0;
       const p2 = counts?.P2_WAITING ?? 0;
       const p3 = counts?.P3_CLOSED ?? 0;
+      const reviewDue = counts?.GRADE_UPDATE ?? 0;
       const dueNow = p0 + p1o + p1d;
       const activePool = dueNow + p2;
       const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
@@ -3303,12 +3344,19 @@ const bundle = {
               onClick: () => onSelectBucket(key),
             })))),
         h('div', { className: 'sales-ribbon-right' },
-          activeBucket && activeBucket !== 'ALL' && h('span', { className: 'sales-label' }, '当前视角：' + (crmBuckets[activeBucket] || activeBucket)),
+          reviewDue > 0 && h('button', {
+            type: 'button', className: 'sales-closure-chip', 'data-tone': 'orange',
+            onClick: () => onSelectBucket('GRADE_UPDATE'),
+          }, '待复核评级 ' + reviewDue + ' 位 →'),
+          staleUploadCount > 0 && onSelectUploadFilter && h('button', {
+            type: 'button', className: 'sales-closure-chip', 'data-tone': 'blue',
+            onClick: onSelectUploadFilter,
+          }, '建议补图 ' + staleUploadCount + ' 位 →'),
           quietButton('隐藏', { onClick: onToggle })));
     }
 
-    // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait）
-    function CrmPortraitGrid({ id, editable, onSaved }) {
+    // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
+    function CrmPortraitGrid({ id, editable, onSaved, onAskGap = null }) {
       const [portrait, setPortrait] = useState(null);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
@@ -3387,6 +3435,10 @@ const bundle = {
                     ? h('span', { className: 'sales-pill' }, '手动')
                     : h('span', { className: 'sales-pill', 'data-tone': 'blue' }, 'AI'))),
                 editable && !isEditing && h('div', { className: 'sales-actions', style: { gap: '4px' } },
+                  !f.value && onAskGap && h('button', {
+                    type: 'button', className: 'sales-gap-ask-btn', title: '让 AI 军师给出自然了解该维度的提问话术', disabled: saving,
+                    onClick: () => onAskGap(f.label || fallbackLabel),
+                  }, glyph('sparkle', 11), '帮问'),
                   f.manual && h('button', {
                     type: 'button', className: 'sales-quiet', title: '恢复为 AI 自动提取值', disabled: saving,
                     onClick: () => void mutate({ [key]: { restore: true } }, '已恢复为 AI 自动提取'),
@@ -3556,11 +3608,18 @@ const bundle = {
         ['GRADE_UPDATE', '待更新'],
       ];
 
+      const staleUploadCount = (page?.items || []).filter(item => {
+        if (item.terminalType) return false;
+        const last = Date.parse(item.lastUploadedAt || '');
+        return !Number.isFinite(last) || (Date.now() - last > 7 * 86400000);
+      }).length;
       return h(Fragment, null,
         h(PersonalPulseStrip, {
           counts,
           activeBucket: filters.bucket,
-          onSelectBucket: key => void first({ ...filters, bucket: key }),
+          staleUploadCount,
+          onSelectBucket: key => { setSopFilter(''); void first({ ...filters, bucket: key }); },
+          onSelectUploadFilter: () => { setFilterOpen(true); setSopFilter('upload'); },
           collapsed: pulseCollapsed,
           onToggle: () => setPulseCollapsed(v => !v),
         }),
@@ -3778,9 +3837,14 @@ const bundle = {
       const [tagsExpanded, setTagsExpanded] = useState(false);
       const [centerFeed, setCenterFeed] = useState('chat');
       const [railOpen, setRailOpen] = useState(true);
+      const [dropActive, setDropActive] = useState(false);
+      const [pipelineReceipt, setPipelineReceipt] = useState('');
+      const [coachSeed, setCoachSeed] = useState(null);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
+      const shotUploadRef = useRef(null);
+      const audioUploadRef = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
 
       async function load(signal = scope.current?.signal) {
@@ -3803,6 +3867,7 @@ const bundle = {
         scope.current = controller;
         setDetail(null); setGone(false); setEditor(null); setNotice(null); setError('');
         setActiveTab('portrait'); setCenterFeed('chat'); setNoteNextDate('');
+        setPipelineReceipt(''); setCoachSeed(null);
         registered.current = null;
         void load(controller.signal);
         v2Request('/tags/suggestions', { signal: controller.signal }).then(data => {
@@ -3872,6 +3937,21 @@ const bundle = {
       }
       const dismiss = suggestion => void run(() => decide(suggestion, 'dismiss'), '已忽略')
         .catch(failure => setNotice({ error: true, text: failure.message }));
+
+      useEffect(() => {
+        if (!canEdit || !wecomCustomerId(id)) return;
+        const onPaste = event => {
+          const items = Array.from(event.clipboardData?.items || []);
+          const imgs = items.filter(item => item.kind === 'file' && /^image\/(jpeg|png|webp)$/i.test(item.type))
+            .map(item => item.getAsFile()).filter(Boolean);
+          if (!imgs.length || !shotUploadRef.current) return;
+          event.preventDefault();
+          setCenterFeed('chat');
+          shotUploadRef.current(imgs);
+        };
+        window.addEventListener('paste', onPaste);
+        return () => window.removeEventListener('paste', onPaste);
+      }, [id, canEdit]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
@@ -4002,9 +4082,51 @@ const bundle = {
           extraNode);
       };
 
+      const triggerCoachFromContext = (questionText = '') => {
+        setRailOpen(true);
+        setActiveTab('coach');
+        setCoachSeed({ id: Date.now(), question: questionText });
+      };
+
+      const onPaneDragOver = event => {
+        if (!editable || !event.dataTransfer?.types?.includes('Files')) return;
+        event.preventDefault();
+        if (!dropActive) setDropActive(true);
+      };
+      const onPaneDragLeave = event => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        setDropActive(false);
+      };
+      const onPaneDrop = event => {
+        setDropActive(false);
+        if (!editable) return;
+        const dropped = Array.from(event.dataTransfer?.files || []);
+        if (!dropped.length) return;
+        event.preventDefault();
+        const imgs = dropped.filter(f => /^image\/(jpeg|png|webp)$/i.test(f.type));
+        const audio = dropped.find(f => /^audio\//i.test(f.type) || /\.(m4a|mp3|wav|aac|amr|ogg)$/i.test(f.name || ''));
+        if (imgs.length && wecomCustomerId(id) && shotUploadRef.current) {
+          setCenterFeed('chat');
+          shotUploadRef.current(imgs);
+        } else if (audio && audioUploadRef.current) {
+          setCenterFeed('chat');
+          audioUploadRef.current(audio);
+        } else {
+          setNotice({ error: true, text: '请拖入 JPG/PNG/WebP 聊天截图或通话录音文件。' });
+        }
+      };
+
       return h('section', { className: 'sales-v2-status sales-3pane' + (railOpen ? '' : ' is-rail-collapsed'), 'aria-label': '客户状态' },
         // ==================== CENTER PANE: 聊天记录与跟进主画布 ====================
-        h('div', { className: 'sales-chat-pane' },
+        h('div', {
+          className: 'sales-chat-pane' + (dropActive ? ' is-drop-active' : ''),
+          onDragOver: onPaneDragOver,
+          onDragLeave: onPaneDragLeave,
+          onDrop: onPaneDrop,
+        },
+          dropActive && h('div', { className: 'sales-drop-overlay', 'aria-hidden': true },
+            h('strong', null, '松手即可上传聊天截图或通话录音'),
+            h('span', null, 'AI 自动识别对话、计入日报并更新 6 维画像与飞书档案')),
           !editable && (detail.readOnly || card.readOnly) && h('div', { className: 'sales-readonly-bar', role: 'status' },
             h('span', null, '只读视角 · 仅支持查看客户档案与沟通记录')),
 
@@ -4064,17 +4186,37 @@ const bundle = {
                   onClick: () => setCenterFeed('activity'),
                 }, glyph('clock', 12), '全部动态 (' + events.length + ')')),
               editable && h('div', { className: 'sales-actions', style: { gap: '6px' } },
+                wecomCustomerId(id) && h('span', { className: 'sales-label', title: '在聊天页直接按 Ctrl+V 粘贴截图，或把图片/录音拖进来' }, 'Ctrl+V 贴图 / 拖入'),
                 wecomCustomerId(id) && h(ScreenshotImport, {
-                  lead: { id, name: card.name }, compact: true,
-                  onSaved: () => { setEvidenceRevision(v => v + 1); void load(); onChanged?.(); },
+                  lead: { id, name: card.name }, compact: true, triggerUploadRef: shotUploadRef,
+                  onSaved: res => {
+                    const count = Number(res?.insertedCount) || 0;
+                    setPipelineReceipt('已入档 ' + count + ' 条对话 · 自动计入今日有效沟通日报，6 维画像与飞书档案更新中');
+                    setEvidenceRevision(v => v + 1);
+                    void load();
+                    onChanged?.();
+                  },
                 }),
                 h(CrmAudioUploader, {
-                  id, compact: true,
-                  onUploaded: () => { setEvidenceRevision(v => v + 1); void load(); onChanged?.(); },
+                  id, compact: true, triggerAudioRef: audioUploadRef,
+                  onUploaded: () => {
+                    setPipelineReceipt('通话录音已入档 · 自动计入今日通话日报，AI 转写完成后将回灌画像与军师');
+                    setEvidenceRevision(v => v + 1);
+                    void load();
+                    onChanged?.();
+                  },
                 })))),
 
-          // Scrollable Center Stream (AI Suggestion → Optional Editor → Chat Bubbles + Recordings + Recent Follow-Ups)
+          // Scrollable Center Stream (AI Pipeline Receipt → AI Suggestion → Optional Editor → Chat Bubbles + Recordings + Recent Follow-Ups)
           h('div', { className: 'sales-chat-scroll' },
+            pipelineReceipt && h('div', { className: 'sales-pipeline-receipt', role: 'status' },
+              h('span', null, '✓ ' + pipelineReceipt),
+              h('div', { className: 'sales-actions', style: { gap: '6px' } },
+                !card.contactRestricted && h('button', {
+                  type: 'button', className: 'sales-button sales-ai-accept',
+                  onClick: () => triggerCoachFromContext('请结合刚入档的最新对话，给出下一步跟进策略和回复草稿'),
+                }, glyph('sparkle', 12), '让 AI 军师出回复 →'),
+                quietButton('×', { 'aria-label': '关闭提示', onClick: () => setPipelineReceipt('') }))),
             notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
 
             ...suggestions.map(suggestion => h('section', { key: suggestion.type, className: 'sales-ai-strip', 'aria-label': 'AI 建议' },
@@ -4165,7 +4307,10 @@ const bundle = {
 
           h('div', { className: 'sales-rail-body' },
             railTab === 'portrait' && h(Fragment, null,
-              h(CrmPortraitGrid, { id, editable, onSaved: () => void load() }),
+              h(CrmPortraitGrid, {
+                id, editable, onSaved: () => void load(),
+                onAskGap: !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
+              }),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
                 h('div', { className: 'sales-toolbar' },
                   h('strong', { style: { fontSize: '12.5px' } }, '三层标签'),
@@ -4190,7 +4335,7 @@ const bundle = {
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
-              : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name } })),
+              : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name }, seedTrigger: coachSeed })),
 
             railTab === 'handoff' && h(Fragment, null,
               onMasterUpload && h('section', { className: 'sales-soft-card sales-rail-card' },
@@ -4237,7 +4382,7 @@ const bundle = {
       };
     }
 
-    function CrmAudioUploader({ id, onUploaded, compact = false }) {
+    function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null }) {
       const picker = useRef(null);
       const [busy, setBusy] = useState(false);
       const [notice, setNotice] = useState(null);
@@ -4262,6 +4407,7 @@ const bundle = {
           setBusy(false);
         }
       }
+      if (triggerAudioRef) triggerAudioRef.current = file => { if (!busy) void handleFile(file); };
       if (compact) {
         return h(Fragment, null,
           h('input', {

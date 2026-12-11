@@ -33,7 +33,7 @@
       };
     }
 
-    function CrmAudioUploader({ id, onUploaded, compact = false }) {
+    function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null }) {
       const picker = useRef(null);
       const [busy, setBusy] = useState(false);
       const [notice, setNotice] = useState(null);
@@ -58,6 +58,7 @@
           setBusy(false);
         }
       }
+      if (triggerAudioRef) triggerAudioRef.current = file => { if (!busy) void handleFile(file); };
       if (compact) {
         return h(Fragment, null,
           h('input', {

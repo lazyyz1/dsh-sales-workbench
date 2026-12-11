@@ -24,7 +24,7 @@
       return '';
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false }) {
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null }) {
       const picker = useRef(null);
       const scope = useRef(null);
       const [busy, setBusy] = useState('');
@@ -43,7 +43,7 @@
         const problem = pcShotError(files);
         if (problem) return setNotice({ error: true, text: problem });
         const body = new FormData();
-        for (const file of files) body.append('images', file, file.name || 'screenshot');
+        for (const file of files) body.append('images', file, file.name || 'screenshot.png');
         setBusy('reading');
         setNotice({ text: '正在识别截图，大约需要半分钟…' });
         try {
@@ -58,6 +58,7 @@
           if (live()) setBusy('');
         }
       }
+      if (triggerUploadRef) triggerUploadRef.current = files => { if (!busy) void upload(files); };
       async function save() {
         const problem = shotProblem(rows);
         if (problem) return setNotice({ error: true, text: problem });
@@ -70,7 +71,7 @@
           const dedupTotal = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
           const skipped = dedupTotal ? '，重复的 ' + dedupTotal + ' 条已跳过' : '';
           setNotice({ text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + '。画像和飞书档案会随后更新。' });
-          onSaved?.();
+          onSaved?.(result);
         } catch (error) {
           if (live()) setNotice({ error: true, text: error.message });
         } finally {
