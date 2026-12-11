@@ -6,42 +6,47 @@
   <title>销售工作台 · DeepSeek Harness</title>
   <link rel="stylesheet" href="/sales/team-static/workspace.css">
   <style>
+    /* v4 统一双主题 Apple Liquid-Glass 插件登录页（与 office-lobby.html 100% 同源） */
     * { box-sizing: border-box; }
+    :root {
+      color-scheme: dark;
+      --bg: #090a0c;
+      --silk: radial-gradient(60% 200px at 50% 0%, rgba(255, 255, 255, 0.035), transparent);
+      --l1: #111215;
+      --l2: rgba(255, 255, 255, 0.025);
+      --hi: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --shadow: none;
+      --ink: #f5f5f7;
+      --muted: #86868b;
+      --subtle: #6e6e73;
+      --line: rgba(255, 255, 255, 0.06);
+      --line-strong: rgba(255, 255, 255, 0.12);
+      --hover: rgba(255, 255, 255, 0.05);
+      --accent: #64d2ff;
+      --primary-bg: #f5f5f7;
+      --primary-ink: #090a0c;
+      --danger: #ff453a;
+    }
     body {
       margin: 0;
-      color: #0f1115;
-      background: #fff;
-      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
-    body[data-sales-screen="workbench"] {
-      --dsw-alias-bg-base: #fff;
-      --dsw-alias-bg-layer-1: #fff;
-      --dsw-alias-bg-layer-2: #fff;
-      --dsw-alias-label-primary: #0f1115;
-      --dsw-alias-label-secondary: #61666b;
-      --dsw-alias-label-tertiary: #81858c;
-      --dsw-alias-border-l1: #0000000a;
-      --dsw-alias-border-l2: #0000001a;
-      --dsw-alias-border-l3: #0000001f;
-      --dsw-alias-interactive-bg-hover: #2631480f;
-      --dsw-alias-state-business-primary: #4176e6;
-      background: #fff;
-    }
+    body[data-sales-screen="workbench"] { background: var(--bg); }
     [hidden] { display: none !important; }
-    #feedback { margin: 12px 30px; color: #61666b; }
-    #feedback[data-error="true"] { color: #a82020; }
+    #feedback { margin: 12px 24px; color: var(--muted); font-size: 13px; }
+    #feedback[data-error="true"] { color: var(--danger); }
     :is(input, button) { font: inherit; }
     button { cursor: pointer; }
 
     body[data-sales-screen="loading"], body[data-sales-screen="login"] {
-      --dsw-alias-bg-base: #f5f6f7;
-      --dsw-alias-bg-layer-1: #fff;
-      --dsw-alias-label-primary: #0f1115;
-      --dsw-alias-label-secondary: #61666b;
-      --dsw-alias-border-l2: #e1e5ee;
-      --dsw-alias-state-business-primary: #3370ff;
-      background: var(--dsw-alias-bg-base);
-      color: var(--dsw-alias-label-primary);
+      background-color: var(--bg);
+      background-image: var(--silk);
+      background-size: cover;
+      background-position: center;
+      color: var(--ink);
     }
     body[data-sales-screen="login"] {
       display: grid;
@@ -49,72 +54,68 @@
       place-items: center;
       padding: 32px 20px;
     }
-    body[data-sales-screen="login"] > main { width: min(100%, 440px); margin: 0; padding: 0; }
-    body[data-sales-screen="login"] #feedback { margin: 0 0 12px; color: var(--dsw-alias-label-secondary); }
-    body[data-sales-screen="login"] #feedback[data-error="true"] { color: #a82020; }
+    body[data-sales-screen="login"] > main { width: min(100%, 448px); margin: 0; padding: 0; }
+    body[data-sales-screen="login"] #feedback { margin: 0 0 12px; color: var(--muted); text-align: center; }
+    body[data-sales-screen="login"] #feedback[data-error="true"] { color: var(--danger); }
     .sales-login {
-      padding: 40px;
-      border: 1px solid var(--dsw-alias-border-l2);
-      border-radius: 20px;
-      background: var(--dsw-alias-bg-layer-1);
-      box-shadow: 0 8px 32px rgb(15 17 21 / 4%);
+      padding: 36px 34px 30px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--l1);
+      box-shadow: var(--hi), var(--shadow);
     }
-    .sales-login .brands { display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 32px; }
-    .sales-login .brand { display: flex; flex-direction: column; align-items: center; gap: 9px; min-width: 88px; }
-    .sales-login .brand svg { display: block; width: 48px; height: 48px; }
-    .sales-login .brand-name { font-size: 13px; font-weight: 600; }
-    .sales-login .harness { font-size: 11px; letter-spacing: .14em; }
-    .sales-login .feishu-mark { color: var(--dsw-alias-state-business-primary); }
-    .sales-login .brand-cross { color: var(--dsw-alias-label-secondary); font-size: 22px; font-weight: 300; padding-bottom: 28px; }
-    .sales-login h1 { margin: 0; font-size: 22px; font-weight: 500; line-height: 1.3; text-align: center; }
-    .sales-login .login-subtitle { margin: 12px 0 28px; color: var(--dsw-alias-label-secondary); text-align: center; }
+    .sales-login .brands { display: flex; align-items: center; justify-content: center; gap: 22px; margin-bottom: 26px; }
+    .sales-login .brand { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 80px; }
+    .sales-login .brand svg { display: block; width: 42px; height: 42px; }
+    .sales-login .brand-name { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .sales-login .harness { font-size: 10.5px; letter-spacing: .16em; }
+    .sales-login .feishu-mark { color: var(--accent); }
+    .sales-login .brand-cross { color: var(--subtle); font-size: 20px; font-weight: 300; padding-bottom: 24px; }
+    .sales-login h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; text-align: center; }
+    .sales-login .login-subtitle { margin: 8px 0 24px; font-size: 13px; color: var(--muted); text-align: center; }
     .sales-login .primary {
-      display: flex;
-      width: 100%;
-      min-height: 40px;
-      justify-content: center;
-      align-items: center;
-      gap: 10px;
-      padding: 8px 16px;
-      border: 0;
-      border-radius: 12px;
-      background: var(--dsw-alias-label-primary);
-      color: #fff;
-      font-size: 14px;
-      font-weight: 500;
+      display: flex; width: 100%; min-height: 42px; justify-content: center; align-items: center; gap: 8px;
+      padding: 9px 18px; border: 0; border-radius: 12px; background: var(--primary-bg);
+      color: var(--primary-ink); font-size: 14px; font-weight: 600;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); transition: opacity 140ms ease;
     }
-    .sales-login .primary:hover { opacity: .86; }
-    .sales-login .primary svg { width: 18px; height: 18px; flex: none; }
-    .sales-login :is(button, a, input, summary):focus-visible {
-      outline: 2px solid var(--dsw-alias-state-business-primary);
-      outline-offset: 3px;
+    .sales-login .primary:hover { opacity: .9; }
+    .sales-login .primary svg { width: 17px; height: 17px; flex: none; }
+    /* 彻底修复“打开销售设置”等次级按钮变回原生灰框的缺陷 */
+    .sales-login > button:not(.primary), .sales-login .secondary {
+      display: flex; width: 100%; min-height: 38px; justify-content: center; align-items: center; gap: 6px;
+      margin-top: 10px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 11px;
+      background: var(--l2); color: var(--muted); font-size: 13px; font-weight: 500; transition: all 140ms ease;
     }
-    .sales-login details { margin-top: 28px; padding: 18px 0 0; border-top: 1px solid var(--dsw-alias-border-l2); }
-    .sales-login summary { cursor: pointer; color: var(--dsw-alias-label-secondary); font-size: 13px; font-weight: 500; }
+    .sales-login > button:not(.primary):hover, .sales-login .secondary:hover {
+      background: var(--hover); color: var(--ink); border-color: var(--line-strong);
+    }
+    .sales-login :is(button, a, input, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .sales-login details { margin-top: 24px; padding: 16px 0 0; border-top: 1px solid var(--line); }
+    .sales-login summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 500; }
     .sales-login form { margin-top: 12px; }
-    .sales-login form label { display: grid; gap: 4px; margin-bottom: 10px; }
-    .sales-login form :is(input, button) { border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 7px 10px; background: #fff; color: inherit; }
-    .sales-login form button:hover { background: var(--dsw-alias-bg-base); }
+    .sales-login form label { display: grid; gap: 4px; margin-bottom: 10px; font-size: 12.5px; color: var(--muted); }
+    .sales-login form :is(input, button) { border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; background: var(--l2); color: var(--ink); }
+    .sales-login form button:hover { background: var(--hover); }
     #feishu-scan:empty { display: none; }
-    #feishu-scan { margin-top: 20px; color: var(--dsw-alias-label-secondary); text-align: center; }
-    #feishu-scan img { display: block; width: min(100%, 248px); height: auto; margin: 0 auto 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }
-    #feishu-scan a { color: #245ad5; font-size: 13px; }
-    .wecom-login p { margin: 12px 0; }
+    #feishu-scan { margin-top: 18px; color: var(--muted); text-align: center; }
+    #feishu-scan img { display: block; width: min(100%, 240px); height: auto; margin: 0 auto 12px; border: 1px solid var(--line); border-radius: 14px; background: #fff; padding: 8px; }
+    #feishu-scan a { color: var(--accent); font-size: 13px; text-decoration: none; }
+    .wecom-login p { margin: 12px 0; color: var(--muted); font-size: 13px; }
     .wecom-login .primary { margin-top: 16px; }
-    .sandbox-login { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--dsw-alias-border-l2); display: grid; gap: 8px; }
-    .sandbox-login p { margin: 0; font-size: 12px; color: #b35c00; text-align: center; }
-    .sandbox-login button { height: 36px; border: 1px solid rgba(0,0,0,.12); border-radius: 12px; background: #fff; font-size: 13px; }
-    .sandbox-login button:hover { background: rgba(38,49,72,.06); }
+    .sandbox-login { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+    .sandbox-login p { margin: 0; font-size: 12px; color: #d97706; text-align: center; }
+    .sandbox-login button { height: 38px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--l2); color: var(--ink); font-size: 13px; font-weight: 500; }
+    .sandbox-login button:hover { background: var(--hover); }
     #wecom-qr:empty { display: none; }
-    #wecom-qr { margin-top: 16px; text-align: center; color: var(--dsw-alias-label-secondary); }
+    #wecom-qr { margin-top: 16px; text-align: center; color: var(--muted); }
     .wecom-qr-frame { display: block; width: 100%; height: 330px; border: 0; }
-    .wecom-back { margin-top: 16px; border: 0; padding: 0; background: transparent; color: inherit; }
-    #wecom-members { display: grid; gap: 8px; margin-top: 20px; }
-    #wecom-member { width: 100%; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px;
-      font: inherit; color: inherit; background: transparent; }
-    @media (max-width: 420px) {
-      body[data-sales-screen="login"] { padding: 24px 16px; }
-      .sales-login { padding: 32px 24px; border-radius: 16px; }
+    .wecom-back { margin-top: 14px; border: 0; padding: 4px 8px; background: transparent; color: var(--muted); font-size: 13px; }
+    #wecom-members { display: grid; gap: 8px; margin-top: 18px; }
+    #wecom-member { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font: inherit; color: var(--ink); background: var(--l2); }
+    @media (max-width: 440px) {
+      body[data-sales-screen="login"] { padding: 20px 14px; }
+      .sales-login { padding: 28px 20px 24px; border-radius: 18px; }
     }
   </style>
   <link rel="modulepreload" href="/sales/team-static/sales-team-renderer.js">

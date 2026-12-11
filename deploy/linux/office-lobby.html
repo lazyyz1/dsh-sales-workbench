@@ -5,17 +5,60 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>公司工作台 · DeepSeek Harness</title>
   <style>
-    /* 视觉沿用销售工作台登录页（sales-inbox/sales-team.html）：Harness 中性色板、白卡片、黑色主按钮。 */
+    /* v4 统一双主题 Apple Liquid-Glass 门户底座（亮色 Frosted Glass / 暗色 Obsidian Glass） */
     * { box-sizing: border-box; }
     :root {
-      --dsw-alias-bg-base: #f5f6f7;
-      --dsw-alias-bg-layer-1: #fff;
-      --dsw-alias-label-primary: #0f1115;
-      --dsw-alias-label-secondary: #61666b;
-      --dsw-alias-border-l2: #e1e5ee;
-      --dsw-alias-interactive-bg-hover: #2631480f;
-      --dsw-alias-state-business-primary: #3370ff;
-      --wecom: #07c160;
+      color-scheme: dark;
+      --bg: #090a0c;
+      --silk: radial-gradient(60% 200px at 50% 0%, rgba(255, 255, 255, 0.035), transparent);
+      --l1: #111215;
+      --l1-hover: #17191e;
+      --l2: rgba(255, 255, 255, 0.025);
+      --sheen: none;
+      --hi: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      --shadow: none;
+      --ink: #f5f5f7;
+      --muted: #86868b;
+      --subtle: #6e6e73;
+      --line: rgba(255, 255, 255, 0.06);
+      --line-strong: rgba(255, 255, 255, 0.12);
+      --hover: rgba(255, 255, 255, 0.05);
+      --accent: #64d2ff;
+      --accent-soft: rgba(100, 210, 255, 0.14);
+      --rim-cyan: rgba(100, 210, 255, 0.34);
+      --bleed-cyan: rgba(100, 210, 255, 0.06);
+      --primary-bg: #f5f5f7;
+      --primary-ink: #090a0c;
+      --green: #32d74b;
+      --green-soft: rgba(50, 215, 75, 0.14);
+      --danger: #ff453a;
+      --danger-soft: rgba(255, 69, 58, 0.14);
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f5f6f8;
+      --silk: none;
+      --l1: #ffffff;
+      --l1-hover: #fafbfc;
+      --l2: rgba(0, 0, 0, 0.025);
+      --hi: none;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+      --ink: #1d1d1f;
+      --muted: #6e6e73;
+      --subtle: #86868b;
+      --line: rgba(0, 0, 0, 0.06);
+      --line-strong: rgba(0, 0, 0, 0.12);
+      --hover: rgba(0, 0, 0, 0.04);
+      --accent: #0071e3;
+      --accent-soft: rgba(0, 113, 227, 0.10);
+      --rim-cyan: rgba(0, 113, 227, 0.32);
+      --bleed-cyan: rgba(0, 113, 227, 0.05);
+      --primary-bg: #1d1d1f;
+      --primary-ink: #ffffff;
+      --green: #248a3d;
+      --green-soft: rgba(36, 138, 61, 0.10);
+      --danger: #d70015;
+      --danger-soft: rgba(215, 0, 21, 0.10);
     }
     [hidden] { display: none !important; }
     body {
@@ -24,89 +67,137 @@
       min-height: 100svh;
       place-items: center;
       padding: 32px 20px;
-      color: var(--dsw-alias-label-primary);
-      background: var(--dsw-alias-bg-base);
-      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      background-color: var(--bg);
+      background-image: var(--silk);
+      background-size: cover;
+      background-position: center;
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
     }
     :is(input, button) { font: inherit; }
     button { cursor: pointer; }
-    main { width: min(100%, 440px); }
-    .login {
-      padding: 40px;
-      border: 1px solid var(--dsw-alias-border-l2);
-      border-radius: 20px;
-      background: var(--dsw-alias-bg-layer-1);
-      box-shadow: 0 8px 32px rgb(15 17 21 / 4%);
+    main { width: min(100%, 456px); position: relative; }
+    .theme-fab {
+      position: fixed; top: 18px; right: 20px; z-index: 10;
+      height: 30px; padding: 0 12px; border-radius: 999px;
+      border: 1px solid var(--line); background: rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16); color: var(--muted); font-size: 12px; font-weight: 500;
+      display: inline-flex; align-items: center; gap: 6px; transition: all 140ms ease;
     }
-    .brands { display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 32px; }
-    .brand { display: flex; flex-direction: column; align-items: center; gap: 9px; min-width: 88px; }
-    .brand svg { display: block; width: 48px; height: 48px; }
-    .brand-name { font-size: 13px; font-weight: 600; }
-    .harness { font-size: 11px; letter-spacing: .14em; }
-    .feishu-mark { color: var(--dsw-alias-state-business-primary); }
-    .wecom-mark { color: var(--wecom); }
-    .brand-cross { color: var(--dsw-alias-label-secondary); font-size: 22px; font-weight: 300; padding-bottom: 28px; }
-    h1 { margin: 0; font-size: 22px; font-weight: 500; line-height: 1.3; text-align: center; }
-    .subtitle { margin: 12px 0 28px; color: var(--dsw-alias-label-secondary); text-align: center; }
+    .theme-fab:hover { color: var(--ink); border-color: var(--line-strong); }
+    .login {
+      padding: 36px 34px 30px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--l1);
+      box-shadow: var(--hi), var(--shadow);
+    }
+    .brands { display: flex; align-items: center; justify-content: center; gap: 22px; margin-bottom: 26px; }
+    .brand { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 80px; }
+    .brand svg { display: block; width: 42px; height: 42px; }
+    .brand-name { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .harness { font-size: 10.5px; letter-spacing: .16em; }
+    .feishu-mark { color: var(--accent); }
+    .wecom-mark { color: var(--green); }
+    .brand-cross { color: var(--subtle); font-size: 20px; font-weight: 300; padding-bottom: 24px; }
+    h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; text-align: center; color: var(--ink); }
+    .subtitle { margin: 8px 0 24px; font-size: 13px; color: var(--muted); text-align: center; }
     .options { display: grid; gap: 8px; margin-bottom: 20px; }
     .option {
-      display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; text-align: left;
-      border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: transparent; color: inherit;
+      display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 15px; text-align: left;
+      border: 1px solid var(--line); border-radius: 14px; background: var(--l2); color: inherit;
+      transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
     }
-    .option:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }
-    .option[aria-pressed="true"] { border-color: var(--dsw-alias-label-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-label-primary); }
-    .option:disabled { cursor: default; opacity: .5; }
+    .option:not(:disabled):hover { background: var(--hover); border-color: var(--line-strong); }
+    .option[aria-pressed="true"] {
+      background: var(--bleed-cyan), var(--l1-hover);
+      border-color: var(--rim-cyan);
+      box-shadow: var(--hi), 0 6px 20px color-mix(in srgb, var(--accent) 12%, transparent);
+    }
+    .option:disabled { cursor: default; opacity: .62; }
     .option .text { flex: 1; min-width: 0; }
-    .option b { display: block; font-weight: 500; }
-    .option small { display: block; color: var(--dsw-alias-label-secondary); font-size: 13px; }
-    .option .mark { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 1px solid var(--dsw-alias-border-l2); }
-    .option[aria-pressed="true"] .mark { border: 5px solid var(--dsw-alias-label-primary); }
+    .option b { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; color: var(--ink); }
+    .option small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+    .soon-pill {
+      display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 500; background: var(--hover); color: var(--subtle); border: 1px solid var(--line);
+    }
+    .option .mark {
+      width: 17px; height: 17px; flex: none; border-radius: 50%;
+      border: 1.5px solid var(--line-strong); transition: all 140ms ease;
+    }
+    .option[aria-pressed="true"] .mark {
+      border: 5px solid var(--accent); background: #fff;
+      box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 50%, transparent);
+    }
     .primary {
-      display: flex; width: 100%; min-height: 40px; justify-content: center; align-items: center; gap: 10px;
-      padding: 8px 16px; border: 0; border-radius: 12px; background: var(--dsw-alias-label-primary);
-      color: #fff; font-size: 14px; font-weight: 500;
+      display: flex; width: 100%; min-height: 42px; justify-content: center; align-items: center; gap: 8px;
+      padding: 9px 18px; border: 0; border-radius: 12px; background: var(--primary-bg);
+      color: var(--primary-ink); font-size: 14px; font-weight: 600;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); transition: opacity 140ms ease, transform 120ms ease;
     }
-    .primary:not(:disabled):hover { opacity: .86; }
-    .primary:disabled { opacity: .4; cursor: default; }
-    .primary svg { width: 18px; height: 18px; flex: none; }
+    .primary:not(:disabled):hover { opacity: .9; }
+    .primary:not(:disabled):active { transform: scale(0.99); }
+    .primary:disabled { opacity: .42; cursor: not-allowed; }
+    .primary svg { width: 17px; height: 17px; flex: none; }
     .secondary {
-      display: flex; width: 100%; min-height: 40px; justify-content: center; align-items: center;
-      margin-top: 8px; padding: 8px 16px; border: 1px solid rgba(0, 0, 0, .12); border-radius: 12px;
-      background: #fff; color: inherit; font-size: 14px;
+      display: flex; width: 100%; min-height: 40px; justify-content: center; align-items: center; gap: 8px;
+      margin-top: 8px; padding: 8px 16px; border: 1px solid var(--line-strong); border-radius: 12px;
+      background: var(--l2); color: var(--ink); font-size: 13.5px; font-weight: 500; transition: background 140ms ease;
     }
-    .secondary:hover { background: var(--dsw-alias-interactive-bg-hover); }
-    :is(button, a):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 3px; }
-    .scan { margin-top: 4px; color: var(--dsw-alias-label-secondary); text-align: center; }
-    .scan img { display: block; width: min(100%, 248px); height: auto; margin: 0 auto 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }
-    .scan .placeholder { width: min(100%, 248px); aspect-ratio: 1; margin: 0 auto 12px; display: grid; place-items: center; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }
-    .scan a { color: #245ad5; font-size: 13px; }
+    .secondary:hover { background: var(--hover); }
+    :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .scan { margin-top: 4px; color: var(--muted); text-align: center; }
+    .scan img { display: block; width: min(100%, 240px); height: auto; margin: 0 auto 12px; border: 1px solid var(--line); border-radius: 14px; background: #fff; padding: 8px; }
+    .scan .placeholder { width: min(100%, 240px); aspect-ratio: 1; margin: 0 auto 12px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 14px; background: var(--l2); font-size: 12.5px; color: var(--subtle); }
+    .scan a { color: var(--accent); font-size: 13px; text-decoration: none; }
+    .scan a:hover { text-decoration: underline; }
     .scan p { margin: 0 0 8px; }
-    .error { color: #a82020; }
-    .notice { margin: -12px 0 16px; text-align: center; color: var(--dsw-alias-label-secondary); }
-    .notice.error { color: #a82020; }
-    .accounts { display: grid; gap: 8px; margin-bottom: 20px; }
-    .account { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; }
+    .error { color: var(--danger); font-size: 12.5px; text-align: center; margin: 0 0 12px; }
+    .notice { margin: -8px 0 16px; padding: 9px 12px; border-radius: 11px; background: var(--green-soft); color: var(--green); font-size: 12.5px; text-align: center; }
+    .notice.error { background: var(--danger-soft); color: var(--danger); }
+    .accounts { display: grid; gap: 8px; margin-bottom: 18px; }
+    .account {
+      display: flex; align-items: center; gap: 11px; padding: 12px 14px;
+      border: 1px solid var(--line); border-radius: 14px; background: var(--l2);
+    }
+    .account-orb { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--green); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 75%, transparent); }
     .account .text { flex: 1; min-width: 0; }
-    .account b { display: block; font-weight: 500; overflow-wrap: anywhere; }
-    .account small { display: block; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
-    .account .primary-tag { color: var(--wecom); font-size: 12px; white-space: nowrap; }
-    .account .ops { display: flex; gap: 4px; }
-    .text-button { border: 0; padding: 4px 6px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 13px; border-radius: 6px; white-space: nowrap; }
-    .text-button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-    .empty { margin-bottom: 20px; padding: 14px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 12px; color: var(--dsw-alias-label-secondary); text-align: center; }
-    .foot { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--dsw-alias-border-l2); display: flex; justify-content: center; }
-    dialog { width: min(360px, calc(100% - 32px)); padding: 24px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 16px; box-shadow: 0 8px 32px rgb(15 17 21 / 8%); }
-    dialog h2 { margin: 0 0 8px; font-size: 16px; font-weight: 500; }
-    dialog p { margin: 0 0 16px; color: var(--dsw-alias-label-secondary); }
+    .account b { display: block; font-size: 13.5px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+    .account small { display: block; margin-top: 1px; color: var(--subtle); font-size: 11.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .account .primary-tag {
+      display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 999px;
+      background: var(--green-soft); color: var(--green); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+    }
+    .account .ops { display: flex; align-items: center; gap: 4px; flex: none; }
+    .text-button {
+      border: 0; padding: 5px 9px; background: transparent; color: var(--muted);
+      font-size: 12.5px; font-weight: 500; border-radius: 8px; white-space: nowrap; transition: all 130ms ease;
+    }
+    .text-button:hover { background: var(--hover); color: var(--ink); }
+    .text-button.danger { color: var(--danger); }
+    .text-button.danger:hover { background: var(--danger-soft); color: var(--danger); }
+    .empty { margin-bottom: 18px; padding: 16px; border: 1px dashed var(--line-strong); border-radius: 14px; background: var(--l2); color: var(--muted); font-size: 13px; text-align: center; }
+    .foot { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line); display: flex; justify-content: center; gap: 8px; }
+    dialog {
+      width: min(380px, calc(100% - 32px)); padding: 24px; border: 1px solid var(--line-strong); border-radius: 18px;
+      background: var(--l1-hover); color: var(--ink); box-shadow: var(--hi), var(--shadow);
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); }
+    dialog h2 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
+    dialog p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
     dialog .row { display: flex; gap: 8px; }
-    dialog .row > * { margin: 0; }
-    @media (max-width: 420px) {
-      body { padding: 24px 16px; }
-      .login { padding: 32px 24px; border-radius: 16px; }
+    dialog .row > * { margin: 0; flex: 1; }
+    @media (max-width: 440px) {
+      body { padding: 20px 14px; }
+      .login { padding: 28px 20px 24px; border-radius: 18px; }
     }
   </style>
 </head>
 <body data-next="__OFFICE_NEXT__" data-next-plugin="__OFFICE_NEXT_PLUGIN__">
+  <button type="button" class="theme-fab" id="theme-fab" aria-label="切换外观主题">外观 · 自动</button>
   <main>
     <section class="login" aria-labelledby="login-title">
       <!-- 品牌图形与署名同 sales-inbox/sales-team.html：Harness 鲸鱼图形取自 DeepSeek Harness（MIT，dsh-feishu-oauth contributors）；
@@ -126,6 +217,20 @@
   {
     const view = document.getElementById('view');
     const title = document.getElementById('login-title');
+    const themeFab = document.getElementById('theme-fab');
+    const themeKey = 'dsh_sales_theme_mode';
+    const applyTheme = mode => {
+      const m = mode === 'light' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = m;
+      if (themeFab) themeFab.textContent = m === 'dark' ? '暗黑玻璃' : '磨砂亮色';
+    };
+    try { applyTheme(localStorage.getItem(themeKey) || 'dark'); } catch { applyTheme('dark'); }
+    themeFab?.addEventListener('click', () => {
+      const cur = document.documentElement.dataset.theme || 'dark';
+      const next = cur === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem(themeKey, next); } catch {}
+      applyTheme(next);
+    });
     const params = new URLSearchParams(location.search);
     const nextPlugin = document.body.dataset.nextPlugin;
     const requested = nextPlugin ? localTarget(decodeURIComponent(document.body.dataset.next)) : null;
@@ -212,7 +317,8 @@
       let plugins = fallbackPlugins;
       try { plugins = (await api('/office-api/plugins')).plugins || fallbackPlugins; } catch {}
       let selected = plugins.find(plugin => plugin.id === (chosen?.id || nextPlugin) && plugin.status === 'ready' &&
-        (chosen || !me || me.plugins?.some(row => row.id === plugin.id)));
+        (chosen || !me || me.plugins?.some(row => row.id === plugin.id)))
+        || plugins.find(plugin => plugin.status === 'ready' && (!me || me.plugins?.some(row => row.id === plugin.id)));
       const feedback = el('p', { class: 'error', role: 'alert', hidden: true });
       const start = el('button', { type: 'button', class: 'primary', disabled: !selected, onclick: async () => {
         chosen = selected;
@@ -236,11 +342,13 @@
           feedback.hidden = true;
         },
       }, el('span', { class: 'mark', 'aria-hidden': 'true' }), el('span', { class: 'text' },
-        el('b', {}, plugin.name), el('small', {}, plugin.status === 'ready' ? (plugin.description || '') : '即将上线'))));
-      show('公司工作台', subtitle(me ? me.employee.name + '，请选择要进入的岗位。' : '选择你的岗位，用公司的飞书账号登录。'),
-        el('div', { class: 'options', role: 'group', 'aria-label': '选择岗位' }, options), feedback, start,
-        me?.plugins?.some(row => row.id === 'sales') ? el('button', { type: 'button', class: 'text-button', onclick: () => wecom() }, '绑定企微') : null,
-        me ? el('button', { type: 'button', class: 'text-button', onclick: logout }, '退出登录') : null);
+        el('b', {}, plugin.name, plugin.status !== 'ready' ? el('span', { class: 'soon-pill' }, '即将上线') : null),
+        el('small', {}, plugin.description || (plugin.status === 'ready' ? '' : '正在筹备中')))));
+      const foot = (me?.plugins?.some(row => row.id === 'sales') || me) ? el('div', { class: 'foot' },
+        me?.plugins?.some(row => row.id === 'sales') ? el('button', { type: 'button', class: 'text-button', onclick: () => wecom() }, '管理企微绑定') : null,
+        me ? el('button', { type: 'button', class: 'text-button', onclick: logout }, '退出登录') : null) : null;
+      show('公司工作台', subtitle(me ? me.employee.name + '，请选择要进入的工作台。' : '选择你的岗位，用公司飞书账号一键登录。'),
+        el('div', { class: 'options', role: 'group', 'aria-label': '选择岗位' }, options), feedback, start, foot);
     }
 
     function feishu(plugin) {
@@ -291,11 +399,12 @@
       const who = me.employee.name;
       const accounts = (me.wecomAccounts || []).filter(row => row.status !== 'unbound');
       const list = accounts.length ? el('div', { class: 'accounts' }, accounts.map(row => el('div', { class: 'account' },
-        el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, row.userId)),
+        el('span', { class: 'account-orb', 'aria-hidden': 'true' }),
+        el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, '企微号 · ' + row.userId)),
           row.primary ? el('span', { class: 'primary-tag' }, '主账号') : el('span', { class: 'ops' },
-          el('button', { type: 'button', class: 'text-button', onclick: () => change('primary', row, target) }, '设为主账号'),
-          accounts.length > 1 ? el('button', { type: 'button', class: 'text-button', onclick: () => change('unbind', row, target) }, '解绑') : null))))
-        : el('div', { class: 'empty' }, '建议绑定工作用的企业微信，以便识别企微客户。');
+          el('button', { type: 'button', class: 'text-button', onclick: () => change('primary', row, target) }, '设为主号'),
+          accounts.length > 1 ? el('button', { type: 'button', class: 'text-button danger', onclick: () => change('unbind', row, target) }, '解绑') : null))))
+        : el('div', { class: 'empty' }, '建议绑定工作用的企业微信，以便自动归属名下客户。');
       show('绑定企业微信', subtitle((who ? who + '，' : '') + '用你工作用的企业微信扫码。有多个企微号就逐个绑定，日报按你本人汇总。'),
         notice ? el('p', { class: 'notice' + (notice.error ? ' error' : '') }, notice.text) : null,
         list,
