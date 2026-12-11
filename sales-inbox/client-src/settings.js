@@ -29,28 +29,49 @@
         finally { setBusy(''); }
       }
       const { wecom, sync, feishu } = status || {};
-      const row = (label, value) => h('div', { className: 'sales-set-row' }, h('strong', null, label), h('span', null, value));
+      const statusRow = (label, detail, tone) => h('div', { className: 'sales-nset-row' },
+        h('div', { className: 'sales-nset-meta' },
+          h('span', { className: 'sales-nset-label' }, label),
+          h('p', { className: 'sales-nset-sub' }, detail)),
+        h('div', { className: 'sales-nset-ctrl' },
+          h('span', { className: 'sales-nset-status', 'data-tone': tone },
+            h('span', { className: 'sales-nset-dot', 'aria-hidden': true }),
+            tone === 'green' ? '正常' : tone === 'orange' ? '异常' : '读取中')));
+      const kvRow = (label, value) => h('div', { className: 'sales-nset-row' },
+        h('div', { className: 'sales-nset-meta' }, h('span', { className: 'sales-nset-label' }, label)),
+        h('div', { className: 'sales-nset-ctrl' }, h('span', { className: 'sales-nset-val' }, value)));
+      const wecomOk = Boolean(wecom?.token && wecom?.permission);
+      const syncOk = Boolean(sync?.running);
+      const feishuOk = Boolean(feishu && !feishu.failed);
       return h('div', { className: 'sales-set-stack' },
-        h('section', { className: 'sales-set-card', 'aria-label': '服务状态' },
-          row('企业微信', !wecom ? '等待读取' : wecom.token && wecom.permission
-            ? '令牌有效 · 已开通客户联系权限 · ' + wecom.members + ' 名成员' : wecom.message || '未连通'),
-          row('同步器', !sync ? '等待读取' : sync.running ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
-            (sync.lastPoll ? ' · 最近同步 ' + when(sync.lastPoll) : Number.isInteger(sync.seen) ? ' · 存量 ' + sync.seen + ' 位' : '') : '未运行'),
-          row('飞书', !feishu ? '等待读取' : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
+        h('section', { className: 'sales-nset-section', 'aria-label': '服务状态' },
+          h('div', { className: 'sales-nset-heading' },
+            h('h3', null, '核心服务运行状态'),
+            h('div', { className: 'sales-nset-ctrl' },
+              button(busy === 'connect' ? '连接中…' : '一键连接', { disabled: Boolean(busy) || !status, onClick: () => void refresh(true) }),
+              quietButton(busy === 'refresh' ? '刷新中…' : '刷新状态', { disabled: Boolean(busy), onClick: () => void refresh(false) }))),
+          statusRow('企业微信', !wecom ? '等待读取' : wecomOk
+            ? '令牌有效 · 已开通客户联系权限 · ' + wecom.members + ' 名成员' : wecom.message || '未连通',
+            !wecom ? '' : wecomOk ? 'green' : 'orange'),
+          statusRow('同步器', !sync ? '等待读取' : syncOk ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
+            (sync.lastPoll ? ' · 最近同步 ' + when(sync.lastPoll) : Number.isInteger(sync.seen) ? ' · 存量 ' + sync.seen + ' 位' : '') : '未运行',
+            !sync ? '' : syncOk ? 'green' : 'orange'),
+          statusRow('飞书', !feishu ? '等待读取' : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
             (feishu.incremental ? ' · 2 分钟增量同步中' : '') +
-            (feishu.failed ? ' · ' + feishu.failed + ' 条异常' : '')),
-          status && h('details', null, h('summary', null, '连接明细'),
-            wecom?.corpId && row('企业 ID', wecom.corpId),
-            wecom?.ip && row('出口 IP', wecom.ip),
-            sync?.baselineDone !== undefined && row('同步基线', sync.baselineDone ? '已建立' : '未建立'),
-            Number.isInteger(sync?.pending) && row('待重试客户', sync.pending + ' 位'),
-            (sync?.lastScan || sync?.lastPoll) && row('最近扫描', sync.lastScan || when(sync.lastPoll)),
-            feishu?.lastWrite && row('最近写入飞书', when(feishu.lastWrite))),
-          h('div', { className: 'sales-actions' },
-            button(busy === 'connect' ? '连接中…' : '一键连接', { disabled: Boolean(busy) || !status, onClick: () => void refresh(true) }),
-            quietButton(busy === 'refresh' ? '刷新中…' : '刷新状态', { disabled: Boolean(busy), onClick: () => void refresh(false) })),
-          error && caption(error, { role: 'alert' }), message && caption(message, { role: 'status' })),
-        status && h('section', { className: 'sales-set-card', 'aria-label': '同步明细' },
+            (feishu.failed ? ' · ' + feishu.failed + ' 条异常' : ''),
+            !feishu ? '' : feishuOk ? 'green' : 'orange'),
+          status && h('details', { className: 'sales-nset-disclosure' }, h('summary', null, '连接明细'),
+            h('div', { className: 'sales-nset-disclosure-body' },
+              wecom?.corpId && kvRow('企业 ID', wecom.corpId),
+              wecom?.ip && kvRow('出口 IP', wecom.ip),
+              sync?.baselineDone !== undefined && kvRow('同步基线', sync.baselineDone ? '已建立' : '未建立'),
+              Number.isInteger(sync?.pending) && kvRow('待重试客户', sync.pending + ' 位'),
+              (sync?.lastScan || sync?.lastPoll) && kvRow('最近扫描', sync.lastScan || when(sync.lastPoll)),
+              feishu?.lastWrite && kvRow('最近写入飞书', when(feishu.lastWrite)))),
+          error && h('p', { className: 'sales-nset-hint', role: 'alert' }, error),
+          message && h('p', { className: 'sales-nset-hint', role: 'status' }, message)),
+        status && h('section', { className: 'sales-nset-section', 'aria-label': '同步明细' },
+          h('div', { className: 'sales-nset-heading' }, h('h3', null, '同步与通知明细')),
           h(NotificationLedger, { notifications: status.notifications, newFriendGroup: status.newFriendGroup,
             denied: sync?.noContactPermission, analysisCalls: status.analysisCalls, feishu, intake: status.intake })));
     }

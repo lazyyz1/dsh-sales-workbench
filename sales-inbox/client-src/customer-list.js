@@ -354,10 +354,10 @@
             : section === 'accounts' ? h('div', { className: 'sales-set-stack' },
               companySetup && h(TeamLoginSettings, { onCompanyLogin: () => selectSection('feishu') }),
               companySetup && h(WecomAccountsManager),
-              peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back }),
+              peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync }),
               companySetup && h(ViewAuditPanel),
               !teamAccounts && h(OwnSalesAccount, { data }))
-            : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
+            : section === 'knowledge' ? h(SalesKnowledgePanel)
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : null;
         };

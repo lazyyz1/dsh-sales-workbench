@@ -17,56 +17,57 @@
         });
         return () => controller.abort();
       }, [revision]);
-      const link = (label, url) => {
+      const link = (label, url, className) => {
         const href = httpsLink(url);
-        return href ? h('a', { href, target: '_blank', rel: 'noreferrer' }, label) : label;
+        return href ? h('a', { href, target: '_blank', rel: 'noreferrer', className }, label) : label;
       };
-      return h('section', { className: 'sales-daily', 'aria-label': '飞书知识库' },
-        h('div', { className: 'sales-sync-head' },
-          h('h2', null, content?.title || '飞书知识库'),
-          h('div', { className: 'sales-actions' },
-            content?.home && link('在飞书打开知识库', content.home),
-            button('重新读取', { onClick: () => setRevision(current => current + 1) }),
-            button('返回工作台', { onClick: onClose }))),
-        error && caption(error, { role: 'alert' }),
-        !content && !error && caption('正在读取飞书知识库…', { role: 'status' }),
-        content && h('div', { className: 'sales-knowledge-grid' },
-          h('section', { 'aria-label': '知识库目录' },
-            h('h3', null, '知识库目录'),
-            Array.isArray(content.nodes) && content.nodes.length > 0
-              ? h('ul', null, ...content.nodes.map(item => h('li', { key: item.url || item.title }, link(item.title, item.url))))
-              : caption('尚未配置飞书知识库目录节点。'),
-            content.hasMore && caption('更多目录可在飞书中查看。')),
-          h('section', { 'aria-label': '产品资料预览' },
-            h('h3', null, '产品资料预览'),
-            content.sample ? h(Fragment, null,
-              link(content.sample.title, content.sample.url),
-              h('p', null, String(content.sample.content || '').replace(/^#+\s*/gm, '')))
-              : caption('正文预览暂不可读，可从目录打开飞书原文。'))),
-        (() => {
-          const configuredSlots = new Map((Array.isArray(content?.slots) ? content.slots : []).map(s => [s.key, s]));
-          const slotDefs = [
-            ['company', '公司底座'],
-            ['pricing', '产品报价'],
-            ['cases', '脱敏案例'],
-            ['faq', '异议问答'],
-            ['scripts', '教培话术'],
-            ['custom1', '扩展 1'],
-            ['custom2', '扩展 2'],
-            ['custom3', '扩展 3'],
-          ];
-          return h('section', { className: 'sales-set-card', 'aria-label': '知识库 8 槽位' },
-            h('div', { className: 'sales-toolbar' },
-              h('h3', null, '知识库 8 槽位状态'),
-              h('span', { className: 'sales-label' }, '供 AI 军师 v2 与朋友圈 v2 自动检索')),
-            h('div', { className: 'sales-account-pills' },
-              ...slotDefs.map(([key, fallbackLabel]) => {
-                const live = configuredSlots.get(key);
-                const connected = Boolean(live?.token || (key === 'company' && content?.nodes?.length) || (key === 'pricing' && content?.sample));
-                return h('span', { key, className: 'sales-pill', 'data-tone': connected ? 'green' : '' },
-                  (live?.title || fallbackLabel) + ' · ' + (connected ? '已接通' : '待配置'));
-              })));
-        })());
+      const configuredSlots = new Map((Array.isArray(content?.slots) ? content.slots : []).map(s => [s.key, s]));
+      const slotDefs = [
+        ['company', '公司底座'],
+        ['pricing', '产品报价'],
+        ['cases', '脱敏案例'],
+        ['faq', '异议问答'],
+        ['scripts', '教培话术'],
+        ['custom1', '扩展 1'],
+        ['custom2', '扩展 2'],
+        ['custom3', '扩展 3'],
+      ];
+      return h('div', { className: 'sales-set-stack', 'aria-label': '飞书知识库' },
+        error && h('p', { className: 'sales-nset-hint', role: 'alert' }, error),
+        !content && !error && h('p', { className: 'sales-nset-hint', role: 'status' }, '正在读取飞书知识库…'),
+        h('section', { className: 'sales-nset-section', 'aria-label': '知识库 8 槽位' },
+          h('div', { className: 'sales-nset-heading' },
+            h('h3', null, '知识库 8 槽位状态'),
+            h('div', { className: 'sales-nset-ctrl' },
+              content?.home && link('在飞书打开 ↗', content.home, 'sales-button'),
+              quietButton('重新读取', { onClick: () => setRevision(current => current + 1) }),
+              onClose && quietButton('返回工作台', { onClick: onClose }))),
+          h('div', { className: 'sales-nset-slots' },
+            ...slotDefs.map(([key, fallbackLabel]) => {
+              const live = configuredSlots.get(key);
+              const connected = Boolean(live?.token || (key === 'company' && content?.nodes?.length) || (key === 'pricing' && content?.sample));
+              return h('span', { key, className: 'sales-nset-slot', 'data-on': connected ? 'true' : undefined },
+                h('span', { className: 'sales-nset-dot', style: { background: connected ? 'var(--green)' : 'var(--subtle)' }, 'aria-hidden': true }),
+                (live?.title || fallbackLabel) + (connected ? ' · 已接通' : ' · 待配置'));
+            })),
+          h('p', { className: 'sales-nset-hint' }, '供 AI 军师 v2 与朋友圈文案生成器自动检索引用。')),
+        content && h('section', { className: 'sales-nset-section', 'aria-label': '知识库目录' },
+          h('div', { className: 'sales-nset-heading' },
+            h('h3', null, content.title || '知识库目录'),
+            content.hasMore && h('small', null, '更多目录可在飞书中查看')),
+          Array.isArray(content.nodes) && content.nodes.length > 0
+            ? content.nodes.map(item => h('div', { key: item.url || item.title, className: 'sales-nset-row' },
+              h('div', { className: 'sales-nset-meta' },
+                h('span', { className: 'sales-nset-label' }, glyph('book', 14), item.title)),
+              h('div', { className: 'sales-nset-ctrl' },
+                httpsLink(item.url) && h('a', { href: item.url, target: '_blank', rel: 'noreferrer', className: 'sales-quiet' }, '打开 ↗'))))
+            : h('p', { className: 'sales-nset-hint' }, '尚未配置飞书知识库目录节点。')),
+        content && h('section', { className: 'sales-nset-section', 'aria-label': '产品资料预览' },
+          h('div', { className: 'sales-nset-heading' }, h('h3', null, '产品资料预览')),
+          content.sample ? h('div', { className: 'sales-nset-quote' },
+            link(content.sample.title + ' ↗', content.sample.url),
+            h('p', null, String(content.sample.content || '').replace(/^#+\s*/gm, '')))
+            : h('p', { className: 'sales-nset-hint' }, '正文预览暂不可读，可从目录打开飞书原文。')));
     }
 
     // 动态企微工作号管理（改显示别名 / 请假托管，直接对接 Batch 1 接口 POST /wecom-accounts/:corpId/:userId）。
@@ -141,25 +142,30 @@
       }
 
       const patchDraft = (key, patch) => setDrafts(cur => ({ ...cur, [key]: { ...(cur[key] || {}), ...patch } }));
-      return h('section', { className: 'sales-set-card', 'aria-label': '企微工作号管理' },
-        h('div', { className: 'sales-actions', style: { justifyContent: 'space-between' } },
+      return h('section', { className: 'sales-nset-section', 'aria-label': '企微工作号管理' },
+        h('div', { className: 'sales-nset-heading' },
           h('h3', null, '动态企微工作号（' + accounts.length + ' 个）'),
-          quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void reload() })),
-        caption('支持任意数量工作号：修改展示别名（≤20 字）或配置请假代管（60 天内）。'),
-        notice && caption(notice, { role: 'status', className: 'sales-feedback' }),
-        accounts.length === 0 && !loading && caption('当前暂无已登记企微工作号。'),
+          h('div', { className: 'sales-nset-ctrl' },
+            h('small', null, '支持任意数量，改展示别名或配 60 天内请假代管'),
+            quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void reload() }))),
+        notice && h('p', { role: 'status', className: 'sales-feedback', style: { margin: '8px 0 0' } }, notice),
+        accounts.length === 0 && !loading && h('p', { className: 'sales-nset-hint' }, '当前暂无已登记企微工作号。'),
         ...accounts.map(acc => {
           const key = acc.corpId + ':' + acc.userId;
           const draft = drafts[key] || { displayName: acc.displayName || '', deputyId: '', deputyUntil: '' };
           const saving = busyKey === key;
-          return h('div', { key, className: 'sales-soft-card', style: { gap: '8px' } },
-            h('div', { className: 'sales-actions', style: { justifyContent: 'space-between' } },
-              h('strong', null, acc.displayName || acc.name || acc.userId),
-              h('div', { className: 'sales-actions' },
-                acc.ownerName && pill('负责 · ' + acc.ownerName),
-                pill((acc.customerCount ?? 0) + ' 户', 'blue'),
-                acc.deputy?.name && pill('代管 · ' + acc.deputy.name, 'orange'))),
-            h('div', { className: 'sales-daily-plan' },
+          return h('div', { key, className: 'sales-nset-member' },
+            h('div', { className: 'sales-nset-member-bar' },
+              h('div', { className: 'sales-nset-meta' },
+                h('span', { className: 'sales-nset-label' },
+                  acc.displayName || acc.name || acc.userId,
+                  acc.ownerName && h('small', { style: { color: 'var(--subtle)', fontWeight: 400 } }, '负责 · ' + acc.ownerName),
+                  h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'),
+                  acc.deputy?.name && pill('代管 · ' + acc.deputy.name, 'orange'))),
+              h('div', { className: 'sales-nset-ctrl' },
+                draft.deputyId && quietButton('取消代管', { disabled: saving, onClick: () => patchDraft(key, { deputyId: '', deputyUntil: '' }) }),
+                button(saving ? '保存中…' : '保存', { disabled: saving, onClick: () => void saveAccount(acc) }))),
+            h('div', { className: 'sales-nset-acc-fields' },
               h('label', null, '展示别名（≤20 字）',
                 h('input', {
                   type: 'text', value: draft.displayName, maxLength: 20, disabled: saving,
@@ -172,14 +178,11 @@
                 },
                 h('option', { value: '' }, '不设代管'),
                 ...people.filter(p => p.id !== acc.ownerId).map(p => h('option', { key: p.id, value: p.id }, p.name)))),
-              draft.deputyId && h('label', null, '代管截止日（60 天内）',
+              draft.deputyId ? h('label', null, '代管截止日（60 天内）',
                 h('input', {
                   type: 'date', value: draft.deputyUntil, min: crmToday(), max: crmShift(crmToday(), 60), disabled: saving,
                   onChange: e => patchDraft(key, { deputyUntil: e.target.value }),
-                }))),
-            h('div', { className: 'sales-actions' },
-              button(saving ? '保存中…' : '保存工作号', { className: 'sales-button sales-primary', disabled: saving, onClick: () => void saveAccount(acc) }),
-              draft.deputyId && quietButton('取消代管', { disabled: saving, onClick: () => patchDraft(key, { deputyId: '', deputyUntil: '' }) })));
+                })) : h('span', null)));
         }));
     }
 
@@ -205,18 +208,21 @@
         }
       }
 
-      return h('details', { className: 'sales-disclosure', onToggle: e => { if (e.currentTarget.open && !loaded) void load(); } },
-        h('summary', null, '老板/主管只读穿透查看审计（近 50 条）'),
-        h('div', { className: 'sales-actions', style: { marginBottom: '8px' } },
-          caption('仅记录非本人/非托管客户详情、聊天证据、截图原图与录音的查看留痕，保留 180 天。'),
-          quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void load() })),
-        error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        loaded && !items.length && caption('暂无只读穿透查看记录。'),
-        items.length > 0 && h('ul', { className: 'sales-items' }, ...items.map(row =>
-          h('li', { key: row.id || (row.at + row.customerId), className: 'sales-list-line' },
-            h('strong', null, row.viewerName || row.viewerId),
-            h('span', null, '查看了 ' + (row.customerName || row.customerId) + ' · ' + (resourceNames[row.resourceType] || row.resourceType)),
-            h('small', { className: 'sales-muted' }, crmStamp(row.at))))));
+      return h('details', { className: 'sales-nset-disclosure', onToggle: e => { if (e.currentTarget.open && !loaded) void load(); } },
+        h('summary', null, '老板 / 主管只读穿透查看审计（近 50 条）'),
+        h('div', { className: 'sales-nset-disclosure-body' },
+          h('div', { className: 'sales-nset-member-bar' },
+            h('p', { className: 'sales-nset-sub' }, '仅记录非本人/非托管客户详情、聊天证据、截图原图与录音的查看留痕，保留 180 天。'),
+            quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void load() })),
+          error && h('p', { role: 'alert', className: 'sales-feedback', 'data-error': true }, error),
+          loaded && !items.length && h('p', { className: 'sales-nset-hint' }, '暂无只读穿透查看记录。'),
+          items.length > 0 && h('div', { className: 'sales-nset-section' }, ...items.map(row =>
+            h('div', { key: row.id || (row.at + row.customerId), className: 'sales-nset-row' },
+              h('div', { className: 'sales-nset-meta' },
+                h('span', { className: 'sales-nset-label' }, row.viewerName || row.viewerId),
+                h('p', { className: 'sales-nset-sub' }, '查看了 ' + (row.customerName || row.customerId) + ' · ' + (resourceNames[row.resourceType] || row.resourceType))),
+              h('div', { className: 'sales-nset-ctrl' },
+                h('span', { className: 'sales-nset-sub' }, crmStamp(row.at))))))));
     }
 
     function outsideSalesRoster(person) {
@@ -277,76 +283,85 @@
       };
       const archivedGroup = (status, label) => {
         const members = people.filter(person => person.status === status);
-        return members.length > 0 && h('details', { className: 'sales-disclosure' },
+        return members.length > 0 && h('details', { className: 'sales-nset-disclosure' },
           h('summary', null, label + '（' + members.length + ' 人）'),
-          ...members.map(person => h('article', { className: 'sales-section', key: person.id },
-            h('h3', null, person.name),
-            Number.isInteger(person.customerCount) && caption('名下客户 ' + person.customerCount + ' 位'),
-            status === 'dismissed' && rolesEditable && button('恢复', { disabled: working,
-              onClick: async () => await askConfirm('将「' + person.name + '」恢复到销售名单？') &&
-                void save({ action: 'restore', id: person.id }) }),
-            status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
-              onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书。') &&
-                void save({ action: 'enable', id: person.id }) }),
-            rolesEditable && person.customerCount > 0 && (recipients.length
-              ? h('form', { className: 'sales-actions', onSubmit: async event => {
-                event.preventDefault();
-                const recipient = recipients.find(row => row.id === event.currentTarget.elements.recipient.value);
-                if (recipient && await askConfirm('将「' + person.name + '」名下全部客户转给「' + recipient.name + '」？')) {
-                  void save({ action: 'transfer-all', fromId: person.id, id: recipient.id });
-                }
-              } }, h('label', null, '接手销售 ', h('select', { name: 'recipient', defaultValue: '', required: true, disabled: working },
-                option('', '选择在职销售'), ...recipients.map(row => option(row.id, row.name)))),
-              button('批量转移客户', { type: 'submit', disabled: working }))
-              : caption('尚无已绑定企微的在职销售可以接手。')))));
-      };
-      return h('section', { className: 'sales-daily', 'aria-busy': working },
-        h('div', { className: 'sales-person' }, h('h2', null, '人员管理'), button('关闭', { onClick: onClose })),
-        message && h('p', { role: 'status' }, message),
-        ...people.filter(person => !outsideSalesRoster(person)).map(person => h('article', { className: 'sales-section', key: person.id },
-          h('h3', null, person.name),
-          caption([person.status === 'pending-login' ? '未登录' :
-            (wecomLabels[person.wecomBindingStatus] || wecomLabels.todo),
-          Number.isInteger(person.customerCount) ? person.customerCount + ' 位客户' : null].filter(Boolean).join(' · ')),
-          // 权限只分三种：超级管理员（可以有多位，能改所有设置）、主管（看全员，设置只读）、销售（只看自己）
-          person.role === 'admin' && (person.id === currentPersonId || !rolesEditable) ?
-            h('p', { className: 'sales-role-line' }, h('b', null, '超级管理员'), ' · 能改所有设置') :
-            person.feishuBound && rolesEditable ? h('label', { className: 'sales-role-line' }, '角色 ',
-              h('select', { value: ['admin', 'manager'].includes(person.role) ? person.role : 'sales', disabled: working,
-                onChange: async event => {
-                  const next = event.target.value;
-                  const label = { admin: '超级管理员（能改所有设置）', manager: '主管', sales: '销售' }[next];
-                  if (await askConfirm('把「' + person.name + '」改成' + label + '？改完需要重新登录。')) {
-                    void save({ id: person.id, action: 'role', role: next });
+          h('div', { className: 'sales-nset-disclosure-body' },
+            ...members.map(person => h('article', { className: 'sales-nset-member', key: person.id },
+              h('span', { className: 'sales-nset-member-name' }, person.name),
+              h('div', { className: 'sales-nset-member-bar' },
+                Number.isInteger(person.customerCount) && h('span', { className: 'sales-nset-sub' }, '名下客户 ' + person.customerCount + ' 位'),
+                h('div', { className: 'sales-nset-ctrl' },
+                  status === 'dismissed' && rolesEditable && button('恢复', { disabled: working,
+                    onClick: async () => await askConfirm('将「' + person.name + '」恢复到销售名单？') &&
+                      void save({ action: 'restore', id: person.id }) }),
+                  status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
+                    onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书。') &&
+                      void save({ action: 'enable', id: person.id }) }))),
+              rolesEditable && person.customerCount > 0 && (recipients.length
+                ? h('form', { className: 'sales-nset-member-controls', onSubmit: async event => {
+                  event.preventDefault();
+                  const recipient = recipients.find(row => row.id === event.currentTarget.elements.recipient.value);
+                  if (recipient && await askConfirm('将「' + person.name + '」名下全部客户转给「' + recipient.name + '」？')) {
+                    void save({ action: 'transfer-all', fromId: person.id, id: recipient.id });
                   }
                 } },
-              option('admin', '超级管理员（所有设置都能改）'),
-              option('manager', '主管（看全员客户，设置只能看）'), option('sales', '销售（只看自己的客户）'))) :
-            h('p', { className: 'sales-role-line' }, person.role === 'manager' ? '主管' : '销售'),
-          person.role !== 'admin' && (linesEditable ? h('label', { className: 'sales-role-line' }, '业务线 ',
-            h('select', { value: person.businessLine || '', disabled: working,
-              onChange: event => void save({ id: person.id, action: 'business-line', line: event.target.value }) },
-            option('', '未设置（发默认群）'), option('b', 'B 端'), option('c', 'C 端'))) :
-            person.businessLine && h('p', { className: 'sales-role-line' }, '业务线 ' + (person.businessLine === 'b' ? 'B 端' : 'C 端'))),
-          person.status === 'active' && h('div', { className: 'sales-actions' },
-            person.wecomBindingStatus === 'pending-verify' && button('手动确认企微', { disabled: working,
+                h('label', null, '接手销售', h('select', { name: 'recipient', defaultValue: '', required: true, disabled: working },
+                  option('', '选择在职销售'), ...recipients.map(row => option(row.id, row.name)))),
+                button('批量转移客户', { type: 'submit', disabled: working }))
+                : h('p', { className: 'sales-nset-sub' }, '尚无已绑定企微的在职销售可以接手。'))))));
+      };
+      return h('section', { className: 'sales-nset-section', 'aria-busy': working },
+        h('div', { className: 'sales-nset-heading' },
+          h('h3', null, '人员管理'),
+          onClose && quietButton('关闭', { onClick: onClose })),
+        message && h('p', { className: 'sales-nset-hint', role: 'status' }, message),
+        ...people.filter(person => !outsideSalesRoster(person)).map(person => h('article', { className: 'sales-nset-member', key: person.id },
+          h('span', { className: 'sales-nset-member-name' }, person.name),
+          h('div', { className: 'sales-nset-member-bar' },
+            h('span', { className: 'sales-nset-sub' }, [person.status === 'pending-login' ? '未登录' :
+              (wecomLabels[person.wecomBindingStatus] || wecomLabels.todo),
+            Number.isInteger(person.customerCount) ? person.customerCount + ' 位客户' : null].filter(Boolean).join(' · ')),
+            h('div', { className: 'sales-nset-member-controls' },
+              // 权限只分三种：超级管理员（可以有多位，能改所有设置）、主管（看全员，设置只读）、销售（只看自己）
+              person.role === 'admin' && (person.id === currentPersonId || !rolesEditable)
+                ? h('span', { className: 'sales-nset-val' }, '超级管理员 · 全部设置权限')
+                : person.feishuBound && rolesEditable ? h('label', null, '角色',
+                  h('select', { value: ['admin', 'manager'].includes(person.role) ? person.role : 'sales', disabled: working,
+                    onChange: async event => {
+                      const next = event.target.value;
+                      const label = { admin: '超级管理员（能改所有设置）', manager: '主管', sales: '销售' }[next];
+                      if (await askConfirm('把「' + person.name + '」改成' + label + '？改完需要重新登录。')) {
+                        void save({ id: person.id, action: 'role', role: next });
+                      }
+                    } },
+                  option('admin', '超级管理员'),
+                  option('manager', '主管（只读设置）'), option('sales', '销售')))
+                  : h('span', { className: 'sales-nset-sub' }, person.role === 'manager' ? '主管' : '销售'),
+              person.role !== 'admin' && (linesEditable ? h('label', null, '业务线',
+                h('select', { value: person.businessLine || '', disabled: working,
+                  onChange: event => void save({ id: person.id, action: 'business-line', line: event.target.value }) },
+                option('', '默认群'), option('b', 'B 端'), option('c', 'C 端')))
+                : person.businessLine && h('span', { className: 'sales-nset-sub' }, '业务线 ' + (person.businessLine === 'b' ? 'B 端' : 'C 端'))))),
+          (person.status === 'active' || person.id !== currentPersonId) && h('div', { className: 'sales-nset-member-controls' },
+            person.status === 'active' && person.wecomBindingStatus === 'pending-verify' && quietButton('手动确认企微', { disabled: working,
               onClick: async () => await askConfirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),
-            person.wecomBound && button('解绑企微', { disabled: working,
+            person.status === 'active' && person.wecomBound && quietButton('解绑企微', { disabled: working,
               onClick: async () => await askConfirm('解绑将撤回原登录和设备权限，继续吗？') && void save({ action: 'unbind', id: person.id }) }),
-            h('details', { className: 'sales-set-tech' }, h('summary', null, person.wecomBound ? '换绑企微账号' : '手动绑定企微账号'),
-              h('form', { className: 'sales-actions', onSubmit: async event => {
-                event.preventDefault();
-                const form = event.currentTarget;
-                if (await askConfirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录。')) submit({ preventDefault() {}, currentTarget: form }, { action: 'rebind', id: person.id });
-              } },
-              h('label', null, '企微成员 ID ', h('input', { name: 'userId', required: true, maxLength: 128 })),
-              button(person.wecomBound ? '换绑' : '绑定', { type: 'submit', disabled: working })))),
-          person.id !== currentPersonId && person.status === 'pending-login' && !person.feishuBound && rolesEditable && button('移出销售名单', { disabled: working,
-            onClick: async () => await askConfirm('将「' + person.name + '」移出销售名单？通讯录同步会保留此设置。名下客户仍会保留，管理员可另行转交。') &&
-              void save({ action: 'dismiss', id: person.id }) }),
-          person.id !== currentPersonId && button('办理离职', { disabled: working,
-            onClick: async () => await askConfirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
-              void save({ action: 'disable', id: person.id }) }))),
+            person.id !== currentPersonId && person.status === 'pending-login' && !person.feishuBound && rolesEditable && quietButton('移出销售名单', { disabled: working,
+              onClick: async () => await askConfirm('将「' + person.name + '」移出销售名单？通讯录同步会保留此设置。名下客户仍会保留，管理员可另行转交。') &&
+                void save({ action: 'dismiss', id: person.id }) }),
+            person.id !== currentPersonId && quietButton('办理离职', { disabled: working,
+              onClick: async () => await askConfirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
+                void save({ action: 'disable', id: person.id }) })),
+          person.status === 'active' && h('details', { className: 'sales-nset-disclosure', style: { borderBottom: 0, padding: '4px 0 0' } },
+            h('summary', { style: { fontSize: '12px', color: 'var(--subtle)' } }, person.wecomBound ? '换绑企微账号' : '手动绑定企微账号'),
+            h('form', { className: 'sales-nset-inline-form', style: { paddingTop: '6px' }, onSubmit: async event => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              if (await askConfirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录。')) submit({ preventDefault() {}, currentTarget: form }, { action: 'rebind', id: person.id });
+            } },
+              h('input', { name: 'userId', required: true, maxLength: 128, placeholder: '输入企微成员 UserID' }),
+              button(person.wecomBound ? '换绑' : '绑定', { type: 'submit', disabled: working }))))),
         archivedGroup('dismissed', '已移出'),
         archivedGroup('disabled', '已离职'));
     }
@@ -355,11 +370,22 @@
     function OwnSalesAccount({ data }) {
       const person = data.person;
       const binding = data.wecomBindingStatus || data.wecomSetup?.bindingStatus;
-      return h('section', { className: 'sales-set-card' },
-        h('h3', null, person.name),
-        caption(person.feishuBound ? '公司飞书已登录' : '已登录销售工作台'),
-        caption(({ verified: '企业微信已确认', 'pending-verify': '企业微信待确认', mismatch: '企业微信账号不一致' })[binding] || '企业微信待绑定'),
-        h('a', { href: '/sales/team', target: '_blank', rel: 'noreferrer' }, '打开销售登录页'));
+      const wecomState = ({ verified: '企业微信已确认', 'pending-verify': '企业微信待确认', mismatch: '企业微信账号不一致' })[binding] || '企业微信待绑定';
+      return h('section', { className: 'sales-nset-section' },
+        h('div', { className: 'sales-nset-row' },
+          h('div', { className: 'sales-nset-meta' },
+            h('span', { className: 'sales-nset-label' }, person.name),
+            h('p', { className: 'sales-nset-sub' }, person.feishuBound ? '公司飞书已登录' : '已登录销售工作台')),
+          h('div', { className: 'sales-nset-ctrl' },
+            h('span', { className: 'sales-nset-status', 'data-tone': binding === 'verified' ? 'green' : 'orange' },
+              h('span', { className: 'sales-nset-dot', 'aria-hidden': true }),
+              wecomState))),
+        h('div', { className: 'sales-nset-row' },
+          h('div', { className: 'sales-nset-meta' },
+            h('span', { className: 'sales-nset-label' }, '销售登录页'),
+            h('p', { className: 'sales-nset-sub' }, '重新扫码登录或切换绑定企业微信')),
+          h('div', { className: 'sales-nset-ctrl' },
+            h('a', { href: '/sales/team', target: '_blank', rel: 'noreferrer', className: 'sales-button' }, '打开销售登录页 ↗'))));
     }
 
     function TeamLoginSettings({ onCompanyLogin, request = (body, signal) => salesApi('team-login', body, signal) }) {
@@ -390,17 +416,27 @@
         } catch (failure) { setError(failure.message); }
         finally { setBusy(false); }
       }
-      return h('section', { className: 'sales-set-card' },
-        h('h3', null, '团队飞书扫码'),
-        info && caption(info.teamFeishuReady ? '已配置' : '待配置'),
-        info?.separateLogin ? h('form', { className: 'sales-form', onSubmit: configure, autoComplete: 'off' },
-          h('a', { href: 'https://open.feishu.cn/app', target: '_blank', rel: 'noreferrer' }, '打开飞书开发者后台'),
-          h('label', null, '应用 ID', h('input', { name: 'appId', required: true, maxLength: 68 })),
-          h('label', null, '应用密钥', h('input', { name: 'appSecret', type: 'password', autoComplete: 'new-password', required: true, maxLength: 350 })),
-          button('验证并保存', { type: 'submit', disabled: busy }))
-          : info && button('配置公司飞书登录', { onClick: onCompanyLogin }),
-        h('a', { href: httpsLink(info?.loginUrl) ? info.loginUrl : '/sales/team', target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
-        error && caption(error, { role: 'alert' }), saved && caption('团队登录应用已保存。', { role: 'status' }));
+      return h('section', { className: 'sales-nset-section' },
+        h('div', { className: 'sales-nset-heading' }, h('h3', null, '团队飞书扫码')),
+        h('div', { className: 'sales-nset-row' },
+          h('div', { className: 'sales-nset-meta' },
+            h('span', { className: 'sales-nset-label' }, '飞书登录入口'),
+            h('p', { className: 'sales-nset-sub' }, info ? (info.teamFeishuReady ? '已配置 · 团队成员可通过公司飞书扫码登录' : '待配置 · 请先绑定公司飞书应用') : '正在读取状态…')),
+          h('div', { className: 'sales-nset-ctrl' },
+            info && h('span', { className: 'sales-nset-status', 'data-tone': info.teamFeishuReady ? 'green' : 'orange' },
+              h('span', { className: 'sales-nset-dot', 'aria-hidden': true }),
+              info.teamFeishuReady ? '已配置' : '待配置'),
+            info && !info.separateLogin && button('配置公司飞书登录', { onClick: onCompanyLogin }),
+            h('a', { href: httpsLink(info?.loginUrl) ? info.loginUrl : '/sales/team', target: '_blank', rel: 'noreferrer', className: 'sales-button' }, '打开销售登录页 ↗'))),
+        info?.separateLogin && h('form', { className: 'sales-nset-section', onSubmit: configure, autoComplete: 'off' },
+          h('div', { className: 'sales-nset-grid2' },
+            h('label', null, '应用 ID', h('input', { name: 'appId', required: true, maxLength: 68 })),
+            h('label', null, '应用密钥', h('input', { name: 'appSecret', type: 'password', autoComplete: 'new-password', required: true, maxLength: 350 }))),
+          h('div', { className: 'sales-actions', style: { paddingBottom: '8px' } },
+            button('验证并保存', { type: 'submit', className: 'sales-button sales-primary', disabled: busy }),
+            h('a', { href: 'https://open.feishu.cn/app', target: '_blank', rel: 'noreferrer', className: 'sales-quiet' }, '飞书开发者后台 ↗'))),
+        error && h('p', { className: 'sales-nset-hint', role: 'alert' }, error),
+        saved && h('p', { className: 'sales-nset-hint', role: 'status' }, '团队登录应用已保存。'));
     }
 
     // 首位管理员只能通过已有的 Harness 主机管理接口指定，团队网关不提供此接口。
