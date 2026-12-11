@@ -196,7 +196,7 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const candidates = matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier, limit);
     latestVersion = contextHash([current.products, configured.map((source, index) => [source.title, docs[index].status,
       docs[index].value?.map(item => [item.url, item.version])])]);
-    return { readCount: read.length, candidates, principles: blocks.filter(item => item.title === '销售原则').slice(0, 12),
+    return { readCount: read.length, failedCount: docs.length - read.length, candidates, principles: blocks.filter(item => item.title === '销售原则').slice(0, 12),
       version: latestVersion, status: !configured.length ? 'unconfigured' : !read.length ? 'failed'
         : candidates.length ? 'matched' : 'no-match' };
   };
@@ -206,8 +206,9 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
 export async function sidebarKnowledge(fetchSources, { messages, pastedText, question }) {
   const text = [...messages.slice(-30).map(item => item.text), pastedText, question].filter(Boolean).join('\n');
   try {
-    const { candidates, status } = await fetchSources({ messages: [{ direction: 'incoming', text }] }, { limit: 5, requireAll: true });
-    return { knowledgeStatus: status, knowledge: candidates.map(({ ref, title, url, excerpt }) => ({ ref, title, url, text: excerpt })) };
+    const { candidates, status, readCount, failedCount } = await fetchSources({ messages: [{ direction: 'incoming', text }] }, { limit: 5 });
+    const knowledgeStatus = readCount > 0 && failedCount > 0 ? 'partial' : status;
+    return { knowledgeStatus, knowledge: candidates.map(({ ref, title, url, excerpt }) => ({ ref, title, url, text: excerpt })) };
   } catch {
     return { knowledgeStatus: 'failed', knowledge: [] };
   }

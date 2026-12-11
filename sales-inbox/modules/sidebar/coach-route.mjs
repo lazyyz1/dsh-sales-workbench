@@ -3,24 +3,66 @@ import { canReadOwner } from '../../platform/authorization.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { sidebarKnowledge } from '../../feishu-reply-knowledge.mjs';
 import { activeStreamsFor } from '../auth/active-streams.mjs';
+import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { crmCardView } from '../crm-v2/view.mjs';
+import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { boundedText, fields, inScope, invalid, jsonBody, missing, parameters, salesRoute, wrongMethod } from '../mobile-api/shared.mjs';
 
 export const coachRouteSpec = { path: '/sales/m-api/sidebar/coach', kind: 'exact', transport: 'web', access: 'team', bodyLimit: 64 * 1024 };
 const disconnected = () => new RequestError(499, '客户端已断开', { code: 'CLIENT_DISCONNECTED' });
 const accessLost = () => new RequestError(403, '客户访问权限已变化', { code: 'CUSTOMER_ACCESS_REVOKED' });
 const encoder = new TextEncoder();
+const presetQuestions = Object.freeze({
+  icebreak: '给出五个自然的破冰问题，帮助了解客户现状。',
+  pain_call: '如何挖出客户当前最想解决的痛点，并征得同意约一次电话？',
+  objection: '客户嫌贵或觉得太远时，怎样回应并约定下一步？',
+  group_lock: '如何确认团报人数、意向和锁位条件，并约定确认动作？',
+  after_call: '怎样根据最近一次通话写巩固留言，复述需求并确认下一步？',
+});
 
 function parseInput(body, session) {
-  fields(body, ['customerId', 'corpId', 'externalId', 'pastedText', 'question', 'batchIds']);
+  fields(body, ['customerId', 'corpId', 'externalId', 'pastedText', 'question', 'batchIds', 'preset']);
   const { customerId, corpId, externalId, pastedText = '', question = '', batchIds = [] } = body;
   if (corpId !== undefined && !validWeComId(corpId) || externalId !== undefined && !validWeComId(externalId)) throw invalid();
   if (corpId !== undefined && corpId !== session.corpId) throw missing();
   if (customerId !== undefined && (typeof customerId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(customerId))) throw invalid();
   if (!customerId && !(corpId && externalId) || externalId && !corpId || !Array.isArray(batchIds) ||
       batchIds.some(id => typeof id !== 'string' || !id.trim())) throw invalid();
-  return { customerId: customerId ?? weComCustomerId(corpId, externalId), externalId, batchIds,
+  return { customerId: customerId ?? weComCustomerId(corpId, externalId), externalId, batchIds, preset: body.preset,
     pastedText: boundedText(pastedText, 6000, true), question: boundedText(question, 300, true) };
+}
+
+const truncate = (text, limit) => [...text].slice(0, limit).join('');
+
+function coachPortrait(view) {
+  if (!view?.fields) return;
+  const { fields } = projectPortrait(view);
+  return Object.fromEntries(Object.entries(fields).map(([key, { value, state }]) =>
+    [key, { value: truncate(value, 60), state }]));
+}
+
+function latestTranscript(rows) {
+  for (const row of rows ?? []) {
+    if (row?.revokedAt || row?.state === 'revoked' || !row?.transcript) continue;
+    const { text } = row.transcript;
+    const keyPoints = row.transcript.keyPoints ?? row.keyPoints;
+    const source = [row.transcript.summary, row.summary,
+      Array.isArray(keyPoints) ? keyPoints.filter(point => typeof point === 'string').join('\n') : keyPoints, text]
+      .find(value => typeof value === 'string' && value.trim());
+    if (source) return { occurredAt: row.occurredAt, duration: row.duration, summary: truncate(source.trim(), 600) };
+  }
+}
+
+function screenDrafts(items) {
+  const safe = [];
+  for (const item of items) {
+    const { hits } = scanTextRedlines(item.text);
+    if (hits.some(hit => hit.level === 'P0')) continue;
+    const redline = hits.map(({ level, category }) => ({ level, category }));
+    safe.push(redline.length ? { ...item, redline } : item);
+  }
+  if (!safe.length) throw new RequestError(422, '草稿含违规承诺，已拦截，请换个问法', { code: 'DRAFTS_BLOCKED' });
+  return safe;
 }
 
 // 即使注入的读取器没有取消接口，也要及时结束等待、释放会话和计时器。
@@ -39,12 +81,12 @@ async function whileActive(signal, work) {
   } finally { signal.removeEventListener('abort', abort); }
 }
 
-export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, loadKnowledge, generate,
+export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, loadKnowledge, generate, dossiers, readRecordings, readProfile,
   confirmedBatch = () => null, now = Date.now, streams = activeStreamsFor(storage, now), timeoutMs = 60_000, log = () => {} }) {
   return salesRoute(mobileAuth, async (request, identity, url) => {
     if (request.method !== 'POST') throw wrongMethod();
     parameters(url.searchParams, []);
-    const { customerId, externalId, pastedText, question, batchIds } = parseInput(await jsonBody(request, coachRouteSpec.bodyLimit), identity.session);
+    const { customerId, externalId, pastedText, question, batchIds, preset } = parseInput(await jsonBody(request, coachRouteSpec.bodyLimit), identity.session);
     const currentLead = (streaming = false) => {
       const current = mobileAuth(request);
       const lead = storage.getCustomer(customerId)?.body;
@@ -55,6 +97,10 @@ export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, l
       return lead;
     };
     currentLead();
+    if (preset !== undefined && (typeof preset !== 'string' || !Object.hasOwn(presetQuestions, preset))) throw invalid();
+    const promptQuestion = question && preset
+      ? question + '\n补充参考（以用户问题为先）：' + presetQuestions[preset]
+      : question || presetQuestions[preset] || '';
     if (request.signal.aborted) throw disconnected();
     const started = now();
     const registration = streams.register({ ...identity.session, personId: identity.person.id, customerId });
@@ -93,13 +139,24 @@ export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, l
     async function run(deadline, screenshots) {
       const signal = AbortSignal.any([deadline, lifetime]);
       const lead = currentLead();
-      const customer = crmCardView(lead, chatWorkspace.customerFactsCompact(lead), { now: now() });
-      const messages = chatWorkspace.readMessages(lead).slice(-30).map(({ at, direction, text }) => ({ at, direction, text }));
+      const facts = chatWorkspace.customerFactsCompact(lead);
+      const history = chatWorkspace.readMessages(lead);
+      const messages = history.slice(-30).map(({ at, direction, text }) => ({ at, direction, text }));
       const { knowledge, knowledgeStatus } = await whileActive(signal,
-        () => sidebarKnowledge(loadKnowledge, { messages, pastedText, question }));
-      currentLead();
+        () => sidebarKnowledge(loadKnowledge, { messages, pastedText, question: promptQuestion }));
+      const current = currentLead();
+      const customer = crmCardView(current, facts, { now: now() });
+      // 画像、录音读取失败只少一块上下文，不影响出话术。
+      const optional = read => { try { return read(); } catch { return undefined; } };
+      const portrait = optional(() => coachPortrait(dossiers?.view(current)));
+      const latestCall = optional(() => latestTranscript(readRecordings?.(current)));
+      const products = readProfile?.()?.products?.map(product => product?.name).filter(name => typeof name === 'string' && name.trim());
+      const context = { customer, messages, pastedText, screenshots, question: promptQuestion, knowledge,
+        hasIncomingChat: facts?.incomingCount > 0 || history.some(row => row.direction === 'incoming' && row.text?.trim()),
+        ...(customer.stage && { stage: customer.stage }), grade: customer.grade.grade, systemTags: customer.systemTags,
+        ...(portrait && { portrait }), ...(latestCall && { latestCall }), ...(products?.length && { products }) };
       const meta = { customerId, knowledge: knowledge.map(({ ref, title, url }) => ({ ref, title, url })),
-        evidenceCoverage: customer.actionBucket.evidenceCoverage, knowledgeStatus };
+        evidenceCoverage: customer.actionBucket.evidenceCoverage, knowledgeStatus, ...(preset && { preset }) };
       function send(name, data) {
         signal.throwIfAborted();
         try { currentLead(true); }
@@ -109,7 +166,7 @@ export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, l
         }
         event(name, data);
       }
-      return whileActive(signal, () => generate({ customer, messages, pastedText, screenshots, question, knowledge },
+      return whileActive(signal, () => generate(context,
         signal, send, () => open(meta)));
     }
     async function serve() {
@@ -118,7 +175,7 @@ export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, l
         const items = await budget.run(identity.actor, run, { timeoutMs, prepare });
         lifetime.throwIfAborted();
         currentLead(true);
-        event('drafts', { items });
+        event('drafts', { items: screenDrafts(items) });
         event('done', {});
       } catch (cause) {
         let error = cause;

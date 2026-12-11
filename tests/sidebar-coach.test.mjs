@@ -238,10 +238,17 @@ test('真实 core 流式调用使用已装配聊天和假模型，并与朋友�
     confirmedBatch: () => ({ text: '截图资料' }),
   } });
   try {
+    const call = { id: 'call-fixture', customerId, tenant: 'tenant', occurredAt: '2026-11-01T01:00:00Z',
+      duration: 32, state: 'ready', transcriptVersion: 1, transcript: { text: '确认参会人选', segments: [] } };
+    f.storage.transaction(() => f.storage.read(db => db.prepare('INSERT INTO phone_recordings VALUES (?,?,?,?,?,?)')
+      .run(call.id, customerId, call.tenant, 'fixture-hash', call.occurredAt, JSON.stringify(call))));
     const r = await core.routes.get(coachRouteSpec.path)(f.request({ customerId, batchIds: ['one'] }));
     assert.equal(r.status, 200);
     assert.deepEqual(f.upstream.context.screenshots, ['截图资料']);
     assert.deepEqual(f.upstream.context.messages, []);
+    assert.deepEqual(f.upstream.context.latestCall, { occurredAt: call.occurredAt, duration: 32, summary: call.transcript.text });
+    assert.equal(Object.keys(f.upstream.context.portrait).length, 6);
+    assert.ok(f.upstream.context.products.length && f.upstream.context.products.every(name => typeof name === 'string'));
     f.send(frame(diagnosis)); f.finish(drafts.map(d => ({ ...d, refs: [] })));
     const output = await events(r);
     assert.equal(output[0].data.evidenceCoverage, 'none');
@@ -275,7 +282,7 @@ test('校验已确认批次期间断开，尚未开始 SSE 和上游请求', asy
 test('草稿条数、长度、联系方式、引用和截断都在 drafts 事件前校验', async t => {
   const f = fixture(t);
   for (const items of [[drafts[0]], Array(4).fill(drafts[0]), ...[
-    { text: '😀'.repeat(501) }, { text: '欢迎拨打 １３８-１２３４-５６７８' }, { text: '加微信：sales_123' },
+    { text: '😀'.repeat(181) }, { text: '欢迎拨打 １３８-１２３４-５６７８' }, { text: '加微信：sales_123' },
     { text: '发邮件到 a@b.test' }, { text: 'www.example.test' }, { refs: ['K2'] },
   ].map(change => [{ ...drafts[0], ...change }, drafts[1]])]) {
     const r = await f.post();
@@ -292,7 +299,7 @@ test('草稿条数、长度、联系方式、引用和截断都在 drafts 事件
   f.send(frame(diagnosis)); f.upstream.controller.close();
   assert.equal((await events(truncated)).at(-1).data.code, 'AI_OUTPUT_INVALID');
   const valid = await f.post();
-  f.send(frame(diagnosis)); f.finish([...drafts, { text: '😀'.repeat(500), refs: [] }]);
+  f.send(frame(diagnosis)); f.finish([...drafts, { text: '😀'.repeat(180), refs: [] }]);
   assert.equal((await events(valid)).find(e => e.name === 'drafts').data.items.length, 3);
 });
 
