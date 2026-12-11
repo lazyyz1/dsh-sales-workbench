@@ -51,11 +51,28 @@
       back: 'M15 5l-7 7 7 7',
       lock: 'M6 11h12v9.5H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
       user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5c0-4 3.4-6.5 7.5-6.5s7.5 2.5 7.5 6.5',
+      refresh: 'M20 11a8 8 0 1 0 2 5.3M20 4v7h-7',
+      sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+      moon: 'M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z',
+      camera: 'M4 8.5h3l1.5-2.5h7L17 8.5h3a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5V10A1.5 1.5 0 0 1 4 8.5zM12 16.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+      arrowUpRight: 'M7 17 17 7M9 7h8v8',
+      search: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4',
+      command: 'M7 7a2 2 0 1 1 2-2v14a2 2 0 1 1-2-2h10a2 2 0 1 1-2 2V5a2 2 0 1 1 2 2H7z',
+      edit: 'M15.5 4.5l4 4L8 20H4v-4L15.5 4.5z',
+      undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+      x: 'M18 6 6 18M6 6l12 12',
+      check: 'M20 6 9 17l-5-5',
+      upload: 'M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 17v2a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-2',
+      plus: 'M12 5v14M5 12h14',
+      chevronDown: 'M6 9l6 6 6-6',
     };
-    const glyph = (name, size = 16) => h('svg', {
-      className: 'sales-glyph', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-      strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: 'false',
-    }, h('path', { d: glyphPaths[name] }));
+    const glyph = (name, size = 16) => {
+      const px = typeof size === 'object' && size !== null ? (size.size || 16) : size;
+      return h('svg', {
+        className: 'sales-glyph', width: px, height: px, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: 'false',
+      }, h('path', { d: glyphPaths[name] || glyphPaths.overview }));
+    };
     // 按名字哈希出 0..4 的柔和头像色组，与 workspace.js 的 avatarTone 同一算法，列表与会话头像颜色一致。
     const avatarTone = name => {
       let hash = 0;
@@ -156,6 +173,12 @@
     const inCurrentQueue = item => !['reactivate', 'closed'].includes(item.queueStatus);
     const queueLabel = item => queueLabels[item.queueStatus] || item.stage;
     const fact = (label, value) => h('div', { key: label }, h('dt', null, label), h('dd', null, value));
+    function evidenceList(items, label) {
+      return h('ol', { className: 'sales-grade-evidence', 'aria-label': label },
+        ...items.map((item, idx) => h('li', { key: (item.label || '') + (item.ref || idx) },
+          caption([item.label, item.source, item.from, item.at && when(item.at), item.ref].filter(Boolean).join(' · ')),
+          h('span', null, item.text))));
+    }
 
     const gradeLabel = value => h('span', { className: 'sales-grade', 'data-grade': value || '' }, value ? value + ' 级' : '待分级');
     const displayGrade = lead => lead.effectiveGrade ?? lead.grade;

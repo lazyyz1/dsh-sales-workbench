@@ -36,10 +36,24 @@ const card = {
   events: [{ type: 'follow', at: '2026-12-08T03:00:00Z', text: '电话沟通了需求', actor: '周佳玥' }],
 };
 
-test('客户详情新增「客户状态」分区', () => {
-  const { CustomerDetail } = load(['CustomerDetail']);
-  const lead = { id: 'teacher', name: '李老师', owner: { id: 'sales', name: '周佳玥' }, capabilities: { edit: true }, events: [] };
-  assert.match(text(component(CustomerDetail, { lead, role: 'sales', agents: [], dailyAgents: [] })), /客户状态/);
+test('6 维客户画像组件按后端精确 6 键渲染摘要、原文引用与 AI 候选', () => {
+  const portrait = {
+    version: 'p-v2',
+    summary: '广州 · 少儿英语 · 120人单店',
+    fields: {
+      city: { label: '所在城市', value: '广州', state: 'value', manual: false, quote: '我们在广州天河', at: '2026-12-10T02:00:00Z', candidates: [] },
+      subject: { label: '经营科目', value: '少儿英语', state: 'value', manual: true, quote: null, at: null, candidates: [{ value: '英语+托管' }] },
+      scale: { label: '校区与学员规模', value: '120人单店', state: 'value', manual: false, quote: null, at: null, candidates: [] },
+      needDirection: { label: '核心需求方向', value: '暑期招生', category: '招生获客', state: 'value', manual: false, quote: null, at: null, candidates: [] },
+      blocker: { label: '未转化卡点/顾虑', value: null, state: 'unknown', manual: false, quote: null, at: null, candidates: [] },
+      decision: { label: '决策人关系', value: '李校长本人', state: 'value', manual: false, quote: null, at: null, candidates: [] },
+    },
+  };
+  const { CrmPortraitGrid } = load(['CrmPortraitGrid'], { states: [portrait, false, ''] });
+  const out = text(component(CrmPortraitGrid, { id: card.id, editable: true }));
+  for (const label of ['广州 · 少儿英语 · 120人单店', '所在城市', '我们在广州天河', '招生获客', 'AI 新发现：英语+托管', '待沟通明确', '李校长本人']) {
+    assert.ok(out.includes(label), label);
+  }
 });
 
 test('待办行显示分组、原因、下一步和提醒标记', () => {
@@ -117,19 +131,19 @@ test('待办列表按快照翻页：首页自动跳到有客户的分组，翻�
 });
 
 test('缺时间的旧记录（如企微存量导入）不会让页面渲染中断', () => {
-  const { when, clock, boardTime, CustomerDetail } = load(['when', 'clock', 'boardTime', 'CustomerDetail']);
+  const { when, clock, CrmStatusPanel } = load(['when', 'clock', 'CrmStatusPanel'], {
+    states: [{
+      version: 1,
+      customer: { id: 'WECOM-6a1f2b4e157bfa1a1d2db6fd', name: '段局本人', stage: 'new', grade: { grade: 'pending' },
+        actionBucket: { bucket: 'P0_URGENT', reason: 'never_contacted' },
+        events: [{ type: 'import', id: 'wecom-import:x', actor: '企业微信' }] },
+    }],
+  });
   assert.equal(when(undefined), '时间未记录');
   assert.equal(when('not-a-date'), '时间未记录');
   assert.equal(clock(null), '--:--');
-  assert.equal(boardTime('bad', 'Asia/Shanghai'), '—');
   assert.match(when('2026-12-08T03:00:00Z'), /12\/8/);
-  const lead = { id: 'WECOM-6a1f2b4e157bfa1a1d2db6fd', name: '段局本人', source: '企微存量导入', owner: { id: 'sales', name: '周佳玥' },
-    capabilities: { edit: true }, events: [{ type: 'import', id: 'wecom-import:x', actor: '企业微信' }] };
-  for (const panel of ['overview', 'timeline', 'chat']) {
-    assert.doesNotThrow(() => text(component(load(['CustomerDetail'], { states: [panel] }).CustomerDetail,
-      { lead, role: 'sales', agents: [], dailyAgents: [], initialPanel: panel })), panel);
-  }
-  assert.ok(CustomerDetail);
+  assert.doesNotThrow(() => text(component(CrmStatusPanel, { id: 'WECOM-6a1f2b4e157bfa1a1d2db6fd', canEdit: true })));
 });
 
 // 采纳 AI「已成交」建议：先登记成交（服务端升版本），再采纳时必须带登记回执里的新版本；

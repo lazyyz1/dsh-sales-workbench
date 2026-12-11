@@ -7,7 +7,7 @@
       EVIDENCE_REVOKED: '对应证据已撤回或变更，已刷新列表。',
     });
     const redlineRules = { private_contact: '引导私下联系', private_payment: '引导向个人账户付款',
-      illegal_promise: '绝对化或违规承诺', service_attitude: '辱骂或人身攻击' };
+      illegal_promise: '绝对化或违规承诺', outcome_promise: '承诺效果', ad_absolute: '广告法极限词', service_attitude: '辱骂或人身攻击' };
     const redlineRule = rule => Object.hasOwn(redlineRules, rule) ? redlineRules[rule] : rule;
     const hitLevel = level => level === 'block' ? '阻断' : level === 'warn' ? '提醒' : level;
 
@@ -33,7 +33,43 @@
       };
     }
 
-    function CrmEvidence({ id }) {
+    function CrmAudioUploader({ id, onUploaded }) {
+      const picker = useRef(null);
+      const [busy, setBusy] = useState(false);
+      const [notice, setNotice] = useState(null);
+      const maxBytes = 50 * 1024 * 1024;
+      async function handleFile(file) {
+        if (!file) return;
+        if (file.size > maxBytes) return setNotice({ error: true, text: '录音文件不能超过 50 MB。' });
+        const extMatch = /\.[a-z0-9]{2,5}$/i.exec(file.name || '');
+        const ext = extMatch ? extMatch[0].toLowerCase() : '.m4a';
+        setBusy(true);
+        setNotice({ text: '正在上传通话录音并排队转写…' });
+        try {
+          const query = new URLSearchParams({ extension: ext, occurredAt: new Date().toISOString() });
+          await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
+            method: 'POST', body: file, timeoutMs: 120000,
+          });
+          setNotice({ text: '通话录音已上传入档，转写完成后将自动合并进证据流。' });
+          onUploaded?.();
+        } catch (failure) {
+          setNotice({ error: true, text: failure.message || '录音上传失败。' });
+        } finally {
+          setBusy(false);
+        }
+      }
+      return h('section', { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
+        h('input', {
+          ref: picker, type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true,
+          onChange: event => { const f = event.target.files?.[0]; event.target.value = ''; void handleFile(f); },
+        }),
+        h('div', { className: 'sales-actions' },
+          button(busy ? '上传中…' : '上传通话录音 (≤50MB)', { disabled: busy, onClick: () => picker.current?.click() }),
+          caption('支持 m4a / mp3 / wav / amr 等常见格式，上传后自动进入异步转写。')),
+        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
+    }
+
+    function CrmEvidence({ id, defaultOpen = false }) {
       const [state, setState] = useState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false });
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
@@ -103,8 +139,11 @@
           if (!signal?.aborted) setLoading(false);
         }
       }
+      useEffect(() => {
+        if (defaultOpen && !state.loaded) void load();
+      }, [id, defaultOpen]);
       const recordings = state.recordings || [];
-      return h('details', { className: 'sales-disclosure', onToggle: event => {
+      return h('details', { className: 'sales-disclosure', open: defaultOpen || undefined, onToggle: event => {
         if (event.currentTarget.open && !state.loaded) void load();
       } }, h('summary', null, '聊天记录（会话存档、截图、电话转写）'),
         state.coverage && caption(evidenceCoverageNote[state.coverage] || '', { className: state.coverage === 'partial' ? 'sales-warning' : 'sales-muted' }),
@@ -309,23 +348,46 @@
       const [note, setNote] = useState('');
       const [busy, setBusy] = useState(false);
       const [notice, setNotice] = useState(null);
+      const [levelFilter, setLevelFilter] = useState('');
+      const [counts, setCounts] = useState(null);
+      const [nextCursor, setNextCursor] = useState(null);
+      const [loadingMore, setLoadingMore] = useState(false);
       const cycle = useRef(null);
-      async function load(next = status) {
-        cycle.current?.abort();
-        const controller = new AbortController();
-        cycle.current = controller;
-        setAlerts(null);
+      async function load(next = status, nextLevel = levelFilter, appendCursor = '') {
+        if (!appendCursor) {
+          cycle.current?.abort();
+          const controller = new AbortController();
+          cycle.current = controller;
+          setAlerts(null);
+          setNextCursor(null);
+        } else {
+          setLoadingMore(true);
+        }
+        const signal = cycle.current?.signal;
         setError('');
         try {
-          const result = await v2Request('/redline/alerts?' + new URLSearchParams({ status: next, limit: '200' }), { signal: controller.signal });
-          if (!controller.signal.aborted) setAlerts(redlineSort(result));
+          const query = new URLSearchParams({ status: next, paged: '1', limit: '50' });
+          if (nextLevel) query.set('level', nextLevel);
+          if (appendCursor) query.set('cursor', appendCursor);
+          const result = await v2Request('/redline/alerts?' + query, { signal });
+          if (signal?.aborted) return;
+          const items = Array.isArray(result) ? redlineSort(result) : (Array.isArray(result?.items) ? result.items : []);
+          if (!Array.isArray(result) && result?.counts) setCounts(result.counts);
+          setNextCursor(!Array.isArray(result) ? (result?.nextCursor || null) : null);
+          setAlerts(prev => appendCursor && Array.isArray(prev) ? [...prev, ...items] : items);
         } catch (failure) {
-          if (controller.signal.aborted) return;
+          if (signal?.aborted) return;
+          if (failure.code === 'CURSOR_INVALID') {
+            setNextCursor(null);
+            return void load(next, nextLevel, '');
+          }
           if (failure.status === 403) setForbidden(failure.code === 'FORBIDDEN_SCOPE' || !failure.code ? '当前账号未开通质检复核权限，请联系管理员。' : failure.message);
           else setError(failure.message);
+        } finally {
+          setLoadingMore(false);
         }
       }
-      useEffect(() => { void load(status); return () => cycle.current?.abort(); }, [status]);
+      useEffect(() => { void load(status, levelFilter, ''); return () => cycle.current?.abort(); }, [status, levelFilter]);
       async function resolve(event) {
         event.preventDefault();
         if (busy || !acting) return;
@@ -339,14 +401,14 @@
           setNotice({ text: '已完成处置：' + redlineActions[acting.action] });
           setActing(null);
           setNote('');
-          void load();
+          void load(status, levelFilter, '');
         } catch (failure) {
           if (failure.status === 403 && failure.code === 'FORBIDDEN_SCOPE') { setActing(null); setForbidden(failure.message); return; }
           if (failure.status === 404 || (failure.status === 409 && ['VERSION_CONFLICT', 'ALREADY_RESOLVED', 'EVIDENCE_REVOKED'].includes(failure.code))) {
             setActing(null);
             setNotice({ error: true, text: failure.status === 404 ? '找不到该红线告警，已刷新列表。' : failure.code === 'VERSION_CONFLICT'
               ? '告警版本已更新，已刷新列表。' : failure.message });
-            void load();
+            void load(status, levelFilter, '');
             return;
           }
           setNotice({ error: true, text: failure.message });
@@ -358,10 +420,14 @@
           h('div', { className: 'sales-chips', role: 'group', 'aria-label': '处置状态' },
             ...Object.entries(redlineStatuses).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',
               'aria-pressed': status === key, onClick: () => { setActing(null); setNotice(null); setStatus(key); } }, label))),
-          quietButton('刷新', { disabled: alerts === null && !error, onClick: () => void load() })),
+          h('div', { className: 'sales-chips', role: 'group', 'aria-label': '风险级别' },
+            ...[['', '全部'], ['P0', 'P0 阻断' + (counts ? ' ' + (counts.P0 ?? 0) : '')], ['P1', 'P1 提醒' + (counts ? ' ' + (counts.P1 ?? 0) : '')]].map(([lvl, label]) =>
+              h('button', { key: lvl || 'all', type: 'button', className: 'sales-chip', 'aria-pressed': levelFilter === lvl,
+                onClick: () => { setActing(null); setLevelFilter(lvl); } }, label))),
+          quietButton('刷新', { disabled: alerts === null && !error, onClick: () => void load(status, levelFilter, '') })),
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         error && h('div', { className: 'sales-actions' }, caption('读取红线告警失败：' + error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-          quietButton('重试', { onClick: () => void load() })),
+          quietButton('重试', { onClick: () => void load(status, levelFilter, '') })),
         alerts === null ? !error && caption('正在读取红线告警…', { role: 'status' }) : !alerts.length
           ? h('p', { className: 'sales-empty' }, status === 'open' ? '当前没有待处置的红线告警。' : '当前状态暂无红线记录。')
           : h('div', { className: 'sales-v2-answer' }, ...alerts.map(alert => {
@@ -378,7 +444,7 @@
                 h('strong', null, category), h('small', { className: 'sales-muted' }, crmStamp(alert.createdAt))),
               h('blockquote', null, alert.quoteRedacted || '（无摘录）'),
               ...facts.map(text => caption(text, { key: text })),
-              alert.customerId && h('div', { className: 'sales-actions' }, caption('关联客户 · ' + alert.customerId),
+              alert.customerId && h('div', { className: 'sales-actions' }, caption('关联客户 · ' + (alert.customerName || alert.customerId)),
                 onCustomer && quietButton('查看客户', { onClick: () => onCustomer(alert.customerId) })),
               alert.status === 'open' && !open && h('div', { className: 'sales-actions' },
                 ...Object.entries(redlineActions).map(([action, label]) => button(label, { key: action,
@@ -392,5 +458,7 @@
                 h('div', { className: 'sales-actions' },
                   button(busy ? '提交中…' : '提交' + redlineActions[acting.action], { type: 'submit', className: 'sales-button sales-primary', disabled: busy }),
                   button('取消', { disabled: busy, onClick: () => setActing(null) }))));
-          })));
+          }),
+          nextCursor && h('div', { className: 'sales-actions' },
+            quietButton(loadingMore ? '加载中…' : '加载更多告警', { disabled: loadingMore, onClick: () => void load(status, levelFilter, nextCursor) }))));
     }

@@ -2,18 +2,42 @@
 // Fetches /api/boss-board/v1/board and /api/boss-board/v1/departments using the existing
 // HttpOnly sales_workbench session cookie, with zero dependency on Harness __ModuleLoader__.
 const root = document.querySelector('#bb-app');
+(() => {
+  let saved = 'dark';
+  try { saved = localStorage.getItem('dsh_boss_web_theme') || 'dark'; } catch {}
+  document.documentElement.dataset.theme = saved === 'light' ? 'light' : 'dark';
+  const btn = document.querySelector('#bb-theme-btn');
+  const sync = () => { if (btn) btn.textContent = document.documentElement.dataset.theme === 'dark' ? '暗黑玻璃' : '磨砂亮色'; };
+  sync();
+  btn?.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('dsh_boss_web_theme', next); } catch {}
+    sync();
+  });
+})();
 const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
-const state = { range: 'today', tab: '', board: null, health: [], loading: true, error: '', access: null };
+const state = { range: 'today', tab: '', matrix: 'accounts', board: null, health: [], loading: true, error: '', access: null, handled: {} };
 
-const attendanceLabel = {
-  working: '在岗', late: '迟到', leave: '请假', absent: '缺勤', off_duty: '非工作日', unknown: '未知',
-};
 const statusLabel = { ok: '运行正常', delayed: '数据延迟', unconfigured: '待接入', disabled: '已停用' };
 const qualityLabel = {
   perfunctory_reply: '回复偏敷衍',
   over_promise: '疑似承诺过头',
   missing_discovery: '关键问题未问全',
   contact_limit_breach: '触达了拒联客户',
+  private_contact: '引导私下联系',
+  private_payment: '引导私下付款',
+  illegal_promise: '违规承诺',
+  outcome_promise: '承诺效果',
+  ad_absolute: '广告法极限词',
+  service_attitude: '服务态度违规',
+};
+const stageColors = {
+  new: 'linear-gradient(180deg,#3b82f6,#2563eb)',
+  contacting: 'linear-gradient(180deg,#f59e0b,#d97706)',
+  proposal: 'linear-gradient(180deg,#8b5cf6,#7c3aed)',
+  appointed: 'linear-gradient(180deg,#06b6d4,#0891b2)',
+  won: 'linear-gradient(180deg,#10b981,#059669)',
 };
 
 let loadVersion = 0;
@@ -74,65 +98,90 @@ function renderAlertText(row, memberMap) {
   return prefix + (row.label || '');
 }
 
-function renderMembersTable(members, department = '') {
-  if (!members?.length) return '';
-  const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
-  const hasPulse = members.some(m => m.attributes?.['wp.active_seconds'] != null || m.attributes?.['wp.headline']);
-  const useUploadCol = department === 'sales' || members.some(m => m.screenshotUpload != null);
-  const pulseLink = m => {
-    const ref = m.attributes?.['wp.report_ref'];
-    if (typeof ref !== 'string' || !/^[\w-]{1,128}$/.test(ref)) return '';
-    const href = '/work-pulse?report=' + encodeURIComponent(ref) + '&personId=' + encodeURIComponent(m.personId);
-    return ' <a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">详报 ↗</a>';
-  };
-  return `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:18px 20px;display:grid;gap:10px;overflow-x:auto">
-    <h2 style="margin:0;font-size:15px">团队工作态（${members.length} 人）</h2>
-    <table style="width:100%;border-collapse:collapse;font-size:13px">
-      <thead><tr style="text-align:left;color:#5b626d;border-bottom:1px solid rgba(15,17,21,.08)">
-        <th style="padding:8px 6px">成员</th>
-        ${hasAttendance ? '<th style="padding:8px 6px">今日考勤</th>' : ''}
-        <th style="padding:8px 6px">${useUploadCol ? '截图上传情况' : '采集在线'}</th>
-        <th style="padding:8px 6px">业务动态</th>
-        ${hasPulse ? '<th style="padding:8px 6px">专注时长</th><th style="padding:8px 6px">工作摘要</th>' : ''}
-        <th style="padding:8px 6px">日报</th>
-      </tr></thead>
-      <tbody>${members.map(m => `<tr style="border-bottom:1px solid rgba(15,17,21,.06)">
-        <td style="padding:8px 6px;font-weight:500">${esc(m.name)}</td>
-        ${hasAttendance ? `<td style="padding:8px 6px">${esc(attendanceLabel[m.attendance] || '未知')}</td>` : ''}
-        <td style="padding:8px 6px;font-variant-numeric:tabular-nums">${useUploadCol ? (m.screenshotUpload ? `建议上传 ${esc(m.screenshotUpload.suggested ?? 0)} · 本周已传 ${esc(m.screenshotUpload.weekDone ?? 0)}` : '—') : (m.deviceOnline === true ? '在线' : m.deviceOnline === false ? '离线' : '未装助手')}</td>
-        <td style="padding:8px 6px;font-variant-numeric:tabular-nums">${m.businessActivity ? `跟进 ${esc(m.businessActivity.followed ?? 0)} · 电话 ${esc(m.businessActivity.phoneCalls ?? 0)} · 新客 ${esc(m.businessActivity.newCustomers ?? 0)}` : '—'}</td>
-        ${hasPulse ? `<td style="padding:8px 6px;font-variant-numeric:tabular-nums">${Number.isFinite(m.attributes?.['wp.active_seconds']) ? (m.attributes['wp.active_seconds'] / 3600).toFixed(1) + 'h' : '—'}</td>
-        <td style="padding:8px 6px;max-width:32ch;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" title="${esc(m.attributes?.['wp.headline'])}">${esc(m.attributes?.['wp.headline'] || '—')}</td>` : ''}
-        <td style="padding:8px 6px">${esc(m.daily || '—')}${pulseLink(m)}</td>
-      </tr>`).join('')}</tbody>
-    </table>
-  </section>`;
-}
-
 function renderAlertsSection(alerts, memberMap, title) {
   const active = (alerts || []).filter(a => !a.handled && !state.handled?.[a.id]);
   if (!active.length) return '';
-  return `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:18px 20px;display:grid;gap:8px">
-    <h2 style="margin:0;font-size:15px">${esc(title)}（${active.length}）</h2>
-    ${active.slice(0, 12).map(a => {
-      const href = a.drilldown?.webHref;
-      const text = renderAlertText(a, memberMap);
-      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:#f8f9fb;font-size:13px">
-        <span style="display:flex;align-items:center;gap:8px">
-          ${a.id ? `<button type="button" data-handle-alert="${esc(a.id)}" data-handle-label="${esc(text)}" title="标记为已处理" style="width:20px;height:20px;border-radius:6px;border:1.5px solid rgba(15,17,21,.22);background:#fff;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;flex:none">✓</button>` : ''}
-          <span>${esc(text)}</span>
-        </span>
-        ${href ? `<a href="${esc(href)}" style="color:#2f66e0;text-decoration:none;white-space:nowrap">查看 ↗</a>` : ''}
-      </div>`;
-    }).join('')}
+  return `<section class="bb-card">
+    <div class="bb-card-head"><h2>${esc(title)}</h2><span class="bb-pill num" data-tone="orange">${active.length} 项</span></div>
+    <div style="display:grid;gap:7px">
+      ${active.slice(0, 12).map(a => {
+        const href = a.drilldown?.webHref;
+        const text = renderAlertText(a, memberMap);
+        return `<div class="bb-row-item">
+          <span style="display:flex;align-items:center;gap:8px;min-width:0">
+            ${a.id ? `<button type="button" data-handle-alert="${esc(a.id)}" data-handle-label="${esc(text)}" title="标记为已处理" style="width:20px;height:20px;border-radius:999px;border:1.5px solid var(--line-strong);background:transparent;color:var(--muted);cursor:pointer;flex:none;padding:0">✓</button>` : ''}
+            <span>${esc(text)}</span>
+          </span>
+          ${href ? `<a href="${esc(href)}" style="color:var(--blue);text-decoration:none;white-space:nowrap;font-weight:500">查看 ↗</a>` : ''}
+        </div>`;
+      }).join('')}
+    </div>
+  </section>`;
+}
+
+function renderMatrixSection(dept) {
+  const accounts = Array.isArray(dept.byWecomAccount) ? dept.byWecomAccount : [];
+  const sales = Array.isArray(dept.bySales) ? dept.bySales : [];
+  if (!accounts.length && !sales.length) {
+    const members = dept.members || [];
+    if (!members.length) return '';
+    return `<section class="bb-card" style="overflow-x:auto">
+      <div class="bb-card-head"><h2>销售团队战报</h2><span class="bb-pill num">${members.length} 人</span></div>
+      <table class="bb-table"><thead><tr><th>成员</th><th>本周传图</th><th>业务动态</th><th>日报</th></tr></thead>
+      <tbody>${members.map(m => `<tr>
+        <td><strong>${esc(m.name)}</strong></td>
+        <td class="num">${m.screenshotUpload ? `已传 ${esc(m.screenshotUpload.weekDone ?? 0)} / 建议 ${esc(m.screenshotUpload.suggested ?? 0)}` : '—'}</td>
+        <td class="num">${m.businessActivity ? `跟进 ${esc(m.businessActivity.followed ?? 0)} · 电话 ${esc(m.businessActivity.phoneCalls ?? 0)}` : '—'}</td>
+        <td><span class="bb-pill">${esc(m.daily || '—')}</span></td>
+      </tr>`).join('')}</tbody></table>
+    </section>`;
+  }
+  const mode = state.matrix === 'sales' ? 'sales' : 'accounts';
+  const showRedline = [...accounts, ...sales].some(r => r.redlineOpen !== null && r.redlineOpen !== undefined);
+  const healthBadge = h => h === 'danger' ? '<span class="bb-pill" data-tone="red">风险</span>'
+    : h === 'warning' ? '<span class="bb-pill" data-tone="orange">注意</span>'
+      : h === 'healthy' ? '<span class="bb-pill" data-tone="green">健康</span>'
+        : '<span class="bb-pill">未观测</span>';
+  const rows = mode === 'accounts'
+    ? accounts.map(r => `<tr>
+        <td><strong>${esc(r.displayName || '未关联企微号')}</strong> ${healthBadge(r.health)}</td>
+        <td>${esc(r.personName || '待认领')}${r.deputyName ? ` <span class="bb-pill" data-tone="orange">${esc(r.deputyName)}代管</span>` : ''}</td>
+        <td class="num">${esc(r.customers ?? 0)} / +${esc(r.newCustomers ?? 0)}${r.deletedByCustomer ? ` / -${esc(r.deletedByCustomer)}` : ''}</td>
+        <td class="num">${esc(r.firstContacted ?? 0)} / ${esc(r.effectiveComm ?? 0)}</td>
+        <td class="num">${esc(r.p0Urgent ?? 0)} / ${esc(r.p1Overdue ?? 0)} / ${esc(r.saPipeline ?? 0)}</td>
+        <td class="num">${esc(r.uploadWeekDone ?? 0)} / ${esc((r.uploadWeekDone ?? 0) + (r.uploadSuggested ?? 0))}</td>
+        ${showRedline ? `<td class="num">${r.redlineOpen === null ? '—' : esc(r.redlineOpen)}</td>` : ''}
+      </tr>`).join('')
+    : sales.map(r => `<tr>
+        <td><strong>${esc(r.personName)}</strong> ${healthBadge(r.health)}</td>
+        <td class="num">${esc(r.customers ?? 0)} / +${esc(r.newCustomers ?? 0)}${r.deletedByCustomer ? ` / -${esc(r.deletedByCustomer)}` : ''}</td>
+        <td class="num">${esc(r.firstContacted ?? 0)} / ${esc(r.effectiveComm ?? 0)}</td>
+        <td class="num">${esc(r.p0Urgent ?? 0)} / ${esc(r.p1Overdue ?? 0)} / ${esc(r.saPipeline ?? 0)}</td>
+        <td class="num">${esc(r.uploadWeekDone ?? 0)} / ${esc((r.uploadWeekDone ?? 0) + (r.uploadSuggested ?? 0))}</td>
+        ${showRedline ? `<td class="num">${r.redlineOpen === null ? '—' : esc(r.redlineOpen)}</td>` : ''}
+      </tr>`).join('');
+  return `<section class="bb-card" style="overflow-x:auto">
+    <div class="bb-card-head">
+      <h2>销售团队战报</h2>
+      <div class="bb-seg">
+        <button type="button" data-matrix="accounts" data-active="${mode === 'accounts' ? '1' : '0'}">按企微号 (${accounts.length})</button>
+        <button type="button" data-matrix="sales" data-active="${mode === 'sales' ? '1' : '0'}">按销售 (${sales.length})</button>
+      </div>
+    </div>
+    <table class="bb-table"><thead><tr>
+      <th>${mode === 'accounts' ? '接待企微号' : '销售成员'}</th>
+      ${mode === 'accounts' ? '<th>负责 / 代管</th>' : ''}
+      <th>在池 / 新增 / 单删</th>
+      <th>首联 / 有效沟通</th>
+      <th>P0 / P1 / S·A</th>
+      <th>本周传图</th>
+      ${showRedline ? '<th>红线</th>' : ''}
+    </tr></thead><tbody>${rows}</tbody></table>
   </section>`;
 }
 
 function renderAccessGate(access) {
   const isLogin = access.status === 401;
-  const iconSvg = isLogin
-    ? '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.5-4.3-.9-7.5-4-7.5-8.5V6.5zM9 12l2 2 4-4"/></svg>'
-    : '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zm2 0V8a4 4 0 1 1 8 0v3"/></svg>';
   const primary = isLogin
     ? `<a class="bb-gate-btn bb-gate-btn-primary" href="${esc(access.loginHref || '/office-login?next=%2Fboss-board')}">去飞书登录</a>`
     : access.fallbackHref
@@ -143,7 +192,7 @@ function renderAccessGate(access) {
     <li>如需开通管理层视角，请联系公司管理员在「成员管理」调整角色后点击下方重新检测</li>
   </ul>`;
   root.innerHTML = `<section class="bb-gate" role="alert">
-    <div class="bb-gate-icon" data-tone="${isLogin ? 'blue' : 'orange'}" aria-hidden="true">${iconSvg}</div>
+    <div class="bb-gate-icon" data-tone="${isLogin ? 'blue' : 'orange'}">${isLogin ? '🛡' : '🔒'}</div>
     <h2>${esc(access.error)}</h2>
     <p>${esc(access.hint)}</p>
     ${tips}
@@ -184,87 +233,97 @@ function render() {
   let bodyHtml = '';
   if (isOverview) {
     const activeDepts = depts.filter(d => d.status !== 'unconfigured');
-    const upcomingDepts = depts.filter(d => d.status === 'unconfigured');
     bodyHtml = `
       ${renderAlertsSection(board.alerts, memberMap, '跨部门重点关注')}
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px">
+      <div class="bb-split">
         ${activeDepts.map(d => {
           const top = (d.metrics || []).filter(m => !m.metricId.includes('.funnel.') || m.metricId.endsWith('.sales')).slice(0, 4);
-          return `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:16px 18px;display:grid;gap:10px">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <strong>${esc(d.label)} <span style="font-size:12px;font-weight:400;color:#5b626d">· ${esc(statusLabel[d.status] || d.status)}</span></strong>
-              <button data-tab="${esc(d.department)}" style="border:none;background:transparent;color:#2f66e0;cursor:pointer;font-size:12.5px">进入详情 →</button>
+          return `<section class="bb-card">
+            <div class="bb-card-head">
+              <h2>${esc(d.label)} <span class="bb-pill" data-tone="${d.status === 'ok' ? 'green' : 'orange'}">${esc(statusLabel[d.status] || d.status)}</span></h2>
+              <button data-tab="${esc(d.department)}" style="border:0;background:transparent;color:var(--blue);cursor:pointer;font:inherit;font-size:12.5px">进入详情 →</button>
             </div>
             <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
-              ${top.map(m => `<div style="background:#f8f9fb;border-radius:10px;padding:8px 10px"><div style="font-size:11.5px;color:#5b626d">${esc(m.label)}</div><div style="font-size:16px;font-weight:600;margin-top:2px;font-variant-numeric:tabular-nums">${m.value === null ? '—' : esc(m.value + (m.unit ? ' ' + m.unit : ''))}</div></div>`).join('')}
+              ${top.map(m => `<div style="background:var(--well);border:1px solid var(--line);border-radius:12px;padding:10px 12px"><div style="font-size:11.5px;color:var(--muted)">${esc(m.label)}</div><div class="num" style="font-size:18px;font-weight:700;margin-top:3px">${m.value === null ? '—' : esc(m.value + (m.unit ? ' ' + m.unit : ''))}</div></div>`).join('')}
             </div>
           </section>`;
         }).join('')}
-        ${upcomingDepts.map(d => `<section style="background:#fff;border:1px dashed rgba(15,17,21,.18);border-radius:16px;padding:16px 18px;display:grid;gap:6px">
-          <strong>${esc(d.label)} <span style="font-size:12px;font-weight:400;color:#5b626d">· 待接入</span></strong>
-          <div style="font-size:12.5px;color:#5b626d">该部门独立插件接入后，将在此自动汇总展示核心指标与异常提醒。</div>
-        </section>`).join('')}
-      </div>
-      ${renderMembersTable(board.members)}`;
+      </div>`;
   } else if (!active || active.status === 'unconfigured' || active.status === 'disabled') {
     const info = state.health.find(item => item.id === active?.department);
-    bodyHtml = `<section style="background:#fff;border:1px dashed rgba(15,17,21,.18);border-radius:16px;padding:24px;display:grid;gap:8px">
-      <h2 style="margin:0;font-size:16px">${esc(active?.label || '部门看板')} · ${esc(statusLabel[active?.status] || '待接入')}</h2>
-      <p style="margin:0;font-size:13.5px;color:#5b626d">${esc(info?.description || '当前部门尚未接入数据服务，接入后将在此展示专属指标、团队状态与异常提醒。')}</p>
+    bodyHtml = `<section class="bb-card" style="border-style:dashed">
+      <h2>${esc(active?.label || '部门看板')} · ${esc(statusLabel[active?.status] || '待接入')}</h2>
+      <p style="margin:0;font-size:13px;color:var(--muted)">${esc(info?.description || '当前部门尚未接入数据服务。')}</p>
     </section>`;
   } else {
-    const metrics = (active.metrics || []).filter(m => !m.metricId.includes('.funnel.'));
-    const funnel = (active.metrics || []).filter(m => m.metricId.includes('.funnel.'));
-    const fMax = Math.max(1, ...funnel.map(f => f.value || 0));
+    const mMap = new Map((active.metrics || []).map(m => [m.metricId, m]));
+    const flow = active.v2Funnel?.flow || [
+      { key: 'added', label: '新加好友', count: active.v2Summary?.newCustomers ?? mMap.get('sales.funnel.wechatAdded')?.value ?? 0 },
+      { key: 'effectiveComm', label: '有效沟通', count: mMap.get('sales.funnel.communicationConfirmed')?.value ?? 0 },
+      { key: 'won', label: '成交', count: mMap.get('sales.funnel.sales')?.value ?? 0 },
+    ];
+    const flowMax = Math.max(1, ...flow.map(s => s.count || 0));
+    const stages = active.v2Funnel?.stages || [];
+    const stageTotal = stages.reduce((sum, s) => sum + (s.count || 0), 0);
+    const v2 = active.v2Summary || {};
     bodyHtml = `
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">
-        ${metrics.map(m => `<div style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:14px;padding:14px 16px"><div style="font-size:12px;color:#5b626d">${esc(m.label)}</div><div style="font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums">${m.value === null ? '—' : esc(m.value + ' ' + (m.unit || ''))}</div></div>`).join('')}
+      <section class="bb-kpi-strip">
+        <div class="bb-kpi-cell"><span class="lbl">确认成交</span><strong class="val num">${esc(flow.find(f => f.key === 'won')?.count ?? 0)} 单</strong><span class="sub num">付款 ${esc(mMap.get('sales.funnel.payments')?.value ?? 0)} 笔</span></div>
+        <div class="bb-kpi-cell"><span class="lbl">新增好友</span><strong class="val num">${esc(flow.find(f => f.key === 'added')?.count ?? 0)} 位</strong><span class="sub num">有效沟通 ${esc(flow.find(f => f.key === 'effectiveComm')?.count ?? 0)}</span></div>
+        <div class="bb-kpi-cell"><span class="lbl">S/A 重点储备</span><strong class="val num">${esc(v2.saPipeline ?? active.focus?.length ?? 0)} 位</strong><span class="sub num">本周传图 ${esc(v2.uploadWeekDone ?? 0)} / 建议 ${esc(v2.uploadSuggested ?? 0)}</span></div>
+        <div class="bb-kpi-cell"><span class="lbl">急跟与风控</span><strong class="val num">${esc((v2.p0Urgent ?? 0) + (v2.p1Overdue ?? 0))} 项</strong><span class="sub num">P0 ${esc(v2.p0Urgent ?? 0)} · P1 ${esc(v2.p1Overdue ?? 0)}</span></div>
+      </section>
+      <div class="bb-split">
+        <section class="bb-card">
+          <div class="bb-card-head"><h2>期间转化漏斗</h2><span class="bb-pill">V2 期间流量</span></div>
+          ${flow.map((s, idx) => `<div style="display:grid;grid-template-columns:76px 1fr 56px;align-items:center;gap:10px;font-size:12.5px">
+            <span style="color:var(--muted)">${esc(s.label)}</span>
+            <div style="height:24px;border-radius:8px;background:var(--well);border:1px solid var(--line);overflow:hidden"><div style="height:100%;width:${s.count > 0 ? Math.max(8, Math.round(s.count / flowMax * 100)) : 0}%;background:${idx === flow.length - 1 ? 'linear-gradient(90deg,#10b981,#34d399)' : 'linear-gradient(90deg,#3b82f6,#6366f1)'}"></div></div>
+            <strong class="num" style="text-align:right">${esc(s.count ?? 0)}</strong>
+          </div>`).join('')}
+        </section>
+        <section class="bb-card">
+          <div class="bb-card-head"><h2>当前在池阶段分布</h2><span class="bb-pill num">活跃 ${stageTotal} 位</span></div>
+          ${stageTotal > 0 ? `<div class="bb-prop-bar">${stages.filter(s => s.count > 0).map(s => `<div class="bb-prop-seg num" style="flex:${s.count};background:${stageColors[s.key] || '#3b82f6'}">${esc(s.label)} ${Math.round(s.count / stageTotal * 100)}%</div>`).join('')}</div>` : '<div style="font-size:12.5px;color:var(--subtle)">暂无在池阶段快照</div>'}
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)"><span>休眠 ${esc(active.v2Funnel?.closed?.sleeping ?? 0)} 位</span><span>流失 ${esc(active.v2Funnel?.closed?.lost ?? 0)} 位</span></div>
+        </section>
       </div>
-      ${funnel.length ? `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:18px 20px;display:grid;gap:10px">
-        <h2 style="margin:0;font-size:15px">六级转化漏斗</h2>
-        ${funnel.map(s => `<div style="display:grid;grid-template-columns:86px 1fr 64px;align-items:center;gap:10px;font-size:13px"><span>${esc(s.label)}</span><div style="height:24px;background:#f3f5f8;border-radius:6px;overflow:hidden"><div style="height:100%;width:${s.value > 0 ? Math.max(6, Math.round(s.value / fMax * 100)) : 0}%;background:#2f66e0"></div></div><strong style="text-align:right;font-variant-numeric:tabular-nums">${esc(s.value)}</strong></div>`).join('')}
-      </section>` : ''}
+      ${renderMatrixSection(active)}
       ${renderAlertsSection(active.alerts, memberMap, '老板关注雷达')}
-      ${renderMembersTable(active.members, active.department)}
-      ${active.focus?.length ? `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:18px 20px;display:grid;gap:8px">
-        <h2 style="margin:0;font-size:15px">S/A 重点客户（${active.focus.length}）</h2>
-        ${active.focus.map(f => `<a href="${esc(f.drilldown?.webHref || '/sales/team?customer=' + encodeURIComponent(f.id))}" style="display:flex;justify-content:space-between;padding:8px 10px;border-radius:10px;background:#f8f9fb;color:#0f1115;text-decoration:none;font-size:13px"><span><strong>[${esc(f.grade)}]</strong> ${esc(f.name)}</span><span style="color:#5b626d">${esc(f.nextAt || '待安排')} ↗</span></a>`).join('')}
+      ${active.focus?.length ? `<section class="bb-card">
+        <div class="bb-card-head"><h2>S/A 重点客户</h2><span class="bb-pill num">${active.focus.length} 位</span></div>
+        <div style="display:grid;gap:7px">
+          ${active.focus.map(f => `<a class="bb-row-item" href="${esc(f.drilldown?.webHref || '/sales/team?customer=' + encodeURIComponent(f.id))}"><span><strong>[${esc(f.grade)}]</strong> ${esc(f.name)}</span><span style="color:var(--muted)">${esc(f.nextAt || '待安排')} ↗</span></a>`).join('')}
+        </div>
       </section>` : ''}`;
   }
 
-  root.innerHTML = `
-    <div style="max-width:1180px;margin:0 auto;padding:20px 24px 40px;display:grid;gap:16px">
-      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
-        <div>
-          <h1 style="margin:0;font-size:20px">老板看板</h1>
-          <div style="font-size:12.5px;color:#5b626d">${esc(board.period.from)} 至 ${esc(board.period.to)} · ${esc(board.timezone)}</div>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+  root.innerHTML = `<div class="bb-shell">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+      <div>
+        <h1 style="margin:0;font-size:20px;font-weight:700">老板看板</h1>
+        <div class="num" style="font-size:12px;color:var(--muted);margin-top:2px">${esc(board.period.from)} 至 ${esc(board.period.to)} · ${esc(board.timezone)}</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+        <div class="bb-seg">
           ${[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([k, l]) =>
-            `<button data-range="${k}" style="height:30px;padding:0 12px;border-radius:8px;border:1px solid rgba(15,17,21,.12);background:${state.range === k ? '#0f1115' : '#fff'};color:${state.range === k ? '#fff' : '#0f1115'};cursor:pointer">${l}</button>`).join('')}
-          <button data-refresh="1" style="height:30px;padding:0 12px;border-radius:8px;border:1px solid rgba(15,17,21,.12);background:#fff;color:#0f1115;cursor:pointer">${state.loading ? '刷新中…' : '刷新'}</button>
-          ${canOpenSales ? '<a href="/sales/team" style="height:30px;line-height:28px;padding:0 12px;border-radius:8px;border:1px solid rgba(15,17,21,.12);background:#fff;color:#0f1115;text-decoration:none;font-size:13px">销售工作台 ↗</a>' : ''}
+            `<button type="button" data-range="${k}" data-active="${state.range === k ? '1' : '0'}">${l}</button>`).join('')}
         </div>
+        <button type="button" class="bb-gate-btn" style="height:32px;padding:0 12px;font-size:12px" data-refresh="1">${state.loading ? '刷新中…' : '刷新'}</button>
       </div>
-      ${state.error ? `<div role="alert" style="background:#fff4ed;border:1px solid #fed7aa;color:#9a3412;border-radius:12px;padding:10px 14px;font-size:13px">${esc(state.error)}</div>` : ''}
-      <div style="display:flex;flex-wrap:wrap;gap:6px">
-        ${depts.map(d => `<button data-tab="${esc(d.department)}" style="height:32px;padding:0 12px;border-radius:9px;border:1px solid rgba(15,17,21,.1);background:${state.tab === d.department ? '#fff' : 'transparent'};font-weight:${state.tab === d.department ? '600' : '400'};cursor:pointer">${esc(d.label)}</button>`).join('')}
-        <button data-tab="overview" style="height:32px;padding:0 12px;border-radius:9px;border:1px solid rgba(15,17,21,.1);background:${state.tab === 'overview' ? '#fff' : 'transparent'};font-weight:${state.tab === 'overview' ? '600' : '400'};cursor:pointer">全公司总览</button>
-      </div>
-      ${bodyHtml}
-    </div>`;
+    </div>
+    ${state.error ? `<div role="alert" class="bb-card" style="color:var(--orange)">${esc(state.error)}</div>` : ''}
+    <div style="display:flex;flex-wrap:wrap;gap:6px">
+      ${depts.map(d => `<button type="button" class="bb-gate-btn" style="height:30px;padding:0 12px;font-size:12.5px;${state.tab === d.department ? 'background:var(--cta-bg);color:var(--cta-fg);border-color:transparent;font-weight:600' : ''}" data-tab="${esc(d.department)}">${esc(d.label)}</button>`).join('')}
+      <button type="button" class="bb-gate-btn" style="height:30px;padding:0 12px;font-size:12.5px;${state.tab === 'overview' ? 'background:var(--cta-bg);color:var(--cta-fg);border-color:transparent;font-weight:600' : ''}" data-tab="overview">全公司总览</button>
+    </div>
+    ${bodyHtml}
+  </div>`;
 
-  root.querySelectorAll('[data-range]').forEach(btn => btn.addEventListener('click', () => {
-    state.range = btn.dataset.range;
-    void load();
-  }));
-  root.querySelectorAll('[data-refresh]').forEach(btn => btn.addEventListener('click', () => {
-    void load();
-  }));
-  root.querySelectorAll('[data-tab]').forEach(btn => btn.addEventListener('click', () => {
-    state.tab = btn.dataset.tab;
-    render();
-  }));
+  root.querySelectorAll('[data-range]').forEach(btn => btn.addEventListener('click', () => { state.range = btn.dataset.range; void load(); }));
+  root.querySelectorAll('[data-refresh]').forEach(btn => btn.addEventListener('click', () => { void load(); }));
+  root.querySelectorAll('[data-tab]').forEach(btn => btn.addEventListener('click', () => { state.tab = btn.dataset.tab; render(); }));
+  root.querySelectorAll('[data-matrix]').forEach(btn => btn.addEventListener('click', () => { state.matrix = btn.dataset.matrix; render(); }));
   root.querySelectorAll('[data-handle-alert]').forEach(btn => btn.addEventListener('click', () => {
     const id = btn.dataset.handleAlert;
     if (!id) return;

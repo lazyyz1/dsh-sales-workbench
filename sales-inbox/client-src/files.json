@@ -8,14 +8,11 @@
   "v2-screenshots.js",
   "v2-crm.js",
   "v2-records.js",
-  "customer-detail.js",
   "connection-panel.js",
   "knowledge-and-accounts.js",
   "workbench-shell.js",
   "business-center.js",
   "customer-list.js",
-  "archive.js",
   "settings.js",
-  "overlay.js",
   "registration.js"
 ]

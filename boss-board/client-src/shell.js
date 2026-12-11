@@ -25,7 +25,7 @@
       const [theme, setTheme] = useState(() => {
         try {
           const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('dsh_boss_theme_mode') : '';
-          return ['dark', 'light', 'auto'].includes(saved) ? saved : 'dark';
+          return ['dark', 'light'].includes(saved) ? saved : 'dark';
         } catch {
           return 'dark';
         }
@@ -33,13 +33,13 @@
 
       const cycleTheme = () => {
         setTheme(cur => {
-          const next = cur === 'dark' ? 'light' : cur === 'light' ? 'auto' : 'dark';
+          const next = cur === 'dark' ? 'light' : 'dark';
           try { if (typeof localStorage !== 'undefined') localStorage.setItem('dsh_boss_theme_mode', next); } catch {}
           return next;
         });
       };
-      const themeAttr = theme === 'auto' ? undefined : theme;
-      const themeLabel = theme === 'dark' ? '暗黑' : theme === 'light' ? '亮色' : '自动';
+      const themeAttr = theme;
+      const themeLabel = theme === 'dark' ? '暗黑玻璃' : '磨砂亮色';
 
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 

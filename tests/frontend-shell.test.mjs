@@ -176,28 +176,32 @@ test('portrait customer remarks quote the last substantive customer text rather 
   assert.equal(latestPortraitCustomerMessage(messages.filter(item => item.id !== 'client')), undefined);
 });
 
-test('customer details put first response, plan, grade, dossier and upload in overview and withdrawal in follow-up history', () => {
-  const { CustomerDetail } = loadTeamFactory(['CustomerDetail']);
-  const props = {
-    lead: { id: 'teacher', name: '李老师', grade: 'A', owner: { id: 'sales', name: '周佳玥' }, source: '企微客户联系',
-      nextStep: '发课表', nextAt: '2026-11-24', queueStatus: 'following', capabilities: { edit: true },
-      events: [{ id: 'backfill', type: 'follow', actor: '周佳玥', at: '2026-11-23T02:00:00Z', recordedBy: 'sales', text: '电话跟进' }] },
-    role: 'sales', agents: [], dailyAgents: [], gradingReady: true, onMasterUpload() {}, masterReceipt: { url: '/receipt' },
-  };
-  const overview = component(CustomerDetail, props);
-  // 首响已下线：详情不再显示「第一次回复」和「我已回复」
-  assert.doesNotMatch(text(component(CustomerDetail, props)), /第一次回复|我已回复/);
-  for (const label of ['概览', '聊天记录', '回复草稿', '跟进记录', '补记一条跟进', '下一步',
-    '改等级和下一步', '全部资料（可以改）', '客户想要什么', '预算', '联系方式',
-    '现在同步到飞书客户表', '看上次同步的飞书记录', '登记成交']) {
-    assert.ok(text(overview).includes(label), label);
+test('v4 客户检查器在跟进概览中整合阶段、评级、AI 建议、30 秒速记与 5 Tab 导航', () => {
+  const { CrmStatusPanel } = loadTeamFactory(['CrmStatusPanel'], {
+    stateValues: [{
+      version: 3, evidenceCoverage: 'covered', portraitSummary: '广州 · 少儿英语 · 120人单店',
+      customer: {
+        id: 'WECOM-0123456789abcdef01234567', name: '李老师', stage: 'contacting',
+        grade: { grade: 'A' }, nextStep: '发课表', nextFollowAt: '2026-11-24',
+        actionBucket: { bucket: 'P1_DUE', reason: 'follow_due' },
+        events: [{ id: 'ev1', type: 'follow', actor: '周佳玥', at: '2026-11-23T02:00:00Z', text: '电话跟进' }],
+      },
+    }],
+  });
+  const view = component(CrmStatusPanel, { id: 'WECOM-0123456789abcdef01234567', canEdit: true });
+  const out = text(view);
+  for (const label of ['跟进概览', '6 维画像与标签', '聊天原图与录音', 'AI 军师', '动态与交接',
+    '广州 · 少儿英语 · 120人单店', '发课表', '登记成交', '记跟进', '电话跟进']) {
+    assert.ok(out.includes(label), label);
   }
-  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'follow' })), /电话跟进.*撤销补录/);
-  const chat = component(CustomerDetail, { ...props, initialPanel: 'chat', onOpenChat() {} });
-  assert.match(text(chat), /打开会话工作区/);
-  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'phone' })), /电话录音.*电话里聊了什么/);
-  assert.doesNotMatch(text(component(CustomerDetail, { ...props,
-    lead: { ...props.lead, capabilities: { edit: false } } })), /登记成交/);
+  assert.doesNotMatch(out, /第一次回复|我已回复/);
+  const ro = loadTeamFactory(['CrmStatusPanel'], {
+    stateValues: [{
+      version: 3, readOnly: true,
+      customer: { id: 'WECOM-0123456789abcdef01234567', name: '李老师', stage: 'contacting', grade: { grade: 'A' }, actionBucket: { bucket: 'P1_DUE', reason: 'follow_due' }, events: [] },
+    }],
+  });
+  assert.doesNotMatch(text(component(ro.CrmStatusPanel, { id: 'WECOM-0123456789abcdef01234567', canEdit: false })), /登记成交/);
 });
 
 test('daily review shows confidence and evidence and submits adopted and overridden verdicts without changing decision', async () => {
@@ -339,7 +343,7 @@ test('sales settings group connections and notifications under company, team acc
       wecomBindingStatus: 'verified', leads: [], ...flags } });
   }
   function navGroups(tree) {
-    const [nav] = findAll(tree, node => node.tag === 'nav');
+    const nav = findAll(tree, node => node.tag === 'nav' && node.props.className === 'sales-set-nav')[0];
     const groups = {};
     let current;
     for (const child of nav.children) {
@@ -405,54 +409,12 @@ test('the admin workbench stays open and everyday settings expose the company wi
   assert.match(text(component(maintenance.SalesPanel, { initialData })), /公司飞书/);
 });
 
-test('NativeChatWorkspace refreshes on chat facts version changes without disposing its mounted instance', async () => {
-  const source = buildClient();
-  const start = source.indexOf('    function NativeChatWorkspace(');
-  const end = source.indexOf('\n    function ', start + 1);
-  const refs = [];
-  const effects = [];
-  let refIndex;
-  let effectIndex;
-  let mounted = 0;
-  let refreshed = 0;
-  let disposed = 0;
-  const root = {};
-  const componentSource = source.slice(start, end).replace("import(workspaceAssets + 'workspace.js')", 'loadWorkspace()');
-  const workspace = runInNewContext(componentSource + '\nNativeChatWorkspace', {
-    workspaceAssets: '/fixture/',
-    teamApi: '/fixture/', teamMode: true, checkSession() {},
-    useRef() {
-      const index = refIndex++;
-      return refs[index] ??= { current: index === 0 ? root : null };
-    },
-    useState: initial => [initial, () => {}],
-    useEffect(effect, dependencies) {
-      const index = effectIndex++;
-      const previous = effects[index];
-      if (previous && dependencies.every((value, i) => value === previous.dependencies[i])) return;
-      previous?.cleanup?.();
-      effects[index] = { dependencies, cleanup: effect() };
-    },
-    h: (tag, props) => ({ tag, props }),
-    async loadWorkspace() {
-      return { mountChatWorkspace(node) {
-        assert.equal(node, root);
-        mounted++;
-        return Object.assign(() => { disposed++; }, { refresh() { refreshed++; } });
-      } };
-    },
-  });
-  async function draw(leadId, cachedAt) {
-    refIndex = effectIndex = 0;
-    const outer = workspace({ leadId, role: 'person', cachedAt, customer: { id: leadId } });
-    assert.equal(outer.props.id, undefined);
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  await draw('one', 'version-1');
-  await draw('one', 'version-2');
-  await draw('one', 'version-2');
-  assert.deepEqual([mounted, refreshed, disposed], [1, 1, 0]);
-  await draw('two', 'version-2');
-  assert.deepEqual([mounted, refreshed, disposed], [2, 1, 1]);
-  effects[0].cleanup();
+test('v4 设置中心以悬浮玻璃弹窗叠在活的工作台之上，不再卸载底层工作台', () => {
+  const { SalesPanel } = loadTeamFactory([], { href: 'http://localhost/sales/team#sales-settings',
+    onboarding: { steps: [], complete: true } });
+  const initialData = { role: 'admin', setupComplete: true,
+    person: { id: 'actor', name: '管理员', role: 'owner' }, wecomBindingStatus: 'verified', leads: [] };
+  const tree = component(SalesPanel, { initialData });
+  assert.equal(findAll(tree, node => node.props.className === 'sales-page').length, 1);
+  assert.equal(findAll(tree, node => node.tag === 'dialog' && node.props['data-variant'] === 'settings').length, 1);
 });

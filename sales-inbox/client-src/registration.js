@@ -50,12 +50,11 @@
           const queryIndex = rawHash.indexOf('?');
           const baseHash = queryIndex === -1 ? rawHash : rawHash.slice(0, queryIndex);
           // 退役入口的旧书签统一落到真实客户工作台。
-          if (['#sales', '#sales-feishu', '#sales-feishu-sync'].includes(baseHash)) {
+          if (['#sales', '#sales-archive', '#sales-feishu', '#sales-feishu-sync'].includes(baseHash)) {
             window.location.hash = '#sales-mine' + (queryIndex === -1 ? '' : rawHash.slice(queryIndex));
             navigate(mine);
             return;
           }
-          if (baseHash === '#sales-archive') return navigate(archive);
           const settings = salesSettingsHash(rawHash);
           if (settings && baseHash !== '#sales-settings') {
             const query = new URLSearchParams(queryIndex === -1 ? '' : rawHash.slice(queryIndex + 1));
@@ -71,7 +70,6 @@
         ctx.slots.inject('main', () => {
           const unregister = [ctx.slots.register({ name: 'main', key: mine },
             () => h(TeamSalesPanel, {}))];
-          unregister.push(ctx.slots.register({ name: 'main', key: archive }, () => h(ArchivePanel, {})));
           ready = true;
           queueMicrotask(activateLink);
           return () => { ready = false; unregister.forEach(dispose => dispose()); };
