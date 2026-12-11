@@ -230,9 +230,10 @@ test('入口：客户详情可进 AI 军师（按客户 ID），朋友圈文案�
   // 军师页按客户 ID 读详情，不走企微识别；没有发到聊天。
   const sidebar = read('pages/sidebar.js');
   assert.match(sidebar, /if \(customerId\) \{\s*bridge = \{ sendText: null \};\s*detail = await request\('\/customers\/' \+ encodeURIComponent\(customerId\)/);
-  // 朋友圈文案在列表工具行，不再藏在底栏。
+  // 朋友圈文案在列表顶栏，不再藏在底栏。
   const list = read('pages/customers.js');
-  assert.match(list, /tools\.append\(panel, refresh, moments, logout\)/);
+  assert.match(list, /actionLink\('朋友圈文案', homePath \+ 'moments'\)/);
+  assert.match(list, /searchRow\.append\(searchBox, moments\)/);
   assert.doesNotMatch(list, /show\(main, moments\)/);
   // 从详情进入时记录来源，返回用 history.back() 保留详情页位置。
   assert.match(read('router.js'), /from === 'customer' && path === location\.pathname \+ '\/coach'\) state = \{ fromCustomerDetail: true \}/);

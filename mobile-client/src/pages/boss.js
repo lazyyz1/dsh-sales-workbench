@@ -105,7 +105,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
         label: '本周传图覆盖',
         sublabel: '已传 ' + done + ' / 需关注 ' + (done + suggested),
         tone: pct >= 80 ? 'green' : pct >= 55 ? 'amber' : 'danger',
-        size: 68,
+        size: 48,
       }));
     }
     if (Number.isFinite(sa) && Number.isFinite(overdue) && sa > 0) {
@@ -115,7 +115,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
         label: 'S/A 推进健康',
         sublabel: '跟进中 ' + sa + ' · 逾期 ' + overdue,
         tone: health >= 85 ? 'cyan' : health >= 65 ? 'amber' : 'danger',
-        size: 68,
+        size: 48,
       }));
     }
     if (!rings.length) return null;
@@ -162,7 +162,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     headCopy.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
     head.append(headCopy);
     const openWorkbench = actionButton('', () => navigate(homePath + '?from=boss&view=workbench'));
-    openWorkbench.classList.add('primary', 'boss-drill-btn');
+    openWorkbench.classList.add('boss-drill-btn');
     openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
     head.append(openWorkbench);
 
@@ -214,6 +214,31 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       main.append(grid);
     }
 
+    const stages = board.v2Funnel?.stages;
+    if (Array.isArray(stages) && stages.some(s => (s.count || 0) > 0)) {
+      const stageColors = { new: '#8b93a2', contacting: '#266df0', proposal: '#7c5cff', appointed: '#d97706', won: '#18a058' };
+      const stageSec = element('section', undefined, 'detail-card boss-section');
+      const totalInPool = stages.reduce((sum, s) => sum + (s.count || 0), 0);
+      stageSec.append(element('h2', '当前在池阶段分布 · ' + totalInPool + ' 位'));
+      const bar = element('div', undefined, 'boss-stage-bar');
+      const legend = element('div', undefined, 'boss-stage-legend');
+      for (const s of stages) {
+        const c = stageColors[s.key] || '#266df0';
+        if ((s.count || 0) > 0) {
+          const seg = element('span', undefined, 'boss-stage-seg');
+          if (seg.style) { seg.style.flex = String(s.count); seg.style.background = c; }
+          bar.append(seg);
+        }
+        const item = element('span');
+        const dot = element('i', undefined, 'status-dot');
+        if (dot.style) dot.style.background = c;
+        item.append(dot, document.createTextNode(s.label + ' ' + (s.count || 0)));
+        legend.append(item);
+      }
+      stageSec.append(bar, legend);
+      main.append(stageSec);
+    }
+
     const wecomMatrix = buildWecomMatrix();
     if (wecomMatrix) main.append(wecomMatrix);
 
@@ -221,8 +246,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     const names = new Map(members.map(member => [member.personId, member.name || member.personId]));
     const alerts = bossAlerts(board);
     const open = alerts.filter(alert => !alert.handled).length;
-    const alertCard = element('section', undefined, 'boss-section glass-card');
-    if (open > 0) alertCard.dataset.rim = 'amber';
+    const alertCard = element('section', undefined, 'boss-section detail-card');
     alertCard.append(element('h2', open ? '待关注 ' + open : '待关注'));
     if (alerts.length) {
       const list = element('ul', undefined, 'boss-alerts');
@@ -231,7 +255,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     } else alertCard.append(element('p', '暂时没有需要关注的事项。', 'list-state'));
     main.append(alertCard);
 
-    const team = element('section', undefined, 'boss-section glass-card');
+    const team = element('section', undefined, 'boss-section detail-card');
     team.append(element('h2', '团队 ' + members.length + ' 人'));
     if (members.length) {
       const list = element('ul', undefined, 'boss-members');

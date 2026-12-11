@@ -126,9 +126,11 @@ test('PC 工作台支持企微工作号筛选、工作日推算、自定义标�
   assert.doesNotMatch(roText, /记跟进|添加标签|登记成交/);
 });
 
-test('PC 老板看板构建产物包含暗黑默认主题切换、SVG 进度环、企微号切换与右滑只读抽屉', () => {
+test('PC 老板看板与手机端构建产物包含 Attio 浅色默认主题、Batch 3 军师/朋友圈 v2、红线分页与只读抽屉', () => {
   const bundle = readFileSync(new URL('../boss-board/client.js', import.meta.url), 'utf8');
-  for (const token of ['dsh_boss_theme_mode', 'RingGaugeCard', 'bb-rings-grid', 'bb-prop-bar', 'bb-ring-arc', 'data-rim', 'ReadOnlyCustomerDrawer', '按企微号']) {
+  for (const token of ['dsh_boss_theme_v2', 'bb-kpi-band', 'bb-prop-bar', 'bb-ring-arc', 'ReadOnlyCustomerDrawer', '按企微号']) {
     assert.ok(bundle.includes(token), 'boss-board/client.js 缺少 ' + token);
   }
+  assert.match(errorMessages.DRAFTS_BLOCKED, /红线/);
+  assert.match(errorMessages.NURTURE_MODE, /养号/);
 });

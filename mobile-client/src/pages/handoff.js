@@ -203,7 +203,12 @@ export function handoffPage({ request, id, show, back, signal, personId }) {
       packets = history.items;
       drawHistory();
       if (detail.customer.terminalType === 'won') openForm();
-      else editor.replaceChildren(element('p', '仅已成交客户可生成交接'));
+      else {
+        const guide = element('p', '这位客户尚未登记成交，登记成交后即可在此生成合规交接包。');
+        const goBack = actionButton('返回客户页登记成交', back);
+        goBack.classList.add('primary');
+        editor.replaceChildren(guide, goBack);
+      }
       main.querySelector('h1').textContent = (detail.customer.name || '客户') + ' · 成交交接';
       show(main);
       window.scrollTo(0, 0);

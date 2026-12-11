@@ -28,9 +28,12 @@ export function redlineStatusFrom(search) {
   return Object.hasOwn(redlineStatuses, value) ? value : 'open';
 }
 
-export function redlineListPath(status = 'open', limit = 50) {
+export function redlineListPath(status = 'open', limit = 50, options = {}) {
   const safeStatus = Object.hasOwn(redlineStatuses, status) ? status : 'open';
   const params = new URLSearchParams({ status: safeStatus, limit: String(limit) });
+  if (options.paged) params.set('paged', '1');
+  if (options.level && ['P0', 'P1', 'P2'].includes(options.level)) params.set('level', options.level);
+  if (options.cursor) params.set('cursor', options.cursor);
   return '/redline/alerts?' + params;
 }
 

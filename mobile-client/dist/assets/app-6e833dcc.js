@@ -66,6 +66,11 @@ const errorMessages = Object.freeze({
   MEDIA_EXPIRED: '原图或录音已过留存期。',
   MEDIA_LINK_INVALID: '查看链接已过期，请刷新后重试。',
   MEDIA_NOT_FOUND: '找不到对应的原图或录音文件。',
+  DRAFTS_BLOCKED: '生成的草稿命中合规红线已被拦截，请调整角度后重新生成。',
+  NURTURE_MODE: '当前处于 14 天养号期，已暂停发视频号转发等强营销栏目。',
+  DUPLICATE_CHECKIN: '刚打卡过这条记录，请勿重复提交。',
+  CHECKIN_NOT_FOUND: '找不到对应的打卡记录。',
+  DOSSIER_DISABLED: '当前暂未开通 6 维画像编辑功能。',
 });
 
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
@@ -425,6 +430,12 @@ const uiIconPaths = Object.freeze({
   camera: ['M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.2-2h4.6l1.2 2h2A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-9Z', 'M12 10a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z'],
   mic: ['M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z', 'M19 11a7 7 0 0 1-14 0', 'M12 18v3', 'M8.5 21h7'],
   sparkles: ['M12 3l1.7 4.7L18.5 9.5l-4.8 1.8L12 16l-1.7-4.7-4.8-1.8 4.8-1.8L12 3Z', 'M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z'],
+  sparkle: ['M12 3l1.7 4.7L18.5 9.5l-4.8 1.8L12 16l-1.7-4.7-4.8-1.8 4.8-1.8L12 3Z'],
+  briefcase: ['M3 8.5A2.5 2.5 0 0 1 5.5 6h13A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-9Z', 'M8.5 6V4.5A1.5 1.5 0 0 1 10 3h4a1.5 1.5 0 0 1 1.5 1.5V6'],
+  shield: ['M12 3 5 6v5.5c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Z'],
+  sliders: ['M4 7h10', 'M18 7h2', 'M14 5v4', 'M4 17h4', 'M12 17h8', 'M8 15v4'],
+  edit: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z'],
+  undo: ['M9 14 4 9l5-5', 'M20 20v-7a4 4 0 0 0-4-4H4'],
   check: ['M5 12.5 9.5 17 19 7.5'],
   x: ['M6 6l12 12', 'M18 6 6 18'],
   arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
@@ -458,46 +469,44 @@ function iconSvg(name, size = 15) {
   return svg;
 }
 
-const themeStorageKey = 'dsh_sales_theme_mode';
-const themeModes = ['auto', 'dark', 'light'];
+const themeStorageKey = 'dsh_mobile_theme_v2';
+const themeModes = ['light', 'dark'];
 const themeMeta = Object.freeze({
-  auto: { icon: 'auto', label: '自动' },
-  dark: { icon: 'moon', label: '暗黑' },
-  light: { icon: 'sun', label: '亮色' },
+  light: { icon: 'moon', label: '深色' },
+  dark: { icon: 'sun', label: '浅色' },
 });
 
 function getThemeMode() {
   try {
     const saved = localStorage.getItem(themeStorageKey);
-    return themeModes.includes(saved) ? saved : 'auto';
+    return themeModes.includes(saved) ? saved : 'light';
   } catch {
-    return 'auto';
+    return 'light';
   }
 }
 
-function applyTheme(defaultMode = 'auto') {
+function applyTheme(defaultMode = 'light') {
   const pref = getThemeMode();
-  const effective = pref === 'auto' ? defaultMode : pref;
+  const effective = pref === 'dark' ? 'dark' : (defaultMode === 'dark' ? 'dark' : 'light');
   const root = document.documentElement;
-  if (effective === 'dark' || effective === 'light') root.dataset.theme = effective;
-  else root.removeAttribute('data-theme');
+  if (root?.dataset) root.dataset.theme = effective;
   return pref;
 }
 
-function themeToggleButton(defaultMode = 'auto') {
+function themeToggleButton(defaultMode = 'light') {
   const button = element('button', undefined, 'action quiet theme-toggle');
   button.type = 'button';
   button.setAttribute('aria-label', '切换外观主题');
   const syncLabel = mode => {
-    const meta = themeMeta[mode] || themeMeta.auto;
+    const meta = themeMeta[mode] || themeMeta.light;
     button.replaceChildren(iconSvg(meta.icon, 13), element('span', meta.label));
   };
   syncLabel(applyTheme(defaultMode));
   button.addEventListener('click', () => {
     const current = getThemeMode();
-    const next = themeModes[(themeModes.indexOf(current) + 1) % themeModes.length];
+    const next = current === 'light' ? 'dark' : 'light';
     try { localStorage.setItem(themeStorageKey, next); } catch { /* 存储受限时只更新本次视图 */ }
-    applyTheme(defaultMode);
+    applyTheme(next);
     syncLabel(next);
   });
   return button;
@@ -510,7 +519,7 @@ function topBar(title, back, options = {}) {
   bar.append(element('span', title, 'brand'));
   const tools = element('div', undefined, 'top-bar-tools');
   if (Array.isArray(options.actions) && options.actions.length) tools.append(...options.actions);
-  tools.append(themeToggleButton(options.defaultTheme || 'auto'));
+  tools.append(themeToggleButton(options.defaultTheme || 'light'));
   bar.append(tools);
   header.append(bar);
   return header;
@@ -1025,7 +1034,12 @@ function customerCard(card) {
   if (badges.childElementCount) body.append(badges);
 
   const side = element('div', undefined, 'customer-aside');
-  side.append(statusBadge(bucket));
+  const badge = statusBadge(bucket);
+  const inlineStatus = element('span', undefined, 'row-status-inline ' + (badge.className.replace('status-badge', '').trim()));
+  const sideDot = element('i', undefined, 'status-dot');
+  if (dotTone) sideDot.dataset.tone = dotTone;
+  inlineStatus.append(sideDot, element('span', badge.textContent));
+  side.append(inlineStatus);
   const subParts = [];
   if (card.wecomAccountName) subParts.push(card.wecomAccountName);
   const date = compactDate(dueDate || card.nextFollowAt);
@@ -1068,8 +1082,9 @@ function customersPage({ request, signal, show, logout, navigate, bossReturnHref
   }
   const refresh = actionButton('刷新', () => reset());
   const moments = actionLink('朋友圈文案', homePath + 'moments');
-  const tools = element('div', undefined, 'list-tools');
-  tools.append(panel, refresh, moments, logout);
+  const drawerOps = element('div', undefined, 'inline-actions');
+  drawerOps.append(refresh, logout);
+  panel.append(drawerOps);
 
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
@@ -1078,8 +1093,12 @@ function customersPage({ request, signal, show, logout, navigate, bossReturnHref
   const tail = element('div', undefined, 'list-tail');
   const searchBox = element('div', undefined, 'search-box');
   searchBox.append(search);
+  const searchRow = element('div', undefined, 'search-row');
+  searchRow.append(searchBox, moments);
+  const tools = element('div', undefined, 'list-tools');
+  tools.append(panel);
 
-  main.append(readonlySlot, searchBox, accountBar, tools, tabs, results, footerStrip, tail);
+  main.append(readonlySlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
   let list, cycle, observer, debounce, scrollTimer, busy;
@@ -1411,16 +1430,16 @@ function segmentedTabs({ items, activeKey, onChange, ariaLabel = '切换视图' 
   return nav;
 }
 
-function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green', size = 76 }) {
-  const card = element('div', undefined, 'ring-card glass-card');
+function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green', size = 48 }) {
+  const card = element('div', undefined, 'ring-gauge');
   card.dataset.tone = tone;
   const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-  const strokeWidth = 7.5;
+  const strokeWidth = 4.5;
   const r = (size - strokeWidth) / 2;
   const c = 2 * Math.PI * r;
   const offset = c * (1 - clamped / 100);
 
-  const wrap = element('div', undefined, 'ring-wrap');
+  const wrap = element('div', undefined, 'ring-svg-wrap');
   if (wrap.style) {
     wrap.style.width = size + 'px';
     wrap.style.height = size + 'px';
@@ -1434,14 +1453,16 @@ function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green
       cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth,
       'stroke-linecap': 'round', 'stroke-dasharray': c.toFixed(2), 'stroke-dashoffset': offset.toFixed(2),
       transform: 'rotate(-90 ' + center + ' ' + center + ')',
-      class: 'ring-arc',
+      class: 'ring-arc', 'data-tone': tone,
     }));
   }
   const centerLabel = element('span', valueText ?? (Math.round(clamped) + '%'), 'ring-val');
   wrap.append(svg, centerLabel);
 
-  card.append(wrap, element('strong', label, 'ring-label'));
-  if (sublabel) card.append(element('small', sublabel, 'ring-sub'));
+  const meta = element('div', undefined, 'ring-meta');
+  meta.append(element('strong', label));
+  if (sublabel) meta.append(element('small', sublabel));
+  card.append(wrap, meta);
   return card;
 }
 
@@ -2006,15 +2027,24 @@ function screenshotPartOverhead(file) {
   return screenshotBoundaryBytes + screenshotHeaderBytes + utf8Bytes(file.name || 'screenshot') + utf8Bytes(file.type);
 }
 const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
+const coachPresets = Object.freeze([
+  ['icebreak', '首联破冰'],
+  ['pain_call', '约电话诊断'],
+  ['objection', '化解异议'],
+  ['group_lock', '拉群锁单'],
+  ['after_call', '通话后跟进'],
+]);
+const coachPresetKeys = new Set(coachPresets.map(([key]) => key));
 const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const coachLength = value => Array.from(value).length;
 
 /** 组装 coach 请求体；超长或空值在这里拦下，返回 { body } 或 { error }。 */
-function coachRequest({ customerId, pastedText = '', question = '', batchIds = [] }) {
+function coachRequest({ customerId, pastedText = '', question = '', batchIds = [], preset = '' }) {
   const pasted = pastedText.trim(), ask = question.trim();
   if (coachLength(pasted) > coachLimits.pastedText) return { error: '粘贴的聊天最多 ' + coachLimits.pastedText + ' 字' };
   if (coachLength(ask) > coachLimits.question) return { error: '问题最多 ' + coachLimits.question + ' 字' };
   const body = { customerId, batchIds: [...batchIds] };
+  if (preset && coachPresetKeys.has(preset)) body.preset = preset;
   if (pasted) body.pastedText = pasted;
   if (ask) body.question = ask;
   return { body };
@@ -2094,8 +2124,13 @@ function applyCoachEvent(state, { event, data }) {
   try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
   switch (event) {
     case 'meta':
-      state.meta = { customerId: payload.customerId, knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
-        evidenceCoverage: payload.evidenceCoverage, knowledgeStatus: payload.knowledgeStatus };
+      state.meta = {
+        customerId: payload.customerId,
+        preset: payload.preset || null,
+        knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
+        evidenceCoverage: payload.evidenceCoverage,
+        knowledgeStatus: payload.knowledgeStatus,
+      };
       return state;
     case 'section':
       if (!Object.hasOwn(coachSectionLabels, payload.name)) return coachFail(state, 'AI_OUTPUT_INVALID');
@@ -2108,7 +2143,12 @@ function applyCoachEvent(state, { event, data }) {
     case 'drafts':
       if (!Array.isArray(payload.items)) return coachFail(state, 'AI_OUTPUT_INVALID');
       state.drafts = payload.items.filter(item => typeof item?.text === 'string')
-        .map(item => ({ id: String(item.id), text: item.text, refs: Array.isArray(item.refs) ? item.refs : [] }));
+        .map(item => ({
+          id: String(item.id),
+          text: item.text,
+          refs: Array.isArray(item.refs) ? item.refs : [],
+          ...(Array.isArray(item.redline) && item.redline.length ? { redline: item.redline } : {}),
+        }));
       return state;
     case 'done':
       state.status = 'done';
@@ -2130,7 +2170,7 @@ function finishCoach(state) {
 
 /** 前置拒绝（HTTP 错误）在界面上怎么处理：disable 表示该功能当前不可用，retry 表示可以重试。 */
 function coachErrorAction(code) {
-  if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN'].includes(code)) return 'disable';
+  if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'CONTACT_RESTRICTED'].includes(code)) return 'disable';
   if (code === 'CUSTOMER_NOT_FOUND' || code === 'CUSTOMER_ACCESS_REVOKED') return 'missing';
   if (code === 'BATCH_NOT_CONFIRMED') return 'screenshots';
   if (code === 'AI_QUOTA_EXCEEDED' || code === 'MODEL_LIMIT') return 'wait';
@@ -2411,10 +2451,14 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
 const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
 const maxRecordingBytes = 50 * 1024 * 1024;
 const recordingExtensions = new Set(['m4a', 'mp3', 'wav', 'amr', 'aac', 'ogg', 'webm', 'flac']);
-const dossierLabels = Object.freeze({
-  identity: '客户身份', role: '身份职务', scale: '校区规模', students: '在读学员数',
-  campusCount: '校区数量', schoolName: '机构名称', region: '所在区域', city: '所在城市', painPoint: '核心痛点',
-});
+const portraitFieldSpecs = Object.freeze([
+  ['city', '所在城市'],
+  ['subject', '经营科目'],
+  ['scale', '校区与学员规模'],
+  ['needDirection', '核心需求方向'],
+  ['blocker', '未转化卡点/顾虑'],
+  ['decision', '决策人关系'],
+]);
 
 function customerTimeline(events) {
   const section = element('section', undefined, 'detail-card glass-card');
@@ -2452,6 +2496,78 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
   let recordingBody = null;
   let tagSuggestions = null;
   let tagSuggestionsLoaded = false;
+  let portraitData = null;
+  let portraitLoaded = false;
+  let portraitBusy = false;
+
+  async function loadPortrait() {
+    if (portraitLoaded) return;
+    portraitLoaded = true;
+    try {
+      const data = await request('/customers/' + encodeURIComponent(id) + '/portrait', { signal });
+      if (!signal.aborted && data?.fields) {
+        portraitData = data;
+        if (model.detail) draw();
+      }
+    } catch { /* 未开通 6 维画像或接口降级时静默保留基础档案 */ }
+  }
+
+  async function mutatePortrait(changes, msg) {
+    if (!portraitData?.version || portraitBusy) return;
+    portraitBusy = true;
+    try {
+      const updated = await request('/customers/' + encodeURIComponent(id) + '/portrait', {
+        method: 'POST', json: { version: portraitData.version, changes }, signal,
+      });
+      if (signal.aborted) return;
+      portraitData = updated;
+      toast(msg);
+      draw();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error?.status === 409) {
+        portraitLoaded = false;
+        void loadPortrait();
+        toast('画像已更新，请核对后重试');
+      } else {
+        toast(error?.message || '画像保存失败');
+      }
+    } finally {
+      if (!signal.aborted) portraitBusy = false;
+    }
+  }
+
+  function openPortraitEditor(key, label, currentVal) {
+    const dialog = element('dialog', undefined, 'customer-editor');
+    dialog.setAttribute('aria-label', '编辑' + label);
+    const form = element('form');
+    const input = element('input');
+    input.type = 'text';
+    input.maxLength = 60;
+    input.value = currentVal || '';
+    input.placeholder = '输入内容（留空清除）';
+    const fld = element('label', label);
+    fld.append(input);
+    const cancel = actionButton('取消', () => dialog.close());
+    const saveBtn = element('button', '保存', 'action primary');
+    saveBtn.type = 'submit';
+    const ops = element('div', undefined, 'editor-actions');
+    ops.append(cancel, saveBtn);
+    form.append(element('h2', '编辑 · ' + label), fld, ops);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      dialog.close();
+      await mutatePortrait({ [key]: { value: input.value.trim() } }, label + '已保存');
+    });
+    dialog.append(form);
+    document.body.append(dialog);
+    const close = () => dialog.close();
+    signal.addEventListener('abort', close, { once: true });
+    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    input.focus();
+  }
 
   async function loadTagSuggestions() {
     if (tagSuggestionsLoaded) return;
@@ -2915,11 +3031,10 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
   }
 
   function suggestionCard(suggestion, isReadOnly) {
-    const box = element('section', undefined, 'detail-card glass-card suggestion-card');
-    box.dataset.rim = 'amber';
+    const box = element('section', undefined, 'detail-card suggestion-card');
     const title = element('h2', undefined, 'card-heading');
     const badge = element('span', 'AI 建议', 'ai-label');
-    title.append(badge, element('span', suggestion.type === 'grade' ? 'AI 建议改为 ' + suggestion.grade + ' 级' : stageLabels[suggestion.type] || '待确认'));
+    title.append(badge, element('span', suggestion.type === 'grade' ? '建议改为 ' + suggestion.grade + ' 级' : stageLabels[suggestion.type] || '待确认'));
     box.append(title);
     if (suggestion.reason || !suggestion.quote) box.append(element('p', endReasons[suggestion.reason] || suggestion.reason || '暂无判断依据'));
     if (suggestion.quote) {
@@ -2936,7 +3051,8 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
         submit(() => decide(suggestion, 'accept', fields), null, '已采纳');
       });
       const dismiss = actionButton('忽略', () => submit(() => decide(suggestion, 'dismiss'), null, '已忽略'));
-      accept.classList.add('primary');
+      accept.classList.add('cobalt-soft');
+      dismiss.classList.add('quiet');
       accept.disabled = dismiss.disabled = busy || !suggestion.signature;
       if (!suggestion.signature) box.append(element('p', '建议缺少签名，暂时无法确认。'));
       const actions = element('div', undefined, 'inline-actions');
@@ -2983,23 +3099,54 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     return section;
   }
 
-  function dossierCard(card) {
-    const src = card.profile || card.dossier;
-    if (!src || typeof src !== 'object') return null;
-    const rows = element('dl');
-    for (const [key, label] of Object.entries(dossierLabels)) {
-      if (src[key]) rows.append(detailRow(label, String(src[key])));
+  function portraitCard(isReadOnly) {
+    if (!portraitData?.fields) return null;
+    const wrap = element('section', undefined, 'detail-card');
+    wrap.setAttribute('aria-label', '6 维客户画像');
+    wrap.append(element('h2', '6 维客户画像'));
+    if (portraitData.summary) wrap.append(element('p', portraitData.summary, 'detail-meta'));
+    const grid = element('div', undefined, 'portrait-grid');
+    for (const [key, fallbackLabel] of portraitFieldSpecs) {
+      const f = portraitData.fields[key] || {};
+      const label = f.label || fallbackLabel;
+      const cell = element('div', undefined, 'portrait-cell');
+      const head = element('div', undefined, 'portrait-cell-head');
+      head.append(element('span', label + (f.manual ? ' · 手动' : '')));
+      if (!isReadOnly) {
+        const ops = element('span', undefined, 'inline-actions');
+        if (f.manual) {
+          const rst = actionButton('还原', () => void mutatePortrait({ [key]: { restore: true } }, '已恢复 AI 提取'));
+          rst.classList.add('quiet', 'inline-mini-btn');
+          ops.append(rst);
+        }
+        const ed = actionButton('改', () => openPortraitEditor(key, label, f.value || ''));
+        ed.classList.add('quiet', 'inline-mini-btn');
+        ops.append(ed);
+        head.append(ops);
+      }
+      cell.append(head);
+      cell.append(element('div', f.value || '待沟通明确', 'portrait-val' + (f.value ? '' : ' empty')));
+      if (f.quote) cell.append(element('div', '“' + f.quote + '”', 'portrait-quote'));
+      const cands = Array.isArray(f.candidates) ? f.candidates.filter(c => c?.value && c.value !== f.value) : [];
+      if (cands.length && !isReadOnly) {
+        const candRow = element('div', undefined, 'portrait-cand');
+        candRow.append(element('span', 'AI 发现：' + cands[0].value));
+        const adopt = actionButton('采纳', () => void mutatePortrait({ [key]: { value: cands[0].value } }, '已采纳 AI 发现'));
+        adopt.classList.add('quiet', 'inline-mini-btn');
+        candRow.append(adopt);
+        cell.append(candRow);
+      }
+      grid.append(cell);
     }
-    if (!rows.childElementCount) return null;
-    const section = element('section', undefined, 'detail-card glass-card');
-    section.append(element('h2', '客户档案'), rows);
-    return section;
+    wrap.append(grid);
+    return wrap;
   }
 
   function draw() {
     const { customer, evidenceCoverage } = model.detail;
     const isReadOnly = Boolean(model.detail?.readOnly || customer.readOnly || customer.canEdit === false);
     if (!isReadOnly && !tagSuggestionsLoaded) void loadTagSuggestions();
+    if (!portraitLoaded) void loadPortrait();
 
     const state = emptyState(customer.name || '未命名客户');
     state.className = 'crm-page customer-detail';
@@ -3008,16 +3155,20 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
       state.prepend(readOnlyBanner({ label: customer.ownerName || customer.wecomAccountName || '', onBack: back }));
     }
 
-    const headerCard = element('section', undefined, 'glass-card detail-header-card');
-    if (customer.actionBucket?.bucket === 'P0_URGENT' || customer.grade?.reviewDue) headerCard.dataset.rim = 'amber';
-    else if (customer.actionBucket?.bucket === 'P1_OVERDUE') headerCard.dataset.rim = 'danger';
-
+    const headerCard = element('section', undefined, 'detail-card detail-header-card');
     const title = element('div', undefined, 'card-heading detail-heading');
+    const st = statusBadge(customer.actionBucket.bucket);
+    const statusChip = element('span', undefined, 'row-status-inline ' + st.className.replace('status-badge', '').trim());
+    const sDot = element('i', undefined, 'status-dot');
+    if (customer.actionBucket?.bucket === 'P0_URGENT') sDot.dataset.tone = 'amber';
+    else if (customer.actionBucket?.bucket === 'P1_OVERDUE') sDot.dataset.tone = 'danger';
+    statusChip.append(sDot, element('span', st.textContent));
+
     title.append(
       state.querySelector('h1'),
       gradeBadge(customer.grade.grade),
-      ...gradeMarks(customer.grade).map(label => element('span', label, 'attention')),
-      statusBadge(customer.actionBucket.bucket)
+      statusChip,
+      ...gradeMarks(customer.grade).map(label => element('span', label, 'meta-flag'))
     );
 
     const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
@@ -3069,45 +3220,9 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
 
     const pane = element('div', undefined, 'detail-tab-pane');
     if (activeTab === 'overview') {
-      if (!isReadOnly) {
-        const strip = element('div', undefined, 'quick-action-strip');
-        const noteBtn = element('button', undefined, 'quick-action-btn');
-        noteBtn.type = 'button';
-        noteBtn.append(iconSvg('bolt', 16), element('span', '30秒速记'));
-        noteBtn.addEventListener('click', openQuickNote);
-        strip.append(noteBtn);
-
-        if (wecom) {
-          const shotBtn = element('button', undefined, 'quick-action-btn');
-          shotBtn.type = 'button';
-          shotBtn.append(iconSvg('camera', 16), element('span', '传聊天截图'));
-          shotBtn.addEventListener('click', () => {
-            activeTab = 'evidence';
-            draw();
-            if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
-          });
-          strip.append(shotBtn);
-        }
-
-        const recBtn = element('button', undefined, 'quick-action-btn');
-        recBtn.type = 'button';
-        recBtn.append(iconSvg('mic', 16), element('span', '传通话录音'));
-        recBtn.addEventListener('click', () => {
-          activeTab = 'recordings';
-          draw();
-          if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
-        });
-        strip.append(recBtn);
-
-        const aiBtn = element('a', undefined, 'quick-action-btn');
-        aiBtn.href = homePath + 'c/' + encodeURIComponent(id) + '/coach';
-        aiBtn.append(iconSvg('sparkles', 16), element('span', '问 AI 军师'));
-        strip.append(aiBtn);
-        pane.append(strip);
-      }
       pane.append(statusCard(customer, isReadOnly));
-      const dossier = dossierCard(customer);
-      if (dossier) pane.append(dossier);
+      const pCard = portraitCard(isReadOnly);
+      if (pCard) pane.append(pCard);
     } else if (activeTab === 'evidence') {
       evidenceBody = element('div', undefined, 'evidence-body');
       recordingBody = null;
@@ -3198,8 +3313,14 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
 
 
 const draftLength = value => Array.from(value).length;
-const redlineLabels = Object.freeze({ private_contact: '引导私下联系', private_payment: '引导向个人账户付款',
-  illegal_promise: '绝对化或违规承诺', service_attitude: '辱骂或人身攻击' });
+const redlineLabels = Object.freeze({
+  private_contact: '引导私下联系',
+  private_payment: '引导向个人账户付款',
+  illegal_promise: '绝对化或违规承诺',
+  outcome_promise: '承诺效果',
+  ad_absolute: '广告法极限词',
+  service_attitude: '辱骂或人身攻击',
+});
 
 function redlineLabel(rule) {
   return Object.hasOwn(redlineLabels, rule) ? redlineLabels[rule] : rule;
@@ -3211,6 +3332,24 @@ function submitterLabel(packet, personId) {
 }
 
 const momentScenes = Object.freeze({ new_product: '新品介绍', customer_case: '客户案例', promotion: '优惠活动', daily_share: '日常分享', holiday: '节日问候' });
+const momentColumns = Object.freeze([
+  { key: 'video_forward', label: '视频号转发', note: '营销引流 · 养号期禁用' },
+  { key: 'case', label: '脱敏客户案例', note: '信任背书 · 占比目标 20%' },
+  { key: 'insight', label: '教培干货认知', note: '专业形象 · 占比目标 40%' },
+  { key: 'daily', label: '日常人设状态', note: '生活温度 · 养号期主力' },
+]);
+
+function momentColumnFields(column, styles, productId, extra) {
+  if (!momentColumns.some(c => c.key === column)) throw new Error('请选择栏目。');
+  if (styles.length > 3 || styles.some(value => !value.trim() || draftLength(value) > 40)) throw new Error('最多可选 3 种风格，每种限 40 字。');
+  if (draftLength(productId) > 128) throw new Error('产品编号不能超过 128 字。');
+  if (draftLength(extra) > 500) throw new Error('补充说明不能超过 500 字。');
+  const body = { column };
+  if (styles.length) body.styles = styles.map(value => value.trim());
+  if (productId.trim()) body.productId = productId.trim();
+  if (extra.trim()) body.extra = extra.trim();
+  return body;
+}
 
 function handoffFields(promises, notes = '') {
   if (!Array.isArray(promises) || promises.length > 20) throw new Error('最多可添加 20 条承诺。');
@@ -3273,6 +3412,8 @@ function momentsError(error) {
   if (code === 'AI_DISABLED') return { message: '手机端 AI 暂未开启，请联系管理员', disabled: true, retry: false };
   if (code === 'AI_QUOTA_EXCEEDED') return { message: '今天的 AI 次数已用完，明天再试', disabled: false, retry: false };
   if (code === 'MODEL_LIMIT') return { message: '全局模型额度已用完，请稍后再试', disabled: false, retry: false };
+  if (code === 'NURTURE_MODE') return { message: '当前处于 14 天养号期，视频号转发已暂停，请改选日常或干货栏目。', disabled: false, retry: false };
+  if (code === 'DRAFTS_BLOCKED') return { message: '本次生成文案全部命中合规红线已拦截，请调整角度后重试。', disabled: false, retry: true };
   return { message: Object.hasOwn(errorMessages, code) ? errorMessages[code] : error.message, disabled: false,
     retry: code === 'AI_TIMEOUT' || status === 502 || code === 'REQUEST_TIMEOUT' || code === 'NETWORK_ERROR' };
 }
@@ -3489,7 +3630,12 @@ function handoffPage({ request, id, show, back, signal, personId }) {
       packets = history.items;
       drawHistory();
       if (detail.customer.terminalType === 'won') openForm();
-      else editor.replaceChildren(element('p', '仅已成交客户可生成交接'));
+      else {
+        const guide = element('p', '这位客户尚未登记成交，登记成交后即可在此生成合规交接包。');
+        const goBack = actionButton('返回客户页登记成交', back);
+        goBack.classList.add('primary');
+        editor.replaceChildren(guide, goBack);
+      }
       main.querySelector('h1').textContent = (detail.customer.name || '客户') + ' · 成交交接';
       show(main);
       window.scrollTo(0, 0);
@@ -3505,16 +3651,31 @@ function handoffPage({ request, id, show, back, signal, personId }) {
 }
 
 
+// Batch 3 手机端朋友圈管家 v2：14 天养号开关 → 今日 4 档打卡节拍 & 4:4:2 配比 → 4 大教培栏目生成与合规提示。
+
 function momentResult(result, signal) {
-  const section = element('section');
-  section.append(element('h2', '生成结果'));
-  if (result.knowledgeStatus !== 'matched') section.append(element('p', '未匹配到知识库，文案为通用版本', 'coverage'));
-  const references = new Map(result.knowledge.map(item => [item.ref, item]));
-  for (const draft of result.drafts) {
-    const card = element('article', undefined, 'detail-card soft-card');
-    card.dataset.rim = 'cyan';
+  const section = element('section', undefined, 'sidebar-answer');
+  const head = element('div', undefined, 'card-heading');
+  head.append(element('h2', '生成结果'));
+  if (result.format === 'weekend_4part') head.append(element('span', '周末 4 段式', 'status-badge info'));
+  section.append(head);
+  if (result.knowledgeStatus === 'partial') {
+    section.append(element('p', '部分知识库未读取，已参考已连通资料生成。', 'coverage warn'));
+  } else if (result.knowledgeStatus && result.knowledgeStatus !== 'matched') {
+    section.append(element('p', '未匹配到知识库，文案为通用版本', 'coverage'));
+  }
+  const references = new Map((result.knowledge || []).map(item => [item.ref, item]));
+  for (const draft of result.drafts || []) {
+    const card = element('article', undefined, 'detail-card draft-card');
     const content = element('p', draft.text, 'draft-text');
-    const copy = actionButton('复制', async () => {
+    card.append(element('h3', draft.style || '推荐文案'));
+    if (Array.isArray(draft.redline) && draft.redline.length) {
+      const warn = element('div', undefined, 'redline-warn-bar');
+      const labels = draft.redline.map(r => (r.level || '提醒') + ' · ' + redlineLabel(r.category || '')).join('、');
+      warn.append(iconSvg('shield', 13), element('span', '合规提醒：' + labels + '，发布前请核对措辞'));
+      card.append(warn);
+    }
+    const copy = actionButton('复制文案', async () => {
       const status = await copyDraftText(draft.text, navigator.clipboard, () => {
         if (signal.aborted || !content.isConnected) return;
         const range = document.createRange();
@@ -3525,8 +3686,10 @@ function momentResult(result, signal) {
       });
       if (!signal.aborted && content.isConnected) toast(status === 'copied' ? '已复制文案' : '已选中文案，请长按复制');
     });
-    card.append(element('h3', draft.style), content, copy);
-    if (draft.refs.length) {
+    const ops = element('div', undefined, 'inline-actions');
+    ops.append(copy);
+    card.append(content, ops);
+    if (Array.isArray(draft.refs) && draft.refs.length) {
       const refs = element('ul', undefined, 'knowledge-refs');
       for (const ref of draft.refs) {
         const source = references.get(ref);
@@ -3550,20 +3713,184 @@ function momentResult(result, signal) {
 }
 
 function momentsPage({ request, signal, show, back }) {
-  const main = emptyState('朋友圈文案');
+  const main = emptyState('朋友圈管家');
   main.className = 'crm-page';
   main.prepend(pageBack('回客户列表', back));
-  const form = element('form', undefined, 'draft-form detail-card soft-card');
-  const fields = element('fieldset');
-  function labeled(label, control) {
-    const row = element('label', label);
-    row.append(control);
-    fields.append(row);
-    return row;
+
+  const todayBox = element('section', undefined, 'sidebar-answer');
+  let todayState = null;
+  let activeColumn = 'case';
+  let nurtureBusy = false;
+  let checkinBusy = false;
+  const colButtons = [];
+
+  function syncColumnLock() {
+    const nurturing = Boolean(todayState?.nurture?.active);
+    if (nurturing && activeColumn === 'video_forward') activeColumn = 'daily';
+    for (const item of colButtons) {
+      item.btn.disabled = nurturing && item.key === 'video_forward';
+      item.btn.setAttribute('aria-pressed', String(item.key === activeColumn));
+    }
   }
-  const scene = choiceSelect(momentScenes, '', '请选择场景');
-  scene.required = true;
-  labeled('场景', scene);
+
+  async function loadToday() {
+    try {
+      const data = await request('/moments/today', { signal });
+      if (signal.aborted) return;
+      todayState = data;
+      drawToday();
+      syncColumnLock();
+    } catch { /* 接口降级时保留文案生成表单 */ }
+  }
+
+  async function toggleNurture() {
+    if (nurtureBusy) return;
+    nurtureBusy = true;
+    try {
+      const next = !todayState?.nurture?.active;
+      await request('/moments/nurture', { method: 'POST', json: { active: next }, signal });
+      if (signal.aborted) return;
+      toast(next ? '已开启 14 天养号模式' : '已关闭养号模式');
+      await loadToday();
+    } catch (err) {
+      if (!signal.aborted) toast(err.message || '切换养号状态失败');
+    } finally {
+      if (!signal.aborted) nurtureBusy = false;
+    }
+  }
+
+  async function doCheckin(column) {
+    if (checkinBusy) return;
+    checkinBusy = true;
+    try {
+      await request('/moments/checkin', { method: 'POST', json: { column }, signal });
+      if (signal.aborted) return;
+      toast('已完成今日发圈打卡');
+      await loadToday();
+    } catch (err) {
+      if (!signal.aborted) toast(err.message || '打卡失败');
+    } finally {
+      if (!signal.aborted) checkinBusy = false;
+    }
+  }
+
+  async function undoCheckin(id) {
+    if (checkinBusy || !id) return;
+    checkinBusy = true;
+    try {
+      await request('/moments/checkin/' + encodeURIComponent(id) + '/undo', { method: 'POST', json: {}, signal });
+      if (signal.aborted) return;
+      toast('已撤销该条打卡');
+      await loadToday();
+    } catch (err) {
+      if (!signal.aborted) toast(err.message || '撤销失败');
+    } finally {
+      if (!signal.aborted) checkinBusy = false;
+    }
+  }
+
+  function drawToday() {
+    todayBox.replaceChildren();
+    if (!todayState) return;
+    const nurturing = Boolean(todayState.nurture?.active);
+    const nurtureBar = element('div', undefined, 'nurture-banner');
+    nurtureBar.dataset.active = String(nurturing);
+    const nCopy = element('div');
+    nCopy.append(
+      element('strong', nurturing ? '14 天养号期进行中' : '常规发圈节拍'),
+      element('p', nurturing
+        ? '已禁用视频号转发，请以日常人设与干货为主' + (todayState.nurture?.until ? '（至 ' + String(todayState.nurture.until).slice(0, 10) + '）' : '')
+        : '新号或降权号可开启 14 天养号期保护账号权重', 'detail-meta')
+    );
+    const nBtn = actionButton(nurturing ? '提前结束' : '开启养号', toggleNurture);
+    nBtn.classList.add('inline-mini-btn');
+    nurtureBar.append(nCopy, nBtn);
+    todayBox.append(nurtureBar);
+
+    for (const w of todayState.warnings || []) {
+      todayBox.append(element('p', w.message || w.code, 'coverage warn'));
+    }
+
+    const rhythmCard = element('section', undefined, 'detail-card');
+    const doneCount = (todayState.slots || []).filter(s => s.done).length;
+    const rHead = element('div', undefined, 'card-heading');
+    rHead.append(element('h2', '今日 4 档发圈打卡'), element('span', doneCount + ' / ' + (todayState.slots?.length || 4), 'status-badge ' + (doneCount >= 2 ? 'ok' : '')));
+    rhythmCard.append(rHead);
+
+    const grid = element('div', undefined, 'slots-grid');
+    for (const slot of todayState.slots || []) {
+      const card = element('div', undefined, 'slot-card');
+      card.dataset.done = String(Boolean(slot.done));
+      const sh = element('div', undefined, 'slot-head');
+      sh.append(element('span', slot.at || ''), element('span', slot.done ? '已打卡' : (slot.required ? '必发' : '选发')));
+      card.append(sh, element('strong', slot.label || ''));
+      if (!slot.done) {
+        const col = /视频号/.test(slot.label || '') ? (nurturing ? 'daily' : 'video_forward') : /案例/.test(slot.label || '') ? 'case' : 'insight';
+        const btn = actionButton('标记已发', () => doCheckin(col));
+        btn.classList.add('quiet', 'inline-mini-btn');
+        card.append(btn);
+      }
+      grid.append(card);
+    }
+    rhythmCard.append(grid);
+
+    if (todayState.ratio) {
+      const { promo = 0, daily = 0, case: cases = 0, target = '4:4:2', hint = '' } = todayState.ratio;
+      const sum = promo + daily + cases;
+      const rRow = element('div', undefined, 'detail-meta');
+      rRow.textContent = '近 10 条配比（目标 ' + target + '）：营销 ' + promo + ' · 日常/干货 ' + daily + ' · 案例 ' + cases;
+      const bar = element('div', undefined, 'ratio-bar');
+      for (const [val, color] of [[promo, '#f59e0b'], [daily, '#266df0'], [cases, '#18a058']]) {
+        if (val > 0) {
+          const seg = element('span');
+          if (seg.style) { seg.style.flex = String(val); seg.style.background = color; }
+          bar.append(seg);
+        }
+      }
+      if (!sum) {
+        const seg = element('span');
+        if (seg.style) { seg.style.flex = '1'; seg.style.background = 'var(--track)'; }
+        bar.append(seg);
+      }
+      rhythmCard.append(rRow, bar);
+      if (hint) rhythmCard.append(element('p', hint, 'detail-meta'));
+    }
+
+    if (Array.isArray(todayState.checkins) && todayState.checkins.length) {
+      const cList = element('div', undefined, 'inline-actions');
+      for (const c of todayState.checkins.slice(0, 4)) {
+        const label = momentColumns.find(x => x.key === c.column)?.label || c.column;
+        const undoBtn = actionButton('撤销 · ' + label, () => undoCheckin(c.id));
+        undoBtn.classList.add('quiet', 'inline-mini-btn');
+        cList.append(undoBtn);
+      }
+      rhythmCard.append(cList);
+    }
+    todayBox.append(rhythmCard);
+  }
+
+  // 4 大教培栏目文案生成表单
+  const form = element('form', undefined, 'draft-form detail-card');
+  form.append(element('h2', 'AI 生成教培朋友圈文案'));
+  const fields = element('fieldset');
+
+  const colGrid = element('div', undefined, 'col-grid');
+  colGrid.setAttribute('role', 'group');
+  colGrid.setAttribute('aria-label', '选择教培栏目');
+  for (const col of momentColumns) {
+    const btn = element('button', undefined, 'col-btn');
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed', String(col.key === activeColumn));
+    btn.append(element('strong', col.label), element('small', col.note));
+    btn.addEventListener('click', () => {
+      activeColumn = col.key;
+      syncColumnLock();
+    });
+    colButtons.push({ key: col.key, btn });
+    colGrid.append(btn);
+  }
+  fields.append(colGrid);
+
   const styleGroup = element('fieldset', undefined, 'style-options');
   styleGroup.append(element('legend', '风格（选填，最多 3 种）'));
   const presets = ['自然', '简洁', '专业干货', '温暖走心'].map(style => {
@@ -3575,37 +3902,43 @@ function momentsPage({ request, signal, show, back }) {
     return input;
   });
   fields.append(styleGroup);
-  const styles = element('input');
-  labeled('自定义风格（多项用顿号分隔）', styles);
+
   const product = element('input');
-  labeled('产品编号（选填）', product);
+  product.placeholder = '例如：AI 校区增长营（选填）';
+  const prodLabel = element('label', '关联产品（选填）');
+  prodLabel.append(product);
+
   const extra = element('textarea');
-  const count = element('small', '0/500 字');
+  extra.rows = 2;
+  extra.placeholder = '补充今天的具体素材、案例数据或想强调的点…';
+  const count = element('small', '0/500 字', 'field-count');
   extra.addEventListener('input', () => { count.textContent = draftLength(extra.value) + '/500 字'; });
-  labeled('补充说明（选填）', extra).append(count);
-  const status = element('p');
+  const extraLabel = element('label', '补充素材（选填）');
+  extraLabel.append(extra, count);
+  fields.append(prodLabel, extraLabel);
+
+  const status = element('p', '', 'detail-meta');
   status.setAttribute('role', 'status');
   const generate = element('button', '生成文案', 'action primary');
   generate.type = 'submit';
   const results = element('div');
   form.append(fields, status, generate);
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (generate.disabled) return;
     let locked = false;
     try {
       const chosen = presets.filter(input => input.checked).map(input => input.value);
-      const custom = styles.value.split('、').map(value => value.trim()).filter(Boolean);
-      const json = momentsFields(scene.value, [...new Set([...chosen, ...custom])], product.value, extra.value);
+      const json = momentColumnFields(activeColumn, chosen, product.value, extra.value);
       fields.disabled = generate.disabled = true;
       generate.textContent = '生成中…';
-      status.textContent = '正在生成，最多约 30 秒';
+      status.textContent = '正在结合知识库生成并校验红线…';
       results.replaceChildren();
-      // 服务端 30 秒包含检索和生成，额外留出接收超时回执的时间。
       const result = await request('/moments/draft', { method: 'POST', json, signal, timeoutMs: 35000 });
       if (signal.aborted) return;
       results.replaceChildren(momentResult(result, signal));
-      status.textContent = '已生成 ' + result.drafts.length + ' 条文案';
+      status.textContent = '已生成 ' + (result.drafts?.length || 0) + ' 条文案';
       generate.textContent = '重新生成';
     } catch (error) {
       if (signal.aborted) return;
@@ -3616,11 +3949,14 @@ function momentsPage({ request, signal, show, back }) {
     } finally {
       fields.disabled = false;
       generate.disabled = locked;
+      syncColumnLock();
     }
   });
-  main.append(form, results);
+
+  main.append(todayBox, form, results);
   show(main);
   window.scrollTo(0, 0);
+  void loadToday();
 }
 
 // 企微侧边栏桥接：加载官方 JS-SDK（全局 ww），用工作台签名注册应用身份，
@@ -3722,12 +4058,9 @@ async function connectWecom({ ww, request, href, signal }) {
 }
 
 
-const sidebarCoachPresets = ['客户嫌贵怎么回', '推进约电话', '催定金/锁名额', '如何挖出痛点'];
+// 360px 企微聊天工具栏侧边栏 & 客户 AI 军师 v2：
+// 极简顶条（姓名+评级+阶段+一客一档）→ 默认收起的画像与标签抽屉 → 5 个官方快捷场景 → 折叠粘贴/选图 → 流式军师建议与 180 字草稿。
 
-// 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
-// 从客户详情进入时（customerId + back）按客户 ID 定位，同一套流程，只是没有「发到聊天」，草稿用复制。
-
-/** 确定当前客户的外部联系人。企微内走 JS-SDK；浏览器里调试时可带 ?corpId=&externalId=。 */
 async function identifyContact({ request, signal, url }) {
   if (inWecomClient(navigator.userAgent)) {
     const ww = await loadWecomSdk();
@@ -3771,13 +4104,11 @@ function sidebarReferences(knowledge, refs) {
 function sidebarPage({ request, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} }) {
   show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
   let bridge, detail;
-  // 本页自己的取消范围：离开页面或客户已不可见时都终止，复核框、上传、生成和迟到的回调一并停下。
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
   else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
 
-  // 客户已不可见（转交、撤权）：终止本页的一切操作，清掉客户内容和回答，只留说明。
   function customerGone() {
     if (pageSignal.aborted) return;
     scope.abort();
@@ -3828,64 +4159,106 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
   function draw() {
     const customer = detail.customer;
     const main = element('main', undefined, 'crm-page sidebar-page');
-    // 标题只给读屏和浏览器标签用，客户卡已经显示了名字。
     if (back) main.append(pageBack('回客户详情', back));
     main.append(element('h1', (customer.name || '客户') + ' · AI 军师', 'sr-only'));
-    const head = element('section', undefined, 'sidebar-customer');
-    const row = customerCard(customer);
-    head.append(row);
 
-    const isReadOnly = Boolean(detail?.readOnly || customer.readOnly || customer.canEdit === false);
-    const { systemTags, productTags, customTags } = extractTagGroups(customer);
-    if (systemTags.length || productTags.length || customTags.length || !isReadOnly) {
-      const tagBox = element('div', undefined, 'glass-card sidebar-tags');
-      tagBox.append(tagPillBar({
-        systemTags,
-        productTags,
-        customTags,
-        readOnly: isReadOnly,
-        onSave: async ({ customTags: nextCustom, productTags: nextProducts }) => {
-          try {
-            const res = await request('/customers/' + encodeURIComponent(customer.id) + '/crm', {
-              method: 'POST',
-              json: { version: detail.version, customTags: nextCustom, productTags: nextProducts },
-              signal,
-            });
-            if (signal.aborted) return;
-            detail = { ...detail, version: res.version, customer: { ...detail.customer, ...res.customer } };
-            toast('标签已更新');
-            draw();
-          } catch (error) {
-            if (!signal.aborted) toast(error.message || '标签保存失败');
-          }
-        },
-      }));
-      head.append(tagBox);
-    }
-
-    // 截图只能挂到企微客户（WECOM- 编号）名下；其他客户只能粘贴聊天提问。
-    const screenshotsAllowed = hasWeComEvidence(customer.id);
-    if (detail.evidenceCoverage === 'none') {
-      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天' + (screenshotsAllowed ? '或选截图' : '') + '，军师判断会更准。', 'coverage'));
-    }
-
-    // —— 输入区 ——
-    const form = element('form', undefined, 'sidebar-ask glass-card');
-    form.noValidate = true;
-    const askHead = element('div', undefined, 'sidebar-ask-head');
-    askHead.append(element('h2', 'AI 军师与速记'));
+    // 1. 极简 64px 客户顶条（360px 侧边栏减法：不再塞整张大卡片）
+    const strip = element('section', undefined, 'sidebar-strip');
+    const stripMain = element('div', undefined, 'sidebar-strip-main');
+    const nameRow = element('div', undefined, 'sidebar-strip-name');
+    nameRow.append(
+      element('strong', customer.name || '未命名客户'),
+      gradeBadge(customer.grade?.grade),
+      element('span', stageLabels[customer.stage] || '', 'stage-label')
+    );
+    const summaryLine = detail.portraitSummary || customer.nextStep?.trim() || customer.wecomAccountName || '自动结合 6 维画像与最近通话';
+    stripMain.append(nameRow, element('p', summaryLine, 'sidebar-strip-sub'));
+    strip.append(stripMain);
     if (!customerId) {
       const detailLink = actionLink('一客一档', homePath + 'c/' + encodeURIComponent(customer.id));
       detailLink.classList.add('readonly-back');
-      askHead.append(detailLink);
+      strip.append(detailLink);
     }
+
+    // 2. 默认收起的画像与标签抽屉（不占 360px 首屏空间）
+    const isReadOnly = Boolean(detail?.readOnly || customer.readOnly || customer.canEdit === false);
+    const { systemTags, productTags, customTags } = extractTagGroups(customer);
+    const tagTotal = systemTags.length + productTags.length + customTags.length;
+    const drawer = element('details', undefined, 'sidebar-drawer');
+    drawer.append(element('summary', '画像摘要与标签（' + tagTotal + ' 个）'));
+    const drawerBody = element('div', undefined, 'sidebar-drawer-body');
+    if (detail.portraitSummary) drawerBody.append(element('p', detail.portraitSummary, 'detail-meta'));
+    if (customer.nextStep?.trim()) drawerBody.append(element('p', '下一步：' + customer.nextStep.trim(), 'detail-meta'));
+    drawerBody.append(tagPillBar({
+      systemTags,
+      productTags,
+      customTags,
+      readOnly: isReadOnly,
+      onSave: async ({ customTags: nextCustom, productTags: nextProducts }) => {
+        try {
+          const res = await request('/customers/' + encodeURIComponent(customer.id) + '/crm', {
+            method: 'POST',
+            json: { version: detail.version, customTags: nextCustom, productTags: nextProducts },
+            signal,
+          });
+          if (signal.aborted) return;
+          detail = { ...detail, version: res.version, customer: { ...detail.customer, ...res.customer } };
+          toast('标签已更新');
+          draw();
+        } catch (error) {
+          if (!signal.aborted) toast(error.message || '标签保存失败');
+        }
+      },
+    }));
+    drawer.append(drawerBody);
+
+    const screenshotsAllowed = hasWeComEvidence(customer.id);
+
+    // 3. AI 军师 v2 核心交互区
+    const form = element('form', undefined, 'detail-card sidebar-ask');
+    form.noValidate = true;
+    const askHead = element('div', undefined, 'sidebar-ask-head');
+    askHead.append(element('h2', 'AI 军师 v2'), element('small', '草稿限 180 字', 'stage-label'));
     form.append(askHead);
+
     const isRestricted = Boolean(customer.contactRestricted);
     if (isRestricted) {
-      form.append(element('p', '客户已设勿扰，军师不再给主动跟进建议（仍可粘贴聊天后点击「顺便记跟进」留档）。', 'coverage warn'));
+      form.append(element('p', '客户已设勿扰，军师已暂停主动跟进建议（仍可粘贴聊天后点击「顺便记跟进」留档）。', 'coverage warn'));
     }
+    if (detail.evidenceCoverage === 'none' && !isRestricted) {
+      form.append(element('p', '暂无存档聊天，可展开下方粘贴聊天' + (screenshotsAllowed ? '或选截图' : '') + '，判断更准。', 'coverage'));
+    }
+
+    // Batch 3 官方 5 快捷场景（点选直接带 preset）
+    let activePreset = '';
+    const presetRow = element('div', undefined, 'quick-chips');
+    presetRow.setAttribute('role', 'group');
+    presetRow.setAttribute('aria-label', '军师快捷场景');
+    const presetButtons = [];
+    for (const [key, label] of coachPresets) {
+      const chip = actionButton(label, () => {
+        activePreset = activePreset === key ? '' : key;
+        for (const item of presetButtons) item.btn.setAttribute('aria-pressed', String(item.key === activePreset));
+      });
+      chip.classList.add('quick-chip');
+      chip.setAttribute('aria-pressed', 'false');
+      chip.disabled = isRestricted;
+      presetButtons.push({ key, btn: chip });
+      presetRow.append(chip);
+    }
+
+    const question = element('input');
+    Object.assign(question, { type: 'text', placeholder: '补充问题（选填，优先于快捷场景）', maxLength: 600 });
+    const questionCount = lengthCounter(question, coachLimits.question);
+    const questionLabel = element('label', '想问什么');
+    questionLabel.append(question, questionCount.note);
+
+    // 折叠粘贴聊天 & 选截图（默认收起，释放 360px 黄金区）
+    const attach = element('details', undefined, 'sidebar-attach');
+    attach.append(element('summary', '粘贴聊天或选截图（选填）'));
+    const attachBody = element('div', undefined, 'sidebar-attach-body');
     const pasted = element('textarea');
-    Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
+    Object.assign(pasted, { rows: 3, placeholder: '把最近的微信聊天粘贴进来…' });
     const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
     const pastedLabel = element('label', '聊天内容');
     pastedLabel.append(pasted, pastedCount.note);
@@ -3896,12 +4269,12 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     Object.assign(picker, { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true });
     const pick = actionButton('选截图', () => picker.click());
     const shotList = element('ul', undefined, 'screenshot-batches');
-    shots.append(pick, element('small', '最多 9 张，识别后作为聊天依据'), picker);
+    shots.append(pick, element('small', '最多 9 张，识别后作为依据'), picker);
 
     function drawBatches() {
       shotList.replaceChildren(...batches.map((batch, index) => {
-        const item = element('li', undefined, 'status-badge');
-        item.append(element('span', '截图 ' + batch.count + ' 条消息'));
+        const item = element('li', undefined, 'status-badge info');
+        item.append(element('span', '截图 ' + batch.count + ' 条'));
         const remove = element('button', '×', 'chip-remove');
         Object.assign(remove, { type: 'button', ariaLabel: '移除这批截图' });
         remove.addEventListener('click', () => { batches.splice(index, 1); drawBatches(); });
@@ -3911,6 +4284,16 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     }
 
     let uploading = false;
+    let running = null;
+    const submit = actionButton('', () => {});
+    submit.type = 'submit';
+    submit.classList.add('primary');
+    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
+    if (isRestricted) {
+      submit.dataset.locked = 'true';
+      submit.disabled = true;
+    }
+
     function syncSubmitState() {
       submit.disabled = Boolean(running) || uploading || submit.dataset.locked === 'true';
     }
@@ -3930,7 +4313,6 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       actions.append(cancel, ok);
       dialog.append(actions);
       document.body.append(dialog);
-      // 对话框挂在 body 上：离开页面时一并关掉，不留在下一页。
       const leave = () => dialog.close();
       signal.addEventListener('abort', leave, { once: true });
       const confirmed = await new Promise(resolve => {
@@ -3952,7 +4334,7 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       dialog.append(
         element('h2', '确认发送到当前聊天'),
         element('p', '将直接发送到「' + (recipient || '当前客户') + '」的单聊会话，发送前请核对收件人与内容：'),
-        element('blockquote', content, 'pre-line'),
+        element('blockquote', content, 'pre-line redline-quote'),
       );
       const cancel = actionButton('取消', () => dialog.close());
       const ok = actionButton('确认发送', () => dialog.close('confirm'));
@@ -3981,7 +4363,6 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       if (problem) return toast(problem);
       const body = new FormData();
       for (const file of files) body.append('images', file, file.name || 'screenshot');
-      // 识别期间不能提问：这批截图还没进 batchIds，问了也用不上。
       uploading = true;
       pick.disabled = true;
       pick.textContent = '正在识别…';
@@ -3989,7 +4370,6 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
-        // 服务端一律先给识别草稿：名字对得上直接入档，对不上才弹窗确认
         if (result.status === 'pending_confirmation') {
           result = result.mismatchWarning ? await confirmMismatch(result)
             : await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
@@ -4015,35 +4395,13 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       }
     });
 
-    const question = element('input');
-    Object.assign(question, { type: 'text', placeholder: '比如：客户嫌贵怎么回？（选填）', maxLength: 600 });
-    const questionCount = lengthCounter(question, coachLimits.question);
-    const questionLabel = element('label', '想问什么');
-    questionLabel.append(question, questionCount.note);
-
-    const presetRow = element('div', undefined, 'quick-chips');
-    for (const preset of sidebarCoachPresets) {
-      const chip = actionButton(preset, () => {
-        question.value = preset;
-        questionCount.update();
-        question.focus();
-      });
-      chip.classList.add('quick-chip');
-      presetRow.append(chip);
-    }
-
-    const submit = actionButton('', () => {});
-    submit.type = 'submit';
-    submit.classList.add('primary');
-    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
-    if (isRestricted) {
-      submit.dataset.locked = 'true';
-      submit.disabled = true;
-    }
-
     const quickSave = actionButton('', async () => {
       const text = pasted.value.trim();
-      if (!text) return toast('请先粘贴聊天内容再记入跟进');
+      if (!text) {
+        attach.open = true;
+        pasted.focus();
+        return toast('请先粘贴聊天内容再记入跟进');
+      }
       if (Array.from(text).length > 2000) return toast('速记内容请控制在 2000 字以内');
       quickSave.disabled = true;
       try {
@@ -4051,7 +4409,7 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
           method: 'POST', json: { version: detail.version, text, quickTags: [], source: 'paste' }, signal,
         });
         if (!signal.aborted && updated?.customer) detail = updated;
-        if (!signal.aborted) toast('已顺便记入跟进动态（计入首联，不触发 SABC 升级）');
+        if (!signal.aborted) toast('已顺便记入跟进动态');
       } catch (error) {
         if (!signal.aborted) toast(error.message || '跟进记入失败');
       } finally {
@@ -4061,25 +4419,33 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     quickSave.disabled = isReadOnly;
     quickSave.append(iconSvg('bolt', 13), element('span', '顺便记跟进'));
 
+    attachBody.append(pastedLabel);
+    if (screenshotsAllowed) attachBody.append(shots, shotList);
+    attach.append(attachBody);
+
     const stop = actionButton('停止', () => running?.abort());
     stop.hidden = true;
     const formActions = element('div', undefined, 'inline-actions');
     formActions.append(submit);
     if (!isReadOnly) formActions.append(quickSave);
     formActions.append(stop);
-    form.append(pastedLabel);
-    if (screenshotsAllowed) form.append(shots, shotList);
-    form.append(questionLabel, presetRow, formActions);
 
-    // —— 回答区 ——
+    form.append(presetRow, questionLabel, attach, formActions);
+
+    // 4. 流式回答与 180 字草稿区
     const answer = element('section', undefined, 'sidebar-answer');
     answer.setAttribute('aria-live', 'polite');
-    let running = null;
 
     function renderAnswer(state) {
       const parts = [];
-      if (state.meta && state.meta.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
-        parts.push(element('p', '没有匹配到知识库，下面是通用建议。', 'coverage'));
+      if (state.meta?.preset) {
+        const label = coachPresets.find(([k]) => k === state.meta.preset)?.[1] || state.meta.preset;
+        parts.push(element('span', '场景 · ' + label, 'status-badge info'));
+      }
+      if (state.meta?.knowledgeStatus === 'partial') {
+        parts.push(element('p', '部分知识库文档未读取，已参考已连通资料给出建议。', 'coverage warn'));
+      } else if (state.meta?.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
+        parts.push(element('p', '未匹配到知识库，下面是通用建议。', 'coverage'));
       }
       for (const name of ['diagnosis', 'approach']) {
         const text = state.text[name];
@@ -4088,13 +4454,19 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
         card.append(element('h3', coachSectionLabels[name]), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
         parts.push(card);
       }
-      if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在看聊天…', 'list-state'));
+      if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在结合画像、录音与聊天思考…', 'list-state'));
       const knowledge = state.meta?.knowledge || [];
       state.drafts.forEach((draft, index) => {
-        const card = element('article', undefined, 'draft-card glass-card');
-        card.dataset.rim = 'cyan';
+        const card = element('article', undefined, 'detail-card draft-card');
         const content = element('p', draft.text, 'draft-text pre-line');
-        card.append(element('h3', '回复草稿 ' + (index + 1)), content);
+        card.append(element('h3', '回复草稿 ' + (index + 1)));
+        if (Array.isArray(draft.redline) && draft.redline.length) {
+          const warn = element('div', undefined, 'redline-warn-bar');
+          const labels = draft.redline.map(r => (r.level || '提醒') + ' · ' + redlineLabel(r.category || '')).join('、');
+          warn.append(iconSvg('shield', 13), element('span', '合规提醒：' + labels + '，发送前请微调措辞'));
+          card.append(warn);
+        }
+        card.append(content);
         if (draft.refs.length) card.append(sidebarReferences(knowledge, draft.refs));
         const actions = element('div', undefined, 'inline-actions');
         if (bridge.sendText) {
@@ -4113,7 +4485,6 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
         }
         actions.append(actionButton('复制', async () => {
           const status = await copyDraftText(draft.text, navigator.clipboard, () => {
-            // 剪贴板拒绝可能在离页后才返回：不能去动新页面的选区。
             if (signal.aborted || !content.isConnected) return;
             const range = document.createRange();
             range.selectNodeContents(content);
@@ -4137,11 +4508,15 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     async function ask(event) {
       event.preventDefault();
       if (running || uploading) return;
-      // 发流和撤权比对用同一个令牌，跨标签换账号时不会把结果算到别的会话上。
       const token = currentToken();
       if (!token) return;
-      const { body, error } = coachRequest({ customerId: customer.id, pastedText: pasted.value, question: question.value,
-        batchIds: batches.map(batch => batch.batchId) });
+      const { body, error } = coachRequest({
+        customerId: customer.id,
+        pastedText: pasted.value,
+        question: question.value,
+        preset: activePreset,
+        batchIds: batches.map(batch => batch.batchId),
+      });
       if (error) return toast(error);
       running = new AbortController();
       const stopOnLeave = () => running?.abort();
@@ -4151,7 +4526,6 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       const state = createCoachState();
       const parser = createSseParser(item => {
         applyCoachEvent(state, item);
-        // 撤权事件到达即停止读流，不等服务端关流，页面也不再显示这次回答。
         if (state.status === 'error' && streamRevocation(state.error?.code)) return running?.abort();
         renderAnswer(state);
       });
@@ -4172,10 +4546,9 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
         running = null;
         stop.hidden = true;
         syncSubmitState();
-        submit.textContent = '重新生成';
+        submit.replaceChildren(iconSvg('sparkles', 13), element('span', '重新生成'));
       }
       if (signal.aborted) return;
-      // 撤权可能在 HTTP 拒绝里，也可能作为流内 error 事件到达（HTTP 已是 200），两处都要处理。
       const revoke = streamRevocation(state.error?.code);
       if (revoke === 'session') return revokeSession(token, state.error.message);
       if (revoke === 'customer') return customerGone();
@@ -4187,7 +4560,7 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     }
     form.addEventListener('submit', ask);
 
-    main.append(head, form, answer);
+    main.append(strip, drawer, form, answer);
     show(main);
   }
 
@@ -4398,7 +4771,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
         label: '本周传图覆盖',
         sublabel: '已传 ' + done + ' / 需关注 ' + (done + suggested),
         tone: pct >= 80 ? 'green' : pct >= 55 ? 'amber' : 'danger',
-        size: 68,
+        size: 48,
       }));
     }
     if (Number.isFinite(sa) && Number.isFinite(overdue) && sa > 0) {
@@ -4408,7 +4781,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
         label: 'S/A 推进健康',
         sublabel: '跟进中 ' + sa + ' · 逾期 ' + overdue,
         tone: health >= 85 ? 'cyan' : health >= 65 ? 'amber' : 'danger',
-        size: 68,
+        size: 48,
       }));
     }
     if (!rings.length) return null;
@@ -4455,7 +4828,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     headCopy.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
     head.append(headCopy);
     const openWorkbench = actionButton('', () => navigate(homePath + '?from=boss&view=workbench'));
-    openWorkbench.classList.add('primary', 'boss-drill-btn');
+    openWorkbench.classList.add('boss-drill-btn');
     openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
     head.append(openWorkbench);
 
@@ -4507,6 +4880,31 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
       main.append(grid);
     }
 
+    const stages = board.v2Funnel?.stages;
+    if (Array.isArray(stages) && stages.some(s => (s.count || 0) > 0)) {
+      const stageColors = { new: '#8b93a2', contacting: '#266df0', proposal: '#7c5cff', appointed: '#d97706', won: '#18a058' };
+      const stageSec = element('section', undefined, 'detail-card boss-section');
+      const totalInPool = stages.reduce((sum, s) => sum + (s.count || 0), 0);
+      stageSec.append(element('h2', '当前在池阶段分布 · ' + totalInPool + ' 位'));
+      const bar = element('div', undefined, 'boss-stage-bar');
+      const legend = element('div', undefined, 'boss-stage-legend');
+      for (const s of stages) {
+        const c = stageColors[s.key] || '#266df0';
+        if ((s.count || 0) > 0) {
+          const seg = element('span', undefined, 'boss-stage-seg');
+          if (seg.style) { seg.style.flex = String(s.count); seg.style.background = c; }
+          bar.append(seg);
+        }
+        const item = element('span');
+        const dot = element('i', undefined, 'status-dot');
+        if (dot.style) dot.style.background = c;
+        item.append(dot, document.createTextNode(s.label + ' ' + (s.count || 0)));
+        legend.append(item);
+      }
+      stageSec.append(bar, legend);
+      main.append(stageSec);
+    }
+
     const wecomMatrix = buildWecomMatrix();
     if (wecomMatrix) main.append(wecomMatrix);
 
@@ -4514,8 +4912,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     const names = new Map(members.map(member => [member.personId, member.name || member.personId]));
     const alerts = bossAlerts(board);
     const open = alerts.filter(alert => !alert.handled).length;
-    const alertCard = element('section', undefined, 'boss-section glass-card');
-    if (open > 0) alertCard.dataset.rim = 'amber';
+    const alertCard = element('section', undefined, 'boss-section detail-card');
     alertCard.append(element('h2', open ? '待关注 ' + open : '待关注'));
     if (alerts.length) {
       const list = element('ul', undefined, 'boss-alerts');
@@ -4524,7 +4921,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     } else alertCard.append(element('p', '暂时没有需要关注的事项。', 'list-state'));
     main.append(alertCard);
 
-    const team = element('section', undefined, 'boss-section glass-card');
+    const team = element('section', undefined, 'boss-section detail-card');
     team.append(element('h2', '团队 ' + members.length + ' 人'));
     if (members.length) {
       const list = element('ul', undefined, 'boss-members');
@@ -4595,9 +4992,12 @@ function redlineStatusFrom(search) {
   return Object.hasOwn(redlineStatuses, value) ? value : 'open';
 }
 
-function redlineListPath(status = 'open', limit = 50) {
+function redlineListPath(status = 'open', limit = 50, options = {}) {
   const safeStatus = Object.hasOwn(redlineStatuses, status) ? status : 'open';
   const params = new URLSearchParams({ status: safeStatus, limit: String(limit) });
+  if (options.paged) params.set('paged', '1');
+  if (options.level && ['P0', 'P1', 'P2'].includes(options.level)) params.set('level', options.level);
+  if (options.cursor) params.set('cursor', options.cursor);
   return '/redline/alerts?' + params;
 }
 
@@ -4763,8 +5163,7 @@ function openRedlineResolveDialog({ alert, action, request, signal, onResolved, 
 function redlineAlertCard(alert, { sessionKind, onAction }) {
   const meta = redlineLevelMeta(alert.level);
   const category = redlineCategoryText(alert.category, alert.reason);
-  const card = element('article', undefined, 'detail-card soft-card redline-card');
-  if (alert.status === 'open') card.dataset.rim = alert.level === 'P0' ? 'danger' : 'amber';
+  const card = element('article', undefined, 'detail-card redline-card');
 
   const heading = element('div', undefined, 'card-heading redline-card-head');
   heading.append(
@@ -4784,29 +5183,30 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   }
   const canOpenCustomer = (sessionKind === 'sales_wecom' || sessionKind === 'boss_feishu') && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
   const customerHref = homePath + 'c/' + encodeURIComponent(alert.customerId || '') + (sessionKind === 'boss_feishu' ? '?from=boss' : '');
+  const customerDisplay = alert.customerName?.trim() || alert.customerId || '—';
   const customerRow = canOpenCustomer
-    ? detailRow('关联客户', alert.customerId, actionLink(sessionKind === 'boss_feishu' ? '只读查看' : '查看客户', customerHref))
-    : detailRow('关联客户', alert.customerId || '—');
+    ? detailRow('关联客户', customerDisplay, actionLink(sessionKind === 'boss_feishu' ? '只读查看' : '查看客户', customerHref))
+    : detailRow('关联客户', customerDisplay);
   const idSpan = customerRow.querySelector('dd > span');
   if (idSpan && alert.customerId) {
-    idSpan.classList.add('redline-id');
     idSpan.title = alert.customerId;
   }
   details.append(customerRow);
-  details.append(detailRow('负责销售', alert.ownerId || '未指定'));
+  const ownerDisplay = alert.ownerName?.trim() || (alert.ownerId ? '已离开团队的同事' : '未指定');
+  details.append(detailRow('负责销售', ownerDisplay));
   if (alert.status !== 'open') {
     const resultText = redlineActionResultLabels[alert.resolvedAction] || redlineStatuses[alert.status] || alert.status;
     details.append(detailRow('处置结果', resultText));
-    details.append(detailRow('处置人', alert.resolvedBy || '—'));
+    details.append(detailRow('处置人', alert.resolvedByName?.trim() || alert.resolvedBy || '—'));
     details.append(detailRow('处置时间', businessTimestamp(alert.resolvedAt)));
     if (alert.resolvedNote?.trim()) details.append(detailRow('处置备注', alert.resolvedNote.trim()));
   }
   card.append(details);
 
   if (alert.status === 'open') {
-    const row = element('div', undefined, 'inline-actions redline-actions');
+    const row = element('div', undefined, 'redline-actions');
     const confirmBtn = actionButton(redlineActions.confirm, () => onAction(alert, 'confirm'));
-    confirmBtn.classList.add('primary');
+    confirmBtn.classList.add('danger-outline');
     const remediateBtn = actionButton(redlineActions.remediate, () => onAction(alert, 'remediate'));
     const dismissBtn = actionButton(redlineActions.dismiss, () => onAction(alert, 'dismiss'));
     dismissBtn.classList.add('quiet');
@@ -4818,6 +5218,10 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
 
 function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
   let status = redlineStatusFrom(location.search);
+  let level = '';
+  let items = [];
+  let nextCursor = null;
+  let counts = null;
   let cycle;
   signal.addEventListener('abort', () => cycle?.abort(), { once: true });
 
@@ -4828,15 +5232,18 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
   const head = element('div', undefined, 'redline-head');
   const titleGroup = element('div');
   titleGroup.append(element('h1', '红线处置'), element('small', '按权限查看并处置销售会话红线告警'));
-  const refreshBtn = actionButton('刷新', () => load());
+  const refreshBtn = actionButton('刷新', () => load(false));
   head.append(titleGroup, refreshBtn);
 
   const tabs = element('nav', undefined, 'bucket-tabs');
   tabs.setAttribute('aria-label', '处置状态');
+  const levelBar = element('div', undefined, 'level-pills');
+  levelBar.setAttribute('aria-label', '按红线级别筛选');
   const listWrap = element('section', undefined, 'redline-list');
   listWrap.setAttribute('aria-label', '红线告警列表');
+  const tailWrap = element('div', undefined, 'list-tail');
 
-  main.append(head, tabs, listWrap);
+  main.append(head, tabs, levelBar, listWrap, tailWrap);
   if (sessionKind === 'boss_feishu') {
     main.classList?.add('has-boss-dock');
     main.append(bossBottomDock('redline', navigate));
@@ -4848,12 +5255,34 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
       const button = actionButton(label, () => {
         if (key === status) return;
         status = key;
+        level = '';
         const target = homePath + 'redline' + (key === 'open' ? '' : '?status=' + key);
         navigate(target, true);
       });
       button.classList.add('filter-pill');
       button.setAttribute('aria-pressed', String(key === status));
       tabs.append(button);
+    }
+  }
+
+  function drawLevels() {
+    levelBar.replaceChildren();
+    const total = counts ? (counts.P0 || 0) + (counts.P1 || 0) + (counts.P2 || 0) : null;
+    const defs = [
+      ['', '全部' + (total != null ? ' ' + total : '')],
+      ['P0', 'P0 阻断' + (counts ? ' ' + (counts.P0 || 0) : '')],
+      ['P1', 'P1 提醒' + (counts ? ' ' + (counts.P1 || 0) : '')],
+      ['P2', 'P2 观察' + (counts ? ' ' + (counts.P2 || 0) : '')],
+    ];
+    for (const [key, label] of defs) {
+      const btn = actionButton(label, () => {
+        if (level === key) return;
+        level = key;
+        load(false);
+      });
+      btn.classList.add('quick-chip');
+      btn.setAttribute('aria-pressed', String(level === key));
+      levelBar.append(btn);
     }
   }
 
@@ -4866,6 +5295,7 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
 
   function drawAlerts(alerts) {
     const ordered = sortRedlineAlerts(alerts);
+    tailWrap.replaceChildren();
     if (!ordered.length) {
       const emptyText = status === 'open'
         ? '当前没有待处置的红线告警。'
@@ -4883,11 +5313,11 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
           signal,
           onResolved() {
             toast('已完成处置：' + (redlineActions[action] || action));
-            load();
+            load(false);
           },
           onNeedRefresh(message) {
             toast(message);
-            load();
+            load(false);
           },
           onForbidden(message) {
             showForbidden(message);
@@ -4895,19 +5325,36 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
         });
       },
     })));
+    if (nextCursor) {
+      tailWrap.append(actionButton('加载更多', () => load(true)));
+    }
   }
 
-  async function load() {
+  async function load(append = false) {
     cycle?.abort();
     cycle = new AbortController();
     const current = cycle;
     drawTabs();
-    listWrap.replaceChildren(element('div', '正在加载红线告警…', 'skeleton'));
+    drawLevels();
+    if (!append) {
+      items = [];
+      nextCursor = null;
+      listWrap.replaceChildren(element('div', '正在加载红线告警…', 'skeleton'));
+      tailWrap.replaceChildren();
+    } else {
+      tailWrap.replaceChildren(element('p', '正在加载更多…', 'list-state'));
+    }
     refreshBtn.disabled = true;
     try {
-      const alerts = await request(redlineListPath(status, 50), { signal: current.signal });
+      const res = await request(redlineListPath(status, 50, { paged: true, level, cursor: append ? nextCursor : '' }), { signal: current.signal });
       if (signal.aborted || current.signal.aborted) return;
-      drawAlerts(alerts);
+      const incoming = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+      if (!Array.isArray(res) && res?.counts) counts = res.counts;
+      nextCursor = !Array.isArray(res) ? (res?.nextCursor || null) : null;
+      const seen = new Set(items.map(x => x.id));
+      items = append ? [...items, ...incoming.filter(x => !seen.has(x.id))] : incoming;
+      drawLevels();
+      drawAlerts(items);
     } catch (error) {
       if (signal.aborted || current.signal.aborted || error.code === 'PAGE_LEFT') return;
       if (redlineErrorAction(error) === 'forbidden') {
@@ -4916,7 +5363,7 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
       }
       listWrap.replaceChildren(
         element('p', '读取红线告警失败：' + error.message, 'list-state'),
-        actionButton('重试', () => load()),
+        actionButton('重试', () => load(false)),
       );
     } finally {
       if (!current.signal.aborted) refreshBtn.disabled = false;
@@ -4925,12 +5372,12 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
 
   drawTabs();
   show(main);
-  load();
+  load(false);
 }
 
 
 function startMobile() {
-  applyTheme('auto');
+  applyTheme('light');
   const app = document.getElementById('app');
   let session;
   try {
@@ -4978,16 +5425,30 @@ function startMobile() {
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
   }
   function showBoss(state, ...actions) {
-    app.replaceChildren(topBar('老板驾驶舱', null, { defaultTheme: 'dark' }), state);
+    app.replaceChildren(topBar('老板驾驶舱', null, { defaultTheme: 'light' }), state);
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '销售汇总') + ' · 老板看板';
+  }
+  function authState(title, detail, ...actions) {
+    const main = emptyState(title, detail);
+    const card = document.createElement('section');
+    card.className = 'auth-card';
+    card.append(...main.childNodes);
+    if (actions.length) {
+      const stack = document.createElement('div');
+      stack.className = 'auth-actions';
+      stack.append(...actions);
+      card.append(stack);
+    }
+    main.append(card);
+    return main;
   }
   function login(next, loggedOut = false) {
     const wecom = authStart('wecom', next);
     if (/wxwork/i.test(navigator.userAgent)) {
       if (loggedOut) {
-        show(emptyState('已退出登录', '如需继续使用，请重新用企业微信登录。'),
-          actionLink('重新用企业微信登录', wecom, true));
+        show(authState('已退出登录', '如需继续使用，请重新用企业微信登录。',
+          actionLink('重新用企业微信登录', wecom, true)));
         return;
       }
       show(loading('正在打开企业微信登录…'));
@@ -4996,12 +5457,12 @@ function startMobile() {
       // 飞书里既有老板看汇总，也有销售从进线群点进来：用统一入口，服务端按权限分流，并保留要打开的客户。
       // 不自动跳授权，点一下再走，避免授权失败时来回跳。
       const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
-      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台',
-        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。'),
-        actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台',
+        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。',
+        actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true)));
     } else {
-      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
-        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开，或用公司飞书进入老板看板。',
+        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next))));
     }
   }
   function bind(ticket, url) {
@@ -5010,11 +5471,11 @@ function startMobile() {
       history.replaceState(null, '', url.pathname + url.search + url.hash);
     }
     if (!ticket) {
-      show(emptyState('缺少绑定凭证', '请重新从企业微信进入。'), actionLink('重新登录', loginPath(homePath), true));
+      show(authState('缺少绑定凭证', '请重新从企业微信进入。', actionLink('重新登录', loginPath(homePath), true)));
       return;
     }
-    show(emptyState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信'),
-      actionLink('用飞书确认身份', authStart('bind', ticket), true));
+    show(authState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信',
+      actionLink('用飞书确认身份', authStart('bind', ticket), true)));
   }
   function home(active, signal, route, url) {
     const logout = actionButton('退出登录', async () => {

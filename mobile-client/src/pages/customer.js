@@ -17,10 +17,14 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
 const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
 const maxRecordingBytes = 50 * 1024 * 1024;
 const recordingExtensions = new Set(['m4a', 'mp3', 'wav', 'amr', 'aac', 'ogg', 'webm', 'flac']);
-const dossierLabels = Object.freeze({
-  identity: '客户身份', role: '身份职务', scale: '校区规模', students: '在读学员数',
-  campusCount: '校区数量', schoolName: '机构名称', region: '所在区域', city: '所在城市', painPoint: '核心痛点',
-});
+const portraitFieldSpecs = Object.freeze([
+  ['city', '所在城市'],
+  ['subject', '经营科目'],
+  ['scale', '校区与学员规模'],
+  ['needDirection', '核心需求方向'],
+  ['blocker', '未转化卡点/顾虑'],
+  ['decision', '决策人关系'],
+]);
 
 export function customerTimeline(events) {
   const section = element('section', undefined, 'detail-card glass-card');
@@ -58,6 +62,78 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   let recordingBody = null;
   let tagSuggestions = null;
   let tagSuggestionsLoaded = false;
+  let portraitData = null;
+  let portraitLoaded = false;
+  let portraitBusy = false;
+
+  async function loadPortrait() {
+    if (portraitLoaded) return;
+    portraitLoaded = true;
+    try {
+      const data = await request('/customers/' + encodeURIComponent(id) + '/portrait', { signal });
+      if (!signal.aborted && data?.fields) {
+        portraitData = data;
+        if (model.detail) draw();
+      }
+    } catch { /* 未开通 6 维画像或接口降级时静默保留基础档案 */ }
+  }
+
+  async function mutatePortrait(changes, msg) {
+    if (!portraitData?.version || portraitBusy) return;
+    portraitBusy = true;
+    try {
+      const updated = await request('/customers/' + encodeURIComponent(id) + '/portrait', {
+        method: 'POST', json: { version: portraitData.version, changes }, signal,
+      });
+      if (signal.aborted) return;
+      portraitData = updated;
+      toast(msg);
+      draw();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error?.status === 409) {
+        portraitLoaded = false;
+        void loadPortrait();
+        toast('画像已更新，请核对后重试');
+      } else {
+        toast(error?.message || '画像保存失败');
+      }
+    } finally {
+      if (!signal.aborted) portraitBusy = false;
+    }
+  }
+
+  function openPortraitEditor(key, label, currentVal) {
+    const dialog = element('dialog', undefined, 'customer-editor');
+    dialog.setAttribute('aria-label', '编辑' + label);
+    const form = element('form');
+    const input = element('input');
+    input.type = 'text';
+    input.maxLength = 60;
+    input.value = currentVal || '';
+    input.placeholder = '输入内容（留空清除）';
+    const fld = element('label', label);
+    fld.append(input);
+    const cancel = actionButton('取消', () => dialog.close());
+    const saveBtn = element('button', '保存', 'action primary');
+    saveBtn.type = 'submit';
+    const ops = element('div', undefined, 'editor-actions');
+    ops.append(cancel, saveBtn);
+    form.append(element('h2', '编辑 · ' + label), fld, ops);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      dialog.close();
+      await mutatePortrait({ [key]: { value: input.value.trim() } }, label + '已保存');
+    });
+    dialog.append(form);
+    document.body.append(dialog);
+    const close = () => dialog.close();
+    signal.addEventListener('abort', close, { once: true });
+    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    input.focus();
+  }
 
   async function loadTagSuggestions() {
     if (tagSuggestionsLoaded) return;
@@ -521,11 +597,10 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   }
 
   function suggestionCard(suggestion, isReadOnly) {
-    const box = element('section', undefined, 'detail-card glass-card suggestion-card');
-    box.dataset.rim = 'amber';
+    const box = element('section', undefined, 'detail-card suggestion-card');
     const title = element('h2', undefined, 'card-heading');
     const badge = element('span', 'AI 建议', 'ai-label');
-    title.append(badge, element('span', suggestion.type === 'grade' ? 'AI 建议改为 ' + suggestion.grade + ' 级' : stageLabels[suggestion.type] || '待确认'));
+    title.append(badge, element('span', suggestion.type === 'grade' ? '建议改为 ' + suggestion.grade + ' 级' : stageLabels[suggestion.type] || '待确认'));
     box.append(title);
     if (suggestion.reason || !suggestion.quote) box.append(element('p', endReasons[suggestion.reason] || suggestion.reason || '暂无判断依据'));
     if (suggestion.quote) {
@@ -542,7 +617,8 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
         submit(() => decide(suggestion, 'accept', fields), null, '已采纳');
       });
       const dismiss = actionButton('忽略', () => submit(() => decide(suggestion, 'dismiss'), null, '已忽略'));
-      accept.classList.add('primary');
+      accept.classList.add('cobalt-soft');
+      dismiss.classList.add('quiet');
       accept.disabled = dismiss.disabled = busy || !suggestion.signature;
       if (!suggestion.signature) box.append(element('p', '建议缺少签名，暂时无法确认。'));
       const actions = element('div', undefined, 'inline-actions');
@@ -589,23 +665,54 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     return section;
   }
 
-  function dossierCard(card) {
-    const src = card.profile || card.dossier;
-    if (!src || typeof src !== 'object') return null;
-    const rows = element('dl');
-    for (const [key, label] of Object.entries(dossierLabels)) {
-      if (src[key]) rows.append(detailRow(label, String(src[key])));
+  function portraitCard(isReadOnly) {
+    if (!portraitData?.fields) return null;
+    const wrap = element('section', undefined, 'detail-card');
+    wrap.setAttribute('aria-label', '6 维客户画像');
+    wrap.append(element('h2', '6 维客户画像'));
+    if (portraitData.summary) wrap.append(element('p', portraitData.summary, 'detail-meta'));
+    const grid = element('div', undefined, 'portrait-grid');
+    for (const [key, fallbackLabel] of portraitFieldSpecs) {
+      const f = portraitData.fields[key] || {};
+      const label = f.label || fallbackLabel;
+      const cell = element('div', undefined, 'portrait-cell');
+      const head = element('div', undefined, 'portrait-cell-head');
+      head.append(element('span', label + (f.manual ? ' · 手动' : '')));
+      if (!isReadOnly) {
+        const ops = element('span', undefined, 'inline-actions');
+        if (f.manual) {
+          const rst = actionButton('还原', () => void mutatePortrait({ [key]: { restore: true } }, '已恢复 AI 提取'));
+          rst.classList.add('quiet', 'inline-mini-btn');
+          ops.append(rst);
+        }
+        const ed = actionButton('改', () => openPortraitEditor(key, label, f.value || ''));
+        ed.classList.add('quiet', 'inline-mini-btn');
+        ops.append(ed);
+        head.append(ops);
+      }
+      cell.append(head);
+      cell.append(element('div', f.value || '待沟通明确', 'portrait-val' + (f.value ? '' : ' empty')));
+      if (f.quote) cell.append(element('div', '“' + f.quote + '”', 'portrait-quote'));
+      const cands = Array.isArray(f.candidates) ? f.candidates.filter(c => c?.value && c.value !== f.value) : [];
+      if (cands.length && !isReadOnly) {
+        const candRow = element('div', undefined, 'portrait-cand');
+        candRow.append(element('span', 'AI 发现：' + cands[0].value));
+        const adopt = actionButton('采纳', () => void mutatePortrait({ [key]: { value: cands[0].value } }, '已采纳 AI 发现'));
+        adopt.classList.add('quiet', 'inline-mini-btn');
+        candRow.append(adopt);
+        cell.append(candRow);
+      }
+      grid.append(cell);
     }
-    if (!rows.childElementCount) return null;
-    const section = element('section', undefined, 'detail-card glass-card');
-    section.append(element('h2', '客户档案'), rows);
-    return section;
+    wrap.append(grid);
+    return wrap;
   }
 
   function draw() {
     const { customer, evidenceCoverage } = model.detail;
     const isReadOnly = Boolean(model.detail?.readOnly || customer.readOnly || customer.canEdit === false);
     if (!isReadOnly && !tagSuggestionsLoaded) void loadTagSuggestions();
+    if (!portraitLoaded) void loadPortrait();
 
     const state = emptyState(customer.name || '未命名客户');
     state.className = 'crm-page customer-detail';
@@ -614,16 +721,20 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       state.prepend(readOnlyBanner({ label: customer.ownerName || customer.wecomAccountName || '', onBack: back }));
     }
 
-    const headerCard = element('section', undefined, 'glass-card detail-header-card');
-    if (customer.actionBucket?.bucket === 'P0_URGENT' || customer.grade?.reviewDue) headerCard.dataset.rim = 'amber';
-    else if (customer.actionBucket?.bucket === 'P1_OVERDUE') headerCard.dataset.rim = 'danger';
-
+    const headerCard = element('section', undefined, 'detail-card detail-header-card');
     const title = element('div', undefined, 'card-heading detail-heading');
+    const st = statusBadge(customer.actionBucket.bucket);
+    const statusChip = element('span', undefined, 'row-status-inline ' + st.className.replace('status-badge', '').trim());
+    const sDot = element('i', undefined, 'status-dot');
+    if (customer.actionBucket?.bucket === 'P0_URGENT') sDot.dataset.tone = 'amber';
+    else if (customer.actionBucket?.bucket === 'P1_OVERDUE') sDot.dataset.tone = 'danger';
+    statusChip.append(sDot, element('span', st.textContent));
+
     title.append(
       state.querySelector('h1'),
       gradeBadge(customer.grade.grade),
-      ...gradeMarks(customer.grade).map(label => element('span', label, 'attention')),
-      statusBadge(customer.actionBucket.bucket)
+      statusChip,
+      ...gradeMarks(customer.grade).map(label => element('span', label, 'meta-flag'))
     );
 
     const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
@@ -675,45 +786,9 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
 
     const pane = element('div', undefined, 'detail-tab-pane');
     if (activeTab === 'overview') {
-      if (!isReadOnly) {
-        const strip = element('div', undefined, 'quick-action-strip');
-        const noteBtn = element('button', undefined, 'quick-action-btn');
-        noteBtn.type = 'button';
-        noteBtn.append(iconSvg('bolt', 16), element('span', '30秒速记'));
-        noteBtn.addEventListener('click', openQuickNote);
-        strip.append(noteBtn);
-
-        if (wecom) {
-          const shotBtn = element('button', undefined, 'quick-action-btn');
-          shotBtn.type = 'button';
-          shotBtn.append(iconSvg('camera', 16), element('span', '传聊天截图'));
-          shotBtn.addEventListener('click', () => {
-            activeTab = 'evidence';
-            draw();
-            if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
-          });
-          strip.append(shotBtn);
-        }
-
-        const recBtn = element('button', undefined, 'quick-action-btn');
-        recBtn.type = 'button';
-        recBtn.append(iconSvg('mic', 16), element('span', '传通话录音'));
-        recBtn.addEventListener('click', () => {
-          activeTab = 'recordings';
-          draw();
-          if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
-        });
-        strip.append(recBtn);
-
-        const aiBtn = element('a', undefined, 'quick-action-btn');
-        aiBtn.href = homePath + 'c/' + encodeURIComponent(id) + '/coach';
-        aiBtn.append(iconSvg('sparkles', 16), element('span', '问 AI 军师'));
-        strip.append(aiBtn);
-        pane.append(strip);
-      }
       pane.append(statusCard(customer, isReadOnly));
-      const dossier = dossierCard(customer);
-      if (dossier) pane.append(dossier);
+      const pCard = portraitCard(isReadOnly);
+      if (pCard) pane.append(pCard);
     } else if (activeTab === 'evidence') {
       evidenceBody = element('div', undefined, 'evidence-body');
       recordingBody = null;

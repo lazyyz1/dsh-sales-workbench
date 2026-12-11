@@ -36,6 +36,12 @@ const uiIconPaths = Object.freeze({
   camera: ['M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.2-2h4.6l1.2 2h2A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-9Z', 'M12 10a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4Z'],
   mic: ['M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z', 'M19 11a7 7 0 0 1-14 0', 'M12 18v3', 'M8.5 21h7'],
   sparkles: ['M12 3l1.7 4.7L18.5 9.5l-4.8 1.8L12 16l-1.7-4.7-4.8-1.8 4.8-1.8L12 3Z', 'M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z'],
+  sparkle: ['M12 3l1.7 4.7L18.5 9.5l-4.8 1.8L12 16l-1.7-4.7-4.8-1.8 4.8-1.8L12 3Z'],
+  briefcase: ['M3 8.5A2.5 2.5 0 0 1 5.5 6h13A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-9Z', 'M8.5 6V4.5A1.5 1.5 0 0 1 10 3h4a1.5 1.5 0 0 1 1.5 1.5V6'],
+  shield: ['M12 3 5 6v5.5c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Z'],
+  sliders: ['M4 7h10', 'M18 7h2', 'M14 5v4', 'M4 17h4', 'M12 17h8', 'M8 15v4'],
+  edit: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z'],
+  undo: ['M9 14 4 9l5-5', 'M20 20v-7a4 4 0 0 0-4-4H4'],
   check: ['M5 12.5 9.5 17 19 7.5'],
   x: ['M6 6l12 12', 'M18 6 6 18'],
   arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
@@ -69,46 +75,44 @@ export function iconSvg(name, size = 15) {
   return svg;
 }
 
-const themeStorageKey = 'dsh_sales_theme_mode';
-const themeModes = ['auto', 'dark', 'light'];
+const themeStorageKey = 'dsh_mobile_theme_v2';
+const themeModes = ['light', 'dark'];
 const themeMeta = Object.freeze({
-  auto: { icon: 'auto', label: '自动' },
-  dark: { icon: 'moon', label: '暗黑' },
-  light: { icon: 'sun', label: '亮色' },
+  light: { icon: 'moon', label: '深色' },
+  dark: { icon: 'sun', label: '浅色' },
 });
 
 export function getThemeMode() {
   try {
     const saved = localStorage.getItem(themeStorageKey);
-    return themeModes.includes(saved) ? saved : 'auto';
+    return themeModes.includes(saved) ? saved : 'light';
   } catch {
-    return 'auto';
+    return 'light';
   }
 }
 
-export function applyTheme(defaultMode = 'auto') {
+export function applyTheme(defaultMode = 'light') {
   const pref = getThemeMode();
-  const effective = pref === 'auto' ? defaultMode : pref;
+  const effective = pref === 'dark' ? 'dark' : (defaultMode === 'dark' ? 'dark' : 'light');
   const root = document.documentElement;
-  if (effective === 'dark' || effective === 'light') root.dataset.theme = effective;
-  else root.removeAttribute('data-theme');
+  if (root?.dataset) root.dataset.theme = effective;
   return pref;
 }
 
-export function themeToggleButton(defaultMode = 'auto') {
+export function themeToggleButton(defaultMode = 'light') {
   const button = element('button', undefined, 'action quiet theme-toggle');
   button.type = 'button';
   button.setAttribute('aria-label', '切换外观主题');
   const syncLabel = mode => {
-    const meta = themeMeta[mode] || themeMeta.auto;
+    const meta = themeMeta[mode] || themeMeta.light;
     button.replaceChildren(iconSvg(meta.icon, 13), element('span', meta.label));
   };
   syncLabel(applyTheme(defaultMode));
   button.addEventListener('click', () => {
     const current = getThemeMode();
-    const next = themeModes[(themeModes.indexOf(current) + 1) % themeModes.length];
+    const next = current === 'light' ? 'dark' : 'light';
     try { localStorage.setItem(themeStorageKey, next); } catch { /* 存储受限时只更新本次视图 */ }
-    applyTheme(defaultMode);
+    applyTheme(next);
     syncLabel(next);
   });
   return button;
@@ -121,7 +125,7 @@ export function topBar(title, back, options = {}) {
   bar.append(element('span', title, 'brand'));
   const tools = element('div', undefined, 'top-bar-tools');
   if (Array.isArray(options.actions) && options.actions.length) tools.append(...options.actions);
-  tools.append(themeToggleButton(options.defaultTheme || 'auto'));
+  tools.append(themeToggleButton(options.defaultTheme || 'light'));
   bar.append(tools);
   header.append(bar);
   return header;

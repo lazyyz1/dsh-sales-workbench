@@ -1,20 +1,17 @@
-import { applyCoachEvent, coachErrorAction, coachLimits, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
-import { extractTagGroups } from '../customer-logic.js';
-import { copyDraftText, draftLength } from '../draft-logic.js';
+import { applyCoachEvent, coachErrorAction, coachLimits, coachPresets, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
+import { extractTagGroups, stageLabels } from '../customer-logic.js';
+import { gradeBadge } from '../customer-presentation.js';
+import { copyDraftText, draftLength, redlineLabel } from '../draft-logic.js';
 import { streamRevocation } from '../errors.js';
 import { hasWeComEvidence } from '../evidence-logic.js';
 import { tagPillBar } from '../components.js';
 import { actionButton, actionLink, element, emptyState, iconSvg, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
-import { customerCard } from './customers.js';
 
-const sidebarCoachPresets = ['客户嫌贵怎么回', '推进约电话', '催定金/锁名额', '如何挖出痛点'];
+// 360px 企微聊天工具栏侧边栏 & 客户 AI 军师 v2：
+// 极简顶条（姓名+评级+阶段+一客一档）→ 默认收起的画像与标签抽屉 → 5 个官方快捷场景 → 折叠粘贴/选图 → 流式军师建议与 180 字草稿。
 
-// 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
-// 从客户详情进入时（customerId + back）按客户 ID 定位，同一套流程，只是没有「发到聊天」，草稿用复制。
-
-/** 确定当前客户的外部联系人。企微内走 JS-SDK；浏览器里调试时可带 ?corpId=&externalId=。 */
 async function identifyContact({ request, signal, url }) {
   if (inWecomClient(navigator.userAgent)) {
     const ww = await loadWecomSdk();
@@ -58,13 +55,11 @@ function sidebarReferences(knowledge, refs) {
 export function sidebarPage({ request, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} }) {
   show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
   let bridge, detail;
-  // 本页自己的取消范围：离开页面或客户已不可见时都终止，复核框、上传、生成和迟到的回调一并停下。
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
   else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
 
-  // 客户已不可见（转交、撤权）：终止本页的一切操作，清掉客户内容和回答，只留说明。
   function customerGone() {
     if (pageSignal.aborted) return;
     scope.abort();
@@ -115,64 +110,106 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
   function draw() {
     const customer = detail.customer;
     const main = element('main', undefined, 'crm-page sidebar-page');
-    // 标题只给读屏和浏览器标签用，客户卡已经显示了名字。
     if (back) main.append(pageBack('回客户详情', back));
     main.append(element('h1', (customer.name || '客户') + ' · AI 军师', 'sr-only'));
-    const head = element('section', undefined, 'sidebar-customer');
-    const row = customerCard(customer);
-    head.append(row);
 
-    const isReadOnly = Boolean(detail?.readOnly || customer.readOnly || customer.canEdit === false);
-    const { systemTags, productTags, customTags } = extractTagGroups(customer);
-    if (systemTags.length || productTags.length || customTags.length || !isReadOnly) {
-      const tagBox = element('div', undefined, 'glass-card sidebar-tags');
-      tagBox.append(tagPillBar({
-        systemTags,
-        productTags,
-        customTags,
-        readOnly: isReadOnly,
-        onSave: async ({ customTags: nextCustom, productTags: nextProducts }) => {
-          try {
-            const res = await request('/customers/' + encodeURIComponent(customer.id) + '/crm', {
-              method: 'POST',
-              json: { version: detail.version, customTags: nextCustom, productTags: nextProducts },
-              signal,
-            });
-            if (signal.aborted) return;
-            detail = { ...detail, version: res.version, customer: { ...detail.customer, ...res.customer } };
-            toast('标签已更新');
-            draw();
-          } catch (error) {
-            if (!signal.aborted) toast(error.message || '标签保存失败');
-          }
-        },
-      }));
-      head.append(tagBox);
-    }
-
-    // 截图只能挂到企微客户（WECOM- 编号）名下；其他客户只能粘贴聊天提问。
-    const screenshotsAllowed = hasWeComEvidence(customer.id);
-    if (detail.evidenceCoverage === 'none') {
-      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天' + (screenshotsAllowed ? '或选截图' : '') + '，军师判断会更准。', 'coverage'));
-    }
-
-    // —— 输入区 ——
-    const form = element('form', undefined, 'sidebar-ask glass-card');
-    form.noValidate = true;
-    const askHead = element('div', undefined, 'sidebar-ask-head');
-    askHead.append(element('h2', 'AI 军师与速记'));
+    // 1. 极简 64px 客户顶条（360px 侧边栏减法：不再塞整张大卡片）
+    const strip = element('section', undefined, 'sidebar-strip');
+    const stripMain = element('div', undefined, 'sidebar-strip-main');
+    const nameRow = element('div', undefined, 'sidebar-strip-name');
+    nameRow.append(
+      element('strong', customer.name || '未命名客户'),
+      gradeBadge(customer.grade?.grade),
+      element('span', stageLabels[customer.stage] || '', 'stage-label')
+    );
+    const summaryLine = detail.portraitSummary || customer.nextStep?.trim() || customer.wecomAccountName || '自动结合 6 维画像与最近通话';
+    stripMain.append(nameRow, element('p', summaryLine, 'sidebar-strip-sub'));
+    strip.append(stripMain);
     if (!customerId) {
       const detailLink = actionLink('一客一档', homePath + 'c/' + encodeURIComponent(customer.id));
       detailLink.classList.add('readonly-back');
-      askHead.append(detailLink);
+      strip.append(detailLink);
     }
+
+    // 2. 默认收起的画像与标签抽屉（不占 360px 首屏空间）
+    const isReadOnly = Boolean(detail?.readOnly || customer.readOnly || customer.canEdit === false);
+    const { systemTags, productTags, customTags } = extractTagGroups(customer);
+    const tagTotal = systemTags.length + productTags.length + customTags.length;
+    const drawer = element('details', undefined, 'sidebar-drawer');
+    drawer.append(element('summary', '画像摘要与标签（' + tagTotal + ' 个）'));
+    const drawerBody = element('div', undefined, 'sidebar-drawer-body');
+    if (detail.portraitSummary) drawerBody.append(element('p', detail.portraitSummary, 'detail-meta'));
+    if (customer.nextStep?.trim()) drawerBody.append(element('p', '下一步：' + customer.nextStep.trim(), 'detail-meta'));
+    drawerBody.append(tagPillBar({
+      systemTags,
+      productTags,
+      customTags,
+      readOnly: isReadOnly,
+      onSave: async ({ customTags: nextCustom, productTags: nextProducts }) => {
+        try {
+          const res = await request('/customers/' + encodeURIComponent(customer.id) + '/crm', {
+            method: 'POST',
+            json: { version: detail.version, customTags: nextCustom, productTags: nextProducts },
+            signal,
+          });
+          if (signal.aborted) return;
+          detail = { ...detail, version: res.version, customer: { ...detail.customer, ...res.customer } };
+          toast('标签已更新');
+          draw();
+        } catch (error) {
+          if (!signal.aborted) toast(error.message || '标签保存失败');
+        }
+      },
+    }));
+    drawer.append(drawerBody);
+
+    const screenshotsAllowed = hasWeComEvidence(customer.id);
+
+    // 3. AI 军师 v2 核心交互区
+    const form = element('form', undefined, 'detail-card sidebar-ask');
+    form.noValidate = true;
+    const askHead = element('div', undefined, 'sidebar-ask-head');
+    askHead.append(element('h2', 'AI 军师 v2'), element('small', '草稿限 180 字', 'stage-label'));
     form.append(askHead);
+
     const isRestricted = Boolean(customer.contactRestricted);
     if (isRestricted) {
-      form.append(element('p', '客户已设勿扰，军师不再给主动跟进建议（仍可粘贴聊天后点击「顺便记跟进」留档）。', 'coverage warn'));
+      form.append(element('p', '客户已设勿扰，军师已暂停主动跟进建议（仍可粘贴聊天后点击「顺便记跟进」留档）。', 'coverage warn'));
     }
+    if (detail.evidenceCoverage === 'none' && !isRestricted) {
+      form.append(element('p', '暂无存档聊天，可展开下方粘贴聊天' + (screenshotsAllowed ? '或选截图' : '') + '，判断更准。', 'coverage'));
+    }
+
+    // Batch 3 官方 5 快捷场景（点选直接带 preset）
+    let activePreset = '';
+    const presetRow = element('div', undefined, 'quick-chips');
+    presetRow.setAttribute('role', 'group');
+    presetRow.setAttribute('aria-label', '军师快捷场景');
+    const presetButtons = [];
+    for (const [key, label] of coachPresets) {
+      const chip = actionButton(label, () => {
+        activePreset = activePreset === key ? '' : key;
+        for (const item of presetButtons) item.btn.setAttribute('aria-pressed', String(item.key === activePreset));
+      });
+      chip.classList.add('quick-chip');
+      chip.setAttribute('aria-pressed', 'false');
+      chip.disabled = isRestricted;
+      presetButtons.push({ key, btn: chip });
+      presetRow.append(chip);
+    }
+
+    const question = element('input');
+    Object.assign(question, { type: 'text', placeholder: '补充问题（选填，优先于快捷场景）', maxLength: 600 });
+    const questionCount = lengthCounter(question, coachLimits.question);
+    const questionLabel = element('label', '想问什么');
+    questionLabel.append(question, questionCount.note);
+
+    // 折叠粘贴聊天 & 选截图（默认收起，释放 360px 黄金区）
+    const attach = element('details', undefined, 'sidebar-attach');
+    attach.append(element('summary', '粘贴聊天或选截图（选填）'));
+    const attachBody = element('div', undefined, 'sidebar-attach-body');
     const pasted = element('textarea');
-    Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
+    Object.assign(pasted, { rows: 3, placeholder: '把最近的微信聊天粘贴进来…' });
     const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
     const pastedLabel = element('label', '聊天内容');
     pastedLabel.append(pasted, pastedCount.note);
@@ -183,12 +220,12 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     Object.assign(picker, { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true });
     const pick = actionButton('选截图', () => picker.click());
     const shotList = element('ul', undefined, 'screenshot-batches');
-    shots.append(pick, element('small', '最多 9 张，识别后作为聊天依据'), picker);
+    shots.append(pick, element('small', '最多 9 张，识别后作为依据'), picker);
 
     function drawBatches() {
       shotList.replaceChildren(...batches.map((batch, index) => {
-        const item = element('li', undefined, 'status-badge');
-        item.append(element('span', '截图 ' + batch.count + ' 条消息'));
+        const item = element('li', undefined, 'status-badge info');
+        item.append(element('span', '截图 ' + batch.count + ' 条'));
         const remove = element('button', '×', 'chip-remove');
         Object.assign(remove, { type: 'button', ariaLabel: '移除这批截图' });
         remove.addEventListener('click', () => { batches.splice(index, 1); drawBatches(); });
@@ -198,6 +235,16 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     }
 
     let uploading = false;
+    let running = null;
+    const submit = actionButton('', () => {});
+    submit.type = 'submit';
+    submit.classList.add('primary');
+    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
+    if (isRestricted) {
+      submit.dataset.locked = 'true';
+      submit.disabled = true;
+    }
+
     function syncSubmitState() {
       submit.disabled = Boolean(running) || uploading || submit.dataset.locked === 'true';
     }
@@ -217,7 +264,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       actions.append(cancel, ok);
       dialog.append(actions);
       document.body.append(dialog);
-      // 对话框挂在 body 上：离开页面时一并关掉，不留在下一页。
       const leave = () => dialog.close();
       signal.addEventListener('abort', leave, { once: true });
       const confirmed = await new Promise(resolve => {
@@ -239,7 +285,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       dialog.append(
         element('h2', '确认发送到当前聊天'),
         element('p', '将直接发送到「' + (recipient || '当前客户') + '」的单聊会话，发送前请核对收件人与内容：'),
-        element('blockquote', content, 'pre-line'),
+        element('blockquote', content, 'pre-line redline-quote'),
       );
       const cancel = actionButton('取消', () => dialog.close());
       const ok = actionButton('确认发送', () => dialog.close('confirm'));
@@ -268,7 +314,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       if (problem) return toast(problem);
       const body = new FormData();
       for (const file of files) body.append('images', file, file.name || 'screenshot');
-      // 识别期间不能提问：这批截图还没进 batchIds，问了也用不上。
       uploading = true;
       pick.disabled = true;
       pick.textContent = '正在识别…';
@@ -276,7 +321,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
-        // 服务端一律先给识别草稿：名字对得上直接入档，对不上才弹窗确认
         if (result.status === 'pending_confirmation') {
           result = result.mismatchWarning ? await confirmMismatch(result)
             : await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
@@ -302,35 +346,13 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       }
     });
 
-    const question = element('input');
-    Object.assign(question, { type: 'text', placeholder: '比如：客户嫌贵怎么回？（选填）', maxLength: 600 });
-    const questionCount = lengthCounter(question, coachLimits.question);
-    const questionLabel = element('label', '想问什么');
-    questionLabel.append(question, questionCount.note);
-
-    const presetRow = element('div', undefined, 'quick-chips');
-    for (const preset of sidebarCoachPresets) {
-      const chip = actionButton(preset, () => {
-        question.value = preset;
-        questionCount.update();
-        question.focus();
-      });
-      chip.classList.add('quick-chip');
-      presetRow.append(chip);
-    }
-
-    const submit = actionButton('', () => {});
-    submit.type = 'submit';
-    submit.classList.add('primary');
-    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
-    if (isRestricted) {
-      submit.dataset.locked = 'true';
-      submit.disabled = true;
-    }
-
     const quickSave = actionButton('', async () => {
       const text = pasted.value.trim();
-      if (!text) return toast('请先粘贴聊天内容再记入跟进');
+      if (!text) {
+        attach.open = true;
+        pasted.focus();
+        return toast('请先粘贴聊天内容再记入跟进');
+      }
       if (Array.from(text).length > 2000) return toast('速记内容请控制在 2000 字以内');
       quickSave.disabled = true;
       try {
@@ -338,7 +360,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
           method: 'POST', json: { version: detail.version, text, quickTags: [], source: 'paste' }, signal,
         });
         if (!signal.aborted && updated?.customer) detail = updated;
-        if (!signal.aborted) toast('已顺便记入跟进动态（计入首联，不触发 SABC 升级）');
+        if (!signal.aborted) toast('已顺便记入跟进动态');
       } catch (error) {
         if (!signal.aborted) toast(error.message || '跟进记入失败');
       } finally {
@@ -348,25 +370,33 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     quickSave.disabled = isReadOnly;
     quickSave.append(iconSvg('bolt', 13), element('span', '顺便记跟进'));
 
+    attachBody.append(pastedLabel);
+    if (screenshotsAllowed) attachBody.append(shots, shotList);
+    attach.append(attachBody);
+
     const stop = actionButton('停止', () => running?.abort());
     stop.hidden = true;
     const formActions = element('div', undefined, 'inline-actions');
     formActions.append(submit);
     if (!isReadOnly) formActions.append(quickSave);
     formActions.append(stop);
-    form.append(pastedLabel);
-    if (screenshotsAllowed) form.append(shots, shotList);
-    form.append(questionLabel, presetRow, formActions);
 
-    // —— 回答区 ——
+    form.append(presetRow, questionLabel, attach, formActions);
+
+    // 4. 流式回答与 180 字草稿区
     const answer = element('section', undefined, 'sidebar-answer');
     answer.setAttribute('aria-live', 'polite');
-    let running = null;
 
     function renderAnswer(state) {
       const parts = [];
-      if (state.meta && state.meta.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
-        parts.push(element('p', '没有匹配到知识库，下面是通用建议。', 'coverage'));
+      if (state.meta?.preset) {
+        const label = coachPresets.find(([k]) => k === state.meta.preset)?.[1] || state.meta.preset;
+        parts.push(element('span', '场景 · ' + label, 'status-badge info'));
+      }
+      if (state.meta?.knowledgeStatus === 'partial') {
+        parts.push(element('p', '部分知识库文档未读取，已参考已连通资料给出建议。', 'coverage warn'));
+      } else if (state.meta?.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
+        parts.push(element('p', '未匹配到知识库，下面是通用建议。', 'coverage'));
       }
       for (const name of ['diagnosis', 'approach']) {
         const text = state.text[name];
@@ -375,13 +405,19 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         card.append(element('h3', coachSectionLabels[name]), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
         parts.push(card);
       }
-      if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在看聊天…', 'list-state'));
+      if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在结合画像、录音与聊天思考…', 'list-state'));
       const knowledge = state.meta?.knowledge || [];
       state.drafts.forEach((draft, index) => {
-        const card = element('article', undefined, 'draft-card glass-card');
-        card.dataset.rim = 'cyan';
+        const card = element('article', undefined, 'detail-card draft-card');
         const content = element('p', draft.text, 'draft-text pre-line');
-        card.append(element('h3', '回复草稿 ' + (index + 1)), content);
+        card.append(element('h3', '回复草稿 ' + (index + 1)));
+        if (Array.isArray(draft.redline) && draft.redline.length) {
+          const warn = element('div', undefined, 'redline-warn-bar');
+          const labels = draft.redline.map(r => (r.level || '提醒') + ' · ' + redlineLabel(r.category || '')).join('、');
+          warn.append(iconSvg('shield', 13), element('span', '合规提醒：' + labels + '，发送前请微调措辞'));
+          card.append(warn);
+        }
+        card.append(content);
         if (draft.refs.length) card.append(sidebarReferences(knowledge, draft.refs));
         const actions = element('div', undefined, 'inline-actions');
         if (bridge.sendText) {
@@ -400,7 +436,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         }
         actions.append(actionButton('复制', async () => {
           const status = await copyDraftText(draft.text, navigator.clipboard, () => {
-            // 剪贴板拒绝可能在离页后才返回：不能去动新页面的选区。
             if (signal.aborted || !content.isConnected) return;
             const range = document.createRange();
             range.selectNodeContents(content);
@@ -424,11 +459,15 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     async function ask(event) {
       event.preventDefault();
       if (running || uploading) return;
-      // 发流和撤权比对用同一个令牌，跨标签换账号时不会把结果算到别的会话上。
       const token = currentToken();
       if (!token) return;
-      const { body, error } = coachRequest({ customerId: customer.id, pastedText: pasted.value, question: question.value,
-        batchIds: batches.map(batch => batch.batchId) });
+      const { body, error } = coachRequest({
+        customerId: customer.id,
+        pastedText: pasted.value,
+        question: question.value,
+        preset: activePreset,
+        batchIds: batches.map(batch => batch.batchId),
+      });
       if (error) return toast(error);
       running = new AbortController();
       const stopOnLeave = () => running?.abort();
@@ -438,7 +477,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       const state = createCoachState();
       const parser = createSseParser(item => {
         applyCoachEvent(state, item);
-        // 撤权事件到达即停止读流，不等服务端关流，页面也不再显示这次回答。
         if (state.status === 'error' && streamRevocation(state.error?.code)) return running?.abort();
         renderAnswer(state);
       });
@@ -459,10 +497,9 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         running = null;
         stop.hidden = true;
         syncSubmitState();
-        submit.textContent = '重新生成';
+        submit.replaceChildren(iconSvg('sparkles', 13), element('span', '重新生成'));
       }
       if (signal.aborted) return;
-      // 撤权可能在 HTTP 拒绝里，也可能作为流内 error 事件到达（HTTP 已是 200），两处都要处理。
       const revoke = streamRevocation(state.error?.code);
       if (revoke === 'session') return revokeSession(token, state.error.message);
       if (revoke === 'customer') return customerGone();
@@ -474,7 +511,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     }
     form.addEventListener('submit', ask);
 
-    main.append(head, form, answer);
+    main.append(strip, drawer, form, answer);
     show(main);
   }
 

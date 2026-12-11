@@ -37,16 +37,16 @@ export function segmentedTabs({ items, activeKey, onChange, ariaLabel = '切换�
   return nav;
 }
 
-export function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green', size = 76 }) {
-  const card = element('div', undefined, 'ring-card glass-card');
+export function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green', size = 48 }) {
+  const card = element('div', undefined, 'ring-gauge');
   card.dataset.tone = tone;
   const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-  const strokeWidth = 7.5;
+  const strokeWidth = 4.5;
   const r = (size - strokeWidth) / 2;
   const c = 2 * Math.PI * r;
   const offset = c * (1 - clamped / 100);
 
-  const wrap = element('div', undefined, 'ring-wrap');
+  const wrap = element('div', undefined, 'ring-svg-wrap');
   if (wrap.style) {
     wrap.style.width = size + 'px';
     wrap.style.height = size + 'px';
@@ -60,14 +60,16 @@ export function ringGauge({ percent = 0, valueText, label, sublabel = '', tone =
       cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth,
       'stroke-linecap': 'round', 'stroke-dasharray': c.toFixed(2), 'stroke-dashoffset': offset.toFixed(2),
       transform: 'rotate(-90 ' + center + ' ' + center + ')',
-      class: 'ring-arc',
+      class: 'ring-arc', 'data-tone': tone,
     }));
   }
   const centerLabel = element('span', valueText ?? (Math.round(clamped) + '%'), 'ring-val');
   wrap.append(svg, centerLabel);
 
-  card.append(wrap, element('strong', label, 'ring-label'));
-  if (sublabel) card.append(element('small', sublabel, 'ring-sub'));
+  const meta = element('div', undefined, 'ring-meta');
+  meta.append(element('strong', label));
+  if (sublabel) meta.append(element('small', sublabel));
+  card.append(wrap, meta);
   return card;
 }
 

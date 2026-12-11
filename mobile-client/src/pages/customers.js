@@ -57,7 +57,12 @@ export function customerCard(card) {
   if (badges.childElementCount) body.append(badges);
 
   const side = element('div', undefined, 'customer-aside');
-  side.append(statusBadge(bucket));
+  const badge = statusBadge(bucket);
+  const inlineStatus = element('span', undefined, 'row-status-inline ' + (badge.className.replace('status-badge', '').trim()));
+  const sideDot = element('i', undefined, 'status-dot');
+  if (dotTone) sideDot.dataset.tone = dotTone;
+  inlineStatus.append(sideDot, element('span', badge.textContent));
+  side.append(inlineStatus);
   const subParts = [];
   if (card.wecomAccountName) subParts.push(card.wecomAccountName);
   const date = compactDate(dueDate || card.nextFollowAt);
@@ -100,8 +105,9 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   }
   const refresh = actionButton('刷新', () => reset());
   const moments = actionLink('朋友圈文案', homePath + 'moments');
-  const tools = element('div', undefined, 'list-tools');
-  tools.append(panel, refresh, moments, logout);
+  const drawerOps = element('div', undefined, 'inline-actions');
+  drawerOps.append(refresh, logout);
+  panel.append(drawerOps);
 
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
@@ -110,8 +116,12 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const tail = element('div', undefined, 'list-tail');
   const searchBox = element('div', undefined, 'search-box');
   searchBox.append(search);
+  const searchRow = element('div', undefined, 'search-row');
+  searchRow.append(searchBox, moments);
+  const tools = element('div', undefined, 'list-tools');
+  tools.append(panel);
 
-  main.append(readonlySlot, searchBox, accountBar, tools, tabs, results, footerStrip, tail);
+  main.append(readonlySlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
   let list, cycle, observer, debounce, scrollTimer, busy;

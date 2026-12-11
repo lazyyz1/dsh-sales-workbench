@@ -11,7 +11,7 @@ import { bossPage } from './pages/boss.js';
 import { redlinePage } from './pages/redline.js';
 
 function startMobile() {
-  applyTheme('auto');
+  applyTheme('light');
   const app = document.getElementById('app');
   let session;
   try {
@@ -59,16 +59,30 @@ function startMobile() {
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
   }
   function showBoss(state, ...actions) {
-    app.replaceChildren(topBar('老板驾驶舱', null, { defaultTheme: 'dark' }), state);
+    app.replaceChildren(topBar('老板驾驶舱', null, { defaultTheme: 'light' }), state);
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '销售汇总') + ' · 老板看板';
+  }
+  function authState(title, detail, ...actions) {
+    const main = emptyState(title, detail);
+    const card = document.createElement('section');
+    card.className = 'auth-card';
+    card.append(...main.childNodes);
+    if (actions.length) {
+      const stack = document.createElement('div');
+      stack.className = 'auth-actions';
+      stack.append(...actions);
+      card.append(stack);
+    }
+    main.append(card);
+    return main;
   }
   function login(next, loggedOut = false) {
     const wecom = authStart('wecom', next);
     if (/wxwork/i.test(navigator.userAgent)) {
       if (loggedOut) {
-        show(emptyState('已退出登录', '如需继续使用，请重新用企业微信登录。'),
-          actionLink('重新用企业微信登录', wecom, true));
+        show(authState('已退出登录', '如需继续使用，请重新用企业微信登录。',
+          actionLink('重新用企业微信登录', wecom, true)));
         return;
       }
       show(loading('正在打开企业微信登录…'));
@@ -77,12 +91,12 @@ function startMobile() {
       // 飞书里既有老板看汇总，也有销售从进线群点进来：用统一入口，服务端按权限分流，并保留要打开的客户。
       // 不自动跳授权，点一下再走，避免授权失败时来回跳。
       const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
-      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台',
-        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。'),
-        actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台',
+        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。',
+        actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true)));
     } else {
-      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
-        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开，或用公司飞书进入老板看板。',
+        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next))));
     }
   }
   function bind(ticket, url) {
@@ -91,11 +105,11 @@ function startMobile() {
       history.replaceState(null, '', url.pathname + url.search + url.hash);
     }
     if (!ticket) {
-      show(emptyState('缺少绑定凭证', '请重新从企业微信进入。'), actionLink('重新登录', loginPath(homePath), true));
+      show(authState('缺少绑定凭证', '请重新从企业微信进入。', actionLink('重新登录', loginPath(homePath), true)));
       return;
     }
-    show(emptyState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信'),
-      actionLink('用飞书确认身份', authStart('bind', ticket), true));
+    show(authState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信',
+      actionLink('用飞书确认身份', authStart('bind', ticket), true)));
   }
   function home(active, signal, route, url) {
     const logout = actionButton('退出登录', async () => {

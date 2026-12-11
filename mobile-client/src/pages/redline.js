@@ -109,8 +109,7 @@ function openRedlineResolveDialog({ alert, action, request, signal, onResolved, 
 function redlineAlertCard(alert, { sessionKind, onAction }) {
   const meta = redlineLevelMeta(alert.level);
   const category = redlineCategoryText(alert.category, alert.reason);
-  const card = element('article', undefined, 'detail-card soft-card redline-card');
-  if (alert.status === 'open') card.dataset.rim = alert.level === 'P0' ? 'danger' : 'amber';
+  const card = element('article', undefined, 'detail-card redline-card');
 
   const heading = element('div', undefined, 'card-heading redline-card-head');
   heading.append(
@@ -130,29 +129,30 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   }
   const canOpenCustomer = (sessionKind === 'sales_wecom' || sessionKind === 'boss_feishu') && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
   const customerHref = homePath + 'c/' + encodeURIComponent(alert.customerId || '') + (sessionKind === 'boss_feishu' ? '?from=boss' : '');
+  const customerDisplay = alert.customerName?.trim() || alert.customerId || '—';
   const customerRow = canOpenCustomer
-    ? detailRow('关联客户', alert.customerId, actionLink(sessionKind === 'boss_feishu' ? '只读查看' : '查看客户', customerHref))
-    : detailRow('关联客户', alert.customerId || '—');
+    ? detailRow('关联客户', customerDisplay, actionLink(sessionKind === 'boss_feishu' ? '只读查看' : '查看客户', customerHref))
+    : detailRow('关联客户', customerDisplay);
   const idSpan = customerRow.querySelector('dd > span');
   if (idSpan && alert.customerId) {
-    idSpan.classList.add('redline-id');
     idSpan.title = alert.customerId;
   }
   details.append(customerRow);
-  details.append(detailRow('负责销售', alert.ownerId || '未指定'));
+  const ownerDisplay = alert.ownerName?.trim() || (alert.ownerId ? '已离开团队的同事' : '未指定');
+  details.append(detailRow('负责销售', ownerDisplay));
   if (alert.status !== 'open') {
     const resultText = redlineActionResultLabels[alert.resolvedAction] || redlineStatuses[alert.status] || alert.status;
     details.append(detailRow('处置结果', resultText));
-    details.append(detailRow('处置人', alert.resolvedBy || '—'));
+    details.append(detailRow('处置人', alert.resolvedByName?.trim() || alert.resolvedBy || '—'));
     details.append(detailRow('处置时间', businessTimestamp(alert.resolvedAt)));
     if (alert.resolvedNote?.trim()) details.append(detailRow('处置备注', alert.resolvedNote.trim()));
   }
   card.append(details);
 
   if (alert.status === 'open') {
-    const row = element('div', undefined, 'inline-actions redline-actions');
+    const row = element('div', undefined, 'redline-actions');
     const confirmBtn = actionButton(redlineActions.confirm, () => onAction(alert, 'confirm'));
-    confirmBtn.classList.add('primary');
+    confirmBtn.classList.add('danger-outline');
     const remediateBtn = actionButton(redlineActions.remediate, () => onAction(alert, 'remediate'));
     const dismissBtn = actionButton(redlineActions.dismiss, () => onAction(alert, 'dismiss'));
     dismissBtn.classList.add('quiet');
@@ -164,6 +164,10 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
 
 export function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
   let status = redlineStatusFrom(location.search);
+  let level = '';
+  let items = [];
+  let nextCursor = null;
+  let counts = null;
   let cycle;
   signal.addEventListener('abort', () => cycle?.abort(), { once: true });
 
@@ -174,15 +178,18 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
   const head = element('div', undefined, 'redline-head');
   const titleGroup = element('div');
   titleGroup.append(element('h1', '红线处置'), element('small', '按权限查看并处置销售会话红线告警'));
-  const refreshBtn = actionButton('刷新', () => load());
+  const refreshBtn = actionButton('刷新', () => load(false));
   head.append(titleGroup, refreshBtn);
 
   const tabs = element('nav', undefined, 'bucket-tabs');
   tabs.setAttribute('aria-label', '处置状态');
+  const levelBar = element('div', undefined, 'level-pills');
+  levelBar.setAttribute('aria-label', '按红线级别筛选');
   const listWrap = element('section', undefined, 'redline-list');
   listWrap.setAttribute('aria-label', '红线告警列表');
+  const tailWrap = element('div', undefined, 'list-tail');
 
-  main.append(head, tabs, listWrap);
+  main.append(head, tabs, levelBar, listWrap, tailWrap);
   if (sessionKind === 'boss_feishu') {
     main.classList?.add('has-boss-dock');
     main.append(bossBottomDock('redline', navigate));
@@ -194,12 +201,34 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
       const button = actionButton(label, () => {
         if (key === status) return;
         status = key;
+        level = '';
         const target = homePath + 'redline' + (key === 'open' ? '' : '?status=' + key);
         navigate(target, true);
       });
       button.classList.add('filter-pill');
       button.setAttribute('aria-pressed', String(key === status));
       tabs.append(button);
+    }
+  }
+
+  function drawLevels() {
+    levelBar.replaceChildren();
+    const total = counts ? (counts.P0 || 0) + (counts.P1 || 0) + (counts.P2 || 0) : null;
+    const defs = [
+      ['', '全部' + (total != null ? ' ' + total : '')],
+      ['P0', 'P0 阻断' + (counts ? ' ' + (counts.P0 || 0) : '')],
+      ['P1', 'P1 提醒' + (counts ? ' ' + (counts.P1 || 0) : '')],
+      ['P2', 'P2 观察' + (counts ? ' ' + (counts.P2 || 0) : '')],
+    ];
+    for (const [key, label] of defs) {
+      const btn = actionButton(label, () => {
+        if (level === key) return;
+        level = key;
+        load(false);
+      });
+      btn.classList.add('quick-chip');
+      btn.setAttribute('aria-pressed', String(level === key));
+      levelBar.append(btn);
     }
   }
 
@@ -212,6 +241,7 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
 
   function drawAlerts(alerts) {
     const ordered = sortRedlineAlerts(alerts);
+    tailWrap.replaceChildren();
     if (!ordered.length) {
       const emptyText = status === 'open'
         ? '当前没有待处置的红线告警。'
@@ -229,11 +259,11 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
           signal,
           onResolved() {
             toast('已完成处置：' + (redlineActions[action] || action));
-            load();
+            load(false);
           },
           onNeedRefresh(message) {
             toast(message);
-            load();
+            load(false);
           },
           onForbidden(message) {
             showForbidden(message);
@@ -241,19 +271,36 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
         });
       },
     })));
+    if (nextCursor) {
+      tailWrap.append(actionButton('加载更多', () => load(true)));
+    }
   }
 
-  async function load() {
+  async function load(append = false) {
     cycle?.abort();
     cycle = new AbortController();
     const current = cycle;
     drawTabs();
-    listWrap.replaceChildren(element('div', '正在加载红线告警…', 'skeleton'));
+    drawLevels();
+    if (!append) {
+      items = [];
+      nextCursor = null;
+      listWrap.replaceChildren(element('div', '正在加载红线告警…', 'skeleton'));
+      tailWrap.replaceChildren();
+    } else {
+      tailWrap.replaceChildren(element('p', '正在加载更多…', 'list-state'));
+    }
     refreshBtn.disabled = true;
     try {
-      const alerts = await request(redlineListPath(status, 50), { signal: current.signal });
+      const res = await request(redlineListPath(status, 50, { paged: true, level, cursor: append ? nextCursor : '' }), { signal: current.signal });
       if (signal.aborted || current.signal.aborted) return;
-      drawAlerts(alerts);
+      const incoming = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+      if (!Array.isArray(res) && res?.counts) counts = res.counts;
+      nextCursor = !Array.isArray(res) ? (res?.nextCursor || null) : null;
+      const seen = new Set(items.map(x => x.id));
+      items = append ? [...items, ...incoming.filter(x => !seen.has(x.id))] : incoming;
+      drawLevels();
+      drawAlerts(items);
     } catch (error) {
       if (signal.aborted || current.signal.aborted || error.code === 'PAGE_LEFT') return;
       if (redlineErrorAction(error) === 'forbidden') {
@@ -262,7 +309,7 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
       }
       listWrap.replaceChildren(
         element('p', '读取红线告警失败：' + error.message, 'list-state'),
-        actionButton('重试', () => load()),
+        actionButton('重试', () => load(false)),
       );
     } finally {
       if (!current.signal.aborted) refreshBtn.disabled = false;
@@ -271,5 +318,5 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
 
   drawTabs();
   show(main);
-  load();
+  load(false);
 }

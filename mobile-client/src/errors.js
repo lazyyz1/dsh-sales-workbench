@@ -64,6 +64,11 @@ export const errorMessages = Object.freeze({
   MEDIA_EXPIRED: '原图或录音已过留存期。',
   MEDIA_LINK_INVALID: '查看链接已过期，请刷新后重试。',
   MEDIA_NOT_FOUND: '找不到对应的原图或录音文件。',
+  DRAFTS_BLOCKED: '生成的草稿命中合规红线已被拦截，请调整角度后重新生成。',
+  NURTURE_MODE: '当前处于 14 天养号期，已暂停发视频号转发等强营销栏目。',
+  DUPLICATE_CHECKIN: '刚打卡过这条记录，请勿重复提交。',
+  CHECKIN_NOT_FOUND: '找不到对应的打卡记录。',
+  DOSSIER_DISABLED: '当前暂未开通 6 维画像编辑功能。',
 });
 
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',

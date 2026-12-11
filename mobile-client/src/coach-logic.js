@@ -12,15 +12,24 @@ function screenshotPartOverhead(file) {
   return screenshotBoundaryBytes + screenshotHeaderBytes + utf8Bytes(file.name || 'screenshot') + utf8Bytes(file.type);
 }
 export const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
+export const coachPresets = Object.freeze([
+  ['icebreak', '首联破冰'],
+  ['pain_call', '约电话诊断'],
+  ['objection', '化解异议'],
+  ['group_lock', '拉群锁单'],
+  ['after_call', '通话后跟进'],
+]);
+const coachPresetKeys = new Set(coachPresets.map(([key]) => key));
 const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const coachLength = value => Array.from(value).length;
 
 /** 组装 coach 请求体；超长或空值在这里拦下，返回 { body } 或 { error }。 */
-export function coachRequest({ customerId, pastedText = '', question = '', batchIds = [] }) {
+export function coachRequest({ customerId, pastedText = '', question = '', batchIds = [], preset = '' }) {
   const pasted = pastedText.trim(), ask = question.trim();
   if (coachLength(pasted) > coachLimits.pastedText) return { error: '粘贴的聊天最多 ' + coachLimits.pastedText + ' 字' };
   if (coachLength(ask) > coachLimits.question) return { error: '问题最多 ' + coachLimits.question + ' 字' };
   const body = { customerId, batchIds: [...batchIds] };
+  if (preset && coachPresetKeys.has(preset)) body.preset = preset;
   if (pasted) body.pastedText = pasted;
   if (ask) body.question = ask;
   return { body };
@@ -100,8 +109,13 @@ export function applyCoachEvent(state, { event, data }) {
   try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
   switch (event) {
     case 'meta':
-      state.meta = { customerId: payload.customerId, knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
-        evidenceCoverage: payload.evidenceCoverage, knowledgeStatus: payload.knowledgeStatus };
+      state.meta = {
+        customerId: payload.customerId,
+        preset: payload.preset || null,
+        knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
+        evidenceCoverage: payload.evidenceCoverage,
+        knowledgeStatus: payload.knowledgeStatus,
+      };
       return state;
     case 'section':
       if (!Object.hasOwn(coachSectionLabels, payload.name)) return coachFail(state, 'AI_OUTPUT_INVALID');
@@ -114,7 +128,12 @@ export function applyCoachEvent(state, { event, data }) {
     case 'drafts':
       if (!Array.isArray(payload.items)) return coachFail(state, 'AI_OUTPUT_INVALID');
       state.drafts = payload.items.filter(item => typeof item?.text === 'string')
-        .map(item => ({ id: String(item.id), text: item.text, refs: Array.isArray(item.refs) ? item.refs : [] }));
+        .map(item => ({
+          id: String(item.id),
+          text: item.text,
+          refs: Array.isArray(item.refs) ? item.refs : [],
+          ...(Array.isArray(item.redline) && item.redline.length ? { redline: item.redline } : {}),
+        }));
       return state;
     case 'done':
       state.status = 'done';
@@ -136,7 +155,7 @@ export function finishCoach(state) {
 
 /** 前置拒绝（HTTP 错误）在界面上怎么处理：disable 表示该功能当前不可用，retry 表示可以重试。 */
 export function coachErrorAction(code) {
-  if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN'].includes(code)) return 'disable';
+  if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'CONTACT_RESTRICTED'].includes(code)) return 'disable';
   if (code === 'CUSTOMER_NOT_FOUND' || code === 'CUSTOMER_ACCESS_REVOKED') return 'missing';
   if (code === 'BATCH_NOT_CONFIRMED') return 'screenshots';
   if (code === 'AI_QUOTA_EXCEEDED' || code === 'MODEL_LIMIT') return 'wait';
