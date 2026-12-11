@@ -2470,8 +2470,8 @@ const bundle = {
     const crmBuckets = { P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案', GRADE_UPDATE: '今日待更新' };
     const crmBucketTone = { P0_URGENT: 'orange', P1_OVERDUE: 'red', P1_DUE: 'red' };
     const crmReasons = { terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
-      sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
-      follow_due: '今天需跟进', waiting: '等待客户回复' };
+      sleeping_due: '今天需唤醒', never_contacted: '尚未首联', returning: '回流待联系', contact_restricted: '客户已设勿扰',
+      touched_today: '今日已跟进', follow_overdue: '跟进已逾期', follow_due: '今天需跟进', waiting: '等待客户回复' };
     const crmStages = { new: '新客户', contacting: '跟进中', proposal: '方案沟通', appointed: '已预约', sleeping: '休眠', lost: '已结束', won: '已成交' };
     const crmGrades = { S: 'S', A: 'A', B: 'B', C: 'C', pending: '待评估' };
     const crmEndReasons = { refused: '明确拒绝', budget: '预算不符', irrelevant: '同行或广告', customer_deleted: '客户删好友' };
@@ -2483,7 +2483,7 @@ const bundle = {
       handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注', memo: '客户备注',
       'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
       'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
-      'identity-claim': '客户身份认领' };
+      'identity-claim': '客户身份认领', touch: '触达记录' };
     Object.assign(v2Messages, {
       CURSOR_INVALID: '分页已失效，已回到第一页。',
       VERSION_CONFLICT: '客户已被别人更新，已刷新为最新内容。',
@@ -2492,7 +2492,7 @@ const bundle = {
       CRM_NOT_MIGRATED: '这位客户还没迁移到新版跟进，请联系管理员。',
       DEAL_REQUIRED: '请先登记成交。',
       DEAL_REQUEST_CONFLICT: '这次登记与已有成交记录不一致，请刷新核对。',
-      CONTACT_RESTRICTED: '客户限制联系，暂时不能安排跟进。',
+      CONTACT_RESTRICTED: '客户已设勿扰，暂停主动跟进与军师话术建议。',
       METHOD_NOT_ALLOWED: '这个操作方式不受支持。',
       READ_ONLY: '当前为只读模式，无法保存。',
       WECOM_ACCOUNT_NOT_FOUND: '企微账号不存在或暂无权限。',
@@ -2561,7 +2561,7 @@ const bundle = {
         : status === 409 && ['VERSION_CONFLICT', 'NO_SUGGESTION', 'SUGGESTION_CHANGED'].includes(code) ? 'refresh' : 'message';
     const crmDefaultBucket = counts => Object.keys(crmBuckets).find(key => counts?.[key] > 0) || 'P0_URGENT';
     const crmGradeMarks = grade => [grade?.reviewDue && '待复核 · 今日待更新', grade?.scale === 'chain' && '连锁',
-      grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean).map(label => pill(label, 'orange'));
+      grade?.scale === 'small' && '小校区(封顶B)', grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean).map(label => pill(label, 'orange'));
     const crmGradeLabel = grade => gradeLabel(/^[SABC]$/.test(grade || '') ? grade : '');
 
     function crmListQuery(filters, page) {
@@ -5231,7 +5231,7 @@ const bundle = {
             .map(([grade, name, rule]) => h('div', { className: 'sales-signal-row', key: grade },
               h('div', { className: 'sales-signal-head' }, h('b', { 'data-grade': grade }, grade), h('span', null, grade + ' 级 · ' + name)),
               caption(rule))),
-          caption('S/A 满 1 个工作日待复核，满 3 个工作日降一级。B 满 7 天降为 C。上传有客户发言的新截图、新录音或确认等级不变后重新计时。没有依据的客户待评估。')),
+          caption('S/A 满 1 个工作日待复核，满 2 个工作日降一级（有未来约期期间冻结计时）。B 满 7 天降为 C。上传有客户发言的新截图、新录音或确认等级不变后重新计时。没有依据的客户待评估。')),
         group('销售必须问的问题',
           caption('AI 抽查聊天时，会看销售有没有问到这些。用顿号隔开。'),
           ...Object.entries(draft.quality.discovery).map(([stage, values]) => list(stageNames[stage] || stage,

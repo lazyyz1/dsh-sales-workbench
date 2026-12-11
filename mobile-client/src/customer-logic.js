@@ -9,8 +9,8 @@ export function tagCaption(kind) {
   return tagKinds[kind] || ({ channel: '渠道', product: '产品' })[kind] || kind;
 }
 export const bucketReasons = Object.freeze({ terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
-  sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
-  follow_due: '今天需跟进', waiting: '等待客户回复' });
+  sleeping_due: '今天需唤醒', never_contacted: '尚未首联', returning: '回流待联系', contact_restricted: '客户已设勿扰',
+  touched_today: '今日已跟进', follow_overdue: '跟进已逾期', follow_due: '今天需跟进', waiting: '等待客户回复' });
 
 const sourceLabels = Object.freeze({ wecom: '企业微信', '企微存量导入': '企微存量导入', '企微扫码': '企微扫码',
   '视频号添加': '视频号添加', '企微客户联系': '企微客户联系', '企微本机会话认领': '企微本机会话认领' });
@@ -248,8 +248,13 @@ export function createCustomerDetail(request, id, signal) {
       throw error;
     }
   }
-  return { load, write, get detail() { return detail; } };
+  function syncVersion(nextVersion) {
+    if (detail && Number.isSafeInteger(nextVersion) && nextVersion > (detail.version || 0)) {
+      detail = { ...detail, version: nextVersion };
+    }
+  }
+  return { load, write, syncVersion, get detail() { return detail; } };
 }
 
 export const gradeMarks = grade => [grade?.reviewDue && '待复核 · 今日待更新', grade?.scale === 'chain' && '连锁',
-  grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);
+  grade?.scale === 'small' && '小校区(封顶B)', grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);

@@ -687,8 +687,8 @@ function tagCaption(kind) {
   return tagKinds[kind] || ({ channel: '渠道', product: '产品' })[kind] || kind;
 }
 const bucketReasons = Object.freeze({ terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
-  sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
-  follow_due: '今天需跟进', waiting: '等待客户回复' });
+  sleeping_due: '今天需唤醒', never_contacted: '尚未首联', returning: '回流待联系', contact_restricted: '客户已设勿扰',
+  touched_today: '今日已跟进', follow_overdue: '跟进已逾期', follow_due: '今天需跟进', waiting: '等待客户回复' });
 
 const sourceLabels = Object.freeze({ wecom: '企业微信', '企微存量导入': '企微存量导入', '企微扫码': '企微扫码',
   '视频号添加': '视频号添加', '企微客户联系': '企微客户联系', '企微本机会话认领': '企微本机会话认领' });
@@ -926,11 +926,16 @@ function createCustomerDetail(request, id, signal) {
       throw error;
     }
   }
-  return { load, write, get detail() { return detail; } };
+  function syncVersion(nextVersion) {
+    if (detail && Number.isSafeInteger(nextVersion) && nextVersion > (detail.version || 0)) {
+      detail = { ...detail, version: nextVersion };
+    }
+  }
+  return { load, write, syncVersion, get detail() { return detail; } };
 }
 
 const gradeMarks = grade => [grade?.reviewDue && '待复核 · 今日待更新', grade?.scale === 'chain' && '连锁',
-  grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);
+  grade?.scale === 'small' && '小校区(封顶B)', grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);
 
 
 function avatarInitial(name) {
@@ -2400,7 +2405,7 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
   handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
   'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
   'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
-  'identity-claim': '客户身份认领', memo: '客户备注',
+  'identity-claim': '客户身份认领', memo: '客户备注', touch: '触达记录',
 };
 
 const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
@@ -2886,10 +2891,11 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
       pick.disabled = true;
       syncPickLabel(true);
       try {
-        await request('/customers/' + encodeURIComponent(id) + '/recordings?' + new URLSearchParams({ extension }), {
+        const uploaded = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + new URLSearchParams({ extension }), {
           method: 'POST', body: file, signal, timeoutMs: 120000,
         });
         if (signal.aborted) return;
+        model.syncVersion?.(uploaded?.version);
         toast('录音已上传，正在转写中…');
         evidence.reset();
         void loadEvidence();
@@ -3111,9 +3117,11 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
           customerId: id,
           customerName: customer.name,
           signal,
-          onSaved() {
+          onSaved(result) {
+            model.syncVersion?.(result?.customerVersion);
             evidence.reset();
             void loadEvidence();
+            void model.load().then(() => { if (!signal.aborted) draw(); }).catch(() => undefined);
           },
         }));
       } else if (!wecom) {
@@ -3872,6 +3880,10 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       askHead.append(detailLink);
     }
     form.append(askHead);
+    const isRestricted = Boolean(customer.contactRestricted);
+    if (isRestricted) {
+      form.append(element('p', '客户已设勿扰，军师不再给主动跟进建议（仍可粘贴聊天后点击「顺便记跟进」留档）。', 'coverage warn'));
+    }
     const pasted = element('textarea');
     Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
     const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
@@ -3984,7 +3996,11 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
               { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
         }
         if (!result || signal.aborted) return;
-        batches.push({ batchId: result.batchId, count: result.insertedCount + result.dedupedCount });
+        if (Number.isSafeInteger(result.customerVersion) && detail) {
+          detail = { ...detail, version: result.customerVersion };
+        }
+        const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
+        batches.push({ batchId: result.batchId, count: (result.insertedCount || 0) + dedup });
         drawBatches();
         toast('截图已识别，可以问军师了');
       } catch (error) {
@@ -4020,6 +4036,10 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     submit.type = 'submit';
     submit.classList.add('primary');
     submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
+    if (isRestricted) {
+      submit.dataset.locked = 'true';
+      submit.disabled = true;
+    }
 
     const quickSave = actionButton('', async () => {
       const text = pasted.value.trim();

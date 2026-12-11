@@ -107,7 +107,7 @@
             .map(([grade, name, rule]) => h('div', { className: 'sales-signal-row', key: grade },
               h('div', { className: 'sales-signal-head' }, h('b', { 'data-grade': grade }, grade), h('span', null, grade + ' 级 · ' + name)),
               caption(rule))),
-          caption('S/A 满 1 个工作日待复核，满 3 个工作日降一级。B 满 7 天降为 C。上传有客户发言的新截图、新录音或确认等级不变后重新计时。没有依据的客户待评估。')),
+          caption('S/A 满 1 个工作日待复核，满 2 个工作日降一级（有未来约期期间冻结计时）。B 满 7 天降为 C。上传有客户发言的新截图、新录音或确认等级不变后重新计时。没有依据的客户待评估。')),
         group('销售必须问的问题',
           caption('AI 抽查聊天时，会看销售有没有问到这些。用顿号隔开。'),
           ...Object.entries(draft.quality.discovery).map(([stage, values]) => list(stageNames[stage] || stage,
