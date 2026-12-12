@@ -104,7 +104,7 @@ function assertTouch(f, id, source, sourceId, version) {
 
 test('确认截图才记首联；触达写入失败回滚整批；全重复批次不记第二次', async t => {
   const f = fixture(t, { screenshotFetch: () => Response.json({ choices: [{ message: { content: JSON.stringify({
-    chatPartnerTitle: '测试客户', messages: [{ direction: 'outgoing', content: '你好', imageIndex: 0 }],
+    chatPartnerTitle: '测试客户', messages: [{ direction: 'outgoing', content: '您好，明天方便联系吗', imageIndex: 0 }],
   }) } }] }) });
   const id = newCustomer(f, 'screen'), path = 'customers/' + id + '/screenshots';
   function upload() {

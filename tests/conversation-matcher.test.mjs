@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
-import { applyWeComLifecycle, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { matchConversation } from '../scripts/legacy-conversation-matcher.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 
 const corpId = 'wwFixture';

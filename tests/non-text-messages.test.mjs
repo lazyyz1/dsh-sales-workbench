@@ -1,14 +1,16 @@
+import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { syntheticArchive, fixtureAt, fixtureOwn, fixtureSource } from './archive-fixture.mjs';
-import { createLocalWeComChats, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { tmpdir } from 'node:os';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { salesCustomerCard } from '../sales-inbox/sales-daily.mjs';
 
+const fixtureAt = '2026-11-24T02:00:00.000Z';
 const corpId = 'wwFixture';
 const actor = { tenant: 'fixture', employee: 'staff', owner: 'sales' };
 const lead = { id: weComCustomerId(corpId, 'customer'), name: '测试客户', owner: { id: actor.owner },
@@ -17,16 +19,15 @@ const request = body => new Request('https://fixture.test', { method: 'POST', he
   body: JSON.stringify(body) });
 
 test('upgrades an old SQLite schema, validates kinds and preserves revisions and first outgoing communication', async t => {
-  const archive = syntheticArchive(t);
-  const file = join(archive.folder, 'employee-wecom-chats.sqlite');
+  const folder = mkdtempSync(join(tmpdir(), 'non-text-messages-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, 'employee-wecom-chats.sqlite');
   const old = new DatabaseSync(file);
   old.exec(`CREATE TABLE local_chat_messages (owner TEXT, lead TEXT, id TEXT, sent_at TEXT, direction TEXT, body TEXT,
     PRIMARY KEY (owner, lead, id));`);
   old.prepare('INSERT INTO local_chat_messages VALUES (?, ?, ?, ?, ?, ?)').run(actor.owner, lead.id,
     'f'.repeat(64), fixtureAt, 'incoming', '历史正文');
   old.close();
-  const local = createLocalWeComChats(archive.folder);
-  assert.equal(local.summary(lead, true).messages[0].type, 'text');
   for (let index = 0; index < 2; index++) {
     const upgraded = openLocalWeComDatabase(file);
     assert.deepEqual(upgraded.prepare("SELECT kind, raw_type FROM local_chat_messages").get(), Object.assign(Object.create(null),
@@ -38,9 +39,11 @@ test('upgrades an old SQLite schema, validates kinds and preserves revisions and
   insert.run(actor.owner, lead.id, 'out', fixtureAt, 'outgoing', '[非文本消息]', 'placeholder', 1988);
   insert.run(actor.owner, lead.id, 'in', '2026-11-24T02:01:00.000Z', 'incoming', '[非文本消息]', 'placeholder', 1011);
   insert.run(actor.owner, lead.id, 'link', '2026-11-24T02:02:00.000Z', 'incoming', 'https://fixture.test/13800138001', 'link', null);
+  const messages = db.prepare('SELECT id, sent_at AS at, direction, body AS text, kind, raw_type FROM local_chat_messages').all();
   db.close();
+  seedHistoricalChats(folder, lead, messages);
   let prompt;
-  const workspace = createChatWorkspace({ folder: archive.folder, archivePath: archive.file, loadLeads: () => [lead], localWeCom: local,
+  const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], evidenceMessages: fixtureMessages(folder),
     generate(input) { prompt = input; return { summary: '合成分析' }; } });
   const facts = workspace.customerFacts(lead);
   assert.deepEqual([facts.incomingCount, facts.outgoingCount, facts.firstOutgoingAt], [3, 1, fixtureAt]);

@@ -1,3 +1,4 @@
+import { migrateLocalChats } from '../scripts/migrate-local-chats-to-evidence.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -12,7 +13,7 @@ import { createOfficeGateway, prepareUserProfile } from '../deploy/linux/office-
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createLeadServices } from '../sales-inbox/core/leads.mjs';
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { salesBoardProjection } from '../sales-inbox/platform/boss-board.mjs';
 import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -251,6 +252,10 @@ test('team customer list and single detail retain full projection semantics and 
     add.run(other.owner.id, lead.id, 'm30', at(35), 'outgoing', '旧版镜像');
     add.run(other.owner.id, lead.id, 'historical', at(0), 'incoming', '移交前');
   } finally { db.close(); }
+  const config = join(folder, 'core.json');
+  writeFileSync(config, JSON.stringify({ company: tenant }));
+  const migrated = migrateLocalChats(['--data-dir', folder, '--config', config, '--apply']);
+  assert.equal(migrated.messages.reasons.mirror, 1);
   const get = (query, user = rep) => core.routes.get('/sales/team-api')(new Request(
     'https://perf.test/sales/team-api/customers' + query, { headers: { cookie: user.cookie } }));
   const json = async query => {
@@ -279,8 +284,8 @@ test('team customer list and single detail retain full projection semantics and 
     assert.deepEqual(await json('?id=' + lead.id), { lead: card });
     const old = list.leads.find(item => item.id === legacy.id);
     assert.deepEqual(old.profile.chats, []);
-    assert.equal(old.chatFacts.count, 2);
-    assert.deepEqual(old.chatFacts.recent.map(item => item.text), ['历史消息']);
+    assert.equal(old.chatFacts.count, 0);
+    assert.deepEqual(old.chatFacts.recent, []);
     assert.equal((await json('?id=' + legacy.id)).lead.profile.chats.length, 2);
     const hidden = await get('?id=' + lead.id, other);
     assert.equal(hidden.status, 404);

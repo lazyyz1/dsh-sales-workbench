@@ -3,6 +3,7 @@ import { bossSalesPath } from './platform/boss-board.mjs';
 import { gzipSync } from 'node:zlib';
 import { feishuMobileFlow } from './node-http.mjs';
 import { acceptsGzip, reply } from './core/http.mjs';
+import { disabledCollectorPaths, disabledCollectorReply } from './core/disabled-collector.mjs';
 import { mobileRecordingPath, mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
@@ -19,6 +20,11 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
 
   return async (spec, request, manager = false) => {
     const incoming = new URL(request?.url || spec.path, base);
+    if (disabledCollectorPaths.team.includes(incoming.pathname)) return disabledCollectorReply(request);
+    if (incoming.pathname === disabledCollectorPaths.host) {
+      if (spec.access !== 'host' || !manager) return reply(401, { error: '请从本机 Harness 打开销售工作台' });
+      return disabledCollectorReply(request, spec.bodyLimit);
+    }
     const target = new URL(base);
     target.pathname = incoming.pathname;
     target.search = incoming.search;

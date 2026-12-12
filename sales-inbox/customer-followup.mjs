@@ -1,3 +1,4 @@
+import { legacyArchiveActor } from './followup-events.mjs';
 import { actorId, assertActorCurrent, can, canAccessOwner, canReadOwner, canWriteOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
@@ -124,7 +125,7 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
     const sourceEvent = followEvents.get(event.sourceEventId);
     const groupId = sourceEvent?.channel === event.channel && !sourceEvent.sourceEventId ? sourceEvent.id : id;
     const callId = callForNote.get(event);
-    if (text && event.actor !== '企微归档') add(callId ? 'call:' + callId : 'follow:' + groupId,
+    if (text && event.actor !== legacyArchiveActor) add(callId ? 'call:' + callId : 'follow:' + groupId,
       { ...root, ref: 'follow-' + contextHash(id).slice(0, 28), originalId: id, from: '补录',
         source: '销售补录', channel: clean(event.channel, 40) || '补录' });
   }
@@ -724,7 +725,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const recordings = (readRecordings?.(lead) || []).filter(row => !row.revokedAt);
     const uploads = [screenshot, ...recordings.map(row => Date.parse(row.uploadedAt))].filter(Number.isFinite);
     const note = (lead.events || []).some(event => event.type === 'follow' && !event.revokedAt &&
-      event.actor !== '企微归档' && (event.text?.trim() || event.quickTags?.length));
+      event.actor !== legacyArchiveActor && (event.text?.trim() || event.quickTags?.length));
     const grade = card?.grade || gradeOf(lead);
     const eligible = qualifiesForAutoDossier({ nonTarget: grade.nonTarget ?? lead.nonTarget,
       grade: grade.grade, won: card ? card.terminalType === 'won' || card.stage === 'won' : lead.stage === '已成交',
@@ -886,7 +887,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       const task = body.action === 'organize-conversation' ? requestConversation(lead.id, actor, managerId) :
         requestTask(lead.id, actor, true, managerId, { manual: true, refresh: body.refresh === true, reviewGroup });
       if (!task && body.action === 'organize-conversation') return reply(200, { ...currentView(), organizeResult: 'no-new-sources' });
-      guard(task, 422, '请先同步有内容的企微聊天，或补录一条跟进');
+      guard(task, 422, '请先上传聊天截图，或补记一次沟通');
       if (task.state === 'queued') {
         manualQueue.add(task.id);
         drainManualQueue();

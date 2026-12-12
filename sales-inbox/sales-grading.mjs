@@ -1,3 +1,4 @@
+import { legacyArchiveActor } from './followup-events.mjs';
 import { createHash } from 'node:crypto';
 import { businessFile } from './store/index.mjs';
 import { withoutQuickNotes } from './customer-lifecycle.mjs';
@@ -78,7 +79,7 @@ function messagesFor(lead, readMessages) {
     return [{ ref: 'M' + (chats.length - recent.length + index + 1), at: validAt(chat.at), from, source: '企微聊天', text }];
   });
   const notes = (lead.events || []).filter(event => event.type === 'follow' && !event.revokedAt &&
-    event.actor !== '企微归档' && typeof event.text === 'string' && event.text.trim() &&
+    event.actor !== legacyArchiveActor && typeof event.text === 'string' && event.text.trim() &&
     !/^(?:【测试】|\[测试\]|（测试）|测试[:：])/.test(event.text.trim()))
     .sort((a, b) => Date.parse(b.occurredAt || b.at) - Date.parse(a.occurredAt || a.at)).slice(0, 12)
     .map((event, index) => ({

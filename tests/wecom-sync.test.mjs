@@ -1,4 +1,4 @@
-import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
+import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 ﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
@@ -9,7 +9,6 @@ import { createWeComSync, runWeComSync } from '../sales-inbox/wecom-sync.mjs';
 import { applyWeComLifecycle, prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 import { noContactPermission } from '../sales-inbox/status.mjs';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { customerLifecycle } from '../sales-inbox/customer-lifecycle.mjs';
 
 class RequestError extends Error {
@@ -148,7 +147,6 @@ test('owner change produces one handoff and notification, preserves chats and im
   env.details.set('customer', [follow('a'), follow('b', 2345)]);
   await env.create().tick();
   const initial = env.records.get('customer');
-  const local = createLocalWeComChats(env.folder);
   const message = { id: 'f'.repeat(64), text: '既有沟通', direction: 'outgoing', at: day };
   seedHistoricalChats(env.folder, initial, [message]);
   env.lists.set('a', []);
@@ -166,7 +164,7 @@ test('owner change produces one handoff and notification, preserves chats and im
   assert.equal(lead.initialOwnerId, initial.owner.id);
   assert.equal(lead.events[0].type, 'handoff');
   assert.deepEqual(lead.events[0].fromOwner, initial.owner);
-  assert.equal(local.summary(lead).count, 1);
+  assert.equal(fixtureMessages(env.folder)(lead).length, 1);
   assert.throws(() => prepareWeComImport(env.posts[0], day, lead, RequestError), { status: 409 });
   const sent = [];
   const notices = () => createNotifications({ folder: env.folder, readConfig: () => ({

@@ -15,9 +15,8 @@ const clarify = '我没太确定你想查询什么，你可以直接发送「/�
 const help = '我可以帮你查询销售数据（按你的可见权限范围）：\n1. 发送「/今日汇总」查看今日新增客户与重点客户跟进概况\n2. 直接 @我 提问（如「今天新增了多少客户」「S/A 级重点客户有哪些逾期」「今日与昨日日报上传情况」）';
 const unsupportedText = '这条指令我无法执行哦。如果需要查看今日汇总、重点客户跟进或日报情况，直接告诉我即可。';
 
-export function createFeishuBotActions({ storage, mutes: _mutes, events, accounts, load, gradeOf, getLead: _getLead,
-  firstResponse: _firstResponse, followupResponse: _followupResponse, notices: _notices,
-  readConfig, editable, now, dateFor, timezone: _timezone, daily = null, collection: _collection = null }) {
+export function createFeishuBotActions({ storage, events, accounts, load, gradeOf,
+  readConfig, editable, now, dateFor, daily = null }) {
   const directory = accounts.directory;
   const teamsFor = id => id ? directory.access(id).teamIds ?? [] : [];
   const inTenant = (person, tenant) => person?.status === 'active' && !person.sales_removed && person.feishu_tenant === tenant;

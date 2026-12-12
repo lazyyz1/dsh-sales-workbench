@@ -1,4 +1,4 @@
-import { seedHistoricalChats } from './historical-chats.mjs';
+import { fixtureMessages, seedHistoricalChats } from './historical-chats.mjs';
 import { createDossierQueue } from '../../sales-inbox/modules/dossier-queue.mjs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -7,7 +7,6 @@ import { createChatWorkspace } from '../../sales-inbox/chat-workspace.mjs';
 import { createCustomerAnalysis } from '../../sales-inbox/customer-analysis.mjs';
 import { allDossierFields, createCustomerDossiers } from '../../sales-inbox/customer-dossier.mjs';
 import { createCustomerMaster } from '../../sales-inbox/customer-master.mjs';
-import { createLocalWeComChats } from '../../sales-inbox/local-wecom-chats.mjs';
 import { businessDate, createSalesDaily } from '../../sales-inbox/sales-daily.mjs';
 import { createGradeSuggestions, gradeSignalLabels } from '../../sales-inbox/sales-grading.mjs';
 import { workbenchFor } from '../../sales-inbox/store/index.mjs';
@@ -32,7 +31,7 @@ export function createPortraitAcceptance(folder, options = {}) {
   const now = () => Date.parse(acceptanceDate + 'T20:00:00+08:00');
   const storage = workbenchFor(folder);
   const ai = createAiShadow({ storage, now });
-  const local = { ...createLocalWeComChats(folder), ...createDossierQueue(folder, { now }) };
+  const local = createDossierQueue(folder, { now });
   const calls = [];
   const remote = { '同步键': lead.id, '客户 ID': lead.id };
   let writes = 0;
@@ -66,7 +65,7 @@ export function createPortraitAcceptance(folder, options = {}) {
     enablePurchases: Boolean(options.purchaseItems) });
   const gradeSuggestions = createGradeSuggestions({ file: file('sales-grade-suggestions'), readMessages,
     unifiedAnalysis: () => analysis, enablePurchases: Boolean(options.purchaseItems) });
-  const workspace = createChatWorkspace({ folder, archivePath: file('absent'), loadLeads: () => [lead], localWeCom: local,
+  const workspace = createChatWorkspace({ folder, evidenceMessages: fixtureMessages(folder), loadLeads: () => [lead],
     unifiedAnalysis: () => analysis, dossierFor: dossiers.view,
     generate: async () => ({ summary: '客户需要看资料', approach: '文字核对', draft: '我可以先发您一份资料。' }) });
   const master = createCustomerMaster({ file: file('customer-dossier-sync'), table: 'fixture', url: 'https://example.test/?table=fixture',

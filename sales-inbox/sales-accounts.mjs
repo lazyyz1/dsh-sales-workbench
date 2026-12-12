@@ -1,4 +1,3 @@
-import { createCollectorRoutes } from './core/collector-routes.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { workbenchFor } from './store/index.mjs';
@@ -311,9 +310,9 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
-export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
+export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, notifySettings, businessLines, collectorRoutes = createCollectorRoutes(), r4,
+  readOnlyResponse, transferCustomer, notifySettings, businessLines, r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
@@ -326,9 +325,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     if (host !== url.host || (origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
       return json({ error: '请在当前工作台内操作', ...(r4 && isR4Endpoint(endpoint) && { code: 'ORIGIN_DENIED' }) }, 403);
     }
-    if (endpoint === 'collector-device') return collectorRoutes.deviceRoute(request);
-    if (endpoint === 'collector') return collectorRoutes.browserRoute(request);
-    if (['local-wecom', 'local-wecom-onboarding', 'collection-status'].includes(endpoint)) return collectorRoutes.disabled();
     if (['feishu-start', 'feishu-poll'].includes(endpoint) && request.method === 'POST') {
       if (!feishuLogin) return json({ error: '飞书扫码登录尚未配置' }, 503);
       if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '登录格式有误' }, 415);
@@ -521,8 +517,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       if (endpoint === 'wecom-select') return wecomLogin.select(session, (await request.json())?.userId);
     }
     const manager = actor.dataScope !== 'SELF';
-    if (accounts.directory && setup?.bindingStatus !== 'verified' &&
-        ['wecom-connection', 'local-wecom', 'local-wecom-onboarding'].includes(endpoint)) {
+    if (accounts.directory && setup?.bindingStatus !== 'verified' && endpoint === 'wecom-connection') {
       return setup?.bindingStatus === 'mismatch'
         ? json({ error: setup.message, code: 'WECOM_VERIFICATION_REQUIRED' }, 403) : bindingRequired();
     }
@@ -546,7 +541,10 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         if (!last) return [];
         let messages = [];
         try {
-          messages = localWeCom?.summary?.({ ...lead, owner: last.from }, true, 6, false, last.at)?.messages || [];
+          // 交接后上传的截图即使标注了更早的时间，也不能向原负责人展示。
+          const cutoff = Date.parse(last.at);
+          messages = (chatWorkspace?.readMessages?.(lead, undefined, false, cutoff) || [])
+            .filter(row => !row.observedAt || Date.parse(row.observedAt) <= cutoff).slice(-6);
         } catch { messages = []; }
         return [{ id: lead.id, name: lead.name, at: last.at, to: last.to?.name || '', via: last.via,
           messages: messages.filter(row => Date.parse(row.at) <= Date.parse(last.at))

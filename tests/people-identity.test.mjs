@@ -10,7 +10,7 @@ import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { migrateJsonToSqlite } from '../sales-inbox/store/migrate.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { ensurePeopleSchema, insertPerson } from '../sales-inbox/people.mjs';
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { migratePeople } from '../scripts/migrate-people.mjs';
@@ -425,7 +425,9 @@ test('startup interlock keeps manager pages readable and stops all tasks with le
     assert.equal(core.health().storage.status, 'read-only');
     const view = await (await route('/api/sales/lead', request('/api/sales/lead'))).json();
     assert.match(view.upgradeMessage, /migrate-people\.mjs/);
-    assert.equal(view.leads.length, 4);
+    // 未合库的只读模式只呈现 leads.json。合库后导入客户已在 customers 中。
+    assert.equal(view.leads.length, sqliteFirst ? 4 : 3);
+    assert.equal(view.leads.some(item => item.id === local), sqliteFirst);
     const write = await route('/sales/api/lead', request('/sales/api/lead', undefined, { action: 'wecom-import' }));
     assert.equal(write.status, 503);
     assert.match((await write.json()).error, /migrate-people\.mjs/);
