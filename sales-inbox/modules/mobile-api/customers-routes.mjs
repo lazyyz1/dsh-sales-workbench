@@ -13,6 +13,7 @@ import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
 import { createFollowupPlans } from './followup-plan.mjs';
+import { customerPlanList, planBuckets, planPage } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { createPortraitRoute } from './portrait.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
@@ -28,8 +29,9 @@ const badCursor = () => new RequestError(400, '分页已失效，请刷新列表
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 function listQuery(params) {
-  const { bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
-    parameters(params, ['bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  const { bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor, scope, planBucket } =
+    parameters(params, ['bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor', 'scope', 'planBucket']);
+  if (scope !== undefined && scope !== 'mine' || planBucket !== undefined && !planBuckets.includes(planBucket)) throw invalid();
   if ((bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
       (grade && !sabcGrades.includes(grade)) || Array.from(q).length > 40 ||
       !/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))) throw invalid();
@@ -37,7 +39,8 @@ function listQuery(params) {
       (wecomAccount.split(':').length !== 2 || !wecomAccount.split(':').every(validWeComId)) ||
       tag !== undefined && (!tag.trim() || [...tag].length > 20) ||
       targetOnly !== undefined && !['true','false','1','0'].includes(targetOnly)) throw invalid();
-  return { bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
+  return { bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, q: normalize(q), limit: Math.min(Number(limit), 50),
+    asOf, cursor, mine: scope === 'mine', planBucket };
 }
 
 function createCursors(storage) {
@@ -77,7 +80,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   customerAccess = createCustomerAccess({ storage, now }), recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
-  const followups = createFollowupPlans({ storage, now, cursors });
+  const followups = createFollowupPlans({ storage, now, cursors, dossiers });
   const command = createCrmCommand({ storage, deals, now });
   function card(lead, at = now(), facts = customerFactsCompact(lead)) {
     const view = crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
@@ -92,37 +95,46 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     identity.actor.assertCurrent();
     const tenant = identity.workspaceTenant?.();
     if (!tenant || tenant !== identity.actor.tenantId) throw missing();
-    const { bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
+    const { bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested, mine, planBucket } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
     const scope = customerAccess.snapshot(identity);
-    if (ownerId && ownerId !== actor.realActorId && !scope.viewer) {
+    if (ownerId && ownerId !== actor.realActorId && (mine || !scope.viewer)) {
       throw new RequestError(403, '无权筛选其他负责人的客户', { code: 'MOBILE_SCOPE_FORBIDDEN' });
     }
     const keys = ['touch-order-v1', actor.realActorId, tenant, session.corpId, bucket, stage, grade, q, limit];
     if (scope.viewer || scope.hasDeputies || ownerId || wecomAccount || tag || targetOnly) {
       keys.push(session.sessionKind, scope.viewer, scope.hasDeputies, ownerId, wecomAccount, tag, targetOnly);
     }
+    if (mine || planBucket) keys.push('followup-cards-v1', mine, planBucket);
     const query = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
     const asOf = saved?.asOf ?? new Date(time).toISOString();
     const instant = Date.parse(asOf);
-    const onlySelf = actor.dataScope === 'SELF' && !scope.hasDeputies && !scope.viewer;
+    const onlySelf = mine || actor.dataScope === 'SELF' && !scope.hasDeputies && !scope.viewer;
     const rows = storage.listCustomers({ ownerId: ownerId ?? (onlySelf ? actor.realActorId : undefined) });
-    const cards = [];
+    const eligible = [];
     for (const { body: lead, version } of rows) {
       const access = scope.access(lead);
-      if (!lead.crmV2 || !access || (stage && stage !== lead.crmV2.stage)) continue;
-      if (ownerId && ownerId !== lead.owner?.id || wecomAccount && wecomAccount !== lead.wecom.corpId + ':' + lead.wecom.memberId ||
-          tag && !lead.crmV2.tags?.some(item => item.value === tag)) continue;
-      if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
-      if (grade || ['true', '1'].includes(targetOnly)) {
+      if (!lead.crmV2 || !access || mine && lead.owner?.id !== actor.realActorId || ownerId && ownerId !== lead.owner?.id) continue;
+      if (q && !planBucket && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
+      let matchesFilters = (!stage || stage === lead.crmV2.stage) &&
+        (!wecomAccount || wecomAccount === lead.wecom.corpId + ':' + lead.wecom.memberId) &&
+        (!tag || lead.crmV2.tags?.some(item => item.value === tag));
+      if (matchesFilters && (grade || ['true', '1'].includes(targetOnly))) {
         const view = sabcGradeView(lead.crmV2, instant);
-        if (grade && grade !== view.grade || view.nonTarget && (['S', 'A'].includes(grade) || ['true', '1'].includes(targetOnly))) continue;
+        if (grade && grade !== view.grade || view.nonTarget && (['S', 'A'].includes(grade) || ['true', '1'].includes(targetOnly))) matchesFilters = false;
       }
+      if (planBucket || matchesFilters) eligible.push({ lead, version, access, matchesFilters });
+    }
+    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket) : null;
+    const window = filtered && !bucket ? planPage(filtered.rows, saved?.last, limit) : null;
+    if (window?.stale) throw badCursor();
+    const cards = [];
+    for (const { lead, version, access, extra } of window?.rows ?? filtered?.rows ?? eligible) {
       const facts = customerFactsCompact(lead);
-      const customer = { ...card(lead, instant, facts), version, readOnly: access.readOnly, canEdit: access.canEdit,
+      const customer = { ...card(lead, instant, facts), ...extra, version, readOnly: access.readOnly, canEdit: access.canEdit,
         ownerName: lead.owner?.name ?? '', wecomAccountName: access.wecomAccountName };
       customer.lastUploadedAt = customer.screenshotUpload.lastUploadedAt;
       const touched = Date.parse(lead.crmV2.lastTouchAt);
@@ -130,10 +142,10 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
         sabcGrades.indexOf(customer.grade.grade), customer.grade.scale === 'chain' ? 0 : 1,
         customer.actionBucket.dueDate, Number.isFinite(touched) ? touched : null, customer.id] });
     }
-    const counts = bucketCounts(cards);
+    const counts = window ? undefined : bucketCounts(cards);
     const needsGradeReview = ({ customer }) => customer.grade.reviewDue && !customer.contactRestricted;
-    counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
-    const matches = cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket)) &&
+    if (counts) counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
+    const matches = window ? cards : cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket)) &&
       (!saved || compareKeys(row.key, saved.last) > 0)).sort((a, b) => compareKeys(a.key, b.key));
     const page = matches.slice(0, limit);
     const unnamed = page.map(row => row.customer).filter(customer => customer.ownerId && !customer.ownerName);
@@ -143,7 +155,13 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       const names = new Map(owners.map(row => [row.id, row.name]));
       for (const customer of unnamed) customer.ownerName = names.get(customer.ownerId) ?? '';
     }
-    return { asOf, counts, items: page.map(row => row.customer), query, last: matches.length > limit ? page.at(-1).key : null };
+    if (filtered && !mine) {
+      for (const { customer } of page) if (customer.ownerId !== actor.realActorId) {
+        recordView(storage, identity, customer.id, { audited: true }, 'detail', 'followups', time);
+      }
+    }
+    return { asOf, counts, planCounts: filtered?.planCounts, items: page.map(row => row.customer), query,
+      last: window ? window.last : matches.length > limit ? page.at(-1).key : null };
   }
 
   function detail(id, identity, externalId, corpId) {
@@ -276,8 +294,10 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     }
     if (request.method !== (mutation ? 'POST' : 'GET')) throw wrongMethod();
     if (!suffix) return withReadProjectionSync(() => {
-      const { asOf, counts, items, query, last } = readSnapshot(storage, () => listPage(searchParams, identity));
-      return reply(200, { asOf, counts, items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
+      const list = () => listPage(searchParams, identity);
+      const crossView = searchParams.has('planBucket') && searchParams.get('scope') !== 'mine';
+      const { asOf, counts, planCounts, items, query, last } = crossView ? storage.transaction(list) : readSnapshot(storage, list);
+      return reply(200, { asOf, counts, planCounts, items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
     });
     if (suffix === '/by-external') {
       const { corpId, externalId } = parameters(searchParams, ['corpId', 'externalId']);

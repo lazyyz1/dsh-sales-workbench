@@ -26,7 +26,7 @@ export function planStore(storage, tenant, lead, actorId, body) {
 }
 
 // 先用调用方已授权的客户列表约束 SQL。一次读一个集合，不逐客读取材料、档案或调用模型。
-export function planInputs(db, tenant, leads) {
+export function planInputs(db, tenant, leads, interactionSince = null) {
   const inputs = new Map(leads.map(lead => [lead.id, { lead, saved: [], messages: [], recordings: [] }]));
   if (!inputs.size) return inputs;
   const keys = JSON.stringify(leads.map(lead => keyFor(tenant, lead)));
@@ -37,6 +37,8 @@ export function planInputs(db, tenant, leads) {
   for (const data of inputs.values()) {
     data.sources = new Set(data.saved.map(item => item.sourceId).filter(Boolean));
     data.older = new Set();
+    // 单客近七日互动独立于建议窗口；即使当日超过六十条也要能查看前几天的材料。
+    if (interactionSince !== null) data.week = { messages: [], recordings: [] };
   }
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(t => t.name));
   const ids = JSON.stringify([...inputs.keys()]);
@@ -44,7 +46,7 @@ export function planInputs(db, tenant, leads) {
     const timed = db.prepare("SELECT 1 FROM pragma_table_info('evidence_messages') WHERE name='time_estimated'").get();
     // 通过企微企业、客户联合索引确定范围，旧证据只保留引用、联系限制、改约和取消。
     const rows = db.prepare(`SELECT m.id,m.customer_id AS customerId,m.source,m.occurred_at AS occurredAt,
-      m.observed_at AS observedAt,m.version,m.direction,m.content,
+      m.observed_at AS observedAt,m.version,m.direction,m.content,m.msg_type AS msgType,
       ${timed ? 'm.time_estimated' : 'NULL'} AS timeEstimated,
       row_number() OVER (PARTITION BY m.customer_id ORDER BY m.occurred_at DESC, m.id DESC) AS n
       FROM json_each(?) AS auth CROSS JOIN evidence_messages m
@@ -52,6 +54,7 @@ export function planInputs(db, tenant, leads) {
         AND m.revoked_at IS NULL AND m.source IN ('screenshot_vlm','wecom_archive')`).iterate(keys, tenant);
     for (const row of rows) {
       const data = inputs.get(row.customerId);
+      if (data.week && Date.parse(row.occurredAt) >= interactionSince) data.week.messages.push(row);
       if (row.n > 60) {
         if (!data.sources.has(row.id) && !(row.direction === 'incoming' && mayChangePlan(row.content))) continue;
         data.older.add(row.id);
@@ -73,13 +76,16 @@ export function planInputs(db, tenant, leads) {
       WHERE p.tenant=?`).iterate(tenant, ids, tenant);
     for (const row of rows) {
       const data = inputs.get(row.customerId);
-      const recording = JSON.parse(row.body);
+      const recording = { ...JSON.parse(row.body), editor: row.editor };
+      if (data.week && Date.parse(recording.occurredAt) + (recording.duration ?? 86400) * 1000 >= interactionSince) {
+        data.week.recordings.push(recording);
+      }
       if (row.n > 3) {
         const prefix = 'recording:' + recording.id + ':';
         if (![...data.sources].some(id => id.startsWith(prefix)) && !mayChangePlan(row.body)) continue;
         data.older.add(prefix);
       }
-      data.recordings.push({ ...recording, editor: row.editor });
+      data.recordings.push(recording);
     }
   }
   return inputs;

@@ -1,12 +1,14 @@
 // A 侧独立工作台投影。只读取已授权的客户和证据，写入仅限独立计划与操作回执。
-import { dateInTimezone, shiftBusinessDate } from '../../business-clock.mjs';
+import { dateInTimezone, shiftBusinessDate, validClockTime } from '../../business-clock.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { canReadOwner } from '../../platform/authorization.mjs';
+import { validWeComId } from '../../wecom-leads.mjs';
 import { authorizeWrite, boundedText, invalid, jsonBody, missing, parameters, readOnly, readOnlyFlags, readSnapshot, wrongMethod } from './shared.mjs';
 import { recordView } from './view-audit.mjs';
 import { activeBuckets, addConflicts, applyAction, buckets, comparePlans, kinds, projectPlans, validateCommand } from './followup-plan-logic.mjs';
 import { fingerprint, planInputs, planStore } from './followup-plan-store.mjs';
+import { accountKey, mayReadPlans, queueItems, summaries, todayBoard } from './followup-plan-board.mjs';
+import { customerProfile, interactionDays, interactionStart } from './followup-plan-profile.mjs';
 
 const canWrite = (identity, access) => access.canEdit && !access.readOnly &&
   identity.session.sessionKind !== 'boss_feishu' && !identity.actor.roles?.includes('boss');
@@ -15,12 +17,15 @@ const normal = text => text.replace(/\s+/gu, '').toLowerCase();
 const queueBuckets = ['active', 'conflict', ...buckets.filter(key => key !== 'cancel')];
 
 function queryParams(params) {
-  const { bucket = 'active', q = '', kind = '', limit = '20', cursor, visible } =
-    parameters(params, ['bucket', 'q', 'kind', 'limit', 'cursor', 'visible']);
+  const { bucket = 'active', q = '', kind = '', limit = '20', cursor, visible, wecomAccount, time } =
+    parameters(params, ['bucket', 'q', 'kind', 'limit', 'cursor', 'visible', 'wecomAccount', 'time']);
+  if (time !== undefined && (bucket !== 'active' || !validClockTime(time))) throw invalid();
+  if (wecomAccount !== undefined && (wecomAccount.split(':').length !== 2 ||
+      !wecomAccount.split(':').every(validWeComId))) throw invalid();
   const ids = visible?.split(',');
   if (ids && (ids.length > 50 || !ids.every(id => /^[A-Za-z0-9_.-]{1,128}$/.test(id)))) throw invalid();
   if (!queueBuckets.includes(bucket) || kind && !kinds.includes(kind) || !/^[1-9]\d?$/.test(limit) || +limit > 50) throw invalid();
-  return { bucket, q: normal(boundedText(q, 40, true)), kind, limit: +limit, cursor, visible: ids && new Set(ids) };
+  return { bucket, q: normal(boundedText(q, 40, true)), kind, limit: +limit, cursor, visible: ids && new Set(ids), wecomAccount, time };
 }
 
 // 到期提醒取自本人所有仍可执行的计划，不受当前页、搜索或标签影响。
@@ -47,7 +52,7 @@ function reminders(items, at) {
   return { due: { count, first }, nextChangeAt: stamp(next) };
 }
 
-function ownItems(storage, identity, at, skipId) {
+function ownItems(storage, identity, at, skipId, visit) {
   const { realActorId, tenantId } = identity.actor;
   const scope = identity.customerAccess.snapshot(identity);
   const leads = [];
@@ -63,8 +68,9 @@ function ownItems(storage, identity, at, skipId) {
   const today = dateInTimezone(at);
   const inputs = storage.read(db => planInputs(db, tenantId, leads));
   for (const input of inputs.values()) {
-    for (const item of projectPlans(input, at, today).items) {
-      if (item.state === 'cancel' || item.state === 'done' && dateInTimezone(item.completedAt) !== today) continue;
+    const current = queueItems(input, at, today);
+    visit?.(input.lead, current);
+    for (const item of current.items) {
       if (viewers.has(item.customerId)) item.readOnly = true;
       items.push(item);
     }
@@ -72,34 +78,30 @@ function ownItems(storage, identity, at, skipId) {
   return items;
 }
 
-// 客户列表只需要已显示行的摘要。不给出原文、录音、其他人客户或历史完成数据。
-function summaries(items, visible) {
-  const summaryByCustomer = Object.create(null);
-  for (const item of items) {
-    if (!visible.has(item.customerId) || item.state === 'done') continue;
-    const summary = summaryByCustomer[item.customerId] ??= { count: 0, first: null };
-    summary.count++;
-    if (summary.first && comparePlans(summary.first, item) <= 0) continue;
-    const { id, title, kind, state, bucket, day, start, end, conflictCount, readOnly } = item;
-    summary.first = { id, title, kind, state, bucket, day, start, end, conflictCount, readOnly };
-  }
-  return summaryByCustomer;
-}
-
 function queue(storage, identity, params, cursors, at) {
   const { actor, session } = identity;
-  const { bucket, q, kind, limit, cursor, visible } = queryParams(params);
-  const query = fingerprint(['followup-v1', actor.realActorId, actor.tenantId, session.sessionKind, session.corpId, bucket, q, kind, limit]);
+  const { bucket, q, kind, limit, cursor, visible, wecomAccount, time } = queryParams(params);
+  const query = fingerprint(['followup-v1', actor.realActorId, actor.tenantId, session.sessionKind, session.corpId, bucket, q, kind, limit, wecomAccount, time]);
   const saved = cursor === undefined ? null : cursors.decode(cursor, query, undefined, at);
+  const day = dateInTimezone(at);
+  const scoped = [], forBoard = [], visibleAuthorized = new Set();
   const all = readSnapshot(storage, () => {
     actor.assertCurrent();
-    return ownItems(storage, identity, at);
+    return ownItems(storage, identity, at, undefined, (lead, current) => {
+      if (wecomAccount && accountKey(lead) !== wecomAccount) return;
+      if (visible?.has(lead.id)) visibleAuthorized.add(lead.id);
+      for (const item of current.items) {
+        scoped.push(item);
+        if (current.restriction !== 'stop' && current.restriction !== 'closed') forBoard.push(item);
+      }
+    });
   });
   addConflicts(all);
   const counts = Object.fromEntries([...queueBuckets, 'people'].map(key => [key, 0]));
   const people = new Set();
   const matches = [];
-  for (const item of all) {
+  for (const item of scoped) {
+    if (time && (item.start !== time || item.day !== day || item.state !== 'open')) continue;
     if (kind && item.kind !== kind || q && ![item.customerName, item.title].some(text => normal(text).includes(q))) continue;
     counts[item.bucket]++;
     const active = activeBuckets.includes(item.bucket);
@@ -123,15 +125,15 @@ function queue(storage, identity, params, cursors, at) {
   const nextCursor = offset + limit >= matches.length ? null :
     cursors.encode(saved?.asOf ?? stamp(at), query, { revision, offset: offset + limit });
   return reply(200, { items, nextCursor, counts, serverNow: stamp(at), ...reminders(all, at),
-    ...(visible && { summaryByCustomer: summaries(all, visible) }) });
+    today: todayBoard(forBoard, day), ...(visible && { summaryByCustomer: summaries(scoped, visibleAuthorized, day) }) });
 }
 
-function detail(storage, identity, id, body, at) {
+function detail(storage, identity, id, body, at, dossiers) {
   const { actor } = identity;
   actor.assertCurrent();
   const lead = storage.getCustomer(id)?.body;
   const access = identity.customerAccess.snapshot(identity).access(lead);
-  if (!access || !lead?.crmV2 || actor.dataScope === 'TEAM' && !access.canEdit && !canReadOwner(actor, lead.owner?.id)) throw missing();
+  if (!mayReadPlans(actor, lead, access)) throw missing();
   const canEdit = canWrite(identity, access);
   const self = actor.realActorId === lead.owner?.id;
   if (body) {
@@ -140,7 +142,7 @@ function detail(storage, identity, id, body, at) {
     validateCommand(body);
   }
   if (!self) recordView(storage, identity, id, { audited: true }, 'detail', 'followups', at);
-  const input = storage.read(db => planInputs(db, actor.tenantId, [lead]).get(id));
+  const input = storage.read(db => planInputs(db, actor.tenantId, [lead], interactionStart(at)).get(id));
   let projection = projectPlans(input, at);
   let result;
   if (body) {
@@ -162,11 +164,12 @@ function detail(storage, identity, id, body, at) {
     addConflicts([...items, ...others]);
   }
   items.sort(comparePlans);
-  return reply(200, { items, restriction, restrictionSource, canEdit, serverNow: stamp(at),
-    nextChangeAt: reminders(items, at).nextChangeAt, ...result });
+  return reply(200, { items, restriction, restrictionSource, canEdit, wecomAccountName: access.wecomAccountName, serverNow: stamp(at),
+    nextChangeAt: reminders(items, at).nextChangeAt, ...result,
+    interactionDays: interactionDays(input, at), ...customerProfile(lead, dossiers) });
 }
 
-export function createFollowupPlans({ storage, now, cursors }) {
+export function createFollowupPlans({ storage, now, cursors, dossiers }) {
   return async (request, identity, params, id) => {
     if (!id) {
       if (request.method !== 'GET') throw wrongMethod();
@@ -176,6 +179,6 @@ export function createFollowupPlans({ storage, now, cursors }) {
     if (!['GET', 'POST'].includes(request.method)) throw wrongMethod();
     const body = request.method === 'POST' ? await jsonBody(request) : null;
     // 写入及跨人查看留痕都必须与当前归属、角色、代管有效期绑定在同一事务。
-    return storage.transaction(() => detail(storage, identity, id, body, now()));
+    return storage.transaction(() => detail(storage, identity, id, body, now(), dossiers));
   };
 }

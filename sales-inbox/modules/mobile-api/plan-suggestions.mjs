@@ -13,13 +13,13 @@ const normalize = value => value.normalize('NFKC').replace(/\s+/gu, '');
 const customer = /^(?:客户|customer)$/i;
 const sales = /^(?:销售|sales|agent)$/i;
 
-function evidenceRows(customerId, messages, recordings) {
+export function evidenceRows(customerId, messages, recordings) {
   const rows = [];
   for (const m of messages) {
     if (!m?.id || m.revokedAt != null || (m.customerId && m.customerId !== customerId) ||
         !['screenshot_vlm', 'wecom_archive'].includes(m.source) || typeof m.content !== 'string') continue;
     rows.push({ sourceId: m.id, sourceType: m.source, sourceVersion: m.version ?? 1,
-      sourceAt: iso(m.occurredAt), direction: m.direction, text: m.content,
+      sourceAt: iso(m.occurredAt), direction: m.direction, text: m.content, msgType: m.msgType,
       timed: m.timeEstimated === 0 || m.timeEstimated === false || (m.source === 'wecom_archive' && m.timeEstimated == null),
       observedAt: iso(m.observedAt) });
   }
@@ -34,7 +34,7 @@ function evidenceRows(customerId, messages, recordings) {
       const at = iso(r.occurredAt);
       const offset = Number.isFinite(line.startSec) && line.startSec >= 0 && line.startSec <= (r.duration ?? 86400)
         ? line.startSec * 1000 : 0;
-      rows.push({ sourceId: 'recording:' + r.id + ':' + index, sourceType: 'phone_asr', sourceVersion: r.transcriptVersion,
+      rows.push({ sourceId: 'recording:' + r.id + ':' + index, sourceType: 'phone_asr', sourceVersion: r.transcriptVersion, recordingId: r.id,
         sourceAt: at && new Date(Date.parse(at) + offset).toISOString(), observedAt: iso(r.uploadedAt),
         direction: customer.test(role) ? 'incoming' : sales.test(role) ? 'outgoing' : 'unknown', text: line.text,
         // A successful upload may merely have defaulted occurredAt to the upload clock.
