@@ -147,6 +147,15 @@
       const [selectedCustomerId, setSelectedCustomerId] = useState(linkedId);
       const [momentsOpen, setMomentsOpen] = useState(false);
       const quickShotPicker = useRef(null);
+      // Persist in the current panel only. Switching accounts or sales views
+      // must discard all drafts, including in-memory attachments.
+      const panelDrafts = useRef(null);
+      const draftOwner = teamMode && data?.person && salesAccess && !data.boardOnly
+        ? JSON.stringify([data.person.id,data.person.tenantId,data.role,data.viewMode]) : null;
+      if (!draftOwner) panelDrafts.current = null;
+      else if (draftOwner !== panelDrafts.current?.owner) panelDrafts.current = {
+        owner:draftOwner, notes:new Map(), shots:new Map(), media:new Map(),
+      };
       const [cmdkOpen, setCmdkOpen] = useState(false);
       const [cmdkQuery, setCmdkQuery] = useState('');
       const [cmdkIdx, setCmdkIdx] = useState(0);
@@ -401,6 +410,7 @@
         }
         if (useV2Workbench) {
           return h(CrmTodoBoard, {
+            key: draftOwner, drafts:panelDrafts.current,
             revision: crmRevision,
             wecomAccount,
             externalSelectedId: selectedCustomerId,

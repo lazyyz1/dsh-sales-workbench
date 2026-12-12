@@ -314,7 +314,7 @@
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, seedTrigger = null, batches = [], setBatches, onAttach }) {
+    function CoachPanel({ lead, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -385,6 +385,7 @@
       useEffect(() => {
         if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
         lastSeedId.current = seedTrigger.id;
+        onSeedUsed?.();
         const nextQ = seedTrigger.question || '';
         setQuestion(nextQ);
         void askCoach(seedTrigger.preset || '', nextQ);
@@ -402,10 +403,10 @@
           noValidate: true,
         },
         h('div', { className: 'sales-toolbar' },
-          h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师 v2'),
-          h('span', { className: 'sales-label' }, '自动结合 6 维画像与最近通话，供参考、不会自动回复客户 · 草稿限 180 字')),
+          h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师'),
+          h('span', { className: 'sales-label' }, '结合画像和最近通话，不会自动回复客户')),
         h('div', { style: { display: 'grid', gap: '5px' } },
-          h('span', { className: 'sales-label' }, '快捷场景（点一下选中，可直接问军师）'),
+          h('span', { className: 'sales-label' }, '快捷场景'),
           h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '军师快捷问题' },
             ...coachPresets.map(([key, label, hint]) => h('button', {
               key, type: 'button', className: 'sales-quick-chip',
@@ -414,8 +415,8 @@
               title: hint,
               onClick: () => setPreset(cur => cur === key ? '' : key),
             }, label)))),
-        h('label', null, '补充问题（选填，优先于快捷场景）', h('input', {
-          type: 'text', value: question, maxLength: 600, disabled: running,
+        h('label', null, '补充问题（选填）', h('textarea', {
+          rows: 3, value: question, maxLength: 600, disabled: running,
           placeholder: '比如：客户担心老师不会用 AI 怎么回应？',
           onChange: event => setQuestion(event.target.value),
         }),
@@ -449,7 +450,11 @@
           answer.status === 'streaming' && !answer.section && caption('军师正在阅读画像、录音与最近聊天…', { role: 'status' }),
           ...['diagnosis', 'approach'].filter(name => answer.text[name] || answer.section === name).map(name =>
             h('article', { key: name, className: 'sales-soft-card' }, h('strong', { style: { fontSize: '12.5px' } }, coachSectionNames[name]),
-              h('p', { className: 'sales-v2-text' }, answer.text[name]))),
+              h('p', { className: 'sales-v2-text' }, answer.text[name]),
+              name === 'approach' && onNextStep && answer.status === 'done' && answer.text[name]?.trim() &&
+                !coachDraftNeedsPriceCheck({text:answer.text[name]}) && quietButton('转为内部计划', {
+                  onClick: () => onNextStep(answer.text[name]),
+                }))),
           ...answer.drafts.map((draft, index) => h(DraftCard, {
             key: draft.id + ':' + index,
             title: '回复草稿 ' + (index + 1),

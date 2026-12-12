@@ -6,7 +6,7 @@ import { buildClient } from '../scripts/build-client.mjs';
 function workbench() {
   let factory;
   const names = ['visiblePlanSlots', 'VisualTimeline', 'VisualProfile', 'VisualStages', 'VisualMatrix', 'VisualTasks',
-    'checkedDailyPreview', 'visualTaskPair', 'crmTaskTime', 'crmListQuery', 'planEndpoint', 'PlanEntry'];
+    'planDuplicate','planReminderPreview','planQuickDays','planInitial','checkedDailyPreview', 'visualTaskPair', 'crmTaskTime', 'crmListQuery', 'planEndpoint', 'PlanEntry'];
   const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + names.join(', ') + ' };');
   runInNewContext(code, { URL, URLSearchParams, Intl, window: { location: new URL('http://localhost/'),
@@ -116,4 +116,30 @@ test('PC · 六格画像逐格显示缺项，七天双向互动只标已核实�
   assert.equal(matrix.length, 14);
   assert.equal(matrix.filter(n => n.props.className.includes('gapEvent')).length, 13);
   assert.ok(matrix.some(b => b.props.title === day + ' 客户 · 通话 2 条'));
+});
+test('PC · 有在办任务时仍能一键进入新建，只读或受限客户不出现入口',()=>{
+  let action;
+  function render(canCreate) {
+    return ui.VisualTasks({plan:{canCreate,canEdit:canCreate,locked:false,data:{items:[call],serverNow},
+      items:[call],edit:next=>{action=next.action;}}});
+  }
+  const key='新建跟进计划';
+  const create=buttons(render(true)).find(button=>button.props?.['aria-label']===key);
+  assert.ok(create);
+  create.props.onClick();
+  assert.equal(action,'create');
+  assert.ok(!buttons(render(false)).some(button=>button.props?.['aria-label']===key));
+});
+
+test('PC · 预估站内提醒跨日、过期与关闭，以及重复项改时后可另建',()=>{
+  const form={day:'2026-12-13',start:'00:05',lead:'15',kind:'call'};
+  assert.match(ui.planReminderPreview(form,serverNow),/2026-12-12 23:50/);
+  assert.match(ui.planReminderPreview({...form,lead:'-1'},serverNow),/未开启/);
+  assert.match(ui.planReminderPreview({...form,day},serverNow),/逾期/);
+  assert.match(ui.planReminderPreview({...form,start:''},serverNow),/未定时/);
+  const choice={...form,existingId:'record'};
+  assert.equal(ui.planDuplicate(choice,form,day),true);
+  assert.equal(ui.planDuplicate(choice,{...form,start:'00:30'},day),false);
+  assert.equal(ui.planInitial(null,false,day,'text').kind,'message');
+  assert.deepEqual(Array.from(ui.planQuickDays(day), c=>c[0]),[day,'2026-12-13','2026-12-14']);
 });

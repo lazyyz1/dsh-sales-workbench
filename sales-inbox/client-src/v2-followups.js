@@ -139,10 +139,10 @@
             } }))));
     }
 
-    function planInitial(item, retry, today) {
+    function planInitial(item, retry, today, restriction) {
       return {
         title: retry ? '核对后续安排 · ' + item.title.slice(0, 95) : item?.title || '',
-        kind: retry ? 'check' : item?.kind || 'call',
+        kind: retry ? 'check' : item?.kind || (restriction === 'text' ? 'message' : 'call'),
         day: retry ? crmAddBusinessDays(today, 1) : item?.day || today,
         start: retry ? '' : item?.start || '',
         end: retry ? '' : item?.end || '',
@@ -162,51 +162,213 @@
         leadMinutes: start && Number(lead) >= 0 ? Number(lead) : null, ...(reason && { reason }) };
     }
 
-    function PlanEditor({ draft, onClose, onSave, busy, stale, today, restriction, error }) {
+    function planReminderPreview(form, serverNow) {
+      if (!form.day || !form.start) return '未定时 · 只列入计划，不弹出提醒';
+      const instant = value => Date.parse(form.day + 'T' + value + ':00+08:00');
+      const at = instant(form.start), now = Date.parse(serverNow);
+      if (!Number.isFinite(at)) return '';
+      if (instant(form.end || form.start) + 60000 <= now) return '时间已过，保存后会进入逾期，建议重新选时间。';
+      if (Number(form.lead) < 0) return '仅列入计划，未开启提醒';
+      const due = at - Number(form.lead) * 60000;
+      return due <= now ? '提醒时间已到，保存后会在工作台提示。' : '预计提醒 · ' + crmStamp(due) + '（北京时间）';
+    }
+
+    function planQuickDays(today) {
+      const days = [[today, '今天'], [crmShift(today, 1), '明天'], [crmAddBusinessDays(today, 1), '下个工作日']];
+      return days.filter(([day], i) => days.findIndex(([value]) => day === value) === i);
+    }
+
+    function planDuplicate(choice, form, today) {
+      return Boolean(choice?.existingId && choice.kind === form.kind && (choice.day || today) === form.day &&
+        (choice.start || '') === form.start);
+    }
+
+    function PlanAvailability({ id, values, item, disabled, onPick }) {
+      const { day,start,end } = values;
+      const [result,setResult] = useState(null);
+      const query = new URLSearchParams({ day,start, ...(end && {end}), ...(item && {exclude:item.id}) });
+      const route = '/customers/' + encodeURIComponent(id) + '/followups/availability?' + query;
+      useEffect(() => {
+        if (!start || !day || end && end <= start || disabled) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+          void v2Request(route, { signal:controller.signal }).then(value => {
+            if (!controller.signal.aborted) setResult({route,value});
+          }, () => { if (!controller.signal.aborted) setResult({route,error:true}); });
+        },300);
+        return () => { clearTimeout(timer); controller.abort(); };
+      },[route,disabled]);
+      if (result?.route !== route || disabled) return null;
+      if (result.error) return h('small',null,'暂时无法检查时间冲突。');
+      if (!result.value?.count) return null;
+      return h('div', { className:'v-plan-overlap', role:'status' },
+        h('span',null,'同时段已有 ' + result.value.count + ' 件安排。已约时间请先与客户核对。'),
+        result.value.alternatives?.length > 0 && h('div', { className:'row wrap' }, '可改到',
+          ...result.value.alternatives.map(option => visButton(option.start + (option.end ? '–' + option.end : ''),
+            () => onPick(option), 'v-choice', null, {key:option.start}))));
+    }
+
+    function PlanEditor({ id, customerName, data, draft, onClose, onSave, onEdit, busy, stale, today, restriction, error }) {
       const { item, action } = draft;
-      const title = { create: '手动建计划', edit: '调整计划', retry: '安排下一次', accept: '核对并采纳' }[action];
-      const [values, setValues] = useState(() => planInitial(item, action === 'retry', today));
+      const title = { create: '新建跟进计划', edit: '编辑跟进计划', retry: '安排下一次', accept: '核对并采纳' }[action];
+      const create = action === 'create';
+      const enabled = create && data.recognition?.available;
+      const blank = () => {
+        const initial = planInitial(item, action === 'retry', today, restriction);
+        if (create && data.profileEdit?.selected?.channel === '微信文字优先') initial.kind = 'message';
+        return initial;
+      };
+      const [values, setValues] = useState(() => draft.choices?.[0]?.form || blank());
       const [problem, setProblem] = useState('');
+      const [sentence, setSentence] = useState(draft.sentence || '');
+      const [choices, setChoices] = useState(draft.choices || []);
+      const [selected, setSelected] = useState(draft.choices?.length ? 0 : -1);
+      const [status, setStatus] = useState(draft.suggestion ? '这是一项建议，核对后再保存。' : draft.choices?.length ? '上一项已保存，请继续核对。' : '');
+      const [pending, setPending] = useState(false);
+      const touched = useRef(false);
+      const current = useRef(null);
+      const active = choices[selected];
+      const duplicate = planDuplicate(active, values, today);
+      const linked = active?.existingId && data.items.find(it => it.id === active.existingId);
+      const unavailable = stale || busy || pending;
+      function fill(rows, index) {
+        setChoices(rows); setSelected(index); setProblem('');
+        if (index >= 0) { setValues(rows[index].form); touched.current = false; }
+      }
+      function select(index) {
+        if (index === selected) return;
+        const rows = choices.map((row,i) => i === selected ? { ...row, form: values } : row);
+        fill(rows,index);
+      }
+      async function recognize(text) {
+        if (current.current || stale || busy) return;
+        const token = current.current = new AbortController();
+        setPending(true); setStatus('正在识别…'); setProblem('');
+        try {
+          const result = await v2Request('/customers/' + encodeURIComponent(id) + '/followups/recognize', {
+            method: 'POST', json: text.trim() ? { mode: 'sentence', text: text.trim() } : { mode: 'recent' },
+            signal: token.signal, timeoutMs: 22000,
+          });
+          if (token.signal.aborted) return;
+          const rows = result.items.map(it => ({ ...it, form: planInitial(it, false, today, restriction) }));
+          if (rows.length) fill(rows, touched.current ? -1 : 0);
+          else { fill([], -1); if (!touched.current) setValues(blank()); }
+          setStatus(result.message + (rows.length && touched.current ? '。选择一项替换下方内容。' : ''));
+        } catch (e) {
+          if (!token.signal.aborted) {
+            fill([], -1);
+            if (!touched.current) setValues(blank());
+            setStatus((e.message || '暂时无法识别') + ' 仍可手动填写。');
+          }
+        } finally {
+          if (!token.signal.aborted) { current.current = null; setPending(false); }
+        }
+      }
+      useEffect(() => {
+        // Only an explicit “提取计划” click supplies a sentence. Typing or
+        // opening the ordinary form never calls a model.
+        const timer = enabled && draft.sentence && setTimeout(() => void recognize(draft.sentence), 0);
+        return () => { clearTimeout(timer); current.current?.abort(); current.current = null; };
+      }, []);
+      function update(key, value) {
+        touched.current = true; setProblem('');
+        setValues(old => ({ ...old, [key]: value, ...(key === 'start' && !value && { end: '' }) }));
+      }
       function field(key, name, type, props = {}) {
-        const common = { disabled: busy, value: values[key], onChange: e => setValues({ ...values, [key]: e.target.value }), ...props };
+        const common = { disabled: unavailable, value: values[key], onChange: e => update(key, e.target.value), ...props };
         return h('label', null, name,
           typeof type === 'string' ? h('input', { type, ...common })
             : h('select', common, ...Object.entries(type).map(([k, v]) => h('option', { key: k, value: k }, v))));
       }
       function submit(e) {
         e.preventDefault();
-        if (busy || stale) return;
+        if (unavailable || duplicate) return;
         try {
           if (restriction === 'text' && values.kind === 'call') throw new Error('客户只允许文字沟通，请改用其他动作。');
           const fields = planFields(values, today, item, action === 'retry');
+          if (active?.anchor) fields.anchor = active.anchor;
           setProblem('');
-          onSave(action, item, fields);
+          onSave(action, item, fields, remaining);
         } catch (e) { setProblem(e.message); }
       }
-      const reminderOptions = { '-1': '仅列入计划', 0: '到点提示', 10: '提前 10 分钟', 20: '提前 20 分钟',
-        30: '提前 30 分钟', 60: '提前 1 小时' };
+      const remaining = selected >= 0 ? choices.filter((row,i) => i !== selected && !row.existingId) : [];
+      const reminderOptions = { '-1': '仅列入计划', 0: '到点提示', 5: '提前 5 分钟', 10: '提前 10 分钟',
+        15: '提前 15 分钟', 20: '提前 20 分钟', 30: '提前 30 分钟', 60: '提前 1 小时' };
       if (values.lead && !Object.hasOwn(reminderOptions, values.lead))
         reminderOptions[values.lead] = '提前 ' + values.lead + ' 分钟';
+      const kinds = { ...planTypes };
+      if (restriction === 'text') delete kinds.call;
+      const tool = enabled && h('div', { className: 'v-plan-smart' },
+        h('div', { className: 'line' }, h('b', null, '一句话填计划'),
+          h('small', null, data.recognition.model ? '智能识别 · 保存前可修改' : '自动提取时间与动作')),
+        h('div', { className: 'row' },
+          h('textarea', { rows: 2, 'aria-label': '一句话填计划', value: sentence, disabled: unavailable, maxLength: 2000,
+            placeholder: '例：明天下午三点半回电确认排课，提前20分钟提醒',
+            onChange: e => {
+              setSentence(e.target.value);
+              if (choices.length) {
+                fill([], -1);
+                setStatus('已改输入，可重新识别。');
+                if (!touched.current) setValues(blank());
+              }
+            } }),
+          visButton(pending ? '识别中' : sentence.trim() ? '识别填写' : '从沟通提取',
+            () => void recognize(sentence), 'txt', 'sparkles', { disabled: unavailable })),
+        status && h('small', { role: 'status' }, status),
+        choices.length > 0 && h('div', { className: 'v-draft-choices' }, ...choices.map((it,i) => {
+          const label = (it.existingId ? '已有 · ' : '') + it.title + ' · ' + planTime(it, data.serverNow);
+          return visButton(h('span', { className: 'cut' }, label), () => select(i), 'v-choice', selected === i ? 'check' : null,
+            { key: i, title: label, disabled: unavailable, 'aria-pressed': selected === i });
+        })),
+        active?.reason && active.reason !== '从销售速记提取，请核对' && h('small', null, active.reason),
+        active?.quote && !sentence.trim() && h('blockquote', null, active.quote),
+        active?.existingId && !duplicate && h('small',null,'时间或动作已改，将另建一项，原计划保留。'),
+        duplicate && (linked && ['open','review','retry'].includes(linked.state) && !linked.readOnly && !planDisabled(linked, restriction)
+          ? visButton(linked.state === 'review' ? '核对待确认建议' : '编辑已有计划 · 不重复新建',
+            () => onEdit({ action: linked.state === 'review' ? 'accept' : linked.state === 'retry' ? 'retry' : 'edit', item: linked }), 'txt')
+          : h('small', null, '已有相关计划，请从计划详情查看。')));
       return h(Modal, { title, onClose: busy ? undefined : onClose, variant: 'plan-edit' },
         h('form', { className: 'sales-plan-form', onSubmit: submit },
-          h('div', { className: 'sales-toolbar' }, h('strong', null, title), h(CloseButton, { onClose: busy ? undefined : onClose })),
-          item?.quote && h('blockquote', null, item.quote),
-          item && caption('原安排 · ' + planTime(item) + '　' + item.title),
-          field('title', '具体事项', 'text', { required: true, maxLength: 120, placeholder: '例如回电确认试听日期' }),
-          h('div', { className: 'sales-plan-fields' }, field('kind', '跟进动作', planTypes),
-            field('day', '计划日期（北京时间）', 'date', { min: today, required: true }),
-            field('start', '开始时间（可不填）', 'time'),
-            field('end', '最晚时间（可不填）', 'time')),
-          field('lead', '站内提醒', reminderOptions, { disabled: busy || !values.start }),
-          caption('只选日期进入未定时。提前量不改变原约定，关闭页面后请勿依赖站内提醒。'),
+          h('div', { className: 'line' }, h('strong', null, title),
+            h('small', { className: 'cut' }, customerName), h(CloseButton, { onClose: busy ? undefined : onClose })),
+          tool,
+          (restriction === 'text' || data.profile?.preference) &&
+            h('small',null,restriction === 'text' ? '只接受文字沟通，已禁用电话' : '联系偏好 · ' + data.profile.preference),
+          item?.quote && h('blockquote', null, item.quote, item.timeQuote && h('div', null,'相邻消息 · ' + item.timeQuote)),
+          action === 'accept' && item?.proposed && !(restriction === 'text' && item.proposed.kind === 'call') &&
+            h('div', { className:'v-plan-smart' },
+              h('b',null,'可能的安排 · ' + item.proposed.title + ' · ' + planTime(item.proposed,data.serverNow)),
+              h('small',null,'按 ' + item.proposed.sourceDay + ' 解读。请核对说话人和实际发生日期，上传时间可能与沟通时间不同。'),
+              visButton('我已核实，填入表单',() => {
+                touched.current = true;
+                setValues({ ...planInitial(item.proposed,false,today,restriction),
+                  reason:'销售已核实说话人和' + item.proposed.sourceDay + '的沟通时间' });
+                setProblem('');
+              },'txt','calendar-event',{disabled:unavailable})),
+          item && caption('原安排 · ' + planTime(item, data.serverNow) + '　' + item.title),
+          field('title', '具体事项', 'text', { required: true, maxLength: 120, placeholder: '可直接填写，例如回电确认试听日期' }),
+          h('div', { className: 'sales-plan-fields' }, field('kind', '跟进动作', kinds),
+            field('day', '计划日期（北京时间）', 'date', { min: today, required: true })),
+          h('div', { className: 'row v-day-choices' }, ...planQuickDays(today).map(([day, name]) =>
+            visButton(name, () => update('day', day), 'v-choice', null, { key: day, disabled: unavailable, 'aria-pressed': values.day === day }))),
+          h('div', { className: 'sales-plan-fields' }, field('start', '开始时间（可不填）', 'time'),
+            field('end', '最晚时间（可不填）', 'time', { disabled: unavailable || !values.start })),
+          data.availability && h(PlanAvailability, { id, values, item, disabled: unavailable, onPick: choice => {
+            touched.current = true;
+            setValues(old => ({ ...old, start:choice.start, end:choice.end || '' }));
+          } }),
+          field('lead', '站内提醒', reminderOptions, { disabled: unavailable || !values.start }),
+          h('small', { className: 'v-due-tip' }, visIcon('clock'), planReminderPreview(values, data.serverNow)),
           item && field('reason', '调整依据', 'text', { maxLength: 240, placeholder: '例如客户刚改约到明天，原话会保留' }),
           (stale || problem || error) && caption(stale ? '任务或权限已变化，已保留输入。请核对最新内容后重新打开。' : problem || error,
             { role: 'alert', className: 'sales-plan-warn' }),
-          h('div', { className: 'sales-actions' },
-            quietButton('取消', { disabled: busy, onClick: onClose }),
-            button(busy ? '保存中…' : title === '核对并采纳' ? '调整并采纳' : '保存计划', {
-              type: 'submit', className: 'sales-button sales-primary', disabled: busy || stale,
-            }))));
+          h('div', { className: 'line wrap v-plan-footer' },
+            h('small', null, '仅在工作台打开时提醒'),
+            h('div', { className: 'sales-actions' },
+              quietButton('取消', { disabled: busy, onClick: onClose }),
+              button(busy ? '保存中…' : action === 'accept' ? '调整并采纳' : remaining.length ? '保存并继续' : '保存计划', {
+                type: 'submit', className: 'sales-button sales-primary', disabled: unavailable || duplicate,
+              })))));
     }
 
     function planAcceptGroup(proposals, serverNow) {
@@ -214,7 +376,7 @@
       // expired or conflicting proposals always require an individual decision.
       return proposals.length >= 2 && proposals.length <= 3 &&
         new Set(proposals.map(item => item.kind)).size === proposals.length &&
-        proposals.every(item => item.origin === 'evidence' && item.quote && !item.change && !item.readOnly &&
+        proposals.every(item => item.origin === 'evidence' && item.quote && !item.change && !item.timeLink && !item.readOnly &&
           !item.holdCode && item.kind !== 'check' && !(item.conflictCount > 1) && !item.overlapCount &&
           (!item.day || item.day >= crmToday(serverNow)));
     }
@@ -237,7 +399,7 @@
       const review = state === 'review';
       const time = planTime(item, data.serverNow);
       const passed = item.day && item.day < crmToday(data.serverNow);
-      const origin = legacy ? '旧版日期计划' : item.origin === 'evidence' ? '沟通材料' : item.origin === 'rule' ? '规则建议' : '销售安排';
+      const origin = legacy ? '旧版日期计划' : item.origin === 'evidence' ? '沟通材料' : item.origin === 'note' ? '销售速记' : item.origin === 'assisted' ? 'AI 辅助 · 销售已确认' : item.origin === 'rule' ? '规则建议' : '销售安排';
       const due = item.remindAt && state === 'open' && !blocked && !legacy;
       return h('article', { className: 'sales-plan-item', ref: root, 'data-focused': !!focused, 'data-plan-id': item.id },
         h('div', { className: 'sales-toolbar' },
@@ -251,18 +413,18 @@
           caption('原约定 · ' + planTime(item.originalSchedule, data.serverNow)),
         item.lastAttemptAt && caption('已拨 ' + item.attemptCount + ' 次 · 最近 ' + crmStamp(item.lastAttemptAt)),
         item.quote ? h('details', { open: review || undefined }, h('summary', null, origin + (item.sourceAt ? ' · ' + crmStamp(item.sourceAt) : '')),
-          h('blockquote', null, item.quote)) : caption(origin),
+          h('blockquote', null, item.quote, item.timeQuote && h('div', null, '相邻消息 · ' + item.timeQuote))) : caption(origin),
         item.reason && !['客户原话，待确认', '我方安排，待确认'].includes(item.reason) && (review || !item.reason.includes('待确认')) && caption(item.reason),
         review && item.overlapCount > 0 && caption('同一时段已安排 ' + item.overlapCount + ' 件，请先核对再采纳。', { className: 'sales-plan-warn' }),
         item.conflictCount > 1 && state === 'open' && caption('同一时段有 ' + item.conflictCount + ' 件安排，请核对时间。', { className: 'sales-plan-warn' }),
-        legacy && caption('在客户头部「下一步」维护此项。'),
+        legacy && caption('在客户名旁的「…」中选择「原计划 · 下一步」维护。'),
         blockedReason && caption(blockedReason, { className: 'sales-plan-warn' }),
         bucket === 'late' && caption('时间已过，请先核实实际结果。'),
         state === 'retry' && caption((planResults[item.result] || '本次未完成') + '，已停止本次提醒，后续需另排。'),
         modify && h('div', { className: 'sales-actions' },
           review ? h(Fragment, null,
-            !blocked && !passed && action(item.change === 'cancel' ? '核对取消' : item.change === 'reschedule' ? '确认改约' : '采纳', 'accept', null, true),
-            !blocked && editor(passed ? '更正时间后采纳' : '调整', 'accept'),
+            !blocked && !passed && !item.timeLink && !(item.kind === 'check' && item.origin === 'evidence') && action(item.change === 'cancel' ? '核对取消' : item.change === 'reschedule' ? '确认改约' : '采纳', 'accept', null, true),
+            !blocked && editor(passed ? '更正时间后采纳' : item.timeLink ? '核对时间后采纳' : '调整', 'accept'),
             action('忽略', 'ignore'))
             : state === 'hold' ? ((!blocked || ['change', 'source'].includes(item.holdCode) &&
                 !planDisabled(null, data.restriction)) && action('核对并恢复', 'resume'))
@@ -278,11 +440,17 @@
             action('接通未谈完', 'result', 'partial'), action('已接通并谈完', 'result', 'talked')));
     }
 
-    function useCustomerPlan({ id, editable, revision, focusTask, onChanged, ready }) {
+    function useCustomerPlan({ id, customerName, editable, revision, focusTask, onChanged, ready }) {
       const path = '/customers/' + encodeURIComponent(id) + '/followups';
       const [busy, setBusy] = useState(false);
       const [draft, setDraft] = useState(null);
       const [note, setNote] = useState(null);
+      useEffect(() => {
+        if (note && !note.bad) {
+          const timer = setTimeout(() => setNote(null), 9000);
+          return () => clearTimeout(timer);
+        }
+      },[note]);
       const submit = useRef(null);
       const scope = useRef(null);
       const retry = useRef(null);
@@ -296,7 +464,7 @@
       const locked = !canEdit || busy || !!error;
       function edit(next) { setNote(null); setDraft(next); }
 
-      async function write(action, item, fields = {}) {
+      async function write(action, item, fields = {}, remaining = []) {
         if (locked || submit.current) return;
         const signal = scope.current.signal;
         const payload = { action, ...(item && { id: item.id, version: item.version }), ...fields };
@@ -305,16 +473,20 @@
         submit.current = true;
         setBusy(true); setNote(null);
         try {
-          await v2Request(path, { method: 'POST', signal, json: { ...payload, requestId: retry.current.requestId } });
+          const saved = await v2Request(path, { method: 'POST', signal, json: { ...payload, requestId: retry.current.requestId } });
           if (signal.aborted) return;
           retry.current = null;
-          setDraft(null);
-          setNote({ text: fields.result === 'miss' || fields.result === 'partial'
-            ? '已保留联系目标，请核对下一步，未记为完成。' : '计划已更新' });
+          setDraft(remaining.length ? { action: 'create', choices: remaining } : null);
+          const changed = saved.items?.find(it => it.id === saved.changedId);
+          const open = changed?.state === 'open' && ['create','edit','accept','retry'].includes(action);
+          setNote({ id: open ? changed.id : null, text: fields.result === 'miss' || fields.result === 'partial'
+            ? '已保留联系目标，请核对下一步，未记为完成。' : open
+              ? '已保存 · ' + planTime(changed, saved.serverNow) + ' · ' + changed.title : '计划已更新' });
           onChanged();
         } catch (failure) {
           if (signal.aborted) return;
-          setNote({ bad: true, text: failure.status === 409 ? '任务已变化，请核对最新版本。' :
+          setNote({ bad: true, text: failure.code === 'PLAN_SOURCE_CHANGED' ? failure.message :
+            failure.status === 409 ? '任务已变化，请核对最新版本。' :
             failure.code === 'REQUEST_TIMEOUT' || failure.code === 'NETWORK_ERROR'
               ? '结果暂不确定，将重新读取。请先核实，重试同一操作不会重复入账。' : failure.message });
         } finally {
@@ -370,7 +542,7 @@
       const panel = h('section', { className: 'sales-soft-card sales-rail-card sales-plan-panel', 'aria-label': '客户跟进计划' },
         h('div', { className: 'sales-toolbar' }, h('strong', null, '跟进计划', open.length ? ' · ' + open.length : ''),
           canCreate && quietButton('新增计划', { onClick: () => edit({ action: 'create' }), disabled: locked })),
-        proposals.length > 0 && caption('从已核对的沟通材料提取 ' + proposals.length + ' 条建议，请核对原话。'),
+        proposals.length > 0 && caption('有 ' + proposals.length + ' 条建议，请核对来源和时间。'),
         canCreate && safeBatch && button('采纳 ' + proposals.length + ' 项', {
           className: 'sales-button sales-primary', disabled: locked, onClick: adoptGroup,
         }),
@@ -384,7 +556,8 @@
         history.length > 0 && h('details', { open: history.some(item => item.id === focusTask?.id) },
           h('summary', null, '处理记录 · ' + history.length), ...history.map(draw)),
         !data && error && caption('暂时无法取得计划。'));
-      const editor = draft && data && h(PlanEditor, { draft, onClose: () => setDraft(null), onSave: write,
+      const editor = draft && data && h(PlanEditor, { key: [draft.action,draft.item?.id,draft.choices?.length].join('/'),
+        draft, id, data, customerName: data.items[0]?.customerName || customerName, onEdit: edit, onClose: () => setDraft(null), onSave: write,
         error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction });
       const items = visualTaskPair(data?.items || [], focusTask, data?.serverNow);
       return { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };

@@ -16,6 +16,69 @@ const bundle = {
     const mine = 'sales-mine';
     const archive = 'sales-archive';
     let preferredLeadId;
+// Shared by the desktop and H5 clients. A refreshed URL must refer to the
+// exact same customer, media kind and resource. The server reauthorizes each read.
+function customerMediaTarget(value, customerId, origin) {
+  if (typeof value !== 'string' || !value || !origin) return null;
+  let url;
+  try { url = new URL(value,origin); } catch { return null; }
+  const path = /^\/sales\/m-api\/customers\/([A-Za-z0-9_.-]{1,128})\/(recording|screenshot)-media$/.exec(url.pathname);
+  if (!path || url.origin !== origin || url.username || url.password || (customerId && customerId !== path[1])) return null;
+  const key = path[2] === 'recording' ? 'recordingId' : 'ref';
+  const refs = url.searchParams.getAll(key);
+  if (refs.length !== 1 || !refs[0]) return null;
+  return { path:url.pathname + url.search, id:path[1], kind:path[2], ref:refs[0] };
+}
+function transcriptPath(customerId,recordingId,cursor) {
+  const path = '/customers/' + encodeURIComponent(customerId) + '/followups/transcript';
+  if (!recordingId) return path;
+  const query = new URLSearchParams({ recordingId });
+  if (cursor?.version != null) query.set('version',cursor.version);
+  if (cursor?.offset != null) query.set('offset',cursor.offset);
+  return path + '?' + query;
+}
+
+function transcriptNotice(data) {
+  if (data.state === 'ready') return '自动转写可能有误，请核对说话人和实际通话时间。';
+  if (!data.asrConfigured) return '当前未启用转写，可继续播放录音或填写内部记录。';
+  if (data.state === 'failed') return '转写失败，原录音仍保留。';
+  return '录音已入档，转写完成后会更新。';
+}
+
+function transcriptPlans(items, recording, index) {
+  const key = 'recording:' + recording.recordingId + ':' + index;
+  return (items || []).filter(item => item.sourceId === key && item.sourceVersion === recording.version &&
+    !item.readOnly && !item.holdCode && ['review','open'].includes(item.state));
+}
+
+async function readSessionMedia(value, { customerId, request, load, signal, origin = window.location.origin }) {
+  const target = customerMediaTarget(value,customerId,origin);
+  if (!target) throw Object.assign(new Error('媒体地址与当前客户不匹配。'), {code:'MEDIA_PATH_INVALID'});
+  try { return await load(target.path); }
+  catch (error) {
+    if (error.code !== 'MEDIA_LINK_INVALID' || signal?.aborted) throw error;
+    let cursor;
+    for (let n = 0; n < 4; n++) {
+      const query = new URLSearchParams({limit:'30'});
+      if (cursor) query.set('cursor', cursor);
+      const page = await request('/customers/' + target.id + '/evidence?' + query, { signal });
+      if (signal?.aborted) throw error;
+      const urls = target.kind === 'recording' ? page.recordings?.map(row => row.mediaUrl) :
+        page.messages?.map(row => row.imageUrl);
+      for (const text of urls || []) {
+        const fresh = customerMediaTarget(text,target.id,origin);
+        if (fresh?.kind === target.kind && fresh.ref === target.ref && fresh.path !== target.path) return load(fresh.path);
+      }
+      cursor = page.nextCursor;
+      if (!cursor || target.kind === 'recording') break;
+    }
+    throw error;
+  }
+}
+
+function transcriptionLabel(state) {
+  return ({ queued:'等待转写', running:'转写中', failed:'转写失败', ready:'查看转写' })[state] || '录音详情';
+}
     const styles = `
       /* Attio / Linear Modern Light Precision CRM — Exact Twin of Boss Board */
       .sales-native {
@@ -1051,7 +1114,30 @@ const bundle = {
       .sales-plan-row > span:nth-child(2) { min-width: 0; }
       .sales-plan-row small.sales-plan-warn { display: block; color: var(--orange); }
       .sales-plan-row > svg { transform: rotate(-90deg); }
-      .sales-modal-box[data-variant="plan-edit"] { width: min(430px, calc(100vw - 28px)); }
+      .sales-modal-box[data-variant="plan-edit"] { width: min(470px, calc(100vw - 28px)); }
+      .sales-modal-box[data-variant="plan-edit"] .v-plan-footer { position: sticky; bottom: -18px; z-index: 1;
+        background: var(--bg); padding: 10px 0 16px; margin-bottom: -16px; border-top: 1px solid var(--line); }
+      @media(max-height:850px) {
+        .sales-modal-box[data-variant="plan-edit"] { max-height: calc(100dvh - 32px); }
+        .sales-modal-box[data-variant="plan-edit"] .sales-plan-form { gap: 8px; }
+      }
+      .sales-plan-form .v-plan-smart { border: 1px solid var(--blue-stroke); border-radius: 10px; padding: 10px; display: grid; gap: 7px; background: var(--blue-soft); }
+      .v-plan-smart > * { min-width: 0; }
+      .sales-plan-form .v-plan-smart textarea { box-sizing: border-box; font: inherit; resize: vertical; min-width: 0; width: 100%; padding: 7px 9px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; font-size: 12px; color: var(--ink); }
+      .sales-plan-form .v-choice { min-width: 0; justify-content: flex-start; font-size: 12px; }
+      .sales-plan-form .v-choice[aria-pressed=true] { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--blue); }
+      .v-plan-smart .v-draft-choices { display: grid; min-width: 0; gap: 4px; }
+      .v-plan-smart .v-draft-choices .v-choice[aria-pressed=true] { background: var(--bg); }
+      .sales-plan-form .v-due-tip { color: var(--blue); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+      .sales-plan-form .v-day-choices { justify-content: flex-end; flex-wrap: wrap; gap: 5px; margin-top: -5px; }
+      .sales-plan-form .v-day-choices .v-choice { min-height: 24px; padding-block: 0; }
+      .sales-visual .composeFoot .v-extract { color: var(--blue); gap: 3px; padding-inline: 4px; flex-shrink: 0; }
+      @media (max-width: 464px) {
+        .sales-plan-form .v-plan-smart .row { flex-wrap: wrap; }
+        .sales-plan-form .v-plan-smart .row .txt { margin-left: auto; }
+        .sales-visual .composeFoot .v-extract svg { display: none; }
+        .sales-visual .composeFoot:has(.v-extract) small { display: none; }
+      }
       .sales-plan-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
       .sales-plan-form label { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
       .sales-plan-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -1102,12 +1188,34 @@ const bundle = {
       .sales-visual .v-menu .sales-quick-chips { flex-wrap: wrap; }
       .sales-visual .v-more .opt { gap: 8px; }
       .sales-visual .v-more .opt > svg:first-child { margin-left: 0; }
+      .sales-visual .v-transcript { overflow: auto; max-height: 56dvh; min-width: 0; }
+      .sales-visual .v-transcript section { padding: 10px; border-bottom: 1px solid var(--line); }
+      .sales-visual .v-transcript section[data-active=true] { border-radius: 8px; background: var(--blue-soft); }
+      .sales-visual .v-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; }
+      .sales-visual .v-transcript-open { padding: 0; min-height: 20px; font-size: 12px; }
+      .sales-visual .v-fact-origin { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line); background: var(--surface); border-radius: 9px; }
+      .sales-visual .v-fact-origin b { font-size: 14px; overflow-wrap: anywhere; }
       .sales-visual .v-pop { margin-top: 12px; display: grid; gap: 12px; overflow-wrap: anywhere; }
       .sales-visual .sales-modal-box { font-size: 13px; }
+      .sales-visual .v-new-plan { min-height: 21px; height: 21px; gap: 2px; padding: 0 5px; font-size: 11.5px; font-weight: 500;
+        background: var(--blue-soft); border: 1px solid var(--blue-stroke); color: var(--focus); border-radius: 6px; }
+      .sales-visual .v-new-plan svg { width: 13px; height: 13px; }
+      .sales-visual .v-new-plan:hover { background: var(--blue); color: #fff; }
+      .sales-visual .v-plan-overlap { padding: 8px 10px; margin: 0; background: var(--orange-soft, var(--surface)); border-radius: 8px; display: grid; gap: 6px; font-size: 12px; color: var(--warn); }
+      .sales-visual .v-plan-overlap button { padding: 1px 6px; min-height: 24px; }
+      .sales-visual .v-plan-advice { border-radius: 8px; background: var(--blue-soft); padding: 8px 10px; margin-top: 8px; overflow-wrap: anywhere; }
+      .sales-visual .v-plan-advice small { display: block; margin-top: 5px; }
+      .sales-visual .v-review-link { max-width: 100%; min-height: 24px; }
+      .sales-visual .v-saved-plan { max-width: 100%; color: var(--ok); }
+      .sales-visual .v-agenda-open { display: grid; place-items: center; }
+      .sales-visual .v-agenda-open button.txt { min-height: 20px; padding: 0; }
+      .sales-visual .v-source-note { display: block; max-width: 100%; margin-top: 2px; }
       .sales-visual .sales-plan-panel { padding: 0; border: 0; background: none; }
       .sales-visual .v-groups { flex-shrink: 0; }
       .sales-visual .v-flow { flex-basis: 0; }
       .sales-visual .v-flow .sales-plan-warn { margin: 4px 0; }
+      .sales-visual .v-coach-content:not([hidden]) { display: grid; min-width: 0; gap: 10px; }
+      .sales-visual .v-coach-content[hidden] { display: none; }
       .sales-visual .v-people { overflow-anchor: none; }
       .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
       .sales-visual .v-only-filter { margin-left: 0; }
@@ -3011,7 +3119,7 @@ const bundle = {
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, seedTrigger = null, batches = [], setBatches, onAttach }) {
+    function CoachPanel({ lead, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -3082,6 +3190,7 @@ const bundle = {
       useEffect(() => {
         if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
         lastSeedId.current = seedTrigger.id;
+        onSeedUsed?.();
         const nextQ = seedTrigger.question || '';
         setQuestion(nextQ);
         void askCoach(seedTrigger.preset || '', nextQ);
@@ -3099,10 +3208,10 @@ const bundle = {
           noValidate: true,
         },
         h('div', { className: 'sales-toolbar' },
-          h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师 v2'),
-          h('span', { className: 'sales-label' }, '自动结合 6 维画像与最近通话，供参考、不会自动回复客户 · 草稿限 180 字')),
+          h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师'),
+          h('span', { className: 'sales-label' }, '结合画像和最近通话，不会自动回复客户')),
         h('div', { style: { display: 'grid', gap: '5px' } },
-          h('span', { className: 'sales-label' }, '快捷场景（点一下选中，可直接问军师）'),
+          h('span', { className: 'sales-label' }, '快捷场景'),
           h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '军师快捷问题' },
             ...coachPresets.map(([key, label, hint]) => h('button', {
               key, type: 'button', className: 'sales-quick-chip',
@@ -3111,8 +3220,8 @@ const bundle = {
               title: hint,
               onClick: () => setPreset(cur => cur === key ? '' : key),
             }, label)))),
-        h('label', null, '补充问题（选填，优先于快捷场景）', h('input', {
-          type: 'text', value: question, maxLength: 600, disabled: running,
+        h('label', null, '补充问题（选填）', h('textarea', {
+          rows: 3, value: question, maxLength: 600, disabled: running,
           placeholder: '比如：客户担心老师不会用 AI 怎么回应？',
           onChange: event => setQuestion(event.target.value),
         }),
@@ -3146,7 +3255,11 @@ const bundle = {
           answer.status === 'streaming' && !answer.section && caption('军师正在阅读画像、录音与最近聊天…', { role: 'status' }),
           ...['diagnosis', 'approach'].filter(name => answer.text[name] || answer.section === name).map(name =>
             h('article', { key: name, className: 'sales-soft-card' }, h('strong', { style: { fontSize: '12.5px' } }, coachSectionNames[name]),
-              h('p', { className: 'sales-v2-text' }, answer.text[name]))),
+              h('p', { className: 'sales-v2-text' }, answer.text[name]),
+              name === 'approach' && onNextStep && answer.status === 'done' && answer.text[name]?.trim() &&
+                !coachDraftNeedsPriceCheck({text:answer.text[name]}) && quietButton('转为内部计划', {
+                  onClick: () => onNextStep(answer.text[name]),
+                }))),
           ...answer.drafts.map((draft, index) => h(DraftCard, {
             key: draft.id + ':' + index,
             title: '回复草稿 ' + (index + 1),
@@ -3742,10 +3855,10 @@ const bundle = {
             } }))));
     }
 
-    function planInitial(item, retry, today) {
+    function planInitial(item, retry, today, restriction) {
       return {
         title: retry ? '核对后续安排 · ' + item.title.slice(0, 95) : item?.title || '',
-        kind: retry ? 'check' : item?.kind || 'call',
+        kind: retry ? 'check' : item?.kind || (restriction === 'text' ? 'message' : 'call'),
         day: retry ? crmAddBusinessDays(today, 1) : item?.day || today,
         start: retry ? '' : item?.start || '',
         end: retry ? '' : item?.end || '',
@@ -3765,51 +3878,213 @@ const bundle = {
         leadMinutes: start && Number(lead) >= 0 ? Number(lead) : null, ...(reason && { reason }) };
     }
 
-    function PlanEditor({ draft, onClose, onSave, busy, stale, today, restriction, error }) {
+    function planReminderPreview(form, serverNow) {
+      if (!form.day || !form.start) return '未定时 · 只列入计划，不弹出提醒';
+      const instant = value => Date.parse(form.day + 'T' + value + ':00+08:00');
+      const at = instant(form.start), now = Date.parse(serverNow);
+      if (!Number.isFinite(at)) return '';
+      if (instant(form.end || form.start) + 60000 <= now) return '时间已过，保存后会进入逾期，建议重新选时间。';
+      if (Number(form.lead) < 0) return '仅列入计划，未开启提醒';
+      const due = at - Number(form.lead) * 60000;
+      return due <= now ? '提醒时间已到，保存后会在工作台提示。' : '预计提醒 · ' + crmStamp(due) + '（北京时间）';
+    }
+
+    function planQuickDays(today) {
+      const days = [[today, '今天'], [crmShift(today, 1), '明天'], [crmAddBusinessDays(today, 1), '下个工作日']];
+      return days.filter(([day], i) => days.findIndex(([value]) => day === value) === i);
+    }
+
+    function planDuplicate(choice, form, today) {
+      return Boolean(choice?.existingId && choice.kind === form.kind && (choice.day || today) === form.day &&
+        (choice.start || '') === form.start);
+    }
+
+    function PlanAvailability({ id, values, item, disabled, onPick }) {
+      const { day,start,end } = values;
+      const [result,setResult] = useState(null);
+      const query = new URLSearchParams({ day,start, ...(end && {end}), ...(item && {exclude:item.id}) });
+      const route = '/customers/' + encodeURIComponent(id) + '/followups/availability?' + query;
+      useEffect(() => {
+        if (!start || !day || end && end <= start || disabled) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+          void v2Request(route, { signal:controller.signal }).then(value => {
+            if (!controller.signal.aborted) setResult({route,value});
+          }, () => { if (!controller.signal.aborted) setResult({route,error:true}); });
+        },300);
+        return () => { clearTimeout(timer); controller.abort(); };
+      },[route,disabled]);
+      if (result?.route !== route || disabled) return null;
+      if (result.error) return h('small',null,'暂时无法检查时间冲突。');
+      if (!result.value?.count) return null;
+      return h('div', { className:'v-plan-overlap', role:'status' },
+        h('span',null,'同时段已有 ' + result.value.count + ' 件安排。已约时间请先与客户核对。'),
+        result.value.alternatives?.length > 0 && h('div', { className:'row wrap' }, '可改到',
+          ...result.value.alternatives.map(option => visButton(option.start + (option.end ? '–' + option.end : ''),
+            () => onPick(option), 'v-choice', null, {key:option.start}))));
+    }
+
+    function PlanEditor({ id, customerName, data, draft, onClose, onSave, onEdit, busy, stale, today, restriction, error }) {
       const { item, action } = draft;
-      const title = { create: '手动建计划', edit: '调整计划', retry: '安排下一次', accept: '核对并采纳' }[action];
-      const [values, setValues] = useState(() => planInitial(item, action === 'retry', today));
+      const title = { create: '新建跟进计划', edit: '编辑跟进计划', retry: '安排下一次', accept: '核对并采纳' }[action];
+      const create = action === 'create';
+      const enabled = create && data.recognition?.available;
+      const blank = () => {
+        const initial = planInitial(item, action === 'retry', today, restriction);
+        if (create && data.profileEdit?.selected?.channel === '微信文字优先') initial.kind = 'message';
+        return initial;
+      };
+      const [values, setValues] = useState(() => draft.choices?.[0]?.form || blank());
       const [problem, setProblem] = useState('');
+      const [sentence, setSentence] = useState(draft.sentence || '');
+      const [choices, setChoices] = useState(draft.choices || []);
+      const [selected, setSelected] = useState(draft.choices?.length ? 0 : -1);
+      const [status, setStatus] = useState(draft.suggestion ? '这是一项建议，核对后再保存。' : draft.choices?.length ? '上一项已保存，请继续核对。' : '');
+      const [pending, setPending] = useState(false);
+      const touched = useRef(false);
+      const current = useRef(null);
+      const active = choices[selected];
+      const duplicate = planDuplicate(active, values, today);
+      const linked = active?.existingId && data.items.find(it => it.id === active.existingId);
+      const unavailable = stale || busy || pending;
+      function fill(rows, index) {
+        setChoices(rows); setSelected(index); setProblem('');
+        if (index >= 0) { setValues(rows[index].form); touched.current = false; }
+      }
+      function select(index) {
+        if (index === selected) return;
+        const rows = choices.map((row,i) => i === selected ? { ...row, form: values } : row);
+        fill(rows,index);
+      }
+      async function recognize(text) {
+        if (current.current || stale || busy) return;
+        const token = current.current = new AbortController();
+        setPending(true); setStatus('正在识别…'); setProblem('');
+        try {
+          const result = await v2Request('/customers/' + encodeURIComponent(id) + '/followups/recognize', {
+            method: 'POST', json: text.trim() ? { mode: 'sentence', text: text.trim() } : { mode: 'recent' },
+            signal: token.signal, timeoutMs: 22000,
+          });
+          if (token.signal.aborted) return;
+          const rows = result.items.map(it => ({ ...it, form: planInitial(it, false, today, restriction) }));
+          if (rows.length) fill(rows, touched.current ? -1 : 0);
+          else { fill([], -1); if (!touched.current) setValues(blank()); }
+          setStatus(result.message + (rows.length && touched.current ? '。选择一项替换下方内容。' : ''));
+        } catch (e) {
+          if (!token.signal.aborted) {
+            fill([], -1);
+            if (!touched.current) setValues(blank());
+            setStatus((e.message || '暂时无法识别') + ' 仍可手动填写。');
+          }
+        } finally {
+          if (!token.signal.aborted) { current.current = null; setPending(false); }
+        }
+      }
+      useEffect(() => {
+        // Only an explicit “提取计划” click supplies a sentence. Typing or
+        // opening the ordinary form never calls a model.
+        const timer = enabled && draft.sentence && setTimeout(() => void recognize(draft.sentence), 0);
+        return () => { clearTimeout(timer); current.current?.abort(); current.current = null; };
+      }, []);
+      function update(key, value) {
+        touched.current = true; setProblem('');
+        setValues(old => ({ ...old, [key]: value, ...(key === 'start' && !value && { end: '' }) }));
+      }
       function field(key, name, type, props = {}) {
-        const common = { disabled: busy, value: values[key], onChange: e => setValues({ ...values, [key]: e.target.value }), ...props };
+        const common = { disabled: unavailable, value: values[key], onChange: e => update(key, e.target.value), ...props };
         return h('label', null, name,
           typeof type === 'string' ? h('input', { type, ...common })
             : h('select', common, ...Object.entries(type).map(([k, v]) => h('option', { key: k, value: k }, v))));
       }
       function submit(e) {
         e.preventDefault();
-        if (busy || stale) return;
+        if (unavailable || duplicate) return;
         try {
           if (restriction === 'text' && values.kind === 'call') throw new Error('客户只允许文字沟通，请改用其他动作。');
           const fields = planFields(values, today, item, action === 'retry');
+          if (active?.anchor) fields.anchor = active.anchor;
           setProblem('');
-          onSave(action, item, fields);
+          onSave(action, item, fields, remaining);
         } catch (e) { setProblem(e.message); }
       }
-      const reminderOptions = { '-1': '仅列入计划', 0: '到点提示', 10: '提前 10 分钟', 20: '提前 20 分钟',
-        30: '提前 30 分钟', 60: '提前 1 小时' };
+      const remaining = selected >= 0 ? choices.filter((row,i) => i !== selected && !row.existingId) : [];
+      const reminderOptions = { '-1': '仅列入计划', 0: '到点提示', 5: '提前 5 分钟', 10: '提前 10 分钟',
+        15: '提前 15 分钟', 20: '提前 20 分钟', 30: '提前 30 分钟', 60: '提前 1 小时' };
       if (values.lead && !Object.hasOwn(reminderOptions, values.lead))
         reminderOptions[values.lead] = '提前 ' + values.lead + ' 分钟';
+      const kinds = { ...planTypes };
+      if (restriction === 'text') delete kinds.call;
+      const tool = enabled && h('div', { className: 'v-plan-smart' },
+        h('div', { className: 'line' }, h('b', null, '一句话填计划'),
+          h('small', null, data.recognition.model ? '智能识别 · 保存前可修改' : '自动提取时间与动作')),
+        h('div', { className: 'row' },
+          h('textarea', { rows: 2, 'aria-label': '一句话填计划', value: sentence, disabled: unavailable, maxLength: 2000,
+            placeholder: '例：明天下午三点半回电确认排课，提前20分钟提醒',
+            onChange: e => {
+              setSentence(e.target.value);
+              if (choices.length) {
+                fill([], -1);
+                setStatus('已改输入，可重新识别。');
+                if (!touched.current) setValues(blank());
+              }
+            } }),
+          visButton(pending ? '识别中' : sentence.trim() ? '识别填写' : '从沟通提取',
+            () => void recognize(sentence), 'txt', 'sparkles', { disabled: unavailable })),
+        status && h('small', { role: 'status' }, status),
+        choices.length > 0 && h('div', { className: 'v-draft-choices' }, ...choices.map((it,i) => {
+          const label = (it.existingId ? '已有 · ' : '') + it.title + ' · ' + planTime(it, data.serverNow);
+          return visButton(h('span', { className: 'cut' }, label), () => select(i), 'v-choice', selected === i ? 'check' : null,
+            { key: i, title: label, disabled: unavailable, 'aria-pressed': selected === i });
+        })),
+        active?.reason && active.reason !== '从销售速记提取，请核对' && h('small', null, active.reason),
+        active?.quote && !sentence.trim() && h('blockquote', null, active.quote),
+        active?.existingId && !duplicate && h('small',null,'时间或动作已改，将另建一项，原计划保留。'),
+        duplicate && (linked && ['open','review','retry'].includes(linked.state) && !linked.readOnly && !planDisabled(linked, restriction)
+          ? visButton(linked.state === 'review' ? '核对待确认建议' : '编辑已有计划 · 不重复新建',
+            () => onEdit({ action: linked.state === 'review' ? 'accept' : linked.state === 'retry' ? 'retry' : 'edit', item: linked }), 'txt')
+          : h('small', null, '已有相关计划，请从计划详情查看。')));
       return h(Modal, { title, onClose: busy ? undefined : onClose, variant: 'plan-edit' },
         h('form', { className: 'sales-plan-form', onSubmit: submit },
-          h('div', { className: 'sales-toolbar' }, h('strong', null, title), h(CloseButton, { onClose: busy ? undefined : onClose })),
-          item?.quote && h('blockquote', null, item.quote),
-          item && caption('原安排 · ' + planTime(item) + '　' + item.title),
-          field('title', '具体事项', 'text', { required: true, maxLength: 120, placeholder: '例如回电确认试听日期' }),
-          h('div', { className: 'sales-plan-fields' }, field('kind', '跟进动作', planTypes),
-            field('day', '计划日期（北京时间）', 'date', { min: today, required: true }),
-            field('start', '开始时间（可不填）', 'time'),
-            field('end', '最晚时间（可不填）', 'time')),
-          field('lead', '站内提醒', reminderOptions, { disabled: busy || !values.start }),
-          caption('只选日期进入未定时。提前量不改变原约定，关闭页面后请勿依赖站内提醒。'),
+          h('div', { className: 'line' }, h('strong', null, title),
+            h('small', { className: 'cut' }, customerName), h(CloseButton, { onClose: busy ? undefined : onClose })),
+          tool,
+          (restriction === 'text' || data.profile?.preference) &&
+            h('small',null,restriction === 'text' ? '只接受文字沟通，已禁用电话' : '联系偏好 · ' + data.profile.preference),
+          item?.quote && h('blockquote', null, item.quote, item.timeQuote && h('div', null,'相邻消息 · ' + item.timeQuote)),
+          action === 'accept' && item?.proposed && !(restriction === 'text' && item.proposed.kind === 'call') &&
+            h('div', { className:'v-plan-smart' },
+              h('b',null,'可能的安排 · ' + item.proposed.title + ' · ' + planTime(item.proposed,data.serverNow)),
+              h('small',null,'按 ' + item.proposed.sourceDay + ' 解读。请核对说话人和实际发生日期，上传时间可能与沟通时间不同。'),
+              visButton('我已核实，填入表单',() => {
+                touched.current = true;
+                setValues({ ...planInitial(item.proposed,false,today,restriction),
+                  reason:'销售已核实说话人和' + item.proposed.sourceDay + '的沟通时间' });
+                setProblem('');
+              },'txt','calendar-event',{disabled:unavailable})),
+          item && caption('原安排 · ' + planTime(item, data.serverNow) + '　' + item.title),
+          field('title', '具体事项', 'text', { required: true, maxLength: 120, placeholder: '可直接填写，例如回电确认试听日期' }),
+          h('div', { className: 'sales-plan-fields' }, field('kind', '跟进动作', kinds),
+            field('day', '计划日期（北京时间）', 'date', { min: today, required: true })),
+          h('div', { className: 'row v-day-choices' }, ...planQuickDays(today).map(([day, name]) =>
+            visButton(name, () => update('day', day), 'v-choice', null, { key: day, disabled: unavailable, 'aria-pressed': values.day === day }))),
+          h('div', { className: 'sales-plan-fields' }, field('start', '开始时间（可不填）', 'time'),
+            field('end', '最晚时间（可不填）', 'time', { disabled: unavailable || !values.start })),
+          data.availability && h(PlanAvailability, { id, values, item, disabled: unavailable, onPick: choice => {
+            touched.current = true;
+            setValues(old => ({ ...old, start:choice.start, end:choice.end || '' }));
+          } }),
+          field('lead', '站内提醒', reminderOptions, { disabled: unavailable || !values.start }),
+          h('small', { className: 'v-due-tip' }, visIcon('clock'), planReminderPreview(values, data.serverNow)),
           item && field('reason', '调整依据', 'text', { maxLength: 240, placeholder: '例如客户刚改约到明天，原话会保留' }),
           (stale || problem || error) && caption(stale ? '任务或权限已变化，已保留输入。请核对最新内容后重新打开。' : problem || error,
             { role: 'alert', className: 'sales-plan-warn' }),
-          h('div', { className: 'sales-actions' },
-            quietButton('取消', { disabled: busy, onClick: onClose }),
-            button(busy ? '保存中…' : title === '核对并采纳' ? '调整并采纳' : '保存计划', {
-              type: 'submit', className: 'sales-button sales-primary', disabled: busy || stale,
-            }))));
+          h('div', { className: 'line wrap v-plan-footer' },
+            h('small', null, '仅在工作台打开时提醒'),
+            h('div', { className: 'sales-actions' },
+              quietButton('取消', { disabled: busy, onClick: onClose }),
+              button(busy ? '保存中…' : action === 'accept' ? '调整并采纳' : remaining.length ? '保存并继续' : '保存计划', {
+                type: 'submit', className: 'sales-button sales-primary', disabled: unavailable || duplicate,
+              })))));
     }
 
     function planAcceptGroup(proposals, serverNow) {
@@ -3817,7 +4092,7 @@ const bundle = {
       // expired or conflicting proposals always require an individual decision.
       return proposals.length >= 2 && proposals.length <= 3 &&
         new Set(proposals.map(item => item.kind)).size === proposals.length &&
-        proposals.every(item => item.origin === 'evidence' && item.quote && !item.change && !item.readOnly &&
+        proposals.every(item => item.origin === 'evidence' && item.quote && !item.change && !item.timeLink && !item.readOnly &&
           !item.holdCode && item.kind !== 'check' && !(item.conflictCount > 1) && !item.overlapCount &&
           (!item.day || item.day >= crmToday(serverNow)));
     }
@@ -3840,7 +4115,7 @@ const bundle = {
       const review = state === 'review';
       const time = planTime(item, data.serverNow);
       const passed = item.day && item.day < crmToday(data.serverNow);
-      const origin = legacy ? '旧版日期计划' : item.origin === 'evidence' ? '沟通材料' : item.origin === 'rule' ? '规则建议' : '销售安排';
+      const origin = legacy ? '旧版日期计划' : item.origin === 'evidence' ? '沟通材料' : item.origin === 'note' ? '销售速记' : item.origin === 'assisted' ? 'AI 辅助 · 销售已确认' : item.origin === 'rule' ? '规则建议' : '销售安排';
       const due = item.remindAt && state === 'open' && !blocked && !legacy;
       return h('article', { className: 'sales-plan-item', ref: root, 'data-focused': !!focused, 'data-plan-id': item.id },
         h('div', { className: 'sales-toolbar' },
@@ -3854,18 +4129,18 @@ const bundle = {
           caption('原约定 · ' + planTime(item.originalSchedule, data.serverNow)),
         item.lastAttemptAt && caption('已拨 ' + item.attemptCount + ' 次 · 最近 ' + crmStamp(item.lastAttemptAt)),
         item.quote ? h('details', { open: review || undefined }, h('summary', null, origin + (item.sourceAt ? ' · ' + crmStamp(item.sourceAt) : '')),
-          h('blockquote', null, item.quote)) : caption(origin),
+          h('blockquote', null, item.quote, item.timeQuote && h('div', null, '相邻消息 · ' + item.timeQuote))) : caption(origin),
         item.reason && !['客户原话，待确认', '我方安排，待确认'].includes(item.reason) && (review || !item.reason.includes('待确认')) && caption(item.reason),
         review && item.overlapCount > 0 && caption('同一时段已安排 ' + item.overlapCount + ' 件，请先核对再采纳。', { className: 'sales-plan-warn' }),
         item.conflictCount > 1 && state === 'open' && caption('同一时段有 ' + item.conflictCount + ' 件安排，请核对时间。', { className: 'sales-plan-warn' }),
-        legacy && caption('在客户头部「下一步」维护此项。'),
+        legacy && caption('在客户名旁的「…」中选择「原计划 · 下一步」维护。'),
         blockedReason && caption(blockedReason, { className: 'sales-plan-warn' }),
         bucket === 'late' && caption('时间已过，请先核实实际结果。'),
         state === 'retry' && caption((planResults[item.result] || '本次未完成') + '，已停止本次提醒，后续需另排。'),
         modify && h('div', { className: 'sales-actions' },
           review ? h(Fragment, null,
-            !blocked && !passed && action(item.change === 'cancel' ? '核对取消' : item.change === 'reschedule' ? '确认改约' : '采纳', 'accept', null, true),
-            !blocked && editor(passed ? '更正时间后采纳' : '调整', 'accept'),
+            !blocked && !passed && !item.timeLink && !(item.kind === 'check' && item.origin === 'evidence') && action(item.change === 'cancel' ? '核对取消' : item.change === 'reschedule' ? '确认改约' : '采纳', 'accept', null, true),
+            !blocked && editor(passed ? '更正时间后采纳' : item.timeLink ? '核对时间后采纳' : '调整', 'accept'),
             action('忽略', 'ignore'))
             : state === 'hold' ? ((!blocked || ['change', 'source'].includes(item.holdCode) &&
                 !planDisabled(null, data.restriction)) && action('核对并恢复', 'resume'))
@@ -3881,11 +4156,17 @@ const bundle = {
             action('接通未谈完', 'result', 'partial'), action('已接通并谈完', 'result', 'talked')));
     }
 
-    function useCustomerPlan({ id, editable, revision, focusTask, onChanged, ready }) {
+    function useCustomerPlan({ id, customerName, editable, revision, focusTask, onChanged, ready }) {
       const path = '/customers/' + encodeURIComponent(id) + '/followups';
       const [busy, setBusy] = useState(false);
       const [draft, setDraft] = useState(null);
       const [note, setNote] = useState(null);
+      useEffect(() => {
+        if (note && !note.bad) {
+          const timer = setTimeout(() => setNote(null), 9000);
+          return () => clearTimeout(timer);
+        }
+      },[note]);
       const submit = useRef(null);
       const scope = useRef(null);
       const retry = useRef(null);
@@ -3899,7 +4180,7 @@ const bundle = {
       const locked = !canEdit || busy || !!error;
       function edit(next) { setNote(null); setDraft(next); }
 
-      async function write(action, item, fields = {}) {
+      async function write(action, item, fields = {}, remaining = []) {
         if (locked || submit.current) return;
         const signal = scope.current.signal;
         const payload = { action, ...(item && { id: item.id, version: item.version }), ...fields };
@@ -3908,16 +4189,20 @@ const bundle = {
         submit.current = true;
         setBusy(true); setNote(null);
         try {
-          await v2Request(path, { method: 'POST', signal, json: { ...payload, requestId: retry.current.requestId } });
+          const saved = await v2Request(path, { method: 'POST', signal, json: { ...payload, requestId: retry.current.requestId } });
           if (signal.aborted) return;
           retry.current = null;
-          setDraft(null);
-          setNote({ text: fields.result === 'miss' || fields.result === 'partial'
-            ? '已保留联系目标，请核对下一步，未记为完成。' : '计划已更新' });
+          setDraft(remaining.length ? { action: 'create', choices: remaining } : null);
+          const changed = saved.items?.find(it => it.id === saved.changedId);
+          const open = changed?.state === 'open' && ['create','edit','accept','retry'].includes(action);
+          setNote({ id: open ? changed.id : null, text: fields.result === 'miss' || fields.result === 'partial'
+            ? '已保留联系目标，请核对下一步，未记为完成。' : open
+              ? '已保存 · ' + planTime(changed, saved.serverNow) + ' · ' + changed.title : '计划已更新' });
           onChanged();
         } catch (failure) {
           if (signal.aborted) return;
-          setNote({ bad: true, text: failure.status === 409 ? '任务已变化，请核对最新版本。' :
+          setNote({ bad: true, text: failure.code === 'PLAN_SOURCE_CHANGED' ? failure.message :
+            failure.status === 409 ? '任务已变化，请核对最新版本。' :
             failure.code === 'REQUEST_TIMEOUT' || failure.code === 'NETWORK_ERROR'
               ? '结果暂不确定，将重新读取。请先核实，重试同一操作不会重复入账。' : failure.message });
         } finally {
@@ -3973,7 +4258,7 @@ const bundle = {
       const panel = h('section', { className: 'sales-soft-card sales-rail-card sales-plan-panel', 'aria-label': '客户跟进计划' },
         h('div', { className: 'sales-toolbar' }, h('strong', null, '跟进计划', open.length ? ' · ' + open.length : ''),
           canCreate && quietButton('新增计划', { onClick: () => edit({ action: 'create' }), disabled: locked })),
-        proposals.length > 0 && caption('从已核对的沟通材料提取 ' + proposals.length + ' 条建议，请核对原话。'),
+        proposals.length > 0 && caption('有 ' + proposals.length + ' 条建议，请核对来源和时间。'),
         canCreate && safeBatch && button('采纳 ' + proposals.length + ' 项', {
           className: 'sales-button sales-primary', disabled: locked, onClick: adoptGroup,
         }),
@@ -3987,7 +4272,8 @@ const bundle = {
         history.length > 0 && h('details', { open: history.some(item => item.id === focusTask?.id) },
           h('summary', null, '处理记录 · ' + history.length), ...history.map(draw)),
         !data && error && caption('暂时无法取得计划。'));
-      const editor = draft && data && h(PlanEditor, { draft, onClose: () => setDraft(null), onSave: write,
+      const editor = draft && data && h(PlanEditor, { key: [draft.action,draft.item?.id,draft.choices?.length].join('/'),
+        draft, id, data, customerName: data.items[0]?.customerName || customerName, onEdit: edit, onClose: () => setDraft(null), onSave: write,
         error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction });
       const items = visualTaskPair(data?.items || [], focusTask, data?.serverNow);
       return { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };
@@ -4012,6 +4298,122 @@ const bundle = {
     function visGrade(card) {
       const grade = card.grade?.grade;
       return /^[SABC]$/.test(grade) ? visPill(grade + ' 级', ({ S: 'gold', A: 'red', B: 'blue' })[grade] || '') : visPill('待分级');
+    }
+
+    function CallTranscript({ id, recording, plan, onAdjust }) {
+      const [page, setPage] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const scope = useRef(null);
+      const anchor = useRef(null);
+      const selected = recording.selected;
+      async function fetchPage(cursor, retry) {
+        if (busy) return;
+        const signal = scope.current.signal;
+        setBusy(true); setError('');
+        try {
+          if (retry) {
+            await v2Request(transcriptPath(id), { method: 'POST', signal, json: { recordingId: recording.recordingId,
+              version: page.version, action:'retry' } });
+            if (!signal.aborted) plan.refresh();
+          }
+          const next = await v2Request(transcriptPath(id,recording.recordingId,cursor), { signal });
+          if (!signal.aborted) setPage(next);
+        } catch (e) {
+          if (signal.aborted) return;
+          if ([401,403,404,409,410].includes(e.status)) { setPage(null); plan.refresh(); }
+          setError(e.message);
+        } finally { if (!signal.aborted) setBusy(false); }
+      }
+      useEffect(() => {
+        scope.current = new AbortController();
+        void fetchPage(selected == null ? null : { version:recording.transcriptVersion, offset:Math.floor(selected / 24) * 24 });
+        return () => scope.current?.abort();
+      }, [id, recording.recordingId]);
+      useEffect(() => { if (page) anchor.current?.scrollIntoView({ block:'nearest' }); }, [page]);
+      const offset = page?.lines[0]?.index ?? 0;
+      const move = position => () => void fetchPage({ version: page.version, offset: position });
+      return h(Fragment, null,
+        busy && caption('正在读取转写…', { role:'status' }),
+        error && h('div', { role:'alert', className:'sales-plan-warn' },error),
+        page && h(Fragment, null, h('div', { className:'line wrap' },
+          h('b', null, crmStamp(page.occurredAt)), h('small', null, page.total ? page.total + ' 段' : transcriptionLabel(page.state))),
+          h('small', null, transcriptNotice(page)),
+          page.lines.length > 0 && h('div', { className:'v-transcript' }, ...page.lines.map(line => {
+            const focus = selected === line.index && page.version === recording.transcriptVersion;
+            const linked = plan.canEdit ? transcriptPlans(plan.data?.items,page,line.index) : [];
+            return h('section', { key: line.index, ref:focus ? anchor : null, 'data-active': focus },
+              h('div', { className:'line wrap' },
+                h('small', null, (line.startSec == null ? '' : visualDuration(line.startSec) + ' · ') + line.speaker),
+                ...linked.map(item => visButton(item.state === 'review' ? '核对计划' : '编辑计划', () => onAdjust(item), 'txt sm',
+                  'calendar-event', { key:item.id, disabled:plan.locked, title:item.title }))),
+              h('p',null,line.text + (line.truncated ? '…' : '')));
+          })),
+          (offset || page.nextOffset != null) ? h('div', { className:'line' },
+            visButton('上一页',move(Math.max(0,offset-24)),'',null,{disabled:busy || !offset}),
+            h('small',null,(offset+1) + '–' + (offset+page.lines.length) + ' / ' + page.total),
+            visButton('下一页',move(page.nextOffset),'',null,{disabled:busy || page.nextOffset == null})) : null,
+          page.canRetry && plan.canEdit && visButton('重试转写',() => void fetchPage(null,true),'primary',null,{disabled:busy || plan.locked})),
+        (!page || page.state !== 'ready') && !busy && visButton('刷新转写状态',() => void fetchPage(),'txt','refresh'));
+    }
+
+    function WorkbenchFact({ id, fact, data, enabled, onSaved, onReload, onFull }) {
+      const { key, name, value, evidence } = fact;
+      // Keep the exact version the sales rep started from. Background polling
+      // must not silently replace a draft or allow a stale correction.
+      const [meta] = useState(data?.profileEdit);
+      const [content, setContent] = useState(value || '');
+      const [channel, setChannel] = useState(meta?.channels.includes(meta.selected?.channel) ? meta.selected.channel : '');
+      const [period, setPeriod] = useState(meta?.selected?.period || '');
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState(false);
+      const scope = useRef(null);
+      useEffect(() => {
+        scope.current = new AbortController();
+        return () => scope.current?.abort();
+      }, [id]);
+      const preference = key === 'preference';
+      const editable = enabled && meta?.editable.includes(key);
+      const changed = meta && data?.profileEdit?.version !== meta.version;
+      const ready = preference ? channel || period : content.trim();
+      async function save(restore) {
+        if (!editable || busy || changed) return;
+        if (restore && !await askConfirm('移除这项人工修改，并重新按当前可用资料展示？', '恢复自动值')) return;
+        const signal = scope.current.signal;
+        if (signal.aborted) return;
+        setBusy(true); setError('');
+        try {
+          const result = await v2Request('/customers/' + encodeURIComponent(id) + '/followups/profile', {
+            method: 'POST', signal, json: { field: key, version: meta.version,
+              ...(restore ? { restore: true } : { value: preference ? { channel, period } : content.trim() }) },
+          });
+          if (!signal.aborted) onSaved(result);
+        } catch (failure) {
+          if (signal.aborted) return;
+          if ([401,403,404,409].includes(failure.status)) onReload();
+          setError(failure.status === 409 ? '档案已更新，请核对后再操作。' : failure.message);
+        } finally { if (!signal.aborted) setBusy(false); }
+      }
+      const select = (label, list, selected, change) => h('label', null, label,
+        h('select', { value: selected, onChange: e => change(e.target.value), disabled: busy },
+          h('option', { value: '' }, '未指定'), ...list.map(item => h('option', { key: item, value: item }, item))));
+      return h('form', { className: 'sales-plan-form', onSubmit: e => { e.preventDefault(); if (ready) void save(false); } },
+        h('div', { className: 'v-fact-origin' }, h('b', null, value || '待确认'),
+          h('small', null, evidence?.source || '暂无已核实资料'),
+          evidence?.excerpt && h('blockquote', null, evidence.excerpt),
+          evidence?.underlying && caption('原资料 · ' + evidence.underlying)),
+        editable && (preference
+          ? h(Fragment, null, select('沟通方式',meta.channels,channel,setChannel),
+            select('方便时段',meta.periods,period,setPeriod), caption('只记录客户偏好，不改变联系权限或自动创建提醒。'))
+          : h('label', null, '修改' + name, h('input', { type: 'text', required: true, maxLength: 60, value: content,
+            placeholder: '填写' + name, disabled: busy, onChange: e => setContent(e.target.value) }))),
+        (changed || error) && h('div', { role: 'alert', className: 'sales-plan-warn' },
+          changed ? '有更新，当前值为「' + (data?.profile?.[key] || '待确认') + '」。输入已保留，请重新打开核对。' : error),
+        h('div', { className: 'line wrap' },
+          visButton('完整画像与标签', onFull, 'txt', null, { disabled: busy }),
+          editable && h('div', { className: 'row wrap' },
+            meta.manual.includes(key) && visButton('恢复自动值', () => void save(true), '', null, { disabled: busy || changed }),
+            h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
     }
 
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
@@ -4124,7 +4526,10 @@ const bundle = {
                   !data ? '正在核对日程…' : '今天暂无定时任务')]))),
               h('div', { className: 'headTools' }, h('div', { className: 'smallStack' },
                 late, visButton(h(Fragment, null, '未定时 ', h('b', null, counts?.free ?? '—')), open('free'), 'plain quiet', 'clock')),
-                list, visTool('chevron-up', '收起今日跟进', () => setSlim(true)))),
+                h('div', { className: 'v-agenda-open' }, list,
+                  (counts?.review > 0 || counts?.retry > 0) && visButton(counts.review > 0 ? '待确认 ' + counts.review : '待重排 ' + counts.retry,
+                    open(counts.review > 0 ? 'review' : 'retry'), 'txt sm')),
+                visTool('chevron-up', '收起今日跟进', () => setSlim(true)))),
             h('div', { className: 'mstrip' }, indicator(32, 'mobile'), late, list)),
         error ? h('div', { role: 'status', className: 'sales-plan-alert' }, error.message,
           serverNow && '最近更新 ' + time, quietButton('重试', { onClick: refresh }))
@@ -4293,27 +4698,41 @@ const bundle = {
       return pair;
     }
     function VisualTasks({ plan, onEvidence, onManage, onMaterial }) {
-      const { data, items, error, refresh, canEdit, note, locked, perform, edit, proposals, safeBatch, adoptGroup } = plan;
+      const { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals = [], safeBatch, adoptGroup } = plan;
       const [picked, setPicked] = useState(null);
       const info = picked && data?.items.find(x => x.id === picked);
       const blocked = data?.restriction;
       const count = data?.items.filter(item => !['done', 'cancel'].includes(item.state)).length || 0;
       const shown = items.length;
       const extra = count - items.filter(it => it.state !== 'done').length;
+      const hiddenReviews = proposals.filter(proposal => !items.some(it => it.id === proposal.id));
       const card = h('section', { className: 'card planCard', 'aria-label': '客户跟进计划' },
         h('div', { className: 'line' },
-          visButton(h('h2', null, '跟进计划'), onManage, 'v-title', null, { title: '新建或管理计划' }),
+          h('div', { className: 'row' },
+            visButton(h('h2', null, '跟进计划'), onManage, 'v-title', null, { title: '全部计划及历史' }),
+            canCreate && visButton('新建', () => edit({ action: 'create' }), 'v-new-plan', 'plus',
+              { disabled: locked, 'aria-label': '新建跟进计划', title: '直接手填或从一句话提取' })),
           visButton(h(Fragment, null,
             h('span', { className: 'checkSteps' }, ...items.map(item =>
               h('i', { key: item.id, className: item.state === 'done' ? 'checked' : '' }))),
-            h('small', null, extra > 0 ? '待办 ' + count + ' 项' : shown ?
-              items.filter(it => it.state === 'done').length + ' / ' + shown : canEdit ? '＋ 新建' : '查看')),
+            h('small', null, extra > 0 ? '共 ' + count + ' 项' : shown ?
+              items.filter(it => it.state === 'done').length + ' / ' + shown : '查看')),
             onManage, 'v-title row', null, { 'aria-label': '全部跟进计划' })),
         error && h('div', { role: 'alert', className: 'fine' }, error.message, visButton('重试', refresh, 'txt')),
         data?.restriction && h('p', { className: 'fine' }, planRestrictions[blocked]),
-        note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' }, note.text),
+        note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' },
+          note.id && data?.items.some(it => it.id === note.id && it.state === 'open')
+            ? visButton(h('span',{ className:'cut' }, note.text), () => setPicked(note.id), 'txt v-saved-plan', 'circle-check', { title:note.text })
+            : note.text),
+        hiddenReviews.length > 0 && visButton(h('span',{className:'cut'}, hiddenReviews.length === 1
+          ? '待确认 · ' + hiddenReviews[0].title : '待确认 ' + hiddenReviews.length + ' 条建议'),
+          hiddenReviews.length === 1 ? () => setPicked(hiddenReviews[0].id) : onManage, 'txt v-review-link', 'sparkles'),
         canEdit && safeBatch && visButton('采纳 ' + proposals.length + ' 项', adoptGroup, 'primary', 'check', { disabled: locked }),
-        !shown && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
+        canCreate && data?.guidance && h('div', { className:'v-plan-advice' },
+          h('div', {className:'line'}, h('b',null,'AI 建议'),visButton('填入计划', () => edit({action:'create', suggestion:true,
+            choices:[{...data.guidance,form:planInitial(data.guidance,false,crmToday(data.serverNow))}]}),'txt','sparkles',{disabled:locked})),
+          h('p',null,data.guidance.title), h('small',null,'依据 · ' + data.guidance.quote)),
+        !shown && !data?.guidance && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
           !data ? '正在同步计划…' : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
         shown > 0 && h('div', { className: 'stepsV' }, ...items.map((item, i) => {
           const { state, kind, bucket, title } = item;
@@ -4323,15 +4742,19 @@ const bundle = {
           const tone = done ? 'complete' : late ? 'miss' : isFirst ? 'primaryJob' : '';
           const details = () => setPicked(item.id);
           const act = (label, fn, cls) => visButton(label, fn, cls, null, { disabled: locked });
-          const proof = item.sourceId || item.quote;
+          const proof = item.origin !== 'note' && item.quote && item.sourceId;
           const change = () => edit({ action: state === 'review' ? 'accept' : state === 'retry' ? 'retry' : 'edit', item });
           let actions;
           if (!done && !readOnly && !planDisabled(item, blocked)) {
-            if (state === 'review') actions = h(Fragment, null,
+            if (state === 'review' && item.timeLink) actions = h(Fragment, null,
+              act('核对时间后采纳',change,'primary'),act('忽略',() => perform('ignore',item),'txt'));
+            else if (state === 'review' && item.kind === 'check' && item.origin === 'evidence') actions = h(Fragment, null,
+              act('核对并填写',change,'primary'),act('忽略',() => perform('ignore',item),'txt'));
+            else if (state === 'review') actions = h(Fragment, null,
               act(item.change === 'reschedule' ? '确认改约' : item.change === 'cancel' ? '核对取消' : '采纳',
                 () => perform('accept', item), 'primary'), act('调整', change, 'txt'), act('忽略', () => perform('ignore', item), 'txt'));
             else if (state === 'open') actions = kind === 'paper'
-              ? h(Fragment, null, act('准备资料', () => onMaterial(item), 'primary'), act('标记已发', () => perform('result', item, 'sent'), 'txt'))
+              ? h(Fragment, null, act('准备资料', () => onMaterial(item), 'primary'), act('标记已发', () => perform('result', item, 'sent'), 'txt'), act('编辑', change, 'txt'))
               : h(Fragment, null, act(kind === 'call' ? '记录结果' : kind === 'check' ? '标记完成' : '确认已发',
                 () => kind === 'call' ? details() : perform('result', item, kind === 'check' ? 'checked' : 'sent'), isFirst ? 'primary' : ''),
                 act('改期', change, 'txt'));
@@ -4345,12 +4768,14 @@ const bundle = {
             visButton(visIcon(done ? 'check' : (visActions[kind] || visActions.check)[1]), details, 'stepNode', null, { title: title + ' · 详情及更多操作' }),
             h('div', { className: 'grow' },
               h('div', { className: 'line' }, visButton(h('b', { className: 'cut' }, title), details, 'v-title v-truncate', null, { title }),
-                visButton(proof ? '原话' : '详情', proof ? () => onEvidence(item) : details, 'txt sm', proof ? 'quote' : 'dots')),
+                visButton(proof ? '原话' : item.origin === 'note' ? '速记' : '详情', proof ? () => onEvidence(item) : details, 'txt sm', proof ? 'quote' : 'dots')),
               h('div', { className: 'row subLine' }, visIcon(done ? 'circle-check' : late ? 'clock-exclamation' : 'clock'), whenText),
+              item.timeQuote && h('small', { className: 'v-source-note cut', title: item.timeQuote }, '相邻消息 · ' + item.timeQuote),
+              state === 'review' && item.origin === 'note' && h('small', { className: 'v-source-note cut', title: item.quote }, item.quote),
               (item.conflictCount > 1 || item.overlapCount > 0) && h('small', { className: 'orange' }, '有时间冲突，请先核实'),
               actions && h('div', { className: 'row acts wrap' }, actions)));
         })),
-        extra > 0 && visButton('另有 ' + extra + ' 项', onManage, 'txt'));
+        extra > hiddenReviews.length && visButton('另有 ' + (extra-hiddenReviews.length) + ' 项', onManage, 'txt'));
       return h(Fragment, null, card, info && h(Modal, { title: '计划详情', onClose: () => setPicked(null) },
         h('div', { className: 'line' }, h('h2', null, '计划详情'), h(CloseButton, { onClose: () => setPicked(null) })),
         h(PlanEntry, { item: info, initialRecording: info.kind === 'call', locked, data: { ...data, canEdit }, focused: false,
@@ -4655,7 +5080,7 @@ const bundle = {
     }
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ quickShotPicker, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
+    function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
       onSyncAccounts, onMasterUpload, masterReceipts = {}, tools = {} }) {
       const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
@@ -4665,10 +5090,11 @@ const bundle = {
       const [planRevision, setPlanRevision] = useState(0);
       const [selectedId, setSelectedId] = useState(externalSelectedId || '');
       const [taskFocus, setTaskFocus] = useState(null);
-      const noteDrafts = useRef(new Map());
-      const shotDrafts = useRef(new Map());
-      const mediaDrafts = useRef(new Map());
-      const [draftIds, setDraftIds] = useState(() => new Set());
+      const noteDrafts = useRef(drafts?.notes || new Map());
+      const shotDrafts = useRef(drafts?.shots || new Map());
+      const mediaDrafts = useRef(drafts?.media || new Map());
+      const [draftIds, setDraftIds] = useState(() => new Set(drafts ?
+        [...drafts.notes.keys(), ...drafts.shots.keys(), ...drafts.media.keys()] : []));
       const [scheduleData, setScheduleData] = useState(null);
       const initialLink = useRef(externalSelectedId);
       const lastSchedule = useRef('');
@@ -5013,13 +5439,16 @@ const bundle = {
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [coachSeed, setCoachSeed] = useState(null);
       const [coachBatches, setCoachBatches] = useState([]);
+      const [visitedCoach, setVisitedCoach] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
       const toolsRef = useRef(null);
       const latestRead = useRef(0);
+      const lastProjection = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
       function showRail(tab = 'portrait') {
+        if (tab === 'coach') setVisitedCoach(true);
         setActiveTab(tab);
         setDrawer?.(window.innerWidth <= 1070 ? 'showR' : '');
       }
@@ -5056,7 +5485,7 @@ const bundle = {
         scope.current = controller;
         setDetail(null); setGone(false); setEditor(null); setNotice(null); setError('');
         setActiveTab('portrait'); setCenterFeed('chat');
-        setPipelineReceipt(''); setCoachSeed(null);
+        setPipelineReceipt(''); setCoachSeed(null); setVisitedCoach(false);
         registered.current = null;
         void load(controller.signal);
         v2Request('/tags/suggestions', { signal: controller.signal }).then(data => {
@@ -5074,8 +5503,22 @@ const bundle = {
       }, [focusTask]);
       const mayWrite = Boolean(canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
-      const plan = useCustomerPlan({ id, editable: mayWrite, revision: evidenceRevision, focusTask,
+      const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
+      useEffect(() => {
+        const next = plan.data;
+        if (!next || gone || busy || noteBusy || editor) return;
+        const prior = lastProjection.current;
+        lastProjection.current = next;
+        if (prior && prior.mediaRevision !== next.mediaRevision) {
+          setJump(null);
+          setEvidenceRevision(n => n + 1);
+        }
+        const newer = Number.isSafeInteger(next.customerVersion) && next.customerVersion > version.current;
+        const profileChanged = prior && prior.profile?.org !== next.profile?.org;
+        if (newer) void load();
+        if (newer || profileChanged) onChanged?.();
+      }, [plan.data, gone, busy, noteBusy, editor]);
       useEffect(() => {
         if (!noteDrafts?.current || !detail || gone) return;
         if (!mayWrite) shotDrafts?.current?.delete(id);
@@ -5277,6 +5720,12 @@ const bundle = {
         setJump({ id: source.sourceId || source.id, version: source.sourceVersion ?? source.version,
           sourceType: source.sourceType || source.source, quote: source.quote || source.excerpt, recordingId: source.recordingId });
       }
+      function transcript(rec) { openPopup({ title: '通话转写', recording:rec }); }
+      function inspectPlanSource(item) {
+        const match = item.sourceType === 'phone_asr' && /^recording:(.+):(\d+)$/.exec(item.sourceId);
+        if (match) transcript({ recordingId:match[1], selected:Number(match[2]), transcriptVersion:item.sourceVersion });
+        else locate(item);
+      }
       const openPlans = () => { openPopup(null); setFocusPanel(true); };
       const active = (plan.data?.items || []).filter(item => item.state === 'open' && item.origin !== 'legacy' &&
         !item.readOnly && !planDisabled(item, plan.data.restriction));
@@ -5300,7 +5749,10 @@ const bundle = {
           else openPlans();
         }, 'push', 'calendar-plus', { disabled: plan.locked }));
       const meta = [plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
-        ...new Set([plan.data?.profile?.city, ...(detail.portraitSummary || '').split(' · ')].filter(Boolean))].filter(Boolean);
+        ...new Set([plan.data?.profile?.city, ...(plan.data?.profileTopics || (detail.portraitSummary || '').split(' · '))].filter(Boolean))].filter(Boolean);
+      const shortName = visName(card).name;
+      const displayName = plan.data?.profile?.org && !shortName.includes(plan.data.profile.org)
+        ? shortName + ' · ' + plan.data.profile.org : visTitle(card);
       const chatCard = { ...card, wecomAccountName: plan.data?.wecomAccountName || card.wecomAccountName };
       const miniPlan = !editable ? '只读 · ' + (card.ownerName || '同事负责') : plan.data?.restriction ?
         planRestrictions[plan.data.restriction] : plan.items.length ? plan.items.map(item =>
@@ -5362,7 +5814,7 @@ const bundle = {
                   })))))));
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
-          h('div', { className: 'name' }, h('h1', { className: 'cut', title: visTitle(card) }, visTitle(card)), visGrade(card),
+          h('div', { className: 'name' }, h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
               h('span', { className: 'mob' }, visPill(crmStages[card.stage] || '跟进中', 'blue'))),
           h('div', { className: 'controls' },
@@ -5381,14 +5833,14 @@ const bundle = {
               visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
                 { key, role: 'tab', 'aria-selected': centerFeed === key }))),
           canUseCoach && visButton('AI 军师', () => showRail('coach'), 'txt narrow', 'sparkles')));
-      const modal = (title, contents) => h(Modal, { title, onClose: () => openPopup(null) },
+      const modal = (title, contents) => h(Modal, { title, variant: popup?.fact ? 'plan-edit' : undefined, onClose: () => openPopup(null) },
         h('div', { className: 'line' }, h('h2', null, title), h(CloseButton, { onClose: () => openPopup(null) })),
         h('div', { className: 'v-pop' }, contents));
       function popupContents() {
         if (!popup) return null;
         if (popup.portrait) return h(Fragment, null,
               h(CrmPortraitGrid, {
-                id, editable, onSaved: () => { void load(); setEvidenceRevision(n => n + 1); },
+                id, editable, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
                 onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
               }),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
@@ -5426,13 +5878,14 @@ const bundle = {
           caption('请核对资料与对方要求。生成提纲和复制都不会记为已发。'),
           canUseCoach && !plan.data?.restriction && visButton('请军师准备提纲', () =>
             triggerCoachFromContext('请根据已核实的沟通记录和知识库，为这项工作列出可核对的资料提纲，不做未经确认的报价：' + popup.material.title), 'primary', 'sparkles'));
-        if (popup.fact) {
-          const f = popup.fact;
-          return h(Fragment, null, h('h2', { className: 'break' }, f.value || '待确认'),
-            caption(f.evidence?.source || '请以客户档案和已核对的沟通为准'),
-            f.evidence?.excerpt && h('div', { className: 'quote' }, f.evidence.excerpt),
-            button('查看完整画像与标签', { onClick: () => openPopup({ portrait: true, title: '画像与标签' }) }));
-        }
+        if (popup.recording) return h(CallTranscript, { id, recording:popup.recording, plan,
+          onAdjust: item => { openPopup(null); plan.edit({ action: item.state === 'review' ? 'accept' : 'edit', item }); } });
+        if (popup.fact) return h(WorkbenchFact, { id, fact: popup.fact, data: plan.data, enabled: editable && !plan.locked,
+          onFull: () => openPopup({ portrait: true, title: '画像与标签' }), onReload: plan.refresh,
+          onSaved: result => {
+            openPopup(null); plan.refresh(); void load();
+            setNotice({ text: popup.fact.name + '已更新 · ' + (result.profile?.[popup.fact.key] || '待确认') });
+          } });
         const event = popup.event;
         return event ? h(Fragment, null,
           caption('最近一条 · ' + crmStamp(event.at) + ' · 该方向共 ' + event.count + ' 条'),
@@ -5444,7 +5897,9 @@ const bundle = {
         h(VisualConversation, {
           key: id, id, card: chatCard, editable, feed: centerFeed, setFeed: setCenterFeed, heading,
           evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
-          onDraftChange, jump, quickActions: quick, hasNoteTags: !!noteTags.length,
+          onDraftChange, jump, quickActions: quick, onTranscript: transcript, hasNoteTags: !!noteTags.length,
+          onDraftPlan: plan.canCreate && plan.data?.recognition?.available && !plan.locked
+            ? sentence => plan.edit({ action: 'create', sentence }) : null,
           legacyActions: editable && (noteTags.length > 0 || noteNextDate) &&
             visButton([...noteTags, noteNextDate].filter(Boolean).join(' · ') + ' ×', () => { setNoteTags([]); setNoteNextDate(''); }, 'txt'),
         },
@@ -5491,16 +5946,23 @@ const bundle = {
             visTool('x', '收起面板', () => setDrawer?.(''), 'narrow')),
           h('div', { className: 'scroll rs' },
             railTab === 'portrait' && h(Fragment, null,
-              h(VisualTasks, { plan, onManage: openPlans, onEvidence: locate,
+              h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
                 onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
               h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
               h(VisualMatrix, { data: plan.data, onOpen: openPopup })),
-            railTab === 'coach' && canUseCoach && ((card.contactRestricted || plan.data?.restriction)
+            visitedCoach && canUseCoach && h('div', { hidden:railTab !== 'coach', className:'v-coach-content' },
+              (card.contactRestricted || plan.data?.restriction)
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
               : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name }, seedTrigger: coachSeed,
-                  batches: coachBatches, setBatches: setCoachBatches,
+                  batches: coachBatches, setBatches: setCoachBatches, onSeedUsed: () => setCoachSeed(null),
+                  onNextStep: plan.canCreate && !plan.locked ? text => {
+                    const suggestion = { kind:'check', title:text.trim().split(/[。\n]/)[0].trim().slice(0,100) || '核对军师建议',
+                      quote:text.slice(0,240), reason:'来自军师的建议，保存前可修改。默认仅内部核对。' };
+                    plan.edit({ action:'create', suggestion:true, choices:[{ ...suggestion,
+                      form:planInitial(suggestion,false,crmToday(plan.data.serverNow)) }] });
+                  } : null,
                   onAttach() {
                     if (quickShotPicker?.current) quickShotPicker.current.click();
                     else setNotice({ error: true, text: '请先在聊天区核对当前截图批次。' });
@@ -5693,7 +6155,7 @@ const bundle = {
         const generation = ++previewGeneration.current;
         setPreview({ loading: true, url: '', error: '' });
         try {
-          const blob = await v2FetchBlob(imageUrl, { signal });
+          const blob = await readSessionMedia(imageUrl, { customerId:id, signal, request:v2Request, load: url => v2FetchBlob(url, { signal }) });
           if (signal?.aborted || generation !== previewGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
@@ -5715,7 +6177,7 @@ const bundle = {
         if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url || audioUrls[rec.recordingId]?.loading) return;
         setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
         try {
-          const blob = await v2FetchBlob(rec.mediaUrl, { signal });
+          const blob = await readSessionMedia(rec.mediaUrl, { customerId:id, signal, request:v2Request, load: url => v2FetchBlob(url, { signal }) });
           if (signal?.aborted || generation !== mediaGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
@@ -6206,7 +6668,7 @@ const bundle = {
     }
 
     function VisualEvidence({ card, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
-      preview, openImage, closePreview }) {
+      preview, openImage, closePreview, onTranscript }) {
       const rows = visualChronology(state, state.denied ? [] : card.events, filesOnly);
       const target = visualSource(rows, filesOnly ? null : jump);
       const anchor = useRef(null);
@@ -6303,7 +6765,11 @@ const bundle = {
               h('span', { className: 'sound grow v-audio-track', role: 'progressbar', title: '播放进度',
                 'aria-label': '录音播放进度', 'aria-valuenow': 0 }),
               h('span', { className: 'v-audio-duration' }, visualDuration(rec.duration)),
-              h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
+              rec.state && onTranscript
+                ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
+                    onClick: e => { e.preventDefault(); e.stopPropagation(); onTranscript(rec); } },
+                  !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
+                : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
             match && h('div', { className: 'minor' }, target.hint),
             h('div', { className: 'trans fine' },
               audio?.url ? h('audio', { controls: true, src: audio.url, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
@@ -6428,7 +6894,7 @@ const bundle = {
     }
 
     function VisualConversation({ id, card, editable, feed, setFeed, heading, children, evidenceRevision,
-      draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, jump, quickActions, legacyActions, hasNoteTags = false }) {
+      draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
       const wecom = wecomCustomerId(id);
       const name = visName(card).name;
       const flow = useRef(null);
@@ -6584,7 +7050,7 @@ const bundle = {
               h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
           feed !== 'activity' && (wecom
             ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
-              visual: { card, filesOnly, flow, jump } })
+              visual: { card, filesOnly, flow, jump, onTranscript } })
             : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
         readOnly ? h('div', { className: 'ropad row' }, visIcon('lock'),
           '只读视角 · ' + (card.ownerName ? '由' + card.ownerName + '负责，' : '') + '可查看资料和记录') :
@@ -6620,7 +7086,10 @@ const bundle = {
                 choose(audioPicker, 'microphone', '选择通话录音'),
                 h('small', { className: 'row' }, visIcon('lock'), '只存内部',
                   h('span', { className: 'wide cut' }, ' · ' + name + ' · 不发客户')),
-                h('span', { className: 'push quiet mono desk' }, 'Ctrl ↵'),
+                draft.text.trim() && onDraftPlan
+                  ? h('button', { type: 'button', className: 'txt push v-extract', disabled: busy,
+                    title: '把这段文字提取成计划草稿，原文仍保留在输入框', onClick: () => onDraftPlan(draft.text.trim()) }, visIcon('sparkles'), '提取计划')
+                  : h('span', { className: 'push quiet mono desk' }, 'Ctrl ↵'),
                 h('button', { type: 'button', className: 'primary v-submit', disabled: submitDisabled,
                   onClick: () => void save() }, busy ? '保存中…' : '记录跟进'))),
             local && h(VisualFilePreview, { entry: local, name, close: () => setLocal(null),
@@ -8323,6 +8792,15 @@ const bundle = {
       const [selectedCustomerId, setSelectedCustomerId] = useState(linkedId);
       const [momentsOpen, setMomentsOpen] = useState(false);
       const quickShotPicker = useRef(null);
+      // Persist in the current panel only. Switching accounts or sales views
+      // must discard all drafts, including in-memory attachments.
+      const panelDrafts = useRef(null);
+      const draftOwner = teamMode && data?.person && salesAccess && !data.boardOnly
+        ? JSON.stringify([data.person.id,data.person.tenantId,data.role,data.viewMode]) : null;
+      if (!draftOwner) panelDrafts.current = null;
+      else if (draftOwner !== panelDrafts.current?.owner) panelDrafts.current = {
+        owner:draftOwner, notes:new Map(), shots:new Map(), media:new Map(),
+      };
       const [cmdkOpen, setCmdkOpen] = useState(false);
       const [cmdkQuery, setCmdkQuery] = useState('');
       const [cmdkIdx, setCmdkIdx] = useState(0);
@@ -8577,6 +9055,7 @@ const bundle = {
         }
         if (useV2Workbench) {
           return h(CrmTodoBoard, {
+            key: draftOwner, drafts:panelDrafts.current,
             revision: crmRevision,
             wecomAccount,
             externalSelectedId: selectedCustomerId,

@@ -117,7 +117,7 @@
     }
 
     function VisualEvidence({ card, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
-      preview, openImage, closePreview }) {
+      preview, openImage, closePreview, onTranscript }) {
       const rows = visualChronology(state, state.denied ? [] : card.events, filesOnly);
       const target = visualSource(rows, filesOnly ? null : jump);
       const anchor = useRef(null);
@@ -214,7 +214,11 @@
               h('span', { className: 'sound grow v-audio-track', role: 'progressbar', title: '播放进度',
                 'aria-label': '录音播放进度', 'aria-valuenow': 0 }),
               h('span', { className: 'v-audio-duration' }, visualDuration(rec.duration)),
-              h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
+              rec.state && onTranscript
+                ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
+                    onClick: e => { e.preventDefault(); e.stopPropagation(); onTranscript(rec); } },
+                  !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
+                : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
             match && h('div', { className: 'minor' }, target.hint),
             h('div', { className: 'trans fine' },
               audio?.url ? h('audio', { controls: true, src: audio.url, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
@@ -339,7 +343,7 @@
     }
 
     function VisualConversation({ id, card, editable, feed, setFeed, heading, children, evidenceRevision,
-      draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, jump, quickActions, legacyActions, hasNoteTags = false }) {
+      draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
       const wecom = wecomCustomerId(id);
       const name = visName(card).name;
       const flow = useRef(null);
@@ -495,7 +499,7 @@
               h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
           feed !== 'activity' && (wecom
             ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
-              visual: { card, filesOnly, flow, jump } })
+              visual: { card, filesOnly, flow, jump, onTranscript } })
             : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
         readOnly ? h('div', { className: 'ropad row' }, visIcon('lock'),
           '只读视角 · ' + (card.ownerName ? '由' + card.ownerName + '负责，' : '') + '可查看资料和记录') :
@@ -531,7 +535,10 @@
                 choose(audioPicker, 'microphone', '选择通话录音'),
                 h('small', { className: 'row' }, visIcon('lock'), '只存内部',
                   h('span', { className: 'wide cut' }, ' · ' + name + ' · 不发客户')),
-                h('span', { className: 'push quiet mono desk' }, 'Ctrl ↵'),
+                draft.text.trim() && onDraftPlan
+                  ? h('button', { type: 'button', className: 'txt push v-extract', disabled: busy,
+                    title: '把这段文字提取成计划草稿，原文仍保留在输入框', onClick: () => onDraftPlan(draft.text.trim()) }, visIcon('sparkles'), '提取计划')
+                  : h('span', { className: 'push quiet mono desk' }, 'Ctrl ↵'),
                 h('button', { type: 'button', className: 'primary v-submit', disabled: submitDisabled,
                   onClick: () => void save() }, busy ? '保存中…' : '记录跟进'))),
             local && h(VisualFilePreview, { entry: local, name, close: () => setLocal(null),

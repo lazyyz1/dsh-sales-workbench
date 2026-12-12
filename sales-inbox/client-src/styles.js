@@ -1033,7 +1033,30 @@
       .sales-plan-row > span:nth-child(2) { min-width: 0; }
       .sales-plan-row small.sales-plan-warn { display: block; color: var(--orange); }
       .sales-plan-row > svg { transform: rotate(-90deg); }
-      .sales-modal-box[data-variant="plan-edit"] { width: min(430px, calc(100vw - 28px)); }
+      .sales-modal-box[data-variant="plan-edit"] { width: min(470px, calc(100vw - 28px)); }
+      .sales-modal-box[data-variant="plan-edit"] .v-plan-footer { position: sticky; bottom: -18px; z-index: 1;
+        background: var(--bg); padding: 10px 0 16px; margin-bottom: -16px; border-top: 1px solid var(--line); }
+      @media(max-height:850px) {
+        .sales-modal-box[data-variant="plan-edit"] { max-height: calc(100dvh - 32px); }
+        .sales-modal-box[data-variant="plan-edit"] .sales-plan-form { gap: 8px; }
+      }
+      .sales-plan-form .v-plan-smart { border: 1px solid var(--blue-stroke); border-radius: 10px; padding: 10px; display: grid; gap: 7px; background: var(--blue-soft); }
+      .v-plan-smart > * { min-width: 0; }
+      .sales-plan-form .v-plan-smart textarea { box-sizing: border-box; font: inherit; resize: vertical; min-width: 0; width: 100%; padding: 7px 9px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; font-size: 12px; color: var(--ink); }
+      .sales-plan-form .v-choice { min-width: 0; justify-content: flex-start; font-size: 12px; }
+      .sales-plan-form .v-choice[aria-pressed=true] { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--blue); }
+      .v-plan-smart .v-draft-choices { display: grid; min-width: 0; gap: 4px; }
+      .v-plan-smart .v-draft-choices .v-choice[aria-pressed=true] { background: var(--bg); }
+      .sales-plan-form .v-due-tip { color: var(--blue); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+      .sales-plan-form .v-day-choices { justify-content: flex-end; flex-wrap: wrap; gap: 5px; margin-top: -5px; }
+      .sales-plan-form .v-day-choices .v-choice { min-height: 24px; padding-block: 0; }
+      .sales-visual .composeFoot .v-extract { color: var(--blue); gap: 3px; padding-inline: 4px; flex-shrink: 0; }
+      @media (max-width: 464px) {
+        .sales-plan-form .v-plan-smart .row { flex-wrap: wrap; }
+        .sales-plan-form .v-plan-smart .row .txt { margin-left: auto; }
+        .sales-visual .composeFoot .v-extract svg { display: none; }
+        .sales-visual .composeFoot:has(.v-extract) small { display: none; }
+      }
       .sales-plan-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
       .sales-plan-form label { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
       .sales-plan-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }

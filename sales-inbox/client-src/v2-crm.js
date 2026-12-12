@@ -296,7 +296,7 @@
     }
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ quickShotPicker, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
+    function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
       onSyncAccounts, onMasterUpload, masterReceipts = {}, tools = {} }) {
       const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
@@ -306,10 +306,11 @@
       const [planRevision, setPlanRevision] = useState(0);
       const [selectedId, setSelectedId] = useState(externalSelectedId || '');
       const [taskFocus, setTaskFocus] = useState(null);
-      const noteDrafts = useRef(new Map());
-      const shotDrafts = useRef(new Map());
-      const mediaDrafts = useRef(new Map());
-      const [draftIds, setDraftIds] = useState(() => new Set());
+      const noteDrafts = useRef(drafts?.notes || new Map());
+      const shotDrafts = useRef(drafts?.shots || new Map());
+      const mediaDrafts = useRef(drafts?.media || new Map());
+      const [draftIds, setDraftIds] = useState(() => new Set(drafts ?
+        [...drafts.notes.keys(), ...drafts.shots.keys(), ...drafts.media.keys()] : []));
       const [scheduleData, setScheduleData] = useState(null);
       const initialLink = useRef(externalSelectedId);
       const lastSchedule = useRef('');
@@ -654,13 +655,16 @@
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [coachSeed, setCoachSeed] = useState(null);
       const [coachBatches, setCoachBatches] = useState([]);
+      const [visitedCoach, setVisitedCoach] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
       const toolsRef = useRef(null);
       const latestRead = useRef(0);
+      const lastProjection = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
       function showRail(tab = 'portrait') {
+        if (tab === 'coach') setVisitedCoach(true);
         setActiveTab(tab);
         setDrawer?.(window.innerWidth <= 1070 ? 'showR' : '');
       }
@@ -697,7 +701,7 @@
         scope.current = controller;
         setDetail(null); setGone(false); setEditor(null); setNotice(null); setError('');
         setActiveTab('portrait'); setCenterFeed('chat');
-        setPipelineReceipt(''); setCoachSeed(null);
+        setPipelineReceipt(''); setCoachSeed(null); setVisitedCoach(false);
         registered.current = null;
         void load(controller.signal);
         v2Request('/tags/suggestions', { signal: controller.signal }).then(data => {
@@ -715,8 +719,22 @@
       }, [focusTask]);
       const mayWrite = Boolean(canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
-      const plan = useCustomerPlan({ id, editable: mayWrite, revision: evidenceRevision, focusTask,
+      const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
+      useEffect(() => {
+        const next = plan.data;
+        if (!next || gone || busy || noteBusy || editor) return;
+        const prior = lastProjection.current;
+        lastProjection.current = next;
+        if (prior && prior.mediaRevision !== next.mediaRevision) {
+          setJump(null);
+          setEvidenceRevision(n => n + 1);
+        }
+        const newer = Number.isSafeInteger(next.customerVersion) && next.customerVersion > version.current;
+        const profileChanged = prior && prior.profile?.org !== next.profile?.org;
+        if (newer) void load();
+        if (newer || profileChanged) onChanged?.();
+      }, [plan.data, gone, busy, noteBusy, editor]);
       useEffect(() => {
         if (!noteDrafts?.current || !detail || gone) return;
         if (!mayWrite) shotDrafts?.current?.delete(id);
@@ -918,6 +936,12 @@
         setJump({ id: source.sourceId || source.id, version: source.sourceVersion ?? source.version,
           sourceType: source.sourceType || source.source, quote: source.quote || source.excerpt, recordingId: source.recordingId });
       }
+      function transcript(rec) { openPopup({ title: '通话转写', recording:rec }); }
+      function inspectPlanSource(item) {
+        const match = item.sourceType === 'phone_asr' && /^recording:(.+):(\d+)$/.exec(item.sourceId);
+        if (match) transcript({ recordingId:match[1], selected:Number(match[2]), transcriptVersion:item.sourceVersion });
+        else locate(item);
+      }
       const openPlans = () => { openPopup(null); setFocusPanel(true); };
       const active = (plan.data?.items || []).filter(item => item.state === 'open' && item.origin !== 'legacy' &&
         !item.readOnly && !planDisabled(item, plan.data.restriction));
@@ -941,7 +965,10 @@
           else openPlans();
         }, 'push', 'calendar-plus', { disabled: plan.locked }));
       const meta = [plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
-        ...new Set([plan.data?.profile?.city, ...(detail.portraitSummary || '').split(' · ')].filter(Boolean))].filter(Boolean);
+        ...new Set([plan.data?.profile?.city, ...(plan.data?.profileTopics || (detail.portraitSummary || '').split(' · '))].filter(Boolean))].filter(Boolean);
+      const shortName = visName(card).name;
+      const displayName = plan.data?.profile?.org && !shortName.includes(plan.data.profile.org)
+        ? shortName + ' · ' + plan.data.profile.org : visTitle(card);
       const chatCard = { ...card, wecomAccountName: plan.data?.wecomAccountName || card.wecomAccountName };
       const miniPlan = !editable ? '只读 · ' + (card.ownerName || '同事负责') : plan.data?.restriction ?
         planRestrictions[plan.data.restriction] : plan.items.length ? plan.items.map(item =>
@@ -1003,7 +1030,7 @@
                   })))))));
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
-          h('div', { className: 'name' }, h('h1', { className: 'cut', title: visTitle(card) }, visTitle(card)), visGrade(card),
+          h('div', { className: 'name' }, h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
               h('span', { className: 'mob' }, visPill(crmStages[card.stage] || '跟进中', 'blue'))),
           h('div', { className: 'controls' },
@@ -1022,14 +1049,14 @@
               visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
                 { key, role: 'tab', 'aria-selected': centerFeed === key }))),
           canUseCoach && visButton('AI 军师', () => showRail('coach'), 'txt narrow', 'sparkles')));
-      const modal = (title, contents) => h(Modal, { title, onClose: () => openPopup(null) },
+      const modal = (title, contents) => h(Modal, { title, variant: popup?.fact ? 'plan-edit' : undefined, onClose: () => openPopup(null) },
         h('div', { className: 'line' }, h('h2', null, title), h(CloseButton, { onClose: () => openPopup(null) })),
         h('div', { className: 'v-pop' }, contents));
       function popupContents() {
         if (!popup) return null;
         if (popup.portrait) return h(Fragment, null,
               h(CrmPortraitGrid, {
-                id, editable, onSaved: () => { void load(); setEvidenceRevision(n => n + 1); },
+                id, editable, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
                 onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
               }),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
@@ -1067,13 +1094,14 @@
           caption('请核对资料与对方要求。生成提纲和复制都不会记为已发。'),
           canUseCoach && !plan.data?.restriction && visButton('请军师准备提纲', () =>
             triggerCoachFromContext('请根据已核实的沟通记录和知识库，为这项工作列出可核对的资料提纲，不做未经确认的报价：' + popup.material.title), 'primary', 'sparkles'));
-        if (popup.fact) {
-          const f = popup.fact;
-          return h(Fragment, null, h('h2', { className: 'break' }, f.value || '待确认'),
-            caption(f.evidence?.source || '请以客户档案和已核对的沟通为准'),
-            f.evidence?.excerpt && h('div', { className: 'quote' }, f.evidence.excerpt),
-            button('查看完整画像与标签', { onClick: () => openPopup({ portrait: true, title: '画像与标签' }) }));
-        }
+        if (popup.recording) return h(CallTranscript, { id, recording:popup.recording, plan,
+          onAdjust: item => { openPopup(null); plan.edit({ action: item.state === 'review' ? 'accept' : 'edit', item }); } });
+        if (popup.fact) return h(WorkbenchFact, { id, fact: popup.fact, data: plan.data, enabled: editable && !plan.locked,
+          onFull: () => openPopup({ portrait: true, title: '画像与标签' }), onReload: plan.refresh,
+          onSaved: result => {
+            openPopup(null); plan.refresh(); void load();
+            setNotice({ text: popup.fact.name + '已更新 · ' + (result.profile?.[popup.fact.key] || '待确认') });
+          } });
         const event = popup.event;
         return event ? h(Fragment, null,
           caption('最近一条 · ' + crmStamp(event.at) + ' · 该方向共 ' + event.count + ' 条'),
@@ -1085,7 +1113,9 @@
         h(VisualConversation, {
           key: id, id, card: chatCard, editable, feed: centerFeed, setFeed: setCenterFeed, heading,
           evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
-          onDraftChange, jump, quickActions: quick, hasNoteTags: !!noteTags.length,
+          onDraftChange, jump, quickActions: quick, onTranscript: transcript, hasNoteTags: !!noteTags.length,
+          onDraftPlan: plan.canCreate && plan.data?.recognition?.available && !plan.locked
+            ? sentence => plan.edit({ action: 'create', sentence }) : null,
           legacyActions: editable && (noteTags.length > 0 || noteNextDate) &&
             visButton([...noteTags, noteNextDate].filter(Boolean).join(' · ') + ' ×', () => { setNoteTags([]); setNoteNextDate(''); }, 'txt'),
         },
@@ -1132,16 +1162,23 @@
             visTool('x', '收起面板', () => setDrawer?.(''), 'narrow')),
           h('div', { className: 'scroll rs' },
             railTab === 'portrait' && h(Fragment, null,
-              h(VisualTasks, { plan, onManage: openPlans, onEvidence: locate,
+              h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
                 onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
               h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
               h(VisualMatrix, { data: plan.data, onOpen: openPopup })),
-            railTab === 'coach' && canUseCoach && ((card.contactRestricted || plan.data?.restriction)
+            visitedCoach && canUseCoach && h('div', { hidden:railTab !== 'coach', className:'v-coach-content' },
+              (card.contactRestricted || plan.data?.restriction)
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
               : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name }, seedTrigger: coachSeed,
-                  batches: coachBatches, setBatches: setCoachBatches,
+                  batches: coachBatches, setBatches: setCoachBatches, onSeedUsed: () => setCoachSeed(null),
+                  onNextStep: plan.canCreate && !plan.locked ? text => {
+                    const suggestion = { kind:'check', title:text.trim().split(/[。\n]/)[0].trim().slice(0,100) || '核对军师建议',
+                      quote:text.slice(0,240), reason:'来自军师的建议，保存前可修改。默认仅内部核对。' };
+                    plan.edit({ action:'create', suggestion:true, choices:[{ ...suggestion,
+                      form:planInitial(suggestion,false,crmToday(plan.data.serverNow)) }] });
+                  } : null,
                   onAttach() {
                     if (quickShotPicker?.current) quickShotPicker.current.click();
                     else setNotice({ error: true, text: '请先在聊天区核对当前截图批次。' });

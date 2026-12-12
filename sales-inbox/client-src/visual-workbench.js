@@ -20,6 +20,122 @@
       return /^[SABC]$/.test(grade) ? visPill(grade + ' 级', ({ S: 'gold', A: 'red', B: 'blue' })[grade] || '') : visPill('待分级');
     }
 
+    function CallTranscript({ id, recording, plan, onAdjust }) {
+      const [page, setPage] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const scope = useRef(null);
+      const anchor = useRef(null);
+      const selected = recording.selected;
+      async function fetchPage(cursor, retry) {
+        if (busy) return;
+        const signal = scope.current.signal;
+        setBusy(true); setError('');
+        try {
+          if (retry) {
+            await v2Request(transcriptPath(id), { method: 'POST', signal, json: { recordingId: recording.recordingId,
+              version: page.version, action:'retry' } });
+            if (!signal.aborted) plan.refresh();
+          }
+          const next = await v2Request(transcriptPath(id,recording.recordingId,cursor), { signal });
+          if (!signal.aborted) setPage(next);
+        } catch (e) {
+          if (signal.aborted) return;
+          if ([401,403,404,409,410].includes(e.status)) { setPage(null); plan.refresh(); }
+          setError(e.message);
+        } finally { if (!signal.aborted) setBusy(false); }
+      }
+      useEffect(() => {
+        scope.current = new AbortController();
+        void fetchPage(selected == null ? null : { version:recording.transcriptVersion, offset:Math.floor(selected / 24) * 24 });
+        return () => scope.current?.abort();
+      }, [id, recording.recordingId]);
+      useEffect(() => { if (page) anchor.current?.scrollIntoView({ block:'nearest' }); }, [page]);
+      const offset = page?.lines[0]?.index ?? 0;
+      const move = position => () => void fetchPage({ version: page.version, offset: position });
+      return h(Fragment, null,
+        busy && caption('正在读取转写…', { role:'status' }),
+        error && h('div', { role:'alert', className:'sales-plan-warn' },error),
+        page && h(Fragment, null, h('div', { className:'line wrap' },
+          h('b', null, crmStamp(page.occurredAt)), h('small', null, page.total ? page.total + ' 段' : transcriptionLabel(page.state))),
+          h('small', null, transcriptNotice(page)),
+          page.lines.length > 0 && h('div', { className:'v-transcript' }, ...page.lines.map(line => {
+            const focus = selected === line.index && page.version === recording.transcriptVersion;
+            const linked = plan.canEdit ? transcriptPlans(plan.data?.items,page,line.index) : [];
+            return h('section', { key: line.index, ref:focus ? anchor : null, 'data-active': focus },
+              h('div', { className:'line wrap' },
+                h('small', null, (line.startSec == null ? '' : visualDuration(line.startSec) + ' · ') + line.speaker),
+                ...linked.map(item => visButton(item.state === 'review' ? '核对计划' : '编辑计划', () => onAdjust(item), 'txt sm',
+                  'calendar-event', { key:item.id, disabled:plan.locked, title:item.title }))),
+              h('p',null,line.text + (line.truncated ? '…' : '')));
+          })),
+          (offset || page.nextOffset != null) ? h('div', { className:'line' },
+            visButton('上一页',move(Math.max(0,offset-24)),'',null,{disabled:busy || !offset}),
+            h('small',null,(offset+1) + '–' + (offset+page.lines.length) + ' / ' + page.total),
+            visButton('下一页',move(page.nextOffset),'',null,{disabled:busy || page.nextOffset == null})) : null,
+          page.canRetry && plan.canEdit && visButton('重试转写',() => void fetchPage(null,true),'primary',null,{disabled:busy || plan.locked})),
+        (!page || page.state !== 'ready') && !busy && visButton('刷新转写状态',() => void fetchPage(),'txt','refresh'));
+    }
+
+    function WorkbenchFact({ id, fact, data, enabled, onSaved, onReload, onFull }) {
+      const { key, name, value, evidence } = fact;
+      // Keep the exact version the sales rep started from. Background polling
+      // must not silently replace a draft or allow a stale correction.
+      const [meta] = useState(data?.profileEdit);
+      const [content, setContent] = useState(value || '');
+      const [channel, setChannel] = useState(meta?.channels.includes(meta.selected?.channel) ? meta.selected.channel : '');
+      const [period, setPeriod] = useState(meta?.selected?.period || '');
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState(false);
+      const scope = useRef(null);
+      useEffect(() => {
+        scope.current = new AbortController();
+        return () => scope.current?.abort();
+      }, [id]);
+      const preference = key === 'preference';
+      const editable = enabled && meta?.editable.includes(key);
+      const changed = meta && data?.profileEdit?.version !== meta.version;
+      const ready = preference ? channel || period : content.trim();
+      async function save(restore) {
+        if (!editable || busy || changed) return;
+        if (restore && !await askConfirm('移除这项人工修改，并重新按当前可用资料展示？', '恢复自动值')) return;
+        const signal = scope.current.signal;
+        if (signal.aborted) return;
+        setBusy(true); setError('');
+        try {
+          const result = await v2Request('/customers/' + encodeURIComponent(id) + '/followups/profile', {
+            method: 'POST', signal, json: { field: key, version: meta.version,
+              ...(restore ? { restore: true } : { value: preference ? { channel, period } : content.trim() }) },
+          });
+          if (!signal.aborted) onSaved(result);
+        } catch (failure) {
+          if (signal.aborted) return;
+          if ([401,403,404,409].includes(failure.status)) onReload();
+          setError(failure.status === 409 ? '档案已更新，请核对后再操作。' : failure.message);
+        } finally { if (!signal.aborted) setBusy(false); }
+      }
+      const select = (label, list, selected, change) => h('label', null, label,
+        h('select', { value: selected, onChange: e => change(e.target.value), disabled: busy },
+          h('option', { value: '' }, '未指定'), ...list.map(item => h('option', { key: item, value: item }, item))));
+      return h('form', { className: 'sales-plan-form', onSubmit: e => { e.preventDefault(); if (ready) void save(false); } },
+        h('div', { className: 'v-fact-origin' }, h('b', null, value || '待确认'),
+          h('small', null, evidence?.source || '暂无已核实资料'),
+          evidence?.excerpt && h('blockquote', null, evidence.excerpt),
+          evidence?.underlying && caption('原资料 · ' + evidence.underlying)),
+        editable && (preference
+          ? h(Fragment, null, select('沟通方式',meta.channels,channel,setChannel),
+            select('方便时段',meta.periods,period,setPeriod), caption('只记录客户偏好，不改变联系权限或自动创建提醒。'))
+          : h('label', null, '修改' + name, h('input', { type: 'text', required: true, maxLength: 60, value: content,
+            placeholder: '填写' + name, disabled: busy, onChange: e => setContent(e.target.value) }))),
+        (changed || error) && h('div', { role: 'alert', className: 'sales-plan-warn' },
+          changed ? '有更新，当前值为「' + (data?.profile?.[key] || '待确认') + '」。输入已保留，请重新打开核对。' : error),
+        h('div', { className: 'line wrap' },
+          visButton('完整画像与标签', onFull, 'txt', null, { disabled: busy }),
+          editable && h('div', { className: 'row wrap' },
+            meta.manual.includes(key) && visButton('恢复自动值', () => void save(true), '', null, { disabled: busy || changed }),
+            h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
+    }
+
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary }) {
       const [menu, setMenu] = useState('');
@@ -130,7 +246,10 @@
                   !data ? '正在核对日程…' : '今天暂无定时任务')]))),
               h('div', { className: 'headTools' }, h('div', { className: 'smallStack' },
                 late, visButton(h(Fragment, null, '未定时 ', h('b', null, counts?.free ?? '—')), open('free'), 'plain quiet', 'clock')),
-                list, visTool('chevron-up', '收起今日跟进', () => setSlim(true)))),
+                h('div', { className: 'v-agenda-open' }, list,
+                  (counts?.review > 0 || counts?.retry > 0) && visButton(counts.review > 0 ? '待确认 ' + counts.review : '待重排 ' + counts.retry,
+                    open(counts.review > 0 ? 'review' : 'retry'), 'txt sm')),
+                visTool('chevron-up', '收起今日跟进', () => setSlim(true)))),
             h('div', { className: 'mstrip' }, indicator(32, 'mobile'), late, list)),
         error ? h('div', { role: 'status', className: 'sales-plan-alert' }, error.message,
           serverNow && '最近更新 ' + time, quietButton('重试', { onClick: refresh }))
@@ -299,27 +418,41 @@
       return pair;
     }
     function VisualTasks({ plan, onEvidence, onManage, onMaterial }) {
-      const { data, items, error, refresh, canEdit, note, locked, perform, edit, proposals, safeBatch, adoptGroup } = plan;
+      const { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals = [], safeBatch, adoptGroup } = plan;
       const [picked, setPicked] = useState(null);
       const info = picked && data?.items.find(x => x.id === picked);
       const blocked = data?.restriction;
       const count = data?.items.filter(item => !['done', 'cancel'].includes(item.state)).length || 0;
       const shown = items.length;
       const extra = count - items.filter(it => it.state !== 'done').length;
+      const hiddenReviews = proposals.filter(proposal => !items.some(it => it.id === proposal.id));
       const card = h('section', { className: 'card planCard', 'aria-label': '客户跟进计划' },
         h('div', { className: 'line' },
-          visButton(h('h2', null, '跟进计划'), onManage, 'v-title', null, { title: '新建或管理计划' }),
+          h('div', { className: 'row' },
+            visButton(h('h2', null, '跟进计划'), onManage, 'v-title', null, { title: '全部计划及历史' }),
+            canCreate && visButton('新建', () => edit({ action: 'create' }), 'v-new-plan', 'plus',
+              { disabled: locked, 'aria-label': '新建跟进计划', title: '直接手填或从一句话提取' })),
           visButton(h(Fragment, null,
             h('span', { className: 'checkSteps' }, ...items.map(item =>
               h('i', { key: item.id, className: item.state === 'done' ? 'checked' : '' }))),
-            h('small', null, extra > 0 ? '待办 ' + count + ' 项' : shown ?
-              items.filter(it => it.state === 'done').length + ' / ' + shown : canEdit ? '＋ 新建' : '查看')),
+            h('small', null, extra > 0 ? '共 ' + count + ' 项' : shown ?
+              items.filter(it => it.state === 'done').length + ' / ' + shown : '查看')),
             onManage, 'v-title row', null, { 'aria-label': '全部跟进计划' })),
         error && h('div', { role: 'alert', className: 'fine' }, error.message, visButton('重试', refresh, 'txt')),
         data?.restriction && h('p', { className: 'fine' }, planRestrictions[blocked]),
-        note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' }, note.text),
+        note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' },
+          note.id && data?.items.some(it => it.id === note.id && it.state === 'open')
+            ? visButton(h('span',{ className:'cut' }, note.text), () => setPicked(note.id), 'txt v-saved-plan', 'circle-check', { title:note.text })
+            : note.text),
+        hiddenReviews.length > 0 && visButton(h('span',{className:'cut'}, hiddenReviews.length === 1
+          ? '待确认 · ' + hiddenReviews[0].title : '待确认 ' + hiddenReviews.length + ' 条建议'),
+          hiddenReviews.length === 1 ? () => setPicked(hiddenReviews[0].id) : onManage, 'txt v-review-link', 'sparkles'),
         canEdit && safeBatch && visButton('采纳 ' + proposals.length + ' 项', adoptGroup, 'primary', 'check', { disabled: locked }),
-        !shown && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
+        canCreate && data?.guidance && h('div', { className:'v-plan-advice' },
+          h('div', {className:'line'}, h('b',null,'AI 建议'),visButton('填入计划', () => edit({action:'create', suggestion:true,
+            choices:[{...data.guidance,form:planInitial(data.guidance,false,crmToday(data.serverNow))}]}),'txt','sparkles',{disabled:locked})),
+          h('p',null,data.guidance.title), h('small',null,'依据 · ' + data.guidance.quote)),
+        !shown && !data?.guidance && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
           !data ? '正在同步计划…' : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
         shown > 0 && h('div', { className: 'stepsV' }, ...items.map((item, i) => {
           const { state, kind, bucket, title } = item;
@@ -329,15 +462,19 @@
           const tone = done ? 'complete' : late ? 'miss' : isFirst ? 'primaryJob' : '';
           const details = () => setPicked(item.id);
           const act = (label, fn, cls) => visButton(label, fn, cls, null, { disabled: locked });
-          const proof = item.sourceId || item.quote;
+          const proof = item.origin !== 'note' && item.quote && item.sourceId;
           const change = () => edit({ action: state === 'review' ? 'accept' : state === 'retry' ? 'retry' : 'edit', item });
           let actions;
           if (!done && !readOnly && !planDisabled(item, blocked)) {
-            if (state === 'review') actions = h(Fragment, null,
+            if (state === 'review' && item.timeLink) actions = h(Fragment, null,
+              act('核对时间后采纳',change,'primary'),act('忽略',() => perform('ignore',item),'txt'));
+            else if (state === 'review' && item.kind === 'check' && item.origin === 'evidence') actions = h(Fragment, null,
+              act('核对并填写',change,'primary'),act('忽略',() => perform('ignore',item),'txt'));
+            else if (state === 'review') actions = h(Fragment, null,
               act(item.change === 'reschedule' ? '确认改约' : item.change === 'cancel' ? '核对取消' : '采纳',
                 () => perform('accept', item), 'primary'), act('调整', change, 'txt'), act('忽略', () => perform('ignore', item), 'txt'));
             else if (state === 'open') actions = kind === 'paper'
-              ? h(Fragment, null, act('准备资料', () => onMaterial(item), 'primary'), act('标记已发', () => perform('result', item, 'sent'), 'txt'))
+              ? h(Fragment, null, act('准备资料', () => onMaterial(item), 'primary'), act('标记已发', () => perform('result', item, 'sent'), 'txt'), act('编辑', change, 'txt'))
               : h(Fragment, null, act(kind === 'call' ? '记录结果' : kind === 'check' ? '标记完成' : '确认已发',
                 () => kind === 'call' ? details() : perform('result', item, kind === 'check' ? 'checked' : 'sent'), isFirst ? 'primary' : ''),
                 act('改期', change, 'txt'));
@@ -351,12 +488,14 @@
             visButton(visIcon(done ? 'check' : (visActions[kind] || visActions.check)[1]), details, 'stepNode', null, { title: title + ' · 详情及更多操作' }),
             h('div', { className: 'grow' },
               h('div', { className: 'line' }, visButton(h('b', { className: 'cut' }, title), details, 'v-title v-truncate', null, { title }),
-                visButton(proof ? '原话' : '详情', proof ? () => onEvidence(item) : details, 'txt sm', proof ? 'quote' : 'dots')),
+                visButton(proof ? '原话' : item.origin === 'note' ? '速记' : '详情', proof ? () => onEvidence(item) : details, 'txt sm', proof ? 'quote' : 'dots')),
               h('div', { className: 'row subLine' }, visIcon(done ? 'circle-check' : late ? 'clock-exclamation' : 'clock'), whenText),
+              item.timeQuote && h('small', { className: 'v-source-note cut', title: item.timeQuote }, '相邻消息 · ' + item.timeQuote),
+              state === 'review' && item.origin === 'note' && h('small', { className: 'v-source-note cut', title: item.quote }, item.quote),
               (item.conflictCount > 1 || item.overlapCount > 0) && h('small', { className: 'orange' }, '有时间冲突，请先核实'),
               actions && h('div', { className: 'row acts wrap' }, actions)));
         })),
-        extra > 0 && visButton('另有 ' + extra + ' 项', onManage, 'txt'));
+        extra > hiddenReviews.length && visButton('另有 ' + (extra-hiddenReviews.length) + ' 项', onManage, 'txt'));
       return h(Fragment, null, card, info && h(Modal, { title: '计划详情', onClose: () => setPicked(null) },
         h('div', { className: 'line' }, h('h2', null, '计划详情'), h(CloseButton, { onClose: () => setPicked(null) })),
         h(PlanEntry, { item: info, initialRecording: info.kind === 'call', locked, data: { ...data, canEdit }, focused: false,

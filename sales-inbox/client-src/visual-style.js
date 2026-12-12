@@ -26,12 +26,34 @@
       .sales-visual .v-menu .sales-quick-chips { flex-wrap: wrap; }
       .sales-visual .v-more .opt { gap: 8px; }
       .sales-visual .v-more .opt > svg:first-child { margin-left: 0; }
+      .sales-visual .v-transcript { overflow: auto; max-height: 56dvh; min-width: 0; }
+      .sales-visual .v-transcript section { padding: 10px; border-bottom: 1px solid var(--line); }
+      .sales-visual .v-transcript section[data-active=true] { border-radius: 8px; background: var(--blue-soft); }
+      .sales-visual .v-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; }
+      .sales-visual .v-transcript-open { padding: 0; min-height: 20px; font-size: 12px; }
+      .sales-visual .v-fact-origin { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line); background: var(--surface); border-radius: 9px; }
+      .sales-visual .v-fact-origin b { font-size: 14px; overflow-wrap: anywhere; }
       .sales-visual .v-pop { margin-top: 12px; display: grid; gap: 12px; overflow-wrap: anywhere; }
       .sales-visual .sales-modal-box { font-size: 13px; }
+      .sales-visual .v-new-plan { min-height: 21px; height: 21px; gap: 2px; padding: 0 5px; font-size: 11.5px; font-weight: 500;
+        background: var(--blue-soft); border: 1px solid var(--blue-stroke); color: var(--focus); border-radius: 6px; }
+      .sales-visual .v-new-plan svg { width: 13px; height: 13px; }
+      .sales-visual .v-new-plan:hover { background: var(--blue); color: #fff; }
+      .sales-visual .v-plan-overlap { padding: 8px 10px; margin: 0; background: var(--orange-soft, var(--surface)); border-radius: 8px; display: grid; gap: 6px; font-size: 12px; color: var(--warn); }
+      .sales-visual .v-plan-overlap button { padding: 1px 6px; min-height: 24px; }
+      .sales-visual .v-plan-advice { border-radius: 8px; background: var(--blue-soft); padding: 8px 10px; margin-top: 8px; overflow-wrap: anywhere; }
+      .sales-visual .v-plan-advice small { display: block; margin-top: 5px; }
+      .sales-visual .v-review-link { max-width: 100%; min-height: 24px; }
+      .sales-visual .v-saved-plan { max-width: 100%; color: var(--ok); }
+      .sales-visual .v-agenda-open { display: grid; place-items: center; }
+      .sales-visual .v-agenda-open button.txt { min-height: 20px; padding: 0; }
+      .sales-visual .v-source-note { display: block; max-width: 100%; margin-top: 2px; }
       .sales-visual .sales-plan-panel { padding: 0; border: 0; background: none; }
       .sales-visual .v-groups { flex-shrink: 0; }
       .sales-visual .v-flow { flex-basis: 0; }
       .sales-visual .v-flow .sales-plan-warn { margin: 4px 0; }
+      .sales-visual .v-coach-content:not([hidden]) { display: grid; min-width: 0; gap: 10px; }
+      .sales-visual .v-coach-content[hidden] { display: none; }
       .sales-visual .v-people { overflow-anchor: none; }
       .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
       .sales-visual .v-only-filter { margin-left: 0; }

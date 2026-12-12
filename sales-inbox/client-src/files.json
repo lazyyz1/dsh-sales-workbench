@@ -1,5 +1,6 @@
 [
   "entry.js",
+  "../customer-media.mjs",
   "styles.js",
   "visual-style.js",
   "visual-icons.js",

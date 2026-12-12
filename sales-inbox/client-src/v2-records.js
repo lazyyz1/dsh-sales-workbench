@@ -169,7 +169,7 @@
         const generation = ++previewGeneration.current;
         setPreview({ loading: true, url: '', error: '' });
         try {
-          const blob = await v2FetchBlob(imageUrl, { signal });
+          const blob = await readSessionMedia(imageUrl, { customerId:id, signal, request:v2Request, load: url => v2FetchBlob(url, { signal }) });
           if (signal?.aborted || generation !== previewGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
@@ -191,7 +191,7 @@
         if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url || audioUrls[rec.recordingId]?.loading) return;
         setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
         try {
-          const blob = await v2FetchBlob(rec.mediaUrl, { signal });
+          const blob = await readSessionMedia(rec.mediaUrl, { customerId:id, signal, request:v2Request, load: url => v2FetchBlob(url, { signal }) });
           if (signal?.aborted || generation !== mediaGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
