@@ -1,7 +1,6 @@
 
-    // —— 电脑端 V2 客户工作台（统一单画布：个人销售脉搏 + 统一客户队列 + 5 Tab 右侧检查器 + 6 维可编辑画像）——
+    // —— 电脑端 V2 客户工作台（今日日程、客户队列、沟通记录与跟进计划）——
     const crmBuckets = { P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案', GRADE_UPDATE: '今日待更新' };
-    const crmBucketTone = { P0_URGENT: 'orange', P1_OVERDUE: 'red', P1_DUE: 'red' };
     const crmReasons = { terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
       sleeping_due: '今天需唤醒', never_contacted: '尚未首联', returning: '回流待联系', contact_restricted: '客户已设勿扰',
       touched_today: '今日已跟进', follow_overdue: '跟进已逾期', follow_due: '今天需跟进', waiting: '等待客户回复' };
@@ -104,55 +103,73 @@
     const crmGradeMarks = grade => [grade?.reviewDue && ['待复核 · 今日待更新', 'warn'], grade?.scale === 'chain' && ['连锁', ''],
       grade?.scale === 'small' && ['小校区(封顶B)', ''], grade?.nonTarget && ['非目标', ''], grade?.returning && ['回流客户', '']]
       .filter(Boolean).map(([label, tone]) => h('span', { key: label, className: 'sales-meta-flag', 'data-tone': tone || undefined }, label));
-    const crmGradeLabel = grade => gradeLabel(/^[SABC]$/.test(grade || '') ? grade : '');
 
     function crmListQuery(filters, page) {
       const query = new URLSearchParams();
-      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount']) {
+      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket']) {
         if (filters[key] && filters[key] !== 'ALL') query.set(key, filters[key]);
       }
       if (page) { query.set('asOf', page.asOf); query.set('cursor', page.nextCursor); }
       return query;
     }
 
-    function CrmRow({ card, selected, onOpen, plan }) {
-      const { bucket, reason, dueDate } = card.actionBucket;
-      const date = dueDate || card.nextFollowAt;
-      const next = plan?.first;
-      const meta = next ? next.title + (plan.count > 1 ? ' ＋' + (plan.count - 1) : '') : [crmReasons[reason] || reason, card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
-      const extraMeta = [
-        crmStages[card.stage],
-        (card.readOnly ? '只读 · ' + (card.ownerName || card.wecomAccountName || '同事负责') : card.wecomAccountName),
-        (card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认',
-        card.contactRestricted && '限制联系',
-        card.grade?.decayed && '已降级',
-      ].filter(Boolean);
-      return h('li', null, h('button', { type: 'button', className: 'sales-item sales-customer-row',
-        'data-hot': bucket === 'P0_URGENT' || undefined,
-        'data-selected': selected ? 'true' : undefined,
-        onClick: () => onOpen(card.id) },
-        avatarTile(card.name),
-        h('span', { className: 'sales-item-main' },
-          h('span', { className: 'sales-item-title' },
-            h('span', { title: card.name || '' }, card.name || '未命名客户'),
-            crmGradeLabel(card.grade?.grade)),
-          h('span', { className: 'sales-item-desc sales-row-headline', title: meta }, next && glyph(next.kind === 'call' ? 'follow' : 'note', 12), meta),
-          extraMeta.length > 0 && h('span', { className: 'sales-row-meta' }, extraMeta.join(' · '))),
-        h('span', { className: 'sales-item-side' },
-          h('span', { className: 'sales-row-status', 'data-tone': next ? planTone[next.bucket] : crmBucketTone[bucket] || '' },
-            next ? (next.state === 'open' && next.start && ['soon', 'later'].includes(next.bucket)
-              ? next.start : planBuckets[next.bucket] || '待处理')
-              : card.readOnly ? '只读' : bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认'),
-          !next && crmDateOk(date) && h('span', null, '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8))))));
+    function crmTaskTime(task, state, now) {
+      if (state === 'done') return '完成';
+      if (state === 'late') {
+        const end = task?.end || task?.start;
+        const minutes = Math.floor((Date.parse(now) - Date.parse(task?.day + 'T' + end + ':00+08:00')) / 60000);
+        return minutes >= 1 && minutes < 60 ? '逾期 ' + minutes + ' 分' :
+          minutes >= 60 && minutes < 1440 ? '逾期 ' + Math.floor(minutes / 60) + ' 小时' : '逾期';
+      }
+      if (state === 'future' && task?.day && now) return crmDue(task.day, now);
+      if (task?.start && task.state === 'open' && ['soon', 'later'].includes(state)) return task.start;
+      return task ? planBuckets[task.bucket] || '待处理' : '';
     }
 
-    // Older servers expose only customer buckets, never infer a completion rate.
-    function LegacyCustomerStrip({ counts, select }) {
-      return h('section', { className: 'sales-pulse-ribbon', 'aria-label': '原客户分组' },
-        h('strong', null, '客户分组'),
-        ...['P0_URGENT', 'P1_OVERDUE', 'P1_DUE'].map(key =>
-          quietButton(crmBuckets[key] + ' ' + (counts?.[key] ?? '—'), { key, onClick: () => select(key) })),
-        h('span', { className: 'sales-label' }, '当前服务暂不支持多项跟进计划'));
+    function CrmRow({ card, selected, onOpen, plan, draft, now }) {
+      const { bucket, reason, dueDate } = card.actionBucket || {};
+      const date = dueDate || card.nextFollowAt;
+      const { name, organization } = visName(card);
+      const next = plan?.first;
+      const actions = plan?.actions || [];
+      const readonly = card.readOnly || card.canEdit === false;
+      const stopped = card.contactRestricted || card.planBucket === 'stop';
+      const closed = card.planRestriction === 'closed' || ['won','lost'].includes(card.terminalType);
+      const stage = crmStages[card.stage] || '';
+      const meta = [crmReasons[reason] || reason, card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
+      const oldTime = bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认';
+      const state = next?.bucket || card.planBucket;
+      const time = readonly ? '只读' : stopped ? '勿扰' : closed ? '已结案' : crmTaskTime(next, state, now) || oldTime;
+      const reminders = [stage, (card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认',
+        card.grade?.decayed && '已降级', !next && crmDateOk(date) && '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8)),
+      ].filter(Boolean);
+      const captionText = [organization, !plan && reminders.join(' · ')].filter(Boolean).join(' · ') || stage;
+      const tone = readonly || stopped || closed ? 'quiet' : state === 'late' ? 'red' :
+        state === 'done' ? 'good' : ['soon', 'later', 'today'].includes(state) ? 'blue' : 'quiet';
+      const title = [visTitle(card), meta, ...reminders, next?.title].filter(Boolean).join(' · ');
+      return h('button', { type: 'button', className: 'person' + (selected ? ' on' : ''),
+        title, 'aria-pressed': selected, onClick: () => onOpen(card.id) },
+        h('span', { className: 'avatar' }, [...name][0]),
+        h('div', { className: 'grow' },
+          h('div', { className: 'name' }, h('b', { className: 'cut' }, name), visGrade(card),
+            h('span', { className: 'push rowTime ' + tone },
+              readonly ? visIcon('lock') : state === 'done' ? visIcon('circle-check') : null, time)),
+          h('div', { className: 'detail cut jobRow' },
+            draft && h('span', { className: 'orange' }, '草稿'),
+            readonly || stopped || closed
+              ? h('span', { className: 'row muted' }, visIcon(stopped ? 'bell-off' : 'lock'),
+                  stopped ? '暂停主动联系' : closed ? stage || '已结案' : (card.ownerName || '同事') + '负责')
+              : !actions.length ? h('span', { className: 'cut' }, meta || '暂未安排')
+              : actions.map((a, i) => {
+                  const [label, icon] = visActions[a.kind] || visActions.check;
+                  const done = a.state === 'done';
+                  return h(Fragment, { key: a.id }, i > 0 && visIcon('arrow-right'),
+                    h('span', { className: 'jobP' + (done ? ' good' : a.bucket === 'late' ? ' red' : '') },
+                      visIcon(done ? 'circle-check' : icon), done ? a.kind === 'paper' ? '已发' : '已完成' : label),
+                    actions.length === 1 && a.title !== label && h('span', { className: 'cut quiet' }, a.title));
+                })),
+          h('div', { className: 'line' }, h('small', { className: 'cut' }, captionText),
+            h('small', { className: 'cut' }, card.wecomAccountName || card.ownerName || ''))));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
@@ -279,8 +296,9 @@
     }
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ quickShotPicker, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
-      const [filters, setFilters] = useState({ bucket: '', stage: '', grade: '', q: '', wecomAccount });
+    function CrmTodoBoard({ quickShotPicker, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
+      onSyncAccounts, onMasterUpload, masterReceipts = {}, tools = {} }) {
+      const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
@@ -290,39 +308,62 @@
       const [taskFocus, setTaskFocus] = useState(null);
       const noteDrafts = useRef(new Map());
       const shotDrafts = useRef(new Map());
-      const [summaries, setSummaries] = useState(null);
+      const mediaDrafts = useRef(new Map());
+      const [draftIds, setDraftIds] = useState(() => new Set());
+      const [scheduleData, setScheduleData] = useState(null);
+      const initialLink = useRef(externalSelectedId);
+      const lastSchedule = useRef('');
       const [currentLabel, setCurrentLabel] = useState(null);
       const [sopFilter, setSopFilter] = useState('');
       const [filterOpen, setFilterOpen] = useState(false);
+      const [drawer, setDrawer] = useState('');
+      const [queue, setQueue] = useState(null);
+      const [legacy, setLegacy] = useState(false);
       const cycle = useRef(null);
+      const shell = useRef(null);
 
-      useEffect(() => {
-        if (externalSelectedId) setSelectedId(externalSelectedId);
-      }, [externalSelectedId]);
-
-      useEffect(() => {
-        if (wecomAccount !== filters.wecomAccount) {
-          void first({ ...filters, bucket: filters.bucket || '', wecomAccount });
-        }
-      }, [wecomAccount]);
-
-      async function first(next) {
+      useEffect(() => { if (externalSelectedId) setSelectedId(externalSelectedId); }, [externalSelectedId]);
+      function onDraftChange(id, dirty) {
+        setDraftIds(prev => {
+          if (dirty === prev.has(id)) return prev;
+          const next = new Set(prev);
+          if (dirty) next.add(id); else next.delete(id);
+          return next;
+        });
+      }
+      function open(id, task) {
+        setTaskFocus(task || null);
+        setSelectedId(id);
+        onSelectCustomer?.(id);
+        setDrawer(task && window.innerWidth <= 1070 ? 'showR' : '');
+      }
+      function resetScroll() {
+        const list = shell.current?.querySelector('.v-people');
+        if (list) list.scrollTop = 0;
+      }
+      async function first(next, reset = true) {
         cycle.current?.abort();
         const controller = new AbortController();
         cycle.current = controller;
         setLoading(true);
         setError('');
         try {
-          const auto = !next.bucket;
-          let chosen = { ...next, bucket: next.bucket || 'P0_URGENT' };
-          let data = await v2Request('/customers?' + crmListQuery(chosen), { signal: controller.signal });
-          if (auto && crmDefaultBucket(data.counts) !== chosen.bucket) {
-            chosen = { ...chosen, bucket: crmDefaultBucket(data.counts) };
+          let chosen = { ...next };
+          let data;
+          try {
             data = await v2Request('/customers?' + crmListQuery(chosen), { signal: controller.signal });
+          } catch (e) {
+            if (controller.signal.aborted || e.status !== 400 || !chosen.planBucket || legacy) throw e;
+            // Old hosts have no plan filters. Never present a page-only count as company-wide.
+            const { scope, planBucket, ...base } = chosen;
+            chosen = base;
+            data = await v2Request('/customers?' + crmListQuery(base), { signal: controller.signal });
+            if (!controller.signal.aborted) setLegacy(true);
           }
           if (controller.signal.aborted) return;
           setFilters(chosen);
           setPage(data);
+          if (reset) resetScroll();
         } catch (failure) {
           if (!controller.signal.aborted) { setPage(null); setError(failure.message); }
         } finally {
@@ -347,170 +388,131 @@
           if (!controller.signal.aborted) setLoading(false);
         }
       }
-      useEffect(() => { void first({ ...filters, wecomAccount }); return () => cycle.current?.abort(); }, [revision]);
+      useEffect(() => {
+        void first({ ...filters, wecomAccount });
+        return () => cycle.current?.abort();
+      }, [revision, wecomAccount]);
       useEffect(() => {
         const controller = new AbortController();
         v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
-          if (!controller.signal.aborted && Array.isArray(data?.accounts)) {
-            onSyncAccounts?.(data.accounts);
-          }
+          if (!controller.signal.aborted && Array.isArray(data?.accounts)) onSyncAccounts?.(data.accounts);
         }).catch(() => {});
         return () => controller.abort();
       }, [revision]);
       useEffect(() => {
         const value = Array.from(search).slice(0, 40).join('');
-        if (value === filters.q) return undefined;
-        const timer = setTimeout(() => void first({ ...filters, bucket: value ? 'ALL' : filters.bucket, q: value }), 280);
+        if (value === filters.q) return;
+        const timer = setTimeout(() => void first({ ...filters, bucket: 'ALL',
+          planBucket: legacy ? undefined : 'all', q: value, wecomAccount }), 280);
         return () => clearTimeout(timer);
-      }, [search]);
+      }, [search, filters, legacy, wecomAccount]);
 
-      const rawItems = page?.items || [];
+      // Keep a deep-linked customer at the head of their page. Row clicks must not reshuffle the list.
+      const rows = page?.items || [];
+      const linked = initialLink.current && rows.find(c => c.id === initialLink.current);
+      const rawItems = linked ? [linked, ...rows.filter(c => c !== linked)] : rows;
+      useEffect(() => {
+        if (!scheduleData || legacy) return;
+        const signature = JSON.stringify([scheduleData.counts, scheduleData.today, scheduleData.summaryByCustomer]);
+        const previous = lastSchedule.current;
+        lastSchedule.current = signature;
+        if (previous && signature !== previous && !loading && page?.items.length <= 20) void first(filters, false);
+      }, [scheduleData]);
       const items = !sopFilter ? rawItems
         : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
-          : sopFilter === 'upload' ? rawItems.filter(c => c.screenshotUpload?.suggested)
-            : rawItems;
-
+          : rawItems.filter(c => c.screenshotUpload?.suggested);
       const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-        ? selectedId
-        : (externalSelectedId || items[0]?.id || '');
+        ? selectedId : (externalSelectedId || items[0]?.id || '');
       const activeCard = items.find(c => c.id === activeId) || null;
-
-      // 键盘 ↑/↓ 快速切客户，N 键快速聚焦 30 秒速记输入框
       useEffect(() => {
         const onKey = event => {
-          if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.target?.closest?.('dialog')) return;
-          const tag = event.target?.tagName;
-          if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || event.target?.isContentEditable) return;
-          if (event.key === 'n' || event.key === 'N') {
-            const noteInput = document.querySelector('.sales-composer textarea');
-            if (noteInput) { event.preventDefault(); noteInput.focus(); }
+          if (event.isComposing || event.target?.closest?.('dialog')) return;
+          if (event.key === 'Escape') { setDrawer(''); setFilterOpen(false); return; }
+          if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k') {
+            event.preventDefault();
+            if (window.innerWidth <= 745) setDrawer('showL');
+            requestAnimationFrame(() => shell.current?.querySelector('.search input')?.focus());
             return;
           }
-          if (!items.length) return;
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (event.metaKey || event.ctrlKey || event.altKey ||
+              ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) || event.target?.isContentEditable) return;
+          if (event.key.toLowerCase() === 'n') {
+            const note = shell.current?.querySelector('.inputArea .box textarea');
+            if (note) { event.preventDefault(); note.focus(); }
+          } else if (items.length && ['ArrowDown','ArrowUp'].includes(event.key)) {
             event.preventDefault();
             const idx = items.findIndex(c => c.id === activeId);
-            const nextIdx = event.key === 'ArrowDown'
-              ? (idx < 0 ? 0 : Math.min(items.length - 1, idx + 1))
-              : (idx <= 0 ? 0 : idx - 1);
-            const nextId = items[nextIdx]?.id;
-            if (nextId) { setSelectedId(nextId); onSelectCustomer?.(nextId); }
+            const next = Math.min(items.length - 1, Math.max(0, idx + (event.key === 'ArrowDown' ? 1 : -1)));
+            open(items[next].id);
+            requestAnimationFrame(() => shell.current?.querySelector('.person.on')?.scrollIntoView({ block: 'nearest' }));
           }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
       }, [items, activeId]);
-
-      const refilter = change => void first({ ...filters, ...change });
-      const counts = page?.counts;
-      const totalAll = counts ? Object.entries(counts).filter(([k]) => k !== 'GRADE_UPDATE').reduce((s, [, v]) => s + (v || 0), 0) : null;
-      const extraFilterCount = (filters.stage ? 1 : 0) + (filters.grade ? 1 : 0) + (sopFilter ? 1 : 0) + (['P2_WAITING', 'P3_CLOSED'].includes(filters.bucket) ? 1 : 0);
-      const primaryBuckets = [
-        ['P0_URGENT', '等我回'],
-        ['P1_OVERDUE', '逾期'],
-        ['P1_DUE', '今日'],
-        ['GRADE_UPDATE', '待更新'],
-      ];
-
-      return h(Fragment, null,
-        h(PlanStrip, {
-          revision: revision + ':' + planRevision,
-          visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(Boolean))].join(','),
-          onSummaries: setSummaries,
-          fallback: h(LegacyCustomerStrip, { counts, select: key => { setSopFilter(''); void first({ ...filters, bucket: key }); } }),
-          onPick: task => {
-            setSelectedId(task.customerId);
-            onSelectCustomer?.(task.customerId);
-            setTaskFocus(task);
-          },
+      useEffect(() => {
+        const root = shell.current;
+        if (!root) return;
+        let width = window.innerWidth;
+        const resize = () => {
+          if (width !== window.innerWidth) {
+            width = window.innerWidth;
+            root.style.removeProperty('--left'); root.style.removeProperty('--right');
+            setDrawer('');
+          }
+        };
+        window.addEventListener('resize', resize);
+        return () => window.removeEventListener('resize', resize);
+      }, []);
+      function refilter(change) {
+        const next = { ...filters, ...change };
+        if (legacy) { delete next.scope; delete next.planBucket; }
+        void first(next);
+      }
+      function changed() {
+        setSelectedId(activeId);
+        onSelectCustomer?.(activeId);
+        setPlanRevision(n => n + 1);
+        void first(filters, false);
+      }
+      const schedule = () => setQueue({ bucket: 'active' });
+      const filtersNode = filterOpen && h(Modal, { title: '客户筛选', onClose: () => setFilterOpen(false) },
+        h('div', { className: 'line' }, h('h2', null, '客户筛选'), h(CloseButton, { onClose: () => setFilterOpen(false) })),
+        h('div', { className: 'sales-form' },
+          h('label', null, '阶段', h('select', { value: filters.stage, onChange: e => refilter({ stage: e.target.value }) },
+            h('option', { value: '' }, '全部阶段'), ...Object.entries(crmStages).map(([key,v]) => h('option', { key, value: key }, v)))),
+          h('label', null, '评级', h('select', { value: filters.grade, onChange: e => refilter({ grade: e.target.value }) },
+            h('option', { value: '' }, '全部评级'), ...Object.entries(crmGrades).map(([key,v]) => h('option', { key, value: key }, v)))),
+          h('label', null, '原客户分组', h('select', { value: filters.bucket || 'ALL', onChange: e => refilter({ bucket: e.target.value }) },
+            h('option', { value: 'ALL' }, '不限制'), ...Object.entries(crmBuckets).map(([key,v]) => h('option', { key, value: key }, v)))),
+          h('label', null, '已加载列表内筛选', h('select', { value: sopFilter, onChange: e => setSopFilter(e.target.value) },
+            h('option', { value: '' }, '全部'), h('option', { value: 'ai' }, 'AI 待确认'), h('option', { value: 'upload' }, '建议传图'))),
+          h('div', { className: 'row' }, quietButton('重置', { onClick: () => {
+            setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
+          } }), button('完成', { onClick: () => setFilterOpen(false) }))));
+      return h('section', { className: 'sales-visual', ref: shell },
+        h(VisualTop, { ...tools, onList: () => setDrawer('showL'), onQueue: schedule,
+          onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
+        h(VisualSchedule, {
+          activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
+          visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(id => id && /^[A-Za-z0-9_.-]{1,128}$/.test(id)))].join(','),
+          onSummary: setScheduleData, onPick: task => open(task.customerId, task),
         }),
-        error && h('div', { className: 'sales-actions', style: { padding: '8px 20px' } }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-          quietButton('重试', { onClick: () => void first(filters) })),
-        h('div', { className: 'sales-todo-split' },
-          h('div', { className: 'sales-todo-list-col' },
-            h('div', { className: 'sales-list-controls' },
-              h('div', { className: 'sales-search-row' },
-                h('label', { className: 'sales-search-field' }, glyph('search', 13), h('input', {
-                  type: 'search', placeholder: '搜索客户、机构或备注',
-                  'aria-label': '搜索待办客户', value: search, onChange: event => setSearch(event.target.value),
-                })),
-                h('button', {
-                  type: 'button', className: 'sales-filter-toggle',
-                  'aria-expanded': filterOpen,
-                  'data-active': extraFilterCount > 0 ? 'true' : undefined,
-                  title: '更多筛选（阶段 / 评级 / 等客户 / 已结案）',
-                  onClick: () => setFilterOpen(v => !v),
-                }, glyph('sliders', 13), '筛选', extraFilterCount > 0 && h('span', { className: 'sales-filter-count' }, extraFilterCount))),
-              h('div', { className: 'sales-bucket-bar', role: 'group', 'aria-label': '客户分组', title: '按客户状态筛选，与个人计划的任务数分开计算' },
-                ...primaryBuckets.map(([key, label]) => h('button', {
-                  key, type: 'button', className: 'sales-bucket-tab',
-                  'aria-pressed': filters.bucket === key,
-                  'data-urgent': (key === 'P0_URGENT' || key === 'P1_OVERDUE') && (counts?.[key] > 0) ? key : undefined,
-                  disabled: loading,
-                  onClick: () => void first({ ...filters, bucket: key }),
-                }, label, h('small', null, counts ? counts[key] ?? 0 : '—'))),
-                ['P2_WAITING', 'P3_CLOSED'].includes(filters.bucket) && h('button', {
-                  key: filters.bucket, type: 'button', className: 'sales-bucket-tab', 'aria-pressed': true, disabled: loading,
-                  onClick: () => setFilterOpen(true),
-                }, crmBuckets[filters.bucket], h('small', null, counts ? counts[filters.bucket] ?? 0 : '—')),
-                h('button', {
-                  type: 'button', className: 'sales-bucket-tab', 'aria-pressed': filters.bucket === 'ALL', disabled: loading,
-                  onClick: () => void first({ ...filters, bucket: 'ALL' }),
-                }, '全部', totalAll != null && h('small', null, totalAll))),
-              filterOpen && h('div', { className: 'sales-filter-drawer', role: 'group', 'aria-label': '高级筛选' },
-                h('div', { className: 'sales-chips' },
-                  ...[['P2_WAITING', '等客户'], ['P3_CLOSED', '已结案']].map(([key, label]) => h('button', {
-                    key, type: 'button', className: 'sales-chip', 'aria-pressed': filters.bucket === key, disabled: loading,
-                    onClick: () => void first({ ...filters, bucket: key }),
-                  }, label, h('small', null, counts ? counts[key] ?? 0 : '—'))),
-                  h('button', {
-                    type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'ai',
-                    onClick: () => setSopFilter(cur => cur === 'ai' ? '' : 'ai'),
-                  }, 'AI 待确认'),
-                  h('button', {
-                    type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'upload',
-                    onClick: () => setSopFilter(cur => cur === 'upload' ? '' : 'upload'),
-                  }, '建议传图')),
-                h('div', { className: 'sales-filter-row' },
-                  h('select', { 'aria-label': '阶段', value: filters.stage, disabled: loading, onChange: event => refilter({ stage: event.target.value }) },
-                    h('option', { value: '' }, '全部阶段'), ...Object.entries(crmStages).map(([value, label]) => h('option', { key: value, value }, label))),
-                  h('select', { 'aria-label': '评级', value: filters.grade, disabled: loading, onChange: event => refilter({ grade: event.target.value }) },
-                    h('option', { value: '' }, '全部评级'), ...Object.entries(crmGrades).map(([value, label]) => h('option', { key: value, value }, label))),
-                  extraFilterCount > 0 && quietButton('重置', {
-                    onClick: () => { setSopFilter(''); void first({ ...filters, bucket: 'P0_URGENT', stage: '', grade: '' }); },
-                  })))),
-            page && !loading && !activeCard && activeId && currentLabel?.id === activeId &&
-              h('div', { className: 'sales-plan-pinned' }, glyph('target', 14),
-                h('span', null, '当前查看 · ', currentLabel.name), h('small', null, '当前列表外')),
-            page ? items.length ? h('ul', { className: 'sales-items' }, ...items.map(card => h(CrmRow, {
-              key: card.id, card, selected: card.id === activeId, plan: summaries?.[card.id],
-              onOpen: id => { setSelectedId(id); onSelectCustomer?.(id); },
-            })))
-              : h('p', { className: 'sales-empty' }, '当前分组没有符合条件的客户。')
-              : !error && h('p', { className: 'sales-empty' }, '正在读取客户队列…'),
-            page?.nextCursor && h('div', { className: 'sales-actions', style: { justifyContent: 'center', padding: '12px' } },
-              quietButton(loading ? '加载中…' : '加载更多', { disabled: loading, onClick: () => void more() }))),
-
-          h('aside', { className: 'sales-todo-detail-col', 'aria-label': '分屏一客一档' },
-            activeId
-              ? h(CrmStatusPanel, {
-                key: activeId,
-                id: activeId, quickShotPicker, noteDrafts, shotDrafts,
-                focusTask: taskFocus?.customerId === activeId ? taskFocus : null,
-                onLabel: setCurrentLabel, currentPlan: summaries?.[activeId]?.first,
-                onPlanChanged: () => setPlanRevision(n => n + 1),
-                canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
-                onChanged: () => {
-                  // A confirmed import can move the selected customer out of the current bucket.
-                  setSelectedId(activeId);
-                  onSelectCustomer?.(activeId);
-                  setPlanRevision(n => n + 1);
-                  void first(filters);
-                },
-                onMasterUpload: onMasterUpload ? () => onMasterUpload(activeId) : null,
-                masterReceipt: masterReceipts[activeId] || null,
-              })
-              : h('p', { className: 'sales-empty' }, '从左侧选择一位客户，直接在此处查看 6 维画像、聊天原图、通话录音与 AI 军师。'))));
+        filtersNode,
+        h('div', { className: 'container ' + drawer },
+          h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
+            now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
+            onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
+            showAgenda: schedule, legacy, currentLabel }),
+          activeId ? h(CrmStatusPanel, {
+            key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
+            focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
+            onPlanChanged: changed, onChanged: changed,
+            canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
+            drawer, setDrawer, personId: tools.personId, onMasterUpload: onMasterUpload ? () => void onMasterUpload(activeId) : null,
+            masterReceipt: masterReceipts[activeId] || null,
+          }) : h('div', { className: 'empty v-empty' }, loading ? '读取客户…' : '从列表选择一位客户。'),
+          h('div', { className: 'scrim', onClick: () => setDrawer('') })));
     }
 
     // 编辑表单（内嵌在状态卡下方）
@@ -630,9 +632,7 @@
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    // 三栏聊天中心主视图：中栏（头部胶囊状态条 + 聊天记录与录音 + 底置 30 秒速记排期框）+ 右栏（画像与标签 | AI 军师 | 成交与交接）
-    // 注意：前 6 个 useState 与前 3 个 useRef 保持稳定顺序以兼容 dealAdoptHarness 回归测试
-    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, currentPlan, onLabel }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -641,27 +641,33 @@
       const [notice, setNotice] = useState(null);
       const [activeTab, setActiveTab] = useState('portrait');
       const previousNote = noteDrafts?.current?.get(id);
-      const [noteText, setNoteText] = useState(previousNote?.text || '');
+      const [popup, setPopup] = useState(null);
       const [noteTags, setNoteTags] = useState(previousNote?.tags || []);
       const [noteNextDate, setNoteNextDate] = useState(previousNote?.next || '');
       const [noteBusy, setNoteBusy] = useState(false);
       const [tagInput, setTagInput] = useState('');
       const [tagSuggestions, setTagSuggestions] = useState([]);
       const [evidenceRevision, setEvidenceRevision] = useState(0);
-      const [tagsExpanded, setTagsExpanded] = useState(false);
+      const [focusPanel, setFocusPanel] = useState(false);
       const [centerFeed, setCenterFeed] = useState('chat');
-      const [railOpen, setRailOpen] = useState(true);
-      const [dropActive, setDropActive] = useState(false);
+      const [jump, setJump] = useState(null);
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [coachSeed, setCoachSeed] = useState(null);
       const [coachBatches, setCoachBatches] = useState([]);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
-      const shotUploadRef = useRef(null);
-      const audioUploadRef = useRef(null);
+      const toolsRef = useRef(null);
       const latestRead = useRef(0);
       const path = '/customers/' + encodeURIComponent(id);
+      function showRail(tab = 'portrait') {
+        setActiveTab(tab);
+        setDrawer?.(window.innerWidth <= 1070 ? 'showR' : '');
+      }
+      function openPopup(value) {
+        if (toolsRef.current) toolsRef.current.open = false;
+        setPopup(value);
+      }
 
       async function load(signal = scope.current?.signal) {
         const ticket = ++latestRead.current;
@@ -678,6 +684,7 @@
           if (crmErrorAction(failure) === 'missing' || [401, 403].includes(failure.status)) {
             onLabel?.(null);
             noteDrafts?.current?.delete(id);
+            draftStore?.current?.delete(id);
             shotDrafts?.current?.delete(id);
             setGone(true);
           }
@@ -703,18 +710,20 @@
 
       useEffect(() => {
         if (!focusTask) return;
-        setRailOpen(true);
         setActiveTab('portrait');
+        setFocusPanel(['done','cancel'].includes(focusTask.state));
       }, [focusTask]);
       const mayWrite = Boolean(canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
+      const plan = useCustomerPlan({ id, editable: mayWrite, revision: evidenceRevision, focusTask,
+        onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
       useEffect(() => {
         if (!noteDrafts?.current || !detail || gone) return;
         if (!mayWrite) shotDrafts?.current?.delete(id);
-        if (mayWrite && (noteText || noteTags.length || noteNextDate))
-          noteDrafts.current.set(id, { text: noteText, tags: noteTags, next: noteNextDate });
+        if (mayWrite && (noteTags.length || noteNextDate))
+          noteDrafts.current.set(id, { tags: noteTags, next: noteNextDate });
         else noteDrafts.current.delete(id);
-      }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteText, noteTags, noteNextDate]);
+      }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteTags, noteNextDate]);
 
       async function write(endpoint, body) {
         const signal = scope.current.signal;
@@ -776,24 +785,7 @@
       const dismiss = suggestion => void run(() => decide(suggestion, 'dismiss'), '已忽略')
         .catch(failure => setNotice({ error: true, text: failure.message }));
 
-      useEffect(() => {
-        if (!mayWrite || !wecomCustomerId(id)) return;
-        const onPaste = event => {
-          if (event.defaultPrevented || event.target?.closest?.('input, textarea:not(.sales-plan-memo), [contenteditable], dialog') ||
-              document.querySelector('dialog[open]')) return;
-          const items = Array.from(event.clipboardData?.items || []);
-          const imgs = items.filter(item => item.kind === 'file' && /^image\/(jpeg|png|webp)$/i.test(item.type))
-            .map(item => item.getAsFile()).filter(Boolean);
-          if (!imgs.length || !shotUploadRef.current) return;
-          event.preventDefault();
-          setCenterFeed('chat');
-          shotUploadRef.current(imgs);
-        };
-        window.addEventListener('paste', onPaste);
-        return () => window.removeEventListener('paste', onPaste);
-      }, [id, mayWrite]);
-
-      if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
+      if (gone || [401,403].includes(plan.error?.status) || ['CUSTOMER_ACCESS_REVOKED','CUSTOMER_NOT_FOUND'].includes(plan.error?.code)) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
       if (!detail) return h('section', { className: 'sales-section', 'aria-label': '客户状态' },
         error ? h(Fragment, null, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -802,7 +794,7 @@
 
       const card = detail.customer;
       const bucket = card.actionBucket || {};
-      const editable = mayWrite;
+      const editable = mayWrite && plan.data?.canEdit !== false;
       const canUseCoach = Boolean(editable && card.ownerId);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
@@ -822,9 +814,8 @@
         if (customTags.includes(clean)) return;
         void saveCustomTags([...customTags, clean]);
       }
-      async function saveQuickNote(event) {
-        event.preventDefault();
-        const textVal = noteText.trim();
+      async function saveQuickNote(text) {
+        const textVal = text.trim();
         if (!textVal && !noteTags.length) return;
         setNoteBusy(true);
         setNotice(null);
@@ -845,14 +836,13 @@
           if (signal?.aborted) return;
           if (Number.isSafeInteger(updated?.version)) version.current = updated.version;
           if (updated?.customer) setDetail(updated);
-          setNoteText('');
           setNoteTags([]);
           setNoteNextDate('');
           setNotice({ text: payload.nextFollowAt ? '跟进速记已保存 · 已排下次跟进 ' + payload.nextFollowAt : '跟进速记已保存' });
           onChanged?.();
           if (!updated?.customer) await load(signal);
         } catch (failure) {
-          if (!signal?.aborted) setNotice({ error: true, text: failure.message || '速记保存失败' });
+          if (!signal?.aborted) throw failure;
         } finally {
           if (!signal?.aborted) setNoteBusy(false);
         }
@@ -864,34 +854,24 @@
         ...customTags.map(t => ({ key: 'c:' + t, kind: 'custom', label: t, removable: true })),
         ...legacyTags.map((label, idx) => ({ key: 'l:' + idx, kind: '', label })),
       ];
-      const renderTagChips = (items, clamp = false) => {
+      const renderTagChips = items => {
         if (!items.length) return '—';
-        const limit = clamp && !tagsExpanded ? 6 : items.length;
-        const shown = items.slice(0, limit);
-        const hiddenCount = items.length - shown.length;
         return h('div', { className: 'sales-tag-pills' },
-          ...shown.map(item => h('span', { key: item.key, className: 'sales-tag-pill', 'data-kind': item.kind || undefined }, item.label,
+          ...items.map(item => h('span', { key: item.key, className: 'sales-tag-pill', 'data-kind': item.kind || undefined }, item.label,
             item.removable && editable && h('button', {
               type: 'button', className: 'sales-v2-chip-remove', 'aria-label': '移除自定义标签 ' + item.label, disabled: busy,
               onClick: () => void saveCustomTags(customTags.filter(x => x !== item.label)),
-            }, '×'))),
-          hiddenCount > 0 && h('button', {
-            type: 'button', className: 'sales-tag-more', onClick: () => setTagsExpanded(true),
-          }, '+' + hiddenCount),
-          clamp && tagsExpanded && items.length > 6 && h('button', {
-            type: 'button', className: 'sales-tag-more', onClick: () => setTagsExpanded(false),
-          }, '收起'));
+            }, '×'))));
       };
-      const tagValueNode = renderTagChips(allTagItems, false);
-      const overviewTagNode = renderTagChips(allTagItems, true);
+      const tagValueNode = renderTagChips(allTagItems);
 
       const events = Array.isArray(card.events) ? card.events : [];
       const railTab = activeTab === 'timeline' || activeTab === 'handoff' ? 'handoff'
         : canUseCoach && activeTab === 'coach' ? 'coach' : 'portrait';
       const railTabs = [
-        ['portrait', '画像与标签'],
+        ['portrait', '画像与计划'],
         canUseCoach && ['coach', 'AI 军师'],
-        ['handoff', '成交与交接'],
+        ['handoff', '交接单'],
       ].filter(Boolean);
       const todayStr = crmToday();
       const quickFollowDates = [
@@ -907,89 +887,72 @@
             ? h('button', {
               type: 'button', className: 'sales-ctx-btn', disabled: busy,
               'aria-label': '修改' + label,
-              onClick: () => setEditor(cur => cur?.type === editType ? null : { type: editType }),
+              onClick: () => { openPopup(null); setEditor(cur => cur?.type === editType ? null : { type: editType }); },
             }, h('span', null, value), h('small', { className: 'sales-ctx-caret', 'aria-hidden': true }, '▾'))
             : h('span', { className: 'sales-ctx-val' }, value),
           extraNode);
       };
-
-      const triggerCoachFromContext = (questionText = '') => {
-        setRailOpen(true);
-        setActiveTab('coach');
-        setCoachSeed({ id: Date.now(), question: questionText });
-      };
-
-      const onPaneDragOver = event => {
-        if (!editable || !event.dataTransfer?.types?.includes('Files')) return;
-        event.preventDefault();
-        if (!dropActive) setDropActive(true);
-      };
-      const onPaneDragLeave = event => {
-        if (event.currentTarget.contains(event.relatedTarget)) return;
-        setDropActive(false);
-      };
-      const onPaneDrop = event => {
-        setDropActive(false);
-        if (!editable) return;
-        const dropped = Array.from(event.dataTransfer?.files || []);
-        if (!dropped.length) return;
-        event.preventDefault();
-        const imgs = dropped.filter(f => /^image\/(jpeg|png|webp)$/i.test(f.type));
-        const audio = dropped.filter(f => /^audio\//i.test(f.type) || /\.(m4a|mp3|wav|aac|amr|ogg)$/i.test(f.name || ''));
-        if (imgs.length && wecomCustomerId(id) && shotUploadRef.current) {
-          setCenterFeed('chat');
-          shotUploadRef.current(imgs);
+      function triggerCoachFromContext(question = '') {
+        openPopup(null);
+        showRail('coach');
+        setCoachSeed({ id: Date.now(), question });
+      }
+      function onMediaSaved(type, receipt) {
+        if (scope.current?.signal.aborted) return;
+        if (type === 'shot') {
+          const count = Number(receipt?.insertedCount) || 0;
+          if (railTab === 'coach' && receipt?.batchId && count > 0 && !receipt.replayed)
+            setCoachBatches(prev => prev.some(r => r.batchId === receipt.batchId) ? prev : [...prev, { batchId: receipt.batchId, count }]);
+          const skipped = Number(receipt?.dedupedCount ?? receipt?.dedupSkippedCount) || 0;
+          setPipelineReceipt('已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
+            (receipt?.metricStatus === 'counted' ? ' · 本次已计入' : receipt?.reason ? ' · ' + receipt.reason : ''));
         }
-        if (audio.length && audioUploadRef.current) {
-          setCenterFeed('chat');
-          audioUploadRef.current(audio);
-        }
-        if (!audio.length && !(imgs.length && wecomCustomerId(id))) {
-          setNotice({ error: true, text: '请拖入 JPG/PNG/WebP 聊天截图或通话录音文件。' });
-        }
+        setEvidenceRevision(n => n + 1);
+        void load();
+        onChanged?.();
+      }
+      function locate(source) {
+        openPopup(null);
+        setDrawer?.('');
+        setCenterFeed('chat');
+        setJump({ id: source.sourceId || source.id, version: source.sourceVersion ?? source.version,
+          sourceType: source.sourceType || source.source, quote: source.quote || source.excerpt, recordingId: source.recordingId });
+      }
+      const openPlans = () => { openPopup(null); setFocusPanel(true); };
+      const active = (plan.data?.items || []).filter(item => item.state === 'open' && item.origin !== 'legacy' &&
+        !item.readOnly && !planDisabled(item, plan.data.restriction));
+      const offer = (label, kind, result, icon) => {
+        const choices = active.filter(item => item.kind === kind);
+        if (!choices.length) return null;
+        return visButton(label, () => {
+          if (choices.length !== 1 || result === 'talked') openPopup({ choose: choices.map(t => t.id), result, title: label });
+          else void plan.perform('result', choices[0], result);
+        }, '', icon, { disabled: plan.locked });
       };
-
-      return h('section', { className: 'sales-v2-status sales-3pane' + (railOpen ? '' : ' is-rail-collapsed'), 'aria-label': '客户状态' },
-        // ==================== CENTER PANE: 聊天记录与跟进主画布 ====================
-        h('div', {
-          className: 'sales-chat-pane' + (dropActive ? ' is-drop-active' : ''),
-          onDragOver: onPaneDragOver,
-          onDragLeave: onPaneDragLeave,
-          onDrop: onPaneDrop,
-        },
-          dropActive && h('div', { className: 'sales-drop-overlay', 'aria-hidden': true },
-            h('strong', null, '松手即可上传聊天截图或通话录音'),
-            h('span', null, '上传给 ' + (card.name || '当前客户') + ' · 截图需要核对，录音单独转写')),
-          !editable && (detail.readOnly || card.readOnly) && h('div', { className: 'sales-readonly-bar', role: 'status' },
-            h('span', null, '只读视角 · 仅支持查看客户档案与沟通记录')),
-
-          // Slim Pinned Customer Header + 1-Line Clickable Status Capsules (No 6-Row Form!)
-          h('div', { className: 'sales-chat-header' },
-            h('div', { className: 'sales-chat-title-row' },
-              h('div', { className: 'sales-chat-title-main' },
-                h('h2', null,
-                  card.name || '未命名客户',
-                  crmGradeLabel(card.grade?.grade),
-                  h('span', { className: 'sales-hero-status', 'data-tone': crmBucketTone[bucket.bucket] || '' },
-                    h('i', { className: 'sales-row-dot', 'aria-hidden': true }),
-                    (currentPlan ? planBuckets[currentPlan.bucket] : crmBuckets[bucket.bucket]) || '待确认')),
-                h('div', { className: 'sales-hero-sub' },
-                  h('span', { className: 'sales-label' }, [
-                    card.wecomAccountName,
-                    detail.portraitSummary,
-                    card.ownerName && '负责人 ' + card.ownerName,
-                  ].filter(Boolean).join(' · ')),
-                  ...crmGradeMarks(card.grade))),
-              h('div', { className: 'sales-actions', style: { flex: 'none' } },
-                quietButton(railOpen ? '收起侧栏' : '展开画像/AI', {
-                  title: '展开或收起右侧画像与 AI 军师栏',
-                  onClick: () => setRailOpen(v => !v),
-                }))),
-
-            // 1-Line Compact Inline Status Capsules (Click Any Capsule to Edit Only When Needed)
-            h('details', { className: 'sales-ctx-more' },
-              h('summary', null, '阶段与评级 · ' + (crmStages[card.stage] || '待核对') +
-                (card.nextStep || card.nextFollowAt ? ' · 有原跟进安排' : '')),
+      const quick = editable && h('div', { className: 'quick' },
+        offer('未接通', 'call', 'miss'), offer('已发资料', 'paper', 'sent'), offer('已接通', 'call', 'talked'),
+        plan.canCreate && visButton(active.length ? '改提醒' : '约下次', () => {
+          const calls = active.filter(t => t.kind === 'call');
+          const retry = plan.items.filter(it => it.state === 'retry' && !it.readOnly);
+          if (!active.length && retry.length === 1) plan.edit({ action: 'retry', item: retry[0] });
+          else if (!active.length && retry.length) openPlans();
+          else if (!active.length) plan.edit({ action: 'create' });
+          else if (active.length === 1 || calls.length === 1) plan.edit({ action: 'edit', item: calls[0] || active[0] });
+          else openPlans();
+        }, 'push', 'calendar-plus', { disabled: plan.locked }));
+      const meta = [plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
+        ...new Set([plan.data?.profile?.city, ...(detail.portraitSummary || '').split(' · ')].filter(Boolean))].filter(Boolean);
+      const chatCard = { ...card, wecomAccountName: plan.data?.wecomAccountName || card.wecomAccountName };
+      const miniPlan = !editable ? '只读 · ' + (card.ownerName || '同事负责') : plan.data?.restriction ?
+        planRestrictions[plan.data.restriction] : plan.items.length ? plan.items.map(item =>
+          (item.start ? item.start + ' ' : '') + (item.state === 'review' ? '待核对' : item.state === 'done' ? '✓ ' + planTypes[item.kind] : planTypes[item.kind])).join(' → ') : '查看跟进计划';
+      const tools = h('details', { ref: toolsRef, className: 'v-more' },
+        h('summary', { title: '客户操作', 'aria-label': '客户操作' }, visIcon('dots')),
+        h('div', { className: 'v-menu' },
+          visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
+          visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
+          visButton('成交与交接', () => { openPopup(null); showRail('handoff'); }, 'opt', 'file-description'),
+          visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
               h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
               contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
               contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
@@ -1004,30 +967,128 @@
               card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
                 editable && !editor && card.terminalType !== 'won' && button('登记成交', {
                   className: 'sales-button', disabled: busy,
-                  onClick: () => setEditor({ type: 'deal' }),
+                  onClick: () => { openPopup(null); setEditor({ type: 'deal' }); },
                 }),
-              card.contactRestricted && h('span', { className: 'sales-pill', 'data-tone': 'red' }, '限制联系'))),
-
-            // 消息与动态分开，所有上传入口共用当前客户的核对区。
-            h('div', { className: 'sales-stream-bar' },
-              h('div', { className: 'sales-stream-tabs', role: 'tablist', 'aria-label': '中栏内容切换' },
-                h('button', {
-                  type: 'button', role: 'tab', className: 'sales-stream-tab',
-                  'aria-selected': centerFeed === 'chat',
-                  onClick: () => setCenterFeed('chat'),
-                }, glyph('chat', 12), '聊天与录音'),
-                h('button', {
-                  type: 'button', role: 'tab', className: 'sales-stream-tab',
-                  'aria-selected': centerFeed === 'activity',
-                  onClick: () => setCenterFeed('activity'),
-                }, glyph('clock', 12), '全部动态 (' + events.length + ')')),
-              quietButton('跟进计划', { onClick: () => {
-                setRailOpen(true); setActiveTab('portrait');
-                requestAnimationFrame(() => document.querySelector('.sales-plan-panel')?.scrollIntoView({ block: 'nearest' }));
-              } }))),
-
-          // Scrollable Center Stream (AI Pipeline Receipt → AI Suggestion → Optional Editor → Chat Bubbles + Recordings + Recent Follow-Ups)
-          h('div', { className: 'sales-chat-scroll' },
+              card.contactRestricted && h('span', { className: 'sales-pill', 'data-tone': 'red' }, '限制联系')),
+          ...crmGradeMarks(card.grade),
+          detail.portraitSummary && h('p', { className: 'fine' }, detail.portraitSummary),
+          events.length > 0 && h('details', { className: 'v-last-events' },
+            h('summary', null, '最近记录预览'),
+            ...events.slice(0, 3).map((ev, i) => h('p', { key: ev.id || i }, crmStamp(ev.at), ' · ', ev.text || '—'))),
+          allTagItems.length > 0 && tagValueNode,
+          editable && h('details', { className: 'sales-legacy-quick' },
+              h('summary', null, '速记跟进 · 快捷标签与按日安排'),
+              h('div', { className: 'sales-composer-chips' },
+              h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '常用跟进标签' },
+                ...crmQuickNotePresets.map(tag => {
+                  const active = noteTags.includes(tag);
+                  return h('button', {
+                    key: tag, type: 'button', className: 'sales-quick-chip', 'aria-pressed': active, disabled: noteBusy,
+                    onClick: () => setNoteTags(list => active ? list.filter(x => x !== tag) : [...list, tag]),
+                  }, tag);
+                })),
+              !blocked && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
+                h('span', { className: 'sales-label' }, '下次:'),
+                ...quickFollowDates.map(([label, val]) => h('button', {
+                  key: label, type: 'button', className: 'sales-quick-chip',
+                  'aria-pressed': noteNextDate === val, disabled: noteBusy,
+                  onClick: () => setNoteNextDate(cur => cur === val ? '' : val),
+                }, label)),
+                h('label', { className: 'sales-quick-chip sales-date-chip', 'data-selected': Boolean(noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate)) },
+                  noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate) ? noteNextDate.slice(5) : '自选',
+                  h('input', {
+                    type: 'date', min: todayStr, value: noteNextDate, disabled: noteBusy, 'aria-label': '自选下次跟进日',
+                    onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
+                    onChange: event => setNoteNextDate(event.target.value),
+                  })))))));
+      const heading = h('div', { className: 'chatTop' },
+        h('div', { className: 'line' },
+          h('div', { className: 'name' }, h('h1', { className: 'cut', title: visTitle(card) }, visTitle(card)), visGrade(card),
+            !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
+              h('span', { className: 'mob' }, visPill(crmStages[card.stage] || '跟进中', 'blue'))),
+          h('div', { className: 'controls' },
+            visTool('layout-sidebar-right', '展开或收起客户资料', () => {
+              if (window.innerWidth <= 1070) setDrawer?.(drawer === 'showR' ? '' : 'showR');
+              else setDrawer?.(drawer === 'hideR' ? '' : 'hideR');
+            }), tools)),
+        h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
+          i > 0 && h('span', null, '·'), h('span', { className: 'cut', title: text }, text)))),
+        h(VisualStages, { card, reached: plan.data?.reachedStages, onShow: key => openPopup({ title: '阶段与评级', stage: key }) }),
+        visButton(h(Fragment, null, h('span', { className: 'grow cut' }, miniPlan), visIcon('chevron-right')),
+          () => showRail('portrait'), 'mob ctaNext', editable ? 'calendar-time' : 'lock'),
+        h('div', { className: 'line' },
+          h('div', { className: 'tabs', role: 'tablist', 'aria-label': '中栏内容切换' },
+            ...[['chat', '聊天与录音'], ['activity', '全部动态'], ['files', '附件']].map(([key, title]) =>
+              visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
+                { key, role: 'tab', 'aria-selected': centerFeed === key }))),
+          canUseCoach && visButton('AI 军师', () => showRail('coach'), 'txt narrow', 'sparkles')));
+      const modal = (title, contents) => h(Modal, { title, onClose: () => openPopup(null) },
+        h('div', { className: 'line' }, h('h2', null, title), h(CloseButton, { onClose: () => openPopup(null) })),
+        h('div', { className: 'v-pop' }, contents));
+      function popupContents() {
+        if (!popup) return null;
+        if (popup.portrait) return h(Fragment, null,
+              h(CrmPortraitGrid, {
+                id, editable, onSaved: () => { void load(); setEvidenceRevision(n => n + 1); },
+                onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
+              }),
+              h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
+                h('div', { className: 'sales-toolbar' },
+                  h('strong', { style: { fontSize: '12.5px' } }, '三层标签'),
+                  editable && quietButton('批量编辑', { disabled: busy, onClick: () => { openPopup(null); setEditor({ type: 'tags' }); } })),
+                tagValueNode,
+                editable && h(Fragment, null,
+                  h('div', { className: 'sales-quick-note-row' },
+                    h('input', {
+                      type: 'text', value: tagInput, maxLength: 32, placeholder: '添加自定义标签回车…',
+                      'aria-label': '快速添加自定义标签', disabled: busy,
+                      onChange: event => setTagInput(event.target.value),
+                      onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); addInlineCustomTag(); } },
+                    }),
+                    quietButton('加', { disabled: busy || !tagInput.trim(), onClick: () => addInlineCustomTag() })),
+                  tagSuggestions.length > 0 && h('div', { className: 'sales-quick-chips' },
+                    ...tagSuggestions.filter(t => !customTags.includes(t)).slice(0, 6).map(t => h('button', {
+                      key: t, type: 'button', className: 'sales-quick-chip', disabled: busy,
+                      onClick: () => addInlineCustomTag(t),
+                    }, '+ ' + t))))),
+              null);
+        if (popup.stage) return h(Fragment, null, caption('当前阶段 · ' + (crmStages[card.stage] || '待核对')),
+          caption('仅依据已记录的轨迹标记曾经进入的阶段。切换阶段需人工确认。'),
+          editable && button('编辑阶段', { onClick: () => { openPopup(null); setEditor({ type: 'stage' }); } }));
+        if (popup.choose) return h(Fragment, null, ...active.filter(t => popup.choose.includes(t.id)).map(item => {
+          const mark = result => () => { openPopup(null); void plan.perform('result', item, result); };
+          return h('div', { key: item.id, className: 'card' }, h('b', null, item.title), caption(planTime(item, plan.data.serverNow)),
+            h('div', { className: 'row wrap' },
+              popup.result === 'talked' && visButton('接通未谈完', mark('partial')),
+              visButton(popup.result === 'talked' ? '已完成本次沟通' : popup.title, mark(popup.result), 'primary')));
+        }));
+        if (popup.material) return h(Fragment, null, h('b', null, popup.material.title),
+          popup.material.quote && h('blockquote', { className: 'quote' }, popup.material.quote),
+          caption('请核对资料与对方要求。生成提纲和复制都不会记为已发。'),
+          canUseCoach && !plan.data?.restriction && visButton('请军师准备提纲', () =>
+            triggerCoachFromContext('请根据已核实的沟通记录和知识库，为这项工作列出可核对的资料提纲，不做未经确认的报价：' + popup.material.title), 'primary', 'sparkles'));
+        if (popup.fact) {
+          const f = popup.fact;
+          return h(Fragment, null, h('h2', { className: 'break' }, f.value || '待确认'),
+            caption(f.evidence?.source || '请以客户档案和已核对的沟通为准'),
+            f.evidence?.excerpt && h('div', { className: 'quote' }, f.evidence.excerpt),
+            button('查看完整画像与标签', { onClick: () => openPopup({ portrait: true, title: '画像与标签' }) }));
+        }
+        const event = popup.event;
+        return event ? h(Fragment, null,
+          caption('最近一条 · ' + crmStamp(event.at) + ' · 该方向共 ' + event.count + ' 条'),
+          h('div', { className: 'quote' }, event.excerpt || '录音资料'),
+          visButton('定位沟通记录', () => locate(event), 'primary', 'arrow-right'))
+          : caption('按发生日展示双向互动。灰点仅表示没有已核实记录，不能据此判定客户未回复。');
+      }
+      return h(Fragment, null,
+        h(VisualConversation, {
+          key: id, id, card: chatCard, editable, feed: centerFeed, setFeed: setCenterFeed, heading,
+          evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
+          onDraftChange, jump, quickActions: quick, hasNoteTags: !!noteTags.length,
+          legacyActions: editable && (noteTags.length > 0 || noteNextDate) &&
+            visButton([...noteTags, noteNextDate].filter(Boolean).join(' · ') + ' ×', () => { setNoteTags([]); setNoteNextDate(''); }, 'txt'),
+        },
             pipelineReceipt && h('div', { className: 'sales-pipeline-receipt', role: 'status' },
               h('span', null, '✓ ' + pipelineReceipt),
               h('div', { className: 'sales-actions', style: { gap: '6px' } },
@@ -1052,27 +1113,10 @@
                 quietButton('忽略', { disabled: busy || !suggestion.signature, onClick: () => dismiss(suggestion) })))),
 
             blocked && editable && caption(blocked),
-            editor && h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
-              onSave: save, onCancel: () => setEditor(null) }),
-
-            centerFeed === 'chat'
-              ? h(Fragment, null,
-                wecomCustomerId(id)
-                  ? h(CrmEvidence, { key: 'tab-ev:' + id + ':' + evidenceRevision, id, defaultOpen: true, bare: true })
-                  : h('div', { className: 'sales-soft-card' }, caption('非企微客户暂不支持聊天原图证据流，可直接使用下方速记记录沟通。')),
-                h('details', { className: 'sales-recent-compact' },
-                  h('summary', null, '最近动态 · ' + events.length),
-                  h('div', { className: 'sales-toolbar' },
-                    events.length > 3 && h('button', {
-                      type: 'button', className: 'sales-link-button', style: { fontSize: '11.5px' },
-                      onClick: () => setCenterFeed('activity'),
-                    }, '查看全部 ' + events.length + ' 条 →')),
-                  events.length > 0
-                    ? h('ul', { className: 'sales-events' }, ...events.slice(0, 3).map((ev, idx) => h('li', { key: ev.id || idx },
-                      h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || ev.type || '跟进') + ' · ' + (ev.actor || '系统') + ' · ' + crmStamp(ev.at)),
-                      h('span', null, ev.text || '—'))))
-                    : caption('暂无跟进动态，可在下方直接速记。')))
-              : h('section', { className: 'sales-timeline-block', 'aria-label': '完整跟进动态' },
+            editor && h(Modal, { title: '编辑客户信息', onClose: () => { if (!busy) setEditor(null); } },
+              h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
+                onSave: save, onCancel: () => setEditor(null) })),
+          centerFeed === 'activity' && h('section', { className: 'sales-timeline-block', 'aria-label': '完整跟进动态' },
                 h('div', { className: 'sales-toolbar' },
                   h('strong', { style: { fontSize: '13px' } }, '完整跟进时间轴（近 ' + events.length + ' 条）'),
                   quietButton('回到聊天记录', { onClick: () => setCenterFeed('chat') })),
@@ -1081,113 +1125,18 @@
                     h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || ev.type || '跟进') + ' · ' + (ev.actor || '系统') + ' · ' + crmStamp(ev.at)),
                     h('span', null, ev.text || '—'))))
                   : caption('暂无跟进动态。'))),
-
-          editable && h('div', { className: 'sales-actions sales-attachment-row' },
-            wecomCustomerId(id) && h('span', { className: 'sales-label', title: '在聊天页直接按 Ctrl+V 粘贴截图，或把图片/录音拖进来' }, 'Ctrl+V 贴图 / 拖入'),
-            wecomCustomerId(id) && h(ScreenshotImport, {
-              lead: { id, name: card.name }, compact: true, triggerUploadRef: shotUploadRef, quickShotPicker, shotDrafts,
-              onSaved: res => {
-                const count = Number(res?.insertedCount) || 0;
-                if (railTab === 'coach' && res?.batchId && count > 0 && !res.replayed) {
-                  setCoachBatches(prev => prev.some(row => row.batchId === res.batchId) ? prev :
-                    [...prev, { batchId: res.batchId, count }]);
-                }
-                const skipped = Number(res?.dedupedCount ?? res?.dedupSkippedCount) || 0;
-                setPipelineReceipt('已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
-                  (res?.metricStatus === 'counted' ? ' · 本次已计入' : res?.reason ? ' · ' + res.reason : ''));
-                setEvidenceRevision(v => v + 1);
-                void load();
-                onChanged?.();
-              },
-            }),
-            h(CrmAudioUploader, {
-              id, compact: true, triggerAudioRef: audioUploadRef,
-              onUploaded: () => {
-                setPipelineReceipt('');
-                setEvidenceRevision(v => v + 1);
-                void load();
-                onChanged?.();
-              },
-            })),
-
-          // 内部跟进记录与具体任务的结果互相独立。
-          editable && h('form', { className: 'sales-composer', onSubmit: saveQuickNote, 'aria-label': '30秒跟进速记' },
-            h('details', { className: 'sales-legacy-quick' },
-              h('summary', null, '快捷标签 · 按日跟进'),
-              h('div', { className: 'sales-composer-chips' },
-              h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '常用跟进标签' },
-                ...crmQuickNotePresets.map(tag => {
-                  const active = noteTags.includes(tag);
-                  return h('button', {
-                    key: tag, type: 'button', className: 'sales-quick-chip', 'aria-pressed': active, disabled: noteBusy,
-                    onClick: () => setNoteTags(list => active ? list.filter(x => x !== tag) : [...list, tag]),
-                  }, tag);
-                })),
-              !blocked && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
-                h('span', { className: 'sales-label' }, '下次:'),
-                ...quickFollowDates.map(([label, val]) => h('button', {
-                  key: label, type: 'button', className: 'sales-quick-chip',
-                  'aria-pressed': noteNextDate === val, disabled: noteBusy,
-                  onClick: () => setNoteNextDate(cur => cur === val ? '' : val),
-                }, label)),
-                h('label', { className: 'sales-quick-chip sales-date-chip', 'data-selected': Boolean(noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate)) },
-                  noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate) ? noteNextDate.slice(5) : '自选',
-                  h('input', {
-                    type: 'date', min: todayStr, value: noteNextDate, disabled: noteBusy, 'aria-label': '自选下次跟进日',
-                    onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
-                    onChange: event => setNoteNextDate(event.target.value),
-                  }))))),
-            h('div', { className: 'sales-quick-note-row' },
-              h('textarea', {
-                className: 'sales-plan-memo', rows: 2, value: noteText, maxLength: 500, disabled: noteBusy,
-                'aria-label': '内部跟进记录',
-                onKeyDown: event => {
-                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent?.isComposing) {
-                    event.preventDefault(); event.currentTarget.form.requestSubmit();
-                  }
-                },
-                placeholder: '内部跟进记录，不发送给客户。Ctrl + Enter 保存' + (noteNextDate ? ' · 排期 ' + noteNextDate : ''),
-                onChange: event => setNoteText(event.target.value),
-              }),
-              button(noteBusy ? '保存中…' : '记跟进', { type: 'submit', className: 'sales-button sales-primary', disabled: noteBusy || (!noteText.trim() && !noteTags.length) })))),
-
-        // ==================== RIGHT PANE: 画像与标签 | AI 军师 | 成交与交接 ====================
-        railOpen && h('aside', { className: 'sales-rail-pane', 'aria-label': '画像与 AI 侧栏' },
-          h('div', { className: 'sales-rail-tabs', role: 'tablist', 'aria-label': '侧栏功能切换' },
-            ...railTabs.map(([tabKey, label]) => h('button', {
-              key: tabKey, type: 'button', role: 'tab', className: 'sales-rail-tab',
-              'aria-selected': railTab === tabKey,
-              onClick: () => setActiveTab(tabKey),
-            }, tabKey === 'coach' && glyph('sparkle', 12), label))),
-
-          h('div', { className: 'sales-rail-body' },
+        h('aside', { className: 'col', 'aria-label': '画像与计划' },
+          h('div', { className: 'tabs', role: 'tablist', 'aria-label': '侧栏功能切换' },
+            ...railTabs.map(([key, title]) => visButton(title, () => showRail(key), key === railTab ? 'on' : '',
+              key === 'coach' ? 'sparkles' : '', { key, role: 'tab', 'aria-selected': key === railTab })),
+            visTool('x', '收起面板', () => setDrawer?.(''), 'narrow')),
+          h('div', { className: 'scroll rs' },
             railTab === 'portrait' && h(Fragment, null,
-              h(FollowupPanel, { key: id, id, editable, focusTask, revision: evidenceRevision, onChanged: () => onPlanChanged?.() }),
-              h(CrmPortraitGrid, {
-                id, editable, onSaved: () => void load(),
-                onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
-              }),
-              h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
-                h('div', { className: 'sales-toolbar' },
-                  h('strong', { style: { fontSize: '12.5px' } }, '三层标签'),
-                  editable && quietButton('批量编辑', { disabled: busy, onClick: () => setEditor({ type: 'tags' }) })),
-                tagValueNode,
-                editable && h(Fragment, null,
-                  h('div', { className: 'sales-quick-note-row' },
-                    h('input', {
-                      type: 'text', value: tagInput, maxLength: 32, placeholder: '添加自定义标签回车…',
-                      'aria-label': '快速添加自定义标签', disabled: busy,
-                      onChange: event => setTagInput(event.target.value),
-                      onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); addInlineCustomTag(); } },
-                    }),
-                    quietButton('加', { disabled: busy || !tagInput.trim(), onClick: () => addInlineCustomTag() })),
-                  tagSuggestions.length > 0 && h('div', { className: 'sales-quick-chips' },
-                    ...tagSuggestions.filter(t => !customTags.includes(t)).slice(0, 6).map(t => h('button', {
-                      key: t, type: 'button', className: 'sales-quick-chip', disabled: busy,
-                      onClick: () => addInlineCustomTag(t),
-                    }, '+ ' + t)))))),
-
-            railTab === 'coach' && canUseCoach && (card.contactRestricted
+              h(VisualTasks, { plan, onManage: openPlans, onEvidence: locate,
+                onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
+              h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
+              h(VisualMatrix, { data: plan.data, onOpen: openPopup })),
+            railTab === 'coach' && canUseCoach && ((card.contactRestricted || plan.data?.restriction)
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
@@ -1207,5 +1156,10 @@
                 masterReceipt?.url
                   ? h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer', className: 'sales-link-button', style: { fontSize: '12px' } }, '在飞书查看总表记录 ↗')
                   : caption('增量同步每 2 分钟自动运行，也可手动立即同步。')),
-              h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, bare: true, onVersion: () => load() })))));
+              h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, bare: true, onVersion: () => load() }))),
+          h(VisSplit, { side: 'right' })),
+        popup && modal(popup.title, popupContents()),
+        focusPanel && h(Modal, { title: '跟进计划', onClose: () => setFocusPanel(false) },
+          h('div', { className: 'line' }, h('h2', null, visTitle(card)), h(CloseButton, { onClose: () => setFocusPanel(false) })), plan.panel),
+        plan.editor);
     }

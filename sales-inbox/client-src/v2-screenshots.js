@@ -40,7 +40,7 @@
       return shotMappingProblem(rows, draft);
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts }) {
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange }) {
       const localPicker = useRef(null);
       const picker = quickShotPicker || localPicker;
       const scope = useRef(null);
@@ -49,6 +49,7 @@
       const [draft, setDraft] = useState(null);
       const [rows, setRows] = useState([]);
       const [notice, setNotice] = useState(null);
+      const [reviewOpen, setReviewOpen] = useState(false);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -56,7 +57,7 @@
         const restore = saved && (!saved.draft.expiresAt || Date.parse(saved.draft.expiresAt) > Date.now());
         if (!restore) shotDrafts?.current?.delete(lead.id);
         pending.current = !!restore;
-        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null);
+        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false);
         const target = files => { if (!controller.signal.aborted) return upload(files); };
         if (triggerUploadRef) triggerUploadRef.current = target;
         return () => {
@@ -67,6 +68,9 @@
       useEffect(() => {
         if (draft?.targetId === lead.id && pending.current) shotDrafts?.current?.set(lead.id, { draft, rows });
       }, [draft, rows, lead.id, shotDrafts]);
+      useEffect(() => {
+        onReviewChange?.(draft?.targetId === lead.id);
+      }, [draft, lead.id, onReviewChange]);
       const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
 
       async function upload(files) {
@@ -84,9 +88,13 @@
           const result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
           if (signal.aborted) return;
           if (!result?.pendingBatchId || !Array.isArray(result.messages)) throw new Error('无法读取截图批次，请重新识别。');
-          setDraft({ ...result, multiImage: files.length > 1, targetId: lead.id });
-          setRows(shotDraftRows(result.messages));
+          const draft = { ...result, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
+          const rows = shotDraftRows(result.messages);
+          shotDrafts?.current?.set(lead.id, { draft, rows });
+          setDraft(draft); setRows(rows);
+          if (embedded) setReviewOpen(true);
           setNotice({ text: '识别好了，请逐条核对，改好后保存。' });
+          return true;
         } catch (error) {
           if (!signal.aborted) { pending.current = false; setNotice({ error: true, text: error.message }); }
         } finally {
@@ -133,6 +141,8 @@
       };
 
       if (!draft || draft.targetId !== lead.id) {
+        if (embedded) return notice && caption(notice.text, { role: notice.error ? 'alert' : 'status',
+          className: 'minor v-review-hint', 'data-error': notice.error });
         if (compact) {
           return h(Fragment, null,
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
@@ -152,8 +162,11 @@
       }
 
       const unknown = rows.filter(row => !row.direction).length;
-      return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },
-        h('h3', { className: 'sales-card-title' }, '核对识别结果 · ' + rows.length + ' 条'),
+      if (embedded && !reviewOpen) return h('button', { className: 'v-review-hint', type: 'button', onClick: () => setReviewOpen(true) },
+        '继续核对截图 · ' + rows.length + ' 条待确认');
+      const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },
+        h('h3', { className: 'sales-card-title' }, (embedded ? lead.name + ' · ' : '') + '核对识别结果 · ' + rows.length + ' 条'),
+        embedded && draft.originals?.length > 0 && h(VisualShotOriginals, { files: draft.originals, duplicate: draft.duplicateImages }),
         draft.mismatchWarning && caption((mismatchText[draft.mismatchReason] || '截图和当前客户需要确认') +
           '。截图聊天对象：' + (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || lead.name) + '。确认是这位再保存。',
           { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -175,5 +188,8 @@
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         h('div', { className: 'sales-actions' },
           button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length, onClick: () => void save() }),
+          embedded && quietButton('稍后核对', { disabled: Boolean(busy), onClick: () => setReviewOpen(false) }),
           quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() })));
+      return embedded ? h(Modal, { title: '核对截图识别结果', variant: 'shot-review',
+        onClose: () => { if (!busy) setReviewOpen(false); } }, editor) : editor;
     }

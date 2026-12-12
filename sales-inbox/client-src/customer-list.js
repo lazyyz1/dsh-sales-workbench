@@ -1,8 +1,4 @@
-    const timestamp = value => typeof value === 'number' ? value : Date.parse(value);
     const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const dateKey = at => Number.isFinite(timestamp(at)) ? new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date(timestamp(at))) : '';
 
     function customerState(item) {
       const due = typeof item.nextAt === 'string' ? item.nextAt.slice(0, 10) : '';
@@ -244,6 +240,7 @@
       useEffect(() => {
         const onKeyDown = event => {
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+            if (!event.shiftKey && document.querySelector('.sales-visual .search input')) return;
             event.preventDefault();
             setCmdkQuery('');
             setCmdkIdx(0);
@@ -412,6 +409,16 @@
             onMasterUpload: id => void triggerMasterUpload(id),
             masterReceipts,
             quickShotPicker,
+            tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id,
+              temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
+              onAccount: setWecomAccount, onTheme: cycleTheme, onSocial: () => setMomentsOpen(true),
+              onSettings: () => showSettings(''), onRefresh: () => void chatSync(), busy,
+              onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
+              onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
+              onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,
+              switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
+              onDaily: () => go('reports'),
+            },
           });
         }
         return h('section', { className: 'sales-soft-card' },
@@ -421,10 +428,10 @@
       })();
 
 
-      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles),
+      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles),
         h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
           // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
-          h('header', { className: 'sales-cmdbar' },
+          !(useV2Workbench && tab === 'workbench') && h('header', { className: 'sales-cmdbar' },
             h('div', { className: 'sales-cmdbar-left' },
               h('span', { className: 'sales-brand-pill' },
                 h('span', { className: 'sales-brand-dot', 'aria-hidden': true }),

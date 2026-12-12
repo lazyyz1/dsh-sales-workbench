@@ -98,18 +98,8 @@
         --gold-stroke: rgba(251, 191, 36, 0.30);
       }
       .sales-native[data-theme="dark"] .sales-page,
-      .sales-native[data-theme="dark"] .sales-cmdbar,
-      .sales-native[data-theme="dark"] .sales-chat-header,
-      .sales-native[data-theme="dark"] .sales-composer,
-      .sales-native[data-theme="dark"] .sales-list-controls,
-      .sales-native[data-theme="dark"] .sales-todo-list-col,
-      .sales-native[data-theme="dark"] .sales-todo-detail-col {
+      .sales-native[data-theme="dark"] .sales-cmdbar {
         background: #0b0c0e;
-        color: #f3f4f6;
-      }
-      .sales-native[data-theme="dark"] .sales-rail-pane,
-      .sales-native[data-theme="dark"] .sales-rail-tabs {
-        background: #111317;
         color: #f3f4f6;
       }
       .sales-native[data-theme="dark"] input,
@@ -316,29 +306,6 @@
       .sales-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
       .sales-empty { margin: 0; padding: 32px 16px; text-align: center; font-size: 12.5px; color: var(--subtle); }
 
-      /* ======================================================================
-         Slim 38px Personal Focus Ribbon (Single Source of Truth, Zero Duplication)
-         ====================================================================== */
-      .sales-pulse-ribbon {
-        min-height: 34px;
-        padding: 4px 20px;
-        background: var(--surface);
-        border-bottom: 1px solid var(--line);
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        flex-wrap: wrap;
-      }
-      .sales-chat-pane { position: relative; }
-      .sales-chat-pane.is-drop-active { box-shadow: inset 0 0 0 2px var(--blue); }
-      .sales-drop-overlay {
-        position: absolute; inset: 10px; z-index: 20; border-radius: 12px;
-        border: 2px dashed var(--blue); background: rgba(38, 109, 240, 0.08);
-        backdrop-filter: blur(4px); display: grid; place-content: center; text-align: center; gap: 4px;
-        pointer-events: none; color: var(--blue);
-      }
-      .sales-drop-overlay strong { font-size: 14px; }
-      .sales-drop-overlay span { font-size: 12px; color: var(--heading); }
       .sales-pipeline-receipt {
         display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
         padding: 9px 12px; border-radius: 8px; background: var(--green-soft);
@@ -352,87 +319,6 @@
       .sales-gap-ask-btn:hover { background: var(--blue); color: #fff; }
 
 
-      /* ======================================================================
-         Full-Bleed 3-Pane Chat-Center: Left 286px Queue | Center Chat | Right 332px Rail
-         ====================================================================== */
-      .sales-todo-split {
-        flex: 1;
-        display: grid;
-        grid-template-columns: 286px minmax(0, 1fr);
-        grid-template-rows: minmax(0, 1fr);
-        align-items: stretch;
-        min-height: 0;
-        overflow: hidden;
-      }
-      .sales-todo-list-col {
-        background: var(--bg);
-        border-right: 1px solid var(--line);
-        display: flex;
-        flex-direction: column;
-        height: 100%;
-        min-height: 0;
-        overflow-y: auto;
-      }
-      .sales-list-controls {
-        position: sticky;
-        top: 0;
-        z-index: 10;
-        background: var(--bg);
-        padding: 10px 12px 0;
-        border-bottom: 1px solid var(--line);
-        display: grid;
-        gap: 8px;
-      }
-      .sales-search-row { display: flex; align-items: center; gap: 6px; }
-      .sales-filter-toggle {
-        flex: none; display: inline-flex; align-items: center; gap: 4px;
-        height: 30px; padding: 0 9px; border-radius: 7px;
-        border: 1px solid var(--line); background: var(--surface); color: var(--muted);
-        font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
-      }
-      .sales-filter-toggle:hover { color: var(--ink); border-color: var(--line-strong); }
-      .sales-filter-toggle[data-active="true"],
-      .sales-filter-toggle[aria-expanded="true"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
-      .sales-filter-count {
-        min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px;
-        background: var(--blue); color: #fff; font-size: 10px; font-weight: 600;
-        display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums;
-      }
-      .sales-bucket-bar {
-        display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none;
-        margin: 0 -2px;
-      }
-      .sales-bucket-bar::-webkit-scrollbar { display: none; }
-      .sales-bucket-tab {
-        position: relative; flex: none;
-        display: inline-flex; align-items: center; gap: 3px;
-        height: 32px; padding: 0 5.5px; border: 0; background: transparent;
-        color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 500;
-        cursor: pointer; white-space: nowrap; transition: color 120ms ease;
-      }
-      .sales-bucket-tab:hover { color: var(--ink); }
-      .sales-bucket-tab small { font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
-      .sales-bucket-tab[data-urgent="P0_URGENT"] small { color: var(--orange); font-weight: 600; }
-      .sales-bucket-tab[data-urgent="P1_OVERDUE"] small { color: var(--red); font-weight: 600; }
-      .sales-bucket-tab[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
-      .sales-bucket-tab[aria-pressed="true"]::after {
-        content: ""; position: absolute; left: 6px; right: 6px; bottom: 0;
-        height: 2px; border-radius: 2px 2px 0 0; background: var(--ink);
-      }
-      .sales-filter-drawer {
-        padding: 8px 0 10px; border-top: 1px solid var(--line-soft);
-        display: grid; gap: 7px;
-      }
-      .sales-todo-detail-col {
-        background: var(--bg);
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        height: 100%;
-        overflow: hidden;
-      }
 
       /* Filters & Search */
       .sales-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -458,12 +344,6 @@
       }
       .sales-search-field:focus-within { border-color: var(--line-strong); background: var(--bg); }
       .sales-search-field input { border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; width: 100%; }
-      .sales-filter-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-      .sales-filter-row select {
-        height: 24px; padding: 0 7px; border-radius: 6px;
-        border: 1px solid var(--line); background: var(--surface);
-        color: var(--heading); font: inherit; font-size: 11px; cursor: pointer;
-      }
 
       /* Attio Queue Rows — Strict 3-Line Ceiling, Faint Cobalt Active Bar */
       .sales-items { list-style: none; margin: 0; padding: 0; display: grid; }
@@ -492,60 +372,6 @@
       .sales-row-headline { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-row-meta { font-size: 11px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-item-side { display: grid; justify-items: end; gap: 4px; font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; flex: none; }
-      .sales-row-status, .sales-hero-status {
-        display: inline-flex; align-items: center; gap: 5px;
-        font-size: 11.5px; font-weight: 500; color: var(--muted); white-space: nowrap;
-      }
-      .sales-row-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--subtle); flex: none; }
-      .sales-row-status[data-tone="orange"], .sales-hero-status[data-tone="orange"] { color: var(--orange); }
-      .sales-row-status[data-tone="orange"] .sales-row-dot, .sales-hero-status[data-tone="orange"] .sales-row-dot { background: var(--orange); }
-      .sales-row-status[data-tone="red"], .sales-hero-status[data-tone="red"] { color: var(--red); }
-      .sales-row-status[data-tone="red"] .sales-row-dot, .sales-hero-status[data-tone="red"] .sales-row-dot { background: var(--red); }
-      .sales-hero-status { font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--surface); border: 1px solid var(--line); }
-      .sales-hero-status[data-tone="orange"] { background: var(--orange-soft); border-color: var(--orange-stroke); }
-      .sales-hero-status[data-tone="red"] { background: var(--red-soft); border-color: var(--red-stroke); }
-      .sales-hero-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
-      /* ======================================================================
-         3-Pane Chat-Center Detail (Center Chat + Sticky Composer | Right Context Rail)
-         ====================================================================== */
-      .sales-v2-status { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-      .sales-3pane {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) clamp(312px, 24.6vw, 354px);
-        grid-template-rows: minmax(0, 1fr);
-        height: 100%;
-        min-height: 0;
-        overflow: hidden;
-      }
-      .sales-3pane.is-rail-collapsed { grid-template-columns: minmax(0, 1fr); }
-
-      /* Center Chat Canvas */
-      .sales-chat-pane {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        height: 100%;
-        background: var(--bg);
-        overflow: hidden;
-      }
-      .sales-chat-header {
-        flex: none;
-        background: var(--bg);
-        border-bottom: 1px solid var(--line);
-        padding: 12px 18px 0;
-        display: grid;
-        gap: 9px;
-      }
-      .sales-chat-title-row {
-        display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
-      }
-      .sales-chat-title-main { display: grid; gap: 3px; min-width: 0; }
-      .sales-chat-title-main h2 {
-        margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em;
-        color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-      }
 
       /* 1-Line Attio Borderless Inline Property Strip (Zero Heavy Box Bloat) */
       .sales-ctx-strip {
@@ -577,45 +403,6 @@
       .sales-ctx-btn:hover { color: var(--blue); }
       .sales-ctx-caret { color: var(--subtle); font-size: 10px; opacity: 0.65; }
 
-      .sales-stream-bar {
-        display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-        padding-top: 2px;
-      }
-      .sales-stream-tabs { display: flex; align-items: center; gap: 2px; }
-      .sales-stream-tab {
-        position: relative; display: inline-flex; align-items: center; gap: 5px;
-        height: 34px; padding: 0 10px; border: 0; background: transparent; color: var(--muted);
-        font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
-      }
-      .sales-stream-tab:hover { color: var(--ink); }
-      .sales-stream-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; }
-      .sales-stream-tab[aria-selected="true"]::after {
-        content: ""; position: absolute; left: 10px; right: 10px; bottom: 0;
-        height: 2px; border-radius: 2px 2px 0 0; background: var(--blue);
-      }
-
-      .sales-chat-scroll {
-        flex: 1;
-        overflow-y: auto;
-        padding: 14px 18px 20px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      .sales-recent-compact {
-        padding-top: 12px;
-        border-top: 1px dashed var(--line);
-      }
-
-      /* Sticky Bottom 30s Quick-Note + Next-Follow Schedule Composer */
-      .sales-composer {
-        flex: none;
-        padding: 10px 18px 12px;
-        background: var(--bg);
-        border-top: 1px solid var(--line);
-        display: grid;
-        gap: 7px;
-      }
       .sales-composer-chips {
         display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       }
@@ -623,46 +410,6 @@
         display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
       }
 
-      /* Right Collapsible Context Rail (332px: 画像与标签 | AI 军师 | 成交与交接) */
-      .sales-rail-pane {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        height: 100%;
-        background: var(--surface);
-        border-left: 1px solid var(--line);
-        overflow: hidden;
-      }
-      .sales-rail-tabs {
-        flex: none;
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        background: var(--surface);
-        border-bottom: 1px solid var(--line);
-        padding: 0 8px;
-      }
-      .sales-rail-tab {
-        position: relative;
-        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-        height: 40px; padding: 0 6px; border: 0; background: transparent;
-        color: var(--muted); font: inherit; font-size: 12px; font-weight: 500;
-        cursor: pointer; white-space: nowrap;
-      }
-      .sales-rail-tab:hover { color: var(--ink); }
-      .sales-rail-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; }
-      .sales-rail-tab[aria-selected="true"]::after {
-        content: ""; position: absolute; left: 8px; right: 8px; bottom: 0;
-        height: 2px; border-radius: 2px 2px 0 0; background: var(--blue);
-      }
-      .sales-rail-body {
-        flex: 1;
-        overflow-y: auto;
-        padding: 12px 13px 24px;
-        display: grid;
-        gap: 12px;
-        align-content: start;
-      }
       .sales-rail-card { background: var(--bg); padding: 12px 13px; }
 
       /* Compact Single-Column 6-Dim Portrait inside 332px Rail */
@@ -1243,11 +990,6 @@
       }
 
       @media (max-width: 1020px) {
-        .sales-todo-split { flex: none; grid-template-columns: 1fr; height: auto; max-height: none; overflow: visible; }
-        .sales-todo-list-col { max-height: 360px; border-right: 0; border-bottom: 1px solid var(--line); }
-        .sales-todo-detail-col { height: auto; overflow: visible; }
-        .sales-3pane { grid-template-columns: 1fr; grid-template-rows: auto; height: auto; overflow: visible; }
-        .sales-rail-pane { border-left: 0; border-top: 1px solid var(--line); height: auto; }
         .sales-setting-list, .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-knowledge-grid, .sales-funnel-steps, .sales-sabc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
       @media (max-width: 680px) {
@@ -1255,71 +997,15 @@
         .sales-setting-row:nth-child(2n):not(.is-full) { border-left: 0; }
       }
       /* Follow-up queue and task-specific result controls. */
-      .sales-plan-summary {
-        display: flex; align-items: center; flex: none; padding: 10px 14px;
-        border-bottom: 1px solid var(--line); background: var(--bg); gap: 2px;
-      }
-      .sales-plan-summary button:not(.sales-button) {
-        display: inline-flex; align-items: center; border: 0; gap: 6px; text-align: left;
-        cursor: pointer; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12px;
-      }
-      .sales-plan-summary > button:not(.sales-button) {
-        display: grid; grid-template-columns: 32px auto; align-items: center;
-        flex: 1; justify-content: center; column-gap: 10px; row-gap: 3px; padding: 6px;
-      }
-      .sales-plan-summary > button:first-child { flex: 1.38; }
-      .sales-plan-summary > button > svg {
-        grid-row: 1/3; border-radius: 9px; box-sizing: border-box; width: 32px; height: 32px; padding: 7px;
-        color: var(--plan-color, var(--muted)); background: var(--plan-bg, var(--surface));
-        border: 1px solid var(--plan-border, var(--line));
-      }
-      .sales-plan-summary [data-tone="blue"] { --plan-color: var(--blue); --plan-bg: var(--blue-soft); --plan-border: var(--blue-stroke); }
-      .sales-plan-summary [data-tone="orange"] { --plan-color: var(--orange); --plan-bg: var(--orange-soft); --plan-border: var(--orange-stroke); }
-      .sales-plan-summary [data-tone="red"] { --plan-color: var(--red); --plan-bg: var(--red-soft); --plan-border: var(--red-stroke); }
-      .sales-plan-summary [data-tone="purple"] { --plan-color: var(--purple); --plan-bg: var(--purple-soft); --plan-border: var(--purple-stroke); }
-      .sales-plan-summary strong { color: var(--plan-color, var(--ink)); font-size: 20px; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; }
-      .sales-plan-summary > button:first-child strong { color: var(--ink); }
-      .sales-plan-summary small, .sales-plan-dialog small { color: var(--muted); font-size: 11.5px; font-weight: 400; }
-      .sales-plan-extra, .sales-plan-tools { display: grid; justify-items: start; gap: 3px; padding-left: 10px; }
-      .sales-plan-extra { border-left: 1px solid var(--line); }
-      .sales-plan-tools { justify-items: end; }
-      .sales-plan-extra button, .sales-plan-tools button { min-height: 24px; }
-      .sales-plan-extra b { color: var(--ink); font-variant-numeric: tabular-nums; }
-      .sales-plan-summary button:not(.sales-button):hover, .sales-plan-row:hover { background: var(--surface-hover); }
-      .sales-plan-summary.is-slim { padding-block: 3px; justify-content: space-between; }
-      .sales-plan-summary.is-slim > button:not(.sales-button), .sales-plan-summary.is-slim .sales-plan-tools { display: flex; flex: none; }
-      .sales-plan-summary.is-slim strong { font-size: 14px; }
-      .sales-plan-summary.is-slim > button > svg { width: 16px; height: 16px; padding: 0; background: transparent; border: none; }
-      .sales-plan-summary button:disabled, .sales-plan-row:disabled { opacity: .6; cursor: default; }
-      .sales-ctx-more > summary, .sales-recent-compact > summary { font-size: 12px; color: var(--muted); cursor: pointer; }
-      .sales-ctx-more[open] summary { margin-bottom: 6px; }
-      .sales-attachment-row {
-        flex: none; gap: 6px; padding: 6px 18px; max-height: min(36dvh, 380px); overflow-y: auto; align-items: center;
-      }
-      .sales-attachment-row .sales-shot-import { flex-basis: 100%; min-width: 0; }
-      .sales-attachment-row .sales-shot-rows { max-height: 18dvh; overflow-y: auto; }
-      .sales-attachment-row .sales-label { font-size: 11.5px; margin-right: auto; }
-      .sales-attachment-row .sales-button { font-size: 12px; height: 27px; }
+      .sales-plan-dialog small { color: var(--muted); font-size: 11.5px; font-weight: 400; }
+      .sales-plan-row:hover { background: var(--surface-hover); }
+      .sales-plan-row:disabled { opacity: .6; cursor: default; }
       .sales-plan-panel .sales-actions { flex-wrap: wrap; }
       .sales-plan-panel .sales-plan-item { padding: 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); }
       .sales-plan-panel .sales-plan-item .sales-toolbar { align-items: center; }
       .sales-plan-panel .sales-plan-item strong { font-size: 13.5px; }
       .sales-plan-panel .sales-plan-item summary { color: var(--blue); font-size: 12px; }
-      @media (min-width: 1021px) {
-        .sales-native .sales-page[data-followups] { height: 100dvh; min-height: 0; overflow: hidden; }
-        .sales-native .sales-page[data-followups] .sales-cmdbar { flex: none; }
-      }
-      @media (max-width: 1160px) {
-        .sales-plan-summary > button:not(.sales-button) { grid-template-columns: minmax(0,auto); }
-        .sales-plan-summary > button > svg { display: none; }
-        .sales-plan-summary { padding: 5px 8px; }
-        .sales-plan-summary strong { font-size: 17px; }
-      }
-      @media (max-width: 1020px) {
-        .sales-plan-summary { flex-wrap: wrap; }
-        .sales-plan-summary > button:not(.sales-button) { min-width: 88px; }
-        .sales-plan-extra, .sales-plan-tools { display: flex; margin-left: auto; }
-      }
+      .sales-native .sales-page[data-followups] { height: 100dvh; min-height: 0; overflow: hidden; }
       .sales-plan-warn { color: var(--orange); font-size: 12px; line-height: 1.5; }
       .sales-plan-alert {
         background: var(--blue-soft); color: var(--blue); padding: 6px 16px; font-size: 12px;
@@ -1341,10 +1027,11 @@
         display: grid; grid-template-columns: 91px minmax(0,1fr) auto 12px; gap: 9px; align-items: center;
         padding: 12px 6px; text-align: left; width: 100%; border: 0; border-bottom: 1px solid var(--line);
         cursor: pointer; font: inherit; font-size: 13px; background: var(--bg); color: var(--ink);
-        font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.5;
+        font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: normal; line-height: 1.5;
       }
       .sales-plan-row .sales-pill { justify-self: start; }
-      .sales-plan-row small.sales-plan-warn { color: var(--orange); }
+      .sales-plan-row > span:nth-child(2) { min-width: 0; }
+      .sales-plan-row small.sales-plan-warn { display: block; color: var(--orange); }
       .sales-plan-row > svg { transform: rotate(-90deg); }
       .sales-modal-box[data-variant="plan-edit"] { width: min(430px, calc(100vw - 28px)); }
       .sales-plan-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -1355,9 +1042,6 @@
       .sales-plan-panel summary, .sales-legacy-quick summary { font-size: 12px; cursor: pointer; color: var(--muted); }
       .sales-plan-panel .sales-muted { font-size: 12px; line-height: 1.6; margin: 0; }
       .sales-plan-item { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
-      .sales-plan-pinned { flex: none; padding: 10px 13px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--blue); background: var(--blue-soft); }
-      .sales-plan-pinned small { margin-left: auto; white-space: nowrap; color: var(--muted); }
-      .sales-plan-pinned span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-plan-panel .sales-plan-item[data-focused="true"] { border-color: var(--blue-stroke); box-shadow: inset 2px 0 var(--blue); }
       .sales-plan-item strong { flex: 1; min-width: 86px; font-size: 13px; line-height: 1.6; }
       .sales-plan-panel .sales-actions { gap: 5px; }
@@ -1365,11 +1049,9 @@
       .sales-plan-results { padding: 7px 0; border-top: 1px dashed var(--line-strong); }
       .sales-plan-label { display: flex; align-items: center; gap: 5px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--heading); }
       .sales-plan-panel blockquote, .sales-plan-form blockquote { border-left: 2px solid var(--blue-stroke); margin: 5px 0; font-size: 12px; background: var(--surface); padding: 7px; color: var(--muted); overflow-wrap: anywhere; }
-      .sales-plan-memo { resize: vertical; box-sizing: border-box; flex: 1; min-height: 55px; max-height: 140px; font: inherit; font-size: 13px; line-height: 1.6; padding: 8px 10px; min-width: 0; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: 9px; }
-      .sales-plan-memo:focus { outline: 2px solid var(--blue-stroke); }
       .sales-legacy-quick[open] summary { margin-bottom: 8px; }
       @media (max-width: 600px) {
-        .sales-plan-row { grid-template-columns: auto 1fr; padding: 9px 1px; }
+        .sales-plan-row { grid-template-columns: auto minmax(0,1fr); padding: 9px 1px; }
         .sales-plan-row > span:nth-child(3) { grid-column: 2; color: var(--muted); }
         .sales-plan-row > svg { display: none; }
       }

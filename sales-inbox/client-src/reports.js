@@ -346,6 +346,14 @@
           h('div', { className: 'sales-cell-fill', 'data-tone': tone || undefined, style: { width: width + '%' } })));
     }
 
+    function checkedDailyPreview(report) {
+      if (typeof report?.today !== 'string' || typeof report.window?.label !== 'string' ||
+          !Array.isArray(report.metrics) || !Array.isArray(report.rows) ||
+          (report.activity != null && !Array.isArray(report.activity))) {
+        throw new Error('日报数据不完整，请重新读取。');
+      }
+      return report;
+    }
     function DailyDashboard({ role, leads = [], masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
@@ -363,7 +371,9 @@
         const request = new AbortController();
         setReport(null);
         setError('');
-        dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(setReport).catch(error => {
+        dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(data => {
+          if (!request.signal.aborted) setReport(checkedDailyPreview(data));
+        }).catch(error => {
           if (!request.signal.aborted) setError(error.message);
         });
         if (role === 'manager' && teamMode) {

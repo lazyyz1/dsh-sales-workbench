@@ -42,10 +42,12 @@
       return ext;
     }
 
-    function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null }) {
+    function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null, onQueue }) {
       const picker = useRef(null);
       const queue = useRef(null);
       const onReceipt = useRef(onUploaded);
+      const queueListener = useRef(onQueue);
+      queueListener.current = onQueue;
       onReceipt.current = onUploaded;
       const [rows, setRows] = useState([]);
       useEffect(() => {
@@ -53,7 +55,11 @@
         const { signal } = controller;
         const jobs = [];
         let active = false, seq = 0;
-        const show = () => setRows(jobs.map(({ key, name, status, text }) => ({ key, name, status, text })));
+        const show = () => {
+          const updates = jobs.map(({ key, name, status, text }) => ({ key, name, status, text }));
+          if (queueListener.current) queueListener.current(updates);
+          else setRows(updates);
+        };
         async function drain() {
           if (active || signal.aborted) return;
           active = true;
@@ -81,15 +87,20 @@
               show();
               onReceipt.current?.(receipt);
             }
-          } finally { active = false; }
+          } finally {
+            active = false;
+            // In the visual composer the per-customer draft owns failed files and their retry times.
+            if (queueListener.current) jobs.length = 0;
+          }
         }
         function enqueue(input) {
           if (signal.aborted) return;
           const files = Array.isArray(input) ? input : [input];
-          for (const file of files.filter(Boolean)) {
-            const job = { key: ++seq, name: file.name || '未命名录音' };
+          for (const entry of files.filter(Boolean)) {
+            const file = queueListener.current ? entry.file : entry;
+            const job = { key: queueListener.current ? entry.key : ++seq, name: file.name || '未命名录音' };
             try {
-              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: new Date().toISOString(),
+              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: entry.occurredAt || new Date().toISOString(),
                 status: 'queued', text: '等待上传' });
             } catch (error) { Object.assign(job, { status: 'invalid', text: error.message }); }
             jobs.push(job);
@@ -116,6 +127,7 @@
           if (triggerAudioRef?.current === enqueue) triggerAudioRef.current = null;
         };
       }, [id, triggerAudioRef]);
+      if (onQueue) return null;
       const busy = rows.some(row => ['queued', 'uploading'].includes(row.status));
       return h(compact ? Fragment : 'section', compact ? null : { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
         h('input', { ref: picker, type: 'file', multiple: true, accept: pcAudioTypes.map(type => '.' + type).join(','), hidden: true,
@@ -128,7 +140,7 @@
           !busy && quietButton('清除上传列表', { onClick: () => queue.current?.clear() })));
     }
 
-    function CrmEvidence({ id, defaultOpen = false, bare = false }) {
+    function CrmEvidence({ id, defaultOpen = false, bare = false, visual = null }) {
       const [state, setState] = useState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false });
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
@@ -136,44 +148,56 @@
       const [audioUrls, setAudioUrls] = useState({});
       const scope = useRef(null);
       const blobs = useRef([]);
+      const previewGeneration = useRef(0);
+      const mediaGeneration = useRef(0);
+      function releaseMedia() {
+        mediaGeneration.current++;
+        previewGeneration.current++;
+        for (const url of blobs.current) { try { URL.revokeObjectURL(url); } catch {} }
+        blobs.current = [];
+      }
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
         return () => {
           controller.abort();
-          for (const url of blobs.current) { try { URL.revokeObjectURL(url); } catch {} }
-          blobs.current = [];
+          releaseMedia();
         };
       }, [id]);
       async function openImage(imageUrl) {
+        const signal = scope.current?.signal;
+        const generation = ++previewGeneration.current;
         setPreview({ loading: true, url: '', error: '' });
         try {
-          const blob = await v2FetchBlob(imageUrl, { signal: scope.current?.signal });
-          if (scope.current?.signal.aborted) return;
+          const blob = await v2FetchBlob(imageUrl, { signal });
+          if (signal?.aborted || generation !== previewGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
           setPreview({ loading: false, url: objUrl, error: '' });
         } catch (failure) {
-          if (!scope.current?.signal.aborted) {
+          if (!signal?.aborted && generation === previewGeneration.current) {
             setPreview({ loading: false, url: '', error: failure.code === 'MEDIA_EXPIRED' ? '原图已过 30 天留存期。' : failure.message });
           }
         }
       }
       function closePreview() {
+        previewGeneration.current++;
         if (preview?.url) { try { URL.revokeObjectURL(preview.url); } catch {} }
         setPreview(null);
       }
       async function playRecording(rec) {
-        if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url) return;
+        const signal = scope.current?.signal;
+        const generation = mediaGeneration.current;
+        if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url || audioUrls[rec.recordingId]?.loading) return;
         setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
         try {
-          const blob = await v2FetchBlob(rec.mediaUrl, { signal: scope.current?.signal });
-          if (scope.current?.signal.aborted) return;
+          const blob = await v2FetchBlob(rec.mediaUrl, { signal });
+          if (signal?.aborted || generation !== mediaGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
           setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { url: objUrl } }));
         } catch (failure) {
-          if (!scope.current?.signal.aborted) {
+          if (!signal?.aborted && generation === mediaGeneration.current) {
             setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { error: failure.message || '录音加载失败' } }));
           }
         }
@@ -190,8 +214,10 @@
         } catch (failure) {
           if (signal?.aborted) return;
           // 客户已转交或不可见：连同已显示的聊天一起清掉，不能继续留着原文
-          if (crmErrorAction(failure) === 'missing') {
-            setState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: true });
+          if (crmErrorAction(failure) === 'missing' || [401, 403].includes(failure.status)) {
+            releaseMedia();
+            setPreview(null); setAudioUrls({});
+            setState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: true, denied: true });
             setError('客户不存在或无权查看。');
           } else setError(failure.message);
         } finally {
@@ -201,6 +227,8 @@
       useEffect(() => {
         if (defaultOpen && !state.loaded) void load();
       }, [id, defaultOpen]);
+      if (visual) return h(VisualEvidence, { ...visual, state, loading, error, load, audioUrls, playRecording,
+        preview, openImage, closePreview });
       const recordings = state.recordings || [];
       const content = [
         state.coverage && caption(evidenceCoverageNote[state.coverage] || '', { key: 'cov', className: state.coverage === 'partial' ? 'sales-warning' : 'sales-muted' }),

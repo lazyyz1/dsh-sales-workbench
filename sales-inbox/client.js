@@ -116,18 +116,8 @@ const bundle = {
         --gold-stroke: rgba(251, 191, 36, 0.30);
       }
       .sales-native[data-theme="dark"] .sales-page,
-      .sales-native[data-theme="dark"] .sales-cmdbar,
-      .sales-native[data-theme="dark"] .sales-chat-header,
-      .sales-native[data-theme="dark"] .sales-composer,
-      .sales-native[data-theme="dark"] .sales-list-controls,
-      .sales-native[data-theme="dark"] .sales-todo-list-col,
-      .sales-native[data-theme="dark"] .sales-todo-detail-col {
+      .sales-native[data-theme="dark"] .sales-cmdbar {
         background: #0b0c0e;
-        color: #f3f4f6;
-      }
-      .sales-native[data-theme="dark"] .sales-rail-pane,
-      .sales-native[data-theme="dark"] .sales-rail-tabs {
-        background: #111317;
         color: #f3f4f6;
       }
       .sales-native[data-theme="dark"] input,
@@ -334,29 +324,6 @@ const bundle = {
       .sales-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
       .sales-empty { margin: 0; padding: 32px 16px; text-align: center; font-size: 12.5px; color: var(--subtle); }
 
-      /* ======================================================================
-         Slim 38px Personal Focus Ribbon (Single Source of Truth, Zero Duplication)
-         ====================================================================== */
-      .sales-pulse-ribbon {
-        min-height: 34px;
-        padding: 4px 20px;
-        background: var(--surface);
-        border-bottom: 1px solid var(--line);
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        flex-wrap: wrap;
-      }
-      .sales-chat-pane { position: relative; }
-      .sales-chat-pane.is-drop-active { box-shadow: inset 0 0 0 2px var(--blue); }
-      .sales-drop-overlay {
-        position: absolute; inset: 10px; z-index: 20; border-radius: 12px;
-        border: 2px dashed var(--blue); background: rgba(38, 109, 240, 0.08);
-        backdrop-filter: blur(4px); display: grid; place-content: center; text-align: center; gap: 4px;
-        pointer-events: none; color: var(--blue);
-      }
-      .sales-drop-overlay strong { font-size: 14px; }
-      .sales-drop-overlay span { font-size: 12px; color: var(--heading); }
       .sales-pipeline-receipt {
         display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
         padding: 9px 12px; border-radius: 8px; background: var(--green-soft);
@@ -370,87 +337,6 @@ const bundle = {
       .sales-gap-ask-btn:hover { background: var(--blue); color: #fff; }
 
 
-      /* ======================================================================
-         Full-Bleed 3-Pane Chat-Center: Left 286px Queue | Center Chat | Right 332px Rail
-         ====================================================================== */
-      .sales-todo-split {
-        flex: 1;
-        display: grid;
-        grid-template-columns: 286px minmax(0, 1fr);
-        grid-template-rows: minmax(0, 1fr);
-        align-items: stretch;
-        min-height: 0;
-        overflow: hidden;
-      }
-      .sales-todo-list-col {
-        background: var(--bg);
-        border-right: 1px solid var(--line);
-        display: flex;
-        flex-direction: column;
-        height: 100%;
-        min-height: 0;
-        overflow-y: auto;
-      }
-      .sales-list-controls {
-        position: sticky;
-        top: 0;
-        z-index: 10;
-        background: var(--bg);
-        padding: 10px 12px 0;
-        border-bottom: 1px solid var(--line);
-        display: grid;
-        gap: 8px;
-      }
-      .sales-search-row { display: flex; align-items: center; gap: 6px; }
-      .sales-filter-toggle {
-        flex: none; display: inline-flex; align-items: center; gap: 4px;
-        height: 30px; padding: 0 9px; border-radius: 7px;
-        border: 1px solid var(--line); background: var(--surface); color: var(--muted);
-        font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
-      }
-      .sales-filter-toggle:hover { color: var(--ink); border-color: var(--line-strong); }
-      .sales-filter-toggle[data-active="true"],
-      .sales-filter-toggle[aria-expanded="true"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
-      .sales-filter-count {
-        min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px;
-        background: var(--blue); color: #fff; font-size: 10px; font-weight: 600;
-        display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums;
-      }
-      .sales-bucket-bar {
-        display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none;
-        margin: 0 -2px;
-      }
-      .sales-bucket-bar::-webkit-scrollbar { display: none; }
-      .sales-bucket-tab {
-        position: relative; flex: none;
-        display: inline-flex; align-items: center; gap: 3px;
-        height: 32px; padding: 0 5.5px; border: 0; background: transparent;
-        color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 500;
-        cursor: pointer; white-space: nowrap; transition: color 120ms ease;
-      }
-      .sales-bucket-tab:hover { color: var(--ink); }
-      .sales-bucket-tab small { font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
-      .sales-bucket-tab[data-urgent="P0_URGENT"] small { color: var(--orange); font-weight: 600; }
-      .sales-bucket-tab[data-urgent="P1_OVERDUE"] small { color: var(--red); font-weight: 600; }
-      .sales-bucket-tab[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
-      .sales-bucket-tab[aria-pressed="true"]::after {
-        content: ""; position: absolute; left: 6px; right: 6px; bottom: 0;
-        height: 2px; border-radius: 2px 2px 0 0; background: var(--ink);
-      }
-      .sales-filter-drawer {
-        padding: 8px 0 10px; border-top: 1px solid var(--line-soft);
-        display: grid; gap: 7px;
-      }
-      .sales-todo-detail-col {
-        background: var(--bg);
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        height: 100%;
-        overflow: hidden;
-      }
 
       /* Filters & Search */
       .sales-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -476,12 +362,6 @@ const bundle = {
       }
       .sales-search-field:focus-within { border-color: var(--line-strong); background: var(--bg); }
       .sales-search-field input { border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 12px; width: 100%; }
-      .sales-filter-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-      .sales-filter-row select {
-        height: 24px; padding: 0 7px; border-radius: 6px;
-        border: 1px solid var(--line); background: var(--surface);
-        color: var(--heading); font: inherit; font-size: 11px; cursor: pointer;
-      }
 
       /* Attio Queue Rows — Strict 3-Line Ceiling, Faint Cobalt Active Bar */
       .sales-items { list-style: none; margin: 0; padding: 0; display: grid; }
@@ -510,60 +390,6 @@ const bundle = {
       .sales-row-headline { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-row-meta { font-size: 11px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-item-side { display: grid; justify-items: end; gap: 4px; font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; flex: none; }
-      .sales-row-status, .sales-hero-status {
-        display: inline-flex; align-items: center; gap: 5px;
-        font-size: 11.5px; font-weight: 500; color: var(--muted); white-space: nowrap;
-      }
-      .sales-row-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--subtle); flex: none; }
-      .sales-row-status[data-tone="orange"], .sales-hero-status[data-tone="orange"] { color: var(--orange); }
-      .sales-row-status[data-tone="orange"] .sales-row-dot, .sales-hero-status[data-tone="orange"] .sales-row-dot { background: var(--orange); }
-      .sales-row-status[data-tone="red"], .sales-hero-status[data-tone="red"] { color: var(--red); }
-      .sales-row-status[data-tone="red"] .sales-row-dot, .sales-hero-status[data-tone="red"] .sales-row-dot { background: var(--red); }
-      .sales-hero-status { font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--surface); border: 1px solid var(--line); }
-      .sales-hero-status[data-tone="orange"] { background: var(--orange-soft); border-color: var(--orange-stroke); }
-      .sales-hero-status[data-tone="red"] { background: var(--red-soft); border-color: var(--red-stroke); }
-      .sales-hero-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
-      /* ======================================================================
-         3-Pane Chat-Center Detail (Center Chat + Sticky Composer | Right Context Rail)
-         ====================================================================== */
-      .sales-v2-status { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-      .sales-3pane {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) clamp(312px, 24.6vw, 354px);
-        grid-template-rows: minmax(0, 1fr);
-        height: 100%;
-        min-height: 0;
-        overflow: hidden;
-      }
-      .sales-3pane.is-rail-collapsed { grid-template-columns: minmax(0, 1fr); }
-
-      /* Center Chat Canvas */
-      .sales-chat-pane {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        height: 100%;
-        background: var(--bg);
-        overflow: hidden;
-      }
-      .sales-chat-header {
-        flex: none;
-        background: var(--bg);
-        border-bottom: 1px solid var(--line);
-        padding: 12px 18px 0;
-        display: grid;
-        gap: 9px;
-      }
-      .sales-chat-title-row {
-        display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
-      }
-      .sales-chat-title-main { display: grid; gap: 3px; min-width: 0; }
-      .sales-chat-title-main h2 {
-        margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em;
-        color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-      }
 
       /* 1-Line Attio Borderless Inline Property Strip (Zero Heavy Box Bloat) */
       .sales-ctx-strip {
@@ -595,45 +421,6 @@ const bundle = {
       .sales-ctx-btn:hover { color: var(--blue); }
       .sales-ctx-caret { color: var(--subtle); font-size: 10px; opacity: 0.65; }
 
-      .sales-stream-bar {
-        display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-        padding-top: 2px;
-      }
-      .sales-stream-tabs { display: flex; align-items: center; gap: 2px; }
-      .sales-stream-tab {
-        position: relative; display: inline-flex; align-items: center; gap: 5px;
-        height: 34px; padding: 0 10px; border: 0; background: transparent; color: var(--muted);
-        font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
-      }
-      .sales-stream-tab:hover { color: var(--ink); }
-      .sales-stream-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; }
-      .sales-stream-tab[aria-selected="true"]::after {
-        content: ""; position: absolute; left: 10px; right: 10px; bottom: 0;
-        height: 2px; border-radius: 2px 2px 0 0; background: var(--blue);
-      }
-
-      .sales-chat-scroll {
-        flex: 1;
-        overflow-y: auto;
-        padding: 14px 18px 20px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      .sales-recent-compact {
-        padding-top: 12px;
-        border-top: 1px dashed var(--line);
-      }
-
-      /* Sticky Bottom 30s Quick-Note + Next-Follow Schedule Composer */
-      .sales-composer {
-        flex: none;
-        padding: 10px 18px 12px;
-        background: var(--bg);
-        border-top: 1px solid var(--line);
-        display: grid;
-        gap: 7px;
-      }
       .sales-composer-chips {
         display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       }
@@ -641,46 +428,6 @@ const bundle = {
         display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
       }
 
-      /* Right Collapsible Context Rail (332px: 画像与标签 | AI 军师 | 成交与交接) */
-      .sales-rail-pane {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        height: 100%;
-        background: var(--surface);
-        border-left: 1px solid var(--line);
-        overflow: hidden;
-      }
-      .sales-rail-tabs {
-        flex: none;
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        background: var(--surface);
-        border-bottom: 1px solid var(--line);
-        padding: 0 8px;
-      }
-      .sales-rail-tab {
-        position: relative;
-        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-        height: 40px; padding: 0 6px; border: 0; background: transparent;
-        color: var(--muted); font: inherit; font-size: 12px; font-weight: 500;
-        cursor: pointer; white-space: nowrap;
-      }
-      .sales-rail-tab:hover { color: var(--ink); }
-      .sales-rail-tab[aria-selected="true"] { color: var(--ink); font-weight: 600; }
-      .sales-rail-tab[aria-selected="true"]::after {
-        content: ""; position: absolute; left: 8px; right: 8px; bottom: 0;
-        height: 2px; border-radius: 2px 2px 0 0; background: var(--blue);
-      }
-      .sales-rail-body {
-        flex: 1;
-        overflow-y: auto;
-        padding: 12px 13px 24px;
-        display: grid;
-        gap: 12px;
-        align-content: start;
-      }
       .sales-rail-card { background: var(--bg); padding: 12px 13px; }
 
       /* Compact Single-Column 6-Dim Portrait inside 332px Rail */
@@ -1261,11 +1008,6 @@ const bundle = {
       }
 
       @media (max-width: 1020px) {
-        .sales-todo-split { flex: none; grid-template-columns: 1fr; height: auto; max-height: none; overflow: visible; }
-        .sales-todo-list-col { max-height: 360px; border-right: 0; border-bottom: 1px solid var(--line); }
-        .sales-todo-detail-col { height: auto; overflow: visible; }
-        .sales-3pane { grid-template-columns: 1fr; grid-template-rows: auto; height: auto; overflow: visible; }
-        .sales-rail-pane { border-left: 0; border-top: 1px solid var(--line); height: auto; }
         .sales-setting-list, .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-knowledge-grid, .sales-funnel-steps, .sales-sabc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
       @media (max-width: 680px) {
@@ -1273,71 +1015,15 @@ const bundle = {
         .sales-setting-row:nth-child(2n):not(.is-full) { border-left: 0; }
       }
       /* Follow-up queue and task-specific result controls. */
-      .sales-plan-summary {
-        display: flex; align-items: center; flex: none; padding: 10px 14px;
-        border-bottom: 1px solid var(--line); background: var(--bg); gap: 2px;
-      }
-      .sales-plan-summary button:not(.sales-button) {
-        display: inline-flex; align-items: center; border: 0; gap: 6px; text-align: left;
-        cursor: pointer; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12px;
-      }
-      .sales-plan-summary > button:not(.sales-button) {
-        display: grid; grid-template-columns: 32px auto; align-items: center;
-        flex: 1; justify-content: center; column-gap: 10px; row-gap: 3px; padding: 6px;
-      }
-      .sales-plan-summary > button:first-child { flex: 1.38; }
-      .sales-plan-summary > button > svg {
-        grid-row: 1/3; border-radius: 9px; box-sizing: border-box; width: 32px; height: 32px; padding: 7px;
-        color: var(--plan-color, var(--muted)); background: var(--plan-bg, var(--surface));
-        border: 1px solid var(--plan-border, var(--line));
-      }
-      .sales-plan-summary [data-tone="blue"] { --plan-color: var(--blue); --plan-bg: var(--blue-soft); --plan-border: var(--blue-stroke); }
-      .sales-plan-summary [data-tone="orange"] { --plan-color: var(--orange); --plan-bg: var(--orange-soft); --plan-border: var(--orange-stroke); }
-      .sales-plan-summary [data-tone="red"] { --plan-color: var(--red); --plan-bg: var(--red-soft); --plan-border: var(--red-stroke); }
-      .sales-plan-summary [data-tone="purple"] { --plan-color: var(--purple); --plan-bg: var(--purple-soft); --plan-border: var(--purple-stroke); }
-      .sales-plan-summary strong { color: var(--plan-color, var(--ink)); font-size: 20px; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; }
-      .sales-plan-summary > button:first-child strong { color: var(--ink); }
-      .sales-plan-summary small, .sales-plan-dialog small { color: var(--muted); font-size: 11.5px; font-weight: 400; }
-      .sales-plan-extra, .sales-plan-tools { display: grid; justify-items: start; gap: 3px; padding-left: 10px; }
-      .sales-plan-extra { border-left: 1px solid var(--line); }
-      .sales-plan-tools { justify-items: end; }
-      .sales-plan-extra button, .sales-plan-tools button { min-height: 24px; }
-      .sales-plan-extra b { color: var(--ink); font-variant-numeric: tabular-nums; }
-      .sales-plan-summary button:not(.sales-button):hover, .sales-plan-row:hover { background: var(--surface-hover); }
-      .sales-plan-summary.is-slim { padding-block: 3px; justify-content: space-between; }
-      .sales-plan-summary.is-slim > button:not(.sales-button), .sales-plan-summary.is-slim .sales-plan-tools { display: flex; flex: none; }
-      .sales-plan-summary.is-slim strong { font-size: 14px; }
-      .sales-plan-summary.is-slim > button > svg { width: 16px; height: 16px; padding: 0; background: transparent; border: none; }
-      .sales-plan-summary button:disabled, .sales-plan-row:disabled { opacity: .6; cursor: default; }
-      .sales-ctx-more > summary, .sales-recent-compact > summary { font-size: 12px; color: var(--muted); cursor: pointer; }
-      .sales-ctx-more[open] summary { margin-bottom: 6px; }
-      .sales-attachment-row {
-        flex: none; gap: 6px; padding: 6px 18px; max-height: min(36dvh, 380px); overflow-y: auto; align-items: center;
-      }
-      .sales-attachment-row .sales-shot-import { flex-basis: 100%; min-width: 0; }
-      .sales-attachment-row .sales-shot-rows { max-height: 18dvh; overflow-y: auto; }
-      .sales-attachment-row .sales-label { font-size: 11.5px; margin-right: auto; }
-      .sales-attachment-row .sales-button { font-size: 12px; height: 27px; }
+      .sales-plan-dialog small { color: var(--muted); font-size: 11.5px; font-weight: 400; }
+      .sales-plan-row:hover { background: var(--surface-hover); }
+      .sales-plan-row:disabled { opacity: .6; cursor: default; }
       .sales-plan-panel .sales-actions { flex-wrap: wrap; }
       .sales-plan-panel .sales-plan-item { padding: 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); }
       .sales-plan-panel .sales-plan-item .sales-toolbar { align-items: center; }
       .sales-plan-panel .sales-plan-item strong { font-size: 13.5px; }
       .sales-plan-panel .sales-plan-item summary { color: var(--blue); font-size: 12px; }
-      @media (min-width: 1021px) {
-        .sales-native .sales-page[data-followups] { height: 100dvh; min-height: 0; overflow: hidden; }
-        .sales-native .sales-page[data-followups] .sales-cmdbar { flex: none; }
-      }
-      @media (max-width: 1160px) {
-        .sales-plan-summary > button:not(.sales-button) { grid-template-columns: minmax(0,auto); }
-        .sales-plan-summary > button > svg { display: none; }
-        .sales-plan-summary { padding: 5px 8px; }
-        .sales-plan-summary strong { font-size: 17px; }
-      }
-      @media (max-width: 1020px) {
-        .sales-plan-summary { flex-wrap: wrap; }
-        .sales-plan-summary > button:not(.sales-button) { min-width: 88px; }
-        .sales-plan-extra, .sales-plan-tools { display: flex; margin-left: auto; }
-      }
+      .sales-native .sales-page[data-followups] { height: 100dvh; min-height: 0; overflow: hidden; }
       .sales-plan-warn { color: var(--orange); font-size: 12px; line-height: 1.5; }
       .sales-plan-alert {
         background: var(--blue-soft); color: var(--blue); padding: 6px 16px; font-size: 12px;
@@ -1359,10 +1045,11 @@ const bundle = {
         display: grid; grid-template-columns: 91px minmax(0,1fr) auto 12px; gap: 9px; align-items: center;
         padding: 12px 6px; text-align: left; width: 100%; border: 0; border-bottom: 1px solid var(--line);
         cursor: pointer; font: inherit; font-size: 13px; background: var(--bg); color: var(--ink);
-        font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.5;
+        font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: normal; line-height: 1.5;
       }
       .sales-plan-row .sales-pill { justify-self: start; }
-      .sales-plan-row small.sales-plan-warn { color: var(--orange); }
+      .sales-plan-row > span:nth-child(2) { min-width: 0; }
+      .sales-plan-row small.sales-plan-warn { display: block; color: var(--orange); }
       .sales-plan-row > svg { transform: rotate(-90deg); }
       .sales-modal-box[data-variant="plan-edit"] { width: min(430px, calc(100vw - 28px)); }
       .sales-plan-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -1373,9 +1060,6 @@ const bundle = {
       .sales-plan-panel summary, .sales-legacy-quick summary { font-size: 12px; cursor: pointer; color: var(--muted); }
       .sales-plan-panel .sales-muted { font-size: 12px; line-height: 1.6; margin: 0; }
       .sales-plan-item { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
-      .sales-plan-pinned { flex: none; padding: 10px 13px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--blue); background: var(--blue-soft); }
-      .sales-plan-pinned small { margin-left: auto; white-space: nowrap; color: var(--muted); }
-      .sales-plan-pinned span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-plan-panel .sales-plan-item[data-focused="true"] { border-color: var(--blue-stroke); box-shadow: inset 2px 0 var(--blue); }
       .sales-plan-item strong { flex: 1; min-width: 86px; font-size: 13px; line-height: 1.6; }
       .sales-plan-panel .sales-actions { gap: 5px; }
@@ -1383,15 +1067,670 @@ const bundle = {
       .sales-plan-results { padding: 7px 0; border-top: 1px dashed var(--line-strong); }
       .sales-plan-label { display: flex; align-items: center; gap: 5px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--heading); }
       .sales-plan-panel blockquote, .sales-plan-form blockquote { border-left: 2px solid var(--blue-stroke); margin: 5px 0; font-size: 12px; background: var(--surface); padding: 7px; color: var(--muted); overflow-wrap: anywhere; }
-      .sales-plan-memo { resize: vertical; box-sizing: border-box; flex: 1; min-height: 55px; max-height: 140px; font: inherit; font-size: 13px; line-height: 1.6; padding: 8px 10px; min-width: 0; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: 9px; }
-      .sales-plan-memo:focus { outline: 2px solid var(--blue-stroke); }
       .sales-legacy-quick[open] summary { margin-bottom: 8px; }
       @media (max-width: 600px) {
-        .sales-plan-row { grid-template-columns: auto 1fr; padding: 9px 1px; }
+        .sales-plan-row { grid-template-columns: auto minmax(0,1fr); padding: 9px 1px; }
         .sales-plan-row > span:nth-child(3) { grid-column: 2; color: var(--muted); }
         .sales-plan-row > svg { display: none; }
       }
     `;
+    // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
+    const visualWorkbenchStyles = `
+      .sales-visual {
+        --quiet: #606978; --focus: #195fcd; --warn: #ab5a03; --ok: #107946; --err: #ce313e;
+        font-size: 13px; line-height: 1.54; background: var(--bg); color: var(--ink);
+        font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
+        display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative;
+      }
+      /* Keep the action surface compact; details and historical tools open on demand. */
+      .sales-visual .v-title { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: var(--ink); }
+      .sales-visual .v-title:hover { color: var(--focus); }
+      .sales-visual .v-title.v-truncate { justify-content: flex-start; overflow: hidden; }
+      .sales-visual .stepNode { padding: 0; }
+      .sales-visual .v-no-time { margin: auto; z-index: 1; border-inline: 12px solid var(--bg); background: var(--bg); color: var(--muted); font-size: 12px; }
+      .sales-visual .v-resume { padding: 4px 18px; border-bottom: 1px solid var(--line); }
+      .sales-visual .v-account { max-width: 180px; }
+      .sales-visual .v-next { width: 100%; padding: 10px; }
+      .sales-visual .v-empty { grid-column: 2 / -1; }
+      .sales-visual .v-more { position: relative; }
+      .sales-visual .v-more > summary { text-align: center; width: 29px; height: 28px; list-style: none; display: grid; place-items: center; border-radius: 7px; cursor: pointer; }
+      .sales-visual .v-more > summary::-webkit-details-marker { display: none; }
+      .sales-visual .v-more[open] > summary, .sales-visual .v-more > summary:hover { background: var(--surface-hover); }
+      .sales-visual .v-menu { z-index: 12; position: absolute; width: min(350px, 87vw); background: var(--bg); right: 0; top: 34px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 12px; max-height: 60dvh; overflow: auto; box-shadow: 0 8px 24px #14192019; }
+      .sales-visual .v-menu .sales-ctx-strip { margin: 6px 0; }
+      .sales-visual .v-menu .sales-tag-pills, .sales-visual .v-menu details { margin: 9px 0; }
+      .sales-visual .v-menu .sales-quick-chips { flex-wrap: wrap; }
+      .sales-visual .v-more .opt { gap: 8px; }
+      .sales-visual .v-more .opt > svg:first-child { margin-left: 0; }
+      .sales-visual .v-pop { margin-top: 12px; display: grid; gap: 12px; overflow-wrap: anywhere; }
+      .sales-visual .sales-modal-box { font-size: 13px; }
+      .sales-visual .sales-plan-panel { padding: 0; border: 0; background: none; }
+      .sales-visual .v-groups { flex-shrink: 0; }
+      .sales-visual .v-flow { flex-basis: 0; }
+      .sales-visual .v-flow .sales-plan-warn { margin: 4px 0; }
+      .sales-visual .v-people { overflow-anchor: none; }
+      .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
+      .sales-visual .v-only-filter { margin-left: 0; }
+      .sales-visual .v-people .rowTime { flex-shrink: 0; }
+      .sales-visual .ops-select { display: grid; gap: 8px; }
+      @media(max-width:745px) {
+        .sales-visual .v-empty { grid-column: 1; }
+        .sales-visual .v-menu { right: -4px; }
+      }
+      [data-theme="dark"] .sales-visual {
+        --quiet: #adb5c1; --focus: #82b1ff; --warn: #fcb44c; --ok: #52d794; --err: #fc8686;
+      }
+      :where(.sales-visual) * { box-sizing: border-box; }
+      :where(.sales-visual) h1, :where(.sales-visual) h2, :where(.sales-visual) h3, :where(.sales-visual) p { margin: 0; }
+      :where(.sales-visual) button, :where(.sales-visual) input, :where(.sales-visual) textarea, :where(.sales-visual) select { font: inherit; color: inherit; background: transparent; border: 0; border-radius: 7px; min-width: 0; }
+      :where(.sales-visual) input, :where(.sales-visual) textarea, :where(.sales-visual) select { max-width: 100%; }
+      :where(.sales-visual) button, :where(.sales-visual) select, :where(.sales-visual) summary { cursor: pointer; }
+      :where(.sales-visual) button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; min-height: 28px; padding: 3px 9px; font-size: 12px; font-weight: 500; border: 1px solid var(--line-strong); background: var(--bg); }
+      :where(.sales-visual) button:hover { background: var(--surface-hover); }
+      :where(.sales-visual) button:active { transform: translateY(1px); }
+      :where(.sales-visual) button:disabled { opacity: .48; cursor: default; transform: none; }
+      .sales-visual button:focus-visible, .sales-visual input:focus-visible, .sales-visual textarea:focus-visible, .sales-visual summary:focus-visible, .sales-visual select:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+      :where(.sales-visual) svg { width: 16px; height: 16px; flex: none; stroke-width: 1.75; }
+      :where(.sales-visual) b, :where(.sales-visual) h1, :where(.sales-visual) h2, :where(.sales-visual) h3, :where(.sales-visual) strong { font-weight: 600; }
+      :where(.sales-visual) small, .sales-visual .minor { font-size: 12px; color: var(--muted); }
+      .sales-visual .minor, :where(.sales-visual) strong, .sales-visual .break { overflow-wrap: anywhere; }
+      :where(.sales-visual) h1 { font-size: 17px; line-height: 1.45; }
+      :where(.sales-visual) h2 { font-size: 14px; }
+      :where(.sales-visual) h3 { font-size: 13px; }
+      .sales-visual .mono { font-family: ui-monospace,Consolas,monospace; font-size: 11px; }
+      .sales-visual .row, .sales-visual .line, .sales-visual .pills, .sales-visual .controls, .sales-visual .top, .sales-visual .tabs, .sales-visual .name, .sales-visual .composeFoot, .sales-visual .file, .sales-visual .avatar, .sales-visual .watch { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .sales-visual .line { justify-content: space-between; }
+      .sales-visual .grow { flex: 1; min-width: 0; }
+      .sales-visual .push { margin-left: auto; }
+      .sales-visual .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+      .sales-visual .wrap { flex-wrap: wrap; }
+      .sales-visual .quiet { color: var(--muted); }
+      .sales-visual .blue { color: var(--focus); }
+      .sales-visual .good { color: var(--ok); }
+      .sales-visual .red { color: var(--err); }
+      .sales-visual .orange { color: var(--warn); }
+      .sales-visual .primary { background: var(--cta-bg); color: var(--cta-fg); border-color: transparent; }
+      .sales-visual .primary:hover { background: var(--cta-bg); opacity: .86; }
+      .sales-visual .plain, .sales-visual .ico, .sales-visual .txt { background: none; border-color: transparent; }
+      .sales-visual .ico { width: 29px; padding: 0; flex: none; }
+      .sales-visual .txt { padding: 2px 4px; color: var(--focus); min-height: 24px; }
+      .sales-visual .dot { height: 7px; width: 7px; display: inline-block; flex: none; background: var(--green); border-radius: 50%; }
+      .sales-visual .sep { height: 16px; border-left: 1px solid var(--line-strong); margin: 0 5px; }
+      .sales-visual .pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; white-space: nowrap; font-size: 11.5px; font-weight: 500; line-height: 17px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--quiet); }
+      .sales-visual .pill svg { width: 12px; height: 12px; }
+      .sales-visual .pill.blue { background: var(--blue-soft); color: var(--focus); border-color: var(--blue-stroke); }
+      .sales-visual .pill.green { background: var(--green-soft); color: var(--ok); border-color: var(--green-stroke); }
+      .sales-visual .pill.red { background: var(--red-soft); color: var(--err); border-color: var(--red-stroke); }
+      .sales-visual .pill.purple { background: var(--purple-soft); color: var(--purple); border-color: var(--purple-stroke); }
+      .sales-visual .pill.orange { background: var(--orange-soft); color: var(--warn); border-color: var(--orange-stroke); }
+      .sales-visual .pill.gold { background: var(--gold-soft); color: var(--gold); border-color: var(--gold-stroke); }
+      .sales-visual .top { min-height: 48px; padding: 0 19px; border-bottom: 1px solid var(--line); gap: 12px; }
+      .sales-visual .brand { font-size: 14px; letter-spacing: .2px; white-space: nowrap; }
+      .sales-visual .top .controls { gap: 6px; }
+      .sales-visual .top .tabs { height: 47px; }
+      .sales-visual .tabs { gap: 15px; flex: none; }
+      .sales-visual .tabs button { background: none; position: relative; font-size: 13px; align-self: stretch; color: var(--muted); border: 0; border-radius: 0; padding: 0 5px; min-height: 32px; }
+      .sales-visual .tabs button.on { color: var(--ink); font-weight: 600; }
+      .sales-visual .tabs button.on:after { position: absolute; content: ""; height: 2px; bottom: -1px; left: 3px; right: 3px; background: var(--ink); border-radius: 2px; }
+      .sales-visual .tabs button:not(.on):hover { color: var(--ink); }
+      .sales-visual .container { display: grid; min-height: 0; flex: 1; grid-template-columns: var(--left,286px) minmax(0,1fr) var(--right,332px); position: relative; }
+      .sales-visual .container.hideR { grid-template-columns: var(--left,286px) minmax(0,1fr); }
+      .sales-visual .hideR aside { display: none; }
+      .sales-visual .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); position: relative; }
+      .sales-visual .scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; flex: 1; }
+      .sales-visual .customers { border-right: 1px solid var(--line); }
+      .sales-visual .leftTop { padding: 14px 13px 0; border-bottom: 1px solid var(--line); }
+      .sales-visual .seg { display: flex; padding: 3px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; gap: 2px; margin-bottom: 12px; }
+      .sales-visual .seg button { border: 0; flex: 1; background: none; color: var(--muted); line-height: 18px; min-height: 25px; padding: 2px 6px; }
+      .sales-visual .seg .on { background: var(--pill-active-bg); color: var(--ink); box-shadow: var(--pill-active-shadow); font-weight: 600; }
+      .sales-visual .search { border: 1px solid var(--line-strong); height: 32px; font-size: 12px; color: var(--muted); padding: 0 9px; border-radius: 7px; gap: 6px; }
+      .sales-visual .search:focus-within { border-color: var(--blue); }
+      .sales-visual .search input { flex: 1; outline: none; color: var(--ink); width: 100%; }
+      .sales-visual .search kbd { font: 11px inherit; color: var(--muted); white-space: nowrap; font-size: 10px; }
+      .sales-visual .leftTop .tabs { height: 40px; gap: 0; justify-content: space-between; }
+      .sales-visual .leftTop .tabs button { font-size: 12px; padding: 0 3px; }
+      .sales-visual .person { display: flex; align-items: flex-start; white-space: normal; padding: 14px; border: 0; border-radius: 0; border-bottom: 1px solid var(--line-soft); width: 100%; gap: 10px; text-align: left; }
+      .sales-visual .person.on { background: var(--blue-soft); box-shadow: inset 3px 0 var(--blue); }
+      .sales-visual .person .name { gap: 6px; }
+      .sales-visual .person b { font-size: 13px; }
+      .sales-visual .person .detail { font-weight: 400; margin: 3px 0; color: var(--heading); }
+      .sales-visual .person small { font-size: 11.5px; font-weight: 400; }
+      .sales-visual .avatar { height: 31px; width: 31px; border-radius: 9px; background: var(--well); color: var(--muted); justify-content: center; flex: none; font-size: 13px; font-weight: 600; }
+      .sales-visual .on .avatar { background: var(--blue-soft); color: var(--focus); }
+      .sales-visual .afoot { border-top: 1px solid var(--line); padding: 7px 13px; font-size: 12px; color: var(--muted); }
+      .sales-visual .sash { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; z-index: 2; }
+      .sales-visual .sash:hover { background: var(--blue-soft); }
+      .sales-visual .customers .sash { right: -4px; }
+      .sales-visual aside .sash { left: -4px; }
+      .sales-visual .chatTop { padding: 16px 21px 0; border-bottom: 1px solid var(--line); }
+      .sales-visual .chatTop .row.meta { margin-top: 4px; font-size: 12px; color: var(--muted); gap: 8px; }
+      .sales-visual .chatTop .tabs { height: 39px; margin-top: 5px; }
+      .sales-visual .chatTop .tabs button { font-size: 12px; padding: 0 2px; }
+      .sales-visual .chatTop .tabs button.on:after, .sales-visual aside .tabs .on:after { background: var(--blue); left: 0; right: 0; }
+      .sales-visual .chatTop .tabs button.on { color: var(--focus); }
+      .sales-visual .chatTop .name { gap: 8px; }
+      .sales-visual .chatTop .line { gap: 5px; }
+      .sales-visual .chatTop h1 { letter-spacing: -.2px; }
+      .sales-visual .v-flow { padding: 12px 22px 16px; display: flex; flex-direction: column; gap: 15px; }
+      .sales-visual .v-flow>* { flex: none; }
+      .sales-visual .v-latest-day { display: flex; flex-direction: column; min-height: 100%; gap: inherit; }
+      .sales-visual .v-latest-day>* { flex: none; }
+      .sales-visual .dater { margin: 2px 0; display: flex; align-items: center; justify-content: center; font-size: 11.5px; color: var(--muted); gap: 12px; }
+      .sales-visual .dater:before, .sales-visual .dater:after { content: ""; height: 1px; background: var(--line-soft); flex: 1; }
+      .sales-visual .entry { display: flex; gap: 9px; align-items: flex-start; }
+      .sales-visual .entry.mine { flex-direction: row-reverse; }
+      .sales-visual .entry .avatar { border: 1px solid var(--line); background: var(--surface); }
+      .sales-visual .mine .avatar { background: var(--blue-soft); color: var(--focus); border-color: var(--blue-stroke); }
+      .sales-visual .words { max-width: 82%; }
+      .sales-visual .who { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; min-height: 18px; margin-bottom: 4px; }
+      .sales-visual .mine .who { justify-content: flex-end; }
+      .sales-visual .who .txt { font-size: 11.5px; padding: 0 1px; min-height: 18px; color: var(--muted); }
+      .sales-visual .who .txt:hover { color: var(--focus); }
+      .sales-visual .bubble { padding: 9px 13px; color: var(--heading); font-size: 14px; line-height: 1.65; border: 1px solid var(--line); background: var(--surface); border-radius: 2px 10px 10px 10px; overflow-wrap: anywhere; white-space: pre-line; }
+      .sales-visual .mine .bubble { border-color: var(--blue-stroke); background: var(--blue-soft); border-radius: 10px 2px 10px 10px; }
+      .sales-visual .callout { width: min(90%,465px); margin: 1px auto; border: 1px solid var(--line); padding: 11px 13px; border-radius: 10px; background: var(--bg); }
+      .sales-visual .sound { height: 23px; display: flex; align-items: center; gap: 2px; overflow: hidden; max-width: 170px; padding: 0 4px; }
+      .sales-visual .sound i { flex: 1; min-width: 1px; border-radius: 2px; background: var(--blue); opacity: .63; }
+      .sales-visual .callout summary { display: flex; align-items: center; gap: 7px; list-style: none; font-size: 12px; }
+      .sales-visual .callout summary::marker { content: ""; }
+      .sales-visual .callout summary>svg { color: var(--blue); }
+      .sales-visual .callout .minor { margin-top: 7px; }
+      .sales-visual .callout[open] .trans { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
+      .sales-visual .internal { margin: 0 25px; background: var(--surface); padding: 9px 13px; border-left: 2px solid var(--line-strong); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .sales-visual .internal svg { width: 14px; }
+      .sales-visual .inputArea { padding: 4px 19px 15px; }
+      .sales-visual .quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 9px; }
+      .sales-visual .quick button { font-size: 12px; min-height: 25px; padding: 2px 8px; color: var(--quiet); border-color: var(--line); }
+      .sales-visual .quick button.on { background: var(--blue-soft); color: var(--focus); border-color: var(--blue-stroke); }
+      .sales-visual .box { border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 2px 6px #10182807; background: var(--bg); }
+      .sales-visual .box:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+      .sales-visual .box textarea { display: block; width: 100%; min-height: 54px; max-height: 104px; resize: none; padding: 12px 14px 4px; outline: none; line-height: 1.55; font-size: 14px; }
+      .sales-visual .composeFoot { padding: 7px 10px 9px; gap: 3px; flex-wrap: wrap; }
+      .sales-visual .composeFoot small { margin-left: 6px; font-size: 11.5px; gap: 4px; }
+      .sales-visual .composeFoot small svg { width: 13px; }
+      .sales-visual .composeFoot .primary { min-height: 31px; padding-inline: 14px; }
+      .sales-visual .composeFoot .ico { color: var(--quiet); width: 30px; }
+      .sales-visual .attRow { padding: 7px 9px 0; display: flex; gap: 6px; overflow: auto; }
+      .sales-visual .attRow:empty { display: none; }
+      .sales-visual .file { border: 1px solid var(--line); border-radius: 7px; font-size: 12px; padding: 3px 5px; max-width: 240px; flex: none; gap: 4px; }
+      .sales-visual .file .ico { min-height: 23px; width: 24px; }
+      .sales-visual .file img { width: 26px; height: 26px; object-fit: cover; border-radius: 4px; }
+      .sales-visual .file .txt { min-width: 0; display: block; }
+      .sales-visual .ropad { padding: 14px 19px; border-top: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 12px; }
+      .sales-visual .overlayDrop { position: absolute; inset: 0; pointer-events: none; background: var(--blue-soft); backdrop-filter: blur(5px); border: 2px dashed var(--blue); display: grid; place-items: center; z-index: 5; }
+      .sales-visual .overlayDrop b { background: var(--bg); font-size: 15px; padding: 16px 22px; border-radius: 12px; }
+      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 0; }
+      .sales-visual .v-groups button { font-size: 12px; padding: 0 3px; }
+      .sales-visual .ctaNext { display: none; }
+      .sales-visual .person .name b { font-size: 13.5px; }
+      .sales-visual .alert { color: var(--err); }
+      .sales-visual aside { border-left: 1px solid var(--line); }
+      .sales-visual aside .tabs { padding: 0 16px; height: 47px; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); }
+      .sales-visual aside .tabs button.on { color: var(--focus); }
+      .sales-visual .rs { background: var(--surface); padding: 12px; }
+      .sales-visual .card, .sales-visual .item { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 14px; margin-bottom: 11px; }
+      .sales-visual .card:last-child { margin: 0; }
+      .sales-visual .card p { font-size: 13px; line-height: 1.65; margin: 9px 0; white-space: pre-line; overflow-wrap: anywhere; }
+      .sales-visual .txt.sm { font-size: 11.5px; }
+      .sales-visual .quote { border-left: 2px solid var(--blue-stroke); padding: 7px 10px; color: var(--muted); background: var(--surface); font-size: 12px; border-radius: 0 6px 6px 0; margin-top: 9px; }
+      .sales-visual .section { padding: 14px 0; border-top: 1px solid var(--line); }
+      .sales-visual .opt { display: flex; width: 100%; min-height: 42px; text-align: left; justify-content: flex-start; border: 0; border-bottom: 1px solid var(--line-soft); padding: 10px 6px; white-space: normal; font-size: 13px; }
+      .sales-visual .opt svg:last-child { margin-left: auto; color: var(--muted); }
+      .sales-visual .opt>svg:first-child { margin-left: 0; }
+      .sales-visual .empty { margin: auto; padding: 26px 14px; color: var(--muted); text-align: center; }
+      .sales-visual .empty button { margin: 10px auto 0; }
+      .sales-visual .fine { font-size: 12px; color: var(--quiet); line-height: 1.7; }
+      .sales-visual .rin { display: none; }
+      .sales-visual .mob, .sales-visual .narrow { display: none; }
+      .sales-visual .scrim { display: none; }
+      @media(max-width:1250px) {
+        .sales-visual .container { grid-template-columns: var(--left,256px) minmax(0,1fr) var(--right,302px); }
+        .sales-visual .top { padding: 0 11px; gap: 8px; }
+        .sales-visual .top .tabs { gap: 11px; }
+        .sales-visual .v-flow { padding: 11px 15px; gap: 12px; }
+        .sales-visual .inputArea { padding-inline: 14px; }
+        .sales-visual .chatTop { padding: 12px 15px 0; }
+        .sales-visual .rs { padding: 10px; }
+        .sales-visual .person { padding: 12px 11px; }
+        .sales-visual .card { padding: 12px; }
+        .sales-visual .wide { display: none; }
+        .sales-visual .bubble { font-size: 13.5px; }
+      }
+      @media(max-height:820px) {
+        .sales-visual .v-flow { gap: 10px; padding-block: 9px; }
+        .sales-visual .person { padding-block: 10px; }
+        .sales-visual .card { padding: 12px; }
+        .sales-visual .chatTop { padding-top: 11px; }
+        .sales-visual .inputArea { padding-bottom: 11px; }
+        .sales-visual .box textarea { min-height: 45px; padding-top: 9px; }
+        .sales-visual .callout { padding-block: 9px; }
+      }
+      @media(max-width:1070px) {
+        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: 252px minmax(0,1fr); }
+        .sales-visual aside.col { display: none; }
+        .sales-visual .container.showR aside { display: flex; position: absolute; inset: 0 0 0 auto; width: min(354px,94%); z-index: 6; }
+        .sales-visual .narrow { display: inline-flex; }
+        .sales-visual .sash, .sales-visual .narrowHide, .sales-visual .top .sep { display: none; }
+        .sales-visual .container.showR .scrim { display: block; position: absolute; inset: 0; z-index: 5; background: #13182040; }
+        .sales-visual .top .controls { gap: 2px; }
+      }
+      @media(max-width:810px) {
+        .sales-visual .top .tabs { display: none; }
+        .sales-visual .rin { display: inline-flex; }
+        .sales-visual .box .composeFoot .ico { width: 27px; }
+        .sales-visual .composeFoot small { font-size: 11px; }
+        .sales-visual .person { padding-block: 13px; }
+        .sales-visual .controls { gap: 2px; }
+      }
+      @media(max-width:745px) {
+        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: minmax(0,1fr); }
+        .sales-visual .customers { display: none; }
+        .sales-visual .container.showL .customers { display: flex; position: absolute; inset: 0 auto 0 0; z-index: 6; width: min(340px,94%); }
+        .sales-visual .container.showL .scrim { display: block; position: absolute; inset: 0; z-index: 5; background: #13182040; }
+        .sales-visual .mob { display: inline-flex; }
+        .sales-visual .desk { display: none!important; }
+        .sales-visual .top { gap: 6px; min-height: 43px; padding: 0 10px; }
+        .sales-visual .top .ico { width: 31px; min-height: 32px; }
+        .sales-visual .brand { font-size: 13px; }
+        .sales-visual .chatTop { padding: 12px 13px 0; }
+        .sales-visual .chatTop h1 { font-size: 15px; }
+        .sales-visual .chatTop .meta { gap: 5px!important; flex-wrap: wrap; font-size: 11.5px!important; }
+        .sales-visual .chatTop .tabs { height: 35px; }
+        .sales-visual .chatTop .name { gap: 6px; }
+        .sales-visual .chatTop .ico { width: 27px; }
+        .sales-visual .chatTop .name .pill { padding-inline: 4px; }
+        .sales-visual .ctaNext { border: 1px solid var(--blue-stroke); background: var(--blue-soft); display: flex; justify-content: flex-start; width: 100%; padding: 7px 9px; font-size: 12px; color: var(--focus); margin-top: 9px; white-space: normal; text-align: left; }
+        .sales-visual .inputArea { padding: 2px 10px calc(8px + env(safe-area-inset-bottom)); }
+        .sales-visual .quick { margin: 4px 0 6px; gap: 5px; }
+        .sales-visual .quick button { padding: 3px 7px; font-size: 11.5px; min-height: 29px; }
+        .sales-visual .composeFoot { padding: 4px 6px 6px; }
+        .sales-visual .composeFoot .primary { padding-inline: 10px; }
+        .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { width: 31px; height: 31px; }
+        .sales-visual .composeFoot small { margin-left: 1px; }
+        .sales-visual .box textarea { font-size: 13px; min-height: 42px; }
+        .sales-visual .avatar { width: 25px; height: 25px; font-size: 12px; border-radius: 7px; }
+        .sales-visual .entry { gap: 6px; }
+        .sales-visual .words { max-width: 87%; }
+        .sales-visual .v-flow { padding: 10px 12px 13px; gap: 13px; }
+        .sales-visual .bubble { font-size: 13.5px; padding: 7px 10px; }
+        .sales-visual .callout { width: 100%; padding: 10px; }
+        .sales-visual .internal { margin-inline: 0; }
+        .sales-visual .sound { max-width: 85px; gap: 1px; }
+        .sales-visual .person .avatar { height: 31px; width: 31px; }
+        .sales-visual .who { gap: 5px; }
+        .sales-visual .col aside { width: 95%; }
+        .sales-visual .tabs { gap: 14px; }
+        .sales-visual .chatTop .txt { font-size: 11px; }
+        .sales-visual .card { border-radius: 14px; }
+        .sales-visual .leftTop .tabs button { min-height: 36px; }
+      }
+      @media(max-height:625px) and (max-width:745px) {
+        .sales-visual .top { display: none; }
+        .sales-visual .meta, .sales-visual .quick, .sales-visual .ctaNext { display: none!important; }
+        .sales-visual .chatTop { padding-block: 4px 0; }
+        .sales-visual .chatTop .tabs { margin-top: 0; }
+      }
+      @media(max-width:355px) {
+        .sales-visual .brand { font-size: 12px; }
+        .sales-visual .top .minor { display: none; }
+        .sales-visual .composeFoot small { font-size: 10px; }
+        .sales-visual .composeFoot .primary { padding-inline: 8px; }
+        .sales-visual .quick { gap: 4px; }
+        .sales-visual .quick button { padding-inline: 6px; }
+      }
+      .sales-visual [hidden] { display: none!important; }
+      @media(min-width:746px) {
+        .sales-visual .search kbd { font-family: ui-monospace,Consolas,monospace; }
+        .sales-visual .leftTop .filter { display: none; }
+        .sales-visual .afoot .plain { padding-inline: 4px; }
+      }
+      .sales-visual .afoot .plain:first-of-type { margin-left: auto; }
+      .sales-visual .card h2 { font-size: 13px; }
+      .sales-visual .entry.mine .bubble { background: var(--blue-soft); }
+      @media(max-width:745px) {
+        .sales-visual .chatTop .tabs { height: 37px; }
+        .sales-visual .quick button { min-height: 31px; }
+        .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { height: 34px; width: 34px; }
+        .sales-visual .composeFoot .primary { min-height: 34px; }
+        .sales-visual .chatTop .name { flex: 1; }
+        .sales-visual .narrow.txt { padding-right: 0; }
+        .sales-visual .rs { padding-bottom: 18px; }
+      }
+      @media(max-height:620px) and (max-width:745px) {
+        .sales-visual .top { display: flex; min-height: 35px; }
+      }
+      .sales-visual .dial { width: var(--sz); height: var(--sz); display: inline-grid; place-items: center; position: relative; flex: none; }
+      .sales-visual .dial svg { width: 100%; height: 100%; position: absolute; inset: 0; transform: rotate(-.1deg); }
+      .sales-visual .dial b { font-size: calc(var(--sz)*.245); letter-spacing: -.4px; font-weight: 650; }
+      .sales-visual .dprogress { border: none; background: transparent; justify-content: flex-start; gap: 10px; padding: 0 6px; text-align: left; margin-right: 10px; }
+      .sales-visual .progressHead { min-height: 78px; display: grid; grid-template-columns: var(--left,286px) minmax(0,1fr) auto; align-items: stretch; border-bottom: 1px solid var(--line); padding: 0 17px 0 0; flex: none; }
+      .sales-visual .progressHead .dprogress { margin: 9px 0 9px 14px; padding-right: 20px; border-right: 1px solid var(--line); border-radius: 0; }
+      .sales-visual .dialLegend { display: grid; line-height: 1.45; gap: 1px; }
+      .sales-visual .dialLegend span { color: var(--muted); font-size: 12px; }
+      .sales-visual .dialLegend strong { font-size: 20px; line-height: 1.25; }
+      .sales-visual .dialLegend em { font-style: normal; font-size: 13px; color: var(--quiet); font-weight: 500; }
+      .sales-visual .trackWrap { display: grid; align-content: center; padding: 0 24px; min-width: 0; overflow: hidden; }
+      .sales-visual .trackTime { display: flex; position: relative; justify-content: space-evenly; align-items: stretch; height: 68px; gap: 2px; }
+      .sales-visual .trackTime:before { content: ""; position: absolute; inset: 50% 0 auto; height: 2px; background: var(--line-strong); border-radius: 5px; }
+      .sales-visual .tick { flex: 1; flex-direction: column; position: relative; border: none; background: none; gap: 0; height: 100%; line-height: 1.1; padding: 0; min-width: 0; color: var(--quiet); }
+      .sales-visual .tick .nHead, .sales-visual .tick .nTail { font-size: 11.5px; font-weight: 500; display: block; line-height: 18px; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+      .sales-visual .tick .nHead { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+      .sales-visual .tick.conflict :is(.nHead, .nTail, .tickIcon) { color: var(--warn); font-weight: 600; }
+      .sales-visual .tickIcon { display: inline-flex; align-items: center; justify-content: center; width: 25px; height: 25px; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--bg); color: var(--muted); box-shadow: 0 0 0 3px var(--bg); margin: 1px 0; }
+      .sales-visual .tickIcon svg { width: 14px; height: 14px; stroke-width: 2; }
+      .sales-visual .tick.next .tickIcon { background: var(--blue); color: white; border-color: var(--blue); box-shadow: 0 0 0 4px var(--blue-soft); }
+      .sales-visual .tick.next .nTail, .sales-visual .tick.next .nHead { color: var(--focus); font-weight: 600; }
+      .sales-visual .tick.past .nHead, .sales-visual .tick.past .nTail { color: var(--err); }
+      .sales-visual .tick.past .tickIcon { border-color: var(--red-stroke); color: var(--err); background: var(--bg); }
+      .sales-visual .tick:hover { background: var(--blue-soft); }
+      .sales-visual .tick.past:hover { background: var(--red-soft); }
+      .sales-visual .now { flex: none; z-index: 1; display: grid; align-content: space-between; justify-items: center; padding: 2px 0; font-size: 10.5px; position: relative; color: var(--muted); }
+      .sales-visual .now i { position: absolute; left: 50%; top: 19px; bottom: 19px; width: 1px; background: var(--subtle); }
+      .sales-visual .now i:after { position: absolute; content: ""; left: -3px; top: calc(50% - 3px); width: 7px; height: 7px; background: var(--ink); border-radius: 100%; }
+      .sales-visual .headTools { display: flex; align-items: center; gap: 12px; }
+      .sales-visual .smallStack { display: grid; border-left: 1px solid var(--line); padding-left: 15px; }
+      .sales-visual .smallStack button { min-height: 25px; justify-content: start; padding: 2px 6px; gap: 6px; }
+      .sales-visual .smallStack button b { margin-left: auto; }
+      .sales-visual .smallStack svg { height: 14px; width: 14px; }
+      .sales-visual .dayBtn { min-height: 31px; }
+      .sales-visual .mstrip { display: none; }
+      .sales-visual .mstrip .dayBtn { border: 0; color: var(--focus); background: transparent; }
+      .sales-visual .rowTime, .sales-visual .jobRow, .sales-visual .jobP { display: inline-flex; align-items: center; gap: 5px; }
+      .sales-visual .rowTime svg, .sales-visual .jobP svg, .sales-visual .jobRow svg, .sales-visual .jobRow .row svg { width: 14px; height: 14px; }
+      .sales-visual .jobRow { display: flex; height: 22px; gap: 7px; }
+      .sales-visual .jobRow>svg { color: var(--subtle); width: 12px; height: 12px; }
+      .sales-visual .jobRow .cut { font-size: 11.5px; }
+      .sales-visual .person .jobP { font-weight: 500; flex: none; }
+      .sales-visual .person .jobRow { margin: 3px 0 2px; }
+      .sales-visual .person.on .jobP:not(.good) { color: var(--focus); }
+      .sales-visual .jobP:not(.red, .sales-visual .good) svg { color: var(--focus); }
+      .sales-visual .person .detail>.row { gap: 4px; }
+      .sales-visual .person .muted { color: var(--muted); }
+      .sales-visual .person { padding: 10px 14px; }
+      .sales-visual .person .avatar { width: 30px; height: 30px; }
+      .sales-visual .chatTop { padding-top: 12px; position: relative; }
+      .sales-visual .chatTop .row.meta { font-size: 11.5px; }
+      .sales-visual .chatTop .name .pill.red { line-height: 16px; }
+      .sales-visual .journey { display: flex; align-items: center; justify-content: space-between; gap: 5px; max-width: 490px; margin-top: 6px; }
+      .sales-visual .journey button { border: none; background: transparent; padding: 0; gap: 5px; line-height: 19px; font-size: 12px; color: var(--muted); min-height: 25px; }
+      .sales-visual .journey button:not(:last-child) { flex: 1; }
+      .sales-visual .journey button:not(:last-child):after { content: ""; flex: 1; border-bottom: 1px dashed var(--line-strong); margin: 0 5px; }
+      .sales-visual .journey button.past:after { border-bottom: 1px solid var(--blue-stroke); }
+      .sales-visual .journey i { display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--line-strong); flex: none; }
+      .sales-visual .journey .past i { color: var(--ok); background: var(--green-soft); border-color: var(--green-stroke); }
+      .sales-visual .journey i svg { width: 11px; height: 11px; stroke-width: 2.6; }
+      .sales-visual .journey .here i { background: var(--blue-soft); border-color: var(--blue); }
+      .sales-visual .journey .here s { height: 7px; width: 7px; background: var(--blue); border-radius: 50%; }
+      .sales-visual .journey .here, .sales-visual .journey button:hover { font-weight: 600; color: var(--focus); }
+      .sales-visual .chatTop .tabs { margin: 2px 0 0; height: 34px; }
+      .sales-visual .paused { display: flex; gap: 6px; align-items: center; color: var(--muted); margin-top: 10px; }
+      .sales-visual mark { border-radius: 3px; color: var(--focus); font-weight: 500; background: var(--blue-soft); padding: 0 2px; }
+      .sales-visual .entry.spot .bubble { outline: 2px solid var(--blue); outline-offset: 3px; background: var(--blue-soft); }
+      .sales-visual .planCard, .sales-visual .faceV, .sales-visual .calV { padding: 12px 13px; }
+      .sales-visual .checkSteps, .sales-visual .micro6 { display: flex; gap: 3px; }
+      .sales-visual .checkSteps i, .sales-visual .micro6 i { width: 13px; height: 5px; border-radius: 2px; display: block; background: var(--track); }
+      .sales-visual .checkSteps i.checked { background: var(--green); }
+      .sales-visual .micro6 i { width: 10px; height: 8px; background: var(--blue); opacity: .7; }
+      .sales-visual .micro6 .blank { border: 1px dashed var(--orange); background: transparent; opacity: 1; }
+      .sales-visual .stepsV { margin-top: 8px; }
+      .sales-visual .stepV { display: flex; align-items: start; gap: 10px; position: relative; padding: 0 0 15px; }
+      .sales-visual .stepV:last-child { padding-bottom: 0; }
+      .sales-visual .stepV:not(:last-child):before { content: ""; position: absolute; left: 13px; top: 31px; bottom: 2px; border-left: 1px dashed var(--line-strong); }
+      .sales-visual .stepV.complete:before { border-color: var(--green-stroke); }
+      .sales-visual .stepNode { width: 28px; height: 28px; background: var(--surface); border: 1px solid var(--line); border-radius: 50%; flex: none; display: grid; place-items: center; color: var(--muted); }
+      .sales-visual .primaryJob .stepNode { background: var(--blue-soft); color: var(--focus); border-color: var(--blue-stroke); }
+      .sales-visual .miss .stepNode { background: var(--red-soft); color: var(--err); border-color: var(--red-stroke); }
+      .sales-visual .complete .stepNode { background: var(--green-soft); border-color: var(--green-stroke); color: var(--ok); }
+      .sales-visual .complete .subLine { color: var(--ok); }
+      .sales-visual .complete b { color: var(--muted); text-decoration: line-through; }
+      .sales-visual .stepV .line { gap: 3px; }
+      .sales-visual .stepV .line b { font-size: 13px; }
+      .sales-visual .stepV .txt.sm { color: var(--muted); font-size: 11px; }
+      .sales-visual .stepV .txt.sm svg { width: 13px; }
+      .sales-visual .subLine { gap: 5px; color: var(--muted); font-size: 11.5px; }
+      .sales-visual .subLine svg { width: 13px; height: 13px; }
+      .sales-visual .miss .subLine { color: var(--err); }
+      .sales-visual .acts { margin-top: 7px; }
+      .sales-visual .acts button { min-height: 26px; padding-block: 2px; }
+      .sales-visual .noticeOnly { color: var(--quiet); font-size: 12px; padding-top: 10px; }
+      .sales-visual .factGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin-top: 10px; background: var(--line); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+      .sales-visual .fact { min-width: 0; display: block; text-align: left; padding: 7px 9px; white-space: normal; border: 0; border-radius: 0; overflow-wrap: anywhere; }
+      .sales-visual .fact b { font-weight: 500; font-size: 12.5px; display: block; line-height: 19px; margin-top: 3px; }
+      .sales-visual .fact .row { font-size: 11px; color: var(--muted); gap: 4px; }
+      .sales-visual .fact svg { width: 13px; height: 13px; }
+      .sales-visual .fact.missing { background: var(--surface); }
+      .sales-visual .fact.missing b { color: var(--warn); }
+      .sales-visual .fact.missing b:after { content: "  ›"; float: right; font-size: 17px; }
+      .sales-visual .fact.filled b { color: var(--ok); }
+      .sales-visual .fact:hover { background: var(--surface-hover); }
+      .sales-visual .eGrid { display: grid; grid-template-columns: 33px repeat(7,minmax(0,1fr)); gap: 4px; align-items: center; margin-top: 5px; font-size: 11px; color: var(--muted); text-align: center; }
+      .sales-visual .eGrid b { text-align: left; font-weight: 500; }
+      .sales-visual .evt { padding: 0; min-height: 25px; border: 0; border-radius: 5px; }
+      .sales-visual .evt svg { width: 15px; height: 15px; }
+      .sales-visual .evt.them { background: var(--blue-soft); color: var(--focus); }
+      .sales-visual .evt.us { background: var(--green-soft); color: var(--ok); }
+      .sales-visual .evt.gapEvent { background: var(--surface); font-size: 14px; }
+      .sales-visual .evt:hover { outline: 1px solid var(--blue); }
+      .sales-visual .keyV { font-size: 10.5px; gap: 4px; margin-top: 10px; color: var(--quiet); }
+      .sales-visual .keyV svg { width: 13px; height: 13px; }
+      .sales-visual .keyV svg:not(:first-child) { margin-left: 3px; }
+      @media(max-height:850px) and (min-width:746px) {
+        .sales-visual .progressHead { min-height: 68px; }
+        .sales-visual .trackTime { height: 66px; }
+        .sales-visual .tickIcon { height: 23px; width: 23px; }
+        .sales-visual .tasks { margin-top: 4px; }
+        .sales-visual .rs { padding: 9px; }
+        .sales-visual .rs .card { padding: 10px 12px; margin-bottom: 9px; }
+        .sales-visual .fact { padding-block: 5px; }
+        .sales-visual .stepsV { margin-top: 5px; }
+        .sales-visual .stepV { padding-bottom: 10px; }
+        .sales-visual .factGrid { margin-top: 7px; }
+        .sales-visual .keyV { margin-top: 7px; }
+        .sales-visual .v-flow { gap: 8px; }
+        .sales-visual .quick { margin-block: 4px 6px; }
+        .sales-visual .chatTop { padding-top: 10px; }
+        .sales-visual .bubble { padding: 6px 11px; }
+        .sales-visual .chatTop .tabs { height: 31px; }
+        .sales-visual .who { margin-bottom: 3px; }
+        .sales-visual .person { padding-block: 8px; }
+        .sales-visual .acts { margin-top: 5px; }
+        .sales-visual aside.col>.tabs { height: 42px; }
+        .sales-visual .dprogress { margin-block: 6px!important; }
+      }
+      @media(max-width:1250px) {
+        .sales-visual .progressHead { grid-template-columns: var(--left,256px) minmax(0,1fr) auto; }
+        .sales-visual .trackWrap { padding: 0 15px; }
+        .sales-visual .headTools { gap: 7px; }
+        .sales-visual .smallStack { padding-left: 9px; }
+        .sales-visual .tick .nTail { font-size: 11px; }
+        .sales-visual .controls .plain { padding-inline: 4px; }
+      }
+      @media(min-width:746px) and (max-width:1070px) {
+        .sales-visual .progressHead { grid-template-columns: 178px minmax(0,1fr) auto; }
+        .sales-visual .trackWrap { padding: 0 8px; }
+        .sales-visual .smallStack { display: none; }
+        .sales-visual .headTools { gap: 3px; }
+        .sales-visual .tick .nTail { font-size: 10.5px; }
+        .sales-visual .progressHead .dprogress { margin-left: 5px; padding-right: 8px; }
+      }
+      @media(max-width:900px) {
+        .sales-visual .tick .nTail { font-size: 10px; }
+        .sales-visual .progressHead { padding-right: 4px; grid-template-columns: 157px minmax(0,1fr) auto; }
+        .sales-visual .progressHead .dprogress { gap: 4px; }
+        .sales-visual .headTools .ico { display: none; }
+        .sales-visual .dayBtn { padding: 4px 7px; }
+      }
+      @media(max-width:745px) {
+        .sales-visual .progressHead, .sales-visual .journey, .sales-visual .paused { display: none; }
+        .sales-visual .mstrip { display: flex; justify-content: space-between; gap: 2px; background: var(--surface); padding: 2px 10px; min-height: 41px; border-bottom: 1px solid var(--line); }
+        .sales-visual .mstrip button { padding: 0 3px; min-height: 34px; gap: 4px; }
+        .sales-visual .mstrip .dial { margin-right: 1px; }
+        .sales-visual .mstrip .dial b { font-size: 9px; }
+        .sales-visual .top .controls .mob { display: none; }
+        .sales-visual .mstrip button>svg { height: 15px; width: 15px; }
+        .sales-visual .tinyPlan { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; flex: 1; }
+        .sales-visual .tinyPlan span { display: inline-flex; align-items: center; gap: 4px; }
+        .sales-visual .tinyPlan svg { width: 15px; height: 15px; }
+        .sales-visual .chatTop { padding-top: 10px; }
+        .sales-visual .chatTop .tabs { height: 34px; }
+        .sales-visual .ctaNext { padding: 6px 8px; }
+        .sales-visual .row.meta { margin-top: 2px; }
+        .sales-visual .v-flow { gap: 11px; }
+        .sales-visual .chatTop .line .tabs { margin-top: 0; }
+        .sales-visual .fact { padding: 8px; }
+        .sales-visual .evt { min-height: 30px; }
+        .sales-visual .stepV .acts button { min-height: 32px; }
+      }
+      @media(max-width:355px) {
+        .sales-visual .tinyPlan { gap: 3px; }
+        .sales-visual .mstrip { padding-inline: 4px; }
+        .sales-visual .fact { padding: 6px; }
+        .sales-visual .chatTop h1 { font-size: 14px; }
+        .sales-visual .stepV .line b { font-size: 12px; }
+      }
+      @media(max-height:660px) and (max-width:745px) {
+        .sales-visual .mstrip { display: none; }
+        .sales-visual .top .controls .mob { display: inline-flex; }
+      }
+      .sales-visual .fact b { text-wrap: balance; }
+      .sales-visual .checkSteps i.checked { background: var(--green); }
+      .sales-visual .dayBtn { font-variant-numeric: tabular-nums; }
+      .sales-visual .jobRow .jobP span { white-space: nowrap; }
+      @media(min-width:746px) {
+        .sales-visual .fact b { font-size: 12px; }
+        .sales-visual .dayBtn { padding-inline: 7px; }
+        .sales-visual .top .seg { margin: 0; }
+        .sales-visual .trackWrap { padding-inline: 17px; }
+      }
+      @media(min-width:746px) and (max-width:940px) {
+        .sales-visual .trackWrap { padding-inline: 4px; }
+        .sales-visual .tick .nTail { font-size: 10px; }
+        .sales-visual .headTools { margin-left: 6px; }
+        .sales-visual .tick { gap: 0; }
+      }
+      @media(max-width:745px) and (min-height:770px) {
+        .sales-visual .v-flow { gap: 9px; padding-block: 7px 9px; }
+        .sales-visual .bubble { padding-block: 6px; }
+        .sales-visual .who { margin-bottom: 2px; }
+        .sales-visual .callout { padding: 8px; }
+        .sales-visual .chatTop { padding-top: 9px; }
+      }
+      @media(max-width:370px) {
+        .sales-visual .entry .avatar { display: none; }
+        .sales-visual .words { max-width: 96%; }
+        .sales-visual .tinyPlan svg { width: 13px; }
+        .sales-visual .tinyPlan { gap: 4px; }
+        .sales-visual .quick .push { margin-left: auto; }
+        .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { width: 28px; }
+        .sales-visual .rowTime { font-size: 11px; }
+      }
+      @media(prefers-reduced-motion:reduce) {
+        :where(.sales-visual) * { transition: none!important; animation: none!important; }
+      }
+      @media(max-width:745px) {
+        .sales-visual .chat .v-flow>.dater:first-child, .sales-visual .chat .v-latest-day>.dater[data-today] { display: none; }
+        .sales-visual .bubble { text-wrap: balance; }
+        .sales-visual .evt { min-height: 29px; }
+        .sales-visual .dailyPanel { overflow-x: hidden; }
+      }
+      @media(min-width:746px) and (max-width:840px) {
+        .sales-visual .trackWrap { padding-inline: 4px; }
+        .sales-visual .trackTime { gap: 1px; }
+        .sales-visual .now { font-size: 10px; }
+        .sales-visual .tick .nTail { font-size: 10px; }
+        .sales-visual .tick .nHead { font-size: 11px; }
+        .sales-visual .progressHead { grid-template-columns: 145px minmax(0,1fr) auto; }
+        .sales-visual .headTools .dayBtn svg { display: none; }
+      }
+      @media(max-width:340px) {
+        .sales-visual .tinyPlan span { font-size: 11px; }
+        .sales-visual .mstrip button { font-size: 11.5px; }
+      }
+    `;
+    /* Tabler Icons 3.35.0
+    MIT License
+
+    Copyright (c) 2020-2025 Paweł Kuna
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+    */
+    // Tabler outline artwork from the approved visual workbench. SVG elements are
+    // static data, never constructed from customer or model-provided markup.
+    const visualArtwork = {
+      'menu-2': [["path",{"d":"M4 6l16 0"}],["path",{"d":"M4 12l16 0"}],["path",{"d":"M4 18l16 0"}]],
+      'calendar-event': [["path",{"d":"M4 5m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"}],["path",{"d":"M16 3l0 4"}],["path",{"d":"M8 3l0 4"}],["path",{"d":"M4 11l16 0"}],["path",{"d":"M8 15h2v2h-2z"}]],
+      'dots': [["path",{"d":"M5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"}],["path",{"d":"M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"}],["path",{"d":"M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"}]],
+      'phone': [["path",{"d":"M5 4h4l2 5l-2.5 1.5a11 11 0 0 0 5 5l1.5 -2.5l5 2v4a2 2 0 0 1 -2 2a16 16 0 0 1 -15 -15a2 2 0 0 1 2 -2"}]],
+      'phone-call': [["path",{"d":"M5 4h4l2 5l-2.5 1.5a11 11 0 0 0 5 5l1.5 -2.5l5 2v4a2 2 0 0 1 -2 2a16 16 0 0 1 -15 -15a2 2 0 0 1 2 -2"}],["path",{"d":"M15 7a2 2 0 0 1 2 2"}],["path",{"d":"M15 3a6 6 0 0 1 6 6"}]],
+      'phone-incoming': [["path",{"d":"M5 4h4l2 5l-2.5 1.5a11 11 0 0 0 5 5l1.5 -2.5l5 2v4a2 2 0 0 1 -2 2a16 16 0 0 1 -15 -15a2 2 0 0 1 2 -2"}],["path",{"d":"M15 9l5 -5"}],["path",{"d":"M15 5l0 4l4 0"}]],
+      'message-circle': [["path",{"d":"M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1"}]],
+      'file-description': [["path",{"d":"M14 3v4a1 1 0 0 0 1 1h4"}],["path",{"d":"M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z"}],["path",{"d":"M9 17h6"}],["path",{"d":"M9 13h6"}]],
+      'list-check': [["path",{"d":"M3.5 5.5l1.5 1.5l2.5 -2.5"}],["path",{"d":"M3.5 11.5l1.5 1.5l2.5 -2.5"}],["path",{"d":"M3.5 17.5l1.5 1.5l2.5 -2.5"}],["path",{"d":"M11 6l9 0"}],["path",{"d":"M11 12l9 0"}],["path",{"d":"M11 18l9 0"}]],
+      'check': [["path",{"d":"M5 12l5 5l10 -10"}]],
+      'circle-check': [["path",{"d":"M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"}],["path",{"d":"M9 12l2 2l4 -4"}]],
+      'lock': [["path",{"d":"M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z"}],["path",{"d":"M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0"}],["path",{"d":"M8 11v-4a4 4 0 1 1 8 0v4"}]],
+      'users': [["path",{"d":"M9 7m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"}],["path",{"d":"M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2"}],["path",{"d":"M16 3.13a4 4 0 0 1 0 7.75"}],["path",{"d":"M21 21v-2a4 4 0 0 0 -3 -3.85"}]],
+      'user': [["path",{"d":"M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0"}],["path",{"d":"M6 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2"}]],
+      'map-pin': [["path",{"d":"M9 11a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"}],["path",{"d":"M17.657 16.657l-4.243 4.243a2 2 0 0 1 -2.827 0l-4.244 -4.243a8 8 0 1 1 11.314 0z"}]],
+      'alert-circle': [["path",{"d":"M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"}],["path",{"d":"M12 8v4"}],["path",{"d":"M12 16h.01"}]],
+      'bell-off': [["path",{"d":"M9.346 5.353c.21 -.129 .428 -.246 .654 -.353a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3m-1 3h-13a4 4 0 0 0 2 -3v-3a6.996 6.996 0 0 1 1.273 -3.707"}],["path",{"d":"M9 17v1a3 3 0 0 0 6 0v-1"}],["path",{"d":"M3 3l18 18"}]],
+      'plus': [["path",{"d":"M12 5l0 14"}],["path",{"d":"M5 12l14 0"}]],
+      'calendar-check': [["path",{"d":"M11.5 21h-5.5a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v6"}],["path",{"d":"M16 3v4"}],["path",{"d":"M8 3v4"}],["path",{"d":"M4 11h16"}],["path",{"d":"M15 19l2 2l4 -4"}]],
+      'calendar-plus': [["path",{"d":"M12.5 21h-6.5a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v5"}],["path",{"d":"M16 3v4"}],["path",{"d":"M8 3v4"}],["path",{"d":"M4 11h16"}],["path",{"d":"M16 19h6"}],["path",{"d":"M19 16v6"}]],
+      'clock': [["path",{"d":"M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"}],["path",{"d":"M12 7v5l3 3"}]],
+      'clock-exclamation': [["path",{"d":"M20.986 12.502a9 9 0 1 0 -5.973 7.98"}],["path",{"d":"M12 7v5l3 3"}],["path",{"d":"M19 16v3"}],["path",{"d":"M19 22v.01"}]],
+      'brand-wechat': [["path",{"d":"M16.5 10c3.038 0 5.5 2.015 5.5 4.5c0 1.397 -.778 2.645 -2 3.47l0 2.03l-1.964 -1.178a6.649 6.649 0 0 1 -1.536 .178c-3.038 0 -5.5 -2.015 -5.5 -4.5s2.462 -4.5 5.5 -4.5z"}],["path",{"d":"M11.197 15.698c-.69 .196 -1.43 .302 -2.197 .302a8.008 8.008 0 0 1 -2.612 -.432l-2.388 1.432v-2.801c-1.237 -1.082 -2 -2.564 -2 -4.199c0 -3.314 3.134 -6 7 -6c3.782 0 6.863 2.57 7 5.785l0 .233"}],["path",{"d":"M10 8h.01"}],["path",{"d":"M7 8h.01"}],["path",{"d":"M15 14h.01"}],["path",{"d":"M18 14h.01"}]],
+      'info-circle': [["path",{"d":"M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"}],["path",{"d":"M12 9h.01"}],["path",{"d":"M11 12h1v4h1"}]],
+      'chevron-down': [["path",{"d":"M6 9l6 6l6 -6"}]],
+      'chevron-up': [["path",{"d":"M6 15l6 -6l6 6"}]],
+      'chevron-right': [["path",{"d":"M9 6l6 6l-6 6"}]],
+      'search': [["path",{"d":"M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"}],["path",{"d":"M21 21l-6 -6"}]],
+      'adjustments-horizontal': [["path",{"d":"M14 6m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"}],["path",{"d":"M4 6l8 0"}],["path",{"d":"M16 6l4 0"}],["path",{"d":"M8 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"}],["path",{"d":"M4 12l2 0"}],["path",{"d":"M10 12l10 0"}],["path",{"d":"M17 18m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"}],["path",{"d":"M4 18l11 0"}],["path",{"d":"M19 18l1 0"}]],
+      'moon': [["path",{"d":"M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z"}]],
+      'sun': [["path",{"d":"M12 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"}],["path",{"d":"M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7"}]],
+      'settings': [["path",{"d":"M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065z"}],["path",{"d":"M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"}]],
+      'x': [["path",{"d":"M18 6l-12 12"}],["path",{"d":"M6 6l12 12"}]],
+      'history': [["path",{"d":"M12 8l0 4l2 2"}],["path",{"d":"M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5"}]],
+      'refresh': [["path",{"d":"M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"}],["path",{"d":"M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"}]],
+      'arrow-right': [["path",{"d":"M5 12l14 0"}],["path",{"d":"M13 18l6 -6"}],["path",{"d":"M13 6l6 6"}]],
+      'building': [["path",{"d":"M3 21l18 0"}],["path",{"d":"M9 8l1 0"}],["path",{"d":"M9 12l1 0"}],["path",{"d":"M9 16l1 0"}],["path",{"d":"M14 8l1 0"}],["path",{"d":"M14 12l1 0"}],["path",{"d":"M14 16l1 0"}],["path",{"d":"M5 21v-16a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v16"}]],
+      'calendar-time': [["path",{"d":"M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4"}],["path",{"d":"M18 18m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"}],["path",{"d":"M15 3v4"}],["path",{"d":"M7 3v4"}],["path",{"d":"M3 11h16"}],["path",{"d":"M18 16.496v1.504l1 1"}]],
+      'photo': [["path",{"d":"M15 8h.01"}],["path",{"d":"M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z"}],["path",{"d":"M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"}],["path",{"d":"M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"}]],
+      'quote': [["path",{"d":"M10 11h-4a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h3a1 1 0 0 1 1 1v6c0 2.667 -1.333 4.333 -4 5"}],["path",{"d":"M19 11h-4a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h3a1 1 0 0 1 1 1v6c0 2.667 -1.333 4.333 -4 5"}]],
+      'microphone': [["path",{"d":"M9 2m0 3a3 3 0 0 1 3 -3h0a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3h0a3 3 0 0 1 -3 -3z"}],["path",{"d":"M5 10a7 7 0 0 0 14 0"}],["path",{"d":"M8 21l8 0"}],["path",{"d":"M12 17l0 4"}]],
+      'sparkles': [["path",{"d":"M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2zm-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6z"}]],
+      'layout-sidebar-right': [["path",{"d":"M4 4m0 2a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z"}],["path",{"d":"M15 4l0 16"}]],
+      'upload': [["path",{"d":"M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"}],["path",{"d":"M7 9l5 -5l5 5"}],["path",{"d":"M12 4l0 12"}]],
+      'file-music': [["path",{"d":"M14 3v4a1 1 0 0 0 1 1h4"}],["path",{"d":"M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z"}],["path",{"d":"M11 16m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"}],["path",{"d":"M12 16l0 -5l2 1"}]],
+      'edit': [["path",{"d":"M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1"}],["path",{"d":"M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415z"}],["path",{"d":"M16 5l3 3"}]],
+      'shield-check': [["path",{"d":"M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06"}],["path",{"d":"M15 19l2 2l4 -4"}]],
+      'arrow-up-right': [["path",{"d":"M17 7l-10 10"}],["path",{"d":"M8 7l9 0l0 9"}]],
+    };
+
+    function visIcon(name, size = 16) {
+      const lines = visualArtwork[name];
+      if (!lines) return glyph(name, size);
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        ...lines.map(([tag, attrs], key) => h(tag, { ...attrs, key })));
+    }
 
 
     const httpsLink = value => {
@@ -2081,6 +2420,14 @@ const bundle = {
           h('div', { className: 'sales-cell-fill', 'data-tone': tone || undefined, style: { width: width + '%' } })));
     }
 
+    function checkedDailyPreview(report) {
+      if (typeof report?.today !== 'string' || typeof report.window?.label !== 'string' ||
+          !Array.isArray(report.metrics) || !Array.isArray(report.rows) ||
+          (report.activity != null && !Array.isArray(report.activity))) {
+        throw new Error('日报数据不完整，请重新读取。');
+      }
+      return report;
+    }
     function DailyDashboard({ role, leads = [], masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
@@ -2098,7 +2445,9 @@ const bundle = {
         const request = new AbortController();
         setReport(null);
         setError('');
-        dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(setReport).catch(error => {
+        dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(data => {
+          if (!request.signal.aborted) setReport(checkedDailyPreview(data));
+        }).catch(error => {
           if (!request.signal.aborted) setError(error.message);
         });
         if (role === 'manager' && teamMode) {
@@ -3099,7 +3448,7 @@ const bundle = {
       return shotMappingProblem(rows, draft);
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts }) {
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange }) {
       const localPicker = useRef(null);
       const picker = quickShotPicker || localPicker;
       const scope = useRef(null);
@@ -3108,6 +3457,7 @@ const bundle = {
       const [draft, setDraft] = useState(null);
       const [rows, setRows] = useState([]);
       const [notice, setNotice] = useState(null);
+      const [reviewOpen, setReviewOpen] = useState(false);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -3115,7 +3465,7 @@ const bundle = {
         const restore = saved && (!saved.draft.expiresAt || Date.parse(saved.draft.expiresAt) > Date.now());
         if (!restore) shotDrafts?.current?.delete(lead.id);
         pending.current = !!restore;
-        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null);
+        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false);
         const target = files => { if (!controller.signal.aborted) return upload(files); };
         if (triggerUploadRef) triggerUploadRef.current = target;
         return () => {
@@ -3126,6 +3476,9 @@ const bundle = {
       useEffect(() => {
         if (draft?.targetId === lead.id && pending.current) shotDrafts?.current?.set(lead.id, { draft, rows });
       }, [draft, rows, lead.id, shotDrafts]);
+      useEffect(() => {
+        onReviewChange?.(draft?.targetId === lead.id);
+      }, [draft, lead.id, onReviewChange]);
       const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
 
       async function upload(files) {
@@ -3143,9 +3496,13 @@ const bundle = {
           const result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
           if (signal.aborted) return;
           if (!result?.pendingBatchId || !Array.isArray(result.messages)) throw new Error('无法读取截图批次，请重新识别。');
-          setDraft({ ...result, multiImage: files.length > 1, targetId: lead.id });
-          setRows(shotDraftRows(result.messages));
+          const draft = { ...result, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
+          const rows = shotDraftRows(result.messages);
+          shotDrafts?.current?.set(lead.id, { draft, rows });
+          setDraft(draft); setRows(rows);
+          if (embedded) setReviewOpen(true);
           setNotice({ text: '识别好了，请逐条核对，改好后保存。' });
+          return true;
         } catch (error) {
           if (!signal.aborted) { pending.current = false; setNotice({ error: true, text: error.message }); }
         } finally {
@@ -3192,6 +3549,8 @@ const bundle = {
       };
 
       if (!draft || draft.targetId !== lead.id) {
+        if (embedded) return notice && caption(notice.text, { role: notice.error ? 'alert' : 'status',
+          className: 'minor v-review-hint', 'data-error': notice.error });
         if (compact) {
           return h(Fragment, null,
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
@@ -3211,8 +3570,11 @@ const bundle = {
       }
 
       const unknown = rows.filter(row => !row.direction).length;
-      return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },
-        h('h3', { className: 'sales-card-title' }, '核对识别结果 · ' + rows.length + ' 条'),
+      if (embedded && !reviewOpen) return h('button', { className: 'v-review-hint', type: 'button', onClick: () => setReviewOpen(true) },
+        '继续核对截图 · ' + rows.length + ' 条待确认');
+      const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },
+        h('h3', { className: 'sales-card-title' }, (embedded ? lead.name + ' · ' : '') + '核对识别结果 · ' + rows.length + ' 条'),
+        embedded && draft.originals?.length > 0 && h(VisualShotOriginals, { files: draft.originals, duplicate: draft.duplicateImages }),
         draft.mismatchWarning && caption((mismatchText[draft.mismatchReason] || '截图和当前客户需要确认') +
           '。截图聊天对象：' + (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || lead.name) + '。确认是这位再保存。',
           { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -3234,7 +3596,10 @@ const bundle = {
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         h('div', { className: 'sales-actions' },
           button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length, onClick: () => void save() }),
+          embedded && quietButton('稍后核对', { disabled: Boolean(busy), onClick: () => setReviewOpen(false) }),
           quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() })));
+      return embedded ? h(Modal, { title: '核对截图识别结果', variant: 'shot-review',
+        onClose: () => { if (!busy) setReviewOpen(false); } }, editor) : editor;
     }
     // The team uses the same authenticated m-api as H5. The queue is per actor,
     // never reconstructed from a (possibly filtered or read-only) page of customers.
@@ -3249,7 +3614,7 @@ const bundle = {
 
     function planEndpoint(filters) {
       const query = new URLSearchParams({ bucket: filters.bucket, limit: '20' });
-      for (const key of ['q', 'kind', 'cursor']) if (filters[key]) query.set(key, filters[key]);
+      for (const key of ['q', 'kind', 'cursor', 'time', 'wecomAccount']) if (filters[key]) query.set(key, filters[key]);
       return '/customers/followups?' + query;
     }
     function planTime(item, serverNow) {
@@ -3319,7 +3684,7 @@ const bundle = {
     }
 
     function PlanQueue({ initial, onPick, onClose, revision }) {
-      const [filters, setFilters] = useState({ bucket: initial });
+      const [filters, setFilters] = useState(typeof initial === 'string' ? { bucket: initial } : initial);
       const [input, setInput] = useState('');
       const [back, setBack] = useState([]);
       const area = useRef(null);
@@ -3345,10 +3710,11 @@ const bundle = {
             h('div', { className: 'sales-actions' },
               data && h('small', null, '更新于 ' + clock(data.serverNow)),
               quietButton('刷新', { onClick: refresh }), h(CloseButton, { onClose }))),
-          caption('按事项计算，含往日未完成。建议、暂停和未谈完单独列出。'),
+          caption(filters.time ? '仅显示今天 ' + filters.time + ' 的任务，点分组可查看其他时间。' :
+            '按事项计算，含往日未完成。建议、暂停和未谈完单独列出。'),
           h('div', { className: 'sales-plan-filters' },
             ...Object.entries(planBuckets).map(([key, label]) => quietButton(label + (Number.isFinite(counts?.[key]) ? ' ' + counts[key] : ''), {
-              key, 'aria-pressed': filters.bucket === key, onClick: () => change({ bucket: key }),
+              key, 'aria-pressed': filters.bucket === key, onClick: () => change({ bucket: key, time: '' }),
             }))),
           h('div', { className: 'sales-plan-search' },
             h('input', { type: 'search', 'aria-label': '搜索计划', placeholder: '搜索客户或计划', value: input, maxLength: 40,
@@ -3374,45 +3740,6 @@ const bundle = {
             quietButton('下一页', { disabled: !pages || !!error, onClick: () => {
               setBack([...back, filters.cursor || '']); setFilters({ ...filters, cursor: pages });
             } }))));
-    }
-
-    function PlanStrip({ onPick, revision, fallback, visible, onSummaries }) {
-      const [filter, setFilter] = useState('');
-      const [slim, setSlim] = useState(false);
-      const ids = visible && visible.split(',').filter(id => /^[A-Za-z0-9_\.-]{1,128}$/.test(id)).slice(0, 50);
-      const url = '/customers/followups?bucket=active&limit=1' + (ids?.length ? '&visible=' + encodeURIComponent(ids.join(',')) : '');
-      const { data, error, refresh } = usePlanRead(url, revision);
-      useEffect(() => { onSummaries?.(data?.summaryByCustomer || null); }, [data, onSummaries]);
-      if (error?.status === 404 || error?.status === 405) return fallback;
-      const totals = data?.counts;
-      const due = !error && data?.due?.first;
-      const actions = [
-        ['active', '我的待办', 'note'], ['late', '超时待核', 'follow'], ['soon', '近 60 分钟', 'clock'],
-        ['later', '今天稍后', 'clock'], ['free', '未定时', 'calendar'], ['review', '建议待确认', 'sparkle'],
-      ];
-      return h(Fragment, null,
-        h('section', { className: 'sales-plan-summary' + (slim ? ' is-slim' : ''), 'aria-label': '我的计划' },
-          ...(slim ? actions.slice(0, 1) : actions).map(([key, label, name]) => h('button', {
-            key, type: 'button', disabled: !!error, 'data-tone': planTone[key] || (key === 'active' ? 'blue' : ''),
-            onClick: () => setFilter(key), title: '本人全部工作号 · ' + label,
-          }, glyph(name), h('span', null, label), h('strong', null,
-            totals?.[key] ?? '—', key === 'active' && Number.isFinite(totals?.people)
-              ? h('small', null, ' 件 / ' + totals.people + ' 人') : h('small', null, key === 'review' ? ' 条' : ' 件')))),
-          !slim && h('div', { className: 'sales-plan-extra' }, ...['retry', totals?.conflict ? 'conflict' : 'done'].map(key =>
-            h('button', { type: 'button', key, onClick: () => setFilter(key), disabled: !!error },
-              glyph(key === 'done' ? 'check' : 'follow', 13), planBuckets[key], h('b', null, totals?.[key] ?? '—')))),
-          h('div', { className: 'sales-plan-tools' },
-            h('button', { type: 'button', title: error?.message || '刷新个人计划', onClick: refresh,
-              className: error ? 'sales-plan-warn' : '' },
-              error ? '同步中断 · 重试' : data ? '更新 ' + clock(data.serverNow) : '读取中…'),
-            quietButton(slim ? '展开计划' : '收起', { onClick: () => setSlim(v => !v) }))),
-        due && h('div', { className: 'sales-plan-alert', role: 'status' },
-          glyph('clock', 15), '提醒已到 · ' + data.due.count + ' 件',
-          h('strong', null, due.customerName + ' · ' + due.title),
-          quietButton('查看任务', { onClick: () => onPick(due) })),
-        filter && h(PlanQueue, { initial: filter, revision, onClose: () => setFilter(''), onPick: item => {
-          setFilter(''); onPick(item);
-        } }));
     }
 
     function planInitial(item, retry, today) {
@@ -3495,8 +3822,8 @@ const bundle = {
           (!item.day || item.day >= crmToday(serverNow)));
     }
 
-    function PlanEntry({ item, data, focused, locked, onEdit, onAction }) {
-      const [recording, setRecording] = useState(false);
+    function PlanEntry({ item, data, focused, locked, onEdit, onAction, initialRecording = false }) {
+      const [recording, setRecording] = useState(initialRecording);
       const root = useRef(null);
       useEffect(() => {
         if (focused) root.current?.scrollIntoView?.({ block: 'nearest' });
@@ -3554,7 +3881,7 @@ const bundle = {
             action('接通未谈完', 'result', 'partial'), action('已接通并谈完', 'result', 'talked')));
     }
 
-    function FollowupPanel({ id, editable, revision, focusTask, onChanged }) {
+    function useCustomerPlan({ id, editable, revision, focusTask, onChanged, ready }) {
       const path = '/customers/' + encodeURIComponent(id) + '/followups';
       const [busy, setBusy] = useState(false);
       const [draft, setDraft] = useState(null);
@@ -3562,7 +3889,7 @@ const bundle = {
       const submit = useRef(null);
       const scope = useRef(null);
       const retry = useRef(null);
-      const { data, error, refresh } = usePlanRead(path, revision, busy);
+      const { data, error, refresh } = usePlanRead(path, revision, busy || !ready);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -3605,9 +3932,8 @@ const bundle = {
             : result === 'talked' ? '确认已接通，并已完成「' + item.title + '」？' : '';
         const signal = scope.current.signal;
         if (warning && !await askConfirm(warning, '确认')) return;
-        if (!signal.aborted) void write(name, item, result ? { result } : {});
+        if (!signal.aborted) await write(name, item, result ? { result } : {});
       }
-      if (error?.status === 404 || error?.status === 405) return null;
       const canCreate = canEdit && (!data.restriction || data.restriction === 'text');
       const draw = item => h(PlanEntry, { key: item.id, item, locked, data: { ...data, canEdit },
         focused: focusTask?.id === item.id ? focusTask : null, onEdit: edit, onAction: perform });
@@ -3644,7 +3970,7 @@ const bundle = {
       const old = draft?.item;
       const stale = !canCreate || !!error || old && !open.some(item => item.id === old.id &&
         item.version === old.version && item.state === old.state && item.holdCode === old.holdCode && !item.readOnly);
-      return h('section', { className: 'sales-soft-card sales-rail-card sales-plan-panel', 'aria-label': '客户跟进计划' },
+      const panel = h('section', { className: 'sales-soft-card sales-rail-card sales-plan-panel', 'aria-label': '客户跟进计划' },
         h('div', { className: 'sales-toolbar' }, h('strong', null, '跟进计划', open.length ? ' · ' + open.length : ''),
           canCreate && quietButton('新增计划', { onClick: () => edit({ action: 'create' }), disabled: locked })),
         proposals.length > 0 && caption('从已核对的沟通材料提取 ' + proposals.length + ' 条建议，请核对原话。'),
@@ -3660,13 +3986,380 @@ const bundle = {
         ...open.map(draw),
         history.length > 0 && h('details', { open: history.some(item => item.id === focusTask?.id) },
           h('summary', null, '处理记录 · ' + history.length), ...history.map(draw)),
-        draft && data && h(PlanEditor, { draft, onClose: () => setDraft(null), onSave: write,
-          error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction }));
+        !data && error && caption('暂时无法取得计划。'));
+      const editor = draft && data && h(PlanEditor, { draft, onClose: () => setDraft(null), onSave: write,
+        error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction });
+      const items = visualTaskPair(data?.items || [], focusTask, data?.serverNow);
+      return { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };
+    }
+    // Shared by the workbench and the real, per-customer task controls.
+    const visActions = {
+      call: ['回电', 'phone-call'], paper: ['发资料', 'file-description'],
+      check: ['确认', 'calendar-check'], message: ['文字', 'message-circle'],
+    };
+    const visTitle = card => card?.name || card?.customerName || '未命名客户';
+    function visName(card) {
+      const title = visTitle(card);
+      const parts = title.split(/\s+·\s+/u);
+      return { title, name: parts[0], organization: card.organization || parts.slice(1).join(' · ') };
+    }
+    function visButton(label, onClick, className = '', icon, props = {}) {
+      return h('button', { type: 'button', className, onClick, ...props }, icon && visIcon(icon), label);
+    }
+    const visTool = (name, label, onClick, className = '') => visButton(null, onClick, 'ico ' + className, name,
+      { title: label, 'aria-label': label });
+    const visPill = (label, tone = '') => h('span', { className: 'pill ' + tone }, label);
+    function visGrade(card) {
+      const grade = card.grade?.grade;
+      return /^[SABC]$/.test(grade) ? visPill(grade + ' 级', ({ S: 'gold', A: 'red', B: 'blue' })[grade] || '') : visPill('待分级');
     }
 
-    // —— 电脑端 V2 客户工作台（统一单画布：个人销售脉搏 + 统一客户队列 + 5 Tab 右侧检查器 + 6 维可编辑画像）——
+    function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
+      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary }) {
+      const [menu, setMenu] = useState('');
+      const doThenClose = fn => () => { setMenu(''); fn(); };
+      const current = accounts.find(a => a.corpId + ':' + a.userId === account);
+      const accountName = v => v.displayName || v.name || v.userId;
+      const name = account ? (current ? accountName(current) : '当前工作号') : '全部工作号';
+      const pick = value => doThenClose(() => onAccount(value));
+      const choice = (label, fn, icon, disabled) => visButton(label, doThenClose(fn), 'opt', icon, { disabled });
+      const title = menu === 'accounts' ? '按工作号筛选' : '工作台工具';
+      return h('header', { className: 'top' },
+        visTool('menu-2', '客户列表', onList, 'mob'),
+        h('div', { className: 'brand row' }, h('i', { className: 'dot' }), temporary || '销售工作台'),
+        h('i', { className: 'sep desk' }),
+        h('div', { className: 'tabs' }, visButton('客户工作台', onHome, 'on', null, { 'aria-current': 'page' }),
+          visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
+        h('div', { className: 'controls push' },
+          visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
+            () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
+          h('span', { className: 'sep desk' }),
+          visButton(h(Fragment, null, h('span', { className: 'cut' }, name), visIcon('chevron-down')), () => setMenu('accounts'),
+            'desk v-account', 'brand-wechat', { 'aria-label': '按接待企微号筛选', title: name }),
+          visTool('calendar-event', '我的安排', onQueue, 'mob'),
+          visTool(theme === 'dark' ? 'sun' : 'moon', '切换亮暗主题', onTheme),
+          visTool('settings', '设置', onSettings),
+          visTool('dots', '更多页面', () => setMenu('tools'), 'rin')),
+        menu && h(Modal, { title, onClose: () => setMenu('') },
+          h('div', { className: 'line' }, h('h2', null, title), h(CloseButton, { onClose: () => setMenu('') })),
+          menu === 'accounts'
+            ? h(Fragment, null, visButton('全部工作号', pick(''), 'opt', !account ? 'check' : 'brand-wechat'),
+              ...accounts.map(a => {
+                const id = a.corpId + ':' + a.userId;
+                return visButton(accountName(a) + ' · ' + a.userId, pick(id), 'opt', account === id ? 'check' : 'brand-wechat', { key: id });
+              }))
+            : h(Fragment, null, choice('我的计划', onQueue, 'calendar-event'),
+              choice('我的日报与历史成交', onDaily, 'history'), choice('朋友圈', onSocial, 'sparkles'),
+              visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
+              choice('快捷命令', onCommand, 'search'), choice('刷新数据', onRefresh, 'refresh', busy),
+              onQuality && choice('红线复核', onQuality, 'shield-check'),
+              onAdmin && choice('老板看板', onAdmin, 'arrow-up-right'),
+              switchView && choice(viewMode === 'sales' ? '返回管理员' : '销售视角', switchView, 'user', busy))));
+    }
+
+    function VisualRing({ today, size }) {
+      const { totalPeople: n, donePeople: done } = today || {};
+      const pct = n ? Math.min(100, Math.max(0, done * 100 / n)) : 0;
+      const circle = { cx: 22, cy: 22, r: 18, fill: 'none', strokeWidth: 4 };
+      return h('span', { className: 'dial', style: { '--sz': size + 'px' } },
+        h('svg', { viewBox: '0 0 44 44', 'aria-hidden': true },
+          h('circle', { ...circle, stroke: 'var(--track)' }),
+          h('circle', { ...circle, stroke: n && done === n ? 'var(--green)' : 'var(--blue)', pathLength: 100,
+            strokeLinecap: 'round', strokeDasharray: pct + ' 100', transform: 'rotate(-90 22 22)', opacity: pct ? 1 : 0 })),
+        h('b', null, n ? Math.round(pct) + '%' : '—'));
+    }
+
+    // One line at any workload. Keep imminent appointments and the selected
+    // customer in view, and route multi-task moments to a filtered queue.
+    function visiblePlanSlots(slots, now, activeId) {
+      const compare = (a, b) => a.time.localeCompare(b.time);
+      const all = [...slots].sort(compare);
+      const keep = new Set();
+      if (all.length > 4) {
+        const add = s => { if (s && keep.size < 4) keep.add(s); };
+        add(all.find(s => s.first.customerId === activeId));
+        add(all.filter(s => s.time < now).at(-1));
+        all.filter(s => s.time >= now).forEach(add);
+        [...all].reverse().forEach(add);
+      }
+      const chosen = keep.size ? [...keep] : all;
+      return [...chosen, { time: now, now: true }].sort((a,b) => compare(a,b) || Number(!!b.now) - Number(!!a.now));
+    }
+
+    function VisualTimeline({ data, error, onPick, queue, activeId, slim, setSlim, onDaily, refresh }) {
+      const { today, counts, due, serverNow } = data || {};
+      const time = serverNow ? clock(serverNow) : '--:--';
+      const slots = today?.slots || [];
+      const at = visiblePlanSlots(slots, time, activeId);
+      const active = counts?.active ?? '—';
+      const open = filter => () => queue({ bucket: filter });
+      const indicator = (size, mode) => visButton(h(Fragment, null, h(VisualRing, { today, size }),
+        mode === 'pc' ? h('div', { className: 'dialLegend' },
+          h('span', null, '今日跟进 · 客户'), h('strong', null, today?.donePeople ?? '—',
+            h('em', null, ' / ' + (today?.totalPeople ?? '—') + ' 人')))
+          : h('b', null, (today?.donePeople ?? '—') + ' / ' + (today?.totalPeople ?? '—') + ' 人')),
+        onDaily, mode === 'pc' ? 'dprogress' : 'plain', null, { title: '按客户去重，所有当日任务完成才计一人' });
+      const late = visButton(h(Fragment, null, '逾期 ', h('b', null, counts?.late ?? '—')), open('late'), 'plain red', 'clock-exclamation');
+      const list = visButton('待办 ' + active + ' 件', open('active'), 'dayBtn', 'calendar-event',
+        { title: '含往日逾期。共 ' + (counts?.people ?? '—') + ' 人，打开完整日程' });
+      const tick = slot => {
+        if (slot.now) return h('span', { key: 'clock', className: 'now' }, h('i'), h('b', null, '现在'), time);
+        const { first: task, count } = slot;
+        const action = visActions[task.kind] || visActions.check;
+        const mode = task.bucket === 'late' ? 'past' : count > 1 ? 'conflict' : task.customerId === activeId ? 'next' : '';
+        const text = count > 1 ? '同刻 ' + count + ' 件' : visName(task).name + ' · ' + action[0];
+        return h('button', { key: slot.time, type: 'button', className: 'tick ' + mode, disabled: !!error,
+          title: count > 1 ? '查看 ' + slot.time + ' 的 ' + count + ' 件任务' : task.customerName + ' · ' + task.title,
+          onClick: count > 1 ? () => queue({ bucket: 'active', time: slot.time }) : () => onPick(task) },
+          h('span', { className: 'nHead' }, slot.time), h('span', { className: 'tickIcon' }, visIcon(action[1])),
+          h('span', { className: 'nTail' }, text));
+      };
+      return h(Fragment, null,
+        slim ? h('div', { className: 'v-resume line' }, list, visButton('展开今日跟进', () => setSlim(false), 'txt', 'chevron-down'))
+          : h(Fragment, null,
+            h('div', { className: 'progressHead', 'aria-label': '我的计划' },
+              indicator(47, 'pc'),
+              h('div', { className: 'trackWrap' }, h('div', { className: 'trackTime' },
+                ...(slots.length ? at.map(tick) : [h('span', { key: 'empty', className: 'v-no-time' },
+                  !data ? '正在核对日程…' : '今天暂无定时任务')]))),
+              h('div', { className: 'headTools' }, h('div', { className: 'smallStack' },
+                late, visButton(h(Fragment, null, '未定时 ', h('b', null, counts?.free ?? '—')), open('free'), 'plain quiet', 'clock')),
+                list, visTool('chevron-up', '收起今日跟进', () => setSlim(true)))),
+            h('div', { className: 'mstrip' }, indicator(32, 'mobile'), late, list)),
+        error ? h('div', { role: 'status', className: 'sales-plan-alert' }, error.message,
+          serverNow && '最近更新 ' + time, quietButton('重试', { onClick: refresh }))
+          : due?.first && h('div', { className: 'sales-plan-alert', role: 'status' },
+            visIcon('clock'), '提醒已到 · ' + due.count + ' 件',
+            h('strong', null, due.first.customerName + ' · ' + due.first.title),
+            quietButton('查看任务', { onClick: () => onPick(due.first) })));
+    }
+
+    const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
+
+    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onDaily, request }) {
+      const [queue, setQueue] = useState(null);
+      const [slim, setSlim] = useState(false);
+      const params = new URLSearchParams({ bucket: 'active', limit: '1' });
+      if (account) params.set('wecomAccount', account);
+      if (visible) params.set('visible', visible);
+      const { data, error, refresh } = usePlanRead('/customers/followups?' + params, revision);
+      useEffect(() => { onSummary(data); }, [data, onSummary]);
+      useEffect(() => {
+        if (request) setQueue(request);
+      }, [request]);
+      if (error?.status === 404 || error?.status === 405) return caption('当前版本暂不支持任务日程');
+      return h(Fragment, null,
+        h(VisualTimeline, { data, error, refresh, queue: setQueue, onPick, activeId, onDaily, slim, setSlim }),
+        queue && h(PlanQueue, {
+          key: [queue.bucket, queue.time, account].join('/'), initial: { ...queue, wecomAccount: account },
+          revision, onClose: () => setQueue(null), onPick: item => { setQueue(null); onPick(item); },
+        }));
+    }
+
+    function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
+      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, currentLabel, now }) {
+      const totals = page?.planCounts;
+      const group = filters.planBucket || 'all';
+      const filter = key => onChange({ planBucket: key, bucket: 'ALL' });
+      const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
+      const pressed = ok => ({ 'aria-pressed': ok, disabled: loading });
+      const outside = selected && selected === currentLabel?.id && !items.some(c => c.id === selected);
+      return h('nav', { className: 'customers col', 'aria-label': '客户列表' },
+        h('div', { className: 'leftTop', style: { border: 0 } },
+          h('div', { className: 'seg' },
+            !legacy && visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
+            visButton(legacy ? '可见客户' : '全部客户', () => scope(''), !filters.scope || legacy ? 'on' : '', null, pressed(!filters.scope || legacy))),
+          h('div', { className: 'row' },
+            h('label', { className: 'row grow search' }, visIcon('search'),
+              h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',
+                'aria-label': '搜索客户', onChange: e => onSearch(e.target.value) }),
+              h('kbd', { className: 'desk' }, 'Ctrl K')),
+            visTool('adjustments-horizontal', '更多筛选', showFilters, 'filter'))),
+        h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
+          ...(legacy ? ['all'] : ['all', 'late', 'today', 'wait', 'done']).map(k =>
+            visButton(visGroups[k] + ' ' + (totals?.[k] ?? (legacy ? items.length : '—')), () => filter(k),
+              group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
+        h('div', { className: 'scroll v-people' },
+          error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
+          !error && !items.length && h('div', { className: 'empty' }, loading ? '读取中…' : '没有匹配的客户'),
+          !error && outside && h('div', { className: 'fine v-outside cut', title: currentLabel.name }, '当前查看 · ' + currentLabel.name + '（列表外）'),
+          ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
+            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), onOpen })),
+          page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
+        h('div', { className: 'afoot line' }, h('span', null, totals?.[group] ?? items.length, ' 位客户'),
+          totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
+          visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
+          visTool('calendar-time', '我的安排', showAgenda, 'mob')),
+        h(VisSplit, { side: 'left' }));
+    }
+
+    function VisSplit({ side }) {
+      function resize(e) {
+        const container = e.currentTarget.closest('.sales-visual');
+        if (e.button !== 0 || !container) return;
+        const handle = e.currentTarget;
+        handle.setPointerCapture(e.pointerId);
+        e.preventDefault();
+        handle.onpointermove = event => {
+          const r = container.getBoundingClientRect();
+          const other = container.querySelector(side === 'left' ? 'aside.col' : 'nav.customers');
+          const max = Math.min(side === 'left' ? 385 : 450, r.width - (other?.offsetWidth || 0) - 470);
+          const px = side === 'left' ? event.clientX - r.left : r.right - event.clientX;
+          container.style.setProperty('--' + side, Math.max(side === 'left' ? 248 : 292, Math.min(max, px)) + 'px');
+        };
+        handle.onlostpointercapture = () => { handle.onpointermove = null; };
+      }
+      return h('div', { className: 'sash', onPointerDown: resize, title: '拖动调整栏宽，双击还原',
+        onDoubleClick: e => e.currentTarget.closest('.sales-visual')?.style.removeProperty('--' + side) });
+    }
+
+    const visStages = [['new', '初步接洽'], ['contacting', '确认需求'], ['proposal', '方案沟通'], ['appointed', '预约体验']];
+    function VisualStages({ card, reached = [], onShow }) {
+      if (card.contactRestricted || card.terminalType) return h('div', { className: 'paused' }, visIcon('bell-off'),
+        card.contactRestricted ? '已限制主动联系' : crmStages[card.terminalType] || '暂不推进');
+      const current = visStages.findIndex(([key]) => key === card.stage);
+      return h('div', { className: 'journey', 'aria-label': '跟进阶段' },
+        ...visStages.map(([key, label], i) => {
+          const done = i < current && reached.includes(key);
+          return h('button', { key, type: 'button', onClick: () => onShow(key), className: done ? 'past' : i === current ? 'here' : '',
+            'aria-current': i === current ? 'step' : undefined, title: label + (done ? ' · 曾进入' : i === current ? ' · 当前' : ' · 暂无完成依据') },
+            h('i', null, done ? visIcon('check') : i === current ? h('s') : null), h('span', null, label));
+        }));
+    }
+
+    function VisualProfile({ data, card, onOpen }) {
+      const values = { ...data?.profile };
+      if (!Object.hasOwn(values, 'org')) values.org = visName(card).organization;
+      const cells = [
+        ['city', '所在城市', 'map-pin'], ['org', '所属机构', 'building'], ['need', '主要需求', 'list-check'],
+        ['worry', '当前顾虑', 'alert-circle'], ['buyer', '决策关系', 'users'], ['preference', '联系偏好', 'phone'],
+      ];
+      const ready = cells.filter(([key]) => values[key]).length;
+      return h('section', { className: 'card faceV', 'aria-label': '客户画像' },
+        h('div', { className: 'line' }, h('h2', null, '客户画像'),
+          h('span', { className: 'row', title: '有内容的字段数，不代表意向或人工确认率' },
+            h('span', { className: 'micro6' }, ...cells.map(([key]) => h('i', { key, className: values[key] ? '' : 'blank' }))),
+            h('small', null, data ? ready + '/6' : '—/6'))),
+        h('div', { className: 'factGrid' }, ...cells.map(([key, name, icon]) =>
+          h('button', { key, className: 'fact' + (!values[key] ? ' missing' : ''), type: 'button',
+            onClick: () => onOpen({ key, name, value: values[key], evidence: data?.profileSources?.[key] }),
+            title: values[key] || '查看档案或补充信息' },
+            h('span', { className: 'row' }, visIcon(icon), name),
+            h('b', { className: 'cut' }, values[key] || (data ? '待确认' : '—'))))));
+    }
+
+    function VisualMatrix({ data, onOpen }) {
+      const types = { message: ['文字', 'message-circle'], call: ['通话', 'phone'], paper: ['资料', 'file-description'] };
+      const days = data?.interactionDays || [];
+      const grid = days.length === 7 ? h('div', { className: 'eGrid' }, h('span'),
+        ...days.map(({ day }, i) => h('span', { key: day }, i === 6 ? '今' : Number(day.slice(-2)))),
+        ...['customer', 'sales'].map((direction, i) => {
+          const label = i ? '我方' : '客户';
+          return h(Fragment, { key: direction }, h('b', null, label), ...days.map(row => {
+            const event = row[direction];
+            const type = types[event?.type];
+            const name = row.day + ' ' + label + ' · ' + (type ? type[0] + ' ' + event.count + ' 条' : '无已核实材料');
+            return visButton(type ? visIcon(type[1]) : '·', () => onOpen({ title: name, event }),
+              'evt ' + (!type ? 'gapEvent' : i ? 'us' : 'them'), null, { key: row.day, title: name, 'aria-label': name });
+          }));
+        })) : h('div', { className: 'empty' }, data ? '互动明细暂不可用' : '正在同步…');
+      return h('section', { className: 'card calV' },
+        h('div', { className: 'line' }, h('h2', null, '近 7 天互动'),
+          visTool('info-circle', '互动图说明', () => onOpen({ title: '互动图说明' }))),
+        grid,
+        h('div', { className: 'row keyV' }, visIcon('message-circle'), '文字', visIcon('phone'), '通话',
+          visIcon('file-description'), '资料', h('span', { className: 'push' }, '· 未记录')));
+    }
+
+    // A paper requested ahead of a call stays independently actionable. A late
+    // task, a selected queue row, or a hard restriction has higher priority.
+    function visualTaskPair(items, focus, serverNow) {
+      const live = items.filter(item => !['done', 'cancel'].includes(item.state));
+      const lead = live.find(item => item.id === focus?.id) || live[0];
+      const today = serverNow && crmToday(serverNow);
+      const finished = items.filter(item => item.state === 'done' && item.completedAt &&
+        today && crmToday(item.completedAt) === today && (!item.day || item.day === today));
+      if (!lead) {
+        const paper = finished.find(it => it.kind === 'paper');
+        const call = paper && finished.find(it => it.kind === 'call' && it.customerId === paper.customerId);
+        return paper && call ? [paper, call] : finished.slice(0, 2);
+      }
+      const pair = [lead, ...live.filter(item => item !== lead)].slice(0, 2);
+      if (lead.kind === 'call' && ['open','retry'].includes(lead.state) && lead.bucket !== 'late' && lead.day) {
+        const paper = [...live, ...finished].find(item => item.kind === 'paper' && item.customerId === lead.customerId &&
+          (item.state === 'done' || (item.state === 'open' && !item.start)) && (item.day === lead.day || (!item.day && lead.day === today)));
+        if (paper) return [paper, lead];
+      }
+      return pair;
+    }
+    function VisualTasks({ plan, onEvidence, onManage, onMaterial }) {
+      const { data, items, error, refresh, canEdit, note, locked, perform, edit, proposals, safeBatch, adoptGroup } = plan;
+      const [picked, setPicked] = useState(null);
+      const info = picked && data?.items.find(x => x.id === picked);
+      const blocked = data?.restriction;
+      const count = data?.items.filter(item => !['done', 'cancel'].includes(item.state)).length || 0;
+      const shown = items.length;
+      const extra = count - items.filter(it => it.state !== 'done').length;
+      const card = h('section', { className: 'card planCard', 'aria-label': '客户跟进计划' },
+        h('div', { className: 'line' },
+          visButton(h('h2', null, '跟进计划'), onManage, 'v-title', null, { title: '新建或管理计划' }),
+          visButton(h(Fragment, null,
+            h('span', { className: 'checkSteps' }, ...items.map(item =>
+              h('i', { key: item.id, className: item.state === 'done' ? 'checked' : '' }))),
+            h('small', null, extra > 0 ? '待办 ' + count + ' 项' : shown ?
+              items.filter(it => it.state === 'done').length + ' / ' + shown : canEdit ? '＋ 新建' : '查看')),
+            onManage, 'v-title row', null, { 'aria-label': '全部跟进计划' })),
+        error && h('div', { role: 'alert', className: 'fine' }, error.message, visButton('重试', refresh, 'txt')),
+        data?.restriction && h('p', { className: 'fine' }, planRestrictions[blocked]),
+        note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' }, note.text),
+        canEdit && safeBatch && visButton('采纳 ' + proposals.length + ' 项', adoptGroup, 'primary', 'check', { disabled: locked }),
+        !shown && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
+          !data ? '正在同步计划…' : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
+        shown > 0 && h('div', { className: 'stepsV' }, ...items.map((item, i) => {
+          const { state, kind, bucket, title } = item;
+          const readOnly = item.readOnly || item.origin === 'legacy' || !canEdit;
+          const done = state === 'done', late = bucket === 'late';
+          const isFirst = !items.slice(0, i).some(it => it.state !== 'done');
+          const tone = done ? 'complete' : late ? 'miss' : isFirst ? 'primaryJob' : '';
+          const details = () => setPicked(item.id);
+          const act = (label, fn, cls) => visButton(label, fn, cls, null, { disabled: locked });
+          const proof = item.sourceId || item.quote;
+          const change = () => edit({ action: state === 'review' ? 'accept' : state === 'retry' ? 'retry' : 'edit', item });
+          let actions;
+          if (!done && !readOnly && !planDisabled(item, blocked)) {
+            if (state === 'review') actions = h(Fragment, null,
+              act(item.change === 'reschedule' ? '确认改约' : item.change === 'cancel' ? '核对取消' : '采纳',
+                () => perform('accept', item), 'primary'), act('调整', change, 'txt'), act('忽略', () => perform('ignore', item), 'txt'));
+            else if (state === 'open') actions = kind === 'paper'
+              ? h(Fragment, null, act('准备资料', () => onMaterial(item), 'primary'), act('标记已发', () => perform('result', item, 'sent'), 'txt'))
+              : h(Fragment, null, act(kind === 'call' ? '记录结果' : kind === 'check' ? '标记完成' : '确认已发',
+                () => kind === 'call' ? details() : perform('result', item, kind === 'check' ? 'checked' : 'sent'), isFirst ? 'primary' : ''),
+                act('改期', change, 'txt'));
+            else if (state === 'retry') actions = act('安排下一次', change, 'primary');
+            else actions = act('核对暂停', details, 'txt');
+          }
+          const whenText = done ? '已完成' : state === 'retry' ? (planResults[item.result] || '通话未完成') + ' · 待重排' : state === 'hold' ? '已暂停' :
+            (state === 'review' ? '待确认 · ' : '') + (!item.start && item.day === crmToday(data.serverNow)
+              ? '今天 · 未定时' : planTime(item, data.serverNow)) + (late ? ' · 超时待核' : '');
+          return h('section', { key: item.id, className: 'stepV ' + tone, 'data-plan-id': item.id },
+            visButton(visIcon(done ? 'check' : (visActions[kind] || visActions.check)[1]), details, 'stepNode', null, { title: title + ' · 详情及更多操作' }),
+            h('div', { className: 'grow' },
+              h('div', { className: 'line' }, visButton(h('b', { className: 'cut' }, title), details, 'v-title v-truncate', null, { title }),
+                visButton(proof ? '原话' : '详情', proof ? () => onEvidence(item) : details, 'txt sm', proof ? 'quote' : 'dots')),
+              h('div', { className: 'row subLine' }, visIcon(done ? 'circle-check' : late ? 'clock-exclamation' : 'clock'), whenText),
+              (item.conflictCount > 1 || item.overlapCount > 0) && h('small', { className: 'orange' }, '有时间冲突，请先核实'),
+              actions && h('div', { className: 'row acts wrap' }, actions)));
+        })),
+        extra > 0 && visButton('另有 ' + extra + ' 项', onManage, 'txt'));
+      return h(Fragment, null, card, info && h(Modal, { title: '计划详情', onClose: () => setPicked(null) },
+        h('div', { className: 'line' }, h('h2', null, '计划详情'), h(CloseButton, { onClose: () => setPicked(null) })),
+        h(PlanEntry, { item: info, initialRecording: info.kind === 'call', locked, data: { ...data, canEdit }, focused: false,
+          onEdit: next => { setPicked(null); edit(next); },
+          onAction: async (...args) => { await perform(...args); setPicked(null); } })));
+    }
+
+    // —— 电脑端 V2 客户工作台（今日日程、客户队列、沟通记录与跟进计划）——
     const crmBuckets = { P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案', GRADE_UPDATE: '今日待更新' };
-    const crmBucketTone = { P0_URGENT: 'orange', P1_OVERDUE: 'red', P1_DUE: 'red' };
     const crmReasons = { terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
       sleeping_due: '今天需唤醒', never_contacted: '尚未首联', returning: '回流待联系', contact_restricted: '客户已设勿扰',
       touched_today: '今日已跟进', follow_overdue: '跟进已逾期', follow_due: '今天需跟进', waiting: '等待客户回复' };
@@ -3769,55 +4462,73 @@ const bundle = {
     const crmGradeMarks = grade => [grade?.reviewDue && ['待复核 · 今日待更新', 'warn'], grade?.scale === 'chain' && ['连锁', ''],
       grade?.scale === 'small' && ['小校区(封顶B)', ''], grade?.nonTarget && ['非目标', ''], grade?.returning && ['回流客户', '']]
       .filter(Boolean).map(([label, tone]) => h('span', { key: label, className: 'sales-meta-flag', 'data-tone': tone || undefined }, label));
-    const crmGradeLabel = grade => gradeLabel(/^[SABC]$/.test(grade || '') ? grade : '');
 
     function crmListQuery(filters, page) {
       const query = new URLSearchParams();
-      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount']) {
+      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket']) {
         if (filters[key] && filters[key] !== 'ALL') query.set(key, filters[key]);
       }
       if (page) { query.set('asOf', page.asOf); query.set('cursor', page.nextCursor); }
       return query;
     }
 
-    function CrmRow({ card, selected, onOpen, plan }) {
-      const { bucket, reason, dueDate } = card.actionBucket;
-      const date = dueDate || card.nextFollowAt;
-      const next = plan?.first;
-      const meta = next ? next.title + (plan.count > 1 ? ' ＋' + (plan.count - 1) : '') : [crmReasons[reason] || reason, card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
-      const extraMeta = [
-        crmStages[card.stage],
-        (card.readOnly ? '只读 · ' + (card.ownerName || card.wecomAccountName || '同事负责') : card.wecomAccountName),
-        (card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认',
-        card.contactRestricted && '限制联系',
-        card.grade?.decayed && '已降级',
-      ].filter(Boolean);
-      return h('li', null, h('button', { type: 'button', className: 'sales-item sales-customer-row',
-        'data-hot': bucket === 'P0_URGENT' || undefined,
-        'data-selected': selected ? 'true' : undefined,
-        onClick: () => onOpen(card.id) },
-        avatarTile(card.name),
-        h('span', { className: 'sales-item-main' },
-          h('span', { className: 'sales-item-title' },
-            h('span', { title: card.name || '' }, card.name || '未命名客户'),
-            crmGradeLabel(card.grade?.grade)),
-          h('span', { className: 'sales-item-desc sales-row-headline', title: meta }, next && glyph(next.kind === 'call' ? 'follow' : 'note', 12), meta),
-          extraMeta.length > 0 && h('span', { className: 'sales-row-meta' }, extraMeta.join(' · '))),
-        h('span', { className: 'sales-item-side' },
-          h('span', { className: 'sales-row-status', 'data-tone': next ? planTone[next.bucket] : crmBucketTone[bucket] || '' },
-            next ? (next.state === 'open' && next.start && ['soon', 'later'].includes(next.bucket)
-              ? next.start : planBuckets[next.bucket] || '待处理')
-              : card.readOnly ? '只读' : bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认'),
-          !next && crmDateOk(date) && h('span', null, '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8))))));
+    function crmTaskTime(task, state, now) {
+      if (state === 'done') return '完成';
+      if (state === 'late') {
+        const end = task?.end || task?.start;
+        const minutes = Math.floor((Date.parse(now) - Date.parse(task?.day + 'T' + end + ':00+08:00')) / 60000);
+        return minutes >= 1 && minutes < 60 ? '逾期 ' + minutes + ' 分' :
+          minutes >= 60 && minutes < 1440 ? '逾期 ' + Math.floor(minutes / 60) + ' 小时' : '逾期';
+      }
+      if (state === 'future' && task?.day && now) return crmDue(task.day, now);
+      if (task?.start && task.state === 'open' && ['soon', 'later'].includes(state)) return task.start;
+      return task ? planBuckets[task.bucket] || '待处理' : '';
     }
 
-    // Older servers expose only customer buckets, never infer a completion rate.
-    function LegacyCustomerStrip({ counts, select }) {
-      return h('section', { className: 'sales-pulse-ribbon', 'aria-label': '原客户分组' },
-        h('strong', null, '客户分组'),
-        ...['P0_URGENT', 'P1_OVERDUE', 'P1_DUE'].map(key =>
-          quietButton(crmBuckets[key] + ' ' + (counts?.[key] ?? '—'), { key, onClick: () => select(key) })),
-        h('span', { className: 'sales-label' }, '当前服务暂不支持多项跟进计划'));
+    function CrmRow({ card, selected, onOpen, plan, draft, now }) {
+      const { bucket, reason, dueDate } = card.actionBucket || {};
+      const date = dueDate || card.nextFollowAt;
+      const { name, organization } = visName(card);
+      const next = plan?.first;
+      const actions = plan?.actions || [];
+      const readonly = card.readOnly || card.canEdit === false;
+      const stopped = card.contactRestricted || card.planBucket === 'stop';
+      const closed = card.planRestriction === 'closed' || ['won','lost'].includes(card.terminalType);
+      const stage = crmStages[card.stage] || '';
+      const meta = [crmReasons[reason] || reason, card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
+      const oldTime = bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认';
+      const state = next?.bucket || card.planBucket;
+      const time = readonly ? '只读' : stopped ? '勿扰' : closed ? '已结案' : crmTaskTime(next, state, now) || oldTime;
+      const reminders = [stage, (card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认',
+        card.grade?.decayed && '已降级', !next && crmDateOk(date) && '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8)),
+      ].filter(Boolean);
+      const captionText = [organization, !plan && reminders.join(' · ')].filter(Boolean).join(' · ') || stage;
+      const tone = readonly || stopped || closed ? 'quiet' : state === 'late' ? 'red' :
+        state === 'done' ? 'good' : ['soon', 'later', 'today'].includes(state) ? 'blue' : 'quiet';
+      const title = [visTitle(card), meta, ...reminders, next?.title].filter(Boolean).join(' · ');
+      return h('button', { type: 'button', className: 'person' + (selected ? ' on' : ''),
+        title, 'aria-pressed': selected, onClick: () => onOpen(card.id) },
+        h('span', { className: 'avatar' }, [...name][0]),
+        h('div', { className: 'grow' },
+          h('div', { className: 'name' }, h('b', { className: 'cut' }, name), visGrade(card),
+            h('span', { className: 'push rowTime ' + tone },
+              readonly ? visIcon('lock') : state === 'done' ? visIcon('circle-check') : null, time)),
+          h('div', { className: 'detail cut jobRow' },
+            draft && h('span', { className: 'orange' }, '草稿'),
+            readonly || stopped || closed
+              ? h('span', { className: 'row muted' }, visIcon(stopped ? 'bell-off' : 'lock'),
+                  stopped ? '暂停主动联系' : closed ? stage || '已结案' : (card.ownerName || '同事') + '负责')
+              : !actions.length ? h('span', { className: 'cut' }, meta || '暂未安排')
+              : actions.map((a, i) => {
+                  const [label, icon] = visActions[a.kind] || visActions.check;
+                  const done = a.state === 'done';
+                  return h(Fragment, { key: a.id }, i > 0 && visIcon('arrow-right'),
+                    h('span', { className: 'jobP' + (done ? ' good' : a.bucket === 'late' ? ' red' : '') },
+                      visIcon(done ? 'circle-check' : icon), done ? a.kind === 'paper' ? '已发' : '已完成' : label),
+                    actions.length === 1 && a.title !== label && h('span', { className: 'cut quiet' }, a.title));
+                })),
+          h('div', { className: 'line' }, h('small', { className: 'cut' }, captionText),
+            h('small', { className: 'cut' }, card.wecomAccountName || card.ownerName || ''))));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
@@ -3944,8 +4655,9 @@ const bundle = {
     }
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ quickShotPicker, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
-      const [filters, setFilters] = useState({ bucket: '', stage: '', grade: '', q: '', wecomAccount });
+    function CrmTodoBoard({ quickShotPicker, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
+      onSyncAccounts, onMasterUpload, masterReceipts = {}, tools = {} }) {
+      const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
@@ -3955,39 +4667,62 @@ const bundle = {
       const [taskFocus, setTaskFocus] = useState(null);
       const noteDrafts = useRef(new Map());
       const shotDrafts = useRef(new Map());
-      const [summaries, setSummaries] = useState(null);
+      const mediaDrafts = useRef(new Map());
+      const [draftIds, setDraftIds] = useState(() => new Set());
+      const [scheduleData, setScheduleData] = useState(null);
+      const initialLink = useRef(externalSelectedId);
+      const lastSchedule = useRef('');
       const [currentLabel, setCurrentLabel] = useState(null);
       const [sopFilter, setSopFilter] = useState('');
       const [filterOpen, setFilterOpen] = useState(false);
+      const [drawer, setDrawer] = useState('');
+      const [queue, setQueue] = useState(null);
+      const [legacy, setLegacy] = useState(false);
       const cycle = useRef(null);
+      const shell = useRef(null);
 
-      useEffect(() => {
-        if (externalSelectedId) setSelectedId(externalSelectedId);
-      }, [externalSelectedId]);
-
-      useEffect(() => {
-        if (wecomAccount !== filters.wecomAccount) {
-          void first({ ...filters, bucket: filters.bucket || '', wecomAccount });
-        }
-      }, [wecomAccount]);
-
-      async function first(next) {
+      useEffect(() => { if (externalSelectedId) setSelectedId(externalSelectedId); }, [externalSelectedId]);
+      function onDraftChange(id, dirty) {
+        setDraftIds(prev => {
+          if (dirty === prev.has(id)) return prev;
+          const next = new Set(prev);
+          if (dirty) next.add(id); else next.delete(id);
+          return next;
+        });
+      }
+      function open(id, task) {
+        setTaskFocus(task || null);
+        setSelectedId(id);
+        onSelectCustomer?.(id);
+        setDrawer(task && window.innerWidth <= 1070 ? 'showR' : '');
+      }
+      function resetScroll() {
+        const list = shell.current?.querySelector('.v-people');
+        if (list) list.scrollTop = 0;
+      }
+      async function first(next, reset = true) {
         cycle.current?.abort();
         const controller = new AbortController();
         cycle.current = controller;
         setLoading(true);
         setError('');
         try {
-          const auto = !next.bucket;
-          let chosen = { ...next, bucket: next.bucket || 'P0_URGENT' };
-          let data = await v2Request('/customers?' + crmListQuery(chosen), { signal: controller.signal });
-          if (auto && crmDefaultBucket(data.counts) !== chosen.bucket) {
-            chosen = { ...chosen, bucket: crmDefaultBucket(data.counts) };
+          let chosen = { ...next };
+          let data;
+          try {
             data = await v2Request('/customers?' + crmListQuery(chosen), { signal: controller.signal });
+          } catch (e) {
+            if (controller.signal.aborted || e.status !== 400 || !chosen.planBucket || legacy) throw e;
+            // Old hosts have no plan filters. Never present a page-only count as company-wide.
+            const { scope, planBucket, ...base } = chosen;
+            chosen = base;
+            data = await v2Request('/customers?' + crmListQuery(base), { signal: controller.signal });
+            if (!controller.signal.aborted) setLegacy(true);
           }
           if (controller.signal.aborted) return;
           setFilters(chosen);
           setPage(data);
+          if (reset) resetScroll();
         } catch (failure) {
           if (!controller.signal.aborted) { setPage(null); setError(failure.message); }
         } finally {
@@ -4012,170 +4747,131 @@ const bundle = {
           if (!controller.signal.aborted) setLoading(false);
         }
       }
-      useEffect(() => { void first({ ...filters, wecomAccount }); return () => cycle.current?.abort(); }, [revision]);
+      useEffect(() => {
+        void first({ ...filters, wecomAccount });
+        return () => cycle.current?.abort();
+      }, [revision, wecomAccount]);
       useEffect(() => {
         const controller = new AbortController();
         v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
-          if (!controller.signal.aborted && Array.isArray(data?.accounts)) {
-            onSyncAccounts?.(data.accounts);
-          }
+          if (!controller.signal.aborted && Array.isArray(data?.accounts)) onSyncAccounts?.(data.accounts);
         }).catch(() => {});
         return () => controller.abort();
       }, [revision]);
       useEffect(() => {
         const value = Array.from(search).slice(0, 40).join('');
-        if (value === filters.q) return undefined;
-        const timer = setTimeout(() => void first({ ...filters, bucket: value ? 'ALL' : filters.bucket, q: value }), 280);
+        if (value === filters.q) return;
+        const timer = setTimeout(() => void first({ ...filters, bucket: 'ALL',
+          planBucket: legacy ? undefined : 'all', q: value, wecomAccount }), 280);
         return () => clearTimeout(timer);
-      }, [search]);
+      }, [search, filters, legacy, wecomAccount]);
 
-      const rawItems = page?.items || [];
+      // Keep a deep-linked customer at the head of their page. Row clicks must not reshuffle the list.
+      const rows = page?.items || [];
+      const linked = initialLink.current && rows.find(c => c.id === initialLink.current);
+      const rawItems = linked ? [linked, ...rows.filter(c => c !== linked)] : rows;
+      useEffect(() => {
+        if (!scheduleData || legacy) return;
+        const signature = JSON.stringify([scheduleData.counts, scheduleData.today, scheduleData.summaryByCustomer]);
+        const previous = lastSchedule.current;
+        lastSchedule.current = signature;
+        if (previous && signature !== previous && !loading && page?.items.length <= 20) void first(filters, false);
+      }, [scheduleData]);
       const items = !sopFilter ? rawItems
         : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
-          : sopFilter === 'upload' ? rawItems.filter(c => c.screenshotUpload?.suggested)
-            : rawItems;
-
+          : rawItems.filter(c => c.screenshotUpload?.suggested);
       const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-        ? selectedId
-        : (externalSelectedId || items[0]?.id || '');
+        ? selectedId : (externalSelectedId || items[0]?.id || '');
       const activeCard = items.find(c => c.id === activeId) || null;
-
-      // 键盘 ↑/↓ 快速切客户，N 键快速聚焦 30 秒速记输入框
       useEffect(() => {
         const onKey = event => {
-          if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.target?.closest?.('dialog')) return;
-          const tag = event.target?.tagName;
-          if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || event.target?.isContentEditable) return;
-          if (event.key === 'n' || event.key === 'N') {
-            const noteInput = document.querySelector('.sales-composer textarea');
-            if (noteInput) { event.preventDefault(); noteInput.focus(); }
+          if (event.isComposing || event.target?.closest?.('dialog')) return;
+          if (event.key === 'Escape') { setDrawer(''); setFilterOpen(false); return; }
+          if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k') {
+            event.preventDefault();
+            if (window.innerWidth <= 745) setDrawer('showL');
+            requestAnimationFrame(() => shell.current?.querySelector('.search input')?.focus());
             return;
           }
-          if (!items.length) return;
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (event.metaKey || event.ctrlKey || event.altKey ||
+              ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) || event.target?.isContentEditable) return;
+          if (event.key.toLowerCase() === 'n') {
+            const note = shell.current?.querySelector('.inputArea .box textarea');
+            if (note) { event.preventDefault(); note.focus(); }
+          } else if (items.length && ['ArrowDown','ArrowUp'].includes(event.key)) {
             event.preventDefault();
             const idx = items.findIndex(c => c.id === activeId);
-            const nextIdx = event.key === 'ArrowDown'
-              ? (idx < 0 ? 0 : Math.min(items.length - 1, idx + 1))
-              : (idx <= 0 ? 0 : idx - 1);
-            const nextId = items[nextIdx]?.id;
-            if (nextId) { setSelectedId(nextId); onSelectCustomer?.(nextId); }
+            const next = Math.min(items.length - 1, Math.max(0, idx + (event.key === 'ArrowDown' ? 1 : -1)));
+            open(items[next].id);
+            requestAnimationFrame(() => shell.current?.querySelector('.person.on')?.scrollIntoView({ block: 'nearest' }));
           }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
       }, [items, activeId]);
-
-      const refilter = change => void first({ ...filters, ...change });
-      const counts = page?.counts;
-      const totalAll = counts ? Object.entries(counts).filter(([k]) => k !== 'GRADE_UPDATE').reduce((s, [, v]) => s + (v || 0), 0) : null;
-      const extraFilterCount = (filters.stage ? 1 : 0) + (filters.grade ? 1 : 0) + (sopFilter ? 1 : 0) + (['P2_WAITING', 'P3_CLOSED'].includes(filters.bucket) ? 1 : 0);
-      const primaryBuckets = [
-        ['P0_URGENT', '等我回'],
-        ['P1_OVERDUE', '逾期'],
-        ['P1_DUE', '今日'],
-        ['GRADE_UPDATE', '待更新'],
-      ];
-
-      return h(Fragment, null,
-        h(PlanStrip, {
-          revision: revision + ':' + planRevision,
-          visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(Boolean))].join(','),
-          onSummaries: setSummaries,
-          fallback: h(LegacyCustomerStrip, { counts, select: key => { setSopFilter(''); void first({ ...filters, bucket: key }); } }),
-          onPick: task => {
-            setSelectedId(task.customerId);
-            onSelectCustomer?.(task.customerId);
-            setTaskFocus(task);
-          },
+      useEffect(() => {
+        const root = shell.current;
+        if (!root) return;
+        let width = window.innerWidth;
+        const resize = () => {
+          if (width !== window.innerWidth) {
+            width = window.innerWidth;
+            root.style.removeProperty('--left'); root.style.removeProperty('--right');
+            setDrawer('');
+          }
+        };
+        window.addEventListener('resize', resize);
+        return () => window.removeEventListener('resize', resize);
+      }, []);
+      function refilter(change) {
+        const next = { ...filters, ...change };
+        if (legacy) { delete next.scope; delete next.planBucket; }
+        void first(next);
+      }
+      function changed() {
+        setSelectedId(activeId);
+        onSelectCustomer?.(activeId);
+        setPlanRevision(n => n + 1);
+        void first(filters, false);
+      }
+      const schedule = () => setQueue({ bucket: 'active' });
+      const filtersNode = filterOpen && h(Modal, { title: '客户筛选', onClose: () => setFilterOpen(false) },
+        h('div', { className: 'line' }, h('h2', null, '客户筛选'), h(CloseButton, { onClose: () => setFilterOpen(false) })),
+        h('div', { className: 'sales-form' },
+          h('label', null, '阶段', h('select', { value: filters.stage, onChange: e => refilter({ stage: e.target.value }) },
+            h('option', { value: '' }, '全部阶段'), ...Object.entries(crmStages).map(([key,v]) => h('option', { key, value: key }, v)))),
+          h('label', null, '评级', h('select', { value: filters.grade, onChange: e => refilter({ grade: e.target.value }) },
+            h('option', { value: '' }, '全部评级'), ...Object.entries(crmGrades).map(([key,v]) => h('option', { key, value: key }, v)))),
+          h('label', null, '原客户分组', h('select', { value: filters.bucket || 'ALL', onChange: e => refilter({ bucket: e.target.value }) },
+            h('option', { value: 'ALL' }, '不限制'), ...Object.entries(crmBuckets).map(([key,v]) => h('option', { key, value: key }, v)))),
+          h('label', null, '已加载列表内筛选', h('select', { value: sopFilter, onChange: e => setSopFilter(e.target.value) },
+            h('option', { value: '' }, '全部'), h('option', { value: 'ai' }, 'AI 待确认'), h('option', { value: 'upload' }, '建议传图'))),
+          h('div', { className: 'row' }, quietButton('重置', { onClick: () => {
+            setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
+          } }), button('完成', { onClick: () => setFilterOpen(false) }))));
+      return h('section', { className: 'sales-visual', ref: shell },
+        h(VisualTop, { ...tools, onList: () => setDrawer('showL'), onQueue: schedule,
+          onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
+        h(VisualSchedule, {
+          activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
+          visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(id => id && /^[A-Za-z0-9_.-]{1,128}$/.test(id)))].join(','),
+          onSummary: setScheduleData, onPick: task => open(task.customerId, task),
         }),
-        error && h('div', { className: 'sales-actions', style: { padding: '8px 20px' } }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-          quietButton('重试', { onClick: () => void first(filters) })),
-        h('div', { className: 'sales-todo-split' },
-          h('div', { className: 'sales-todo-list-col' },
-            h('div', { className: 'sales-list-controls' },
-              h('div', { className: 'sales-search-row' },
-                h('label', { className: 'sales-search-field' }, glyph('search', 13), h('input', {
-                  type: 'search', placeholder: '搜索客户、机构或备注',
-                  'aria-label': '搜索待办客户', value: search, onChange: event => setSearch(event.target.value),
-                })),
-                h('button', {
-                  type: 'button', className: 'sales-filter-toggle',
-                  'aria-expanded': filterOpen,
-                  'data-active': extraFilterCount > 0 ? 'true' : undefined,
-                  title: '更多筛选（阶段 / 评级 / 等客户 / 已结案）',
-                  onClick: () => setFilterOpen(v => !v),
-                }, glyph('sliders', 13), '筛选', extraFilterCount > 0 && h('span', { className: 'sales-filter-count' }, extraFilterCount))),
-              h('div', { className: 'sales-bucket-bar', role: 'group', 'aria-label': '客户分组', title: '按客户状态筛选，与个人计划的任务数分开计算' },
-                ...primaryBuckets.map(([key, label]) => h('button', {
-                  key, type: 'button', className: 'sales-bucket-tab',
-                  'aria-pressed': filters.bucket === key,
-                  'data-urgent': (key === 'P0_URGENT' || key === 'P1_OVERDUE') && (counts?.[key] > 0) ? key : undefined,
-                  disabled: loading,
-                  onClick: () => void first({ ...filters, bucket: key }),
-                }, label, h('small', null, counts ? counts[key] ?? 0 : '—'))),
-                ['P2_WAITING', 'P3_CLOSED'].includes(filters.bucket) && h('button', {
-                  key: filters.bucket, type: 'button', className: 'sales-bucket-tab', 'aria-pressed': true, disabled: loading,
-                  onClick: () => setFilterOpen(true),
-                }, crmBuckets[filters.bucket], h('small', null, counts ? counts[filters.bucket] ?? 0 : '—')),
-                h('button', {
-                  type: 'button', className: 'sales-bucket-tab', 'aria-pressed': filters.bucket === 'ALL', disabled: loading,
-                  onClick: () => void first({ ...filters, bucket: 'ALL' }),
-                }, '全部', totalAll != null && h('small', null, totalAll))),
-              filterOpen && h('div', { className: 'sales-filter-drawer', role: 'group', 'aria-label': '高级筛选' },
-                h('div', { className: 'sales-chips' },
-                  ...[['P2_WAITING', '等客户'], ['P3_CLOSED', '已结案']].map(([key, label]) => h('button', {
-                    key, type: 'button', className: 'sales-chip', 'aria-pressed': filters.bucket === key, disabled: loading,
-                    onClick: () => void first({ ...filters, bucket: key }),
-                  }, label, h('small', null, counts ? counts[key] ?? 0 : '—'))),
-                  h('button', {
-                    type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'ai',
-                    onClick: () => setSopFilter(cur => cur === 'ai' ? '' : 'ai'),
-                  }, 'AI 待确认'),
-                  h('button', {
-                    type: 'button', className: 'sales-chip', 'aria-pressed': sopFilter === 'upload',
-                    onClick: () => setSopFilter(cur => cur === 'upload' ? '' : 'upload'),
-                  }, '建议传图')),
-                h('div', { className: 'sales-filter-row' },
-                  h('select', { 'aria-label': '阶段', value: filters.stage, disabled: loading, onChange: event => refilter({ stage: event.target.value }) },
-                    h('option', { value: '' }, '全部阶段'), ...Object.entries(crmStages).map(([value, label]) => h('option', { key: value, value }, label))),
-                  h('select', { 'aria-label': '评级', value: filters.grade, disabled: loading, onChange: event => refilter({ grade: event.target.value }) },
-                    h('option', { value: '' }, '全部评级'), ...Object.entries(crmGrades).map(([value, label]) => h('option', { key: value, value }, label))),
-                  extraFilterCount > 0 && quietButton('重置', {
-                    onClick: () => { setSopFilter(''); void first({ ...filters, bucket: 'P0_URGENT', stage: '', grade: '' }); },
-                  })))),
-            page && !loading && !activeCard && activeId && currentLabel?.id === activeId &&
-              h('div', { className: 'sales-plan-pinned' }, glyph('target', 14),
-                h('span', null, '当前查看 · ', currentLabel.name), h('small', null, '当前列表外')),
-            page ? items.length ? h('ul', { className: 'sales-items' }, ...items.map(card => h(CrmRow, {
-              key: card.id, card, selected: card.id === activeId, plan: summaries?.[card.id],
-              onOpen: id => { setSelectedId(id); onSelectCustomer?.(id); },
-            })))
-              : h('p', { className: 'sales-empty' }, '当前分组没有符合条件的客户。')
-              : !error && h('p', { className: 'sales-empty' }, '正在读取客户队列…'),
-            page?.nextCursor && h('div', { className: 'sales-actions', style: { justifyContent: 'center', padding: '12px' } },
-              quietButton(loading ? '加载中…' : '加载更多', { disabled: loading, onClick: () => void more() }))),
-
-          h('aside', { className: 'sales-todo-detail-col', 'aria-label': '分屏一客一档' },
-            activeId
-              ? h(CrmStatusPanel, {
-                key: activeId,
-                id: activeId, quickShotPicker, noteDrafts, shotDrafts,
-                focusTask: taskFocus?.customerId === activeId ? taskFocus : null,
-                onLabel: setCurrentLabel, currentPlan: summaries?.[activeId]?.first,
-                onPlanChanged: () => setPlanRevision(n => n + 1),
-                canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
-                onChanged: () => {
-                  // A confirmed import can move the selected customer out of the current bucket.
-                  setSelectedId(activeId);
-                  onSelectCustomer?.(activeId);
-                  setPlanRevision(n => n + 1);
-                  void first(filters);
-                },
-                onMasterUpload: onMasterUpload ? () => onMasterUpload(activeId) : null,
-                masterReceipt: masterReceipts[activeId] || null,
-              })
-              : h('p', { className: 'sales-empty' }, '从左侧选择一位客户，直接在此处查看 6 维画像、聊天原图、通话录音与 AI 军师。'))));
+        filtersNode,
+        h('div', { className: 'container ' + drawer },
+          h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
+            now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
+            onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
+            showAgenda: schedule, legacy, currentLabel }),
+          activeId ? h(CrmStatusPanel, {
+            key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
+            focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
+            onPlanChanged: changed, onChanged: changed,
+            canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
+            drawer, setDrawer, personId: tools.personId, onMasterUpload: onMasterUpload ? () => void onMasterUpload(activeId) : null,
+            masterReceipt: masterReceipts[activeId] || null,
+          }) : h('div', { className: 'empty v-empty' }, loading ? '读取客户…' : '从列表选择一位客户。'),
+          h('div', { className: 'scrim', onClick: () => setDrawer('') })));
     }
 
     // 编辑表单（内嵌在状态卡下方）
@@ -4295,9 +4991,7 @@ const bundle = {
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    // 三栏聊天中心主视图：中栏（头部胶囊状态条 + 聊天记录与录音 + 底置 30 秒速记排期框）+ 右栏（画像与标签 | AI 军师 | 成交与交接）
-    // 注意：前 6 个 useState 与前 3 个 useRef 保持稳定顺序以兼容 dealAdoptHarness 回归测试
-    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, currentPlan, onLabel }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -4306,27 +5000,33 @@ const bundle = {
       const [notice, setNotice] = useState(null);
       const [activeTab, setActiveTab] = useState('portrait');
       const previousNote = noteDrafts?.current?.get(id);
-      const [noteText, setNoteText] = useState(previousNote?.text || '');
+      const [popup, setPopup] = useState(null);
       const [noteTags, setNoteTags] = useState(previousNote?.tags || []);
       const [noteNextDate, setNoteNextDate] = useState(previousNote?.next || '');
       const [noteBusy, setNoteBusy] = useState(false);
       const [tagInput, setTagInput] = useState('');
       const [tagSuggestions, setTagSuggestions] = useState([]);
       const [evidenceRevision, setEvidenceRevision] = useState(0);
-      const [tagsExpanded, setTagsExpanded] = useState(false);
+      const [focusPanel, setFocusPanel] = useState(false);
       const [centerFeed, setCenterFeed] = useState('chat');
-      const [railOpen, setRailOpen] = useState(true);
-      const [dropActive, setDropActive] = useState(false);
+      const [jump, setJump] = useState(null);
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [coachSeed, setCoachSeed] = useState(null);
       const [coachBatches, setCoachBatches] = useState([]);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
-      const shotUploadRef = useRef(null);
-      const audioUploadRef = useRef(null);
+      const toolsRef = useRef(null);
       const latestRead = useRef(0);
       const path = '/customers/' + encodeURIComponent(id);
+      function showRail(tab = 'portrait') {
+        setActiveTab(tab);
+        setDrawer?.(window.innerWidth <= 1070 ? 'showR' : '');
+      }
+      function openPopup(value) {
+        if (toolsRef.current) toolsRef.current.open = false;
+        setPopup(value);
+      }
 
       async function load(signal = scope.current?.signal) {
         const ticket = ++latestRead.current;
@@ -4343,6 +5043,7 @@ const bundle = {
           if (crmErrorAction(failure) === 'missing' || [401, 403].includes(failure.status)) {
             onLabel?.(null);
             noteDrafts?.current?.delete(id);
+            draftStore?.current?.delete(id);
             shotDrafts?.current?.delete(id);
             setGone(true);
           }
@@ -4368,18 +5069,20 @@ const bundle = {
 
       useEffect(() => {
         if (!focusTask) return;
-        setRailOpen(true);
         setActiveTab('portrait');
+        setFocusPanel(['done','cancel'].includes(focusTask.state));
       }, [focusTask]);
       const mayWrite = Boolean(canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
+      const plan = useCustomerPlan({ id, editable: mayWrite, revision: evidenceRevision, focusTask,
+        onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
       useEffect(() => {
         if (!noteDrafts?.current || !detail || gone) return;
         if (!mayWrite) shotDrafts?.current?.delete(id);
-        if (mayWrite && (noteText || noteTags.length || noteNextDate))
-          noteDrafts.current.set(id, { text: noteText, tags: noteTags, next: noteNextDate });
+        if (mayWrite && (noteTags.length || noteNextDate))
+          noteDrafts.current.set(id, { tags: noteTags, next: noteNextDate });
         else noteDrafts.current.delete(id);
-      }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteText, noteTags, noteNextDate]);
+      }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteTags, noteNextDate]);
 
       async function write(endpoint, body) {
         const signal = scope.current.signal;
@@ -4441,24 +5144,7 @@ const bundle = {
       const dismiss = suggestion => void run(() => decide(suggestion, 'dismiss'), '已忽略')
         .catch(failure => setNotice({ error: true, text: failure.message }));
 
-      useEffect(() => {
-        if (!mayWrite || !wecomCustomerId(id)) return;
-        const onPaste = event => {
-          if (event.defaultPrevented || event.target?.closest?.('input, textarea:not(.sales-plan-memo), [contenteditable], dialog') ||
-              document.querySelector('dialog[open]')) return;
-          const items = Array.from(event.clipboardData?.items || []);
-          const imgs = items.filter(item => item.kind === 'file' && /^image\/(jpeg|png|webp)$/i.test(item.type))
-            .map(item => item.getAsFile()).filter(Boolean);
-          if (!imgs.length || !shotUploadRef.current) return;
-          event.preventDefault();
-          setCenterFeed('chat');
-          shotUploadRef.current(imgs);
-        };
-        window.addEventListener('paste', onPaste);
-        return () => window.removeEventListener('paste', onPaste);
-      }, [id, mayWrite]);
-
-      if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
+      if (gone || [401,403].includes(plan.error?.status) || ['CUSTOMER_ACCESS_REVOKED','CUSTOMER_NOT_FOUND'].includes(plan.error?.code)) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
       if (!detail) return h('section', { className: 'sales-section', 'aria-label': '客户状态' },
         error ? h(Fragment, null, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -4467,7 +5153,7 @@ const bundle = {
 
       const card = detail.customer;
       const bucket = card.actionBucket || {};
-      const editable = mayWrite;
+      const editable = mayWrite && plan.data?.canEdit !== false;
       const canUseCoach = Boolean(editable && card.ownerId);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
@@ -4487,9 +5173,8 @@ const bundle = {
         if (customTags.includes(clean)) return;
         void saveCustomTags([...customTags, clean]);
       }
-      async function saveQuickNote(event) {
-        event.preventDefault();
-        const textVal = noteText.trim();
+      async function saveQuickNote(text) {
+        const textVal = text.trim();
         if (!textVal && !noteTags.length) return;
         setNoteBusy(true);
         setNotice(null);
@@ -4510,14 +5195,13 @@ const bundle = {
           if (signal?.aborted) return;
           if (Number.isSafeInteger(updated?.version)) version.current = updated.version;
           if (updated?.customer) setDetail(updated);
-          setNoteText('');
           setNoteTags([]);
           setNoteNextDate('');
           setNotice({ text: payload.nextFollowAt ? '跟进速记已保存 · 已排下次跟进 ' + payload.nextFollowAt : '跟进速记已保存' });
           onChanged?.();
           if (!updated?.customer) await load(signal);
         } catch (failure) {
-          if (!signal?.aborted) setNotice({ error: true, text: failure.message || '速记保存失败' });
+          if (!signal?.aborted) throw failure;
         } finally {
           if (!signal?.aborted) setNoteBusy(false);
         }
@@ -4529,34 +5213,24 @@ const bundle = {
         ...customTags.map(t => ({ key: 'c:' + t, kind: 'custom', label: t, removable: true })),
         ...legacyTags.map((label, idx) => ({ key: 'l:' + idx, kind: '', label })),
       ];
-      const renderTagChips = (items, clamp = false) => {
+      const renderTagChips = items => {
         if (!items.length) return '—';
-        const limit = clamp && !tagsExpanded ? 6 : items.length;
-        const shown = items.slice(0, limit);
-        const hiddenCount = items.length - shown.length;
         return h('div', { className: 'sales-tag-pills' },
-          ...shown.map(item => h('span', { key: item.key, className: 'sales-tag-pill', 'data-kind': item.kind || undefined }, item.label,
+          ...items.map(item => h('span', { key: item.key, className: 'sales-tag-pill', 'data-kind': item.kind || undefined }, item.label,
             item.removable && editable && h('button', {
               type: 'button', className: 'sales-v2-chip-remove', 'aria-label': '移除自定义标签 ' + item.label, disabled: busy,
               onClick: () => void saveCustomTags(customTags.filter(x => x !== item.label)),
-            }, '×'))),
-          hiddenCount > 0 && h('button', {
-            type: 'button', className: 'sales-tag-more', onClick: () => setTagsExpanded(true),
-          }, '+' + hiddenCount),
-          clamp && tagsExpanded && items.length > 6 && h('button', {
-            type: 'button', className: 'sales-tag-more', onClick: () => setTagsExpanded(false),
-          }, '收起'));
+            }, '×'))));
       };
-      const tagValueNode = renderTagChips(allTagItems, false);
-      const overviewTagNode = renderTagChips(allTagItems, true);
+      const tagValueNode = renderTagChips(allTagItems);
 
       const events = Array.isArray(card.events) ? card.events : [];
       const railTab = activeTab === 'timeline' || activeTab === 'handoff' ? 'handoff'
         : canUseCoach && activeTab === 'coach' ? 'coach' : 'portrait';
       const railTabs = [
-        ['portrait', '画像与标签'],
+        ['portrait', '画像与计划'],
         canUseCoach && ['coach', 'AI 军师'],
-        ['handoff', '成交与交接'],
+        ['handoff', '交接单'],
       ].filter(Boolean);
       const todayStr = crmToday();
       const quickFollowDates = [
@@ -4572,89 +5246,72 @@ const bundle = {
             ? h('button', {
               type: 'button', className: 'sales-ctx-btn', disabled: busy,
               'aria-label': '修改' + label,
-              onClick: () => setEditor(cur => cur?.type === editType ? null : { type: editType }),
+              onClick: () => { openPopup(null); setEditor(cur => cur?.type === editType ? null : { type: editType }); },
             }, h('span', null, value), h('small', { className: 'sales-ctx-caret', 'aria-hidden': true }, '▾'))
             : h('span', { className: 'sales-ctx-val' }, value),
           extraNode);
       };
-
-      const triggerCoachFromContext = (questionText = '') => {
-        setRailOpen(true);
-        setActiveTab('coach');
-        setCoachSeed({ id: Date.now(), question: questionText });
-      };
-
-      const onPaneDragOver = event => {
-        if (!editable || !event.dataTransfer?.types?.includes('Files')) return;
-        event.preventDefault();
-        if (!dropActive) setDropActive(true);
-      };
-      const onPaneDragLeave = event => {
-        if (event.currentTarget.contains(event.relatedTarget)) return;
-        setDropActive(false);
-      };
-      const onPaneDrop = event => {
-        setDropActive(false);
-        if (!editable) return;
-        const dropped = Array.from(event.dataTransfer?.files || []);
-        if (!dropped.length) return;
-        event.preventDefault();
-        const imgs = dropped.filter(f => /^image\/(jpeg|png|webp)$/i.test(f.type));
-        const audio = dropped.filter(f => /^audio\//i.test(f.type) || /\.(m4a|mp3|wav|aac|amr|ogg)$/i.test(f.name || ''));
-        if (imgs.length && wecomCustomerId(id) && shotUploadRef.current) {
-          setCenterFeed('chat');
-          shotUploadRef.current(imgs);
+      function triggerCoachFromContext(question = '') {
+        openPopup(null);
+        showRail('coach');
+        setCoachSeed({ id: Date.now(), question });
+      }
+      function onMediaSaved(type, receipt) {
+        if (scope.current?.signal.aborted) return;
+        if (type === 'shot') {
+          const count = Number(receipt?.insertedCount) || 0;
+          if (railTab === 'coach' && receipt?.batchId && count > 0 && !receipt.replayed)
+            setCoachBatches(prev => prev.some(r => r.batchId === receipt.batchId) ? prev : [...prev, { batchId: receipt.batchId, count }]);
+          const skipped = Number(receipt?.dedupedCount ?? receipt?.dedupSkippedCount) || 0;
+          setPipelineReceipt('已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
+            (receipt?.metricStatus === 'counted' ? ' · 本次已计入' : receipt?.reason ? ' · ' + receipt.reason : ''));
         }
-        if (audio.length && audioUploadRef.current) {
-          setCenterFeed('chat');
-          audioUploadRef.current(audio);
-        }
-        if (!audio.length && !(imgs.length && wecomCustomerId(id))) {
-          setNotice({ error: true, text: '请拖入 JPG/PNG/WebP 聊天截图或通话录音文件。' });
-        }
+        setEvidenceRevision(n => n + 1);
+        void load();
+        onChanged?.();
+      }
+      function locate(source) {
+        openPopup(null);
+        setDrawer?.('');
+        setCenterFeed('chat');
+        setJump({ id: source.sourceId || source.id, version: source.sourceVersion ?? source.version,
+          sourceType: source.sourceType || source.source, quote: source.quote || source.excerpt, recordingId: source.recordingId });
+      }
+      const openPlans = () => { openPopup(null); setFocusPanel(true); };
+      const active = (plan.data?.items || []).filter(item => item.state === 'open' && item.origin !== 'legacy' &&
+        !item.readOnly && !planDisabled(item, plan.data.restriction));
+      const offer = (label, kind, result, icon) => {
+        const choices = active.filter(item => item.kind === kind);
+        if (!choices.length) return null;
+        return visButton(label, () => {
+          if (choices.length !== 1 || result === 'talked') openPopup({ choose: choices.map(t => t.id), result, title: label });
+          else void plan.perform('result', choices[0], result);
+        }, '', icon, { disabled: plan.locked });
       };
-
-      return h('section', { className: 'sales-v2-status sales-3pane' + (railOpen ? '' : ' is-rail-collapsed'), 'aria-label': '客户状态' },
-        // ==================== CENTER PANE: 聊天记录与跟进主画布 ====================
-        h('div', {
-          className: 'sales-chat-pane' + (dropActive ? ' is-drop-active' : ''),
-          onDragOver: onPaneDragOver,
-          onDragLeave: onPaneDragLeave,
-          onDrop: onPaneDrop,
-        },
-          dropActive && h('div', { className: 'sales-drop-overlay', 'aria-hidden': true },
-            h('strong', null, '松手即可上传聊天截图或通话录音'),
-            h('span', null, '上传给 ' + (card.name || '当前客户') + ' · 截图需要核对，录音单独转写')),
-          !editable && (detail.readOnly || card.readOnly) && h('div', { className: 'sales-readonly-bar', role: 'status' },
-            h('span', null, '只读视角 · 仅支持查看客户档案与沟通记录')),
-
-          // Slim Pinned Customer Header + 1-Line Clickable Status Capsules (No 6-Row Form!)
-          h('div', { className: 'sales-chat-header' },
-            h('div', { className: 'sales-chat-title-row' },
-              h('div', { className: 'sales-chat-title-main' },
-                h('h2', null,
-                  card.name || '未命名客户',
-                  crmGradeLabel(card.grade?.grade),
-                  h('span', { className: 'sales-hero-status', 'data-tone': crmBucketTone[bucket.bucket] || '' },
-                    h('i', { className: 'sales-row-dot', 'aria-hidden': true }),
-                    (currentPlan ? planBuckets[currentPlan.bucket] : crmBuckets[bucket.bucket]) || '待确认')),
-                h('div', { className: 'sales-hero-sub' },
-                  h('span', { className: 'sales-label' }, [
-                    card.wecomAccountName,
-                    detail.portraitSummary,
-                    card.ownerName && '负责人 ' + card.ownerName,
-                  ].filter(Boolean).join(' · ')),
-                  ...crmGradeMarks(card.grade))),
-              h('div', { className: 'sales-actions', style: { flex: 'none' } },
-                quietButton(railOpen ? '收起侧栏' : '展开画像/AI', {
-                  title: '展开或收起右侧画像与 AI 军师栏',
-                  onClick: () => setRailOpen(v => !v),
-                }))),
-
-            // 1-Line Compact Inline Status Capsules (Click Any Capsule to Edit Only When Needed)
-            h('details', { className: 'sales-ctx-more' },
-              h('summary', null, '阶段与评级 · ' + (crmStages[card.stage] || '待核对') +
-                (card.nextStep || card.nextFollowAt ? ' · 有原跟进安排' : '')),
+      const quick = editable && h('div', { className: 'quick' },
+        offer('未接通', 'call', 'miss'), offer('已发资料', 'paper', 'sent'), offer('已接通', 'call', 'talked'),
+        plan.canCreate && visButton(active.length ? '改提醒' : '约下次', () => {
+          const calls = active.filter(t => t.kind === 'call');
+          const retry = plan.items.filter(it => it.state === 'retry' && !it.readOnly);
+          if (!active.length && retry.length === 1) plan.edit({ action: 'retry', item: retry[0] });
+          else if (!active.length && retry.length) openPlans();
+          else if (!active.length) plan.edit({ action: 'create' });
+          else if (active.length === 1 || calls.length === 1) plan.edit({ action: 'edit', item: calls[0] || active[0] });
+          else openPlans();
+        }, 'push', 'calendar-plus', { disabled: plan.locked }));
+      const meta = [plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
+        ...new Set([plan.data?.profile?.city, ...(detail.portraitSummary || '').split(' · ')].filter(Boolean))].filter(Boolean);
+      const chatCard = { ...card, wecomAccountName: plan.data?.wecomAccountName || card.wecomAccountName };
+      const miniPlan = !editable ? '只读 · ' + (card.ownerName || '同事负责') : plan.data?.restriction ?
+        planRestrictions[plan.data.restriction] : plan.items.length ? plan.items.map(item =>
+          (item.start ? item.start + ' ' : '') + (item.state === 'review' ? '待核对' : item.state === 'done' ? '✓ ' + planTypes[item.kind] : planTypes[item.kind])).join(' → ') : '查看跟进计划';
+      const tools = h('details', { ref: toolsRef, className: 'v-more' },
+        h('summary', { title: '客户操作', 'aria-label': '客户操作' }, visIcon('dots')),
+        h('div', { className: 'v-menu' },
+          visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
+          visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
+          visButton('成交与交接', () => { openPopup(null); showRail('handoff'); }, 'opt', 'file-description'),
+          visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
               h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
               contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
               contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
@@ -4669,30 +5326,128 @@ const bundle = {
               card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
                 editable && !editor && card.terminalType !== 'won' && button('登记成交', {
                   className: 'sales-button', disabled: busy,
-                  onClick: () => setEditor({ type: 'deal' }),
+                  onClick: () => { openPopup(null); setEditor({ type: 'deal' }); },
                 }),
-              card.contactRestricted && h('span', { className: 'sales-pill', 'data-tone': 'red' }, '限制联系'))),
-
-            // 消息与动态分开，所有上传入口共用当前客户的核对区。
-            h('div', { className: 'sales-stream-bar' },
-              h('div', { className: 'sales-stream-tabs', role: 'tablist', 'aria-label': '中栏内容切换' },
-                h('button', {
-                  type: 'button', role: 'tab', className: 'sales-stream-tab',
-                  'aria-selected': centerFeed === 'chat',
-                  onClick: () => setCenterFeed('chat'),
-                }, glyph('chat', 12), '聊天与录音'),
-                h('button', {
-                  type: 'button', role: 'tab', className: 'sales-stream-tab',
-                  'aria-selected': centerFeed === 'activity',
-                  onClick: () => setCenterFeed('activity'),
-                }, glyph('clock', 12), '全部动态 (' + events.length + ')')),
-              quietButton('跟进计划', { onClick: () => {
-                setRailOpen(true); setActiveTab('portrait');
-                requestAnimationFrame(() => document.querySelector('.sales-plan-panel')?.scrollIntoView({ block: 'nearest' }));
-              } }))),
-
-          // Scrollable Center Stream (AI Pipeline Receipt → AI Suggestion → Optional Editor → Chat Bubbles + Recordings + Recent Follow-Ups)
-          h('div', { className: 'sales-chat-scroll' },
+              card.contactRestricted && h('span', { className: 'sales-pill', 'data-tone': 'red' }, '限制联系')),
+          ...crmGradeMarks(card.grade),
+          detail.portraitSummary && h('p', { className: 'fine' }, detail.portraitSummary),
+          events.length > 0 && h('details', { className: 'v-last-events' },
+            h('summary', null, '最近记录预览'),
+            ...events.slice(0, 3).map((ev, i) => h('p', { key: ev.id || i }, crmStamp(ev.at), ' · ', ev.text || '—'))),
+          allTagItems.length > 0 && tagValueNode,
+          editable && h('details', { className: 'sales-legacy-quick' },
+              h('summary', null, '速记跟进 · 快捷标签与按日安排'),
+              h('div', { className: 'sales-composer-chips' },
+              h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '常用跟进标签' },
+                ...crmQuickNotePresets.map(tag => {
+                  const active = noteTags.includes(tag);
+                  return h('button', {
+                    key: tag, type: 'button', className: 'sales-quick-chip', 'aria-pressed': active, disabled: noteBusy,
+                    onClick: () => setNoteTags(list => active ? list.filter(x => x !== tag) : [...list, tag]),
+                  }, tag);
+                })),
+              !blocked && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
+                h('span', { className: 'sales-label' }, '下次:'),
+                ...quickFollowDates.map(([label, val]) => h('button', {
+                  key: label, type: 'button', className: 'sales-quick-chip',
+                  'aria-pressed': noteNextDate === val, disabled: noteBusy,
+                  onClick: () => setNoteNextDate(cur => cur === val ? '' : val),
+                }, label)),
+                h('label', { className: 'sales-quick-chip sales-date-chip', 'data-selected': Boolean(noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate)) },
+                  noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate) ? noteNextDate.slice(5) : '自选',
+                  h('input', {
+                    type: 'date', min: todayStr, value: noteNextDate, disabled: noteBusy, 'aria-label': '自选下次跟进日',
+                    onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
+                    onChange: event => setNoteNextDate(event.target.value),
+                  })))))));
+      const heading = h('div', { className: 'chatTop' },
+        h('div', { className: 'line' },
+          h('div', { className: 'name' }, h('h1', { className: 'cut', title: visTitle(card) }, visTitle(card)), visGrade(card),
+            !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
+              h('span', { className: 'mob' }, visPill(crmStages[card.stage] || '跟进中', 'blue'))),
+          h('div', { className: 'controls' },
+            visTool('layout-sidebar-right', '展开或收起客户资料', () => {
+              if (window.innerWidth <= 1070) setDrawer?.(drawer === 'showR' ? '' : 'showR');
+              else setDrawer?.(drawer === 'hideR' ? '' : 'hideR');
+            }), tools)),
+        h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
+          i > 0 && h('span', null, '·'), h('span', { className: 'cut', title: text }, text)))),
+        h(VisualStages, { card, reached: plan.data?.reachedStages, onShow: key => openPopup({ title: '阶段与评级', stage: key }) }),
+        visButton(h(Fragment, null, h('span', { className: 'grow cut' }, miniPlan), visIcon('chevron-right')),
+          () => showRail('portrait'), 'mob ctaNext', editable ? 'calendar-time' : 'lock'),
+        h('div', { className: 'line' },
+          h('div', { className: 'tabs', role: 'tablist', 'aria-label': '中栏内容切换' },
+            ...[['chat', '聊天与录音'], ['activity', '全部动态'], ['files', '附件']].map(([key, title]) =>
+              visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
+                { key, role: 'tab', 'aria-selected': centerFeed === key }))),
+          canUseCoach && visButton('AI 军师', () => showRail('coach'), 'txt narrow', 'sparkles')));
+      const modal = (title, contents) => h(Modal, { title, onClose: () => openPopup(null) },
+        h('div', { className: 'line' }, h('h2', null, title), h(CloseButton, { onClose: () => openPopup(null) })),
+        h('div', { className: 'v-pop' }, contents));
+      function popupContents() {
+        if (!popup) return null;
+        if (popup.portrait) return h(Fragment, null,
+              h(CrmPortraitGrid, {
+                id, editable, onSaved: () => { void load(); setEvidenceRevision(n => n + 1); },
+                onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
+              }),
+              h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
+                h('div', { className: 'sales-toolbar' },
+                  h('strong', { style: { fontSize: '12.5px' } }, '三层标签'),
+                  editable && quietButton('批量编辑', { disabled: busy, onClick: () => { openPopup(null); setEditor({ type: 'tags' }); } })),
+                tagValueNode,
+                editable && h(Fragment, null,
+                  h('div', { className: 'sales-quick-note-row' },
+                    h('input', {
+                      type: 'text', value: tagInput, maxLength: 32, placeholder: '添加自定义标签回车…',
+                      'aria-label': '快速添加自定义标签', disabled: busy,
+                      onChange: event => setTagInput(event.target.value),
+                      onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); addInlineCustomTag(); } },
+                    }),
+                    quietButton('加', { disabled: busy || !tagInput.trim(), onClick: () => addInlineCustomTag() })),
+                  tagSuggestions.length > 0 && h('div', { className: 'sales-quick-chips' },
+                    ...tagSuggestions.filter(t => !customTags.includes(t)).slice(0, 6).map(t => h('button', {
+                      key: t, type: 'button', className: 'sales-quick-chip', disabled: busy,
+                      onClick: () => addInlineCustomTag(t),
+                    }, '+ ' + t))))),
+              null);
+        if (popup.stage) return h(Fragment, null, caption('当前阶段 · ' + (crmStages[card.stage] || '待核对')),
+          caption('仅依据已记录的轨迹标记曾经进入的阶段。切换阶段需人工确认。'),
+          editable && button('编辑阶段', { onClick: () => { openPopup(null); setEditor({ type: 'stage' }); } }));
+        if (popup.choose) return h(Fragment, null, ...active.filter(t => popup.choose.includes(t.id)).map(item => {
+          const mark = result => () => { openPopup(null); void plan.perform('result', item, result); };
+          return h('div', { key: item.id, className: 'card' }, h('b', null, item.title), caption(planTime(item, plan.data.serverNow)),
+            h('div', { className: 'row wrap' },
+              popup.result === 'talked' && visButton('接通未谈完', mark('partial')),
+              visButton(popup.result === 'talked' ? '已完成本次沟通' : popup.title, mark(popup.result), 'primary')));
+        }));
+        if (popup.material) return h(Fragment, null, h('b', null, popup.material.title),
+          popup.material.quote && h('blockquote', { className: 'quote' }, popup.material.quote),
+          caption('请核对资料与对方要求。生成提纲和复制都不会记为已发。'),
+          canUseCoach && !plan.data?.restriction && visButton('请军师准备提纲', () =>
+            triggerCoachFromContext('请根据已核实的沟通记录和知识库，为这项工作列出可核对的资料提纲，不做未经确认的报价：' + popup.material.title), 'primary', 'sparkles'));
+        if (popup.fact) {
+          const f = popup.fact;
+          return h(Fragment, null, h('h2', { className: 'break' }, f.value || '待确认'),
+            caption(f.evidence?.source || '请以客户档案和已核对的沟通为准'),
+            f.evidence?.excerpt && h('div', { className: 'quote' }, f.evidence.excerpt),
+            button('查看完整画像与标签', { onClick: () => openPopup({ portrait: true, title: '画像与标签' }) }));
+        }
+        const event = popup.event;
+        return event ? h(Fragment, null,
+          caption('最近一条 · ' + crmStamp(event.at) + ' · 该方向共 ' + event.count + ' 条'),
+          h('div', { className: 'quote' }, event.excerpt || '录音资料'),
+          visButton('定位沟通记录', () => locate(event), 'primary', 'arrow-right'))
+          : caption('按发生日展示双向互动。灰点仅表示没有已核实记录，不能据此判定客户未回复。');
+      }
+      return h(Fragment, null,
+        h(VisualConversation, {
+          key: id, id, card: chatCard, editable, feed: centerFeed, setFeed: setCenterFeed, heading,
+          evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
+          onDraftChange, jump, quickActions: quick, hasNoteTags: !!noteTags.length,
+          legacyActions: editable && (noteTags.length > 0 || noteNextDate) &&
+            visButton([...noteTags, noteNextDate].filter(Boolean).join(' · ') + ' ×', () => { setNoteTags([]); setNoteNextDate(''); }, 'txt'),
+        },
             pipelineReceipt && h('div', { className: 'sales-pipeline-receipt', role: 'status' },
               h('span', null, '✓ ' + pipelineReceipt),
               h('div', { className: 'sales-actions', style: { gap: '6px' } },
@@ -4717,27 +5472,10 @@ const bundle = {
                 quietButton('忽略', { disabled: busy || !suggestion.signature, onClick: () => dismiss(suggestion) })))),
 
             blocked && editable && caption(blocked),
-            editor && h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
-              onSave: save, onCancel: () => setEditor(null) }),
-
-            centerFeed === 'chat'
-              ? h(Fragment, null,
-                wecomCustomerId(id)
-                  ? h(CrmEvidence, { key: 'tab-ev:' + id + ':' + evidenceRevision, id, defaultOpen: true, bare: true })
-                  : h('div', { className: 'sales-soft-card' }, caption('非企微客户暂不支持聊天原图证据流，可直接使用下方速记记录沟通。')),
-                h('details', { className: 'sales-recent-compact' },
-                  h('summary', null, '最近动态 · ' + events.length),
-                  h('div', { className: 'sales-toolbar' },
-                    events.length > 3 && h('button', {
-                      type: 'button', className: 'sales-link-button', style: { fontSize: '11.5px' },
-                      onClick: () => setCenterFeed('activity'),
-                    }, '查看全部 ' + events.length + ' 条 →')),
-                  events.length > 0
-                    ? h('ul', { className: 'sales-events' }, ...events.slice(0, 3).map((ev, idx) => h('li', { key: ev.id || idx },
-                      h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || ev.type || '跟进') + ' · ' + (ev.actor || '系统') + ' · ' + crmStamp(ev.at)),
-                      h('span', null, ev.text || '—'))))
-                    : caption('暂无跟进动态，可在下方直接速记。')))
-              : h('section', { className: 'sales-timeline-block', 'aria-label': '完整跟进动态' },
+            editor && h(Modal, { title: '编辑客户信息', onClose: () => { if (!busy) setEditor(null); } },
+              h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
+                onSave: save, onCancel: () => setEditor(null) })),
+          centerFeed === 'activity' && h('section', { className: 'sales-timeline-block', 'aria-label': '完整跟进动态' },
                 h('div', { className: 'sales-toolbar' },
                   h('strong', { style: { fontSize: '13px' } }, '完整跟进时间轴（近 ' + events.length + ' 条）'),
                   quietButton('回到聊天记录', { onClick: () => setCenterFeed('chat') })),
@@ -4746,113 +5484,18 @@ const bundle = {
                     h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || ev.type || '跟进') + ' · ' + (ev.actor || '系统') + ' · ' + crmStamp(ev.at)),
                     h('span', null, ev.text || '—'))))
                   : caption('暂无跟进动态。'))),
-
-          editable && h('div', { className: 'sales-actions sales-attachment-row' },
-            wecomCustomerId(id) && h('span', { className: 'sales-label', title: '在聊天页直接按 Ctrl+V 粘贴截图，或把图片/录音拖进来' }, 'Ctrl+V 贴图 / 拖入'),
-            wecomCustomerId(id) && h(ScreenshotImport, {
-              lead: { id, name: card.name }, compact: true, triggerUploadRef: shotUploadRef, quickShotPicker, shotDrafts,
-              onSaved: res => {
-                const count = Number(res?.insertedCount) || 0;
-                if (railTab === 'coach' && res?.batchId && count > 0 && !res.replayed) {
-                  setCoachBatches(prev => prev.some(row => row.batchId === res.batchId) ? prev :
-                    [...prev, { batchId: res.batchId, count }]);
-                }
-                const skipped = Number(res?.dedupedCount ?? res?.dedupSkippedCount) || 0;
-                setPipelineReceipt('已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
-                  (res?.metricStatus === 'counted' ? ' · 本次已计入' : res?.reason ? ' · ' + res.reason : ''));
-                setEvidenceRevision(v => v + 1);
-                void load();
-                onChanged?.();
-              },
-            }),
-            h(CrmAudioUploader, {
-              id, compact: true, triggerAudioRef: audioUploadRef,
-              onUploaded: () => {
-                setPipelineReceipt('');
-                setEvidenceRevision(v => v + 1);
-                void load();
-                onChanged?.();
-              },
-            })),
-
-          // 内部跟进记录与具体任务的结果互相独立。
-          editable && h('form', { className: 'sales-composer', onSubmit: saveQuickNote, 'aria-label': '30秒跟进速记' },
-            h('details', { className: 'sales-legacy-quick' },
-              h('summary', null, '快捷标签 · 按日跟进'),
-              h('div', { className: 'sales-composer-chips' },
-              h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '常用跟进标签' },
-                ...crmQuickNotePresets.map(tag => {
-                  const active = noteTags.includes(tag);
-                  return h('button', {
-                    key: tag, type: 'button', className: 'sales-quick-chip', 'aria-pressed': active, disabled: noteBusy,
-                    onClick: () => setNoteTags(list => active ? list.filter(x => x !== tag) : [...list, tag]),
-                  }, tag);
-                })),
-              !blocked && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
-                h('span', { className: 'sales-label' }, '下次:'),
-                ...quickFollowDates.map(([label, val]) => h('button', {
-                  key: label, type: 'button', className: 'sales-quick-chip',
-                  'aria-pressed': noteNextDate === val, disabled: noteBusy,
-                  onClick: () => setNoteNextDate(cur => cur === val ? '' : val),
-                }, label)),
-                h('label', { className: 'sales-quick-chip sales-date-chip', 'data-selected': Boolean(noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate)) },
-                  noteNextDate && !quickFollowDates.some(([, v]) => v === noteNextDate) ? noteNextDate.slice(5) : '自选',
-                  h('input', {
-                    type: 'date', min: todayStr, value: noteNextDate, disabled: noteBusy, 'aria-label': '自选下次跟进日',
-                    onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
-                    onChange: event => setNoteNextDate(event.target.value),
-                  }))))),
-            h('div', { className: 'sales-quick-note-row' },
-              h('textarea', {
-                className: 'sales-plan-memo', rows: 2, value: noteText, maxLength: 500, disabled: noteBusy,
-                'aria-label': '内部跟进记录',
-                onKeyDown: event => {
-                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent?.isComposing) {
-                    event.preventDefault(); event.currentTarget.form.requestSubmit();
-                  }
-                },
-                placeholder: '内部跟进记录，不发送给客户。Ctrl + Enter 保存' + (noteNextDate ? ' · 排期 ' + noteNextDate : ''),
-                onChange: event => setNoteText(event.target.value),
-              }),
-              button(noteBusy ? '保存中…' : '记跟进', { type: 'submit', className: 'sales-button sales-primary', disabled: noteBusy || (!noteText.trim() && !noteTags.length) })))),
-
-        // ==================== RIGHT PANE: 画像与标签 | AI 军师 | 成交与交接 ====================
-        railOpen && h('aside', { className: 'sales-rail-pane', 'aria-label': '画像与 AI 侧栏' },
-          h('div', { className: 'sales-rail-tabs', role: 'tablist', 'aria-label': '侧栏功能切换' },
-            ...railTabs.map(([tabKey, label]) => h('button', {
-              key: tabKey, type: 'button', role: 'tab', className: 'sales-rail-tab',
-              'aria-selected': railTab === tabKey,
-              onClick: () => setActiveTab(tabKey),
-            }, tabKey === 'coach' && glyph('sparkle', 12), label))),
-
-          h('div', { className: 'sales-rail-body' },
+        h('aside', { className: 'col', 'aria-label': '画像与计划' },
+          h('div', { className: 'tabs', role: 'tablist', 'aria-label': '侧栏功能切换' },
+            ...railTabs.map(([key, title]) => visButton(title, () => showRail(key), key === railTab ? 'on' : '',
+              key === 'coach' ? 'sparkles' : '', { key, role: 'tab', 'aria-selected': key === railTab })),
+            visTool('x', '收起面板', () => setDrawer?.(''), 'narrow')),
+          h('div', { className: 'scroll rs' },
             railTab === 'portrait' && h(Fragment, null,
-              h(FollowupPanel, { key: id, id, editable, focusTask, revision: evidenceRevision, onChanged: () => onPlanChanged?.() }),
-              h(CrmPortraitGrid, {
-                id, editable, onSaved: () => void load(),
-                onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
-              }),
-              h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
-                h('div', { className: 'sales-toolbar' },
-                  h('strong', { style: { fontSize: '12.5px' } }, '三层标签'),
-                  editable && quietButton('批量编辑', { disabled: busy, onClick: () => setEditor({ type: 'tags' }) })),
-                tagValueNode,
-                editable && h(Fragment, null,
-                  h('div', { className: 'sales-quick-note-row' },
-                    h('input', {
-                      type: 'text', value: tagInput, maxLength: 32, placeholder: '添加自定义标签回车…',
-                      'aria-label': '快速添加自定义标签', disabled: busy,
-                      onChange: event => setTagInput(event.target.value),
-                      onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); addInlineCustomTag(); } },
-                    }),
-                    quietButton('加', { disabled: busy || !tagInput.trim(), onClick: () => addInlineCustomTag() })),
-                  tagSuggestions.length > 0 && h('div', { className: 'sales-quick-chips' },
-                    ...tagSuggestions.filter(t => !customTags.includes(t)).slice(0, 6).map(t => h('button', {
-                      key: t, type: 'button', className: 'sales-quick-chip', disabled: busy,
-                      onClick: () => addInlineCustomTag(t),
-                    }, '+ ' + t)))))),
-
-            railTab === 'coach' && canUseCoach && (card.contactRestricted
+              h(VisualTasks, { plan, onManage: openPlans, onEvidence: locate,
+                onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
+              h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
+              h(VisualMatrix, { data: plan.data, onOpen: openPopup })),
+            railTab === 'coach' && canUseCoach && ((card.contactRestricted || plan.data?.restriction)
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
@@ -4872,7 +5515,12 @@ const bundle = {
                 masterReceipt?.url
                   ? h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer', className: 'sales-link-button', style: { fontSize: '12px' } }, '在飞书查看总表记录 ↗')
                   : caption('增量同步每 2 分钟自动运行，也可手动立即同步。')),
-              h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, bare: true, onVersion: () => load() })))));
+              h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, bare: true, onVersion: () => load() }))),
+          h(VisSplit, { side: 'right' })),
+        popup && modal(popup.title, popupContents()),
+        focusPanel && h(Modal, { title: '跟进计划', onClose: () => setFocusPanel(false) },
+          h('div', { className: 'line' }, h('h2', null, visTitle(card)), h(CloseButton, { onClose: () => setFocusPanel(false) })), plan.panel),
+        plan.editor);
     }
 
     // —— 电脑端：聊天记录（证据）、成交交接草稿、红线处置。接口与手机端相同，经 v2Request 调用 ——
@@ -4918,10 +5566,12 @@ const bundle = {
       return ext;
     }
 
-    function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null }) {
+    function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null, onQueue }) {
       const picker = useRef(null);
       const queue = useRef(null);
       const onReceipt = useRef(onUploaded);
+      const queueListener = useRef(onQueue);
+      queueListener.current = onQueue;
       onReceipt.current = onUploaded;
       const [rows, setRows] = useState([]);
       useEffect(() => {
@@ -4929,7 +5579,11 @@ const bundle = {
         const { signal } = controller;
         const jobs = [];
         let active = false, seq = 0;
-        const show = () => setRows(jobs.map(({ key, name, status, text }) => ({ key, name, status, text })));
+        const show = () => {
+          const updates = jobs.map(({ key, name, status, text }) => ({ key, name, status, text }));
+          if (queueListener.current) queueListener.current(updates);
+          else setRows(updates);
+        };
         async function drain() {
           if (active || signal.aborted) return;
           active = true;
@@ -4957,15 +5611,20 @@ const bundle = {
               show();
               onReceipt.current?.(receipt);
             }
-          } finally { active = false; }
+          } finally {
+            active = false;
+            // In the visual composer the per-customer draft owns failed files and their retry times.
+            if (queueListener.current) jobs.length = 0;
+          }
         }
         function enqueue(input) {
           if (signal.aborted) return;
           const files = Array.isArray(input) ? input : [input];
-          for (const file of files.filter(Boolean)) {
-            const job = { key: ++seq, name: file.name || '未命名录音' };
+          for (const entry of files.filter(Boolean)) {
+            const file = queueListener.current ? entry.file : entry;
+            const job = { key: queueListener.current ? entry.key : ++seq, name: file.name || '未命名录音' };
             try {
-              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: new Date().toISOString(),
+              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: entry.occurredAt || new Date().toISOString(),
                 status: 'queued', text: '等待上传' });
             } catch (error) { Object.assign(job, { status: 'invalid', text: error.message }); }
             jobs.push(job);
@@ -4992,6 +5651,7 @@ const bundle = {
           if (triggerAudioRef?.current === enqueue) triggerAudioRef.current = null;
         };
       }, [id, triggerAudioRef]);
+      if (onQueue) return null;
       const busy = rows.some(row => ['queued', 'uploading'].includes(row.status));
       return h(compact ? Fragment : 'section', compact ? null : { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
         h('input', { ref: picker, type: 'file', multiple: true, accept: pcAudioTypes.map(type => '.' + type).join(','), hidden: true,
@@ -5004,7 +5664,7 @@ const bundle = {
           !busy && quietButton('清除上传列表', { onClick: () => queue.current?.clear() })));
     }
 
-    function CrmEvidence({ id, defaultOpen = false, bare = false }) {
+    function CrmEvidence({ id, defaultOpen = false, bare = false, visual = null }) {
       const [state, setState] = useState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false });
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
@@ -5012,44 +5672,56 @@ const bundle = {
       const [audioUrls, setAudioUrls] = useState({});
       const scope = useRef(null);
       const blobs = useRef([]);
+      const previewGeneration = useRef(0);
+      const mediaGeneration = useRef(0);
+      function releaseMedia() {
+        mediaGeneration.current++;
+        previewGeneration.current++;
+        for (const url of blobs.current) { try { URL.revokeObjectURL(url); } catch {} }
+        blobs.current = [];
+      }
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
         return () => {
           controller.abort();
-          for (const url of blobs.current) { try { URL.revokeObjectURL(url); } catch {} }
-          blobs.current = [];
+          releaseMedia();
         };
       }, [id]);
       async function openImage(imageUrl) {
+        const signal = scope.current?.signal;
+        const generation = ++previewGeneration.current;
         setPreview({ loading: true, url: '', error: '' });
         try {
-          const blob = await v2FetchBlob(imageUrl, { signal: scope.current?.signal });
-          if (scope.current?.signal.aborted) return;
+          const blob = await v2FetchBlob(imageUrl, { signal });
+          if (signal?.aborted || generation !== previewGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
           setPreview({ loading: false, url: objUrl, error: '' });
         } catch (failure) {
-          if (!scope.current?.signal.aborted) {
+          if (!signal?.aborted && generation === previewGeneration.current) {
             setPreview({ loading: false, url: '', error: failure.code === 'MEDIA_EXPIRED' ? '原图已过 30 天留存期。' : failure.message });
           }
         }
       }
       function closePreview() {
+        previewGeneration.current++;
         if (preview?.url) { try { URL.revokeObjectURL(preview.url); } catch {} }
         setPreview(null);
       }
       async function playRecording(rec) {
-        if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url) return;
+        const signal = scope.current?.signal;
+        const generation = mediaGeneration.current;
+        if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url || audioUrls[rec.recordingId]?.loading) return;
         setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
         try {
-          const blob = await v2FetchBlob(rec.mediaUrl, { signal: scope.current?.signal });
-          if (scope.current?.signal.aborted) return;
+          const blob = await v2FetchBlob(rec.mediaUrl, { signal });
+          if (signal?.aborted || generation !== mediaGeneration.current) return;
           const objUrl = URL.createObjectURL(blob);
           blobs.current.push(objUrl);
           setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { url: objUrl } }));
         } catch (failure) {
-          if (!scope.current?.signal.aborted) {
+          if (!signal?.aborted && generation === mediaGeneration.current) {
             setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { error: failure.message || '录音加载失败' } }));
           }
         }
@@ -5066,8 +5738,10 @@ const bundle = {
         } catch (failure) {
           if (signal?.aborted) return;
           // 客户已转交或不可见：连同已显示的聊天一起清掉，不能继续留着原文
-          if (crmErrorAction(failure) === 'missing') {
-            setState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: true });
+          if (crmErrorAction(failure) === 'missing' || [401, 403].includes(failure.status)) {
+            releaseMedia();
+            setPreview(null); setAudioUrls({});
+            setState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: true, denied: true });
             setError('客户不存在或无权查看。');
           } else setError(failure.message);
         } finally {
@@ -5077,6 +5751,8 @@ const bundle = {
       useEffect(() => {
         if (defaultOpen && !state.loaded) void load();
       }, [id, defaultOpen]);
+      if (visual) return h(VisualEvidence, { ...visual, state, loading, error, load, audioUrls, playRecording,
+        preview, openImage, closePreview });
       const recordings = state.recordings || [];
       const content = [
         state.coverage && caption(evidenceCoverageNote[state.coverage] || '', { key: 'cov', className: state.coverage === 'partial' ? 'sales-warning' : 'sales-muted' }),
@@ -5410,6 +6086,554 @@ const bundle = {
           }),
           nextCursor && h('div', { className: 'sales-actions' },
             quietButton(loadingMore ? '加载中…' : '加载更多告警', { disabled: loadingMore, onClick: () => void load(status, levelFilter, nextCursor) }))));
+    }
+    // The visual workbench uses the existing authenticated evidence, upload and quick-note endpoints.
+    const visualConversationStyles = `
+      .sales-visual .v-flow { overflow-anchor: none; }
+      .sales-visual .v-flow .words { min-width: 0; }
+      .sales-visual .v-flow .who { flex-wrap: wrap; overflow-wrap: anywhere; }
+      .sales-visual .v-flow .who .cut { max-width: 12em; }
+      .sales-visual .v-flow .who .v-origin, .sales-visual .v-flow .who .v-origin:hover {
+        display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent;
+        color: var(--muted); cursor: default; white-space: nowrap;
+      }
+      .sales-visual .v-flow .v-match .bubble, .sales-visual .v-flow .callout.v-match {
+        border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft);
+      }
+      .sales-visual .v-flow .callout audio, .sales-visual .v-file-media audio { width: 100%; height: 34px; }
+      .sales-visual .v-flow .callout summary { cursor: pointer; flex-wrap: wrap; }
+      .sales-visual .v-flow .callout .v-audio-track { position: relative; min-width: 0; height: 23px; }
+      .sales-visual .v-flow .callout .v-audio-track::before {
+        content: ""; position: absolute; inset: 0 4px;
+        background: linear-gradient(to right, var(--blue) var(--played, 0%), var(--blue-stroke) var(--played, 0%));
+        mask: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px) center / 100% 8px no-repeat,
+          repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 20px) center / 100% 16px no-repeat;
+      }
+      .sales-visual .v-flow .callout .v-audio-duration { font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .sales-visual .v-flow .v-note { overflow-wrap: anywhere; text-align: center; font-size: 12px; color: var(--muted); }
+      .sales-visual .v-review-hint, .sales-visual .v-draft-report { margin: 5px 0; font-size: 12px; overflow-wrap: anywhere; }
+      .sales-visual .v-draft-report { max-height: 60px; overflow: auto; }
+      .sales-visual .v-review-hint[data-error=true], .sales-visual .v-draft-report[role=alert],
+      .sales-visual .v-flow [role=alert], .sales-visual .file[data-failed=true] { color: var(--red); }
+      .sales-visual .file .txt.cut { flex: 1; text-align: left; }
+      .sales-visual .file .ico { flex: none; }
+      .sales-visual .v-file-media { display: grid; gap: 12px; overflow-wrap: anywhere; }
+      .sales-visual .v-file-media img { max-width: 100%; max-height: 66dvh; object-fit: contain; margin-inline: auto; }
+      .sales-visual .v-flow .v-archive-file { overflow-wrap: anywhere; min-width: 0; }
+      .sales-visual .v-flow .v-archive-file button { flex: none; }
+      .sales-visual .inputArea input[hidden] { display: none; }
+      .sales-visual .inputArea .attRow .file { min-width: 0; }
+      .sales-visual .inputArea .composeFoot small { min-width: 0; max-width: 45%; white-space: nowrap; }
+      .sales-visual .inputArea .composeFoot small svg { flex: none; }
+      @media (max-width:745px) { .sales-visual .inputArea .v-submit { margin-left: auto; } }
+      .sales-visual .chat .overlayDrop { pointer-events: none; }
+      .sales-visual .chat .overlayDrop[hidden] { display: none; }
+      .sales-visual .sales-modal-box[data-variant="shot-review"] { width: min(670px, 94vw); max-height: 88dvh; overflow: auto; }
+      .sales-visual .sales-shot-import .sales-shot-row textarea { width: 100%; }
+      .sales-visual .sales-shot-import .sales-shot-row-head input { max-width: 100%; }
+      .sales-visual .sales-shot-import .sales-actions { flex-wrap: wrap; }
+      .sales-visual .v-review-image { display: block; max-width: 100%; max-height: 46dvh; object-fit: contain; margin: 8px auto; }
+    `;
+
+    const visualImageAccept = '.jpg,.jpeg,.png,.webp';
+    const visualAudioAccept = pcAudioTypes.map(type => '.' + type).join(',');
+    const visualTime = stamp => Number.isFinite(Date.parse(stamp)) ? crmClock.format(new Date(stamp)) : '时间待核';
+    function visualDuration(seconds) {
+      if (!Number.isFinite(seconds) || seconds < 0) return '';
+      const total = Math.round(seconds);
+      return [Math.floor(total / 60), total % 60].map(n => String(n).padStart(2, '0')).join(':');
+    }
+
+    // The tick marks are a playback ruler. The evidence endpoint supplies no waveform or transcript.
+    function visualPlayback(event) {
+      const audio = event.currentTarget;
+      const track = audio.closest('details')?.querySelector('.v-audio-track');
+      if (!track || !Number.isFinite(audio.duration) || !audio.duration || !Number.isFinite(audio.currentTime)) return;
+      const percent = Math.min(100, Math.max(0, Math.round(audio.currentTime / audio.duration * 100)));
+      track.style.setProperty('--played', percent + '%');
+      track.setAttribute('aria-valuenow', String(percent));
+      track.title = '播放进度 ' + visualDuration(audio.currentTime) + ' / ' + visualDuration(audio.duration);
+    }
+
+    function visualChronology(state, events, filesOnly) {
+      const rows = [];
+      const seenImages = new Set();
+      for (const message of state.messages) {
+        if (filesOnly) {
+          if (!message.imageUrl && !['file', 'image'].includes(message.msgType)) continue;
+          if (message.imageUrl && seenImages.has(message.imageUrl)) continue;
+          if (message.imageUrl) seenImages.add(message.imageUrl);
+        }
+        rows.push({ key: 'message:' + message.id, at: message.occurredAt, message });
+      }
+      for (const rec of state.recordings || []) {
+        rows.push({ key: 'recording:' + rec.recordingId, at: rec.occurredAt, rec });
+      }
+      if (!filesOnly) for (const [index, event] of (events || []).entries()) {
+        if (event.type !== 'follow' || !['note', 'paste'].includes(event.source) || event.revokedAt) continue;
+        rows.push({ key: 'note:' + (event.id || event.at + ':' + index), at: event.at, note: event });
+      }
+      const time = row => Number.isFinite(Date.parse(row.at)) ? Date.parse(row.at) : -Infinity;
+      return rows.sort((a, b) => time(a) - time(b));
+    }
+
+    function visualSource(rows, jump) {
+      const id = jump?.sourceId ?? jump?.id;
+      if (!id) return null;
+      const rec = /^recording:(.+):\d+$/.exec(id);
+      if (rec || jump.sourceType === 'phone_asr') {
+        const row = rows.find(item => item.rec?.recordingId === (rec?.[1] || id));
+        if (row) return { key: row.key, hint: '已定位原录音，请播放核对。' };
+        if (rec) return { hint: '对应录音已不可用，请核对最新材料。' };
+      }
+      const row = rows.find(item => item.message && String(item.message.id) === String(id));
+      if (!row) return { missing: true };
+      const version = jump.sourceVersion ?? jump.version;
+      if ((version != null && row.message.version !== version) ||
+          (jump.sourceType && jump.sourceType !== row.message.source)) {
+        return { hint: '来源版本已变化，请核对最新记录。' };
+      }
+      return { key: row.key };
+    }
+
+    function visualBubble(text, quote, incoming) {
+      const start = quote ? text.indexOf(quote) : -1;
+      if (start >= 0) return h(Fragment, null, text.slice(0, start), h('mark', null, quote), text.slice(start + quote.length));
+      if (!incoming) return text;
+      // Emphasise literal document names and times only. Never manufacture an appointment from them.
+      const fragments = text.split(/((?:[一二三四五六七八九十\d]+个?校区的?)?(?:试点)?(?:排期表|报价单|报价表|课程安排|师资介绍|课程介绍|课表)|(?:今天|明天|后天)?(?:下午|上午|晚上|早上)?[一二三四五六七八九十两\d]{1,3}点(?:半|[一二三四五六七八九十\d]{1,3}分)?|(?:[01]?\d|2[0-3])[:：][0-5]\d(?:\s*(?:至|到|[-~—])\s*(?:[01]?\d|2[0-3])[:：][0-5]\d)?)/u);
+      return fragments.map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
+    }
+
+    function VisualEvidence({ card, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
+      preview, openImage, closePreview }) {
+      const rows = visualChronology(state, state.denied ? [] : card.events, filesOnly);
+      const target = visualSource(rows, filesOnly ? null : jump);
+      const anchor = useRef(null);
+      const previous = useRef(null);
+      const focused = useRef(null);
+      const firstLoad = useRef(true);
+      const lastFeed = useRef(filesOnly);
+      const tail = useRef(null);
+      const search = useRef({ jump, pages: 0 });
+      // The plan shortcuts and attachment tray can resize the viewport after
+      // the first paint. Follow the tail only if the reader was already there.
+      useEffect(() => {
+        const root = flow.current;
+        if (!root || filesOnly || typeof ResizeObserver === 'undefined') return;
+        let lastHeight = root.clientHeight;
+        const observer = new ResizeObserver(() => {
+          const tailGap = root.scrollHeight - root.scrollTop - lastHeight;
+          if (Math.abs(tailGap) < 3 && !previous.current) root.scrollTop = root.scrollHeight;
+          lastHeight = root.clientHeight;
+        });
+        observer.observe(root);
+        return () => observer.disconnect();
+      }, [filesOnly]);
+      useEffect(() => {
+        if (!state.loaded || loading || error) return;
+        const root = flow.current;
+        if (!root) return;
+        if (search.current.jump !== jump) search.current = { jump, pages: 0 };
+        // Bound automatic lookups. Older pages remain accessible via the explicit history control.
+        if (target?.missing && state.nextCursor && search.current.pages < 3) {
+          search.current.pages++;
+          void load();
+          return;
+        }
+        if (target && (focused.current?.jump !== jump || focused.current?.key !== target.key) && anchor.current) {
+          anchor.current.scrollIntoView({ block: 'center', behavior: 'auto' });
+          focused.current = { jump, key: target.key };
+        } else if (previous.current) {
+          const old = previous.current;
+          root.scrollTop = old.top + root.scrollHeight - old.height;
+        } else if (firstLoad.current || lastFeed.current !== filesOnly ||
+            (rows.at(-1)?.note && rows.at(-1).key !== tail.current)) {
+          root.scrollTop = filesOnly ? 0 : root.scrollHeight;
+        }
+        lastFeed.current = filesOnly;
+        tail.current = rows.at(-1)?.key;
+        firstLoad.current = false;
+        previous.current = null;
+      }, [state, card.events, loading, error, jump, filesOnly]);
+      const loadEarlier = () => {
+        const root = flow.current;
+        previous.current = root && { top: root.scrollTop, height: root.scrollHeight };
+        void load();
+      };
+      const content = [];
+      if (!filesOnly && (state.coverage === 'partial' || state.messages.some(msg => msg.source === 'legacy_collector'))) {
+        content.push(h('div', { key: 'coverage', className: 'v-note' }, '仅显示已入档的沟通，记录可能不完整。'));
+      }
+      if (state.nextCursor) content.push(h('button', { key: 'earlier', type: 'button', className: 'txt',
+        disabled: loading, onClick: loadEarlier }, loading ? '正在读取…' : '更早的记录'));
+      if (target && !target.key && state.loaded && !loading && !error) {
+        content.push(h('div', { key: 'missing', ref: anchor, role: 'status', className: 'internal' },
+          target.hint || (state.nextCursor ? '当前记录中未找到原话，可继续查看更早的记录。' : '未找到对应原话，材料可能已更新或撤回。')));
+      }
+      let day = '', startOfDay = 0;
+      for (const row of rows) {
+        const at = Date.parse(row.at);
+        const stamp = Number.isFinite(at) ? crmToday(at) : null;
+        if (day !== stamp) {
+          day = stamp;
+          startOfDay = content.length;
+          const date = day && day.split('-').map(Number);
+          const today = crmToday();
+          const prefix = day === today ? '今天 · ' : date && !today.startsWith(date[0] + '-') ? date[0] + ' 年 ' : '';
+          content.push(h('div', { key: 'day:' + row.key, className: 'dater', 'data-today': day === today || undefined },
+            date ? prefix + date[1] + ' 月 ' + date[2] + ' 日' : '日期待核对'));
+        }
+        const { rec, message, note } = row;
+        const match = row.key === target?.key;
+        const props = { key: row.key, ref: match ? anchor : undefined, 'data-source-id': rec?.recordingId || message?.id };
+        const time = visualTime(row.at);
+        if (note) {
+          content.push(h('div', { ...props, className: 'internal' },
+            h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
+            [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
+        } else if (rec) {
+          const audio = audioUrls[rec.recordingId];
+          content.push(h('details', { ...props, className: 'callout' + (match ? ' v-match' : ''), open: match || undefined,
+            onToggle: e => { if (!e.currentTarget.open) e.currentTarget.querySelector('audio')?.pause(); } },
+            h('summary', { onClick: e => {
+              if (!e.currentTarget.parentElement.open && rec.mediaUrl && !audio?.url && !audio?.loading) void playRecording(rec);
+            } }, visIcon('phone-incoming'), h('b', null, '通话录音'),
+              h('span', { className: 'quiet' }, time),
+              h('span', { className: 'sound grow v-audio-track', role: 'progressbar', title: '播放进度',
+                'aria-label': '录音播放进度', 'aria-valuenow': 0 }),
+              h('span', { className: 'v-audio-duration' }, visualDuration(rec.duration)),
+              h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
+            match && h('div', { className: 'minor' }, target.hint),
+            h('div', { className: 'trans fine' },
+              audio?.url ? h('audio', { controls: true, src: audio.url, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
+                onLoadedMetadata: e => {
+                  const player = e.currentTarget;
+                  if (player.closest('details')?.open) void player.play().catch(() => {});
+                } }) :
+                h(Fragment, null, audio?.error && h('div', { role: 'alert' }, audio.error),
+                  rec.mediaUrl ? h('button', { type: 'button', disabled: !!audio?.loading, onClick: () => void playRecording(rec) },
+                    audio?.loading ? '正在加载…' : audio?.error ? '重试播放' : '播放录音') : '录音暂不可用'))));
+        } else {
+          const mine = message.direction === 'outgoing';
+          const who = mine ? (card.readOnly ? card.ownerName || '我方' : '我') :
+            message.direction === 'incoming' ? visName(card).name : '说话人待核对';
+          const source = evidenceSources[message.source] || '其他来源';
+          const image = message.imageUrl && h('button', { type: 'button', className: 'txt', title: '查看原图',
+            'aria-label': '查看原图 · ' + time, onClick: () => void openImage(message.imageUrl) }, visIcon('photo'), filesOnly ? '查看原图' : source);
+          content.push(filesOnly
+            ? h('div', { ...props, className: 'card line v-archive-file' },
+              h('span', { className: 'grow' }, source + ' · ' + time), image || '没有可查看的原件')
+            : h('div', { ...props, className: 'entry' + (mine ? ' mine' : '') + (match ? ' v-match' : ''), 'data-stamp': time },
+              h('span', { className: 'avatar', 'aria-hidden': true }, [...who][0]),
+              h('div', { className: 'words' },
+                h('div', { className: 'who' }, h('span', { className: 'cut' }, who),
+                  h('span', null, time + (message.timeEstimated ? '（估算）' : '')), image ||
+                    (message.source === 'screenshot_vlm' ? h('span', { className: 'txt v-origin', title: '来源为截图识别，当前没有可供预览的原图' },
+                      visIcon('photo'), source) : h('span', null, source))),
+                h('div', { className: 'bubble' }, visualBubble(evidenceText(message), match && jump?.quote, message.direction === 'incoming')))));
+        }
+      }
+      // Keep a full conversation from the latest day together. A short
+      // exchange still shares the viewport with yesterday's context.
+      if (!filesOnly && startOfDay > 0 && content.length - startOfDay >= 5) {
+        const latest = content.splice(startOfDay);
+        content.push(h('div', { key: 'latest:' + day, className: 'v-latest-day' }, ...latest));
+      }
+      if (state.loaded && !error && !rows.length) content.push(h('div', { key: 'empty', className: 'empty' },
+        filesOnly ? '当前已加载的记录中暂无附件。' : '还没有聊天记录。'));
+      if (!state.loaded && !error) content.push(h('div', { key: 'loading', className: 'v-note', role: 'status' }, '正在读取聊天记录…'));
+      if (error) content.push(h('div', { key: 'error', className: 'v-note', role: 'alert' }, error, ' ',
+        h('button', { type: 'button', onClick: () => void load() }, '重试')));
+      if (preview) content.push(h(Modal, { key: 'photo', title: '截图原图', onClose: closePreview },
+        h('div', { className: 'v-file-media' }, h('div', { className: 'line' }, h('strong', null, '截图原图'), h(CloseButton, { onClose: closePreview })),
+          preview.loading && '正在加载加密原图…', preview.error && h('p', { role: 'alert' }, preview.error),
+          preview.url && h('img', { src: preview.url, alt: '聊天截图原图' }))));
+      return h(Fragment, null, ...content);
+    }
+
+    function visualFiles(existing, incoming, canUseImages) {
+      const files = existing.slice();
+      const warnings = [];
+      for (const file of incoming) {
+        const name = file.name || '剪贴板图片';
+        const image = shotTypes.has(file.type) || (!file.type && /\.(jpe?g|png|webp)$/i.test(name));
+        const key = JSON.stringify([name, file.size, file.lastModified]);
+        if (files.some(item => item.key === key)) { warnings.push(name + ' 已在草稿中'); continue; }
+        if (files.length >= 16) { warnings.push('每次最多暂存 16 件，请分批处理'); break; }
+        if (!file.size) { warnings.push(name + ' 为空'); continue; }
+        if (image) {
+          if (!canUseImages) { warnings.push('当前客户不支持截图入档'); continue; }
+          const error = pcShotError([...files.filter(item => item.image).map(item => item.file), file]);
+          if (error) { warnings.push(name + ' · ' + error); continue; }
+        } else {
+          try { pcAudioExtension(file); }
+          catch (error) { warnings.push(name + ' · ' + error.message); continue; }
+        }
+        files.push({ key, name, image, file, status: 'draft' });
+      }
+      return { files, warning: [...new Set(warnings)].join('；') };
+    }
+
+    function visualDraft(id, store) {
+      const saved = store?.current?.get(id);
+      const files = (saved?.files || []).map(row => ['queued', 'uploading'].includes(row.status)
+        ? { ...row, status: 'failed', text: '上次上传结果未知，请核对后再重试' } : row);
+      return { id, text: saved?.text || '', files };
+    }
+
+    function useLocalMedia(file) {
+      const [preview, setPreview] = useState(null);
+      useEffect(() => {
+        if (!file) return;
+        const src = URL.createObjectURL(file);
+        setPreview({ file, src });
+        return () => URL.revokeObjectURL(src);
+      }, [file]);
+      return preview && preview.file === file ? preview.src : null;
+    }
+    function VisualShotOriginals({ files, duplicate }) {
+      const [index, setIndex] = useState(null);
+      const url = useLocalMedia(files[index]);
+      return h('div', null,
+        h('div', { className: 'row wrap' }, ...files.map((file, i) => h('button', { type: 'button', key: i,
+          'aria-pressed': i === index, title: file.name, onClick: () => setIndex(index === i ? null : i) },
+        (index === i ? '收起' : '查看') + '原图 ' + (i + 1) + (duplicate?.includes(i) ? ' · 重复' : '')))),
+        index !== null && url && h('img', { className: 'v-review-image', alt: '待核对原图 ' + (index + 1), src: url }));
+    }
+    function VisualFilePreview({ entry, name, close, setTime }) {
+      const url = useLocalMedia(entry.file);
+      return h(Modal, { title: '本地预览', onClose: close },
+        h('div', { className: 'v-file-media' }, h('div', { className: 'line' },
+          h('strong', null, '本地预览 · ' + name), h(CloseButton, { onClose: close })),
+        h('span', null, entry.name),
+        url && (entry.image ? h('img', { src: url, alt: '暂存截图' }) : h('audio', { src: url, controls: true })),
+        !entry.image && h(Fragment, null,
+          h('span', { className: 'minor' }, '本地播放取决于浏览器对录音格式的支持。'),
+          h('label', { className: 'row wrap' }, '实际通话时间',
+            h('input', { type: 'datetime-local', value: entry.occurredAt ? shotLocalTime(entry.occurredAt) : '',
+              disabled: !setTime, max: shotLocalTime(new Date()), onChange: e => setTime(e.target.value) })),
+          h('small', null, '使用本机时区。未填时按上传时间入档。'))));
+    }
+    function VisualAttachment({ item, open, remove, retry, disabled }) {
+      const thumb = useLocalMedia(item.image ? item.file : null);
+      const failed = ['failed', 'invalid'].includes(item.status);
+      return h('div', { className: 'file', 'data-failed': failed, title: [item.name, item.text].filter(Boolean).join(' · ') },
+        item.image ? thumb && h('img', { src: thumb, alt: '' }) : visIcon('file-music'),
+        h('button', { type: 'button', className: 'txt cut', onClick: open }, item.name),
+        failed ? h('button', { type: 'button', className: 'txt', onClick: retry, disabled }, '重试') :
+          item.text && h('small', null, item.text),
+        h('button', { type: 'button', className: 'ico', 'aria-label': '移除附件 ' + item.name,
+          disabled, onClick: remove }, visIcon('x')));
+    }
+
+    function VisualConversation({ id, card, editable, feed, setFeed, heading, children, evidenceRevision,
+      draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, jump, quickActions, legacyActions, hasNoteTags = false }) {
+      const wecom = wecomCustomerId(id);
+      const name = visName(card).name;
+      const flow = useRef(null);
+      const allPicker = useRef(null);
+      const localPicker = useRef(null);
+      const imagePicker = quickShotPicker || localPicker;
+      const audioPicker = useRef(null);
+      const images = useRef(null);
+      const audio = useRef(null);
+      const scope = useRef(null);
+      const submitting = useRef(false);
+      const [dragging, setDragging] = useState(false);
+      const [saving, setSaving] = useState(false);
+      const [review, setReview] = useState(!!shotDrafts?.current?.has(id));
+      const [report, setReport] = useState('');
+      const [local, setLocal] = useState(null);
+      const [draft, setDraft] = useState(visualDraft(id, editable && draftStore));
+      const current = useRef(draft);
+      const hasData = editable && (review || hasNoteTags || !!draft.text || draft.files.length > 0);
+      const sending = files => files.some(row => ['queued', 'uploading'].includes(row.status));
+      const busy = saving || sending(draft.files);
+      const inDialog = event => event.target?.closest?.('dialog') || document.querySelector('dialog[open]');
+
+      function patch(next) {
+        if (scope.current?.aborted || !editable || current.current?.id !== id) return;
+        const value = { ...current.current, ...next };
+        current.current = value;
+        if (value.text || value.files.length) draftStore?.current?.set(id, value);
+        else draftStore?.current?.delete(id);
+        setDraft(value);
+      }
+      function add(files) {
+        if (!editable || scope.current?.aborted || !files.length) return;
+        if (submitting.current || sending(current.current.files)) return setReport('本批正在保存，请完成后再添加附件。');
+        const next = visualFiles(current.current.files, files, wecom);
+        patch({ files: next.files });
+        setReport(next.warning);
+      }
+      useEffect(() => {
+        const controller = new AbortController();
+        scope.current = controller.signal;
+        if (!editable) {
+          draftStore?.current?.delete(id);
+          shotDrafts?.current?.delete(id);
+        }
+        const restored = visualDraft(id, draftStore);
+        current.current = restored;
+        setDraft(restored);
+        setReport(''); setSaving(false); setLocal(null); setDragging(false);
+        setReview(!!shotDrafts?.current?.has(id));
+        submitting.current = false;
+        const paste = event => {
+          if (controller.signal.aborted || event.defaultPrevented || inDialog(event) ||
+              event.target?.closest?.('input,select,textarea:not([data-v-memo]),[contenteditable=true]')) return;
+          const files = Array.from(event.clipboardData?.files || []);
+          if (!files.length) for (const item of Array.from(event.clipboardData?.items || [])) {
+            const file = item.kind === 'file' && item.getAsFile();
+            if (file) files.push(file);
+          }
+          if (!files.length) return;
+          event.preventDefault();
+          add(files);
+        };
+        if (editable) window.addEventListener('paste', paste);
+        return () => {
+          controller.abort();
+          if (editable) window.removeEventListener('paste', paste);
+        };
+      }, [id, editable, draftStore, shotDrafts]);
+      useEffect(() => { onDraftChange?.(id, hasData); }, [id, hasData]);
+      useEffect(() => {
+        if (feed !== 'chat' && flow.current) flow.current.scrollTop = 0;
+      }, [feed]);
+
+      // Each file retains its identity and occurrence time on retry. Only acknowledged rows leave the tray.
+      function queueChanged(updates) {
+        const updatesById = new Map(updates.map(item => [item.key, item]));
+        patch({ files: current.current.files.flatMap(row => {
+          const change = updatesById.get(row.key);
+          return change?.status === 'saved' ? [] : [change ? { ...row, ...change } : row];
+        }) });
+      }
+      async function save(retryKey) {
+        const signal = scope.current;
+        if (!editable || !signal || signal.aborted || submitting.current || sending(current.current.files)) return;
+        const snapshot = current.current;
+        const text = snapshot.text.trim();
+        const entries = snapshot.files.filter(item => !retryKey || item.key === retryKey);
+        const photos = entries.filter(item => item.image);
+        const clips = entries.filter(item => !item.image);
+        if (photos.length && (review || shotDrafts?.current?.has(id))) return setReport('请先核对上一批截图，或将这批截图移出草稿。');
+        if (photos.length && !images.current || clips.length && !audio.current) return setReport('上传组件正在准备，请稍后重试。');
+        submitting.current = true;
+        setSaving(true);
+        setReport('');
+        try {
+          // Save the note before the uploads change the CRM version. Attachment-only saves do not create empty notes.
+          if (!retryKey && (text || hasNoteTags)) {
+            const response = await onSubmitNote(text);
+            if (signal.aborted || response === false) return;
+            patch({ text: '' });
+          }
+          if (signal.aborted) return;
+          setFeed('chat');
+          const ready = entries.map(item => ({ ...item, status: 'queued', text: '等待上传',
+            occurredAt: item.occurredAt || new Date().toISOString() }));
+          const byKey = new Map(ready.map(item => [item.key, item]));
+          patch({ files: current.current.files.map(row => byKey.get(row.key) || row) });
+          if (clips.length) audio.current(ready.filter(item => !item.image));
+          if (photos.length) {
+            queueChanged(photos.map(item => ({ key: item.key, status: 'uploading', text: '识别中' })));
+            const result = await images.current(photos.map(item => item.file));
+            if (!signal.aborted) queueChanged(photos.map(item => ({ key: item.key, status: result ? 'saved' : 'failed',
+              text: result ? '等待核对' : '识别失败，可重试' })));
+          }
+        } catch (error) {
+          if (!signal.aborted) setReport(error.message || '保存失败，请核对后重试。');
+        } finally {
+          if (!signal.aborted) { submitting.current = false; setSaving(false); }
+        }
+      }
+      const onPick = event => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        add(files);
+      };
+      const choose = (ref, iconName, title) => h('button', { type: 'button', className: 'ico', 'aria-label': title, title,
+        disabled: busy, onClick: () => ref.current?.click() }, visIcon(iconName));
+      const submitDisabled = busy || !(draft.text.trim() || hasNoteTags || draft.files.length);
+      const filesOnly = feed === 'files';
+      const readOnly = !editable || draft.id !== id;
+      const failed = draft.files.find(row => row.status === 'failed' || row.status === 'invalid');
+      return h('main', { className: 'chat col',
+        onDragOver: event => {
+          if (!event.dataTransfer?.types?.includes('Files')) return;
+          event.preventDefault();
+          if (!readOnly && !inDialog(event)) setDragging(true);
+        },
+        onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); },
+        onDrop: event => {
+          setDragging(false);
+          if (!event.dataTransfer?.files?.length) return;
+          event.preventDefault();
+          if (!readOnly && !inDialog(event)) add(Array.from(event.dataTransfer.files));
+        } },
+        heading,
+        h('div', { className: 'scroll v-flow', ref: flow, 'aria-label': filesOnly ? '附件' : feed === 'activity' ? '全部动态' : '聊天与录音' },
+          children,
+          filesOnly && !readOnly && draft.files.length > 0 && h(Fragment, null,
+            h('div', { className: 'dater' }, '本地草稿 · ' + draft.files.length + ' 件'),
+            ...draft.files.map(item => h('div', { key: item.key, className: 'card line v-archive-file' },
+              h('span', { className: 'grow cut' }, item.name), h('small', null, item.text || '未上传'),
+              h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
+          feed !== 'activity' && (wecom
+            ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
+              visual: { card, filesOnly, flow, jump } })
+            : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
+        readOnly ? h('div', { className: 'ropad row' }, visIcon('lock'),
+          '只读视角 · ' + (card.ownerName ? '由' + card.ownerName + '负责，' : '') + '可查看资料和记录') :
+          h('div', { className: 'inputArea' },
+            quickActions,
+            legacyActions,
+            wecom && h(ScreenshotImport, { key: 'shots:' + id, lead: { id, name }, triggerUploadRef: images, shotDrafts,
+              embedded: true, compact: true, onReviewChange: setReview, onSaved: receipt => onSaved('shot', receipt) }),
+            h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
+              onUploaded: receipt => onSaved('audio', receipt) }),
+            (report || failed) && h('div', { className: 'v-draft-report', role: 'alert' }, report || failed.name + ' · ' + failed.text),
+            h('div', { className: 'box' },
+              h('div', { className: 'attRow' }, ...draft.files.map(item => h(VisualAttachment, {
+                key: item.key, item, disabled: busy, open: () => setLocal(item), retry: () => void save(item.key),
+                remove: () => { patch({ files: current.current.files.filter(row => row.key !== item.key) }); setReport(''); },
+              }))),
+              h('textarea', { rows: 2, maxLength: 500, 'aria-label': '内部跟进记录', 'data-v-memo': true,
+                disabled: saving, value: draft.text, placeholder: '记下跟进内容，或粘贴截图、拖入录音…',
+                onChange: event => patch({ text: event.target.value }), onKeyDown: event => {
+                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
+                      !event.nativeEvent?.isComposing && !event.isComposing && event.keyCode !== 229) {
+                    event.preventDefault();
+                    if (!submitDisabled) void save();
+                  }
+                } }),
+              h('div', { className: 'composeFoot' },
+                h('input', { type: 'file', hidden: true, multiple: true, ref: allPicker,
+                  accept: wecom ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
+                wecom && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
+                h('input', { type: 'file', hidden: true, multiple: true, ref: audioPicker, accept: visualAudioAccept, onChange: onPick }),
+                wecom && choose(allPicker, 'plus', '添加截图和录音'),
+                wecom && choose(imagePicker, 'photo', '选择截图'),
+                choose(audioPicker, 'microphone', '选择通话录音'),
+                h('small', { className: 'row' }, visIcon('lock'), '只存内部',
+                  h('span', { className: 'wide cut' }, ' · ' + name + ' · 不发客户')),
+                h('span', { className: 'push quiet mono desk' }, 'Ctrl ↵'),
+                h('button', { type: 'button', className: 'primary v-submit', disabled: submitDisabled,
+                  onClick: () => void save() }, busy ? '保存中…' : '记录跟进'))),
+            local && h(VisualFilePreview, { entry: local, name, close: () => setLocal(null),
+              setTime: busy || local.status !== 'draft' ? null : value => {
+                const at = Date.parse(value);
+                if (value && (!Number.isFinite(at) || at > Date.now())) return;
+                const occurredAt = value ? new Date(at).toISOString() : null;
+                const next = { ...local, occurredAt };
+                setLocal(next);
+                patch({ files: current.current.files.map(item => item.key === local.key ? next : item) });
+              } })),
+        dragging && h('div', { className: 'overlayDrop', 'aria-hidden': true }, h('b', null,
+          '添加到 ' + name + (card.wecomAccountName ? ' · ' + card.wecomAccountName : '') + ' 的草稿')));
     }
 
     function FeishuConnectionDetails({ feishu }) {
@@ -6950,11 +8174,7 @@ const bundle = {
               quietButton('误报忽略', { disabled: busy, onClick: () => void review(proof.id, 'review', 'false_positive') }),
               onCustomer && quietButton('打开客户详情', { onClick: () => onCustomer(proof.customerId) })))));
     }
-    const timestamp = value => typeof value === 'number' ? value : Date.parse(value);
     const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const dateKey = at => Number.isFinite(timestamp(at)) ? new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date(timestamp(at))) : '';
 
     function customerState(item) {
       const due = typeof item.nextAt === 'string' ? item.nextAt.slice(0, 10) : '';
@@ -7196,6 +8416,7 @@ const bundle = {
       useEffect(() => {
         const onKeyDown = event => {
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+            if (!event.shiftKey && document.querySelector('.sales-visual .search input')) return;
             event.preventDefault();
             setCmdkQuery('');
             setCmdkIdx(0);
@@ -7364,6 +8585,16 @@ const bundle = {
             onMasterUpload: id => void triggerMasterUpload(id),
             masterReceipts,
             quickShotPicker,
+            tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id,
+              temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
+              onAccount: setWecomAccount, onTheme: cycleTheme, onSocial: () => setMomentsOpen(true),
+              onSettings: () => showSettings(''), onRefresh: () => void chatSync(), busy,
+              onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
+              onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
+              onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,
+              switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
+              onDaily: () => go('reports'),
+            },
           });
         }
         return h('section', { className: 'sales-soft-card' },
@@ -7373,10 +8604,10 @@ const bundle = {
       })();
 
 
-      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles),
+      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles),
         h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
           // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
-          h('header', { className: 'sales-cmdbar' },
+          !(useV2Workbench && tab === 'workbench') && h('header', { className: 'sales-cmdbar' },
             h('div', { className: 'sales-cmdbar-left' },
               h('span', { className: 'sales-brand-pill' },
                 h('span', { className: 'sales-brand-dot', 'aria-hidden': true }),

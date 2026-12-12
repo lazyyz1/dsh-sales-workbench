@@ -11,7 +11,7 @@
 
     function planEndpoint(filters) {
       const query = new URLSearchParams({ bucket: filters.bucket, limit: '20' });
-      for (const key of ['q', 'kind', 'cursor']) if (filters[key]) query.set(key, filters[key]);
+      for (const key of ['q', 'kind', 'cursor', 'time', 'wecomAccount']) if (filters[key]) query.set(key, filters[key]);
       return '/customers/followups?' + query;
     }
     function planTime(item, serverNow) {
@@ -81,7 +81,7 @@
     }
 
     function PlanQueue({ initial, onPick, onClose, revision }) {
-      const [filters, setFilters] = useState({ bucket: initial });
+      const [filters, setFilters] = useState(typeof initial === 'string' ? { bucket: initial } : initial);
       const [input, setInput] = useState('');
       const [back, setBack] = useState([]);
       const area = useRef(null);
@@ -107,10 +107,11 @@
             h('div', { className: 'sales-actions' },
               data && h('small', null, '更新于 ' + clock(data.serverNow)),
               quietButton('刷新', { onClick: refresh }), h(CloseButton, { onClose }))),
-          caption('按事项计算，含往日未完成。建议、暂停和未谈完单独列出。'),
+          caption(filters.time ? '仅显示今天 ' + filters.time + ' 的任务，点分组可查看其他时间。' :
+            '按事项计算，含往日未完成。建议、暂停和未谈完单独列出。'),
           h('div', { className: 'sales-plan-filters' },
             ...Object.entries(planBuckets).map(([key, label]) => quietButton(label + (Number.isFinite(counts?.[key]) ? ' ' + counts[key] : ''), {
-              key, 'aria-pressed': filters.bucket === key, onClick: () => change({ bucket: key }),
+              key, 'aria-pressed': filters.bucket === key, onClick: () => change({ bucket: key, time: '' }),
             }))),
           h('div', { className: 'sales-plan-search' },
             h('input', { type: 'search', 'aria-label': '搜索计划', placeholder: '搜索客户或计划', value: input, maxLength: 40,
@@ -136,45 +137,6 @@
             quietButton('下一页', { disabled: !pages || !!error, onClick: () => {
               setBack([...back, filters.cursor || '']); setFilters({ ...filters, cursor: pages });
             } }))));
-    }
-
-    function PlanStrip({ onPick, revision, fallback, visible, onSummaries }) {
-      const [filter, setFilter] = useState('');
-      const [slim, setSlim] = useState(false);
-      const ids = visible && visible.split(',').filter(id => /^[A-Za-z0-9_\.-]{1,128}$/.test(id)).slice(0, 50);
-      const url = '/customers/followups?bucket=active&limit=1' + (ids?.length ? '&visible=' + encodeURIComponent(ids.join(',')) : '');
-      const { data, error, refresh } = usePlanRead(url, revision);
-      useEffect(() => { onSummaries?.(data?.summaryByCustomer || null); }, [data, onSummaries]);
-      if (error?.status === 404 || error?.status === 405) return fallback;
-      const totals = data?.counts;
-      const due = !error && data?.due?.first;
-      const actions = [
-        ['active', '我的待办', 'note'], ['late', '超时待核', 'follow'], ['soon', '近 60 分钟', 'clock'],
-        ['later', '今天稍后', 'clock'], ['free', '未定时', 'calendar'], ['review', '建议待确认', 'sparkle'],
-      ];
-      return h(Fragment, null,
-        h('section', { className: 'sales-plan-summary' + (slim ? ' is-slim' : ''), 'aria-label': '我的计划' },
-          ...(slim ? actions.slice(0, 1) : actions).map(([key, label, name]) => h('button', {
-            key, type: 'button', disabled: !!error, 'data-tone': planTone[key] || (key === 'active' ? 'blue' : ''),
-            onClick: () => setFilter(key), title: '本人全部工作号 · ' + label,
-          }, glyph(name), h('span', null, label), h('strong', null,
-            totals?.[key] ?? '—', key === 'active' && Number.isFinite(totals?.people)
-              ? h('small', null, ' 件 / ' + totals.people + ' 人') : h('small', null, key === 'review' ? ' 条' : ' 件')))),
-          !slim && h('div', { className: 'sales-plan-extra' }, ...['retry', totals?.conflict ? 'conflict' : 'done'].map(key =>
-            h('button', { type: 'button', key, onClick: () => setFilter(key), disabled: !!error },
-              glyph(key === 'done' ? 'check' : 'follow', 13), planBuckets[key], h('b', null, totals?.[key] ?? '—')))),
-          h('div', { className: 'sales-plan-tools' },
-            h('button', { type: 'button', title: error?.message || '刷新个人计划', onClick: refresh,
-              className: error ? 'sales-plan-warn' : '' },
-              error ? '同步中断 · 重试' : data ? '更新 ' + clock(data.serverNow) : '读取中…'),
-            quietButton(slim ? '展开计划' : '收起', { onClick: () => setSlim(v => !v) }))),
-        due && h('div', { className: 'sales-plan-alert', role: 'status' },
-          glyph('clock', 15), '提醒已到 · ' + data.due.count + ' 件',
-          h('strong', null, due.customerName + ' · ' + due.title),
-          quietButton('查看任务', { onClick: () => onPick(due) })),
-        filter && h(PlanQueue, { initial: filter, revision, onClose: () => setFilter(''), onPick: item => {
-          setFilter(''); onPick(item);
-        } }));
     }
 
     function planInitial(item, retry, today) {
@@ -257,8 +219,8 @@
           (!item.day || item.day >= crmToday(serverNow)));
     }
 
-    function PlanEntry({ item, data, focused, locked, onEdit, onAction }) {
-      const [recording, setRecording] = useState(false);
+    function PlanEntry({ item, data, focused, locked, onEdit, onAction, initialRecording = false }) {
+      const [recording, setRecording] = useState(initialRecording);
       const root = useRef(null);
       useEffect(() => {
         if (focused) root.current?.scrollIntoView?.({ block: 'nearest' });
@@ -316,7 +278,7 @@
             action('接通未谈完', 'result', 'partial'), action('已接通并谈完', 'result', 'talked')));
     }
 
-    function FollowupPanel({ id, editable, revision, focusTask, onChanged }) {
+    function useCustomerPlan({ id, editable, revision, focusTask, onChanged, ready }) {
       const path = '/customers/' + encodeURIComponent(id) + '/followups';
       const [busy, setBusy] = useState(false);
       const [draft, setDraft] = useState(null);
@@ -324,7 +286,7 @@
       const submit = useRef(null);
       const scope = useRef(null);
       const retry = useRef(null);
-      const { data, error, refresh } = usePlanRead(path, revision, busy);
+      const { data, error, refresh } = usePlanRead(path, revision, busy || !ready);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -367,9 +329,8 @@
             : result === 'talked' ? '确认已接通，并已完成「' + item.title + '」？' : '';
         const signal = scope.current.signal;
         if (warning && !await askConfirm(warning, '确认')) return;
-        if (!signal.aborted) void write(name, item, result ? { result } : {});
+        if (!signal.aborted) await write(name, item, result ? { result } : {});
       }
-      if (error?.status === 404 || error?.status === 405) return null;
       const canCreate = canEdit && (!data.restriction || data.restriction === 'text');
       const draw = item => h(PlanEntry, { key: item.id, item, locked, data: { ...data, canEdit },
         focused: focusTask?.id === item.id ? focusTask : null, onEdit: edit, onAction: perform });
@@ -406,7 +367,7 @@
       const old = draft?.item;
       const stale = !canCreate || !!error || old && !open.some(item => item.id === old.id &&
         item.version === old.version && item.state === old.state && item.holdCode === old.holdCode && !item.readOnly);
-      return h('section', { className: 'sales-soft-card sales-rail-card sales-plan-panel', 'aria-label': '客户跟进计划' },
+      const panel = h('section', { className: 'sales-soft-card sales-rail-card sales-plan-panel', 'aria-label': '客户跟进计划' },
         h('div', { className: 'sales-toolbar' }, h('strong', null, '跟进计划', open.length ? ' · ' + open.length : ''),
           canCreate && quietButton('新增计划', { onClick: () => edit({ action: 'create' }), disabled: locked })),
         proposals.length > 0 && caption('从已核对的沟通材料提取 ' + proposals.length + ' 条建议，请核对原话。'),
@@ -422,6 +383,9 @@
         ...open.map(draw),
         history.length > 0 && h('details', { open: history.some(item => item.id === focusTask?.id) },
           h('summary', null, '处理记录 · ' + history.length), ...history.map(draw)),
-        draft && data && h(PlanEditor, { draft, onClose: () => setDraft(null), onSave: write,
-          error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction }));
+        !data && error && caption('暂时无法取得计划。'));
+      const editor = draft && data && h(PlanEditor, { draft, onClose: () => setDraft(null), onSave: write,
+        error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction });
+      const items = visualTaskPair(data?.items || [], focusTask, data?.serverNow);
+      return { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };
     }
