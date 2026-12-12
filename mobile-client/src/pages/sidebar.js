@@ -1,4 +1,4 @@
-import { applyCoachEvent, coachErrorAction, coachLimits, coachPresets, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
+import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
 import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { copyDraftText, draftLength, redlineLabel } from '../draft-logic.js';
@@ -7,6 +7,8 @@ import { hasWeComEvidence } from '../evidence-logic.js';
 import { segmentedTabs, tagPillBar } from '../components.js';
 import { actionButton, actionLink, element, emptyState, iconSvg, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
+import { customerFollowups } from './followup-panel.js';
+import { mobileAudioAccept, mobileAudioExtension } from '../recording-logic.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
 
 // 360px 企微聊天工具栏「智能副驾」& 客户 AI 军师 v2：
@@ -21,8 +23,7 @@ const sidebarPortraitSpecs = Object.freeze([
   ['blocker', '未转化卡点/顾虑'],
   ['decision', '决策人关系'],
 ]);
-const sidebarQuickTags = Object.freeze(['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量']);
-const sidebarAudioMaxBytes = 50 * 1024 * 1024;
+const sidebarQuickTags = Object.freeze(['已核规模', '挖出痛点', '已约时间', '嫌贵', '需商量']);
 const sidebarShiftDays = (dateStr, days) => new Date(Date.parse(dateStr + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
 
 async function identifyContact({ request, signal, url }) {
@@ -65,9 +66,16 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
-export function sidebarPage({ request, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} }) {
+export function sidebarPage(options) {
+  const { request: fetchData, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} } = options;
+  if (pageSignal.aborted) return;
   show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
-  let bridge, detail;
+  let bridge, detail, plans, planRestricted = false;
+  // 只在当前客户的生命周期内保留输入。切客后中止旧请求，销毁草稿与截图批次。
+  const batches = [];
+  let uploading = false, running = null, activePreset = '';
+  const noteDraft = { text: '', tags: new Set(), day: '' };
+  const coachDraft = { question: '', pasted: '' };
   let portraitData = null;
   let portraitLoaded = false;
   let portraitBusy = false;
@@ -78,8 +86,25 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
 
   const scope = new AbortController();
   const signal = scope.signal;
-  if (pageSignal.aborted) scope.abort();
-  else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
+  pageSignal.addEventListener('abort', () => scope.abort(), { once: true, signal });
+  function restart() {
+    if (signal.aborted) return;
+    scope.abort();
+    sidebarPage(options);
+  }
+  async function verifyContact() {
+    if (signal.aborted) return false;
+    if (customerId || !bridge?.readCurrentContact) return true;
+    const current = await bridge.readCurrentContact();
+    if (signal.aborted || !current) return false;
+    if (current === bridge.externalId) return true;
+    restart();
+    return false;
+  }
+  async function request(path, options) {
+    if (options?.method === 'POST' && !await verifyContact()) throw new Error('未确认当前客户，请重试');
+    return fetchData(path, options);
+  }
 
   function customerGone() {
     if (pageSignal.aborted) return;
@@ -107,7 +132,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       const data = await request('/customers/' + encodeURIComponent(cid) + '/portrait', { signal });
       if (!signal.aborted && data?.fields) {
         portraitData = data;
-        if (detail) draw();
+        if (detail && !running && !uploading) draw();
       }
     } catch { /* 画像接口未启用时静默忽略 */ }
   }
@@ -120,10 +145,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     const nextExt = await bridge.readCurrentContact();
     if (!signal.aborted && nextExt && nextExt !== bridge.externalId) {
       toast('检测到切换了客户，正在同步档案…');
-      portraitData = null;
-      portraitLoaded = false;
-      lastReceiptText = '';
-      void start();
+      restart();
     }
   }
   window.addEventListener('focus', () => void checkWecomContactSwitch(), { signal });
@@ -167,7 +189,8 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
 
   let drawCleanup = null;
 
-  function draw() {
+  function draw(runCoach = false) {
+    if (signal.aborted) return;
     drawCleanup?.();
     const viewController = new AbortController();
     const viewSignal = viewController.signal;
@@ -179,10 +202,10 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     };
 
     const customer = detail.customer;
-    const isReadOnly = Boolean(detail?.readOnly || customer.readOnly || customer.canEdit === false);
-    const isRestricted = Boolean(customer.contactRestricted);
+    const isReadOnly = Boolean(detail?.readOnly || detail?.canEdit === false || customer.readOnly || customer.canEdit === false);
+    const isRestricted = Boolean(customer.contactRestricted || planRestricted);
     const screenshotsAllowed = hasWeComEvidence(customer.id);
-    const blockedPlan = planRestriction(customer);
+    const blockedPlan = planRestricted || planRestriction(customer);
 
     const main = element('main', undefined, 'crm-page sidebar-page');
     if (back) main.append(pageBack('回客户详情', back));
@@ -210,7 +233,19 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     momentsLink.classList.add('readonly-back', 'quiet');
     stripOps.append(momentsLink);
     strip.append(stripOps);
+    if (isReadOnly) nameRow.append(element('span', '只读', 'meta-flag'));
     main.append(strip);
+    plans ??= customerFollowups({
+      request, id: customer.id, signal, onAccessLost: customerGone,
+      onRestriction(mode) {
+        const blocked = ['stop', 'wait', 'closed'].includes(mode);
+        if (blocked === planRestricted || signal.aborted) return;
+        planRestricted = blocked;
+        if (blocked) running?.abort();
+        draw();
+      },
+    });
+    main.append(plans.mount(detail));
 
     // 2. 待处理 AI 建议条（升级 S/A、休眠、成交建议直接在侧边栏一键采纳）
     const pendingSuggestions = [customer.aiPendingSuggestion, customer.gradeSuggestion].filter(Boolean);
@@ -276,10 +311,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       main.append(sCard);
     }
 
-    // 3. 置顶 1 秒投喂栏（Ctrl+V 贴图 / 选图 / 传录音 / 拖拽投喂 / 传完自动出建议）
-    const batches = [];
-    let uploading = false;
-    let running = null;
+    // 3. 截图和录音入口。只有服务端确认有合格的新发言才自动提问。
     const shotList = element('ul', undefined, 'screenshot-batches');
     const receiptSlot = element('div');
 
@@ -305,10 +337,11 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       }));
     }
 
+    drawBatches();
     const picker = element('input');
     Object.assign(picker, { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true });
     const audioPicker = element('input');
-    Object.assign(audioPicker, { type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true });
+    Object.assign(audioPicker, { type: 'file', accept: mobileAudioAccept, hidden: true });
 
     const pickBtn = actionButton('', () => picker.click());
     pickBtn.classList.add('sidebar-feed-btn');
@@ -332,7 +365,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         chainBox.type = 'checkbox';
         chainBox.checked = autoChainCoach;
         chainBox.addEventListener('change', () => { autoChainCoach = chainBox.checked; });
-        chainLabel.append(chainBox, element('span', '传完自动出建议'));
+        chainLabel.append(chainBox, element('span', '截图后问军师'));
         feedFoot.append(chainLabel);
       }
       feedBar.append(feedBtns, feedFoot, shotList, receiptSlot);
@@ -348,6 +381,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         { key: 'profile', label: '画像与速记' },
       ],
       onChange(next) {
+        if (uploading || running) return toast('请等待当前操作结束后切换');
         activeSidebarTab = next;
         draw();
       },
@@ -360,7 +394,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     submit.type = 'submit';
     submit.classList.add('primary');
     submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
-    if (isRestricted) {
+    if (isRestricted || isReadOnly) {
       submit.dataset.locked = 'true';
       submit.disabled = true;
     }
@@ -399,11 +433,12 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     }
 
     async function handleScreenshots(files) {
-      if (!screenshotsAllowed || isReadOnly || uploading) return;
+      if (!screenshotsAllowed || isReadOnly || uploading || running) return;
       const problem = screenshotSelectionError(files);
       if (problem) return toast(problem);
       const body = new FormData();
       for (const file of files) body.append('images', file, file.name || 'screenshot.png');
+      let mayAsk = false;
       uploading = true;
       pickBtn.disabled = true;
       pickBtn.replaceChildren(iconSvg('camera', 13), element('span', 'AI 识别中…'));
@@ -420,45 +455,54 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         if (Number.isSafeInteger(result.customerVersion) && detail) {
           detail = { ...detail, version: result.customerVersion };
         }
+        mayAsk = screenshotCoachEligible(result);
         const inserted = Number(result.insertedCount) || 0;
         const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
-        batches.push({ batchId: result.batchId, count: inserted + dedup });
+        if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
         drawBatches();
-        lastReceiptText = '已入档 ' + inserted + ' 条对话 · 计入有效沟通日报 · 画像与飞书档案同步更新中';
+        lastReceiptText = result.replayed ? '已读取之前的入档结果，未重复提交' :
+          '已入档 ' + inserted + ' 条对话' + (dedup ? ' · 跳过 ' + dedup + ' 条重复记录' : '');
+        if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
         drawReceipt();
-        toast(autoChainCoach && !isRestricted ? '截图已入档，正在自动生成回复建议…' : '截图已入档，已计入今日有效沟通');
-        if (autoChainCoach && !isRestricted && typeof askTrigger === 'function') {
-          activeSidebarTab = 'coach';
-          void askTrigger();
-        }
+        void plans.refresh();
+        toast(lastReceiptText);
       } catch (error) {
         if (signal.aborted) return;
         if (streamRevocation(error.code) === 'customer') return customerGone();
         toast(error.message);
+        return;
       } finally {
         uploading = false;
         pickBtn.disabled = false;
         pickBtn.replaceChildren(iconSvg('camera', 13), element('span', '贴图 / 选截图'));
         syncSubmitState();
       }
+      // ask 会检查上传锁，必须在 finally 解锁后再启动。
+      if (mayAsk && autoChainCoach && !isRestricted && !planRestricted && !signal.aborted && await verifyContact()) {
+        if (activeSidebarTab !== 'coach' || viewSignal.aborted) {
+          activeSidebarTab = 'coach';
+          draw(true);
+        } else void askTrigger?.();
+      }
     }
 
     async function handleAudioFile(file) {
       if (!file || isReadOnly || uploading) return;
-      if (file.size > sidebarAudioMaxBytes) return toast('录音文件不能超过 50 MB');
-      const extMatch = /\.[a-z0-9]{2,5}$/i.exec(file.name || '');
-      const ext = extMatch ? extMatch[0].toLowerCase() : '.m4a';
+      let ext;
+      try { ext = mobileAudioExtension(file); } catch (error) { return toast(error.message); }
       uploading = true;
       audioBtn.disabled = true;
       audioBtn.replaceChildren(iconSvg('mic', 13), element('span', '上传中…'));
       syncSubmitState();
       try {
         const query = new URLSearchParams({ extension: ext, occurredAt: new Date().toISOString() });
-        await request('/customers/' + encodeURIComponent(customer.id) + '/recordings?' + query, {
+        const uploaded = await request('/customers/' + encodeURIComponent(customer.id) + '/recordings?' + query, {
           method: 'POST', body: file, signal, timeoutMs: 120000,
         });
         if (signal.aborted) return;
-        lastReceiptText = '通话录音已入档 · 计入今日通话日报，AI 正在转写并更新画像';
+        if (Number.isSafeInteger(uploaded?.version)) detail = { ...detail, version: uploaded.version };
+        void plans.refresh();
+        lastReceiptText = '通话录音已上传，处理状态可在客户档案查看';
         drawReceipt();
         toast('通话录音已上传入档');
       } catch (error) {
@@ -485,7 +529,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     // 全局 Ctrl+V 贴图 + 拖拽截图/录音投喂
     if (!isReadOnly) {
       window.addEventListener('paste', event => {
-        if (!screenshotsAllowed || uploading) return;
+        if (!screenshotsAllowed || uploading || running) return;
         const items = Array.from(event.clipboardData?.items || []);
         const imgs = items.filter(item => item.kind === 'file' && /^image\/(jpeg|png|webp)$/i.test(item.type))
           .map(item => item.getAsFile()).filter(Boolean);
@@ -525,7 +569,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       form.append(askHead);
 
       if (isRestricted) {
-        form.append(element('p', '客户已设勿扰，军师已暂停主动跟进建议。', 'coverage warn'));
+        form.append(element('p', '当前不宜主动联系，军师已暂停主动跟进建议。', 'coverage warn'));
       }
       if (detail.evidenceCoverage === 'none' && !isRestricted) {
         form.append(element('p', '暂无存档聊天：直接按 Ctrl+V 贴图或点上方「贴图 / 选截图」，军师判断更准。', 'coverage'));
@@ -538,8 +582,11 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       const question = element('input');
       Object.assign(question, { type: 'text', placeholder: '补充问题（选填，优先于快捷场景）', maxLength: 600 });
       const questionCount = lengthCounter(question, coachLimits.question);
+      question.value = coachDraft.question;
+      questionCount.update();
+      question.addEventListener('input', () => { coachDraft.question = question.value; });
 
-      if (missingDims.length && !isRestricted) {
+      if (missingDims.length && !isRestricted && !isReadOnly) {
         const gapBox = element('div', undefined, 'sidebar-gaps');
         gapBox.append(element('small', '画像缺口（点一下让军师帮问）：'));
         const gapRow = element('div', undefined, 'quick-chips');
@@ -557,7 +604,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       }
 
       // Batch 3 官方 5 快捷场景
-      let activePreset = '';
       const presetRow = element('div', undefined, 'quick-chips');
       presetRow.setAttribute('role', 'group');
       presetRow.setAttribute('aria-label', '军师快捷场景');
@@ -568,8 +614,8 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
           for (const item of presetButtons) item.btn.setAttribute('aria-pressed', String(item.key === activePreset));
         });
         chip.classList.add('quick-chip');
-        chip.setAttribute('aria-pressed', 'false');
-        chip.disabled = isRestricted;
+        chip.setAttribute('aria-pressed', String(activePreset === key));
+        chip.disabled = isRestricted || isReadOnly;
         presetButtons.push({ key, btn: chip });
         presetRow.append(chip);
       }
@@ -584,6 +630,10 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       const pasted = element('textarea');
       Object.assign(pasted, { rows: 3, placeholder: '把最近的微信聊天文字粘贴进来…' });
       const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
+      pasted.value = coachDraft.pasted;
+      pastedCount.update();
+      attach.open = Boolean(pasted.value);
+      pasted.addEventListener('input', () => { coachDraft.pasted = pasted.value; });
       const pastedLabel = element('label', '聊天文本');
       pastedLabel.append(pasted, pastedCount.note);
       attachBody.append(pastedLabel);
@@ -603,7 +653,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
             method: 'POST', json: { version: detail.version, text, quickTags: [], source: 'paste' }, signal,
           });
           if (!signal.aborted && updated?.customer) detail = updated;
-          if (!signal.aborted) toast('已顺便记入跟进动态');
+          if (!signal.aborted) { toast('已顺便记入跟进动态'); void plans.refresh(); }
         } catch (error) {
           if (!signal.aborted) toast(error.message || '跟进记入失败');
         } finally {
@@ -676,6 +726,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
               if (!signal.aborted && updated?.customer) detail = updated;
               if (!signal.aborted) {
                 bar.replaceChildren(element('small', '✓ 已排期至 ' + day));
+                void plans.refresh();
                 toast('已排下次跟进：' + day);
               }
             } catch (err) {
@@ -721,13 +772,20 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
           }
           card.append(content);
           if (draft.refs.length) card.append(sidebarReferences(knowledge, draft.refs));
+          if (coachDraftNeedsPriceCheck(draft)) {
+            const warning = element('div', undefined, 'redline-warn-bar');
+            warning.append(iconSvg('shield', 13), element('span', '待核价 · 请核对产品与价格依据，此条不能快捷复制或发送'));
+            card.append(warning);
+            parts.push(card);
+            return;
+          }
           const actions = element('div', undefined, 'inline-actions');
-          if (bridge.sendText) {
+          if (bridge.sendText && !isReadOnly && !isRestricted) {
             const send = actionButton('发到聊天', async () => {
               send.disabled = true;
               try {
                 const confirmed = await confirmSendDraft(customer.name, draft.text);
-                if (!confirmed || signal.aborted) return;
+                if (!confirmed || signal.aborted || planRestricted || !content.isConnected || coachDraftNeedsPriceCheck(draft)) return;
                 await bridge.sendText(draft.text);
                 if (!signal.aborted && content.isConnected) {
                   toast('已发送到当前聊天');
@@ -750,7 +808,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
             });
             if (!signal.aborted && content.isConnected) {
               toast(status === 'copied' ? '已复制' : '已选中，请长按复制');
-              attachPostFollowPrompt(card);
             }
           }));
           card.append(actions);
@@ -766,7 +823,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
 
       async function ask(event) {
         event?.preventDefault?.();
-        if (running || uploading) return;
+        if (running || uploading || isReadOnly || isRestricted || submit.dataset.locked === 'true' || signal.aborted) return;
         const token = currentToken();
         if (!token) return;
         const { body, error } = coachRequest({
@@ -825,7 +882,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       if (!isReadOnly) {
         const noteCard = element('form', undefined, 'detail-card');
         noteCard.append(element('h2', '30 秒跟进速记'));
-        const selectedTags = new Set();
+        const selectedTags = noteDraft.tags;
         const chipRow = element('div', undefined, 'quick-chips');
         for (const tag of sidebarQuickTags) {
           const btn = actionButton(tag, () => {
@@ -834,27 +891,29 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
             btn.setAttribute('aria-pressed', String(selectedTags.has(tag)));
           });
           btn.classList.add('quick-chip');
-          btn.setAttribute('aria-pressed', 'false');
+          btn.setAttribute('aria-pressed', String(selectedTags.has(tag)));
           chipRow.append(btn);
         }
-        let pickedDate = '';
+        let pickedDate = noteDraft.day;
         const dateRow = element('div', undefined, 'quick-chips');
         if (!blockedPlan) {
           const today = shanghaiDay();
           const dateBtns = [];
           for (const [label, day] of [['明天', nextBusinessDay()], ['+3工作日', addBusinessDays(today, 3)], ['+7天', sidebarShiftDays(today, 7)]]) {
             const db = actionButton('下次 ' + label, () => {
-              pickedDate = pickedDate === day ? '' : day;
+              noteDraft.day = pickedDate = pickedDate === day ? '' : day;
               for (const item of dateBtns) item.btn.setAttribute('aria-pressed', String(item.day === pickedDate));
             });
             db.classList.add('quick-chip');
-            db.setAttribute('aria-pressed', 'false');
+            db.setAttribute('aria-pressed', String(pickedDate === day));
             dateBtns.push({ day, btn: db });
             dateRow.append(db);
           }
         }
         const noteInput = element('textarea');
         noteInput.rows = 2;
+        noteInput.value = noteDraft.text;
+        noteInput.addEventListener('input', () => { noteDraft.text = noteInput.value; });
         noteInput.maxLength = 2000;
         noteInput.placeholder = '记一条跟进要点（可仅点标签 + 排期）…';
         const saveNoteBtn = element('button', '保存跟进', 'action primary');
@@ -880,6 +939,8 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
             if (!signal.aborted && updated?.customer) detail = updated;
             if (!signal.aborted) {
               toast(pickedDate ? '已保存并排期至 ' + pickedDate : '跟进速记已保存');
+              noteDraft.text = noteDraft.day = '';
+              selectedTags.clear();
               draw();
             }
           } catch (err) {
@@ -959,6 +1020,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     }
 
     show(main);
+    if (runCoach) void askTrigger?.();
   }
 
   start();

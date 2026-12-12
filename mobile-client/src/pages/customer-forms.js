@@ -104,7 +104,7 @@ function editFields(type, parent, card, suggestion, submit) {
   };
 }
 
-export const editorTitles = Object.freeze({ stage: '改阶段', plan: '跟进计划', grade: '评级', tags: '标签', deal: '登记成交', wake: '采纳休眠建议' });
+export const editorTitles = Object.freeze({ stage: '改阶段', plan: '跟进日与下一步', grade: '评级', tags: '标签', deal: '登记成交', wake: '采纳休眠建议' });
 
 export function customerEditor({ type, card, suggestion, signal, save }) {
   const dialog = element('dialog', undefined, 'customer-editor');

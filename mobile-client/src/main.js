@@ -135,14 +135,14 @@ function startMobile() {
       }
       if (route === 'customer') {
         const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath + '?from=boss&view=workbench', true);
-        return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
+        return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, bossViewer: true });
       }
       const sp = url?.searchParams;
       const bossDrill = route === 'home' && Boolean(
         sp?.get('from') === 'boss' || sp?.get('view') === 'workbench' || sp?.get('wecomAccount') || sp?.get('ownerId') || sp?.get('bucket') || sp?.get('q')
       );
       if (bossDrill) {
-        return customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
+        return customersPage({ request, signal, show, logout, navigate, bossViewer: true, bossReturnHref: homePath + 'boss' });
       }
       if (route !== 'home' && route !== 'boss') {
         return show(emptyState('请从老板看板进入查看', '可回到老板汇总或只读穿透进入客户列表。'), actionLink('回到汇总', homePath + 'boss', true));

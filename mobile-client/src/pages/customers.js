@@ -1,6 +1,7 @@
 import { bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, gradeMarks, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, readOnlyBanner } from '../ui.js';
+import { followupQueue } from './followup-queue.js';
 import { homePath } from '../router.js';
 
 export function customerCard(card) {
@@ -46,6 +47,7 @@ export function customerCard(card) {
   const pushMicro = (text, cls = '') => {
     if (badges.childElementCount < 3) badges.append(element('span', text, cls));
   };
+  if (card.readOnly || card.canEdit === false) pushMicro((card.ownerName || '同事') + ' · 只读', 'tag-mini');
   if (card.contactRestricted) pushMicro('限制联系', 'attention');
   if (card.grade?.reviewDue) pushMicro('待复核', 'attention');
   else if (card.gradeSuggestion || card.aiPendingSuggestion) pushMicro('AI 建议', 'attention');
@@ -73,7 +75,7 @@ export function customerCard(card) {
   return link;
 }
 
-export function customersPage({ request, signal, show, logout, navigate, bossReturnHref = homePath + 'boss' }) {
+export function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss' }) {
   const main = emptyState('客户列表');
   main.className = 'crm-page';
   const readonlySlot = element('div');
@@ -86,7 +88,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const tabs = element('nav', undefined, 'bucket-tabs');
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
-  const fromBoss = new URLSearchParams(location.search).get('from') === 'boss';
+  const fromBoss = bossViewer;
 
   const search = element('input');
   search.type = 'search';
@@ -122,6 +124,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const tools = element('div', undefined, 'list-tools');
   tools.append(panel);
 
+  if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot }));
   main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
@@ -201,7 +204,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
 
   function drawFooterStrip(page) {
     const counts = page?.counts || {};
-    const total = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    const total = Object.entries(counts).reduce((sum, [key, n]) => key === 'GRADE_UPDATE' ? sum : sum + (Number(n) || 0), 0);
     footerStrip.hidden = !page?.items?.length && !total;
     if (footerStrip.hidden) return;
     footerStrip.replaceChildren(
@@ -222,19 +225,17 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     const reviewCount = Number(counts.GRADE_UPDATE) || 0;
     const staleUploads = (page?.items || []).filter(item => lastUploadHint(item)?.stale).length;
     const dueNow = p0 + p1o + p1d;
-    const activePool = dueNow + p2;
-    const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
     const card = element('section', undefined, 'mobile-pulse-card');
     card.setAttribute('aria-label', '今日跟进脉搏');
     const top = element('div', undefined, 'mobile-pulse-top');
     const left = element('div', undefined, 'mobile-pulse-left');
     const copy = element('div', undefined, 'mobile-pulse-copy');
     copy.append(
-      element('strong', '今日急跟清零 ' + clearPct + '%'),
-      element('small', dueNow > 0 ? '等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日到期 ' + p1d : '今日急跟已全部清零')
+      element('strong', '待跟进客户'),
+      element('small', dueNow > 0 ? '等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日到期 ' + p1d : '当前分组暂无紧急客户')
     );
     left.append(copy);
-    const pill = element('span', dueNow > 0 ? '剩余 ' + dueNow + ' 位' : '已清零', 'status-badge ' + (dueNow === 0 ? 'ok' : p1o > 0 ? 'danger' : 'warn'));
+    const pill = element('span', dueNow > 0 ? '剩余 ' + dueNow + ' 位' : '暂无待办', 'status-badge ' + (dueNow === 0 ? 'ok' : p1o > 0 ? 'danger' : 'warn'));
     top.append(left, pill);
     card.append(top);
     const segs = [
@@ -281,7 +282,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
 
   function drawPage() {
     const { page } = list;
-    const isReadOnly = Boolean(fromBoss || page?.readOnly || page?.items?.some(item => item.readOnly === true));
+    const isReadOnly = fromBoss;
     readonlySlot.replaceChildren();
     if (isReadOnly) {
       const scopeName = filters.ownerId ? '指定销售视图' : filters.wecomAccount ? '企微号只读穿透' : '只读查看';

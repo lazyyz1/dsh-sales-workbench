@@ -5,6 +5,8 @@ import { quickDateChips, segmentedTabs, tagPillBar } from '../components.js';
 import { actionButton, actionLink, detailRow, element, emptyState, iconSvg, loading, pageBack, readOnlyBanner, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
+import { customerFollowups } from './followup-panel.js';
+import { mobileAudioAccept, mobileAudioExtension } from '../recording-logic.js';
 import { screenshotImport } from './screenshot-import.js';
 
 const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'grade-confirmed': '确认等级不变', 'grade-downgrade': '评级自动降级', 'queue-status': '跟进状态变更',
@@ -14,9 +16,7 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
   'identity-claim': '客户身份认领', memo: '客户备注', touch: '触达记录',
 };
 
-const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
-const maxRecordingBytes = 50 * 1024 * 1024;
-const recordingExtensions = new Set(['m4a', 'mp3', 'wav', 'amr', 'aac', 'ogg', 'webm', 'flac']);
+const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '嫌贵', '需商量'];
 const portraitFieldSpecs = Object.freeze([
   ['city', '所在城市'],
   ['subject', '经营科目'],
@@ -44,7 +44,7 @@ export function customerTimeline(events) {
   return section;
 }
 
-export function customerPage({ id, request, signal: pageSignal, show, back, person }) {
+export function customerPage({ id, request, signal: pageSignal, show, back, person, bossViewer = false }) {
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
@@ -366,6 +366,14 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   }
 
   const model = createCustomerDetail(request, id, signal);
+  const plans = customerFollowups({
+    request, id, signal, focusId: new URLSearchParams(location.search).get('plan'),
+    onAccessLost() {
+      if (signal.aborted) return;
+      scope.abort();
+      show(emptyState('客户权限已变化', '请回列表重新打开客户。'), listButton());
+    },
+  });
   let busy = false;
   let uploadingAudio = false;
   let registered;
@@ -558,7 +566,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     if (isReadOnly) return null;
     const input = element('input');
     input.type = 'file';
-    input.accept = 'audio/*,.m4a,.mp3,.wav,.amr,.aac,.ogg';
+    input.accept = mobileAudioAccept;
     input.hidden = true;
     const pick = actionButton('', () => input.click());
     pick.classList.add('primary');
@@ -567,15 +575,13 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       pick.replaceChildren(iconSvg('mic', 14), element('span', busyState ? '正在上传录音…' : '上传通话录音（≤50 MB）'));
     };
     syncPickLabel(uploadingAudio);
-    box.append(input, pick, element('small', '支持 m4a / mp3 / wav / amr；上传后自动转写并同步到证据流。'));
+    box.append(input, pick, element('small', '支持 M4A、MP3、WAV、AAC、AMR、OGG。'));
     input.addEventListener('change', async () => {
       const file = input.files?.[0];
       input.value = '';
       if (!file) return;
-      if (file.size <= 0) return toast('录音文件为空，请重新选择');
-      if (file.size > maxRecordingBytes) return toast('录音文件不能超过 50 MB');
-      const rawExt = (file.name || '').split('.').pop()?.toLowerCase() || '';
-      const extension = recordingExtensions.has(rawExt) ? rawExt : 'm4a';
+      let extension;
+      try { extension = mobileAudioExtension(file); } catch (error) { return toast(error.message); }
       uploadingAudio = true;
       pick.disabled = true;
       syncPickLabel(true);
@@ -585,7 +591,8 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
         });
         if (signal.aborted) return;
         model.syncVersion?.(uploaded?.version);
-        toast('录音已上传，正在转写中…');
+        toast('录音已上传，可在录音列表查看处理状态');
+        void plans.refresh();
         evidence.reset();
         void loadEvidence();
         await model.load().catch(() => undefined);
@@ -655,8 +662,8 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       detailRow('分组原因', bucketReasons[bucket.reason] || bucket.reason),
       card.stage === 'sleeping'
         ? detailRow('唤醒日', detailFieldText('wakeAt', card.wakeAt))
-        : detailRow('下次跟进日', detailFieldText('nextFollowAt', card.nextFollowAt)),
-      detailRow('下一步', detailFieldText('nextStep', card.nextStep), mod('plan'))
+        : detailRow('原跟进日期', card.nextFollowAt ? detailFieldText('nextFollowAt', card.nextFollowAt) : '—'),
+      detailRow('原跟进事项', card.nextStep ? detailFieldText('nextStep', card.nextStep) : '—', mod('plan'))
     );
     if (!isReadOnly && !card.terminalType && /^[SABC]$/.test(card.grade.grade)) {
       const confirm = actionButton('确认等级不变', () => submit(() => model.write('crm/confirm-grade', {}), null, '已确认等级'));
@@ -723,14 +730,14 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
 
   function draw() {
     const { customer, evidenceCoverage } = model.detail;
-    const isReadOnly = Boolean(model.detail?.readOnly || customer.readOnly || customer.canEdit === false);
+    const isReadOnly = Boolean(bossViewer || model.detail?.readOnly || model.detail?.canEdit === false || customer.readOnly || customer.canEdit === false);
     if (!isReadOnly && !tagSuggestionsLoaded) void loadTagSuggestions();
     if (!portraitLoaded) void loadPortrait();
 
     const state = emptyState(customer.name || '未命名客户');
     state.className = 'crm-page customer-detail';
     state.prepend(listButton());
-    if (isReadOnly) {
+    if (isReadOnly && bossViewer) {
       state.prepend(readOnlyBanner({ label: customer.ownerName || customer.wecomAccountName || '', onBack: back }));
     }
 
@@ -750,6 +757,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       ...gradeMarks(customer.grade).map(label => element('span', label, 'meta-flag'))
     );
 
+    if (isReadOnly && !bossViewer) title.append(element('span', '同事客户 · 只读', 'meta-flag'));
     const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
     if (customer.wecomAccountName) meta.push(customer.wecomAccountName);
     if (customer.ownerName) meta.push('负责人 ' + customer.ownerName);
@@ -769,7 +777,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     });
 
     headerCard.append(title, element('p', meta.join(' · '), 'detail-meta'), tagEditor);
-    state.append(headerCard);
+    state.append(headerCard, plans.mount(bossViewer ? { ...model.detail, readOnly: true } : model.detail));
 
     if (evidenceCoverage === 'none') {
       state.append(element('p', '还没有聊天记录，判断仅供参考。沟通多的客户可以在「聊天证据」里上传截图。', 'coverage'));
@@ -813,6 +821,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
           signal,
           onSaved(result) {
             model.syncVersion?.(result?.customerVersion);
+            void plans.refresh();
             evidence.reset();
             void loadEvidence();
             void model.load().then(() => { if (!signal.aborted) draw(); }).catch(() => undefined);
@@ -869,7 +878,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       menu.append(group);
       if (restriction) menu.append(element('p', restriction));
       actions.push(menu);
-    } else if (customer.terminalType === 'won') {
+    } else if (!bossViewer && customer.terminalType === 'won') {
       actions.push(actionLink('查看成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
     }
 

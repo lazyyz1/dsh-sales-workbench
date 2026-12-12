@@ -1408,6 +1408,91 @@ dialog p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
 .lightbox-body { display: grid; place-items: center; min-height: 160px; }
 .lightbox-img { max-width: 100%; max-height: 68dvh; border-radius: 8px; object-fit: contain; }
 
+/* 个人计划和企微侧栏共用同一套窄屏布局 */
+.fu-panel {
+  min-width: 0;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.fu-panel :is(input, select, label, form, .fu-label) { min-width: 0; max-width: 100%; }
+.fu-panel :is(input, select) {
+  font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm); width: 100%; height: 36px; padding: 0 8px; box-sizing: border-box;
+}
+.fu-panel :is(input, select):focus-visible { outline: 2px solid var(--blue-stroke); border-color: var(--blue); }
+.fu-panel .action { height: 34px; padding: 0 9px; font-size: 12px; }
+.fu-summary, .fu-head, .fu-filters, .fu-row, .fu-time, .fu-actions, .fu-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.fu-summary, .fu-head {
+  width: 100%;
+  min-height: 44px;
+  background: transparent;
+  border: none;
+  padding: 5px 0;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.fu-summary span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.fu-summary[aria-expanded="true"] svg { transform: rotate(90deg); }
+.fu-attention:not(:empty) { display: flex; gap: 7px; padding-bottom: 8px; }
+.fu-due {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 36px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  font-size: 12px;
+}
+.fu-due strong { flex: none; }
+.fu-due span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fu-attention .action { height: 30px; border: none; color: var(--blue); background: var(--blue-soft); }
+.fu-head .action { height: 30px; color: var(--blue); border-color: var(--blue-stroke); }
+.fu-emphasis { color: var(--blue); }
+.fu-late { color: var(--red); }
+.fu-tabs {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--line);
+  gap: 12px;
+}
+.fu-tabs .action { padding: 0; border: none; background: transparent; border-radius: 0; color: var(--muted); }
+.fu-tabs .action[aria-pressed="true"] { color: var(--blue); box-shadow: inset 0 -2px var(--blue); }
+.fu-filters { padding: 10px 0; }
+.fu-filters select { width: 92px; flex-shrink: 0; }
+.fu-row { justify-content: space-between; border-top: 1px solid var(--line-soft); padding: 10px 0; }
+.fu-row > div { display: grid; gap: 3px; }
+.fu-label { color: var(--heading); }
+.fu-label span { color: var(--muted); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.fu-when { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; max-width: 46%; }
+.fu-when small, .fu-note, .fu-status { color: var(--muted); font-size: 12px; }
+.fu-status:not(:empty), .fu-panel .fu-note { display: flex; padding-bottom: 9px; }
+.fu-task { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.fu-task .fu-note { padding-bottom: 0; }
+.fu-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fu-task summary { font-size: 12px; cursor: pointer; color: var(--muted); }
+.fu-task p { margin: 6px 0; }
+.fu-actions { flex-wrap: wrap; gap: 5px; }
+.fu-extra summary { padding: 7px 4px; }
+.fu-extra[open] { flex-basis: 100%; }
+.fu-extra .action { margin-right: 6px; }
+.fu-editor { padding: 12px 0; display: grid; gap: 10px; }
+.fu-editor label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.fu-editor :is(input, select) { color: var(--ink); }
+.fu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fu-panel > div > .action:last-child { margin-bottom: 9px; }
+
 @media (max-width: 430px) {
   .portrait-grid { grid-template-columns: 1fr; }
   .portrait-cell:nth-child(even) { border-left: 0; }
