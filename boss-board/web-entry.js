@@ -19,7 +19,7 @@ const root = typeof document !== 'undefined' ? document.querySelector('#bb-app')
   });
 })();
 const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
-const state = { range: 'today', tab: '', matrix: 'accounts', board: null, health: [], loading: true, error: '', access: null, handled: {} };
+const state = { range: 'today', tab: '', matrix: 'accounts', board: null, health: [], loading: true, error: '', access: null, handled: {}, saving:false, note:'', receivedAt:'', healthError:false, loadedRange:'' };
 
 const statusLabel = { ok: '运行正常', delayed: '数据延迟', unconfigured: '待接入', disabled: '已停用' };
 const qualityLabel = {
@@ -44,27 +44,31 @@ const stageColors = {
 
 let loadVersion = 0;
 async function load() {
+  if (state.saving) return;
+  state.note=''; state.error='';
+  if (state.loadedRange !== state.range) {state.board=null; state.health=[];}
   const version = ++loadVersion;
   state.loading = true;
   render();
   try {
     const [bRes, hRes] = await Promise.all([
-      fetch('/api/boss-board/v1/board?range=' + state.range, { headers: { accept: 'application/json' } }),
-      fetch('/api/boss-board/v1/departments', { headers: { accept: 'application/json' } }).catch(() => null),
+      fetch('/api/boss-board/v1/board?range=' + state.range, { cache:'no-store',signal:AbortSignal.timeout(20000),headers:{accept:'application/json'} }),
+      fetch('/api/boss-board/v1/departments', { cache:'no-store',signal:AbortSignal.timeout(20000),headers:{accept:'application/json'} }).catch(() => null),
     ]);
     if (version !== loadVersion) return;
     const denied = [bRes.status, hRes?.status];
     if (denied.includes(401) || denied.includes(403)) {
-      const payload = await bRes.json().catch(() => null);
+      const payload = await (!bRes.ok ? bRes : hRes).json().catch(() => null);
+      if (version !== loadVersion) return;
       const status = denied.includes(401) ? 401 : 403;
-      Object.assign(state, { board: null, health: [], tab: '', error: '',
+      Object.assign(state, { board: null, health: [], handled:{}, tab: '', error: '',
         access: {
           status,
           code: payload?.code || (status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
-          error: payload?.error || (status === 401 ? '请先使用公司飞书账号登录' : '仅管理层可查看老板看板'),
-          hint: payload?.hint || (status === 401
+          error: status === 401 ? payload?.error || '请先使用公司飞书账号登录' : '仅已授权的管理员可查看老板看板',
+          hint: (status === 401
             ? '登录后系统将按你的工作台角色自动匹配可查看的看板内容。'
-            : '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。'),
+            : '当前账号没有老板看板权限。'),
           fallbackHref: payload?.fallbackHref || null,
           fallbackLabel: payload?.fallbackLabel || '前往销售工作台',
           loginHref: payload?.loginHref || '/office-login?next=%2Fboss-board',
@@ -72,10 +76,11 @@ async function load() {
       return;
     }
     const bData = await bRes.json().catch(() => null);
-    if (!bRes.ok || !bData) throw new Error(bData?.error || '老板看板暂时无法读取');
+    if (!bRes.ok || !bData?.period || !Array.isArray(bData.departments)) throw new Error(bData?.error || '老板看板暂时无法读取');
     const health = hRes?.ok ? (await hRes.json().catch(() => null))?.departments : null;
     if (version !== loadVersion) return;
-    Object.assign(state, { board: bData, health: health || [], access: null });
+    Object.assign(state, {board:bData,health:Array.isArray(health) ? health : [],healthError:!Array.isArray(health),
+      access:null,handled:{},loadedRange:state.range,receivedAt:new Date().toLocaleTimeString('zh-CN',{hour12:false})});
     const visible = (bData.departments || []).filter(d => d.status !== 'forbidden');
     if (!state.tab || (state.tab !== 'overview' && !visible.some(d => d.department === state.tab))) {
       const active = visible.filter(d => d.status !== 'unconfigured');
@@ -83,7 +88,7 @@ async function load() {
     }
     state.error = '';
   } catch (err) {
-    if (version === loadVersion) state.error = err.message;
+    if (version === loadVersion) { state.error = /[一-鿿]/.test(err.message) ? err.message : '看板连接超时或网络中断，请重试。'; state.access=null; }
   } finally {
     if (version === loadVersion) {
       state.loading = false;
@@ -145,7 +150,7 @@ function renderAlertsSection(alerts, memberMap, title) {
         const text = renderAlertText(a, memberMap);
         return `<div class="bb-row-item">
           <span style="display:flex;align-items:center;gap:8px;min-width:0">
-            ${a.id ? `<button type="button" data-handle-alert="${esc(a.id)}" data-handle-label="${esc(text)}" title="标记为已处理" style="width:18px;height:18px;border-radius:999px;border:1.5px solid var(--line-strong);background:transparent;color:var(--muted);cursor:pointer;flex:none;padding:0;font-size:10px">✓</button>` : ''}
+            ${a.id ? `<button type="button" data-handle-alert="${esc(a.id)}" aria-label="标记为已处理" ${state.saving || state.loading ? 'disabled' : ''} data-handle-label="${esc(text)}" title="标记为已处理" class="bb-handle">✓</button>` : ''}
             <span>${esc(text)}</span>
           </span>
           ${href ? `<a href="${esc(href)}" style="color:var(--blue);text-decoration:none;white-space:nowrap;font-weight:500">查看 ↗</a>` : ''}
@@ -225,7 +230,7 @@ function renderAccessGate(access) {
       : '';
   const tips = isLogin ? '' : `<ul class="bb-gate-tips">
     <li>销售同事可在销售工作台直接跟进与查看自己名下的客户</li>
-    <li>如需开通管理层视角，请联系公司管理员在「成员管理」调整角色后点击下方重新检测</li>
+    <li>如需查看，请联系公司管理员核对授权后重新检测。</li>
   </ul>`;
   root.innerHTML = `<section class="bb-gate" role="alert">
     <div class="bb-gate-icon" data-tone="${isLogin ? 'blue' : 'orange'}">${isLogin ? '🛡' : '🔒'}</div>
@@ -246,6 +251,12 @@ function updateTopbarSalesLink(show) {
 }
 
 function render() {
+  root.setAttribute('aria-busy',String(state.loading || state.saving));
+  if (!state.board && state.loading && !state.access) {
+    updateTopbarSalesLink(false);
+    root.innerHTML='<section class="bb-web-loading" role="status"><div class="bb-read-icon"></div>正在核对权限并载入部门数据…</section>';
+    return;
+  }
   if (state.access) {
     updateTopbarSalesLink(Boolean(state.access.fallbackHref));
     renderAccessGate(state.access);
@@ -264,7 +275,7 @@ function render() {
   const active = isOverview ? null : (depts.find(d => d.department === state.tab) || depts[0] || null);
   const canOpenSales = depts.some(d => d.department === 'sales');
   updateTopbarSalesLink(canOpenSales);
-  const memberMap = new Map((isOverview ? board.members : active?.members || []).map(m => [m.personId, m]));
+  const memberMap = new Map((isOverview ? board.members || [] : active?.members || []).map(m => [m.personId, m]));
 
   let bodyHtml = '';
   if (isOverview) {
@@ -295,35 +306,36 @@ function render() {
   } else {
     const mMap = new Map((active.metrics || []).map(m => [m.metricId, m]));
     const flow = active.v2Funnel?.flow || [
-      { key: 'added', label: '新加好友', count: active.v2Summary?.newCustomers ?? mMap.get('sales.funnel.wechatAdded')?.value ?? 0 },
-      { key: 'effectiveComm', label: '有效沟通', count: mMap.get('sales.funnel.communicationConfirmed')?.value ?? 0 },
-      { key: 'won', label: '成交', count: mMap.get('sales.funnel.sales')?.value ?? 0 },
+      { key: 'added', label: '新加好友', count: active.v2Summary?.newCustomers ?? mMap.get('sales.funnel.wechatAdded')?.value },
+      { key: 'effectiveComm', label: '有效沟通', count: mMap.get('sales.funnel.communicationConfirmed')?.value },
+      { key: 'won', label: '成交', count: mMap.get('sales.funnel.sales')?.value },
     ];
     const flowMax = Math.max(1, ...flow.map(s => s.count || 0));
     const stages = active.v2Funnel?.stages || [];
     const stageTotal = stages.reduce((sum, s) => sum + (s.count || 0), 0);
     const v2 = active.v2Summary || {};
+    const urgentTotal=Number.isFinite(v2.p0Urgent) && Number.isFinite(v2.p1Overdue) ? v2.p0Urgent+v2.p1Overdue : '—';
     bodyHtml = `
       <section class="bb-kpi-strip">
-        <div class="bb-kpi-cell"><span class="lbl">确认成交</span><strong class="val num">${esc(flow.find(f => f.key === 'won')?.count ?? 0)} 单</strong><span class="sub num">付款 ${esc(mMap.get('sales.funnel.payments')?.value ?? 0)} 笔</span></div>
-        <div class="bb-kpi-cell"><span class="lbl">新增好友</span><strong class="val num">${esc(flow.find(f => f.key === 'added')?.count ?? 0)} 位</strong><span class="sub num">有效沟通 ${esc(flow.find(f => f.key === 'effectiveComm')?.count ?? 0)}</span></div>
-        <div class="bb-kpi-cell"><span class="lbl">S/A 重点储备</span><strong class="val num">${esc(v2.saPipeline ?? active.focus?.length ?? 0)} 位</strong><span class="sub num">本周传图 ${esc(v2.uploadWeekDone ?? 0)} / 建议 ${esc(v2.uploadSuggested ?? 0)}</span></div>
-        <div class="bb-kpi-cell"><span class="lbl">急跟与风控</span><strong class="val num">${esc((v2.p0Urgent ?? 0) + (v2.p1Overdue ?? 0))} 项</strong><span class="sub num">P0 ${esc(v2.p0Urgent ?? 0)} · P1 ${esc(v2.p1Overdue ?? 0)}</span></div>
+        <div class="bb-kpi-cell"><span class="lbl">确认成交</span><strong class="val num">${esc(flow.find(f => f.key === 'won')?.count ?? '—')} 单</strong><span class="sub num">付款 ${esc(mMap.get('sales.funnel.payments')?.value ?? '—')} 笔</span></div>
+        <div class="bb-kpi-cell"><span class="lbl">新增好友</span><strong class="val num">${esc(flow.find(f => f.key === 'added')?.count ?? '—')} 位</strong><span class="sub num">有效沟通 ${esc(flow.find(f => f.key === 'effectiveComm')?.count ?? '—')}</span></div>
+        <div class="bb-kpi-cell"><span class="lbl">S/A 重点储备</span><strong class="val num">${esc(v2.saPipeline ?? active.focus?.length ?? '—')} 位</strong><span class="sub num">本周传图 ${esc(v2.uploadWeekDone ?? '—')} / 建议 ${esc(v2.uploadSuggested ?? '—')}</span></div>
+        <div class="bb-kpi-cell"><span class="lbl">急跟与风控</span><strong class="val num">${esc(urgentTotal)} 项</strong><span class="sub num">P0 ${esc(v2.p0Urgent ?? '—')} · P1 ${esc(v2.p1Overdue ?? '—')}</span></div>
       </section>
       <div class="bb-split">
         <section class="bb-pane">
-          <div class="bb-card-head"><h2>期间转化效率</h2><span class="bb-pill">V2 期间流量</span></div>
+          <div class="bb-card-head"><h2>本期业务量</h2><span class="bb-pill">按当前时段统计</span></div>
           ${flow.map((s, idx) => `<div style="display:grid;grid-template-columns:72px 1fr 48px;align-items:center;gap:10px;font-size:12px">
             <span style="color:var(--muted)">${esc(s.label)}</span>
             <div style="height:14px;border-radius:4px;background:var(--surface);border:1px solid var(--line-soft);overflow:hidden"><div style="height:100%;width:${s.count > 0 ? Math.max(6, Math.round(s.count / flowMax * 100)) : 0}%;background:${idx === flow.length - 1 ? '#18a058' : '#266df0'}"></div></div>
-            <strong class="num" style="text-align:right">${esc(s.count ?? 0)}</strong>
+            <strong class="num" style="text-align:right">${esc(s.count ?? '—')}</strong>
           </div>`).join('')}
         </section>
         <section class="bb-pane">
-          <div class="bb-card-head"><h2>当前在池阶段分布</h2><span class="bb-pill num">活跃 ${stageTotal} 位</span></div>
-          ${stageTotal > 0 ? `<div class="bb-prop-bar">${stages.filter(s => s.count > 0).map(s => `<div class="bb-prop-seg" style="flex:${s.count};background:${stageColors[s.key] || '#266df0'}" title="${esc(s.label)} ${s.count}位 (${Math.round(s.count / stageTotal * 100)}%)"></div>`).join('')}</div>` : '<div style="font-size:12px;color:var(--subtle)">暂无在池阶段快照</div>'}
-          <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted)">${stages.map(s => `<span><strong class="num" style="color:var(--text)">${esc(s.count ?? 0)}</strong> ${esc(s.label)}</span>`).join('')}</div>
-          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--subtle);padding-top:8px;border-top:1px solid var(--line-soft)"><span>休眠 ${esc(active.v2Funnel?.closed?.sleeping ?? 0)} 位</span><span>流失 ${esc(active.v2Funnel?.closed?.lost ?? 0)} 位</span></div>
+          <div class="bb-card-head"><h2>当前在池阶段分布</h2><span class="bb-pill num">活跃 ${Array.isArray(active.v2Funnel?.stages) ? stageTotal : "—"} 位</span></div>
+          ${stageTotal > 0 ? `<div class="bb-prop-bar">${stages.filter(s => s.count > 0).map(s => `<div class="bb-prop-seg" style="flex:${s.count};background:${stageColors[s.key] || '#266df0'}" title="${esc(s.label)} ${esc(s.count)}位 (${Math.round(s.count / stageTotal * 100)}%)"></div>`).join('')}</div>` : '<div style="font-size:12px;color:var(--subtle)">暂无在池阶段快照</div>'}
+          <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted)">${stages.map(s => `<span class="bb-viz-key" style="--stage:${stageColors[s.key] || '#266df0'}"><strong class="num" style="color:var(--text)">${esc(s.count ?? '—')}</strong> ${esc(s.label)}</span>`).join('')}</div>
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--subtle);padding-top:8px;border-top:1px solid var(--line-soft)"><span>休眠 ${esc(active.v2Funnel?.closed?.sleeping ?? '—')} 位</span><span>流失 ${esc(active.v2Funnel?.closed?.lost ?? '—')} 位</span></div>
         </section>
       </div>
       <div class="bb-split">
@@ -347,15 +359,18 @@ function render() {
         <button type="button" class="bb-gate-btn" style="height:26px;padding:0 10px;${state.tab === 'overview' ? 'background:var(--cta-bg);color:var(--cta-fg);border-color:transparent' : ''}" data-tab="overview">全公司总览</button>
         <span class="num" style="font-size:11.5px;color:var(--subtle);margin-left:6px">${esc(board.period.from)} ~ ${esc(board.period.to)}</span>
       </div>
-      <div style="display:flex;align-items:center;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="bb-updated" role="status">${state.loading ? '正在更新…' : '读取于 ' + esc(state.receivedAt)}</span>
         <div class="bb-seg">
           ${[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([k, l]) =>
-            `<button type="button" data-range="${k}" data-active="${state.range === k ? '1' : '0'}">${l}</button>`).join('')}
+            `<button type="button" ${state.saving || state.loading ? 'disabled' : ''} data-range="${k}" data-active="${state.range === k ? '1' : '0'}">${l}</button>`).join('')}
         </div>
-        <button type="button" class="bb-gate-btn" style="height:28px" data-refresh="1">${state.loading ? '刷新中…' : '刷新'}</button>
+        <button type="button" class="bb-gate-btn" style="height:28px" data-refresh="1" ${state.saving || state.loading ? 'disabled' : ''}>${state.loading ? '刷新中…' : '刷新'}</button>
       </div>
     </div>
-    ${state.error ? `<div role="alert" class="bb-pane" style="color:var(--orange)">${esc(state.error)}</div>` : ''}
+    ${state.error ? `<div role="alert" class="bb-pane">${esc(state.error)} 数据仍为上次读取的结果。</div>` : ''}
+    ${state.healthError ? '<div role="status" class="bb-notice">部门连接状态未更新，可点击刷新。</div>' : ''}
+    ${state.saving || state.note ? '<div role="status" class="bb-notice">' + (state.saving ? '正在提交处理结果…' : esc(state.note)) + '</div>' : ''}
     ${bodyHtml}
   </div>`;
 
@@ -363,16 +378,33 @@ function render() {
   root.querySelectorAll('[data-refresh]').forEach(btn => btn.addEventListener('click', () => { void load(); }));
   root.querySelectorAll('[data-tab]').forEach(btn => btn.addEventListener('click', () => { state.tab = btn.dataset.tab; render(); }));
   root.querySelectorAll('[data-matrix]').forEach(btn => btn.addEventListener('click', () => { state.matrix = btn.dataset.matrix; render(); }));
-  root.querySelectorAll('[data-handle-alert]').forEach(btn => btn.addEventListener('click', () => {
+  root.querySelectorAll('[data-handle-alert]').forEach(btn => btn.addEventListener('click', async () => {
     const id = btn.dataset.handleAlert;
-    if (!id) return;
-    state.handled = { ...(state.handled || {}), [id]: true };
+    if (!id || state.saving || state.loading) return;
+    state.saving = true;
+    state.note = '';
     render();
-    void fetch('/sales/team-api/boss-radar', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ action: 'mark', id, label: btn.dataset.handleLabel || '' }),
-    }).catch(() => {});
+    try {
+      const res = await fetch('/sales/team-api/boss-radar', {
+        method:'POST',signal:AbortSignal.timeout(18000),
+        headers:{'content-type':'application/json',accept:'application/json'},
+        body:JSON.stringify({action:'mark',id,label:btn.dataset.handleLabel || ''}),
+      });
+      const receipt = await res.json().catch(()=>null);
+      if (res.status === 401 || res.status === 403) {
+        state.board=null;
+        state.handled={};
+        state.health=[];
+        state.error='看板权限需要重新核对，请重试。';
+        return;
+      }
+      if (!res.ok || receipt?.ok !== true || !Object.hasOwn(receipt.handled || {},id) || !receipt.handled[id]?.at)
+        throw new Error();
+      state.handled = {...state.handled,[id]:true};
+      state.note='已处理 1 条提醒';
+    } catch {
+      state.note='处理结果未确认，提醒已保留。请刷新核对后重试。';
+    } finally { state.saving=false;render(); }
   }));
 }
 

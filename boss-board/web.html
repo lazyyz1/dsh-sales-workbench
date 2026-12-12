@@ -27,6 +27,13 @@
       --red: #e5484d;
       --red-soft: rgba(229, 72, 77, 0.08);
     }
+    .bb-read-icon { box-sizing:border-box; border:2px solid var(--blue); border-right-color:transparent; border-radius:50%; font-size:14px; width:20px; height:20px; animation:bb-turn .9s linear infinite; }
+    .bb-notice { background:var(--surface); border-bottom:1px solid var(--line); padding:12px 22px; font-size:13px; }
+    .bb-updated { font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted); }
+    .bb-gate-btn:disabled,[data-handle-alert]:disabled { opacity:.6; cursor:default!important; }
+    .bb-row-item button:focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
+    @keyframes bb-turn { to { transform:rotate(360deg); } }
+    @media(prefers-reduced-motion:reduce) { .bb-read-icon { animation:none; } }
     html[data-theme="dark"] {
       --bg: #0b0c0e;
       --surface: #111317;
@@ -133,6 +140,25 @@
     .bb-table th { text-align: left; font-size: 11px; font-weight: 500; color: var(--subtle); background: var(--surface); padding: 7px 10px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); white-space: nowrap; }
     .bb-table td { padding: 10px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
     .bb-table tbody tr:last-child td { border-bottom: 0; }
+    .bb-split > .bb-card { min-width:0; padding:17px 20px 10px; border-right:1px solid var(--line); }
+    .bb-split > .bb-card > .bb-card-head { margin-bottom:13px; }
+    .bb-split .bb-pane { overflow-wrap:anywhere; }
+    .bb-handle { width:24px; height:24px; border-radius:50%; border:1px solid var(--line-strong); background:transparent; color:var(--muted); cursor:pointer; flex:none; padding:0; font-size:12px; }
+    .bb-handle:hover { border-color:var(--blue); color:var(--blue); background:var(--blue-soft); }
+    .bb-viz-key { display:inline-flex; align-items:center; gap:6px; }
+    .bb-viz-key:before { content:''; border-radius:3px; height:8px; width:8px; background:var(--stage); }
+    .bb-split .bb-card-head h2 { font-size:14px; }
+    .bb-split .bb-table td { padding-block:13px; }
+    @media(max-width:700px) {
+      .bb-web-brand .bb-brand-desktop { display:none; }
+      .bb-web-brand,.bb-web-bar-actions > * { white-space:nowrap; }
+      .bb-split > .bb-card { padding:16px 14px 10px; border:0; border-bottom:1px solid var(--line); }
+      .bb-split .bb-pane { padding:15px 14px; }
+      body .bb-web-bar { gap:6px; padding-inline:13px; }
+      body .bb-web-bar-actions { gap:6px; }
+      .bb-web-bar .bb-web-bar-actions > * { padding-inline:7px; font-size:12px; }
+      .bb-split .bb-table td,.bb-split .bb-table th { padding-inline:7px; }
+    }
     .bb-row-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; color: var(--text); text-decoration: none; }
     .bb-row-item:last-child { border-bottom: 0; }
     .bb-web-loading, .bb-gate {
@@ -167,7 +193,7 @@
   <header class="bb-web-bar">
     <div class="bb-web-brand">
       <span class="bb-web-dot"></span>
-      <span>DeepSeek Harness · 老板看板</span>
+      <span><span class="bb-brand-desktop">DeepSeek Harness · </span>老板看板</span>
     </div>
     <div class="bb-web-bar-actions">
       <button type="button" id="bb-theme-btn">深色模式</button>

@@ -248,6 +248,14 @@
       const [showDiverge, setShowDiverge] = useState(true);
       const [handledOverrides, setHandledOverrides] = useState({});
       const [radarBusy, setRadarBusy] = useState(false);
+      const [radarNote,setRadarNote] = useState(null);
+      const radarWrite = useRef(null);
+      useEffect(() => {
+        setHandledOverrides({});
+        setRadarNote(null);
+        setRadarBusy(false);
+        return () => { radarWrite.current?.abort(); radarWrite.current=null; };
+      },[dept]);
       const [drawerCustomer, setDrawerCustomer] = useState(null);
       const [selectedPersonId, setSelectedPersonId] = useState('');
 
@@ -307,39 +315,45 @@
         const key = alertKeyOf(row, idx);
         return Object.hasOwn(handledOverrides, key) ? handledOverrides[key] : Boolean(row.handled);
       };
-      async function postRadarHandled(payload) {
+      async function postRadarHandled(payload,patch) {
+        if (radarBusy || radarWrite.current) return;
+        const request = radarWrite.current = new AbortController();
         setRadarBusy(true);
+        setRadarNote(null);
         const init = {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify(payload),
+          method:'POST',signal:AbortSignal.any([request.signal,AbortSignal.timeout(18000)]),
+          headers:{'content-type':'application/json',accept:'application/json'},
+          body:JSON.stringify(payload),
         };
         try {
-          const response = await fetch('/sales/team-api/boss-radar', init);
-          if (!response.ok && !standaloneMode && [401, 404].includes(response.status)) {
-            await fetch('/api/sales/boss-radar', init);
+          let response = await fetch('/sales/team-api/boss-radar',init);
+          if (!standaloneMode && [401,404].includes(response.status)) response = await fetch('/api/sales/boss-radar',init);
+          const data = await response.json().catch(()=>null);
+          if (request.signal.aborted) return;
+          if (!response.ok || data?.ok !== true || !data.handled || typeof data.handled !== 'object' ||
+              Array.isArray(data.handled) || !Object.entries(patch).every(([id,marked]) =>
+                marked ? Object.hasOwn(data.handled,id) && Boolean(data.handled[id]?.at) : !Object.hasOwn(data.handled,id))) {
+            return setRadarNote({error:true,text:response.status===403 ? '当前账号无权处理提醒。' : '没有取得处理回执，请刷新核对后重试。'});
           }
-        } catch {}
-        finally { setRadarBusy(false); }
+          setHandledOverrides(prev=>({...prev,...patch}));
+          setRadarNote({text:payload.action==='unmark' ? '已恢复这条提醒' : '已处理 ' + Object.keys(patch).length + ' 条提醒'});
+        } catch {
+          if (!request.signal.aborted) setRadarNote({error:true,text:'处理结果未确认，请刷新核对。'});
+        } finally {
+          if (radarWrite.current===request) { radarWrite.current=null; setRadarBusy(false); }
+        }
       }
-      function toggleAlertHandled(row, idx) {
-        const key = alertKeyOf(row, idx);
-        const next = !isAlertHandled(row, idx);
-        setHandledOverrides(prev => ({ ...prev, [key]: next }));
-        void postRadarHandled(next ? { action: 'mark', id: key, label: formatAlertText(row) } : { action: 'unmark', id: key });
+      function toggleAlertHandled(row,idx) {
+        if (!row.id) return;
+        const next = !isAlertHandled(row,idx);
+        void postRadarHandled(next ? { action:'mark', id:row.id, label:formatAlertText(row) } :
+          { action:'unmark', id:row.id },{[row.id]:next});
       }
       function markShownHandled() {
-        const targets = shownAlerts.filter((row, idx) => !isAlertHandled(row, idx));
-        if (!targets.length) return;
-        const patch = {};
-        const items = [];
-        for (const row of targets) {
-          const key = alertKeyOf(row, 0);
-          patch[key] = true;
-          items.push({ id: key, label: formatAlertText(row) });
-        }
-        setHandledOverrides(prev => ({ ...prev, ...patch }));
-        void postRadarHandled({ action: 'mark-many', items });
+        const targets = shownAlerts.filter((row,idx)=>row.id && !isAlertHandled(row,idx));
+        if (!targets.length || radarBusy || !window.confirm('确认将当前筛选的 ' + targets.length + ' 条提醒标记为已处理？')) return;
+        const items=targets.map(row=>({id:row.id,label:formatAlertText(row)}));
+        void postRadarHandled({action:'mark-many',items},Object.fromEntries(items.map(item=>[item.id,true])));
       }
       const alertGroup = cat => ({ customer: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
@@ -836,10 +850,14 @@
                 },
                   'S/A 重点',
                   h('span', { className: 'bb-rail-badge bb-num', 'data-tone': overdueFocus > 0 ? 'red' : undefined }, focusRows.length))),
-              railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && h('button', {
+              railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && shownAlerts.length <= 200 && shownAlerts.every(row=>row.id) && h('button', {
                 type: 'button', className: 'bb-btn-link', disabled: radarBusy, onClick: markShownHandled,
               }, '全标已处理')),
 
+            railTab === 'radar' && (radarBusy || radarNote) && h('p',{
+              role:radarNote?.error ? 'alert' : 'status',className:'bb-meta-line',
+              style:radarNote?.error ? {color:'var(--red)'} : undefined
+            },radarBusy ? '正在提交处理结果…' : radarNote.text),
             selectedPersonId && h('div', { className: 'bb-person-scope-bar' },
               h('span', null, '已按成员联动：', h('strong', null, selectedPersonName)),
               h('button', { type: 'button', className: 'bb-btn-link', onClick: () => setSelectedPersonId('') }, '查看全团队 ×')),
@@ -868,7 +886,7 @@
                           type: 'button', role: 'checkbox',
                           'aria-checked': String(done),
                           'aria-label': done ? '恢复这条提醒' : '标记为已处理',
-                          className: 'bb-check-btn', disabled: radarBusy,
+                          className: 'bb-check-btn', disabled: !row.id || radarBusy,
                           onClick: () => toggleAlertHandled(row, idx),
                         }, h(Icon, { name: 'check', size: 10 })),
                         h('span', { className: 'bb-dot', 'data-tone': done ? 'green' : alertDotTone(row) }),
@@ -879,7 +897,7 @@
                           type: 'button', className: 'bb-btn-link',
                           onClick: () => onNavigate?.(row.drilldown),
                         }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 12 })),
-                        done && h('button', {
+                        done && row.id && h('button', {
                           type: 'button', className: 'bb-btn-link', disabled: radarBusy,
                           onClick: () => toggleAlertHandled(row, idx),
                         }, '恢复'));

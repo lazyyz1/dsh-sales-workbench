@@ -1474,6 +1474,14 @@ const bundle = {
       const [showDiverge, setShowDiverge] = useState(true);
       const [handledOverrides, setHandledOverrides] = useState({});
       const [radarBusy, setRadarBusy] = useState(false);
+      const [radarNote,setRadarNote] = useState(null);
+      const radarWrite = useRef(null);
+      useEffect(() => {
+        setHandledOverrides({});
+        setRadarNote(null);
+        setRadarBusy(false);
+        return () => { radarWrite.current?.abort(); radarWrite.current=null; };
+      },[dept]);
       const [drawerCustomer, setDrawerCustomer] = useState(null);
       const [selectedPersonId, setSelectedPersonId] = useState('');
 
@@ -1533,39 +1541,45 @@ const bundle = {
         const key = alertKeyOf(row, idx);
         return Object.hasOwn(handledOverrides, key) ? handledOverrides[key] : Boolean(row.handled);
       };
-      async function postRadarHandled(payload) {
+      async function postRadarHandled(payload,patch) {
+        if (radarBusy || radarWrite.current) return;
+        const request = radarWrite.current = new AbortController();
         setRadarBusy(true);
+        setRadarNote(null);
         const init = {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify(payload),
+          method:'POST',signal:AbortSignal.any([request.signal,AbortSignal.timeout(18000)]),
+          headers:{'content-type':'application/json',accept:'application/json'},
+          body:JSON.stringify(payload),
         };
         try {
-          const response = await fetch('/sales/team-api/boss-radar', init);
-          if (!response.ok && !standaloneMode && [401, 404].includes(response.status)) {
-            await fetch('/api/sales/boss-radar', init);
+          let response = await fetch('/sales/team-api/boss-radar',init);
+          if (!standaloneMode && [401,404].includes(response.status)) response = await fetch('/api/sales/boss-radar',init);
+          const data = await response.json().catch(()=>null);
+          if (request.signal.aborted) return;
+          if (!response.ok || data?.ok !== true || !data.handled || typeof data.handled !== 'object' ||
+              Array.isArray(data.handled) || !Object.entries(patch).every(([id,marked]) =>
+                marked ? Object.hasOwn(data.handled,id) && Boolean(data.handled[id]?.at) : !Object.hasOwn(data.handled,id))) {
+            return setRadarNote({error:true,text:response.status===403 ? '当前账号无权处理提醒。' : '没有取得处理回执，请刷新核对后重试。'});
           }
-        } catch {}
-        finally { setRadarBusy(false); }
+          setHandledOverrides(prev=>({...prev,...patch}));
+          setRadarNote({text:payload.action==='unmark' ? '已恢复这条提醒' : '已处理 ' + Object.keys(patch).length + ' 条提醒'});
+        } catch {
+          if (!request.signal.aborted) setRadarNote({error:true,text:'处理结果未确认，请刷新核对。'});
+        } finally {
+          if (radarWrite.current===request) { radarWrite.current=null; setRadarBusy(false); }
+        }
       }
-      function toggleAlertHandled(row, idx) {
-        const key = alertKeyOf(row, idx);
-        const next = !isAlertHandled(row, idx);
-        setHandledOverrides(prev => ({ ...prev, [key]: next }));
-        void postRadarHandled(next ? { action: 'mark', id: key, label: formatAlertText(row) } : { action: 'unmark', id: key });
+      function toggleAlertHandled(row,idx) {
+        if (!row.id) return;
+        const next = !isAlertHandled(row,idx);
+        void postRadarHandled(next ? { action:'mark', id:row.id, label:formatAlertText(row) } :
+          { action:'unmark', id:row.id },{[row.id]:next});
       }
       function markShownHandled() {
-        const targets = shownAlerts.filter((row, idx) => !isAlertHandled(row, idx));
-        if (!targets.length) return;
-        const patch = {};
-        const items = [];
-        for (const row of targets) {
-          const key = alertKeyOf(row, 0);
-          patch[key] = true;
-          items.push({ id: key, label: formatAlertText(row) });
-        }
-        setHandledOverrides(prev => ({ ...prev, ...patch }));
-        void postRadarHandled({ action: 'mark-many', items });
+        const targets = shownAlerts.filter((row,idx)=>row.id && !isAlertHandled(row,idx));
+        if (!targets.length || radarBusy || !window.confirm('确认将当前筛选的 ' + targets.length + ' 条提醒标记为已处理？')) return;
+        const items=targets.map(row=>({id:row.id,label:formatAlertText(row)}));
+        void postRadarHandled({action:'mark-many',items},Object.fromEntries(items.map(item=>[item.id,true])));
       }
       const alertGroup = cat => ({ customer: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
@@ -2062,10 +2076,14 @@ const bundle = {
                 },
                   'S/A 重点',
                   h('span', { className: 'bb-rail-badge bb-num', 'data-tone': overdueFocus > 0 ? 'red' : undefined }, focusRows.length))),
-              railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && h('button', {
+              railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && shownAlerts.length <= 200 && shownAlerts.every(row=>row.id) && h('button', {
                 type: 'button', className: 'bb-btn-link', disabled: radarBusy, onClick: markShownHandled,
               }, '全标已处理')),
 
+            railTab === 'radar' && (radarBusy || radarNote) && h('p',{
+              role:radarNote?.error ? 'alert' : 'status',className:'bb-meta-line',
+              style:radarNote?.error ? {color:'var(--red)'} : undefined
+            },radarBusy ? '正在提交处理结果…' : radarNote.text),
             selectedPersonId && h('div', { className: 'bb-person-scope-bar' },
               h('span', null, '已按成员联动：', h('strong', null, selectedPersonName)),
               h('button', { type: 'button', className: 'bb-btn-link', onClick: () => setSelectedPersonId('') }, '查看全团队 ×')),
@@ -2094,7 +2112,7 @@ const bundle = {
                           type: 'button', role: 'checkbox',
                           'aria-checked': String(done),
                           'aria-label': done ? '恢复这条提醒' : '标记为已处理',
-                          className: 'bb-check-btn', disabled: radarBusy,
+                          className: 'bb-check-btn', disabled: !row.id || radarBusy,
                           onClick: () => toggleAlertHandled(row, idx),
                         }, h(Icon, { name: 'check', size: 10 })),
                         h('span', { className: 'bb-dot', 'data-tone': done ? 'green' : alertDotTone(row) }),
@@ -2105,7 +2123,7 @@ const bundle = {
                           type: 'button', className: 'bb-btn-link',
                           onClick: () => onNavigate?.(row.drilldown),
                         }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 12 })),
-                        done && h('button', {
+                        done && row.id && h('button', {
                           type: 'button', className: 'bb-btn-link', disabled: radarBusy,
                           onClick: () => toggleAlertHandled(row, idx),
                         }, '恢复'));
@@ -2389,7 +2407,8 @@ const bundle = {
     }
 
     async function fetchBoardJson(url, signal) {
-      const response = await fetch(url, { signal, headers: { accept: 'application/json' } });
+      const timeout = AbortSignal.timeout(20000);
+      const response = await fetch(url, { signal:signal ? AbortSignal.any([signal,timeout]) : timeout, cache:'no-store', headers: { accept: 'application/json' } });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data) {
         const error = new Error(data?.error || '老板看板暂时无法读取');
@@ -2410,6 +2429,8 @@ const bundle = {
       const [accessDenied, setAccessDenied] = useState(null);
       const [tick, setTick] = useState(0);
       const [healthOpen, setHealthOpen] = useState(false);
+      const [receivedAt,setReceivedAt] = useState('');
+      const [healthError,setHealthError] = useState('');
       const [viewTick, setViewTick] = useState(0);
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
       const [theme, setTheme] = useState(() => {
@@ -2437,13 +2458,21 @@ const bundle = {
         setLoading(true);
         setError('');
         Promise.all([
-          fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal),
-          fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(() => null),
+          fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(data=>{
+            if (!Array.isArray(data?.departments) || !data?.period) throw new Error('看板数据不完整，请重试。');
+            return data;
+          }),
+          fetchBoardJson('/api/boss-board/v1/departments',controller.signal).catch(error=>{
+            if ([401,403].includes(error.status)) throw error;
+            return null;
+          }),
         ]).then(([boardData, healthData]) => {
           if (controller.signal.aborted) return;
           setAccessDenied(null);
           setBoard(boardData);
-          if (healthData?.departments) setHealthList(healthData.departments);
+          setHealthList(Array.isArray(healthData?.departments) ? healthData.departments : []);
+          setHealthError(Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
+          setReceivedAt(new Date().toLocaleTimeString('zh-CN',{hour12:false}));
           setSelectedTab(current => {
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
             if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
@@ -2459,13 +2488,14 @@ const bundle = {
           if (failure.status === 401 || failure.status === 403) {
             setBoard(null);
             setHealthList([]);
+            setHealthOpen(false); setReceivedAt(''); setHealthError('');
             setAccessDenied({
               status: failure.status,
               code: failure.payload?.code || (failure.status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
-              error: failure.payload?.error || (failure.status === 401 ? '请先使用公司飞书账号登录' : '仅管理层可查看老板看板'),
-              hint: failure.payload?.hint || (failure.status === 401
+              error: failure.status === 401 ? failure.payload?.error || '请先使用公司飞书账号登录' : '仅已授权的管理员可查看老板看板',
+              hint: (failure.status === 401
                 ? '登录后系统将按你的工作台角色自动匹配可查看的看板内容。'
-                : '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。'),
+                : '当前账号没有老板看板权限。'),
               fallbackHref: failure.payload?.fallbackHref || null,
               fallbackHash: failure.payload?.fallbackHash || null,
               fallbackLabel: failure.payload?.fallbackLabel || '前往销售工作台',
@@ -2475,15 +2505,22 @@ const bundle = {
             return;
           }
           setAccessDenied(null);
-          setError(failure.message);
+          setError(/[一-鿿]/.test(failure.message) ? failure.message : '看板连接中断，请重试。');
         });
         return () => controller.abort();
       }, [range, tick]);
 
       const refreshHealthOnly = () => {
         fetchBoardJson('/api/boss-board/v1/departments').then(res => {
-          if (res?.departments) setHealthList(res.departments);
-        }).catch(() => {});
+          if (!Array.isArray(res?.departments)) throw new Error('状态读取失败');
+          setHealthError('');
+          setHealthList(res.departments);
+        }).catch(error => {
+          setHealthError('部门状态未更新，请刷新核对。');
+          if ([401,403].includes(error.status)) {
+            setHealthOpen(false);setBoard(null);setHealthList([]);setTick(v=>v+1);
+          }
+        });
       };
 
       const visibleDepts = useMemo(() => {
@@ -2531,7 +2568,7 @@ const bundle = {
               h('p', { className: 'bb-access-desc' }, accessDenied.hint),
               !isLogin && h('ul', { className: 'bb-access-tips' },
                 h('li', null, '销售同事可在销售工作台直接跟进与查看自己名下的客户'),
-                h('li', null, '如需开通管理层视角，请联系公司管理员在「成员管理」调整角色后点击下方重新检测')),
+                h('li', null, '如需查看，请联系公司管理员核对授权后重新检测。')),
               h('div', { className: 'bb-access-actions' },
                 isLogin
                   ? h('a', { className: 'bb-btn bb-btn-primary', href: accessDenied.loginHref }, '去飞书登录')
@@ -2581,6 +2618,7 @@ const bundle = {
                 }, h('span', null, '全公司总览')))),
 
             h('div', { className: 'bb-controls' },
+              receivedAt && h('span',{className:'bb-meta-line bb-num',role:'status'},loading ? '更新中…' : '读取于 ' + receivedAt),
               periodLabel && h('span', { className: 'bb-meta-line bb-num', title: (board?.period?.from || '') + ' 至 ' + (board?.period?.to || '') + ' (' + timezone + ')' }, periodLabel),
               h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
                 ...[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([val, label]) =>
@@ -2588,14 +2626,15 @@ const bundle = {
                     key: val,
                     type: 'button',
                     'aria-pressed': range === val,
-                    onClick: () => setRange(val),
+                    disabled:loading,
+                    onClick: () => {if (range!==val) {setBoard(null);setReceivedAt('');setLoading(true);setRange(val);}},
                   }, label))),
               h('button', {
                 type: 'button',
                 className: 'bb-btn bb-num',
                 onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
                 title: '查看各部门数据接入状态',
-              }, h(Icon, { name: 'plug', size: 13 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
+              }, h(Icon, { name: 'plug', size: 13 }), totalCount ? '接入 ' + configuredCount + '/' + totalCount : '接入状态'),
               h('button', {
                 type: 'button',
                 className: 'bb-btn bb-btn-icon',
@@ -2619,6 +2658,7 @@ const bundle = {
 
           h('div', { className: 'bb-progress', 'data-loading': loading ? 'true' : 'false' }),
 
+          healthError && board && !loading && h('div',{className:'bb-container-pad bb-meta-line',role:'status'},healthError),
           error && h('div', { className: 'bb-container-pad' },
             h('section', { className: 'bb-card', role: 'alert' },
               h('div', { className: 'bb-card-head' },
