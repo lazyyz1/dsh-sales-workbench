@@ -110,7 +110,7 @@ const funnel = [
   ['wechatAdded', '新加的好友'], ['communicationConfirmed', '有效沟通'], ['appointmentConfirmed', '预约'],
   ['diagnosisConfirmed', '完成诊断'], ['sales', '成交'], ['payments', '付款'],
 ];
-export function salesBoardProjection({ daily, radar, collection: _collection, circuitAlerts: _circuitAlerts, handledRadar, needsCollector: _needsCollector, syncConfig: _syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
+export function salesBoardProjection({ daily, radar, handledRadar, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
   allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
   const { reports, people, focus } = daily.aggregate(dates, scoped);
   const todayKey = dateInTimezone(at, profile.timezone);

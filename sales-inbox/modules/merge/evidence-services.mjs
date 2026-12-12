@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
 import { recordMediaTouch } from '../crm-v2/touch.mjs';
-import { createEvidenceStore, lastScreenshotCommit, readScreenshotMessages } from '../evidence-guard/evidence.mjs';
+import { createEvidenceStore, lastScreenshotCommit, readChatMessages } from '../evidence-guard/evidence.mjs';
 import { createRedlineService } from '../evidence-guard/redline.mjs';
 import { createScreenshotService } from '../evidence-guard/screenshots.mjs';
 import { authorizeWrite, missing } from '../mobile-api/shared.mjs';
@@ -89,7 +89,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
         (storage.readOnly && !storage.sqlite)) return fallback;
     return storage.read(db => read(db, tenant, lead.wecom.corpId, lead.id));
   }
-  return { screenshotMessages: lead => forLead(lead, readScreenshotMessages, []),
+  return { screenshotMessages: lead => forLead(lead, readChatMessages, []),
     lastScreenshotAt: lead => forLead(lead, lastScreenshotCommit, null),
     services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
     start() {

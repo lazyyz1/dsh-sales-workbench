@@ -15,6 +15,7 @@ import { createMobileAuthRoutes } from '../sales-inbox/modules/auth/mobile-auth-
 import { createMobileSessions } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
 import { createMobileAiBudget } from '../sales-inbox/modules/mobile-api/ai-budget.mjs';
 import { createCrmV2WriteHook } from '../sales-inbox/modules/crm-v2/sync.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createCoachModel } from '../sales-inbox/modules/sidebar/coach-model.mjs';
 import { coachRouteSpec, createCoachRoute } from '../sales-inbox/modules/sidebar/coach-route.mjs';
 import { withCustomerStreamAbort } from '../sales-inbox/modules/sidebar/customer-streams.mjs';
@@ -293,11 +294,12 @@ test('真实 core 装配路由、默认关闭 503', async t => {
 
 test('G25 真实 core 从客户来信识别全局拒联，在 CRM 标志更新前拦截军师', async t => {
   const f = fixture(t);
-  const saved = f.storage.updateCustomer(customerId, lead => ({ ...lead, profile: { chats: [
-    { from: '客户', at: '2026-12-10T01:00:00Z', text: '以后不要再联系我' },
-    { from: '客户', at: '2026-12-10T02:00:00Z', text: '请问怎么报名？' },
-  ] } }));
-  assert.ok(!saved.body.crmV2.contactRestricted);
+  // 聊天统一读证据表（采集器 profile.chats 已退役）。
+  createEvidenceStore(f.storage.open()).appendMessages([
+    ['stop', '2026-12-10T01:00:00Z', '以后不要再联系我'], ['ask', '2026-12-10T02:00:00Z', '请问怎么报名？'],
+  ].map(([nativeId, at, content]) => ({ tenantKey: 'tenant', corpId, customerId, nativeId, source: 'screenshot_vlm',
+    direction: 'incoming', content, occurredAt: Date.parse(at) })));
+  assert.ok(!f.storage.getCustomer(customerId).body.crmV2.contactRestricted);
   const core = createWorkbenchCore({ dataDir: f.folder, fetch: f.fetchImpl, config: {
     company: { tenantKey: 'tenant' }, workerHome: f.folder, platform: 'linux', syncDaemon: false,
     mobileAi: { enabled: true }, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) },

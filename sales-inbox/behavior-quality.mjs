@@ -3,6 +3,7 @@ import { qualityCategories } from './business-profile.mjs';
 import { assertActorCurrent, can, canAccessOwner } from './core/authorization.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
+import { dateInTimezone } from './business-clock.mjs';
 import { qualityGate } from './ai-shadow.mjs';
 
 const sourceOf = row => row?.source === '电话转写' ? 'call' : row?.source === '企微聊天' ? 'wecom' : null;
@@ -20,12 +21,14 @@ export function qualityInput(lead, evidence, quality, complete = false) {
   const since = Date.parse(boundary?.occurredAt || boundary?.at);
   const rows = evidence.filter(row => usable(row) && (!Number.isFinite(since) || timestamp(row) >= since))
     .sort((a, b) => timestamp(a) - timestamp(b));
+  complete = complete && rows.some(row => row.recordingId) && !evidence.some(row => row.recordingId && row.from === '未知');
   return { stage, checklist: quality.discovery[stage] || [], from: rows[0]?.at, to: rows.at(-1)?.at, complete };
 }
 
 export const qualityInstructions = `另输出 quality 数组。只判断销售实际发出或在通话中说出的内容。
 风险类别为 perfunctory_reply、over_promise、missing_discovery、contact_limit_breach。
 逐字证据项为 {ref,quote,from,at}，电话用输入的段落 ref。风险项为 {category,evidence:[逐字证据]}。
+仅在 qualityContext.complete=true 的当天窗口内判断漏问和回复敷衍，截图或速记片段不足以判断。
 违反联系限制同时引用客户限制与其后的销售触达。针对漏问，使用 qualityContext 中服务端给定的窗口、阶段和清单，输出
 {category:"missing_discovery",from,to,stage,missing:[清单中原样条目]}，仅在窗口 complete=true 且双方实际交流时判断。
 根据 qualityContext.rules 的配置核对，红线以销售自己的承诺为准。缺证不写。只提交有依据的风险。`;
@@ -33,6 +36,8 @@ export const qualityInstructions = `另输出 quality 数组。只判断销售�
 export function validateQuality(raw, evidence, context, config) {
   if (!Array.isArray(raw)) return null;
   const rows = evidence.filter(usable);
+  const covered = rows.filter(row => Date.parse(row.at) >= Date.parse(context.from) && Date.parse(row.at) <= Date.parse(context.to));
+  const complete = context.complete && covered.some(row => row.recordingId);
   const byRef = new Map(rows.map(row => [row.ref, row]));
   const accepted = new Map();
   for (const item of raw.slice(0, 40)) {
@@ -43,9 +48,8 @@ export function validateQuality(raw, evidence, context, config) {
     let source;
     if (category === 'missing_discovery') {
       const missing = Array.isArray(item.missing) ? [...new Set(item.missing)] : [];
-      const covered = rows.filter(row => Date.parse(row.at) >= Date.parse(context.from) && Date.parse(row.at) <= Date.parse(context.to));
       const sales = covered.filter(row => row.from === '销售');
-      if (!context.complete || !context.from || item.from !== context.from || item.to !== context.to || item.stage !== context.stage ||
+      if (!complete || !context.from || item.from !== context.from || item.to !== context.to || item.stage !== context.stage ||
           !missing.length || !missing.every(field => context.checklist.includes(field) && !sales.some(row => row.text.includes(field))) ||
           !sales.length || !covered.some(row => row.from === '客户')) continue;
       proof = { from: context.from, to: context.to, stage: context.stage, checklist: context.checklist, missing,
@@ -65,8 +69,8 @@ export function validateQuality(raw, evidence, context, config) {
         row.quote.replace(/[\s。！!]/g, '') === text : row.quote.includes(text));
       let constraint;
       if (category === 'over_promise' && (!phrase(sales) || /不(?:能|会|做|提供|作)?(?:保底|保证|承诺)|无法保证|不作任何承诺|没有保底/.test(sales.text))) continue;
-      if (category === 'perfunctory_reply' && (!phrase(sales, true) ||
-          !rows.some(row => row.from === '客户' && timestamp(row) < timestamp(sales)))) continue;
+      if (category === 'perfunctory_reply' && (!complete || !covered.includes(byRef.get(sales.ref)) || !phrase(sales, true) ||
+          !covered.some(row => row.from === '客户' && timestamp(row) < timestamp(sales)))) continue;
       if (category === 'contact_limit_breach') {
         constraint = matches.find(row => row.from === '客户' && phrase(row) && timestamp(row) < timestamp(sales));
         if (!constraint || (/电话|文字/.test(constraint.quote) && sourceOf(sales) !== 'call') ||
@@ -110,9 +114,13 @@ export function createBehaviorQuality({ storage, profile, now, getLead, currentE
     const evidence = new Map(rows.map(item => [item.evidenceId, item.evidenceVersion]));
     const refs = row.proof.excerpts?.map(item => [item.evidenceId, item.evidenceVersion]) ?? row.proof.sources;
     if (!refs.every(([id, value]) => id && evidence.has(id) && evidence.get(id) === value)) return false;
-    if (row.proof.sources) {
-      const latest = qualityInput(lead, rows, profile().quality, true);
-      if (latest.stage !== row.proof.stage || latest.to !== row.proof.to) return false;
+    if (row.category === 'missing_discovery' || row.category === 'perfunctory_reply') {
+      const config = profile();
+      const day = at => dateInTimezone(at, config.timezone);
+      const date = day(row.proof.to || row.proof.excerpts[0].at);
+      const latest = qualityInput(lead, rows.filter(item => day(item.at) === date), config.quality, true);
+      if (!latest.complete || (row.proof.sources && (latest.stage !== row.proof.stage ||
+          latest.from !== row.proof.from || latest.to !== row.proof.to))) return false;
     }
     return true;
   };

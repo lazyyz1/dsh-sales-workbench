@@ -44,7 +44,7 @@ export async function requestBotReply({ apiKey, fetchImpl, signal, system, text,
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
     body: JSON.stringify({ model: MODEL, temperature: 0.3, max_tokens: 420, thinking: { type: 'disabled' },
       messages: [
-        { role: 'system', content: system + '\n当前版本已取消回复时长和超时静默功能。相关问题只答「响应考核已下线」。' },
+        { role: 'system', content: system },
         ...turns,
         { role: 'user', content: JSON.stringify({ question: text, facts: businessFacts }) },
       ] }),

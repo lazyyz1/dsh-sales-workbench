@@ -1,5 +1,5 @@
 import { makePersonnelPreview } from '../sales-inbox/personnel-preview.mjs';
-import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
+import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -17,7 +17,6 @@ import { analysisInstructions, createCustomerAnalysis, createCustomerAnalysisQue
 import { allDossierFields, createCustomerDossiers } from '../sales-inbox/customer-dossier.mjs';
 import { dossierInstructions } from '../sales-inbox/customer-dossier-extraction.mjs';
 import { createDiagnosisReviews, diagnosisInstructions } from '../sales-inbox/diagnosis-review.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { analyzeLead, generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis } from '../sales-inbox/profile.mjs';
 import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
@@ -79,13 +78,13 @@ function fixture(t, options = {}) {
   const submissions = [];
   const advice = [];
   const caseCalls = [];
-  const local = { ...createLocalWeComChats(folder), ...createDossierQueue(folder, { now: () => now }) };
+  const local = createDossierQueue(folder, { now: () => now });
   const storage = workbenchFor(folder);
   const ai = options.r4 ? createAiShadow({ storage, now: () => now }) : undefined;
   const file = name => join(folder, name + '.json');
   const read = name => workbenchFor(folder).readFile(name + '.json');
   const hasModel = () => options.hasModel !== false;
-  const workspace = createChatWorkspace({ folder, archivePath: file('missing'), loadLeads: () => [current], localWeCom: local,
+  const workspace = createChatWorkspace({ folder, evidenceMessages: fixtureMessages(folder), loadLeads: () => [current],
     gradeOf: options.shareGrade ? item => chatGrading.view(item).grade : undefined,
     unifiedAnalysis: () => analysis, async generate(input) {
       advice.push(input);
@@ -105,7 +104,7 @@ function fixture(t, options = {}) {
     refreshLead: () => current, commitFiles: local.commitCustomerAnalysis, dateFor: businessDate, hasModel,
     now: () => now, autoGrade: true, model: () => requestedModel, fieldVersion: 'fixture-fields',
     enablePurchases: options.enablePurchases === true,
-    readProfile: options.readProfile,
+    readProfile: options.readProfile, readRecordings: options.readRecordings,
     async generate(input) {
       submissions.push(input);
       now += 25;
@@ -816,4 +815,16 @@ test('combined grade with a seller ref is rejected and standalone fallback still
   await env.chatGrading.tick();
   assert.equal(env.chatGrading.view(env.lead()).grade, 'B');
   assert.equal(env.fallback.length, 1);
+});
+
+test('统一分析只用当日转写打开漏问判断，其他日期的录音不能补齐截图', async t => {
+  for (const sameDay of [false, true]) {
+    const env = fixture(t, { readProfile: defaultBusinessProfile,
+      readRecordings: () => [{ state: 'ready', id: 'call', callId: 'call', businessOwner: owner.id,
+        occurredAt: sameDay ? time('09:06') : '2026-11-22T09:06:00+08:00', transcriptVersion: 1,
+        transcript: { segments: [{ speaker: '客户', text: '我想再了解一下' }, { speaker: '销售', text: '好的' }] } }] });
+    await env.ingest();
+    await env.analysis.analyze(env.lead());
+    assert.equal(env.submissions[0].customerContext.qualityContext.complete, sameDay);
+  }
 });

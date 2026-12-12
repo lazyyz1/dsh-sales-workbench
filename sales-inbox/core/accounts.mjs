@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSalesAccounts } from '../sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig } from '../sales-wecom-login.mjs';
@@ -27,19 +27,8 @@ export function createAccountServices({ folder, storage, readSyncConfig, setting
     }
   }
   const gatewayFile = join(folder, 'sales-team-access.json');
-  const localChatSourcesFile = join(folder, 'sales-local-chat-sources.json');
-  const localChatSources = () => {
-    if (!existsSync(localChatSourcesFile)) return undefined;
-    try {
-      const { sources } = JSON.parse(readFileSync(localChatSourcesFile, 'utf8'));
-      return Array.isArray(sources) && sources.every(source => typeof source === 'string' && source.trim())
-        ? sources : [];
-    } catch {
-      return [];
-    }
-  };
   const gatewayConfig = () => disableGateway ? null : readSalesGateway(settings ? settings.get('gateway') : gatewayFile);
-  return { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig };
+  return { accounts, wecomLogin, wecomLoginConfig, companyIdentity, gatewayConfig };
 }
 
 export function createAccountsRoute({ accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity,

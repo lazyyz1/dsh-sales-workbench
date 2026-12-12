@@ -1,4 +1,4 @@
-import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
+import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSalesDaily, salesCustomerCard, businessDate, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
 import { createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createCustomerMaster } from '../sales-inbox/customer-master.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -35,8 +34,7 @@ function fixture({ configured = true, initialLeads } = {}) {
       at: activityAt, occurredAt: activityAt, recordedAt: activityAt, recordedBy: sales.id, text: '已电话沟通' }],
   }, { id: 'other-customer', name: '乙负责的客户', owner: other, events: [] }];
   const owned = actor => leads.filter(lead => canReadOwner(actor, lead.owner?.id));
-  const localWeCom = createLocalWeComChats(folder);
-  const chatWorkspace = createChatWorkspace({ folder, archivePath: join(folder, 'empty.db'), loadLeads: () => leads, localWeCom });
+  const chatWorkspace = createChatWorkspace({ folder, evidenceMessages: fixtureMessages(folder), loadLeads: () => leads });
   const projectCustomer = (lead, actor) => salesCustomerCard(lead, chatWorkspace.customerFacts(lead), actor);
   let row = null;
   let remoteCalls = 0;
@@ -75,7 +73,7 @@ function fixture({ configured = true, initialLeads } = {}) {
     salesPerson: session => session.person,
   };
   const team = createSalesTeam({ accounts, leadsFor: actor => owned(actor).map(lead => projectCustomer(lead, actor)),
-    ownedLeadsFor: owned, daily, chatWorkspace, localWeCom, masterConfigured: configured });
+    ownedLeadsFor: owned, daily, chatWorkspace, masterConfigured: configured });
   return { folder, team, leads: () => leads, row: () => row, updates: () => updates, remoteCalls: () => remoteCalls, peopleFor };
 }
 

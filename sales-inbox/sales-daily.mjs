@@ -20,7 +20,7 @@ import { projectionValue, withReadProjectionSync } from './store/projection.mjs'
 import { visibleCustomerEvent, customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 import { customerEvidence } from './customer-evidence.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
-import { outgoingMessageKind } from './collector/archive-messages.mjs';
+import { outgoingMessageKind } from './outgoing-message.mjs';
 import { dateInTimezone, instantForDate, localBusinessInstant, shiftBusinessDate, validBusinessDate } from './business-clock.mjs';
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', {

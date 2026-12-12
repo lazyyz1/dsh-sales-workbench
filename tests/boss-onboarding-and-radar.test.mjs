@@ -180,6 +180,8 @@ test('salesBoardProjection ignores legacy collector inputs, skips brokenSync ale
   assert.equal(first.watermark, null);
   assert.equal(first.members[0].deviceOnline, null);
   assert.equal(first.members[0].lastSyncAt, null);
+  assert.equal(first.members[0].circuitOpen, false);
+  assert.equal(first.members[0].freshness, null);
   assert.equal(first.alerts.some(a => a.label.includes('同步助手') || a.label.includes('熔断')), false);
   const deniedAlert = first.alerts.find(a => a.id.startsWith('radar:system:denied:'));
   assert.equal(deniedAlert.drilldown.target, 'sales.team');

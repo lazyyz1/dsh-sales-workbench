@@ -17,9 +17,7 @@ export function readServiceConfig(file, processEnv = process.env) {
   if (config.offboarding?.reconcileAt !== undefined && !validClockTime(config.offboarding.reconcileAt)) {
     throw new Error('offboarding.reconcileAt 须为 24 小时制时刻 HH:mm');
   }
-  for (const key of ['archiveHome', 'workerHome']) {
-    if (config[key]) config[key] = resolve(dirname(file), config[key]);
-  }
+  if (config.workerHome) config.workerHome = resolve(dirname(file), config.workerHome);
   for (const key of ['syncDaemon', 'prepareHost', 'cloud', 'salesEnabled']) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(key + ' 须为布尔值');
   }

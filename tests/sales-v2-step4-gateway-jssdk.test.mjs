@@ -16,6 +16,8 @@ import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
 import { routeFor, routeSpecs } from '../sales-inbox/core/routes.mjs';
+import { createTeamRoutes } from '../sales-inbox/core/team.mjs';
+import { disabledCollector } from '../sales-inbox/collector/protocol.mjs';
 import { createWeComMobileOAuth } from '../sales-inbox/modules/auth/wecom-oauth.mjs';
 import { API_CONTRACTS, DEFAULT_LIMITS } from '../sales-inbox/modules/shared/contracts.mjs';
 import { createWeComJsSdkSigner } from '../sales-inbox/modules/sidebar-ai/jssdk-sign.mjs';
@@ -29,8 +31,8 @@ const coach = api + '/sidebar/coach';
 const octets = DEFAULT_LIMITS.screenshotRequestMaxBytes;
 const bearer = 'Bearer dsh_m_' + 'a'.repeat(43);
 
-async function gateway(t, fetchImpl, upstream = origin.origin) {
-  const server = createSalesGateway({ readConfig: () => ({ origin }), upstream, fetchImpl });
+async function gateway(t, fetchImpl, upstream = origin.origin, options = {}) {
+  const server = createSalesGateway({ readConfig: () => ({ origin }), upstream, fetchImpl, ...options });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => {
@@ -118,12 +120,66 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
       if (path !== bossSalesPath) assert.equal(calls.at(-1).headers.get('authorization'), null);
     }
   }
-  for (const path of ['/sales/team', '/sales/team-api/customers', '/sales/team-api/collector-device']) {
+  for (const path of ['/sales/team', '/sales/team-api/customers']) {
     await check(path, 'GET', 200);
     assert.equal(calls.at(-1).headers.get('authorization'), null);
   }
-  await check('/sales/team-api/collector-device', 'GET', 200, 'Bearer device-test');
-  assert.equal(calls.at(-1).headers.get('authorization'), null);
+});
+
+test('旧采集器 GET/POST 在登录前返回 COLLECTOR_DISABLED，网关与 Harness 均不转发到 Core', async t => {
+  const unexpected = t.mock.fn(() => assert.fail('旧路径不应访问 Core、登录或业务服务'));
+  const send = await gateway(t, unexpected, origin.origin, {
+    // 回调域名每个请求都会读取（团队页 CSP 需要），这里只断言业务与回调处理不被调用。
+    signedCallback: unexpected, allowFeishuCallback: unexpected, wecomCallbackOrigin: () => null,
+  });
+  const proxy = createWorkbenchProxy('http://127.0.0.1:3093', 'p'.repeat(32), unexpected);
+  const team = createTeamRoutes({ home: 'sales-inbox', salesTeam: unexpected });
+  const host = '/sales/desktop/wecom-onboarding';
+  assert.equal(routeFor(host).access, 'host');
+  assert.equal(disabledCollector.code, 'COLLECTOR_DISABLED');
+  async function check(res) {
+    assert.equal(res.status, 409);
+    assert.deepEqual(await res.json(), disabledCollector);
+  }
+  for (const path of ['/sales/team-api/local-wecom', '/sales/team-api/local-wecom-onboarding',
+    '/sales/team-api/collection-status', '/sales/team-api/collector', '/sales/team-api/collector-device', host]) {
+    for (const method of ['GET', 'POST']) {
+      const init = { method, body: method === 'POST' ? 'unparsed' : undefined };
+      const req = () => new Request(origin.origin + path + '?legacy=1', init);
+      await check(await proxy(routeFor(path), req(), path === host));
+      if (path === host) {
+        await check(await team.handleHostWeComOnboarding(req()));
+        continue;
+      }
+      await check(await team.handleSalesTeam(req()));
+      const res = await send(path + '?legacy=1', init);
+      assert.equal(res.statusCode, 409, method + ' ' + path);
+      assert.deepEqual(JSON.parse(Buffer.concat(await Array.fromAsync(res))), disabledCollector);
+    }
+  }
+  const publicHost = await send(host);
+  assert.equal(publicHost.statusCode, 404);
+  publicHost.resume();
+  assert.equal((await proxy(routeFor(host), new Request(origin.origin + host))).status, 401);
+  const path = '/sales/team-api/collector-device';
+  const native = await send(path, { method: 'POST', write: async req => {
+    req.removeHeader('origin');
+    req.end('{}');
+  } });
+  assert.equal(native.statusCode, 409);
+  native.resume();
+  const crossSite = await send(path, { method: 'POST', headers: { origin: 'https://other.test' } });
+  assert.equal(crossSite.statusCode, 403);
+  crossSite.resume();
+  const oversized = await send(path, { method: 'POST', write: async req => {
+    req.write(Buffer.alloc(10000));
+    req.end('x');
+  } });
+  assert.equal(oversized.statusCode, 413);
+  oversized.resume();
+  assert.equal((await team.handleSalesTeam(new Request(origin.origin + path,
+    { method: 'POST', body: 'x'.repeat(8193) }))).status, 413);
+  assert.equal(unexpected.mock.callCount(), 0);
 });
 
 test('工作号 PATCH 仅转发同源 JSON，保留请求体和手机凭据', async t => {

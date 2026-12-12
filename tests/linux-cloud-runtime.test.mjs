@@ -35,7 +35,7 @@ const noChildren = t => {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 };
 
-test('cloud gates host archive, signed callbacks and collector release independently', () => {
+test('cloud gates local workers and signed callbacks independently', () => {
   for (const [platform, cloud] of [['linux', false], ['win32', true]]) {
     let worker = { corpId, intake: { callback: { enabled: true } }, notify: { cardCallback: { enabled: true } } };
     const caps = runtimeCapabilities({ platform, config: { cloud, syncDaemon: false }, readWorker: () => worker,
@@ -149,19 +149,17 @@ test('Linux core polls under the scheduler, releases SQLite before network, and 
   await heartbeat();
   assert.equal(get('new').wecom.removed, true);
   assert.ok(get('new').events.some(row => row.type === 'wecom-removed' && row.id));
-  const archives = await core.routes.get('/sales/api/archive')(request('/sales/api/archive'));
-  assert.equal((await archives.json()).reason, 'host-archive-disabled');
+  assert.equal(core.routes.has('/sales/api/archive'), false);
   assert.equal(core.routes.has('/sales/api/archive/summary'), false);
+  const desktop = await core.routes.get('/sales/desktop/wecom-onboarding')(request('/sales/desktop/wecom-onboarding'));
+  assert.equal(desktop.status, 409);
+  assert.equal((await desktop.json()).code, 'COLLECTOR_DISABLED');
   const workspace = await core.routes.get('/api/sales/chat-workspace')(request('/api/sales/chat-workspace?view=archive-status'));
   assert.equal(workspace.status, 200);
-  const desktop = await core.routes.get('/sales/desktop/wecom-onboarding')(request('/sales/desktop/wecom-onboarding'));
-  assert.equal((await desktop.json()).code, 'COLLECTOR_DISABLED');
-  for (const action of ['archive-collect', 'archive-export', 'chat-sync', 'repair']) {
-    const result = await core.routes.get('/sales/api/lead')(request('/sales/api/lead', { action }));
-    assert.equal(result.status, 409);
-    const body = await result.json();
-    assert.equal(action === 'repair' ? body.disabled : body.code, action === 'repair' ? true : 'COLLECTOR_DISABLED');
-  }
+  assert.deepEqual(await workspace.json(), { readable: false, linkedCustomers: 0, messageCount: 0 });
+  const repair = await core.routes.get('/sales/api/lead')(request('/sales/api/lead', { action: 'repair' }));
+  assert.equal(repair.status, 409);
+  assert.equal((await repair.json()).disabled, true);
   assert.equal(existsSync(join(dataDir, 'wecom-sync.pid')), false);
   await core.stop();
 });

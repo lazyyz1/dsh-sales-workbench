@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { humanOutgoing } from '../sales-inbox/collector/archive-messages.mjs';
+import { outgoingMessageKind } from '../sales-inbox/outgoing-message.mjs';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -9,9 +9,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { bindParticipant, boundChatLeads, hasTable, migratedChatId, moveLocalChatIdentity, tableColumns } from '../sales-inbox/customer-identity-db.mjs';
 import { flushIdentityFiles, identityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson,
   rewriteIdentityReferences, stageIdentityFiles } from '../sales-inbox/customer-identity-data.mjs';
-import { messageFingerprint, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { messageFingerprint, openLocalWeComDatabase } from './legacy-chat-db.mjs';
 import { isWeComCustomerId, validWeComId } from '../sales-inbox/wecom-leads.mjs';
-import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
+import { matchConversation } from './legacy-conversation-matcher.mjs';
 import { hasCompletedMigration } from '../sales-inbox/store/migrate.mjs';
 import { databaseName, insertCustomer, putDocument } from '../sales-inbox/store/schema.mjs';
 import { entriesFor, files, isSingle } from '../sales-inbox/store/layout.mjs';
@@ -79,7 +79,7 @@ function scanLocal(db) {
     for (const row of db.prepare(`SELECT lead, owner, direction, sent_at at,
       ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
       FROM local_chat_messages WHERE lead GLOB 'local-wecom-*' AND direction = 'outgoing' ORDER BY julianday(sent_at)`).all()) {
-      if (humanOutgoing(row) && Number.isFinite(Date.parse(row.at))) {
+      if (outgoingMessageKind(row) === 'human' && Number.isFinite(Date.parse(row.at))) {
         const key = JSON.stringify([row.owner, row.lead]);
         if (!firstOutgoing.has(key)) firstOutgoing.set(key, row.at);
       }

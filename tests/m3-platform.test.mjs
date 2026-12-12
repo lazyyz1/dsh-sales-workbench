@@ -389,8 +389,8 @@ test('workbench proxy deadline covers response headers only, so slow large downl
     }), { headers: { 'content-type': 'application/octet-stream' } });
   };
   const proxy = createWorkbenchProxy('http://127.0.0.1:3093/', token, fetchImpl, { responseTimeout: 20 });
-  const spec = { path: '/sales/team-api/collector', methods: ['GET'] };
-  const result = await proxy(spec, new Request('https://harness.test/sales/team-api/collector?installer=x'));
+  const spec = { path: '/sales/team-api/customers', methods: ['GET'] };
+  const result = await proxy(spec, new Request('https://harness.test/sales/team-api/customers?id=x'));
   const body = Buffer.from(await result.arrayBuffer());
   assert.equal(body.length, 2048);
   assert.equal(signal.aborted, false);
@@ -398,5 +398,5 @@ test('workbench proxy deadline covers response headers only, so slow large downl
   const slowHeaders = createWorkbenchProxy('http://127.0.0.1:3093/', token, (_target, init) => new Promise((_resolve, reject) => {
     init.signal.addEventListener('abort', () => reject(init.signal.reason));
   }), { responseTimeout: 20 });
-  assert.equal((await slowHeaders(spec, new Request('https://harness.test/sales/team-api/collector'))).status, 503);
+  assert.equal((await slowHeaders(spec, new Request('https://harness.test/sales/team-api/customers'))).status, 503);
 });

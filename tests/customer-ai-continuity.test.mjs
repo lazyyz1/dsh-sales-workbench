@@ -22,8 +22,8 @@ test('AI receives formal plan and historical evidence, marks a changed plan stal
   ];
   let customer={...lead};
   let captured;
-  const workspace=createChatWorkspace({folder,archivePath:join(folder,'missing.db'),loadLeads:()=>[customer],
-    localWeCom:{summary:()=>({messages:records})},
+  const workspace=createChatWorkspace({folder,loadLeads:()=>[customer],
+    evidenceMessages:()=>records,
     async generate(input) {
       captured=input;
       return {summary:'客户希望继续用文字沟通',approach:'核对合同',draft:'我可以把合同发给您看。',
@@ -70,8 +70,8 @@ test('knowledge retrieval follows the current product even when the question has
 test('a review with no legacy binding can become a draft and a revised cited message blocks publication', async () => {
   const folder=mkdtempSync(join(tmpdir(),'sales-real-cases-'));
   let messages=[row('review-source','客户希望确认合同和付款流程')];
-  const workspace=createChatWorkspace({folder,archivePath:join(folder,'missing.db'),loadLeads:()=>[lead],
-    localWeCom:{summary:()=>({messages})},
+  const workspace=createChatWorkspace({folder,loadLeads:()=>[lead],
+    evidenceMessages:()=>messages,
     generate:async()=>({summary:'客户需要合同信息',approach:'核实合同',draft:'先核合同条款',evidence:['review-source']}),
   });
   const response=await workspace(api({action:'review'}),'manager');

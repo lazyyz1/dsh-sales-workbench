@@ -139,7 +139,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
     TERMINAL_TYPES: ['won', 'sleeping', 'lost'], TERMINAL_REASONS: ['明确拒绝', '预算不符', '同行广告', '客户单删', '销售删除', '其他'],
     SABC_GRADES: ['S', 'A', 'B', 'C', 'pending'], GRADE_SOURCES: ['ai', 'manual', 'rule'],
     ACTION_BUCKETS: ['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED'],
-    EVIDENCE_SOURCES: ['screenshot_vlm', 'phone_asr', 'wecom_archive'], EVIDENCE_COVERAGE: ['covered', 'partial', 'none'],
+    EVIDENCE_SOURCES: ['screenshot_vlm', 'phone_asr', 'wecom_archive', 'legacy_collector'], EVIDENCE_COVERAGE: ['covered', 'partial', 'none'],
     REDLINE_LEVELS: ['P0', 'P1', 'P2'], REDLINE_ACTIONS: ['confirm', 'dismiss', 'remediate'],
   };
   for (const [name, values] of Object.entries(vocabulary)) assert.deepEqual(contracts[name], values, name);
