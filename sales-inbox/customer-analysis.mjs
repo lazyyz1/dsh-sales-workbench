@@ -14,7 +14,7 @@ import { appointmentInstructions, appointmentSources, appointmentStatus, normali
 import { diagnosisInstructions, diagnosisStatus, normalizeDiagnosis } from './diagnosis-review.mjs';
 import { normalizeProfile } from './profile.mjs';
 import { projectSystemBusinessFact } from './business-facts.mjs';
-import { purchaseInput, purchaseInstructions, purchaseProjection, purchaseRulesVersion, storePurchases } from './purchase-grading.mjs';
+import { isContactRestricted, purchaseInput, purchaseInstructions, purchaseProjection, purchaseRulesVersion, storePurchases } from './purchase-grading.mjs';
 import { qualityInput, qualityInstructions, validateQuality } from './behavior-quality.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { withoutQuickNotes } from './customer-lifecycle.mjs';
@@ -374,6 +374,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     if (ai && validGrade && purchase) for (const item of purchase.items.filter(row => row.candidate.grade)) {
       ai.judge('grade', lead.id + '|' + item.id, signature);
     }
+    const restricted = isContactRestricted(lead, purchase);
+    if (restricted) grade.nextAction = '客户已设勿扰，请勿主动联系。';
     const policy = contactPolicy(snapshot.customerContext.contactRestriction, currentFacts.contact, snapshot.longTermFacts);
     if (policy.blocks(grade.nextAction)) grade.nextAction = policy.nextAction;
     if (containsMoney(grade.nextAction)) grade.nextAction = quotesPrice(grade.nextAction) ? '先核实适用方案和最新报价。' :
@@ -447,7 +449,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       profile.decisionMaker = fields?.decision.state === 'cleared' ? '已人工清空' : fields?.decision.value || '未明确';
       profile.needs = fields?.needs.value ? [fields.needs.value] : [];
     }
-    profile.talkingPoints = profile.talkingPoints.filter(value => !policy.blocks(value) && !quotesPrice(value) && portraitText(value) === value);
+    profile.talkingPoints = restricted ? [] : profile.talkingPoints.filter(value => !policy.blocks(value) && !quotesPrice(value) && portraitText(value) === value);
     profile.risks = profile.risks.filter(value => !containsMoney(value));
     const evidence = window.evidence.filter(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))
       .map(item => item.evidenceId).slice(0, 4);

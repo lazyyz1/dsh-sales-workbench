@@ -68,7 +68,7 @@ export function createPortraitAcceptance(folder, options = {}) {
     unifiedAnalysis: () => analysis, enablePurchases: Boolean(options.purchaseItems) });
   const workspace = createChatWorkspace({ folder, archivePath: file('absent'), loadLeads: () => [lead], localWeCom: local,
     unifiedAnalysis: () => analysis, dossierFor: dossiers.view,
-    generate: async () => ({ summary: '客户需要看资料', approach: '文字核对', draft: '我可以先发您一份资料。' }) });
+    generate: options.generateChat ?? (async () => ({ summary: '客户需要看资料', approach: '文字核对', draft: '我可以先发您一份资料。' })) });
   const master = createCustomerMaster({ file: file('customer-dossier-sync'), table: 'fixture', url: 'https://example.test/?table=fixture',
     original: true, loadLead: id => id === lead.id ? lead : null, loadSuggestion: () => null, dateFor: businessDate,
     loadPurchaseRating: gradeSuggestions.rating,

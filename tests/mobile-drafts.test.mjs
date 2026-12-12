@@ -233,6 +233,18 @@ const today = rhythm + 'today', checkin = rhythm + 'checkin', nurture = rhythm +
 const undo = id => checkin + '/' + id + '/undo';
 const texts = (...items) => ({ drafts: items.map(text => ({ style: '自然', text, refs: [] })) });
 
+test('F10 旧 scene=customer_case 与新 column=case 共用案例脱敏和红线', async t => {
+  const calls = [];
+  const f = fixture(t, { mobileAi: { enabled: true }, generate(context) {
+    calls.push(context);
+    return texts('明德培训学校的张老师报名花了 3980 元。', '星河培训中心的李校长支付 2 万元。');
+  } });
+  for (const body of [{ scene: 'customer_case' }, { column: 'case' }]) {
+    assert.equal((await f.http(moments, body, 422)).code, 'DRAFTS_BLOCKED');
+  }
+  assert.deepEqual(calls.map(ctx => ctx.column), ['case', 'case']);
+});
+
 test('四栏目优先于旧场景，按公司周末生成四段社群动态', async t => {
   let system, context;
   const four = '今天一起聊备课。\n先给练习分组。\n大家怎么分组？\n下周聊复盘。';

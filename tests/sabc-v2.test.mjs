@@ -216,12 +216,20 @@ test('v2 cutover: grades from before DSH_SALES_SABC_V2_SINCE start their review 
   }
 });
 
-test('unseparated phone transcripts (speaker unknown) still count as grading evidence; sales lines never do', () => {
-  const conversation = [
-    { ref: 'M1', from: '销售', at: '2026-12-10T01:00:00Z', text: '我们的课程报价是 15800' },
-    { ref: 'R1', from: '未知', at: '2026-12-10T02:00:00Z', text: '我们三个校区都想报，什么时候开课' },
-  ];
-  const raw = { grade: 'S', identity: 'chain_owner', scale: 'chain', reason: '问开课时间', evidence: [{ ref: 'R1', quote: '什么时候开课' }] };
-  assert.equal(validateChatGrade(raw, conversation)?.grade, 'S');
-  assert.equal(validateChatGrade({ ...raw, evidence: [{ ref: 'M1', quote: '报价' }] }, conversation), null);
+test('F7 未知录音只能作背景，S/A/B 需要聊天或录音里的客户原话', () => {
+  const call = { ref: 'R1', quote: '我想交定金' };
+  const hello = { ref: 'M1', quote: '您好' };
+  for (const from of ['未知', '通话记录']) {
+    const rows = [{ ref: call.ref, from, text: call.quote }, { ref: hello.ref, from: '客户', text: hello.quote }];
+    for (const grade of ['S', 'A', 'B']) {
+      assert.equal(validateChatGrade({ ...model, grade, evidence: [call] }, rows), null);
+      assert.equal(validateChatGrade({ ...model, grade, evidence: [call, hello] }, rows), null);
+    }
+    for (const ref of ['M2', 'R2']) {
+      const customer = { ref, from: '客户', text: '我想交定金，怎么付？' };
+      const accepted = validateChatGrade({ ...model, evidence: [call, { ref, quote: call.quote }] }, [...rows, customer]);
+      assert.equal(accepted.grade, 'S');
+      assert.deepEqual(accepted.evidence.map(row => row.ref), ['R1', ref]);
+    }
+  }
 });

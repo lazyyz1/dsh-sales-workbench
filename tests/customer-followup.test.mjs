@@ -13,6 +13,16 @@ const request = (body, query = '?lead=' + customer) => new Request('http://127.0
   body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: customer, ...body }) } : {});
 const syncError = (message, status, definitelyNotSent = false) => Object.assign(new Error(message), { status, definitelyNotSent });
 
+test('G25 勿扰客户新提问时跟进档案只提示停止联系', t => {
+  const env = fixture(t);
+  env.setLead({ crmV2: { stage: 'contacting', contactRestricted: true } });
+  env.setMessages([msg('question', '请问价格是多少？')]);
+  const { picture, recommendation } = env.view();
+  assert.equal(recommendation.state, 'pass');
+  assert.equal(picture.contact.canFollow, false);
+  assert.equal(picture.purchases[0].next, '');
+});
+
 test('an admin can organize each visible customer without changing ownership or allowing edits', { timeout: 5000 }, async t => {
   const env = fixture(t);
   const other = { ...env.lead, id: 'other-customer', owner: secondOwner };

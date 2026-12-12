@@ -1,6 +1,7 @@
 import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { boardScreenshotStats, dailyWindow, screenshotOwner } from '../daily-metrics.mjs';
+import { isTopProspect } from '../modules/crm-v2/grade-review.mjs';
 import { sabcGradeView, terminalTypes } from '../modules/crm-v2/legacy-mapping.mjs';
 import { actionBucket, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 import { boardWecomDirectory } from '../modules/mobile-api/wecom-accounts-routes.mjs';
@@ -122,7 +123,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       if (bucket === 'P0_URGENT') add(key,owner,'p0Urgent');
       if (bucket === 'P1_OVERDUE') add(key,owner,'p1Overdue');
       if (!terminalTypes.includes(crm.terminalType) && !terminalTypes.includes(crm.stage) &&
-          !wecom?.removed && ['S','A'].includes(grade.grade)) add(key,owner,'saPipeline');
+          !wecom?.removed && isTopProspect(grade)) add(key,owner,'saPipeline');
       if (screenshotUploadStatus(lead,batch?.lastAt,at).suggested) add(key,owner,'uploadSuggested');
     }
 

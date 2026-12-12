@@ -68,6 +68,7 @@ async function decodeDuration(file, extension, signal, execute) {
 }
 
 export async function stageRecording(request, directory, extension, maxBytes = maxRecordingBytes, { execute = exec } = {}) {
+  if (typeof extension === 'string') extension = extension.replace(/^\./, '').toLowerCase();
   if (!Object.hasOwn(formats, extension) || !request.body) throw new RequestError(415, '请选择支持的音频文件');
   const type = request.headers.get('content-type')?.split(';')[0].trim();
   if (!type || !/^(audio\/[\w.+-]+|application\/(octet-stream|ogg))$/.test(type) || request.headers.has('content-encoding')) {

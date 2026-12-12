@@ -196,6 +196,23 @@ test('team, explicit roster, review scopes and tenant keep rows and metadata sco
   assert.equal(expired.byWecomAccount.find(a => a.corpId === 'wwSecond').deputyId,null);
 });
 
+test('S23 家长 S、同行 A 和机构老板 S 只有目标客户计入汇总、销售及工作号的 S/A 储备', t => {
+  const { storage, accounts, corp, seller, now } = fixture(t);
+  for (const [identity, stage, sabcGrade, nonTarget] of [
+    ['parent', 'new', 'S', true], ['competitor', 'contacting', 'A', true], ['chain_owner', 'new', 'S', false],
+  ]) {
+    storage.insertCustomer({ id: identity, name: identity, tenantKey: tenant, owner: { id: seller.id },
+      wecom: { corpId: corp, memberId: seller.name, externalId: identity },
+      crmV2: { stage, sabcGrade, gradeSource: 'manual', identity, nonTarget } });
+  }
+  const signals = collectSalesBoardV2Signals({ storage, accounts, tenantKey: tenant, at: now(), dates: [date],
+    allowedPersonIds: [seller.id], scoped: () => true, reviewAllowed: false });
+  const rep = signals.bySales.find(row => row.personId === seller.id);
+  const account = signals.byWecomAccount.find(row => row.corpId === corp && row.userId === seller.name);
+  assert.deepEqual([rep.customers, account.customers], [3, 3]);
+  assert.deepEqual([signals.saPipeline, rep.saPipeline, account.saPipeline], [1, 1, 1]);
+});
+
 test('V2 aggregation loads customer cards once and groups each fact source once for all accounts', t => {
   const f = setup(t);
   const queries = [];

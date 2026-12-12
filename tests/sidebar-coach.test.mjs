@@ -116,12 +116,73 @@ test('逐段交付、跨 UTF-8 和模型帧边界、限最近 30 条、只返回
   f.finish();
   assert.deepEqual(await next(), { name: 'section', data: { name: 'approach' } });
   assert.equal((await next()).name, 'delta');
-  assert.deepEqual(await next(), { name: 'drafts', data: { items: drafts.map((d, i) => ({ ...d, id: 'D' + (i + 1) })) } });
+  assert.deepEqual(await next(), { name: 'drafts', data: { items: drafts.map((d, i) => ({ ...d, id: 'D' + (i + 1),
+    priceVerification: { priceUnverified: false, citations: [] } })) } });
   assert.deepEqual(await next(), { name: 'done', data: {} });
   assert.equal((await reader.read()).done, true);
   assert.equal(f.active(), 0);
   assert.deepEqual(Object.keys(f.logs[0]).sort(), ['charCount','code','customerId','elapsedMs']);
   assert.equal(f.storage.read(db => db.prepare("SELECT count(*) n FROM documents WHERE body LIKE '%私密原文%' OR body LIKE '%您准备教什么科目%'").get().n), 0);
+});
+
+test('F9 无知识时逐句核价，跨 delta 和模型帧的金额不提前发出，段尾也检查', { timeout: 5000 }, async t => {
+  const f = fixture(t, { loadKnowledge: () => ({ status: 'unconfigured', candidates: [] }) });
+  const reader = (await f.post()).body.getReader();
+  t.after(() => reader.cancel());
+  const next = async () => decodeEvent(new TextDecoder().decode((await reader.read()).value));
+  f.send(frame('{"section":"diagnosis"}\n{"delta":"先确认人数。费用39"}\n'));
+  assert.equal((await next()).name, 'meta');
+  assert.equal((await next()).data.name, 'diagnosis');
+  assert.deepEqual(await next(), { name: 'delta', data: { text: '先确认人数。' } });
+  f.send(frame('{"delta":"80 元！报价 3980"}\n{"section":"approach"}\n'));
+  assert.equal((await next()).data.text, '费用［待核价］！');
+  assert.equal((await next()).data.text, '报价 ［待核价］');
+  assert.equal((await next()).data.name, 'approach');
+  f.send(frame('{"delta":"3980 元；先核实？再说\\n学费3980"}\n' + JSON.stringify({ drafts: [
+    { text: '具体费用3980 元，确认后再回复您。', refs: [] }, { text: '请问有几位？', refs: [] },
+  ] })) + done);
+  for (const text of ['［待核价］；', '先核实？', '再说\n', '学费［待核价］']) {
+    assert.deepEqual(await next(), { name: 'delta', data: { text } });
+  }
+  assert.deepEqual(await next(), { name: 'drafts', data: { items: [
+    { id: 'D1', text: '具体费用［待核价］，确认后再回复您。', refs: [], priceVerification: { priceUnverified: true, citations: [] } },
+    { id: 'D2', text: '请问有几位？', refs: [], priceVerification: { priceUnverified: false, citations: [] } },
+  ] } });
+  assert.equal((await next()).name, 'done');
+});
+
+test('F9 流式说明查知识原文，草稿只按各自引用的完整数字核准', async t => {
+  const f = fixture(t, { loadKnowledge: () => ({ status: 'matched', candidates: [
+    { ...knowledge, excerpt: '课程学费 3980 元。' },
+    { ...knowledge, ref: 'K2', title: '价格3980', excerpt: '其他方案 13980 元，预付 500。' },
+  ] }) });
+  const response = await f.post();
+  f.send(frame('{"section":"diagnosis"}\n{"delta":"课程3980 元。另收980元。"}\n'));
+  const quoted = { text: '学费3980 元，预付500块。', refs: ['K1', 'K2'] };
+  f.finish([quoted, { text: '费用3980 元', refs: ['K2'] }, { text: '价格3980', refs: [] }]);
+  const output = await events(response);
+  assert.deepEqual(output.filter(e => e.name === 'delta').map(e => e.data.text), ['课程3980 元。', '另收［待核价］。', '先询问科目。']);
+  const blocked = { priceUnverified: true, citations: [] };
+  assert.deepEqual(output.at(-2).data.items, [
+    { id: 'D1', ...quoted, priceVerification: { priceUnverified: false, citations: ['K1', 'K2'] } },
+    { id: 'D2', text: '费用［待核价］', refs: ['K2'], priceVerification: blocked },
+    { id: 'D3', text: '价格［待核价］', refs: [], priceVerification: blocked },
+  ]);
+});
+
+test('F9 同一条草稿有未核准金额则整条隐藏金额，不影响非金额数字和原始红线检查', async t => {
+  const f = fixture(t, { loadKnowledge: () => ({ status: 'matched', candidates: [{ ...knowledge, excerpt: '课程 3980 元' }] }) });
+  const response = await f.post();
+  f.send(frame(diagnosis));
+  f.finish([
+    { text: '2人，3980元或1.2万，另收3k。', refs: ['K1'] },
+    { text: '收费：800，学费500，价格为600，报价700，费用900。', refs: [] },
+    { text: '30天赚800元', refs: [] },
+  ]);
+  const items = (await events(response)).at(-2).data.items;
+  assert.deepEqual(items.map(item => item.text), ['2人，［待核价］或［待核价］，另收［待核价］。',
+    '收费：［待核价］，学费［待核价］，价格为［待核价］，报价［待核价］，费用［待核价］。']);
+  for (const item of items) assert.deepEqual(item.priceVerification, { priceUnverified: true, citations: [] });
 });
 
 test('Harness 代理透传 Bearer、心跳与客户端取消', async t => {
@@ -227,6 +288,26 @@ test('真实 core 装配路由、默认关闭 503', async t => {
     const r = await core.routes.get(coachRouteSpec.path)(f.request());
     assert.equal(r.status, 503);
     assert.equal((await r.json()).code, 'AI_DISABLED');
+  } finally { await core.stop(); }
+});
+
+test('G25 真实 core 从客户来信识别全局拒联，在 CRM 标志更新前拦截军师', async t => {
+  const f = fixture(t);
+  const saved = f.storage.updateCustomer(customerId, lead => ({ ...lead, profile: { chats: [
+    { from: '客户', at: '2026-12-10T01:00:00Z', text: '以后不要再联系我' },
+    { from: '客户', at: '2026-12-10T02:00:00Z', text: '请问怎么报名？' },
+  ] } }));
+  assert.ok(!saved.body.crmV2.contactRestricted);
+  const core = createWorkbenchCore({ dataDir: f.folder, fetch: f.fetchImpl, config: {
+    company: { tenantKey: 'tenant' }, workerHome: f.folder, platform: 'linux', syncDaemon: false,
+    mobileAi: { enabled: true }, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) },
+  } });
+  try {
+    const response = await core.routes.get(coachRouteSpec.path)(f.request());
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'CONTACT_RESTRICTED');
+    assert.deepEqual(f.storage.doc('mobile-ai-daily-usage').entries(), []);
+    assert.equal(f.upstream.signal, undefined);
   } finally { await core.stop(); }
 });
 

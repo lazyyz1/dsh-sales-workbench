@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { validBusinessDate } from './business-clock.mjs';
-import { outreachPlanMatches, purchasePlanApplies } from './purchase-grading.mjs';
+import { isContactRestricted, outreachPlanMatches, purchasePlanApplies } from './purchase-grading.mjs';
 import { crmCardView } from './modules/crm-v2/view.mjs';
 import { projectPortrait } from './modules/crm-v2/portrait.mjs';
 import { redactFollowupText } from './sales-grading.mjs';
@@ -48,12 +48,13 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   const useActive = rating?.active;
   const legacy = rating?.legacy || (lead.grade === 'D' ? { grade: 'D', reason: lead.cReason || '' } : null);
   const scope = rating?.items || [];
-  const stop = Boolean(rating?.globalStop || legacy?.grade === 'D' || /(?:不要|别|请勿)(?:再|主动)?联系/.test(lead.contactRestriction || ''));
-  const canProactiveOutreach = !lead.crmV2?.contactRestricted && (rating?.canProactiveOutreach ?? !stop);
+  const restricted = isContactRestricted(lead, rating);
+  const stop = restricted || legacy?.grade === 'D' || /(?:不要|别|请勿)(?:再|主动)?联系/.test(lead.contactRestriction || '');
+  const canProactiveOutreach = !restricted && (rating?.canProactiveOutreach ?? !stop);
   const canFollow = canProactiveOutreach;
   const contact = { stopped: stop && !canProactiveOutreach, canFollow,
     canProactiveOutreach, canReply: true, canRecordInternalWork: true,
-    outreachPermission: rating?.canProactiveOutreach && useActive?.restriction?.allowance ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
+    outreachPermission: canProactiveOutreach && useActive?.restriction?.allowance ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
     description: clean(dossier?.fields?.contact?.value || lead.contactRestriction) };
   const lifecycle = customerLifecycle(lead);
   const owner = currentName(lead.owner);

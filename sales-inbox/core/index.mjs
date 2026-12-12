@@ -895,7 +895,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
     ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant, customerAccess, recordingLinks, screenshotLinks, now }),
     [coachRouteSpec.path, createCoachRoute({ storage, customerAccess, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
-      dossiers, readRecordings, readProfile,
+      dossiers, readRecordings, readProfile, ratingFor: gradeSuggestions.rating,
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],

@@ -10,6 +10,7 @@ import { createCustomerMemory, formalContext, contextHash, contactPolicy, retain
 import { dossierContext } from './customer-dossier.mjs';
 import { generateChatWorkspaceAnalysis } from './profile.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
+import { isContactRestricted } from './purchase-grading.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './collector/archive-messages.mjs';
 
@@ -335,6 +336,8 @@ export function createChatWorkspace({
     const detail = lead ? context(lead, data) : null;
     if (lead) actor.customers?.audit(lead, 'evidence');
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
+    const purchaseRating = lead && unifiedAnalysis?.().rating?.(lead);
+    const restricted = lead && isContactRestricted(lead, purchaseRating);
     const analyses = detail ? data.analyses.filter(item => item.leadId === lead.id && (!item.owner || item.owner === lead.owner?.id) &&
       (item.chatKey === null || detail.bindings.some(binding => item.chatKey === binding.chatKey))) : [];
     const unifiedSignature = analyses.some(item => item.unified) ? unifiedAnalysis?.().signature(lead) : undefined;
@@ -348,6 +351,15 @@ export function createChatWorkspace({
     const portraits = detail ? history('portrait') : [];
     const legacy = detail ? legacyPortrait(lead, detail) : null;
     if (legacy) portraits.push(legacy);
+    const reviews = can(actor, 'chat:review') ? history('review') : [];
+    if (restricted) {
+      // 只隐藏旧话术，保留历史记录和复盘事实。
+      for (const row of [...portraits, ...reviews]) {
+        row.draft = row.approach = row.nextAction = '';
+        row.talkingPoints = [];
+        if (row.portrait) row.portrait = { ...row.portrait, nextAction: '', talkingPoints: [] };
+      }
+    }
     return {
       roles, customers, cases: data.cases.filter(item => item.status === 'published' ||
         (can(actor, 'chat:review') && (hasAllScope(actor) || allowed.some(lead => lead.id === item.reviewLeadId)))).map(projectCase),
@@ -356,15 +368,24 @@ export function createChatWorkspace({
         messages: detail.messages, customerContext: detail.customerContext, longTermFacts: detail.longTermFacts,
         dossier: detail.dossier,
         ...(gradeView && { chatGrade: gradeView(lead) }),
-        purchaseRating: unifiedAnalysis?.().rating?.(lead),
-        followups: detail.followups, portraitHistory: portraits, replyHistory: history('reply'),
-        reviewHistory: can(actor, 'chat:review') ? history('review') : [],
+        purchaseRating,
+        followups: detail.followups, portraitHistory: portraits, replyHistory: restricted ? [] : history('reply'),
+        reviewHistory: reviews,
         matchedCases: detail.cases,
       } : null,
     };
   }
 
   async function analyze(kind, lead, data, body, actor) {
+    function checkContact(customer) {
+      const purchase = unifiedAnalysis?.().rating?.(customer);
+      const restricted = isContactRestricted(customer, purchase);
+      if (kind === 'reply' && restricted) {
+        throw new RequestError(409, '客户已设勿扰，不出回复草稿，请自己回复', { code: 'CONTACT_RESTRICTED' });
+      }
+      return { purchase, restricted };
+    }
+    const { purchase, restricted } = checkContact(lead);
     const current = context(lead, data, true);
     const { messages, followups, knowledge } = current;
     if (!messages.some(item => item.text) && !followups.length) throw new WorkspaceError(422, '先关联有内容的会话，或保存一条人工跟进');
@@ -377,10 +398,9 @@ export function createChatWorkspace({
       throw new WorkspaceError(422, '请选择一条有文字的客户消息生成回复');
     }
     const target = selected || (kind === 'reply' ? messages.findLast(replyable) : null);
-    const purchase = unifiedAnalysis?.().rating?.(lead);
     const restrictedReply = kind === 'reply' && purchase && !purchase.canProactiveOutreach;
-    const boundary = purchase?.globalStop?.evidence?.at || purchase?.active?.restriction?.proof?.evidence?.at;
-    // 客户发来的消息总是可以回；受限时只是让 AI 只回这句、不主动约下次。
+    const boundary = purchase?.active?.restriction?.proof?.evidence?.at;
+    // 暂停、C 级等其他限制仍可针对新来信回复。
     const responding = restrictedReply && target?.direction === 'incoming' && (!boundary || Date.parse(target.at) > Date.parse(boundary));
     if (restrictedReply && !target) throw new WorkspaceError(409, '这个客户说过别主动联系，等他发消息来再回。');
     const style = ['short', 'warm', 'push'].includes(body.style) ? (restrictedReply && body.style === 'push' ? '' : body.style) : '';
@@ -401,10 +421,10 @@ export function createChatWorkspace({
         feishuKnowledge: feishu?.candidates, salesPrinciples: feishu?.principles, stage: lead.stage,
         customerContext: { ...current.customerContext, ...(purchase && { purchase: {
           product: purchase.active?.name, restriction: purchase.active?.restriction,
-          permission: purchase.canProactiveOutreach ? '可以正常跟进' : '只回复客户这句话，不主动约下次',
+          permission: restricted ? '勿扰，不出回复草稿和跟进建议' : purchase.canProactiveOutreach ? '可以正常跟进' : '只回复客户这句话，不主动约下次',
         } }) }, longTermFacts: current.longTermFacts,
         portrait: current.analysis?.portrait, nextAction: current.analysis?.nextAction,
-        ...(kind === 'reply' && { style, restricted: Boolean(restrictedReply) }) });
+        restricted: restricted || Boolean(restrictedReply), ...(kind === 'reply' && { style }) });
     } catch (error) {
       const issue = error?.code === 'NO_MODEL' ? '当前未配置 AI 模型，可以先查看聊天和跟进记录' :
         kind !== 'reply' ? '分析暂未生成，请重试' : error?.code === 'MODEL_OUTPUT_FORMAT' ?
@@ -418,6 +438,7 @@ export function createChatWorkspace({
           context(currentLead, latest).signature !== current.signature) {
         throw new WorkspaceError(409, '客户或会话关联已有变动，请刷新后重试');
       }
+      const hideAdvice = restricted || checkContact(currentLead).restricted;
       const evidenceIds = new Set(relevant.map(item => item.id));
       const evidence = Array.isArray(result.evidence)
         ? Array.from(new Set(result.evidence.filter(id => evidenceIds.has(id)))).slice(0, 4) : [];
@@ -436,8 +457,8 @@ export function createChatWorkspace({
       }
       latest.analyses.unshift({
         id: randomUUID(), kind, leadId: lead.id, owner: lead.owner?.id, chatKey: binding?.chatKey ?? null, at: new Date().toISOString(),
-        signature: current.signature, summary: text(result.summary, 320), approach: text(result.approach, 500),
-        draft: text(result.draft, 800), strength: text(result.strength, 400), gap: text(result.gap, 400),
+        signature: current.signature, summary: text(result.summary, 320), approach: hideAdvice ? '' : text(result.approach, 500),
+        draft: hideAdvice ? '' : text(result.draft, 800), strength: text(result.strength, 400), gap: text(result.gap, 400),
         ...(kind === 'reply' && target && { targetMessageId: target.id }),
         ...(kind === 'reply' && style && { style }),
         ...(kind === 'portrait' ? { portrait: projectPortrait(result.portrait || {}) } : {}),

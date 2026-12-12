@@ -278,6 +278,25 @@ test('the recording queue enriches unknown speakers and preserves the raw transc
   }
 });
 
+test('stageRecording 统一带点和大写后缀，仍校验文件头及不支持的格式', async t => {
+  const { folder } = temporary(t);
+  const send = body => new Request('http://localhost', { method: 'POST', body, headers: { 'content-type': 'application/octet-stream' } });
+  const execute = async command => command === 'ffprobe'
+    ? { stdout: JSON.stringify({ streams: [{ codec_type: 'audio', codec_name: 'aac' }] }) }
+    : { stdout: 'out_time_us=1000000\n' };
+  for (const [input, bytes, extension, type] of [
+    ['.wav', wav(1), 'wav', 'audio/wav'], ['WAV', wav(1), 'wav', 'audio/wav'],
+    ['.M4A', Buffer.from('\x00\x00\x00\x18ftypM4A '), 'm4a', 'audio/mp4'],
+  ]) {
+    const staged = await stageRecording(send(bytes), folder, input, maxRecordingBytes, { execute });
+    assert.deepEqual([staged.extension, staged.type, staged.duration], [extension, type, 1]);
+    await staged.cleanup();
+  }
+  await assert.rejects(stageRecording(send(wav(1)), folder, '.EXE'), { status: 415 });
+  await assert.rejects(stageRecording(send(wav(1)), folder, '.M4A'), { status: 415 });
+  assert.deepEqual(readdirSync(folder), []);
+});
+
 test('validates audio magic, decodes supported formats and bounds chunked uploads before publication', async t => {
   const { folder } = temporary(t);
   const send = bytes => new Request('http://localhost', { method: 'POST', body: bytes,

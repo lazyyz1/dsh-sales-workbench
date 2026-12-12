@@ -285,7 +285,10 @@ export async function generateChatWorkspaceAnalysis({ kind, messages, target, fo
     salesPrinciples,
     cases: cases.map(({ title, situation, action, lesson, outcome }) => ({ title, situation, action, lesson, outcome })),
   };
-  const mode = kind === 'portrait'
+  const reviewOnly = kind === 'review' && restricted;
+  const mode = reviewOnly
+    ? '客户已设勿扰。仅复盘已有沟通，在 summary、strength、gap 中说明事实和得失。不要建议跟进或起草回复，approach 和 draft 留空。'
+    : kind === 'portrait'
     ? '客户画像。summary 写当前需求与进展；approach 写下一步；portrait 对象包含 intent（高、中、低、未知）、urgency（高、中、低、未知）、budget、decisionMaker、needs 数组、objections 数组。缺少证据的预算与决策人写未提及。draft、strength 与 gap 留空。'
     : kind === 'review'
     ? '主管复盘，用销售听得懂的大白话，每项一两句。summary 写现在聊到哪了；strength 写这次做得好的地方；gap 写一个最该改的具体问题；approach 写下次具体怎么说怎么做；draft 写一条示范回复。正文里不要出现 M1、M5 这类消息编号，编号只放在 evidence 里。'
@@ -318,13 +321,13 @@ export async function generateChatWorkspaceAnalysis({ kind, messages, target, fo
     if (!result || (kind !== 'reply' && (typeof result.summary !== 'string' || typeof result.approach !== 'string')) ||
         (kind === 'portrait'
           ? !result.portrait || typeof result.portrait !== 'object' || Array.isArray(result.portrait)
-          : typeof result.draft !== 'string' || !result.draft.trim())) {
+          : !reviewOnly && (typeof result.draft !== 'string' || !result.draft.trim()))) {
       throw Object.assign(new Error('缺少可用分析'), { code: 'MODEL_OUTPUT_FORMAT' });
     }
     return answer;
   }
   const { result, model } = await requestAnalysis(system, options).catch(error => {
-    if (kind === 'portrait' || error.code !== 'MODEL_OUTPUT_FORMAT') throw error;
+    if (kind === 'portrait' || reviewOnly || error.code !== 'MODEL_OUTPUT_FORMAT') throw error;
     return requestAnalysis(system + '\n只输出一个完整 JSON 对象。draft 必须是一段非空的可复制正文。', { ...options, temperature: 0 });
   });
   const evidenceRefs = new Set(Array.isArray(result.evidence) ? result.evidence : []);

@@ -2,10 +2,12 @@ import { RequestError } from '../../core/request-error.mjs';
 import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { sidebarKnowledge } from '../../feishu-reply-knowledge.mjs';
+import { isContactRestricted } from '../../purchase-grading.mjs';
 import { activeStreamsFor } from '../auth/active-streams.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { crmCardView } from '../crm-v2/view.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
+import { verifyPrices } from './coach-model.mjs';
 import { boundedText, fields, invalid, jsonBody, missing, mobileTenantRoute, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 
 export const coachRouteSpec = { path: '/sales/m-api/sidebar/coach', kind: 'exact', transport: 'web', access: 'team', bodyLimit: 64 * 1024 };
@@ -52,13 +54,14 @@ function latestTranscript(rows) {
   }
 }
 
-function screenDrafts(items) {
+function screenDrafts(items, knowledge) {
   const safe = [];
   for (const item of items) {
     const { hits } = scanTextRedlines(item.text);
     if (hits.some(hit => hit.level === 'P0')) continue;
     const redline = hits.map(({ level, category }) => ({ level, category }));
-    safe.push(redline.length ? { ...item, redline } : item);
+    const checked = verifyPrices(item.text, knowledge, item.refs);
+    safe.push({ ...item, ...checked, ...(redline.length && { redline }) });
   }
   if (!safe.length) throw new RequestError(422, '草稿含违规承诺，已拦截，请换个问法', { code: 'DRAFTS_BLOCKED' });
   return safe;
@@ -81,7 +84,7 @@ async function whileActive(signal, work) {
 }
 
 export function createCoachRoute({ storage, mobileAuth, customerAccess = createCustomerAccess({ storage }), budget, chatWorkspace, loadKnowledge, generate, dossiers, readRecordings, readProfile,
-  confirmedBatch = () => null, now = Date.now, streams = activeStreamsFor(storage, now), timeoutMs = 60_000, log = () => {} }) {
+  ratingFor, confirmedBatch = () => null, now = Date.now, streams = activeStreamsFor(storage, now), timeoutMs = 60_000, log = () => {} }) {
   return mobileTenantRoute(request => mobileAuth(request, { customer: true }), async (request, identity, url) => {
     if (request.method !== 'POST') throw wrongMethod();
     parameters(url.searchParams, []);
@@ -98,7 +101,9 @@ export function createCoachRoute({ storage, mobileAuth, customerAccess = createC
         throw error;
       }
       if (lead.wecom.removed) throw streaming ? accessLost() : missing();
-      if (lead.crmV2.contactRestricted) throw new RequestError(409, '客户已设勿扰，军师不再给主动跟进建议', { code: 'CONTACT_RESTRICTED' });
+      if (isContactRestricted(lead, ratingFor?.(lead))) {
+        throw new RequestError(409, '客户已设勿扰，军师不再给主动跟进建议', { code: 'CONTACT_RESTRICTED' });
+      }
       return lead;
     };
     currentLead();
@@ -162,6 +167,11 @@ export function createCoachRoute({ storage, mobileAuth, customerAccess = createC
         ...(portrait && { portrait }), ...(latestCall && { latestCall }), ...(products?.length && { products }) };
       const meta = { customerId, knowledge: knowledge.map(({ ref, title, url }) => ({ ref, title, url })),
         evidenceCoverage: customer.actionBucket.evidenceCoverage, knowledgeStatus, ...(preset && { preset }) };
+      let sentence = '';
+      function flush() {
+        if (sentence) event('delta', { text: verifyPrices(sentence, knowledge).text });
+        sentence = '';
+      }
       function send(name, data) {
         signal.throwIfAborted();
         try { currentLead(true); }
@@ -169,10 +179,20 @@ export function createCoachRoute({ storage, mobileAuth, customerAccess = createC
           local.abort(error);
           throw error;
         }
-        event(name, data);
+        if (name !== 'delta') {
+          flush();
+          return event(name, data);
+        }
+        // 每个上游片段仍校验权限，金额可能跨片段，只在句末或换段时出站。
+        for (const part of data.text.split(/(?<=[。！？；\n])/)) {
+          sentence += part;
+          if (/[。！？；\n]$/.test(part)) flush();
+        }
       }
-      return whileActive(signal, () => generate(context,
-        signal, send, () => open(meta)));
+      const items = await whileActive(signal, () => generate(context, signal, send, () => open(meta)));
+      currentLead(true);
+      flush();
+      return screenDrafts(items, knowledge);
     }
     async function serve() {
       let code = 'OK';
@@ -180,7 +200,7 @@ export function createCoachRoute({ storage, mobileAuth, customerAccess = createC
         const items = await budget.run(identity.actor, run, { timeoutMs, prepare });
         lifetime.throwIfAborted();
         currentLead(true);
-        event('drafts', { items: screenDrafts(items) });
+        event('drafts', { items });
         event('done', {});
       } catch (cause) {
         let error = cause;

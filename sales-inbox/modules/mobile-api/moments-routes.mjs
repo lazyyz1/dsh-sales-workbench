@@ -23,8 +23,10 @@ const instructions = [
 
 function parseInput(body, nurture) {
   fields(body, ['column', 'scene', 'styles', 'productId', 'extra']);
-  const { column, scene, styles = [], productId = '', extra = '' } = body;
-  if (column !== undefined ? !validColumn(column) : typeof scene !== 'string' || !Object.hasOwn(scenes, scene)) throw invalid();
+  const { scene, styles = [], productId = '', extra = '' } = body;
+  if (body.column !== undefined ? !validColumn(body.column) : typeof scene !== 'string' || !Object.hasOwn(scenes, scene)) throw invalid();
+  // 旧 scene=customer_case 等同新 column=case，走同一套案例脱敏；给了 column 时以 column 为准。
+  const column = body.column ?? (scene === 'customer_case' ? 'case' : undefined);
   if (!Array.isArray(styles) || styles.length > 3) throw invalid();
   return { ...(column ? { column } : { scene }), styles: styles.map(style => boundedText(style, 40)),
     productId: nurture ? '' : boundedText(productId, 128, true), extra: boundedText(extra, 500, true) };

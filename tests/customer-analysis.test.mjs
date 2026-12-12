@@ -421,6 +421,20 @@ test('reply generation targets the latest customer message and stores that targe
   assert.equal(env.advice.length, 1);
 });
 
+test('G25 勿扰复盘接受空话术，不要求模型重试示范回复', async () => {
+  const prompts = [];
+  const result = await generateChatWorkspaceAnalysis({ kind: 'review', restricted: true, messages, followups: [], cases: [] },
+    { apiKey: 'fixture', model: 'fixture', fetchImpl: async (_url, init) => {
+      prompts.push(JSON.parse(init.body).messages[0].content);
+      return Response.json({ choices: [{ finish_reason: 'stop', message: {
+        content: JSON.stringify({ summary: '只核对事实', approach: '', draft: '' }),
+      } }] });
+    } });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /勿扰/);
+  assert.equal(result.draft, '');
+});
+
 test('reply-only model generation retries a truncated draft once without reasoning', async () => {
   const requests = [];
   const result = await generateChatWorkspaceAnalysis({ kind: 'reply', messages: [messages[2]],

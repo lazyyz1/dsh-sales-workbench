@@ -156,9 +156,24 @@ test('勿扰先于快捷问题及模型执行', async () => {
   assert.deepEqual(f.requests, []);
 });
 
+test('购买评级已拒联、CRM 尚未同步时军师也拦截，暂停和有效复联许可除外', async () => {
+  for (const rating of [{ globalStop: {} }, { active: { restriction: { status: 'stopped', allowance: null } } }]) {
+    const f = coach({ ratingFor: () => rating });
+    const result = await f.post({ question: '怎么回复？' });
+    assert.equal(result.status, 409);
+    assert.equal(result.code, 'CONTACT_RESTRICTED');
+    assert.equal(f.requests.length, 0);
+  }
+  for (const restriction of [{ status: 'paused' }, { status: 'stopped', allowance: { channel: '微信' } }]) {
+    const f = coach({ ratingFor: () => ({ active: { restriction } }) });
+    assert.equal((await f.post()).events.at(-1).event, 'done');
+  }
+});
+
 test('只交付通过出站校验的草稿，保留原编号及最小红线标记', async () => {
   const { events } = await coach({ drafts: ['保证招生', '我们的服务行业第一'].map(draft) }).post();
   assert.deepEqual(events.at(-2), { event: 'drafts', data: { items: [{ id: 'D2', ...draft('我们的服务行业第一'),
+    priceVerification: { priceUnverified: false, citations: [] },
     redline: [{ level: 'P1', category: 'ad_absolute' }] }] } });
   assert.equal(events.at(-1).event, 'done');
   assert.doesNotMatch(JSON.stringify(events), /保证招生|quoteRedacted/);
