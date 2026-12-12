@@ -63,7 +63,7 @@ async function rehearse(source, link) {
     let network = 0;
     let errors = 0;
     const timers = new Map();
-    core = createWorkbenchCore({ dataDir: folder, config: { workerHome: folder, archiveHome: folder,
+    core = createWorkbenchCore({ dataDir: folder, config: { workerHome: folder,
       prepareHost: false, syncDaemon: false, env: {} }, clock: {
       now: () => at, setInterval: task => { const id = Symbol(); timers.set(id, task); return id; },
       clearInterval: key => timers.delete(key),

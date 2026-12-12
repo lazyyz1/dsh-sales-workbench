@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createAppBaseCaller } from '../sales-inbox/feishu-app-base.mjs';
 import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
-import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
 import { createPulseDevices } from '../sales-inbox/work-pulse-bridge/devices.mjs';
 import { bridgePrefix, createSalesWorkPulseBridge } from '../sales-inbox/work-pulse-bridge/index.mjs';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
@@ -334,9 +333,7 @@ test('internal Sales HTTP bridge paginates objective facts, persists commands an
     await adapter().publishDeviceStatus({ tenantId, devices: devices.map(d => ({ ...d, token: 'private device secret' })) });
     assert.deepEqual(await adapter().readDeviceStatus({ tenantId }), { devices });
     const cache = createPulseDevices({ storage, now: clock.now });
-    const collection = createEmployeeCollectionStatus(dir, { now: clock.now, workPulseDevices: cache.devices });
-    const [row] = collection.list(tenantId, [{ employeeId: rep.id, ownerId: rep.id }]);
-    assert.deepEqual(row.workPulse.devices, devices);
+    assert.deepEqual(cache.devices(tenantId), devices);
     assert.deepEqual(cache.devices('other-tenant'), []);
   } finally { await server?.stop(); rmSync(dir, { recursive: true, force: true }); }
 });

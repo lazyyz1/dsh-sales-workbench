@@ -10,7 +10,7 @@ import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { migrateJsonToSqlite } from '../sales-inbox/store/migrate.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { ensurePeopleSchema, insertPerson } from '../sales-inbox/people.mjs';
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { migratePeople } from '../scripts/migrate-people.mjs';

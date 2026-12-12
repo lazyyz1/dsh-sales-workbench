@@ -1,3 +1,4 @@
+import { legacyArchiveActor } from './followup-events.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, hasAllScope } from './core/authorization.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -48,7 +49,7 @@ function findCases(cases, messages, followups) {
 }
 
 export function createChatWorkspace({
-  folder, localChatSources, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
+  folder, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
   screenshotMessages, evidenceMessages = screenshotMessages ?? (() => []), dossierFor, gradeOf, gradeView, unifiedAnalysis,
   generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
 }) {
@@ -59,7 +60,7 @@ export function createChatWorkspace({
   function state() {
     return projectionValue([state], readState);
   }
-  const readState = () => ({ bindings: [], analyses: [], cases: [], ...storage().readFile('chat-workspace.json', {}) });
+  const readState = () => ({ analyses: [], cases: [], ...storage().readFile('chat-workspace.json', {}) });
 
   function changeState(mutate) {
     return storage().transaction(() => {
@@ -88,15 +89,6 @@ export function createChatWorkspace({
       allowed: leads.filter(lead => canReadOwner(actor, lead.owner?.id)),
       roles: [{ id: 'manager', name: '老板' }, ...Array.from(owners, ([id, name]) => ({ id, name }))],
     };
-  }
-
-  function sourceAllowed(source) {
-    const sources = localChatSources?.();
-    return !sources || sources.includes(source);
-  }
-
-  function bindingsFor(lead, data) {
-    return data.bindings.filter(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
   }
 
   function combinedMessages(lead, through) {
@@ -136,14 +128,12 @@ export function createChatWorkspace({
   }
 
   function context(lead, data, persist = false, includeDossier = true, through) {
-    const bindings = bindingsFor(lead, data);
-    const binding = bindings[0];
     const allMessages = combinedMessages(lead, through);
     const messages = allMessages.slice(-250);
     const customerContext = formalContext(lead, gradeOf);
     const dossier = includeDossier && dossierFor?.(lead, allMessages);
     if (dossier) customerContext.dossier = dossierContext(dossier);
-    const manualFacts = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt && item.actor !== '企微归档')
+    const manualFacts = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt && item.actor !== legacyArchiveActor)
       .map(item => ({ id: item.id || contextHash([item.actor, item.occurredAt || item.at, item.text]),
         at: item.occurredAt || item.at, text: item.text, source: 'manual' }));
     const kinds = { budget: 'budget', need: 'needs', decision: 'decision' };
@@ -160,10 +150,10 @@ export function createChatWorkspace({
     const portrait = unified?.latest(lead);
     const analysis = portrait && portrait.signature === unified.signature(lead) ? portrait : null;
     const signature = createHash('sha256').update(JSON.stringify({
-      chatKey: binding?.chatKey, messages, followups, cases, knowledge, customerContext, longTermFacts,
+      messages, followups, cases, knowledge, customerContext, longTermFacts,
       history: dossier?.history?.done, historyVersion: dossier?.history?.rule, analysisId: analysis?.id,
     })).digest('hex');
-    return { binding, bindings, messages, allMessages, followups, cases, knowledge, signature, customerContext, longTermFacts, analysis, dossier };
+    return { messages, followups, cases, knowledge, signature, customerContext, longTermFacts, analysis, dossier };
   }
 
   function readCustomerContext(lead, persist) {
@@ -177,20 +167,16 @@ export function createChatWorkspace({
   }
 
   const evidenceVersion = item => contextHash([item.at, item.direction, item.text]);
-  function evidenceIsCurrent(lead, data, bindingKey, versions) {
-    const current = context(lead, data);
-    if ((bindingKey && !current.bindings.some(binding => binding.chatKey === bindingKey)) || !versions?.length) return false;
-    const messages = new Map(current.allMessages.map(item => [item.id, evidenceVersion(item)]));
+  function evidenceIsCurrent(lead, bindingKey, versions) {
+    // 旧归档复盘不能作为当前证据发布。
+    if (bindingKey || !versions?.length) return false;
+    const messages = new Map(combinedMessages(lead).map(item => [item.id, evidenceVersion(item)]));
     return versions.every(row => messages.get(row.id) === row.version);
   }
 
-  function archiveCustomers(allowed, data) {
-    const customers = allowed.map(lead => chatCustomer(lead, data));
-    return { customers };
-  }
-
-  function chatCustomer(lead, data) {
-    const { count, lastAt } = customerFacts(lead, data);
+  function chatCustomer(lead) {
+    const { count, lastAt } = customerFacts(lead);
+    // 聊单页用 bound 筛选有聊天证据的客户，和归档绑定无关。
     return {
       id: lead.id, name: lead.name, owner: lead.owner?.name ?? '待分派', source: lead.source,
       stage: lead.stage, nextAt: lead.nextAt, bound: count > 0, count, lastAt,
@@ -198,16 +184,8 @@ export function createChatWorkspace({
   }
 
   function archiveStatus(actor) {
-    const { allowed } = scope(actor);
-    const { customers } = archiveCustomers(allowed, state());
-    let linkedCustomers = 0;
-    let messageCount = 0;
-    for (const customer of customers) {
-      if (!customer.bound || customer.count === 0) continue;
-      linkedCustomers++;
-      messageCount += customer.count;
-    }
-    return { readable: linkedCustomers > 0, linkedCustomers, messageCount };
+    scope(actor);
+    return { readable: false, linkedCustomers: 0, messageCount: 0 };
   }
 
   function view(actor, leadId, employee = actorId(actor), single = false) {
@@ -221,12 +199,11 @@ export function createChatWorkspace({
       throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
     }
     const data = state();
-    const { customers } = single ? { customers: [chatCustomer(lead, data)] }
-      : archiveCustomers(allowed, data);
+    const customers = allowed.map(chatCustomer);
     const detail = lead ? context(lead, data) : null;
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
     const analyses = detail ? data.analyses.filter(item => item.leadId === lead.id && (!item.owner || item.owner === lead.owner?.id) &&
-      (item.chatKey === null || detail.bindings.some(binding => item.chatKey === binding.chatKey))) : [];
+      item.chatKey === null) : [];
     const unifiedSignature = analyses.some(item => item.unified) ? unifiedAnalysis?.().signature(lead) : undefined;
     const history = kind => analyses.filter(item => item.kind === kind).slice(0, 5).map(result => {
       const references = (result.references || []).filter(ref => data.cases.some(item => item.id === ref.id && item.status === 'published'));
@@ -240,7 +217,7 @@ export function createChatWorkspace({
       roles, customers, cases: data.cases.filter(item => item.status === 'published' ||
         (can(actor, 'chat:review') && (hasAllScope(actor) || allowed.some(lead => lead.id === item.reviewLeadId)))).map(projectCase),
       active: selected ? {
-        ...selected, note: lead.note, draftScope: contextHash([employee, lead.id]), bindingId: detail.binding?.chatKey ?? null,
+        ...selected, note: lead.note, draftScope: contextHash([employee, lead.id]), bindingId: null,
         messages: detail.messages, customerContext: detail.customerContext, longTermFacts: detail.longTermFacts,
         dossier: detail.dossier,
         ...(gradeView && { chatGrade: gradeView(lead) }),
@@ -301,8 +278,7 @@ export function createChatWorkspace({
     }
     changeState(latest => {
       const currentLead = scope(actor).allowed.find(item => item.id === lead.id);
-      const binding = currentLead && bindingsFor(currentLead, latest)[0];
-      if (!currentLead || currentLead.owner?.id !== lead.owner?.id || binding?.chatKey !== current.binding?.chatKey ||
+      if (!currentLead || currentLead.owner?.id !== lead.owner?.id ||
           context(currentLead, latest).signature !== current.signature) {
         throw new WorkspaceError(409, '客户或会话关联已有变动，请刷新后重试');
       }
@@ -323,7 +299,7 @@ export function createChatWorkspace({
         throw new WorkspaceError(422, 'AI 写了一个资料里查不到的价格，没敢给你。点「重新生成」，或先问清客户具体要什么。');
       }
       latest.analyses.unshift({
-        id: randomUUID(), kind, leadId: lead.id, owner: lead.owner?.id, chatKey: binding?.chatKey ?? null, at: new Date().toISOString(),
+        id: randomUUID(), kind, leadId: lead.id, owner: lead.owner?.id, chatKey: null, at: new Date().toISOString(),
         signature: current.signature, summary: text(result.summary, 320), approach: text(result.approach, 500),
         draft: text(result.draft, 800), strength: text(result.strength, 400), gap: text(result.gap, 400),
         ...(kind === 'reply' && target && { targetMessageId: target.id }),
@@ -345,7 +321,7 @@ export function createChatWorkspace({
     if (!allowedStatus.includes(item.status)) throw new WorkspaceError(409, '案例状态已变化，请刷新后重试');
     if (command === 'case-publish' && item.reviewLeadId) {
       const lead = loadLeads().find(row => row.id === item.reviewLeadId);
-      if (!lead || !evidenceIsCurrent(lead,data,item.reviewBinding,item.reviewEvidence)) {
+      if (!lead || !evidenceIsCurrent(lead, item.reviewBinding, item.reviewEvidence)) {
         throw new WorkspaceError(409, '案例引用的聊天已变更，请重新核对复盘依据');
       }
     }
@@ -356,7 +332,7 @@ export function createChatWorkspace({
   function caseReview(data, body, lead) {
     const analysis = data.analyses.find(item => item.id === body.reviewId && item.kind === 'review' && item.leadId === body.leadId);
     if (!analysis) throw new WorkspaceError(422, '请先完成此客户的聊单复盘');
-    if (!evidenceIsCurrent(lead,data,analysis.chatKey,analysis.evidenceVersions)) {
+    if (!evidenceIsCurrent(lead, analysis.chatKey, analysis.evidenceVersions)) {
       throw new WorkspaceError(409, '复盘依据无法与当前聊天核对，请重新复盘');
     }
     if (data.cases.some(item => item.reviewId === analysis.id)) throw new WorkspaceError(409, '该次复盘已建立案例，可到案例库查看');

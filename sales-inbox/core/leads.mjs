@@ -487,7 +487,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
 
 export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle, wecomRows, discoverMembers,
   withLeadRefresh, analyzeLeads, readMessages, hasModel, customerAnalysis,
-  repairEnvironment, connections, archive, logger, now, portraitAcceptance = false, intakeAllowed = () => true }) {
+  repairEnvironment, connections, logger, now, portraitAcceptance = false, intakeAllowed = () => true }) {
   return async request => {
     const worker = wecomWorker(request);
     if (request.method === 'GET') {
@@ -527,7 +527,6 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
       return reply(200, { ...payload(load()), repair: { steps } });
     });
     if (['save-config', 'test-config', 'sync-now', 'save-notify', 'check-notify', 'test-notify'].includes(body.action)) return connections.handleAction(body);
-    if (['archive-collect', 'archive-export', 'chat-sync'].includes(body.action)) return archive.handleAction(body);
     throw new RequestError(400, '未知操作');
   };
 }

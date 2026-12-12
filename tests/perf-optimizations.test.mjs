@@ -13,7 +13,7 @@ import { createOfficeGateway, prepareUserProfile } from '../deploy/linux/office-
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createLeadServices } from '../sales-inbox/core/leads.mjs';
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { salesBoardProjection } from '../sales-inbox/platform/boss-board.mjs';
 import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';

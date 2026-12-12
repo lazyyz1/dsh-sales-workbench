@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { migrateLocalChats } from '../scripts/migrate-local-chats-to-evidence.mjs';
+import { contextHash } from '../sales-inbox/customer-ai-context.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createCustomerAnalysis } from '../sales-inbox/customer-analysis.mjs';
-import { createLocalWeComChats, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { databaseName, ensureSchema } from '../sales-inbox/store/schema.mjs';
 import { createEvidenceStore, readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
@@ -134,8 +135,16 @@ test('迁移前后历史消息逐字段、同刻顺序、截图形状、聊天�
       content: shot.text, occurredAt: shot.at, observedAt: shot.observedAt, timeEstimated: true });
   } finally { db.close(); }
 
-  const local = createLocalWeComChats(folder, { storage });
-  const history = local.summary(lead, true, -1, true).messages;
+  // 旧 summary 的固定结果，含原始时间、同刻排序、当前归属优先及字段顺序（用于签名）。
+  const history = [
+    { id: 'z', at, direction: 'incoming', text: '我们需要管理系统，预算三万元', source: 'employee-local', type: 'text' },
+    { id: 'a', at: offset, direction: 'outgoing', text: '[非文本消息]', source: 'employee-local', type: 'placeholder',
+      senderOwnerId: 'old', kind: 'placeholder', raw_type: 10000 },
+    { id: 'b', at: offset, direction: 'outgoing', text: '[链接] 详情', source: 'employee-local', type: 'link',
+      senderOwnerId: 'current', kind: 'link', raw_type: 0 },
+    { id: 'c', at: '2026-12-01T01:02:00Z', direction: 'outgoing', text: '稍后回复', source: 'employee-local',
+      type: 'text', senderOwnerId: 'current' },
+  ];
   const chronological = (a, b) => Date.parse(a.at) - Date.parse(b.at);
   const before = createChatWorkspace({ folder, evidenceMessages: () => [...history, shot].sort(chronological) });
   const signature = workspace => createCustomerAnalysis({ folder, readMessages: workspace.readMessages,
@@ -214,4 +223,34 @@ test('无聊天时建议和手动整理均提示上传聊天截图或补记沟�
     assert.equal(outgoingMessageKind(row), 'human');
     for (const flag of ['system', 'autoWelcome', 'automated']) assert.equal(outgoingMessageKind({ ...row, [flag]: true }), 'system');
   }
+});
+
+test('旧绑定不参与聊天、分析或案例发布，证据仍可见且历史文档保留', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-binding-'));
+  const storage = initializeWorkbench(folder);
+  t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  const lead = { id, owner: { id: 'current' }, events: [] };
+  const message = { id: 'one', at, direction: 'incoming', text: '证据原文' };
+  const bindings = [{ leadId: id, chatKey: 'invalid-json' }];
+  const versions = [{ id: message.id, version: contextHash([at, message.direction, message.text]) }];
+  storage.writeFile('chat-workspace.json', {
+    bindings, analyses: [{ id: 'old', leadId: id, kind: 'reply', chatKey: bindings[0].chatKey }],
+    cases: [{ id: 'draft', status: 'draft', reviewLeadId: id, reviewBinding: bindings[0].chatKey, reviewEvidence: versions }],
+  });
+  const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], evidenceMessages: () => [message],
+    generate: () => ({ draft: '新回复' }) });
+  const post = body => workspace(new Request('https://fixture.test/', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), 'manager');
+  const status = await workspace(new Request('https://fixture.test/?view=archive-status'), 'manager');
+  assert.deepEqual(await status.json(), { readable: false, linkedCustomers: 0, messageCount: 0 });
+  const response = await post({ action: 'reply', leadId: id });
+  assert.equal(response.status, 200);
+  const { active } = await response.json();
+  assert.equal(active.bindingId, null);
+  assert.equal(active.count, 1);
+  assert.deepEqual(active.messages, [message]);
+  assert.deepEqual(active.replyHistory.map(item => [item.chatKey, item.draft]), [[null, '新回复']]);
+  assert.deepEqual(storage.readFile('chat-workspace.json').bindings, bindings);
+  assert.equal((await post({ action: 'case-publish', caseId: 'draft' })).status, 409);
 });

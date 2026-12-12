@@ -7,7 +7,6 @@ import test from 'node:test';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { buildFeishuNoticeCard, createFeishuNotify, feishuNoticeRecipient } from '../sales-inbox/feishu-notify.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
-import { retiredResponseAction } from '../sales-inbox/store/notification-mutes.mjs';
 import { createFeishuCardCallback } from '../sales-inbox/feishu-card-callback.mjs';
 
 const tenantKey = 'tenant-fixture';
@@ -100,7 +99,7 @@ test('Feishu callback verifies encrypted raw bytes, URL challenge, tenant and it
     readConfig: () => ({ notify: { cardCallback: { enabled: true, encryptKey, verificationToken } } }), appId: () => appId,
     companyIdentity, directory: { resolvePerson: options => options.feishuUnionId === 'on_union' ? person : undefined },
     receiptFor: mid => mid === 'om_fixture' ? { lead: lid, type: 'assigned', card_app: appId, recipient: person.id } : undefined,
-    confirm: retiredResponseAction, now: () => Number(timestamp) * 1000,
+    now: () => Number(timestamp) * 1000,
   });
   const data = { schema: '2.0', header: { token: verificationToken, app_id: appId, tenant_key: tenantKey,
     event_type: 'card.action.trigger' }, event: { operator: { tenant_key: tenantKey, open_id: 'ou_in_notify', union_id: 'on_union' },

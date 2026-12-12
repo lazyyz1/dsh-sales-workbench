@@ -1,3 +1,4 @@
+import { legacyArchiveActor } from './followup-events.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 
 const dayMs = 86400000;
@@ -120,7 +121,7 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
   const manual = (lead.events || []).flatMap(item => {
     const at = stamp(item.occurredAt || item.at);
     const text = compact(item.text);
-    return item.type === 'follow' && !item.revokedAt && item.actor !== '企微归档' && at && Date.parse(at) <= now &&
+    return item.type === 'follow' && !item.revokedAt && item.actor !== legacyArchiveActor && at && Date.parse(at) <= now &&
       text && !/^(?:【测试】|\[测试\]|（测试）|测试[:：])/.test(text) ? [{ id: item.id, at, text }] : [];
   }).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
   if (manual && (!events.length || manual.at >= events.at(-1).at)) {

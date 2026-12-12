@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrateCustomerIdentity } from '../scripts/migrate-customer-identity.mjs';
 import { migratedChatId } from '../sales-inbox/customer-identity-db.mjs';
 import { contextHash } from '../sales-inbox/customer-ai-context.mjs';
-import { createLocalWeComChats, messageFingerprint, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { messageFingerprint, openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { createVersionedUpload } from '../sales-inbox/versioned-upload.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
@@ -245,8 +245,6 @@ test('apply snapshots every changed store, including WAL, migrates all keys and 
   const after = snapshot(env.folder);
   assert.equal(migrateCustomerIdentity(env.folder, { ...policy, apply: true }).backup, null);
   assert.deepEqual(snapshot(env.folder), after);
-
-  assert.equal(typeof createLocalWeComChats(env.folder).claims, 'undefined');
 });
 
 test('migrated Feishu record identity blocks a duplicate row when the canonical key does not resolve', async t => {
@@ -264,20 +262,17 @@ test('migrated Feishu record identity blocks a duplicate row when the canonical 
   await assert.rejects(transfer.upload(b, { '客户 ID': b }), /迁移前的飞书原行暂未匹配/);
 });
 
-test('identity migration does not expose archive bindings or local messages in the chat workspace', t => {
+test('identity migration does not expose archive bindings or local messages in the chat workspace', async t => {
   const env = fixture(t);
   migrateCustomerIdentity(env.folder, { ...policy, apply: true });
-  const archivePath = join(env.folder, 'synthetic-archive.db');
-  const db = new DatabaseSync(archivePath);
-  db.exec(`CREATE TABLE conversations(conversation_id, conversation_type);
-    CREATE TABLE messages(conversation_id, sent_at, direction, message_type, body_text, source_instance_id);
-    INSERT INTO conversations VALUES ('old', 'direct'), ('current', 'direct');
-    INSERT INTO messages VALUES ('old', '${at}', 'incoming', 'text', '本机归档聊天', 'desktop'),
-      ('current', '${at}', 'incoming', 'text', '企微原归档聊天', 'desktop');`);
-  db.close();
-  const workspace = createChatWorkspace({ folder: env.folder, archivePath, loadLeads: () => env.get('leads.json'),
-    localWeCom: createLocalWeComChats(env.folder) });
-  assert.deepEqual(workspace.readMessages(env.get('leads.json')[0]), []);
+  const leads = env.get('leads.json');
+  const workspace = createChatWorkspace({ folder: env.folder, loadLeads: () => leads });
+  const response = await workspace(new Request('https://fixture.test/?lead=' + a), 'manager');
+  assert.equal(response.status, 200);
+  const { active } = await response.json();
+  assert.equal(active.bindingId, null);
+  assert.deepEqual(active.messages, []);
+  assert.deepEqual(workspace.readMessages(leads[0]), []);
 });
 
 test('apply to an empty offline directory keeps it empty', t => {

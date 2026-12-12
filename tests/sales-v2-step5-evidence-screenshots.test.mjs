@@ -1,5 +1,5 @@
 import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
