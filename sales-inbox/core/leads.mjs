@@ -162,11 +162,11 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
       card.events = [];
       if (card.profile?.chats) card.profile = { ...card.profile, chats: [] };
     }
-    // 跟进状态由工作台自动判断（聊天时间 + DeepSeek 看客户态度），销售不用自己整理
+    // 结合跟进记录和客户态度判断状态。
     let follow = null;
-    try { follow = followStatusOf?.(lead, card.chatFacts) || null; } catch { follow = null; }
+    try { follow = followStatusOf?.(lead, facts) || null; } catch { follow = null; }
     if (follow) Object.assign(card, { queueStatus: follow.queueStatus, statusReason: follow.reason, autoStatus: true,
-      ...(follow.uncertain && { statusUncertain: follow.uncertain }), ...(follow.ai && { statusByAi: true }),
+      ...(follow.ai && { statusByAi: true }),
       ...(follow.suggestedNextAt && !card.nextAt && { nextAt: follow.suggestedNextAt, nextStep: card.nextStep || '客户约的时间到了，再联系一下' }) });
     let identity;
     if (card.events?.some(event => /^P-/.test(event.actor || ''))) {

@@ -68,8 +68,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     let follow = null;
     try { follow = followStatusOf(lead); } catch { follow = null; }
     const deal = deals?.latestConfirmed(lead.id);
-    const reason = [view?.reviewDue && reviewDueText, view?.decayed,
-      follow && follow.reason + (follow.uncertain ? '（' + follow.uncertain + '）' : '')].filter(Boolean).join('；');
+    const reason = [view?.reviewDue && reviewDueText, view?.decayed, follow?.reason].filter(Boolean).join('；');
     return { ...(follow && { 跟进状态: followStatusLabels[follow.queueStatus] }), ...((view || follow) && { 状态理由: clip(reason, 120) }),
       成交日期: deal ? Date.parse(deal.date + 'T00:00:00+08:00') : null, 成交金额: deal?.amount ?? null };
   }

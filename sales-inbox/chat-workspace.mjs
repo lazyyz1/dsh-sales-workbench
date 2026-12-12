@@ -227,11 +227,13 @@ export function createChatWorkspace({
   }
 
   function summarizeMessages(messages) {
-    const outgoing = messages.filter(message => message.direction === 'outgoing');
+    const outgoingCount = messages.filter(message => message.direction === 'outgoing').length;
+    const dated = messages.filter(message => message.timeEstimated !== true);
+    const outgoing = dated.filter(message => message.direction === 'outgoing');
     return {
-      count: messages.length, incomingCount: messages.length - outgoing.length, outgoingCount: outgoing.length,
-      lastAt: messages.at(-1)?.at ?? '', firstOutgoingAt: outgoing[0]?.at ?? '',
-      lastOutgoingAt: outgoing.at(-1)?.at ?? '', lastIncomingAt: messages.filter(message => message.direction !== 'outgoing').at(-1)?.at ?? '',
+      count: messages.length, incomingCount: messages.length - outgoingCount, outgoingCount,
+      lastAt: dated.at(-1)?.at ?? '', firstOutgoingAt: outgoing[0]?.at ?? '',
+      lastOutgoingAt: outgoing.at(-1)?.at ?? '', lastIncomingAt: dated.findLast(message => message.direction !== 'outgoing')?.at ?? '',
       version: createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
       recent: messages.slice(-24),
     };

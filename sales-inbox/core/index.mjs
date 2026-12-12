@@ -507,14 +507,22 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   } });
   // 催跟提醒和一户一档使用聊天评级（人工定级优先）。
   const gradeOf = lead => chatGrading.view(lead).grade;
-  function followSync(ownerId) {
-    const last = projectionValue([followSync], () => localWeCom.ownerLatest()).get(ownerId);
-    return { fresh: false, ever: Number.isFinite(last), until: last, gradeUntil: last };
+  function lastActivityAt(lead, facts) {
+    const times = [lead.crmV2?.lastTouchAt, facts.lastIncomingAt, facts.lastOutgoingAt];
+    for (const event of lead.events || []) {
+      if (!event.revokedAt && (event.type === 'follow' || event.type === 'touch')) times.push(event.occurredAt || event.at);
+    }
+    let latest = null;
+    for (const value of times) {
+      const at = typeof value === 'number' ? value : Date.parse(value);
+      if (Number.isFinite(at) && (latest === null || at > latest)) latest = at;
+    }
+    return latest;
   }
-  function followStatusOf(lead, facts) {
+  function followStatusOf(lead, facts = chatWorkspace.customerFacts(lead), activityAt = lastActivityAt(lead, facts)) {
     let outcome = null;
     try { outcome = unifiedAnalysis()?.latest(lead)?.portrait?.card?.outcome || null; } catch { outcome = null; }
-    return followStatus({ lead, facts: facts || chatWorkspace.customerFacts(lead), outcome, sync: followSync(lead.owner?.id), deal: deals.latestConfirmed(lead.id),
+    return followStatus({ lead, facts, lastActivityAt: activityAt, outcome, deal: deals.latestConfirmed(lead.id),
       outcomeStatus: outcome?.state === 'won' ? deals.evidenceMatch(lead.id, outcome)?.status : undefined,
       rules: followRules(readProfile()), now: now() });
   }
@@ -530,21 +538,21 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     }
     for (const lead of load()) {
       if (!scoped(lead.owner?.id) || lead.wecom?.removed) continue;
-      let facts = null;
+      let last;
       let follow = null;
-      try { facts = chatWorkspace.customerFacts(lead); follow = followStatusOf(lead, facts); } catch { continue; }
+      try {
+        const facts = chatWorkspace.customerFacts(lead);
+        last = lastActivityAt(lead, facts);
+        follow = followStatusOf(lead, facts, last);
+      } catch { continue; }
       if (!follow || follow.queueStatus === 'closed') continue;
-      const sync = followSync(lead.owner?.id);
-      const until = Number.isFinite(sync.until) ? Math.min(sync.until, at) : at;
-      const lastIn = Date.parse(facts.lastIncomingAt);
-      const lastOut = Date.parse(facts.lastOutgoingAt);
       const owner = lead.owner?.name || '负责人';
       const rating = chatGrading.view(lead);
       const grade = rating.grade;
-      const last = Math.max(Number.isFinite(lastIn) ? lastIn : 0, Number.isFinite(lastOut) ? lastOut : 0);
-      if (isTopProspect(rating) && last && until - last > 2 * DAY) {
+      last ??= typeof lead.enteredAt === 'number' ? lead.enteredAt : Date.parse(lead.enteredAt);
+      if (isTopProspect(rating) && at - last > 2 * DAY) {
         customers.push({ kind: 'cold', personId: lead.owner?.id, customerId: lead.id, watermark: new Date(last).toISOString(), order: 2,
-          label: grade + ' 级客户 ' + lead.name + ' 已经 ' + days(until - last) + ' 天没人跟（' + owner + '）' });
+          label: grade + ' 级客户 ' + lead.name + ' 已经 ' + days(at - last) + ' 天没人跟（' + owner + '）' });
       }
     }
     customers.sort((a, b) => a.order - b.order);
@@ -574,7 +582,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），工作台只更新
     rowsByIntake: sourceEnv.DSH_SALES_TABLE_ROWS_BY_INTAKE === '1',
-    followStatusOf: lead => followStatusOf(lead, chatWorkspace.customerFacts(lead)), deals,
+    followStatusOf, deals,
     followupUrls: () => new Map(storage.doc('customer-followup-bindings').entries().filter(([, value]) => value?.url).map(([key, value]) => [key.split('|')[0], value.url])),
     timezoneClock: at => new Intl.DateTimeFormat('en-GB', { timeZone: profile.timezone(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at) });
   function aiCustomerView(master, lead, url = aiTable.recordUrl(lead.id)) {

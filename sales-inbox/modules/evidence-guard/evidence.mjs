@@ -5,7 +5,7 @@ import { immediate } from '../../store/schema.mjs';
 import { DEFAULT_LIMITS, EVIDENCE_COVERAGE, EVIDENCE_SOURCES, MOBILE_ERROR_CODES,
   isWeComCustomerId, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 
-const [covered, partial, none] = EVIDENCE_COVERAGE;
+const [covered, , none] = EVIDENCE_COVERAGE;
 const overlapWindowMs = 24 * 60 * 60 * 1000;
 const scope = 'tenant_key=? AND corp_id=? AND customer_id=?';
 const active = scope + ' AND revoked_at IS NULL';
@@ -24,7 +24,7 @@ export function ensureEvidenceSchema(db) {
     msg_type TEXT NOT NULL DEFAULT 'text', content TEXT NOT NULL, media_ref TEXT,
     source TEXT NOT NULL CHECK(source IN (${EVIDENCE_SOURCES.map(s => "'" + s + "'").join(',')})),
     native_id TEXT, batch_id TEXT, version INTEGER NOT NULL DEFAULT 1, revoked_at TEXT, confidence REAL,
-    occurred_at TEXT NOT NULL, observed_at TEXT NOT NULL, text_fingerprint TEXT
+    occurred_at TEXT NOT NULL, observed_at TEXT NOT NULL, text_fingerprint TEXT, time_estimated INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_ev_corp_cust_time ON evidence_messages(corp_id, customer_id, occurred_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_ev_native ON evidence_messages(corp_id, source, native_id);
@@ -50,6 +50,7 @@ export function ensureEvidenceSchema(db) {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_active_screenshot_batches ON confirmed_screenshot_batches(tenant_id,corp_id,customer_id)
       WHERE revoked_at IS NULL`);
     for (const [table, column, definition] of [
+      ['evidence_messages', 'time_estimated', 'INTEGER'],
       ['confirmed_screenshot_batches', 'person_id', "TEXT NOT NULL DEFAULT ''"],
       ['confirmed_screenshot_batches', 'binding_id', "TEXT NOT NULL DEFAULT ''"],
       ['confirmed_screenshot_batches', 'owner_id', 'TEXT'],
@@ -111,9 +112,14 @@ export function readScreenshotMessages(db, tenant, corp, customer) {
   const filter = `${active} AND source='screenshot_vlm' AND direction IN ('incoming','outgoing')`;
   const args = [tenant, corp, customer];
   const { count, latest } = db.prepare(`SELECT count(*) AS count,max(rowid) AS latest FROM evidence_messages WHERE ${filter}`).get(...args);
-  return projectionValue([readScreenshotMessages, db, ...args, count, latest], () => count ? db.prepare(
-    `SELECT 'shot-' || id AS id, occurred_at AS at, observed_at AS observedAt, direction, content AS text, '截图' AS source, 'text' AS type
-     FROM evidence_messages WHERE ${filter} ORDER BY occurred_at, id`).all(...args) : []);
+  return projectionValue([readScreenshotMessages, db, ...args, count, latest], () => {
+    if (!count) return [];
+    const hasEstimate = db.prepare("SELECT 1 FROM pragma_table_info('evidence_messages') WHERE name='time_estimated'").get();
+    return db.prepare(`SELECT 'shot-' || id AS id, occurred_at AS at, observed_at AS observedAt, direction, content AS text,
+      '截图' AS source, 'text' AS type, ${hasEstimate ? 'time_estimated' : 'NULL'} AS timeEstimated
+      FROM evidence_messages WHERE ${filter} ORDER BY occurred_at, id`).all(...args)
+      .map(row => ({ ...row, timeEstimated: Boolean(row.timeEstimated) }));
+  });
 }
 
 export function lastScreenshotCommit(db, tenant, corp, customer) {
@@ -140,7 +146,7 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     AND direction=? AND text_fingerprint=? AND observed_at BETWEEN ? AND ? LIMIT 1`);
   const insert = sql(`INSERT INTO evidence_messages (id, tenant_key, corp_id, customer_id, external_userid,
     owner_userid, direction, msg_type, content, media_ref, source, native_id, batch_id, version,
-    confidence, occurred_at, observed_at, text_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    confidence, occurred_at, observed_at, text_fingerprint, time_estimated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
 
   function write(rows) {
     const ids = [], evidenceIds = [];
@@ -184,7 +190,8 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
       if (!hasText(id)) throw new RequestError(400, '无效的证据 ID');
       insert.run(id, tenantKey, corpId, customerId, externalUserid, row.ownerUserid ?? null,
         direction, row.msgType ?? 'text', content, row.mediaRef ?? null, source, nativeId, batchId, version,
-        row.confidence ?? null, timestamp(row.occurredAt ?? observedAt), observedAt, fingerprint);
+        row.confidence ?? null, timestamp(row.occurredAt ?? observedAt), observedAt, fingerprint,
+        source === 'screenshot_vlm' && row.timeEstimated ? 1 : 0);
       if (nativeId) saveState.run(tenantKey, corpId, source, nativeId, version, null, Date.parse(at));
       ids.push(id);
       evidenceIds.push(id);
@@ -195,7 +202,6 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
   const selectActive = `SELECT ${columns} FROM evidence_messages WHERE ${active}`;
   const firstPage = sql(selectActive + ordering + ' LIMIT ?');
   const nextPage = sql(selectActive + ' AND (occurred_at, id) < (?, ?)' + ordering + ' LIMIT ?');
-  const archive = sql(`SELECT 1 FROM evidence_messages WHERE ${active} AND source='wecom_archive' LIMIT 1`);
 
   function listForCustomer(options) {
     const tenantKey = evidenceTenant(options);
@@ -210,7 +216,7 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     try {
       const messages = after ? nextPage.all(...key, ...after, size + 1) : firstPage.all(...key, size + 1);
       const latestActive = (after ? firstPage.get(...key, 1) : messages[0]) ?? null;
-      const coverage = latestActive ? (archive.get(...key) ? covered : partial) : none;
+      const coverage = latestActive ? covered : none;
       let nextCursor = null;
       if (messages.length > size) {
         messages.pop();

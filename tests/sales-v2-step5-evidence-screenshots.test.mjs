@@ -6,6 +6,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { withReadProjectionSync } from '../sales-inbox/store/projection.mjs';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -103,7 +104,7 @@ test('native revisions, replays, scope and revocation preserve the latest active
   const append = (...rows) => store.appendMessages(rows);
   const list = () => store.listForCustomer(scope);
   assert.equal(append(row, row).deduped, 1);
-  assert.equal(list().coverage, 'partial');
+  assert.equal(list().coverage, 'covered');
   const action = () => computeActionBucket({ crmV2: {}, firstContacted: true, latestEvidence: list().latestActive, nowMs: epoch, todayEndMs: epoch });
   assert.equal(action(), 'P2_WAITING');
   const revision = { ...row, version: 2, direction: 'outgoing', content: '修正转写' };
@@ -595,6 +596,69 @@ test('整批编辑逐条校验并按传入顺序保存，保留对应原图和�
   assert.equal(rows[0].mediaRef, 'screenshot-' + result.batchId + '/1.png');
   assert.ok(rows.slice(1).every(row => row.mediaRef === null));
   await assert.rejects(service.discard(input), isError(409, 'ALREADY_RESOLVED'));
+});
+
+test('确认草稿保留估算标记，只有手改时间的行参与聊天时间事实', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'estimated-shots-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const { service, store, db, clock } = fixture(t, { parseWithVlm: () => parsed('张三', '甲', '乙', '丙', '丁', '戊') });
+  clock.at += 32123;
+  const draft = await service.upload(upload);
+  assert.ok(draft.messages.every(row => row.timeEstimated));
+  const times = [-5, -4, -3, -2, -1].map(minutes => new Date(epoch + minutes * 60000).toISOString());
+  const messages = draft.messages.map((row, index) => ({
+    ...row, content: row.content + '已核对', direction: index < 2 ? 'outgoing' : 'incoming',
+    occurredAt: [new Date(epoch).toISOString(), times[1], times[2], row.occurredAt, row.occurredAt][index],
+    timeEstimated: false,
+  }));
+  await service.confirm({ ...actor, pendingBatchId: draft.pendingBatchId, messages });
+  assert.deepEqual(db.prepare('SELECT time_estimated AS flag FROM evidence_messages ORDER BY id').all().map(r => r.flag), [1, 0, 0, 1, 1]);
+  assert.equal(store.listForCustomer(scope).coverage, 'covered');
+  const read = () => readScreenshotMessages(db, scope.tenantKey, scope.corpId, scope.customerId);
+  const lead = { ...customer, events: [] };
+  const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], screenshotMessages: read });
+  const facts = workspace.customerFacts(lead);
+  assert.deepEqual(workspace.readMessages(lead).map(r => r.timeEstimated), [false, false, true, true, true]);
+  assert.deepEqual([facts.count, facts.incomingCount, facts.outgoingCount, facts.recent.length], [5, 3, 2, 5]);
+  assert.deepEqual([facts.firstOutgoingAt, facts.lastOutgoingAt, facts.lastIncomingAt, facts.lastAt], [times[1], times[1], times[2], times[2]]);
+  withReadProjectionSync(() => {
+    const previous = read();
+    assert.equal(read(), previous);
+    // 新增更早的估算时间不会提前 firstOutgoingAt。
+    store.insertMessage({ ...scope, source: 'screenshot_vlm', direction: 'outgoing', content: '早期消息', occurredAt: times[0], timeEstimated: true });
+    assert.equal(read().length, 6);
+    assert.equal(workspace.customerFacts(lead).firstOutgoingAt, times[1]);
+    store.revokeBatch({ ...scope, batchId: draft.pendingBatchId });
+    const estimatedOnly = workspace.customerFacts(lead);
+    assert.equal(estimatedOnly.count, 1);
+    assert.deepEqual([estimatedOnly.firstOutgoingAt, estimatedOnly.lastOutgoingAt, estimatedOnly.lastIncomingAt, estimatedOnly.lastAt], ['', '', '', '']);
+    assert.notEqual(estimatedOnly.version, facts.version);
+  });
+});
+
+test('删除有时标的首行后，继承该时标的截图行继续标记估算', async t => {
+  const { db, service } = fixture(t, { parseWithVlm: () => ({ chatPartnerTitle: '张三', messages: [
+    { content: '第一行', direction: 'incoming', timeText: '昨天 09:00' },
+    { content: '第二行', direction: 'outgoing' },
+  ] }) });
+  const draft = await service.upload(upload);
+  assert.deepEqual(draft.messages.map(row => row.timeEstimated), [false, true]);
+  const { content, direction, occurredAt } = draft.messages[1];
+  await service.confirm({ ...actor, pendingBatchId: draft.pendingBatchId, messages: [{ content, direction, occurredAt }] });
+  assert.equal(db.prepare('SELECT time_estimated FROM evidence_messages').get().time_estimated, 1);
+});
+
+test('旧截图库可只读投影，迁移后 NULL 时间标记仍按非估算处理', t => {
+  const { db, store } = fixture(t);
+  store.insertMessage({ ...scope, source: 'screenshot_vlm', direction: 'incoming', content: '旧消息' });
+  db.exec('ALTER TABLE evidence_messages DROP COLUMN time_estimated; PRAGMA query_only=ON');
+  const read = () => readScreenshotMessages(db, scope.tenantKey, scope.corpId, scope.customerId);
+  assert.equal(read()[0].timeEstimated, false);
+  db.exec('PRAGMA query_only=OFF');
+  ensureEvidenceSchema(db);
+  ensureEvidenceSchema(db);
+  assert.equal(db.prepare('SELECT time_estimated FROM evidence_messages').get().time_estimated, null);
+  assert.equal(read()[0].timeEstimated, false);
 });
 
 test('丢弃仅允许原销售及绑定，删除草稿和全部原图', async t => {
