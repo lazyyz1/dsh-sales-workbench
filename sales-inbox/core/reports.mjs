@@ -1,5 +1,5 @@
 import { otherDailyAccountId } from '../daily-accounts.mjs';
-import { dailyInputs, dailyWindow } from '../daily-metrics.mjs';
+import { dailyInputs, dailyWindow, effectiveCommunications } from '../daily-metrics.mjs';
 import { createDailyChanges } from '../daily-changes.mjs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -214,6 +214,13 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     sourceTimes: () => storage.readOnly && !storage.sqlite ? [] : storage.read(db => {
       const tenant = tenantForDaily?.() || '';
       const times = [];
+      // 补传先发现有业务的日期，历史客户可能当天只有速记。录音由补传入口单独枚举。
+      const directory = dailyPeople?.();
+      for (const lead of load()) {
+        if ((includeDailyLead && !includeDailyLead(lead)) || (lead.tenantKey && lead.tenantKey !== tenant) ||
+            (directory?.includes && !directory.includes(lead))) continue;
+        times.push(...effectiveCommunications(lead));
+      }
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get())
         times.push(...db.prepare('SELECT DISTINCT committed_at AS at FROM confirmed_screenshot_batches WHERE tenant_id=?').all(tenant));
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='intake_event_facts'").get())

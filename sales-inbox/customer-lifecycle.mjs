@@ -4,7 +4,7 @@ export const manualQueueStates = new Set(['following', 'reactivate', 'closed']);
 const retiredEvents = new Set(['first-response-confirmed', 'first-response-matched', 'followup-response-confirmed']);
 export const visibleCustomerEvent = event => event && !retiredEvents.has(event.type);
 
-export const isQuickNote = event => event?.type === 'follow' && ['note', 'paste'].includes(event.source);
+export const isQuickNote = event => ['follow', 'attempt'].includes(event?.type) && ['note', 'paste'].includes(event.source);
 
 // 评级的消息、上下文和缓存签名必须看到同一组事件。
 export function withoutQuickNotes(lead) {

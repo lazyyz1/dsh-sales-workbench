@@ -240,7 +240,7 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
         ...(withdrawal && !value ? { withdrawn: withdrawal } : {}),
         ...(manual && value ? { automatic: value } : {}) };
     }
-    const activities = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt &&
+    const activities = (lead.events || []).filter(item => ['follow', 'attempt'].includes(item.type) && !item.revokedAt &&
       item.actor !== '企微归档' && (trim(item.text) || item.quickTags?.length)).map(item => ({
         id: item.id || contextHash([item.at, item.actor, item.text]), at: item.occurredAt || item.at,
         type: item.channel || '人工跟进', detail: item.text || item.quickTags.join('、'), author: item.actor,

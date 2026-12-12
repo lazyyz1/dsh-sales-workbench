@@ -10,6 +10,9 @@ import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { maxRecordingBytes } from '../sales-inbox/recording-media.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { dailyInputs, dailyPreview, dailyWindow } from '../sales-inbox/daily-metrics.mjs';
+import { dailyAccountDirectory, dailyAccountPreview } from '../sales-inbox/daily-accounts.mjs';
+import { collectSalesBoardV2Signals } from '../sales-inbox/platform/boss-board-v2-signals.mjs';
 
 const root = '/sales/m-api/customers/';
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -138,6 +141,85 @@ test('接收音频期间转交客户，提交前重新验权并清理暂存文�
   assert.deepEqual(f.core.recordings.rowsFor(f.storage.getCustomer(id).body), []);
   const base = join(f.folder, 'recordings');
   for (const dir of readdirSync(base)) assert.deepEqual(readdirSync(join(base, dir)), []);
+});
+
+test('有效沟通按人、企微号和看板一致，22 点切日，期间按客户去重', async t => {
+  const { f } = screenshotFixture(t), { seller, storage, accounts } = f;
+  const today = '2026-12-10', tomorrow = '2026-12-11', tenant = 'tenant';
+  const board = dates => collectSalesBoardV2Signals({ storage, accounts, tenantKey: tenant, at: f.now(), dates,
+    allowedPersonIds: [seller.id], scoped: () => true, reviewAllowed: false });
+  function check(date, count, calls = 0) {
+    const leads = storage.listCustomers().map(row => row.body), window = dailyWindow(date);
+    const data = storage.read(db => ({ date, today, window, leads, people: [seller], rosterStart: window.start - 29 * 86400000,
+      directory: dailyAccountDirectory(db, tenant, f.corp), ...dailyInputs(db, tenant, window.start, window.end) }));
+    for (const report of [dailyPreview(data), dailyAccountPreview(data)]) {
+      assert.equal(report.totals.communicationConfirmed, count);
+      assert.equal(report.rows[0]?.communicationConfirmed ?? 0, count);
+      assert.equal(report.totals.phoneCalls, calls);
+    }
+    const signals = board([date]);
+    assert.deepEqual([signals.effectiveComm, signals.bySales[0].effectiveComm, signals.byWecomAccount[0].effectiveComm],
+      [count, count, count]);
+    return signals;
+  }
+  const photo = customer(f, 'photo'), bearer = token(f);
+  await confirm(f, photo, await screenshot(f, photo, bearer, [png]));
+  assert.equal(check(today, 0).uploadWeekDone, 1);
+  const note = (id, body) => f.http('customers/' + id + '/quick-note', {
+    body: { text: '', version: storage.getCustomer(id).version, ...body } });
+  await note(photo, { text: '已发消息' });
+  await note(photo, { quickTags: ['未接通'] });
+  check(today, 0);
+  const { pendingBatchId } = await screenshot(f, photo, bearer, [second]);
+  await f.http('customers/' + photo + '/screenshots/confirm', { body: { pendingBatchId, painPoint: true } });
+  check(today, 1);
+  const pain = customer(f, 'pain'), phone = customer(f, 'phone'), call = customer(f, 'call');
+  await note(pain, { quickTags: ['挖出痛点'] });
+  check(today, 2);
+  await note(phone, { action: 'connected' });
+  await note(phone, { quickTags: ['已接通', '挖出痛点'] });
+  check(today, 3);
+  const occurredAt = '2026-12-09T02:00:00Z', uploadedAt = new Date(f.now()).toISOString();
+  for (const id of [call, phone]) {
+    f.write(db => db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, tenant, 'fixture', occurredAt, JSON.stringify({ occurredAt, uploadedAt, uploadedBy: seller.id })));
+  }
+  check(today, 4, 2);
+  f.write(db => db.prepare("UPDATE phone_recordings SET body=json_set(body,'$.revokedAt',?) WHERE customer_id=?")
+    .run(new Date(f.now()).toISOString(), call));
+  check(today, 3, 1);
+  f.advance(Date.parse('2026-12-10T21:59:00+08:00') - f.now());
+  await note(call, { action: 'connected' });
+  check(tomorrow, 0);
+  f.advance(120000);
+  await note(call, { quickTags: ['挖出痛点'] });
+  check(today, 4, 1);
+  check(tomorrow, 1);
+  assert.equal(board([today, tomorrow]).effectiveComm, 4);
+});
+
+test('截图确认只接受布尔痛点标记，同批只记一次，回执包含追加事件后的版本', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'pain'), bearer = token(f);
+  const path = 'customers/' + id + '/screenshots/confirm';
+  const { pendingBatchId } = await screenshot(f, id, bearer, [png]);
+  await f.http(path, { body: { pendingBatchId, painPoint: 'true' }, status: 400 });
+  f.advance(60000);
+  const body = { pendingBatchId, painPoint: true };
+  const result = await f.http(path, { body });
+  const at = new Date(f.now()).toISOString();
+  assert.equal((await f.http(path, { body, status: 409 })).code, 'ALREADY_RESOLVED');
+  const row = f.storage.getCustomer(id);
+  assert.equal(result.customerVersion, row.version);
+  const notes = row.body.events.filter(e => e.quickTags?.includes('挖出痛点'));
+  assert.equal(notes.length, 1);
+  const { id: eventId, ...event } = notes[0];
+  assert.ok(eventId);
+  assert.deepEqual(event, { type: 'follow', source: 'screenshot', sourceId: pendingBatchId, channel: '截图',
+    text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], actor: f.seller.name, employeeId: f.seller.id,
+    at, occurredAt: at, recordedAt: at, nextAt: '' });
+  const plain = await screenshot(f, id, bearer, [second]);
+  await f.http(path, { body: { pendingBatchId: plain.pendingBatchId, painPoint: false } });
+  assert.equal(f.storage.getCustomer(id).body.events.filter(e => e.quickTags?.length).length, 1);
 });
 
 test('批内按字节去重、保留原序号；已确认批次才提示跨批重复，客户和撤销隔离', async t => {

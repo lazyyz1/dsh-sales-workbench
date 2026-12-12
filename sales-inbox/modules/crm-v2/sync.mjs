@@ -132,20 +132,32 @@ export function applyDealState(lead, confirmedDeal, { now }) {
   if (!lead?.crmV2) return undefined;
   const at = new Date(now).toISOString();
   const crm = lead.crmV2;
-  let next = crm, event;
-  if (confirmedDeal && crm.terminalType !== 'won') {
+  if (!confirmedDeal && crm.terminalType !== 'won') return undefined;
+  // 重开也从清空后的卡片取值，避免把存量成交前的排期重新带回 crmV2。
+  const updated = { ...lead, nextAt: '', nextStep: '' };
+  const planKeys = ['nextPurchaseId', 'nextOutreachChannel', 'workPulsePlan', 'workPulsePlanId', 'workPulseRevision'];
+  if (lead.queueOverride === 'reactivate') planKeys.push('queueOverride');
+  for (const key of planKeys) delete updated[key];
+  let next, event;
+  if (confirmedDeal) {
     const amount = Number(confirmedDeal.amount);
-    const frozen = settleGradeReview(crm, confirmedDeal.confirmedAt || at);
+    const terminalAt = confirmedDeal.confirmedAt || confirmedDeal.createdAt || (crm.terminalType === 'won' && crm.terminalAt) || at;
+    const frozen = crm.terminalType === 'won' ? { crm } : settleGradeReview(crm, terminalAt);
     event = frozen.event;
-    next = { ...frozen.crm, gradeReturnReason: '', stage: 'won', terminalType: 'won', terminalAt: confirmedDeal.confirmedAt || at,
+    next = { ...frozen.crm, gradeReturnReason: '', stage: 'won', terminalType: 'won', terminalAt,
       terminalReason: '已成交' + (Number.isFinite(amount) && amount > 0 ? ' ¥' + amount : '') +
         (confirmedDeal.product ? '（' + String(confirmedDeal.product).slice(0, 30) + '）' : ''),
       wakeAt: null, nextFollowAt: null, nextStep: '', aiPendingSuggestion: null, gradeSuggestion: null };
-  } else if (!confirmedDeal && crm.terminalType === 'won') {
-    next = reopen(crm, lead, at);
+  } else {
+    if (updated.queueOverride === 'closed') delete updated.queueOverride;
+    if (updated.stage === '已结束') updated.stage = '待首联';
+    next = reopen(crm, updated, at);
   }
-  if (next === crm) return undefined;
-  return { ...lead, ...(event && { events: [event, ...(lead.events || [])] }), crmV2: { ...next, audit: appendAudit(next, { at, source: 'deal', changes: diff(crm, next) }) } };
+  const changes = diff(crm, next);
+  if (!Object.keys(changes).length && !lead.nextAt && !lead.nextStep && !planKeys.some(key => lead[key])) return undefined;
+  if (event) updated.events = [event, ...(lead.events || [])];
+  updated.crmV2 = { ...next, audit: appendAudit(next, { at, source: 'deal', changes }) };
+  return updated;
 }
 
 export const crmV2MigrationName = 'crm-v2-v1';

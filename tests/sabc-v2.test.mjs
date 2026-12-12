@@ -127,6 +127,22 @@ test('人工等级在暂停时可改，恢复后只产生等级建议；采纳�
   }
 });
 
+test('12 月 9 日降 C 后，10 日补传 1 日的询价不回流，10 日新询价仍回流', t => {
+  const f = fixture(t, { sabcGrade: 'B', gradeSource: 'manual', gradeReviewAt: '2026-12-02T09:00:00+08:00' });
+  f.move(wednesday);
+  f.grading.scan();
+  assert.equal(f.lead().crmV2.sabcGrade, 'C');
+  f.move('2026-12-10T10:00:00+08:00');
+  f.messages.push({ id: 'old', at: '2026-12-01T09:00:00+08:00', source: 'screenshot_vlm',
+    observedAt: '2026-12-10T09:00:00+08:00', direction: 'incoming', text: '怎么收费？' });
+  f.grading.scan();
+  assert.equal(f.grading.view(f.lead()).returning, false);
+  f.message('incoming', '课程多少钱？');
+  f.grading.scan();
+  assert.equal(f.grading.view(f.lead()).returning, true);
+  assert.match(f.lead().crmV2.gradeReturnReason, /询问产品/);
+});
+
 test('回流四轮按连续交替计数，产品询问可单独触发，休眠保留原阶段', async t => {
   for (const question of [false,true]) {
     const f = fixture(t, { stage: 'sleeping', terminalType: 'sleeping', terminalAt: friday,

@@ -68,18 +68,31 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     let follow = null;
     try { follow = followStatusOf(lead); } catch { follow = null; }
     const deal = deals?.latestConfirmed(lead.id);
+    const nextAt = lead.crmV2?.nextFollowAt === undefined ? lead.nextAt : lead.crmV2.nextFollowAt;
     const reason = [view?.reviewDue && reviewDueText, view?.decayed, follow?.reason].filter(Boolean).join('；');
     return { ...(follow && { 跟进状态: followStatusLabels[follow.queueStatus] }), ...((view || follow) && { 状态理由: clip(reason, 120) }),
+      下次跟进日期: stamp(nextAt), 加好友时间: stamp(lead.enteredAt),
       成交日期: deal ? Date.parse(deal.date + 'T00:00:00+08:00') : null, 成交金额: deal?.amount ?? null };
   }
 
+  // 更新时显式传 null 清空旧值。时间列排除截图估时，内容和热度仍沿用原消息集合。
+  function messageTimes(messages) {
+    if (!messages) return {}; // 读取失败不能当作消息已清空
+    const last = direction => stamp(messages.findLast(item => item.direction === direction && item.text?.trim() &&
+      item.timeEstimated !== true && stamp(item.at) !== null)?.at);
+    const reply = last('incoming');
+    return { 客户最后回复: reply, 几天没回: reply === null ? null : Math.floor((now() - reply) / 86400000),
+      我们最后发消息: last('outgoing') };
+  }
+
   function row(lead, result, messages, rating, docUrl) {
+    const times = messageTimes(messages);
+    messages ??= [];
     const portrait = result?.portrait || {};
     const card = portrait.card || {};
     const incoming = messages.filter(item => item.direction === 'incoming' && item.text?.trim());
     const meaningful = incoming.filter(item => !smallTalk.test(item.text.trim()));
-    const outgoing = messages.filter(item => item.direction === 'outgoing' && item.text?.trim());
-    const lastIn = incoming.at(-1), lastOut = outgoing.at(-1);
+    const lastIn = incoming.at(-1);
     const days = lastIn ? Math.floor((now() - Date.parse(lastIn.at)) / 86400000) : null;
     const asked = meaningful.filter(item => askLike.test(item.text)).length;
     const heat = !meaningful.length || days > 7 ? '冷' : days <= 2 && (asked >= 2 || meaningful.length >= 4) ? '热' : '温';
@@ -125,13 +138,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         等级变化: clip(view.change, 120),
       }),
     };
-    const nextAt = stamp(lead.nextAt);
-    if (nextAt) fields.下次跟进日期 = nextAt;
-    if (lastIn) { fields.客户最后回复 = stamp(lastIn.at); fields.几天没回 = days; }
-    if (lastOut) fields.我们最后发消息 = stamp(lastOut.at);
-    const entered = stamp(lead.enteredAt);
-    if (entered) fields.加好友时间 = entered;
-    return { ...omitNulls(fields), ...statusFields(lead, view) };
+    return { ...omitNulls(fields), ...times, ...statusFields(lead, view) };
   }
 
   const unconfigured = { status: 'unconfigured' };
@@ -301,21 +308,21 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         if (index && index % 20 === 0) await yieldTurn();
         if (cancelled()) break;
         if (isManagedByIntakeMaster(lead, config)) { report.skipped++; continue; }
-        let messages = [];
-        try { messages = readMessages(lead).filter(item => item.kind !== 'placeholder'); } catch { messages = []; }
-        if (!messages.some(item => item.text?.trim()) &&
+        let messages;
+        try { messages = readMessages(lead).filter(item => item.kind !== 'placeholder'); } catch { messages = null; }
+        if (!messages?.some(item => item.text?.trim()) &&
             !readRecordings(lead).some(recording => !recording.revokedAt && recording.state === 'ready' && (recording.transcript?.text?.trim() || recording.transcript?.segments?.some(part => part.text?.trim())))) {
           // 尚无可用沟通内容，只更新基本信息。
           report.skipped++;
           // 没聊天的客户也刷新等级：没采到聊天显示「待评估」，不再停在导入时的「还没定」
           if (!analysisOnly) prepared.push({ id: lead.id, updateOnly: true, fields: { 客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50),
             ...(gradeView && { 等级: basicGrade(lead) }),
-            移交记录: transferText(lead), ...statusFields(lead) } });
+            移交记录: transferText(lead), ...messageTimes(messages), ...statusFields(lead) } });
           continue;
         }
         let result = analysis.latest(lead);
         // 旧画像没有「客户态度」判断的，客户说过话就补跑一次，用来识别「明确不要 / 以后再说」
-        const needsCard = !result?.portrait?.card || (!result.portrait.card.outcome && messages.some(item => item.direction !== 'outgoing'));
+        const needsCard = !result?.portrait?.card || (!result.portrait.card.outcome && messages?.some(item => item.direction !== 'outgoing'));
         const stale = result && analysis.signature(lead) !== result.signature;
         if (hasModel() && (!result || stale || needsCard)) {
           try {

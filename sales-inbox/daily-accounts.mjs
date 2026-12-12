@@ -1,4 +1,4 @@
-import { dailyMetrics, dealRegistrationTime } from './daily-metrics.mjs';
+import { dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
 
 export const otherDailyAccountId = 'WA-other';
@@ -57,8 +57,7 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
 }
 
 export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible = () => true,
-  additions = new Map(), recordings, screenshots = [], deals = [] }) {
-  const screenshotsByCustomer = Map.groupBy(screenshots, b => b.customerId);
+  additions = new Map(), recordings, tenant, deals = [] }) {
   const inDay = value => {
     const at = new Date(value).getTime();
     return at >= window.start && at < window.end;
@@ -68,6 +67,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
   for (const lead of new Map(leads.map(lead => [lead.id, lead])).values()) {
     const rawId = dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId);
     const account = directory.accounts.get(rawId);
+    if (tenant && lead.tenantKey && lead.tenantKey !== tenant) continue;
     if (directory.includes && !directory.includes(lead)) continue;
     const id = account?.ignored ? otherDailyAccountId : rawId;
     if (!visible(id, id === otherDailyAccountId ? undefined : account)) continue;
@@ -75,8 +75,9 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     const fact = additions.get(lead.id);
     const added = fact ? fact.today : at >= window.start && at < window.end;
     const recent = fact ? fact.recent : at >= rosterStart && at < window.end;
-    const communicated = screenshotsByCustomer.get(lead.id)?.some(b => b.corpId && b.corpId === lead.wecom?.corpId);
-    const phoneCalls = (recordings?.(lead) || []).filter(r => !r.revokedAt && inDay(r.uploadedAt)).length;
+    const communications = effectiveCommunications(lead, recordings, inDay);
+    const communicated = communications.length > 0;
+    const phoneCalls = communications.filter(item => item.recording).length;
     const sales = byCustomer.get(lead.id) || [];
     if (!(recent && id !== otherDailyAccountId || added || communicated || phoneCalls || sales.length)) continue;
     if (!groups.has(id)) groups.set(id, { id, name: id === otherDailyAccountId ? '其他来源' :
@@ -85,7 +86,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       newLeads: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 });
     const row = groups.get(id);
     row.wechatAdded += Number(Boolean(added));
-    row.communicationConfirmed += Number(Boolean(communicated));
+    row.communicationConfirmed += Number(communicated);
     row.phoneCalls += phoneCalls;
     const money = summarizeConfirmedDeals(sales);
     row.sales += money.count;

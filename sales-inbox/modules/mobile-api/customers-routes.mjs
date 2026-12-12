@@ -148,10 +148,10 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (!access ||
         (externalId !== undefined && (lead.wecom.externalId !== externalId || lead.wecom.corpId !== corpId))) throw missing();
     recordView(storage, identity, id, access, 'detail', '', now());
-    return detailResponse(row, access, identity);
+    return reply(200, detailBody(row, access, identity));
   }
 
-  function detailResponse(row, result, identity) {
+  function detailBody(row, result, identity) {
     const flags = customerFlags(result);
     const lead = forDisplay(row.body, now());
     const customer = card(lead);
@@ -165,9 +165,10 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       try { portraitSummary = projectPortrait(dossiers.view(lead)).summary; }
       catch { /* A dossier read failure must not hide the customer card. */ }
     }
-    return reply(200, { version: row.version, ...flags, portraitSummary, customer: { ...customer, version: row.version, ...flags, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
-      wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: events.slice(0, 20) },
-      evidenceCoverage: customer.actionBucket.evidenceCoverage });
+    return { version: row.version, ...flags, capabilities: { quickNoteAction: 1 }, portraitSummary,
+      customer: { ...customer, version: row.version, ...flags, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
+        wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: events.slice(0, 20) },
+      evidenceCoverage: customer.actionBucket.evidenceCoverage };
   }
 
   // A legacy two-request client may submit either the version it read or the deal receipt's version.
@@ -196,12 +197,13 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       // 存储层先判版本，必须先验权才能向调用方暴露当前版本。
       authorize(row?.body);
       if (!Number.isSafeInteger(body.version) || body.version < 0) throw invalid();
+      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier, id, identity, body, now: now(), version: row.version,
+        detail: updated => detailBody(updated, customerAccess.snapshot(identity).access(updated.body), identity) });
       if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
           row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&
             entry.signature === body.signature && entry.dealId && (!body.dealId || entry.dealId === body.dealId))) return row;
       const registered = suggestion && body.decision === 'accept' && registeredSuggestion(row, body);
       if (body.version !== row.version && !(registered && body.version === row.version - 1)) return { conflict: row.version };
-      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier, id, identity, body, now: now() });
       const input = { id, expectedVersion: row.version, actor: { id: actor.realActorId, name: person.name }, authorize };
       if (mutation === '/crm/confirm-grade') command.confirmGrade(input);
       else if (suggestion) {
@@ -215,7 +217,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       return storage.getCustomer(id);
     });
     if (result.conflict !== undefined) return versionConflict(result.conflict);
-    if (mutation === '/quick-note') return detailResponse(result, customerAccess.snapshot(identity).access(result.body), identity);
+    if (mutation === '/quick-note') return reply(200, result);
     return reply(200, { version: result.version, customer: card(result.body) });
   }
 

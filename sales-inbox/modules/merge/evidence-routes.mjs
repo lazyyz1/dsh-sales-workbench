@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
@@ -145,10 +146,25 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     actor.corpId = scope.corpId;
     if (spec === confirm || spec === discard) {
       const body = await jsonBody(request, spec.bodyLimit);
-      fields(body, spec === confirm ? ['pendingBatchId', 'messages'] : ['pendingBatchId']);
+      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'painPoint'] : ['pendingBatchId']);
+      const { painPoint, ...batch } = body;
+      if (painPoint !== undefined && typeof painPoint !== 'boolean') throw invalid();
       mobile.assertCanWrite(db, actor, scope);
       const resolveBatch = spec === confirm ? screenshots.confirm : screenshots.discard;
-      const receipt = await mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...body, customerId }));
+      const receipt = await mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...batch, customerId }));
+      // confirm 已拒绝重复批次。以提交时间归日，即使批内消息全部去重也保留人工标记。
+      if (painPoint === true) {
+        receipt.customerVersion = storage.transaction(() => {
+          mobile.assertCanWrite(db, actor, scope);
+          const { committed_at } = db.prepare('SELECT committed_at FROM confirmed_screenshot_batches WHERE batch_id=?').get(receipt.batchId);
+          const at = new Date(committed_at).toISOString();
+          const event = { id: randomUUID(), type: 'follow', at, occurredAt: at, recordedAt: at,
+            actor: actor.personName, employeeId: actor.realActorId, source: 'screenshot', sourceId: receipt.batchId,
+            channel: '截图', text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], nextAt: '' };
+          return storage.updateCustomer(customerId, lead => ({ ...lead, events: [event, ...(lead.events ?? [])] }),
+            { crmV2Written: true }).version;
+        });
+      }
       return spec === confirm ? { ...receipt, dedupSkippedCount: receipt.dedupedCount } : receipt;
     }
     mobile.requireVlm();

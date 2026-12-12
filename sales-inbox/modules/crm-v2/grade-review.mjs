@@ -69,7 +69,7 @@ export function returnSignal(turns, since, freshKeys) {
     .filter(row => !since || Date.parse(row.at) >= Date.parse(since))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const fresh = row => row.from === '客户' && freshKeys.has(row.key);
-  const inquiry = turns.findLast(row => fresh(row) && question.test(row.text));
+  const inquiry = relevant.findLast(row => fresh(row) && question.test(row.text));
   if (inquiry) return { reason: '客户在新依据中询问产品', quote: inquiry.text.slice(0, 120) };
   let previous, runs = 0;
   for (const row of relevant) {

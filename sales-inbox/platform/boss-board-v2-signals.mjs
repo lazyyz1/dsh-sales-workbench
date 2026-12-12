@@ -1,6 +1,6 @@
 import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
-import { boardScreenshotStats, dailyWindow, screenshotOwner } from '../daily-metrics.mjs';
+import { boardScreenshotStats, dailyWindow, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
 import { isTopProspect } from '../modules/crm-v2/grade-review.mjs';
 import { sabcGradeView, terminalTypes } from '../modules/crm-v2/legacy-mapping.mjs';
 import { actionBucket, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
@@ -14,19 +14,15 @@ const accountKey = (corp, user) => corp && user ? JSON.stringify([corp,user]) : 
 const byName = (a,b) => a.localeCompare(b, 'zh-CN');
 const healthOrder = ['healthy','warning','danger'];
 
-// A handoff can leave valid receipts for several people. Credit the first authorized receipt in the period.
-function effectiveOwner(lead, groups, sales) {
+// 沿用所选期间按客户去重的口径，归给期间内第一条可见的有效沟通。
+function effectiveOwner(lead, recordings, contains, sales) {
   let first;
-  for (const group of groups) {
-    if (lead.wecom?.corpId && lead.wecom.corpId !== group.corpId) continue;
-    for (const receipt of JSON.parse(group.receipts)) {
-      const person = screenshotOwner(lead, { ...receipt, corpId: group.corpId });
-      if (!sales.has(person)) continue;
-      if (!first || receipt.confirmedAt < first.at) first = { at: receipt.confirmedAt, person };
-      break;
-    }
+  for (const { ownerId, at } of effectiveCommunications(lead, recordings, contains, sales)) {
+    if (!sales.has(ownerId)) continue;
+    const time = new Date(at).getTime();
+    if (!first || time < first.time) first = { time, ownerId };
   }
-  return first?.person;
+  return first?.ownerId;
 }
 
 function visibleAccounts(directory, sales, includeUnclaimed) {
@@ -93,8 +89,14 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
 
     const today = dateInTimezone(at);
     const monday = shiftBusinessDate(today, -(new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7);
+    const windows = [...selectedDates].sort().map(date => dailyWindow(date, profile));
+    const recordings = windows.length && sales.size ? windowRecordings(db, tenantKey, windows[0].start, windows.at(-1).end) : null;
+    const contains = value => {
+      const time = new Date(value).getTime();
+      return windows.some(w => time >= w.start && time < w.end);
+    };
     const batches = tables.has('confirmed_screenshot_batches') && sales.size ? Map.groupBy(
-      boardScreenshotStats(db, tenantKey, [...selectedDates].map(date => dailyWindow(date,profile)), instantForDate(monday), at),
+      boardScreenshotStats(db, tenantKey, windows, instantForDate(monday), at),
       b => b.customerId) : new Map();
     let legacyMetricsEnabled = ['intake_event_facts','account_health','redline_alerts'].some(t => tables.has(t));
     const cards = tables.has('customers') && sales.size ? storage.listCustomers({ ownerIds: authorizedIds }) : [];
@@ -108,7 +110,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const groups = batches.get(lead.id) ?? [];
       const batch = groups.find(b => b.corpId === wecom?.corpId);
       if (batch?.doneThisWeek) add(key,owner,'uploadWeekDone');
-      const contactedBy = effectiveOwner(lead, groups, sales);
+      const contactedBy = effectiveOwner(lead, recordings, contains, sales);
       if (contactedBy) add(key, contactedBy, 'effectiveComm');
 
       const crm = lead.crmV2;

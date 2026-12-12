@@ -47,8 +47,9 @@ function setup(t) {
         sabcGrade: 'A', gradeSource: 'manual', ...(stage !== 'new' && { firstContactAt: contact }) }, ...extra });
   }
   card('first',seller,seller.name,'new');
-  card('second',seller,seller.name,'contacting',{ wecom: { corpId: 'wwSecond',memberId: seller.name } });
-  card('unclaimed',seller,'queue','proposal');
+  card('second',seller,seller.name,'contacting',{ wecom: { corpId: 'wwSecond',memberId: seller.name },
+    events: [{ type: 'follow', at: contact, employeeId: seller.id, quickTags: ['挖出痛点'] }] });
+  card('unclaimed',seller,'queue','proposal',{ events: [{ type: 'follow', at: contact, quickTags: ['已接通'] }] });
   card('unlinked',manager,null,'appointed');
   card('won',seller,'card-only','won');
   card('sleep',seller,seller.name,'sleeping');
@@ -114,7 +115,7 @@ function setup(t) {
   return { ...f, board,boss,team,outsider };
 }
 
-test('V2 snapshot, four date-scoped flows, daily screenshot and deal boundaries', async t => {
+test('V2 snapshot, four date-scoped flows, communication and deal boundaries', async t => {
   const f = setup(t);
   const board = await f.board();
   assert.deepEqual(values(board.v2Funnel.stages),{ new: 1,contacting: 2,proposal: 1,appointed: 1,won: 1 });
@@ -167,6 +168,28 @@ test('account and sales matrices reconcile with summary, period flow and health'
   assert.equal(sum(sales,'customers'),10);
   assert.equal(summary.singleDeleteRate,1/3);
   assert.equal(board.alerts.find(a => a.id.startsWith('v2:redline:')).count,3);
+});
+
+test('有效沟通按经办人和历史负责人归属，录音优先业务归属，合计和期间跨人去重', t => {
+  const f = fixture(t), { storage, seller, manager, accounts } = f;
+  const at = '2026-12-10T08:00:00+08:00', later = '2026-12-10T09:00:00+08:00';
+  const note = employeeId => ({ type: 'follow', employeeId, at, quickTags: ['挖出痛点'] });
+  f.customer('handoff', seller, { events: [{ type: 'handoff', fromOwner: manager, toOwner: seller, at: later }, note('gone')] });
+  f.customer('mixed', seller, { events: [note(manager.id), { ...note(seller.id), at: later }] });
+  f.customer('phone');
+  f.customer('ignored', seller, { events: [{ ...note(seller.id), revokedAt: later }, { ...note(seller.id), at: '2026-12-09T08:00:00+08:00' }] });
+  f.customer('foreign', seller, { tenantKey: 'elsewhere', events: [note(seller.id)] });
+  f.write(db => db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)')
+    .run('audio', 'phone', tenant, 'fixture', at, JSON.stringify({ uploadedAt: at, businessOwner: manager.id, uploadedBy: seller.id })));
+  const window = dailyWindow(date);
+  const daily = storage.read(db => dailyPreview({ window, date, today: date, people: [seller, manager],
+    leads: storage.listCustomers().map(r => r.body), ...dailyInputs(db, tenant, window.start, window.end) }));
+  assert.deepEqual(daily.rows.map(r => [r.communicationConfirmed, r.phoneCalls]), [[1, 0], [3, 1]]);
+  assert.equal(daily.totals.communicationConfirmed, 3);
+  const signals = collectSalesBoardV2Signals({ storage, accounts, tenantKey: tenant, at: f.now(),
+    dates: [date, '2026-12-08'], scoped: () => true, reviewAllowed: false });
+  assert.equal(signals.effectiveComm, 3);
+  assert.equal(signals.bySales.find(p => p.personId === manager.id).effectiveComm, 3);
 });
 
 test('team, explicit roster, review scopes and tenant keep rows and metadata scoped', async t => {

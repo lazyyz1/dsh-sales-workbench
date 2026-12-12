@@ -38,7 +38,8 @@ export function createCustomerDeals({ storage, now = Date.now, dateFor, ErrorTyp
   const get = id => { const row = doc.get(id); return row ? { id, ...row } : null; };
   const timestamp = () => new Date(now()).toISOString();
   const byDate = (a, b) => b.date.localeCompare(a.date) || (b.confirmedAt || '').localeCompare(a.confirmedAt || '');
-  const latestConfirmed = leadId => forLead(leadId).filter(row => row.status === 'confirmed').sort(byDate)[0] || null;
+  // 成交日期和确认时间相同时，优先取后登记的订单（文档按写入顺序读取）。
+  const latestConfirmed = leadId => forLead(leadId).filter(row => row.status === 'confirmed').reverse().sort(byDate)[0] || null;
   const summary = (ownerId, date) => {
     const { count, amount, paid } = summarizeConfirmedDeals(all().filter(row => row.ownerId === ownerId && row.date === date));
     return { count, amount, paid };

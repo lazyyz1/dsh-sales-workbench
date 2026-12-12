@@ -13,7 +13,7 @@ import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { legacyToCrmV2 } from '../sales-inbox/modules/crm-v2/legacy-mapping.mjs';
 import { applyDealState, createCrmV2WriteHook, crmV2MigrationName, syncCrmV2OnWrite } from '../sales-inbox/modules/crm-v2/sync.mjs';
 import { createCrmCommand, nextCrmState } from '../sales-inbox/modules/crm-v2/command.mjs';
-import { actionBucket } from '../sales-inbox/modules/crm-v2/view.mjs';
+import { actionBucket, crmCardView } from '../sales-inbox/modules/crm-v2/view.mjs';
 
 const now = Date.parse('2026-12-10T02:00:00Z'); // 业务日 2026-12-10
 const today = '2026-12-10';
@@ -113,15 +113,52 @@ test('休眠客户在旧 PC 改日期 = 改唤醒日；清空日期 = 唤醒', (
   assert.deepEqual([woke.crmV2.terminalType, woke.crmV2.wakeAt], [null, null]);
 });
 
-test('成交确认与撤销', () => {
-  const card = migrated({ nextAt: '2026-12-12' });
+test('成交和撤销均清空旧排期、购买事项及 Work Pulse 计划，存量成交重开不恢复排期', () => {
+  const plan = { nextAt: today, nextStep: '回访', nextPurchaseId: 'p1', nextOutreachChannel: '电话',
+    workPulsePlanId: 'old', workPulseRevision: 'revision', workPulsePlan: { inProgress: true } };
+  const card = migrated(plan);
   const won = applyDealState(card, { amount: 3980, product: '营', confirmedAt: '2026-12-09T00:00:00Z' }, { now });
   assert.deepEqual([won.crmV2.stage, won.crmV2.terminalReason, won.crmV2.nextFollowAt], ['won', '已成交 ¥3980（营）', null]);
-  assert.equal(applyDealState(won, { amount: 1 }, { now }), undefined, '已成交不重复写');
+  assert.equal(applyDealState(won, { amount: 3980, product: '营', confirmedAt: '2026-12-09T00:00:00Z' }, { now }), undefined, '同一笔不重复写');
   const revoked = applyDealState(won, null, { now });
   assert.equal(revoked.crmV2.terminalType, null);
+  const legacyClosed = applyDealState({ ...won, queueOverride: 'closed' }, null, { now });
+  assert.equal(customerLifecycle(legacyClosed).queueStatus, 'following');
+  for (const lead of [won, revoked, applyDealState({ ...won, ...plan }, null, { now })]) {
+    assert.deepEqual([lead.nextAt, lead.nextStep, lead.crmV2.nextFollowAt, lead.crmV2.nextStep], ['', '', null, '']);
+    for (const field of Object.keys(plan)) assert.ok(!lead[field], field);
+  }
   assert.equal(applyDealState(base({}), null, { now }), undefined, '未迁移不处理');
 });
+
+test('多笔成交卡片按最新有效订单刷新金额和时间，撤销最后一笔回退，全部撤销重新打开', () => withStorage(storage => {
+  let clock = now;
+  const deals = createCustomerDeals({ storage, now: () => clock, dateFor: dateInTimezone });
+  const command = createCrmCommand({ storage, deals, now: () => clock });
+  for (const [first, second] of [[1200, 3000], [100, 900]]) {
+    const id = 'deal' + first;
+    const { body: lead } = storage.insertCustomer(migrated({ id, nextAt: today, nextStep: '旧计划' }));
+    function syncCard(expected, terminalAt) {
+      const { body } = command.syncRegisteredDeal({ id, expectedVersion: storage.getCustomer(id).version, authorize() {} });
+      const card = crmCardView(body, null, { now: clock });
+      assert.equal(card.terminalReason, expected ? '已成交 ¥' + expected : '');
+      assert.equal(body.crmV2.terminalAt, terminalAt);
+      assert.equal(card.stage, expected ? 'won' : 'contacting');
+      assert.deepEqual([card.nextFollowAt, card.nextStep, body.nextAt, body.nextStep], [null, '', '', '']);
+    }
+    const a = deals.add(actor.name, lead, { amount: first, date: today });
+    syncCard(first, a.confirmedAt);
+    // 一组跨秒，一组在同一毫秒登记，后者以登记顺序决定最新一笔。
+    if (first === 100) clock += 1000;
+    const b = deals.add(actor.name, lead, { amount: second, date: today });
+    syncCard(second, b.confirmedAt);
+    clock += 1000;
+    deals.revoke(actor.name, b.id, '新订单退款');
+    syncCard(first, a.confirmedAt);
+    deals.revoke(actor.name, a.id, '全部退款');
+    syncCard(null, null);
+  }
+}));
 
 test('同步出错不阻断旧写入，只标记待补算', () => {
   const card = migrated({});

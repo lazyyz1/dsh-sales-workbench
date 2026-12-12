@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { applyDealState } from '../sales-inbox/modules/crm-v2/sync.mjs';
 import { prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 
@@ -69,6 +70,22 @@ test('new assignment sends once across restart and backfill never sends assignme
   env.clock(at('10:00'));
   await env.create().tick();
   assert.equal(env.create().status().recent.filter(row => row.lead === env.leads[1].id).length, 0);
+});
+
+test('先排期再成交不生成到期提醒，遗留排期的成交、流失客户也不提醒（休眠靠 nextAt 表达唤醒日，照常提醒）', async t => {
+  const env = setup(t);
+  const planned = { ...customer('成交前排期', { backfill: true }), nextAt: day, nextStep: '回访',
+    crmV2: { stage: 'appointed', nextFollowAt: day, nextStep: '回访' } };
+  const won = applyDealState(planned, { amount: 1200, confirmedAt: at('09:10') }, { now: Date.parse(at('09:10')) });
+  env.leads.push(won);
+  for (const terminalType of ['won', 'lost']) {
+    env.leads.push({ ...customer(terminalType, { backfill: true }), nextAt: '2026-11-23', nextStep: '旧计划', crmV2: { terminalType } });
+  }
+  env.clock(at('09:31'));
+  const notices = env.create();
+  await notices.tick();
+  assert.deepEqual(notices.status().recent.filter(row => ['due', 'overdue'].includes(row.type)), []);
+  assert.equal(env.calls.length, 0);
 });
 
 test('daily digest groups by owner ID, uses report pending and sends once per business day', async t => {

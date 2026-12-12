@@ -66,7 +66,7 @@ test('confirmed screenshots count by confirm time, allow drafts spanning the cut
   batch('h','seven',start-7*3600000,start,'incoming');
   const screenshots = screenshotCustomers(db, 't', start, end);
   assert.deepEqual(screenshots.map(r => [r.customerId,r.ownerId]), [['one','p0'],['one','p0'],['three','p0']]);
-  assert.equal(preview({ screenshots, leads: [accountLead('one',people[0])] }).totals.communicationConfirmed, 1);
+  assert.equal(preview({ screenshots, leads: [accountLead('one',people[0])] }).totals.communicationConfirmed, 0);
 });
 
 function ledger() {
@@ -82,8 +82,10 @@ test('one team card, ordered detail, grouped idle people, retry backoff and immu
   let at = window.end;
   const cfg = { storage, now: () => at, logger: {}, readSyncConfig: () => ({ notify:{ feishu:{ dailyChatId:'oc_team' } } }),
     sendCard: async args => { sent.push(args); if (sent.length === 1) throw Error('lost response'); } };
-  const data = preview({ leads: [0,1,1,2,3].map((p,i) => accountLead(String(i), people[p], instant('2026-12-08','10:00'))),
-    screenshots: ['0','1','2'].map(customerId => ({ customerId, corpId:'corp' })) });
+  const data = preview({ leads: [0,1,1,2,3].map((p,i) => ({
+    ...accountLead(String(i), people[p], instant('2026-12-08','10:00')),
+    events: i < 3 ? [{ at: instant(day,'10:00'), quickTags: ['已接通'] }] : [],
+  })) });
   await createDailyGroupNotice(cfg)(day, data, target);
   const resumed = createDailyGroupNotice(cfg);
   await resumed.retry(() => false);
@@ -137,6 +139,21 @@ test('pause stops stats, manual writes, backfill, scheduled work and views', asy
       method:'POST', headers:{'content-type':'application/json'},body:JSON.stringify({action,date:day}) }:{}),'manager');
     assert.equal(response.status,503);
   }
+});
+
+test('历史补传范围包含只有速记的业务日，未接通不产生有效沟通', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'daily-note-')), storage = initializeWorkbench(dir);
+  t.after(() => { storage.close(); rmSync(dir, { recursive: true, force: true }); });
+  storage.insertCustomer({ ...accountLead('old', people[0], instant('2026-10-01','10:00')), tenantKey: 't', events: [
+    { at: instant('2026-12-08', '21:59'), quickTags: ['未接通'] },
+    { at: instant('2026-12-08', '22:01'), quickTags: ['已接通'], employeeId: people[0].id },
+  ] });
+  const service = createDailyService({ storage, now: () => window.end, tenantForDaily: () => 't',
+    load: () => storage.listCustomers().map(row => row.body), peopleFor: () => people, readSyncConfig: () => ({}), dossierQueue: {} });
+  const get = async query => (await service(new Request('https://fixture.test/daily?view=' + query), 'manager')).json();
+  assert.equal((await get('personnel-preview&date=2026-12-09')).totals.communicationConfirmed, 1);
+  assert.equal(service.aggregate(['2026-12-09']).reports[0].preview.totals.communicationConfirmed, 1);
+  assert.deepEqual((await get('backfill-preview&from=2026-12-08&to=2026-12-10')).activeDates, ['2026-12-09']);
 });
 
 test('one scheduled run survives restart, late changes only update the affected table row', async t => {
@@ -263,9 +280,20 @@ test('intake re-adds are deduplicated, metadata events are excluded, and multipl
   const {totals} = preview({ ...inputs, leads:[{id:'c1', wecom:true, owner:people[0], enteredAt:at}] });
   assert.equal(totals.wechatAdded,1);
   assert.equal(totals.phoneCalls,2);
+  assert.equal(totals.communicationConfirmed,1);
 });
 
-test('30 report windows, authoritative addition facts, same-corp screenshots and customer-level attribution', t => {
+test('没有截图消息表时仍可统计本租户速记，外租户记录不进入按号日报', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,committed_at)');
+  const leads = ['t', 'other'].map(tenantKey => ({ ...accountLead(tenantKey, people[0]), tenantKey,
+    events: [{ quickTags: ['已接通'], at: instant(day,'14:00') }] }));
+  const inputs = dailyInputs(db, 't', window.start, window.end, window.start - 29 * 86400000);
+  assert.equal(preview({ ...inputs, leads }).totals.communicationConfirmed, 1);
+});
+
+test('30 report windows, authoritative addition facts, ignored screenshots and customer-level attribution', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec('CREATE TABLE intake_event_facts(tenant_key, customer_id, state_changed, event_type, occurred_at)');

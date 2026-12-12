@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fixture } from './fixtures/b1-mobile.mjs';
 import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
+import { customerLifecycle } from '../sales-inbox/customer-lifecycle.mjs';
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createCustomerAnalysis } from '../sales-inbox/customer-analysis.mjs';
@@ -12,6 +13,103 @@ import { ensureEvidenceSchema } from '../sales-inbox/modules/evidence-guard/evid
 
 const path = 'customers/lead/quick-note';
 const job = f => f.storage.read(db => db.prepare('SELECT generation, due FROM customer_dossier_jobs WHERE lead=?').get('lead'));
+
+test('旧版未接通和显式尝试均不首联、不完成今日约定，接通才推进', async t => {
+  const f = fixture(t), { version } = f.customer('lead', f.seller, { stage: '待首联' });
+  const first = await f.http(path, { body: { version, text: '', quickTags: ['未接通'] } });
+  assert.equal(first.customer.actionBucket.reason, 'never_contacted');
+  assert.deepEqual(first.capabilities, { quickNoteAction: 1 });
+  assert.deepEqual((await f.http('customers/lead')).capabilities, first.capabilities);
+  const lead = f.storage.getCustomer('lead').body;
+  assert.equal(customerLifecycle(lead).queueStatus, 'first');
+  assert.equal(lead.crmV2.lastAttemptAt, new Date(f.now()).toISOString());
+  assert.ok(!lead.crmV2.firstContactAt && !lead.crmV2.lastTouchAt);
+  f.advance(1000);
+  const next = await f.http(path, { body: { version: first.version, text: '', action: 'attempt', nextFollowAt: '2026-12-11' } });
+  assert.deepEqual(next.customer.events[0].quickTags, ['未接通']);
+  assert.equal(next.customer.nextFollowAt, '2026-12-11');
+  f.advance(1000);
+  const connected = await f.http(path, { body: { version: next.version, text: '', action: 'connected' } });
+  assert.deepEqual(connected.customer.events[0].quickTags, ['已接通']);
+  assert.equal(connected.customer.stage, 'contacting');
+  const at = new Date(f.now()).toISOString();
+  const scheduled = f.storage.updateCustomer('lead', row => ({ ...row, nextAt: '2026-12-10', nextStep: '今日回电',
+    crmV2: { ...row.crmV2, stage: 'appointed', nextFollowAt: '2026-12-10', nextStep: '今日回电',
+      lastTouchAt: '2026-12-09T02:00:00Z' } }));
+  f.advance(1000);
+  const attempt = await f.http(path, { body: { version: scheduled.version, text: '无人接听', action: 'attempt' } });
+  assert.equal(attempt.customer.actionBucket.reason, 'follow_due');
+  const after = f.storage.getCustomer('lead').body;
+  assert.equal(after.crmV2.firstContactAt, at);
+  assert.deepEqual(after.crmV2, { ...scheduled.body.crmV2, lastAttemptAt: new Date(f.now()).toISOString() });
+  assert.deepEqual([after.nextAt, after.nextStep], ['2026-12-10', '今日回电']);
+});
+
+test('速记动作和标签校验，结案和勿扰不允许尝试时排期', async t => {
+  const f = fixture(t), { version } = f.customer('lead');
+  for (const input of [{ action: null }, { action: 'call' }, { action: 'attempt', quickTags: ['已接通'] },
+    { quickTags: ['未接通', '已接通'] }]) {
+    await f.http(path, { body: { version, text: '电话', ...input }, status: 400 });
+  }
+  const result = await f.http(path, { body: { version, action: 'note', text: '', quickTags: ['已接通'] } });
+  assert.equal(result.customer.actionBucket.touchedToday, true);
+  for (const [id, extra, code] of [['closed', { stage: '已结束' }, 'CUSTOMER_CLOSED'], ['dnd', { grade: 'D' }, 'CONTACT_RESTRICTED']]) {
+    const row = f.customer(id, f.seller, extra);
+    const body = { version: row.version, text: '', action: 'attempt', nextFollowAt: '2026-12-10' };
+    assert.equal((await f.http('customers/' + id + '/quick-note', { body, status: 409 })).code, code);
+    assert.equal(f.storage.getCustomer(id).version, row.version);
+  }
+});
+
+test('速记幂等先验权再重放原详情，版本、日期变化不重写，24 小时后可复用', async t => {
+  const f = fixture(t), { version } = f.customer('lead');
+  for (const idempotencyKey of ['', null, 1, '字'.repeat(129)]) {
+    await f.http(path, { body: { version, text: '速记', idempotencyKey }, status: 400 });
+  }
+  const body = { version, text: '已约', action: 'connected', idempotencyKey: '字'.repeat(128), nextFollowAt: '2026-12-10' };
+  const first = await f.http(path, { body });
+  const more = await f.http(path, { body: { version: first.version, text: '另记' } });
+  assert.deepEqual(await f.http(path, { body }), first);
+  assert.equal((await f.http(path, { who: f.manager, body, status: 403 })).code, 'READ_ONLY');
+  for (const change of [{ text: '更改' }, { action: 'note' }, { quickTags: ['嫌贵'] }, { source: 'paste' }, { nextFollowAt: '2026-12-11' }]) {
+    assert.equal((await f.http(path, { body: { ...body, ...change }, status: 409 })).code, 'IDEMPOTENCY_KEY_REUSED');
+  }
+  f.advance(86400000 - 1);
+  assert.deepEqual(await f.http(path, { body: { ...body, version: more.version } }), first);
+  assert.equal(f.storage.getCustomer('lead').version, more.version);
+  assert.equal(job(f).generation, 2);
+  f.advance(1);
+  const fresh = await f.http(path, { body: { version: more.version, idempotencyKey: body.idempotencyKey, text: '新一天' } });
+  assert.equal(fresh.customer.events.length, 3);
+});
+
+test('同一幂等键在不同客户、同客户换实际操作人时互不影响', async t => {
+  const f = fixture(t), { version } = f.customer('lead');
+  const body = { version, text: '第一次', idempotencyKey: '1' };
+  await f.http(path, { body });
+  f.customer('other');
+  await f.http('customers/other/quick-note', { body: { ...body, text: '另一个客户' } });
+  const moved = f.storage.updateCustomer('lead', lead => ({ ...lead, owner: { id: f.manager.id, name: f.manager.name },
+    wecom: { ...lead.wecom, memberId: f.manager.name } }));
+  const next = await f.http(path, { who: f.manager, body: { ...body, version: moved.version, text: '转交之后' } });
+  assert.equal(next.customer.events.length, 2);
+  assert.equal(next.version, moved.version + 1);
+});
+
+test('幂等重试不绕过排期类型校验，回执写入出错时回滚速记和排队', async t => {
+  const f = fixture(t), { version } = f.customer('lead');
+  const body = { version, text: '跟进', idempotencyKey: 'atomic' };
+  f.write(db => db.exec(`CREATE TRIGGER reject_note BEFORE INSERT ON documents
+    WHEN NEW.namespace='quick-note-receipts' AND json_type(NEW.body,'$.result')='object'
+    BEGIN SELECT RAISE(ABORT,'receipt failed'); END`));
+  await f.http(path, { body, status: 500 });
+  assert.equal(f.storage.getCustomer('lead').version, version);
+  f.write(db => db.exec('DROP TRIGGER reject_note'));
+  const first = await f.http(path, { body });
+  assert.equal(job(f).generation, 1);
+  await f.http(path, { body: { ...body, nextFollowAt: null }, status: 400 });
+  assert.deepEqual(await f.http(path, { body }), first);
+});
 
 test('速记接受归一后的 2000 个码点或纯标签，拒绝非法字段且不消耗版本', async t => {
   const f = fixture(t), { version } = f.customer('lead');
