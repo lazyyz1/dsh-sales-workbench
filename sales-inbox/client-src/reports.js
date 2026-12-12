@@ -22,7 +22,8 @@
       const customer = data?.id === id ? data : null;
       const selected = customers.find(item => item.id === id);
       async function upload() {
-        setBusy(true);
+        if (busy || !configured || !selected?.capabilities?.edit || !customer) return;
+        setBusy('upload');
         setError('');
         try {
           setData(await dailyRequest(role, { action: 'master-upload', id }));
@@ -34,15 +35,15 @@
         }
       }
       async function seeChanges() {
-        setBusy(true);
+        if (busy || !customer || !configured) return;
+        setBusy('preview');
         setError('');
+        setFillPreview(null);
         try {
-          if (customer?.tableName && !customer.url && selected?.capabilities?.edit) {
-            setData(await dailyRequest(role, { action: 'master-upload', id }));
-          }
-          setFillPreview(await dailyRequest(role, null, undefined, 'customer-fill-preview', id));
-        }
-        catch (error) { setError(error.message); }
+          const preview = await dailyRequest(role,null,undefined,'customer-fill-preview',id);
+          if (preview?.id !== id) throw new Error('未取得这位客户的总表预览，请重新读取。');
+          setFillPreview(preview);
+        } catch (error) { setError(error.message); }
         finally { setBusy(false); }
       }
       const receipt = customer?.receipt;
@@ -63,9 +64,9 @@
           } }, ...customers.map(item => h('option', { key: item.id, value: item.id },
             item.name + ((item.owner?.name || (typeof item.owner === 'string' && item.owner)) ?
               ' · ' + (item.owner.name || item.owner) : ''))))),
-          configured && selected?.capabilities?.edit && button(busy ? '正在上传…' : '手动上传飞书', { disabled: busy || !customer,
+          configured && selected?.capabilities?.edit && button(busy === 'upload' ? '正在上传…' : '手动上传飞书', { disabled: busy || !customer,
             className: 'sales-button sales-primary', onClick: () => void upload() }),
-          configured && button(customer?.tableName ? '查看总表记录' : '预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
+          configured && button(busy === 'preview' ? '正在读取…' : customer?.tableName ? '查看总表记录' : '预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
           httpsLink(customer?.url) && h('a', { href: (receipt?.target === customer.url && httpsLink(receipt.url)) || httpsLink(customer.url),
             target: '_blank', rel: 'noreferrer' }, '打开' + masterName)) : caption('暂无客户'),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }),
@@ -89,7 +90,7 @@
                 caption([item.field, item.origin, item.at && when(item.at)].filter(Boolean).join(' · ')),
                 h('span', null, item.field === '最近沟通时间' ? when(item.value) : item.value ?? '人工清空'),
                 item.evidence && h('p', null, item.evidence)))))),
-        id && !customer && !error && caption('正在读取客户…', { role: 'status' }),
+        id && !customer && !error && h(ReadStatus,{text:'正在读取客户…'}),
         customer && h(Fragment, null,
           h(DossierFields, { dossier: customer.dossier }),
           h('dl', { className: 'sales-facts sales-master-facts' },
@@ -157,7 +158,7 @@
         h('div', { className: 'sales-section-title' },
           h('h3', null, '成交确认与近 30 天记录'),
           quietButton('刷新成交', { disabled: Boolean(busy), onClick: refresh })),
-        !scoped && !error && caption('正在读取成交…'),
+        !scoped && !error && h(ReadStatus,{text:'正在读取历史记录…',compact:true}),
         scoped && !pending.length && !recent.length && caption('近期暂无成交'),
         pending.length > 0 && h(Fragment, null,
           h('h2', null, '可能成交了', h('small', null, 'AI 从聊天里看到的，确认后算进日报')),
@@ -307,38 +308,36 @@
           running && quietButton('停止', { onClick: () => { cancelRef.current = true; } })));
     }
 
-    // 日报 / 团队页共享的 4 步转化漏斗条 + 单元格内嵌横向对比条
-    function ReportFunnelStrip({ totals, title = '当日转化漏斗' }) {
-      const added = Number(totals?.wechatAdded || 0);
-      const comm = Number(totals?.communicationConfirmed || 0);
-      const calls = Number(totals?.phoneCalls || 0);
-      const deals = Number(totals?.sales || 0);
-      const saleAmt = Number(totals?.saleAmount ?? totals?.salesAmount ?? 0);
-      const payAmt = Number(totals?.paymentAmount ?? totals?.paidAmount ?? 0);
-      const base = Math.max(1, added, comm, calls, deals);
-      const pct = (num, den) => den > 0 ? Math.min(100, Math.round((num / den) * 100)) + '%' : '—';
-      const steps = [
-        { key: 'added', label: '新加好友', value: added + ' 位', sub: '漏斗基数', ratio: added ? Math.round((added / base) * 100) : 0, tone: '' },
-        { key: 'comm', label: '有效沟通', value: comm + ' 位', sub: '沟通转化 ' + pct(comm, added), ratio: comm ? Math.round((comm / base) * 100) : 0, tone: 'purple' },
-        { key: 'calls', label: '通话录音', value: calls + ' 通', sub: '通话占比 ' + pct(calls, comm || added), ratio: calls ? Math.round((calls / base) * 100) : 0, tone: 'orange' },
-        { key: 'deals', label: '确认成交', value: '¥' + saleAmt.toLocaleString('zh-CN'), sub: deals + ' 单 · 收款 ¥' + payAmt.toLocaleString('zh-CN'), ratio: deals ? Math.max(8, Math.round((deals / base) * 100)) : 0, tone: 'green' },
+    // These are different populations, not stages of a single conversion funnel.
+    function reportMetrics(totals) {
+      const metric = (key,alternate) => {
+        const value = totals?.[key] ?? totals?.[alternate];
+        return value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+      };
+      const count = (key,unit) => metric(key) === null ? '—' : metric(key).toLocaleString('zh-CN') + ' ' + unit;
+      const amount = (key,alternate) => metric(key,alternate) === null ? '—' : '¥' + metric(key,alternate).toLocaleString('zh-CN');
+      return [
+        ['新加好友',count('wechatAdded','位'),'本期新增客户','users'],
+        ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle'],
+        ['通话录音',count('phoneCalls','通'),'本期已计入','phone-call'],
+        ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check'],
       ];
-      return h('section', { className: 'sales-report-funnel', 'aria-label': title },
-        h('div', { className: 'sales-toolbar' },
-          h('strong', { style: { fontSize: '12.5px', color: 'var(--heading)' } }, title),
-          h('span', { className: 'sales-label' }, '新客 → 有效沟通 ' + pct(comm, added) + ' · 成交 ' + deals + ' 单')),
-        h('div', { className: 'sales-funnel-steps' },
-          ...steps.map(step => h('div', { key: step.key, className: 'sales-funnel-step' },
-            h('div', { className: 'sales-funnel-step-head' },
-              h('span', null, step.label),
-              h('span', { className: 'sales-label' }, step.sub)),
-            h('strong', null, step.value),
-            h('div', { className: 'sales-funnel-track' },
-              h('div', { className: 'sales-funnel-fill', 'data-tone': step.tone || undefined, style: { width: step.ratio + '%' } }))))));
+    }
+    function ReportMetrics({ totals, title = '当日数据', uploaded, total }) {
+      return h('section',{className:'sales-report-funnel','aria-label':title},
+        h('div',{className:'sales-toolbar'},
+          h('strong',{style:{fontSize:'14px',color:'var(--heading)'}},title),
+          total === 0 ? caption('暂无应传日报') : h(ReadCount,{title:'已传日报',value:uploaded,total})),
+        h('div',{className:'sales-funnel-steps'},
+          ...reportMetrics(totals).map(([name,value,desc,icon]) =>
+            h('div',{key:name,className:'sales-funnel-step'},
+              h('div',{className:'sales-funnel-step-head'},h('span',{className:'ds-metric-label'},visIcon(icon),name)),
+              h('strong',null,value),h('span',{className:'sales-label'},desc)))));
     }
 
     function reportBarCell(val, maxVal, tone = '', isMoney = false) {
-      const num = Number(val || 0);
+      if (val == null || val === '' || !Number.isFinite(Number(val))) return '—';
+      const num = Number(val);
       const width = maxVal > 0 && num > 0 ? Math.max(6, Math.min(100, Math.round((num / maxVal) * 100))) : 0;
       return h('div', { className: 'sales-cell-bar' },
         h('span', { className: 'sales-cell-bar-val' }, isMoney ? '¥' + num.toLocaleString('zh-CN') : num),
@@ -358,12 +357,16 @@
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
-      const [date, setDate] = useState(() => businessTimeInput(timezone).slice(0, 10));
+      const [requestedDate, setDate] = useState('');
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [showBackfill, setShowBackfill] = useState(false);
       const [ledger, setLedger] = useState(null);
-      const today = businessTimeInput(timezone).slice(0, 10);
+      const [receivedAt,setReceivedAt] = useState(null);
+      const [alertsError,setAlertsError] = useState('');
+      // Let the server choose today's business date, including the reporting cut-off.
+      const today = report?.today || businessTimeInput(timezone).slice(0,10);
+      const date = requestedDate || report?.date || today;
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
       useEffect(() => {
@@ -371,27 +374,36 @@
         const request = new AbortController();
         setReport(null);
         setError('');
-        dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(data => {
-          if (!request.signal.aborted) setReport(checkedDailyPreview(data));
+        setLedger(null);
+        setAlertsError('');
+        dailyRequest(role, null, request.signal, 'personnel-preview', null, requestedDate).then(data => {
+          if (!request.signal.aborted) {
+            if (requestedDate && data?.date && data.date !== requestedDate) throw new Error('返回的日报日期不匹配，请重试。');
+            setReport(checkedDailyPreview(data));
+            setReceivedAt(Date.now());
+          }
         }).catch(error => {
           if (!request.signal.aborted) setError(error.message);
         });
         if (role === 'manager' && teamMode) {
           salesApi('notification-status', null, request.signal).then(res => {
             if (!request.signal.aborted) setLedger(res);
-          }, () => {});
+          }, () => { if (!request.signal.aborted) setAlertsError('团队提醒暂时未能更新。'); });
         }
         return () => request.abort();
-      }, [role, revision, date, showMaster]);
+      }, [role, revision, requestedDate, showMaster]);
       function chooseDate(day) {
         setUploadFeedback(null);
-        setDate(day);
+        setDate(day === today ? '' : day);
       }
       async function uploadDaily(action = 'daily-upload') {
+        if (uploading) return;
         setUploading(true);
         setUploadFeedback(null);
         try {
-          const { receipt } = await dailyRequest(role, { action, date });
+          const { receipt, rows } = await dailyRequest(role,{action,date});
+          if (!receipt || (Array.isArray(rows) && !rows.length)) throw new Error('没有取得日报回执，请核对工作号与飞书状态。');
+          if (Array.isArray(rows) && rows.some(row => !row?.receipt)) throw new Error('部分工作号缺少日报回执，请刷新核对。');
           const text = receipt.mode === 'withdrawn' ? '飞书已读回撤回状态' :
             receipt.mode === 'manual' ? '已锁定' : receipt.created ? '已上传到飞书' : '飞书日报原行已更新';
           setUploadFeedback({ text });
@@ -407,9 +419,10 @@
         return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured, masterName,
           onBack: onBack || (() => { window.location.hash = '#sales-daily'; }) });
       }
-      if (!report) return h('section', { className: 'sales-daily' }, caption(error || '正在读取人员日报…', { role: error ? 'alert' : 'status' }),
+      if (!report) return h('section', { className: 'sales-daily' },
+        h(ReadStatus,{text:'正在读取' + (requestedDate || '今天') + '的人员日报…',error,retry:()=>setRevision(n=>n+1)}),
         error && button('返回今天', { onClick: () => {
-          setDate(businessTimeInput(timezone).slice(0, 10));
+          setDate('');
           setRevision(value => value + 1);
         } }));
       const activityById = new Map((report.activity || []).map(row => [row.id, row]));
@@ -447,6 +460,7 @@
                 onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
           h('div', { className: 'sales-actions' },
             h('span', { className: 'sales-label' }, report.window.label),
+            receivedAt && h('span',{className:'sales-label',role:'status'},'更新于 ' + syncClock(receivedAt)),
             onMaster && quietButton(masterName, { onClick: onMaster }),
             role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
@@ -456,7 +470,8 @@
           h('span', null, '待处理提醒：' + mgrAlerts.slice(0, 3).map(a => a.text).join('；') + (mgrAlerts.length > 3 ? ' 等 ' + mgrAlerts.length + ' 项' : '')),
           mgrAlerts.some(a => a.key.startsWith('permission:')) && quietButton('查看企微权限', { onClick: () => onSettings?.('wecom') })),
 
-        h(ReportFunnelStrip, { totals, title: (role === 'manager' ? '团队战报转化漏斗' : '个人当日转化漏斗') + ' · 已传日报 ' + uploadedCount + '/' + report.rows.length }),
+        alertsError && h(ReadStatus,{error:alertsError,compact:true,retry:()=>setRevision(n=>n+1)}),
+        h(ReportMetrics,{totals,title:role === 'manager' ? '团队日报' : '我的日报',uploaded:uploadedCount,total:report.rows.length}),
 
         canUploadDaily && h('div', { className: 'sales-daily-upload' },
           h('div', { className: 'sales-actions' },
@@ -532,13 +547,14 @@
         }, error => { if (!request.signal.aborted) failure?.(error.message); });
         setError('');
         setLedgerError('');
-        void read(dailyRequest('manager', null, request.signal, 'personnel-preview'), setReport, setError);
+        setLedger(null); setDirectory([]); setReport(null);
+        void read(dailyRequest('manager', null, request.signal, 'personnel-preview').then(checkedDailyPreview), setReport, setError);
         void read(salesApi('notification-status', null, request.signal), setLedger, setLedgerError);
-        if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []));
+        if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []),setLedgerError);
         return () => request.abort();
       }, [admin, revision, data.person?.id]);
       if (!report) return h('section', { className: 'sales-daily' },
-        caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
+        h(ReadStatus,{error,text:'正在读取团队数据…'}),
         error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));
       const excluded = directory.filter(outsideSalesRoster);
       const gone = new Set(excluded.flatMap(person => [person.id, person.wecomUserId].filter(Boolean)));
@@ -558,13 +574,13 @@
       const maxComm = Math.max(1, ...rosterList.map(p => Number(summaryRows.get(p.id)?.communicationConfirmed || 0)));
       const uploadedTeam = activity.filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length;
       return h('section', { className: 'sales-daily sales-team-overview', 'aria-label': '团队' },
-        h(ReportFunnelStrip, { totals: report.totals, title: '今日团队战报 · 日报已传 ' + uploadedTeam + ' / ' + roster.size }),
+        h(ReportMetrics,{totals:report.totals,title:'今日团队战报',uploaded:uploadedTeam,total:roster.size}),
         h('div', { className: 'sales-section-title' }, h('h3', null, '需要你处理')),
-        (error || ledgerError) && caption(error || ledgerError, { role: 'alert' }),
+        (error || ledgerError) && h(ReadStatus,{error:error || ledgerError,retry:()=>setRevision(n=>n+1),compact:true}),
         alerts.length ? h('ul', { className: 'sales-items' }, ...alerts.map(row =>
           h('li', { className: 'sales-team-alert', key: row.key },
             h('span', null, h('i', { className: 'sales-dot-state', 'data-tone': row.tone, 'aria-hidden': true }), row.text),
-            quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '没有要处理的事。' : '正在读取…'),
+            quietButton(row.label, { onClick: row.run })))) : !ledgerError && (ledger ? caption('没有要处理的事。') : h(ReadStatus,{text:'正在读取团队提醒…',compact:true})),
         h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人（横向对比）')),
         h('div', { className: 'sales-daily-table sales-team-table' }, h('table', { 'aria-label': '今天每个人' },
           h('thead', null, h('tr', null, ...['人员', '新客', '有效沟通', '日报']

@@ -137,7 +137,7 @@
     }
 
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
-      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary }) {
+      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity }) {
       const [menu, setMenu] = useState('');
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
@@ -153,6 +153,7 @@
         h('div', { className: 'tabs' }, visButton('客户工作台', onHome, 'on', null, { 'aria-current': 'page' }),
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
+          activity && h(DeskSync,{activity,onRefresh}),
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
           h('span', { className: 'sep desk' }),
@@ -243,7 +244,7 @@
               indicator(47, 'pc'),
               h('div', { className: 'trackWrap' }, h('div', { className: 'trackTime' },
                 ...(slots.length ? at.map(tick) : [h('span', { key: 'empty', className: 'v-no-time' },
-                  !data ? '正在核对日程…' : '今天暂无定时任务')]))),
+                  error ? '日程未更新' : !data ? '正在核对日程…' : '今天暂无定时任务')]))),
               h('div', { className: 'headTools' }, h('div', { className: 'smallStack' },
                 late, visButton(h(Fragment, null, '未定时 ', h('b', null, counts?.free ?? '—')), open('free'), 'plain quiet', 'clock')),
                 h('div', { className: 'v-agenda-open' }, list,
@@ -261,13 +262,14 @@
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
 
-    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onDaily, request }) {
+    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, onDaily, request }) {
       const [queue, setQueue] = useState(null);
       const [slim, setSlim] = useState(false);
       const params = new URLSearchParams({ bucket: 'active', limit: '1' });
       if (account) params.set('wecomAccount', account);
       if (visible) params.set('visible', visible);
-      const { data, error, refresh } = usePlanRead('/customers/followups?' + params, revision);
+      const { data, error, refresh, reading, receivedAt } = usePlanRead('/customers/followups?' + params, revision);
+      useEffect(() => { onActivity?.({reading,error,receivedAt}); },[reading,error,receivedAt,onActivity]);
       useEffect(() => { onSummary(data); }, [data, onSummary]);
       useEffect(() => {
         if (request) setQueue(request);
@@ -304,14 +306,14 @@
           ...(legacy ? ['all'] : ['all', 'late', 'today', 'wait', 'done']).map(k =>
             visButton(visGroups[k] + ' ' + (totals?.[k] ?? (legacy ? items.length : '—')), () => filter(k),
               group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
-        h('div', { className: 'scroll v-people' },
+        h('div', { className: 'scroll v-people','aria-busy':loading },
           error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
-          !error && !items.length && h('div', { className: 'empty' }, loading ? '读取中…' : '没有匹配的客户'),
+          !error && !items.length && (loading || !page ? h(ReadStatus,{text:'正在读取客户列表…'}) : h('div',{className:'empty'},'没有匹配的客户')),
           !error && outside && h('div', { className: 'fine v-outside cut', title: currentLabel.name }, '当前查看 · ' + currentLabel.name + '（列表外）'),
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
             plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
-        h('div', { className: 'afoot line' }, h('span', null, totals?.[group] ?? items.length, ' 位客户'),
+        h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page && error ? '未更新' : (totals?.[group] ?? items.length) + ' 位客户'),
           totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
           visTool('calendar-time', '我的安排', showAgenda, 'mob')),
@@ -439,6 +441,7 @@
               items.filter(it => it.state === 'done').length + ' / ' + shown : '查看')),
             onManage, 'v-title row', null, { 'aria-label': '全部跟进计划' })),
         error && h('div', { role: 'alert', className: 'fine' }, error.message, visButton('重试', refresh, 'txt')),
+        (plan.busy || plan.reading && data) && h(ReadStatus,{text:plan.busy ? '正在保存计划…' : '正在更新计划…',compact:true}),
         data?.restriction && h('p', { className: 'fine' }, planRestrictions[blocked]),
         note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' },
           note.id && data?.items.some(it => it.id === note.id && it.state === 'open')
@@ -453,7 +456,7 @@
             choices:[{...data.guidance,form:planInitial(data.guidance,false,crmToday(data.serverNow))}]}),'txt','sparkles',{disabled:locked})),
           h('p',null,data.guidance.title), h('small',null,'依据 · ' + data.guidance.quote)),
         !shown && !data?.guidance && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
-          !data ? '正在同步计划…' : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
+          !data ? h(ReadStatus,{text:'正在同步计划…',compact:true}) : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
         shown > 0 && h('div', { className: 'stepsV' }, ...items.map((item, i) => {
           const { state, kind, bucket, title } = item;
           const readOnly = item.readOnly || item.origin === 'legacy' || !canEdit;

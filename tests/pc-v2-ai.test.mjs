@@ -65,6 +65,71 @@ test('客户详情给本人或代管的可编辑有负责人客户提供 AI 军�
   assert.doesNotMatch(renderPanel({ ownerId: 'sales' }, { readOnly: true }, { canEdit: false }), /AI 军师/, '只读客户不应显示 AI 军师');
 });
 
+test('PC · 同一客户、相同版本、已核验的飞书文档才能展示查看入口', () => {
+  const { archivePresentation } = load(['archivePresentation']);
+  const base = { id:lead.id, canEdit:true, targetConfigured:true, version:'v2' };
+  const verifiedAt = '2026-12-13T03:00:00Z';
+  const receipt = { id:'receipt', phase:'synced',synced:true,version:'v2',
+    document:{version:'v2',verifiedAt},url:'https://docs.feishu.cn/wiki/Abc_123' };
+  const view = (sync,patch={},editable=true) => archivePresentation({...base,sync,...patch},lead.id,editable);
+  assert.equal(view(receipt).url,receipt.url);
+  assert.equal(view(receipt,{},false).url,receipt.url);
+  assert.equal(view(null),null);
+  assert.equal(view(receipt,{id:'another'}),null);
+  for (const patch of [{stale:true},{identityPending:true},{publicationBlock:'请核对目录'},{version:'v1'}])
+    assert.notEqual(view(receipt,patch)?.state,'ready');
+  for (const patch of [{phase:'partial'},{synced:false},{document:null},{conflict:'人工修改'},
+    {document:{version:'v2',verifiedAt:'wrong'}},{document:{version:'v1',verifiedAt}},
+    {url:'https://feishu.cn.example.org/wiki/T'},{url:'https://a.feishu.cn/base/xyz'},
+    {url:'http://feishu.cn/wiki/test'},{url:'https://user@a.feishu.cn/wiki/T'}])
+    assert.notEqual(view({...receipt,...patch})?.state,'ready');
+  const paused = {...receipt,phase:'retry',synced:false};
+  assert.equal(view(paused).retry,true);
+  assert.equal(view(paused,{},false).retry,false);
+  assert.equal(view(paused,{canEdit:false}).retry,false);
+  assert.equal(view(paused,{stale:true}).retry,false);
+  assert.equal(view(paused,{task:{state:'running'}}).retry,false);
+  assert.equal(view({...paused,phase:'permission-denied'}).retry,false);
+  assert.equal(view({...paused,phase:'permission-denied'},{allowSelfSelectLocation:true}).settings,true);
+  assert.equal(view({...paused,phase:'writing-document'}).state,'pending');
+});
+
+test('PC · 军师按返回事件显示进度，客户重点采用最近有原话的日期', () => {
+  const { coachPhase, coachContext, CoachResult } = load(['coachPhase','coachContext','CoachResult']);
+  assert.equal(coachPhase(null),-1);
+  assert.equal(coachPhase({status:'streaming'}),0);
+  assert.equal(coachPhase({status:'streaming',meta:{}}),1);
+  assert.equal(coachPhase({status:'streaming',section:'approach'}),2);
+  assert.equal(coachPhase({status:'error',section:'diagnosis'}),1);
+  assert.equal(coachPhase({status:'done'}),3);
+  const live={expectedCustomerId:'A',status:'streaming',text:{diagnosis:'',approach:''},drafts:[]};
+  const {coachReduce}=load(['coachReduce']);
+  for (const event of [{event:'meta',data:'{"customerId":"B"}'},{event:'done',data:'{}'},{event:'meta',data:'null'}])
+    assert.equal(coachReduce(live,event).error.code,'AI_OUTPUT_INVALID');
+  const recent={id:'now',excerpt:'请发资料'};
+  const info=coachContext({profile:{need:'师资',preference:'文字'},interactionDays:[
+    {customer:{excerpt:'昨天'}},{customer:recent},{sales:{excerpt:'收到'}}]}, {name:'客户 · 学校'});
+  assert.equal(info.recent,recent);
+  assert.equal(info.count,3);
+  const result = approach=>text(component(CoachResult,{
+    answer:{status:'done',drafts:[],text:{approach,diagnosis:'请先核实'}},onNextStep:()=>{}
+  }));
+  assert.match(result('核实试用时间'),/转为内部计划/);
+  assert.doesNotMatch(result('告知费用3980元'),/转为内部计划/);
+});
+
+test('PC · 缺失日报数字保持未知，不用沟通或通话人次计算转化率', () => {
+  const { reportMetrics, ReadCount } = load(['reportMetrics','ReadCount']);
+  const rows=reportMetrics({wechatAdded:0,communicationConfirmed:9});
+  assert.equal(rows[0][1],'0 位');
+  assert.equal(rows[2][1],'—');
+  assert.equal(rows[3][1],'—');
+  assert.doesNotMatch(JSON.stringify(rows),/转化|%/);
+  assert.equal(ReadCount({value:3,total:2}),null);
+  assert.equal(ReadCount({value:0,total:0}),null);
+  assert.match(text(ReadCount({title:'已传日报',value:1,total:3})),/已传日报1 \/ 3/);
+});
+
 test('AI 军师说明只供参考，企微客户可以上传截图，其他客户只能粘贴聊天', () => {
   const { CoachPanel } = load(['CoachPanel']);
   const wecom = text(component(CoachPanel, { lead }));

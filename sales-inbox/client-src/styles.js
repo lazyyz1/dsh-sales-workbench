@@ -650,11 +650,10 @@
       }
       .sales-funnel-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--muted); }
       .sales-funnel-step strong { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--ink); }
-      .sales-funnel-track { height: 5px; border-radius: 99px; background: var(--track); overflow: hidden; }
-      .sales-funnel-fill { height: 100%; border-radius: 99px; background: var(--blue); transition: width 220ms ease; }
-      .sales-funnel-fill[data-tone="green"] { background: var(--green); }
-      .sales-funnel-fill[data-tone="purple"] { background: var(--purple); }
-      .sales-funnel-fill[data-tone="orange"] { background: var(--orange); }
+      .ds-metric-label { display:inline-flex; align-items:center; color:var(--muted); font-size:13px; gap:6px; }
+      .ds-metric-label svg { width:15px; height:15px; color:var(--blue); }
+      .ds-setup-hint { display:grid; justify-items:start; gap:8px; padding:18px; background:var(--surface); border-radius:10px; border:1px solid var(--line); }
+      .ds-setup-hint strong { font-size:14px; }
       .sales-cell-bar { display: grid; gap: 4px; min-width: 72px; }
       .sales-cell-bar-val { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink); }
       .sales-cell-track { height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; }

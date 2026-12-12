@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const source = ['v2-ai', 'v2-records', 'v2-screenshots', 'visual-workbench', 'visual-conversation'].map(name =>
+const source = ['progress', 'v2-ai', 'v2-records', 'v2-screenshots', 'visual-workbench', 'visual-conversation'].map(name =>
   readFileSync(new URL('../sales-inbox/client-src/' + name + '.js', import.meta.url), 'utf8')).join('\n');
 const h = (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat().filter(Boolean) });
 const nodes = row => typeof row === 'object' ? [row, ...row.children.flatMap(nodes)] : [row];
@@ -159,6 +159,8 @@ test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人�
   assert.deepEqual(notes, ['跟进课表']);
   assert.equal(calls.length, 2);
   assert.ok(calls.every(path => path.startsWith('/customers/' + id + '/')));
+  assert.ok(calls.some(path=>path.includes('/recordings?') && !path.includes('occurredAt=')),
+    '未填实际通话时间时让服务端按接收时间入档，避免客户端时钟偏快而被拒绝');
   assert.deepEqual(saved, ['audio']);
   assert.ok(props.shotDrafts.current.has(id));
   const editor = draw('ScreenshotImport', by(view(), 'ScreenshotImport').props);

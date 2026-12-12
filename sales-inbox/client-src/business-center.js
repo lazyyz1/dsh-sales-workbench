@@ -42,7 +42,10 @@
       });
       async function load() {
         try {
-          const profile = normalizeProfile(await salesApi('business-profile'));
+          setFeedback(null);
+          const result=await salesApi('business-profile');
+          if (!Number.isInteger(result?.revision)) throw new Error('未取得客户规则版本，无法编辑。');
+          const profile=normalizeProfile(result);
           setSaved(profile);
           setDraft(profile);
           setFeedback(null);
@@ -83,7 +86,7 @@
         } catch (error) { setFeedback({ error: true, text: error.message }); }
         finally { setBusy(false); }
       }
-      if (!draft) return caption(feedback?.text || '正在读取…', { role: feedback?.error ? 'alert' : 'status' });
+      if (!draft) return h(ReadStatus,{error:feedback?.error && feedback.text,text:'正在读取客户规则…',retry:()=>void load()});
       const product = (index, key, value) => {
         update('products', draft.products.map((row, i) => i === index ? { ...row, [key]: value } : row));
         setPreview(null);
@@ -223,7 +226,14 @@
       const [proof, setProof] = useState(null);
       const [error, setError] = useState('');
       const [busy, setBusy] = useState(false);
-      const refresh = () => salesApi('behavior-quality').then(setState, failure => setError(failure.message));
+      const refresh = async () => {
+        setError('');
+        try {
+          const next=await salesApi('behavior-quality');
+          if (!Array.isArray(next?.rows)) throw new Error('未取得有效的抽查记录。');
+          setState(next);
+        } catch (failure) { setError(failure.message); setState(null); }
+      };
       useEffect(() => { void refresh(); }, []);
       async function review(id, action, verdict) {
         setBusy(true);
@@ -242,7 +252,7 @@
         catch (failure) { setError(failure.message); }
         finally { setBusy(false); }
       }
-      // 列表：人名代替内部编号；按类型、按人、是否已核对筛选；一次显示 20 条
+      if (!state) return h(ReadStatus,{error,text:'正在读取行为抽查记录…',retry:()=>void refresh()});
       const nameOf = id => people?.get(id) || '同事';
       const all = Array.isArray(state?.rows) ? state.rows.slice().sort((a, b) => Number(b.id === initialId) - Number(a.id === initialId)) : [];
       const gates = state?.gates || {};

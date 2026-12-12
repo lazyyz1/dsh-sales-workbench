@@ -1,7 +1,7 @@
 
-    // —— 电脑端：聊天记录（证据）、成交交接草稿、红线处置。接口与手机端相同，经 v2Request 调用 ——
+    // —— 电脑端：聊天记录（证据）、红线处置。接口与手机端相同，经 v2Request 调用 ——
     Object.assign(v2Messages, {
-      NOT_WON: '请先确认客户已成交，再生成交接草稿。',
+      NOT_WON: '当前客户状态不支持此操作。',
       FORBIDDEN_SCOPE: '当前账号无权处理这条记录。',
       ALREADY_RESOLVED: '这条告警已被处置，已刷新列表。',
       EVIDENCE_REVOKED: '对应证据已撤回或变更，已刷新列表。',
@@ -9,7 +9,6 @@
     const redlineRules = { private_contact: '引导私下联系', private_payment: '引导向个人账户付款',
       illegal_promise: '绝对化或违规承诺', outcome_promise: '承诺效果', ad_absolute: '广告法极限词', service_attitude: '辱骂或人身攻击' };
     const redlineRule = rule => Object.hasOwn(redlineRules, rule) ? redlineRules[rule] : rule;
-    const hitLevel = level => level === 'block' ? '阻断' : level === 'warn' ? '提醒' : level;
 
     // 聊天记录：接口按时间倒序分页，界面按时间正序，「更早的记录」往前补；同一条消息只显示一次。
     const evidenceSources = { wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写', legacy_collector: '历史聊天' };
@@ -70,11 +69,14 @@
               show();
               let receipt;
               try {
-                // Retrying the same file keeps its original time in the server's duplicate check.
-                const query = new URLSearchParams({ extension: job.extension, occurredAt: job.occurredAt });
+                // Preserve an explicitly entered call time. For an undated file the
+                // mobile endpoint records its own receipt time and checks the hash.
+                const query = new URLSearchParams({extension:job.extension,...(job.occurredAt && {occurredAt:job.occurredAt})});
                 receipt = await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
                   method: 'POST', body: job.file, signal, timeoutMs: 120000,
                 });
+                if (!receipt?.recording?.state && !receipt?.recording?.recordingId)
+                  throw new Error('未取得录音回执，请先核对附件再重试。');
               } catch (failure) {
                 if (signal.aborted) return;
                 Object.assign(job, { status: 'failed', text: failure.message || '录音上传失败。' });
@@ -100,7 +102,7 @@
             const file = queueListener.current ? entry.file : entry;
             const job = { key: queueListener.current ? entry.key : ++seq, name: file.name || '未命名录音' };
             try {
-              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: entry.occurredAt || new Date().toISOString(),
+              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: entry.occurredAt || (queueListener.current ? null : new Date().toISOString()),
                 status: 'queued', text: '等待上传' });
             } catch (error) { Object.assign(job, { status: 'invalid', text: error.message }); }
             jobs.push(job);
@@ -275,149 +277,6 @@
       } }, h('summary', null, '聊天记录（会话存档、截图、电话转写）'), ...content);
     }
 
-    // 成交交接：历史版本 + 新建草稿（承诺逐条，红线命中按条标注；阻断项保存后单独提醒）。
-    function markedPromises(body) {
-      return body.promises.map((text, index) => {
-        const hits = (body.redlineHits || []).filter(hit => hit.index === index);
-        const level = hits.some(hit => hit.level === 'block') ? 'block' : hits.some(hit => hit.level === 'warn') ? 'warn' : '';
-        return { number: index + 1, text, hits, level };
-      });
-    }
-    function handoffInput(promises, notes) {
-      if (promises.length > 20) throw new Error('最多可添加 20 条承诺。');
-      const lines = promises.map((value, index) => {
-        if (!value.trim()) throw new Error('请填写或移除第 ' + (index + 1) + ' 条空承诺。');
-        if (v2Length(value) > 200) throw new Error('第 ' + (index + 1) + ' 条承诺超过 200 字。');
-        return value.trim();
-      });
-      if (v2Length(notes) > 2000) throw new Error('备注不能超过 2000 字。');
-      return { promises: lines, notes: notes.trim() };
-    }
-
-    function HandoffPacket({ packet, open, personId }) {
-      const { body } = packet;
-      const by = packet.createdByName?.trim() || (personId && personId === packet.createdBy ? '我' : '同事');
-      return h('details', { className: 'sales-disclosure sales-v2-packet', open: open || undefined },
-        h('summary', null, '版本 ' + packet.version + ' · ' + crmStamp(packet.createdAt) + ' · 提交人 ' + by + ' · ' +
-          body.promises.length + ' 条承诺 · ' + body.redlineHits.length + ' 项红线命中'),
-        caption(['客户 ' + (body.customerName || '未记录'), '负责人 ' + (body.owner?.name || body.owner?.id || '未记录'),
-          '评级 ' + (crmGrades[body.grade?.grade] || '待评估') + (body.grade?.decayed ? '（已降级）' : ''),
-          body.tags?.length ? '标签 ' + body.tags.map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value).join('，') : ''].filter(Boolean).join(' · ')),
-        h('strong', null, '成交记录'),
-        body.deals.length ? h('ul', { className: 'sales-v2-refs' }, ...body.deals.map(deal => h('li', { key: deal.id },
-          [deal.product || '未填写产品', deal.amount == null ? '金额未记录' : deal.amount + ' 元'].join(' · ')))) : caption('暂无已确认成交记录。'),
-        h('strong', null, '承诺与红线'),
-        body.promises.length ? h('ol', { className: 'sales-v2-promises' }, ...markedPromises(body).map(line =>
-          h('li', { key: line.number, 'data-level': line.level || undefined }, line.text,
-            ...line.hits.map((hit, index) => h('small', { key: index, 'data-level': hit.level }, hitLevel(hit.level) + ' · ' + redlineRule(hit.rule))))))
-          : caption('无承诺。'),
-        h('strong', null, '备注'), h('p', { className: 'sales-v2-text' }, body.notes || '无备注'));
-    }
-
-    function CrmHandoff({ id, version, won, personId, onVersion, bare = false }) {
-      const [packets, setPackets] = useState(null);
-      const [promises, setPromises] = useState(['']);
-      const [notes, setNotes] = useState('');
-      const [busy, setBusy] = useState(false);
-      const [notice, setNotice] = useState(null);
-      const [blocked, setBlocked] = useState(null);
-      const [openId, setOpenId] = useState('');
-      const pending = useRef(null);
-      const scope = useRef(null);
-      const path = '/customers/' + encodeURIComponent(id);
-      async function history(signal = scope.current?.signal) {
-        try {
-          const result = await v2Request(path + '/handoffs', { signal });
-          if (!signal?.aborted) setPackets(result.items);
-        } catch (failure) {
-          if (!signal?.aborted) setNotice({ error: true, text: '历史版本读取失败：' + failure.message });
-        }
-      }
-      useEffect(() => {
-        const controller = new AbortController();
-        scope.current = controller;
-        void history(controller.signal);
-        return () => controller.abort();
-      }, [id]);
-      async function submit(event) {
-        event.preventDefault();
-        if (busy) return;
-        let fields;
-        try { fields = handoffInput(promises, notes); }
-        catch (failure) { return setNotice({ error: true, text: failure.message }); }
-        // 上次结果未确认时只能用原内容重试，沿用同一个幂等键，避免重复登记。
-        if (pending.current && pending.current.fields !== JSON.stringify(fields)) {
-          return setNotice({ error: true, text: '上次保存结果未确认，请用原内容重试。' });
-        }
-        pending.current ??= { key: crypto.randomUUID(), fields: JSON.stringify(fields) };
-        const signal = scope.current.signal;
-        setBusy(true);
-        setNotice(null);
-        setBlocked(null);
-        try {
-          const packet = await v2Request(path + '/handoffs', { method: 'POST', signal,
-            json: { customerVersion: version, idempotencyKey: pending.current.key, ...fields } });
-          if (signal.aborted) return;
-          pending.current = null;
-          setPromises(['']);
-          setNotes('');
-          setOpenId(packet.id);
-          setPackets(list => [packet, ...(list || []).filter(item => item.id !== packet.id)]);
-          setNotice({ text: '已保存版本 ' + packet.version + '。' });
-          const blockedLines = markedPromises(packet.body).filter(line => line.level === 'block');
-          if (blockedLines.length) setBlocked({ version: packet.version, lines: blockedLines });
-          void history(signal);
-        } catch (failure) {
-          if (signal.aborted) return;
-          if (failure.code === 'VERSION_CONFLICT') {
-            pending.current = null;
-            await onVersion?.();
-            return setNotice({ error: true, text: '客户已更新，请确认后再提交。' });
-          }
-          if (failure.code === 'NOT_WON' || failure.code === 'DEAL_REQUIRED' || crmErrorAction(failure) === 'missing') pending.current = null;
-          const uncertain = !failure.status || failure.status >= 500 || failure.code === 'INVALID_RESPONSE';
-          if (!uncertain) pending.current = null;
-          setNotice({ error: true, text: failure.message + (uncertain ? ' 请用原内容重试，以免重复登记。' : '') });
-        } finally {
-          if (!signal.aborted) setBusy(false);
-        }
-      }
-      const ordered = [...(packets || [])].sort((a, b) => b.version - a.version);
-      const inner = [
-        notice && caption(notice.text, { key: 'nt', role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
-        blocked && h('section', { key: 'blk', className: 'sales-soft-card sales-v2-blocked', role: 'alert' },
-          h('strong', null, '版本 ' + blocked.version + ' 已保存，以下承诺命中阻断规则'),
-          h('ul', null, ...blocked.lines.map(line => h('li', { key: line.number }, '第 ' + line.number + ' 条 · ' + line.text + '（' +
-            line.hits.filter(hit => hit.level === 'block').map(hit => redlineRule(hit.rule)).join('、') + '）'))),
-          quietButton('知道了', { onClick: () => setBlocked(null) })),
-        packets === null ? caption('正在读取交接版本…', { key: 'ld' }) : ordered.length
-          ? h('div', { key: 'list', className: 'sales-v2-answer' }, ...ordered.map(packet => h(HandoffPacket, { key: packet.id, packet, open: packet.id === openId, personId })))
-          : caption('暂无交接版本。', { key: 'none' }),
-        won ? h('form', { key: 'form', className: 'sales-soft-card sales-form', onSubmit: submit, 'aria-label': '新建交接草稿' },
-          h('strong', null, '新建交接草稿'),
-          caption('写下对客户的承诺，保存时会按红线规则逐条核对。'),
-          ...promises.map((value, index) => h('div', { key: index, className: 'sales-v2-promise-row' },
-            h('label', null, '承诺 ' + (index + 1), h('textarea', { rows: 2, value, disabled: busy || Boolean(pending.current),
-              onChange: event => setPromises(list => list.map((item, at) => at === index ? event.target.value : item)) }),
-            h('small', { className: v2Length(value) > 200 ? 'sales-warning' : 'sales-muted' }, v2Length(value) + '/200 字')),
-            quietButton('移除', { disabled: busy || Boolean(pending.current), 'aria-label': '移除承诺 ' + (index + 1),
-              onClick: () => setPromises(list => list.filter((_, at) => at !== index)) }))),
-          h('div', null, quietButton('添加承诺', { disabled: busy || promises.length >= 20 || Boolean(pending.current),
-            onClick: () => setPromises(list => [...list, '']) }), h('small', { className: 'sales-muted' }, ' ' + promises.length + '/20 条')),
-          h('label', null, '备注', h('textarea', { rows: 3, value: notes, disabled: busy || Boolean(pending.current), onChange: event => setNotes(event.target.value) }),
-            h('small', { className: v2Length(notes) > 2000 ? 'sales-warning' : 'sales-muted' }, v2Length(notes) + '/2000 字')),
-          h('div', { className: 'sales-actions' }, button(busy ? '保存中…' : pending.current ? '用原内容重试' : '保存交接草稿',
-            { type: 'submit', className: 'sales-button sales-primary', disabled: busy })))
-          : caption('仅已成交客户可生成交接。', { key: 'notwon' }),
-      ];
-      if (bare) {
-        return h('section', { className: 'sales-soft-card', 'aria-label': '成交交接' },
-          h('strong', { style: { fontSize: '13px' } }, '成交交接'),
-          ...inner);
-      }
-      return h('details', { className: 'sales-disclosure', open: won || undefined }, h('summary', null, '成交交接'), ...inner);
-    }
-
     // 红线处置：按状态查看告警，待处置的可以确认违规、标记已整改或误报忽略。需要质检复核权限。
     const redlineStatuses = { open: '待处置', confirmed: '已确认违规', remediated: '已整改', dismissed: '误报忽略' };
     const redlineActions = { confirm: '确认违规', remediate: '标记已整改', dismiss: '误报忽略' };
@@ -460,6 +319,8 @@
           const controller = new AbortController();
           cycle.current = controller;
           setAlerts(null);
+          setCounts(null);
+          setLoadingMore(false);
           setNextCursor(null);
         } else {
           setLoadingMore(true);
@@ -472,7 +333,8 @@
           if (appendCursor) query.set('cursor', appendCursor);
           const result = await v2Request('/redline/alerts?' + query, { signal });
           if (signal?.aborted) return;
-          const items = Array.isArray(result) ? redlineSort(result) : (Array.isArray(result?.items) ? result.items : []);
+          if (!Array.isArray(result) && !Array.isArray(result?.items)) throw new Error('未取得有效的告警列表。');
+          const items = Array.isArray(result) ? redlineSort(result) : result.items;
           if (!Array.isArray(result) && result?.counts) setCounts(result.counts);
           setNextCursor(!Array.isArray(result) ? (result?.nextCursor || null) : null);
           setAlerts(prev => appendCursor && Array.isArray(prev) ? [...prev, ...items] : items);
@@ -485,7 +347,7 @@
           if (failure.status === 403) setForbidden(failure.code === 'FORBIDDEN_SCOPE' || !failure.code ? '当前账号未开通质检复核权限，请联系管理员。' : failure.message);
           else setError(failure.message);
         } finally {
-          setLoadingMore(false);
+          if (!signal?.aborted) setLoadingMore(false);
         }
       }
       useEffect(() => { void load(status, levelFilter, ''); return () => cycle.current?.abort(); }, [status, levelFilter]);
@@ -529,7 +391,7 @@
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         error && h('div', { className: 'sales-actions' }, caption('读取红线告警失败：' + error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load(status, levelFilter, '') })),
-        alerts === null ? !error && caption('正在读取红线告警…', { role: 'status' }) : !alerts.length
+        alerts === null ? !error && h(ReadStatus,{text:'正在读取红线告警…'}) : !alerts.length
           ? h('p', { className: 'sales-empty' }, status === 'open' ? '当前没有待处置的红线告警。' : '当前状态暂无红线记录。')
           : h('div', { className: 'sales-v2-answer' }, ...alerts.map(alert => {
             const level = redlineLevel(alert.level);

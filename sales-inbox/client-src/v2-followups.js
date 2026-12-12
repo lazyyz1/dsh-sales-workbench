@@ -42,18 +42,23 @@
           if (dead || document.hidden || current) return;
           if (navigator.onLine === false) { offline(); return; }
           const req = current = new AbortController();
+          // Keep the last successful snapshot while a slow poll is outstanding.
+          const pending = setTimeout(() => {
+            if (!dead && req === current) setDisplay(prev => ({ ...(prev.path === path ? prev : {}),path,reading:true }));
+          },350);
           try {
             const data = await v2Request(path, { signal: req.signal });
             if (dead || req.signal.aborted) return;
             if (!Array.isArray(data?.items)) throw new Error('计划数据格式不正确');
-            setDisplay({ path, data });
+            setDisplay({ path, data, receivedAt:Date.now() });
             schedule(delay(data));
           } catch (error) {
             if (dead || req.signal.aborted) return;
             const denied = [401, 403, 404, 405].includes(error.status);
-            setDisplay(old => ({ path, error, data: !denied && old.path === path ? old.data : null }));
+            setDisplay(old => ({ path, error, receivedAt:!denied && old.path === path ? old.receivedAt : null, data: !denied && old.path === path ? old.data : null }));
             if (!denied && error.status !== 400) schedule(30000);
           } finally {
+            clearTimeout(pending);
             if (req === current) current = null;
           }
         }
@@ -77,7 +82,7 @@
           document.removeEventListener('visibilitychange', wake);
         };
       }, [path, revision, tick, suspend]);
-      return { ...(display.path === path ? display : {}), refresh };
+      return { ...(display.path === path ? display : {reading:!suspend}), refresh };
     }
 
     function PlanQueue({ initial, onPick, onClose, revision }) {
@@ -120,7 +125,7 @@
               h('option', { value: '' }, '全部动作'), ...Object.entries(planTypes).map(([key, title]) => h('option', { key, value: key }, title)))),
           error && h('div', { role: 'alert', className: 'sales-plan-warn' }, error.message, ' ',
             quietButton('重新读取首页', { onClick: () => { change({}); refresh(); } })),
-          !error && !data && caption('正在读取个人计划…'),
+          !error && !data && h(ReadStatus,{text:'正在读取个人计划…'}),
           h('div', { ref: area, className: 'sales-plan-rows' },
             data && !data.items.length && caption('当前条件下没有任务。'),
             ...(data?.items || []).map(item => h('button', { key: item.id, type: 'button', className: 'sales-plan-row',
@@ -454,7 +459,7 @@
       const submit = useRef(null);
       const scope = useRef(null);
       const retry = useRef(null);
-      const { data, error, refresh } = usePlanRead(path, revision, busy || !ready);
+      const { data, error, refresh, reading, receivedAt } = usePlanRead(path, revision, busy || !ready);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -475,10 +480,13 @@
         try {
           const saved = await v2Request(path, { method: 'POST', signal, json: { ...payload, requestId: retry.current.requestId } });
           if (signal.aborted) return;
+          const changed = Array.isArray(saved?.items) && saved.changedId && saved.items.find(it => it.id === saved.changedId && it.customerId === id);
+          if (!Array.isArray(saved?.items) || action === 'create' && !changed)
+            throw new Error('未取得当前客户的保存回执，请核对计划。用原内容重试不会重复创建。');
           retry.current = null;
           setDraft(remaining.length ? { action: 'create', choices: remaining } : null);
-          const changed = saved.items?.find(it => it.id === saved.changedId);
           const open = changed?.state === 'open' && ['create','edit','accept','retry'].includes(action);
+          if (open && action === 'create') draft?.onCreated?.(changed);
           setNote({ id: open ? changed.id : null, text: fields.result === 'miss' || fields.result === 'partial'
             ? '已保留联系目标，请核对下一步，未记为完成。' : open
               ? '已保存 · ' + planTime(changed, saved.serverNow) + ' · ' + changed.title : '计划已更新' });
@@ -560,5 +568,5 @@
         draft, id, data, customerName: data.items[0]?.customerName || customerName, onEdit: edit, onClose: () => setDraft(null), onSave: write,
         error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction });
       const items = visualTaskPair(data?.items || [], focusTask, data?.serverNow);
-      return { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };
+      return { data, items, error, refresh, reading, receivedAt, busy, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };
     }

@@ -54,6 +54,17 @@
       .sales-visual .v-flow .sales-plan-warn { margin: 4px 0; }
       .sales-visual .v-coach-content:not([hidden]) { display: grid; min-width: 0; gap: 10px; }
       .sales-visual .v-coach-content[hidden] { display: none; }
+      .sales-visual aside > .tabs[role=tablist] { justify-content: flex-start; gap: 22px; }
+      .sales-visual aside > .tabs > button.narrow { margin-left: auto; }
+      .sales-visual .v-archive-link { display:inline-flex; align-items:center; gap:4px; padding:2px 6px; min-height:26px; border:0; font-size:12px; color:var(--focus); background:none; text-decoration:none; white-space:nowrap; }
+      .sales-visual .v-archive-link svg { width:14px; height:14px; }
+      .sales-visual .v-archive-link:hover { background:var(--blue-soft); border-radius:6px; }
+      .sales-visual .v-archive-issue { color:var(--warn); }
+      .sales-visual .v-archive-message { margin:16px 0; overflow-wrap:anywhere; }
+      .sales-modal-box[data-variant=archive] { width:min(410px,calc(100vw - 24px)); }
+      @media (max-width: 800px) {
+        .sales-visual .v-archive-label,.sales-visual .v-archive-link svg:last-child:not(:only-child) { display:none; }
+      }
       .sales-visual .v-people { overflow-anchor: none; }
       .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
       .sales-visual .v-only-filter { margin-left: 0; }

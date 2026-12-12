@@ -297,7 +297,7 @@
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
-      onSyncAccounts, onMasterUpload, masterReceipts = {}, tools = {} }) {
+      onSyncAccounts, onArchiveSettings, tools = {} }) {
       const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
@@ -322,6 +322,7 @@
       const [legacy, setLegacy] = useState(false);
       const cycle = useRef(null);
       const shell = useRef(null);
+      const [activity,setActivity] = useState({});
 
       useEffect(() => { if (externalSelectedId) setSelectedId(externalSelectedId); }, [externalSelectedId]);
       function onDraftChange(id, dirty) {
@@ -362,6 +363,7 @@
             if (!controller.signal.aborted) setLegacy(true);
           }
           if (controller.signal.aborted) return;
+          if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
           setFilters(chosen);
           setPage(data);
           if (reset) resetScroll();
@@ -492,12 +494,15 @@
             setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
           } }), button('完成', { onClick: () => setFilterOpen(false) }))));
       return h('section', { className: 'sales-visual', ref: shell },
-        h(VisualTop, { ...tools, onList: () => setDrawer('showL'), onQueue: schedule,
+        h(VisualTop, { ...tools, activity:{
+          loading:tools.busy ? '正在刷新' : loading ? '读取客户中' : activity.reading ? '同步计划中' : '',
+          failed:error || activity.error?.message, stamp:activity.receivedAt,
+        }, onList: () => setDrawer('showL'), onQueue: schedule,
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
           activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
           visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(id => id && /^[A-Za-z0-9_.-]{1,128}$/.test(id)))].join(','),
-          onSummary: setScheduleData, onPick: task => open(task.customerId, task),
+          onSummary: setScheduleData, onActivity:setActivity, onPick: task => open(task.customerId, task),
         }),
         filtersNode,
         h('div', { className: 'container ' + drawer },
@@ -510,9 +515,8 @@
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
             onPlanChanged: changed, onChanged: changed,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
-            drawer, setDrawer, personId: tools.personId, onMasterUpload: onMasterUpload ? () => void onMasterUpload(activeId) : null,
-            masterReceipt: masterReceipts[activeId] || null,
-          }) : h('div', { className: 'empty v-empty' }, loading ? '读取客户…' : '从列表选择一位客户。'),
+            drawer, setDrawer, personId: tools.personId, onArchiveSettings,
+          }) : h('div', { className: 'empty v-empty' }, loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
           h('div', { className: 'scrim', onClick: () => setDrawer('') })));
     }
 
@@ -633,7 +637,7 @@
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -678,6 +682,7 @@
         try {
           const data = await v2Request(path, { signal });
           if (signal?.aborted || ticket !== latestRead.current) return null;
+          if (!data?.customer || data.customer.id !== id) throw new Error('客户资料不一致，请重新读取。');
           version.current = data.version;
           setDetail(data);
           onLabel?.({ id, name: data.customer?.name || '当前客户' });
@@ -805,10 +810,10 @@
 
       if (gone || [401,403].includes(plan.error?.status) || ['CUSTOMER_ACCESS_REVOKED','CUSTOMER_NOT_FOUND'].includes(plan.error?.code)) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
-      if (!detail) return h('section', { className: 'sales-section', 'aria-label': '客户状态' },
+      if (!detail) return h('section', { className: 'ds-empty', 'aria-label': '客户状态' },
         error ? h(Fragment, null, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load() }))
-          : caption('正在读取客户档案与跟进状态…', { role: 'status' }));
+          : h(ReadStatus,{text:'正在读取客户档案与跟进状态…'}));
 
       const card = detail.customer;
       const bucket = card.actionBucket || {};
@@ -884,12 +889,10 @@
       const tagValueNode = renderTagChips(allTagItems);
 
       const events = Array.isArray(card.events) ? card.events : [];
-      const railTab = activeTab === 'timeline' || activeTab === 'handoff' ? 'handoff'
-        : canUseCoach && activeTab === 'coach' ? 'coach' : 'portrait';
+      const railTab = canUseCoach && activeTab === 'coach' ? 'coach' : 'portrait';
       const railTabs = [
         ['portrait', '画像与计划'],
         canUseCoach && ['coach', 'AI 军师'],
-        ['handoff', '交接单'],
       ].filter(Boolean);
       const todayStr = crmToday();
       const quickFollowDates = [
@@ -978,7 +981,6 @@
         h('div', { className: 'v-menu' },
           visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
           visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
-          visButton('成交与交接', () => { openPopup(null); showRail('handoff'); }, 'opt', 'file-description'),
           visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
               h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
               contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
@@ -1034,6 +1036,7 @@
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
               h('span', { className: 'mob' }, visPill(crmStages[card.stage] || '跟进中', 'blue'))),
           h('div', { className: 'controls' },
+            h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
             visTool('layout-sidebar-right', '展开或收起客户资料', () => {
               if (window.innerWidth <= 1070) setDrawer?.(drawer === 'showR' ? '' : 'showR');
               else setDrawer?.(drawer === 'hideR' ? '' : 'hideR');
@@ -1122,7 +1125,7 @@
             pipelineReceipt && h('div', { className: 'sales-pipeline-receipt', role: 'status' },
               h('span', null, '✓ ' + pipelineReceipt),
               h('div', { className: 'sales-actions', style: { gap: '6px' } },
-                canUseCoach && !card.contactRestricted && h('button', {
+                canUseCoach && !card.contactRestricted && !plan.data?.restriction && h('button', {
                   type: 'button', className: 'sales-button sales-ai-accept',
                   onClick: () => triggerCoachFromContext('请结合刚入档的最新对话，给出下一步跟进策略和回复草稿'),
                 }, glyph('sparkle', 12), '让 AI 军师出回复 →'),
@@ -1172,28 +1175,20 @@
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
               : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name }, seedTrigger: coachSeed,
+                  card, plan, onLocate:locate, onProfile:() => showRail('portrait'), visible:railTab === 'coach',
                   batches: coachBatches, setBatches: setCoachBatches, onSeedUsed: () => setCoachSeed(null),
-                  onNextStep: plan.canCreate && !plan.locked ? text => {
+                  onViewPlan:openPlans,
+                  onNextStep: plan.canCreate && !plan.locked ? (text,onCreated) => {
                     const suggestion = { kind:'check', title:text.trim().split(/[。\n]/)[0].trim().slice(0,100) || '核对军师建议',
                       quote:text.slice(0,240), reason:'来自军师的建议，保存前可修改。默认仅内部核对。' };
-                    plan.edit({ action:'create', suggestion:true, choices:[{ ...suggestion,
+                    plan.edit({ action:'create', suggestion:true, onCreated, choices:[{ ...suggestion,
                       form:planInitial(suggestion,false,crmToday(plan.data.serverNow)) }] });
                   } : null,
                   onAttach() {
                     if (quickShotPicker?.current) quickShotPicker.current.click();
                     else setNotice({ error: true, text: '请先在聊天区核对当前截图批次。' });
                   },
-                })),
-
-            railTab === 'handoff' && h(Fragment, null,
-              onMasterUpload && h('section', { className: 'sales-soft-card sales-rail-card' },
-                h('div', { className: 'sales-toolbar' },
-                  h('strong', { style: { fontSize: '12.5px' } }, '飞书客户总表同步'),
-                  quietButton('立即同步', { onClick: onMasterUpload })),
-                masterReceipt?.url
-                  ? h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer', className: 'sales-link-button', style: { fontSize: '12px' } }, '在飞书查看总表记录 ↗')
-                  : caption('增量同步每 2 分钟自动运行，也可手动立即同步。')),
-              h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, bare: true, onVersion: () => load() }))),
+                }))),
           h(VisSplit, { side: 'right' })),
         popup && modal(popup.title, popupContents()),
         focusPanel && h(Modal, { title: '跟进计划', onClose: () => setFocusPanel(false) },

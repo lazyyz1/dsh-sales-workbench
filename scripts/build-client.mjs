@@ -10,7 +10,8 @@ export function buildClient() {
   const files = JSON.parse(readFileSync(new URL('files.json', sources), 'utf8'));
   return files.map(file => {
     const code = normalize(readFileSync(new URL(file, sources), 'utf8'));
-    return file === '../customer-media.mjs' ? code.replace(/^export (?=(?:async )?function )/gm, '') : code;
+    return ['../customer-media.mjs', '../../mobile-client/src/moment-card.js'].includes(file)
+      ? code.replace(/^export (?=(?:async )?function )/gm, '') : code;
   }).join('');
 }
 

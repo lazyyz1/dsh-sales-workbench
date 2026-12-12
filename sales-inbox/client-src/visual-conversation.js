@@ -257,7 +257,7 @@
       }
       if (state.loaded && !error && !rows.length) content.push(h('div', { key: 'empty', className: 'empty' },
         filesOnly ? '当前已加载的记录中暂无附件。' : '还没有聊天记录。'));
-      if (!state.loaded && !error) content.push(h('div', { key: 'loading', className: 'v-note', role: 'status' }, '正在读取聊天记录…'));
+      if (!state.loaded && !error) content.push(h(ReadStatus,{key:'loading',text:'正在读取聊天记录…'}));
       if (error) content.push(h('div', { key: 'error', className: 'v-note', role: 'alert' }, error, ' ',
         h('button', { type: 'button', onClick: () => void load() }, '重试')));
       if (preview) content.push(h(Modal, { key: 'photo', title: '截图原图', onClose: closePreview },
@@ -355,6 +355,7 @@
       const audio = useRef(null);
       const scope = useRef(null);
       const submitting = useRef(false);
+      const batch = useRef([]);
       const [dragging, setDragging] = useState(false);
       const [saving, setSaving] = useState(false);
       const [review, setReview] = useState(!!shotDrafts?.current?.has(id));
@@ -449,7 +450,8 @@
           if (signal.aborted) return;
           setFeed('chat');
           const ready = entries.map(item => ({ ...item, status: 'queued', text: '等待上传',
-            occurredAt: item.occurredAt || new Date().toISOString() }));
+            occurredAt: item.occurredAt || null }));
+          batch.current = ready.map(item=>item.key);
           const byKey = new Map(ready.map(item => [item.key, item]));
           patch({ files: current.current.files.map(row => byKey.get(row.key) || row) });
           if (clips.length) audio.current(ready.filter(item => !item.image));
@@ -476,6 +478,9 @@
       const filesOnly = feed === 'files';
       const readOnly = !editable || draft.id !== id;
       const failed = draft.files.find(row => row.status === 'failed' || row.status === 'invalid');
+      const batchKeys = batch.current ?? [];
+      const inFlight = draft.files.filter(row => ['queued','uploading'].includes(row.status) && batchKeys.includes(row.key));
+      const finished = batchKeys.length - inFlight.length;
       return h('main', { className: 'chat col',
         onDragOver: event => {
           if (!event.dataTransfer?.types?.includes('Files')) return;
@@ -510,6 +515,7 @@
               embedded: true, compact: true, onReviewChange: setReview, onSaved: receipt => onSaved('shot', receipt) }),
             h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
               onUploaded: receipt => onSaved('audio', receipt) }),
+            inFlight.length > 0 && h(ReadCount,{title:'已处理附件',value:finished,total:batchKeys.length}),
             (report || failed) && h('div', { className: 'v-draft-report', role: 'alert' }, report || failed.name + ' · ' + failed.text),
             h('div', { className: 'box' },
               h('div', { className: 'attRow' }, ...draft.files.map(item => h(VisualAttachment, {

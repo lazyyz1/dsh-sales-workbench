@@ -162,7 +162,6 @@
       const [crmRevision, setCrmRevision] = useState(0);
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
-      const [masterReceipts, setMasterReceipts] = useState({});
 
       const showSelfOnboarding = teamMode && tab === 'onboarding';
       const [enteredFor, setEnteredFor] = useState(null);
@@ -303,19 +302,7 @@
         setFeedback({ text: '正在刷新…' });
         try {
           await refresh();
-          setFeedback({ text: '已刷新。' });
-        } catch (error) {
-          setFeedback({ text: error.message, error: true });
-        } finally { setBusy(false); }
-      }
-
-      async function triggerMasterUpload(customerId) {
-        if (!teamMode || !customerId || busy) return;
-        setBusy(true);
-        try {
-          const { receipt } = await dailyRequest(role, { action: 'master-upload', id: customerId });
-          setMasterReceipts(current => ({ ...current, [customerId]: receipt }));
-          setFeedback({ text: '已同步该客户记录到飞书客户总表。' });
+          setFeedback(null);
         } catch (error) {
           setFeedback({ text: error.message, error: true });
         } finally { setBusy(false); }
@@ -416,8 +403,7 @@
             externalSelectedId: selectedCustomerId,
             onSelectCustomer: setSelectedCustomerId,
             onSyncAccounts: setWecomAccounts,
-            onMasterUpload: id => void triggerMasterUpload(id),
-            masterReceipts,
+            onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
@@ -438,7 +424,7 @@
       })();
 
 
-      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles),
+      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles + coachStyles + progressStyles),
         h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
           // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
           !(useV2Workbench && tab === 'workbench') && h('header', { className: 'sales-cmdbar' },
@@ -515,11 +501,11 @@
         renderSettingsModal(),
 
         // Overlay 2: Batch 3 Moments v2 Copy & Rhythm Manager
-        momentsOpen && h(Modal, { title: '朋友圈管家 v2', onClose: () => setMomentsOpen(false) },
+        momentsOpen && h(Modal, { title: '朋友圈管家', onClose: () => setMomentsOpen(false) },
           h('div', { className: 'sales-moments-top' },
             h('div', { style: { display: 'grid', gap: '2px' } },
-              h('h2', null, '朋友圈管家 v2'),
-              h('span', { className: 'sales-label' }, '4 大教培栏目 · 今日 4 档节拍打卡 · 4:4:2 配比 · 14 天养号')),
+              h('h2', null, '朋友圈管家'),
+              h('span', { className: 'sales-label' }, '写文案、制作配图，发布后再打卡。')),
             h(CloseButton, { onClose: () => setMomentsOpen(false) })),
           h(MomentsPanel)),
 

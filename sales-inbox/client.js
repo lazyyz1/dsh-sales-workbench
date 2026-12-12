@@ -79,6 +79,224 @@ async function readSessionMedia(value, { customerId, request, load, signal, orig
 function transcriptionLabel(state) {
   return ({ queued:'等待转写', running:'转写中', failed:'转写失败', ready:'查看转写' })[state] || '录音详情';
 }
+// Standalone frontend utility shared by the desktop and mobile bundles.
+// No external fonts, network requests, persistent drafts or publication calls.
+function momentCardLines(text, limit, measure) {
+  const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh',{granularity:'grapheme'}) : null;
+  const rows = [];
+  for (const block of text.trim().replace(/\r\n?/g,'\n').split('\n')) {
+    const chars = segmenter ? Array.from(segmenter.segment(block),s => s.segment) : Array.from(block);
+    let row = '';
+    for (const ch of chars) {
+      if (row && measure(row+ch) > limit) {
+        const parts = segmenter ? Array.from(segmenter.segment(row),s => s.segment) : Array.from(row);
+        // Avoid isolated trailing punctuation at the start of a new line.
+        if (parts.length > 1 && /^[，。？！：；、,.!?）》」”]/u.test(ch) && measure(parts.at(-1)+ch) <= limit) {
+          const end = parts.pop();
+          rows.push(parts.join(''));
+          row = end;
+        } else {
+          rows.push(row);
+          row = '';
+        }
+      }
+      row += ch;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+function drawMomentCard(canvas, title, text, theme) {
+  if (!title.trim() || !text.trim()) throw new Error('请补充标题和正文。');
+  if (Array.from(title).length > 24 || Array.from(text).length > 160) throw new Error('标题最多 24 字，正文最多 160 字，请精简后再保存。');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('当前浏览器无法绘制图片，请换用系统浏览器。');
+  const font = (weight,size) => { ctx.font = weight+' '+size+'px "PingFang SC","Microsoft YaHei",system-ui,sans-serif'; };
+  const measure = value => ctx.measureText(value).width;
+  const lines = (v,width) => momentCardLines(v,width,measure);
+  const [bg,ink,accent,pale,secondary] = theme === 'paper'
+    ? ['#FFF9EE','#39271C','#B3481C','#F8DEBF','#E8AF72']
+    : ['#F2F6FF','#0D2245','#205BD5','#D9E7FF','#8CB6FF'];
+  ctx.fillStyle = bg;
+  ctx.fillRect(0,0,1080,1350);
+  const line = (points,color,width=2) => {
+    ctx.beginPath();
+    for (const [i,p] of points.entries()) i ? ctx.lineTo(...p) : ctx.moveTo(...p);
+    ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+  };
+  const circle = (x,y,r,fill) => {
+    ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();
+  };
+  // A small open-book mark and a ruled baseline keep the graphic useful
+  // regardless of the chosen sales topic.
+  line([[92,86],[116,82],[146,93],[176,82],[200,86],[200,138],[176,134],[146,145],[116,134],[92,138],[92,86]],accent,6);
+  line([[146,94],[146,143]],accent,5);
+  line([[230,115],[986,115]],secondary,2);
+  font(700,72);
+  const titles=lines(title,895);
+  if (titles.length>2) throw new Error('标题超过两行，请缩短后再保存。');
+  ctx.fillStyle=ink;
+  titles.forEach((row,i)=>ctx.fillText(row,90,267+96*i));
+  const top=267+96*(titles.length-1);
+  line([[94,top+58],[183,top+58]],accent,10);
+  let rows, size;
+  for (size=51;size>=36;size--) {
+    font(450,size);
+    rows=lines(text,892);
+    if (top+98+rows.length*size*1.68<1040) break;
+  }
+  if (size<36) throw new Error('正文行数太多，请减少空行或精简文字。');
+  ctx.fillStyle=ink;
+  rows.forEach((row,i)=>ctx.fillText(row,92,top+98+(i+1)*size*1.68));
+  // Two local illustrations, with a clear text-safe area above them.
+  if (theme==='paper') {
+    circle(804,1166,112,secondary);
+    ctx.fillStyle=pale;
+    ctx.beginPath();ctx.moveTo(0,1190);ctx.quadraticCurveTo(250,960,660,1195);
+    ctx.quadraticCurveTo(820,1290,1080,1112);ctx.lineTo(1080,1350);ctx.lineTo(0,1350);ctx.fill();
+    ctx.strokeStyle=accent;ctx.lineWidth=5;
+    for (let i=0;i<7;i++) {
+      ctx.beginPath();ctx.moveTo(-20,1200+i*21);ctx.bezierCurveTo(290,1450+i*16,610,940+i*19,1110,1238+i*18);ctx.stroke();
+    }
+  } else {
+    const books = [[620,1080,335,88,secondary],[556,1168,390,88,accent],[580,1256,432,94,secondary]];
+    for (const [x,y,w,h,c] of books) {
+      ctx.fillStyle=c;ctx.fillRect(x,y,w,h);
+      ctx.fillStyle=bg;ctx.fillRect(x+26,y+11,w-26,h-22);
+      line([[x+51,y+h/2],[x+w-12,y+h/2]],pale,6);
+    }
+    circle(483,1273,77,accent);
+    for (let i=0;i<8;i++) {
+      ctx.strokeStyle=secondary;ctx.lineWidth=4;
+      ctx.beginPath();ctx.arc(22,1412,190+i*24,Math.PI*1.45,Math.PI*2);ctx.stroke();
+    }
+  }
+}
+
+function openMomentCard({ title, text, signal }) {
+  if (signal?.aborted) return;
+  const node = (tag,content,cls) => {
+    const el = document.createElement(tag);
+    if (content) el.textContent=content;
+    if (cls) el.className=cls;
+    return el;
+  };
+  const dialog = node('dialog',null,'dsh-art');
+  dialog.setAttribute('aria-label','制作朋友圈配图');
+  const style = node('style',`
+    dialog.dsh-art { width:min(720px,calc(100% - 24px)); padding:20px; margin:auto; border:1px solid var(--line,#dde1e8); border-radius:16px; background:var(--bg,#fff); color:var(--ink,#171a21); font:14px/1.5 system-ui,sans-serif; max-height:92dvh; overflow:auto; box-sizing:border-box; }
+    .dsh-art::backdrop { background:#11182766; }
+    .dsh-art * { box-sizing:border-box; }
+    .dsh-art header { display:flex; align-items:center; justify-content:space-between; font-size:17px; padding:0; background:none; border:0; margin-bottom:14px; }
+    .dsh-art .poster-grid { display:grid; grid-template-columns:44% minmax(0,1fr); gap:20px; align-items:start; }
+    .dsh-art img { display:block; width:100%; aspect-ratio:4/5; height:auto; border-radius:8px; border:1px solid var(--line,#e6e9ef); }
+    .dsh-art .poster-fields,.dsh-art label { display:grid; gap:10px; font-size:13px; }
+    .dsh-art label { gap:5px; }
+    .dsh-art input,.dsh-art textarea,.dsh-art button,.dsh-art a { font:inherit; color:inherit; padding:8px 10px; background:var(--surface,#f5f7f9); border:1px solid var(--line-strong,#d9deea); border-radius:8px; }
+    .dsh-art input,.dsh-art textarea { width:100%; line-height:1.6; min-width:0; resize:vertical; }
+    .dsh-art header button { background:none; font-size:13px; padding:4px 10px; }
+    .dsh-art .poster-options { display:flex; gap:8px; }
+    .dsh-art button { cursor:pointer; }
+    .dsh-art .poster-options button { flex:1; }
+    .dsh-art button[aria-pressed=true] { color:var(--blue,#266df0); border-color:currentColor; background:var(--blue-soft,#e8f1ff); }
+    .dsh-art [role=status] { font-size:12px; color:var(--muted,#5d6574); }
+    .dsh-art [role=status][data-error=true] { color:var(--red,#ba3d35); }
+    .dsh-art a { display:block; text-align:center; color:var(--cta-fg,#fff); background:var(--cta-bg,#111318); border-color:transparent; text-decoration:none; font-weight:600; }
+    .dsh-art a[aria-disabled=true] { opacity:.45; cursor:default; }
+    .dsh-art :is(a,button,input,textarea):focus-visible { outline:2px solid var(--blue,#266df0); outline-offset:2px; }
+    @media(max-width:600px) {
+      dialog.dsh-art { padding:15px; }
+      .dsh-art .poster-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
+      .dsh-art img { width:min(54%,24vh); margin:0 auto; }
+      .dsh-art .poster-fields { gap:8px; }
+      .dsh-art textarea { height:88px; }
+    }
+  `);
+  const head=node('header'), close=node('button','关闭');
+  close.type='button';
+  head.append(node('strong','制作朋友圈配图'),close);
+  const preview=node('img'), canvas=node('canvas');
+  canvas.width=1080;
+  canvas.height=1350;
+  preview.alt='朋友圈配图预览';
+  const grid=node('div',null,'poster-grid');
+  const form=node('div',null,'poster-fields');
+  const titleLabel=node('label','标题'), bodyLabel=node('label','正文');
+  const topic=node('input'), content=node('textarea');
+  topic.value=title;
+  content.value=text;
+  content.rows=5;
+  titleLabel.append(topic);
+  bodyLabel.append(content);
+  const options=node('div',null,'poster-options');
+  options.setAttribute('role','group');
+  options.setAttribute('aria-label','配图版式');
+  const status=node('span'), save=node('a','保存 PNG 图片');
+  status.setAttribute('role','status');
+  save.download='朋友圈配图.png';
+  let current='book',timer, version=0, url='';
+  function revoke() {
+    if (url) URL.revokeObjectURL(url);
+    url='';
+    save.removeAttribute('href');
+    save.setAttribute('aria-disabled','true');
+    preview.removeAttribute('src');
+    preview.style.visibility='hidden';
+  }
+  function update() {
+    const revision=++version;
+    clearTimeout(timer);
+    revoke();
+    status.dataset.error='false';
+    status.textContent='正在排版…';
+    timer=setTimeout(() => {
+      function failure(message) {status.dataset.error='true';status.textContent=message;}
+      try {
+        drawMomentCard(canvas,topic.value,content.value,current);
+        canvas.toBlob(blob=>{
+          if (revision!==version || !dialog.open || signal?.aborted) return;
+          if (!blob) return failure('图片导出失败，请换用系统浏览器。');
+          url=URL.createObjectURL(blob);
+          preview.src=url;
+          preview.style.visibility='visible';
+          save.href=url;
+          save.setAttribute('aria-disabled','false');
+          status.textContent='1080 × 1350 · 只在本机制作，可长按保存。发布前请核对隐私与措辞。';
+        },'image/png');
+      } catch (error) {failure(error.message || '暂时无法制作配图，请重试。');}
+    },120);
+  }
+  for (const [key,name] of [['book','蓝调书页'],['paper','暖色山景']]) {
+    const btn=node('button',name);
+    btn.type='button';
+    btn.setAttribute('aria-pressed',String(current===key));
+    btn.addEventListener('click',()=>{
+      current=key;
+      for (const option of options.children) option.setAttribute('aria-pressed',String(option===btn));
+      update();
+    });
+    options.append(btn);
+  }
+  topic.addEventListener('input',update);
+  content.addEventListener('input',update);
+  form.append(options,titleLabel,bodyLabel,status,save);
+  grid.append(preview,form);
+  dialog.append(style,head,grid);
+  const leave=()=>dialog.close();
+  dialog.addEventListener('close',()=>{
+    version++;
+    clearTimeout(timer);
+    revoke();
+    signal?.removeEventListener('abort',leave);
+    dialog.remove();
+  },{once:true});
+  close.addEventListener('click',leave);
+  signal?.addEventListener('abort',leave,{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  update();
+}
     const styles = `
       /* Attio / Linear Modern Light Precision CRM — Exact Twin of Boss Board */
       .sales-native {
@@ -731,11 +949,10 @@ function transcriptionLabel(state) {
       }
       .sales-funnel-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--muted); }
       .sales-funnel-step strong { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--ink); }
-      .sales-funnel-track { height: 5px; border-radius: 99px; background: var(--track); overflow: hidden; }
-      .sales-funnel-fill { height: 100%; border-radius: 99px; background: var(--blue); transition: width 220ms ease; }
-      .sales-funnel-fill[data-tone="green"] { background: var(--green); }
-      .sales-funnel-fill[data-tone="purple"] { background: var(--purple); }
-      .sales-funnel-fill[data-tone="orange"] { background: var(--orange); }
+      .ds-metric-label { display:inline-flex; align-items:center; color:var(--muted); font-size:13px; gap:6px; }
+      .ds-metric-label svg { width:15px; height:15px; color:var(--blue); }
+      .ds-setup-hint { display:grid; justify-items:start; gap:8px; padding:18px; background:var(--surface); border-radius:10px; border:1px solid var(--line); }
+      .ds-setup-hint strong { font-size:14px; }
       .sales-cell-bar { display: grid; gap: 4px; min-width: 72px; }
       .sales-cell-bar-val { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink); }
       .sales-cell-track { height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; }
@@ -1216,6 +1433,17 @@ function transcriptionLabel(state) {
       .sales-visual .v-flow .sales-plan-warn { margin: 4px 0; }
       .sales-visual .v-coach-content:not([hidden]) { display: grid; min-width: 0; gap: 10px; }
       .sales-visual .v-coach-content[hidden] { display: none; }
+      .sales-visual aside > .tabs[role=tablist] { justify-content: flex-start; gap: 22px; }
+      .sales-visual aside > .tabs > button.narrow { margin-left: auto; }
+      .sales-visual .v-archive-link { display:inline-flex; align-items:center; gap:4px; padding:2px 6px; min-height:26px; border:0; font-size:12px; color:var(--focus); background:none; text-decoration:none; white-space:nowrap; }
+      .sales-visual .v-archive-link svg { width:14px; height:14px; }
+      .sales-visual .v-archive-link:hover { background:var(--blue-soft); border-radius:6px; }
+      .sales-visual .v-archive-issue { color:var(--warn); }
+      .sales-visual .v-archive-message { margin:16px 0; overflow-wrap:anywhere; }
+      .sales-modal-box[data-variant=archive] { width:min(410px,calc(100vw - 24px)); }
+      @media (max-width: 800px) {
+        .sales-visual .v-archive-label,.sales-visual .v-archive-link svg:last-child:not(:only-child) { display:none; }
+      }
       .sales-visual .v-people { overflow-anchor: none; }
       .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
       .sales-visual .v-only-filter { margin-left: 0; }
@@ -2204,7 +2432,8 @@ function transcriptionLabel(state) {
       const customer = data?.id === id ? data : null;
       const selected = customers.find(item => item.id === id);
       async function upload() {
-        setBusy(true);
+        if (busy || !configured || !selected?.capabilities?.edit || !customer) return;
+        setBusy('upload');
         setError('');
         try {
           setData(await dailyRequest(role, { action: 'master-upload', id }));
@@ -2216,15 +2445,15 @@ function transcriptionLabel(state) {
         }
       }
       async function seeChanges() {
-        setBusy(true);
+        if (busy || !customer || !configured) return;
+        setBusy('preview');
         setError('');
+        setFillPreview(null);
         try {
-          if (customer?.tableName && !customer.url && selected?.capabilities?.edit) {
-            setData(await dailyRequest(role, { action: 'master-upload', id }));
-          }
-          setFillPreview(await dailyRequest(role, null, undefined, 'customer-fill-preview', id));
-        }
-        catch (error) { setError(error.message); }
+          const preview = await dailyRequest(role,null,undefined,'customer-fill-preview',id);
+          if (preview?.id !== id) throw new Error('未取得这位客户的总表预览，请重新读取。');
+          setFillPreview(preview);
+        } catch (error) { setError(error.message); }
         finally { setBusy(false); }
       }
       const receipt = customer?.receipt;
@@ -2245,9 +2474,9 @@ function transcriptionLabel(state) {
           } }, ...customers.map(item => h('option', { key: item.id, value: item.id },
             item.name + ((item.owner?.name || (typeof item.owner === 'string' && item.owner)) ?
               ' · ' + (item.owner.name || item.owner) : ''))))),
-          configured && selected?.capabilities?.edit && button(busy ? '正在上传…' : '手动上传飞书', { disabled: busy || !customer,
+          configured && selected?.capabilities?.edit && button(busy === 'upload' ? '正在上传…' : '手动上传飞书', { disabled: busy || !customer,
             className: 'sales-button sales-primary', onClick: () => void upload() }),
-          configured && button(customer?.tableName ? '查看总表记录' : '预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
+          configured && button(busy === 'preview' ? '正在读取…' : customer?.tableName ? '查看总表记录' : '预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
           httpsLink(customer?.url) && h('a', { href: (receipt?.target === customer.url && httpsLink(receipt.url)) || httpsLink(customer.url),
             target: '_blank', rel: 'noreferrer' }, '打开' + masterName)) : caption('暂无客户'),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }),
@@ -2271,7 +2500,7 @@ function transcriptionLabel(state) {
                 caption([item.field, item.origin, item.at && when(item.at)].filter(Boolean).join(' · ')),
                 h('span', null, item.field === '最近沟通时间' ? when(item.value) : item.value ?? '人工清空'),
                 item.evidence && h('p', null, item.evidence)))))),
-        id && !customer && !error && caption('正在读取客户…', { role: 'status' }),
+        id && !customer && !error && h(ReadStatus,{text:'正在读取客户…'}),
         customer && h(Fragment, null,
           h(DossierFields, { dossier: customer.dossier }),
           h('dl', { className: 'sales-facts sales-master-facts' },
@@ -2339,7 +2568,7 @@ function transcriptionLabel(state) {
         h('div', { className: 'sales-section-title' },
           h('h3', null, '成交确认与近 30 天记录'),
           quietButton('刷新成交', { disabled: Boolean(busy), onClick: refresh })),
-        !scoped && !error && caption('正在读取成交…'),
+        !scoped && !error && h(ReadStatus,{text:'正在读取历史记录…',compact:true}),
         scoped && !pending.length && !recent.length && caption('近期暂无成交'),
         pending.length > 0 && h(Fragment, null,
           h('h2', null, '可能成交了', h('small', null, 'AI 从聊天里看到的，确认后算进日报')),
@@ -2489,38 +2718,36 @@ function transcriptionLabel(state) {
           running && quietButton('停止', { onClick: () => { cancelRef.current = true; } })));
     }
 
-    // 日报 / 团队页共享的 4 步转化漏斗条 + 单元格内嵌横向对比条
-    function ReportFunnelStrip({ totals, title = '当日转化漏斗' }) {
-      const added = Number(totals?.wechatAdded || 0);
-      const comm = Number(totals?.communicationConfirmed || 0);
-      const calls = Number(totals?.phoneCalls || 0);
-      const deals = Number(totals?.sales || 0);
-      const saleAmt = Number(totals?.saleAmount ?? totals?.salesAmount ?? 0);
-      const payAmt = Number(totals?.paymentAmount ?? totals?.paidAmount ?? 0);
-      const base = Math.max(1, added, comm, calls, deals);
-      const pct = (num, den) => den > 0 ? Math.min(100, Math.round((num / den) * 100)) + '%' : '—';
-      const steps = [
-        { key: 'added', label: '新加好友', value: added + ' 位', sub: '漏斗基数', ratio: added ? Math.round((added / base) * 100) : 0, tone: '' },
-        { key: 'comm', label: '有效沟通', value: comm + ' 位', sub: '沟通转化 ' + pct(comm, added), ratio: comm ? Math.round((comm / base) * 100) : 0, tone: 'purple' },
-        { key: 'calls', label: '通话录音', value: calls + ' 通', sub: '通话占比 ' + pct(calls, comm || added), ratio: calls ? Math.round((calls / base) * 100) : 0, tone: 'orange' },
-        { key: 'deals', label: '确认成交', value: '¥' + saleAmt.toLocaleString('zh-CN'), sub: deals + ' 单 · 收款 ¥' + payAmt.toLocaleString('zh-CN'), ratio: deals ? Math.max(8, Math.round((deals / base) * 100)) : 0, tone: 'green' },
+    // These are different populations, not stages of a single conversion funnel.
+    function reportMetrics(totals) {
+      const metric = (key,alternate) => {
+        const value = totals?.[key] ?? totals?.[alternate];
+        return value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+      };
+      const count = (key,unit) => metric(key) === null ? '—' : metric(key).toLocaleString('zh-CN') + ' ' + unit;
+      const amount = (key,alternate) => metric(key,alternate) === null ? '—' : '¥' + metric(key,alternate).toLocaleString('zh-CN');
+      return [
+        ['新加好友',count('wechatAdded','位'),'本期新增客户','users'],
+        ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle'],
+        ['通话录音',count('phoneCalls','通'),'本期已计入','phone-call'],
+        ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check'],
       ];
-      return h('section', { className: 'sales-report-funnel', 'aria-label': title },
-        h('div', { className: 'sales-toolbar' },
-          h('strong', { style: { fontSize: '12.5px', color: 'var(--heading)' } }, title),
-          h('span', { className: 'sales-label' }, '新客 → 有效沟通 ' + pct(comm, added) + ' · 成交 ' + deals + ' 单')),
-        h('div', { className: 'sales-funnel-steps' },
-          ...steps.map(step => h('div', { key: step.key, className: 'sales-funnel-step' },
-            h('div', { className: 'sales-funnel-step-head' },
-              h('span', null, step.label),
-              h('span', { className: 'sales-label' }, step.sub)),
-            h('strong', null, step.value),
-            h('div', { className: 'sales-funnel-track' },
-              h('div', { className: 'sales-funnel-fill', 'data-tone': step.tone || undefined, style: { width: step.ratio + '%' } }))))));
+    }
+    function ReportMetrics({ totals, title = '当日数据', uploaded, total }) {
+      return h('section',{className:'sales-report-funnel','aria-label':title},
+        h('div',{className:'sales-toolbar'},
+          h('strong',{style:{fontSize:'14px',color:'var(--heading)'}},title),
+          total === 0 ? caption('暂无应传日报') : h(ReadCount,{title:'已传日报',value:uploaded,total})),
+        h('div',{className:'sales-funnel-steps'},
+          ...reportMetrics(totals).map(([name,value,desc,icon]) =>
+            h('div',{key:name,className:'sales-funnel-step'},
+              h('div',{className:'sales-funnel-step-head'},h('span',{className:'ds-metric-label'},visIcon(icon),name)),
+              h('strong',null,value),h('span',{className:'sales-label'},desc)))));
     }
 
     function reportBarCell(val, maxVal, tone = '', isMoney = false) {
-      const num = Number(val || 0);
+      if (val == null || val === '' || !Number.isFinite(Number(val))) return '—';
+      const num = Number(val);
       const width = maxVal > 0 && num > 0 ? Math.max(6, Math.min(100, Math.round((num / maxVal) * 100))) : 0;
       return h('div', { className: 'sales-cell-bar' },
         h('span', { className: 'sales-cell-bar-val' }, isMoney ? '¥' + num.toLocaleString('zh-CN') : num),
@@ -2540,12 +2767,16 @@ function transcriptionLabel(state) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
-      const [date, setDate] = useState(() => businessTimeInput(timezone).slice(0, 10));
+      const [requestedDate, setDate] = useState('');
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [showBackfill, setShowBackfill] = useState(false);
       const [ledger, setLedger] = useState(null);
-      const today = businessTimeInput(timezone).slice(0, 10);
+      const [receivedAt,setReceivedAt] = useState(null);
+      const [alertsError,setAlertsError] = useState('');
+      // Let the server choose today's business date, including the reporting cut-off.
+      const today = report?.today || businessTimeInput(timezone).slice(0,10);
+      const date = requestedDate || report?.date || today;
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
       useEffect(() => {
@@ -2553,27 +2784,36 @@ function transcriptionLabel(state) {
         const request = new AbortController();
         setReport(null);
         setError('');
-        dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(data => {
-          if (!request.signal.aborted) setReport(checkedDailyPreview(data));
+        setLedger(null);
+        setAlertsError('');
+        dailyRequest(role, null, request.signal, 'personnel-preview', null, requestedDate).then(data => {
+          if (!request.signal.aborted) {
+            if (requestedDate && data?.date && data.date !== requestedDate) throw new Error('返回的日报日期不匹配，请重试。');
+            setReport(checkedDailyPreview(data));
+            setReceivedAt(Date.now());
+          }
         }).catch(error => {
           if (!request.signal.aborted) setError(error.message);
         });
         if (role === 'manager' && teamMode) {
           salesApi('notification-status', null, request.signal).then(res => {
             if (!request.signal.aborted) setLedger(res);
-          }, () => {});
+          }, () => { if (!request.signal.aborted) setAlertsError('团队提醒暂时未能更新。'); });
         }
         return () => request.abort();
-      }, [role, revision, date, showMaster]);
+      }, [role, revision, requestedDate, showMaster]);
       function chooseDate(day) {
         setUploadFeedback(null);
-        setDate(day);
+        setDate(day === today ? '' : day);
       }
       async function uploadDaily(action = 'daily-upload') {
+        if (uploading) return;
         setUploading(true);
         setUploadFeedback(null);
         try {
-          const { receipt } = await dailyRequest(role, { action, date });
+          const { receipt, rows } = await dailyRequest(role,{action,date});
+          if (!receipt || (Array.isArray(rows) && !rows.length)) throw new Error('没有取得日报回执，请核对工作号与飞书状态。');
+          if (Array.isArray(rows) && rows.some(row => !row?.receipt)) throw new Error('部分工作号缺少日报回执，请刷新核对。');
           const text = receipt.mode === 'withdrawn' ? '飞书已读回撤回状态' :
             receipt.mode === 'manual' ? '已锁定' : receipt.created ? '已上传到飞书' : '飞书日报原行已更新';
           setUploadFeedback({ text });
@@ -2589,9 +2829,10 @@ function transcriptionLabel(state) {
         return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured, masterName,
           onBack: onBack || (() => { window.location.hash = '#sales-daily'; }) });
       }
-      if (!report) return h('section', { className: 'sales-daily' }, caption(error || '正在读取人员日报…', { role: error ? 'alert' : 'status' }),
+      if (!report) return h('section', { className: 'sales-daily' },
+        h(ReadStatus,{text:'正在读取' + (requestedDate || '今天') + '的人员日报…',error,retry:()=>setRevision(n=>n+1)}),
         error && button('返回今天', { onClick: () => {
-          setDate(businessTimeInput(timezone).slice(0, 10));
+          setDate('');
           setRevision(value => value + 1);
         } }));
       const activityById = new Map((report.activity || []).map(row => [row.id, row]));
@@ -2629,6 +2870,7 @@ function transcriptionLabel(state) {
                 onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
           h('div', { className: 'sales-actions' },
             h('span', { className: 'sales-label' }, report.window.label),
+            receivedAt && h('span',{className:'sales-label',role:'status'},'更新于 ' + syncClock(receivedAt)),
             onMaster && quietButton(masterName, { onClick: onMaster }),
             role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
@@ -2638,7 +2880,8 @@ function transcriptionLabel(state) {
           h('span', null, '待处理提醒：' + mgrAlerts.slice(0, 3).map(a => a.text).join('；') + (mgrAlerts.length > 3 ? ' 等 ' + mgrAlerts.length + ' 项' : '')),
           mgrAlerts.some(a => a.key.startsWith('permission:')) && quietButton('查看企微权限', { onClick: () => onSettings?.('wecom') })),
 
-        h(ReportFunnelStrip, { totals, title: (role === 'manager' ? '团队战报转化漏斗' : '个人当日转化漏斗') + ' · 已传日报 ' + uploadedCount + '/' + report.rows.length }),
+        alertsError && h(ReadStatus,{error:alertsError,compact:true,retry:()=>setRevision(n=>n+1)}),
+        h(ReportMetrics,{totals,title:role === 'manager' ? '团队日报' : '我的日报',uploaded:uploadedCount,total:report.rows.length}),
 
         canUploadDaily && h('div', { className: 'sales-daily-upload' },
           h('div', { className: 'sales-actions' },
@@ -2714,13 +2957,14 @@ function transcriptionLabel(state) {
         }, error => { if (!request.signal.aborted) failure?.(error.message); });
         setError('');
         setLedgerError('');
-        void read(dailyRequest('manager', null, request.signal, 'personnel-preview'), setReport, setError);
+        setLedger(null); setDirectory([]); setReport(null);
+        void read(dailyRequest('manager', null, request.signal, 'personnel-preview').then(checkedDailyPreview), setReport, setError);
         void read(salesApi('notification-status', null, request.signal), setLedger, setLedgerError);
-        if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []));
+        if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []),setLedgerError);
         return () => request.abort();
       }, [admin, revision, data.person?.id]);
       if (!report) return h('section', { className: 'sales-daily' },
-        caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
+        h(ReadStatus,{error,text:'正在读取团队数据…'}),
         error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));
       const excluded = directory.filter(outsideSalesRoster);
       const gone = new Set(excluded.flatMap(person => [person.id, person.wecomUserId].filter(Boolean)));
@@ -2740,13 +2984,13 @@ function transcriptionLabel(state) {
       const maxComm = Math.max(1, ...rosterList.map(p => Number(summaryRows.get(p.id)?.communicationConfirmed || 0)));
       const uploadedTeam = activity.filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length;
       return h('section', { className: 'sales-daily sales-team-overview', 'aria-label': '团队' },
-        h(ReportFunnelStrip, { totals: report.totals, title: '今日团队战报 · 日报已传 ' + uploadedTeam + ' / ' + roster.size }),
+        h(ReportMetrics,{totals:report.totals,title:'今日团队战报',uploaded:uploadedTeam,total:roster.size}),
         h('div', { className: 'sales-section-title' }, h('h3', null, '需要你处理')),
-        (error || ledgerError) && caption(error || ledgerError, { role: 'alert' }),
+        (error || ledgerError) && h(ReadStatus,{error:error || ledgerError,retry:()=>setRevision(n=>n+1),compact:true}),
         alerts.length ? h('ul', { className: 'sales-items' }, ...alerts.map(row =>
           h('li', { className: 'sales-team-alert', key: row.key },
             h('span', null, h('i', { className: 'sales-dot-state', 'data-tone': row.tone, 'aria-hidden': true }), row.text),
-            quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '没有要处理的事。' : '正在读取…'),
+            quietButton(row.label, { onClick: row.run })))) : !ledgerError && (ledger ? caption('没有要处理的事。') : h(ReadStatus,{text:'正在读取团队提醒…',compact:true})),
         h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人（横向对比）')),
         h('div', { className: 'sales-daily-table sales-team-table' }, h('table', { 'aria-label': '今天每个人' },
           h('thead', null, h('tr', null, ...['人员', '新客', '有效沟通', '日报']
@@ -2803,6 +3047,213 @@ function transcriptionLabel(state) {
           onMaster && quietButton(masterName, { onClick: onMaster }),
           quietButton('刷新团队', { onClick: () => setRevision(value => value + 1) })));
     }
+    // Keep transport activity separate from customer outcomes and task completion.
+    function ReadStatus({ text, retry, error, compact = false }) {
+      return h('div',{ className:'ds-read' + (compact ? ' compact' : '') + (error ? ' failed' : ''),
+        role:error ? 'alert' : 'status','aria-busy':!error },
+        h('div',{className:'ds-read-title'}, !error && h('i',{className:'ds-spinner','aria-hidden':true}),
+          h('span',null,error || text),
+          error && retry && quietButton('重试',{onClick:retry})),
+        !compact && !error && h('div',{className:'ds-lines','aria-hidden':true},h('i'),h('i'),h('i')));
+    }
+
+    function ReadCount({ title, value, total }) {
+      if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(value) || value < 0 || value > total) return null;
+      return h('div',{className:'ds-count',role:'status'},h('span',null,title),
+        h('progress',{max:total,value,'aria-label':title}),h('span',null,value + ' / ' + total));
+    }
+
+    function syncClock(stamp) {
+      const value = stamp ? new Date(stamp) : null;
+      return value && Number.isFinite(value.getTime()) ?
+        value.toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Asia/Shanghai'}) : '';
+    }
+
+    function DeskSync({ activity, onRefresh }) {
+      const { loading,failed,stamp } = activity;
+      const at = syncClock(stamp);
+      const label = failed ? '更新未完成' : loading ? loading : at ? '计划更新 ' + at : '正在读取计划';
+      return h('span',{className:'desk ds-sync',role:'status'},
+        visButton(label,onRefresh,failed ? 'plain orange' : 'plain quiet',loading ? '' : 'refresh',{
+          disabled:!!loading,'aria-label':label + '，刷新数据',
+          title:failed || '上次读取个人计划的时间，点击刷新数据',
+        }),loading && h('i',{className:'ds-spinner','aria-hidden':true}));
+    }
+
+    const progressStyles = `
+      .sales-native .ds-read { display:grid; width:100%; min-width:0; gap:17px; padding:20px 16px; font-size:13px; color:var(--muted); align-content:start; }
+      .sales-native .ds-read.compact { padding:4px 0; font-size:12px; }
+      .sales-native .ds-read.failed { color:var(--red); }
+      .sales-native .ds-read-title,.sales-native .ds-count { display:flex; align-items:center; gap:8px; overflow-wrap:anywhere; }
+      .sales-native .ds-read .ds-spinner { color:var(--blue); }
+      .sales-native .ds-lines { display:grid; gap:12px; max-width:640px; }
+      .sales-native .ds-lines i { height:13px; border-radius:6px; background:var(--line); }
+      .sales-native .ds-lines i:nth-child(2) { width:83%; }
+      .sales-native .ds-lines i:nth-child(3) { width:62%; }
+      .sales-native .ds-count { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+      .sales-native .ds-count progress { accent-color:var(--blue); width:80px; height:6px; min-width:0; border:0; }
+      .sales-native .ds-count progress { border-radius:8px; overflow:hidden; background:var(--track); }
+      .sales-native .ds-count progress::-webkit-progress-bar { background:var(--track); }
+      .sales-native .ds-count progress::-webkit-progress-value { background:var(--blue); border-radius:8px; }
+      .sales-visual .ds-sync { align-items:center; gap:4px; font-variant-numeric:tabular-nums; }
+      .sales-visual .ds-sync button { font-size:11.5px; padding:0 3px; }
+      .sales-visual .ds-sync svg { height:13px; width:13px; }
+      .sales-visual .v-people[aria-busy=true] { cursor:progress; }
+      .sales-visual .v-people[aria-busy=true] .person { opacity:.7; }
+      .sales-visual .ds-empty { display:grid; width:100%; grid-column:2/-1; align-content:center; padding:0 12%; gap:10px; }
+      .sales-visual .ds-empty>.ds-read { max-width:520px; margin:auto; }
+      .sales-visual .ds-queue-note { font-size:12px; color:var(--muted); padding:6px 0; }
+      @media(min-width:1020px){ .sales-visual .ds-sync { display:inline-flex; } }
+      @media(max-width:1019px){ .sales-visual .ds-sync { display:none; } }
+    `;
+    // Match the six fields in the portrait. This counts available context,
+    // never a predicted conversion score or a claim about model inputs.
+    function coachContext(data, card) {
+      const values = { ...data?.profile };
+      if (!Object.hasOwn(values,'org') && card) values.org = visName(card).organization;
+      const fields = ['city','org','need','worry','buyer','preference'];
+      const filled = fields.map(key => !!String(values[key] ?? '').trim());
+      const recent = (data?.interactionDays || []).slice().reverse().find(day => day?.customer?.excerpt)?.customer;
+      return { filled, count:filled.filter(Boolean).length, recent, values };
+    }
+
+    function CoachContext({ data, card, onLocate, onProfile, error }) {
+      const { filled, count, recent, values } = coachContext(data,card);
+      const fact = (label,value,icon) => value && h('div',{className:'cx-fact'},
+        h('span',null,visIcon(icon),label),h('span',{title:value},value));
+      return h('section',{className:'cx-context','aria-label':'当前客户重点'},
+        h('div',{className:'line'},h('h2',{className:'row'},visIcon('user'),'客户重点'),
+          visButton(h(Fragment,null,h('span',{className:'micro6','aria-hidden':true},
+            ...filled.map((done,i) => h('i',{key:i,className:done ? '' : 'blank'}))),
+            '画像 ' + (data ? count : '—') + '/6',visIcon('chevron-right')),
+            onProfile,'txt cx-data',null,{title:'查看画像与计划，数字表示已有内容的字段数'})),
+        recent && h('button',{className:'cx-quote',type:'button',
+          onClick:() => onLocate(recent),title:'定位客户最近的沟通记录'},
+          visIcon('quote'),h('span',null,recent.excerpt),visIcon('arrow-right')),
+        fact('需求',values.need,'list-check'),fact('顾虑',values.worry,'alert-circle'),
+        !recent && !values.need && !values.worry && h('small',null,
+          error ? '画像暂未更新，可补充聊天后再提问。' : data ? '还缺少客户需求，试试「破冰五问」。' : '正在读取客户信息…'));
+    }
+
+    // A step may advance only when the SSE stream actually reaches it.
+    function coachPhase(a) {
+      if (!a) return -1;
+      if (a.status === 'done') return 3;
+      if (a.drafts?.length || a.section === 'approach') return 2;
+      if (a.section === 'diagnosis' || a.meta) return 1;
+      return 0;
+    }
+    function CoachProgress({answer,onStop}) {
+      const step = coachPhase(answer), failed = answer.status === 'error';
+      const done = step === 3;
+      return h('div',{className:'cx-progress','data-failed':failed},
+        h('div',{className:'line'},
+          h('strong',{className:'row ' + (done ? 'good' : failed ? 'orange' : 'blue'),role:'status'},
+            done ? visIcon('circle-check') : failed ? visIcon('alert-circle') : h('i',{className:'ds-spinner'}),
+            done ? '已生成建议' : failed ? (answer.error?.code === 'PAGE_LEFT' ? '已停止' : '生成未完成') :
+              ['正在读取客户信息','正在分析沟通重点','正在整理建议与草稿'][step]),
+          done && answer.meta?.preset && h('small',null,coachPresetLabel(answer.meta.preset)),
+          !done && !failed && visButton('停止',onStop,'txt')),
+        h('div',{className:'cx-flow','aria-label':'生成进度'},
+          ...['读取资料','分析需求','生成建议'].map((label,i) =>
+            h('span',{key:i,className:i < step ? 'past' : i === step ? 'now' : '',
+              'aria-current':i === step ? 'step' : undefined},label))));
+    }
+
+    function CoachResult({answer,onNextStep,onViewPlan,data}) {
+      const [choice,choose] = useState(0);
+      const [receipt,setReceipt] = useState(null);
+      const booked = receipt && (data?.items?.find(item => item.id === receipt.id) || receipt);
+      const knowledge = answer.meta?.knowledge || [], status = answer.meta?.knowledgeStatus;
+      const drafts = answer.drafts.filter(item => item.text.trim());
+      const selected = drafts[choice] || drafts[0];
+      const next = answer.text.approach?.trim(), diagnosis = answer.text.diagnosis?.trim();
+      const blocked = coachDraftNeedsPriceCheck({text:next});
+      if (answer.mediaRevision && data?.mediaRevision && answer.mediaRevision !== data.mediaRevision) {
+        return h('div',{className:'cx-error',role:'status'},
+          h('strong',null,'沟通材料已更新'),
+          h('p',null,'上一版草稿已收起，请根据最新记录重新生成。'),
+          booked && visButton('查看已保存的计划',onViewPlan,'txt','calendar-check'));
+      }
+      return h(Fragment,null,
+        selected ? h('div',{className:'cx-replies'},
+          drafts.length > 1 && h('div',{className:'cx-options',role:'group','aria-label':'切换回复草稿'},
+            ...drafts.map((d,i) => visButton('草稿 ' + (i+1),() => choose(i),'',null,{
+              key:i,'aria-pressed':selected === d,title:coachDraftNeedsPriceCheck(d) ? '待核价' : d.text.slice(0,45) }))),
+          h(DraftCard,{key:selected.id + ':' + choice,title:'回复草稿',text:selected.text,
+            priceBlocked:coachDraftNeedsPriceCheck(selected),refs:selected.refs,knowledge,redline:selected.redline}))
+          : h('small',{role:'status'},'本次没有可用的回复草稿，可调整问题重新生成。'),
+        next && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('calendar-check'),'下一步'),
+          h('p',{className:'sales-v2-text'},next),
+          blocked ? h('small',{className:'orange'},'建议涉及未核实价格，请先核价。')
+            : booked ? h('div',{className:'cx-saved',role:'status'},
+              h('strong',{className:'row good'},visIcon('circle-check'),
+                booked.state === 'cancel' ? '计划已取消' : booked.state === 'done' ? '计划已完成' : '已转为内部计划'),
+              h('p',null,booked.title),
+              h('div',{className:'line'},h('small',null,planTime(booked,data?.serverNow)),
+                visButton('查看计划',onViewPlan,'txt','arrow-right')))
+            : onNextStep && visButton('转为内部计划',() => onNextStep(next,setReceipt),'cx-next','calendar-plus')),
+        diagnosis && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('list-check'),'判断依据'),
+          h('p',{className:'sales-v2-text'},diagnosis)),
+        (status !== 'matched' || answer.meta?.evidenceCoverage === 'partial') &&
+          h('small',{className:'cx-hint'},visIcon('info-circle'),
+            [answer.meta?.evidenceCoverage === 'partial' && '沟通记录可能不完整',
+              status === 'partial' ? '仅参考了部分资料' : status !== 'matched' && '暂无已匹配的知识库依据'].filter(Boolean).join('，') + '，请核对后使用。'));
+    }
+
+    const coachStyles = `
+      .sales-native .ds-spinner { width: 13px; height: 13px; display: inline-block; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; flex: none; animation: dsh-turn .8s linear infinite; }
+      @keyframes dsh-turn { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion:reduce) { .sales-native .ds-spinner { animation:none; } }
+      .coach-v, .coach-v .cx-form, .coach-v .cx-results, .coach-v .cx-replies, .coach-v .cx-progress { display:grid; grid-template-columns:minmax(0,1fr); gap: 11px; align-content:start; }
+      .coach-v { padding: 1px 1px 8px; font-size: 13px; gap: 14px; }
+      .coach-v .cx-context { background: var(--blue-soft); border:1px solid var(--blue-stroke); padding: 10px 12px 12px; border-radius: 12px; display:grid; gap: 9px; }
+      .coach-v h2 svg, .coach-v h3 svg, .coach-v .cx-quote svg, .coach-v .cx-scenes svg { color: var(--focus); }
+      .coach-v .cx-data { font-size: 12px; gap: 5px; padding-right: 0; }
+      .coach-v .cx-data .micro6 { gap:2px; margin-right: 2px; }
+      .coach-v .cx-data .micro6 i { width: 5px; height: 11px; }
+      .coach-v .cx-quote { display:flex; text-align:left; align-items:flex-start; background: var(--surface); white-space:normal; gap: 6px; padding:9px; border:1px solid var(--blue-stroke); border-radius:8px; color:var(--ink); font-size:13px; line-height:1.65; }
+      .coach-v .cx-quote span, .coach-v .cx-fact>span+span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; flex:1; }
+      .coach-v .cx-quote svg { margin-top:3px; }
+      .coach-v .cx-fact { display:flex; align-items:baseline; gap:12px; font-size:12px; line-height:1.65; }
+      .coach-v .cx-fact>span:first-child { display:flex; gap:5px; align-items:center; color:var(--quiet); }
+      .coach-v .cx-fact svg, .coach-v .cx-data svg { width:14px; height:14px; }
+      .coach-v .cx-scenes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+      .coach-v .cx-scenes button { min-height:39px; justify-content:flex-start; gap:7px; padding:8px; font-size:12.5px; border-radius:8px; white-space:normal; text-align:left; }
+      .coach-v .cx-scenes button[aria-pressed=true], .coach-v .cx-options button[aria-pressed=true] { border-color:var(--blue); background:var(--blue-soft); color:var(--focus); font-weight:600; }
+      .coach-v .cx-box { display:grid; gap:4px; padding:10px; border:1px solid var(--line-strong); border-radius:10px; box-shadow:0 2px 4px #16243a08; }
+      .coach-v .cx-box:focus-within { border-color:var(--blue); box-shadow:0 0 0 3px var(--blue-soft); }
+      .sales-visual .coach-v textarea { width:100%; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:8px; font:inherit; padding:9px; line-height:1.6; resize:vertical; min-height:60px; }
+      .sales-visual .coach-v .cx-box textarea { padding:0; border:0; outline:none; resize:none; }
+      .coach-v .cx-box .txt { padding:0; font-size:12px; }
+      .coach-v .cx-paste { color:var(--quiet); font-size:12px; }
+      .coach-v summary { cursor:pointer; padding:2px 0; }
+      .coach-v summary+textarea { margin-top:5px; }
+      .coach-v .cx-send { font-size:14px; min-height:38px; border-radius:9px; }
+      .coach-v .cx-hint { display:flex; align-items:flex-start; justify-content:center; gap:5px; color:var(--quiet); font-size:12px; line-height:1.55; }
+      .coach-v .cx-hint svg { width:14px; height:14px; margin-top:2px; }
+      .coach-v .cx-progress { padding: 4px 1px; }
+      .coach-v .cx-flow { display:flex; align-items:baseline; font-size:11.5px; color:var(--muted); gap:5px; }
+      .coach-v .cx-flow span { text-align:center; flex:1; }
+      .coach-v .cx-flow span:before { content:''; display:block; height:4px; margin-bottom:6px; background:var(--line); border-radius:4px; }
+      .coach-v .cx-flow .now:before { background:var(--blue); }
+      .coach-v .cx-flow .past:before { background:var(--green); }
+      .coach-v .cx-progress[data-failed=true] .now:before { background:var(--warn); }
+      .coach-v .cx-options { display:flex; gap:6px; overflow:auto; }
+      .coach-v .cx-options button { min-height:26px; font-size:12px; flex:1 0 auto; }
+      .coach-v .sales-v2-draft { background:var(--blue-soft); border:1px solid var(--blue-stroke); border-radius:11px; padding:12px; gap:9px; }
+      .coach-v .sales-v2-draft-head { align-items:center; flex-wrap:wrap; }
+      .coach-v .sales-v2-draft-head button { background:var(--cta-bg); color:var(--cta-fg); border-color:transparent; padding:4px 13px; font-size:12px; }
+      .coach-v .sales-v2-text { color:var(--ink); font-size:13px; line-height:1.72; overflow-wrap:anywhere; }
+      .coach-v .sales-v2-draft .sales-v2-text { font-size:14px; }
+      .coach-v .cx-advice { display:grid; gap:7px; padding: 6px 2px; }
+      .coach-v .cx-next { color:var(--focus); border-color:var(--blue-stroke); min-height:34px; }
+      .coach-v .cx-saved { display:grid; gap:6px; padding:10px; border-radius:8px; background:var(--green-soft); border:1px solid var(--green-stroke); overflow-wrap:anywhere; }
+      .coach-v .cx-revise, .coach-v .cx-advice + .cx-advice { border-top:1px solid var(--line); padding-top:12px; }
+      .coach-v .cx-error { display:grid; gap:9px; padding:12px; border:1px solid var(--orange-stroke); color:var(--warn); background:var(--orange-soft); border-radius:10px; }
+      .coach-v .cx-error p { line-height:1.7; overflow-wrap:anywhere; }
+      @media (max-width:480px) { .coach-v .cx-scenes button { padding:6px; font-size:12px; } }
+    `;
 
     // —— 电脑端调用 V2 业务接口（/sales/m-api）——
     // 先用电脑端登录换一张短期销售令牌（POST team-api/pc-mobile-session），再带 Bearer 调与手机端相同的接口，
@@ -2812,7 +3263,7 @@ function transcriptionLabel(state) {
       MOBILE_SESSION_INVALID: '登录已失效，请刷新页面后重试。',
       MOBILE_SESSION_EXPIRED: '登录已到期，请刷新页面后重试。',
       MOBILE_SESSION_VIEW_CHANGED: '查看视角已切换，请刷新页面。',
-      IDEMPOTENCY_KEY_REUSED: '这份交接单刚提交过不同的内容，请刷新后重新填写。',
+      IDEMPOTENCY_KEY_REUSED: '此操作已提交过不同内容，请刷新后再试。',
       MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
       MOBILE_SALES_REVOKED: '你目前没有销售岗位权限，请联系管理员。',
       MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',
@@ -3011,7 +3462,10 @@ function transcriptionLabel(state) {
       if (state.status !== 'streaming') return state;
       let payload;
       try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+      if (!payload || typeof payload !== 'object') return coachFail(state,'AI_OUTPUT_INVALID');
       if (event === 'meta') {
+        if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
+          return coachFail(state,'AI_OUTPUT_INVALID');
         return {
           ...state,
           meta: {
@@ -3037,7 +3491,11 @@ function transcriptionLabel(state) {
           })),
         } : coachFail(state, 'AI_OUTPUT_INVALID');
       }
-      if (event === 'done') return { ...state, status: 'done' };
+      if (event === 'done') {
+        if (state.expectedCustomerId && !state.text.diagnosis.trim() && !state.text.approach.trim() &&
+            !state.drafts.some(d=>d.text.trim())) return coachFail(state,'AI_OUTPUT_INVALID');
+        return { ...state, status: 'done' };
+      }
       if (event === 'error') return coachFail(state, typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR', payload.message);
       return state;
     }
@@ -3096,7 +3554,7 @@ function transcriptionLabel(state) {
           Object.values(source).some(value => typeof value === 'string' && value.trim()));
     }
 
-    function DraftCard({ title, badge, text, refs, knowledge, redline, priceBlocked }) {
+    function DraftCard({ title, badge, text, refs, knowledge, redline, priceBlocked, onCard }) {
       const body = useRef(null);
       const [note, setNote] = useState('');
       const hits = Array.isArray(redline) ? redline : [];
@@ -3108,6 +3566,7 @@ function transcriptionLabel(state) {
             h('span', { className: 'sales-label' }, v2Length(text) + ' 字')),
           h('div', { className: 'sales-actions', style: { gap: '6px' } },
             note && h('small', { role: 'status', className: 'sales-label' }, note),
+            onCard && !priceBlocked && quietButton('制作配图',{onClick:onCard}),
             priceBlocked
               ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '待核价 · 暂停复制')
               : quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
@@ -3119,7 +3578,7 @@ function transcriptionLabel(state) {
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
+    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -3131,6 +3590,13 @@ function transcriptionLabel(state) {
       const scope = useRef(null);
       const stream = useRef(null);
       const lastSeedId = useRef(null);
+      const [editing,setEditing] = useState(false);
+      const box = useRef(null), editor = useRef(null);
+      useEffect(() => {
+        if (!visible) return;
+        const rail = box.current?.closest('.rs');
+        if (rail) rail.scrollTop = 0;
+      },[visible, running]);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -3142,7 +3608,7 @@ function transcriptionLabel(state) {
       const live = () => !scope.current?.signal.aborted;
 
       async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || locked) return;
+        if (running || stream.current || locked || !live()) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
@@ -3158,9 +3624,10 @@ function transcriptionLabel(state) {
         const leave = () => controller.abort();
         scope.current.signal.addEventListener('abort', leave, { once: true });
         stream.current = controller;
+        setEditing(false);
         setRunning(true);
         setNotice(null);
-        let state = { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:plan?.data?.mediaRevision, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
         setAnswer(state);
         const feed = v2SseParser(item => {
           state = coachReduce(state, item);
@@ -3189,87 +3656,64 @@ function transcriptionLabel(state) {
 
       useEffect(() => {
         if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
+        if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
         onSeedUsed?.();
         const nextQ = seedTrigger.question || '';
         setQuestion(nextQ);
+        setPreset(seedTrigger.preset || '');
         void askCoach(seedTrigger.preset || '', nextQ);
       }, [seedTrigger?.id]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
-      const knowledge = answer?.meta?.knowledge || [];
-      const kStatus = answer?.meta?.knowledgeStatus;
-      return h(Fragment, null,
-        h('form', {
-          className: 'sales-soft-card sales-ai-card sales-form sales-v2-coach',
-          'aria-label': '问 AI 军师',
-          onSubmit: event => { event.preventDefault(); void askCoach(); },
-          noValidate: true,
-        },
-        h('div', { className: 'sales-toolbar' },
-          h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师'),
-          h('span', { className: 'sales-label' }, '结合画像和最近通话，不会自动回复客户')),
-        h('div', { style: { display: 'grid', gap: '5px' } },
-          h('span', { className: 'sales-label' }, '快捷场景'),
-          h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '军师快捷问题' },
-            ...coachPresets.map(([key, label, hint]) => h('button', {
-              key, type: 'button', className: 'sales-quick-chip',
-              'aria-pressed': preset === key,
-              disabled: running || Boolean(locked),
-              title: hint,
-              onClick: () => setPreset(cur => cur === key ? '' : key),
-            }, label)))),
-        h('label', null, '补充问题（选填）', h('textarea', {
-          rows: 3, value: question, maxLength: 600, disabled: running,
-          placeholder: '比如：客户担心老师不会用 AI 怎么回应？',
-          onChange: event => setQuestion(event.target.value),
-        }),
-        h('small', { className: v2Length(question) > 300 ? 'sales-warning' : 'sales-label' }, v2Length(question) + '/300 字')),
-        h('details', { className: 'sales-disclosure sales-coach-attach' },
-          h('summary', null, '附加聊天记录或临时截图（选填）'),
-          h('label', null, '粘贴聊天文本', h('textarea', { rows: 4, value: pasted, disabled: running, placeholder: '把最近的聊天粘贴进来，军师判断会更准',
-            onChange: event => setPasted(event.target.value) }),
-          h('small', { className: v2Length(pasted) > 6000 ? 'sales-warning' : 'sales-label' }, v2Length(pasted) + '/6000 字')),
-          screenshotsAllowed && h('div', { className: 'sales-actions' },
-            button('上传聊天截图', { disabled: running, onClick: onAttach }),
-            caption('在聊天区核对后，将新增记录用于本次提问。')),
-          batches.length > 0 && h('div', { className: 'sales-actions', 'aria-label': '已识别的截图' },
-            ...batches.map((batch, index) => h('span', { key: batch.batchId, className: 'sales-pill', 'data-tone': 'blue' },
-              '截图 ' + batch.count + ' 条消息',
-              h('button', { type: 'button', className: 'sales-v2-chip-remove', 'aria-label': '移除这批截图', disabled: running,
-                onClick: () => setBatches(list => list.filter((_, at) => at !== index)) }, '×'))))),
-        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
-        locked && caption(locked, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        h('div', { className: 'sales-actions' },
-          button(running ? '军师正在想…' : answer ? '重新生成' : '生成建议与草稿', {
-            type: 'submit', className: 'sales-button sales-primary',
-            disabled: running || Boolean(locked),
-          }),
-          running && button('停止', { onClick: () => stream.current?.abort() }))),
-        answer && h('section', { className: 'sales-v2-answer', 'aria-live': 'polite', 'aria-label': '军师的回答' },
-          h('div', { className: 'sales-actions' },
-            answer.meta?.preset && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, '场景 · ' + coachPresetLabel(answer.meta.preset)),
-            kStatus === 'partial' && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '部分知识库未读取，已参考已连通资料'),
-            kStatus && !['matched', 'partial'].includes(kStatus) && h('span', { className: 'sales-pill' }, '未匹配知识库，已给通用建议')),
-          answer.status === 'streaming' && !answer.section && caption('军师正在阅读画像、录音与最近聊天…', { role: 'status' }),
-          ...['diagnosis', 'approach'].filter(name => answer.text[name] || answer.section === name).map(name =>
-            h('article', { key: name, className: 'sales-soft-card' }, h('strong', { style: { fontSize: '12.5px' } }, coachSectionNames[name]),
-              h('p', { className: 'sales-v2-text' }, answer.text[name]),
-              name === 'approach' && onNextStep && answer.status === 'done' && answer.text[name]?.trim() &&
-                !coachDraftNeedsPriceCheck({text:answer.text[name]}) && quietButton('转为内部计划', {
-                  onClick: () => onNextStep(answer.text[name]),
-                }))),
-          ...answer.drafts.map((draft, index) => h(DraftCard, {
-            key: draft.id + ':' + index,
-            title: '回复草稿 ' + (index + 1),
-            priceBlocked: coachDraftNeedsPriceCheck(draft),
-            text: draft.text,
-            refs: draft.refs,
-            knowledge,
-            redline: draft.redline,
-          })),
-          answer.status === 'error' && caption(answer.error.message, { role: 'alert', className: 'sales-feedback', 'data-error': true })));
+      const done = answer?.status === 'done', failed = answer?.status === 'error';
+      const scenes = {icebreak:'message-circle',pain_call:'phone-call',objection:'shield-check',group_lock:'users',after_call:'phone-incoming'};
+      const hint = coachPresets.find(row => row[0] === preset)?.[2];
+      const disabled = running || !!locked;
+      return h('div',{className:'coach-v',ref:box},
+        answer && h('section',{className:'cx-results','aria-label':'军师的回答'},
+          h(CoachProgress,{answer,onStop:() => stream.current?.abort()}),
+          running && !failed && !done && answer.text.diagnosis &&
+            h('p',{className:'cx-hint'},'已收到分析内容，完成后可查看和复制草稿。'),
+          failed && h('div',{className:'cx-error'},
+            h('p',{role:'alert'},locked || answer.error.message),
+            !locked && visButton(answer.error.code === 'PAGE_LEFT' ? '重新生成' : '重试',() => void askCoach(),'','refresh',{disabled})),
+          done && h(CoachResult,{answer,onNextStep,onViewPlan,data:plan?.data})),
+        answer && !running && !locked && h('div',{className:'line cx-revise'},
+          visButton(editing ? '收起问题' : '调整问题',() => setEditing(!editing),'txt',editing ? 'chevron-up' : 'edit',{'aria-expanded':editing}),
+          done && !editing && visButton('重新生成',() => void askCoach(),'txt','refresh')),
+        (!answer || editing) && !locked && !running && h(Fragment,null,
+          h(CoachContext,{data:plan?.data,error:plan?.error,card:card || lead,onLocate,onProfile}),
+          h('form',{className:'cx-form','aria-label':'问 AI 军师',noValidate:true,
+            onSubmit:e => {e.preventDefault(); void askCoach();}},
+            h('div',{className:'line'},h('h2',null,'想怎么跟进？'),h('small',null,'可直接提问')),
+            h('div',{className:'cx-scenes',role:'group','aria-label':'军师快捷问题'},
+              ...[...coachPresets,['','自由提问','结合最近沟通']].map(([key,label,desc]) =>
+                visButton(label,() => {setPreset(cur => cur === key ? '' : key); if (!key) editor.current?.focus();},
+                  '',scenes[key] || 'edit',{key,'aria-pressed':preset === key,disabled,title:desc}))),
+            h('div',{className:'cx-box'},
+              h('textarea',{ref:editor,rows:3,value:question,maxLength:600,disabled,
+                'aria-label':'补充问题（选填）',placeholder:hint ? hint + '，还想补充什么？' : '客户想先试用，怎么自然地约下一次沟通？',
+                onChange:e => setQuestion(e.target.value),
+                onKeyDown:e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault(); void askCoach();
+                } }}),
+              h('div',{className:'line'},
+                screenshotsAllowed && visButton('上传聊天截图',onAttach,'txt','photo',{disabled}),
+                h('small',{className:'push' + (v2Length(question) > 300 ? ' red' : '')},v2Length(question) + '/300'))),
+            batches.length > 0 && h('div',{className:'row wrap','aria-label':'已识别的截图'},
+              ...batches.map((batch,i) => h('span',{key:batch.batchId,className:'pill blue'},
+                '截图 ' + batch.count + ' 条消息',
+                visButton('×',() => setBatches(list => list.filter((_,at) => at !== i)),'txt',null,{'aria-label':'移除这批截图',disabled})))),
+            h('details',{className:'cx-paste'},
+              h('summary',null,'粘贴聊天文本',pasted.trim() ? ' · 已附 ' + v2Length(pasted) + ' 字' : '（选填）'),
+              h('textarea',{rows:4,value:pasted,'aria-label':'粘贴聊天文本',disabled,placeholder:'补充未录入工作台的对话',
+                onChange:e => setPasted(e.target.value)}),
+              h('small',{className:v2Length(pasted) > 6000 ? 'red' : ''},v2Length(pasted) + '/6000 字')),
+            notice && caption(notice.text,{role:notice.error ? 'alert' : 'status',className:'sales-feedback','data-error':notice.error}),
+            visButton(answer ? '按新问题生成' : '生成建议与草稿',undefined,'primary cx-send','sparkles',{type:'submit',disabled,title:'Ctrl + Enter'}))),
+        h('small',{className:'cx-hint'},visIcon('lock'),'仅供内部参考，不会自动回复客户'));
     }
 
     // —— Batch 3 ③ 朋友圈管家 v2：4 大教培栏目 + 今日 4 档节拍打卡/撤销 + 4:4:2 配比 + 14 天养号 ——
@@ -3291,18 +3735,27 @@ function transcriptionLabel(state) {
       const [extra, setExtra] = useState('');
       const [busy, setBusy] = useState(false);
       const [scheduleBusy, setScheduleBusy] = useState(false);
+      const [reading,setReading] = useState(true);
+      const resultNode = useRef(null);
+      const todaySeq = useRef(0);
       const [result, setResult] = useState(null);
       const [notice, setNotice] = useState(null);
       const [locked, setLocked] = useState(false);
       const scope = useRef(null);
 
       async function loadToday(signal = scope.current?.signal) {
+        const cycle = ++todaySeq.current;
+        setReading(true);
         try {
           const data = await v2Request('/moments/today', { signal });
-          if (!signal?.aborted) { setTodayInfo(data); setTodayError(''); }
+          if (!Array.isArray(data?.slots)) throw new Error('发圈记录格式不完整，请重试。');
+          if (!signal?.aborted && cycle === todaySeq.current) { setTodayInfo(data); setTodayError(''); }
         } catch (error) {
-          if (!signal?.aborted) setTodayError(error.message || '读取今日发圈节拍失败');
-        }
+          if (!signal?.aborted && cycle === todaySeq.current) {
+            setTodayInfo(null);
+            setTodayError(error.message || '读取今日发圈节拍失败');
+          }
+        } finally { if (!signal?.aborted && cycle === todaySeq.current) setReading(false); }
       }
       useEffect(() => {
         const controller = new AbortController();
@@ -3317,7 +3770,7 @@ function transcriptionLabel(state) {
       }, [nurtureActive, column]);
 
       async function toggleNurture() {
-        if (scheduleBusy) return;
+        if (scheduleBusy || reading || !todayInfo || busy) return;
         setScheduleBusy(true);
         setNotice(null);
         try {
@@ -3333,7 +3786,7 @@ function transcriptionLabel(state) {
       }
 
       async function recordCheckin(col = column) {
-        if (scheduleBusy) return;
+        if (scheduleBusy || reading || !todayInfo || busy) return;
         setScheduleBusy(true);
         setNotice(null);
         try {
@@ -3341,6 +3794,7 @@ function transcriptionLabel(state) {
             method: 'POST', json: { column: col }, signal: scope.current?.signal,
           });
           if (!scope.current?.signal.aborted) {
+            if (!Array.isArray(nextToday?.slots)) { await loadToday(); return; }
             setTodayInfo(nextToday);
             setNotice({ text: '已打卡一条「' + momentColumnName(col) + '」发圈记录。' });
           }
@@ -3352,7 +3806,7 @@ function transcriptionLabel(state) {
       }
 
       async function undoCheckin(checkinId) {
-        if (scheduleBusy) return;
+        if (scheduleBusy || reading || !todayInfo || busy) return;
         setScheduleBusy(true);
         setNotice(null);
         try {
@@ -3360,6 +3814,7 @@ function transcriptionLabel(state) {
             method: 'POST', json: {}, signal: scope.current?.signal,
           });
           if (!scope.current?.signal.aborted) {
+            if (!Array.isArray(nextToday?.slots)) { await loadToday(); return; }
             setTodayInfo(nextToday);
             setNotice({ text: '已撤销该条打卡记录。' });
           }
@@ -3372,7 +3827,7 @@ function transcriptionLabel(state) {
 
       async function generate(event) {
         event.preventDefault();
-        if (busy || locked) return;
+        if (busy || scheduleBusy || locked) return;
         const styles = [...new Set([...presets, ...custom.split('、').map(value => value.trim()).filter(Boolean)])];
         if (!momentColumns.some(([k]) => k === column)) return setNotice({ error: true, text: '请选择栏目。' });
         if (styles.length > 3 || styles.some(value => v2Length(value) > 40)) return setNotice({ error: true, text: '最多 3 种风格，每种限 40 字。' });
@@ -3393,8 +3848,10 @@ function transcriptionLabel(state) {
             },
           });
           if (signal.aborted) return;
-          setResult(data);
-          setNotice({ text: '已生成 ' + data.drafts.length + ' 条文案。复制发布后可点下方「记已发圈」打卡。' });
+          if (!data?.drafts?.length) throw new Error('没有取得可用文案，请补充素材后重试。');
+          setResult({...data,sourceColumn:column});
+          setNotice({ text:'已生成 ' + data.drafts.length + ' 条文案，可复制或制作配图。' });
+          requestAnimationFrame(()=>resultNode.current?.scrollIntoView({block:'nearest'}));
         } catch (error) {
           if (signal.aborted) return;
           if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED', 'WECOM_BINDING_REQUIRED',
@@ -3419,32 +3876,34 @@ function transcriptionLabel(state) {
 
       return h('div', { className: 'sales-moments-wrap' },
         // Top Rhythm & 14-Day Nurture Bar
-        h('div', { className: 'sales-nurture-bar', 'data-active': nurtureActive ? 'true' : undefined },
+        todayInfo && h('div', { className: 'sales-nurture-bar', 'data-active': nurtureActive ? 'true' : undefined },
           h('div', { style: { display: 'grid', gap: '2px' } },
             h('strong', { style: { fontSize: '12.5px' } }, nurtureActive ? '14 天养号模式已开启' : '14 天新号 / 养号模式'),
             h('span', { className: 'sales-label' }, nurtureActive && todayInfo?.nurture?.until
               ? '养号期内禁用视频号转发导语，自动到期日：' + String(todayInfo.nurture.until).slice(0, 10)
-              : '新注册企微号或刚解封号建议开启，仅出生活化内容防折叠。')),
+              : '开启后以工作日常为主，暂停视频号转发导语。')),
           button(nurtureActive ? '关闭养号模式' : '开启 14 天养号', {
-            disabled: scheduleBusy,
+            disabled: scheduleBusy || reading || busy,
             onClick: () => void toggleNurture(),
           })),
 
-        todayError && caption(todayError, { className: 'sales-warning' }),
+        (reading || scheduleBusy) && h(ReadStatus,{text:reading ? '正在读取今日发圈记录…' : '正在保存发圈设置与记录…',compact:true}),
+        todayError && !reading && h(ReadStatus,{error:todayError,retry:()=>void loadToday(),compact:true}),
 
         // 4 Daily Slots Rhythm Strip
         slots.length > 0 && h('div', { style: { display: 'grid', gap: '7px' } },
           h('div', { className: 'sales-toolbar' },
-            h('strong', { style: { fontSize: '12.5px' } }, '今日发圈节拍（4 档）'),
+            h('strong', { style: { fontSize: '13px' } }, '今日发圈安排'),
             h('div', { className: 'sales-actions' },
-              button('记已发圈 · ' + momentColumnName(column), { disabled: scheduleBusy, onClick: () => void recordCheckin(column) }))),
+              h(ReadCount,{title:'已打卡',value:slots.filter(slot=>slot.done).length,total:slots.length}))),
           h('div', { className: 'sales-slots-grid' },
             ...slots.map(slot => h('div', { key: slot.key, className: 'sales-slot-card', 'data-done': slot.done ? 'true' : undefined },
               h('div', { className: 'sales-slot-time' },
                 h('span', null, slot.at),
                 slot.done ? h('span', { className: 'sales-pill', 'data-tone': 'green' }, '已发 ' + clock(slot.postedAt))
                   : slot.required ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '必发') : h('span', null, '选发')),
-              h('span', { className: 'sales-slot-label' }, slot.label))))),
+              h('span', { className: 'sales-slot-label',title:'计划 · ' + slot.label },
+                (slot.done && momentColumnName(checkins.find(ck=>ck.postedAt===slot.postedAt)?.column)) || slot.label))))),
 
         // Anti-Folding Yellow Warnings
         ...warnings.map((w, idx) => h('div', { key: w.code + ':' + idx, className: 'sales-redline-warn', role: 'alert' },
@@ -3464,14 +3923,17 @@ function transcriptionLabel(state) {
             ...checkins.map(ck => h('span', { key: ck.id, className: 'sales-pill' },
               clock(ck.postedAt) + ' ' + momentColumnName(ck.column),
               h('button', {
-                type: 'button', className: 'sales-v2-chip-remove', disabled: scheduleBusy, title: '撤销此打卡',
+                type: 'button', className: 'sales-v2-chip-remove', disabled: scheduleBusy || reading || busy, title:'撤销此打卡','aria-label':'撤销 ' + clock(ck.postedAt) + ' ' + momentColumnName(ck.column),
                 onClick: () => void undoCheckin(ck.id),
               }, '×'))))),
 
         // 4-Column Copy Generator Form
         h('form', { className: 'sales-form sales-v2-moments', onSubmit: generate, noValidate: true },
           h('div', { style: { display: 'grid', gap: '5px' } },
-            h('span', { className: 'sales-label' }, '选择教培栏目（朋友圈 v2）'),
+            h('div',{className:'sales-toolbar'},
+              h('strong',null,'选择栏目'),
+              todayInfo && button('记已发圈 · ' + momentColumnName(column),{disabled:scheduleBusy || reading || busy,
+                onClick:()=>void recordCheckin(column),title:'只记录已经发布的内容，按当前时间匹配最近的空档'})),
             h('div', { className: 'sales-col-grid', role: 'group', 'aria-label': '朋友圈栏目' },
               ...momentColumns.map(([key, label, sub]) => {
                 const disabled = busy || (nurtureActive && key === 'video_forward');
@@ -3495,15 +3957,18 @@ function transcriptionLabel(state) {
             !nurtureActive && h('label', null, '关联产品编号（选填）',
               h('input', { value: product, maxLength: 128, disabled: busy, placeholder: '留空按通用产品知识生成', onChange: event => setProduct(event.target.value) }))),
           h('div', { className: 'sales-daily-plan' },
-            h('label', null, '自定义风格（顿号分隔）', h('input', { value: custom, disabled: busy, placeholder: '如：幽默、校长视角', onChange: event => setCustom(event.target.value) })),
-            h('label', null, '补充素材 / 案例要点（选填）', h('input', { value: extra, maxLength: 500, disabled: busy, placeholder: '系统会自动脱敏客户姓名与金额', onChange: event => setExtra(event.target.value) }))),
-          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+            h('label', null, '自定义风格（顿号分隔）', h('input', { value: custom, disabled: busy, placeholder: '如幽默、校长视角', onChange: event => setCustom(event.target.value) })),
+            h('label', null, '补充素材 / 案例要点（选填）', h('input', { value: extra, maxLength: 500, disabled: busy, placeholder: '请先隐去客户姓名、联系方式与金额', onChange: event => setExtra(event.target.value) }))),
+          todayInfo && caption('发布后再打卡，系统按打卡时间匹配最近的未完成时段。'),
+          notice && (busy ? h(ReadStatus,{text:'正在生成朋友圈文案…',compact:true}) :
+            caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error })),
           h('div', { className: 'sales-actions' },
             button(busy ? '生成中…' : result ? '重新生成文案' : '生成朋友圈文案', {
-              type: 'submit', className: 'sales-button sales-primary', disabled: busy || locked,
-            }))),
+              type: 'submit', className: 'sales-button sales-primary', disabled: busy || locked || scheduleBusy,
+            }),
+            button('用自己的文字配图',{onClick:()=>openMomentCard({title:momentColumnName(column),text:extra,signal:scope.current?.signal})}))),
 
-        result && h('section', { className: 'sales-v2-answer', 'aria-label': '生成结果' },
+        result && h('section', { ref:resultNode,className:'sales-v2-answer','aria-label':'生成结果' },
           h('div', { className: 'sales-actions' },
             result.format === 'weekend_4part' && h('span', { className: 'sales-pill', 'data-tone': 'purple' }, '周末 4 段式结构'),
             result.nurture && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '养号生活化模式'),
@@ -3511,6 +3976,7 @@ function transcriptionLabel(state) {
             result.knowledgeStatus && !['matched', 'partial', 'skipped'].includes(result.knowledgeStatus) && h('span', { className: 'sales-pill' }, '未匹配知识库，已生成通用版本')),
           ...result.drafts.map((draft, index) => h(DraftCard, {
             key: index,
+            onCard:()=>openMomentCard({title:momentColumnName(result.sourceColumn),text:draft.text,signal:scope.current?.signal}),
             title: draft.style || '文案 ' + (index + 1),
             badge: result.format === 'weekend_4part' ? '周末 4 段式' : null,
             text: draft.text,
@@ -3758,18 +4224,23 @@ function transcriptionLabel(state) {
           if (dead || document.hidden || current) return;
           if (navigator.onLine === false) { offline(); return; }
           const req = current = new AbortController();
+          // Keep the last successful snapshot while a slow poll is outstanding.
+          const pending = setTimeout(() => {
+            if (!dead && req === current) setDisplay(prev => ({ ...(prev.path === path ? prev : {}),path,reading:true }));
+          },350);
           try {
             const data = await v2Request(path, { signal: req.signal });
             if (dead || req.signal.aborted) return;
             if (!Array.isArray(data?.items)) throw new Error('计划数据格式不正确');
-            setDisplay({ path, data });
+            setDisplay({ path, data, receivedAt:Date.now() });
             schedule(delay(data));
           } catch (error) {
             if (dead || req.signal.aborted) return;
             const denied = [401, 403, 404, 405].includes(error.status);
-            setDisplay(old => ({ path, error, data: !denied && old.path === path ? old.data : null }));
+            setDisplay(old => ({ path, error, receivedAt:!denied && old.path === path ? old.receivedAt : null, data: !denied && old.path === path ? old.data : null }));
             if (!denied && error.status !== 400) schedule(30000);
           } finally {
+            clearTimeout(pending);
             if (req === current) current = null;
           }
         }
@@ -3793,7 +4264,7 @@ function transcriptionLabel(state) {
           document.removeEventListener('visibilitychange', wake);
         };
       }, [path, revision, tick, suspend]);
-      return { ...(display.path === path ? display : {}), refresh };
+      return { ...(display.path === path ? display : {reading:!suspend}), refresh };
     }
 
     function PlanQueue({ initial, onPick, onClose, revision }) {
@@ -3836,7 +4307,7 @@ function transcriptionLabel(state) {
               h('option', { value: '' }, '全部动作'), ...Object.entries(planTypes).map(([key, title]) => h('option', { key, value: key }, title)))),
           error && h('div', { role: 'alert', className: 'sales-plan-warn' }, error.message, ' ',
             quietButton('重新读取首页', { onClick: () => { change({}); refresh(); } })),
-          !error && !data && caption('正在读取个人计划…'),
+          !error && !data && h(ReadStatus,{text:'正在读取个人计划…'}),
           h('div', { ref: area, className: 'sales-plan-rows' },
             data && !data.items.length && caption('当前条件下没有任务。'),
             ...(data?.items || []).map(item => h('button', { key: item.id, type: 'button', className: 'sales-plan-row',
@@ -4170,7 +4641,7 @@ function transcriptionLabel(state) {
       const submit = useRef(null);
       const scope = useRef(null);
       const retry = useRef(null);
-      const { data, error, refresh } = usePlanRead(path, revision, busy || !ready);
+      const { data, error, refresh, reading, receivedAt } = usePlanRead(path, revision, busy || !ready);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -4191,10 +4662,13 @@ function transcriptionLabel(state) {
         try {
           const saved = await v2Request(path, { method: 'POST', signal, json: { ...payload, requestId: retry.current.requestId } });
           if (signal.aborted) return;
+          const changed = Array.isArray(saved?.items) && saved.changedId && saved.items.find(it => it.id === saved.changedId && it.customerId === id);
+          if (!Array.isArray(saved?.items) || action === 'create' && !changed)
+            throw new Error('未取得当前客户的保存回执，请核对计划。用原内容重试不会重复创建。');
           retry.current = null;
           setDraft(remaining.length ? { action: 'create', choices: remaining } : null);
-          const changed = saved.items?.find(it => it.id === saved.changedId);
           const open = changed?.state === 'open' && ['create','edit','accept','retry'].includes(action);
+          if (open && action === 'create') draft?.onCreated?.(changed);
           setNote({ id: open ? changed.id : null, text: fields.result === 'miss' || fields.result === 'partial'
             ? '已保留联系目标，请核对下一步，未记为完成。' : open
               ? '已保存 · ' + planTime(changed, saved.serverNow) + ' · ' + changed.title : '计划已更新' });
@@ -4276,7 +4750,7 @@ function transcriptionLabel(state) {
         draft, id, data, customerName: data.items[0]?.customerName || customerName, onEdit: edit, onClose: () => setDraft(null), onSave: write,
         error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction });
       const items = visualTaskPair(data?.items || [], focusTask, data?.serverNow);
-      return { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };
+      return { data, items, error, refresh, reading, receivedAt, busy, canEdit, canCreate, note, locked, perform, edit, proposals, safeBatch, adoptGroup, panel, editor };
     }
     // Shared by the workbench and the real, per-customer task controls.
     const visActions = {
@@ -4417,7 +4891,7 @@ function transcriptionLabel(state) {
     }
 
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
-      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary }) {
+      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity }) {
       const [menu, setMenu] = useState('');
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
@@ -4433,6 +4907,7 @@ function transcriptionLabel(state) {
         h('div', { className: 'tabs' }, visButton('客户工作台', onHome, 'on', null, { 'aria-current': 'page' }),
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
+          activity && h(DeskSync,{activity,onRefresh}),
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
           h('span', { className: 'sep desk' }),
@@ -4523,7 +4998,7 @@ function transcriptionLabel(state) {
               indicator(47, 'pc'),
               h('div', { className: 'trackWrap' }, h('div', { className: 'trackTime' },
                 ...(slots.length ? at.map(tick) : [h('span', { key: 'empty', className: 'v-no-time' },
-                  !data ? '正在核对日程…' : '今天暂无定时任务')]))),
+                  error ? '日程未更新' : !data ? '正在核对日程…' : '今天暂无定时任务')]))),
               h('div', { className: 'headTools' }, h('div', { className: 'smallStack' },
                 late, visButton(h(Fragment, null, '未定时 ', h('b', null, counts?.free ?? '—')), open('free'), 'plain quiet', 'clock')),
                 h('div', { className: 'v-agenda-open' }, list,
@@ -4541,13 +5016,14 @@ function transcriptionLabel(state) {
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
 
-    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onDaily, request }) {
+    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, onDaily, request }) {
       const [queue, setQueue] = useState(null);
       const [slim, setSlim] = useState(false);
       const params = new URLSearchParams({ bucket: 'active', limit: '1' });
       if (account) params.set('wecomAccount', account);
       if (visible) params.set('visible', visible);
-      const { data, error, refresh } = usePlanRead('/customers/followups?' + params, revision);
+      const { data, error, refresh, reading, receivedAt } = usePlanRead('/customers/followups?' + params, revision);
+      useEffect(() => { onActivity?.({reading,error,receivedAt}); },[reading,error,receivedAt,onActivity]);
       useEffect(() => { onSummary(data); }, [data, onSummary]);
       useEffect(() => {
         if (request) setQueue(request);
@@ -4584,14 +5060,14 @@ function transcriptionLabel(state) {
           ...(legacy ? ['all'] : ['all', 'late', 'today', 'wait', 'done']).map(k =>
             visButton(visGroups[k] + ' ' + (totals?.[k] ?? (legacy ? items.length : '—')), () => filter(k),
               group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
-        h('div', { className: 'scroll v-people' },
+        h('div', { className: 'scroll v-people','aria-busy':loading },
           error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
-          !error && !items.length && h('div', { className: 'empty' }, loading ? '读取中…' : '没有匹配的客户'),
+          !error && !items.length && (loading || !page ? h(ReadStatus,{text:'正在读取客户列表…'}) : h('div',{className:'empty'},'没有匹配的客户')),
           !error && outside && h('div', { className: 'fine v-outside cut', title: currentLabel.name }, '当前查看 · ' + currentLabel.name + '（列表外）'),
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
             plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
-        h('div', { className: 'afoot line' }, h('span', null, totals?.[group] ?? items.length, ' 位客户'),
+        h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page && error ? '未更新' : (totals?.[group] ?? items.length) + ' 位客户'),
           totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
           visTool('calendar-time', '我的安排', showAgenda, 'mob')),
@@ -4719,6 +5195,7 @@ function transcriptionLabel(state) {
               items.filter(it => it.state === 'done').length + ' / ' + shown : '查看')),
             onManage, 'v-title row', null, { 'aria-label': '全部跟进计划' })),
         error && h('div', { role: 'alert', className: 'fine' }, error.message, visButton('重试', refresh, 'txt')),
+        (plan.busy || plan.reading && data) && h(ReadStatus,{text:plan.busy ? '正在保存计划…' : '正在更新计划…',compact:true}),
         data?.restriction && h('p', { className: 'fine' }, planRestrictions[blocked]),
         note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' },
           note.id && data?.items.some(it => it.id === note.id && it.state === 'open')
@@ -4733,7 +5210,7 @@ function transcriptionLabel(state) {
             choices:[{...data.guidance,form:planInitial(data.guidance,false,crmToday(data.serverNow))}]}),'txt','sparkles',{disabled:locked})),
           h('p',null,data.guidance.title), h('small',null,'依据 · ' + data.guidance.quote)),
         !shown && !data?.guidance && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
-          !data ? '正在同步计划…' : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
+          !data ? h(ReadStatus,{text:'正在同步计划…',compact:true}) : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
         shown > 0 && h('div', { className: 'stepsV' }, ...items.map((item, i) => {
           const { state, kind, bucket, title } = item;
           const readOnly = item.readOnly || item.origin === 'legacy' || !canEdit;
@@ -4781,6 +5258,135 @@ function transcriptionLabel(state) {
         h(PlanEntry, { item: info, initialRecording: info.kind === 'call', locked, data: { ...data, canEdit }, focused: false,
           onEdit: next => { setPicked(null); edit(next); },
           onAction: async (...args) => { await perform(...args); setPicked(null); } })));
+    }
+    // Sales archive and master-table receipts are different resources. Only
+    // the followup endpoint can attest to a verified customer document.
+    function archivePresentation(record, id, editable) {
+      if (!record || record.id !== id) return null;
+      const { sync, task } = record;
+      const doc = sync?.document;
+      const url = sync?.url;
+      const active = ['queued','running'].includes(task?.state);
+      const writing = ['queued','creating','writing-document'].includes(sync?.phase);
+      const trusted = typeof url === 'string' && /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(url);
+      const verified = !!record.version && sync?.phase === 'synced' && sync.synced === true &&
+        doc?.version === record.version && sync.version === record.version &&
+        (!sync.table || sync.table.version === record.version) &&
+        typeof doc.verifiedAt === 'string' && Number.isFinite(Date.parse(doc.verifiedAt));
+      const review = record.identityPending || sync?.conflict || record.publicationBlock ||
+        ['permission-denied','needs-review','waiting-target'].includes(sync?.phase);
+      const issue = record.identityPending ? '客户身份待核对，请先确认归属。' :
+        sync?.conflict ? '飞书文档有人工修改，请联系管理员核对版本。' :
+        sync?.phase === 'permission-denied' ? '飞书目录缺少写入权限，请核对归档位置或联系管理员。' :
+        record.publicationBlock || (sync?.phase === 'waiting-target' ? '飞书归档目录还没有配置。' : '') ||
+        (task?.state === 'failed' ? task.issue || '跟进材料整理失败。' : '') ||
+        sync?.issue || sync?.tableIssue ||
+        (sync?.phase === 'partial' ? '档案正文已写入，客户总表的链接尚未回写。' : '') ||
+        (sync?.phase === 'needs-review' ? '档案状态待人工核对。' : '') ||
+        (sync?.phase === 'retry' ? '本次归档未完成，系统将自动重试。' : '') ||
+        (sync?.synced === true && (!verified || !trusted) ? '回执不完整，暂时无法核验飞书文档。' : '');
+      if (issue) return { state:'issue', label:'档案待处理', message:issue,
+        settings:editable && record.allowSelfSelectLocation === true && !record.identityPending,
+        retry:!!(editable && record.canEdit === true && record.targetConfigured && !review &&
+          !active && !record.stale && record.version && record.version === sync?.version && sync?.id &&
+          ['partial','retry'].includes(sync.phase)) };
+      if (active || writing) return { state:'pending', label:active ? '整理档案中' : '正在归档' };
+      if (verified && trusted && !record.stale) return { state:'ready', url, at:doc.verifiedAt };
+      return null;
+    }
+
+    function CustomerArchive({ id, revision, editable, onSettings }) {
+      const [state,setState] = useState(null);
+      const [open,setOpen] = useState(false);
+      const [busy,setBusy] = useState(false);
+      const [error,setError] = useState('');
+      const [tick,setTick] = useState(0);
+      const [checking,setChecking] = useState(false);
+      const [checkedAt,setCheckedAt] = useState('');
+      const write = useRef(null);
+      const serial = useRef(0);
+      const endpoint = teamApi + 'followup?' + new URLSearchParams({lead:id});
+      const refresh = () => { setChecking(true); setTick(n=>n+1); };
+      useEffect(() => {
+        setState(null); setOpen(false); setBusy(false); setError(''); setChecking(false); setCheckedAt('');
+        return () => { serial.current++; write.current?.abort(); write.current = null; };
+      },[id,editable]);
+      useEffect(() => {
+        if (!id || busy) return;
+        const controller = new AbortController();
+        const ticket = ++serial.current;
+        let timer, polling = false;
+        const valid = () => !controller.signal.aborted && serial.current === ticket;
+        async function read() {
+          if (!valid() || polling || document.hidden) return;
+          polling = true;
+          clearTimeout(timer);
+          try {
+            const res = await fetch(endpoint,{ credentials:'same-origin',cache:'no-store',redirect:'error',
+              signal:AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]) });
+            if (!valid()) return;
+            checkSession(res);
+            if ([401,403,404,405].includes(res.status)) { setState(null); setOpen(false); return; }
+            if (!res.ok) throw new Error();
+            const record = await res.json();
+            if (!valid()) return;
+            const view = archivePresentation(record,id,editable);
+            setState({ id,revision,editable,view });
+            setCheckedAt(syncClock(Date.now()));
+            setError('');
+            if (!view || view.state === 'ready') setOpen(false);
+            if (view?.state === 'pending') timer = setTimeout(read,5000);
+          } catch {
+            if (valid()) setState({ id,revision,editable,view:{ state:'issue',label:'档案未更新',message:'未能读取飞书档案状态，请重新检查。' } });
+          } finally { polling = false; if (valid()) setChecking(false); }
+        }
+        const wake = () => { if (!document.hidden) void read(); };
+        // Switching quickly between customers should not start an archive
+        // lookup for each transient selection.
+        timer = setTimeout(read,240);
+        document.addEventListener('visibilitychange',wake);
+        return () => { clearTimeout(timer); controller.abort(); document.removeEventListener('visibilitychange',wake); };
+      }, [id,revision,editable,tick,busy]);
+      const view = state?.id === id && state.revision === revision && state.editable === editable ? state.view : null;
+      if (!view) return null;
+      const label = text => h('span',{className:'v-archive-label'},text);
+      if (view.state === 'ready') return h('a',{ className:'v-archive-link', href:view.url, target:'_blank',
+        rel:'noopener noreferrer', 'aria-label':'查看飞书档案',title:'上次核验 ' + crmStamp(view.at) },
+        visIcon('file-description'), label('查看飞书档案'),visIcon('arrow-up-right'));
+      if (view.state === 'pending') return h('span',{className:'v-archive-link',role:'status',title:view.label},
+        h('i',{className:'ds-spinner'}),label(view.label));
+      async function retry() {
+        if (!view.retry || !editable || write.current || busy || checking) return;
+        const version = serial.current;
+        if (!await askConfirm('重新提交这位客户的已保存档案到飞书？提交后会重新核对回执。','重新提交') ||
+            serial.current !== version || write.current) return;
+        const controller = write.current = new AbortController();
+        setBusy(true); setError('');
+        try {
+          const res = await fetch(endpoint,{method:'POST',credentials:'same-origin',redirect:'error',
+            headers:{'content-type':'application/json'},body:JSON.stringify({id,action:'retry-sync'}),
+            signal:AbortSignal.any([controller.signal,AbortSignal.timeout(55000)])});
+          if (!controller.signal.aborted) checkSession(res);
+          if (!res.ok) throw new Error();
+        } catch {
+          if (!controller.signal.aborted) setError('提交结果还未确认，正在重新核对档案。请勿连续重试。');
+        } finally {
+          if (!controller.signal.aborted) { setBusy(false); refresh(); }
+          if (write.current === controller) write.current = null;
+        }
+      }
+      return h(Fragment,null,
+        visButton(label(view.label), () => setOpen(true), 'v-archive-link v-archive-issue','alert-circle',
+          {'aria-label':view.label,title:view.label}),
+        open && h(Modal,{title:'飞书档案状态',variant:'archive',onClose:() => setOpen(false)},
+          h('div',{className:'line'},h('h2',null,'飞书档案状态'),h(CloseButton,{onClose:()=>setOpen(false)})),
+          h('p',{role:'status',className:'v-archive-message'},
+            busy ? '正在提交，请等待飞书回执…' : checking ? '正在读取最新回执…' : error || view.message),
+          checkedAt && !checking && !busy && h('small',null,'最近检查 ' + checkedAt),
+          h('div',{className:'row wrap'},
+            visButton('重新检查',refresh,'','refresh',{disabled:busy || checking}),
+            view.settings && onSettings && visButton('查看归档位置',()=>{ setOpen(false); onSettings(); },'','settings',{disabled:busy || checking}),
+            view.retry && visButton('重试归档',() => void retry(),'primary','upload',{disabled:busy || checking}))));
     }
 
     // —— 电脑端 V2 客户工作台（今日日程、客户队列、沟通记录与跟进计划）——
@@ -5081,7 +5687,7 @@ function transcriptionLabel(state) {
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
-      onSyncAccounts, onMasterUpload, masterReceipts = {}, tools = {} }) {
+      onSyncAccounts, onArchiveSettings, tools = {} }) {
       const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
@@ -5106,6 +5712,7 @@ function transcriptionLabel(state) {
       const [legacy, setLegacy] = useState(false);
       const cycle = useRef(null);
       const shell = useRef(null);
+      const [activity,setActivity] = useState({});
 
       useEffect(() => { if (externalSelectedId) setSelectedId(externalSelectedId); }, [externalSelectedId]);
       function onDraftChange(id, dirty) {
@@ -5146,6 +5753,7 @@ function transcriptionLabel(state) {
             if (!controller.signal.aborted) setLegacy(true);
           }
           if (controller.signal.aborted) return;
+          if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
           setFilters(chosen);
           setPage(data);
           if (reset) resetScroll();
@@ -5276,12 +5884,15 @@ function transcriptionLabel(state) {
             setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
           } }), button('完成', { onClick: () => setFilterOpen(false) }))));
       return h('section', { className: 'sales-visual', ref: shell },
-        h(VisualTop, { ...tools, onList: () => setDrawer('showL'), onQueue: schedule,
+        h(VisualTop, { ...tools, activity:{
+          loading:tools.busy ? '正在刷新' : loading ? '读取客户中' : activity.reading ? '同步计划中' : '',
+          failed:error || activity.error?.message, stamp:activity.receivedAt,
+        }, onList: () => setDrawer('showL'), onQueue: schedule,
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
           activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
           visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(id => id && /^[A-Za-z0-9_.-]{1,128}$/.test(id)))].join(','),
-          onSummary: setScheduleData, onPick: task => open(task.customerId, task),
+          onSummary: setScheduleData, onActivity:setActivity, onPick: task => open(task.customerId, task),
         }),
         filtersNode,
         h('div', { className: 'container ' + drawer },
@@ -5294,9 +5905,8 @@ function transcriptionLabel(state) {
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
             onPlanChanged: changed, onChanged: changed,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
-            drawer, setDrawer, personId: tools.personId, onMasterUpload: onMasterUpload ? () => void onMasterUpload(activeId) : null,
-            masterReceipt: masterReceipts[activeId] || null,
-          }) : h('div', { className: 'empty v-empty' }, loading ? '读取客户…' : '从列表选择一位客户。'),
+            drawer, setDrawer, personId: tools.personId, onArchiveSettings,
+          }) : h('div', { className: 'empty v-empty' }, loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
           h('div', { className: 'scrim', onClick: () => setDrawer('') })));
     }
 
@@ -5417,7 +6027,7 @@ function transcriptionLabel(state) {
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -5462,6 +6072,7 @@ function transcriptionLabel(state) {
         try {
           const data = await v2Request(path, { signal });
           if (signal?.aborted || ticket !== latestRead.current) return null;
+          if (!data?.customer || data.customer.id !== id) throw new Error('客户资料不一致，请重新读取。');
           version.current = data.version;
           setDetail(data);
           onLabel?.({ id, name: data.customer?.name || '当前客户' });
@@ -5589,10 +6200,10 @@ function transcriptionLabel(state) {
 
       if (gone || [401,403].includes(plan.error?.status) || ['CUSTOMER_ACCESS_REVOKED','CUSTOMER_NOT_FOUND'].includes(plan.error?.code)) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
-      if (!detail) return h('section', { className: 'sales-section', 'aria-label': '客户状态' },
+      if (!detail) return h('section', { className: 'ds-empty', 'aria-label': '客户状态' },
         error ? h(Fragment, null, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load() }))
-          : caption('正在读取客户档案与跟进状态…', { role: 'status' }));
+          : h(ReadStatus,{text:'正在读取客户档案与跟进状态…'}));
 
       const card = detail.customer;
       const bucket = card.actionBucket || {};
@@ -5668,12 +6279,10 @@ function transcriptionLabel(state) {
       const tagValueNode = renderTagChips(allTagItems);
 
       const events = Array.isArray(card.events) ? card.events : [];
-      const railTab = activeTab === 'timeline' || activeTab === 'handoff' ? 'handoff'
-        : canUseCoach && activeTab === 'coach' ? 'coach' : 'portrait';
+      const railTab = canUseCoach && activeTab === 'coach' ? 'coach' : 'portrait';
       const railTabs = [
         ['portrait', '画像与计划'],
         canUseCoach && ['coach', 'AI 军师'],
-        ['handoff', '交接单'],
       ].filter(Boolean);
       const todayStr = crmToday();
       const quickFollowDates = [
@@ -5762,7 +6371,6 @@ function transcriptionLabel(state) {
         h('div', { className: 'v-menu' },
           visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
           visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
-          visButton('成交与交接', () => { openPopup(null); showRail('handoff'); }, 'opt', 'file-description'),
           visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
               h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
               contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
@@ -5818,6 +6426,7 @@ function transcriptionLabel(state) {
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
               h('span', { className: 'mob' }, visPill(crmStages[card.stage] || '跟进中', 'blue'))),
           h('div', { className: 'controls' },
+            h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
             visTool('layout-sidebar-right', '展开或收起客户资料', () => {
               if (window.innerWidth <= 1070) setDrawer?.(drawer === 'showR' ? '' : 'showR');
               else setDrawer?.(drawer === 'hideR' ? '' : 'hideR');
@@ -5906,7 +6515,7 @@ function transcriptionLabel(state) {
             pipelineReceipt && h('div', { className: 'sales-pipeline-receipt', role: 'status' },
               h('span', null, '✓ ' + pipelineReceipt),
               h('div', { className: 'sales-actions', style: { gap: '6px' } },
-                canUseCoach && !card.contactRestricted && h('button', {
+                canUseCoach && !card.contactRestricted && !plan.data?.restriction && h('button', {
                   type: 'button', className: 'sales-button sales-ai-accept',
                   onClick: () => triggerCoachFromContext('请结合刚入档的最新对话，给出下一步跟进策略和回复草稿'),
                 }, glyph('sparkle', 12), '让 AI 军师出回复 →'),
@@ -5956,28 +6565,20 @@ function transcriptionLabel(state) {
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
               : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name }, seedTrigger: coachSeed,
+                  card, plan, onLocate:locate, onProfile:() => showRail('portrait'), visible:railTab === 'coach',
                   batches: coachBatches, setBatches: setCoachBatches, onSeedUsed: () => setCoachSeed(null),
-                  onNextStep: plan.canCreate && !plan.locked ? text => {
+                  onViewPlan:openPlans,
+                  onNextStep: plan.canCreate && !plan.locked ? (text,onCreated) => {
                     const suggestion = { kind:'check', title:text.trim().split(/[。\n]/)[0].trim().slice(0,100) || '核对军师建议',
                       quote:text.slice(0,240), reason:'来自军师的建议，保存前可修改。默认仅内部核对。' };
-                    plan.edit({ action:'create', suggestion:true, choices:[{ ...suggestion,
+                    plan.edit({ action:'create', suggestion:true, onCreated, choices:[{ ...suggestion,
                       form:planInitial(suggestion,false,crmToday(plan.data.serverNow)) }] });
                   } : null,
                   onAttach() {
                     if (quickShotPicker?.current) quickShotPicker.current.click();
                     else setNotice({ error: true, text: '请先在聊天区核对当前截图批次。' });
                   },
-                })),
-
-            railTab === 'handoff' && h(Fragment, null,
-              onMasterUpload && h('section', { className: 'sales-soft-card sales-rail-card' },
-                h('div', { className: 'sales-toolbar' },
-                  h('strong', { style: { fontSize: '12.5px' } }, '飞书客户总表同步'),
-                  quietButton('立即同步', { onClick: onMasterUpload })),
-                masterReceipt?.url
-                  ? h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer', className: 'sales-link-button', style: { fontSize: '12px' } }, '在飞书查看总表记录 ↗')
-                  : caption('增量同步每 2 分钟自动运行，也可手动立即同步。')),
-              h(CrmHandoff, { key: 'tab-ho:' + id, id, version: detail.version, won: card.stage === 'won' && editable, bare: true, onVersion: () => load() }))),
+                }))),
           h(VisSplit, { side: 'right' })),
         popup && modal(popup.title, popupContents()),
         focusPanel && h(Modal, { title: '跟进计划', onClose: () => setFocusPanel(false) },
@@ -5985,9 +6586,9 @@ function transcriptionLabel(state) {
         plan.editor);
     }
 
-    // —— 电脑端：聊天记录（证据）、成交交接草稿、红线处置。接口与手机端相同，经 v2Request 调用 ——
+    // —— 电脑端：聊天记录（证据）、红线处置。接口与手机端相同，经 v2Request 调用 ——
     Object.assign(v2Messages, {
-      NOT_WON: '请先确认客户已成交，再生成交接草稿。',
+      NOT_WON: '当前客户状态不支持此操作。',
       FORBIDDEN_SCOPE: '当前账号无权处理这条记录。',
       ALREADY_RESOLVED: '这条告警已被处置，已刷新列表。',
       EVIDENCE_REVOKED: '对应证据已撤回或变更，已刷新列表。',
@@ -5995,7 +6596,6 @@ function transcriptionLabel(state) {
     const redlineRules = { private_contact: '引导私下联系', private_payment: '引导向个人账户付款',
       illegal_promise: '绝对化或违规承诺', outcome_promise: '承诺效果', ad_absolute: '广告法极限词', service_attitude: '辱骂或人身攻击' };
     const redlineRule = rule => Object.hasOwn(redlineRules, rule) ? redlineRules[rule] : rule;
-    const hitLevel = level => level === 'block' ? '阻断' : level === 'warn' ? '提醒' : level;
 
     // 聊天记录：接口按时间倒序分页，界面按时间正序，「更早的记录」往前补；同一条消息只显示一次。
     const evidenceSources = { wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写', legacy_collector: '历史聊天' };
@@ -6056,11 +6656,14 @@ function transcriptionLabel(state) {
               show();
               let receipt;
               try {
-                // Retrying the same file keeps its original time in the server's duplicate check.
-                const query = new URLSearchParams({ extension: job.extension, occurredAt: job.occurredAt });
+                // Preserve an explicitly entered call time. For an undated file the
+                // mobile endpoint records its own receipt time and checks the hash.
+                const query = new URLSearchParams({extension:job.extension,...(job.occurredAt && {occurredAt:job.occurredAt})});
                 receipt = await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
                   method: 'POST', body: job.file, signal, timeoutMs: 120000,
                 });
+                if (!receipt?.recording?.state && !receipt?.recording?.recordingId)
+                  throw new Error('未取得录音回执，请先核对附件再重试。');
               } catch (failure) {
                 if (signal.aborted) return;
                 Object.assign(job, { status: 'failed', text: failure.message || '录音上传失败。' });
@@ -6086,7 +6689,7 @@ function transcriptionLabel(state) {
             const file = queueListener.current ? entry.file : entry;
             const job = { key: queueListener.current ? entry.key : ++seq, name: file.name || '未命名录音' };
             try {
-              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: entry.occurredAt || new Date().toISOString(),
+              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: entry.occurredAt || (queueListener.current ? null : new Date().toISOString()),
                 status: 'queued', text: '等待上传' });
             } catch (error) { Object.assign(job, { status: 'invalid', text: error.message }); }
             jobs.push(job);
@@ -6261,149 +6864,6 @@ function transcriptionLabel(state) {
       } }, h('summary', null, '聊天记录（会话存档、截图、电话转写）'), ...content);
     }
 
-    // 成交交接：历史版本 + 新建草稿（承诺逐条，红线命中按条标注；阻断项保存后单独提醒）。
-    function markedPromises(body) {
-      return body.promises.map((text, index) => {
-        const hits = (body.redlineHits || []).filter(hit => hit.index === index);
-        const level = hits.some(hit => hit.level === 'block') ? 'block' : hits.some(hit => hit.level === 'warn') ? 'warn' : '';
-        return { number: index + 1, text, hits, level };
-      });
-    }
-    function handoffInput(promises, notes) {
-      if (promises.length > 20) throw new Error('最多可添加 20 条承诺。');
-      const lines = promises.map((value, index) => {
-        if (!value.trim()) throw new Error('请填写或移除第 ' + (index + 1) + ' 条空承诺。');
-        if (v2Length(value) > 200) throw new Error('第 ' + (index + 1) + ' 条承诺超过 200 字。');
-        return value.trim();
-      });
-      if (v2Length(notes) > 2000) throw new Error('备注不能超过 2000 字。');
-      return { promises: lines, notes: notes.trim() };
-    }
-
-    function HandoffPacket({ packet, open, personId }) {
-      const { body } = packet;
-      const by = packet.createdByName?.trim() || (personId && personId === packet.createdBy ? '我' : '同事');
-      return h('details', { className: 'sales-disclosure sales-v2-packet', open: open || undefined },
-        h('summary', null, '版本 ' + packet.version + ' · ' + crmStamp(packet.createdAt) + ' · 提交人 ' + by + ' · ' +
-          body.promises.length + ' 条承诺 · ' + body.redlineHits.length + ' 项红线命中'),
-        caption(['客户 ' + (body.customerName || '未记录'), '负责人 ' + (body.owner?.name || body.owner?.id || '未记录'),
-          '评级 ' + (crmGrades[body.grade?.grade] || '待评估') + (body.grade?.decayed ? '（已降级）' : ''),
-          body.tags?.length ? '标签 ' + body.tags.map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value).join('，') : ''].filter(Boolean).join(' · ')),
-        h('strong', null, '成交记录'),
-        body.deals.length ? h('ul', { className: 'sales-v2-refs' }, ...body.deals.map(deal => h('li', { key: deal.id },
-          [deal.product || '未填写产品', deal.amount == null ? '金额未记录' : deal.amount + ' 元'].join(' · ')))) : caption('暂无已确认成交记录。'),
-        h('strong', null, '承诺与红线'),
-        body.promises.length ? h('ol', { className: 'sales-v2-promises' }, ...markedPromises(body).map(line =>
-          h('li', { key: line.number, 'data-level': line.level || undefined }, line.text,
-            ...line.hits.map((hit, index) => h('small', { key: index, 'data-level': hit.level }, hitLevel(hit.level) + ' · ' + redlineRule(hit.rule))))))
-          : caption('无承诺。'),
-        h('strong', null, '备注'), h('p', { className: 'sales-v2-text' }, body.notes || '无备注'));
-    }
-
-    function CrmHandoff({ id, version, won, personId, onVersion, bare = false }) {
-      const [packets, setPackets] = useState(null);
-      const [promises, setPromises] = useState(['']);
-      const [notes, setNotes] = useState('');
-      const [busy, setBusy] = useState(false);
-      const [notice, setNotice] = useState(null);
-      const [blocked, setBlocked] = useState(null);
-      const [openId, setOpenId] = useState('');
-      const pending = useRef(null);
-      const scope = useRef(null);
-      const path = '/customers/' + encodeURIComponent(id);
-      async function history(signal = scope.current?.signal) {
-        try {
-          const result = await v2Request(path + '/handoffs', { signal });
-          if (!signal?.aborted) setPackets(result.items);
-        } catch (failure) {
-          if (!signal?.aborted) setNotice({ error: true, text: '历史版本读取失败：' + failure.message });
-        }
-      }
-      useEffect(() => {
-        const controller = new AbortController();
-        scope.current = controller;
-        void history(controller.signal);
-        return () => controller.abort();
-      }, [id]);
-      async function submit(event) {
-        event.preventDefault();
-        if (busy) return;
-        let fields;
-        try { fields = handoffInput(promises, notes); }
-        catch (failure) { return setNotice({ error: true, text: failure.message }); }
-        // 上次结果未确认时只能用原内容重试，沿用同一个幂等键，避免重复登记。
-        if (pending.current && pending.current.fields !== JSON.stringify(fields)) {
-          return setNotice({ error: true, text: '上次保存结果未确认，请用原内容重试。' });
-        }
-        pending.current ??= { key: crypto.randomUUID(), fields: JSON.stringify(fields) };
-        const signal = scope.current.signal;
-        setBusy(true);
-        setNotice(null);
-        setBlocked(null);
-        try {
-          const packet = await v2Request(path + '/handoffs', { method: 'POST', signal,
-            json: { customerVersion: version, idempotencyKey: pending.current.key, ...fields } });
-          if (signal.aborted) return;
-          pending.current = null;
-          setPromises(['']);
-          setNotes('');
-          setOpenId(packet.id);
-          setPackets(list => [packet, ...(list || []).filter(item => item.id !== packet.id)]);
-          setNotice({ text: '已保存版本 ' + packet.version + '。' });
-          const blockedLines = markedPromises(packet.body).filter(line => line.level === 'block');
-          if (blockedLines.length) setBlocked({ version: packet.version, lines: blockedLines });
-          void history(signal);
-        } catch (failure) {
-          if (signal.aborted) return;
-          if (failure.code === 'VERSION_CONFLICT') {
-            pending.current = null;
-            await onVersion?.();
-            return setNotice({ error: true, text: '客户已更新，请确认后再提交。' });
-          }
-          if (failure.code === 'NOT_WON' || failure.code === 'DEAL_REQUIRED' || crmErrorAction(failure) === 'missing') pending.current = null;
-          const uncertain = !failure.status || failure.status >= 500 || failure.code === 'INVALID_RESPONSE';
-          if (!uncertain) pending.current = null;
-          setNotice({ error: true, text: failure.message + (uncertain ? ' 请用原内容重试，以免重复登记。' : '') });
-        } finally {
-          if (!signal.aborted) setBusy(false);
-        }
-      }
-      const ordered = [...(packets || [])].sort((a, b) => b.version - a.version);
-      const inner = [
-        notice && caption(notice.text, { key: 'nt', role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
-        blocked && h('section', { key: 'blk', className: 'sales-soft-card sales-v2-blocked', role: 'alert' },
-          h('strong', null, '版本 ' + blocked.version + ' 已保存，以下承诺命中阻断规则'),
-          h('ul', null, ...blocked.lines.map(line => h('li', { key: line.number }, '第 ' + line.number + ' 条 · ' + line.text + '（' +
-            line.hits.filter(hit => hit.level === 'block').map(hit => redlineRule(hit.rule)).join('、') + '）'))),
-          quietButton('知道了', { onClick: () => setBlocked(null) })),
-        packets === null ? caption('正在读取交接版本…', { key: 'ld' }) : ordered.length
-          ? h('div', { key: 'list', className: 'sales-v2-answer' }, ...ordered.map(packet => h(HandoffPacket, { key: packet.id, packet, open: packet.id === openId, personId })))
-          : caption('暂无交接版本。', { key: 'none' }),
-        won ? h('form', { key: 'form', className: 'sales-soft-card sales-form', onSubmit: submit, 'aria-label': '新建交接草稿' },
-          h('strong', null, '新建交接草稿'),
-          caption('写下对客户的承诺，保存时会按红线规则逐条核对。'),
-          ...promises.map((value, index) => h('div', { key: index, className: 'sales-v2-promise-row' },
-            h('label', null, '承诺 ' + (index + 1), h('textarea', { rows: 2, value, disabled: busy || Boolean(pending.current),
-              onChange: event => setPromises(list => list.map((item, at) => at === index ? event.target.value : item)) }),
-            h('small', { className: v2Length(value) > 200 ? 'sales-warning' : 'sales-muted' }, v2Length(value) + '/200 字')),
-            quietButton('移除', { disabled: busy || Boolean(pending.current), 'aria-label': '移除承诺 ' + (index + 1),
-              onClick: () => setPromises(list => list.filter((_, at) => at !== index)) }))),
-          h('div', null, quietButton('添加承诺', { disabled: busy || promises.length >= 20 || Boolean(pending.current),
-            onClick: () => setPromises(list => [...list, '']) }), h('small', { className: 'sales-muted' }, ' ' + promises.length + '/20 条')),
-          h('label', null, '备注', h('textarea', { rows: 3, value: notes, disabled: busy || Boolean(pending.current), onChange: event => setNotes(event.target.value) }),
-            h('small', { className: v2Length(notes) > 2000 ? 'sales-warning' : 'sales-muted' }, v2Length(notes) + '/2000 字')),
-          h('div', { className: 'sales-actions' }, button(busy ? '保存中…' : pending.current ? '用原内容重试' : '保存交接草稿',
-            { type: 'submit', className: 'sales-button sales-primary', disabled: busy })))
-          : caption('仅已成交客户可生成交接。', { key: 'notwon' }),
-      ];
-      if (bare) {
-        return h('section', { className: 'sales-soft-card', 'aria-label': '成交交接' },
-          h('strong', { style: { fontSize: '13px' } }, '成交交接'),
-          ...inner);
-      }
-      return h('details', { className: 'sales-disclosure', open: won || undefined }, h('summary', null, '成交交接'), ...inner);
-    }
-
     // 红线处置：按状态查看告警，待处置的可以确认违规、标记已整改或误报忽略。需要质检复核权限。
     const redlineStatuses = { open: '待处置', confirmed: '已确认违规', remediated: '已整改', dismissed: '误报忽略' };
     const redlineActions = { confirm: '确认违规', remediate: '标记已整改', dismiss: '误报忽略' };
@@ -6446,6 +6906,8 @@ function transcriptionLabel(state) {
           const controller = new AbortController();
           cycle.current = controller;
           setAlerts(null);
+          setCounts(null);
+          setLoadingMore(false);
           setNextCursor(null);
         } else {
           setLoadingMore(true);
@@ -6458,7 +6920,8 @@ function transcriptionLabel(state) {
           if (appendCursor) query.set('cursor', appendCursor);
           const result = await v2Request('/redline/alerts?' + query, { signal });
           if (signal?.aborted) return;
-          const items = Array.isArray(result) ? redlineSort(result) : (Array.isArray(result?.items) ? result.items : []);
+          if (!Array.isArray(result) && !Array.isArray(result?.items)) throw new Error('未取得有效的告警列表。');
+          const items = Array.isArray(result) ? redlineSort(result) : result.items;
           if (!Array.isArray(result) && result?.counts) setCounts(result.counts);
           setNextCursor(!Array.isArray(result) ? (result?.nextCursor || null) : null);
           setAlerts(prev => appendCursor && Array.isArray(prev) ? [...prev, ...items] : items);
@@ -6471,7 +6934,7 @@ function transcriptionLabel(state) {
           if (failure.status === 403) setForbidden(failure.code === 'FORBIDDEN_SCOPE' || !failure.code ? '当前账号未开通质检复核权限，请联系管理员。' : failure.message);
           else setError(failure.message);
         } finally {
-          setLoadingMore(false);
+          if (!signal?.aborted) setLoadingMore(false);
         }
       }
       useEffect(() => { void load(status, levelFilter, ''); return () => cycle.current?.abort(); }, [status, levelFilter]);
@@ -6515,7 +6978,7 @@ function transcriptionLabel(state) {
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         error && h('div', { className: 'sales-actions' }, caption('读取红线告警失败：' + error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load(status, levelFilter, '') })),
-        alerts === null ? !error && caption('正在读取红线告警…', { role: 'status' }) : !alerts.length
+        alerts === null ? !error && h(ReadStatus,{text:'正在读取红线告警…'}) : !alerts.length
           ? h('p', { className: 'sales-empty' }, status === 'open' ? '当前没有待处置的红线告警。' : '当前状态暂无红线记录。')
           : h('div', { className: 'sales-v2-answer' }, ...alerts.map(alert => {
             const level = redlineLevel(alert.level);
@@ -6808,7 +7271,7 @@ function transcriptionLabel(state) {
       }
       if (state.loaded && !error && !rows.length) content.push(h('div', { key: 'empty', className: 'empty' },
         filesOnly ? '当前已加载的记录中暂无附件。' : '还没有聊天记录。'));
-      if (!state.loaded && !error) content.push(h('div', { key: 'loading', className: 'v-note', role: 'status' }, '正在读取聊天记录…'));
+      if (!state.loaded && !error) content.push(h(ReadStatus,{key:'loading',text:'正在读取聊天记录…'}));
       if (error) content.push(h('div', { key: 'error', className: 'v-note', role: 'alert' }, error, ' ',
         h('button', { type: 'button', onClick: () => void load() }, '重试')));
       if (preview) content.push(h(Modal, { key: 'photo', title: '截图原图', onClose: closePreview },
@@ -6906,6 +7369,7 @@ function transcriptionLabel(state) {
       const audio = useRef(null);
       const scope = useRef(null);
       const submitting = useRef(false);
+      const batch = useRef([]);
       const [dragging, setDragging] = useState(false);
       const [saving, setSaving] = useState(false);
       const [review, setReview] = useState(!!shotDrafts?.current?.has(id));
@@ -7000,7 +7464,8 @@ function transcriptionLabel(state) {
           if (signal.aborted) return;
           setFeed('chat');
           const ready = entries.map(item => ({ ...item, status: 'queued', text: '等待上传',
-            occurredAt: item.occurredAt || new Date().toISOString() }));
+            occurredAt: item.occurredAt || null }));
+          batch.current = ready.map(item=>item.key);
           const byKey = new Map(ready.map(item => [item.key, item]));
           patch({ files: current.current.files.map(row => byKey.get(row.key) || row) });
           if (clips.length) audio.current(ready.filter(item => !item.image));
@@ -7027,6 +7492,9 @@ function transcriptionLabel(state) {
       const filesOnly = feed === 'files';
       const readOnly = !editable || draft.id !== id;
       const failed = draft.files.find(row => row.status === 'failed' || row.status === 'invalid');
+      const batchKeys = batch.current ?? [];
+      const inFlight = draft.files.filter(row => ['queued','uploading'].includes(row.status) && batchKeys.includes(row.key));
+      const finished = batchKeys.length - inFlight.length;
       return h('main', { className: 'chat col',
         onDragOver: event => {
           if (!event.dataTransfer?.types?.includes('Files')) return;
@@ -7061,6 +7529,7 @@ function transcriptionLabel(state) {
               embedded: true, compact: true, onReviewChange: setReview, onSaved: receipt => onSaved('shot', receipt) }),
             h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
               onUploaded: receipt => onSaved('audio', receipt) }),
+            inFlight.length > 0 && h(ReadCount,{title:'已处理附件',value:finished,total:batchKeys.length}),
             (report || failed) && h('div', { className: 'v-draft-report', role: 'alert' }, report || failed.name + ' · ' + failed.text),
             h('div', { className: 'box' },
               h('div', { className: 'attRow' }, ...draft.files.map(item => h(VisualAttachment, {
@@ -7164,6 +7633,7 @@ function transcriptionLabel(state) {
           checkSession(response);
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || '无法读取飞书知识库。');
+          if (!Array.isArray(result?.nodes)) throw new Error('未取得有效的知识库目录，请重试。');
           if (!controller.signal.aborted) setContent(result);
         }).catch(error => {
           if (!controller.signal.aborted) setError(error.message);
@@ -7174,36 +7644,21 @@ function transcriptionLabel(state) {
         const href = httpsLink(url);
         return href ? h('a', { href, target: '_blank', rel: 'noreferrer', className }, label) : label;
       };
-      const configuredSlots = new Map((Array.isArray(content?.slots) ? content.slots : []).map(s => [s.key, s]));
-      const slotDefs = [
-        ['company', '公司底座'],
-        ['pricing', '产品报价'],
-        ['cases', '脱敏案例'],
-        ['faq', '异议问答'],
-        ['scripts', '教培话术'],
-        ['custom1', '扩展 1'],
-        ['custom2', '扩展 2'],
-        ['custom3', '扩展 3'],
-      ];
-      return h('div', { className: 'sales-set-stack', 'aria-label': '飞书知识库' },
-        error && h('p', { className: 'sales-nset-hint', role: 'alert' }, error),
-        !content && !error && h('p', { className: 'sales-nset-hint', role: 'status' }, '正在读取飞书知识库…'),
-        h('section', { className: 'sales-nset-section', 'aria-label': '知识库 8 槽位' },
-          h('div', { className: 'sales-nset-heading' },
-            h('h3', null, '知识库 8 槽位状态'),
-            h('div', { className: 'sales-nset-ctrl' },
-              content?.home && link('在飞书打开 ↗', content.home, 'sales-button'),
-              quietButton('重新读取', { onClick: () => setRevision(current => current + 1) }),
-              onClose && quietButton('返回工作台', { onClick: onClose }))),
-          h('div', { className: 'sales-nset-slots' },
-            ...slotDefs.map(([key, fallbackLabel]) => {
-              const live = configuredSlots.get(key);
-              const connected = Boolean(live?.token || (key === 'company' && content?.nodes?.length) || (key === 'pricing' && content?.sample));
-              return h('span', { key, className: 'sales-nset-slot', 'data-on': connected ? 'true' : undefined },
-                h('span', { className: 'sales-nset-dot', style: { background: connected ? 'var(--green)' : 'var(--subtle)' }, 'aria-hidden': true }),
-                (live?.title || fallbackLabel) + (connected ? ' · 已接通' : ' · 待配置'));
-            })),
-          h('p', { className: 'sales-nset-hint' }, '供 AI 军师 v2 与朋友圈文案生成器自动检索引用。')),
+      // The live knowledge endpoint attests only to the directory and one
+      // optional excerpt. Do not infer eight connection states from them.
+      if (!content) return h(ReadStatus,{text:'正在读取飞书知识库…',error,retry:()=>setRevision(n=>n+1)});
+      return h('div', { className:'sales-set-stack','aria-label':'飞书知识库' },
+        h('section',{className:'sales-nset-section','aria-label':'资料读取状态'},
+          h('div',{className:'sales-nset-heading'},
+            h('h3',null,'已读取 ' + content.nodes.length + ' 个目录条目'),
+            h('div',{className:'sales-nset-ctrl'},
+              content.home && link('在飞书打开 ↗',content.home,'sales-button'),
+              quietButton('重新读取',{onClick:()=>setRevision(n=>n+1)}),
+              onClose && quietButton('返回工作台',{onClick:onClose}))),
+          h('div',{className:'sales-actions'},
+            pill('目录可读','green'),
+            pill(content.sample?.content ? '样例正文可读' : '未取得样例正文',content.sample?.content ? 'green' : 'orange')),
+          caption('每次生成实际引用了哪些资料，请查看回复草稿下方的来源。')),
         content && h('section', { className: 'sales-nset-section', 'aria-label': '知识库目录' },
           h('div', { className: 'sales-nset-heading' },
             h('h3', null, content.title || '知识库目录'),
@@ -7214,7 +7669,7 @@ function transcriptionLabel(state) {
                 h('span', { className: 'sales-nset-label' }, glyph('book', 14), item.title)),
               h('div', { className: 'sales-nset-ctrl' },
                 httpsLink(item.url) && h('a', { href: item.url, target: '_blank', rel: 'noreferrer', className: 'sales-quiet' }, '打开 ↗'))))
-            : h('p', { className: 'sales-nset-hint' }, '尚未配置飞书知识库目录节点。')),
+            : h('p', { className: 'sales-nset-hint' }, '当前目录暂无可查看的条目。')),
         content && h('section', { className: 'sales-nset-section', 'aria-label': '产品资料预览' },
           h('div', { className: 'sales-nset-heading' }, h('h3', null, '产品资料预览')),
           content.sample ? h('div', { className: 'sales-nset-quote' },
@@ -7232,15 +7687,18 @@ function transcriptionLabel(state) {
       const [notice, setNotice] = useState('');
       const [drafts, setDrafts] = useState({});
 
+      const [loadError,setLoadError]=useState('');
       async function reload(signal) {
-        setLoading(true);
+        setLoading(true);setLoadError('');
         try {
           const [accData, pplData] = await Promise.all([
             v2Request('/wecom-accounts', { signal }),
-            salesApi('people', null, signal).catch(() => ({ people: [] })),
+            salesApi('people', null, signal).catch(() => null),
           ]);
           if (signal?.aborted) return;
-          const list = Array.isArray(accData?.accounts) ? accData.accounts : [];
+          if (!Array.isArray(accData?.accounts)) throw new Error('未取得工作号列表。');
+          const list = accData.accounts;
+          if (!Array.isArray(pplData?.people)) setLoadError('人员名单未更新，暂停修改代管设置。');
           setAccounts(list);
           setPeople(Array.isArray(pplData?.people) ? pplData.people.filter(p => p.status === 'active') : []);
           setDrafts(Object.fromEntries(list.map(acc => {
@@ -7252,7 +7710,10 @@ function transcriptionLabel(state) {
             }];
           })));
         } catch (err) {
-          if (!signal?.aborted) setNotice(err?.message || '暂无法读取动态企微工作号');
+          if (!signal?.aborted) {
+            setAccounts([]);setPeople([]);
+            setLoadError(err?.message || '暂无法读取动态企微工作号');
+          }
         } finally {
           if (!signal?.aborted) setLoading(false);
         }
@@ -7265,6 +7726,7 @@ function transcriptionLabel(state) {
       }, []);
 
       async function saveAccount(acc) {
+        if (loading || busyKey || loadError) return;
         const key = acc.corpId + ':' + acc.userId;
         const draft = drafts[key] || {};
         setBusyKey(key);
@@ -7297,16 +7759,17 @@ function transcriptionLabel(state) {
       const patchDraft = (key, patch) => setDrafts(cur => ({ ...cur, [key]: { ...(cur[key] || {}), ...patch } }));
       return h('section', { className: 'sales-nset-section', 'aria-label': '企微工作号管理' },
         h('div', { className: 'sales-nset-heading' },
-          h('h3', null, '动态企微工作号（' + accounts.length + ' 个）'),
+          h('h3', null, '企微工作号' + (!loading && (!loadError || accounts.length) ? ' · ' + accounts.length + ' 个' : '')),
           h('div', { className: 'sales-nset-ctrl' },
             h('small', null, '支持任意数量，改展示别名或配 60 天内请假代管'),
-            quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void reload() }))),
+            quietButton(loading ? '读取中…' : '刷新', { disabled: loading || !!busyKey, onClick: () => void reload() }))),
         notice && h('p', { role: 'status', className: 'sales-feedback', style: { margin: '8px 0 0' } }, notice),
-        accounts.length === 0 && !loading && h('p', { className: 'sales-nset-hint' }, '当前暂无已登记企微工作号。'),
+        (loading || loadError) && h(ReadStatus,{text:'正在读取企微工作号…',compact:true,error:loadError,retry:()=>void reload()}),
+        accounts.length === 0 && !loading && !loadError && h('p', { className: 'sales-nset-hint' }, '当前暂无已登记企微工作号。'),
         ...accounts.map(acc => {
           const key = acc.corpId + ':' + acc.userId;
           const draft = drafts[key] || { displayName: acc.displayName || '', deputyId: '', deputyUntil: '' };
-          const saving = busyKey === key;
+          const saving = !!busyKey || !!loadError || loading;
           return h('div', { key, className: 'sales-nset-member' },
             h('div', { className: 'sales-nset-member-bar' },
               h('div', { className: 'sales-nset-meta' },
@@ -7317,7 +7780,7 @@ function transcriptionLabel(state) {
                   acc.deputy?.name && pill('代管 · ' + acc.deputy.name, 'orange'))),
               h('div', { className: 'sales-nset-ctrl' },
                 draft.deputyId && quietButton('取消代管', { disabled: saving, onClick: () => patchDraft(key, { deputyId: '', deputyUntil: '' }) }),
-                button(saving ? '保存中…' : '保存', { disabled: saving, onClick: () => void saveAccount(acc) }))),
+                button(busyKey === key ? '保存中…' : '保存', { disabled: saving, onClick: () => void saveAccount(acc) }))),
             h('div', { className: 'sales-nset-acc-fields' },
               h('label', null, '展示别名（≤20 字）',
                 h('input', {
@@ -7362,7 +7825,7 @@ function transcriptionLabel(state) {
       }
 
       return h('details', { className: 'sales-nset-disclosure', onToggle: e => { if (e.currentTarget.open && !loaded) void load(); } },
-        h('summary', null, '老板 / 主管只读穿透查看审计（近 50 条）'),
+        h('summary', null, '只读查看记录（最近 50 条）'),
         h('div', { className: 'sales-nset-disclosure-body' },
           h('div', { className: 'sales-nset-member-bar' },
             h('p', { className: 'sales-nset-sub' }, '仅记录非本人/非托管客户详情、聊天证据、截图原图与录音的查看留痕，保留 180 天。'),
@@ -7394,14 +7857,17 @@ function transcriptionLabel(state) {
         } : {});
         checkSession(response);
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error);
-        setPeople(Array.isArray(data?.people) ? data.people : []);
+        if (!response.ok || !Array.isArray(data?.people)) throw new Error(data?.error || '人员名单未能更新。');
+        setPeople(data.people);
         setRolesEditable(data.rolesEditable === true);
         setLinesEditable(data.linesEditable === true);
       }
-      useEffect(() => {
-        request().catch(error => setMessage(error.message)).finally(() => setWorking(false));
-      }, []);
+      const [readIssue,setReadIssue]=useState('');
+      const readPeople=()=>{
+        setWorking(true);setReadIssue('');
+        void request().catch(error => setReadIssue(error.message)).finally(() => setWorking(false));
+      };
+      useEffect(readPeople,[]);
       async function save(body) {
         setWorking(true);
         setMessage('');
@@ -7468,6 +7934,7 @@ function transcriptionLabel(state) {
           h('h3', null, '人员管理'),
           onClose && quietButton('关闭', { onClick: onClose })),
         message && h('p', { className: 'sales-nset-hint', role: 'status' }, message),
+        (readIssue || working) && h(ReadStatus,{text:people.length ? '正在处理人员设置…' : '正在读取人员名单…',error:readIssue,retry:readPeople,compact:true}),
         ...people.filter(person => !outsideSalesRoster(person)).map(person => h('article', { className: 'sales-nset-member', key: person.id },
           h('span', { className: 'sales-nset-member-name' }, person.name),
           h('div', { className: 'sales-nset-member-bar' },
@@ -7475,21 +7942,22 @@ function transcriptionLabel(state) {
               (wecomLabels[person.wecomBindingStatus] || wecomLabels.todo),
             Number.isInteger(person.customerCount) ? person.customerCount + ' 位客户' : null].filter(Boolean).join(' · ')),
             h('div', { className: 'sales-nset-member-controls' },
-              // 权限只分三种：超级管理员（可以有多位，能改所有设置）、主管（看全员，设置只读）、销售（只看自己）
+              // Existing legacy assignments are visible for migration only.
               person.role === 'admin' && (person.id === currentPersonId || !rolesEditable)
                 ? h('span', { className: 'sales-nset-val' }, '超级管理员 · 全部设置权限')
                 : person.feishuBound && rolesEditable ? h('label', null, '角色',
                   h('select', { value: ['admin', 'manager'].includes(person.role) ? person.role : 'sales', disabled: working,
                     onChange: async event => {
                       const next = event.target.value;
-                      const label = { admin: '超级管理员（能改所有设置）', manager: '主管', sales: '销售' }[next];
+                      if (!['admin','sales'].includes(next)) return;
+                      const label = { admin:'超级管理员（能改所有设置）', sales:'销售' }[next];
                       if (await askConfirm('把「' + person.name + '」改成' + label + '？改完需要重新登录。')) {
                         void save({ id: person.id, action: 'role', role: next });
                       }
                     } },
                   option('admin', '超级管理员'),
-                  option('manager', '主管（只读设置）'), option('sales', '销售')))
-                  : h('span', { className: 'sales-nset-sub' }, person.role === 'manager' ? '主管' : '销售'),
+                  person.role === 'manager' && h('option',{value:'manager',disabled:true},'旧管理角色（只读）'), option('sales', '销售')))
+                  : h('span', { className: 'sales-nset-sub' }, person.role === 'manager' ? '旧管理角色' : '销售'),
               person.role !== 'admin' && (linesEditable ? h('label', null, '业务线',
                 h('select', { value: person.businessLine || '', disabled: working,
                   onChange: event => void save({ id: person.id, action: 'business-line', line: event.target.value }) },
@@ -7546,13 +8014,17 @@ function transcriptionLabel(state) {
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [saved, setSaved] = useState(false);
+      const [revision,retry] = useState(0);
       useEffect(() => {
         const controller = new AbortController();
-        request(null, controller.signal).then(result => {
-          if (!controller.signal.aborted) setInfo(result);
-        }, failure => { if (!controller.signal.aborted) setError(failure.message); });
-        return () => controller.abort();
-      }, []);
+        setError('');
+        request(null,controller.signal).then(result=>{
+          if (controller.signal.aborted) return;
+          if (typeof result?.teamFeishuReady !== 'boolean') return setError('无法确定飞书登录状态。');
+          setInfo(result);
+        },failure=>{if(!controller.signal.aborted) setError(failure.message);});
+        return ()=>controller.abort();
+      },[revision]);
       async function configure(event) {
         event.preventDefault();
         const form = event.currentTarget;
@@ -7574,7 +8046,7 @@ function transcriptionLabel(state) {
         h('div', { className: 'sales-nset-row' },
           h('div', { className: 'sales-nset-meta' },
             h('span', { className: 'sales-nset-label' }, '飞书登录入口'),
-            h('p', { className: 'sales-nset-sub' }, info ? (info.teamFeishuReady ? '已配置 · 团队成员可通过公司飞书扫码登录' : '待配置 · 请先绑定公司飞书应用') : '正在读取状态…')),
+            h('p', { className: 'sales-nset-sub' }, info ? (info.teamFeishuReady ? '已配置 · 团队成员可通过公司飞书扫码登录' : '待配置 · 请先绑定公司飞书应用') : error ? '登录状态未更新' : '正在读取状态…')),
           h('div', { className: 'sales-nset-ctrl' },
             info && h('span', { className: 'sales-nset-status', 'data-tone': info.teamFeishuReady ? 'green' : 'orange' },
               h('span', { className: 'sales-nset-dot', 'aria-hidden': true }),
@@ -7588,7 +8060,7 @@ function transcriptionLabel(state) {
           h('div', { className: 'sales-actions', style: { paddingBottom: '8px' } },
             button('验证并保存', { type: 'submit', className: 'sales-button sales-primary', disabled: busy }),
             h('a', { href: 'https://open.feishu.cn/app', target: '_blank', rel: 'noreferrer', className: 'sales-quiet' }, '飞书开发者后台 ↗'))),
-        error && h('p', { className: 'sales-nset-hint', role: 'alert' }, error),
+        error && h(ReadStatus,{error,retry:!info ? ()=>retry(n=>n+1) : null,compact:true}),
         saved && h('p', { className: 'sales-nset-hint', role: 'status' }, '团队登录应用已保存。'));
     }
 
@@ -7677,6 +8149,7 @@ function transcriptionLabel(state) {
       const [busy, setBusy] = useState(false);
       const [candidates, setCandidates] = useState([]);
       const loadStatus = () => salesApi('followup-settings').then(next => {
+        if (!next?.config || typeof next.targetReady !== 'boolean') throw new Error('未取得飞书归档配置，请重新读取。');
         setStatus(next);
         const cfg = next?.config || {};
         setSpaceId(cfg.space || '');
@@ -7684,7 +8157,12 @@ function transcriptionLabel(state) {
         setRootNode(cfg.rootNode || '');
         setLinkField(cfg.linkField || '跟进纪要');
       });
-      useEffect(() => { loadStatus().catch(error => setMessage(error.message)); }, []);
+      const [loadError,setLoadError] = useState('');
+      const retryStatus = () => {
+        setLoadError('');
+        void loadStatus().catch(error => setLoadError(error.message || '飞书设置读取失败。'));
+      };
+      useEffect(retryStatus, []);
       async function run(body, reload = true) {
         setBusy(true);
         setMessage('');
@@ -7732,6 +8210,8 @@ function transcriptionLabel(state) {
         h('span', { className: 'sales-switch-copy' }, h('span', null, label), note && h('small', null, note)),
         h('input', { name, type: 'checkbox', className: 'sales-switch-input', defaultChecked: checked, disabled: busy }));
       return h('div', { className: 'sales-set-stack', 'aria-label': '客户跟进档案设置' },
+        !status && h(ReadStatus,{text:'正在读取客户档案设置…',error:loadError,retry:retryStatus}),
+        busy && h(ReadStatus,{text:'正在处理飞书档案设置…',compact:true}),
         status?.permissionDeniedCount > 0 && h('div', { className: 'sales-redline-warn', role: 'status', style: { marginBottom: '10px' } },
           glyph('shield', 13),
           h('span', null, '当前有 ' + status.permissionDeniedCount + ' 份飞书档案缺少编辑权限，已自动 30 分钟退避冷却，不影响其他档案正常写入。')),
@@ -7836,7 +8316,15 @@ function transcriptionLabel(state) {
       const [migrate, setMigrate] = useState(false);
       const [busy, setBusy] = useState(false);
       const [message, setMessage] = useState('');
-      const loadInfo = () => salesApi('followup-location').then(setInfo);
+      const [readError,setReadError] = useState('');
+      const loadInfo = () => {
+        setReadError('');
+        return salesApi('followup-location').then(data=>{
+          if (typeof data?.configured !== 'boolean' || (data.configured && !data.space?.id)) throw new Error('未能确认知识库设置，请重试。');
+          setInfo(data);
+        });
+      };
+      const retryInfo = () => { void loadInfo().catch(error=>setReadError(error.message)); };
       const loadTree = async (parent = '', nextStack = []) => {
         setBusy(true);
         setMessage('');
@@ -7848,9 +8336,7 @@ function transcriptionLabel(state) {
         } catch (error) { setMessage(error.message); }
         finally { setBusy(false); }
       };
-      useEffect(() => {
-        loadInfo().catch(error => setMessage(error.message));
-      }, []);
+      useEffect(retryInfo,[]);
       async function commit(body) {
         setBusy(true);
         setMessage('');
@@ -7865,8 +8351,12 @@ function transcriptionLabel(state) {
         finally { setBusy(false); }
       }
       return h('div', { className: 'sales-nset-section', 'aria-label': '我的飞书档案位置' },
-        !info && !message && h('p', { className: 'sales-nset-hint' }, '正在读取飞书知识库设置…'),
-        info && !info.configured && h('p', { className: 'sales-nset-hint' }, '管理员尚未配置公司的飞书客户跟进知识库，请联系管理员先完成配置。'),
+        !info && h(ReadStatus,{text:'正在读取飞书知识库设置…',error:readError,retry:retryInfo}),
+        busy && h(ReadStatus,{text:'正在处理飞书目录…',compact:true}),
+        info && !info.configured && h('div',{className:'ds-setup-hint'},
+          h('strong',null,'飞书归档目录尚未配置'),
+          caption('请联系管理员配置客户知识库。配置后可在这里核对归档位置，客户页会在收到回执后显示档案链接。'),
+          quietButton('重新检查',{onClick:()=>{setInfo(null);retryInfo();}})),
         info && info.configured && h(Fragment, null,
           h('div', { className: 'sales-nset-row' },
             h('div', { className: 'sales-nset-meta' },
@@ -8125,6 +8615,7 @@ function transcriptionLabel(state) {
       }
       const actions = step.actions || [];
       return h('div', { className: 'sales-nset-section', 'aria-busy': Boolean(busy) },
+        busy && h(ReadStatus,{text:'正在处理设置…',compact:true}),
         note && h('p', { className: 'sales-feedback', 'data-error': note.error, role: note.error ? 'alert' : 'status', style: { marginBottom: '8px' } }, note.text),
         fields.length > 0 && h('form', { id: 'sales-setup-form', className: 'sales-nset-section', onSubmit: event => void saveAndCheck(event) },
           ...fields.map(field => h(Fragment, { key: field.key },
@@ -8213,6 +8704,7 @@ function transcriptionLabel(state) {
             isFine ? '正常' : '去处理'),
           h('span', { className: 'sales-nset-chev', 'aria-hidden': true }, '›')));
       return h('div', { className: 'sales-set-stack' },
+        h(ReadCount,{title:'已通过配置检测',value:fine.length,total:steps.length}),
         pending.length > 0 && h('section', { className: 'sales-nset-section' },
           h('div', { className: 'sales-nset-heading' }, h('h3', null, '待处理（' + pending.length + ' 项）')),
           ...pending.map(step => serviceRow(step, false))),
@@ -8230,8 +8722,11 @@ function transcriptionLabel(state) {
       useEffect(() => {
         if (initial || !admin) return;
         const controller = new AbortController();
+        setError('');
         salesApi('setup', null, controller.signal).then(result => {
-          if (!controller.signal.aborted) { setError(''); setSetup(result); }
+          if (controller.signal.aborted) return;
+          if (!Array.isArray(result?.steps)) return setError('未取得外部服务清单。');
+          setError(''); setSetup(result);
         }, failure => {
           if (!controller.signal.aborted) setError(failure.message);
         });
@@ -8272,7 +8767,7 @@ function transcriptionLabel(state) {
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
             step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ ' + (current[1] || '连接')),
             h('div', { className: 'sales-set-title' }, h('h1', null, heading),
-              selected === 'connect' && !step && steps.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
+              selected === 'connect' && !step && connections.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
                 pendingCount ? pendingCount + ' 项要处理' : '全部正常'),
               step && h('span', { className: 'sales-pill', 'data-tone': toneOf(step.status) }, stateText[step.status] || '还没检测')),
             blurb && h('p', null, blurb)),
@@ -8282,11 +8777,11 @@ function transcriptionLabel(state) {
                 ? h('div', { className: 'sales-set-stack' },
                   connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
                     : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
-                    : setup ? null : caption('正在读取外部服务连接…', { role: 'status' }),
+                    : setup ? caption('暂无可配置的外部服务。') : h(ReadStatus,{text:'正在读取外部服务连接…'}),
                   renderSection?.('status'))
                 : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
                 : setup ? caption('尚未配置通知设置项。', { role: 'status' })
-                : caption('正在读取通知设置…', { role: 'status' }))
+                : h(ReadStatus,{text:'正在读取通知设置…'}))
             : renderSection?.(selected)));
     }
 
@@ -8294,13 +8789,20 @@ function transcriptionLabel(state) {
       const [state, setState] = useState(null);
       const [error, setError] = useState('');
       const [busy, setBusy] = useState(false);
-      useEffect(() => { salesApi('ai-shadow').then(setState, failure => setError(failure.message)); }, []);
+      const retry = () => {
+        setError('');
+        void salesApi('ai-shadow').then(data=>{
+          if (!data?.mode) return setError('未取得 AI 设置，请重试。');
+          setState(data);
+        },failure=>setError(failure.message));
+      };
+      useEffect(retry,[]);
       async function save(body) {
         setBusy(true);
         setError('');
         try { setState(await salesApi('ai-shadow', body)); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
       }
-      if (!state) return error ? caption(error, { role: 'alert' }) : caption('正在读取…');
+      if (!state) return h(ReadStatus,{error,text:'正在读取 AI 设置…',retry});
       const labels = { communication: '有效沟通', appointment: '约了时间', diagnosis: '做完诊断', grade: '客户等级' };
       const choose = async mode => {
         if (mode === state.mode) return;
@@ -8381,7 +8883,10 @@ function transcriptionLabel(state) {
       });
       async function load() {
         try {
-          const profile = normalizeProfile(await salesApi('business-profile'));
+          setFeedback(null);
+          const result=await salesApi('business-profile');
+          if (!Number.isInteger(result?.revision)) throw new Error('未取得客户规则版本，无法编辑。');
+          const profile=normalizeProfile(result);
           setSaved(profile);
           setDraft(profile);
           setFeedback(null);
@@ -8422,7 +8927,7 @@ function transcriptionLabel(state) {
         } catch (error) { setFeedback({ error: true, text: error.message }); }
         finally { setBusy(false); }
       }
-      if (!draft) return caption(feedback?.text || '正在读取…', { role: feedback?.error ? 'alert' : 'status' });
+      if (!draft) return h(ReadStatus,{error:feedback?.error && feedback.text,text:'正在读取客户规则…',retry:()=>void load()});
       const product = (index, key, value) => {
         update('products', draft.products.map((row, i) => i === index ? { ...row, [key]: value } : row));
         setPreview(null);
@@ -8562,7 +9067,14 @@ function transcriptionLabel(state) {
       const [proof, setProof] = useState(null);
       const [error, setError] = useState('');
       const [busy, setBusy] = useState(false);
-      const refresh = () => salesApi('behavior-quality').then(setState, failure => setError(failure.message));
+      const refresh = async () => {
+        setError('');
+        try {
+          const next=await salesApi('behavior-quality');
+          if (!Array.isArray(next?.rows)) throw new Error('未取得有效的抽查记录。');
+          setState(next);
+        } catch (failure) { setError(failure.message); setState(null); }
+      };
       useEffect(() => { void refresh(); }, []);
       async function review(id, action, verdict) {
         setBusy(true);
@@ -8581,7 +9093,7 @@ function transcriptionLabel(state) {
         catch (failure) { setError(failure.message); }
         finally { setBusy(false); }
       }
-      // 列表：人名代替内部编号；按类型、按人、是否已核对筛选；一次显示 20 条
+      if (!state) return h(ReadStatus,{error,text:'正在读取行为抽查记录…',retry:()=>void refresh()});
       const nameOf = id => people?.get(id) || '同事';
       const all = Array.isArray(state?.rows) ? state.rows.slice().sort((a, b) => Number(b.id === initialId) - Number(a.id === initialId)) : [];
       const gates = state?.gates || {};
@@ -8807,7 +9319,6 @@ function transcriptionLabel(state) {
       const [crmRevision, setCrmRevision] = useState(0);
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
-      const [masterReceipts, setMasterReceipts] = useState({});
 
       const showSelfOnboarding = teamMode && tab === 'onboarding';
       const [enteredFor, setEnteredFor] = useState(null);
@@ -8948,19 +9459,7 @@ function transcriptionLabel(state) {
         setFeedback({ text: '正在刷新…' });
         try {
           await refresh();
-          setFeedback({ text: '已刷新。' });
-        } catch (error) {
-          setFeedback({ text: error.message, error: true });
-        } finally { setBusy(false); }
-      }
-
-      async function triggerMasterUpload(customerId) {
-        if (!teamMode || !customerId || busy) return;
-        setBusy(true);
-        try {
-          const { receipt } = await dailyRequest(role, { action: 'master-upload', id: customerId });
-          setMasterReceipts(current => ({ ...current, [customerId]: receipt }));
-          setFeedback({ text: '已同步该客户记录到飞书客户总表。' });
+          setFeedback(null);
         } catch (error) {
           setFeedback({ text: error.message, error: true });
         } finally { setBusy(false); }
@@ -9061,8 +9560,7 @@ function transcriptionLabel(state) {
             externalSelectedId: selectedCustomerId,
             onSelectCustomer: setSelectedCustomerId,
             onSyncAccounts: setWecomAccounts,
-            onMasterUpload: id => void triggerMasterUpload(id),
-            masterReceipts,
+            onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
@@ -9083,7 +9581,7 @@ function transcriptionLabel(state) {
       })();
 
 
-      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles),
+      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles + coachStyles + progressStyles),
         h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
           // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
           !(useV2Workbench && tab === 'workbench') && h('header', { className: 'sales-cmdbar' },
@@ -9160,11 +9658,11 @@ function transcriptionLabel(state) {
         renderSettingsModal(),
 
         // Overlay 2: Batch 3 Moments v2 Copy & Rhythm Manager
-        momentsOpen && h(Modal, { title: '朋友圈管家 v2', onClose: () => setMomentsOpen(false) },
+        momentsOpen && h(Modal, { title: '朋友圈管家', onClose: () => setMomentsOpen(false) },
           h('div', { className: 'sales-moments-top' },
             h('div', { style: { display: 'grid', gap: '2px' } },
-              h('h2', null, '朋友圈管家 v2'),
-              h('span', { className: 'sales-label' }, '4 大教培栏目 · 今日 4 档节拍打卡 · 4:4:2 配比 · 14 天养号')),
+              h('h2', null, '朋友圈管家'),
+              h('span', { className: 'sales-label' }, '写文案、制作配图，发布后再打卡。')),
             h(CloseButton, { onClose: () => setMomentsOpen(false) })),
           h(MomentsPanel)),
 
@@ -9208,7 +9706,9 @@ function transcriptionLabel(state) {
       const [message, setMessage] = useState('');
       async function load(signal) {
         const next = await salesApi('connection-status', null, signal);
-        if (!signal?.aborted) setStatus(next);
+        if (signal?.aborted) return;
+        if (!next?.wecom && !next?.feishu && !next?.sync) throw new Error('暂未取得服务状态，请重试。');
+        setStatus(next);
       }
       useEffect(() => {
         const controller = new AbortController();
@@ -9228,7 +9728,7 @@ function transcriptionLabel(state) {
               ? '客户同步器已连接。' : sync.reason || '同步器尚未启动，请检查企业微信配置。');
           }
           await load();
-        } catch (failure) { setError(failure.message); }
+        } catch (failure) { setStatus(null); setError(failure.message); }
         finally { setBusy(''); }
       }
       const { wecom, sync, feishu } = status || {};
@@ -9239,7 +9739,7 @@ function transcriptionLabel(state) {
         h('div', { className: 'sales-nset-ctrl' },
           h('span', { className: 'sales-nset-status', 'data-tone': tone },
             h('span', { className: 'sales-nset-dot', 'aria-hidden': true }),
-            tone === 'green' ? '正常' : tone === 'orange' ? '异常' : '读取中')));
+            tone === 'green' ? '正常' : tone === 'orange' ? '异常' : status || error ? '未取得' : '读取中')));
       const kvRow = (label, value) => h('div', { className: 'sales-nset-row' },
         h('div', { className: 'sales-nset-meta' }, h('span', { className: 'sales-nset-label' }, label)),
         h('div', { className: 'sales-nset-ctrl' }, h('span', { className: 'sales-nset-val' }, value)));
@@ -9253,13 +9753,14 @@ function transcriptionLabel(state) {
             h('div', { className: 'sales-nset-ctrl' },
               button(busy === 'connect' ? '连接中…' : '一键连接', { disabled: Boolean(busy) || !status, onClick: () => void refresh(true) }),
               quietButton(busy === 'refresh' ? '刷新中…' : '刷新状态', { disabled: Boolean(busy), onClick: () => void refresh(false) }))),
-          statusRow('企业微信', !wecom ? '等待读取' : wecomOk
+          busy && h(ReadStatus,{text:busy==='connect' ? '正在连接服务…' : '正在刷新服务状态…',compact:true}),
+          statusRow('企业微信', !wecom ? (status || error ? '未返回这项状态' : '等待读取') : wecomOk
             ? '令牌有效 · 已开通客户联系权限 · ' + wecom.members + ' 名成员' : wecom.message || '未连通',
             !wecom ? '' : wecomOk ? 'green' : 'orange'),
-          statusRow('同步器', !sync ? '等待读取' : syncOk ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
+          statusRow('同步器', !sync ? (status || error ? '未返回这项状态' : '等待读取') : syncOk ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
             (sync.lastPoll ? ' · 最近同步 ' + when(sync.lastPoll) : Number.isInteger(sync.seen) ? ' · 存量 ' + sync.seen + ' 位' : '') : '未运行',
             !sync ? '' : syncOk ? 'green' : 'orange'),
-          statusRow('飞书', !feishu ? '等待读取' : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
+          statusRow('飞书', !feishu ? (status || error ? '未返回这项状态' : '等待读取') : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
             (feishu.incremental ? ' · 2 分钟增量同步中' : '') +
             (feishu.failed ? ' · ' + feishu.failed + ' 条异常' : ''),
             !feishu ? '' : feishuOk ? 'green' : 'orange'),
