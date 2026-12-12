@@ -115,11 +115,11 @@ export function createChatWorkspace({
   }
 
   function customerFactsCompact(lead, data) {
-    const facts = customerFacts(lead, data);
-    return { ...facts, version: '', recent: facts.recent.slice(-1) };
+    const rows = readMessages(lead, data, false);
+    return projectionValue([customerFactsCompact, rows], () => summarizeMessages(rows, true));
   }
 
-  function summarizeMessages(messages) {
+  function summarizeMessages(messages, compact = false) {
     const outgoingCount = messages.filter(message => message.direction === 'outgoing').length;
     const dated = messages.filter(message => message.timeEstimated !== true);
     const outgoing = dated.filter(message => message.direction === 'outgoing');
@@ -127,8 +127,8 @@ export function createChatWorkspace({
       count: messages.length, incomingCount: messages.length - outgoingCount, outgoingCount,
       lastAt: dated.at(-1)?.at ?? '', firstOutgoingAt: outgoing[0]?.at ?? '',
       lastOutgoingAt: outgoing.at(-1)?.at ?? '', lastIncomingAt: dated.findLast(message => message.direction !== 'outgoing')?.at ?? '',
-      version: createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
-      recent: messages.slice(-24),
+      version: compact ? '' : createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
+      recent: messages.slice(compact ? -1 : -24),
     };
   }
 

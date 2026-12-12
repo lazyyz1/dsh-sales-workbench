@@ -332,7 +332,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     return contextHash([external, facts, dossier.history.rule, dossier.history.done, dossier.history.total]);
   }
 
-  function write(result, snapshot, window, prior, answer) {
+  function write(result, snapshot, window, prior, answer, qualityWindow) {
     const { lead, chats, sources, profile: businessProfile } = snapshot;
     const at = new Date(now()).toISOString();
     const dossier = read(dossierFile);
@@ -428,10 +428,11 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     }
 
     const analysisDays = [...new Set([...(prior?.signature === signature ? prior.analysisDays : []), ...committedDays])];
+    const analysisMeta = { ...meta, analysisDays, ...(qualityWindow && { qualityWindow }) };
     if (!result.portrait || businessProfile && prior && result.portrait.evidence.length &&
       !window.evidence.some(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))) {
       commitFiles(changes);
-      return { analysis: { ...prior, ...meta, analysisDays, partial: true }, portraitCommitted: false };
+      return { analysis: { ...prior, ...analysisMeta, partial: true }, portraitCommitted: false };
     }
     const nextAction = grade.nextAction || result.nextAction.trim().slice(0, 120);
     const portraitText = text => containsMoney(text) ?
@@ -461,9 +462,9 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const portrait = { ...profile, intent, ...(card && { card }),
       confidence: window.messages.length < 6 ? 'low' : profile.confidence };
     const analysis = { id: randomUUID(), kind: 'portrait', leadId: lead.id, owner: lead.owner?.id, chatKey: null,
-      ...meta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
+      ...analysisMeta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
       talkingPoints: profile.talkingPoints, risks: profile.risks, evidence, references: [],
-      analysisDays, ...(businessProfile && (!validDossier || !validGrade || committedDays.size !== window.dates.length) && { partial: true }),
+      ...(businessProfile && (!validDossier || !validGrade || committedDays.size !== window.dates.length) && { partial: true }),
       coverage: { count: window.messages.length, firstAt: window.messages[0]?.at, lastAt: window.messages.at(-1)?.at },
     };
     changes.set(workspaceFile, { ...old, analyses: retainAnalysisHistory([analysis, ...old.analyses]) });
@@ -517,7 +518,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           chatGrading.adoptExternal(current, answer.result?.chatGrade, conversation, grading, answer.model);
         }
         if (risks) quality?.record(current, risks);
-        return write(result, { ...snapshot, lead: withoutQuickNotes(current) }, window, latest(current) || prior, answer);
+        return write(result, { ...snapshot, lead: withoutQuickNotes(current) }, window, latest(current) || prior, answer,
+          qualityContext && { date: qualityDate, complete: qualityContext.complete });
       });
       outcome = 'success';
       purchaseFailures.delete(lead.id);
@@ -541,14 +543,17 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       if (!current || current.owner?.id !== lead.owner?.id) throw new CustomerAnalysisError(409, '客户归属已变化，请刷新后重试', false);
       const snapshot = input(current, true);
       const prior = latest(current);
-      const cached = !force && prior?.signature === snapshot.signature && (!date || prior.analysisDays.includes(date));
+      // 日报可以一次覆盖多天，但漏问和敷衍只校验提交给模型的那一天。
+      const coversDate = result => !date || (result.analysisDays.includes(date) && (!snapshot.profile?.quality ||
+        (result.qualityWindow?.date === date && result.qualityWindow.complete === true)));
+      const cached = !force && prior?.signature === snapshot.signature && coversDate(prior);
       // A cached portrait can still have unprocessed history outside the recent evidence window.
       if (cached && (!organizeHistory || !dossiers.coverage?.(current)?.pending?.length)) return prior;
       const active = running.get(lead.id);
       if (active) {
         try {
           const result = await active.promise;
-          if (result.signature === input(refreshLead(lead.id) || current).signature && (!date || result.analysisDays.includes(date))) return result;
+          if (result.signature === input(refreshLead(lead.id) || current).signature && coversDate(result)) return result;
         } catch (error) {
           if (active.signature === snapshot.signature) throw error;
         }

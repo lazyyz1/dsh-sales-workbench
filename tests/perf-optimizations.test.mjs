@@ -1,22 +1,27 @@
 import { migrateLocalChats } from '../scripts/migrate-local-chats-to-evidence.mjs';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import crypto, { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { gunzipSync } from 'node:zlib';
 import { createOfficeGateway, prepareUserProfile } from '../deploy/linux/office-gateway.mjs';
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
+import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createLeadServices } from '../sales-inbox/core/leads.mjs';
+import { readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { salesBoardProjection } from '../sales-inbox/platform/boss-board.mjs';
 import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
+import { withReadProjectionSync } from '../sales-inbox/store/projection.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { buildClient } from '../scripts/build-client.mjs';
 
@@ -209,6 +214,48 @@ test('boss board reads yesterday’s scoped account rows once without a second p
     assert.deepEqual(calls, [dates, [yesterday, scoped]]);
     assert.ok(board.alerts.some(item => item.id === 'radar:daily:P-rep:' + yesterday));
   }
+});
+
+test('客户列表摘要不哈希消息，保留计数、非估算时间和最后一条原文', t => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({
+    id: 'm' + i, at: new Date(Date.UTC(2026, 10, 23, 1, i)).toISOString(),
+    direction: i % 2 ? 'incoming' : 'outgoing', text: '消息' + i, timeEstimated: i === 0 || i >= 28,
+  }));
+  const chat = createChatWorkspace({ folder: temporary(t), evidenceMessages: lead => lead.messages });
+  const hash = t.mock.method(crypto, 'createHash');
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  for (const messages of [[], rows.slice(0, 1), rows.slice(0, 29), rows]) {
+    withReadProjectionSync(() => {
+      const lead = { messages };
+      hash.mock.resetCalls();
+      const compact = chat.customerFactsCompact(lead);
+      assert.equal(hash.mock.callCount(), 0);
+      const full = chat.customerFacts(lead);
+      assert.ok(hash.mock.callCount() > 0);
+      assert.equal(full.recent.length, Math.min(24, messages.length));
+      assert.match(full.version, /^[a-f0-9]{64}$/);
+      assert.deepEqual(compact, { ...full, version: '', recent: full.recent.slice(-1) });
+    });
+  }
+});
+
+test('同一次列表读取兼容缺表、旧空表和补全字段后的聊天记录', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const read = () => readChatMessages(db, 'tenant', 'corp', 'lead');
+  withReadProjectionSync(() => {
+    assert.deepEqual(read(), []);
+    db.exec(`CREATE TABLE evidence_messages (
+      id, tenant_key, corp_id, customer_id, direction, content, source, occurred_at, observed_at, revoked_at)`);
+    assert.deepEqual(read(), []);
+    db.exec(`ALTER TABLE evidence_messages ADD COLUMN native_id;
+      ALTER TABLE evidence_messages ADD COLUMN msg_type;
+      INSERT INTO evidence_messages VALUES ('1','tenant','corp','lead','incoming','您好','screenshot_vlm',
+        '2026-11-23T01:00:00Z','2026-11-23T01:10:00Z',NULL,NULL,'text')`);
+    assert.deepEqual(read(), [{ id: 'shot-1', at: '2026-11-23T01:00:00Z', observedAt: '2026-11-23T01:10:00Z',
+      direction: 'incoming', text: '您好', source: '截图', type: 'text', timeEstimated: false }]);
+  });
 });
 
 test('team customer list and single detail retain full projection semantics and enforce owner scope', async t => {

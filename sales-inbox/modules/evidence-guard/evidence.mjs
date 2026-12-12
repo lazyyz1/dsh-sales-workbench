@@ -132,30 +132,42 @@ function cursorKey(cursor) {
 
 // Read projections also run against older, read-only workbenches before evidence schema creation.
 export function readChatMessages(db, tenant, corp, customer) {
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='evidence_messages'").get()) return [];
   const filter = `${active} AND source IN ('screenshot_vlm','legacy_collector') AND direction IN ('incoming','outgoing')`;
+  const schema = db.prepare('PRAGMA schema_version').get().schema_version;
+  const versionQuery = projectionValue([readChatMessages, db, schema], () => {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='evidence_messages'").get()) return null;
+    return db.prepare(`SELECT count(*) AS count,max(rowid) AS latest FROM evidence_messages WHERE ${filter}`);
+  });
+  if (!versionQuery) return [];
   const args = [tenant, corp, customer];
-  const { count, latest } = db.prepare(`SELECT count(*) AS count,max(rowid) AS latest FROM evidence_messages WHERE ${filter}`).get(...args);
-  return projectionValue([readChatMessages, db, ...args, count, latest], () => {
+  const { count, latest } = versionQuery.get(...args);
+  return projectionValue([versionQuery, ...args, count, latest], () => {
     if (!count) return [];
-    const fields = new Set(db.prepare("SELECT name FROM pragma_table_info('evidence_messages')").all().map(r => r.name));
-    const optional = name => fields.has(name) ? name : 'NULL';
-    const legacy = new Set();
-    // 旧工作台先取 sent_at、id 有序的历史消息，再追加截图，最后按实际时刻稳定排序。
-    // 分析签名包含整个消息对象，原时间字符串、属性顺序和可选字段都要保持一致。
-    return db.prepare(`SELECT id, native_id, coalesce(${optional('legacy_sent_at')}, occurred_at) AS at,
-      observed_at AS observedAt, direction, content AS text,
-      source, msg_type, ${optional('time_estimated')} AS timeEstimated,
-      ${optional('legacy_sender_id')} AS sender, ${optional('legacy_raw_type')} AS raw_type
-      FROM evidence_messages WHERE ${filter}
-      ORDER BY source='screenshot_vlm', at, CASE WHEN source='legacy_collector' THEN native_id ELSE id END`).all(...args)
-      .filter(({ source, at, direction, text }) => {
+    const messages = projectionValue([versionQuery], () => {
+      const fields = new Set(db.prepare("SELECT name FROM pragma_table_info('evidence_messages')").all().map(r => r.name));
+      const optional = name => fields.has(name) ? name : 'NULL';
+      // 旧工作台先取 sent_at、id 有序的历史消息，再追加截图，最后按实际时刻稳定排序。
+      // 分析签名包含整个消息对象，原时间字符串、属性顺序和可选字段都要保持一致。
+      return db.prepare(`SELECT id, native_id, coalesce(${optional('legacy_sent_at')}, occurred_at) AS at,
+        observed_at AS observedAt, direction, content AS text,
+        source, msg_type, ${optional('time_estimated')} AS timeEstimated,
+        ${optional('legacy_sender_id')} AS sender, ${optional('legacy_raw_type')} AS raw_type
+        FROM evidence_messages WHERE ${filter}
+        ORDER BY source='screenshot_vlm', at, CASE WHEN source='legacy_collector' THEN native_id ELSE id END`);
+    });
+    let rows = messages.all(...args);
+    // SQL 已按来源分组。仅混合来源需要规范化原文并跨来源去重。
+    if (rows[0]?.source !== rows.at(-1)?.source) {
+      const legacy = new Set();
+      rows = rows.filter(({ source, at, direction, text }) => {
         const key = Math.floor(Date.parse(at) / 60000) + direction + normalizedText(text);
         if (source === 'screenshot_vlm') return !legacy.has(key);
         legacy.add(key);
         return true;
-      })
-      // 聊天消息对象进入分析签名，不带原图引用，避免补传或撤销来源让分析失效。
+      });
+    }
+    // 聊天消息对象进入分析签名，不带原图引用，避免补传或撤销来源让分析失效。
+    return rows
       .map(({ id, native_id, msg_type, sender, raw_type, source, timeEstimated, at, observedAt, direction, text }) =>
         source === 'screenshot_vlm'
           ? { id: 'shot-' + id, at, observedAt, direction, text, source: '截图', type: 'text', timeEstimated: Boolean(timeEstimated) }

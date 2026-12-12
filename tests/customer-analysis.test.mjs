@@ -1,6 +1,7 @@
 import { makePersonnelPreview } from '../sales-inbox/personnel-preview.mjs';
 import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import assert from 'node:assert/strict';
@@ -827,4 +828,51 @@ test('统一分析只用当日转写打开漏问判断，其他日期的录音�
     await env.analysis.analyze(env.lead());
     assert.equal(env.submissions[0].customerContext.qualityContext.complete, sameDay);
   }
+});
+
+test('指定昨日质检不能复用今日仅有截图的画像，昨日完整质检可以复用', async t => {
+  const yesterday = '2026-11-22';
+  const env = fixture(t, { readProfile: defaultBusinessProfile,
+    readRecordings: () => [{ state: 'ready', id: 'yesterday', callId: 'old', businessOwner: owner.id,
+      occurredAt: yesterday + 'T09:06:00+08:00', transcriptVersion: 1,
+      transcript: { segments: [{ speaker: '客户', text: '我想再了解一下' }, { speaker: '销售', text: '哦' }] } }] });
+  const storage = workbenchFor(env.folder);
+  storage.transaction(() => storage.read(db => createEvidenceStore(db).appendMessages(messages.map(row => ({
+    tenantKey: 'fixture', corpId: 'wwFixture', customerId: env.lead().id, source: 'screenshot_vlm',
+    direction: row.direction, occurredAt: row.at, content: row.text,
+  })))));
+  const analyze = day => env.analysis.analyze(env.lead(), day);
+  const first = await analyze();
+  assert.deepEqual(first.analysisDays, [yesterday, date]);
+  assert.equal(env.submissions[0].customerContext.qualityContext.complete, false);
+  assert.equal((await analyze()).id, first.id);
+  assert.equal(env.submissions.length, 1);
+  const second = await analyze(yesterday);
+  assert.equal(env.submissions.length, 2);
+  assert.notEqual(second.id, first.id);
+  assert.equal(env.submissions[1].customerContext.qualityContext.complete, true);
+  assert.equal((await analyze(yesterday)).id, second.id);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('同日质检不完整时，显式指定该日仍需重新分析', async t => {
+  const env = fixture(t, { readProfile: defaultBusinessProfile });
+  await env.ingest();
+  const first = await env.analysis.analyze(env.lead(), date);
+  assert.deepEqual(first.analysisDays, [date]);
+  await env.analysis.analyze(env.lead(), date);
+  assert.deepEqual(env.submissions.map(row => row.customerContext.qualityContext.complete), [false, false]);
+});
+
+test('两天均有录音时，并发的不同日期请求各自完成质检', async t => {
+  const yesterday = '2026-11-22';
+  const env = fixture(t, { readProfile: defaultBusinessProfile,
+    readRecordings: () => [yesterday, date].map(day => ({ state: 'ready', id: day, callId: day,
+      businessOwner: owner.id, occurredAt: day + 'T09:06:00+08:00', transcriptVersion: 1,
+      transcript: { segments: [{ speaker: '客户', text: '请发一份方案' }, { speaker: '销售', text: '好的' }] } })) });
+  await env.ingest();
+  const [today, prior] = await Promise.all([date, yesterday].map(day => env.analysis.analyze(env.lead(), day)));
+  assert.notEqual(today.id, prior.id);
+  assert.deepEqual(env.submissions.map(({ customerContext: { qualityContext } }) =>
+    [businessDate(qualityContext.from), qualityContext.complete]), [[date, true], [yesterday, true]]);
 });

@@ -202,6 +202,60 @@ test('M5 quality evidence binds exact speaker and time, contact limits and disco
   assert.deepEqual(validateQuality([issues[3]], evidence, { ...context, complete: false }, config), []);
 });
 
+test('补录询问和撤销客户首句后，看板与质检门槛逐项排除失效判定', t => {
+  const { storage } = fixture(t);
+  const profile = defaultBusinessProfile();
+  const rows = [salesText('M1', '您好', 0, '客户'), salesText('M2', '哦', 1),
+    { ...salesText('R1', '再聊聊', 60, '客户', '电话转写'), recordingId: 'call' }];
+  const context = qualityInput(lead, rows, profile.quality, true);
+  const field = context.checklist[0];
+  const items = [
+    { category: 'missing_discovery', from: context.from, to: context.to, stage: context.stage, missing: [field] },
+    { category: 'perfunctory_reply', evidence: [{ ...rows[1], quote: '哦' }] },
+  ];
+  let reads = 0;
+  const quality = createBehaviorQuality({ storage, profile: () => profile, now: () => now,
+    getLead: () => lead, currentEvidence: () => { reads++; return rows; } });
+  quality.record(lead, validateQuality(items, rows, context, profile.quality));
+  const actor = actorContext('P-boss', 'boss');
+  for (const { id } of quality.summaries()) quality.review(actor, { id, action: 'review', verdict: 'confirmed' });
+  const snapshot = () => {
+    const before = reads;
+    const categories = quality.summaries().map(row => row.category).sort();
+    const evidenceReads = reads - before;
+    const gates = quality.gates();
+    return { categories, evidenceReads, reviewed: [gates.missing_discovery.reviewed, gates.perfunctory_reply.reviewed] };
+  };
+  const initial = snapshot();
+  rows.splice(2, 0, salesText('M3', '请说说您的' + field + '可以吗', 5));
+  const added = snapshot();
+  rows.shift();
+  assert.deepEqual([initial, added, snapshot()], [
+    { categories: ['missing_discovery', 'perfunctory_reply'], evidenceReads: 1, reviewed: [1, 1] },
+    { categories: ['perfunctory_reply'], evidenceReads: 1, reviewed: [0, 1] },
+    { categories: [], evidenceReads: 1, reviewed: [0, 0] },
+  ]);
+});
+
+test('敷衍复核按证据 ID 跟随编号变化，只看当天同负责人，旧判定保留原窗口规则', t => {
+  const { storage } = fixture(t);
+  const profile = defaultBusinessProfile();
+  const rows = [salesText('M1', '您好', 0, '客户'), salesText('M2', '哦', 1),
+    { ...salesText('R1', '再聊聊', 5, '客户', '电话转写'), recordingId: 'call' }];
+  const quality = createBehaviorQuality({ storage, profile: () => profile, now: () => now,
+    getLead: () => lead, currentEvidence: () => rows });
+  quality.record(lead, validateQuality([{ category: 'perfunctory_reply', evidence: [{ ...rows[1], quote: '哦' }] }],
+    rows, qualityInput(lead, rows, profile.quality, true), profile.quality));
+  const [initial] = quality.summaries();
+  rows.unshift(salesText('old', '昨天有个问题', -1440, '客户'));
+  rows.forEach((item, index) => { if (!item.recordingId) item.ref = 'M' + (index + 1); });
+  assert.deepEqual(quality.summaries(), [initial]);
+  rows[1].businessOwner = 'another';
+  assert.deepEqual(quality.summaries(), []);
+  storage.doc('behavior-quality').update(initial.id, ({ original, ...old }) => old);
+  assert.deepEqual(quality.summaries(), [initial]);
+});
+
 test('M5 category rollout requires volume and source mix, pauses for false positives and sends summary only', async t => {
   const { storage } = fixture(t);
   const profile = defaultBusinessProfile();
