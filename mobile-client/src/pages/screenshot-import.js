@@ -3,7 +3,7 @@ import { draftPayload, draftProblem, draftRows, shotMismatchReasons, savedText }
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 
 // 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
-export function screenshotImport({ request, customerId, customerName, signal, onSaved }) {
+export function screenshotImport({ request, customerId, customerName, signal, onSaved, controls }) {
   const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
   const box = element('div', undefined, 'shot-import glass-card');
   const input = element('input');
@@ -24,12 +24,18 @@ export function screenshotImport({ request, customerId, customerName, signal, on
     void upload(files);
   });
 
+  if (controls) {
+    controls.pick = () => pick.click();
+    controls.upload = upload;
+  }
   async function upload(files) {
+    if (pick.disabled || signal.aborted) return;
     const problem = screenshotSelectionError(files);
     if (problem) return toast(problem);
     const body = new FormData();
     for (const file of files) body.append('images', file, file.name || 'screenshot');
     pick.disabled = true;
+    controls?.busy?.(true);
     setPickState(true);
     try {
       const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
@@ -38,6 +44,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {
       pick.disabled = false;
+      controls?.busy?.(false);
       setPickState(false);
     }
   }

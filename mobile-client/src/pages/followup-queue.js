@@ -2,11 +2,11 @@ import { followupBuckets, followupKinds, followupPageMerge, followupQueuePath, f
 import { actionButton, choiceSelect, element, iconSvg } from '../ui.js';
 import { homePath } from '../router.js';
 
-export function followupQueue({ request, signal, pulseSlot }) {
+export function followupQueue({ request, signal, pulseSlot, agenda }) {
   const root = element('section', undefined, 'fu-panel');
   root.hidden = true;
   const reads = followupReadScope(request, signal);
-  const saved = history.state?.followupQueue;
+  const saved = !agenda && history.state?.followupQueue;
   let bucket = saved?.bucket || 'active';
   let expanded = Boolean(saved);
   let page = null, loading = false, unavailable = false, debounce, generation = 0, paged = false;
@@ -39,7 +39,7 @@ export function followupQueue({ request, signal, pulseSlot }) {
     body.hidden = !next;
     headline.setAttribute('aria-expanded', String(next));
     attentionBar.hidden = next;
-    if (!next && history.state?.followupQueue) {
+    if (!agenda && !next && history.state?.followupQueue) {
       const { followupQueue, ...rest } = history.state;
       history.replaceState(rest, '');
     }
@@ -57,7 +57,7 @@ export function followupQueue({ request, signal, pulseSlot }) {
     const link = element('a', undefined, style);
     link.href = homePath + 'c/' + encodeURIComponent(item.customerId) + '?plan=' + encodeURIComponent(item.id);
     link.addEventListener('click', () => {
-      if (expanded) history.replaceState({ ...history.state, followupQueue: { bucket, q: search.value, kind: kind.value } }, '');
+      if (!agenda && expanded) history.replaceState({ ...history.state, followupQueue: { bucket, q: search.value, kind: kind.value } }, '');
     });
     return link;
   }
@@ -76,6 +76,7 @@ export function followupQueue({ request, signal, pulseSlot }) {
   function draw() {
     const counts = page.counts;
     scheduleRefresh(page);
+    if (agenda && !kind.value && !search.value) agenda.update(page);
     pulseSlot.hidden = true;
     root.hidden = false;
     const active = element('span', (kind.value || search.value ? '筛选后 ' : '待办 ') + counts.active + ' 件 · ' + counts.people + ' 人');
@@ -112,7 +113,12 @@ export function followupQueue({ request, signal, pulseSlot }) {
       const time = element('div', undefined, 'fu-when');
       time.append(element('span', followupTime(item, page.serverNow), item.bucket === 'late' ? 'fu-late' : ''),
         element('small', followupKinds[item.kind] + (item.conflictCount > 1 ? ' · 时间冲突' : '')));
-      link.append(name, time);
+      if (agenda) {
+        const slot = item.start && item.day === page.today?.day ? item.start : item.day === page.today?.day || !item.day ? '未定时' : followupTime(item, page.serverNow);
+        const when = element('span', slot, item.bucket === 'late' ? 'fu-late' : 'fu-emphasis');
+        when.classList.add('chat-slot');
+        link.append(when, iconSvg(item.kind, 15), name, iconSvg('chev', 13));
+      } else link.append(name, time);
       rows.append(link);
     }
     more.hidden = !page.nextCursor;
@@ -131,6 +137,7 @@ export function followupQueue({ request, signal, pulseSlot }) {
       if (data === undefined || cycle !== generation) return;
       if (!data?.counts) {
         unavailable = true;
+        agenda?.update(null);
         root.hidden = true;
         pulseSlot.hidden = false;
         return;
@@ -173,6 +180,16 @@ export function followupQueue({ request, signal, pulseSlot }) {
   const scheduleRefresh = watchFollowups(signal, () => {
     if (!loading && !search.matches(':focus')) void load(false, true);
   });
+  if (agenda) {
+    setOpen(true);
+    headline.hidden = true;
+    agenda.open = key => {
+      search.value = kind.value = '';
+      bucket = key;
+      void load();
+    };
+    agenda.refresh = () => load(false, true);
+  }
   void load();
   return root;
 }

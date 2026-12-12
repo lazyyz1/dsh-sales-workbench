@@ -54,7 +54,7 @@ function startMobile() {
     clearTimeout(expiryTimer);
   }
   function show(state, ...actions) {
-    app.replaceChildren(topBar('销售工作台'), state);
+    app.replaceChildren(state.workbenchHeader || topBar('销售工作台'), state);
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
   }
@@ -161,7 +161,7 @@ function startMobile() {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
       return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
-    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession });
+    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, renderWorkbench: customerPage });
     if (route === 'coach') {
       // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
       const parent = url.pathname.slice(0, -'/coach'.length);
@@ -177,7 +177,8 @@ function startMobile() {
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
-      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
+      const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, ...options });
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer });
     }
     customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
   }

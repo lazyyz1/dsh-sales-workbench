@@ -1,5 +1,6 @@
 import { followupActions, followupBuckets, followupDisplayReason, followupDisplayTitle, followupKinds, followupPageMerge, followupMutation, followupReadScope, followupTime, watchFollowups } from '../followups.js';
-import { actionButton, choiceSelect, element, toast } from '../ui.js';
+import { actionButton, choiceSelect, element, iconSvg, toast } from '../ui.js';
+import { chatPlanOrder } from './chat-workspace.js';
 import { addBusinessDays, businessTimestamp, shanghaiDay } from '../customer-logic.js';
 
 const followupActionText = {
@@ -73,7 +74,7 @@ function followupEditor(task, intent, data, save, back) {
 }
 
 // 复用单个计划节点，画像、截图等局部请求完成时不清空尚未提交的计划。
-export function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestriction }) {
+export function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestriction, onSnapshot, onChanged, onSource, drawer = false }) {
   const root = element('section', undefined, 'fu-panel');
   root.hidden = true;
   root.setAttribute('aria-label', '跟进计划');
@@ -104,6 +105,7 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
     if (!result || typeof result.canEdit !== 'boolean') return hide();
     data = forCustomer(result);
     onRestriction?.(result.restriction);
+    onSnapshot?.(data);
     root.hidden = false;
     scheduleRefresh(result);
     status.replaceChildren();
@@ -163,6 +165,7 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
         return;
       }
       paint(saved);
+      onChanged?.();
       toast(saved.replayed ? '已读取原操作结果，未重复提交' :
         ['miss', 'partial'].includes(intent) ? '已记录，请重排跟进时间' : '跟进计划已更新');
     } catch (error) {
@@ -204,11 +207,22 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
     editor.querySelector('input')?.focus();
   }
   function render() {
-    const items = data.items.filter(item => !['cancel', 'done'].includes(item.state) || item.id === lastId);
+    const visible = data.items.filter(item => !['cancel', 'done'].includes(item.state) || item.id === lastId);
+    const items = drawer ? chatPlanOrder(visible) : visible;
     const selected = items.find(item => item.id === lastId);
     if (selected) items.unshift(...items.splice(items.indexOf(selected), 1));
     const head = element('div', undefined, 'fu-head');
     head.append(element('strong', '跟进计划' + (items.length ? ' · ' + items.length : '')));
+    if (drawer) {
+      const actionable = data.items.filter(task => ['done','open','retry'].includes(task.state) &&
+        (!task.day || task.day === shanghaiDay(Date.parse(data.serverNow))));
+      if (actionable.length) {
+        const booked = actionable.filter(task => task.state === 'done').length;
+        const meter = element('span', undefined, 'chat-meter');
+        for (let i = 0; i < Math.min(actionable.length, 6); i++) meter.append(element('i', undefined, i < booked ? 'filled' : ''));
+        head.append(meter, element('small', booked + ' / ' + actionable.length));
+      }
+    }
     if (permitted(null).includes('create')) head.append(actionButton('＋ 新建', () => act(null, 'create')));
     content.replaceChildren(head);
     const flags = [
@@ -217,13 +231,26 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
     ].filter(Boolean);
     if (flags.length) content.append(element('small', flags.join(' · '), 'fu-note'));
     if (data.restrictionSource?.quote) content.append(element('small', '“' + data.restrictionSource.quote + '”', 'fu-note'));
-    for (const task of expanded ? items : items.slice(0, 1)) {
+    for (const task of expanded || drawer ? items : items.slice(0, 1)) {
       const row = element('article', undefined, 'fu-task');
+      if (drawer) {
+        row.dataset.kind = task.kind;
+        row.append(iconSvg(task.kind, 14));
+      }
       const timing = element('div', undefined, 'fu-time');
       const label = task.bucket === 'done' ? '已完成' : task.bucket === 'cancel' ? '已取消' : followupBuckets[task.bucket] || '';
-      timing.append(element('span', label, task.bucket === 'late' ? 'fu-late' : 'fu-emphasis'),
-        element('span', followupTime(task, data.serverNow)));
-      row.append(timing, element('strong', followupDisplayTitle(task)));
+      if (drawer && ['soon', 'later', 'free'].includes(task.bucket)) timing.append(iconSvg('clock', 12));
+      else timing.append(element('span', label, task.bucket === 'late' ? 'fu-late' : 'fu-emphasis'));
+      timing.append(element('span', followupTime(task, data.serverNow)));
+      const name = element('strong', drawer ? task.title || followupKinds[task.kind] : followupDisplayTitle(task));
+      if (drawer && onSource && (task.sourceId || task.quote)) {
+        const source = actionButton('原话', () => onSource(task));
+        source.classList.add('chat-source');
+        source.prepend(iconSvg('quote', 13));
+        row.append(source);
+      }
+      if (drawer) row.append(name, timing);
+      else row.append(timing, name);
       if (task.originalSchedule?.day && (task.originalSchedule.day !== task.day ||
           task.originalSchedule.start !== task.start || task.originalSchedule.end !== task.end)) {
         row.append(element('small', '原约定 · ' + followupTime(task.originalSchedule, data.serverNow), 'fu-note'));
@@ -238,7 +265,8 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
       if (reason && !['客户原话，待确认', '我方安排，待确认'].includes(reason)) row.append(element('small', reason, 'fu-note'));
       if (!readOnly && data.canEdit && task.state === 'open' && task.bucket !== 'late' && task.remindAt && !task.holdCode) {
         const reached = Date.parse(task.remindAt) <= Date.parse(data.serverNow);
-        row.append(element('small', (reached ? '已到提醒时间 · ' : '站内提醒 · ') + businessTimestamp(task.remindAt),
+        if (drawer) timing.append(element('span', reached ? '到点提醒' : task.leadMinutes ? '提前 ' + task.leadMinutes + ' 分钟' : '到点提醒', reached ? 'fu-late' : ''));
+        else row.append(element('small', (reached ? '已到提醒时间 · ' : '站内提醒 · ') + businessTimestamp(task.remindAt),
           reached ? 'fu-late' : 'fu-note'));
       }
       if (task.quote || task.sourceAt || ['rule', 'evidence'].includes(task.origin)) {
@@ -253,21 +281,33 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
       const actions = element('div', undefined, 'fu-actions');
       const menu = element('details', undefined, 'fu-extra');
       menu.append(element('summary', '更多'));
+      const callResults = drawer && task.kind === 'call' && permitted(task).includes('miss') ? element('div', undefined, 'fu-actions') : null;
+      if (callResults) {
+        callResults.hidden = true;
+        const toggle = actionButton('记录结果', () => {
+          callResults.hidden = !callResults.hidden;
+          toggle.setAttribute('aria-expanded', String(!callResults.hidden));
+        });
+        actions.append(toggle);
+      }
       for (const intent of permitted(task)) {
         if (intent === 'accept' && task.day && task.day < shanghaiDay(Date.parse(data.serverNow))) continue;
         const label = intent === 'sent' && task.kind === 'message' ? '已发消息' :
+          drawer && intent === 'edit' ? '改期' :
           intent === 'resume' && ['change', 'source'].includes(task.holdCode) ? '核对并恢复' :
           intent === 'accept' && task.change === 'cancel' ? '已核对取消请求' : followupActionText[intent];
         const btn = actionButton(label, () => act(task, intent));
         if (['accept', 'retry', 'talked', 'sent', 'checked'].includes(intent)) btn.classList.add('primary');
-        if (['cancel', 'pause'].includes(intent)) menu.append(btn);
+        if (callResults && ['miss', 'partial', 'talked'].includes(intent)) callResults.append(btn);
+        else if (['cancel', 'pause'].includes(intent)) menu.append(btn);
         else actions.append(btn);
       }
       if (menu.childElementCount > 1) actions.append(menu);
       if (actions.childElementCount) row.append(actions);
+      if (callResults) row.append(callResults);
       content.append(row);
     }
-    if (items.length > 1) content.append(actionButton(expanded ? '收起' : '另有 ' + (items.length - 1) + ' 项', () => {
+    if (!drawer && items.length > 1) content.append(actionButton(expanded ? '收起' : '另有 ' + (items.length - 1) + ' 项', () => {
       expanded = !expanded;
       render();
     }));
@@ -291,5 +331,13 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
     }
     return root;
   }
-  return { mount, refresh };
+  function perform(task, intent) {
+    if (signal.aborted || !data || unavailable) return;
+    if (editing || stale) return toast('请先在画像与计划中处理未保存的安排');
+    if (writing) return toast('正在保存，请稍候');
+    const latest = task && data.items.find(item => item.id === task.id && item.version === task.version);
+    if (task && !latest || !permitted(latest).includes(intent)) return toast('计划已变化，请重新核对');
+    act(latest, intent);
+  }
+  return { mount, refresh, perform };
 }

@@ -106,6 +106,8 @@ export function sidebarPage(options) {
     return fetchData(path, options);
   }
 
+  request.fetchBlob = fetchData.fetchBlob;
+
   function customerGone() {
     if (pageSignal.aborted) return;
     scope.abort();
@@ -158,6 +160,7 @@ export function sidebarPage(options) {
       if (customerId) {
         bridge = { sendText: null };
         detail = await request('/customers/' + encodeURIComponent(customerId), { signal });
+        if (options.boundBridge) bridge = options.boundBridge;
         if (signal.aborted) return;
         portraitData = null;
         portraitLoaded = false;
@@ -170,6 +173,13 @@ export function sidebarPage(options) {
         actionLink('打开客户列表', homePath));
       detail = await request('/customers/by-external?' + new URLSearchParams({ corpId: bridge.corpId, externalId: bridge.externalId }), { signal });
       if (signal.aborted) return;
+      if (options.renderWorkbench) {
+        const coachDrawer = inner => sidebarPage({ ...options, ...inner, request, boundBridge: bridge, renderWorkbench: null });
+        return options.renderWorkbench({
+          request, signal, show, id: detail.customer.id, inWecom: true, coachDrawer,
+          back: () => location.assign(homePath),
+        });
+      }
       portraitData = null;
       portraitLoaded = false;
       void loadSidebarPortrait(detail.customer?.id);
@@ -235,7 +245,8 @@ export function sidebarPage(options) {
     strip.append(stripOps);
     if (isReadOnly) nameRow.append(element('span', '只读', 'meta-flag'));
     main.append(strip);
-    plans ??= customerFollowups({
+    if (options.insideDrawer) plans = { refresh: options.refreshPlans };
+    else plans ??= customerFollowups({
       request, id: customer.id, signal, onAccessLost: customerGone,
       onRestriction(mode) {
         const blocked = ['stop', 'wait', 'closed'].includes(mode);
@@ -245,7 +256,7 @@ export function sidebarPage(options) {
         draw();
       },
     });
-    main.append(plans.mount(detail));
+    if (!options.insideDrawer) main.append(plans.mount(detail));
 
     // 2. 待处理 AI 建议条（升级 S/A、休眠、成交建议直接在侧边栏一键采纳）
     const pendingSuggestions = [customer.aiPendingSuggestion, customer.gradeSuggestion].filter(Boolean);
@@ -350,7 +361,7 @@ export function sidebarPage(options) {
     audioBtn.classList.add('sidebar-feed-btn');
     audioBtn.append(iconSvg('mic', 13), element('span', '传录音'));
 
-    if (!isReadOnly) {
+    if (!isReadOnly && !options.insideDrawer) {
       const feedBar = element('section', undefined, 'sidebar-feed-bar');
       feedBar.setAttribute('aria-label', '快捷投喂区');
       const feedBtns = element('div', undefined, 'sidebar-feed-actions');
@@ -386,7 +397,7 @@ export function sidebarPage(options) {
         draw();
       },
     });
-    main.append(tabBar);
+    if (!options.insideDrawer) main.append(tabBar);
 
     // ==================== 共用函数：上传截图 & 上传录音 ====================
     let askTrigger = null;
@@ -527,7 +538,7 @@ export function sidebarPage(options) {
     });
 
     // 全局 Ctrl+V 贴图 + 拖拽截图/录音投喂
-    if (!isReadOnly) {
+    if (!isReadOnly && !options.insideDrawer) {
       window.addEventListener('paste', event => {
         if (!screenshotsAllowed || uploading || running) return;
         const items = Array.from(event.clipboardData?.items || []);
@@ -785,7 +796,7 @@ export function sidebarPage(options) {
               send.disabled = true;
               try {
                 const confirmed = await confirmSendDraft(customer.name, draft.text);
-                if (!confirmed || signal.aborted || planRestricted || !content.isConnected || coachDraftNeedsPriceCheck(draft)) return;
+                if (!confirmed || signal.aborted || planRestricted || options.contactBlocked?.() || !content.isConnected || coachDraftNeedsPriceCheck(draft)) return;
                 await bridge.sendText(draft.text);
                 if (!signal.aborted && content.isConnected) {
                   toast('已发送到当前聊天');
@@ -823,7 +834,7 @@ export function sidebarPage(options) {
 
       async function ask(event) {
         event?.preventDefault?.();
-        if (running || uploading || isReadOnly || isRestricted || submit.dataset.locked === 'true' || signal.aborted) return;
+        if (running || uploading || isReadOnly || isRestricted || options.contactBlocked?.() || submit.dataset.locked === 'true' || signal.aborted) return;
         const token = currentToken();
         if (!token) return;
         const { body, error } = coachRequest({
@@ -875,6 +886,13 @@ export function sidebarPage(options) {
         renderAnswer(state);
       }
       askTrigger = ask;
+      if (options.insideDrawer) options.ready?.(receipt => {
+        if (!screenshotCoachEligible(receipt) || signal.aborted || running || uploading) return;
+        if (receipt.batchId && !batches.some(batch => batch.batchId === receipt.batchId)) {
+          batches.push({ batchId: receipt.batchId, count: receipt.insertedCount });
+        }
+        void ask();
+      });
       form.addEventListener('submit', ask);
       main.append(form, answer);
     } else {

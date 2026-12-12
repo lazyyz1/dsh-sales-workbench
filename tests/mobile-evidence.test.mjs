@@ -67,9 +67,16 @@ test('加载失败不改变已有记录，可重试；并发调用只发一次�
   assert.deepEqual(list.state.messages.map(row => row.id), [1]);
 });
 
-test('详情页采用 4-Tab 一客一档结构，聊天记录与录音均在切到对应分页时才懒加载', () => {
+test('聊天优先。聊天和附件共用证据分页，纯动态页不预取，截图仍须核对后入档', () => {
   const page = readFileSync(new URL('../mobile-client/src/pages/customer.js', import.meta.url), 'utf8');
-  assert.match(page, /let activeTab = restoreTab \|\| 'overview';/);
-  assert.match(page, /onChange\(nextTab\)\s*\{[\s\S]*?if \(\(nextTab === 'evidence' \|\| nextTab === 'recordings'\) && !evidence\.state\.loaded && !evidence\.state\.loading\)[\s\S]*?void loadEvidence\(\);/);
-  assert.match(page, /else if \(activeTab === 'evidence'\)[\s\S]*?screenshotImport\(/);
+  const composer = readFileSync(new URL('../mobile-client/src/pages/chat-composer.js', import.meta.url), 'utf8');
+  assert.match(page, /let activeTab = \['evidence', 'recordings', 'activity'\]\.includes\(restoreTab\) \? restoreTab : 'evidence';/);
+  assert.match(page, /activeTab = key;\s*ensureChatLoaded\(\);/);
+  assert.match(page, /show\(state\);\s*ensureChatLoaded\(\);/);
+  assert.match(page, /activeTab !== 'activity' && !evidence\.state\.loaded && !evidence\.state\.loading\) void loadEvidence\(\);/);
+  assert.equal(page.match(/createEvidenceList\(/g)?.length, 1);
+  assert.match(page, /if \(!isReadOnly\) \{\s*composer \?\?= chatComposer\(/);
+  assert.match(page, /wecom: hasWeComEvidence\(id\)/);
+  assert.match(composer, /const sheet = wecom \? screenshotImport\([\s\S]*?onSaved: afterMedia/);
+  assert.doesNotMatch(composer, /screenshots\/confirm/);
 });

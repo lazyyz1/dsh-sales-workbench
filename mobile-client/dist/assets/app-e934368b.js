@@ -422,6 +422,23 @@ function actionButton(text, onClick) {
 
 const iconSvgNs = 'http://www.w3.org/2000/svg';
 const uiIconPaths = Object.freeze({
+  menu: ['M4 6h16M4 12h16M4 18h16'],
+  office: ['M4 21V5l10-2v18M14 8l6 2v11M2 21h20M8 8h2M8 12h2M8 16h2'],
+  location: ['M12 22s7-7 7-12a7 7 0 1 0-14 0c0 5 7 12 7 12Z','M12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 1 0 0 5Z'],
+  people: ['M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z','M2 21v-1a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v1M16 4a4 4 0 0 1 0 8M17 15a6 6 0 0 1 5 6'],
+  info: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20','M12 11v5m0-9v.5'],
+  calendar: ['M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z','M8 3v4M16 3v4M3 10h18M8 15l2 2 5-4'],
+  more: ['M5 12h.1M12 12h.1M19 12h.1','M5 11.6v.8M12 11.6v.8M19 11.6v.8'],
+  calendarClock: ['M20 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6M7 2v4M16 2v4M3 9h17','M18 22a5 5 0 1 1 0-10 5 5 0 1 1 0 10Z','M18 15v2l1.5 1'],
+  drawer: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z','M14 4v16'],
+  paper: ['M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z','M14 3v6h6M8 13h8M8 17h6'],
+  call: ['M8 3H5a2 2 0 0 0-2 2c0 8 8 16 16 16a2 2 0 0 0 2-2v-3l-5-2-2 2a17 17 0 0 1-6-6l2-2Z','M15 4a6 6 0 0 1 5 5M15 8l1 1'],
+  message: ['M4 18a9 9 0 1 1 4 2L3 21Z'],
+  clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z','M12 7v5l3 2'],
+  quote: ['M4 6h6v6l-4 5M14 6h6v6l-4 5'],
+  lock: ['M7 10V7a5 5 0 0 1 10 0v3','M5 10h14v11H5Z','M12 14v3'],
+  picture: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z','M3 17l6-6 4 4 3-3 5 5M16 8h.5'],
+  chev: ['m9 6 6 6-6 6'],
   auto: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', 'M12 3v18'],
   moon: ['M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z'],
   sun: ['M12 4V2', 'M12 22v-2', 'M4.93 4.93 3.51 3.51', 'M20.49 20.49l-1.42-1.42', 'M2 12h2', 'M20 12h2', 'M4.93 19.07l-1.42 1.42', 'M20.49 3.51l-1.42 1.42', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z'],
@@ -1105,11 +1122,11 @@ function watchFollowups(signal, refresh) {
 }
 
 
-function followupQueue({ request, signal, pulseSlot }) {
+function followupQueue({ request, signal, pulseSlot, agenda }) {
   const root = element('section', undefined, 'fu-panel');
   root.hidden = true;
   const reads = followupReadScope(request, signal);
-  const saved = history.state?.followupQueue;
+  const saved = !agenda && history.state?.followupQueue;
   let bucket = saved?.bucket || 'active';
   let expanded = Boolean(saved);
   let page = null, loading = false, unavailable = false, debounce, generation = 0, paged = false;
@@ -1142,7 +1159,7 @@ function followupQueue({ request, signal, pulseSlot }) {
     body.hidden = !next;
     headline.setAttribute('aria-expanded', String(next));
     attentionBar.hidden = next;
-    if (!next && history.state?.followupQueue) {
+    if (!agenda && !next && history.state?.followupQueue) {
       const { followupQueue, ...rest } = history.state;
       history.replaceState(rest, '');
     }
@@ -1160,7 +1177,7 @@ function followupQueue({ request, signal, pulseSlot }) {
     const link = element('a', undefined, style);
     link.href = homePath + 'c/' + encodeURIComponent(item.customerId) + '?plan=' + encodeURIComponent(item.id);
     link.addEventListener('click', () => {
-      if (expanded) history.replaceState({ ...history.state, followupQueue: { bucket, q: search.value, kind: kind.value } }, '');
+      if (!agenda && expanded) history.replaceState({ ...history.state, followupQueue: { bucket, q: search.value, kind: kind.value } }, '');
     });
     return link;
   }
@@ -1179,6 +1196,7 @@ function followupQueue({ request, signal, pulseSlot }) {
   function draw() {
     const counts = page.counts;
     scheduleRefresh(page);
+    if (agenda && !kind.value && !search.value) agenda.update(page);
     pulseSlot.hidden = true;
     root.hidden = false;
     const active = element('span', (kind.value || search.value ? '筛选后 ' : '待办 ') + counts.active + ' 件 · ' + counts.people + ' 人');
@@ -1215,7 +1233,12 @@ function followupQueue({ request, signal, pulseSlot }) {
       const time = element('div', undefined, 'fu-when');
       time.append(element('span', followupTime(item, page.serverNow), item.bucket === 'late' ? 'fu-late' : ''),
         element('small', followupKinds[item.kind] + (item.conflictCount > 1 ? ' · 时间冲突' : '')));
-      link.append(name, time);
+      if (agenda) {
+        const slot = item.start && item.day === page.today?.day ? item.start : item.day === page.today?.day || !item.day ? '未定时' : followupTime(item, page.serverNow);
+        const when = element('span', slot, item.bucket === 'late' ? 'fu-late' : 'fu-emphasis');
+        when.classList.add('chat-slot');
+        link.append(when, iconSvg(item.kind, 15), name, iconSvg('chev', 13));
+      } else link.append(name, time);
       rows.append(link);
     }
     more.hidden = !page.nextCursor;
@@ -1234,6 +1257,7 @@ function followupQueue({ request, signal, pulseSlot }) {
       if (data === undefined || cycle !== generation) return;
       if (!data?.counts) {
         unavailable = true;
+        agenda?.update(null);
         root.hidden = true;
         pulseSlot.hidden = false;
         return;
@@ -1276,6 +1300,16 @@ function followupQueue({ request, signal, pulseSlot }) {
   const scheduleRefresh = watchFollowups(signal, () => {
     if (!loading && !search.matches(':focus')) void load(false, true);
   });
+  if (agenda) {
+    setOpen(true);
+    headline.hidden = true;
+    agenda.open = key => {
+      search.value = kind.value = '';
+      bucket = key;
+      void load();
+    };
+    agenda.refresh = () => load(false, true);
+  }
   void load();
   return root;
 }
@@ -2387,6 +2421,179 @@ function customerEditor({ type, card, suggestion, signal, save }) {
 }
 
 
+function chatIcon(icon, label, click) {
+  const button = actionButton('', click);
+  button.className = 'chat-icon';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.append(iconSvg(icon, 16));
+  return button;
+}
+
+function chatHeader(back, profile, menu, refresh) {
+  const header = element('header', undefined, 'chat-header');
+  const theme = themeToggleButton();
+  const brand = element('span', '销售工作台', 'brand');
+  header.append(chatIcon('menu', '回客户列表', back), brand, chatIcon('info', '客户信息', profile),
+    theme, chatIcon('refresh', '刷新记录与计划', refresh), chatIcon('more', '工作台菜单', menu));
+  return header;
+}
+
+// 抽屉沿用浏览器焦点管理，切换客户或退出时与所属页面同时关闭。
+function chatSheet(title, signal, wide = false) {
+  const dialog = element('dialog', undefined, wide ? 'chat-sheet chat-side' : 'chat-sheet');
+  dialog.setAttribute('aria-label', title);
+  const head = element('div', undefined, 'chat-sheet-top');
+  const heading = element('h2', title);
+  const body = element('div', undefined, 'chat-sheet-body');
+  function close() { if (dialog.open) dialog.close(); }
+  head.append(heading, chatIcon('x', '关闭' + title, close));
+  dialog.append(head, body);
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) {
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top) close();
+    }
+  });
+  signal.addEventListener('abort', () => { close(); dialog.remove(); }, { once: true });
+  dialog.addEventListener('close', () => { if (!dialog.open) dialog.remove(); });
+  return { dialog, head, heading, body, close, open() {
+    if (signal.aborted || dialog.open) return;
+    document.body.append(dialog);
+    dialog.showModal();
+  } };
+}
+
+function mobileAgenda(request, signal) {
+  const strip = element('div', undefined, 'chat-agenda');
+  strip.hidden = true;
+  const sheet = chatSheet('我的日程', signal);
+  const controls = { update };
+  const summary = element('div', undefined, 'chat-day');
+  const queue = followupQueue({ request, signal, agenda: controls, pulseSlot: {} });
+  sheet.body.append(summary, queue);
+  function open(bucket) {
+    sheet.open();
+    controls.open(bucket);
+  }
+  function update(data) {
+    strip.hidden = !data;
+    if (!data) return;
+    const { counts, today, due } = data;
+    const day = today?.day || shanghaiDay(Date.parse(data.serverNow));
+    sheet.heading.textContent = '我的日程 · ' + Number(day.slice(5, 7)) + ' 月 ' + Number(day.slice(8)) + ' 日';
+    const people = Number.isFinite(today?.donePeople) && Number.isFinite(today.totalPeople);
+    const done = actionButton('', () => open('done'));
+    if (people) {
+      const value = today.totalPeople ? Math.round(100 * today.donePeople / today.totalPeople) : 0;
+      const dial = element('span', value + '%', 'chat-dial');
+      dial.style.setProperty('--share', value + '%');
+      done.append(dial, element('strong', today.donePeople + ' / ' + today.totalPeople + ' 人'));
+      done.setAttribute('aria-label', '今日完成 ' + today.donePeople + ' 人，共 ' + today.totalPeople + ' 人');
+    } else done.append(iconSvg('check', 14), element('strong', '已完成 ' + counts.done + ' 件'));
+    const late = actionButton('', () => open('late'));
+    late.append(iconSvg('clock', 14), element('span', '逾期 ' + counts.late));
+    const todo = actionButton('', () => open('active'));
+    todo.append(iconSvg('calendar', 15), element('span', '待办 ' + counts.active + ' 件'));
+    strip.replaceChildren(done, late, todo);
+    if (due?.count) {
+      todo.classList.add('is-due');
+      todo.title = '到点提醒 ' + due.count + ' 件';
+    }
+    const bar = element('div', undefined, 'chat-day-bar');
+    const legend = element('div', undefined, 'chat-legend');
+    for (const [bucket, label, count, tone] of [
+      ['done', '已完成', counts.done, 'green'], ['late', '逾期', counts.late, 'red'],
+      ['soon', '临近', counts.soon, 'blue'], ['later', '稍后', counts.later, 'purple'], ['free', '未定时', counts.free, 'muted'],
+    ]) {
+      if (count) {
+        const part = element('span');
+        part.style.flex = String(count);
+        part.style.backgroundColor = 'var(--' + tone + ')';
+        bar.append(part);
+      }
+      const item = actionButton(label + ' ' + count, () => controls.open(bucket));
+      item.style.setProperty('--tone', 'var(--' + tone + ')');
+      legend.append(item);
+    }
+    summary.replaceChildren(element('strong', '今日完成 ' + counts.done + ' 件 · 当前待办 ' + counts.active + ' 件'), bar, legend);
+  }
+  return { strip, refresh: () => controls.open('active'), open };
+}
+
+function chatPlanOrder(items) {
+  // 同一日资料未定时、回电有明确时刻时，先提示准备资料，回电提醒仍独立生效。
+  const ordered = items.slice();
+  const call = ordered.findIndex(item => item.kind === 'call' && item.state === 'open' && item.start && item.bucket !== 'late');
+  const paper = ordered.findIndex(item => item.kind === 'paper' && item.state === 'open' && !item.start &&
+    item.day && item.day === ordered[call]?.day);
+  if (call >= 0 && paper > call) ordered.splice(call, 0, ...ordered.splice(paper, 1));
+  return ordered;
+}
+
+function chatPlanSummary(data) {
+  const tasks = chatPlanOrder((data?.items || []).filter(task => ['open', 'review', 'retry'].includes(task.state)));
+  if (!tasks.length) return data?.restriction ? '查看联系限制与计划' :
+    data?.items?.some(item => item.state === 'hold') ? '查看已暂停的计划' : '查看或安排跟进计划';
+  const today = shanghaiDay(Date.parse(data.serverNow));
+  const short = tasks.slice(0, 2).map(task => {
+    const date = task.day && task.day !== today ? task.day.slice(5).replace('-', '/') + ' ' : '';
+    const time = task.start ? task.start + ' ' : '';
+    return date + time + (task.state === 'retry' ? '待重排' : followupKinds[task.kind]);
+  });
+  return short.join(' → ') + (tasks.slice(0, 2).some(task => task.state === 'review') ? ' · 待确认' : '') +
+    (tasks.length > 2 ? ' +' + (tasks.length - 2) : '');
+}
+
+function chatProfileCard(data, customer, inspect) {
+  const fields = [['city', '所在城市'], ['org', '所属机构'], ['need', '主要需求'], ['worry', '当前顾虑'], ['buyer', '决策关系'], ['preference', '联系偏好']];
+  const profile = data.profile || {};
+  const card = element('section', undefined, 'chat-profile');
+  const head = element('div', undefined, 'chat-block-title');
+  const meter = element('span', undefined, 'chat-meter');
+  const grid = element('div', undefined, 'chat-facts');
+  let n = 0;
+  for (const [key, label] of fields) {
+    const value = profile[key] || (key === 'city' ? customer.city : '');
+    if (value) n++;
+    meter.append(element('i', undefined, value ? 'filled' : ''));
+    const source = data.profileSources?.[key];
+    const field = source?.excerpt ? actionButton('', () => inspect(source, label)) : element('div');
+    field.className = 'chat-fact';
+    const keyLabel = element('small', label + (source?.excerpt ? ' ›' : ''));
+    keyLabel.prepend(iconSvg(({ city: 'location', org: 'office', need: 'paper', worry: 'alert', buyer: 'people', preference: 'message' })[key], 12));
+    field.append(keyLabel, element('span', value || '待确认', value ? '' : 'unconfirmed'));
+    grid.append(field);
+  }
+  head.append(element('strong', '客户画像'), meter, element('small', n + '/6'));
+  card.append(head, grid);
+  return card;
+}
+
+function chatInteractionCard(days, inspect) {
+  const card = element('section', undefined, 'chat-profile');
+  card.append(element('strong', '近 7 天互动'));
+  const matrix = element('div', undefined, 'chat-matrix');
+  matrix.append(element('span'));
+  for (const day of days) matrix.append(element('span', String(Number(day.day.slice(-2)))));
+  for (const [key, title] of [['customer', '客户'], ['sales', '我方']]) {
+    matrix.append(element('span', title));
+    for (const day of days) {
+      const entry = day[key];
+      if (!entry) { matrix.append(element('span', '·', 'chat-no-record')); continue; }
+      const name = title + ' · ' + businessTimestamp(entry.at) + ' · ' + ({ call: '通话', message: '文字', paper: '资料' })[entry.type] + ' ' + entry.count + ' 次';
+      const tile = chatIcon(entry.type, name, () => inspect(entry, name));
+      tile.dataset.side = key;
+      matrix.append(tile);
+    }
+  }
+  const legend = element('div', undefined, 'chat-matrix-key');
+  for (const [key, text] of [['message', '文字'], ['call', '通话'], ['paper', '资料']]) legend.append(iconSvg(key, 13), element('span', text));
+  card.append(matrix, legend);
+  return card;
+}
+
+
 const followupActionText = {
   create: '新建计划', accept: '采纳', adjust: '改后采纳', ignore: '忽略', edit: '改期或编辑',
   miss: '未接通', partial: '已接通未谈完', talked: '完成回电', checked: '完成核实', sent: '确认已发',
@@ -2458,7 +2665,7 @@ function followupEditor(task, intent, data, save, back) {
 }
 
 // 复用单个计划节点，画像、截图等局部请求完成时不清空尚未提交的计划。
-function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestriction }) {
+function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestriction, onSnapshot, onChanged, onSource, drawer = false }) {
   const root = element('section', undefined, 'fu-panel');
   root.hidden = true;
   root.setAttribute('aria-label', '跟进计划');
@@ -2489,6 +2696,7 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     if (!result || typeof result.canEdit !== 'boolean') return hide();
     data = forCustomer(result);
     onRestriction?.(result.restriction);
+    onSnapshot?.(data);
     root.hidden = false;
     scheduleRefresh(result);
     status.replaceChildren();
@@ -2548,6 +2756,7 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
         return;
       }
       paint(saved);
+      onChanged?.();
       toast(saved.replayed ? '已读取原操作结果，未重复提交' :
         ['miss', 'partial'].includes(intent) ? '已记录，请重排跟进时间' : '跟进计划已更新');
     } catch (error) {
@@ -2589,11 +2798,22 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     editor.querySelector('input')?.focus();
   }
   function render() {
-    const items = data.items.filter(item => !['cancel', 'done'].includes(item.state) || item.id === lastId);
+    const visible = data.items.filter(item => !['cancel', 'done'].includes(item.state) || item.id === lastId);
+    const items = drawer ? chatPlanOrder(visible) : visible;
     const selected = items.find(item => item.id === lastId);
     if (selected) items.unshift(...items.splice(items.indexOf(selected), 1));
     const head = element('div', undefined, 'fu-head');
     head.append(element('strong', '跟进计划' + (items.length ? ' · ' + items.length : '')));
+    if (drawer) {
+      const actionable = data.items.filter(task => ['done','open','retry'].includes(task.state) &&
+        (!task.day || task.day === shanghaiDay(Date.parse(data.serverNow))));
+      if (actionable.length) {
+        const booked = actionable.filter(task => task.state === 'done').length;
+        const meter = element('span', undefined, 'chat-meter');
+        for (let i = 0; i < Math.min(actionable.length, 6); i++) meter.append(element('i', undefined, i < booked ? 'filled' : ''));
+        head.append(meter, element('small', booked + ' / ' + actionable.length));
+      }
+    }
     if (permitted(null).includes('create')) head.append(actionButton('＋ 新建', () => act(null, 'create')));
     content.replaceChildren(head);
     const flags = [
@@ -2602,13 +2822,26 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     ].filter(Boolean);
     if (flags.length) content.append(element('small', flags.join(' · '), 'fu-note'));
     if (data.restrictionSource?.quote) content.append(element('small', '“' + data.restrictionSource.quote + '”', 'fu-note'));
-    for (const task of expanded ? items : items.slice(0, 1)) {
+    for (const task of expanded || drawer ? items : items.slice(0, 1)) {
       const row = element('article', undefined, 'fu-task');
+      if (drawer) {
+        row.dataset.kind = task.kind;
+        row.append(iconSvg(task.kind, 14));
+      }
       const timing = element('div', undefined, 'fu-time');
       const label = task.bucket === 'done' ? '已完成' : task.bucket === 'cancel' ? '已取消' : followupBuckets[task.bucket] || '';
-      timing.append(element('span', label, task.bucket === 'late' ? 'fu-late' : 'fu-emphasis'),
-        element('span', followupTime(task, data.serverNow)));
-      row.append(timing, element('strong', followupDisplayTitle(task)));
+      if (drawer && ['soon', 'later', 'free'].includes(task.bucket)) timing.append(iconSvg('clock', 12));
+      else timing.append(element('span', label, task.bucket === 'late' ? 'fu-late' : 'fu-emphasis'));
+      timing.append(element('span', followupTime(task, data.serverNow)));
+      const name = element('strong', drawer ? task.title || followupKinds[task.kind] : followupDisplayTitle(task));
+      if (drawer && onSource && (task.sourceId || task.quote)) {
+        const source = actionButton('原话', () => onSource(task));
+        source.classList.add('chat-source');
+        source.prepend(iconSvg('quote', 13));
+        row.append(source);
+      }
+      if (drawer) row.append(name, timing);
+      else row.append(timing, name);
       if (task.originalSchedule?.day && (task.originalSchedule.day !== task.day ||
           task.originalSchedule.start !== task.start || task.originalSchedule.end !== task.end)) {
         row.append(element('small', '原约定 · ' + followupTime(task.originalSchedule, data.serverNow), 'fu-note'));
@@ -2623,7 +2856,8 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
       if (reason && !['客户原话，待确认', '我方安排，待确认'].includes(reason)) row.append(element('small', reason, 'fu-note'));
       if (!readOnly && data.canEdit && task.state === 'open' && task.bucket !== 'late' && task.remindAt && !task.holdCode) {
         const reached = Date.parse(task.remindAt) <= Date.parse(data.serverNow);
-        row.append(element('small', (reached ? '已到提醒时间 · ' : '站内提醒 · ') + businessTimestamp(task.remindAt),
+        if (drawer) timing.append(element('span', reached ? '到点提醒' : task.leadMinutes ? '提前 ' + task.leadMinutes + ' 分钟' : '到点提醒', reached ? 'fu-late' : ''));
+        else row.append(element('small', (reached ? '已到提醒时间 · ' : '站内提醒 · ') + businessTimestamp(task.remindAt),
           reached ? 'fu-late' : 'fu-note'));
       }
       if (task.quote || task.sourceAt || ['rule', 'evidence'].includes(task.origin)) {
@@ -2638,21 +2872,33 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
       const actions = element('div', undefined, 'fu-actions');
       const menu = element('details', undefined, 'fu-extra');
       menu.append(element('summary', '更多'));
+      const callResults = drawer && task.kind === 'call' && permitted(task).includes('miss') ? element('div', undefined, 'fu-actions') : null;
+      if (callResults) {
+        callResults.hidden = true;
+        const toggle = actionButton('记录结果', () => {
+          callResults.hidden = !callResults.hidden;
+          toggle.setAttribute('aria-expanded', String(!callResults.hidden));
+        });
+        actions.append(toggle);
+      }
       for (const intent of permitted(task)) {
         if (intent === 'accept' && task.day && task.day < shanghaiDay(Date.parse(data.serverNow))) continue;
         const label = intent === 'sent' && task.kind === 'message' ? '已发消息' :
+          drawer && intent === 'edit' ? '改期' :
           intent === 'resume' && ['change', 'source'].includes(task.holdCode) ? '核对并恢复' :
           intent === 'accept' && task.change === 'cancel' ? '已核对取消请求' : followupActionText[intent];
         const btn = actionButton(label, () => act(task, intent));
         if (['accept', 'retry', 'talked', 'sent', 'checked'].includes(intent)) btn.classList.add('primary');
-        if (['cancel', 'pause'].includes(intent)) menu.append(btn);
+        if (callResults && ['miss', 'partial', 'talked'].includes(intent)) callResults.append(btn);
+        else if (['cancel', 'pause'].includes(intent)) menu.append(btn);
         else actions.append(btn);
       }
       if (menu.childElementCount > 1) actions.append(menu);
       if (actions.childElementCount) row.append(actions);
+      if (callResults) row.append(callResults);
       content.append(row);
     }
-    if (items.length > 1) content.append(actionButton(expanded ? '收起' : '另有 ' + (items.length - 1) + ' 项', () => {
+    if (!drawer && items.length > 1) content.append(actionButton(expanded ? '收起' : '另有 ' + (items.length - 1) + ' 项', () => {
       expanded = !expanded;
       render();
     }));
@@ -2676,7 +2922,15 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     }
     return root;
   }
-  return { mount, refresh };
+  function perform(task, intent) {
+    if (signal.aborted || !data || unavailable) return;
+    if (editing || stale) return toast('请先在画像与计划中处理未保存的安排');
+    if (writing) return toast('正在保存，请稍候');
+    const latest = task && data.items.find(item => item.id === task.id && item.version === task.version);
+    if (task && !latest || !permitted(latest).includes(intent)) return toast('计划已变化，请重新核对');
+    act(latest, intent);
+  }
+  return { mount, refresh, perform };
 }
 
 const mobileAudioTypes = ['m4a', 'mp3', 'wav', 'aac', 'amr', 'ogg'];
@@ -2915,7 +3169,7 @@ function savedText(result) {
 
 
 // 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
-function screenshotImport({ request, customerId, customerName, signal, onSaved }) {
+function screenshotImport({ request, customerId, customerName, signal, onSaved, controls }) {
   const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
   const box = element('div', undefined, 'shot-import glass-card');
   const input = element('input');
@@ -2936,12 +3190,18 @@ function screenshotImport({ request, customerId, customerName, signal, onSaved }
     void upload(files);
   });
 
+  if (controls) {
+    controls.pick = () => pick.click();
+    controls.upload = upload;
+  }
   async function upload(files) {
+    if (pick.disabled || signal.aborted) return;
     const problem = screenshotSelectionError(files);
     if (problem) return toast(problem);
     const body = new FormData();
     for (const file of files) body.append('images', file, file.name || 'screenshot');
     pick.disabled = true;
+    controls?.busy?.(true);
     setPickState(true);
     try {
       const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
@@ -2950,6 +3210,7 @@ function screenshotImport({ request, customerId, customerName, signal, onSaved }
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {
       pick.disabled = false;
+      controls?.busy?.(false);
       setPickState(false);
     }
   }
@@ -3135,6 +3396,287 @@ function screenshotImport({ request, customerId, customerName, signal, onSaved }
 }
 
 
+function taskButtons(data, readOnly = false) {
+  const open = data?.items?.filter(task => task.state === 'open' && followupActions(task, data, readOnly)
+    .some(action => action === 'miss' || action === 'sent')) || [];
+  const only = kind => {
+    const matches = open.filter(task => task.kind === kind);
+    return matches.length === 1 ? matches[0] : null;
+  };
+  return { call: only('call'), paper: only('paper'), ambiguous: open.some(task => ['call','paper'].includes(task.kind) && !only(task.kind)) };
+}
+
+function reminderAction(data) {
+  const editable = data?.items?.filter(item => followupActions(item, data).includes('edit')) || [];
+  if (!editable.length) return { label: '设提醒', task: null, intent: 'create' };
+  if (editable.length === 1) return { label: '改提醒', task: editable[0], intent: 'edit' };
+  return { label: '改提醒', task: null, intent: 'select' };
+}
+
+function chatComposer({ id, customerName, signal, request, wecom, saveNote, afterMedia, menu, plan, noteOptions }) {
+  const root = element('div', undefined, 'chat-composer');
+  const tasks = element('div', undefined, 'chat-quick');
+  const form = element('form');
+  const notes = element('textarea');
+  notes.rows = 2;
+  notes.maxLength = 2000;
+  notes.placeholder = '记录跟进，添加截图或录音…';
+  notes.setAttribute('aria-label', '记录内部跟进');
+  const bar = element('div', undefined, 'chat-bar');
+  const save = element('button', '记录跟进', 'action primary');
+  save.type = 'submit';
+  const status = element('span', undefined, 'chat-private');
+  status.setAttribute('role', 'status');
+  const audioInput = element('input');
+  Object.assign(audioInput, { type: 'file', accept: mobileAudioAccept, hidden: true });
+  let busy = false;
+  const upload = { busy: value => sync(value ? '识别中…' : '') };
+  const extras = chatIcon('plus', '速记标签与客户操作', menu);
+  const mic = chatIcon('mic', '上传通话录音（≤50 MB）', () => audioInput.click());
+  const photo = chatIcon('picture', '上传聊天截图', () => upload.pick?.());
+  const sheet = wecom ? screenshotImport({ request, customerId: id, customerName, signal, controls: upload, onSaved: afterMedia }) : null;
+  if (sheet) {
+    sheet.hidden = true;
+    root.append(sheet);
+  }
+  function updateSave() { save.disabled = busy || !notes.value.trim(); }
+  function sync(progress) {
+    busy = Boolean(progress);
+    photo.disabled = mic.disabled = extras.disabled = busy;
+    status.replaceChildren(iconSvg('lock', 12), element('span', progress || '仅存内部'));
+    updateSave();
+  }
+  notes.addEventListener('input', updateSave);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (busy || !notes.value.trim()) return;
+    const original = notes.value;
+    sync('保存中…');
+    try {
+      await saveNote(original.trim());
+      if (notes.value === original) notes.value = '';
+    } catch (error) {
+      if (!signal.aborted) toast(error.message || '保存失败，内容已保留');
+    } finally { sync(''); }
+  });
+  const tag = actionButton('速记', noteOptions);
+  tag.classList.add('chat-note');
+  bar.append(extras);
+  if (sheet) bar.append(photo);
+  bar.append(mic, status, save);
+  form.append(notes, bar, audioInput);
+  root.append(tasks, form);
+  sync('');
+
+  async function sendAudio(file) {
+    if (!file || busy || signal.aborted) return;
+    let extension;
+    try { extension = mobileAudioExtension(file); } catch (error) { return toast(error.message); }
+    sync('上传中…');
+    try {
+      const query = new URLSearchParams({ extension });
+      const uploaded = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
+        method: 'POST', body: file, signal, timeoutMs: 120000,
+      });
+      if (signal.aborted) return;
+      toast('录音已上传，可在附件查看');
+      afterMedia(uploaded);
+    } catch (error) {
+      if (!signal.aborted) toast(error.message || '录音上传失败');
+    } finally { sync(''); }
+  }
+  audioInput.addEventListener('change', () => {
+    const file = audioInput.files?.[0];
+    audioInput.value = '';
+    void sendAudio(file);
+  });
+  function drop(files) {
+    if (busy) return toast('请等待上一批材料处理完成');
+    if (!files.length) return;
+    const images = files.filter(file => /^image\//i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name));
+    if (images.length === files.length) return wecom ? upload.upload(images) : toast('仅企微客户支持上传聊天截图');
+    if (files.length > 1) return toast('可一次上传多张截图或一段录音，请分开上传');
+    void sendAudio(files[0]);
+  }
+  root.addEventListener('dragover', event => { event.preventDefault(); root.classList.add('dragging'); });
+  root.addEventListener('dragleave', () => root.classList.remove('dragging'));
+  root.addEventListener('drop', event => {
+    event.preventDefault();
+    root.classList.remove('dragging');
+    drop(Array.from(event.dataTransfer?.files || []));
+  });
+  window.addEventListener('paste', event => {
+    if (!root.isConnected || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+    const files = Array.from(event.clipboardData?.files || []);
+    if (files.length) { event.preventDefault(); drop(files); }
+  }, { signal });
+  function render(data) {
+    tasks.replaceChildren();
+    const { call, paper, ambiguous } = taskButtons(data);
+    function add(label, task, intent) {
+      const button = actionButton(label, () => plan(task, intent));
+      if (task) button.title = task.title;
+      tasks.append(button);
+    }
+    if (call) add('未接通', call, 'miss');
+    if (paper) add('已发资料', paper, 'sent');
+    if (call) add('已接通', call, 'talked');
+    if (ambiguous) add('选任务', null, 'select');
+    if (!tasks.childElementCount) tasks.append(tag);
+    if (data?.canEdit && (!data.restriction || data.restriction === 'text')) {
+      const reminder = reminderAction(data);
+      const next = actionButton(reminder.label, () => plan(reminder.task, reminder.intent));
+      next.prepend(iconSvg('calendarClock', 15));
+      next.classList.add('chat-next');
+      tasks.append(next);
+    }
+  }
+  render(null);
+  return { root, render, drop, notes };
+}
+
+
+function chatFiles({ recordings = [], messages = [] }) {
+  const images = new Map();
+  for (const msg of messages) {
+    if (msg.imageUrl) images.set(msg.imageUrl, msg);
+  }
+  return [...recordings.map(recording => ({ recording, occurredAt: recording.occurredAt })), ...images.values()];
+}
+
+function chatRows({ recordings = [], messages = [] }) {
+  const audio = new Map(recordings.map(recording => [recording.recordingId, { recording, occurredAt: recording.occurredAt, lines: [] }]));
+  const rows = [];
+  for (const msg of messages) {
+    const recordingId = msg.recordingId || (msg.source === 'phone_asr' && /^recording:([^:]+):/.exec(msg.nativeId)?.[1]);
+    const rec = recordingId && audio.get(recordingId);
+    if (rec) rec.lines.push(msg);
+    else rows.push(msg);
+  }
+  return rows.concat([...audio.values()]).sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+}
+
+function callEntry(row, options) {
+  const rec = row.recording || row;
+  const card = element('li', undefined, 'chat-call');
+  const title = element('div', undefined, 'chat-call-heading');
+  const url = rec.mediaUrl || rec.audioUrl || rec.signedAudioUrl;
+  const timeline = element('span', undefined, 'chat-audio-rule');
+  timeline.setAttribute('aria-hidden', 'true');
+  const play = actionButton('', async () => {
+    if (!options.request.fetchBlob) return toast('当前环境不支持播放加密录音');
+    play.disabled = true;
+    try {
+      const blob = await options.request.fetchBlob(url, { signal: options.signal });
+      if (options.signal.aborted || !card.isConnected) return;
+      const audio = element('audio');
+      const local = URL.createObjectURL(blob);
+      options.urls.add(local);
+      audio.controls = true;
+      audio.addEventListener('timeupdate', () => {
+        if (audio.duration) timeline.style.setProperty('--played', Math.round(100 * audio.currentTime / audio.duration) + '%');
+      });
+      audio.src = local;
+      card.append(audio);
+      play.disabled = false;
+      play.replaceWith(element('span', '通话录音'));
+      void audio.play().catch(() => {});
+    } catch (error) {
+      play.disabled = false;
+      if (!options.signal.aborted) toast(error.code === 'MEDIA_LINK_INVALID' ? '录音链接已过期，请刷新后重试' : error.message);
+    }
+  });
+  const stamp = businessTimestamp(row.occurredAt);
+  play.setAttribute('aria-label', '加载播放录音 ' + stamp);
+  play.append(iconSvg('call', 15), element('strong', '通话录音'), element('span', stamp.slice(11)));
+  play.disabled = !url;
+  const length = Math.round(rec.duration);
+  const clock = Number.isFinite(length) ? String(Math.floor(length / 60)).padStart(2, '0') + ':' + String(length % 60).padStart(2, '0') : '';
+  const transcript = row.lines?.map(line => evidenceText(line)).join('\n') || rec.transcript || (!row.recording && evidenceText(rec));
+  const notes = element('div', transcript || '未读取到转写，请稍后在录音中查看。', 'chat-transcript');
+  notes.hidden = true;
+  const details = actionButton('转写摘录', () => {
+    notes.hidden = !notes.hidden;
+    details.setAttribute('aria-expanded', String(!notes.hidden));
+  });
+  details.append(iconSvg('chev', 14));
+  details.setAttribute('aria-expanded', 'false');
+  title.append(play, timeline, element('small', clock), details);
+  card.append(title, notes);
+  return card;
+}
+
+function chatEntry(row, options) {
+  const side = evidenceSide(row.direction);
+  const sender = side === 'customer' ? options.customer.name || '客户' : side === 'sales' ? '我' : '待核对';
+  const item = element('li', undefined, 'chat-entry ' + side);
+  const group = element('div', undefined, 'chat-copy');
+  const info = element('div', undefined, 'chat-sender');
+  const time = businessTimestamp(row.occurredAt);
+  const stamp = element('time', time.slice(11) || time);
+  stamp.title = time;
+  stamp.setAttribute('aria-label', time);
+  info.append(element('span', sender.split(' · ')[0]), stamp);
+  const label = evidenceSourceLabels[row.source] || '其他来源';
+  if (row.imageUrl) {
+    const link = actionButton(label, () => options.image(row.imageUrl));
+    link.className = 'chat-image';
+    link.prepend(iconSvg('picture', 15));
+    link.title = '查看原图';
+    info.append(link);
+  } else {
+    const source = element('small', label);
+    if (row.source === 'screenshot_vlm') source.prepend(iconSvg('picture', 15));
+    info.append(source);
+  }
+  const text = evidenceText(row);
+  const message = element('p', undefined, 'chat-bubble');
+  if (side !== 'customer') message.textContent = text;
+  else {
+    // 仅突出客户的原文片段，不据此推断预约时间或自动落任务。
+    const highlights = /(?:(?:上午|下午|中午|晚上|早上)?(?:[零一二三四五六七八九十两\d]{1,3}点(?:半|[零一二三四五六七八九十\d]{1,3}分)?|\d{1,2}[:：]\d{2})|(?:[零一二三四五六七八九十两\d]+个?(?:校区|班级|班)的)?(?:排期表|排课表|课程表|报价单|报价表|师资介绍|招生简章|课程资料))/gu;
+    let from = 0;
+    for (const match of text.matchAll(highlights)) {
+      message.append(text.slice(from, match.index), element('mark', match[0]));
+      from = match.index + match[0].length;
+    }
+    message.append(text.slice(from));
+  }
+  group.append(info, message);
+  item.append(element('span', Array.from(sender)[0], 'chat-avatar'), group);
+  return item;
+}
+
+function renderChatTimeline(state, options) {
+  const rows = options.files ? chatFiles(state) : chatRows(state);
+  const list = element('ol', undefined, 'chat-list');
+  const today = shanghaiDay(options.serverNow ? Date.parse(options.serverNow) : Date.now());
+  const onlyToday = rows.every(row => businessTimestamp(row.occurredAt).slice(0,10) === today);
+  let lastDay;
+  for (const row of rows) {
+    const day = businessTimestamp(row.occurredAt).slice(0, 10);
+    if (!onlyToday && day !== lastDay) {
+      list.append(element('li', /^\d{4}-/.test(day) ? Number(day.slice(5,7)) + ' 月 ' + Number(day.slice(8)) + ' 日' : '时间待核对', 'chat-day-mark'));
+      lastDay = day;
+    }
+    let item;
+    if (row.recording || row.source === 'phone_asr' || row.audioUrl || row.signedAudioUrl) {
+      item = callEntry(row, options);
+    } else if (options.files) {
+      item = element('li');
+      const button = actionButton('聊天截图 · ' + businessTimestamp(row.occurredAt), () => options.image(row.imageUrl));
+      button.prepend(iconSvg('picture', 14));
+      item.append(button);
+    } else item = chatEntry(row, options);
+    item.dataset.evidenceId = String(row.id ?? row.recording?.recordingId ?? '');
+    list.append(item);
+  }
+  if (!rows.length && !options.error) list.append(element('li', state.loaded ?
+    (options.files ? '已加载的记录中暂无附件' : '暂时没有可查看的聊天或录音') : '正在读取记录…', 'list-state'));
+  return list;
+}
+
+
 const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'grade-confirmed': '确认等级不变', 'grade-downgrade': '评级自动降级', 'queue-status': '跟进状态变更',
   handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
   'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
@@ -3170,7 +3712,7 @@ function customerTimeline(events) {
   return section;
 }
 
-function customerPage({ id, request, signal: pageSignal, show, back, person, bossViewer = false }) {
+function customerPage({ id, request, signal: pageSignal, show, back, person, bossViewer = false, coachDrawer, inWecom = false }) {
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
@@ -3183,9 +3725,21 @@ function customerPage({ id, request, signal: pageSignal, show, back, person, bos
     history.replaceState(Object.keys(rest).length ? rest : null, '');
   }
   const evidence = createEvidenceList(request, id, signal);
-  let activeTab = restoreTab || 'overview';
-  let evidenceBody = null;
-  let recordingBody = null;
+  let activeTab = ['evidence', 'recordings', 'activity'].includes(restoreTab) ? restoreTab : 'evidence';
+  const channel = element('div', undefined, 'chat-feed');
+  const attachmentsTab = actionButton('附件', () => displayTab('recordings'));
+  const chain = actionButton('查看跟进计划', () => openView('profile'));
+  chain.className = 'chat-chain';
+  const rail = chatSheet('画像与计划', signal, true);
+  if (bossViewer) rail.dialog.classList.add('chat-boss-rail');
+  const profile = element('div', undefined, 'chat-profile-stack');
+  const work = element('div', undefined, 'chat-business');
+  const notes = element('div', undefined, 'chat-work-tools');
+  const agenda = bossViewer ? null : mobileAgenda(request, signal);
+  let composer, planData, coaching, profilePlan, tabBar, metaLine;
+  let focusId = new URLSearchParams(location.search).get('plan');
+  let selectedEvidence, pendingSuggestion, submitScreenshot;
+  let autoSuggest = true;
   let tagSuggestions = null;
   let tagSuggestionsLoaded = false;
   let portraitData = null;
@@ -3281,24 +3835,20 @@ function customerPage({ id, request, signal: pageSignal, show, back, person, bos
   }
 
   async function loadEvidence() {
-    const first = !evidence.state.loaded;
-    const list = evidenceBody?.querySelector('.evidence-list');
-    const before = list ? list.scrollHeight : 0;
+    const older = evidence.state.loaded;
+    const height = channel.scrollHeight, y = channel.scrollTop;
     const pending = evidence.load();
-    renderEvidencePane();
-    renderRecordingPane();
+    if (!older) renderEvidencePane();
     try {
       await pending;
       if (signal.aborted) return;
       renderEvidencePane();
-      renderRecordingPane();
-      const now = evidenceBody?.querySelector('.evidence-list');
-      if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
+      if (older) channel.scrollTop = y + channel.scrollHeight - height;
+      else if (!selectedEvidence) channel.scrollTop = channel.scrollHeight;
     } catch (error) {
       if (signal.aborted || error.code === 'PAGE_LEFT') return;
       if (customerErrorAction(error) === 'missing') return failure(error);
       renderEvidencePane(error);
-      renderRecordingPane(error);
     }
   }
 
@@ -3361,139 +3911,54 @@ function customerPage({ id, request, signal: pageSignal, show, back, person, bos
     }
   }
 
-  function renderEvidencePane(error) {
-    if (!evidenceBody) return;
-    const { messages, nextCursor, coverage, loaded, loading: fetching } = evidence.state;
-    const parts = [];
-    if (coverage) parts.push(element('p', evidenceCoverageText[coverage] || '', 'coverage' + (coverage === 'partial' ? ' warn' : '')));
-    if (loaded && nextCursor) {
-      const more = actionButton(fetching ? '正在加载…' : '更早的记录', () => loadEvidence());
-      more.disabled = fetching;
-      more.classList.add('evidence-more');
-      parts.push(more);
-    }
-    if (messages.length) {
-      const list = element('ol', undefined, 'evidence-list');
-      for (const message of messages) {
-        const item = element('li', undefined, 'evidence-item ' + evidenceSide(message.direction));
-        item.append(element('p', evidenceText(message), 'evidence-bubble pre-line'));
-        const metaRow = element('div', undefined, 'evidence-meta-row');
-        metaRow.append(element('small', businessTimestamp(message.occurredAt) + ' · ' + (evidenceSourceLabels[message.source] || '其他来源')));
-        if (message.imageUrl) {
-          const viewImg = actionButton('查看原图', () => void openImageLightbox(message.imageUrl));
-          viewImg.classList.add('quiet', 'inline-mini-btn');
-          metaRow.append(viewImg);
-        }
-        item.append(metaRow);
-        list.append(item);
-      }
-      parts.push(list);
-    } else if (!loaded && !error) {
-      parts.push(element('p', '正在读取聊天记录…', 'list-state'));
-    } else if (!error) {
-      parts.push(element('p', '暂无聊天记录，可在上方上传企微聊天截图。', 'list-state'));
-    }
-    if (error) {
-      const retry = actionButton('重试', () => loadEvidence());
-      const box = element('div', undefined, 'coverage danger');
-      box.append(element('p', error.message), retry);
-      parts.push(box);
-    }
-    evidenceBody.replaceChildren(...parts);
+  function displayTab(key) {
+    if (key === activeTab) return;
+    activeTab = key;
+    ensureChatLoaded();
+    for (const button of tabBar.querySelectorAll('[data-tab]')) button.setAttribute('aria-selected', String(button.dataset.tab === key));
+    renderEvidencePane();
+    channel.scrollTop = key === 'evidence' ? channel.scrollHeight : 0;
   }
 
-  function renderRecordingPane(error) {
-    if (!recordingBody) return;
-    const { messages, recordings: signedRecordings = [], loaded, loading: fetching, nextCursor } = evidence.state;
-    const byId = new Map();
-    for (const rec of signedRecordings) {
-      if (rec?.recordingId) byId.set(rec.recordingId, rec);
+  function ensureChatLoaded() {
+    if (activeTab !== 'activity' && !evidence.state.loaded && !evidence.state.loading) void loadEvidence();
+  }
+
+  function renderEvidencePane(error) {
+    if (!model.detail || signal.aborted) return;
+    for (const node of channel.querySelectorAll('audio')) {
+      node.pause();
+      URL.revokeObjectURL(node.src);
+      activeBlobUrls.delete(node.src);
     }
-    const asrMsgs = messages.filter(m =>
-      ['recording', 'call', 'phone', 'audio', 'phone_asr'].includes(m.source) || m.type === 'recording' || m.audioUrl || m.signedAudioUrl
-    );
-    const items = [];
-    for (const rec of signedRecordings) {
-      const dur = Number.isFinite(rec.duration) ? Math.round(rec.duration) + ' 秒' : '';
-      items.push({
-        title: '通话录音' + (dur ? ' · ' + dur : ''),
-        occurredAt: rec.occurredAt,
-        mediaUrl: rec.mediaUrl,
-        transcript: rec.transcript || '',
-      });
-    }
-    for (const m of asrMsgs) {
-      if (m.recordingId && byId.has(m.recordingId)) continue;
-      items.push({
-        title: evidenceSourceLabels[m.source] || '电话转写',
-        occurredAt: m.occurredAt,
-        mediaUrl: m.mediaUrl || m.signedAudioUrl || m.audioUrl || '',
-        transcript: evidenceText(m),
-      });
+    const state = evidence.state;
+    const count = chatFiles(state).length;
+    attachmentsTab.textContent = '附件' + (count ? ' ' + count : '');
+    if (activeTab === 'activity') {
+      channel.replaceChildren(customerTimeline(model.detail.customer.events || []));
+      return;
     }
     const parts = [];
-    if (items.length) {
-      for (const rec of items) {
-        const card = element('div', undefined, 'glass-card recording-card');
-        const head = element('div', undefined, 'recording-head');
-        head.append(
-          element('strong', rec.title),
-          element('small', businessTimestamp(rec.occurredAt))
-        );
-        card.append(head);
-        if (rec.mediaUrl) {
-          const playerSlot = element('div', undefined, 'recording-player-slot');
-          const playBtn = actionButton('加载播放录音', async () => {
-            if (!request.fetchBlob) return toast('当前环境不支持播放加密录音');
-            playBtn.disabled = true;
-            playBtn.textContent = '加载音频中…';
-            try {
-              const blob = await request.fetchBlob(rec.mediaUrl, { signal });
-              if (signal.aborted) return;
-              const objUrl = URL.createObjectURL(blob);
-              activeBlobUrls.add(objUrl);
-              const audio = element('audio', undefined, 'audio-player');
-              audio.controls = true;
-              audio.autoplay = true;
-              audio.src = objUrl;
-              playerSlot.replaceChildren(audio);
-            } catch (err) {
-              if (signal.aborted) return;
-              playBtn.disabled = false;
-              playBtn.textContent = '重试播放';
-              toast(err?.code === 'MEDIA_LINK_INVALID' ? '录音链接已过期，请刷新后重试' : err?.message || '录音加载失败');
-            }
-          });
-          playBtn.classList.add('quiet');
-          playerSlot.append(playBtn);
-          card.append(playerSlot);
-        }
-        if (rec.transcript) card.append(element('p', rec.transcript, 'glass-well pre-line'));
-        parts.push(card);
-      }
-    } else if (!loaded && !error) {
-      parts.push(element('p', '正在读取通话录音与转写…', 'list-state'));
-    } else if (!error) {
-      parts.push(element('p', '暂无通话录音记录。', 'list-state'));
-    }
-    if (loaded && nextCursor) {
-      const more = actionButton(fetching ? '正在加载…' : '加载更早记录中的录音', () => loadEvidence());
-      more.disabled = fetching;
-      more.classList.add('evidence-more');
-      parts.push(more);
-    }
-    if (error) {
-      const retry = actionButton('重试', () => loadEvidence());
-      const box = element('div', undefined, 'coverage danger');
-      box.append(element('p', error.message), retry);
-      parts.push(box);
-    }
-    recordingBody.replaceChildren(...parts);
+    if (state.nextCursor && !error) parts.push(actionButton('更早的记录', () => loadEvidence()));
+    const list = renderChatTimeline(state, {
+      files: activeTab === 'recordings', request, signal, image: openImageLightbox, urls: activeBlobUrls,
+      serverNow: planData?.serverNow,
+      customer: model.detail.customer, error,
+    });
+    parts.push(list);
+    if (error) parts.push(element('p', error.message, 'coverage danger'), actionButton('重试', () => loadEvidence()));
+    channel.replaceChildren(...parts);
   }
 
   const model = createCustomerDetail(request, id, signal);
   const plans = customerFollowups({
-    request, id, signal, focusId: new URLSearchParams(location.search).get('plan'),
+    request, id, signal, focusId, drawer: true, onSource: locateSource,
+    onSnapshot(data) {
+      planData = data;
+      renderPlan();
+      if (focusId) { focusId = null; openView('profile'); }
+    },
+    onChanged() { agenda?.refresh(); },
     onAccessLost() {
       if (signal.aborted) return;
       scope.abort();
@@ -3501,7 +3966,6 @@ function customerPage({ id, request, signal: pageSignal, show, back, person, bos
     },
   });
   let busy = false;
-  let uploadingAudio = false;
   let registered;
   const listButton = () => pageBack('回客户列表', back);
 
@@ -3687,55 +4151,6 @@ function customerPage({ id, request, signal: pageSignal, show, back, person, bos
     textarea.focus();
   }
 
-  function createRecordingUploader(isReadOnly) {
-    const box = element('div', undefined, 'recording-uploader glass-card');
-    if (isReadOnly) return null;
-    const input = element('input');
-    input.type = 'file';
-    input.accept = mobileAudioAccept;
-    input.hidden = true;
-    const pick = actionButton('', () => input.click());
-    pick.classList.add('primary');
-    pick.disabled = uploadingAudio || busy;
-    const syncPickLabel = busyState => {
-      pick.replaceChildren(iconSvg('mic', 14), element('span', busyState ? '正在上传录音…' : '上传通话录音（≤50 MB）'));
-    };
-    syncPickLabel(uploadingAudio);
-    box.append(input, pick, element('small', '支持 M4A、MP3、WAV、AAC、AMR、OGG。'));
-    input.addEventListener('change', async () => {
-      const file = input.files?.[0];
-      input.value = '';
-      if (!file) return;
-      let extension;
-      try { extension = mobileAudioExtension(file); } catch (error) { return toast(error.message); }
-      uploadingAudio = true;
-      pick.disabled = true;
-      syncPickLabel(true);
-      try {
-        const uploaded = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + new URLSearchParams({ extension }), {
-          method: 'POST', body: file, signal, timeoutMs: 120000,
-        });
-        if (signal.aborted) return;
-        model.syncVersion?.(uploaded?.version);
-        toast('录音已上传，可在录音列表查看处理状态');
-        void plans.refresh();
-        evidence.reset();
-        void loadEvidence();
-        await model.load().catch(() => undefined);
-        if (!signal.aborted) draw();
-      } catch (error) {
-        if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message || '录音上传失败');
-      } finally {
-        uploadingAudio = false;
-        if (!signal.aborted) {
-          pick.disabled = busy;
-          syncPickLabel(false);
-        }
-      }
-    });
-    return box;
-  }
-
   function suggestionCard(suggestion, isReadOnly) {
     const box = element('section', undefined, 'detail-card suggestion-card');
     const title = element('h2', undefined, 'card-heading');
@@ -3854,171 +4269,262 @@ function customerPage({ id, request, signal: pageSignal, show, back, person, bos
     return wrap;
   }
 
+  function canWriteCustomer() {
+    const detail = model.detail, customer = detail?.customer;
+    return !!customer && !bossViewer && !detail.readOnly && detail.canEdit !== false &&
+      !customer.readOnly && customer.canEdit !== false;
+  }
+
+  function inspect(entry, name) {
+    const sheet = chatSheet(name || '客户原话', signal);
+    sheet.body.append(element('p', entry.excerpt || entry.quote || '暂无可查看的原文', 'pre-line'));
+    const at = entry.at || entry.sourceAt;
+    if (at) sheet.body.append(element('small', businessTimestamp(at)));
+    sheet.open();
+  }
+
+  function locateSource(task) {
+    const match = evidence.state.messages.find(msg => String(msg.id) === String(task.sourceId)) ||
+      evidence.state.messages.find(msg => task.quote && msg.content?.includes(task.quote));
+    if (!match) return inspect(task, '核对原话');
+    selectedEvidence = match.id;
+    displayTab('evidence');
+    const node = [...channel.querySelectorAll('[data-evidence-id]')].find(row => row.dataset.evidenceId === String(match.id));
+    if (!node) return inspect(task, '核对原话');
+    rail.close();
+    node.scrollIntoView({ block: 'center' });
+    node.classList.add('spotlight');
+    setTimeout(() => node.classList.remove('spotlight'), 2200);
+  }
+
+  function renderPlan() {
+    if (!model.detail || signal.aborted) return;
+    const customer = model.detail.customer;
+    const data = planData;
+    const owner = !canWriteCustomer() ? (customer.ownerName || '') + ' · 只读' :
+      customer.ownerId === person?.id || !customer.ownerName ? '我负责' : customer.ownerName + '负责';
+    if (metaLine) metaLine.textContent = [customer.wecomAccountName || data?.wecomAccountName, owner,
+      data?.profile?.city || portraitData?.fields?.city?.value, portraitData?.fields?.scale?.value].filter(Boolean).join(' · ');
+    const ordered = chatPlanOrder(data?.items || []).filter(item => ['open','review','retry'].includes(item.state));
+    const copy = data ? chatPlanSummary(data) : customer.nextStep || '查看画像与计划';
+    const steps = element('span', undefined, 'chat-steps');
+    const labels = ordered.length > 1 ? copy.split(' → ') : [copy];
+    labels.forEach((label, index) => {
+      if (index) steps.append(iconSvg('arrowRight', 14));
+      const point = element('span');
+      point.append(iconSvg(ordered[index]?.kind || 'calendar', 14), element('span', label));
+      steps.append(point);
+    });
+    chain.replaceChildren(steps, iconSvg('chev', 15));
+    chain.setAttribute('aria-label', '画像与计划 · ' + copy);
+    if (composer) composer.render(canWriteCustomer() ? data : null);
+    const blocks = [];
+    if (data?.profile) blocks.push(chatProfileCard(data, customer, inspect));
+    if (data?.interactionDays?.length) blocks.push(chatInteractionCard(data.interactionDays, inspect));
+    profile.replaceChildren(...blocks);
+  }
+
+  function selectTask(task, intent) {
+    if (!canWriteCustomer()) return;
+    if (intent === 'create' || intent === 'select' || intent === 'edit') {
+      openView('profile');
+      if (intent !== 'select') plans.perform(task, intent);
+      return;
+    }
+    const sheet = chatSheet(task.title, signal);
+    const result = (label, value) => actionButton(label, () => {
+      sheet.close();
+      plans.perform(task, value);
+      if (['miss','partial'].includes(value)) openView('profile');
+    });
+    const actions = element('div', undefined, 'chat-result-actions');
+    if (intent === 'talked') actions.append(result('已接通未谈完', 'partial'), result('完成回电', 'talked'));
+    else if (intent === 'miss') actions.append(result('记录未接通', 'miss'));
+    else actions.append(result('确认已发', 'sent'));
+    sheet.body.append(element('p', (model.detail.customer.name || '客户') + ' · ' + (task.day || '未定日期') +
+      ' ' + (task.start || '') + ' · 仅记录结果'), actions);
+    sheet.open();
+  }
+
+  function openView(key) {
+    if (!model.detail || signal.aborted) return;
+    if (key === 'coach' && !canWriteCustomer()) return;
+    const tabs = element('div', undefined, 'chat-rail-tabs');
+    for (const [name, label] of [['profile','画像与计划'],['coach','AI 军师'],['handoff','交接单']]) {
+      if (name === 'coach' && (!canWriteCustomer() || !coachDrawer) || name === 'handoff' && bossViewer) continue;
+      const tab = actionButton(label, () => openView(name));
+      tab.setAttribute('aria-pressed', String(key === name));
+      if (name === 'coach') tab.prepend(iconSvg('sparkles', 14));
+      tabs.append(tab);
+    }
+    rail.heading.replaceChildren(tabs);
+    if (key === 'profile') rail.body.replaceChildren(profilePlan, profile, work);
+    if (key === 'tools') {
+      rail.heading.textContent = '客户操作';
+      rail.body.replaceChildren(notes);
+    }
+    if (key === 'handoff') {
+      const ready = model.detail.customer.terminalType === 'won';
+      rail.body.replaceChildren(element('p', ready ? '可查看这位客户的交接记录。' : '当前客户尚未进入成交交接阶段。'));
+      if (ready) rail.body.append(actionLink(canWriteCustomer() ? '成交交接' : '查看成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
+    }
+    if (key === 'coach') {
+      if (!coaching) {
+        coaching = element('div', undefined, 'chat-coach-view');
+        coachDrawer({ signal, customerId: id, insideDrawer: true, refreshPlans: plans.refresh,
+          contactBlocked: () => !canWriteCustomer() || ['stop','closed','wait'].includes(planData?.restriction),
+          ready(send) {
+            submitScreenshot = send;
+            if (pendingSuggestion) {
+              const receipt = pendingSuggestion;
+              pendingSuggestion = null;
+              queueMicrotask(() => send(receipt));
+            }
+          }, show: view => {
+          if (!signal.aborted) coaching.replaceChildren(view);
+        } });
+      }
+      rail.body.replaceChildren(coaching);
+    }
+    rail.open();
+  }
+
+  async function saveInternal(text) {
+    if (!canWriteCustomer() || busy) throw new Error('暂时无法保存，请先核对客户状态');
+    const payload = { version: model.detail.version, text, source: 'note' };
+    let updated;
+    try { updated = await request('/customers/' + encodeURIComponent(id) + '/quick-note', { method: 'POST', json: payload, signal }); }
+    catch (error) {
+      if (error.status === 409) await model.load().catch(() => {});
+      if (error.status === 403 || error.status === 404) failure({ status: 404 });
+      throw error;
+    }
+    if (signal.aborted) return;
+    model.syncVersion(updated.version);
+    toast('已保存至内部跟进记录');
+    void refreshDetail();
+  }
+
+  async function refreshDetail() {
+    try { await model.load(); }
+    catch (error) {
+      if (error.status === 403 || error.status === 404) return failure({ status: 404 });
+      return;
+    }
+    if (signal.aborted) return;
+    draw();
+    if (activeTab === 'activity') renderEvidencePane();
+    void plans.refresh();
+    agenda?.refresh();
+  }
+
+  function afterMedia(result) {
+    if (signal.aborted) return;
+    model.syncVersion(result?.customerVersion || result?.version);
+    evidence.reset();
+    void loadEvidence();
+    void refreshDetail();
+    if (inWecom && autoSuggest && canWriteCustomer() && screenshotCoachEligible(result) &&
+        !model.detail.customer.contactRestricted && !['stop','closed','wait'].includes(planData?.restriction)) {
+      if (!submitScreenshot) pendingSuggestion = result;
+      else submitScreenshot(result);
+      openView('coach');
+    }
+  }
+
   function draw() {
-    const { customer, evidenceCoverage } = model.detail;
-    const isReadOnly = Boolean(bossViewer || model.detail?.readOnly || model.detail?.canEdit === false || customer.readOnly || customer.canEdit === false);
+    if (signal.aborted || !model.detail) return;
+    const customer = model.detail.customer;
+    const isReadOnly = !canWriteCustomer();
     if (!isReadOnly && !tagSuggestionsLoaded) void loadTagSuggestions();
     if (!portraitLoaded) void loadPortrait();
-
+    const previous = channel.scrollTop;
     const state = emptyState(customer.name || '未命名客户');
-    state.className = 'crm-page customer-detail';
-    state.prepend(listButton());
-    if (isReadOnly && bossViewer) {
-      state.prepend(readOnlyBanner({ label: customer.ownerName || customer.wecomAccountName || '', onBack: back }));
-    }
-
-    const headerCard = element('section', undefined, 'detail-card detail-header-card');
-    const title = element('div', undefined, 'card-heading detail-heading');
-    const st = statusBadge(customer.actionBucket.bucket);
-    const statusChip = element('span', undefined, 'row-status-inline ' + st.className.replace('status-badge', '').trim());
-    const sDot = element('i', undefined, 'status-dot');
-    if (customer.actionBucket?.bucket === 'P0_URGENT') sDot.dataset.tone = 'amber';
-    else if (customer.actionBucket?.bucket === 'P1_OVERDUE') sDot.dataset.tone = 'danger';
-    statusChip.append(sDot, element('span', st.textContent));
-
-    title.append(
-      state.querySelector('h1'),
-      gradeBadge(customer.grade.grade),
-      statusChip,
-      ...gradeMarks(customer.grade).map(label => element('span', label, 'meta-flag'))
-    );
-
-    if (isReadOnly && !bossViewer) title.append(element('span', '同事客户 · 只读', 'meta-flag'));
-    const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
-    if (customer.wecomAccountName) meta.push(customer.wecomAccountName);
-    if (customer.ownerName) meta.push('负责人 ' + customer.ownerName);
-    else if (person?.id && customer.ownerId === person.id) meta.push('负责人 ' + (person.name || '我'));
-    const uploadHint = lastUploadHint(customer);
-    if (uploadHint) meta.push(uploadHint.text);
-
-    const { systemTags, productTags, customTags } = extractTagGroups(customer);
-    const tagEditor = tagPillBar({
-      systemTags,
-      productTags,
-      customTags,
-      suggestions: tagSuggestions,
-      readOnly: isReadOnly,
-      onSave: ({ customTags: nextCustom, productTags: nextProducts }) =>
-        submit(() => model.write('crm', { customTags: nextCustom, productTags: nextProducts }), null, '标签已更新'),
+    state.className = 'chat-workspace';
+    state.workbenchHeader = chatHeader(back, () => openView('profile'), () => openView('tools'), () => {
+      evidence.reset();
+      ensureChatLoaded();
+      void refreshDetail();
     });
+    const heading = element('div', undefined, 'chat-customer');
+    const title = element('div', undefined, 'chat-customer-title');
+    title.append(state.querySelector('h1'), gradeBadge(customer.grade?.grade),
+      element('span', stageLabels[customer.stage] || customer.stage || '待确认', 'chat-stage'));
+    title.append(chatIcon('drawer', '画像与计划', () => openView('profile')), chatIcon('more', '客户操作', () => openView('tools')));
+    metaLine = element('p', '', 'chat-meta');
+    heading.append(title, metaLine, chain);
+    if (agenda) state.append(agenda.strip);
+    if (bossViewer) state.append(readOnlyBanner({ label: customer.ownerName, onBack: back }));
+    state.append(heading);
 
-    headerCard.append(title, element('p', meta.join(' · '), 'detail-meta'), tagEditor);
-    state.append(headerCard, plans.mount(bossViewer ? { ...model.detail, readOnly: true } : model.detail));
-
-    if (evidenceCoverage === 'none') {
-      state.append(element('p', '还没有聊天记录，判断仅供参考。沟通多的客户可以在「聊天证据」里上传截图。', 'coverage'));
+    const toolbar = element('div', undefined, 'chat-tabs');
+    tabBar = toolbar;
+    const evidenceTab = actionButton('聊天与录音', () => displayTab('evidence'));
+    const eventTab = actionButton('全部动态', () => displayTab('activity'));
+    for (const [key, button] of [['evidence', evidenceTab], ['activity', eventTab], ['recordings', attachmentsTab]]) {
+      button.dataset.tab = key;
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(activeTab === key));
+      toolbar.append(button);
     }
-    if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion, isReadOnly));
-    if (customer.gradeSuggestion) state.append(suggestionCard(customer.gradeSuggestion, isReadOnly));
-
-    const wecom = hasWeComEvidence(id);
-    const nav = segmentedTabs({
-      ariaLabel: '一客一档分页',
-      activeKey: activeTab,
-      items: [
-        { key: 'overview', label: '概览档案' },
-        { key: 'evidence', label: '聊天证据', count: evidence.state.loaded ? evidence.state.messages.length : '' },
-        { key: 'recordings', label: '录音电话' },
-        { key: 'activity', label: '动态与AI', count: (customer.events || []).length || '' },
-      ],
-      onChange(nextTab) {
-        activeTab = nextTab;
-        draw();
-        if ((nextTab === 'evidence' || nextTab === 'recordings') && !evidence.state.loaded && !evidence.state.loading) {
-          void loadEvidence();
-        }
-      },
-    });
-    state.append(nav);
-
-    const pane = element('div', undefined, 'detail-tab-pane');
-    if (activeTab === 'overview') {
-      pane.append(statusCard(customer, isReadOnly));
-      const pCard = portraitCard(isReadOnly);
-      if (pCard) pane.append(pCard);
-    } else if (activeTab === 'evidence') {
-      evidenceBody = element('div', undefined, 'evidence-body');
-      recordingBody = null;
-      if (wecom && !isReadOnly) {
-        pane.append(screenshotImport({
-          request,
-          customerId: id,
-          customerName: customer.name,
-          signal,
-          onSaved(result) {
-            model.syncVersion?.(result?.customerVersion);
-            void plans.refresh();
-            evidence.reset();
-            void loadEvidence();
-            void model.load().then(() => { if (!signal.aborted) draw(); }).catch(() => undefined);
-          },
-        }));
-      } else if (!wecom) {
-        pane.append(element('p', '非企微客户暂不支持上传截图，可用「30秒速记」或「问 AI 军师」粘贴聊天。', 'coverage'));
-      }
-      pane.append(evidenceBody);
-      if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
-      else renderEvidencePane();
-    } else if (activeTab === 'recordings') {
-      evidenceBody = null;
-      recordingBody = element('div', undefined, 'evidence-body');
-      const uploader = createRecordingUploader(isReadOnly);
-      if (uploader) pane.append(uploader);
-      pane.append(recordingBody);
-      if (!evidence.state.loaded && !evidence.state.loading) void loadEvidence();
-      else renderRecordingPane();
-    } else {
-      evidenceBody = null;
-      recordingBody = null;
-      pane.append(customerTimeline(customer.events || []));
-    }
-
-    state.append(pane);
-
-    const actions = [];
     if (!isReadOnly) {
       const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
-      coach.addEventListener('click', () => history.replaceState({
-        ...history.state,
-        detailScrollY: window.scrollY,
-        detailTab: activeTab,
-        detailEvidencePages: evidence.state.loaded ? 1 : 0,
-      }, ''));
-      actions.push(coach);
-
-      const quickNoteBtn = actionButton('', openQuickNote);
-      quickNoteBtn.append(iconSvg('bolt', 13), element('span', '速记'));
-      actions.push(quickNoteBtn);
-
-      if (customer.terminalType === 'won') {
-        actions.push(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
-      }
-
-      const menu = element('details', undefined, 'customer-actions');
-      menu.append(element('summary', '客户操作', 'action'));
-      const group = element('div', undefined, 'operation-grid');
-      const restriction = planRestriction(customer);
-      for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) {
-        group.append(editButton(type, editorTitles[type], false));
-      }
-      menu.append(group);
-      if (restriction) menu.append(element('p', restriction));
-      actions.push(menu);
-    } else if (!bossViewer && customer.terminalType === 'won') {
-      actions.push(actionLink('查看成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
+      coach.replaceChildren(iconSvg('sparkles', 15), element('span','AI 军师'));
+      coach.setAttribute('aria-label', '问 AI 军师');
+      coach.addEventListener('click', event => {
+        if (coachDrawer) { event.preventDefault(); openView('coach'); }
+        else history.replaceState({ ...history.state, detailScrollY: channel.scrollTop, detailTab: activeTab }, '');
+      });
+      toolbar.append(coach);
     }
-
-    show(state, ...actions);
-
-    if (restoreY !== null) {
-      const y = restoreY;
-      restoreY = null;
-      if ((activeTab === 'evidence' || activeTab === 'recordings') && !evidence.state.loaded) {
-        void loadEvidence().then(() => { if (!signal.aborted) window.scrollTo(0, y); });
-      } else {
-        window.scrollTo(0, y);
+    state.append(toolbar, channel);
+    const { systemTags, productTags, customTags } = extractTagGroups(customer);
+    const tagEditor = tagPillBar({
+      systemTags, productTags, customTags, suggestions: tagSuggestions, readOnly: isReadOnly,
+      onSave: ({ customTags, productTags }) => submit(() => model.write('crm', { customTags, productTags }), null, '标签已更新'),
+    });
+    const details = element('details', undefined, 'chat-details');
+    details.append(element('summary', '客户档案与标签'), statusCard(customer, isReadOnly),
+      element('p', [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt),
+        lastUploadHint(customer)?.text].filter(Boolean).join(' · '), 'detail-meta'), tagEditor);
+    const portrait = portraitCard(isReadOnly);
+    if (portrait) details.append(portrait);
+    work.replaceChildren(details);
+    for (const suggested of [customer.aiPendingSuggestion, customer.gradeSuggestion]) {
+      if (suggested) work.prepend(suggestionCard(suggested, isReadOnly));
+    }
+    notes.replaceChildren(actionButton('画像与计划', () => openView('profile')), actionLink('朋友圈文案', homePath + 'moments'));
+    if (!isReadOnly) {
+      notes.append(actionButton('速记与标签', openQuickNote));
+      for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));
+    }
+    if (customer.terminalType === 'won' && !bossViewer) notes.append(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
+    if (inWecom) {
+      notes.append(actionLink('一客一档', homePath + 'c/' + encodeURIComponent(id)));
+      if (!isReadOnly) {
+        const setting = element('label', '截图后问军师');
+        const toggle = element('input');
+        toggle.type = 'checkbox';
+        toggle.checked = autoSuggest;
+        toggle.addEventListener('change', () => { autoSuggest = toggle.checked; });
+        setting.prepend(toggle);
+        notes.append(setting);
       }
     }
+    profilePlan = plans.mount(bossViewer ? { ...model.detail, readOnly: true } : model.detail);
+    if (!isReadOnly) {
+      composer ??= chatComposer({
+        id, signal, request, customerName: customer.name, wecom: hasWeComEvidence(id), saveNote: saveInternal,
+        afterMedia, menu: () => openView('tools'), plan: selectTask, noteOptions: openQuickNote,
+      });
+      state.append(composer.root);
+    } else state.append(element('div', '只读 · 仅可查阅记录', 'chat-readonly'));
+    renderPlan();
+    show(state);
+    ensureChatLoaded();
+    if (activeTab === 'activity') renderEvidencePane();
+    if (restoreY !== null || previous) channel.scrollTop = restoreY ?? previous;
+    restoreY = null;
   }
 
   window.scrollTo(0, 0);
@@ -4884,6 +5390,8 @@ function sidebarPage(options) {
     return fetchData(path, options);
   }
 
+  request.fetchBlob = fetchData.fetchBlob;
+
   function customerGone() {
     if (pageSignal.aborted) return;
     scope.abort();
@@ -4936,6 +5444,7 @@ function sidebarPage(options) {
       if (customerId) {
         bridge = { sendText: null };
         detail = await request('/customers/' + encodeURIComponent(customerId), { signal });
+        if (options.boundBridge) bridge = options.boundBridge;
         if (signal.aborted) return;
         portraitData = null;
         portraitLoaded = false;
@@ -4948,6 +5457,13 @@ function sidebarPage(options) {
         actionLink('打开客户列表', homePath));
       detail = await request('/customers/by-external?' + new URLSearchParams({ corpId: bridge.corpId, externalId: bridge.externalId }), { signal });
       if (signal.aborted) return;
+      if (options.renderWorkbench) {
+        const coachDrawer = inner => sidebarPage({ ...options, ...inner, request, boundBridge: bridge, renderWorkbench: null });
+        return options.renderWorkbench({
+          request, signal, show, id: detail.customer.id, inWecom: true, coachDrawer,
+          back: () => location.assign(homePath),
+        });
+      }
       portraitData = null;
       portraitLoaded = false;
       void loadSidebarPortrait(detail.customer?.id);
@@ -5013,7 +5529,8 @@ function sidebarPage(options) {
     strip.append(stripOps);
     if (isReadOnly) nameRow.append(element('span', '只读', 'meta-flag'));
     main.append(strip);
-    plans ??= customerFollowups({
+    if (options.insideDrawer) plans = { refresh: options.refreshPlans };
+    else plans ??= customerFollowups({
       request, id: customer.id, signal, onAccessLost: customerGone,
       onRestriction(mode) {
         const blocked = ['stop', 'wait', 'closed'].includes(mode);
@@ -5023,7 +5540,7 @@ function sidebarPage(options) {
         draw();
       },
     });
-    main.append(plans.mount(detail));
+    if (!options.insideDrawer) main.append(plans.mount(detail));
 
     // 2. 待处理 AI 建议条（升级 S/A、休眠、成交建议直接在侧边栏一键采纳）
     const pendingSuggestions = [customer.aiPendingSuggestion, customer.gradeSuggestion].filter(Boolean);
@@ -5128,7 +5645,7 @@ function sidebarPage(options) {
     audioBtn.classList.add('sidebar-feed-btn');
     audioBtn.append(iconSvg('mic', 13), element('span', '传录音'));
 
-    if (!isReadOnly) {
+    if (!isReadOnly && !options.insideDrawer) {
       const feedBar = element('section', undefined, 'sidebar-feed-bar');
       feedBar.setAttribute('aria-label', '快捷投喂区');
       const feedBtns = element('div', undefined, 'sidebar-feed-actions');
@@ -5164,7 +5681,7 @@ function sidebarPage(options) {
         draw();
       },
     });
-    main.append(tabBar);
+    if (!options.insideDrawer) main.append(tabBar);
 
     // ==================== 共用函数：上传截图 & 上传录音 ====================
     let askTrigger = null;
@@ -5305,7 +5822,7 @@ function sidebarPage(options) {
     });
 
     // 全局 Ctrl+V 贴图 + 拖拽截图/录音投喂
-    if (!isReadOnly) {
+    if (!isReadOnly && !options.insideDrawer) {
       window.addEventListener('paste', event => {
         if (!screenshotsAllowed || uploading || running) return;
         const items = Array.from(event.clipboardData?.items || []);
@@ -5563,7 +6080,7 @@ function sidebarPage(options) {
               send.disabled = true;
               try {
                 const confirmed = await confirmSendDraft(customer.name, draft.text);
-                if (!confirmed || signal.aborted || planRestricted || !content.isConnected || coachDraftNeedsPriceCheck(draft)) return;
+                if (!confirmed || signal.aborted || planRestricted || options.contactBlocked?.() || !content.isConnected || coachDraftNeedsPriceCheck(draft)) return;
                 await bridge.sendText(draft.text);
                 if (!signal.aborted && content.isConnected) {
                   toast('已发送到当前聊天');
@@ -5601,7 +6118,7 @@ function sidebarPage(options) {
 
       async function ask(event) {
         event?.preventDefault?.();
-        if (running || uploading || isReadOnly || isRestricted || submit.dataset.locked === 'true' || signal.aborted) return;
+        if (running || uploading || isReadOnly || isRestricted || options.contactBlocked?.() || submit.dataset.locked === 'true' || signal.aborted) return;
         const token = currentToken();
         if (!token) return;
         const { body, error } = coachRequest({
@@ -5653,6 +6170,13 @@ function sidebarPage(options) {
         renderAnswer(state);
       }
       askTrigger = ask;
+      if (options.insideDrawer) options.ready?.(receipt => {
+        if (!screenshotCoachEligible(receipt) || signal.aborted || running || uploading) return;
+        if (receipt.batchId && !batches.some(batch => batch.batchId === receipt.batchId)) {
+          batches.push({ batchId: receipt.batchId, count: receipt.insertedCount });
+        }
+        void ask();
+      });
       form.addEventListener('submit', ask);
       main.append(form, answer);
     } else {
@@ -6774,7 +7298,7 @@ function startMobile() {
     clearTimeout(expiryTimer);
   }
   function show(state, ...actions) {
-    app.replaceChildren(topBar('销售工作台'), state);
+    app.replaceChildren(state.workbenchHeader || topBar('销售工作台'), state);
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
   }
@@ -6881,7 +7405,7 @@ function startMobile() {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
       return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
-    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession });
+    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, renderWorkbench: customerPage });
     if (route === 'coach') {
       // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
       const parent = url.pathname.slice(0, -'/coach'.length);
@@ -6897,7 +7421,8 @@ function startMobile() {
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
-      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
+      const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, ...options });
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer });
     }
     customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
   }
