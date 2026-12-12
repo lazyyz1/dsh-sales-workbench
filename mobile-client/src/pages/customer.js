@@ -73,7 +73,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
   const agenda = bossViewer ? null : mobileAgenda(request, signal);
   let composer, planData, coaching, profilePlan, tabBar, metaLine;
   let focusId = new URLSearchParams(location.search).get('plan');
-  let selectedEvidence, pendingSuggestion, submitScreenshot, titleLabel;
+  let selectedEvidence, pendingSuggestion, submitScreenshot, titleLabel, updateCoach;
   let autoSuggest = true;
   let tagSuggestions = null;
   let tagSuggestionsLoaded = false;
@@ -292,6 +292,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     onSnapshot(data) {
       const old = planData;
       planData = data;
+      updateCoach?.();
       renderPlan();
       if (old && old.mediaRevision !== data.mediaRevision) {
         selectedEvidence = null;
@@ -677,6 +678,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
         });
         if (signal.aborted) return;
         planData = { ...planData, ...updated };
+        updateCoach?.();
         renderPlan();
         sheet.close();
         toast(label + '已更新');
@@ -867,8 +869,8 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     if (!model.detail || signal.aborted) return;
     if (key === 'coach' && !canWriteCustomer()) return;
     const tabs = element('div', undefined, 'chat-rail-tabs');
-    for (const [name, label] of [['profile','画像与计划'],['coach','AI 军师'],['handoff','交接单']]) {
-      if (name === 'coach' && (!canWriteCustomer() || !coachDrawer) || name === 'handoff' && bossViewer) continue;
+    for (const [name, label] of [['profile','画像与计划'],['coach','AI 军师']]) {
+      if (name === 'coach' && (!canWriteCustomer() || !coachDrawer)) continue;
       const tab = actionButton(label, () => openView(name));
       tab.setAttribute('aria-pressed', String(key === name));
       if (name === 'coach') tab.prepend(iconSvg('sparkles', 14));
@@ -880,23 +882,22 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       rail.heading.textContent = '客户操作';
       rail.body.replaceChildren(notes);
     }
-    if (key === 'handoff') {
-      const ready = model.detail.customer.terminalType === 'won';
-      rail.body.replaceChildren(element('p', ready ? '可查看这位客户的交接记录。' : '当前客户尚未进入成交交接阶段。'));
-      if (ready) rail.body.append(actionLink(canWriteCustomer() ? '成交交接' : '查看成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
-    }
     if (key === 'coach') {
       if (!coaching) {
         coaching = element('div', undefined, 'chat-coach-view');
         coachDrawer({ signal, customerId: id, insideDrawer: true, refreshPlans: plans.refresh,
-          onNextStep(text) {
-            if (!canWriteCustomer() || !planData?.canEdit || !planData.recognition?.available || planData.restriction) return;
-            selectTask(null,'create',{ suggestion:true, choices:[{ kind:'check',
+          getContext:() => planData,
+          onProfile:() => openView('profile'),
+          onQuote:entry => inspect(entry,'客户最近的沟通'),
+          onContextReady(fn) { updateCoach = fn; },
+          onNextStep(text,onCreated) {
+            if (!canWriteCustomer() || !planData?.canEdit || planData.restriction) return;
+            selectTask(null,'create',{ suggestion:true, onCreated, choices:[{ kind:'check',
               title:text.trim().split(/[。\n]/)[0].trim().slice(0,100) || '核对军师建议',
               reason:'来自军师的建议，保存前可修改。默认仅内部核对。' }] });
           },
-          canPlan: () => canWriteCustomer() && planData?.canEdit && planData.recognition?.available && !planData.restriction,
-          contactBlocked: () => !canWriteCustomer() || ['stop','closed','wait'].includes(planData?.restriction),
+          canPlan: () => canWriteCustomer() && planData?.canEdit && !planData.restriction,
+          contactBlocked: () => !canWriteCustomer() || model.detail?.customer?.contactRestricted || ['stop','closed','wait'].includes(planData?.restriction),
           ready(send) {
             submitScreenshot = send;
             if (pendingSuggestion) {
@@ -908,6 +909,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
           if (!signal.aborted) coaching.replaceChildren(view);
         } });
       }
+      updateCoach?.();
       rail.body.replaceChildren(coaching);
     }
     rail.open();
@@ -1028,9 +1030,8 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       notes.append(actionButton('速记与标签', openQuickNote));
       for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));
     }
-    if (customer.terminalType === 'won' && !bossViewer) notes.append(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
     if (inWecom) {
-      notes.append(actionLink('一客一档', homePath + 'c/' + encodeURIComponent(id)));
+      notes.append(actionLink('打开客户详情', homePath + 'c/' + encodeURIComponent(id)));
       if (!isReadOnly) {
         const setting = element('label', '截图后问军师');
         const toggle = element('input');

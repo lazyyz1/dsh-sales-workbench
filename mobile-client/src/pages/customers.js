@@ -403,7 +403,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     const current = cycle;
     busy = true;
     observer?.disconnect();
-    if (append) tail.replaceChildren(element('p', '加载中…'));
+    results.setAttribute('aria-busy','true');
+    if (append) tail.replaceChildren(element('p','加载中…','list-state'));
     try {
       await (append && list.page ? list.more() : list.first());
       if (current.signal.aborted) return;
@@ -423,7 +424,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
       if (!append) results.replaceChildren();
       tail.replaceChildren(element('p', error.message), actionButton('重试', () => load(append, restore)));
     } finally {
-      if (!current.signal.aborted) busy = false;
+      if (!current.signal.aborted) { busy = false; results.setAttribute('aria-busy','false'); }
     }
   }
 

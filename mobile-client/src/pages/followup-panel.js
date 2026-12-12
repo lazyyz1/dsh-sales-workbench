@@ -213,6 +213,12 @@ function followupEditor(task, intent, data, save, back, opts) {
       feedback.textContent = opts.suggestion ? '这是一项建议，核对后再保存。' : '上一项已保存，请继续核对。';
       pick(0);
     } else if (opts.sentence) recognize.click();
+  } else if (intent === 'create' && opts.choices?.length) {
+    // An existing coach suggestion does not need the sentence recognition service.
+    choices=opts.choices;
+    feedback.textContent='请核对建议，可直接修改后保存。';
+    form.append(feedback,rows);
+    pick(0);
   }
   if (data.restriction === 'text' || data.profile?.preference) form.append(element('small',
     data.restriction === 'text' ? '只接受文字沟通，已禁用电话' : '联系偏好 · ' + data.profile.preference, 'fu-note'));
@@ -301,6 +307,11 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
   }
   async function refresh() {
     if (signal.aborted || unavailable || writing || stale) return;
+    if (!data && !editing) {
+      root.hidden = false;
+      root.setAttribute('aria-busy','true');
+      status.replaceChildren(element('i',undefined,'mobile-spinner'),element('span','正在读取跟进计划…'));
+    }
     try {
       const result = await reads.read(path);
       if (result === undefined || writing || signal.aborted) return;
@@ -308,6 +319,7 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
         onAccessLost?.();
         if (signal.aborted) return;
       }
+      root.setAttribute('aria-busy','false');
       if (!result) return hide();
       if (editing) {
         const same = !editing.task || result.items.some(item => item.customerId === id && item.id === editing.task.id &&
@@ -320,7 +332,8 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
     } catch (error) {
       if (!signal.aborted && !editing && !writing) {
         root.hidden = false;
-        status.replaceChildren(element('span', '计划未更新'), actionButton('重试', refresh));
+        root.setAttribute('aria-busy','false');
+        status.replaceChildren(element('span', data ? '计划未更新，显示上次结果。' : '计划未更新'), actionButton('重试', refresh));
       }
     }
   }
@@ -345,15 +358,18 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
       if (pending?.key !== key) pending = { key, body: followupMutation(task, intent, fields, crypto.randomUUID()) };
       const saved = await request(path, { method: 'POST', json: pending.body, signal });
       if (signal.aborted) return;
+      const changed=Array.isArray(saved?.items) && saved.changedId && saved.items.find(it=>it.id===saved.changedId && it.customerId===id);
+      if (!Array.isArray(saved?.items) || intent==='create' && !changed) {
+        status.textContent='未取得当前客户的保存回执，请核对计划后用原内容重试。';
+        return;
+      }
       pending = null;
+      const onCreated=editing?.onCreated;
       editing = false;
       lastId = ['create', 'miss', 'partial', 'edit', 'retry', 'adjust', 'accept', 'resume', 'pause'].includes(intent)
         ? saved?.changedId || task?.id : null;
-      if (!Array.isArray(saved?.items)) {
-        status.textContent = '请刷新核对保存结果';
-        return;
-      }
       paint(saved);
+      if (intent==='create' && changed?.state==='open') onCreated?.(changed);
       if (remaining.length && permitted(null).includes('create')) act(null,'create',{ choices: remaining });
       onChanged?.();
       toast(saved.replayed ? '已读取原操作结果，未重复提交' :
@@ -384,7 +400,7 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
     if (writing && !seed.choices) return;
     stopRecognition();
     if (!['create', 'edit', 'retry', 'adjust'].includes(intent)) return void write(task, intent);
-    editing = { task };
+    editing = { task, onCreated:seed.onCreated };
     reads.cancel();
     status.replaceChildren();
     const ticket = editing;

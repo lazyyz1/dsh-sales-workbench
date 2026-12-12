@@ -1,4 +1,4 @@
-import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
+import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
 import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { copyDraftText, draftLength, redlineLabel } from '../draft-logic.js';
@@ -66,6 +66,60 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
+function mobileCoachContext(data, options) {
+  const profile = data?.profile || {};
+  const block = element('section',undefined,'mc-context');
+  block.setAttribute('aria-label','当前客户重点');
+  const head = element('div',undefined,'mc-line');
+  const title = element('strong');
+  title.append(iconSvg('people',15),element('span','客户重点'));
+  const count = ['city','org','need','worry','buyer','preference'].filter(k => profile[k]).length;
+  const text = data ? '画像 ' + count + '/6' : '查看画像';
+  const indicator = options.onProfile ? actionButton(text,options.onProfile) : element('small',text);
+  if (options.onProfile) indicator.append(iconSvg('chev',13));
+  head.append(title,indicator);
+  block.append(head);
+  const recent = data?.interactionDays?.slice().reverse().find(row => row?.customer?.excerpt)?.customer;
+  if (recent) {
+    const quote = options.onQuote ? actionButton('',() => options.onQuote(recent)) : element('div');
+    quote.classList.add('mc-quote');
+    quote.append(iconSvg('quote',15),element('span',recent.excerpt));
+    if (options.onQuote) quote.append(iconSvg('chev',15));
+    block.append(quote);
+  }
+  for (const [name,value] of [['需求',profile.need],['顾虑',profile.worry]]) {
+    if (!value) continue;
+    const fact = element('div',undefined,'mc-fact');
+    fact.append(element('small',name),element('span',value));
+    block.append(fact);
+  }
+  if (!recent && !profile.need && !profile.worry)
+    block.append(element('small','可补充最近的聊天，或从破冰场景开始。'));
+  return block;
+}
+
+function mobileCoachProgress(state,stop) {
+  const done = state.status === 'done', failed = state.status === 'error';
+  const step = done ? 3 : state.drafts.length || state.section === 'approach' ? 2 : state.meta || state.section ? 1 : 0;
+  const block = element('div',undefined,'mc-progress');
+  const head = element('div',undefined,'mc-line');
+  const label = element('strong',undefined,done ? 'mc-ok' : failed ? 'mc-failed' : 'mc-now');
+  label.setAttribute('role','status');
+  const text = done ? '已生成建议' : failed ? (state.error?.code === 'PAGE_LEFT' ? '已停止' : '生成未完成') :
+    ['正在读取客户信息','正在分析沟通重点','正在整理建议与草稿'][step];
+  label.append(done || failed ? iconSvg(done ? 'check' : 'alert') : element('i',undefined,'mobile-spinner'),element('span',text));
+  head.append(label);
+  if (!failed && !done) head.append(stop);
+  const track = element('div',undefined,'mc-flow');
+  for (const [i,name] of ['读取资料','分析需求','生成建议'].entries()) {
+    const node = element('span',name,i < step ? 'past' : i === step ? failed ? 'failed' : 'now' : '');
+    if (i === step) node.setAttribute('aria-current','step');
+    track.append(node);
+  }
+  block.append(head,track);
+  return block;
+}
+
 export function sidebarPage(options) {
   const { request: fetchData, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} } = options;
   if (pageSignal.aborted) return;
@@ -77,6 +131,9 @@ export function sidebarPage(options) {
   const noteDraft = { text: '', tags: new Set(), day: '' };
   const coachDraft = { question: '', pasted: '' };
   let portraitData = null;
+  let lastAnswer, contextData, refreshContext;
+  let selectedDraft = 0;
+  let coachLocked = false;
   let portraitLoaded = false;
   let portraitBusy = false;
   let activeSidebarTab = 'coach';
@@ -94,7 +151,7 @@ export function sidebarPage(options) {
   }
   async function verifyContact() {
     if (signal.aborted) return false;
-    if (customerId || !bridge?.readCurrentContact) return true;
+    if (!bridge?.readCurrentContact) return true;
     const current = await bridge.readCurrentContact();
     if (signal.aborted || !current) return false;
     if (current === bridge.externalId) return true;
@@ -213,7 +270,8 @@ export function sidebarPage(options) {
 
     const customer = detail.customer;
     const isReadOnly = Boolean(detail?.readOnly || detail?.canEdit === false || customer.readOnly || customer.canEdit === false);
-    const isRestricted = Boolean(customer.contactRestricted || planRestricted);
+    const isRestricted = Boolean(customer.contactRestricted || planRestricted || options.contactBlocked?.());
+    if (isRestricted || isReadOnly) { lastAnswer = null; running?.abort(); }
     const screenshotsAllowed = hasWeComEvidence(customer.id);
     const blockedPlan = planRestricted || planRestriction(customer);
 
@@ -235,7 +293,7 @@ export function sidebarPage(options) {
     strip.append(stripMain);
     const stripOps = element('div', undefined, 'inline-actions');
     if (!customerId) {
-      const detailLink = actionLink('一客一档', homePath + 'c/' + encodeURIComponent(customer.id));
+      const detailLink = actionLink('客户详情', homePath + 'c/' + encodeURIComponent(customer.id));
       detailLink.classList.add('readonly-back');
       stripOps.append(detailLink);
     }
@@ -248,6 +306,7 @@ export function sidebarPage(options) {
     if (options.insideDrawer) plans = { refresh: options.refreshPlans };
     else plans ??= customerFollowups({
       request, id: customer.id, signal, onAccessLost: customerGone,
+      onSnapshot(data) { contextData = data; refreshContext?.(); },
       onRestriction(mode) {
         const blocked = ['stop', 'wait', 'closed'].includes(mode);
         if (blocked === planRestricted || signal.aborted) return;
@@ -404,8 +463,8 @@ export function sidebarPage(options) {
     const submit = actionButton('', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
-    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
-    if (isRestricted || isReadOnly) {
+    submit.append(iconSvg('sparkles', 13), element('span', '生成建议与草稿'));
+    if (isRestricted || isReadOnly || coachLocked) {
       submit.dataset.locked = 'true';
       submit.disabled = true;
     }
@@ -575,35 +634,51 @@ export function sidebarPage(options) {
     if (activeSidebarTab === 'coach') {
       const form = element('form', undefined, 'detail-card sidebar-ask');
       form.noValidate = true;
+      const context = element('div');
+      const revision = () => (options.getContext?.() || contextData)?.mediaRevision;
+      const outdated = state => state?.mediaRevision && revision() && state.mediaRevision !== revision();
+      let refreshResult;
+      refreshContext = () => {
+        if (viewSignal.aborted) return;
+        if (isRestricted !== Boolean(customer.contactRestricted || planRestricted || options.contactBlocked?.())) return draw();
+        const data = options.getContext?.() || contextData;
+        if (data || options.onProfile) context.replaceChildren(mobileCoachContext(data,options));
+        if (lastAnswer && !lastAnswer.invalidated && outdated(lastAnswer)) refreshResult?.(lastAnswer);
+      };
+      options.onContextReady?.(refreshContext);
+      refreshContext();
+      if (!isRestricted && !isReadOnly) form.append(context);
       const askHead = element('div', undefined, 'sidebar-ask-head');
-      askHead.append(element('h2', 'AI 军师 v2'), element('small', '草稿 ≤180 字 · 自动过红线', 'stage-label'));
+      askHead.append(element('h2', '想怎么跟进？'), element('small', '可直接提问', 'stage-label'));
       form.append(askHead);
 
       if (isRestricted) {
         form.append(element('p', '当前不宜主动联系，军师已暂停主动跟进建议。', 'coverage warn'));
       }
       if (detail.evidenceCoverage === 'none' && !isRestricted) {
-        form.append(element('p', '暂无存档聊天：直接按 Ctrl+V 贴图或点上方「贴图 / 选截图」，军师判断更准。', 'coverage'));
+        form.append(element('p', '暂无存档聊天。可先在聊天区上传截图，或在下方粘贴聊天文本。', 'coverage'));
       }
 
       // 6 维画像缺口雷达：点缺口维度直接让军师生成自然过渡套话！
       const missingDims = portraitData?.fields
         ? sidebarPortraitSpecs.filter(([k]) => !portraitData.fields[k]?.value)
         : [];
-      const question = element('input');
-      Object.assign(question, { type: 'text', placeholder: '补充问题（选填，优先于快捷场景）', maxLength: 600 });
+      const question = element('textarea');
+      Object.assign(question, { rows: 2, placeholder: '客户想先试用，怎么约下次沟通？', maxLength: 600 });
       const questionCount = lengthCounter(question, coachLimits.question);
       question.value = coachDraft.question;
       questionCount.update();
       question.addEventListener('input', () => { coachDraft.question = question.value; });
 
+      const gaps = element('div');
       if (missingDims.length && !isRestricted && !isReadOnly) {
         const gapBox = element('div', undefined, 'sidebar-gaps');
-        gapBox.append(element('small', '画像缺口（点一下让军师帮问）：'));
+        gapBox.append(element('small', '还可以问'));
         const gapRow = element('div', undefined, 'quick-chips');
         for (const [, label] of missingDims.slice(0, 4)) {
           const gBtn = actionButton('+ 问' + label.replace(/与.*|\/.*/, ''), () => {
             question.value = '请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口';
+            coachDraft.question = question.value;
             questionCount.update();
             void ask();
           });
@@ -611,27 +686,29 @@ export function sidebarPage(options) {
           gapRow.append(gBtn);
         }
         gapBox.append(gapRow);
-        form.append(gapBox);
+        gaps.append(gapBox);
       }
 
       // Batch 3 官方 5 快捷场景
-      const presetRow = element('div', undefined, 'quick-chips');
+      const presetRow = element('div', undefined, 'mc-scenes');
       presetRow.setAttribute('role', 'group');
       presetRow.setAttribute('aria-label', '军师快捷场景');
       const presetButtons = [];
-      for (const [key, label] of coachPresets) {
+      const sceneIcons = {icebreak:'message',pain_call:'call',objection:'shield',group_lock:'people',after_call:'mic'};
+      for (const [key, label] of [...coachPresets,['','自由提问']]) {
         const chip = actionButton(label, () => {
           activePreset = activePreset === key ? '' : key;
+          if (!key) question.focus?.();
           for (const item of presetButtons) item.btn.setAttribute('aria-pressed', String(item.key === activePreset));
         });
-        chip.classList.add('quick-chip');
+        chip.replaceChildren(iconSvg(sceneIcons[key] || 'edit',15),element('span',label));
         chip.setAttribute('aria-pressed', String(activePreset === key));
         chip.disabled = isRestricted || isReadOnly;
         presetButtons.push({ key, btn: chip });
         presetRow.append(chip);
       }
 
-      const questionLabel = element('label', '想问什么');
+      const questionLabel = element('label','补充问题（选填）','mc-question');
       questionLabel.append(question, questionCount.note);
 
       // 折叠粘贴文本备用（截图与录音已提到顶部 1 秒投喂栏）
@@ -678,13 +755,27 @@ export function sidebarPage(options) {
       stop.hidden = true;
       const formActions = element('div', undefined, 'inline-actions');
       formActions.append(submit);
-      if (!isReadOnly) formActions.append(quickSave);
-      formActions.append(stop);
+      if (!isReadOnly) attachBody.append(quickSave);
 
       form.append(presetRow, questionLabel, attach, formActions);
+      const security = element('small',undefined,'mc-hint');
+      security.append(iconSvg('lock',13),element('span','仅供内部参考，不会自动回复客户'));
+      form.append(security);
+      if (missingDims.length) form.append(gaps);
 
       const answer = element('section', undefined, 'sidebar-answer');
-      answer.setAttribute('aria-live', 'polite');
+      answer.setAttribute('aria-label','军师的回答');
+      const revise = element('div',undefined,'mc-line mc-revise');
+      const edit = actionButton('调整问题',() => {
+        form.hidden = !form.hidden;
+        edit.textContent = form.hidden ? '调整问题' : '收起问题';
+        edit.setAttribute('aria-expanded',String(!form.hidden));
+        if (!form.hidden) question.focus?.({preventScroll:true});
+      });
+      const retry = actionButton('重新生成',event => void ask(event));
+      revise.append(edit,retry);
+      answer.hidden = true;
+      revise.hidden = true;
 
       async function confirmSendDraft(recipient, content) {
         const dialog = element('dialog', undefined, 'customer-editor');
@@ -752,34 +843,80 @@ export function sidebarPage(options) {
       }
 
       function renderAnswer(state) {
-        const parts = [];
+        if (viewSignal.aborted || signal.aborted || options.contactBlocked?.() || planRestricted || isRestricted || isReadOnly) return;
+        const parts = [mobileCoachProgress(state,stop)];
+        form.hidden = true;
+        answer.hidden = false;
+        revise.hidden = state.status === 'streaming' || coachLocked;
+        edit.textContent = '调整问题';
+        edit.setAttribute('aria-expanded','false');
+        retry.textContent = state.status === 'error' ? '重试' : '重新生成';
+        if (state.status !== 'done') {
+          if (state.status === 'error') {
+            const error = element('p',state.error.message,'coverage danger');
+            error.setAttribute('role','alert');
+            parts.push(error);
+          }
+          answer.replaceChildren(...parts);
+          return;
+        }
+        if (state.invalidated || outdated(state)) {
+          state.invalidated = true;
+          parts.push(element('p','沟通材料已更新，上一版草稿已收起，请重新生成。','coverage warn'));
+          if (state.planReceipt && options.onProfile) parts.push(actionButton('查看已保存的计划',options.onProfile));
+          answer.replaceChildren(...parts);
+          return;
+        }
+        const reasons = [];
         if (state.meta?.preset) {
           const label = coachPresets.find(([k]) => k === state.meta.preset)?.[1] || state.meta.preset;
-          parts.push(element('span', '场景 · ' + label, 'status-badge info'));
+          reasons.push(element('span', '场景 · ' + label, 'status-badge info'));
         }
         if (state.meta?.knowledgeStatus === 'partial') {
-          parts.push(element('p', '部分知识库文档未读取，已参考已连通资料给出建议。', 'coverage warn'));
+          reasons.push(element('p', '部分知识库文档未读取，已参考已连通资料给出建议。', 'coverage warn'));
         } else if (state.meta?.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
-          parts.push(element('p', '未匹配到知识库，下面是通用建议。', 'coverage'));
+          reasons.push(element('p','未匹配到知识库，请核对后使用。','coverage'));
         }
-        for (const name of ['diagnosis', 'approach']) {
+        for (const name of ['approach', 'diagnosis']) {
           const text = state.text[name];
           if (!text && state.section !== name) continue;
           const card = element('article', undefined, 'coach-section');
-          card.append(element('h3', coachSectionLabels[name]), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
+          card.append(element('h3', name === 'approach' ? '下一步' : '判断依据'), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
           if (name === 'approach' && state.status === 'done' && text?.trim() && options.onNextStep && options.canPlan?.() &&
               !isReadOnly && !isRestricted && !coachDraftNeedsPriceCheck({text})) {
-            card.append(actionButton('转为内部计划', () => {
-              if (!signal.aborted && !planRestricted && options.canPlan?.()) options.onNextStep(text);
+            if (state.planReceipt) {
+              card.append(element('strong','已转为内部计划','mc-ok'),
+                element('small',state.planReceipt.title,'detail-meta'),
+                actionButton('查看计划',options.onProfile));
+            } else card.append(actionButton('转为内部计划', () => {
+              if (!signal.aborted && !planRestricted && options.canPlan?.()) options.onNextStep(text,changed=>{
+                if (signal.aborted || state !== lastAnswer || options.contactBlocked?.()) return;
+                state.planReceipt=changed;
+                if (!viewSignal.aborted) renderAnswer(state);
+                else draw();
+              });
               else if (!signal.aborted) toast('客户状态已变化，请重新核对。');
             }));
           }
-          parts.push(card);
+          reasons.push(card);
         }
-        if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在结合画像、录音与聊天思考…', 'list-state'));
         const knowledge = state.meta?.knowledge || [];
-        state.drafts.forEach((draft, index) => {
+        const drafts = state.drafts.filter(item => item.text.trim());
+        if (!drafts.length) parts.push(element('p','本次没有可用的回复草稿，可调整问题再试。','coverage'));
+        if (drafts.length > 1) {
+          const choices = element('div',undefined,'mc-options');
+          choices.setAttribute('role','group');
+          choices.setAttribute('aria-label','切换回复草稿');
+          drafts.forEach((draft,i) => {
+            const choice = actionButton('草稿 ' + (i+1),() => {selectedDraft = i; renderAnswer(state);});
+            choice.setAttribute('aria-pressed',String(selectedDraft === i));
+            choices.append(choice);
+          });
+          parts.push(choices);
+        }
+        drafts.forEach((draft, index) => {
           const card = element('article', undefined, 'detail-card draft-card');
+          card.hidden = index !== selectedDraft;
           const content = element('p', draft.text, 'draft-text pre-line');
           card.append(element('h3', '回复草稿 ' + (index + 1)));
           if (Array.isArray(draft.redline) && draft.redline.length) {
@@ -804,18 +941,21 @@ export function sidebarPage(options) {
               try {
                 const confirmed = await confirmSendDraft(customer.name, draft.text);
                 if (!confirmed || signal.aborted || planRestricted || options.contactBlocked?.() || !content.isConnected || coachDraftNeedsPriceCheck(draft)) return;
+                if (!await verifyContact() || signal.aborted || planRestricted || options.contactBlocked?.() || !content.isConnected || state.invalidated || outdated(state)) return;
+                send.textContent = '正在发送…';
                 await bridge.sendText(draft.text);
                 if (!signal.aborted && content.isConnected) {
                   toast('已发送到当前聊天');
                   attachPostFollowPrompt(card);
                 }
               } catch (error) { if (!signal.aborted && content.isConnected) toast(error.message); }
-              finally { send.disabled = false; }
+              finally { send.disabled = false; send.textContent = '发到聊天'; }
             });
             send.classList.add('primary');
             actions.append(send);
           }
           actions.append(actionButton('复制', async () => {
+            if (signal.aborted || viewSignal.aborted || planRestricted || options.contactBlocked?.() || state.invalidated || outdated(state)) return;
             const status = await copyDraftText(draft.text, navigator.clipboard, () => {
               if (signal.aborted || !content.isConnected) return;
               const range = document.createRange();
@@ -831,17 +971,12 @@ export function sidebarPage(options) {
           card.append(actions);
           parts.push(card);
         });
-        if (state.status === 'error') {
-          const box = element('div', undefined, 'coverage danger');
-          box.append(element('p', state.error.message));
-          parts.push(box);
-        }
-        answer.replaceChildren(...parts);
+        answer.replaceChildren(...parts,...reasons,security);
       }
 
       async function ask(event) {
         event?.preventDefault?.();
-        if (running || uploading || isReadOnly || isRestricted || options.contactBlocked?.() || submit.dataset.locked === 'true' || signal.aborted) return;
+        if (viewSignal.aborted || running || uploading || isReadOnly || isRestricted || options.contactBlocked?.() || submit.dataset.locked === 'true' || signal.aborted) return;
         const token = currentToken();
         if (!token) return;
         const { body, error } = coachRequest({
@@ -852,18 +987,26 @@ export function sidebarPage(options) {
           batchIds: batches.map(batch => batch.batchId),
         });
         if (error) return toast(error);
+        selectedDraft = 0;
+        lastAnswer = null;
         running = new AbortController();
         const stopOnLeave = () => running?.abort();
         signal.addEventListener('abort', stopOnLeave, { once: true });
         syncSubmitState();
         stop.hidden = false;
         const state = createCoachState();
+        state.expectedCustomerId=customer.id;
+        state.mediaRevision=revision();
+        let rendered = '';
         const parser = createSseParser(item => {
           applyCoachEvent(state, item);
           if (state.status === 'error' && streamRevocation(state.error?.code)) return running?.abort();
-          renderAnswer(state);
+          const page = [state.status,state.section,!!state.meta,!!state.drafts.length].join('|');
+          if (rendered !== page && state.status === 'streaming') renderAnswer(state);
+          rendered = page;
         });
         renderAnswer(state);
+        if (answer.isConnected) answer.scrollIntoView?.({block:'nearest'});
         try {
           await openStream('/sidebar/coach', { json: body, signal: running.signal, token, onChunk: chunk => parser.feed(chunk) });
           finishCoach(state);
@@ -887,10 +1030,14 @@ export function sidebarPage(options) {
         if (revoke === 'session') return revokeSession(token, state.error.message);
         if (revoke === 'customer') return customerGone();
         if (state.error?.code && coachErrorAction(state.error.code) === 'disable') {
+          coachLocked = true;
           submit.dataset.locked = 'true';
           syncSubmitState();
         }
-        renderAnswer(state);
+        if (planRestricted || options.contactBlocked?.() || isRestricted || isReadOnly) return;
+        lastAnswer = state;
+        if (viewSignal.aborted) draw();
+        else renderAnswer(state);
       }
       askTrigger = ask;
       if (options.insideDrawer) options.ready?.(receipt => {
@@ -901,7 +1048,9 @@ export function sidebarPage(options) {
         void ask();
       });
       form.addEventListener('submit', ask);
-      main.append(form, answer);
+      refreshResult = renderAnswer;
+      main.append(answer,revise,form);
+      if (lastAnswer && !isRestricted && !isReadOnly) renderAnswer(lastAnswer);
     } else {
       // ==================== TAB 2: 6 维画像 + 三层标签 + 30 秒速记排期 ====================
       if (!isReadOnly) {

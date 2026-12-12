@@ -23,6 +23,68 @@ test('按计划编号去重，保留同一客户的两件事及中国时间窗�
   assert.deepEqual(Object.fromEntries(url.searchParams), { bucket: 'retry', kind: 'paper', q: '张老师', cursor: 'p&2' });
 });
 
+test('手机军师收到未完成的草稿不提供复制、发送或转计划，允许重试', async t=>{
+  for(const event of [{event:'meta',data:'{"customerId":"another"}'},{event:'done',data:'{}'},{event:'meta',data:'null'}]) {
+    const state={...createCoachState(),expectedCustomerId:'A'};
+    applyCoachEvent(state,event);
+    assert.equal(state.error?.code,'AI_OUTPUT_INVALID');
+  }
+  const signal=setupDom(t);
+  const id='WECOM-'+'f'.repeat(24);
+  let view,count=0;
+  sidebarPage({
+    signal, customerId:id, currentToken:()=> 'test', show:node=>{view=node;},
+    request: async path=>{
+      if (path==='/customers/'+id) return {customer:{id,name:'张老师',canEdit:true},version:1};
+      if (path.endsWith('/followups')) return {...response,items:[]};
+      return {};
+    },
+    openStream: async (path,{onChunk})=>{
+      count++;
+      onChunk('event: drafts\ndata: {"items":[{"id":"d","text":"草稿内容"}]}\n\n');
+      if (count>1) onChunk('event: done\ndata: {}\n\n');
+    },
+  });
+  await flush();
+  view.querySelector('form').dispatchEvent(new Event('submit'));
+  await flush();
+  assert.match(view.textContent,/生成未完成/);
+  for(const label of ['复制','发到聊天','转为内部计划']) assert.equal(view.button(label),undefined);
+  view.button('重试').click();
+  await flush();
+  assert.equal(count,2);
+  assert.ok(view.button('复制'));
+});
+
+test('手机军师转计划收到回执后返回可查看状态，客户转勿扰后清空旧建议', async t=>{
+  const signal=setupDom(t);
+  const id='WECOM-'+'f'.repeat(24);
+  let view,changed,restricted=false,receipt;
+  sidebarPage({
+    signal,customerId:id,insideDrawer:true,currentToken:()=> 'local',
+    show:node=>{view=node;},contactBlocked:()=>restricted, canPlan:()=>!restricted,
+    onProfile:()=>{},onContextReady:fn=>{changed=fn;},
+    onNextStep:(text,done)=>{assert.equal(text,'内部核对');receipt=done;},
+    request:async path=>path==='/customers/'+id?{customer:{id,name:'客户',canEdit:true},version:1}:{},
+    openStream:async (path,{onChunk})=>{
+      onChunk('event: section\ndata: {"name":"approach"}\n\nevent: delta\ndata: {"text":"内部核对"}\n\nevent: done\ndata: {}\n\n');
+    },
+  });
+  await flush();
+  view.querySelector('form').dispatchEvent(new Event('submit'));
+  await flush();
+  view.button('转为内部计划').click();
+  assert.ok(receipt);
+  assert.doesNotMatch(view.textContent,/已转为内部计划/);
+  receipt({id:'p',title:'内部核对',customerId:id,state:'open'});
+  assert.ok(view.button('查看计划'));
+  assert.equal(view.button('转为内部计划'),undefined);
+  restricted=true;
+  changed();
+  assert.doesNotMatch(view.textContent,/已转为内部计划|内部核对/);
+  assert.match(view.textContent,/已暂停/);
+});
+
 test('未接通及未谈完是任务结果，不走首联速记；资料发送和电话结果严格分开', () => {
   for (const outcome of ['miss', 'partial', 'talked']) {
     assert.ok(followupActions(call, response).includes(outcome));

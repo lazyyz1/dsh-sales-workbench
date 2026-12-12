@@ -50,7 +50,16 @@ export function mobileAgenda(request, signal) {
   const strip = element('div', undefined, 'chat-agenda');
   strip.hidden = true;
   const sheet = chatSheet('我的日程', signal);
-  const controls = { update };
+  const controls = { update,
+    loading() {
+      strip.hidden=false;
+      strip.replaceChildren(element('i',undefined,'mobile-spinner'),element('small','正在读取日程…'));
+    },
+    failed(retry) {
+      strip.hidden=false;
+      strip.replaceChildren(element('small','日程未更新'),actionButton('重试',retry));
+    },
+  };
   const summary = element('div', undefined, 'chat-day');
   const queue = followupQueue({ request, signal, agenda: controls, pulseSlot: {} });
   sheet.body.append(summary, queue);

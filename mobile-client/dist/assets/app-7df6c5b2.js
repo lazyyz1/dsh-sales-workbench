@@ -12,7 +12,7 @@ const errorMessages = Object.freeze({
   MOBILE_SESSION_ARGUMENT: '登录参数有误，请重新登录。',
   MOBILE_SESSION_INVALID: '登录已失效，请重新登录。',
   MOBILE_SESSION_EXPIRED: '登录已到期，请重新登录。',
-  IDEMPOTENCY_KEY_REUSED: '这份交接单刚提交过不同的内容，请刷新后重新填写。',
+  IDEMPOTENCY_KEY_REUSED: '此操作已提交过不同内容，请刷新后再试。',
   MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
   MOBILE_SALES_REVOKED: '销售岗位授权已变更，请重新登录。',
   MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',
@@ -34,7 +34,7 @@ const errorMessages = Object.freeze({
   NO_SUGGESTION: '当前没有待处理的建议。',
   SUGGESTION_CHANGED: '建议已变化，请刷新后确认。',
   BODY_TOO_LARGE: '提交内容过大，请缩小后重试。',
-  NOT_WON: '请先确认客户已成交，再生成交接草稿。',
+  NOT_WON: '当前客户状态不支持此操作。',
   FORBIDDEN: '操作权限已变化，请重新确认权限。',
   FORBIDDEN_SCOPE: '当前账号无权处理此记录。',
   WECOM_UPSTREAM_ERROR: '企业微信服务暂不可用，请稍后重试。',
@@ -658,7 +658,14 @@ function emptyState(title, detail) {
 }
 
 function loading(text = '加载中…') {
-  const state = emptyState(text);
+  const state = element('main',undefined,'mobile-load');
+  const title = element('h1');
+  title.append(element('i',undefined,'mobile-spinner'),element('span',text));
+  state.append(title);
+  const preview = element('div',undefined,'mobile-load-preview');
+  preview.setAttribute('aria-hidden','true');
+  for (let i=0; i<3; i++) preview.append(element('i'));
+  state.append(preview);
   state.setAttribute('role', 'status');
   state.setAttribute('aria-busy', 'true');
   return state;
@@ -1335,7 +1342,8 @@ function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
       rows.append(link);
     }
     more.hidden = !page.nextCursor;
-    status.textContent = page.items.length ? '' : '这个分组暂无计划';
+    const updated = new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+    status.textContent = (page.items.length ? '' : '这个分组暂无计划 · ') + '计划更新 ' + updated;
   }
   async function load(append = false, background = false) {
     if (signal.aborted || unavailable || append && (!page?.nextCursor || loading)) return;
@@ -1343,7 +1351,15 @@ function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
     clearTimeout(debounce);
     loading = true;
     more.disabled = true;
-    if (!background) status.textContent = '正在更新…';
+    if (!background) {
+      root.setAttribute('aria-busy','true');
+      if (!page) {
+        root.hidden=false;
+        headline.replaceChildren(element('i',undefined,'mobile-spinner'),element('span','正在读取我的计划…'));
+        agenda?.loading?.();
+      }
+      status.replaceChildren(element('i',undefined,'mobile-spinner'),element('span',append ? '正在加载更多计划…' : '正在更新…'));
+    }
     const query = { bucket, wecomAccount:account, kind: kind.value, q: search.value, cursor: append ? page.nextCursor : '' };
     try {
       const data = await reads.read(followupQueuePath(query));
@@ -1375,11 +1391,13 @@ function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
       }
       root.hidden = false;
       dueBar.replaceChildren();
+      agenda?.failed?.(()=>load());
       headline.replaceChildren(element('strong', '我的计划'), element('span', '暂未更新，点开重试'));
       status.replaceChildren(element('span', error.message || '计划读取失败'), actionButton('重试', () => load(append)));
     } finally {
       if (cycle === generation) {
         loading = false;
+        root.setAttribute('aria-busy','false');
         more.disabled = false;
       }
     }
@@ -1812,7 +1830,8 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
     const current = cycle;
     busy = true;
     observer?.disconnect();
-    if (append) tail.replaceChildren(element('p', '加载中…'));
+    results.setAttribute('aria-busy','true');
+    if (append) tail.replaceChildren(element('p','加载中…','list-state'));
     try {
       await (append && list.page ? list.more() : list.first());
       if (current.signal.aborted) return;
@@ -1832,7 +1851,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
       if (!append) results.replaceChildren();
       tail.replaceChildren(element('p', error.message), actionButton('重试', () => load(append, restore)));
     } finally {
-      if (!current.signal.aborted) busy = false;
+      if (!current.signal.aborted) { busy = false; results.setAttribute('aria-busy','false'); }
     }
   }
 
@@ -2660,7 +2679,16 @@ function mobileAgenda(request, signal) {
   const strip = element('div', undefined, 'chat-agenda');
   strip.hidden = true;
   const sheet = chatSheet('我的日程', signal);
-  const controls = { update };
+  const controls = { update,
+    loading() {
+      strip.hidden=false;
+      strip.replaceChildren(element('i',undefined,'mobile-spinner'),element('small','正在读取日程…'));
+    },
+    failed(retry) {
+      strip.hidden=false;
+      strip.replaceChildren(element('small','日程未更新'),actionButton('重试',retry));
+    },
+  };
   const summary = element('div', undefined, 'chat-day');
   const queue = followupQueue({ request, signal, agenda: controls, pulseSlot: {} });
   sheet.body.append(summary, queue);
@@ -2997,6 +3025,12 @@ function followupEditor(task, intent, data, save, back, opts) {
       feedback.textContent = opts.suggestion ? '这是一项建议，核对后再保存。' : '上一项已保存，请继续核对。';
       pick(0);
     } else if (opts.sentence) recognize.click();
+  } else if (intent === 'create' && opts.choices?.length) {
+    // An existing coach suggestion does not need the sentence recognition service.
+    choices=opts.choices;
+    feedback.textContent='请核对建议，可直接修改后保存。';
+    form.append(feedback,rows);
+    pick(0);
   }
   if (data.restriction === 'text' || data.profile?.preference) form.append(element('small',
     data.restriction === 'text' ? '只接受文字沟通，已禁用电话' : '联系偏好 · ' + data.profile.preference, 'fu-note'));
@@ -3085,6 +3119,11 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
   }
   async function refresh() {
     if (signal.aborted || unavailable || writing || stale) return;
+    if (!data && !editing) {
+      root.hidden = false;
+      root.setAttribute('aria-busy','true');
+      status.replaceChildren(element('i',undefined,'mobile-spinner'),element('span','正在读取跟进计划…'));
+    }
     try {
       const result = await reads.read(path);
       if (result === undefined || writing || signal.aborted) return;
@@ -3092,6 +3131,7 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
         onAccessLost?.();
         if (signal.aborted) return;
       }
+      root.setAttribute('aria-busy','false');
       if (!result) return hide();
       if (editing) {
         const same = !editing.task || result.items.some(item => item.customerId === id && item.id === editing.task.id &&
@@ -3104,7 +3144,8 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     } catch (error) {
       if (!signal.aborted && !editing && !writing) {
         root.hidden = false;
-        status.replaceChildren(element('span', '计划未更新'), actionButton('重试', refresh));
+        root.setAttribute('aria-busy','false');
+        status.replaceChildren(element('span', data ? '计划未更新，显示上次结果。' : '计划未更新'), actionButton('重试', refresh));
       }
     }
   }
@@ -3129,15 +3170,18 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
       if (pending?.key !== key) pending = { key, body: followupMutation(task, intent, fields, crypto.randomUUID()) };
       const saved = await request(path, { method: 'POST', json: pending.body, signal });
       if (signal.aborted) return;
+      const changed=Array.isArray(saved?.items) && saved.changedId && saved.items.find(it=>it.id===saved.changedId && it.customerId===id);
+      if (!Array.isArray(saved?.items) || intent==='create' && !changed) {
+        status.textContent='未取得当前客户的保存回执，请核对计划后用原内容重试。';
+        return;
+      }
       pending = null;
+      const onCreated=editing?.onCreated;
       editing = false;
       lastId = ['create', 'miss', 'partial', 'edit', 'retry', 'adjust', 'accept', 'resume', 'pause'].includes(intent)
         ? saved?.changedId || task?.id : null;
-      if (!Array.isArray(saved?.items)) {
-        status.textContent = '请刷新核对保存结果';
-        return;
-      }
       paint(saved);
+      if (intent==='create' && changed?.state==='open') onCreated?.(changed);
       if (remaining.length && permitted(null).includes('create')) act(null,'create',{ choices: remaining });
       onChanged?.();
       toast(saved.replayed ? '已读取原操作结果，未重复提交' :
@@ -3168,7 +3212,7 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     if (writing && !seed.choices) return;
     stopRecognition();
     if (!['create', 'edit', 'retry', 'adjust'].includes(intent)) return void write(task, intent);
-    editing = { task };
+    editing = { task, onCreated:seed.onCreated };
     reads.cancel();
     status.replaceChildren();
     const ticket = editing;
@@ -3523,8 +3567,11 @@ function applyCoachEvent(state, { event, data }) {
   if (state.status !== 'streaming') return state;
   let payload;
   try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+  if (!payload || typeof payload !== 'object') return coachFail(state,'AI_OUTPUT_INVALID');
   switch (event) {
     case 'meta':
+      if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
+        return coachFail(state,'AI_OUTPUT_INVALID');
       state.meta = {
         customerId: payload.customerId,
         preset: payload.preset || null,
@@ -3553,6 +3600,8 @@ function applyCoachEvent(state, { event, data }) {
         }));
       return state;
     case 'done':
+      if (state.expectedCustomerId && !state.text.diagnosis.trim() && !state.text.approach.trim() &&
+          !state.drafts.some(d=>d.text.trim())) return coachFail(state,'AI_OUTPUT_INVALID');
       state.status = 'done';
       return state;
     case 'error': {
@@ -4246,7 +4295,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
   const agenda = bossViewer ? null : mobileAgenda(request, signal);
   let composer, planData, coaching, profilePlan, tabBar, metaLine;
   let focusId = new URLSearchParams(location.search).get('plan');
-  let selectedEvidence, pendingSuggestion, submitScreenshot, titleLabel;
+  let selectedEvidence, pendingSuggestion, submitScreenshot, titleLabel, updateCoach;
   let autoSuggest = true;
   let tagSuggestions = null;
   let tagSuggestionsLoaded = false;
@@ -4465,6 +4514,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     onSnapshot(data) {
       const old = planData;
       planData = data;
+      updateCoach?.();
       renderPlan();
       if (old && old.mediaRevision !== data.mediaRevision) {
         selectedEvidence = null;
@@ -4850,6 +4900,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
         });
         if (signal.aborted) return;
         planData = { ...planData, ...updated };
+        updateCoach?.();
         renderPlan();
         sheet.close();
         toast(label + '已更新');
@@ -5040,8 +5091,8 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     if (!model.detail || signal.aborted) return;
     if (key === 'coach' && !canWriteCustomer()) return;
     const tabs = element('div', undefined, 'chat-rail-tabs');
-    for (const [name, label] of [['profile','画像与计划'],['coach','AI 军师'],['handoff','交接单']]) {
-      if (name === 'coach' && (!canWriteCustomer() || !coachDrawer) || name === 'handoff' && bossViewer) continue;
+    for (const [name, label] of [['profile','画像与计划'],['coach','AI 军师']]) {
+      if (name === 'coach' && (!canWriteCustomer() || !coachDrawer)) continue;
       const tab = actionButton(label, () => openView(name));
       tab.setAttribute('aria-pressed', String(key === name));
       if (name === 'coach') tab.prepend(iconSvg('sparkles', 14));
@@ -5053,23 +5104,22 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
       rail.heading.textContent = '客户操作';
       rail.body.replaceChildren(notes);
     }
-    if (key === 'handoff') {
-      const ready = model.detail.customer.terminalType === 'won';
-      rail.body.replaceChildren(element('p', ready ? '可查看这位客户的交接记录。' : '当前客户尚未进入成交交接阶段。'));
-      if (ready) rail.body.append(actionLink(canWriteCustomer() ? '成交交接' : '查看成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
-    }
     if (key === 'coach') {
       if (!coaching) {
         coaching = element('div', undefined, 'chat-coach-view');
         coachDrawer({ signal, customerId: id, insideDrawer: true, refreshPlans: plans.refresh,
-          onNextStep(text) {
-            if (!canWriteCustomer() || !planData?.canEdit || !planData.recognition?.available || planData.restriction) return;
-            selectTask(null,'create',{ suggestion:true, choices:[{ kind:'check',
+          getContext:() => planData,
+          onProfile:() => openView('profile'),
+          onQuote:entry => inspect(entry,'客户最近的沟通'),
+          onContextReady(fn) { updateCoach = fn; },
+          onNextStep(text,onCreated) {
+            if (!canWriteCustomer() || !planData?.canEdit || planData.restriction) return;
+            selectTask(null,'create',{ suggestion:true, onCreated, choices:[{ kind:'check',
               title:text.trim().split(/[。\n]/)[0].trim().slice(0,100) || '核对军师建议',
               reason:'来自军师的建议，保存前可修改。默认仅内部核对。' }] });
           },
-          canPlan: () => canWriteCustomer() && planData?.canEdit && planData.recognition?.available && !planData.restriction,
-          contactBlocked: () => !canWriteCustomer() || ['stop','closed','wait'].includes(planData?.restriction),
+          canPlan: () => canWriteCustomer() && planData?.canEdit && !planData.restriction,
+          contactBlocked: () => !canWriteCustomer() || model.detail?.customer?.contactRestricted || ['stop','closed','wait'].includes(planData?.restriction),
           ready(send) {
             submitScreenshot = send;
             if (pendingSuggestion) {
@@ -5081,6 +5131,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
           if (!signal.aborted) coaching.replaceChildren(view);
         } });
       }
+      updateCoach?.();
       rail.body.replaceChildren(coaching);
     }
     rail.open();
@@ -5201,9 +5252,8 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
       notes.append(actionButton('速记与标签', openQuickNote));
       for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));
     }
-    if (customer.terminalType === 'won' && !bossViewer) notes.append(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
     if (inWecom) {
-      notes.append(actionLink('一客一档', homePath + 'c/' + encodeURIComponent(id)));
+      notes.append(actionLink('打开客户详情', homePath + 'c/' + encodeURIComponent(id)));
       if (!isReadOnly) {
         const setting = element('label', '截图后问军师');
         const toggle = element('input');
@@ -5234,6 +5284,225 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
   readDetail();
 }
 
+// Standalone frontend utility shared by the desktop and mobile bundles.
+// No external fonts, network requests, persistent drafts or publication calls.
+function momentCardLines(text, limit, measure) {
+  const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh',{granularity:'grapheme'}) : null;
+  const rows = [];
+  for (const block of text.trim().replace(/\r\n?/g,'\n').split('\n')) {
+    const chars = segmenter ? Array.from(segmenter.segment(block),s => s.segment) : Array.from(block);
+    let row = '';
+    for (const ch of chars) {
+      if (row && measure(row+ch) > limit) {
+        const parts = segmenter ? Array.from(segmenter.segment(row),s => s.segment) : Array.from(row);
+        // Avoid isolated trailing punctuation at the start of a new line.
+        if (parts.length > 1 && /^[，。？！：；、,.!?）》」”]/u.test(ch) && measure(parts.at(-1)+ch) <= limit) {
+          const end = parts.pop();
+          rows.push(parts.join(''));
+          row = end;
+        } else {
+          rows.push(row);
+          row = '';
+        }
+      }
+      row += ch;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+function drawMomentCard(canvas, title, text, theme) {
+  if (!title.trim() || !text.trim()) throw new Error('请补充标题和正文。');
+  if (Array.from(title).length > 24 || Array.from(text).length > 160) throw new Error('标题最多 24 字，正文最多 160 字，请精简后再保存。');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('当前浏览器无法绘制图片，请换用系统浏览器。');
+  const font = (weight,size) => { ctx.font = weight+' '+size+'px "PingFang SC","Microsoft YaHei",system-ui,sans-serif'; };
+  const measure = value => ctx.measureText(value).width;
+  const lines = (v,width) => momentCardLines(v,width,measure);
+  const [bg,ink,accent,pale,secondary] = theme === 'paper'
+    ? ['#FFF9EE','#39271C','#B3481C','#F8DEBF','#E8AF72']
+    : ['#F2F6FF','#0D2245','#205BD5','#D9E7FF','#8CB6FF'];
+  ctx.fillStyle = bg;
+  ctx.fillRect(0,0,1080,1350);
+  const line = (points,color,width=2) => {
+    ctx.beginPath();
+    for (const [i,p] of points.entries()) i ? ctx.lineTo(...p) : ctx.moveTo(...p);
+    ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+  };
+  const circle = (x,y,r,fill) => {
+    ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();
+  };
+  // A small open-book mark and a ruled baseline keep the graphic useful
+  // regardless of the chosen sales topic.
+  line([[92,86],[116,82],[146,93],[176,82],[200,86],[200,138],[176,134],[146,145],[116,134],[92,138],[92,86]],accent,6);
+  line([[146,94],[146,143]],accent,5);
+  line([[230,115],[986,115]],secondary,2);
+  font(700,72);
+  const titles=lines(title,895);
+  if (titles.length>2) throw new Error('标题超过两行，请缩短后再保存。');
+  ctx.fillStyle=ink;
+  titles.forEach((row,i)=>ctx.fillText(row,90,267+96*i));
+  const top=267+96*(titles.length-1);
+  line([[94,top+58],[183,top+58]],accent,10);
+  let rows, size;
+  for (size=51;size>=36;size--) {
+    font(450,size);
+    rows=lines(text,892);
+    if (top+98+rows.length*size*1.68<1040) break;
+  }
+  if (size<36) throw new Error('正文行数太多，请减少空行或精简文字。');
+  ctx.fillStyle=ink;
+  rows.forEach((row,i)=>ctx.fillText(row,92,top+98+(i+1)*size*1.68));
+  // Two local illustrations, with a clear text-safe area above them.
+  if (theme==='paper') {
+    circle(804,1166,112,secondary);
+    ctx.fillStyle=pale;
+    ctx.beginPath();ctx.moveTo(0,1190);ctx.quadraticCurveTo(250,960,660,1195);
+    ctx.quadraticCurveTo(820,1290,1080,1112);ctx.lineTo(1080,1350);ctx.lineTo(0,1350);ctx.fill();
+    ctx.strokeStyle=accent;ctx.lineWidth=5;
+    for (let i=0;i<7;i++) {
+      ctx.beginPath();ctx.moveTo(-20,1200+i*21);ctx.bezierCurveTo(290,1450+i*16,610,940+i*19,1110,1238+i*18);ctx.stroke();
+    }
+  } else {
+    const books = [[620,1080,335,88,secondary],[556,1168,390,88,accent],[580,1256,432,94,secondary]];
+    for (const [x,y,w,h,c] of books) {
+      ctx.fillStyle=c;ctx.fillRect(x,y,w,h);
+      ctx.fillStyle=bg;ctx.fillRect(x+26,y+11,w-26,h-22);
+      line([[x+51,y+h/2],[x+w-12,y+h/2]],pale,6);
+    }
+    circle(483,1273,77,accent);
+    for (let i=0;i<8;i++) {
+      ctx.strokeStyle=secondary;ctx.lineWidth=4;
+      ctx.beginPath();ctx.arc(22,1412,190+i*24,Math.PI*1.45,Math.PI*2);ctx.stroke();
+    }
+  }
+}
+
+function openMomentCard({ title, text, signal }) {
+  if (signal?.aborted) return;
+  const node = (tag,content,cls) => {
+    const el = document.createElement(tag);
+    if (content) el.textContent=content;
+    if (cls) el.className=cls;
+    return el;
+  };
+  const dialog = node('dialog',null,'dsh-art');
+  dialog.setAttribute('aria-label','制作朋友圈配图');
+  const style = node('style',`
+    dialog.dsh-art { width:min(720px,calc(100% - 24px)); padding:20px; margin:auto; border:1px solid var(--line,#dde1e8); border-radius:16px; background:var(--bg,#fff); color:var(--ink,#171a21); font:14px/1.5 system-ui,sans-serif; max-height:92dvh; overflow:auto; box-sizing:border-box; }
+    .dsh-art::backdrop { background:#11182766; }
+    .dsh-art * { box-sizing:border-box; }
+    .dsh-art header { display:flex; align-items:center; justify-content:space-between; font-size:17px; padding:0; background:none; border:0; margin-bottom:14px; }
+    .dsh-art .poster-grid { display:grid; grid-template-columns:44% minmax(0,1fr); gap:20px; align-items:start; }
+    .dsh-art img { display:block; width:100%; aspect-ratio:4/5; height:auto; border-radius:8px; border:1px solid var(--line,#e6e9ef); }
+    .dsh-art .poster-fields,.dsh-art label { display:grid; gap:10px; font-size:13px; }
+    .dsh-art label { gap:5px; }
+    .dsh-art input,.dsh-art textarea,.dsh-art button,.dsh-art a { font:inherit; color:inherit; padding:8px 10px; background:var(--surface,#f5f7f9); border:1px solid var(--line-strong,#d9deea); border-radius:8px; }
+    .dsh-art input,.dsh-art textarea { width:100%; line-height:1.6; min-width:0; resize:vertical; }
+    .dsh-art header button { background:none; font-size:13px; padding:4px 10px; }
+    .dsh-art .poster-options { display:flex; gap:8px; }
+    .dsh-art button { cursor:pointer; }
+    .dsh-art .poster-options button { flex:1; }
+    .dsh-art button[aria-pressed=true] { color:var(--blue,#266df0); border-color:currentColor; background:var(--blue-soft,#e8f1ff); }
+    .dsh-art [role=status] { font-size:12px; color:var(--muted,#5d6574); }
+    .dsh-art [role=status][data-error=true] { color:var(--red,#ba3d35); }
+    .dsh-art a { display:block; text-align:center; color:var(--cta-fg,#fff); background:var(--cta-bg,#111318); border-color:transparent; text-decoration:none; font-weight:600; }
+    .dsh-art a[aria-disabled=true] { opacity:.45; cursor:default; }
+    .dsh-art :is(a,button,input,textarea):focus-visible { outline:2px solid var(--blue,#266df0); outline-offset:2px; }
+    @media(max-width:600px) {
+      dialog.dsh-art { padding:15px; }
+      .dsh-art .poster-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
+      .dsh-art img { width:min(54%,24vh); margin:0 auto; }
+      .dsh-art .poster-fields { gap:8px; }
+      .dsh-art textarea { height:88px; }
+    }
+  `);
+  const head=node('header'), close=node('button','关闭');
+  close.type='button';
+  head.append(node('strong','制作朋友圈配图'),close);
+  const preview=node('img'), canvas=node('canvas');
+  canvas.width=1080;
+  canvas.height=1350;
+  preview.alt='朋友圈配图预览';
+  const grid=node('div',null,'poster-grid');
+  const form=node('div',null,'poster-fields');
+  const titleLabel=node('label','标题'), bodyLabel=node('label','正文');
+  const topic=node('input'), content=node('textarea');
+  topic.value=title;
+  content.value=text;
+  content.rows=5;
+  titleLabel.append(topic);
+  bodyLabel.append(content);
+  const options=node('div',null,'poster-options');
+  options.setAttribute('role','group');
+  options.setAttribute('aria-label','配图版式');
+  const status=node('span'), save=node('a','保存 PNG 图片');
+  status.setAttribute('role','status');
+  save.download='朋友圈配图.png';
+  let current='book',timer, version=0, url='';
+  function revoke() {
+    if (url) URL.revokeObjectURL(url);
+    url='';
+    save.removeAttribute('href');
+    save.setAttribute('aria-disabled','true');
+    preview.removeAttribute('src');
+    preview.style.visibility='hidden';
+  }
+  function update() {
+    const revision=++version;
+    clearTimeout(timer);
+    revoke();
+    status.dataset.error='false';
+    status.textContent='正在排版…';
+    timer=setTimeout(() => {
+      function failure(message) {status.dataset.error='true';status.textContent=message;}
+      try {
+        drawMomentCard(canvas,topic.value,content.value,current);
+        canvas.toBlob(blob=>{
+          if (revision!==version || !dialog.open || signal?.aborted) return;
+          if (!blob) return failure('图片导出失败，请换用系统浏览器。');
+          url=URL.createObjectURL(blob);
+          preview.src=url;
+          preview.style.visibility='visible';
+          save.href=url;
+          save.setAttribute('aria-disabled','false');
+          status.textContent='1080 × 1350 · 只在本机制作，可长按保存。发布前请核对隐私与措辞。';
+        },'image/png');
+      } catch (error) {failure(error.message || '暂时无法制作配图，请重试。');}
+    },120);
+  }
+  for (const [key,name] of [['book','蓝调书页'],['paper','暖色山景']]) {
+    const btn=node('button',name);
+    btn.type='button';
+    btn.setAttribute('aria-pressed',String(current===key));
+    btn.addEventListener('click',()=>{
+      current=key;
+      for (const option of options.children) option.setAttribute('aria-pressed',String(option===btn));
+      update();
+    });
+    options.append(btn);
+  }
+  topic.addEventListener('input',update);
+  content.addEventListener('input',update);
+  form.append(options,titleLabel,bodyLabel,status,save);
+  grid.append(preview,form);
+  dialog.append(style,head,grid);
+  const leave=()=>dialog.close();
+  dialog.addEventListener('close',()=>{
+    version++;
+    clearTimeout(timer);
+    revoke();
+    signal?.removeEventListener('abort',leave);
+    dialog.remove();
+  },{once:true});
+  close.addEventListener('click',leave);
+  signal?.addEventListener('abort',leave,{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  update();
+}
+
 
 const draftLength = value => Array.from(value).length;
 const redlineLabels = Object.freeze({
@@ -5247,11 +5516,6 @@ const redlineLabels = Object.freeze({
 
 function redlineLabel(rule) {
   return Object.hasOwn(redlineLabels, rule) ? redlineLabels[rule] : rule;
-}
-
-function submitterLabel(packet, personId) {
-  if (packet.createdByName?.trim()) return packet.createdByName;
-  return personId && personId === packet.createdBy ? '我' : '同事';
 }
 
 const momentScenes = Object.freeze({ new_product: '新品介绍', customer_case: '客户案例', promotion: '优惠活动', daily_share: '日常分享', holiday: '节日问候' });
@@ -5272,54 +5536,6 @@ function momentColumnFields(column, styles, productId, extra) {
   if (productId.trim()) body.productId = productId.trim();
   if (extra.trim()) body.extra = extra.trim();
   return body;
-}
-
-function handoffFields(promises, notes = '') {
-  if (!Array.isArray(promises) || promises.length > 20) throw new Error('最多可添加 20 条承诺。');
-  const lines = promises.map((value, index) => {
-    if (typeof value !== 'string' || !value.trim()) throw new Error('请填写或移除第 ' + (index + 1) + ' 条空承诺。');
-    if (draftLength(value) > 200) throw new Error('第 ' + (index + 1) + ' 条承诺超过 200 字。');
-    return value.trim();
-  });
-  if (draftLength(notes) > 2000) throw new Error('备注不能超过 2000 字。');
-  return { promises: lines, notes: notes.trim() };
-}
-
-function markedPromises(body) {
-  return body.promises.map((text, index) => {
-    const hits = body.redlineHits.filter(hit => hit.index === index);
-    const level = hits.some(hit => hit.level === 'block') ? 'block' : hits.some(hit => hit.level === 'warn') ? 'warn' : '';
-    return { number: index + 1, text, hits, level };
-  });
-}
-
-function createHandoffDraft({ request, path, version, signal, key = crypto.randomUUID() }) {
-  let customerVersion = version;
-  let unconfirmed;
-  async function refreshCustomer() {
-    customerVersion = null;
-    const detail = await request(path, { signal });
-    if (detail.customer.terminalType !== 'won') throw Object.assign(new Error('仅已成交客户可生成交接'), { code: 'NOT_WON', status: 409 });
-    customerVersion = detail.version;
-    return detail;
-  }
-  async function submit(promises, notes) {
-    const fields = handoffFields(promises, notes);
-    if (customerVersion === null) throw new Error('请先刷新客户信息。');
-    if (unconfirmed && JSON.stringify(fields) !== unconfirmed) throw new Error('上次保存结果未确认，请用原内容重试。');
-    try {
-      return await request(path + '/handoffs', { method: 'POST', signal, json: { customerVersion, idempotencyKey: key, ...fields } });
-    } catch (error) {
-      if (error.status === 409 && error.code === 'VERSION_CONFLICT') {
-        await refreshCustomer();
-      } else if (!error.status || error.status >= 500 || error.code === 'INVALID_RESPONSE') {
-        // 可能已落库，保留原表单内容和键供人工重试。
-        unconfirmed = JSON.stringify(fields);
-      }
-      throw error;
-    }
-  }
-  return { submit, refreshCustomer, get version() { return customerVersion; }, get uncertain() { return Boolean(unconfirmed); } };
 }
 
 function momentsFields(scene, styles, productId, extra) {
@@ -5353,233 +5569,9 @@ async function copyDraftText(text, clipboard, selectText) {
 }
 
 
-function renderPacket(packet, expanded, personId) {
-  const { body } = packet;
-  const card = element('details', undefined, 'detail-card packet');
-  card.open = expanded;
-  const summary = element('summary', '版本 ' + packet.version);
-  summary.append(element('small', businessTimestamp(packet.createdAt) + ' · 提交人 ' + submitterLabel(packet, personId)),
-    element('small', body.promises.length + ' 条承诺 · ' + body.redlineHits.length + ' 项红线命中'));
-  card.append(summary);
-  if (expanded) card.append(packetContents(body));
-  else card.addEventListener('toggle', function reveal() {
-    if (!card.open) return;
-    card.removeEventListener('toggle', reveal);
-    card.append(packetContents(body));
-  });
-  return card;
-}
-
-function packetContents(body) {
-  const content = document.createDocumentFragment();
-  const meta = element('dl');
-  for (const [label, value] of [['客户', body.customerName], ['客户版本', body.customerVersion],
-    ['负责人', body.owner.name || body.owner.id], ['评级', (gradeLabels[body.grade.grade] || '待评估') + (body.grade.decayed ? ' · 已降级' : '')],
-    ['标签', body.tags.map(tag => tagCaption(tag.kind) + ' · ' + tag.value).join('，')]]) {
-    meta.append(detailRow(label, value === '' ? '无' : value ?? '未记录'));
-  }
-  content.append(meta, element('h3', '成交记录'));
-  for (const deal of body.deals) content.append(element('p', [deal.product || '未填写产品', deal.amount == null ? '金额未记录' : deal.amount + ' 元', deal.id].join(' · ')));
-  if (!body.deals.length) content.append(element('p', '暂无已确认成交记录'));
-  content.append(element('h3', '承诺与红线'));
-  const lines = element('ol', undefined, 'promise-list');
-  for (const line of markedPromises(body)) {
-    const item = element('li', line.text, line.level ? 'hit-' + line.level : '');
-    for (const hit of line.hits) {
-      const level = hit.level === 'block' ? '阻断' : hit.level === 'warn' ? '提醒' : hit.level;
-      item.append(element('small', level + ' · ' + redlineLabel(hit.rule), 'rule-' + hit.level));
-    }
-    lines.append(item);
-  }
-  content.append(body.promises.length ? lines : element('p', '无承诺'), element('h3', '备注'),
-    element('p', body.notes || '无备注', 'draft-text'), customerTimeline(body.timeline));
-  return content;
-}
-
-function warnBlocked(packet, signal) {
-  const blocked = markedPromises(packet.body).filter(line => line.level === 'block');
-  if (!blocked.length) return;
-  const title = '版本 ' + packet.version + ' 已保存，以下承诺命中阻断规则';
-  const dialog = element('dialog', undefined, 'block-notice');
-  dialog.setAttribute('aria-label', title);
-  dialog.append(element('h2', title));
-  const list = element('ul');
-  for (const line of blocked) list.append(element('li', '第 ' + line.number + ' 条 · ' + line.text + '（' +
-    line.hits.filter(hit => hit.level === 'block').map(hit => redlineLabel(hit.rule)).join('、') + '）'));
-  const actions = element('div', undefined, 'editor-actions');
-  const confirm = actionButton('知道了', () => dialog.close());
-  confirm.classList.add('primary');
-  actions.append(confirm);
-  dialog.append(list, actions);
-  if (typeof dialog.showModal !== 'function') { window.alert(title + '\n' + [...list.children].map(row => row.textContent).join('\n')); return; }
-  document.body.append(dialog);
-  const close = () => dialog.close();
-  signal.addEventListener('abort', close, { once: true });
-  dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
-  dialog.showModal();
-}
-
-function handoffForm({ draft, signal, saved, rejected }) {
-  const form = element('form', undefined, 'draft-form');
-  const fields = element('fieldset');
-  const rows = element('div');
-  const count = element('legend');
-  const add = actionButton('添加承诺', () => addPromise());
-  const entries = [];
-  function numberRows() {
-    count.textContent = '承诺（' + entries.length + '/20 条）';
-    add.disabled = entries.length >= 20;
-    entries.forEach(({ caption, remove }, index) => {
-      caption.textContent = '承诺 ' + (index + 1);
-      remove.setAttribute('aria-label', '移除承诺 ' + (index + 1));
-    });
-  }
-  function addPromise() {
-    if (entries.length >= 20) return;
-    const row = element('div', undefined, 'promise-row');
-    const label = element('label');
-    const caption = element('span');
-    const input = element('textarea');
-    const counter = element('small', '0/200 字');
-    input.addEventListener('input', () => { counter.textContent = draftLength(input.value) + '/200 字'; });
-    label.append(caption, input, counter);
-    const entry = { caption, input };
-    entry.remove = actionButton('移除', () => {
-      entries.splice(entries.indexOf(entry), 1);
-      row.remove();
-      numberRows();
-    });
-    entries.push(entry);
-    row.append(label, entry.remove);
-    rows.append(row);
-    numberRows();
-    input.focus();
-  }
-  const notes = element('textarea');
-  const notesCount = element('small', '0/2000 字');
-  notes.addEventListener('input', () => { notesCount.textContent = draftLength(notes.value) + '/2000 字'; });
-  const label = element('label', '备注');
-  label.append(notes, notesCount);
-  fields.append(count, rows, add, label);
-  numberRows();
-  const notice = element('p');
-  notice.setAttribute('role', 'status');
-  const submit = element('button', '保存交接草稿', 'action primary');
-  submit.type = 'submit';
-  form.append(element('h2', '新建交接草稿'), fields, notice, submit);
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    fields.disabled = submit.disabled = true;
-    notice.textContent = '';
-    try {
-      if (draft.version === null) {
-        await draft.refreshCustomer();
-        notice.textContent = '客户已更新，请确认后再提交';
-        return;
-      }
-      const packet = await draft.submit(entries.map(entry => entry.input.value), notes.value);
-      if (!signal.aborted) saved(packet);
-    } catch (error) {
-      if (signal.aborted || rejected(error)) return;
-      notice.textContent = error.code === 'VERSION_CONFLICT' ? '客户已更新，请确认后再提交' : error.message;
-      if (draft.uncertain) notice.textContent += ' 请用原内容重试，以免重复登记。';
-    } finally {
-      fields.disabled = draft.uncertain;
-      submit.disabled = false;
-      submit.textContent = draft.version === null ? '刷新客户信息' : draft.uncertain ? '用原内容重试' : '保存交接草稿';
-    }
-  });
-  return form;
-}
-
-function handoffPage({ request, id, show, back, signal, personId }) {
-  const path = '/customers/' + encodeURIComponent(id);
-  const main = emptyState('成交交接');
-  main.className = 'crm-page';
-  const historyBox = element('section');
-  const refreshStatus = element('div');
-  const editor = element('section', undefined, 'detail-card soft-card');
-  main.prepend(pageBack('回客户详情', back));
-  main.append(element('h2', '历史版本'), historyBox, refreshStatus, editor);
-  let version, packets = [], openId;
-  let historyRead = 0;
-  function rejected(error) {
-    if (error.code === 'NOT_WON') { toast('仅已成交客户可生成交接'); back(); return true; }
-    if (error.status === 404) {
-      const missing = emptyState('客户不存在或无权查看');
-      missing.prepend(pageBack('回客户详情', back));
-      show(missing);
-      return true;
-    }
-    return false;
-  }
-  function drawHistory() {
-    historyBox.replaceChildren(...packets.sort((a, b) => b.version - a.version).map(packet => renderPacket(packet, packet.id === openId, personId)));
-    if (!packets.length) historyBox.append(element('p', '暂无交接版本'));
-  }
-  async function refreshHistory() {
-    const read = ++historyRead;
-    refreshStatus.replaceChildren();
-    try {
-      const result = await request(path + '/handoffs', { signal });
-      if (signal.aborted || read !== historyRead) return;
-      packets = result.items;
-      drawHistory();
-    } catch (error) {
-      if (!signal.aborted && read === historyRead && !rejected(error)) refreshStatus.append(element('p', '历史版本刷新失败。' + error.message), actionButton('重试刷新', refreshHistory));
-    }
-  }
-  function openForm() {
-    const draft = createHandoffDraft({ request, path, version, signal });
-    editor.replaceChildren(handoffForm({ draft, signal, rejected, saved(packet) {
-      version = draft.version;
-      openId = packet.id;
-      packets = [packet, ...packets.filter(item => item.id !== packet.id)];
-      drawHistory();
-      editor.replaceChildren(actionButton('新建交接草稿', openForm));
-      historyBox.querySelector('details[open]')?.scrollIntoView({ block: 'start' });
-      toast('已保存版本 ' + packet.version);
-      refreshHistory();
-      warnBlocked(packet, signal);
-    } }));
-  }
-  async function loadPage() {
-    show(loading('正在读取成交交接…'));
-    try {
-      const [detail, history] = await Promise.all([request(path, { signal }), request(path + '/handoffs', { signal })]);
-      if (signal.aborted) return;
-      version = detail.version;
-      packets = history.items;
-      drawHistory();
-      if (detail.readOnly || detail.canEdit === false || detail.customer.readOnly || detail.customer.canEdit === false ||
-          history.readOnly || history.canEdit === false) {
-        editor.replaceChildren(element('p', '当前仅可查看交接记录'));
-      } else if (detail.customer.terminalType === 'won') openForm();
-      else {
-        const guide = element('p', '这位客户尚未登记成交，登记成交后即可在此生成合规交接包。');
-        const goBack = actionButton('返回客户页登记成交', back);
-        goBack.classList.add('primary');
-        editor.replaceChildren(guide, goBack);
-      }
-      main.querySelector('h1').textContent = (detail.customer.name || '客户') + ' · 成交交接';
-      show(main);
-      window.scrollTo(0, 0);
-    } catch (error) {
-      if (!signal.aborted && !rejected(error)) {
-        const failed = emptyState('交接加载失败', error.message);
-        failed.prepend(pageBack('回客户详情', back));
-        show(failed, actionButton('重试', loadPage));
-      }
-    }
-  }
-  loadPage();
-}
-
-
 // Batch 3 手机端朋友圈管家 v2：14 天养号开关 → 今日 4 档打卡节拍 & 4:4:2 配比 → 4 大教培栏目生成与合规提示。
 
-function momentResult(result, signal) {
+function momentResult(result, signal, column) {
   const section = element('section', undefined, 'sidebar-answer');
   const head = element('div', undefined, 'card-heading');
   head.append(element('h2', '生成结果'));
@@ -5613,7 +5605,9 @@ function momentResult(result, signal) {
       if (!signal.aborted && content.isConnected) toast(status === 'copied' ? '已复制文案' : '已选中文案，请长按复制');
     });
     const ops = element('div', undefined, 'inline-actions');
-    ops.append(copy);
+    ops.append(copy,actionButton('制作配图',() => openMomentCard({
+      title:momentColumns.find(row=>row.key===column)?.label || '工作日常',text:draft.text,signal
+    })));
     card.append(content, ops);
     if (Array.isArray(draft.refs) && draft.refs.length) {
       const refs = element('ul', undefined, 'knowledge-refs');
@@ -5640,79 +5634,87 @@ function momentResult(result, signal) {
 
 function momentsPage({ request, signal, show, back }) {
   const main = emptyState('朋友圈管家');
-  main.className = 'crm-page';
+  main.className = 'crm-page mobile-moments';
   main.prepend(pageBack('回客户列表', back));
 
   const todayBox = element('section', undefined, 'sidebar-answer');
   let todayState = null;
-  let activeColumn = 'case';
-  let nurtureBusy = false;
-  let checkinBusy = false;
+  let activeColumn = 'daily';
+  const update = element('div',undefined,'mc-save');
+  update.setAttribute('role','status');
+  let scheduleBusy = false;
+  const columnName = () => momentColumns.find(row=>row.key===activeColumn)?.label || '工作日常';
+  const check = actionButton('记已发圈',() => saveSchedule('/moments/checkin',{column:activeColumn},'正在打卡…','已记录发圈'));
+  const checkHelp = element('small','发布后再打卡，按当前时间匹配最近的未完成时段。','detail-meta');
   const colButtons = [];
 
   function syncColumnLock() {
     const nurturing = Boolean(todayState?.nurture?.active);
     if (nurturing && activeColumn === 'video_forward') activeColumn = 'daily';
+    check.textContent = '记已发圈 · ' + columnName();
+    check.hidden = checkHelp.hidden = !todayState;
+    check.disabled = scheduleBusy || fields.disabled;
+    product.disabled = nurturing;
     for (const item of colButtons) {
       item.btn.disabled = nurturing && item.key === 'video_forward';
       item.btn.setAttribute('aria-pressed', String(item.key === activeColumn));
     }
   }
 
+  function setScheduleBusy(text) {
+    scheduleBusy = !!text;
+    todayBox.inert = scheduleBusy;
+    todayBox.setAttribute('aria-busy',String(scheduleBusy));
+    update.replaceChildren();
+    if (text) update.append(element('i',undefined,'mobile-spinner'),element('span',text));
+    syncColumnLock();
+  }
+
   async function loadToday() {
+    if (scheduleBusy || signal.aborted) return;
+    setScheduleBusy('正在读取今日发圈记录…');
     try {
-      const data = await request('/moments/today', { signal });
+      const data = await request('/moments/today',{signal});
       if (signal.aborted) return;
-      todayState = data;
+      if (!Array.isArray(data?.slots)) throw new Error('发圈记录格式不完整，请重试。');
+      todayState=data;
       drawToday();
-      syncColumnLock();
-    } catch { /* 接口降级时保留文案生成表单 */ }
-  }
-
-  async function toggleNurture() {
-    if (nurtureBusy) return;
-    nurtureBusy = true;
-    try {
-      const next = !todayState?.nurture?.active;
-      await request('/moments/nurture', { method: 'POST', json: { active: next }, signal });
+      setScheduleBusy('');
+    } catch (error) {
       if (signal.aborted) return;
-      toast(next ? '已开启 14 天养号模式' : '已关闭养号模式');
-      await loadToday();
-    } catch (err) {
-      if (!signal.aborted) toast(err.message || '切换养号状态失败');
-    } finally {
-      if (!signal.aborted) nurtureBusy = false;
+      todayState=null;
+      todayBox.replaceChildren();
+      setScheduleBusy('');
+      update.append(element('span','发圈记录未更新，可继续写文案。'),actionButton('重试加载',loadToday));
     }
   }
-
-  async function doCheckin(column) {
-    if (checkinBusy) return;
-    checkinBusy = true;
+  async function saveSchedule(path,json,pending,success) {
+    if (scheduleBusy || fields.disabled || !todayState || signal.aborted) return;
+    setScheduleBusy(pending);
     try {
-      await request('/moments/checkin', { method: 'POST', json: { column }, signal });
+      const data=await request(path,{method:'POST',json,signal});
       if (signal.aborted) return;
-      toast('已完成今日发圈打卡');
-      await loadToday();
-    } catch (err) {
-      if (!signal.aborted) toast(err.message || '打卡失败');
-    } finally {
-      if (!signal.aborted) checkinBusy = false;
+      toast(success);
+      if (Array.isArray(data?.slots)) {
+        todayState=data;
+        drawToday();
+        setScheduleBusy('');
+      } else {
+        setScheduleBusy('');
+        await loadToday();
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      setScheduleBusy('');
+      update.append(element('span',error.message || '提交结果未确认，请先核对记录。'),actionButton('重新核对',loadToday));
     }
   }
-
-  async function undoCheckin(id) {
-    if (checkinBusy || !id) return;
-    checkinBusy = true;
-    try {
-      await request('/moments/checkin/' + encodeURIComponent(id) + '/undo', { method: 'POST', json: {}, signal });
-      if (signal.aborted) return;
-      toast('已撤销该条打卡');
-      await loadToday();
-    } catch (err) {
-      if (!signal.aborted) toast(err.message || '撤销失败');
-    } finally {
-      if (!signal.aborted) checkinBusy = false;
-    }
+  function toggleNurture() {
+    const active=!todayState?.nurture?.active;
+    return saveSchedule('/moments/nurture',{active},'正在更新养号模式…',active ? '已开启 14 天养号模式' : '已关闭养号模式');
+  }
+  function undoCheckin(id) {
+    if (id) return saveSchedule('/moments/checkin/'+encodeURIComponent(id)+'/undo',{},'正在撤销打卡…','已撤销该条打卡');
   }
 
   function drawToday() {
@@ -5726,7 +5728,7 @@ function momentsPage({ request, signal, show, back }) {
       element('strong', nurturing ? '14 天养号期进行中' : '常规发圈节拍'),
       element('p', nurturing
         ? '已禁用视频号转发，请以日常人设与干货为主' + (todayState.nurture?.until ? '（至 ' + String(todayState.nurture.until).slice(0, 10) + '）' : '')
-        : '新号或降权号可开启 14 天养号期保护账号权重', 'detail-meta')
+        : '开启后以工作日常为主，暂停视频号转发导语。', 'detail-meta')
     );
     const nBtn = actionButton(nurturing ? '提前结束' : '开启养号', toggleNurture);
     nBtn.classList.add('inline-mini-btn');
@@ -5740,8 +5742,15 @@ function momentsPage({ request, signal, show, back }) {
     const rhythmCard = element('section', undefined, 'detail-card');
     const doneCount = (todayState.slots || []).filter(s => s.done).length;
     const rHead = element('div', undefined, 'card-heading');
-    rHead.append(element('h2', '今日 4 档发圈打卡'), element('span', doneCount + ' / ' + (todayState.slots?.length || 4), 'status-badge ' + (doneCount >= 2 ? 'ok' : '')));
+    rHead.append(element('h2', '今日发圈安排'), element('span', doneCount + ' / ' + todayState.slots.length, 'status-badge ' + (doneCount > 0 && doneCount === todayState.slots.length ? 'ok' : '')));
     rhythmCard.append(rHead);
+    if (todayState.slots.length) {
+      const progress=element('progress');
+      progress.max=todayState.slots.length;
+      progress.value=doneCount;
+      progress.setAttribute('aria-label','今日打卡进度');
+      rhythmCard.append(progress);
+    }
 
     const grid = element('div', undefined, 'slots-timeline');
     for (const slot of todayState.slots || []) {
@@ -5754,14 +5763,10 @@ function momentsPage({ request, signal, show, back }) {
         element('span', slot.at || ''),
         element('span', slot.done ? '已打卡' : (slot.required ? '必发' : '选发'), 'status-badge ' + (slot.done ? 'ok' : slot.required ? 'warn' : ''))
       );
-      mainCol.append(sh, element('strong', slot.label || ''));
+      const actual = slot.done && todayState.checkins?.find(entry=>entry.postedAt===slot.postedAt);
+      const issued = actual && momentColumns.find(row=>row.key===actual.column)?.label;
+      mainCol.append(sh, element('strong', issued || slot.label || ''));
       card.append(mainCol);
-      if (!slot.done) {
-        const col = /视频号/.test(slot.label || '') ? (nurturing ? 'daily' : 'video_forward') : /案例/.test(slot.label || '') ? 'case' : 'insight';
-        const btn = actionButton('标记已发', () => doCheckin(col));
-        btn.classList.add('quiet', 'inline-mini-btn');
-        card.append(btn);
-      }
       grid.append(card);
     }
     rhythmCard.append(grid);
@@ -5777,7 +5782,7 @@ function momentsPage({ request, signal, show, back }) {
       const rRow = element('div', undefined, 'detail-meta');
       rRow.textContent = '近 10 条配比（目标 ' + targetText + '）：转发/干货 ' + promo + ' · 日常 ' + daily + ' · 案例 ' + cases;
       const bar = element('div', undefined, 'ratio-bar');
-      for (const [val, color] of [[promo, '#f59e0b'], [daily, '#266df0'], [cases, '#18a058']]) {
+      for (const [val, color] of [[promo, '#266df0'], [daily, '#18a058'], [cases, '#f59e0b']]) {
         if (val > 0) {
           const seg = element('span');
           if (seg.style) { seg.style.flex = String(val); seg.style.background = color; }
@@ -5795,9 +5800,9 @@ function momentsPage({ request, signal, show, back }) {
 
     if (Array.isArray(todayState.checkins) && todayState.checkins.length) {
       const cList = element('div', undefined, 'inline-actions');
-      for (const c of todayState.checkins.slice(0, 4)) {
+      for (const c of todayState.checkins) {
         const label = momentColumns.find(x => x.key === c.column)?.label || c.column;
-        const undoBtn = actionButton('撤销 · ' + label, () => undoCheckin(c.id));
+        const undoBtn = actionButton('撤销 ' + new Date(c.postedAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}) + ' · ' + label, () => undoCheckin(c.id));
         undoBtn.classList.add('quiet', 'inline-mini-btn');
         cList.append(undoBtn);
       }
@@ -5826,7 +5831,7 @@ function momentsPage({ request, signal, show, back }) {
     colButtons.push({ key: col.key, btn });
     colGrid.append(btn);
   }
-  fields.append(colGrid);
+  fields.append(colGrid,check,checkHelp);
 
   const styleGroup = element('fieldset', undefined, 'style-options');
   styleGroup.append(element('legend', '风格（选填，最多 3 种）'));
@@ -5859,7 +5864,8 @@ function momentsPage({ request, signal, show, back }) {
   const generate = element('button', '生成文案', 'action primary');
   generate.type = 'submit';
   const results = element('div');
-  form.append(fields, status, generate);
+  form.append(fields, status, generate,actionButton('用自己的文字配图',() => openMomentCard({title:columnName(),text:extra.value,signal})));
+  syncColumnLock();
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -5867,14 +5873,18 @@ function momentsPage({ request, signal, show, back }) {
     let locked = false;
     try {
       const chosen = presets.filter(input => input.checked).map(input => input.value);
-      const json = momentColumnFields(activeColumn, chosen, product.value, extra.value);
+      const requestedColumn=activeColumn;
+      const json = momentColumnFields(requestedColumn, chosen, product.disabled ? '' : product.value, extra.value);
       fields.disabled = generate.disabled = true;
       generate.textContent = '生成中…';
-      status.textContent = '正在结合知识库生成并校验红线…';
+      status.replaceChildren(element('i',undefined,'mobile-spinner'),element('span',' 正在生成朋友圈文案…'));
+      form.setAttribute('aria-busy','true');
       results.replaceChildren();
       const result = await request('/moments/draft', { method: 'POST', json, signal, timeoutMs: 35000 });
       if (signal.aborted) return;
-      results.replaceChildren(momentResult(result, signal));
+      if (!result?.drafts?.length) throw new Error('未取得有效文案，请补充素材后重试。');
+      results.replaceChildren(momentResult(result, signal, requestedColumn));
+      results.scrollIntoView?.({block:'start'});
       status.textContent = '已生成 ' + (result.drafts?.length || 0) + ' 条文案';
       generate.textContent = '重新生成';
     } catch (error) {
@@ -5884,13 +5894,14 @@ function momentsPage({ request, signal, show, back }) {
       status.textContent = action.message;
       generate.textContent = action.retry ? '重试生成' : '生成文案';
     } finally {
+      form.setAttribute('aria-busy','false');
       fields.disabled = false;
       generate.disabled = locked;
       syncColumnLock();
     }
   });
 
-  main.append(todayBox, form, results);
+  main.append(update,todayBox,form,results);
   show(main);
   window.scrollTo(0, 0);
   void loadToday();
@@ -6053,6 +6064,60 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
+function mobileCoachContext(data, options) {
+  const profile = data?.profile || {};
+  const block = element('section',undefined,'mc-context');
+  block.setAttribute('aria-label','当前客户重点');
+  const head = element('div',undefined,'mc-line');
+  const title = element('strong');
+  title.append(iconSvg('people',15),element('span','客户重点'));
+  const count = ['city','org','need','worry','buyer','preference'].filter(k => profile[k]).length;
+  const text = data ? '画像 ' + count + '/6' : '查看画像';
+  const indicator = options.onProfile ? actionButton(text,options.onProfile) : element('small',text);
+  if (options.onProfile) indicator.append(iconSvg('chev',13));
+  head.append(title,indicator);
+  block.append(head);
+  const recent = data?.interactionDays?.slice().reverse().find(row => row?.customer?.excerpt)?.customer;
+  if (recent) {
+    const quote = options.onQuote ? actionButton('',() => options.onQuote(recent)) : element('div');
+    quote.classList.add('mc-quote');
+    quote.append(iconSvg('quote',15),element('span',recent.excerpt));
+    if (options.onQuote) quote.append(iconSvg('chev',15));
+    block.append(quote);
+  }
+  for (const [name,value] of [['需求',profile.need],['顾虑',profile.worry]]) {
+    if (!value) continue;
+    const fact = element('div',undefined,'mc-fact');
+    fact.append(element('small',name),element('span',value));
+    block.append(fact);
+  }
+  if (!recent && !profile.need && !profile.worry)
+    block.append(element('small','可补充最近的聊天，或从破冰场景开始。'));
+  return block;
+}
+
+function mobileCoachProgress(state,stop) {
+  const done = state.status === 'done', failed = state.status === 'error';
+  const step = done ? 3 : state.drafts.length || state.section === 'approach' ? 2 : state.meta || state.section ? 1 : 0;
+  const block = element('div',undefined,'mc-progress');
+  const head = element('div',undefined,'mc-line');
+  const label = element('strong',undefined,done ? 'mc-ok' : failed ? 'mc-failed' : 'mc-now');
+  label.setAttribute('role','status');
+  const text = done ? '已生成建议' : failed ? (state.error?.code === 'PAGE_LEFT' ? '已停止' : '生成未完成') :
+    ['正在读取客户信息','正在分析沟通重点','正在整理建议与草稿'][step];
+  label.append(done || failed ? iconSvg(done ? 'check' : 'alert') : element('i',undefined,'mobile-spinner'),element('span',text));
+  head.append(label);
+  if (!failed && !done) head.append(stop);
+  const track = element('div',undefined,'mc-flow');
+  for (const [i,name] of ['读取资料','分析需求','生成建议'].entries()) {
+    const node = element('span',name,i < step ? 'past' : i === step ? failed ? 'failed' : 'now' : '');
+    if (i === step) node.setAttribute('aria-current','step');
+    track.append(node);
+  }
+  block.append(head,track);
+  return block;
+}
+
 function sidebarPage(options) {
   const { request: fetchData, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} } = options;
   if (pageSignal.aborted) return;
@@ -6064,6 +6129,9 @@ function sidebarPage(options) {
   const noteDraft = { text: '', tags: new Set(), day: '' };
   const coachDraft = { question: '', pasted: '' };
   let portraitData = null;
+  let lastAnswer, contextData, refreshContext;
+  let selectedDraft = 0;
+  let coachLocked = false;
   let portraitLoaded = false;
   let portraitBusy = false;
   let activeSidebarTab = 'coach';
@@ -6081,7 +6149,7 @@ function sidebarPage(options) {
   }
   async function verifyContact() {
     if (signal.aborted) return false;
-    if (customerId || !bridge?.readCurrentContact) return true;
+    if (!bridge?.readCurrentContact) return true;
     const current = await bridge.readCurrentContact();
     if (signal.aborted || !current) return false;
     if (current === bridge.externalId) return true;
@@ -6200,7 +6268,8 @@ function sidebarPage(options) {
 
     const customer = detail.customer;
     const isReadOnly = Boolean(detail?.readOnly || detail?.canEdit === false || customer.readOnly || customer.canEdit === false);
-    const isRestricted = Boolean(customer.contactRestricted || planRestricted);
+    const isRestricted = Boolean(customer.contactRestricted || planRestricted || options.contactBlocked?.());
+    if (isRestricted || isReadOnly) { lastAnswer = null; running?.abort(); }
     const screenshotsAllowed = hasWeComEvidence(customer.id);
     const blockedPlan = planRestricted || planRestriction(customer);
 
@@ -6222,7 +6291,7 @@ function sidebarPage(options) {
     strip.append(stripMain);
     const stripOps = element('div', undefined, 'inline-actions');
     if (!customerId) {
-      const detailLink = actionLink('一客一档', homePath + 'c/' + encodeURIComponent(customer.id));
+      const detailLink = actionLink('客户详情', homePath + 'c/' + encodeURIComponent(customer.id));
       detailLink.classList.add('readonly-back');
       stripOps.append(detailLink);
     }
@@ -6235,6 +6304,7 @@ function sidebarPage(options) {
     if (options.insideDrawer) plans = { refresh: options.refreshPlans };
     else plans ??= customerFollowups({
       request, id: customer.id, signal, onAccessLost: customerGone,
+      onSnapshot(data) { contextData = data; refreshContext?.(); },
       onRestriction(mode) {
         const blocked = ['stop', 'wait', 'closed'].includes(mode);
         if (blocked === planRestricted || signal.aborted) return;
@@ -6391,8 +6461,8 @@ function sidebarPage(options) {
     const submit = actionButton('', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
-    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
-    if (isRestricted || isReadOnly) {
+    submit.append(iconSvg('sparkles', 13), element('span', '生成建议与草稿'));
+    if (isRestricted || isReadOnly || coachLocked) {
       submit.dataset.locked = 'true';
       submit.disabled = true;
     }
@@ -6562,35 +6632,51 @@ function sidebarPage(options) {
     if (activeSidebarTab === 'coach') {
       const form = element('form', undefined, 'detail-card sidebar-ask');
       form.noValidate = true;
+      const context = element('div');
+      const revision = () => (options.getContext?.() || contextData)?.mediaRevision;
+      const outdated = state => state?.mediaRevision && revision() && state.mediaRevision !== revision();
+      let refreshResult;
+      refreshContext = () => {
+        if (viewSignal.aborted) return;
+        if (isRestricted !== Boolean(customer.contactRestricted || planRestricted || options.contactBlocked?.())) return draw();
+        const data = options.getContext?.() || contextData;
+        if (data || options.onProfile) context.replaceChildren(mobileCoachContext(data,options));
+        if (lastAnswer && !lastAnswer.invalidated && outdated(lastAnswer)) refreshResult?.(lastAnswer);
+      };
+      options.onContextReady?.(refreshContext);
+      refreshContext();
+      if (!isRestricted && !isReadOnly) form.append(context);
       const askHead = element('div', undefined, 'sidebar-ask-head');
-      askHead.append(element('h2', 'AI 军师 v2'), element('small', '草稿 ≤180 字 · 自动过红线', 'stage-label'));
+      askHead.append(element('h2', '想怎么跟进？'), element('small', '可直接提问', 'stage-label'));
       form.append(askHead);
 
       if (isRestricted) {
         form.append(element('p', '当前不宜主动联系，军师已暂停主动跟进建议。', 'coverage warn'));
       }
       if (detail.evidenceCoverage === 'none' && !isRestricted) {
-        form.append(element('p', '暂无存档聊天：直接按 Ctrl+V 贴图或点上方「贴图 / 选截图」，军师判断更准。', 'coverage'));
+        form.append(element('p', '暂无存档聊天。可先在聊天区上传截图，或在下方粘贴聊天文本。', 'coverage'));
       }
 
       // 6 维画像缺口雷达：点缺口维度直接让军师生成自然过渡套话！
       const missingDims = portraitData?.fields
         ? sidebarPortraitSpecs.filter(([k]) => !portraitData.fields[k]?.value)
         : [];
-      const question = element('input');
-      Object.assign(question, { type: 'text', placeholder: '补充问题（选填，优先于快捷场景）', maxLength: 600 });
+      const question = element('textarea');
+      Object.assign(question, { rows: 2, placeholder: '客户想先试用，怎么约下次沟通？', maxLength: 600 });
       const questionCount = lengthCounter(question, coachLimits.question);
       question.value = coachDraft.question;
       questionCount.update();
       question.addEventListener('input', () => { coachDraft.question = question.value; });
 
+      const gaps = element('div');
       if (missingDims.length && !isRestricted && !isReadOnly) {
         const gapBox = element('div', undefined, 'sidebar-gaps');
-        gapBox.append(element('small', '画像缺口（点一下让军师帮问）：'));
+        gapBox.append(element('small', '还可以问'));
         const gapRow = element('div', undefined, 'quick-chips');
         for (const [, label] of missingDims.slice(0, 4)) {
           const gBtn = actionButton('+ 问' + label.replace(/与.*|\/.*/, ''), () => {
             question.value = '请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口';
+            coachDraft.question = question.value;
             questionCount.update();
             void ask();
           });
@@ -6598,27 +6684,29 @@ function sidebarPage(options) {
           gapRow.append(gBtn);
         }
         gapBox.append(gapRow);
-        form.append(gapBox);
+        gaps.append(gapBox);
       }
 
       // Batch 3 官方 5 快捷场景
-      const presetRow = element('div', undefined, 'quick-chips');
+      const presetRow = element('div', undefined, 'mc-scenes');
       presetRow.setAttribute('role', 'group');
       presetRow.setAttribute('aria-label', '军师快捷场景');
       const presetButtons = [];
-      for (const [key, label] of coachPresets) {
+      const sceneIcons = {icebreak:'message',pain_call:'call',objection:'shield',group_lock:'people',after_call:'mic'};
+      for (const [key, label] of [...coachPresets,['','自由提问']]) {
         const chip = actionButton(label, () => {
           activePreset = activePreset === key ? '' : key;
+          if (!key) question.focus?.();
           for (const item of presetButtons) item.btn.setAttribute('aria-pressed', String(item.key === activePreset));
         });
-        chip.classList.add('quick-chip');
+        chip.replaceChildren(iconSvg(sceneIcons[key] || 'edit',15),element('span',label));
         chip.setAttribute('aria-pressed', String(activePreset === key));
         chip.disabled = isRestricted || isReadOnly;
         presetButtons.push({ key, btn: chip });
         presetRow.append(chip);
       }
 
-      const questionLabel = element('label', '想问什么');
+      const questionLabel = element('label','补充问题（选填）','mc-question');
       questionLabel.append(question, questionCount.note);
 
       // 折叠粘贴文本备用（截图与录音已提到顶部 1 秒投喂栏）
@@ -6665,13 +6753,27 @@ function sidebarPage(options) {
       stop.hidden = true;
       const formActions = element('div', undefined, 'inline-actions');
       formActions.append(submit);
-      if (!isReadOnly) formActions.append(quickSave);
-      formActions.append(stop);
+      if (!isReadOnly) attachBody.append(quickSave);
 
       form.append(presetRow, questionLabel, attach, formActions);
+      const security = element('small',undefined,'mc-hint');
+      security.append(iconSvg('lock',13),element('span','仅供内部参考，不会自动回复客户'));
+      form.append(security);
+      if (missingDims.length) form.append(gaps);
 
       const answer = element('section', undefined, 'sidebar-answer');
-      answer.setAttribute('aria-live', 'polite');
+      answer.setAttribute('aria-label','军师的回答');
+      const revise = element('div',undefined,'mc-line mc-revise');
+      const edit = actionButton('调整问题',() => {
+        form.hidden = !form.hidden;
+        edit.textContent = form.hidden ? '调整问题' : '收起问题';
+        edit.setAttribute('aria-expanded',String(!form.hidden));
+        if (!form.hidden) question.focus?.({preventScroll:true});
+      });
+      const retry = actionButton('重新生成',event => void ask(event));
+      revise.append(edit,retry);
+      answer.hidden = true;
+      revise.hidden = true;
 
       async function confirmSendDraft(recipient, content) {
         const dialog = element('dialog', undefined, 'customer-editor');
@@ -6739,34 +6841,80 @@ function sidebarPage(options) {
       }
 
       function renderAnswer(state) {
-        const parts = [];
+        if (viewSignal.aborted || signal.aborted || options.contactBlocked?.() || planRestricted || isRestricted || isReadOnly) return;
+        const parts = [mobileCoachProgress(state,stop)];
+        form.hidden = true;
+        answer.hidden = false;
+        revise.hidden = state.status === 'streaming' || coachLocked;
+        edit.textContent = '调整问题';
+        edit.setAttribute('aria-expanded','false');
+        retry.textContent = state.status === 'error' ? '重试' : '重新生成';
+        if (state.status !== 'done') {
+          if (state.status === 'error') {
+            const error = element('p',state.error.message,'coverage danger');
+            error.setAttribute('role','alert');
+            parts.push(error);
+          }
+          answer.replaceChildren(...parts);
+          return;
+        }
+        if (state.invalidated || outdated(state)) {
+          state.invalidated = true;
+          parts.push(element('p','沟通材料已更新，上一版草稿已收起，请重新生成。','coverage warn'));
+          if (state.planReceipt && options.onProfile) parts.push(actionButton('查看已保存的计划',options.onProfile));
+          answer.replaceChildren(...parts);
+          return;
+        }
+        const reasons = [];
         if (state.meta?.preset) {
           const label = coachPresets.find(([k]) => k === state.meta.preset)?.[1] || state.meta.preset;
-          parts.push(element('span', '场景 · ' + label, 'status-badge info'));
+          reasons.push(element('span', '场景 · ' + label, 'status-badge info'));
         }
         if (state.meta?.knowledgeStatus === 'partial') {
-          parts.push(element('p', '部分知识库文档未读取，已参考已连通资料给出建议。', 'coverage warn'));
+          reasons.push(element('p', '部分知识库文档未读取，已参考已连通资料给出建议。', 'coverage warn'));
         } else if (state.meta?.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
-          parts.push(element('p', '未匹配到知识库，下面是通用建议。', 'coverage'));
+          reasons.push(element('p','未匹配到知识库，请核对后使用。','coverage'));
         }
-        for (const name of ['diagnosis', 'approach']) {
+        for (const name of ['approach', 'diagnosis']) {
           const text = state.text[name];
           if (!text && state.section !== name) continue;
           const card = element('article', undefined, 'coach-section');
-          card.append(element('h3', coachSectionLabels[name]), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
+          card.append(element('h3', name === 'approach' ? '下一步' : '判断依据'), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
           if (name === 'approach' && state.status === 'done' && text?.trim() && options.onNextStep && options.canPlan?.() &&
               !isReadOnly && !isRestricted && !coachDraftNeedsPriceCheck({text})) {
-            card.append(actionButton('转为内部计划', () => {
-              if (!signal.aborted && !planRestricted && options.canPlan?.()) options.onNextStep(text);
+            if (state.planReceipt) {
+              card.append(element('strong','已转为内部计划','mc-ok'),
+                element('small',state.planReceipt.title,'detail-meta'),
+                actionButton('查看计划',options.onProfile));
+            } else card.append(actionButton('转为内部计划', () => {
+              if (!signal.aborted && !planRestricted && options.canPlan?.()) options.onNextStep(text,changed=>{
+                if (signal.aborted || state !== lastAnswer || options.contactBlocked?.()) return;
+                state.planReceipt=changed;
+                if (!viewSignal.aborted) renderAnswer(state);
+                else draw();
+              });
               else if (!signal.aborted) toast('客户状态已变化，请重新核对。');
             }));
           }
-          parts.push(card);
+          reasons.push(card);
         }
-        if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在结合画像、录音与聊天思考…', 'list-state'));
         const knowledge = state.meta?.knowledge || [];
-        state.drafts.forEach((draft, index) => {
+        const drafts = state.drafts.filter(item => item.text.trim());
+        if (!drafts.length) parts.push(element('p','本次没有可用的回复草稿，可调整问题再试。','coverage'));
+        if (drafts.length > 1) {
+          const choices = element('div',undefined,'mc-options');
+          choices.setAttribute('role','group');
+          choices.setAttribute('aria-label','切换回复草稿');
+          drafts.forEach((draft,i) => {
+            const choice = actionButton('草稿 ' + (i+1),() => {selectedDraft = i; renderAnswer(state);});
+            choice.setAttribute('aria-pressed',String(selectedDraft === i));
+            choices.append(choice);
+          });
+          parts.push(choices);
+        }
+        drafts.forEach((draft, index) => {
           const card = element('article', undefined, 'detail-card draft-card');
+          card.hidden = index !== selectedDraft;
           const content = element('p', draft.text, 'draft-text pre-line');
           card.append(element('h3', '回复草稿 ' + (index + 1)));
           if (Array.isArray(draft.redline) && draft.redline.length) {
@@ -6791,18 +6939,21 @@ function sidebarPage(options) {
               try {
                 const confirmed = await confirmSendDraft(customer.name, draft.text);
                 if (!confirmed || signal.aborted || planRestricted || options.contactBlocked?.() || !content.isConnected || coachDraftNeedsPriceCheck(draft)) return;
+                if (!await verifyContact() || signal.aborted || planRestricted || options.contactBlocked?.() || !content.isConnected || state.invalidated || outdated(state)) return;
+                send.textContent = '正在发送…';
                 await bridge.sendText(draft.text);
                 if (!signal.aborted && content.isConnected) {
                   toast('已发送到当前聊天');
                   attachPostFollowPrompt(card);
                 }
               } catch (error) { if (!signal.aborted && content.isConnected) toast(error.message); }
-              finally { send.disabled = false; }
+              finally { send.disabled = false; send.textContent = '发到聊天'; }
             });
             send.classList.add('primary');
             actions.append(send);
           }
           actions.append(actionButton('复制', async () => {
+            if (signal.aborted || viewSignal.aborted || planRestricted || options.contactBlocked?.() || state.invalidated || outdated(state)) return;
             const status = await copyDraftText(draft.text, navigator.clipboard, () => {
               if (signal.aborted || !content.isConnected) return;
               const range = document.createRange();
@@ -6818,17 +6969,12 @@ function sidebarPage(options) {
           card.append(actions);
           parts.push(card);
         });
-        if (state.status === 'error') {
-          const box = element('div', undefined, 'coverage danger');
-          box.append(element('p', state.error.message));
-          parts.push(box);
-        }
-        answer.replaceChildren(...parts);
+        answer.replaceChildren(...parts,...reasons,security);
       }
 
       async function ask(event) {
         event?.preventDefault?.();
-        if (running || uploading || isReadOnly || isRestricted || options.contactBlocked?.() || submit.dataset.locked === 'true' || signal.aborted) return;
+        if (viewSignal.aborted || running || uploading || isReadOnly || isRestricted || options.contactBlocked?.() || submit.dataset.locked === 'true' || signal.aborted) return;
         const token = currentToken();
         if (!token) return;
         const { body, error } = coachRequest({
@@ -6839,18 +6985,26 @@ function sidebarPage(options) {
           batchIds: batches.map(batch => batch.batchId),
         });
         if (error) return toast(error);
+        selectedDraft = 0;
+        lastAnswer = null;
         running = new AbortController();
         const stopOnLeave = () => running?.abort();
         signal.addEventListener('abort', stopOnLeave, { once: true });
         syncSubmitState();
         stop.hidden = false;
         const state = createCoachState();
+        state.expectedCustomerId=customer.id;
+        state.mediaRevision=revision();
+        let rendered = '';
         const parser = createSseParser(item => {
           applyCoachEvent(state, item);
           if (state.status === 'error' && streamRevocation(state.error?.code)) return running?.abort();
-          renderAnswer(state);
+          const page = [state.status,state.section,!!state.meta,!!state.drafts.length].join('|');
+          if (rendered !== page && state.status === 'streaming') renderAnswer(state);
+          rendered = page;
         });
         renderAnswer(state);
+        if (answer.isConnected) answer.scrollIntoView?.({block:'nearest'});
         try {
           await openStream('/sidebar/coach', { json: body, signal: running.signal, token, onChunk: chunk => parser.feed(chunk) });
           finishCoach(state);
@@ -6874,10 +7028,14 @@ function sidebarPage(options) {
         if (revoke === 'session') return revokeSession(token, state.error.message);
         if (revoke === 'customer') return customerGone();
         if (state.error?.code && coachErrorAction(state.error.code) === 'disable') {
+          coachLocked = true;
           submit.dataset.locked = 'true';
           syncSubmitState();
         }
-        renderAnswer(state);
+        if (planRestricted || options.contactBlocked?.() || isRestricted || isReadOnly) return;
+        lastAnswer = state;
+        if (viewSignal.aborted) draw();
+        else renderAnswer(state);
       }
       askTrigger = ask;
       if (options.insideDrawer) options.ready?.(receipt => {
@@ -6888,7 +7046,9 @@ function sidebarPage(options) {
         void ask();
       });
       form.addEventListener('submit', ask);
-      main.append(form, answer);
+      refreshResult = renderAnswer;
+      main.append(answer,revise,form);
+      if (lastAnswer && !isRestricted && !isReadOnly) renderAnswer(lastAnswer);
     } else {
       // ==================== TAB 2: 6 维画像 + 三层标签 + 30 秒速记排期 ====================
       if (!isReadOnly) {
@@ -7207,6 +7367,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
   show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
 
   let latestBoard = null;
+  let accountsFailed=false, received='';
   let wecomAccounts = [];
   let matrixMode = 'accounts';
 
@@ -7407,7 +7568,11 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
     head.append(openWorkbench);
 
-    main.append(head, tabs());
+    main.append(head,tabs());
+    const syncLine=element('div',undefined,'mc-line');
+    syncLine.append(element('small','读取于 '+received,'detail-meta'),actionButton('刷新',load));
+    main.append(syncLine);
+    if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
     if (note) main.append(element('p', note.text, 'coverage warn'));
 
     const tiles = [...bossTiles(board)];
@@ -7526,10 +7691,14 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
   }
 
   async function load() {
+    latestBoard=null;
+    readAccounts();
     show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
-      if (!signal.aborted) draw(board);
+      if (signal.aborted) return;
+      received=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      draw(board);
     } catch (error) {
       if (signal.aborted || error.code === 'PAGE_LEFT') return;
       if (error.status === 401) return;
@@ -7538,14 +7707,17 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     }
   }
 
-  if (typeof request === 'function') {
+  function readAccounts() {
+    if (typeof request !== 'function') return;
     request('/wecom-accounts', { signal })
       .then(data => {
-        if (signal.aborted || !Array.isArray(data?.accounts)) return;
-        wecomAccounts = data.accounts;
+        if (signal.aborted) return;
+        if (!Array.isArray(data?.accounts)) throw new Error();
+        accountsFailed=false;
+        wecomAccounts=data.accounts;
         if (latestBoard) draw(latestBoard);
       })
-      .catch(() => undefined);
+      .catch(() => {if (!signal.aborted) {accountsFailed=true;wecomAccounts=[];if (latestBoard) draw(latestBoard);}});
   }
 
   load();
@@ -7709,6 +7881,9 @@ function openRedlineResolveDialog({ alert, action, request, signal, onResolved, 
       return;
     }
     fields.disabled = submit.disabled = cancel.disabled = true;
+    const original=submit.textContent;
+    submit.textContent='正在提交…';
+    form.setAttribute('aria-busy','true');
     try {
       const updated = await request(redlineResolvePath(alert.id), {
         method: 'POST',
@@ -7732,6 +7907,8 @@ function openRedlineResolveDialog({ alert, action, request, signal, onResolved, 
         return;
       }
       errorLine.textContent = error.message;
+      submit.textContent=original;
+      form.setAttribute('aria-busy','false');
       fields.disabled = submit.disabled = cancel.disabled = false;
     }
   });
@@ -7820,6 +7997,9 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
   const head = element('div', undefined, 'redline-head');
   const titleGroup = element('div');
   titleGroup.append(element('h1', '红线处置'), element('small', '按权限查看并处置销售会话红线告警'));
+  const received=element('small',undefined,'detail-meta');
+  received.setAttribute('role','status');
+  titleGroup.append(received);
   const refreshBtn = actionButton('刷新', () => load(false));
   head.append(titleGroup, refreshBtn);
 
@@ -7933,28 +8113,34 @@ function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
       tailWrap.replaceChildren(element('p', '正在加载更多…', 'list-state'));
     }
     refreshBtn.disabled = true;
+    refreshBtn.textContent = '更新中…';
+    listWrap.setAttribute('aria-busy','true');
+    received.textContent='';
     try {
       const res = await request(redlineListPath(status, 50, { paged: true, level, cursor: append ? nextCursor : '' }), { signal: current.signal });
       if (signal.aborted || current.signal.aborted) return;
-      const incoming = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+      if (!Array.isArray(res) && !Array.isArray(res?.items)) throw new Error('告警数据不完整，请重试。');
+      const incoming = Array.isArray(res) ? res : res.items;
       if (!Array.isArray(res) && res?.counts) counts = res.counts;
       nextCursor = !Array.isArray(res) ? (res?.nextCursor || null) : null;
       const seen = new Set(items.map(x => x.id));
       items = append ? [...items, ...incoming.filter(x => !seen.has(x.id))] : incoming;
       drawLevels();
       drawAlerts(items);
+      received.textContent=' · 更新于 ' + new Date().toLocaleTimeString('zh-CN',{hour12:false});
     } catch (error) {
       if (signal.aborted || current.signal.aborted || error.code === 'PAGE_LEFT') return;
       if (redlineErrorAction(error) === 'forbidden') {
         showForbidden(error.message);
         return;
       }
-      listWrap.replaceChildren(
-        element('p', '读取红线告警失败：' + error.message, 'list-state'),
-        actionButton('重试', () => load(false)),
+      const target=append ? tailWrap : listWrap;
+      target.replaceChildren(
+        element('p','读取红线告警失败 · ' + error.message,'list-state'),
+        actionButton('重试',() => load(append))
       );
     } finally {
-      if (!current.signal.aborted) refreshBtn.disabled = false;
+      if (!current.signal.aborted) {refreshBtn.disabled=false;refreshBtn.textContent='刷新';listWrap.setAttribute('aria-busy','false');}
     }
   }
 
@@ -8021,14 +8207,40 @@ function startMobile() {
   }
   function authState(title, detail, ...actions) {
     const main = emptyState(title, detail);
-    const card = document.createElement('section');
-    card.className = 'auth-card';
-    card.append(...main.childNodes);
+    main.className = 'mobile-auth';
+    const card = element('section',undefined,'auth-card');
+    const mark = element('div',undefined,'auth-mark');
+    mark.append(iconSvg('shield',24),element('span','公司身份验证'));
+    const status = element('div',undefined,'auth-live');
+    status.setAttribute('role','status');
+    card.append(mark,...main.childNodes);
     if (actions.length) {
       const stack = document.createElement('div');
       stack.className = 'auth-actions';
+      for (const link of actions) {
+        const label = link.textContent;
+        const icon = label.includes('企微') || label.includes('企业微信') ? 'message' : 'office';
+        link.replaceChildren(iconSvg(icon,18),element('span',label),iconSvg('arrowRight',16));
+        link.addEventListener('click',event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          if (stack.getAttribute('aria-busy') === 'true') {event.preventDefault(); return;}
+          stack.setAttribute('aria-busy','true');
+          status.replaceChildren(element('i',undefined,'mobile-spinner'),element('span','正在打开身份验证…'));
+          const recover = () => {
+            clearTimeout(timeout);
+            stack.removeAttribute('aria-busy');
+            status.replaceChildren();
+          };
+          const timeout = setTimeout(() => {
+            recover();
+            status.textContent = '如果授权页没有打开，请重试。';
+          },12000);
+          window.addEventListener('pageshow',recover,{once:true,signal:page?.signal});
+          page?.signal.addEventListener('abort',recover,{once:true});
+        });
+      }
       stack.append(...actions);
-      card.append(stack);
+      card.append(stack,status);
     }
     main.append(card);
     return main;
@@ -8048,11 +8260,11 @@ function startMobile() {
       // 不自动跳授权，点一下再走，避免授权失败时来回跳。
       const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
       show(authState(loggedOut ? '已退出登录' : '登录销售工作台',
-        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。',
+        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '使用公司飞书账号，按已开通的权限进入工作台。',
         actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true)));
     } else {
-      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开，或用公司飞书进入老板看板。',
-        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next))));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '销售请使用工作用的企业微信。老板看板仅对已授权的管理员开放。',
+        actionLink('企业微信登录', wecom, true), actionLink('管理员用飞书登录', authStart('feishu', next))));
     }
   }
   function bind(ticket, url) {
@@ -8125,11 +8337,11 @@ function startMobile() {
       return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession,
         customerId: decodeURIComponent(parent.split('/').pop()), back });
     }
-    if (route === 'handoff' || route === 'moments') {
-      const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
-      const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);
-      const options = { request, signal, show, back };
-      return route === 'moments' ? momentsPage(options) : handoffPage({ ...options, id: parent.split('/').pop(), personId: active.person.id });
+    // Old bookmarks return to the customer until the independent handoff flow is available.
+    if (route === 'handoff') return navigate(url.pathname.slice(0, -'/handoff'.length), true);
+    if (route === 'moments') {
+      const back = () => history.state?.fromDraftParent ? history.back() : navigate(homePath, true);
+      return momentsPage({ request, signal, show, back });
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);

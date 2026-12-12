@@ -1,10 +1,9 @@
 import { createApi, createEventStream } from './api.js';
 import { createSession, exchangeCode, sessionKey } from './session.js';
 import { authStart, createRouter, homePath, inFeishuClient, loginPath, parseRoute, returnPath } from './router.js';
-import { actionButton, actionLink, applyTheme, bottomBar, emptyState, loading, toast, topBar } from './ui.js';
+import { actionButton, actionLink, applyTheme, bottomBar, emptyState, element, iconSvg, loading, toast, topBar } from './ui.js';
 import { customersPage } from './pages/customers.js';
 import { customerPage } from './pages/customer.js';
-import { handoffPage } from './pages/handoff.js';
 import { momentsPage } from './pages/moments.js';
 import { sidebarPage } from './pages/sidebar.js';
 import { bossPage } from './pages/boss.js';
@@ -67,14 +66,40 @@ function startMobile() {
   }
   function authState(title, detail, ...actions) {
     const main = emptyState(title, detail);
-    const card = document.createElement('section');
-    card.className = 'auth-card';
-    card.append(...main.childNodes);
+    main.className = 'mobile-auth';
+    const card = element('section',undefined,'auth-card');
+    const mark = element('div',undefined,'auth-mark');
+    mark.append(iconSvg('shield',24),element('span','公司身份验证'));
+    const status = element('div',undefined,'auth-live');
+    status.setAttribute('role','status');
+    card.append(mark,...main.childNodes);
     if (actions.length) {
       const stack = document.createElement('div');
       stack.className = 'auth-actions';
+      for (const link of actions) {
+        const label = link.textContent;
+        const icon = label.includes('企微') || label.includes('企业微信') ? 'message' : 'office';
+        link.replaceChildren(iconSvg(icon,18),element('span',label),iconSvg('arrowRight',16));
+        link.addEventListener('click',event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          if (stack.getAttribute('aria-busy') === 'true') {event.preventDefault(); return;}
+          stack.setAttribute('aria-busy','true');
+          status.replaceChildren(element('i',undefined,'mobile-spinner'),element('span','正在打开身份验证…'));
+          const recover = () => {
+            clearTimeout(timeout);
+            stack.removeAttribute('aria-busy');
+            status.replaceChildren();
+          };
+          const timeout = setTimeout(() => {
+            recover();
+            status.textContent = '如果授权页没有打开，请重试。';
+          },12000);
+          window.addEventListener('pageshow',recover,{once:true,signal:page?.signal});
+          page?.signal.addEventListener('abort',recover,{once:true});
+        });
+      }
       stack.append(...actions);
-      card.append(stack);
+      card.append(stack,status);
     }
     main.append(card);
     return main;
@@ -94,11 +119,11 @@ function startMobile() {
       // 不自动跳授权，点一下再走，避免授权失败时来回跳。
       const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
       show(authState(loggedOut ? '已退出登录' : '登录销售工作台',
-        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。',
+        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '使用公司飞书账号，按已开通的权限进入工作台。',
         actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true)));
     } else {
-      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开，或用公司飞书进入老板看板。',
-        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next))));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '销售请使用工作用的企业微信。老板看板仅对已授权的管理员开放。',
+        actionLink('企业微信登录', wecom, true), actionLink('管理员用飞书登录', authStart('feishu', next))));
     }
   }
   function bind(ticket, url) {
@@ -171,11 +196,11 @@ function startMobile() {
       return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession,
         customerId: decodeURIComponent(parent.split('/').pop()), back });
     }
-    if (route === 'handoff' || route === 'moments') {
-      const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
-      const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);
-      const options = { request, signal, show, back };
-      return route === 'moments' ? momentsPage(options) : handoffPage({ ...options, id: parent.split('/').pop(), personId: active.person.id });
+    // Old bookmarks return to the customer until the independent handoff flow is available.
+    if (route === 'handoff') return navigate(url.pathname.slice(0, -'/handoff'.length), true);
+    if (route === 'moments') {
+      const back = () => history.state?.fromDraftParent ? history.back() : navigate(homePath, true);
+      return momentsPage({ request, signal, show, back });
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);

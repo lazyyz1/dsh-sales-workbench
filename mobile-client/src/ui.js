@@ -198,7 +198,14 @@ export function emptyState(title, detail) {
 }
 
 export function loading(text = '加载中…') {
-  const state = emptyState(text);
+  const state = element('main',undefined,'mobile-load');
+  const title = element('h1');
+  title.append(element('i',undefined,'mobile-spinner'),element('span',text));
+  state.append(title);
+  const preview = element('div',undefined,'mobile-load-preview');
+  preview.setAttribute('aria-hidden','true');
+  for (let i=0; i<3; i++) preview.append(element('i'));
+  state.append(preview);
   state.setAttribute('role', 'status');
   state.setAttribute('aria-busy', 'true');
   return state;

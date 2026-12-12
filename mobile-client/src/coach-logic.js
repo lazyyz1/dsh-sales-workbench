@@ -125,8 +125,11 @@ export function applyCoachEvent(state, { event, data }) {
   if (state.status !== 'streaming') return state;
   let payload;
   try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+  if (!payload || typeof payload !== 'object') return coachFail(state,'AI_OUTPUT_INVALID');
   switch (event) {
     case 'meta':
+      if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
+        return coachFail(state,'AI_OUTPUT_INVALID');
       state.meta = {
         customerId: payload.customerId,
         preset: payload.preset || null,
@@ -155,6 +158,8 @@ export function applyCoachEvent(state, { event, data }) {
         }));
       return state;
     case 'done':
+      if (state.expectedCustomerId && !state.text.diagnosis.trim() && !state.text.approach.trim() &&
+          !state.drafts.some(d=>d.text.trim())) return coachFail(state,'AI_OUTPUT_INVALID');
       state.status = 'done';
       return state;
     case 'error': {

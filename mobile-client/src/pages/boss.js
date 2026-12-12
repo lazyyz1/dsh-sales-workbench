@@ -70,6 +70,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
   show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
 
   let latestBoard = null;
+  let accountsFailed=false, received='';
   let wecomAccounts = [];
   let matrixMode = 'accounts';
 
@@ -270,7 +271,11 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
     head.append(openWorkbench);
 
-    main.append(head, tabs());
+    main.append(head,tabs());
+    const syncLine=element('div',undefined,'mc-line');
+    syncLine.append(element('small','读取于 '+received,'detail-meta'),actionButton('刷新',load));
+    main.append(syncLine);
+    if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
     if (note) main.append(element('p', note.text, 'coverage warn'));
 
     const tiles = [...bossTiles(board)];
@@ -389,10 +394,14 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
   }
 
   async function load() {
+    latestBoard=null;
+    readAccounts();
     show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
-      if (!signal.aborted) draw(board);
+      if (signal.aborted) return;
+      received=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      draw(board);
     } catch (error) {
       if (signal.aborted || error.code === 'PAGE_LEFT') return;
       if (error.status === 401) return;
@@ -401,14 +410,17 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     }
   }
 
-  if (typeof request === 'function') {
+  function readAccounts() {
+    if (typeof request !== 'function') return;
     request('/wecom-accounts', { signal })
       .then(data => {
-        if (signal.aborted || !Array.isArray(data?.accounts)) return;
-        wecomAccounts = data.accounts;
+        if (signal.aborted) return;
+        if (!Array.isArray(data?.accounts)) throw new Error();
+        accountsFailed=false;
+        wecomAccounts=data.accounts;
         if (latestBoard) draw(latestBoard);
       })
-      .catch(() => undefined);
+      .catch(() => {if (!signal.aborted) {accountsFailed=true;wecomAccounts=[];if (latestBoard) draw(latestBoard);}});
   }
 
   load();

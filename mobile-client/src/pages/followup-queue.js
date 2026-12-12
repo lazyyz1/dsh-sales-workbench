@@ -124,7 +124,8 @@ export function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
       rows.append(link);
     }
     more.hidden = !page.nextCursor;
-    status.textContent = page.items.length ? '' : '这个分组暂无计划';
+    const updated = new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+    status.textContent = (page.items.length ? '' : '这个分组暂无计划 · ') + '计划更新 ' + updated;
   }
   async function load(append = false, background = false) {
     if (signal.aborted || unavailable || append && (!page?.nextCursor || loading)) return;
@@ -132,7 +133,15 @@ export function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
     clearTimeout(debounce);
     loading = true;
     more.disabled = true;
-    if (!background) status.textContent = '正在更新…';
+    if (!background) {
+      root.setAttribute('aria-busy','true');
+      if (!page) {
+        root.hidden=false;
+        headline.replaceChildren(element('i',undefined,'mobile-spinner'),element('span','正在读取我的计划…'));
+        agenda?.loading?.();
+      }
+      status.replaceChildren(element('i',undefined,'mobile-spinner'),element('span',append ? '正在加载更多计划…' : '正在更新…'));
+    }
     const query = { bucket, wecomAccount:account, kind: kind.value, q: search.value, cursor: append ? page.nextCursor : '' };
     try {
       const data = await reads.read(followupQueuePath(query));
@@ -164,11 +173,13 @@ export function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
       }
       root.hidden = false;
       dueBar.replaceChildren();
+      agenda?.failed?.(()=>load());
       headline.replaceChildren(element('strong', '我的计划'), element('span', '暂未更新，点开重试'));
       status.replaceChildren(element('span', error.message || '计划读取失败'), actionButton('重试', () => load(append)));
     } finally {
       if (cycle === generation) {
         loading = false;
+        root.setAttribute('aria-busy','false');
         more.disabled = false;
       }
     }

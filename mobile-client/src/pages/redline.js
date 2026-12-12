@@ -67,6 +67,9 @@ function openRedlineResolveDialog({ alert, action, request, signal, onResolved, 
       return;
     }
     fields.disabled = submit.disabled = cancel.disabled = true;
+    const original=submit.textContent;
+    submit.textContent='正在提交…';
+    form.setAttribute('aria-busy','true');
     try {
       const updated = await request(redlineResolvePath(alert.id), {
         method: 'POST',
@@ -90,6 +93,8 @@ function openRedlineResolveDialog({ alert, action, request, signal, onResolved, 
         return;
       }
       errorLine.textContent = error.message;
+      submit.textContent=original;
+      form.setAttribute('aria-busy','false');
       fields.disabled = submit.disabled = cancel.disabled = false;
     }
   });
@@ -178,6 +183,9 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
   const head = element('div', undefined, 'redline-head');
   const titleGroup = element('div');
   titleGroup.append(element('h1', '红线处置'), element('small', '按权限查看并处置销售会话红线告警'));
+  const received=element('small',undefined,'detail-meta');
+  received.setAttribute('role','status');
+  titleGroup.append(received);
   const refreshBtn = actionButton('刷新', () => load(false));
   head.append(titleGroup, refreshBtn);
 
@@ -291,28 +299,34 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
       tailWrap.replaceChildren(element('p', '正在加载更多…', 'list-state'));
     }
     refreshBtn.disabled = true;
+    refreshBtn.textContent = '更新中…';
+    listWrap.setAttribute('aria-busy','true');
+    received.textContent='';
     try {
       const res = await request(redlineListPath(status, 50, { paged: true, level, cursor: append ? nextCursor : '' }), { signal: current.signal });
       if (signal.aborted || current.signal.aborted) return;
-      const incoming = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+      if (!Array.isArray(res) && !Array.isArray(res?.items)) throw new Error('告警数据不完整，请重试。');
+      const incoming = Array.isArray(res) ? res : res.items;
       if (!Array.isArray(res) && res?.counts) counts = res.counts;
       nextCursor = !Array.isArray(res) ? (res?.nextCursor || null) : null;
       const seen = new Set(items.map(x => x.id));
       items = append ? [...items, ...incoming.filter(x => !seen.has(x.id))] : incoming;
       drawLevels();
       drawAlerts(items);
+      received.textContent=' · 更新于 ' + new Date().toLocaleTimeString('zh-CN',{hour12:false});
     } catch (error) {
       if (signal.aborted || current.signal.aborted || error.code === 'PAGE_LEFT') return;
       if (redlineErrorAction(error) === 'forbidden') {
         showForbidden(error.message);
         return;
       }
-      listWrap.replaceChildren(
-        element('p', '读取红线告警失败：' + error.message, 'list-state'),
-        actionButton('重试', () => load(false)),
+      const target=append ? tailWrap : listWrap;
+      target.replaceChildren(
+        element('p','读取红线告警失败 · ' + error.message,'list-state'),
+        actionButton('重试',() => load(append))
       );
     } finally {
-      if (!current.signal.aborted) refreshBtn.disabled = false;
+      if (!current.signal.aborted) {refreshBtn.disabled=false;refreshBtn.textContent='刷新';listWrap.setAttribute('aria-busy','false');}
     }
   }
 

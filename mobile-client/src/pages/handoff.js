@@ -1,5 +1,6 @@
 import { businessTimestamp, gradeLabels, tagCaption } from '../customer-logic.js';
-import { createHandoffDraft, draftLength, markedPromises, redlineLabel, submitterLabel } from '../draft-logic.js';
+import { draftLength, redlineLabel } from '../draft-logic.js';
+import { createHandoffDraft, markedPromises, submitterLabel } from '../legacy-handoff.js';
 import { actionButton, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { customerTimeline } from './customer.js';
 
