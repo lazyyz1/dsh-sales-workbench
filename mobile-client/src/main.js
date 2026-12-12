@@ -42,6 +42,8 @@ function startMobile() {
     try { return session.read()?.token || null; }
     catch (error) { storageFailure(error); return null; }
   }
+  // Session-only internal note drafts. Never persist customer text to the browser's storage.
+  let draftSession = null, noteDrafts = new Map();
   let exchanging = false;
   const request = createApi({ session, onInvalidSession });
   const openStream = createEventStream({ session, onInvalidSession });
@@ -161,7 +163,7 @@ function startMobile() {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
       return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
-    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, renderWorkbench: customerPage });
+    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, noteDrafts, renderWorkbench: customerPage });
     if (route === 'coach') {
       // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
       const parent = url.pathname.slice(0, -'/coach'.length);
@@ -178,7 +180,7 @@ function startMobile() {
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
       const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, ...options });
-      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer });
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer, noteDrafts });
     }
     customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
   }
@@ -201,6 +203,9 @@ function startMobile() {
       if (route === 'bind') return bind(url.searchParams.get('ticket'), url);
       if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
       const active = session.read();
+      if (!active || active.token !== draftSession || active.sessionKind === 'boss_feishu') {
+        noteDrafts.clear(); noteDrafts = new Map(); draftSession = active?.token || null;
+      }
       if (route === 'login') {
         const next = returnPath(url.searchParams.get('next'));
         if (active) return navigate(next, true);

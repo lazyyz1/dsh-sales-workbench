@@ -6,11 +6,12 @@ export const followupBuckets = Object.freeze({
   review: '待确认', retry: '待重排', future: '以后', hold: '已暂停', done: '今日完成', conflict: '时间冲突',
 });
 
-export function followupQueuePath({ bucket = 'active', q, kind, cursor }) {
+export function followupQueuePath({ bucket = 'active', q, kind, cursor, wecomAccount }) {
   const params = new URLSearchParams({ bucket });
   if (q?.trim()) params.set('q', q.trim());
   if (kind) params.set('kind', kind);
   if (cursor) params.set('cursor', cursor);
+  if (wecomAccount) params.set('wecomAccount', wecomAccount);
   return '/customers/followups?' + params;
 }
 

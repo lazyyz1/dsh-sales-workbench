@@ -44,6 +44,63 @@
   --radius-sm: 9px;
   --font: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
+.chat-upload-errors { display: grid; gap: 4px; max-height: min(22dvh,180px); overflow: auto; margin-bottom: 5px; }
+.chat-upload-errors:empty { display: none; }
+.chat-upload-errors > div { display: flex; align-items: center; gap: 5px; border-radius: 7px; padding: 5px 7px; background: var(--surface); color: var(--amber); font-size: 11.5px; }
+.chat-upload-errors span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat-upload-errors .action { font-size: 12px; min-height: 29px; color: var(--blue); flex: none; }
+.fu-panel .fu-jump { display: block; width: 100%; text-align: left; height: 31px; font-size: 12px; color: var(--blue); background: var(--blue-soft); border-color: var(--blue-stroke); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.sales-list-page .fu-scope { background: var(--surface); border-radius: 8px; display: flex; flex: 1; align-items: center; min-height: 31px; gap: 3px; padding: 3px; }
+.sales-list-page .fu-scope[hidden] { display: none; }
+.sales-list-page .fu-scope .action { flex: 1; height: 27px; padding-inline: 6px; font-size: 12px; border: 1px solid transparent; background: transparent; color: var(--muted); }
+.sales-list-page .fu-scope .action[aria-pressed=true] { color: var(--ink); font-weight: 600; background: var(--bg); border-color: var(--line); }
+.sales-list-page .filter-panel[open] { width: 100%; }
+.sales-list-page .row-status-inline.today { color: var(--blue); }
+.sales-list-page .row-status-inline.done { color: var(--green); }
+.sales-list-page .bucket-tabs .filter-pill { padding-inline: 6px; }
+.sales-list-page .customer-card .card-heading { flex-wrap: nowrap; }
+.sales-list-page .customer-card .card-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sales-list-page .customer-card .card-heading .stage-label, .sales-list-page .customer-card .card-heading .grade-badge { flex: none; }
+.sales-list-page .customer-card .customer-aside { max-width: 95px; }
+.sales-list-page .customer-aside small { max-width: 95px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.sales-list-page .customer-card .row-description { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-side .fu-save { position: sticky; bottom: -16px; padding: 8px 0 14px; background: var(--bg); z-index: 2; border-top: 1px solid var(--line); }
+.fu-advice { border: 1px solid var(--blue-stroke); border-radius: 8px; background: var(--blue-soft); padding: 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.fu-advice p { margin: 0; }
+.fu-advice .action { justify-self: end; }
+.fu-overlap { font-size: 12px; display: grid; gap: 5px; padding: 8px; border-radius: 7px; background: var(--orange-soft, var(--surface)); color: var(--amber); }
+.fu-overlap:empty { display: none; }
+.chat-asr { display: grid; gap: 8px; }
+.chat-asr section { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.chat-asr small { font-size: 12px; color: var(--muted); }
+.chat-asr p { margin: 6px 0; overflow-wrap: anywhere; }
+.chat-asr .chat-block-title .action { margin-left: auto; height: 28px; font-size: 12px; color: var(--blue); }
+.chat-asr .spotlight { background: var(--blue-soft); border-radius: 8px; }
+.chat-sheet-body.chat-fact-edit { padding: 14px 17px max(18px, env(safe-area-inset-bottom)); display: grid; gap: 12px; overflow-wrap: anywhere; }
+.chat-fact-edit label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
+.chat-fact-edit small { color: var(--muted); }
+.chat-fact-edit blockquote { margin: 0; padding: 7px 10px; background: var(--surface); border-left: 2px solid var(--blue-stroke); }
+.chat-fact-edit .inline-actions { justify-content: flex-end; }
+.chat-fact-edit .fu-late:empty { display: none; }
+.chat-private-note { padding: 8px 10px; background: var(--surface); border: 1px dashed var(--line-strong); border-radius: 8px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-private-note small { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.chat-bar .action.chat-plan-extract { color: var(--blue); height: 32px; border-radius: 6px; padding-inline: 6px; }
+.chat-bar .chat-private[hidden], .chat-bar .chat-plan-extract[hidden] { display: none; }
+.fu-editor > *, .fu-editor :is(label,input,select) { min-width: 0; max-width: 100%; }
+.fu-editor :is(input,select,textarea) { width: 100%; box-sizing: border-box; }
+.fu-editor .fu-dates { display: flex; justify-content: flex-end; gap: 5px; flex-wrap: wrap; }
+.fu-editor .fu-dates .action, .fu-smart .action { font-size: 12px; min-height: 29px; height: auto; padding: 4px 8px; }
+.fu-editor .action[aria-pressed=true] { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--blue); }
+.fu-editor .fu-due-note { color: var(--blue); font-size: 12px; }
+.fu-editor .fu-smart { background: var(--blue-soft); border: 1px solid var(--blue-stroke); border-radius: 9px; padding: 9px; display: grid; min-width: 0; gap: 6px; }
+.fu-smart .fu-head { min-height: 0; padding: 0; }
+.fu-smart .fu-head .action { color: var(--blue); background: var(--bg); }
+.fu-smart textarea { font: inherit; padding: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-height: 56px; border-radius: 6px; }
+.fu-smart .fu-draft-rows { display: grid; gap: 4px; min-width: 0; }
+.fu-smart .fu-draft-rows .action { white-space: normal; overflow-wrap: anywhere; justify-content: flex-start; text-align: left; }
+.fu-smart .fu-draft-rows:empty, .fu-smart .fu-draft-feedback:empty { display: none; }
+.fu-smart small { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.fu-smart .fu-draft-rows .action[aria-pressed=true] { background: var(--bg); }
 
 :root[data-theme="dark"] {
   color-scheme: dark;

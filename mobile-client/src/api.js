@@ -1,4 +1,5 @@
 import { errorMessages, invalidatesSession } from './errors.js';
+import { readSessionMedia } from '../../sales-inbox/customer-media.mjs';
 
 export class MobileRequestError extends Error {
   constructor(message, code, status = 0, details = null) {
@@ -56,14 +57,16 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
       signal?.removeEventListener('abort', leave);
     }
   }
-  request.fetchBlob = async function fetchBlob(url, { signal, timeoutMs: deadline = 30000 } = {}) {
+  request.fetchBlob = async function fetchBlob(url, { signal, timeoutMs: deadline = 30000, customerId } = {}) {
+    return readSessionMedia(url, { customerId, request, signal, load: target => fetchMedia(target,signal,deadline) });
+  };
+  async function fetchMedia(target,signal,deadline) {
     const token = session.read()?.token || null;
     if (!token) {
       const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
       if (!signal?.aborted) onInvalidSession?.(error);
       throw error;
     }
-    const target = /^https?:|^\/sales\/m-api\//.test(url) ? url : (url.startsWith('/') ? url : base + '/' + url);
     const controller = new AbortController();
     const leave = () => controller.abort('leave');
     if (signal?.aborted) leave();
@@ -92,7 +95,7 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
       clearTimeout(timer);
       signal?.removeEventListener('abort', leave);
     }
-  };
+  }
   return request;
 }
 

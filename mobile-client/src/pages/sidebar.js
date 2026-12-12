@@ -176,7 +176,7 @@ export function sidebarPage(options) {
       if (options.renderWorkbench) {
         const coachDrawer = inner => sidebarPage({ ...options, ...inner, request, boundBridge: bridge, renderWorkbench: null });
         return options.renderWorkbench({
-          request, signal, show, id: detail.customer.id, inWecom: true, coachDrawer,
+          request, signal, show, id: detail.customer.id, inWecom: true, coachDrawer, noteDrafts: options.noteDrafts,
           back: () => location.assign(homePath),
         });
       }
@@ -767,6 +767,13 @@ export function sidebarPage(options) {
           if (!text && state.section !== name) continue;
           const card = element('article', undefined, 'coach-section');
           card.append(element('h3', coachSectionLabels[name]), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
+          if (name === 'approach' && state.status === 'done' && text?.trim() && options.onNextStep && options.canPlan?.() &&
+              !isReadOnly && !isRestricted && !coachDraftNeedsPriceCheck({text})) {
+            card.append(actionButton('转为内部计划', () => {
+              if (!signal.aborted && !planRestricted && options.canPlan?.()) options.onNextStep(text);
+              else if (!signal.aborted) toast('客户状态已变化，请重新核对。');
+            }));
+          }
           parts.push(card);
         }
         if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在结合画像、录音与聊天思考…', 'list-state'));

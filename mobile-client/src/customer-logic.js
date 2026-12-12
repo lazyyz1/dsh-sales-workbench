@@ -34,6 +34,8 @@ export function detailFieldText(field, value) {
   return field === 'enteredAt' ? businessTimestamp(value) : value;
 }
 
+export const customerPlanLabels = Object.freeze({ all:'全部', late:'逾期', today:'今天', wait:'等待', done:'完成', stop:'勿扰' });
+
 export function readFilters(search) {
   const p = new URLSearchParams(search);
   const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';
@@ -47,6 +49,10 @@ export function readFilters(search) {
     const val = (p.get(key) || '').trim();
     if (val) result[key] = Array.from(val).slice(0, 80).join('');
   }
+  if (!result.bucket && !result.ownerId && Object.hasOwn(customerPlanLabels,p.get('planBucket'))) {
+    result.planBucket = p.get('planBucket');
+    if (p.get('scope') === 'mine') result.scope = 'mine';
+  }
   return result;
 }
 
@@ -54,6 +60,10 @@ export function filterParams(filters) {
   const query = new URLSearchParams();
   for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) {
     if (filters[key]) query.set(key, filters[key]);
+  }
+  if (filters.planBucket && !filters.bucket) {
+    query.set('planBucket',filters.planBucket);
+    if (filters.scope === 'mine') query.set('scope','mine');
   }
   return query;
 }
@@ -194,6 +204,20 @@ export function createCustomerList(request, criteria, signal) {
   async function first() {
     page = undefined;
     pageCount = 0;
+    if (filters.planBucket) {
+      try {
+        const planned = await fetchPage();
+        if (planned?.planCounts) {
+          page = planned;
+          pageCount = 1;
+          return page;
+        }
+      } catch (error) {
+        // Only an unsupported query can fall back. Never retry an authorization failure.
+        if (error.status !== 400 || error.code && error.code !== 'INVALID_ARGUMENT') throw error;
+      }
+      filters.planBucket = filters.scope = '';
+    }
     const auto = !filters.bucket;
     filters.bucket ||= 'P0_URGENT';
     try {

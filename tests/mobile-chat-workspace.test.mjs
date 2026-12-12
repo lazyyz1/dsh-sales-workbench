@@ -1,3 +1,4 @@
+import { uploadMobileClips } from '../mobile-client/src/recording-logic.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reminderAction, taskButtons } from '../mobile-client/src/pages/chat-composer.js';
@@ -19,6 +20,9 @@ test('同日未定时资料和回电按动作链展示，不改写原任务或�
   assert.deepEqual(chatPlanOrder([late, paper]), [late, paper]);
   assert.ok(chatPlanSummary({ ...data, items: [{ ...call, state: 'review' }] }).includes('待确认'));
   assert.equal(chatPlanSummary({ ...data, items: [call, { ...paper, state: 'done' }] }), '10:30 回电');
+});
+test('手机端的待确认提示不会被前两条在办任务挡住',()=>{
+  assert.equal(chatPlanSummary({...data,items:[call,paper,{...call,id:'r',state:'review'}]}),'发资料 → 10:30 回电 · 待确认 1');
 });
 
 test('改提醒只编辑唯一可改的计划，多个目标先选，未采纳建议不得直接改成预约', () => {
@@ -82,4 +86,33 @@ test('用离线真实接口走双任务，发资料不清除回电，未接通�
   assert.equal(queue.today.totalPeople, 1);
   assert.equal(queue.today.donePeople, 0);
   assert.deepEqual(f.storage.getCustomer('chat-client'), original);
+});
+test('手机同时选多段录音，串行上传，失败只重试原文件，频率受限时保留未开始的录音',async()=>{
+  const signal=new AbortController().signal;
+  const files=['第一通.ogg','课表.mp3','第三通.m4a'].map(name=>new File(['test'],name));
+  const sent=[];
+  let active=0;
+  const request=async(path,{body})=>{
+    assert.equal(active++,0);
+    sent.push(body.name);
+    assert.match(path,/customers\/one\/recordings\?extension=/);
+    await Promise.resolve(); active--;
+    if(sent.length===2) throw new Error('离线');
+    return {recording:{recordingId:body.name}};
+  };
+  const {failed,saved}=await uploadMobileClips({files,id:'one',signal,request});
+  assert.deepEqual(saved.map(r=>r.recording.recordingId),[files[0].name,files[2].name]);
+  assert.deepEqual(failed.map(r=>r.file),[files[1]]);
+  await uploadMobileClips({files:failed.map(r=>r.file),id:'one',signal,request});
+  assert.deepEqual(sent,[...files.map(f=>f.name),files[1].name]);
+  let n=0;
+  const limited=await uploadMobileClips({files,id:'one',signal,request:async()=>{
+    n++;throw Object.assign(new Error('次数已满'),{status:429});
+  }});
+  assert.equal(n,1);
+  assert.deepEqual(limited.failed.map(row=>row.file),files);
+  await assert.rejects(uploadMobileClips({files,id:'one',signal,request:async()=>{
+    throw Object.assign(new Error('仅查看'),{status:403});
+  }}),{status:403});
+  await assert.rejects(uploadMobileClips({files:Array(7).fill(files[0]),signal,id:'one',request}),/6 段/);
 });

@@ -1,8 +1,9 @@
+import { transcriptPath, transcriptPlans, transcriptNotice } from '../../../sales-inbox/customer-media.mjs';
 import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, extractTagGroups, gradeLabels, lastUploadHint, planRestriction, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { createEvidenceList, hasWeComEvidence } from '../evidence-logic.js';
 import { quickDateChips, tagPillBar } from '../components.js';
-import { actionButton, actionLink, detailRow, element, emptyState, iconSvg, loading, pageBack, readOnlyBanner, toast } from '../ui.js';
+import { actionButton, actionLink, choiceSelect, detailRow, element, emptyState, iconSvg, loading, pageBack, readOnlyBanner, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
 import { customerFollowups } from './followup-panel.js';
@@ -46,7 +47,7 @@ export function customerTimeline(events) {
   return section;
 }
 
-export function customerPage({ id, request, signal: pageSignal, show, back, person, bossViewer = false, coachDrawer, inWecom = false }) {
+export function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back, person, bossViewer = false, coachDrawer, inWecom = false }) {
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
@@ -72,7 +73,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   const agenda = bossViewer ? null : mobileAgenda(request, signal);
   let composer, planData, coaching, profilePlan, tabBar, metaLine;
   let focusId = new URLSearchParams(location.search).get('plan');
-  let selectedEvidence, pendingSuggestion, submitScreenshot;
+  let selectedEvidence, pendingSuggestion, submitScreenshot, titleLabel;
   let autoSuggest = true;
   let tagSuggestions = null;
   let tagSuggestionsLoaded = false;
@@ -103,6 +104,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       portraitData = updated;
       toast(msg);
       draw();
+      void plans.refresh();
     } catch (error) {
       if (signal.aborted) return;
       if (error?.status === 409) {
@@ -228,7 +230,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     else dialog.setAttribute('open', '');
 
     try {
-      const blob = await request.fetchBlob(imageUrl, { signal });
+      const blob = await request.fetchBlob(imageUrl, { signal, customerId:id });
       if (signal.aborted || !dialog.isConnected) return;
       objUrl = URL.createObjectURL(blob);
       activeBlobUrls.add(objUrl);
@@ -276,7 +278,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     if (state.nextCursor && !error) parts.push(actionButton('更早的记录', () => loadEvidence()));
     const list = renderChatTimeline(state, {
       files: activeTab === 'recordings', request, signal, image: openImageLightbox, urls: activeBlobUrls,
-      serverNow: planData?.serverNow,
+      serverNow: planData?.serverNow, onTranscript:showTranscript,
       customer: model.detail.customer, error,
     });
     parts.push(list);
@@ -288,13 +290,21 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   const plans = customerFollowups({
     request, id, signal, focusId, drawer: true, onSource: locateSource,
     onSnapshot(data) {
+      const old = planData;
       planData = data;
       renderPlan();
+      if (old && old.mediaRevision !== data.mediaRevision) {
+        selectedEvidence = null;
+        evidence.reset();
+        ensureChatLoaded();
+      }
+      if (!busy && model.detail && data.customerVersion > model.detail.version) void refreshDetail(true);
       if (focusId) { focusId = null; openView('profile'); }
     },
     onChanged() { agenda?.refresh(); },
     onAccessLost() {
       if (signal.aborted) return;
+      noteDrafts?.delete(id);
       scope.abort();
       show(emptyState('客户权限已变化', '请回列表重新打开客户。'), listButton());
     },
@@ -306,7 +316,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   function failure(error) {
     if (signal.aborted) return;
     const missing = customerErrorAction(error) === 'missing';
-    if (missing) scope.abort();
+    if (missing) { noteDrafts?.delete(id); scope.abort(); }
     const state = missing ? emptyState('客户不存在或无权查看') : emptyState('客户详情加载失败', error.message);
     state.prepend(listButton());
     if (missing) show(state);
@@ -617,16 +627,183 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     sheet.open();
   }
 
-  function locateSource(task) {
-    const match = evidence.state.messages.find(msg => String(msg.id) === String(task.sourceId)) ||
-      evidence.state.messages.find(msg => task.quote && msg.content?.includes(task.quote));
-    if (!match) return inspect(task, '核对原话');
-    selectedEvidence = match.id;
-    displayTab('evidence');
-    const node = [...channel.querySelectorAll('[data-evidence-id]')].find(row => row.dataset.evidenceId === String(match.id));
-    if (!node) return inspect(task, '核对原话');
+  function showFact({key, label, value, source, meta}) {
+    const sheet = chatSheet(label, signal);
+    const body = sheet.body;
+    body.classList.add('chat-fact-edit');
+    body.append(element('strong', value || '待确认'), element('small', source?.source || '暂无已核实资料'));
+    if (source?.excerpt) body.append(element('blockquote',source.excerpt));
+    if (source?.underlying) body.append(element('small', '原资料 · ' + source.underlying));
+    if (!canWriteCustomer() || !meta?.editable?.includes(key)) {
+      sheet.open();
+      return;
+    }
+    function field(label,node) {
+      const wrapper = element('label',label);
+      wrapper.append(node);
+      body.append(wrapper);
+      return node;
+    }
+    function select(label,options,selected) {
+      const labels = Object.fromEntries(options.map(v=>[v,v]));
+      return field(label,choiceSelect(labels,options.includes(selected) ? selected : '', '未指定'));
+    }
+    const preference = key === 'preference';
+    let channel, period, text;
+    if (preference) {
+      channel = select('沟通方式',meta.channels,meta.selected?.channel);
+      period = select('方便时段',meta.periods,meta.selected?.period);
+      body.append(element('small','偏好不会改变客户的联系权限或新建提醒。'));
+    } else {
+      text = field('修改' + label,element('input'));
+      text.value = value || '';
+      text.maxLength = 60;
+    }
+    const notice = element('span',undefined,'fu-late');
+    notice.setAttribute('role','alert');
+    const actions = element('div',undefined,'inline-actions');
+    let sending = false;
+    async function submit(restore) {
+      if (sending || !canWriteCustomer() || signal.aborted) return;
+      if (!restore && (preference ? !channel.value && !period.value : !text.value.trim())) {
+        notice.textContent = '请填写内容或选择偏好。'; return;
+      }
+      if (restore && !window.confirm('移除人工修改，重新按当前可用资料展示？')) return;
+      sending = actions.inert = true;
+      try {
+        const updated = await request('/customers/' + encodeURIComponent(id) + '/followups/profile', {
+          method:'POST', signal, json:{ field:key, version:meta.version,
+            ...(restore ? {restore:true} : {value: preference ? {channel:channel.value,period:period.value} : text.value.trim()}) },
+        });
+        if (signal.aborted) return;
+        planData = { ...planData, ...updated };
+        renderPlan();
+        sheet.close();
+        toast(label + '已更新');
+        portraitLoaded = false;
+        void loadPortrait();
+        void plans.refresh();
+      } catch (error) {
+        if (signal.aborted) return;
+        if ([401,403,404].includes(error.status)) return failure({status:404});
+        if (error.status === 409) {
+          save.disabled = true;
+          notice.textContent = '其他页面已修改，保留了你的输入。请重新打开对照最新资料。';
+          void plans.refresh();
+        } else notice.textContent = error.message || '保存失败，内容已保留。';
+      } finally { sending = actions.inert = false; }
+    }
+    const save = actionButton('保存修改', () => void submit(false));
+    save.classList.add('primary');
+    actions.append(save);
+    if (meta.manual.includes(key)) actions.append(actionButton('恢复自动值', () => void submit(true)));
+    body.append(notice,actions);
+    sheet.open();
+  }
+
+  function showTranscript(recording) {
+    const sheet = chatSheet('通话转写',signal);
+    const read = new AbortController();
+    const leave = () => read.abort();
+    signal.addEventListener('abort',leave,{once:true});
+    sheet.dialog.addEventListener('close',() => { leave(); signal.removeEventListener('abort',leave); },{once:true});
+    const {body} = sheet;
+    const { recordingId, selected, transcriptVersion } = recording;
+    body.classList.add('chat-asr');
+    let working = false;
+    async function loadTranscript(cursor, retryVersion) {
+      if (working || read.signal.aborted) return;
+      working = true;
+      body.replaceChildren(element('small','正在读取转写…'));
+      try {
+        if (retryVersion != null) {
+          await request(transcriptPath(id),{ method:'POST', signal:read.signal, json:{ recordingId, action:'retry',version:retryVersion } });
+          void plans.refresh();
+        }
+        const page = await request(transcriptPath(id,recordingId,cursor),{ signal:read.signal });
+        if (read.signal.aborted) return;
+        body.replaceChildren(element('strong',businessTimestamp(page.occurredAt)),element('small',transcriptNotice(page)));
+        let marked;
+        for (const line of page.lines) {
+          const card = element('section');
+          const head = element('div',undefined,'chat-block-title');
+          const second = line.startSec == null ? '' : [Math.floor(line.startSec/60),Math.floor(line.startSec%60)]
+            .map(n=>String(n).padStart(2,'0')).join(':') + ' · ';
+          head.append(element('small',second + line.speaker));
+          if (canWriteCustomer() && planData?.canEdit) {
+            for (const task of transcriptPlans(planData.items,page,line.index)) {
+              const adjust = actionButton(task.state === 'review' ? '核对计划' : '编辑计划', () => {
+                sheet.close();
+                selectTask(task,task.state === 'review' ? 'adjust' : 'edit');
+              });
+              head.append(adjust);
+            }
+          }
+          if (selected === line.index && transcriptVersion === page.version) {
+            card.className = 'spotlight'; marked = card;
+          }
+          card.append(head,element('p',line.text + (line.truncated ? '…' : ''),'pre-line'));
+          body.append(card);
+        }
+        const controls = element('div',undefined,'inline-actions');
+        const offset = page.lines[0]?.index ?? 0;
+        if (offset > 0) controls.append(actionButton('上一页', () => loadTranscript({version:page.version,offset:Math.max(0,offset-24)})));
+        if (page.nextOffset != null) controls.append(actionButton('下一页', () => loadTranscript({version:page.version,offset:page.nextOffset})));
+        if (page.canRetry && canWriteCustomer()) controls.append(actionButton('重试转写', () => loadTranscript(null,page.version)));
+        if (page.state !== 'ready') controls.append(actionButton('刷新转写状态', () => loadTranscript()));
+        body.append(controls);
+        body.scrollTop = 0;
+        marked?.scrollIntoView({block:'nearest'});
+      } catch (error) {
+        if (read.signal.aborted) return;
+        if (error.status === 401 || error.code === 'CUSTOMER_ACCESS_REVOKED') { sheet.close(); return failure({status:404}); }
+        body.replaceChildren(element('p',error.message || '转写暂不可用'),actionButton('重新读取', () => loadTranscript()));
+      } finally { working = false; }
+    }
+    sheet.open();
+    void loadTranscript(selected == null ? null : {version:transcriptVersion,offset:Math.floor(selected/24)*24});
+  }
+
+  function inspectInteraction(entry, name) {
+    const sheet = chatSheet(name,signal);
+    sheet.body.append(element('p',entry.excerpt || '已记录互动','pre-line'),
+      actionButton('定位沟通记录', () => {
+        sheet.close();
+        void locateSource({ ...entry, sourceId:entry.id, sourceType:entry.source, sourceVersion:entry.version });
+      }));
+    sheet.open();
+  }
+
+  async function locateSource(task) {
+    // Never highlight a different message just because it contains the same text.
+    const audio = task.sourceType === 'phone_asr';
+    const clip = audio && /^recording:(.+):(\d+)$/.exec(task.sourceId);
+    if (clip) return showTranscript({recordingId:clip[1],selected:Number(clip[2]),transcriptVersion:task.sourceVersion});
+    const key = task.sourceId;
+    const find = () => audio ? evidence.state.recordings.find(row => row.recordingId === key)
+      : evidence.state.messages.find(msg => String(msg.id) === String(key));
+    let match = find();
+    for (let page=0; !match && page<3 && (!evidence.state.loaded || evidence.state.nextCursor); page++) {
+      try { await evidence.load(); }
+      catch (error) {
+        if (signal.aborted) return;
+        if ([401,403,404].includes(error.status)) return failure({status:404});
+        break;
+      }
+      if (signal.aborted) return;
+      match = find();
+    }
+    if (!match) return inspect(task, '未定位到材料，请核对原记录');
+    if (!audio && ((task.sourceType && match.source !== task.sourceType) ||
+        (task.sourceVersion != null && match.version !== task.sourceVersion))) {
+      return inspect({excerpt:'材料版本已变化，请刷新记录后重试。'},'来源已更新');
+    }
+    selectedEvidence = key;
+    if (activeTab === 'evidence') renderEvidencePane(); else displayTab('evidence');
+    const node = [...channel.querySelectorAll('[data-evidence-id]')].find(row => row.dataset.evidenceId === String(key));
+    if (!node) return inspect(task, '核对原记录');
     rail.close();
-    node.scrollIntoView({ block: 'center' });
+    node.scrollIntoView({block:'center'});
     node.classList.add('spotlight');
     setTimeout(() => node.classList.remove('spotlight'), 2200);
   }
@@ -637,8 +814,14 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     const data = planData;
     const owner = !canWriteCustomer() ? (customer.ownerName || '') + ' · 只读' :
       customer.ownerId === person?.id || !customer.ownerName ? '我负责' : customer.ownerName + '负责';
+    if (titleLabel) {
+      const name = customer.name || '未命名客户';
+      const short = name.split(/\s+·\s+/u)[0];
+      titleLabel.textContent = data?.profile?.org && !short.includes(data.profile.org) ? short + ' · ' + data.profile.org : name;
+      titleLabel.title = titleLabel.textContent;
+    }
     if (metaLine) metaLine.textContent = [customer.wecomAccountName || data?.wecomAccountName, owner,
-      data?.profile?.city || portraitData?.fields?.city?.value, portraitData?.fields?.scale?.value].filter(Boolean).join(' · ');
+      data?.profile?.city ?? portraitData?.fields?.city?.value, ...(data?.profileTopics || [portraitData?.fields?.scale?.value])].filter(Boolean).join(' · ');
     const ordered = chatPlanOrder(data?.items || []).filter(item => ['open','review','retry'].includes(item.state));
     const copy = data ? chatPlanSummary(data) : customer.nextStep || '查看画像与计划';
     const steps = element('span', undefined, 'chat-steps');
@@ -653,16 +836,16 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     chain.setAttribute('aria-label', '画像与计划 · ' + copy);
     if (composer) composer.render(canWriteCustomer() ? data : null);
     const blocks = [];
-    if (data?.profile) blocks.push(chatProfileCard(data, customer, inspect));
-    if (data?.interactionDays?.length) blocks.push(chatInteractionCard(data.interactionDays, inspect));
+    if (data?.profile) blocks.push(chatProfileCard(data, customer, inspect, showFact));
+    if (data?.interactionDays?.length) blocks.push(chatInteractionCard(data.interactionDays, inspectInteraction));
     profile.replaceChildren(...blocks);
   }
 
-  function selectTask(task, intent) {
+  function selectTask(task, intent, seed) {
     if (!canWriteCustomer()) return;
-    if (intent === 'create' || intent === 'select' || intent === 'edit') {
+    if (['create','select','edit','adjust','retry'].includes(intent)) {
       openView('profile');
-      if (intent !== 'select') plans.perform(task, intent);
+      if (intent !== 'select') plans.perform(task, intent, seed);
       return;
     }
     const sheet = chatSheet(task.title, signal);
@@ -706,6 +889,13 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       if (!coaching) {
         coaching = element('div', undefined, 'chat-coach-view');
         coachDrawer({ signal, customerId: id, insideDrawer: true, refreshPlans: plans.refresh,
+          onNextStep(text) {
+            if (!canWriteCustomer() || !planData?.canEdit || !planData.recognition?.available || planData.restriction) return;
+            selectTask(null,'create',{ suggestion:true, choices:[{ kind:'check',
+              title:text.trim().split(/[。\n]/)[0].trim().slice(0,100) || '核对军师建议',
+              reason:'来自军师的建议，保存前可修改。默认仅内部核对。' }] });
+          },
+          canPlan: () => canWriteCustomer() && planData?.canEdit && planData.recognition?.available && !planData.restriction,
           contactBlocked: () => !canWriteCustomer() || ['stop','closed','wait'].includes(planData?.restriction),
           ready(send) {
             submitScreenshot = send;
@@ -736,10 +926,10 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     if (signal.aborted) return;
     model.syncVersion(updated.version);
     toast('已保存至内部跟进记录');
-    void refreshDetail();
+    await refreshDetail(false,true);
   }
 
-  async function refreshDetail() {
+  async function refreshDetail(fromPoll = false, savedNote = false) {
     try { await model.load(); }
     catch (error) {
       if (error.status === 403 || error.status === 404) return failure({ status: 404 });
@@ -747,8 +937,12 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     }
     if (signal.aborted) return;
     draw();
-    if (activeTab === 'activity') renderEvidencePane();
-    void plans.refresh();
+    if (activeTab === 'activity' || activeTab === 'evidence' && (fromPoll || savedNote)) {
+      const atBottom = channel.scrollTop + channel.clientHeight >= channel.scrollHeight - 8;
+      renderEvidencePane();
+      if (savedNote || atBottom) channel.scrollTop = channel.scrollHeight;
+    }
+    if (!fromPoll) void plans.refresh();
     agenda?.refresh();
   }
 
@@ -770,6 +964,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     if (signal.aborted || !model.detail) return;
     const customer = model.detail.customer;
     const isReadOnly = !canWriteCustomer();
+    if (isReadOnly) { noteDrafts?.delete(id); if (composer) composer.notes.value = ''; }
     if (!isReadOnly && !tagSuggestionsLoaded) void loadTagSuggestions();
     if (!portraitLoaded) void loadPortrait();
     const previous = channel.scrollTop;
@@ -782,7 +977,8 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     });
     const heading = element('div', undefined, 'chat-customer');
     const title = element('div', undefined, 'chat-customer-title');
-    title.append(state.querySelector('h1'), gradeBadge(customer.grade?.grade),
+    titleLabel = state.querySelector('h1');
+    title.append(titleLabel, gradeBadge(customer.grade?.grade),
       element('span', stageLabels[customer.stage] || customer.stage || '待确认', 'chat-stage'));
     title.append(chatIcon('drawer', '画像与计划', () => openView('profile')), chatIcon('more', '客户操作', () => openView('tools')));
     metaLine = element('p', '', 'chat-meta');
@@ -848,7 +1044,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     profilePlan = plans.mount(bossViewer ? { ...model.detail, readOnly: true } : model.detail);
     if (!isReadOnly) {
       composer ??= chatComposer({
-        id, signal, request, customerName: customer.name, wecom: hasWeComEvidence(id), saveNote: saveInternal,
+        id, signal, request, noteDrafts, customerName: customer.name, wecom: hasWeComEvidence(id), saveNote: saveInternal,
         afterMedia, menu: () => openView('tools'), plan: selectTask, noteOptions: openQuickNote,
       });
       state.append(composer.root);

@@ -2,7 +2,8 @@ import { followupBuckets, followupKinds, followupPageMerge, followupQueuePath, f
 import { actionButton, choiceSelect, element, iconSvg } from '../ui.js';
 import { homePath } from '../router.js';
 
-export function followupQueue({ request, signal, pulseSlot, agenda }) {
+export function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
+  let account = sync?.account || '';
   const root = element('section', undefined, 'fu-panel');
   root.hidden = true;
   const reads = followupReadScope(request, signal);
@@ -77,6 +78,7 @@ export function followupQueue({ request, signal, pulseSlot, agenda }) {
     const counts = page.counts;
     scheduleRefresh(page);
     if (agenda && !kind.value && !search.value) agenda.update(page);
+    if (sync && !kind.value && !search.value) sync.update?.(page);
     pulseSlot.hidden = true;
     root.hidden = false;
     const active = element('span', (kind.value || search.value ? '筛选后 ' : '待办 ') + counts.active + ' 件 · ' + counts.people + ' 人');
@@ -131,7 +133,7 @@ export function followupQueue({ request, signal, pulseSlot, agenda }) {
     loading = true;
     more.disabled = true;
     if (!background) status.textContent = '正在更新…';
-    const query = { bucket, kind: kind.value, q: search.value, cursor: append ? page.nextCursor : '' };
+    const query = { bucket, wecomAccount:account, kind: kind.value, q: search.value, cursor: append ? page.nextCursor : '' };
     try {
       const data = await reads.read(followupQueuePath(query));
       if (data === undefined || cycle !== generation) return;
@@ -190,6 +192,12 @@ export function followupQueue({ request, signal, pulseSlot, agenda }) {
     };
     agenda.refresh = () => load(false, true);
   }
+  if (sync) sync.setAccount = next => {
+    if (account === next) return;
+    account = next;
+    paged = false;
+    void load();
+  };
   void load();
   return root;
 }

@@ -80,6 +80,7 @@ function buildFixture(t) {
   cpSync(join(repo, 'mobile-client/src'), join(root, 'src'), { recursive: true });
   mkdirSync(join(dir, 'sales-inbox'));
   cpSync(join(repo, 'sales-inbox/business-clock.mjs'), join(dir, 'sales-inbox/business-clock.mjs'));
+  cpSync(join(repo, 'sales-inbox/customer-media.mjs'), join(dir, 'sales-inbox/customer-media.mjs'));
   buildMobileClient({ root });
   return { dir, root, dist: join(root, 'dist') };
 }

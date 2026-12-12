@@ -40,18 +40,20 @@ export function createEvidenceList(request, customerId, signal) {
   const state = { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false };
   const seen = new Set();
   const seenRec = new Set();
-  let inflight = null;
+  let inflight = null, generation = 0;
   // 正在读时再次调用返回同一个 Promise：页面重绘后的新面板也能等到这次结果。
   function load() {
     if (inflight) return inflight;
     if (state.loaded && !state.nextCursor) return Promise.resolve(state);
-    inflight = fetchPage().finally(() => { inflight = null; });
+    const cycle = generation;
+    inflight = fetchPage(cycle).finally(() => { if (generation === cycle) inflight = null; });
     return inflight;
   }
-  async function fetchPage() {
+  async function fetchPage(cycle) {
     state.loading = true;
     try {
       const page = await request(evidencePath(customerId, state.loaded ? state.nextCursor : null), { signal });
+      if (generation !== cycle || signal?.aborted) return state;
       const older = (page.messages || []).filter(message => message?.id != null && !seen.has(message.id));
       for (const message of older) seen.add(message.id);
       state.messages = [...older.reverse(), ...state.messages];
@@ -64,13 +66,17 @@ export function createEvidenceList(request, customerId, signal) {
       if (!state.loaded) state.coverage = page.coverage || 'none';
       state.loaded = true;
       return state;
+    } catch (error) {
+      if (generation !== cycle) return state;
+      throw error;
     } finally {
-      state.loading = false;
+      if (generation === cycle) state.loading = false;
     }
   }
   // 新上传的截图入档后从头重读：清掉已读页，下一次 load 取最新一页
   function reset() {
-    if (inflight) return;
+    generation++;
+    inflight = null;
     seen.clear();
     seenRec.clear();
     Object.assign(state, { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false });

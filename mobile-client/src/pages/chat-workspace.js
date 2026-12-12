@@ -123,11 +123,12 @@ export function chatPlanSummary(data) {
     const time = task.start ? task.start + ' ' : '';
     return date + time + (task.state === 'retry' ? '待重排' : followupKinds[task.kind]);
   });
-  return short.join(' → ') + (tasks.slice(0, 2).some(task => task.state === 'review') ? ' · 待确认' : '') +
-    (tasks.length > 2 ? ' +' + (tasks.length - 2) : '');
+  const reviews = tasks.filter(task => task.state === 'review').length;
+  return short.join(' → ') + (reviews ? ' · 待确认 ' + reviews : '') +
+    (tasks.length > 2 && !reviews ? ' +' + (tasks.length - 2) : '');
 }
 
-export function chatProfileCard(data, customer, inspect) {
+export function chatProfileCard(data, customer, inspect, onFact) {
   const fields = [['city', '所在城市'], ['org', '所属机构'], ['need', '主要需求'], ['worry', '当前顾虑'], ['buyer', '决策关系'], ['preference', '联系偏好']];
   const profile = data.profile || {};
   const card = element('section', undefined, 'chat-profile');
@@ -140,9 +141,10 @@ export function chatProfileCard(data, customer, inspect) {
     if (value) n++;
     meter.append(element('i', undefined, value ? 'filled' : ''));
     const source = data.profileSources?.[key];
-    const field = source?.excerpt ? actionButton('', () => inspect(source, label)) : element('div');
+    const field = onFact ? actionButton('', () => onFact({ key, label, value, source, meta: data.profileEdit })) :
+      source?.excerpt ? actionButton('', () => inspect(source, label)) : element('div');
     field.className = 'chat-fact';
-    const keyLabel = element('small', label + (source?.excerpt ? ' ›' : ''));
+    const keyLabel = element('small', label + (source?.excerpt || !value && onFact ? ' ›' : ''));
     keyLabel.prepend(iconSvg(({ city: 'location', org: 'office', need: 'paper', worry: 'alert', buyer: 'people', preference: 'message' })[key], 12));
     field.append(keyLabel, element('span', value || '待确认', value ? '' : 'unconfirmed'));
     grid.append(field);

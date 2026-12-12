@@ -10,6 +10,7 @@ const hash = content => createHash('sha256').update(content).digest('hex').slice
 
 function bundleScript(src) {
   const clock = resolve(src, '../../sales-inbox/business-clock.mjs');
+  const media = resolve(src, '../../sales-inbox/customer-media.mjs');
   const seen = new Set();
   const pending = new Set();
   const modules = [];
@@ -23,7 +24,7 @@ function bundleScript(src) {
       const dependency = /^import \{ [\w, ]+ \} from '(\.{1,2}\/[./\w-]+\.m?js)';$/.exec(line);
       if (dependency) {
         const target = resolve(dirname(file), dependency[1]);
-        if (!target.startsWith(resolve(src) + sep) && target !== clock) throw new Error('手机端导入范围外：' + target);
+        if (!target.startsWith(resolve(src) + sep) && target !== clock && target !== media) throw new Error('手机端导入范围外：' + target);
         visit(target);
       }
       else {

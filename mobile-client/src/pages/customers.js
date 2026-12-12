@@ -1,15 +1,36 @@
-import { bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, gradeMarks, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
+import { customerPlanLabels, bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, readOnlyBanner } from '../ui.js';
+import { followupKinds } from '../followups.js';
 import { followupQueue } from './followup-queue.js';
 import { homePath } from '../router.js';
+
+export function mobilePlanLine(card) {
+  const first = card.planSummary?.first;
+  const actions = card.planSummary?.actions || [];
+  const group = card.planBucket;
+  if (card.contactRestricted || group === 'stop') return { status:'勿扰',description:'暂停主动联系',tone:'' };
+  if (card.planRestriction === 'closed') return { status:'已结案',description:stageLabels[card.stage] || '已结案',tone:'' };
+  const known = first && ['review','retry','hold'].includes(first.state);
+  const status = known ? { review:'待确认',retry:'待重排',hold:'已暂停' }[first.state] :
+    group === 'done' ? '已完成' : group === 'late' ? '逾期' + (first?.start ? ' ' + first.start : '') :
+    group === 'today' ? first?.start || '未定时' : group === 'wait' ? compactDate(first?.day) || '等待' : '未安排';
+  const steps = actions.map(item => item.state === 'done' ? (item.kind === 'paper' ? '已发资料' : '已完成') :
+    item.state === 'retry' ? '待重排' : item.title || followupKinds[item.kind]);
+  const description = steps.join(' → ') || (group === 'done' ? '任务已完成' : card.nextStep || '暂无安排');
+  return { status,description,tone:group === 'late' ? 'danger' : known ? 'warn' : group === 'today' ? 'today' : group === 'done' ? 'done' : '' };
+}
 
 export function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
   const { bucket, reason, dueDate } = card.actionBucket;
+  const plan = card.planSummary && mobilePlanLine(card);
   let dotTone = '';
-  if (bucket === 'P0_URGENT') {
+  if (plan) {
+    dotTone = plan.tone === 'danger' ? 'danger' : plan.tone === 'warn' ? 'amber' : plan.tone === 'today' ? 'cyan' : '';
+    if (dotTone === 'danger' || dotTone === 'amber') link.dataset.rim = dotTone;
+  } else if (bucket === 'P0_URGENT') {
     link.classList.add('awaiting-reply');
     link.dataset.rim = 'amber';
     dotTone = 'amber';
@@ -29,8 +50,10 @@ export function customerCard(card) {
 
   const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
+  const short = (card.name || '未命名客户').split(/\s+·\s+/u)[0];
+  const displayName = card.organization && !short.includes(card.organization) ? short + ' · ' + card.organization : card.name;
   heading.append(
-    element('strong', card.name || '未命名客户'),
+    element('strong', displayName || '未命名客户'),
     gradeBadge(card.grade?.grade),
     element('span', stageLabels[card.stage], 'stage-label')
   );
@@ -38,7 +61,7 @@ export function customerCard(card) {
   const line2 = element('div', undefined, 'row-line-2');
   const dot = element('i', undefined, 'status-dot');
   if (dotTone) dot.dataset.tone = dotTone;
-  const description = [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
+  const description = plan?.description || [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
   line2.append(dot, element('p', description, 'row-description'));
   body.append(heading, line2);
 
@@ -59,7 +82,7 @@ export function customerCard(card) {
   if (badges.childElementCount) body.append(badges);
 
   const side = element('div', undefined, 'customer-aside');
-  const badge = statusBadge(bucket);
+  const badge = plan ? element('span',plan.status,'status-badge ' + plan.tone) : statusBadge(bucket);
   const inlineStatus = element('span', undefined, 'row-status-inline ' + (badge.className.replace('status-badge', '').trim()));
   const sideDot = element('i', undefined, 'status-dot');
   if (dotTone) sideDot.dataset.tone = dotTone;
@@ -68,7 +91,7 @@ export function customerCard(card) {
   const subParts = [];
   if (card.wecomAccountName) subParts.push(card.wecomAccountName);
   const date = compactDate(dueDate || card.nextFollowAt);
-  if (date) subParts.push('下次 ' + date);
+  if (date && !plan) subParts.push('下次 ' + date);
   if (subParts.length) side.append(element('small', subParts.join(' · ')));
 
   link.append(avatar, body, side);
@@ -89,10 +112,29 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
   const fromBoss = bossViewer;
+  if (fromBoss || filters.ownerId) { delete filters.scope; delete filters.planBucket; }
+  else if (!filters.bucket && !filters.planBucket) {
+    filters.planBucket = 'all'; filters.scope = 'mine';
+  }
+  const scopeBar = element('div',undefined,'fu-scope');
+  function drawScope() {
+    scopeBar.replaceChildren();
+    if (fromBoss || filters.ownerId) { scopeBar.hidden = true; return; }
+    if (filters.planBucket) {
+      for (const [scope,label] of [['mine','我的客户'],['','全部客户']]) {
+        const button = actionButton(label, () => {
+          if ((filters.scope || '') === scope) return;
+          filters.scope = scope; filters.planBucket = 'all'; reset();
+        });
+        button.setAttribute('aria-pressed',String((filters.scope || '') === scope));
+        scopeBar.append(button);
+      }
+    } else scopeBar.append(element('small','按原客户状态分组'));
+  }
 
   const search = element('input');
   search.type = 'search';
-  search.placeholder = '搜索客户称呼、企微名称、标签或备注';
+  search.placeholder = '客户、机构或下一步';
   search.setAttribute('aria-label', '搜索客户');
   search.value = filters.q;
 
@@ -101,6 +143,19 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   const stage = choiceSelect(stageLabels, filters.stage, '全部阶段');
   const grade = choiceSelect(gradeLabels, filters.grade, '全部评级');
   panel.append(summary);
+  const mode = choiceSelect({ plan:'跟进计划分组',crm:'原客户状态分组' }, filters.planBucket ? 'plan' : 'crm');
+  if (!fromBoss && !filters.ownerId) {
+    const switcher = element('label','分组方式');
+    switcher.append(mode);
+    mode.addEventListener('change', () => {
+      filters.planBucket = mode.value === 'plan' ? 'all' : '';
+      filters.scope = filters.planBucket ? 'mine' : '';
+      filters.bucket = '';
+      panel.open = false;
+      reset();
+    });
+    panel.append(switcher);
+  }
   for (const [text, select] of [['阶段', stage], ['评级', grade]]) {
     const label = element('label', text);
     label.append(select);
@@ -122,9 +177,10 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   const searchRow = element('div', undefined, 'search-row');
   searchRow.append(searchBox, moments);
   const tools = element('div', undefined, 'list-tools');
-  tools.append(panel);
-
-  if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot }));
+  tools.append(scopeBar,panel);
+  if (!fromBoss) main.classList.add('sales-list-page');
+  const sync = { account: filters.wecomAccount || '' };
+  if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot, sync }));
   main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
@@ -132,6 +188,25 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   let restoring = true;
   const saved = history.state?.customerList;
   history.scrollRestoration = 'manual';
+  let scheduleKey;
+  sync.update = page => {
+    const key = JSON.stringify([page.counts,page.today]);
+    const old = scheduleKey; scheduleKey = key;
+    if (!old || old === key || busy || !filters.planBucket || !list?.page || signal.aborted) return;
+    if (list.pageCount > 1) {
+      if (!tail.querySelector('[data-sync]')) {
+        const button = actionButton('计划有变化，刷新列表', () => reset());
+        button.dataset.sync = 'true'; tail.prepend(button);
+      }
+      return;
+    }
+    const current = cycle;
+    const latest = createCustomerList(request,filters,current.signal);
+    void latest.first().then(() => {
+      if (current.signal.aborted || busy || list.pageCount > 1 || !latest.page.planCounts) return;
+      list = latest; drawPage();
+    }).catch(() => { /* Continue displaying the last known page when offline. */ });
+  };
 
   function remember() {
     if (!restoring && !signal.aborted) {
@@ -140,7 +215,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   }
   function syncUrl() {
     const url = new URL(location.href);
-    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) url.searchParams.delete(key);
+    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag','scope','planBucket']) url.searchParams.delete(key);
     for (const [key, value] of filterParams(filters)) url.searchParams.set(key, value);
     history.replaceState(history.state, '', url);
   }
@@ -193,16 +268,23 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
 
   function drawTabs(counts) {
     tabs.replaceChildren();
-    for (const [key, label] of Object.entries(bucketLabels)) {
-      const button = actionButton(label, () => { filters.bucket = key; reset(); });
+    const group = filters.planBucket ? 'planBucket' : 'bucket';
+    for (const [key, label] of Object.entries(filters.planBucket ? customerPlanLabels : bucketLabels)) {
+      const button = actionButton(label, () => { filters[group] = key; reset(); });
       button.classList.add('filter-pill');
       button.append(element('span', counts?.[key] ?? '—'));
-      button.setAttribute('aria-pressed', String(key === filters.bucket));
+      button.setAttribute('aria-pressed', String(key === filters[group]));
       tabs.append(button);
     }
   }
 
   function drawFooterStrip(page) {
+    if (page.planCounts) {
+      footerStrip.hidden = false;
+      footerStrip.replaceChildren(element('span',page.items.length + ' / ' + page.planCounts[filters.planBucket] + ' 位客户'),
+        element('span','逾期 ' + page.planCounts.late + ' 人 · 今天 ' + page.planCounts.today + ' 人'));
+      return;
+    }
     const counts = page?.counts || {};
     const total = Object.entries(counts).reduce((sum, [key, n]) => key === 'GRADE_UPDATE' ? sum : sum + (Number(n) || 0), 0);
     footerStrip.hidden = !page?.items?.length && !total;
@@ -296,7 +378,10 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     }
     drawPulse(page);
     drawAccounts();
-    drawTabs(page.counts);
+    drawScope();
+    mode.value = filters.planBucket ? 'plan' : 'crm';
+    tabs.setAttribute('aria-label',filters.planBucket ? '按计划分组的客户人数' : '原客户状态分组');
+    drawTabs(page.planCounts || page.counts);
     results.replaceChildren(...page.items.map(customerCard));
     if (!page.items.length) results.append(element('p', '当前分组没有符合条件的客户。', 'list-state'));
     drawFooterStrip(page);
@@ -353,6 +438,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     filters.stage = stage.value;
     filters.grade = grade.value;
     summary.textContent = [stageLabels[filters.stage], gradeLabels[filters.grade]].filter(Boolean).join(' · ') || '筛选';
+    sync.setAccount?.(filters.wecomAccount || '');
     list = createCustomerList(request, filters, cycle.signal);
     restoring = true;
     if (!restore) {
@@ -361,6 +447,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     }
     syncUrl();
     drawAccounts();
+    drawScope();
     drawTabs();
     footerStrip.hidden = true;
     results.replaceChildren(element('div', '正在加载客户…', 'skeleton'));
@@ -370,6 +457,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
 
   function refilter() {
     filters.bucket = '';
+    if (filters.planBucket) filters.planBucket='all';
     reset();
   }
   function scheduleSearch(event) {

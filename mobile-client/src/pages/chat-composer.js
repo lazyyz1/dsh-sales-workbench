@@ -1,6 +1,6 @@
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { followupActions } from '../followups.js';
-import { mobileAudioAccept, mobileAudioExtension } from '../recording-logic.js';
+import { mobileAudioAccept, uploadMobileClips } from '../recording-logic.js';
 import { chatIcon } from './chat-workspace.js';
 import { screenshotImport } from './screenshot-import.js';
 
@@ -21,11 +21,12 @@ export function reminderAction(data) {
   return { label: '改提醒', task: null, intent: 'select' };
 }
 
-export function chatComposer({ id, customerName, signal, request, wecom, saveNote, afterMedia, menu, plan, noteOptions }) {
+export function chatComposer({ id, noteDrafts, customerName, signal, request, wecom, saveNote, afterMedia, menu, plan, noteOptions }) {
   const root = element('div', undefined, 'chat-composer');
   const tasks = element('div', undefined, 'chat-quick');
   const form = element('form');
   const notes = element('textarea');
+  notes.value = noteDrafts?.get(id) || '';
   notes.rows = 2;
   notes.maxLength = 2000;
   notes.placeholder = '记录跟进，添加截图或录音…';
@@ -36,7 +37,10 @@ export function chatComposer({ id, customerName, signal, request, wecom, saveNot
   const status = element('span', undefined, 'chat-private');
   status.setAttribute('role', 'status');
   const audioInput = element('input');
-  Object.assign(audioInput, { type: 'file', accept: mobileAudioAccept, hidden: true });
+  Object.assign(audioInput, { type: 'file', accept: mobileAudioAccept, multiple:true, hidden:true });
+  const pending = element('div',undefined,'chat-upload-errors');
+  pending.setAttribute('aria-live','polite');
+  const failures = [];
   let busy = false;
   const upload = { busy: value => sync(value ? '识别中…' : '') };
   const extras = chatIcon('plus', '速记标签与客户操作', menu);
@@ -47,14 +51,30 @@ export function chatComposer({ id, customerName, signal, request, wecom, saveNot
     sheet.hidden = true;
     root.append(sheet);
   }
-  function updateSave() { save.disabled = busy || !notes.value.trim(); }
+  let mayExtract = false;
+  const extractPlan = actionButton('提取计划', () => {
+    if (!busy && mayExtract && notes.value.trim()) plan(null,'create',{ sentence: notes.value.trim() });
+  });
+  extractPlan.classList.add('chat-plan-extract');
+  extractPlan.title = '提取可修改的计划，保留内部草稿';
+  function updateSave() {
+    save.disabled = busy || !notes.value.trim();
+    extractPlan.hidden = !mayExtract || save.disabled;
+    status.hidden = !extractPlan.hidden;
+  }
   function sync(progress) {
     busy = Boolean(progress);
+    pending.inert = busy;
     photo.disabled = mic.disabled = extras.disabled = busy;
     status.replaceChildren(iconSvg('lock', 12), element('span', progress || '仅存内部'));
     updateSave();
   }
-  notes.addEventListener('input', updateSave);
+  notes.addEventListener('input', () => {
+    if (signal.aborted) return;
+    if (notes.value) noteDrafts?.set(id,notes.value);
+    else noteDrafts?.delete(id);
+    updateSave();
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (busy || !notes.value.trim()) return;
@@ -62,7 +82,10 @@ export function chatComposer({ id, customerName, signal, request, wecom, saveNot
     sync('保存中…');
     try {
       await saveNote(original.trim());
-      if (notes.value === original) notes.value = '';
+      if (!signal.aborted && notes.value === original) {
+        notes.value = '';
+        if (noteDrafts?.get(id) === original) noteDrafts.delete(id);
+      }
     } catch (error) {
       if (!signal.aborted) toast(error.message || '保存失败，内容已保留');
     } finally { sync(''); }
@@ -71,40 +94,62 @@ export function chatComposer({ id, customerName, signal, request, wecom, saveNot
   tag.classList.add('chat-note');
   bar.append(extras);
   if (sheet) bar.append(photo);
-  bar.append(mic, status, save);
+  bar.append(mic, status, extractPlan, save);
   form.append(notes, bar, audioInput);
-  root.append(tasks, form);
+  root.append(tasks,pending,form);
   sync('');
 
-  async function sendAudio(file) {
-    if (!file || busy || signal.aborted) return;
-    let extension;
-    try { extension = mobileAudioExtension(file); } catch (error) { return toast(error.message); }
+  function showFailures() {
+    pending.replaceChildren();
+    for (const row of failures) {
+      const entry = element('div');
+      const label = element('span',row.name + ' · ' + row.message);
+      const remove = () => {
+        const index = failures.indexOf(row);
+        if (index >= 0) failures.splice(index,1);
+        showFailures();
+      };
+      entry.append(label);
+      if (row.file) entry.append(actionButton('重试',() => { if (!busy) { remove(); void sendAudio([row.file]); } }));
+      entry.append(actionButton('移除',remove));
+      pending.append(entry);
+    }
+  }
+  async function sendAudio(files) {
+    if (busy || !files.length || signal.aborted) return;
+    if (files.length + failures.length > 6) return toast('单批最多 6 段，请先处理未完成的录音');
+    if (files.length > 1 && !window.confirm('将这 ' + files.length + ' 段录音上传到「' + customerName + '」的内部档案？')) return;
     sync('上传中…');
     try {
-      const query = new URLSearchParams({ extension });
-      const uploaded = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
-        method: 'POST', body: file, signal, timeoutMs: 120000,
-      });
+      const {failed,saved} = await uploadMobileClips({ files,id,request,signal,
+        progress: (n,total) => sync('上传 ' + n + '/' + total) });
       if (signal.aborted) return;
-      toast('录音已上传，可在附件查看');
-      afterMedia(uploaded);
+      failures.push(...failed);
+      showFailures();
+      if (saved.length) afterMedia(saved.at(-1));
+      toast('已收到 ' + saved.length + ' 段录音回执' + (failed.length ? '，' + failed.length + ' 段需处理' : '，可在附件中查看'));
     } catch (error) {
-      if (!signal.aborted) toast(error.message || '录音上传失败');
+      if (!signal.aborted) {
+        if ([401,403,404].includes(error.status)) {
+          failures.length = 0;
+          showFailures();
+        }
+        toast(error.message || '录音上传失败');
+      }
     } finally { sync(''); }
   }
   audioInput.addEventListener('change', () => {
-    const file = audioInput.files?.[0];
+    const files = Array.from(audioInput.files || []);
     audioInput.value = '';
-    void sendAudio(file);
+    void sendAudio(files);
   });
   function drop(files) {
     if (busy) return toast('请等待上一批材料处理完成');
     if (!files.length) return;
     const images = files.filter(file => /^image\//i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name));
     if (images.length === files.length) return wecom ? upload.upload(images) : toast('仅企微客户支持上传聊天截图');
-    if (files.length > 1) return toast('可一次上传多张截图或一段录音，请分开上传');
-    void sendAudio(files[0]);
+    if (images.length) return toast('图片和录音请分两批添加，可多选同类文件');
+    void sendAudio(files);
   }
   root.addEventListener('dragover', event => { event.preventDefault(); root.classList.add('dragging'); });
   root.addEventListener('dragleave', () => root.classList.remove('dragging'));
@@ -119,6 +164,8 @@ export function chatComposer({ id, customerName, signal, request, wecom, saveNot
     if (files.length) { event.preventDefault(); drop(files); }
   }, { signal });
   function render(data) {
+    mayExtract = Boolean(data?.canEdit && data.recognition?.available && (!data.restriction || data.restriction === 'text'));
+    updateSave();
     tasks.replaceChildren();
     const { call, paper, ambiguous } = taskButtons(data);
     function add(label, task, intent) {

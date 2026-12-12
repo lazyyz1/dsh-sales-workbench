@@ -1,3 +1,4 @@
+import { transcriptionLabel } from '../../../sales-inbox/customer-media.mjs';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { businessTimestamp, shanghaiDay } from '../customer-logic.js';
 import { evidenceSide, evidenceSourceLabels, evidenceText } from '../evidence-logic.js';
@@ -10,9 +11,10 @@ export function chatFiles({ recordings = [], messages = [] }) {
   return [...recordings.map(recording => ({ recording, occurredAt: recording.occurredAt })), ...images.values()];
 }
 
-export function chatRows({ recordings = [], messages = [] }) {
+export function chatRows({ recordings = [], messages = [] }, events = []) {
   const audio = new Map(recordings.map(recording => [recording.recordingId, { recording, occurredAt: recording.occurredAt, lines: [] }]));
-  const rows = [];
+  const rows = events.filter(event => event.type === 'follow' && ['note','paste'].includes(event.source) &&
+    !event.revokedAt && Number.isFinite(Date.parse(event.at))).map(note => ({ note, occurredAt:note.at }));
   for (const msg of messages) {
     const recordingId = msg.recordingId || (msg.source === 'phone_asr' && /^recording:([^:]+):/.exec(msg.nativeId)?.[1]);
     const rec = recordingId && audio.get(recordingId);
@@ -33,7 +35,7 @@ function callEntry(row, options) {
     if (!options.request.fetchBlob) return toast('当前环境不支持播放加密录音');
     play.disabled = true;
     try {
-      const blob = await options.request.fetchBlob(url, { signal: options.signal });
+      const blob = await options.request.fetchBlob(url, { signal: options.signal, customerId:options.customer?.id });
       if (options.signal.aborted || !card.isConnected) return;
       const audio = element('audio');
       const local = URL.createObjectURL(blob);
@@ -61,7 +63,8 @@ function callEntry(row, options) {
   const transcript = row.lines?.map(line => evidenceText(line)).join('\n') || rec.transcript || (!row.recording && evidenceText(rec));
   const notes = element('div', transcript || '未读取到转写，请稍后在录音中查看。', 'chat-transcript');
   notes.hidden = true;
-  const details = actionButton('转写摘录', () => {
+  const details = actionButton(rec.state ? (!rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state)) : '转写摘录', () => {
+    if (rec.state && options.onTranscript) { options.onTranscript(rec); return; }
     notes.hidden = !notes.hidden;
     details.setAttribute('aria-expanded', String(!notes.hidden));
   });
@@ -114,7 +117,7 @@ function chatEntry(row, options) {
 }
 
 export function renderChatTimeline(state, options) {
-  const rows = options.files ? chatFiles(state) : chatRows(state);
+  const rows = options.files ? chatFiles(state) : chatRows(state,options.customer?.events);
   const list = element('ol', undefined, 'chat-list');
   const today = shanghaiDay(options.serverNow ? Date.parse(options.serverNow) : Date.now());
   const onlyToday = rows.every(row => businessTimestamp(row.occurredAt).slice(0,10) === today);
@@ -126,7 +129,12 @@ export function renderChatTimeline(state, options) {
       lastDay = day;
     }
     let item;
-    if (row.recording || row.source === 'phone_asr' || row.audioUrl || row.signedAudioUrl) {
+    if (row.note) {
+      item = element('li',undefined,'chat-private-note');
+      const head = element('small', '内部记录 · ' + businessTimestamp(row.occurredAt).slice(11));
+      head.prepend(iconSvg('lock',12));
+      item.append(head,element('div',[row.note.text,...(row.note.quickTags || [])].filter(Boolean).join(' · ')));
+    } else if (row.recording || row.source === 'phone_asr' || row.audioUrl || row.signedAudioUrl) {
       item = callEntry(row, options);
     } else if (options.files) {
       item = element('li');
