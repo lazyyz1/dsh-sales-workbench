@@ -11,7 +11,7 @@ export const officePlugins = [
   { id: 'hr', name: '人事', description: '维护员工档案、考勤和人事任务', entry: '/?panel=hr-workbench', status: 'ready',
     roleSource: 'access_accounts', access: {}, steps: [], roles: ['admin', 'reviewer', 'staff'], offboard: [session] },
   { id: 'boss', name: '老板看板', description: '按权限查看各部门经营数据', entry: '/boss-board', status: 'ready',
-    access: { boss: ['boss', 'super_admin', 'admin', 'owner', 'manager'], hr: ['hr_admin'] },
+    access: {},
     steps: [], roles: ['boss', 'hr'], offboard: [session] },
   { id: 'work-pulse', name: '工作脉搏', description: '查看工作记录和部门进展', entry: '/work-pulse', status: 'ready',
     access: { admin: ['admin', 'super_admin'], boss: ['boss', 'owner'], manager: ['manager', 'sales_manager'],

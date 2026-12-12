@@ -1,7 +1,7 @@
 import { reply } from './http.mjs';
 
 // Harness 0.2.1 里拿到管理链接的人都是 owner。人事等其他部门也用同一个 Harness，
-// 所以销售管理接口和老板看板还要求浏览器里有销售超级管理员的飞书登录。
+// 销售管理接口要求销售超级管理员登录，看板另按显式授权检查。
 // 首次部署（还没有超级管理员或还没配飞书登录）时放行，否则配置飞书前就把自己锁在外面了。
 const openManagerPaths = new Set(['/api/sales/entry-mode', '/api/sales/workspace.css', '/api/sales/workspace.js']);
 
@@ -16,6 +16,7 @@ export function createHarnessAdminGate({ accounts, companyIdentity, teamAppId, o
     const initialized = accounts.members().some(row => office ? row.feishu_tenant === tenant && row.feishu_open_id : isAdmin(row));
     if (!initialized) return null;
     const session = accounts.teamSession(request?.headers.get('cookie'), appId, tenant);
+    if (['/api/sales/boss-board', '/api/sales/boss-radar'].includes(path) && session?.configuredBoardRole && !session.salesView) return null;
     if (session && !session.salesRevoked && !session.salesView && isAdmin(accounts.directory.get(session.person.id))) {
       try {
         accounts.currentSession(session);

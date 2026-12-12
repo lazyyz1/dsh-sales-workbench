@@ -1,4 +1,4 @@
-import { actorId, assertActorCurrent, can, canReadOwner, hasAllScope } from './core/authorization.mjs';
+import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -130,10 +130,14 @@ export function createChatWorkspace({
     return scopeFromLeads(actor, leads);
   }
 
+  function readable(actor, lead) {
+    return actor.customers ? actor.customers.access(lead) : canReadOwner(actor, lead.owner?.id);
+  }
+
   function scopeFromLeads(actor, leads) {
     leads = leads.filter(lead => !lead.owner?.id?.startsWith('unclaimed-'));
     const owners = new Map();
-    for (const lead of leads) if (lead.owner && canReadOwner(actor, lead.owner.id)) owners.set(lead.owner.id, lead.owner.name);
+    for (const lead of leads) if (lead.owner && readable(actor, lead)) owners.set(lead.owner.id, lead.owner.name);
     const id = actorId(actor);
     if (!hasAllScope(actor) && !owners.has(id)) {
       const member = findMember?.(id);
@@ -141,7 +145,7 @@ export function createChatWorkspace({
       owners.set(id, member.name);
     }
     return {
-      allowed: leads.filter(lead => canReadOwner(actor, lead.owner?.id)),
+      allowed: leads.filter(lead => readable(actor, lead)),
       roles: [{ id: 'manager', name: '老板' }, ...Array.from(owners, ([id, name]) => ({ id, name }))],
     };
   }
@@ -316,8 +320,9 @@ export function createChatWorkspace({
 
   function view(actor, leadId, employee = actorId(actor), single = false) {
     const direct = single && leadId ? getLead(leadId) : null;
+    if (actor.customers && leadId) actor.customers.requireCustomer(direct ?? getLead(leadId));
     if (single && !direct) throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
-    if (direct && !canReadOwner(actor, direct.owner?.id)) throw new WorkspaceError(403, '无权访问当前客户聊天原文');
+    if (direct && !readable(actor, direct)) throw new WorkspaceError(403, '无权访问当前客户聊天原文');
     const { allowed, roles } = single ? scopeFromLeads(actor, [direct]) : scope(actor);
     const lead = allowed.find(item => item.id === leadId) || allowed[0];
     if (leadId && lead?.id !== leadId) {
@@ -328,6 +333,7 @@ export function createChatWorkspace({
     const { customers } = single ? { customers: [chatCustomer(lead, data)] }
       : archiveCustomers(allowed, data);
     const detail = lead ? context(lead, data) : null;
+    if (lead) actor.customers?.audit(lead, 'evidence');
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
     const analyses = detail ? data.analyses.filter(item => item.leadId === lead.id && (!item.owner || item.owner === lead.owner?.id) &&
       (item.chatKey === null || detail.bindings.some(binding => item.chatKey === binding.chatKey))) : [];
@@ -508,6 +514,10 @@ export function createChatWorkspace({
     const { allowed } = scope(actor);
     const lead = allowed.find(item => item.id === body.leadId);
     const command = body.action;
+    if (['portrait', 'reply', 'review', 'case-draft'].includes(command)) {
+      actor.customers?.requireCustomer(lead, true);
+      if (lead && !canWriteOwner(actor, lead.owner?.id)) throw new WorkspaceError(403, '请由客户负责人操作');
+    }
     if (['review', 'case-draft', 'case-publish', 'case-withdraw'].includes(command) && !can(actor, 'chat:review')) {
       throw new WorkspaceError(403, '请使用老板账号操作');
     }
@@ -572,7 +582,7 @@ export function createChatWorkspace({
       const status = known ? error.status : error instanceof SyntaxError ? 400 : 500;
       const message = known ? error.message
         : error instanceof SyntaxError ? '数据格式有误' : '暂时无法读取聊单工作台';
-      return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
+      return Response.json({ error: message, ...(error.code && { code: error.code }), ...error.customerFlags }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
   return Object.assign(handle, { readMessages, customerFacts, customerFactsCompact, readCustomerContext, readAnalysisContext });

@@ -431,13 +431,15 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
     p0Urgent: 1, p1Overdue: 0, saPipeline: 2, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
 });
 
-test('证据分页使用主库；客户转交、跨租户或跨主体均返回同一 404', async t => {
+test('证据分页使用主库；转交后只读，跨租户和未登记主体返回同一 404', async t => {
   const f = fixture(t);
   f.bind();
   const token = await f.token();
   const { id, path } = evidenceCustomer(f);
   const list = query => f.http(path + '/evidence' + query, { token });
-  assert.deepEqual(await (await list('')).json(), { messages: [], nextCursor: null, coverage: 'none', latestActive: null });
+  const { canEdit, readOnly, access, ...empty } = await (await list('')).json();
+  assert.deepEqual(empty, { messages: [], nextCursor: null, coverage: 'none', latestActive: null });
+  assert.deepEqual([canEdit,readOnly,access.relation], [true,false,'owner']);
   const db = f.storage.open();
   const store = createEvidenceStore(db);
   f.storage.transaction(() => {
@@ -451,7 +453,11 @@ test('证据分页使用主库；客户转交、跨租户或跨主体均返回�
   const last = await (await list('?limit=1&cursor=' + first.nextCursor)).json();
   assert.deepEqual(last.messages.map(row => row.id), ['ev1']);
   assert.equal(last.nextCursor, null);
-  for (const change of [{ wecom: { corpId: 'other' } }, { tenantKey: 'other' }, { owner: { id: 'other' } }]) {
+  f.storage.updateCustomer(id, row => ({ ...row, owner: { id: 'other' } }));
+  const transferred = await (await list('')).json();
+  assert.equal(transferred.readOnly, true);
+  assert.deepEqual(transferred.messages.map(row => row.id), ['ev2', 'ev1']);
+  for (const change of [{ wecom: { corpId: 'other' } }, { tenantKey: 'other' }]) {
     f.storage.updateCustomer(id, row => ({ ...row, wecom: { corpId }, tenantKey, owner: { id: f.person.id }, ...change }));
     const denied = await list('');
     assert.equal(denied.status, 404);
@@ -663,7 +669,9 @@ test('截图确认后可被 coach 读取，红线按销售、团队主管及老�
   assert.equal(alert.customerId, id);
   const act = (token, changes) => f.http(alerts + '/' + alert.id + '/resolve', { token, body: {
     expectedVersion: alert.version, expectedEvidenceVersion: alert.evidenceVersion, action: 'confirm', ...changes } });
-  assert.equal((await act(token)).status, 403);
+  const denied = await act(token);
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, 'FORBIDDEN_SCOPE');
   assert.equal((await (await act(boss, { expectedVersion: 7 })).json()).code, 'VERSION_CONFLICT');
   assert.equal((await (await act(boss, { expectedEvidenceVersion: 7 })).json()).code, 'EVIDENCE_REVOKED');
   const supervisor = f.accounts.directory.login({ appId, tenantKey, openId: 'ou_sup', userId: 'sup', name: '主管' });
@@ -674,11 +682,11 @@ test('截图确认后可被 coach 读取，红线按销售、团队主管及老�
   access(supervisor.id, 'sales_manager', 'west');
   const manager = (await f.exchange(f.core.mobileLogin.issueExchangeCode({ personId: supervisor.id, sessionKind: 'sales_wecom',
     corpId, userId: 'sup' }))).token;
-  assert.deepEqual(await (await f.http(alerts, { token: manager })).json(), []);
-  assert.equal((await act(manager)).status, 403);
-  access(supervisor.id, 'sales_manager', 'east');
   assert.equal((await (await f.http(alerts, { token: manager })).json())[0].id, alert.id);
-  assert.equal((await (await act(manager)).json()).status, 'confirmed');
+  const reviewed = await act(manager);
+  assert.equal(reviewed.status, 200);
+  const reviewedAlert = await reviewed.json();
+  assert.deepEqual([reviewedAlert.status, reviewedAlert.resolvedBy], ['confirmed', supervisor.id]);
   assert.equal((await act(boss)).status, 409);
   const [remaining] = await (await f.http(alerts, { token: boss })).json();
   const resolved = await f.http(alerts + '/' + remaining.id + '/resolve', { token: boss, body: {

@@ -13,6 +13,7 @@ import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { acceptsGzip } from './core/http.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
+import { wecomAccountPath, wecomAccountsRouteSpec } from './modules/mobile-api/wecom-accounts-routes.mjs';
 import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN } from './modules/shared/contracts.mjs';
 
 const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_BASE_PATH + '/');
@@ -21,6 +22,9 @@ const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
   .map(({ method, path }) => ({
     method, path, matcher: new RegExp('^' + path.replace(':id', String.raw`(?=[A-Za-z0-9_.-]{1,128}(?:/|$))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`) + '$'),
   }));
+const accountsPath = wecomAccountsRouteSpec.path;
+mobileApi.push({ method: 'GET', path: accountsPath, matcher: new RegExp('^' + accountsPath + '$') },
+  ...['POST', 'PATCH'].map(method => ({ method, path: accountsPath, matcher: wecomAccountPath })));
 const coachPath = MOBILE_API_PREFIX + '/sidebar/coach';
 const screenshotRoute = MOBILE_API_PREFIX + '/customers/:id/screenshots';
 const oauthRoute = /^\/sales\/m-api\/auth\/(wecom|feishu)\/(?:start|callback)$/;
@@ -309,9 +313,10 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const oauthProvider = oauthRoute.exec(url.pathname)?.[1];
       if (!(callbackEnabled && url.pathname === feishuCallbackPath && req.method === 'GET') &&
           !salesPaths.get(url.pathname)?.includes(req.method) && !spa && !mobileRoute) return reply(res, 404, '找不到此操作');
-      if (req.headers['sec-fetch-site'] === 'cross-site' && req.method === 'POST') return reply(res, 403, '请在销售工作台内操作');
+      const writing = req.method === 'POST' || req.method === 'PATCH';
+      if (req.headers['sec-fetch-site'] === 'cross-site' && writing) return reply(res, 403, '请在销售工作台内操作');
       const origin = req.headers.origin;
-      if (req.method === 'POST' && origin !== config.origin.origin ||
+      if (writing && origin !== config.origin.origin ||
           origin && origin !== url.origin && !(isWecomReturn && origin === config.origin.origin)) {
         return reply(res, 403, '请在销售工作台内操作');
       }
@@ -365,12 +370,13 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         }
         requestHeaders.set('origin', upstream);
         body = uploadStream(req);
-      } else if (req.method === 'POST') {
+      } else if (writing) {
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', url.pathname === '/sales/team-api/pc-mobile-session'
           ? req.headers['content-type'] : 'application/json');
         requestHeaders.set('origin', upstream);
         const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes
+          : mobileRoute?.path === accountsPath ? wecomAccountsRouteSpec.bodyLimit
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/screenshots/confirm' ? DEFAULT_LIMITS.screenshotConfirmMaxBytes
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/handoffs' ? DEFAULT_LIMITS.handoffJsonMaxBytes
           : mobileRoute?.path?.startsWith(MOBILE_API_PREFIX + '/moments/') ? DEFAULT_LIMITS.momentsJsonMaxBytes

@@ -1,13 +1,13 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { can } from '../../platform/authorization.mjs';
-import { invalid, mobileTenantRoute, parameters, readSnapshot, wrongMethod } from './shared.mjs';
+import { invalid, mobileTenantRoute, parameters, wrongMethod } from './shared.mjs';
 
 export const viewAuditRouteSpec = { path: '/sales/m-api/view-audit', kind: 'exact', transport: 'web', access: 'team' };
 
-// For viewers who may need an audit row, reserve the writer before reading the customer.
-export function viewSnapshot(storage, identity, read) {
-  return identity.customerAccess.enabled(identity) ? storage.transaction(read) : readSnapshot(storage, read);
+// Ownership may change between reads. Check it and commit the audit row in one transaction.
+export function viewSnapshot(storage, read) {
+  return storage.transaction(read);
 }
 
 export function recordView(storage, identity, customerId, access, type, resourceId, now) {

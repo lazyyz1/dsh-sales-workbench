@@ -35,9 +35,9 @@ function harnessProxy(request, { isHarnessManager = true } = {}, env = process.e
   }
   base.hostname = '127.0.0.1';
   const incoming = new URL(request.url);
-  base.pathname = isHarnessManager ? '/internal/boss-board/harness' + incoming.pathname.slice('/api/boss-board'.length) : incoming.pathname;
+  base.pathname = incoming.pathname === '/boss-board' ? '/internal/boss-board/harness' : isHarnessManager ? '/internal/boss-board/harness' + incoming.pathname.slice('/api/boss-board'.length) : incoming.pathname;
   base.search = incoming.search;
-  // 管理身份也带上 cookie：独立服务要核对浏览器里是不是销售超级管理员
+  // 代理凭据仅用于服务间通信，看板权限由独立服务按飞书会话核验。
   const headers = { cookie: request.headers.get('cookie') || '', ...(isHarnessManager && { authorization: 'Bearer ' + token }) };
   if (!isHarnessManager && incoming.pathname === bossBoardSalesApiPath && request.headers.has('authorization')) {
     // The sales host validates this credential. Never replace it with the browser's PC session.
@@ -82,6 +82,9 @@ export function apply(ctx) {
       async handler(req, res) {
         try {
           const webReq = localRequest(req, protocol);
+          if (spec.path === '/boss-board' && !getHost() && process.env.DSH_SALES_CORE_URL) {
+            return writeResponse(res, await harnessProxy(webReq), req.method);
+          }
           if (spec.path === bossBoardSalesApiPath && webReq.headers.has('authorization')) {
             const result = !getHost() && process.env.DSH_SALES_CORE_URL
               ? await harnessProxy(webReq, { isHarnessManager: false }) : await service.handleWeb(webReq);

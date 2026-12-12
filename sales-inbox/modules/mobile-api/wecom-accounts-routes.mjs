@@ -1,11 +1,11 @@
 import { reply } from '../../core/http.mjs';
-import { crmBusinessDate } from '../../business-clock.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { auditPerson } from '../../people.mjs';
 import { can } from '../../platform/authorization.mjs';
-import { bodyLimit, fields, invalid, jsonBody, mobileTenantRoute, object, parameters, readOnly, wrongMethod } from './shared.mjs';
+import { bodyLimit, fields, invalid, jsonBody, mobileTenantRoute, parameters, readOnly, wrongMethod } from './shared.mjs';
 
 const root = '/sales/m-api/wecom-accounts';
+export const wecomAccountPath = /^\/sales\/m-api\/wecom-accounts\/((?:[A-Za-z0-9_.@-]|%40){1,128})\/((?:[A-Za-z0-9_.@-]|%40){1,128})$/;
 export const wecomAccountsRouteSpec = { path: root, kind: 'prefix', transport: 'web', access: 'team', bodyLimit };
 const denied = () => new RequestError(403, '没有工作号管理权限', { code: 'MOBILE_SCOPE_FORBIDDEN' });
 
@@ -53,27 +53,25 @@ function directoryQuery(board = false) {
   WHERE c.tenant=$tenant OR c.tenant IS NULL
   GROUP BY c.corp_id,c.user_id
 )
-SELECT a.*, f.display_name, f.deputy_id, d.name AS deputy_name, f.deputy_until, coalesce(c.n,0) AS n
+SELECT a.*, f.display_name, coalesce(c.n,0) AS n
 FROM accounts a LEFT JOIN wecom_account_profiles f USING(corp_id,user_id)
-LEFT JOIN people d ON d.id=f.deputy_id AND d.feishu_tenant=$tenant AND d.status='active'
 LEFT JOIN counts c USING(corp_id,user_id)
 WHERE ($self IS NULL OR a.owner_id=$self) AND ($corp IS NULL OR (a.corp_id=$corp AND a.user_id=$user))
 ORDER BY a.corp_id,a.user_id`;
 }
 const accountQuery = directoryQuery();
 
-function accountView(row, time) {
+function accountView(row) {
   return { corpId: row.corp_id, userId: row.user_id, name: row.name, displayName: row.display_name ?? row.name,
     ownerId: row.owner_id, ownerName: row.owner_name, isPrimary: Boolean(row.is_primary),
-    bindingStatus: row.binding_status, status: row.status, deputy: row.deputy_name != null && Date.parse(row.deputy_until) > time
-      ? { personId: row.deputy_id, name: row.deputy_name, until: row.deputy_until } : null,
+    bindingStatus: row.binding_status, status: row.status, deputy: null,
     customerCount: row.n, healthStatus: null };
 }
 
-export function boardWecomDirectory(db, tenant, customerAccounts, time, corps) {
+export function boardWecomDirectory(db, tenant, customerAccounts, corps) {
   const rows = db.prepare(directoryQuery(true)).all({ tenant, self: null, corp: null, user: null,
     corps: JSON.stringify(corps), customerAccounts: JSON.stringify(customerAccounts) });
-  return rows.map(row => accountView(row, time));
+  return rows.map(accountView);
 }
 
 export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps = () => [], now = Date.now }) {
@@ -86,17 +84,16 @@ export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps 
       corps: JSON.stringify([session.corpId, ...configuredCorps()].filter(Boolean)) };
     if (url.pathname === root) {
       if (request.method !== 'GET') throw wrongMethod();
-      const time = now();
-      return reply(200, { accounts: storage.read(db => db.prepare(accountQuery).all(args)).map(row => accountView(row, time)) });
+      return reply(200, { accounts: storage.read(db => db.prepare(accountQuery).all(args)).map(accountView) });
     }
-    const match = /^\/([A-Za-z0-9_.@-]{1,128})\/([A-Za-z0-9_.@-]{1,128})$/.exec(
-      url.pathname.slice(root.length).replace(/%40/gi, '@'));
+    const match = wecomAccountPath.exec(url.pathname.replace(/%40/g, '@'));
     if (!match) throw invalid();
-    if (request.method !== 'POST') throw wrongMethod();
+    if (!['PATCH', 'POST'].includes(request.method)) throw wrongMethod();
+    const body = await jsonBody(request);
+    fields(body, ['displayName', 'deputy']);
+    if (body.deputy != null) throw invalid();
     if (session.sessionKind === 'boss_feishu') throw readOnly();
     if (!admin) throw denied();
-    const body = await jsonBody(request);
-    fields(body, ['displayName','deputy']);
     if (!Object.keys(body).length) throw invalid();
     args.corp = match[1];
     args.user = match[2];
@@ -105,36 +102,18 @@ export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps 
       const query = db.prepare(accountQuery);
       const row = query.get(args);
       if (!row) throw new RequestError(404, '找不到该企微工作号', { code: 'WECOM_ACCOUNT_NOT_FOUND' });
-      const time = now(), at = new Date(time).toISOString();
-      let name = row.display_name, deputyId = row.deputy_id, until = deputyId ? row.deputy_until : null;
-      if (Object.hasOwn(body, 'displayName')) {
-        if (body.displayName !== null && typeof body.displayName !== 'string') throw invalid();
-        name = body.displayName?.normalize('NFKC').trim() || null;
-        if (name && [...name].length > 20) throw invalid();
-      }
-      if (Object.hasOwn(body, 'deputy')) {
-        deputyId = until = null;
-        const deputy = body.deputy;
-        if (deputy !== null) {
-          if (!object(deputy)) throw invalid();
-          fields(deputy, ['personId','until']);
-          if (!crmBusinessDate(deputy.until)) throw invalid();
-          const timestamp = deputy.until.length === 10 ? deputy.until + 'T00:00' : deputy.until;
-          const end = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp) ? timestamp : timestamp + '+08:00');
-          if (!Number.isFinite(end) || end <= time || end > time + 60 * 86400000 ||
-              typeof deputy.personId !== 'string' || !db.prepare(`SELECT 1 FROM people WHERE id=? AND feishu_tenant=?
-              AND status='active' AND placeholder=0 AND roster_dismissed=0`).get(deputy.personId, args.tenant)) throw invalid();
-          deputyId = deputy.personId;
-          until = new Date(end).toISOString();
-        }
-      }
-      db.prepare(`INSERT INTO wecom_account_profiles(corp_id,user_id,display_name,deputy_id,deputy_until,updated_at,updated_by)
-        VALUES (?,?,?,?,?,?,?) ON CONFLICT(corp_id,user_id) DO UPDATE SET display_name=excluded.display_name,
-        deputy_id=excluded.deputy_id,deputy_until=excluded.deputy_until,updated_at=excluded.updated_at,updated_by=excluded.updated_by`)
-        .run(args.corp,args.user,name,deputyId,until,at,actor.realActorId);
+      if (!Object.hasOwn(body, 'displayName')) return reply(200, { account: accountView(row) });
+      const at = new Date(now()).toISOString();
+      if (body.displayName !== null && typeof body.displayName !== 'string') throw invalid();
+      const name = body.displayName?.normalize('NFKC').trim() || null;
+      if (name && [...name].length > 20) throw invalid();
+      db.prepare(`INSERT INTO wecom_account_profiles(corp_id,user_id,display_name,updated_at,updated_by)
+        VALUES (?,?,?,?,?) ON CONFLICT(corp_id,user_id) DO UPDATE SET display_name=excluded.display_name,
+        updated_at=excluded.updated_at,updated_by=excluded.updated_by`)
+        .run(args.corp,args.user,name,at,actor.realActorId);
       auditPerson(db,row.owner_id ?? actor.realActorId,actor.realActorId,'wecom-account-profile',at,
-        { corpId: args.corp, userId: args.user, displayName: name, deputyId, deputyUntil: until });
-      return reply(200, { account: accountView(query.get(args), time) });
+        { corpId: args.corp, userId: args.user, displayName: name });
+      return reply(200, { account: accountView(query.get(args)) });
     }));
   });
 }

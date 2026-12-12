@@ -3,10 +3,10 @@ import { RequestError } from '../../core/request-error.mjs';
 import { dateInTimezone } from '../../business-clock.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { columns, validColumn } from './moments-schedule.mjs';
-import { assertActorCurrent } from '../../platform/authorization.mjs';
+import { assertActorCurrent, can } from '../../platform/authorization.mjs';
 import { completeChatJson } from '../../profile.mjs';
 import { invalidOutput } from './ai-budget.mjs';
-import { bodyLimit, boundedText, containsContact, fields, invalid, jsonBody, object, parameters, salesRoute, tenantForbidden, wrongMethod } from './shared.mjs';
+import { bodyLimit, boundedText, containsContact, fields, invalid, jsonBody, object, parameters, readOnly, salesRoute, tenantForbidden, wrongMethod } from './shared.mjs';
 
 const base = '/sales/m-api/moments/';
 const exact = (suffix, method) => ({ path: base + suffix, kind: 'exact', transport: 'web', access: 'team', bodyLimit, methods: [method] });
@@ -78,6 +78,7 @@ export function createMomentsRoute({ mobileAuth, budget, loadKnowledge, readProf
   return salesRoute(mobileAuth, async (request, { actor }, url) => {
     if (request.method !== 'POST') throw wrongMethod();
     parameters(url.searchParams, []);
+    if (!can(actor, 'customers:write')) throw readOnly();
     const body = await jsonBody(request);
     assertActorCurrent(actor);
     const nurture = schedule.nurture(actor).active;

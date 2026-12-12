@@ -40,13 +40,15 @@ function fixture(t, { config, fetch = () => assert.fail('fixture should not use 
   const now = () => time;
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify(tenant));
   writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId }));
+  const office = { employeeRoles: {} };
   const core = createWorkbenchCore({ dataDir: folder, clock: { now }, fetch, logger: quiet,
-    config: { cloud: true, syncDaemon: false, env: repoEnv, createFeishuLogin: () => ({ teamAppId: () => appId }), ...config } });
+    config: { cloud: true, office, syncDaemon: false, env: repoEnv, createFeishuLogin: () => ({ teamAppId: () => appId }), ...config } });
   const storage = initializeWorkbench(folder);
   const accounts = createSalesAccounts({ storage, now });
   async function person(name, role = 'sales_rep') {
     const login = () => accounts.loginCompanyFeishu({ appId, tenantKey: tenant.tenantKey, openId: 'ou_' + name, name }, tenant, true);
     const { person } = await login().json();
+    if ([role].flat().includes('boss')) office.employeeRoles[person.id] = { boss: 'boss' };
     accounts.directory.bind(person.id, { corpId, userId: name });
     storage.transaction(() => storage.read(db => db.prepare('INSERT INTO people_access VALUES (?, ?, ?)')
       .run(person.id, JSON.stringify([role].flat()), '[]')));
@@ -110,7 +112,7 @@ test('request-scoped projection matches uncached JSON for customers, daily repor
   assert.equal(single.active.draftScope, contextHash([boss.id, lead.id]));
   assert.deepEqual(single.customers, full.customers.filter(row => row.id === lead.id));
   assert.ok(full.customers.length > single.customers.length);
-  assert.equal((await f.request(teamPath + '/chat?mode=single&lead=' + other.id, sales)).status, 403);
+  assert.equal((await f.request(teamPath + '/chat?mode=single&lead=' + other.id, sales)).status, 200);
   assert.equal((await f.request(teamPath + '/chat?mode=single&lead=missing', boss)).status, 404);
   const profile = await (await f.request(teamPath + '/customers', sales)).json();
   assert.equal(profile.leads[0].chatFacts.recent.length, 2);
@@ -234,13 +236,13 @@ test('former owner history uses the actual handoff time before applying the mess
     for (let i = 1; i <= 10; i++) add(after.id, lead.id, 'post-' + i, stamp(at + i), 'outgoing', 'private later chat');
   });
   const former = await (await f.request(teamPath + '/customers', before)).json();
-  assert.deepEqual(former.leads, []);
+  assert.deepEqual(former.leads.map(item => [item.id, item.readOnly]), [[lead.id, true]]);
   assert.deepEqual(former.transferredAway[0].messages.map(row => row.text), ['pre-handoff', 'at-handoff']);
   assert.equal(former.transferredAway[0].to, after.name);
   assert.equal(former.transferredAway[0].at, stamp(at));
-  assert.doesNotMatch(JSON.stringify(former), /private later/);
-  assert.equal((await f.request(teamPath + '/chat?mode=single&lead=' + lead.id, before)).status, 403);
-  assert.equal((await f.request(teamPath + '/followup?lead=' + lead.id, before)).status, 403);
+  assert.doesNotMatch(JSON.stringify(former.transferredAway), /private later/);
+  assert.equal((await f.request(teamPath + '/chat?mode=single&lead=' + lead.id, before)).status, 200);
+  assert.equal((await f.request(teamPath + '/followup?lead=' + lead.id, before)).status, 200);
   const present = await (await f.request(teamPath + '/chat?mode=single&lead=' + lead.id, current)).json();
   assert.equal(present.active.messages.length, 12);
 });

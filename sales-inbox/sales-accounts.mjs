@@ -12,6 +12,7 @@ import { customerTransfers } from './customer-transfers.mjs';
 import { configuredOfficeRoles, pluginRolesFor } from './plugins-registry.mjs';
 import { salesRosterStatus } from './sales-role.mjs';
 import { revokeMobilePerson, revokePcMobileSessions } from './modules/auth/mobile-sessions.mjs';
+import { customerFlags } from './modules/mobile-api/customer-access.mjs';
 import { jsonBody } from './modules/mobile-api/shared.mjs';
 
 const cookieName = 'sales_workbench';
@@ -54,9 +55,21 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const officeRolesFor = (person, config = office, hrRole) => pluginRolesFor(person,
     person && (directory.access(person.id).roles ?? [person.role]), config, hrRole);
   function boardRolesFor(person) {
-    if (office && !officeRolesFor(person).boss) return [];
-    const configured = configuredOfficeRoles(person, office).boss;
-    return configured ? [configured === 'hr' ? 'hr_admin' : 'boss'] : rolesFor(person);
+    const role = officeRolesFor(person).boss;
+    return role === 'boss' ? ['boss'] : role === 'hr' ? ['hr_admin'] : [];
+  }
+  function boardActorFor(session) {
+    const role = !session.salesView && session.configuredBoardRole;
+    if (role !== 'boss' && role !== 'hr') return null;
+    const id = session.person.id;
+    const permission = role === 'hr' ? 'hr_admin' : 'boss';
+    return actorContext(id, permission, () => {
+      currentSession(session);
+      if (!boardRolesFor(directory.get(id)).includes(permission)) {
+        throw new RequestError(403, '看板权限已撤销', { code: 'PLUGIN_DENIED' });
+      }
+      return id;
+    }, { tenantId: session.identity.tenantKey });
   }
   const list = ({ includeCustomers = true, includeDismissed = false, tenantId } = {}) => {
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
@@ -154,7 +167,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
         salesEpoch: session.salesEpoch ?? 0, salesRevoked,
         ...accessFor(person), ...(office && { pluginRoles,
-          configuredBoardRole: configuredOfficeRoles(person, office).boss }),
+          configuredBoardRole: pluginRoles.boss }),
         ...(session.salesView === true && { salesView: true }),
         account: { ...account, wecom: person.wecom_user_id ? {
           corpId: person.wecom_corp_id, userId: person.wecom_user_id, name: memberName(person) || person.name,
@@ -306,12 +319,12 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+  return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
-export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
+export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, notifySettings, businessLines, collectorRoutes = createCollectorRoutes(), r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone }) {
@@ -320,7 +333,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     const url = new URL(request.url);
     const endpoint = url.pathname.split('/').at(-1);
     const detailRequest = endpoint === 'customers' && request.method === 'GET' && url.searchParams.has('id');
-    const missingCustomer = () => json({ error: '在当前账号下找不到这张客户卡' }, 404);
+    const missingCustomer = () => json({ error: '找不到该客户', code: 'CUSTOMER_NOT_FOUND' }, 404);
     const host = request.headers.get('host') || url.host;
     const origin = request.headers.get('origin');
     if (host !== url.host || (origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
@@ -357,12 +370,17 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         teamIds: session.teamIds, teamsFor: id => accounts.directory?.access(id).teamIds ?? [],
         tenantId: session.identity?.tenantKey,
       });
+    const boardActor = accounts.boardActorFor?.(session);
+    const hasBoard = Boolean(boardActor);
     if (bossBoard && ([bossBoardPath, bossSalesPath].includes(url.pathname) ||
         ['boss-board', 'boss-board-sales'].includes(endpoint))) {
-      if (session.pluginRoles && !session.pluginRoles.boss) return json({ error: '你没有老板看板岗位权限，请联系管理员' }, 403);
-      const boardActor = session.configuredBoardRole ? actorContext(actor.realActorId,
-        session.configuredBoardRole === 'hr' ? 'hr_admin' : 'boss', actor.assertCurrent, { tenantId: actor.tenantId }) : actor;
+      if (!hasBoard || ([bossSalesPath, '/sales/team-api/boss-board-sales'].includes(url.pathname) &&
+          !can(boardActor, 'sales:board:read'))) return json({ error: '没有看板权限', code: 'PLUGIN_DENIED' }, 403);
       return bossBoard(request, boardActor);
+    }
+    if (endpoint === 'boss-radar' && r4) {
+      if (!can(boardActor, 'sales:board:read')) return json({ error: '需要老板看板权限', code: 'BOSS_BOARD_REQUIRED' }, 403);
+      return r4.handle(endpoint, request, { ...session, actor: boardActor });
     }
     if (endpoint === 'hr-people-map') {
       if (request.method !== 'GET') return json({ error: '操作方式不支持' }, 405);
@@ -386,7 +404,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     if (session.pluginRoles && !session.pluginRoles.sales) {
       // 旧入口仍允许公司管理员与老板执行其既有的后台操作，客资读取始终受销售岗位控制。
       const management = ['people', 'notify-settings', 'notification-status', 'setup', 'team-login', 'session-info'];
-      if (!(management.includes(endpoint) && (session.pluginRoles.company === 'admin' || session.pluginRoles.boss))) {
+      if (!(endpoint === 'people' && can(actor, 'hr:people:read')) && !(management.includes(endpoint) && (session.pluginRoles.company === 'admin' || session.pluginRoles.boss))) {
         return json({ error: '你没有销售岗位权限，请联系管理员', code: 'PLUGIN_DENIED' }, 403);
       }
     }
@@ -394,7 +412,8 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       if (accounts.currentSalesSession) accounts.currentSalesSession(signedIn);
       else actor.assertCurrent();
     };
-    const businessActor = Object.freeze({ ...actor, assertCurrent });
+    const customers = customersFor?.(actor);
+    const businessActor = Object.freeze({ ...actor, assertCurrent, ...(customers && { customers }) });
     const business = async operation => {
       assertCurrent();
       const result = await withBrowserWrite(businessActor, operation);
@@ -403,7 +422,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     };
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) {
       return json({ ...setup, ...(session.roles && { salesAccess: can(actor, 'customers:read') }),
-        ...(can(actor, 'boss:board') && { bossBoard: true }),
+        ...(hasBoard && { bossBoard: true }),
         wecomOptional: true });
     }
     if (endpoint === 'view-mode') {
@@ -479,10 +498,9 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     if (endpoint === 'followup-settings' && followup) {
       if (!can(actor, 'settings:manage')) return json({ error: '请使用管理员账号操作' }, 403);
       accounts.requirePermission(session, 'settings:manage');
-      return readOnlyResponse?.(request) || business(() => followup.configuration(request, actor));
+      return readOnlyResponse?.(request) || business(() => followup.configuration(request, businessActor));
     }
     if (endpoint === 'customers' && request.method === 'GET' && !detailRequest && url.searchParams.get('view') === 'bootstrap') {
-      const hasBoard = can(actor, 'boss:board');
       const manager = actor.dataScope !== 'SELF';
       const salesAccess = can(actor, 'customers:read');
       const boardOnly = hasBoard && !salesAccess;
@@ -499,14 +517,15 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         transcriptionAvailable, customerMaster: { aiTableOnly: salesAccess && aiTableOnly(), configured: Boolean(salesAccess &&
           (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
-    const boardOnly = !detailRequest && url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
+    const boardOnly = endpoint === 'customers' && !detailRequest && url.searchParams.get('view') === 'board';
+    if (boardOnly && !hasBoard) return json({ error: '没有看板权限', code: 'PLUGIN_DENIED' }, 403);
     if (endpoint === 'customers' && request.method === 'GET' && (boardOnly || session.roles && !can(actor, 'customers:read'))) {
       if (detailRequest) return missingCustomer();
       const role = can(actor, 'settings:manage') ? 'admin' : session.role;
       return json({ ...r4?.sessionInfo(role), person: { ...session.person, role, feishuBound: true,
         capabilities: { viewTeam: false, uploadDaily: false } }, peopleAdmin: can(actor, 'people:manage'),
         settingsAdmin: can(actor, 'settings:manage'), salesAccess: false, businessTimezone: timezone?.(),
-        ...(can(actor, 'boss:board') && { bossBoard: true }),
+        ...(hasBoard && { bossBoard: true }),
         ...(can(actor, 'quality:review') && { qualityReview: true }),
         leads: [], customerMaster: { configured: false } });
     }
@@ -536,12 +555,13 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     if (endpoint === 'customers' && request.method === 'GET') {
       if (detailRequest) {
         const id = url.searchParams.get('id');
-        const lead = customerById ? customerById(id, actor) : leadsFor(actor).find(item => item.id === id);
-        return lead && canReadOwner(actor, lead.owner?.id) ? json({ lead }) : missingCustomer();
+        const lead = customerById ? customerById(id, businessActor) : leadsFor(businessActor).find(item => item.id === id);
+        if (!lead || (!customers && !canReadOwner(actor, lead.owner?.id))) return missingCustomer();
+        return json({ lead: customers ? { ...lead, ...customers.audit(lead) } : lead });
       }
       // 被老板移交走的客户：原来的销售还能看到转给了谁、以前聊到哪
       const transferredAwayFrom = id => (ownedLeadsFor?.('manager') || []).flatMap(lead => {
-        if (!id || lead.owner?.id === id) return [];
+        if (!id || lead.owner?.id === id || (customers && !customers.access(lead))) return [];
         const last = customerTransfers(lead).filter(row => row.from?.id === id).at(-1);
         if (!last) return [];
         let messages = [];
@@ -552,6 +572,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
           messages: messages.filter(row => Date.parse(row.at) <= Date.parse(last.at))
             .map(row => ({ direction: row.direction, text: String(row.text || '').slice(0, 140), at: row.at })) }];
       }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+      const leads = url.searchParams.get('view') === 'list' ? leadsFor(businessActor, { compact: true }) : leadsFor(businessActor);
       const capabilities = { viewTeam: manager, uploadDaily: canWriteOwner(actor, person.id) };
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
         ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
@@ -559,10 +580,10 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         businessTimezone: timezone?.(),
         ...(can(actor, 'people:manage') ? { peopleAdmin: true } : {}),
-        ...(can(actor, 'boss:board') && { bossBoard: true }),
+        ...(hasBoard && { bossBoard: true }),
         ...(can(actor, 'quality:review') && { qualityReview: true }),
         ...(session.roles && { role: manager ? 'manager' : 'sales', settingsAdmin: can(actor, 'settings:manage'), salesAccess: true }),
-        leads: url.searchParams.get('view') === 'list' ? leadsFor(actor, { compact: true }) : leadsFor(actor),
+        leads: customers ? leads.map(lead => ({ ...lead, ...customerFlags(customers.requireCustomer(lead)) })) : leads,
         transferredAway: manager ? [] : transferredAwayFrom(person.id),
         transcriptionAvailable, customerMaster: { aiTableOnly: aiTableOnly(), configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }

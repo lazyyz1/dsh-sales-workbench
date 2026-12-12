@@ -228,7 +228,8 @@ test('Boss Board merges scalar member attributes, enforces grants and prioritize
   const board = await (await service.handleApi(url, actorContext('boss', 'boss'))).json();
   assert.equal(board.members[0].attendance, 'late');
   assert.deepEqual(board.members[0].attributes, { ...attrs, 'hr.late_minutes': 8, 'sales.deals': 3, 'am.renewed': true });
-  for (const role of ['boss', 'admin', 'owner', 'manager']) assert.ok(can(actorContext('id', role), 'work-pulse:board:read'));
+  assert.ok(can(actorContext('id', 'boss'), 'work-pulse:board:read'));
+  for (const role of ['admin', 'owner', 'manager', 'super_admin']) assert.equal(can(actorContext('id', role), 'work-pulse:board:read'), false);
   for (const role of ['hr_admin', 'sales_rep', 'platform_admin']) assert.equal(can(actorContext('id', role), 'work-pulse:board:read'), false);
   const hr = await (await service.handleApi(url, actorContext('id', 'hr_admin'))).json();
   assert.equal(hr.departments.find(d => d.department === 'work-pulse').status, 'forbidden');

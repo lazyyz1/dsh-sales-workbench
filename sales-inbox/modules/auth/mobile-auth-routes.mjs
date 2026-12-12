@@ -25,8 +25,9 @@ function bearer(request) {
   return authorization.slice(7);
 }
 
-export function mobileAuth(request, { sessions, sessionKind, wecomRequired, companyIdentity, ownerTenantFor }) {
+export function mobileAuth(request, { sessions, sessionKind, wecomRequired, customer, companyIdentity, ownerTenantFor }) {
   const current = sessions.verify(bearer(request));
+  if (customer && current.session.sessionKind === 'boss_feishu') sessions.requireSalesRole(current.person);
   if (wecomRequired && !current.session.bindingId &&
       !current.person.wecomAccounts?.some(row => row.bindingStatus === 'verified')) {
     throw new RequestError(409, '请先绑定企业微信工作账号', { code: 'WECOM_BINDING_REQUIRED' });
@@ -90,7 +91,8 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
         throw new RequestError(403, '销售岗位授权已变化', { code: 'MOBILE_SALES_REVOKED' });
       }
       const binding = salesBinding(person);
-      const board = !teamSession.salesView && can(actorContext(personId, accounts.boardRolesFor(person)), 'sales:board:read');
+      const boardActor = actorContext(personId, accounts.boardRolesFor(person));
+      const board = !teamSession.salesView && can(boardActor, 'boss:board') && can(boardActor, 'sales:board:read');
       const sessionKind = binding ? 'sales_wecom' : board ? 'boss_feishu' : 'sales_pc';
       return { ...sessions.issue(personId, { sessionKind, corpId: binding?.corpId,
         userId: binding?.userId, origin: 'pc', pcSessionKey: teamSession.key, parentToken, salesView: teamSession.salesView }), sessionKind };

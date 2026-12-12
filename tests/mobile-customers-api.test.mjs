@@ -87,17 +87,23 @@ test('正式客户、归属范围、企微主体、迁移及会话类型通过�
   f.add('legacy', null);
   f.add('TEST-demo');
   f.add('pilot', {}, { feishuPilot: true });
-  assert.deepEqual((await f.http()).items.map(c => c.id), ['mine']);
+  assert.deepEqual((await f.http()).items.map(c => c.id), ['legacy', 'mine']);
+  const legacy = await f.http('/legacy');
+  assert.equal(legacy.access.readOnlyReason, 'restricted');
+  assert.ok(Object.values(legacy.access.actions).every(value => value === false));
+  assert.equal(f.storage.getCustomer('legacy').body.crmV2, undefined);
   const manager = f.token(f.manager);
-  assert.deepEqual((await f.http('', { auth: manager })).items.map(c => c.id), ['manager', 'mine']);
+  assert.deepEqual((await f.http('', { auth: manager })).items.map(c => c.id), ['manager']);
+  assert.equal((await f.http('/outside')).readOnly, true);
   const notFound = await f.http('/absent', { status: 404 });
-  for (const id of ['outside', 'foreign', 'no-corp', 'legacy', 'TEST-demo', 'pilot']) {
+  for (const id of ['foreign', 'foreign-tenant', 'no-corp', 'TEST-demo', 'pilot']) {
     assert.deepEqual(await f.http('/' + id, { status: 404 }), notFound);
   }
-  for (const [path, method] of [['', 'GET'], ['/mine', 'GET'], ['/by-external', 'GET'],
-    ['/mine/crm', 'POST'], ['/mine/crm/suggestion', 'POST']]) {
-    assert.equal((await f.http(path, { auth: f.boss, method, status: 403 })).code,
-      path === '/mine/crm' ? 'READ_ONLY' : 'MOBILE_SCOPE_FORBIDDEN');
+  assert.equal((await f.http('', { auth: f.boss })).items[0].readOnly, true);
+  assert.equal((await f.http('/mine', { auth: f.boss })).readOnly, true);
+  await f.http('/by-external', { auth: f.boss, status: 400 });
+  for (const path of ['/mine/crm', '/mine/crm/suggestion']) {
+    assert.equal((await f.http(path, { auth: f.boss, method: 'POST', status: 403 })).code, 'READ_ONLY');
   }
   f.sessions.revoke(f.sellerToken);
   assert.equal((await f.http('/mine', { status: 401 })).code, 'MOBILE_SESSION_INVALID');
@@ -129,7 +135,7 @@ test('全范围销售只看到负责人可证实为本租户的历史卡', async
   f.add('z-local', {}, { owner: f.other });
   f.add('a-foreign', {}, { owner: foreign, tenantKey: null });
   f.add('b-unknown', {}, { owner: { id: 'missing-person' } });
-  const page = await f.http('?limit=1', { auth });
+  const page = await f.http('?scope=all&limit=1', { auth });
   assert.deepEqual(page.items.map(item => item.id), ['z-local']);
   assert.equal(page.counts.P2_WAITING, 1);
   assert.equal(page.nextCursor, null);
@@ -356,7 +362,7 @@ test('成交回执落库失败时，成交、客户推进和采纳审计一起�
   assert.equal((await f.http('/mine/deals', { body })).suggestionResolved, true);
 });
 
-test('待更新的同级连锁在前，确认需要本人、主管或管理员权限，非目标不进入 S/A 筛选', async t => {
+test('待更新的同级连锁在前，只有负责人可以确认，非目标不进入 S/A 筛选', async t => {
   const f = fixture(t);
   const due = { sabcGrade: 'A', gradeReviewAt: '2026-12-07T10:00:00+08:00', gradeSource: 'manual' };
   f.add('a', due);
@@ -366,10 +372,15 @@ test('待更新的同级连锁在前，确认需要本人、主管或管理员�
   assert.deepEqual(page.items.map(row => row.id), ['z','a']);
   assert.equal(page.counts.GRADE_UPDATE, 2);
   const version = (await f.http('/z')).version;
-  await f.http('/z/crm/confirm-grade', { auth: f.token(f.other), body: { version }, status: 404 });
-  await f.http('/z/crm/confirm-grade', { auth: f.token(f.manager), body: { version } });
+  for (const other of [f.other, f.manager]) {
+    assert.equal((await f.http('/z/crm/confirm-grade', { auth: f.token(other), body: { version }, status: 403 })).code, 'READ_ONLY');
+  }
+  await f.http('/z/crm/confirm-grade', { body: { version } });
   assert.deepEqual((await f.http('?bucket=GRADE_UPDATE&grade=A')).items.map(row => row.id), ['a']);
   await f.http('/a/crm/regrade', { body: { apply: true }, status: 403 });
-  const admin = f.token(f.employee('grading-admin', 'admin', 'east'));
+  const employee = f.employee('grading-admin', 'admin', 'east');
+  const admin = f.token(employee);
+  assert.equal((await f.http('/a/crm/regrade', { auth: admin, body: { apply: false }, status: 403 })).code, 'READ_ONLY');
+  f.storage.updateCustomer('a', lead => ({ ...lead, owner: employee }));
   assert.equal((await f.http('/a/crm/regrade', { auth: admin, body: { apply: false } })).status, 'dry-run');
 });

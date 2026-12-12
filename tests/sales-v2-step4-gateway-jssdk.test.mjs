@@ -126,6 +126,24 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   assert.equal(calls.at(-1).headers.get('authorization'), null);
 });
 
+test('工作号 PATCH 仅转发同源 JSON，保留请求体和手机凭据', async t => {
+  const calls = [];
+  const send = await gateway(t, (url, init) => {
+    calls.push([new URL(url).pathname, init.method, init.headers.get('authorization'), JSON.parse(init.body)]);
+    return Response.json({ code: 'INVALID_ARGUMENT' }, { status: 400 });
+  });
+  const path = '/sales/m-api/wecom-accounts/wwCorp/user%40test';
+  const patch = site => send(path, { method: 'PATCH', headers: { origin: site, 'content-type': 'application/json', authorization: bearer },
+    body: JSON.stringify({ deputy: {} }) });
+  const denied = await patch('https://other.example');
+  assert.equal(denied.statusCode, 403);
+  denied.resume();
+  const result = await patch(origin.origin);
+  assert.equal(result.statusCode, 400);
+  assert.equal(JSON.parse(Buffer.concat(await Array.fromAsync(result))).code, 'INVALID_ARGUMENT');
+  assert.deepEqual(calls, [[path, 'PATCH', bearer, { deputy: {} }]]);
+});
+
 test('only OAuth endpoints forward approved redirects and flow cookies', async t => {
   const cookie = 'sales_mobile_oauth=' + 's'.repeat(32);
   let upstream, observed;
@@ -477,13 +495,14 @@ test('Caddy preserves streaming, separates screenshot limits and sends WeCom cal
 test('gateway and standalone host give explicit board credentials priority over a live boss cookie', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'sales-gateway-'));
   const tenantKey = 'fixture-tenant', appId = 'cli_test';
+  const office = { employeeRoles: {} };
   let accounts;
   const host = await startWorkbenchServer({ dataDir: folder, config: { port: 0, syncDaemon: false, prepareHost: false,
-    company: { tenantKey }, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
+    company: { tenantKey }, office, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
     createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; } } });
   const storage = initializeWorkbench(folder);
   t.after(async () => { await host.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
-  const identity = { tenantKey, appId, openId: 'ou_boss', name: '老板' };
+  const identity = { tenantKey, appId, userId: 'boss', openId: 'ou_boss', name: '老板' };
   const login = () => accounts.loginCompanyFeishu(identity, { tenantKey }, true);
   const { person } = await login().json();
   storage.transaction(() => storage.read(db => db.prepare('INSERT OR REPLACE INTO people_access VALUES (?,?,?)')
@@ -496,6 +515,8 @@ test('gateway and standalone host give explicit board credentials priority over 
     const body = Buffer.concat(await Array.fromAsync(res));
     return { status: res.statusCode, json: JSON.parse(body.toString()) };
   };
+  assert.equal((await fetch(host.origin + bossSalesPath, { headers: { cookie } })).status, 403);
+  office.employeeRoles[person.id] = { boss: 'boss' };
   assert.equal((await read({})).status, 200);
   const invalid = { code: 'INVALID_BEARER', error: '移动端登录凭证无效' };
   for (const authorization of ['Bearer broken', 'Basic anything', '']) {

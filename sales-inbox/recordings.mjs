@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { assertActorCurrent, actorId, canAccessOwner, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
+import { assertActorCurrent, actorId, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { validBusinessTime } from './business-facts.mjs';
 import { readBody, reply } from './core/http.mjs';
@@ -76,10 +76,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
   const scope = (id, actor, action, tenant) => {
     assertActorCurrent(actor);
     const lead = id && getLead(id);
+    actor.customers?.requireCustomer(lead, Boolean(action));
     if (!lead) fail(404, '找不到该客户');
     const owner = lead.owner?.id;
-    const canManageOwner = canWriteOwner(actor, owner) || canAccessOwner(actor, owner, 'followup:organize-for-owner');
-    if (!tenant || tenant !== tenantFor(lead) || !owner || !canReadOwner(actor, owner) || (action && !canManageOwner)) {
+    if (!tenant || tenant !== tenantFor(lead) || (!actor.customers && (!owner || !canReadOwner(actor, owner))) || (action && !canWriteOwner(actor, owner))) {
       fail(403, '无权操作该客户的电话录音');
     }
     if (action && (!canWrite() || storage.readOnly)) fail(503, '当前工作台处于录音只读模式');
@@ -216,26 +216,29 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     }
     const { searchParams: params } = new URL(request.url);
     const customerId = params.get('customerId'), id = params.get('recordingId');
-    const lead = scope(customerId, actor, false, tenant);
+    const lead = scope(customerId, actor, request.method === 'POST', tenant);
     const keys = ['customerId', 'recordingId', ...(kind === 'media' ? ['download'] : [])];
     if ([...params.keys()].some(key => !keys.includes(key) || params.getAll(key).length !== 1)) fail(400, '录音请求参数有误');
     if (request.method === 'GET' && kind !== 'media' && !id) return reply(200, {
+      ...actor.customers?.audit(lead, 'evidence'),
       recordings: rowsFor(lead, tenant).map(row => ({
         ...view(row), ...(!row.revokedAt && row.transcript && { preview: row.transcript.text.slice(0, 240) }),
       })),
       manualCalls: (lead.events || []).filter(event => event.id && event.type === 'follow' && event.channel === '电话' && !event.revokedAt)
         .map(event => ({ id: event.id, occurredAt: event.occurredAt || event.at, text: event.text || '' })),
-      canUpload: canWrite() && !storage.readOnly && (canWriteOwner(actor, lead.owner.id) ||
-        canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner')),
-      canEdit: canWrite() && !storage.readOnly && (canWriteOwner(actor, lead.owner.id) ||
-        canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner')),
+      canUpload: canWrite() && !storage.readOnly && canWriteOwner(actor, lead.owner?.id),
+      canEdit: canWrite() && !storage.readOnly && canWriteOwner(actor, lead.owner?.id),
       asrConfigured: Boolean(transcribe || cloud || bridge),
     });
     const row = !storage.readOnly && storage.read(db => read(db, id || '', customerId));
     if (!row || row.tenant !== tenant) fail(404, '找不到该录音');
     if (row.revokedAt) fail(410, '录音已撤销');
-    if (kind === 'media') return serveMedia(row, request);
-    if (request.method === 'GET') return reply(200, { recording: view(row, true) });
+    if (kind === 'media') {
+      const response = serveMedia(row, request);
+      if (response.ok) actor.customers?.audit(lead, 'recording', id);
+      return response;
+    }
+    if (request.method === 'GET') return reply(200, { recording: view(row, true), ...actor.customers?.audit(lead, 'recording', id) });
     scope(customerId, actor, 'edit', tenant);
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, '请选择录音操作');
     const body = await readBody(request, 1024 * 1024);

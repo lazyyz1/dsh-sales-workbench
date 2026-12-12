@@ -88,13 +88,15 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     const pcOnly = identity.origin === 'pc' && identity.sessionKind === 'sales_pc';
     if (!boss && !pcOnly && identity.sessionKind !== 'sales_wecom') invalid();
     const roles = identity.salesView ? ['sales'] : boss ? accounts.boardRolesFor(person) : accounts.rolesFor(person);
-    const actor = actorContext(personId, roles, assertCurrent, {
+    const baseActor = actorContext(personId, roles, assertCurrent, {
       tenantId: person.feishu_tenant, teamIds: accounts.directory.access(personId).teamIds,
       teamsFor: id => accounts.directory.access(id).teamIds,
     });
+    const actor = boss ? Object.freeze({ ...baseActor, sessionKind: identity.sessionKind,
+      permissions: Object.freeze(baseActor.permissions.filter(p => p !== 'customers:write')) }) : baseActor;
     let binding;
     if (boss) {
-      if (!can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
+      if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
     } else {
       requireSalesRole(person);
       if (!pcOnly) binding = verifiedBinding(personId, identity, issuing);

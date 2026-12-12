@@ -28,15 +28,14 @@ function effectiveOwner(lead, groups, sales) {
   return first?.person;
 }
 
-function visibleAccounts(directory, sales, canSeePerson, includeUnclaimed) {
+function visibleAccounts(directory, sales, includeUnclaimed) {
   const visible = new Map();
   for (const a of directory) {
     const key = accountKey(a.corpId, a.userId);
     const inScope = a.ownerId ? sales.has(a.ownerId) : a.customerCount > 0 || (includeUnclaimed && a.status === 'unclaimed');
     if (!inScope || visible.has(key)) continue;
-    const deputy = a.deputy && canSeePerson(a.deputy.personId) ? a.deputy : null;
     visible.set(key, { corpId: a.corpId, userId: a.userId, displayName: a.displayName, personId: a.ownerId ?? null,
-      personName: a.ownerName || null, deputyId: deputy?.personId ?? null, deputyName: deputy?.name ?? null, health: null });
+      personName: a.ownerName || null, deputyId: null, deputyName: null, health: null });
   }
   return visible;
 }
@@ -128,10 +127,10 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     }
 
     const customerPairs = [...accountCounts].filter(([key]) => key).map(([key,c]) => [...JSON.parse(key),c.customers]);
-    const directory = tables.has('wecom_account_profiles') ? boardWecomDirectory(db,tenantKey,customerPairs,at,configuredCorps)
+    const directory = tables.has('wecom_account_profiles') ? boardWecomDirectory(db,tenantKey,customerPairs,configuredCorps)
       : [...bindings, ...customerPairs.map(([corpId,userId,customerCount]) => ({ corpId,userId,customerCount,displayName: userId }))];
     const includeUnclaimed = fullDirectory && roster.length === people.length && (!allowed || allowed.size > 0);
-    const visible = visibleAccounts(directory, sales, canSeePerson, includeUnclaimed);
+    const visible = visibleAccounts(directory, sales, includeUnclaimed);
     if (tables.has('intake_event_facts') && sales.size) {
       for (const r of intakeCounts(db,tenantKey,dates,ids,verified)) {
         add(accountKey(r.corp_id,r.follow_userid),r.ownerId,r.deleted ? 'deletedByCustomer' : 'newCustomers',r.n);

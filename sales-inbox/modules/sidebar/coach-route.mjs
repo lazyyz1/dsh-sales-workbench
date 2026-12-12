@@ -1,12 +1,12 @@
 import { RequestError } from '../../core/request-error.mjs';
-import { canReadOwner } from '../../platform/authorization.mjs';
+import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { sidebarKnowledge } from '../../feishu-reply-knowledge.mjs';
 import { activeStreamsFor } from '../auth/active-streams.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { crmCardView } from '../crm-v2/view.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
-import { boundedText, fields, inScope, invalid, jsonBody, missing, parameters, salesRoute, wrongMethod } from '../mobile-api/shared.mjs';
+import { boundedText, fields, invalid, jsonBody, missing, mobileTenantRoute, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 
 export const coachRouteSpec = { path: '/sales/m-api/sidebar/coach', kind: 'exact', transport: 'web', access: 'team', bodyLimit: 64 * 1024 };
 const disconnected = () => new RequestError(499, '客户端已断开', { code: 'CLIENT_DISCONNECTED' });
@@ -20,15 +20,14 @@ const presetQuestions = Object.freeze({
   after_call: '怎样根据最近一次通话写巩固留言，复述需求并确认下一步？',
 });
 
-function parseInput(body, session) {
+function parseInput(body) {
   fields(body, ['customerId', 'corpId', 'externalId', 'pastedText', 'question', 'batchIds', 'preset']);
   const { customerId, corpId, externalId, pastedText = '', question = '', batchIds = [] } = body;
   if (corpId !== undefined && !validWeComId(corpId) || externalId !== undefined && !validWeComId(externalId)) throw invalid();
-  if (corpId !== undefined && corpId !== session.corpId) throw missing();
   if (customerId !== undefined && (typeof customerId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(customerId))) throw invalid();
   if (!customerId && !(corpId && externalId) || externalId && !corpId || !Array.isArray(batchIds) ||
       batchIds.some(id => typeof id !== 'string' || !id.trim())) throw invalid();
-  return { customerId: customerId ?? weComCustomerId(corpId, externalId), externalId, batchIds, preset: body.preset,
+  return { corpId, customerId: customerId ?? weComCustomerId(corpId, externalId), externalId, batchIds, preset: body.preset,
     pastedText: boundedText(pastedText, 6000, true), question: boundedText(question, 300, true) };
 }
 
@@ -81,18 +80,24 @@ async function whileActive(signal, work) {
   } finally { signal.removeEventListener('abort', abort); }
 }
 
-export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, loadKnowledge, generate, dossiers, readRecordings, readProfile,
+export function createCoachRoute({ storage, mobileAuth, customerAccess = createCustomerAccess({ storage }), budget, chatWorkspace, loadKnowledge, generate, dossiers, readRecordings, readProfile,
   confirmedBatch = () => null, now = Date.now, streams = activeStreamsFor(storage, now), timeoutMs = 60_000, log = () => {} }) {
-  return salesRoute(mobileAuth, async (request, identity, url) => {
+  return mobileTenantRoute(request => mobileAuth(request, { customer: true }), async (request, identity, url) => {
     if (request.method !== 'POST') throw wrongMethod();
     parameters(url.searchParams, []);
-    const { customerId, externalId, pastedText, question, batchIds, preset } = parseInput(await jsonBody(request, coachRouteSpec.bodyLimit), identity.session);
+    const { customerId, corpId, externalId, pastedText, question, batchIds, preset } = parseInput(await jsonBody(request, coachRouteSpec.bodyLimit));
     const currentLead = (streaming = false) => {
-      const current = mobileAuth(request);
+      const current = mobileAuth(request, { customer: true });
       const lead = storage.getCustomer(customerId)?.body;
-      if (!inScope(lead, current, canReadOwner) || !lead.crmV2 || lead.wecom.removed || (externalId && lead.wecom.externalId !== externalId)) {
+      if (!lead || (corpId && lead.wecom?.corpId !== corpId) || (externalId && lead.wecom?.externalId !== externalId)) {
         throw streaming ? accessLost() : missing();
       }
+      try { customerAccess.authorize(lead, current); }
+      catch (error) {
+        if (streaming && error instanceof RequestError) throw accessLost();
+        throw error;
+      }
+      if (lead.wecom.removed) throw streaming ? accessLost() : missing();
       if (lead.crmV2.contactRestricted) throw new RequestError(409, '客户已设勿扰，军师不再给主动跟进建议', { code: 'CONTACT_RESTRICTED' });
       return lead;
     };
@@ -200,5 +205,5 @@ export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, l
     }
     void serve();
     return response.promise;
-  });
+  }, missing);
 }

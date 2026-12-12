@@ -150,12 +150,15 @@ test('redlines use scoped current evidence, versioned commands, and post-commit 
   service.attachCardMessage(first.id, 'om_correct');
   const options = { actor: manager, tenantKey, alertId: first.id, expectedVersion: 1, expectedEvidenceVersion: 1, action: 'confirm' };
   const resolve = changes => service.resolveAlert({ ...options, ...changes });
-  const rep = actorContext('seller', 'sales_rep');
+  const rep = actorContext('seller', 'sales_rep', null, { tenantId: tenantKey });
   const outsider = actorContext('outsider', 'sales_manager', null, { tenantId: tenantKey, teamIds: ['west'], teamsFor: () => ['east'] });
-  for (const actor of [rep, outsider, { ...manager, tenantId: undefined }, { ...manager, tenantId: 'elsewhere' }]) {
+  for (const actor of [rep, { ...manager, tenantId: undefined }, { ...manager, tenantId: 'elsewhere' }]) {
     assert.throws(() => resolve({ actor }), { status: 403, code: 'FORBIDDEN_SCOPE' });
   }
-  assert.equal(service.listAlerts({ tenantKey, actor: outsider }).length, 0);
+  assert.equal(service.listAlerts({ tenantKey, actor: outsider }).length, 2);
+  assert.throws(() => resolve({ actor: outsider, expectedVersion: 2 }), { status: 409, code: 'VERSION_CONFLICT' });
+  assert.throws(() => resolve({ actor: outsider, messageId: 'om_correct' }), { status: 403 });
+  assert.throws(() => resolve({ actor: { ...manager, tenantId: 'elsewhere' }, tenantKey: 'elsewhere' }), { status: 404 });
   assert.equal(service.listAlerts({ tenantKey, actor: manager }).length, 2);
   assert.throws(() => resolve({ messageId: 'om_wrong' }), { status: 403 });
   assert.throws(() => resolve({ action: 'ignore' }), { status: 400 });
@@ -190,11 +193,13 @@ test('红线列表按权限和等级取前 50 条，最多 200 条，并返回�
     insert.run(id, tenantKey, corpId, scope.customerId, ownerId, level, id, new Date(at + offset).toISOString());
   add('old', 'P0', 0);
   add('hidden', 'P0', 100, 'outside');
-  for (let i = 1; i <= 60; i++) add('p1-' + i, 'P1', i);
+  db.prepare("UPDATE redline_alerts SET tenant_key='other' WHERE id='hidden'").run();
+  for (let i = 1; i <= 60; i++) add('p1-' + i, 'P1', i, i === 60 ? 'outside' : owner);
   const list = options => service.listAlerts({ tenantKey, actor, ...options });
   const page = list({ limit: 50 });
   assert.equal(page.length, 50);
   assert.deepEqual(page.map(row => row.id), ['old', ...Array.from({ length: 49 }, (_, i) => 'p1-' + (60 - i))]);
+  assert.deepEqual(list({ ownerId: 'outside' }).map(row => row.id), ['p1-60']);
   assert.deepEqual(list(), page);
   assert.deepEqual([page[0].ownerId, page[0].ownerName, page[0].resolvedBy, page[0].resolvedByName],
     [owner, '销售甲', null, '']);
@@ -323,13 +328,13 @@ test('sales host authenticates mobile only on its sales path; provider intersect
   writeFileSync(join(folder, 'wecom-sync.state.json'), JSON.stringify({ warningDay: '2026-12-07',
     memberWarnings: { known: { code: 84061, userId: 'wx-known' }, unknown: { code: 84061, userId: 'wx-unmapped' } } }));
   const bearer = 'Bearer dsh_m_' + 'a'.repeat(43);
-  const boss = actorContext('boss', 'boss', null, { tenantId: tenantKey });
-  let resolved = boss;
+  let resolved;
   let mobileCalls = 0;
   let accounts;
   const appId = 'cli_step6';
+  const office = { employeeRoles: {} };
   const core = createWorkbenchCore({ dataDir: folder, clock: { now: () => at }, fetch: () => assert.fail('unexpected network'),
-    config: { company: { tenantKey }, platform: 'win32', workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false,
+    config: { company: { tenantKey }, office, platform: 'win32', workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false,
       env: { DSH_SALES_CONFIG_KEY: 'af'.repeat(32) },
       createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; },
       resolveMobileActor(request, context) {
@@ -339,27 +344,36 @@ test('sales host authenticates mobile only on its sales path; provider intersect
       } } });
   const storage = initializeWorkbench(folder);
   t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  const mobileBoss = accounts.directory.login({ appId, tenantKey, userId: 'mobile-boss', openId: 'ou_mobile_boss', name: '手机看板' });
+  const boss = actorContext(mobileBoss.id, 'boss', null, { tenantId: tenantKey });
+  resolved = boss;
   const { resolveTeamActor, readSalesBoard } = core.bossBoardHost;
   const request = (path, headers) => new Request('https://fixture.invalid' + path, { headers });
   const headers = { authorization: bearer };
+  office.employeeRoles[mobileBoss.id] = { boss: 'boss' };
   assert.equal(await resolveTeamActor(request(bossSalesPath, headers)), boss);
   assert.equal((await resolveTeamActor(request('/api/boss-board/v1', headers))).status, 401);
   assert.equal(mobileCalls, 1);
   assert.equal((await resolveTeamActor(request(bossSalesPath, { authorization: 'Bearer dsh_m_short' }))).status, 401);
   assert.equal(mobileCalls, 1);
   assert.equal((await resolveTeamActor(request(bossSalesPath, { authorization: bearer + 'b' }))).status, 401);
+  delete office.employeeRoles[mobileBoss.id];
+  assert.equal((await resolveTeamActor(request(bossSalesPath, headers))).status, 403);
+  office.employeeRoles[mobileBoss.id] = { boss: 'boss' };
   resolved = { ...boss, tenantId: 'other' };
   assert.equal((await resolveTeamActor(request(bossSalesPath, headers))).status, 401);
   resolved = { ...boss, assertCurrent() { throw Object.assign(new Error('revoked'), { status: 401 }); } };
   assert.equal((await resolveTeamActor(request(bossSalesPath, headers))).status, 401);
   resolved = actorContext('hr', 'hr_admin', null, { tenantId: tenantKey });
   assert.equal((await resolveTeamActor(request(bossSalesPath, headers))).status, 403);
-  const identity = { tenantKey, appId, openId: 'ou_cookie', name: '老板' };
+  const identity = { tenantKey, appId, userId: 'cookie', openId: 'ou_cookie', name: '老板' };
   const login = accounts.loginCompanyFeishu(identity, { tenantKey }, false);
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const session = accounts.teamSession(cookie, appId, tenantKey);
   accounts.linkWeCom(session, { corpId, userId: 'wx-known', name: '范围内员工' }, 'verified');
   accounts.setTeamOwner(session.person.id, appId, tenantKey);
+  assert.equal((await resolveTeamActor(request(bossSalesPath, { cookie }))).status, 403);
+  office.employeeRoles[session.person.id] = { boss: 'boss' };
   assert.equal((await resolveTeamActor(request(bossSalesPath, { cookie }))).realActorId, session.person.id);
   assert.equal((await resolveTeamActor(request('/api/boss-board/v1', { ...headers, cookie }))).realActorId, session.person.id);
   assert.equal((await resolveTeamActor(request(bossSalesPath, { cookie, authorization: 'Bearer bad' }))).status, 401);

@@ -27,7 +27,7 @@ export { readServiceConfig } from './service-config.mjs';
 
 const bossWeb = path => path === '/boss-board' || path.startsWith('/boss-board-static/') ||
   bossBoardApiPaths.includes(path);
-const bossHarness = new Map(bossBoardApiPaths.map(path =>
+const bossHarness = new Map([...bossBoardApiPaths, '/boss-board'].map(path =>
   ['/internal/boss-board/harness' + path.slice('/api/boss-board'.length), path]));
 
 function listen(server, port, host) {
@@ -138,10 +138,10 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (!salesEnabled && path !== '/healthz') return reply(404, { error: '找不到此操作' });
     if (!trustedTeam && bossHarness.has(path)) {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
-      if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
+      if (request.method !== 'GET' && !(request.method === 'HEAD' && bossHarness.get(path) === '/boss-board')) return reply(405, { error: '只允许读取' });
       const target = new URL(request.url);
       target.pathname = bossHarness.get(path);
-      return bossBoard.handleWeb(new Request(target, { headers: { cookie: request.headers.get('cookie') || '' } }),
+      return bossBoard.handleWeb(new Request(target, { method: request.method, headers: { cookie: request.headers.get('cookie') || '' } }),
         { isHarnessManager: true });
     }
     if (path === audioBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : audioBridge(request);

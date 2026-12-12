@@ -359,7 +359,9 @@ test('in-process Harness queue persists, rejects arbitrary inputs, retries failu
   const movedAt = new Date(now - 1000).toISOString();
   storage.updateCustomer(seller.customerId, lead => ({ ...lead, owner: other,
     events: [{ type: 'handoff', fromOwner: seller, toOwner: other, at: movedAt }] }));
-  assert.equal((await endpoint(media, seller.cookie)).status, 403);
+  const former = await endpoint(media, seller.cookie);
+  assert.equal(former.status, 200);
+  assert.deepEqual(Buffer.from(await former.arrayBuffer()), bytes);
   assert.equal((await mutate(seller, { action: 'retry', version: 0 })).status, 403);
   assert.equal((await mutate(supervisor, { action: 'retry', version: 0 })).status, 403);
   assert.equal((await endpoint(media, null)).status, 401);
@@ -383,10 +385,11 @@ test('in-process Harness queue persists, rejects arbitrary inputs, retries failu
   storage.updateCustomer(seller.customerId, lead => ({ ...lead, owner: seller }));
   const correction = { action: 'correct', version: 1,
     segments: [{ startSec: 0, endSec: 8, speaker: '客户', text: '主管核对后的录音文字' }] };
-  const amended = await mutate(supervisor, correction);
+  assert.equal((await mutate(supervisor, correction)).status, 403);
+  const amended = await mutate(seller, correction);
   assert.equal(amended.status, 200, await amended.clone().text());
   assert.equal((await amended.json()).recording.transcriptVersion, 2);
-  assert.equal((await mutate(supervisor, correction)).status, 409);
+  assert.equal((await mutate(seller, correction)).status, 409);
   assert.equal((await mutate(other, { ...correction, version: 2 })).status, 403);
 });
 
@@ -685,7 +688,7 @@ test('direct SiliconFlow ASR compresses audio, calls audio/transcriptions with B
   assert.equal(existsSync(dirname(seen[0].dst)), false);
 });
 
-test('scoped supervisor can upload recordings, cover art attached_pic is allowed, and minor clock skew is tolerated', async t => {
+test('scoped supervisor cannot upload others’ recordings, cover art attached_pic is allowed, and minor clock skew is tolerated', async t => {
   const { folder, cleanups, people: { seller, supervisor } } = await seed(t);
   const core = createWorkbenchCore({ dataDir: folder, clock, logger,
     config: { harnessEntry: true, secure: false, prepareHost: false, transcribe: async () => ({ text: 'ok' }) } });
@@ -697,11 +700,13 @@ test('scoped supervisor can upload recordings, cover art attached_pic is allowed
   }), '127.0.0.1'));
 
   const list = await (await endpoint(recordingPath + '?' + rowParams(seller.customerId), supervisor.cookie)).json();
-  assert.equal(list.canUpload, true);
+  assert.equal(list.canUpload, false);
+  assert.equal(list.canEdit, false);
   assert.equal(list.asrConfigured, true);
   const skewed = new Date(now + 45000).toISOString();
-  const uploaded = await endpoint(recordingUploadPath + '?' + formatParams(seller.customerId, 'wav', skewed),
-    supervisor.cookie, wav(2), { 'content-type': 'application/octet-stream' });
+  const path = recordingUploadPath + '?' + formatParams(seller.customerId, 'wav', skewed);
+  assert.equal((await endpoint(path, supervisor.cookie, wav(2), { 'content-type': 'application/octet-stream' })).status, 403);
+  const uploaded = await endpoint(path, seller.cookie, wav(2), { 'content-type': 'application/octet-stream' });
   assert.equal(uploaded.status, 202, await uploaded.clone().text());
 
   const mp3Header = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00\x00\x00'), Buffer.alloc(64)]);

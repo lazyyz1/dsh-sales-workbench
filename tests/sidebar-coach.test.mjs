@@ -201,7 +201,7 @@ test('授权和参数错误在 SSE 前以 JSON 返回；未确认批次不扣配
     [{ customerId, question: '字'.repeat(301) }, 400, 'INVALID_ARGUMENT'],
     [{ customerId, batchIds: [123] }, 400, 'INVALID_ARGUMENT'], [{ customerId, batchIds: ['absent'] }, 409, 'BATCH_NOT_CONFIRMED'],
     [{ customerId, pastedText: '字'.repeat(22_000) }, 413, 'BODY_TOO_LARGE'],
-    [{ customerId }, 403, 'MOBILE_SCOPE_FORBIDDEN', boss],
+    [{ customerId }, 403, 'READ_ONLY', boss],
   ]) {
     const r = await f.post(body, undefined, token);
     assert.equal(r.status, status);

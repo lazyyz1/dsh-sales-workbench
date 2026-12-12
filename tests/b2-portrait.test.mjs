@@ -96,26 +96,28 @@ test('企微本人、只读老板和 PC 查看权限，详情和画像共用滚�
   const get = () => f.core.routes.get(routeFor(full.pathname).path)(new Request(full, { headers: { authorization: 'Bearer ' + token } }));
   assert.deepEqual(await (await get()).json(), portrait);
   env.DSH_SALES_READONLY_VIEWERS = '';
-  assert.equal((await get()).status, 403);
-  await f.http(url, { who: f.manager, status: 404 });
+  assert.deepEqual(await (await get()).json(), portrait);
+  assert.deepEqual(await f.http(url, { who: f.manager }), portrait);
   f.customer('foreign', f.seller, { tenantKey: 'elsewhere' });
   await f.http('customers/foreign/portrait', { status: 404 });
 });
 
-test('有效托管、ALL 写权限及到期复核，档案记真实操作人', async t => {
+test('历史代管与 ALL 均不能改他人画像，档案只记负责人', async t => {
   const env = {}, f = fixture(t, { env });
   env.DSH_SALES_READONLY_VIEWERS = f.seller.id;
   const id = 'portrait-deputy', url = 'customers/' + id + '/portrait';
   f.customer(id, f.manager);
   const initial = await f.http(url, { who: f.admin });
-  const admin = await f.http(url, { who: f.admin, body: { version: initial.version, changes: { city: { value: '杭州' } } } });
-  await f.http('wecom-accounts/' + f.corp + '/supervisor', { who: f.admin, body: {
-    deputy: { personId: f.seller.id, until: new Date(f.now() + 60000).toISOString() } } });
-  const deputy = await f.http(url, { body: { version: admin.version, changes: { subject: { value: '美术' } } } });
+  const body = { version: initial.version, changes: { city: { value: '杭州' } } };
+  assert.equal((await f.http(url, { who: f.admin, body, status: 403 })).code, 'READ_ONLY');
+  f.legacyDeputy(f.corp, 'supervisor', f.seller.id);
+  assert.equal((await f.http(url, { body, status: 403 })).code, 'READ_ONLY');
+  const first = await f.http(url, { who: f.manager, body });
+  const second = await f.http(url, { who: f.manager, body: { version: first.version, changes: { subject: { value: '美术' } } } });
   const record = f.storage.doc('customer-dossiers').get(id);
-  assert.deepEqual(record.corrections.map(row => row.actor), [f.admin.id, f.seller.id]);
+  assert.deepEqual(record.corrections.map(row => row.actor), [f.manager.id, f.manager.id]);
   f.advance(60000);
-  await f.http(url, { body: { version: deputy.version, changes: { city: { restore: true } } }, status: 404 });
+  assert.equal((await f.http(url, { body: { version: second.version, changes: { city: { restore: true } } }, status: 403 })).code, 'READ_ONLY');
 });
 
 test('按人跨客户限流，30 次用尽后在窗口边界恢复', async t => {

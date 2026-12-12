@@ -43,7 +43,7 @@ const people = [
   { personId: 'P-00000000-0000-0000-0000-000000000002', name: '李俊恒', department: 'sales' },
 ];
 
-test('sales access requires an explicit scoped permission or a legacy board role', async () => {
+test('sales access requires an explicit scoped permission and rejects legacy grants', async () => {
   const seen = [];
   const service = createBossBoardPluginService({ now: () => at, getHost: () => ({ people: () => people,
     readSalesBoard(query) { seen.push(query); return { status: 'ok' }; } }) });
@@ -57,8 +57,10 @@ test('sales access requires an explicit scoped permission or a legacy board role
   }
   for (const role of ['boss', 'admin', 'owner', 'manager']) {
     const legacy = { ...bossActor, roles: [role], permissions: ['boss:board'] };
-    assert.equal((await (await service.handleApi(request, legacy)).json()).status, 'ok');
-    assert.equal((await (await service.handleApi(request, actorContext(role, role))).json()).status, 'ok');
+    assert.equal((await (await service.handleApi(request, legacy)).json()).status, 'forbidden');
+    const response = await service.handleApi(request, actorContext(role, role));
+    assert.equal(response.status, role === 'boss' ? 200 : 403);
+    if (role === 'boss') assert.equal((await response.json()).status, 'ok');
   }
   const scoped = { ...bossActor, realActorId: people[0].personId,
     scopeOf: permission => permission === 'sales:board:read' ? 'SELF' : 'ALL' };
@@ -198,7 +200,7 @@ test('standalone boss-board serves sales + HTTP HR, isolates sales failures, and
     getHost: () => ({
       profile: () => ({ timezone: 'Asia/Shanghai' }),
       people: () => people,
-      harnessBossActor: () => bossActor,
+      resolveTeamActor: () => bossActor,
       readSalesBoard: () => {
         salesCalls++;
         if (salesThrows) throw new Error('sales exploded');
@@ -340,7 +342,7 @@ test('missing Boss Board bridge returns unconfigured even for authenticated Harn
   assert.equal((await noActor.handleWeb(request)).status, 401);
 });
 
-test('DSH_BOSS_BOARD_DEV_OPEN grants local loopback dev access only and never bypasses cloud or non-loopback auth', async () => {
+test('DSH_BOSS_BOARD_DEV_OPEN never grants board access, including local loopback', async () => {
   const host = {
     profile: () => ({ timezone: 'Asia/Shanghai' }),
     people: () => people,
@@ -352,12 +354,12 @@ test('DSH_BOSS_BOARD_DEV_OPEN grants local loopback dev access only and never by
   const request = (headers) => new Request('http://127.0.0.1:3083/api/boss-board/v1/board', { headers });
   const socket = { remoteAddress: '127.0.0.1' };
   const ok = await localDev.handleWeb(request(), socket);
-  assert.equal(ok.status, 200);
+  assert.equal(ok.status, 401);
   assert.equal((await localDev.handleWeb(request())).status, 401);
   assert.equal((await localDev.handleWeb(request(), { remoteAddress: '192.0.2.1' })).status, 401);
   assert.equal((await localDev.handleWeb(request({ 'x-forwarded-for': '127.0.0.1' }), socket)).status, 401);
   assert.equal((await localDev.handleWeb(request({ 'x-sales-proxy-auth': '' }), socket)).status, 401);
-  assert.equal((await localDev.handleWeb(request(), { remoteAddress: '::1' })).status, 200);
+  assert.equal((await localDev.handleWeb(request(), { remoteAddress: '::1' })).status, 401);
 
   const cloudConfig = createBossBoardPluginService({
     now: () => at,

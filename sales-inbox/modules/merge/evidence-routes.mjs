@@ -1,10 +1,11 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
+import { customerFlags } from '../mobile-api/customer-access.mjs';
 import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
-import { authorizeWrite, customerTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
-import { DEFAULT_LIMITS, REDLINE_CATEGORIES, REDLINE_LEVELS, SESSION_KINDS } from '../shared/contracts.mjs';
+import { customerTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
+import { DEFAULT_LIMITS, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
 function operation(path, method, contentType, bodyLimit) {
@@ -74,10 +75,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     if (!match) throw missing();
     if (!spec.methods.includes(request.method)) throw wrongMethod();
     const review = spec === alerts || spec === resolve;
-    const identity = { ...mobileAuth(request), customerAccess };
-    if (!review && identity.session.sessionKind !== SESSION_KINDS.SALES_WECOM && !customerAccess.enabled(identity)) {
-      throw new RequestError(403, '当前登录方式没有该入口权限', { code: 'MOBILE_SESSION_KIND_FORBIDDEN' });
-    }
+    const identity = { ...mobileAuth(request, { customer: !review }), customerAccess };
     const actor = evidenceActor(identity);
     const tenant = tenantKey();
     const { db, redline, screenshots, evidence: store } = mobile.services();
@@ -88,16 +86,25 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
         if (status !== undefined && !['open', 'confirmed', 'dismissed', 'remediated'].includes(status)) throw invalid();
         if (level !== undefined && !REDLINE_LEVELS.includes(level)) throw invalid();
         if (category !== undefined && !Object.hasOwn(REDLINE_CATEGORIES, category)) throw invalid();
-        return mobile.snapshot(() => redline.listAlerts({ actor, tenantKey: tenantKey(), status, limit: pageLimit(limit),
-          level, category, ownerId, customerId, cursor, paged: paged === '1' }));
+        return mobile.snapshot(() => {
+          const { access } = customerAccess.snapshot(identity);
+          const readableCorps = new Map();
+          function canReadCustomer(id, corpId) {
+            if (!readableCorps.has(id)) {
+              const lead = storage.getCustomer(id)?.body;
+              readableCorps.set(id, access(lead) ? lead.wecom.corpId : null);
+            }
+            return readableCorps.get(id) === corpId;
+          }
+          return redline.listAlerts({ actor, tenantKey: tenantKey(), status, limit: pageLimit(limit),
+            level, category, ownerId, customerId, cursor, paged: paged === '1', canReadCustomer });
+        });
       }
       parameters(url.searchParams, []);
       const authorizeAlert = () => {
-        if (!customerAccess.enabled(identity)) return;
         const alert = db.prepare('SELECT customer_id,corp_id FROM redline_alerts WHERE tenant_key=? AND id=?').get(tenant, match[1]);
         const lead = alert && storage.getCustomer(alert.customer_id)?.body;
-        if (!lead || lead.wecom?.corpId !== alert.corp_id) throw missing();
-        authorizeWrite(lead, identity);
+        if (!lead || lead.wecom?.corpId !== alert.corp_id || !customerAccess.snapshot(identity).access(lead)) throw missing();
       };
       authorizeAlert();
       const body = await jsonBody(request);
@@ -113,11 +120,11 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     if (spec === evidence) {
       const { cursor, limit } = parameters(url.searchParams, ['cursor', 'limit']);
       // 同一读快照内检查当前负责人和证据，避免客户转交时越权。
-      return viewSnapshot(storage, identity, () => {
+      return viewSnapshot(storage, () => {
         actor.assertCurrent();
         const lead = storage.getCustomer(customerId)?.body;
         const access = customerAccess.snapshot(identity).access(lead);
-        if (tenant !== tenantKey() || !lead?.crmV2 || !access) throw missing();
+        if (tenant !== tenantKey() || !access) throw missing();
         const page = store.listForCustomer({ tenantId: tenant, corpId: lead.wecom.corpId, customerId, cursor, limit: pageLimit(limit) });
         screenshotLinks.attach([...page.messages, page.latestActive], lead, identity);
         if (access.readOnly) {
@@ -126,10 +133,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
         }
         const recordings = recordingLinks.list(lead, identity);
         if (recordings.length) page.recordings = recordings;
-        if (access.readOnly || customerAccess.listed(actor)) {
-          page.readOnly = access.readOnly;
-          page.canEdit = access.canEdit;
-        }
+        Object.assign(page, customerFlags(access));
         recordView(storage, identity, customerId, access, 'evidence', '', now());
         return page;
       });

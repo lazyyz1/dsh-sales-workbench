@@ -15,7 +15,7 @@ import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 
 const script = fileURLToPath(new URL('../scripts/dev-mobile-session.mjs', import.meta.url));
 const ids = { corpId: 'wwA', userId: 'memberA' };
-const options = { platform: 'linux', port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '12'.repeat(32) } };
+const options = { office: { feishuRoles: { tenant: { boss: { boss: 'boss' } } } }, platform: 'linux', port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '12'.repeat(32) } };
 
 function folder(t) {
   const dir = mkdtempSync(join(tmpdir(), 'dev-mobile-'));
@@ -32,7 +32,7 @@ function fixture(t) {
   const config = join(dataDir, 'core.json');
   writeFileSync(config, JSON.stringify(options));
   const storage = initializeWorkbench(dataDir);
-  const accounts = createSalesAccounts({ storage });
+  const accounts = createSalesAccounts({ storage, office: options.office });
   const login = name => accounts.directory.login({ appId: 'app1', tenantKey: 'tenant', userId: name, openId: 'ou_' + name, name }).id;
   const seller = login('seller');
   const boss = login('boss');

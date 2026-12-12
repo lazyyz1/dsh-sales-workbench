@@ -73,7 +73,7 @@ function fixture(t, options = {}) {
     add, http, budget, restartMoments: () => routes.set(moments, momentsRoute()) };
 }
 
-test('交接写入先验归属、企微和成交，再校验客户版本；读接口按当前归属过滤', async t => {
+test('交接写入先验归属、企微和成交，再校验客户版本；转交后原负责人只读', async t => {
   const f = fixture(t);
   const manager = f.person('manager', 'sales_manager');
   const other = f.person('other', 'sales_rep', 'west');
@@ -83,7 +83,9 @@ test('交接写入先验归属、企微和成交，再校验客户版本；读�
   assert.equal((await f.http(handoffs('active'), input, 409)).code, 'NOT_WON');
   const conflict = await f.http(handoffs('mine'), { ...input, customerVersion: 3 }, 409);
   assert.deepEqual([conflict.code, conflict.version], ['VERSION_CONFLICT', 1]);
-  for (const path of [handoffs('mine'), handoffs('absent'), handoffs('foreign')]) {
+  assert.equal((await f.http(handoffs('mine'), input, 403, other.token)).code, 'READ_ONLY');
+  assert.equal((await f.http(handoffs('mine'), undefined, 200, other.token)).readOnly, true);
+  for (const path of [handoffs('absent'), handoffs('foreign')]) {
     assert.equal((await f.http(path, input, 404, other.token)).code, 'CUSTOMER_NOT_FOUND');
     assert.equal((await f.http(path, undefined, 404, other.token)).code, 'CUSTOMER_NOT_FOUND');
   }
@@ -92,8 +94,8 @@ test('交接写入先验归属、企微和成交，再校验客户版本；读�
   assert.deepEqual(saved.body.redlineHits, []);
   assert.deepEqual((await f.http(handoffs('mine'), undefined, 200, manager.token)).items, [saved]);
   f.storage.updateCustomer('mine', lead => ({ ...lead, owner: { id: other.id } }));
-  assert.equal((await f.http(handoffs('mine'), undefined, 404)).code, 'CUSTOMER_NOT_FOUND');
-  assert.equal((await f.http(handoffs('mine'), input, 404)).code, 'CUSTOMER_NOT_FOUND');
+  assert.deepEqual((await f.http(handoffs('mine'), undefined, 200)).items, [saved]);
+  assert.equal((await f.http(handoffs('mine'), input, 403)).code, 'READ_ONLY');
 });
 
 test('交接新建、幂等重试与列表按提交人读取当前目录姓名，缺失员工保留历史版本', async t => {
@@ -135,7 +137,7 @@ test('仅有客户读取权限时可以读历史，不能生成交接', async t 
     return { ...identity, actor: { ...identity.actor, permissions: ['customers:read'] } };
   } }));
   assert.deepEqual((await f.http(path, undefined, 200)).items, [saved]);
-  assert.equal((await f.http(path, input, 404)).code, 'CUSTOMER_NOT_FOUND');
+  assert.equal((await f.http(path, input, 403)).code, 'READ_ONLY');
 });
 
 test('交接快照保存红线、已确认成交与最近十条时间线，重试与新版本不改客户卡', async t => {
@@ -206,7 +208,7 @@ test('异步核对期间客户更新，事务内同键返回原包、未保存�
   assert.equal((await f.http(path, undefined, 200)).items.length, 1);
 });
 
-test('真实核心分发两组草稿路由，默认关闭 AI，老板会话禁止访问', async t => {
+test('真实核心分发两组草稿路由，默认关闭 AI，老板会话只能查交接', async t => {
   const f = fixture(t);
   f.add();
   const manager = f.person('manager', 'sales_manager');
@@ -221,8 +223,8 @@ test('真实核心分发两组草稿路由，默认关闭 AI，老板会话禁�
     await f.http(handoffs('mine'), input, 201);
     assert.equal((await f.http(handoffs('mine'), undefined, 200)).items.length, 1);
     assert.equal((await f.http(moments, scene, 403, boss)).code, 'MOBILE_SCOPE_FORBIDDEN');
-    assert.equal((await f.http(handoffs('mine'), input, 403, boss)).code, 'MOBILE_SCOPE_FORBIDDEN');
-    assert.equal((await f.http(handoffs('mine'), undefined, 403, boss)).code, 'MOBILE_SCOPE_FORBIDDEN');
+    assert.equal((await f.http(handoffs('mine'), input, 403, boss)).code, 'READ_ONLY');
+    assert.equal((await f.http(handoffs('mine'), undefined, 200, boss)).readOnly, true);
   } finally { await core.stop(); }
 });
 

@@ -205,7 +205,7 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, review
         delivered_at=coalesce(delivered_at,?),delivery_error=NULL,next_retry_at=0,delivery_token=NULL,delivery_lease_until=NULL
         WHERE id=?`).run(messageId, messageId, now(), alertId).changes;
     },
-    listAlerts({ actor, tenantKey, status = 'open', limit = 50, level, category, ownerId, customerId, cursor, paged = false }) {
+    listAlerts({ actor, tenantKey, status = 'open', limit = 50, level, category, ownerId, customerId, cursor, paged = false, canReadCustomer }) {
       requireReviewer(actor, tenantKey);
       const key = cursor === undefined ? null : decodeCursor(cursor);
       const where = ['tenant_key=?', 'status=?'];
@@ -218,10 +218,10 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, review
       }
       const counts = { P0: 0, P1: 0, P2: 0 };
       if (paged) {
-        const groups = db.prepare(`SELECT level, owner_id, count(*) AS total FROM redline_alerts
-          WHERE ${where.join(' AND ')} GROUP BY owner_id, level`);
+        const groups = db.prepare(`SELECT level, customer_id, corp_id, count(*) AS total FROM redline_alerts
+          WHERE ${where.join(' AND ')} GROUP BY customer_id, corp_id, level`);
         for (const group of groups.iterate(...params)) {
-          if (Object.hasOwn(counts, group.level) && canAccessOwner(actor, group.owner_id, 'quality:review'))
+          if (Object.hasOwn(counts, group.level) && (!canReadCustomer || canReadCustomer(group.customer_id, group.corp_id)))
             counts[group.level] += group.total;
         }
       }
@@ -241,7 +241,7 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, review
       if (!Number.isSafeInteger(limit) || limit <= 0) return paged ? { items: [], nextCursor, counts } : [];
       const pageSize = Math.min(limit, 200);
       for (const row of rows.iterate(...params)) {
-        if (!canAccessOwner(actor, row.ownerId, 'quality:review')) continue;
+        if (canReadCustomer && !canReadCustomer(row.customerId, row.corpId)) continue;
         if (result.length === pageSize) {
           const last = result.at(-1);
           nextCursor = Buffer.from(JSON.stringify([REDLINE_LEVELS.indexOf(last.level), last.createdAt, last.id])).toString('base64url');
@@ -267,7 +267,8 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, review
         const row = select.get(tenantKey, alertId);
         if (!row) throw new RequestError(404, '未找到红线告警');
         const ownerId = messageId !== undefined && reviewOwnerForCard ? reviewOwnerForCard(row) : row.ownerId;
-        if ((messageId !== undefined && reviewOwnerForCard && !ownerId) || !canAccessOwner(actor, ownerId, 'quality:review') ||
+        // Mobile reviewers have already passed the customer read check. Keep the original card recipient scope.
+        if ((messageId !== undefined && ((reviewOwnerForCard && !ownerId) || !canAccessOwner(actor, ownerId, 'quality:review'))) ||
             (canResolve !== canAccessOwner && canResolve(actor, ownerId, 'quality:review') !== true)) throw forbidden();
         if (messageId !== undefined && (!present(messageId) || (messageId !== row.cardMessageId &&
             !cardStore.list(alertId).some(card => card.messageId === messageId)))) throw forbidden();

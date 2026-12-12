@@ -702,7 +702,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
     aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead),
     analysisFor: lead => unifiedAnalysis()?.latest(lead) || null });
+  const configuredCorps = () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])];
+  const customerAccess = createCustomerAccess({ storage, now, configuredCorps });
   function ownedLeadsFor(actor) {
+    if (actor?.customers) return load().filter(lead => actor.customers.access(lead));
     const id = actorId(actor);
     const self = typeof actor === 'string' ? id !== 'manager' : actor?.dataScope === 'SELF';
     return id ? load(self ? id : undefined)
@@ -754,6 +757,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     settings: { ...oauth, mobileRedirect: config.mobileFeishu?.redirect ?? oauth?.mobileRedirect } });
   const salesTeam = accounts && createSalesTeam({
     issuePcSession: mobileLogin.issuePcSession,
+    customersFor: actor => customerAccess.forTeam(actor, mobileTenant, id => accounts.directory.get(id)?.feishu_tenant),
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
     readOnlyResponse, notifySettings, businessLines, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: (actor, options) => leadServices.projectCustomers(ownedLeadsFor(actor), actor, options), ownedLeadsFor,
@@ -776,8 +780,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, withLeadRefresh, importWeCom, changeWeComLifecycle } = leadServices;
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
-  const configuredCorps = () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])];
-  const customerAccess = createCustomerAccess({ storage, now, configuredCorps, viewers: () => sourceEnv.DSH_SALES_READONLY_VIEWERS });
   const recordingLinks = createRecordingLinks({ storage, now, recordings, signingKey: settings.recordingSigningKey });
   const screenshotLinks = createScreenshotLinks({ storage, now, directory: join(folder, 'sales-screenshots'), signingKey: settings.screenshotSigningKey });
   const mobileCustomers = createMobileCustomersRoutes({ storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
@@ -892,7 +894,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...mobileLogin.handlers,
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
     ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant, customerAccess, recordingLinks, screenshotLinks, now }),
-    [coachRouteSpec.path, createCoachRoute({ storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
+    [coachRouteSpec.path, createCoachRoute({ storage, customerAccess, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
       dossiers, readRecordings, readProfile,
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
@@ -905,10 +907,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions, now, schedule: momentsSchedule })],
     ...createMomentsScheduleRoutes({ mobileAuth: mobileLogin.mobileAuth, schedule: momentsSchedule }),
     ['/api/sales/knowledge', () => knowledge()],
-    ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality', 'boss-radar'].map(name =>
+    ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),
-    ['/api/sales/boss-board', request => bossBoard(request, actorContext('manager', 'manager', null,
-      { tenantId: companyIdentity()?.tenantKey }))],
+    ['/api/sales/boss-board', salesTeam],
+    ['/api/sales/boss-radar', salesTeam],
     [bossBoardPath, salesTeam],
     [bossSalesPath, salesTeam],
     ['/api/sales/entry-mode', () => Response.json({ mode: 'team' }, { headers: { 'cache-control': 'no-store' } })],
@@ -978,7 +980,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const known = error instanceof RequestError || error instanceof WorkbenchStorageError;
       if (!known) logger.error('[sales-inbox]', error);
       return reply(error.status ?? 500, { error: known ? error.message : '暂时无法读取或保存客资',
-        ...(error instanceof RequestError && error.code && { code: error.code }) });
+        ...(error instanceof RequestError && error.code && { code: error.code }), ...error.customerFlags });
     }
   }]));
   const newFriendGroups = storage.doc('wecom-new-friend-groups');
@@ -1185,7 +1187,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const harnessAdminRejection = createHarnessAdminGate({ accounts, companyIdentity, office: Boolean(officeConfig),
     teamAppId: async () => feishuLogin?.teamAppId?.() });
   const bossBoardHost = {
-    harnessAdminRejection,
     departments: platform.bossBoardDepartmentProviders().map(provider => ({ ...provider,
       async read(query, _signal, actor) {
         const { status, watermark, coverage, metrics, members } = await platform.bossBoardData(provider.id, query, actor);
@@ -1194,13 +1195,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
             ...(row?.attributes && { attributes: row.attributes }) })) : [] };
       } })),
     readSalesBoard(query, actor) {
+      if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) throw new RequestError(403, '没有销售看板权限');
       return withReadProjection(() => salesBoardProvider.read(query, null, null, actor));
     },
     profile: readProfile,
     people: () => accounts.members()
       .filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
       .map(row => ({ personId: row.id, name: row.name, department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })),
-    harnessBossActor: () => actorContext('manager', 'manager', null, { tenantId: companyIdentity()?.tenantKey }),
     async resolveTeamActor(request) {
       const authorization = request.headers.get('authorization');
       if (new URL(request.url).pathname === bossSalesPath && authorization !== null) {
@@ -1212,7 +1213,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
           const actor = await resolveMobileActor(request, { tenantKey });
           if (!actor?.realActorId || actor.tenantId !== tenantKey) return unauthorized();
           await actor.assertCurrent?.();
-          if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) {
+          const person = accounts.directory?.get(actor.realActorId);
+          if (person?.feishu_tenant !== tenantKey || !accounts.boardRolesFor(person).includes('boss') ||
+              !can(actor, 'boss:board') || !can(actor, 'sales:board:read')) {
             return reply(403, { error: '没有销售看板权限', code: 'FORBIDDEN_SCOPE' });
           }
           return actor;
@@ -1224,15 +1227,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const appId = await feishuLogin?.teamAppId?.();
       const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
       if (!signedIn) return reply(401, { error: '请用公司的飞书账号扫码登录' });
-      if (signedIn.pluginRoles && !signedIn.pluginRoles.boss) return reply(403, { error: '你没有老板看板岗位权限，请联系管理员', code: 'PLUGIN_DENIED' });
-      if (signedIn.salesView) return reply(403, { error: '销售视角没有看板权限', code: 'FORBIDDEN_SCOPE' });
-      const boardRoles = signedIn.configuredBoardRole ? (signedIn.configuredBoardRole === 'hr' ? 'hr_admin' : 'boss') : signedIn.roles ?? signedIn.role;
-      return actorContext(signedIn.person.id, boardRoles,
-        () => accounts.currentSession?.(signedIn), {
-          teamIds: signedIn.teamIds,
-          teamsFor: id => accounts.directory?.access(id).teamIds ?? [],
-          tenantId: signedIn.identity?.tenantKey,
-        });
+      const actor = accounts.boardActorFor(signedIn);
+      if (!actor || (new URL(request.url).pathname === bossSalesPath && !can(actor, 'sales:board:read'))) {
+        return reply(403, { error: '你没有老板看板岗位权限，请联系管理员', code: 'PLUGIN_DENIED' });
+      }
+      return actor;
     },
   };
   const tenantId = () => companyIdentity()?.tenantKey;

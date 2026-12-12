@@ -282,7 +282,10 @@ test('team customer list and single detail retain full projection semantics and 
     assert.equal(old.chatFacts.count, 2);
     assert.deepEqual(old.chatFacts.recent.map(item => item.text), ['历史消息']);
     assert.equal((await json('?id=' + legacy.id)).lead.profile.chats.length, 2);
-    const hidden = await get('?id=' + lead.id, other);
+    const shared = await get('?id=' + lead.id, other);
+    assert.equal(shared.status, 200);
+    assert.equal((await shared.json()).lead.capabilities.edit, false);
+    const hidden = await get('?id=' + excluded.id, other);
     assert.equal(hidden.status, 404);
     const missing = await get('?id=missing', other);
     assert.equal(missing.status, 404);

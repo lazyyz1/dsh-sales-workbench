@@ -140,7 +140,7 @@ test('account and sales matrices reconcile with summary, period flow and health'
   const second = rows.find(a => a.corpId === 'wwSecond');
   assert.deepEqual([second.userId,second.displayName,second.personId,second.personName,second.deputyId,second.deputyName,
     second.customers,second.newCustomers,second.firstContacted,second.effectiveComm,second.redlineOpen,second.health],
-    [f.seller.name,'直播号',f.seller.id,f.seller.name,f.manager.id,f.manager.name,1,1,1,1,2,'danger']);
+    [f.seller.name,'直播号',f.seller.id,f.seller.name,null,null,1,1,1,1,2,'danger']);
   const queue = rows.find(a => a.userId === 'queue');
   assert.deepEqual([queue.personId,queue.displayName,queue.customers,queue.effectiveComm,queue.health],[null,'待认领',1,1,'warning']);
   assert.equal(rows.find(a => a.userId === 'card-only').customers,1);

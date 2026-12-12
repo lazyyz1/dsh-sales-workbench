@@ -100,14 +100,14 @@ test('the portrait acceptance marker leaves Feishu reads and model access open a
   assert.doesNotThrow(() => sandbox.cli(['base', '+record-list']));
 });
 
-test('temporary sales view scopes an admin session to their own customers and preserves the admin account', async t => {
+test('temporary sales view keeps colleagues read-only and preserves the admin account', async t => {
   const app = fixture(t, { portraitAcceptance: true });
   const admin = app.login('admin-view-fixture', { admin: true });
   const colleague = app.login('colleague-view-fixture');
   const otherSession = app.login('admin-view-fixture', { linked: false });
   const storage = workbenchFor(app.folder);
   const customer = (suffix, owner) => ({
-    id: weComCustomerId(corpId, suffix), name: suffix, owner: { id: owner.id, name: owner.wecomId }, events: [],
+    id: weComCustomerId(corpId, suffix), wecom: { corpId, externalId: suffix }, name: suffix, owner: { id: owner.id, name: owner.wecomId }, events: [],
   });
   const mine = customer('own-customer', admin);
   const other = customer('other-customer', colleague);
@@ -132,15 +132,15 @@ test('temporary sales view scopes an admin session to their own customers and pr
   assert.equal(self.viewMode, 'sales');
   assert.equal(self.peopleAdmin, undefined);
   assert.equal(self.person.capabilities.viewTeam, false);
-  assert.deepEqual(self.leads.map(item => [item.id, item.capabilities.edit]), [[mine.id, true]]);
+  assert.deepEqual(new Map(self.leads.map(item => [item.id, item.capabilities.edit])), new Map([[mine.id, true], [other.id, false]]));
   await jsonOf(app.team('people', admin), 403);
   await jsonOf(app.team('setup', admin), 403);
   await jsonOf(app.team('notify-settings', admin), 403);
   const view = id => app.team('daily?view=customer-dossier&id=' + id, admin);
-  await jsonOf(view(other.id), 403);
-  await jsonOf(app.team('chat?lead=' + other.id, admin), 403);
+  await jsonOf(view(other.id));
+  await jsonOf(app.team('chat?lead=' + other.id, admin));
   const chats = await jsonOf(app.team('chat?lead=' + mine.id, admin));
-  assert.deepEqual(chats.customers.map(item => item.id), [mine.id]);
+  assert.deepEqual(new Set(chats.customers.map(item => item.id)), new Set([mine.id, other.id]));
   const dossier = await jsonOf(view(mine.id));
   assert.equal(dossier.history.previewOnly, true);
   const edit = (version, value, id = mine.id) => app.team('daily', admin,

@@ -1,14 +1,15 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { createCustomerAccess } from './customer-access.mjs';
+import { dateInTimezone } from '../../business-clock.mjs';
+import { createCustomerAccess, customerFlags } from './customer-access.mjs';
 import { recordView, viewSnapshot } from './view-audit.mjs';
 import { withReadProjectionSync } from '../../store/projection.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { createCrmCommand } from '../crm-v2/command.mjs';
-import { crmStages, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
+import { crmStages, legacyToCrmV2, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
 import { bucketCounts, bucketOrder, crmCardView } from '../crm-v2/view.mjs';
-import { authorizeWrite, invalid, jsonBody, missing, parameters, readOnly, readSnapshot, mobileTenantRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
+import { authorizeWrite, invalid, jsonBody, missing, parameters, readSnapshot, mobileTenantRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
 import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
@@ -27,16 +28,16 @@ const badCursor = () => new RequestError(400, '分页已失效，请刷新列表
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 function listQuery(params) {
-  const { bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
-    parameters(params, ['bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
-  if ((bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
+  const { scope = 'mine', bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
+    parameters(params, ['scope', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  if (!['mine', 'all'].includes(scope) || (bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
       (grade && !sabcGrades.includes(grade)) || Array.from(q).length > 40 ||
       !/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))) throw invalid();
   if (ownerId !== undefined && !validWeComId(ownerId) || wecomAccount !== undefined &&
       (wecomAccount.split(':').length !== 2 || !wecomAccount.split(':').every(validWeComId)) ||
       tag !== undefined && (!tag.trim() || [...tag].length > 20) ||
       targetOnly !== undefined && !['true','false','1','0'].includes(targetOnly)) throw invalid();
-  return { bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
+  return { scope, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
 }
 
 function createCursors(storage) {
@@ -73,10 +74,16 @@ function compareKeys(a, b) {
 }
 
 export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
-  customerAccess = createCustomerAccess({ storage, now }), recordingLinks, screenshotLinks, recordings }) {
+  customerAccess = createCustomerAccess({ storage }), recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, deals, now });
+  // Project unconverted records for reads only. Authorization always uses the stored row.
+  function forDisplay(lead, at) {
+    if (lead.crmV2) return lead;
+    const { crmV2 } = legacyToCrmV2({ lead, today: dateInTimezone(at) });
+    return { ...lead, crmV2 };
+  }
   function card(lead, at = now(), facts = customerFactsCompact(lead)) {
     const view = crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
     if (!view) return null;
@@ -90,28 +97,24 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     identity.actor.assertCurrent();
     const tenant = identity.workspaceTenant?.();
     if (!tenant || tenant !== identity.actor.tenantId) throw missing();
-    const { bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
+    const { scope, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
-    const scope = customerAccess.snapshot(identity);
-    if (ownerId && ownerId !== actor.realActorId && !scope.viewer) {
-      throw new RequestError(403, '无权筛选其他负责人的客户', { code: 'MOBILE_SCOPE_FORBIDDEN' });
-    }
-    const keys = ['touch-order-v1', actor.realActorId, tenant, session.corpId, bucket, stage, grade, q, limit];
-    if (scope.viewer || scope.hasDeputies || ownerId || wecomAccount || tag || targetOnly) {
-      keys.push(session.sessionKind, scope.viewer, scope.hasDeputies, ownerId, wecomAccount, tag, targetOnly);
-    }
+    const directory = customerAccess.snapshot(identity);
+    const keys = ['touch-order-v1', actor.realActorId, tenant, session.corpId, session.sessionKind, scope,
+      bucket, stage, grade, q, limit, ownerId, wecomAccount, tag, targetOnly];
     const query = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
     const asOf = saved?.asOf ?? new Date(time).toISOString();
     const instant = Date.parse(asOf);
-    const onlySelf = actor.dataScope === 'SELF' && !scope.hasDeputies && !scope.viewer;
-    const rows = storage.listCustomers({ ownerId: ownerId ?? (onlySelf ? actor.realActorId : undefined) });
+    const rows = storage.listCustomers({ ownerId: scope === 'mine' ? actor.realActorId : ownerId });
     const cards = [];
-    for (const { body: lead, version } of rows) {
-      const access = scope.access(lead);
-      if (!lead.crmV2 || !access || (stage && stage !== lead.crmV2.stage)) continue;
+    for (const { body, version } of rows) {
+      const access = directory.access(body);
+      if (!access || (scope === 'mine' && body.owner?.id !== actor.realActorId)) continue;
+      const lead = forDisplay(body, instant);
+      if (stage && stage !== lead.crmV2.stage) continue;
       if (ownerId && ownerId !== lead.owner?.id || wecomAccount && wecomAccount !== lead.wecom.corpId + ':' + lead.wecom.memberId ||
           tag && !lead.crmV2.tags?.some(item => item.value === tag)) continue;
       if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
@@ -120,8 +123,8 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
         if (grade && grade !== view.grade || view.nonTarget && (['S', 'A'].includes(grade) || ['true', '1'].includes(targetOnly))) continue;
       }
       const facts = customerFactsCompact(lead);
-      const customer = { ...card(lead, instant, facts), version, readOnly: access.readOnly, canEdit: access.canEdit,
-        ownerName: lead.owner?.name ?? '', wecomAccountName: access.wecomAccountName };
+      const customer = { ...card(lead, instant, facts), version, ...customerFlags(access),
+        ownerName: access.access.ownerName, wecomAccountName: access.access.wecomAccountName };
       customer.lastUploadedAt = customer.screenshotUpload.lastUploadedAt;
       const touched = Date.parse(lead.crmV2.lastTouchAt);
       cards.push({ customer, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
@@ -134,13 +137,6 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const matches = cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket)) &&
       (!saved || compareKeys(row.key, saved.last) > 0)).sort((a, b) => compareKeys(a.key, b.key));
     const page = matches.slice(0, limit);
-    const unnamed = page.map(row => row.customer).filter(customer => customer.ownerId && !customer.ownerName);
-    if (unnamed.length) {
-      const owners = storage.read(db => db.prepare(`SELECT id,name FROM people WHERE feishu_tenant=?
-        AND id IN (SELECT value FROM json_each(?))`).all(tenant, JSON.stringify(unnamed.map(c => c.ownerId))));
-      const names = new Map(owners.map(row => [row.id, row.name]));
-      for (const customer of unnamed) customer.ownerName = names.get(customer.ownerId) ?? '';
-    }
     return { asOf, counts, items: page.map(row => row.customer), query, last: matches.length > limit ? page.at(-1).key : null };
   }
 
@@ -149,14 +145,15 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const row = storage.getCustomer(id);
     const lead = row?.body;
     const access = customerAccess.snapshot(identity).access(lead);
-    if (!access || !lead.crmV2 ||
+    if (!access ||
         (externalId !== undefined && (lead.wecom.externalId !== externalId || lead.wecom.corpId !== corpId))) throw missing();
     recordView(storage, identity, id, access, 'detail', '', now());
     return detailResponse(row, access, identity);
   }
 
-  function detailResponse(row, { readOnly, canEdit }, identity) {
-    const lead = row.body;
+  function detailResponse(row, result, identity) {
+    const flags = customerFlags(result);
+    const lead = forDisplay(row.body, now());
     const customer = card(lead);
     const events = timeline(lead);
     if (identity && screenshotLinks) {
@@ -168,7 +165,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       try { portraitSummary = projectPortrait(dossiers.view(lead)).summary; }
       catch { /* A dossier read failure must not hide the customer card. */ }
     }
-    return reply(200, { version: row.version, readOnly, canEdit, portraitSummary, customer: { ...customer, version: row.version, readOnly, canEdit, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
+    return reply(200, { version: row.version, ...flags, portraitSummary, customer: { ...customer, version: row.version, ...flags, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
       wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: events.slice(0, 20) },
       evidenceCoverage: customer.actionBucket.evidenceCoverage });
   }
@@ -193,7 +190,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   function write(id, identity, body, mutation) {
     const suggestion = mutation === '/crm/suggestion';
     const { actor, person } = identity;
-    const authorize = lead => authorizeWrite(lead, identity, mutation);
+    const authorize = lead => authorizeWrite(lead, identity);
     const result = storage.transaction(() => {
       const row = storage.getCustomer(id);
       // 存储层先判版本，必须先验权才能向调用方暴露当前版本。
@@ -218,24 +215,11 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       return storage.getCustomer(id);
     });
     if (result.conflict !== undefined) return versionConflict(result.conflict);
-    if (mutation === '/quick-note') return detailResponse(result, { readOnly: false, canEdit: true });
+    if (mutation === '/quick-note') return detailResponse(result, customerAccess.snapshot(identity).access(result.body), identity);
     return reply(200, { version: result.version, customer: card(result.body) });
   }
 
-  const authenticate = request => {
-    const path = new URL(request.url).pathname;
-    const identity = mobileAuth(request);
-    if (customerAccess.enabled(identity)) return { ...identity, customerAccess };
-    if (path === root + '/by-external' && !identity.session.bindingId) mobileAuth(request, { wecomRequired: true });
-    if (request.method === 'POST' && /^\/[A-Za-z0-9_.-]+\/quick-note$/.test(path.slice(root.length)) &&
-        (identity.session.sessionKind !== 'sales_wecom' || identity.actor.roles?.includes('boss'))) throw readOnly();
-    if (identity.session.sessionKind === 'boss_feishu' && request.method === 'POST' &&
-        /^\/[A-Za-z0-9_.-]+\/crm$/.test(path.slice(root.length))) throw readOnly();
-    if (identity.session.sessionKind !== 'sales_wecom') {
-      throw new RequestError(403, '当前登录方式没有客户权限', { code: 'MOBILE_SCOPE_FORBIDDEN' });
-    }
-    return { ...identity, customerAccess };
-  };
+  const authenticate = request => ({ ...mobileAuth(request, { customer: true }), customerAccess });
   return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
@@ -255,11 +239,11 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (mutation === '/recordings') {
       if (request.method !== 'POST') throw wrongMethod();
       return recordings.uploadForCustomer(request, identity.actor, identity.actor.tenantId, {
-        customerId: route[1], authorize: lead => authorizeWrite(lead, identity, mutation),
+        customerId: route[1], authorize: lead => authorizeWrite(lead, identity),
       });
     }
-    if (mutation && request.method === 'POST' && customerAccess.enabled(identity)) {
-      authorizeWrite(storage.getCustomer(route[1])?.body, identity, mutation);
+    if (mutation && request.method === 'POST') {
+      authorizeWrite(storage.getCustomer(route[1])?.body, identity);
     }
     if (mutation === '/deals') {
       parameters(searchParams, []);
@@ -277,7 +261,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (suffix === '/by-external') {
       const { corpId, externalId } = parameters(searchParams, ['corpId', 'externalId']);
       if (!validWeComId(corpId) || !validWeComId(externalId)) throw invalid();
-      return viewSnapshot(storage, identity, () => detail(weComCustomerId(corpId, externalId), identity, externalId, corpId));
+      return viewSnapshot(storage, () => detail(weComCustomerId(corpId, externalId), identity, externalId, corpId));
     }
     parameters(searchParams, []);
     if (mutation === '/crm/regrade') {
@@ -293,6 +277,6 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       });
     }
     if (mutation) return write(route[1], identity, await jsonBody(request), mutation);
-    return viewSnapshot(storage, identity, () => detail(route[1], identity));
+    return viewSnapshot(storage, () => detail(route[1], identity));
   }, missing);
 }

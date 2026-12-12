@@ -1,7 +1,6 @@
 import { isQuickNote, visibleCustomerEvent } from '../../customer-lifecycle.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { isMasterCustomer } from '../../customer-master.mjs';
 import { assertActorCurrent } from '../../platform/authorization.mjs';
 import { redactConversationText } from '../../sales-grading.mjs';
 import { CrmCommandError } from '../crm-v2/command.mjs';
@@ -13,7 +12,6 @@ export const wrongMethod = () => new RequestError(405, '操作方式不支持', 
 export const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const versionConflict = version => reply(409, { error: '客户已被更新，请刷新', code: 'VERSION_CONFLICT', version });
 export const readOnly = () => new RequestError(403, '当前数据只能查看', { code: 'READ_ONLY' });
-export const readOnlyFlags = Object.freeze({ canEdit: false, readOnly: true });
 
 export const tenantForbidden = () => new RequestError(403, '当前工作台租户与销售会话不符', { code: 'MOBILE_SCOPE_FORBIDDEN' });
 
@@ -50,7 +48,7 @@ export function salesRoute(mobileAuth, handle, tenantError = missing) {
   }, handle, tenantError);
 }
 
-// Pin account delegation, customer ownership and the requested resource to the same SQLite snapshot.
+// Pin customer ownership and the requested resource to the same SQLite snapshot.
 export function readSnapshot(storage, read) {
   return storage.read(db => storage.runOn(db, () => {
     if (db.isTransaction) return read();
@@ -65,16 +63,9 @@ export function customerTenant(lead, ownerTenantFor) {
   return typeof id === 'string' && id ? ownerTenantFor?.(id) : undefined;
 }
 
-export function inScope(lead, identity, permission, tenant = identity.workspaceTenant?.()) {
-  const { actor, session } = identity;
-  return Boolean(tenant) && tenant === actor.tenantId && isMasterCustomer(lead) &&
-    lead.wecom?.corpId === session.corpId && customerTenant(lead, identity.ownerTenantFor) === tenant &&
-    permission(actor, lead.owner?.id);
-}
-
-export function authorizeWrite(lead, identity, mutation) {
+export function authorizeWrite(lead, identity) {
   assertActorCurrent(identity.actor);
-  identity.customerAccess.authorize(lead, identity, mutation);
+  identity.customerAccess.authorize(lead, identity);
 }
 
 export function parameters(params, allowed) {

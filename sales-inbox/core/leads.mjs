@@ -132,7 +132,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
   }
 
   function projectCustomerById(lead, actor) {
-    if (!isMasterCustomer(lead) || !canReadOwner(actor, lead.owner?.id)) return null;
+    if (!isMasterCustomer(lead) || !(actor.customers ? actor.customers.access(lead) : canReadOwner(actor, lead.owner?.id))) return null;
     const named = withOwnerName(lead);
     return projectCustomer(named, actor);
   }

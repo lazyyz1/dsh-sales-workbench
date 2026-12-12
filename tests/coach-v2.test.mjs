@@ -27,6 +27,11 @@ function coach({ stage = 'contacting', restricted = false, messages = [],
     },
   });
   const route = createCoachRoute({ storage: { getCustomer: () => ({ body: lead }) }, mobileAuth: () => identity,
+    customerAccess: { authorize(customer, current) {
+      assert.equal(customer.owner.id, current.actor.realActorId);
+      assert.equal(customer.tenantKey, current.workspaceTenant());
+      assert.equal(customer.wecom.corpId, current.session.corpId);
+    } },
     chatWorkspace: { readMessages: () => messages, customerFactsCompact: () => ({ count: messages.length }) },
     streams: { register: () => ({ signal, release() {} }) },
     budget: { run: async (_actor, run, { prepare }) => run(signal, await prepare(signal)) },

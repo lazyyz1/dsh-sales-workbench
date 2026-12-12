@@ -98,12 +98,14 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const manual = { action: 'communication-confirm', id, date: day, manual: true, decision: 'effective',
     reason: '已核对原销售记录', occurredAt: time('09:45') };
   assert.equal((await call(boss, manual)).status, 403);
-  await ok(boss, { ...manual, onBehalfOf: current.id });
+  assert.equal((await call(boss, { ...manual, onBehalfOf: current.id })).status, 403);
+  await ok(currentActor, manual);
   const event = reviews.load()[day + '|' + id].businessEvents[0];
-  assert.deepEqual([event.realActorId, event.by, event.onBehalfOf, event.businessOwner], [boss.realActorId, boss.realActorId, current.id, former.id]);
+  assert.deepEqual([event.realActorId, event.by, event.onBehalfOf, event.businessOwner], [current.id, current.id, null, former.id]);
 
   const purchase = { opportunityId: 'synthetic-offer-1', occurredAt: time('10:00'), leadEventId: originalLead.eventId };
-  const sale = (await ok(boss, record('sale', { type: 'contract', id: 'synthetic-contract' }, { ...purchase, onBehalfOf: current.id }))).fact;
+  assert.equal((await call(boss, record('sale', { type: 'contract', id: 'synthetic-contract' }, { ...purchase, onBehalfOf: current.id }))).status, 403);
+  const sale = (await ok(currentActor, record('sale', { type: 'contract', id: 'synthetic-contract' }, purchase))).fact;
   const payment = (await ok(currentActor, record('payment', { type: 'payment', id: 'synthetic-payment' }, purchase))).fact;
   assert.equal(sale.businessOwner, former.id);
   assert.equal(payment.verifiedAt, new Date(now()).toISOString());

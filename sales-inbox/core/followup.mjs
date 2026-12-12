@@ -307,7 +307,8 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     }
     if (body.action === 'bind') {
       const lead = getLead(body.id);
-      if (!canReadOwner(actor, lead?.owner?.id)) throw new RequestError(403, '无权绑定此客户的跟进档案');
+      actor.customers?.requireCustomer(lead, true);
+      if (!canWriteOwner(actor, lead?.owner?.id)) throw new RequestError(403, '无权绑定此客户的跟进档案');
       if (!lead?.owner?.id) throw new RequestError(404, '找不到已分派的客户');
       const result = await publisher.bind(lead.id, lead.owner.id, body.nodeToken);
       return reply(200, { url: result.url });

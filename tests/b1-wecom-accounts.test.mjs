@@ -44,11 +44,13 @@ test('工作号资料校验、审计、局部更新、清除与到期', async t 
     assert.equal((await edit(body, 400)).code, 'INVALID_ARGUMENT');
   }
   const deputy = { personId: f.manager.id, until: end };
-  const { account } = await edit({ displayName: '  Ａ组 ', deputy });
+  assert.equal((await edit({ displayName: '  Ａ组 ', deputy }, 400)).code, 'INVALID_ARGUMENT');
+  f.legacyDeputy(f.corp, 'seller', f.manager.id, end);
+  const { account } = await edit({ displayName: '  Ａ组 ' });
   assert.equal(account.displayName, 'A组');
-  assert.deepEqual(account.deputy, { ...deputy, name: 'supervisor' });
+  assert.equal(account.deputy, null);
   f.customer('seller-customer');
-  await f.http('customers/seller-customer', { who: f.manager, status: 404 });
+  assert.equal((await f.http('customers/seller-customer', { who: f.manager })).readOnly, true);
   await edit({ deputy: { personId: f.seller.id, until: '2027-01-32T10:00:00Z' } }, 400);
   const events = f.storage.read(db => db.prepare("SELECT * FROM people_events WHERE type='wecom-account-profile'").all());
   assert.equal(events.length, 1);
@@ -56,8 +58,14 @@ test('工作号资料校验、审计、局部更新、清除与到期', async t 
   assert.equal(JSON.parse(events[0].detail).userId, 'seller');
   assert.equal((await edit({ displayName: '  ' })).account.displayName, 'seller');
   assert.deepEqual((await edit({ displayName: null })).account.deputy, account.deputy);
-  assert.equal((await edit({ deputy: null })).account.deputy, null);
-  await edit({ deputy });
+  const renamed = await edit({ displayName: '新别名', deputy: null });
+  assert.deepEqual([renamed.account.displayName, renamed.account.deputy], ['新别名', null]);
+  assert.equal((await edit({ deputy: null })).account.displayName, '新别名');
+  assert.equal(f.storage.read(db => db.prepare("SELECT count(*) AS n FROM people_events WHERE type='wecom-account-profile'").get().n), 4);
+  assert.equal((await edit({ deputy }, 400)).code, 'INVALID_ARGUMENT');
+  assert.equal((await f.http('wecom-accounts')).accounts[0].deputy, null);
+  const saved = f.storage.read(db => db.prepare('SELECT display_name,deputy_id,deputy_until FROM wecom_account_profiles WHERE user_id=?').get('seller'));
+  assert.deepEqual([saved.display_name,saved.deputy_id,saved.deputy_until], ['新别名',f.manager.id,end]);
   f.advance(60 * 86400000);
   assert.equal((await f.http('wecom-accounts')).accounts[0].deputy, null);
   await f.http('wecom-accounts/' + f.corp + '/absent', { who: f.admin, body: { displayName: 'X' }, status: 404 });

@@ -3,6 +3,7 @@ import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { assertActorCurrent } from '../../platform/authorization.mjs';
 import { sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
+import { customerFlags } from './customer-access.mjs';
 import { recordView, viewSnapshot } from './view-audit.mjs';
 import { authorizeWrite, boundedText, fields, invalid, jsonBody, missing, readSnapshot, timeline, versionConflict, wrongMethod } from './shared.mjs';
 
@@ -39,13 +40,13 @@ export function createHandoffs({ storage, deals, checkPromises = () => [], now }
 
   return async function handoffs(request, id, identity) {
     if (request.method === 'GET') {
-      return viewSnapshot(storage, identity, () => {
+      return viewSnapshot(storage, () => {
         assertActorCurrent(identity.actor);
         const access = identity.customerAccess.snapshot(identity).access(storage.getCustomer(id)?.body);
         if (!access) throw missing();
         recordView(storage, identity, id, access, 'detail', 'handoffs', now());
         const rows = storage.read(db => db.prepare(`SELECT ${packetFields} FROM handoff_packets WHERE customer_id=? ORDER BY version DESC`).all(identity.workspaceTenant(), id));
-        return reply(200, { items: rows.map(packet), readOnly: access.readOnly, canEdit: access.canEdit });
+        return reply(200, { items: rows.map(packet), ...customerFlags(access) });
       });
     }
     if (request.method !== 'POST') throw wrongMethod();

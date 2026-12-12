@@ -14,7 +14,7 @@ function fixture(t) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-role-'));
   t.after(() => rmSync(folder, { force: true, recursive: true }));
   const storage = initializeWorkbench(folder);
-  const accounts = createSalesAccounts({ storage, office: true });
+  const accounts = createSalesAccounts({ storage, office: { feishuRoles: { [company.tenantKey]: { seller: { boss: 'boss' } } } } });
   function person(userId, roles) {
     const identity = { ...company, appId, userId, name: userId, openId: 'ou_' + userId };
     const employee = accounts.directory.login(identity);

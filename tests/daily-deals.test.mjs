@@ -215,8 +215,9 @@ test('transfer routes pending to the current owner, keeps attributed confirmed h
   assert.equal((await revoke(actorContext('visitor', 'sales'))).status, 403);
   assert.equal((await revoke(newOwner.id)).deal.status, 'revoked');
   const legacyRevoked = await call(oldOwner.id, { action: 'deal-revoke', dealId: recent.id, reason: '退款' });
-  assert.equal(legacyRevoked.status, 200);
-  assert.equal(legacyRevoked.lead, null);
+  assert.equal(legacyRevoked.status, 403);
+  assert.equal(legacyRevoked.lead, undefined);
+  assert.equal((await view(oldOwner.id)).recent.find(row => row.id === recent.id).canRevoke, false);
 });
 
 test('evidence IDs dedupe edits and allow repeat purchases, and dismissal and revocation suppress only their evidence', async () => {

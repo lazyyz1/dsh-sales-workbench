@@ -28,11 +28,11 @@ export function createMediaLinks({ storage, signingKey, now, type, template, par
     if (!resourceId || !Number.isSafeInteger(expires) || expires <= at || expires > at + ttl ||
         !/^[A-Za-z0-9_-]{43}$/.test(sig ?? '') ||
         !timingSafeEqual(Buffer.from(sig), Buffer.from(signature(identity, customerId, resourceId, expires)))) throw forbidden();
-    return viewSnapshot(storage, identity, () => {
+    return viewSnapshot(storage, () => {
       identity.actor.assertCurrent();
       const lead = storage.getCustomer(customerId)?.body;
       const access = identity.customerAccess.snapshot(identity).access(lead);
-      if (!access || !lead.crmV2) throw missing();
+      if (!access) throw missing();
       const response = serve(request, lead, resourceId, identity.actor.tenantId);
       if (response.ok) recordView(storage, identity, customerId, access, type, resourceId, at);
       response.headers.set('x-customer-read-only', String(access.readOnly));

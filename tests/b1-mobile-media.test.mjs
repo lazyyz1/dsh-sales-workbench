@@ -71,6 +71,7 @@ test('手机录音按原始字节落盘，跨通话时间重传返回原记录�
   assert.deepEqual(copy, first);
   const rows = f.core.recordings.rowsFor(f.storage.getCustomer(id).body);
   assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].uploadedBy, rows[0].businessOwner], [f.seller.id, f.seller.id]);
   const directory = join(f.folder, 'recordings', readdirSync(join(f.folder, 'recordings'))[0]);
   assert.deepEqual(readdirSync(directory), [rows[0].sha256]);
   assert.deepEqual(readFileSync(join(directory, rows[0].sha256)), wav);
@@ -85,19 +86,19 @@ test('手机录音按原始字节落盘，跨通话时间重传返回原记录�
   assert.deepEqual(page.recordings.map(item => item.recordingId), [recordingId]);
 });
 
-test('录音先判只读和越界，有效托管人上传，过期立即收回', async t => {
+test('录音先判只读和越界，历史代管人到期前后均不能上传', async t => {
   const f = fixture(t, { env: { DSH_SALES_READONLY_VIEWERS: '*' } }), id = customer(f, 'delegated', f.manager);
   const bearer = token(f);
-  assert.equal((await result(recording(f, id, bearer), 404)).code, 'CUSTOMER_NOT_FOUND');
+  assert.equal((await result(recording(f, 'absent', bearer), 404)).code, 'CUSTOMER_NOT_FOUND');
   assert.equal((await result(recording(f, id, token(f, f.boss)), 403)).code, 'READ_ONLY');
-  await f.http('wecom-accounts/' + f.corp + '/supervisor', { who: f.admin, body: {
-    deputy: { personId: f.seller.id, until: new Date(f.now() + 60000).toISOString() },
-  } });
-  await result(recording(f, id, bearer), 202);
-  const [saved] = f.core.recordings.rowsFor(f.storage.getCustomer(id).body);
-  assert.deepEqual([saved.uploadedBy, saved.businessOwner], [f.seller.id, f.manager.id]);
-  f.advance(60000);
-  await result(recording(f, id, bearer), 404);
+  assert.equal((await result(recording(f, id, bearer), 403)).code, 'READ_ONLY');
+  f.legacyDeputy(f.corp, 'supervisor', f.seller.id);
+  for (const ms of [0, 60000]) {
+    f.advance(ms);
+    const denied = await result(recording(f, id, bearer), 403);
+    assert.deepEqual([denied.code, denied.access.actions.uploadRecording], ['READ_ONLY', false]);
+    assert.deepEqual(f.core.recordings.rowsFor(f.storage.getCustomer(id).body), []);
+  }
 });
 
 test('50 MiB 上限；滑动一分钟 6 次按人合计，切换会话和客户仍限流', async t => {
@@ -132,7 +133,7 @@ test('接收音频期间转交客户，提交前重新验权并清理暂存文�
   f.storage.updateCustomer(id, lead => ({ ...lead, owner: { id: f.manager.id } }));
   start.enqueue(wav);
   start.close();
-  await result(pending, 404);
+  assert.equal((await result(pending, 403)).code, 'READ_ONLY');
   assert.equal(f.core.recordings.claim(), null);
   assert.deepEqual(f.core.recordings.rowsFor(f.storage.getCustomer(id).body), []);
   const base = join(f.folder, 'recordings');
@@ -210,7 +211,10 @@ test('详情和证据原图绑定当前票据与客户，打开时复查授权�
   const fresh = (await result(request(f, path + '/evidence', viewer), 200)).messages[0].imageUrl;
   const sellerUrl = (await result(request(f, path + '/evidence', seller), 200)).messages[0].imageUrl;
   f.storage.updateCustomer(id, lead => ({ ...lead, owner: { id: f.manager.id } }));
-  await result(request(f, sellerUrl, seller), 404);
+  const transferred = await request(f, sellerUrl, seller);
+  assert.equal(transferred.status, 200);
+  assert.equal(transferred.headers.get('x-customer-read-only'), 'true');
+  assert.deepEqual(Buffer.from(await transferred.arrayBuffer()), png);
   f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=? WHERE batch_id=?').run(f.now(), batch.pendingBatchId));
   await result(request(f, fresh, viewer), 404);
   f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=NULL WHERE batch_id=?').run(batch.pendingBatchId));

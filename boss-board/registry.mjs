@@ -10,19 +10,10 @@ export const presetDepartments = Object.freeze([
 const presetMap = new Map(presetDepartments.map(item => [item.id, item]));
 
 export function canActor(actor, permission) {
-  if (actor === 'manager') return true;
-  if (!actor || typeof actor !== 'object') return false;
-  if (actor.permissions?.includes(permission)) return true;
-  // Backward compatibility: legacy boss/admin/owner/manager with boss:board can read sales board.
-  if (permission === 'sales:board:read' && !actor.scopeOf && actor.permissions?.includes('boss:board') &&
-      actor.roles?.some(role => ['boss', 'admin', 'owner', 'manager'].includes(role))) {
-    return true;
-  }
-  return false;
+  return actor?.permissions?.includes(permission) === true;
 }
 
 export function canAccessOwner(actor, ownerId, permission) {
-  if (actor === 'manager') return true;
   if (!canActor(actor, permission)) return false;
   const scope = actor.scopeOf?.(permission) ?? actor.dataScope;
   if (scope === 'ALL') return true;
