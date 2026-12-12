@@ -12,6 +12,7 @@ import { authorizeWrite, invalid, jsonBody, missing, parameters, readOnly, readS
 import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
+import { createFollowupPlans } from './followup-plan.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { createPortraitRoute } from './portrait.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
@@ -76,6 +77,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   customerAccess = createCustomerAccess({ storage, now }), recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
+  const followups = createFollowupPlans({ storage, now, cursors });
   const command = createCrmCommand({ storage, deals, now });
   function card(lead, at = now(), facts = customerFactsCompact(lead)) {
     const view = crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
@@ -239,6 +241,9 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
+    // A 侧独立跟单接口。沿用宿主鉴权和前缀路由，保留 B 侧 CRM 原处理器。
+    const planRoute = /^\/(?:([A-Za-z0-9_.-]{1,128})\/)?followups$/.exec(suffix);
+    if (planRoute) return followups(request, identity, searchParams, planRoute[1]);
     const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
