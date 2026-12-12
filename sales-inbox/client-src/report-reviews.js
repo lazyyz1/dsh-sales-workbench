@@ -99,12 +99,6 @@
         h(BusinessFactNote, { item, onEdit, onRevoke, locked: disabled }));
     }
 
-    const reviewedMetrics = {
-      conversation: ['communicationConfirmed', 'communicationAiRecognized'],
-      booking: ['appointmentConfirmed', 'appointmentAiRecognized'],
-      diagnosis: ['diagnosisConfirmed', 'diagnosisAiRecognized'],
-    };
-
     function DossierFields({ dossier }) {
       if (!dossier) return null;
       const values = Object.values(dossier.fields).filter(item => item.value || item.manual || item.candidates?.length || item.withdrawn);

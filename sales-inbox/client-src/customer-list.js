@@ -150,8 +150,7 @@
       const [wecomAccounts, setWecomAccounts] = useState([]);
       const [selectedCustomerId, setSelectedCustomerId] = useState(linkedId);
       const [momentsOpen, setMomentsOpen] = useState(false);
-      const [quickShotOpen, setQuickShotOpen] = useState(false);
-      const [quickShotCustomerId, setQuickShotCustomerId] = useState('');
+      const quickShotPicker = useRef(null);
       const [cmdkOpen, setCmdkOpen] = useState(false);
       const [cmdkQuery, setCmdkQuery] = useState('');
       const [cmdkIdx, setCmdkIdx] = useState(0);
@@ -374,7 +373,7 @@
       const cmdkActions = [
         { key: 'act:wb', label: '切到客户工作台', tag: '页面', run: () => go('workbench') },
         { key: 'act:rep', label: '切到日报与飞书总表', tag: '页面', run: () => go('reports') },
-        useV2Workbench && { key: 'act:shot', label: '快速上传聊天截图', tag: '动作', run: () => { setQuickShotCustomerId(selectedCustomerId || ''); setQuickShotOpen(true); } },
+        useV2Workbench && quickShotPicker?.current && { key: 'act:shot', label: '给当前客户上传聊天截图', tag: '动作', run: () => quickShotPicker.current?.click() },
         useV2Workbench && { key: 'act:mom', label: '打开朋友圈文案生成器', tag: 'AI', run: () => setMomentsOpen(true) },
         data?.qualityReview && { key: 'act:red', label: '打开红线风险处置', tag: '合规', run: () => showSettings('redline') },
         { key: 'act:set', label: '打开系统设置中心', tag: '设置', run: () => showSettings('') },
@@ -412,6 +411,7 @@
             onSyncAccounts: setWecomAccounts,
             onMasterUpload: id => void triggerMasterUpload(id),
             masterReceipts,
+            quickShotPicker,
           });
         }
         return h('section', { className: 'sales-soft-card' },
@@ -420,12 +420,9 @@
             : h('p', { className: 'sales-empty' }, data ? '暂无客户记录。' : '正在读取客户…'));
       })();
 
-      const wecomLeadsForShot = leads.filter(l => wecomCustomerId(l.id));
-      const activeShotTarget = quickShotCustomerId || selectedCustomerId || wecomLeadsForShot[0]?.id || '';
-      const activeShotName = leads.find(l => l.id === activeShotTarget)?.name || '当前客户';
 
       return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles),
-        h('div', { className: 'sales-page' },
+        h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
           // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
           h('header', { className: 'sales-cmdbar' },
             h('div', { className: 'sales-cmdbar-left' },
@@ -455,10 +452,6 @@
                 const key = acc.corpId + ':' + acc.userId;
                 return h('option', { key, value: key }, (acc.displayName || acc.name || acc.userId) + (acc.customerCount != null ? ' · ' + acc.customerCount : ''));
               })),
-              useV2Workbench && h('button', {
-                type: 'button', className: 'sales-cmd-btn',
-                onClick: () => { setQuickShotCustomerId(selectedCustomerId || ''); setQuickShotOpen(true); },
-              }, glyph('camera', 13), '快传截图'),
               useV2Workbench && h('button', {
                 type: 'button', className: 'sales-cmd-btn',
                 onClick: () => setMomentsOpen(true),
@@ -512,22 +505,6 @@
               h('span', { className: 'sales-label' }, '4 大教培栏目 · 今日 4 档节拍打卡 · 4:4:2 配比 · 14 天养号')),
             h(CloseButton, { onClose: () => setMomentsOpen(false) })),
           h(MomentsPanel)),
-
-        // Overlay 3: Quick Screenshot Upload Modal
-        quickShotOpen && h(Modal, { title: '快传聊天截图', onClose: () => setQuickShotOpen(false) },
-          h('div', { className: 'sales-toolbar', style: { marginBottom: '12px' } },
-            h('strong', { style: { fontSize: '15px' } }, '快传聊天截图'),
-            h(CloseButton, { onClose: () => setQuickShotOpen(false) })),
-          wecomLeadsForShot.length > 0 && h('div', { className: 'sales-form', style: { marginBottom: '12px' } },
-            h('label', null, '目标企微客户',
-              h('select', { value: activeShotTarget, onChange: event => setQuickShotCustomerId(event.target.value) },
-                ...wecomLeadsForShot.map(l => h('option', { key: l.id, value: l.id }, l.name))))),
-          wecomCustomerId(activeShotTarget)
-            ? h(ScreenshotImport, {
-              lead: { id: activeShotTarget, name: activeShotName },
-              onSaved: () => { setCrmRevision(v => v + 1); },
-            })
-            : caption('请先在左侧选择一位企微客户，再上传聊天截图。')),
 
         // Overlay 4: Ctrl+K Quick Command Palette
         cmdkOpen && (() => {

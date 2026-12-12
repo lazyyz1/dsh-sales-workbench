@@ -228,6 +228,7 @@
             text: item.text,
             refs: Array.isArray(item.refs) ? item.refs : [],
             redline: Array.isArray(item.redline) ? item.redline : [],
+            ...(Object.hasOwn(item, 'priceVerification') && { priceVerification: item.priceVerification }),
           })),
         } : coachFail(state, 'AI_OUTPUT_INVALID');
       }
@@ -278,7 +279,19 @@
       }));
     }
 
-    function DraftCard({ title, badge, text, refs, knowledge, redline }) {
+    function coachDraftNeedsPriceCheck(draft) {
+      const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
+      const verification = draft?.priceVerification;
+      if (verification?.priceUnverified === true || text.includes('待核价')) return true;
+      const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
+      if (!price.test(text)) return false;
+      return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
+        !verification.citations.some(source => typeof source === 'string' ? source.trim() :
+          source && typeof source === 'object' && !Array.isArray(source) &&
+          Object.values(source).some(value => typeof value === 'string' && value.trim()));
+    }
+
+    function DraftCard({ title, badge, text, refs, knowledge, redline, priceBlocked }) {
       const body = useRef(null);
       const [note, setNote] = useState('');
       const hits = Array.isArray(redline) ? redline : [];
@@ -290,7 +303,9 @@
             h('span', { className: 'sales-label' }, v2Length(text) + ' 字')),
           h('div', { className: 'sales-actions', style: { gap: '6px' } },
             note && h('small', { role: 'status', className: 'sales-label' }, note),
-            quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
+            priceBlocked
+              ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '待核价 · 暂停复制')
+              : quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
         hits.length > 0 && h('div', { className: 'sales-redline-warn', role: 'alert' },
           glyph('shield', 13),
           h('span', null, '发送前请检查措辞：' + hits.map(hit => (hit.level || 'P1') + ' ' + (draftRedlineNames[hit.category] || hit.category)).join('、'))),
@@ -299,12 +314,10 @@
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, seedTrigger = null }) {
+    function CoachPanel({ lead, seedTrigger = null, batches = [], setBatches, onAttach }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
-      const [batches, setBatches] = useState([]);
-      const [uploading, setUploading] = useState(false);
       const [running, setRunning] = useState(false);
       const [answer, setAnswer] = useState(null);
       const [notice, setNotice] = useState(null);
@@ -312,49 +325,19 @@
       const [gone, setGone] = useState(false);
       const scope = useRef(null);
       const stream = useRef(null);
-      const picker = useRef(null);
       const lastSeedId = useRef(null);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        setPreset(''); setPasted(''); setQuestion(''); setBatches([]); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
+        setPreset(''); setPasted(''); setQuestion(''); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
         lastSeedId.current = null;
         return () => controller.abort();
       }, [lead.id]);
       const screenshotsAllowed = wecomCustomerId(lead.id);
       const live = () => !scope.current?.signal.aborted;
 
-      async function upload(files) {
-        const problem = pcShotError(files);
-        if (problem) return setNotice({ error: true, text: problem });
-        const signal = scope.current.signal;
-        const body = new FormData();
-        for (const file of files) body.append('images', file, file.name || 'screenshot');
-        setUploading(true);
-        setNotice({ text: '正在识别截图…' });
-        try {
-          const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
-          let result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-          if (result?.status === 'pending_confirmation') {
-            const ok = !result.mismatchWarning || await askConfirm((mismatchText[result.mismatchReason] || '截图与当前客户需要确认') +
-              '\n截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || lead.name), '是这位，继续');
-            if (!ok || !live()) return setNotice(live() ? { text: '已取消这批截图。' } : null);
-            result = await v2Request(path + '/confirm', { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
-          }
-          if (!live()) return;
-          setBatches(list => [...list, { batchId: result.batchId, count: (result.insertedCount || 0) + (result.dedupedCount || 0) }]);
-          setNotice({ text: '截图已识别，可以问军师了。' });
-        } catch (error) {
-          if (!live()) return;
-          if (v2Revocation(error.code) === 'customer') return setGone(true);
-          setNotice({ error: true, text: error.message });
-        } finally {
-          if (live()) setUploading(false);
-        }
-      }
-
       async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || uploading || locked) return;
+        if (running || locked) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
@@ -443,10 +426,8 @@
             onChange: event => setPasted(event.target.value) }),
           h('small', { className: v2Length(pasted) > 6000 ? 'sales-warning' : 'sales-label' }, v2Length(pasted) + '/6000 字')),
           screenshotsAllowed && h('div', { className: 'sales-actions' },
-            h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
-              onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
-            button(uploading ? '正在识别…' : '上传聊天截图', { disabled: uploading || running, onClick: () => picker.current?.click() }),
-            caption('最多 9 张，合计 10 MB')),
+            button('上传聊天截图', { disabled: running, onClick: onAttach }),
+            caption('在聊天区核对后，将新增记录用于本次提问。')),
           batches.length > 0 && h('div', { className: 'sales-actions', 'aria-label': '已识别的截图' },
             ...batches.map((batch, index) => h('span', { key: batch.batchId, className: 'sales-pill', 'data-tone': 'blue' },
               '截图 ' + batch.count + ' 条消息',
@@ -457,7 +438,7 @@
         h('div', { className: 'sales-actions' },
           button(running ? '军师正在想…' : answer ? '重新生成' : '生成建议与草稿', {
             type: 'submit', className: 'sales-button sales-primary',
-            disabled: running || uploading || Boolean(locked),
+            disabled: running || Boolean(locked),
           }),
           running && button('停止', { onClick: () => stream.current?.abort() }))),
         answer && h('section', { className: 'sales-v2-answer', 'aria-live': 'polite', 'aria-label': '军师的回答' },
@@ -472,6 +453,7 @@
           ...answer.drafts.map((draft, index) => h(DraftCard, {
             key: draft.id + ':' + index,
             title: '回复草稿 ' + (index + 1),
+            priceBlocked: coachDraftNeedsPriceCheck(draft),
             text: draft.text,
             refs: draft.refs,
             knowledge,

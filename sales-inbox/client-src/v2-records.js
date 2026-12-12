@@ -12,9 +12,9 @@
     const hitLevel = level => level === 'block' ? '阻断' : level === 'warn' ? '提醒' : level;
 
     // 聊天记录：接口按时间倒序分页，界面按时间正序，「更早的记录」往前补；同一条消息只显示一次。
-    const evidenceSources = { wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写' };
-    const evidenceCoverageNote = { covered: '已接入企微会话存档。', partial: '只有截图或电话转写，记录可能不完整。',
-      none: '还没有聊天记录。接入企微会话存档或上传确认截图后会出现在这里；粘贴的聊天只用于当次提问，不会保存。' };
+    const evidenceSources = { wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写', legacy_collector: '历史聊天' };
+    const evidenceCoverageNote = { covered: '以下为已入档的沟通，记录可能不完整。', partial: '仅有部分沟通材料，记录可能不完整。',
+      none: '还没有聊天记录。上传截图并确认后可在这里查看。' };
     const evidenceTypes = { image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]', emotion: '[表情]',
       location: '[位置]', card: '[名片]', miniprogram: '[小程序]' };
     const evidenceText = message => (typeof message?.content === 'string' && message.content.trim()) || evidenceTypes[message?.msgType] || '[消息]';
@@ -33,50 +33,99 @@
       };
     }
 
+    const pcAudioTypes = ['m4a', 'mp3', 'wav', 'aac', 'amr', 'ogg'];
+    function pcAudioExtension(file) {
+      const ext = /\.([a-z0-9]+)$/i.exec(file?.name || '')?.[1].toLowerCase();
+      if (!file?.size) throw new Error('录音文件为空，请重新选择。');
+      if (file.size > 50 * 1024 * 1024) throw new Error('录音文件不能超过 50 MB。');
+      if (!pcAudioTypes.includes(ext)) throw new Error('请选择 ' + pcAudioTypes.join(' / ') + ' 格式的录音。');
+      return ext;
+    }
+
     function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null }) {
       const picker = useRef(null);
-      const [busy, setBusy] = useState(false);
-      const [notice, setNotice] = useState(null);
-      const maxBytes = 50 * 1024 * 1024;
-      async function handleFile(file) {
-        if (!file) return;
-        if (file.size > maxBytes) return setNotice({ error: true, text: '录音文件不能超过 50 MB。' });
-        const extMatch = /\.[a-z0-9]{2,5}$/i.exec(file.name || '');
-        const ext = extMatch ? extMatch[0].toLowerCase() : '.m4a';
-        setBusy(true);
-        setNotice({ text: '正在上传通话录音并排队转写…' });
-        try {
-          const query = new URLSearchParams({ extension: ext, occurredAt: new Date().toISOString() });
-          await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
-            method: 'POST', body: file, timeoutMs: 120000,
-          });
-          setNotice({ text: '通话录音已上传入档，转写完成后将自动合并进证据流。' });
-          onUploaded?.();
-        } catch (failure) {
-          setNotice({ error: true, text: failure.message || '录音上传失败。' });
-        } finally {
-          setBusy(false);
+      const queue = useRef(null);
+      const onReceipt = useRef(onUploaded);
+      onReceipt.current = onUploaded;
+      const [rows, setRows] = useState([]);
+      useEffect(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const jobs = [];
+        let active = false, seq = 0;
+        const show = () => setRows(jobs.map(({ key, name, status, text }) => ({ key, name, status, text })));
+        async function drain() {
+          if (active || signal.aborted) return;
+          active = true;
+          try {
+            let job;
+            while (!signal.aborted && (job = jobs.find(item => item.status === 'queued'))) {
+              Object.assign(job, { status: 'uploading', text: '上传中…' });
+              show();
+              let receipt;
+              try {
+                // Retrying the same file keeps its original time in the server's duplicate check.
+                const query = new URLSearchParams({ extension: job.extension, occurredAt: job.occurredAt });
+                receipt = await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
+                  method: 'POST', body: job.file, signal, timeoutMs: 120000,
+                });
+              } catch (failure) {
+                if (signal.aborted) return;
+                Object.assign(job, { status: 'failed', text: failure.message || '录音上传失败。' });
+                show();
+                continue;
+              }
+              if (signal.aborted) return;
+              Object.assign(job, { status: 'saved', file: null,
+                text: receipt?.recording?.state === 'ready' ? '已入档，转写完成' : '已入档，可稍后查看转写状态' });
+              show();
+              onReceipt.current?.(receipt);
+            }
+          } finally { active = false; }
         }
-      }
-      if (triggerAudioRef) triggerAudioRef.current = file => { if (!busy) void handleFile(file); };
-      if (compact) {
-        return h(Fragment, null,
-          h('input', {
-            ref: picker, type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true,
-            onChange: event => { const f = event.target.files?.[0]; event.target.value = ''; void handleFile(f); },
-          }),
-          button(busy ? '上传中…' : '上传通话录音 (≤50MB)', { disabled: busy, onClick: () => picker.current?.click() }),
-          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
-      }
-      return h('section', { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
-        h('input', {
-          ref: picker, type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true,
-          onChange: event => { const f = event.target.files?.[0]; event.target.value = ''; void handleFile(f); },
-        }),
-        h('div', { className: 'sales-actions' },
-          button(busy ? '上传中…' : '上传通话录音 (≤50MB)', { disabled: busy, onClick: () => picker.current?.click() }),
-          caption('支持 m4a / mp3 / wav / amr 等常见格式，上传后自动进入异步转写。')),
-        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
+        function enqueue(input) {
+          if (signal.aborted) return;
+          const files = Array.isArray(input) ? input : [input];
+          for (const file of files.filter(Boolean)) {
+            const job = { key: ++seq, name: file.name || '未命名录音' };
+            try {
+              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: new Date().toISOString(),
+                status: 'queued', text: '等待上传' });
+            } catch (error) { Object.assign(job, { status: 'invalid', text: error.message }); }
+            jobs.push(job);
+          }
+          show();
+          void drain();
+        }
+        queue.current = { enqueue, retry(key) {
+          const job = jobs.find(item => item.key === key && item.status === 'failed');
+          if (!job || signal.aborted) return;
+          Object.assign(job, { status: 'queued', text: '等待重试' });
+          show();
+          void drain();
+        }, clear() {
+          for (let i = jobs.length - 1; i >= 0; i--) if (!['queued', 'uploading'].includes(jobs[i].status)) jobs.splice(i, 1);
+          show();
+        } };
+        if (triggerAudioRef) triggerAudioRef.current = enqueue;
+        setRows([]);
+        return () => {
+          controller.abort();
+          jobs.length = 0;
+          queue.current = null;
+          if (triggerAudioRef?.current === enqueue) triggerAudioRef.current = null;
+        };
+      }, [id, triggerAudioRef]);
+      const busy = rows.some(row => ['queued', 'uploading'].includes(row.status));
+      return h(compact ? Fragment : 'section', compact ? null : { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
+        h('input', { ref: picker, type: 'file', multiple: true, accept: pcAudioTypes.map(type => '.' + type).join(','), hidden: true,
+          onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; queue.current?.enqueue(files); } }),
+        button(busy ? '添加更多录音' : '上传通话录音 (≤50MB)', { disabled: false, onClick: () => picker.current?.click() }),
+        !compact && caption('支持 ' + pcAudioTypes.join(' / ') + '，每段最多 50 MB，可多选。'),
+        rows.length > 0 && h('div', { role: 'status', style: { flexBasis: '100%', overflowWrap: 'anywhere' } },
+          ...rows.map(row => h('div', { key: row.key, className: 'sales-feedback', 'data-error': ['failed', 'invalid'].includes(row.status) },
+            row.name + ' · ' + row.text, row.status === 'failed' && quietButton('重试', { onClick: () => queue.current?.retry(row.key) }))),
+          !busy && quietButton('清除上传列表', { onClick: () => queue.current?.clear() })));
     }
 
     function CrmEvidence({ id, defaultOpen = false, bare = false }) {
@@ -179,12 +228,13 @@
         state.messages.length ? h('ol', { key: 'msgs', className: 'sales-v2-evidence' }, ...state.messages.map(message =>
           h('li', { key: message.id, 'data-side': message.direction === 'incoming' ? 'customer' : message.direction === 'outgoing' ? 'sales' : 'unknown' },
             h('p', null, evidenceText(message)),
-            h('small', null, crmStamp(message.occurredAt) + ' · ' + (evidenceSources[message.source] || '其他来源'),
+            h('small', null, ({ incoming: '客户', outgoing: '我方' }[message.direction] || '待核对') + ' · ' +
+              crmStamp(message.occurredAt) + (message.timeEstimated ? '（估算）' : '') + ' · ' + (evidenceSources[message.source] || '其他来源'),
               message.imageUrl && h('button', {
                 type: 'button', className: 'sales-quiet', style: { marginLeft: '8px', fontSize: '11.5px', height: '22px', padding: '0 7px' },
                 onClick: () => void openImage(message.imageUrl),
               }, '查看原图')))))
-          : state.loaded && !error ? caption('暂无聊天记录。', { key: 'empty' })
+          : state.loaded && !error && !state.coverage && !recordings.length ? caption('暂无聊天记录。', { key: 'empty' })
           : !state.loaded && !error && caption('正在读取聊天记录…', { key: 'loading' }),
         error && h('div', { key: 'err', className: 'sales-actions' }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load() })),

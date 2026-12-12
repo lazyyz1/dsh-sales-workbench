@@ -347,23 +347,6 @@ const bundle = {
         gap: 14px;
         flex-wrap: wrap;
       }
-      .sales-ribbon-clear {
-        display: inline-flex; align-items: center; gap: 8px;
-        border: 0; background: transparent; color: var(--ink); font: inherit;
-        font-size: 12px; cursor: pointer; padding: 2px 6px 2px 0; border-radius: 6px;
-      }
-      .sales-ribbon-clear:hover { color: var(--blue); }
-      .sales-ribbon-clear strong { font-weight: 600; font-variant-numeric: tabular-nums; }
-      .sales-ribbon-bar-wrap { flex: 1; min-width: 140px; max-width: 360px; }
-      .sales-ribbon-right { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-      .sales-closure-chip {
-        height: 23px; padding: 0 9px; border-radius: 6px; font: inherit; font-size: 11px; font-weight: 500;
-        cursor: pointer; border: 1px solid var(--line-strong); background: var(--bg); color: var(--heading);
-        display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
-      }
-      .sales-closure-chip[data-tone="orange"] { background: var(--orange-soft); color: var(--orange); border-color: var(--orange-stroke); }
-      .sales-closure-chip[data-tone="blue"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
-      .sales-closure-chip:hover { opacity: 0.85; }
       .sales-chat-pane { position: relative; }
       .sales-chat-pane.is-drop-active { box-shadow: inset 0 0 0 2px var(--blue); }
       .sales-drop-overlay {
@@ -386,32 +369,17 @@ const bundle = {
       }
       .sales-gap-ask-btn:hover { background: var(--blue); color: #fff; }
 
-      .sales-prop-bar {
-        display: flex; gap: 2px; height: 6px; border-radius: 99px;
-        overflow: hidden; background: var(--track); min-width: 0;
-      }
-      .sales-prop-seg {
-        min-width: 6px; height: 100%; border: 0; padding: 0; cursor: pointer; transition: opacity 120ms ease;
-      }
-      .sales-prop-seg:hover { opacity: 0.82; }
-      .sales-prop-seg[data-tone="orange"] { background: #f59e0b; }
-      .sales-prop-seg[data-tone="red"] { background: #e5484d; }
-      .sales-prop-seg[data-tone="purple"] { background: #7c5cff; }
-      .sales-prop-seg[data-tone="blue"] { background: #266df0; }
-      .sales-prop-seg[data-tone="green"] { background: #18a058; }
 
       /* ======================================================================
          Full-Bleed 3-Pane Chat-Center: Left 286px Queue | Center Chat | Right 332px Rail
          ====================================================================== */
       .sales-todo-split {
-        flex: 0 0 calc(100dvh - 88px);
+        flex: 1;
         display: grid;
         grid-template-columns: 286px minmax(0, 1fr);
         grid-template-rows: minmax(0, 1fr);
         align-items: stretch;
-        height: calc(100dvh - 88px);
-        max-height: calc(100dvh - 88px);
-        min-height: 520px;
+        min-height: 0;
         overflow: hidden;
       }
       .sales-todo-list-col {
@@ -536,7 +504,9 @@ const bundle = {
         background: var(--well); color: var(--heading); border: 1px solid var(--line);
       }
       .sales-item-main { display: grid; gap: 2px; min-width: 0; }
-      .sales-item-title { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 13px; font-weight: 600; color: var(--ink); }
+      .sales-item-title > span:first-child { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+      .sales-item-title { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; color: var(--ink); }
+      .sales-row-headline svg { vertical-align: -2px; margin-right: 4px; }
       .sales-row-headline { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-row-meta { font-size: 11px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-item-side { display: grid; justify-items: end; gap: 4px; font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; flex: none; }
@@ -560,7 +530,7 @@ const bundle = {
       .sales-v2-status { display: flex; flex-direction: column; flex: 1; min-width: 0; }
       .sales-3pane {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) 332px;
+        grid-template-columns: minmax(0, 1fr) clamp(312px, 24.6vw, 354px);
         grid-template-rows: minmax(0, 1fr);
         height: 100%;
         min-height: 0;
@@ -806,12 +776,6 @@ const bundle = {
       .sales-detail-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; font-size: 12.5px; font-weight: 500; color: var(--ink); line-height: 1.45; }
       .sales-detail-act { flex: none; display: inline-flex; align-items: center; }
 
-      /* Elevated 30-Second Quick-Note Card (Top-of-Fold Hero Action!) */
-      .sales-quick-note-dock {
-        padding: 12px 14px; border-radius: var(--radius);
-        background: var(--surface); border: 1px solid var(--line);
-        display: grid; gap: 8px;
-      }
       .sales-quick-chips { display: flex; flex-wrap: wrap; gap: 5px; }
       .sales-quick-chip {
         height: 24px; padding: 0 9px; border-radius: 6px;
@@ -830,10 +794,6 @@ const bundle = {
       .sales-quick-note-row .sales-primary { height: 34px; padding: 0 14px; }
 
       /* Tab 3 Inverted Compact Media Toolbar + Direct Stream */
-      .sales-evidence-toolbar {
-        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-        padding: 10px 14px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line);
-      }
       .sales-evidence-stream { display: grid; gap: 12px; }
       .sales-coach-attach {
         padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
@@ -894,12 +854,12 @@ const bundle = {
         height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line-strong);
         background: var(--bg); color: var(--ink); font: inherit; font-size: 12px;
       }
-      .sales-v2-evidence { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
-      .sales-v2-evidence li { padding: 8px 11px; border-radius: 8px; max-width: 88%; font-size: 12.5px; line-height: 1.5; display: grid; gap: 4px; }
-      .sales-v2-evidence li[data-side="customer"] { background: var(--surface); border: 1px solid var(--line); justify-self: start; }
-      .sales-v2-evidence li[data-side="sales"] { background: var(--blue-soft); border: 1px solid var(--blue-stroke); justify-self: end; }
-      .sales-v2-evidence li p { margin: 0; white-space: pre-wrap; }
-      .sales-v2-evidence li small { font-size: 10.5px; color: var(--subtle); }
+      .sales-v2-evidence { list-style: none; margin: 0; padding: 0; display: grid; gap: 15px; }
+      .sales-v2-evidence li { max-width: 88%; font-size: 14px; line-height: 1.6; min-width: 0; display: grid; justify-items: start; justify-self: start; gap: 5px; }
+      .sales-v2-evidence li[data-side="sales"] { justify-self: end; justify-items: end; }
+      .sales-v2-evidence li p { margin: 0; padding: 8px 12px; border-radius: 2px 10px 10px 10px; background: var(--surface); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
+      .sales-v2-evidence li[data-side="sales"] p { background: var(--blue-soft); border-color: var(--blue-stroke); border-radius: 10px 2px 10px 10px; }
+      .sales-v2-evidence li small { grid-row: 1; font-size: 11.5px; color: var(--muted); }
       .sales-v2-recordings { display: grid; gap: 7px; padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); }
       .sales-v2-recording-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
       .sales-v2-answer { display: grid; gap: 10px; }
@@ -920,16 +880,10 @@ const bundle = {
         width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); border: 2px solid var(--bg);
       }
       .sales-events li:first-child::before { background: var(--blue); }
-      .sales-list-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); font-size: 12px; flex-wrap: wrap; }
-      .sales-list-line:last-child { border-bottom: 0; }
 
       /* ======================================================================
          Reports, Daily & Feishu Customer Master Workspace
          ====================================================================== */
-      .sales-reports-subbar {
-        padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--line);
-        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-      }
       .sales-daily { padding: 18px 20px 36px; display: grid; gap: 16px; align-content: start; }
       .sales-daily-upload {
         display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -946,10 +900,6 @@ const bundle = {
       .sales-native tbody tr:hover td, .sales-native tbody tr:hover th { background: var(--surface); }
       .sales-native tfoot th, .sales-native tfoot td {
         border-top: 1px solid var(--line); border-bottom: 0; background: var(--surface); font-weight: 600;
-      }
-      .sales-stats {
-        display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-        border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--bg);
       }
       .sales-stat { padding: 14px 16px; border-left: 1px solid var(--line); display: grid; gap: 3px; }
       .sales-stat:first-child { border-left: 0; }
@@ -1286,23 +1236,9 @@ const bundle = {
       /* Keep backwards-compatible flat styling if legacy classes appear anywhere in Settings */
       .sales-set-card { padding: 0; border-radius: 0; background: transparent; border: 0; display: grid; gap: 0; }
       .sales-set-card h3 { margin: 0; padding: 14px 0 8px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--muted); }
-      .sales-set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 46px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
-      .sales-set-row:last-child { border-bottom: 0; }
-      .sales-set-row small { display: block; font-size: 11.5px; color: var(--subtle); margin-top: 2px; }
-      .sales-set-rows { list-style: none; margin: 0; padding: 0; display: grid; }
-      .sales-set-rows li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
-      .sales-set-rows li:last-child { border-bottom: 0; }
-      .sales-set-rows li b { font-weight: 500; color: var(--ink); display: block; }
-      .sales-set-rows li small { display: block; font-size: 11.5px; color: var(--subtle); margin-top: 1px; }
-      .sales-set-tech { padding: 11px 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); background: transparent; border-radius: 0; display: grid; gap: 8px; }
-      .sales-set-tech > summary { cursor: pointer; font-size: 12.5px; font-weight: 500; color: var(--muted); }
-      .sales-set-savebar { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
       .sales-set-field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
-      .sales-set-input { height: 31px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink); font: inherit; font-size: 12.5px; }
       .sales-readonly { border: 0; padding: 0; margin: 0; }
       .sales-readonly-note { margin: 0 0 10px; padding: 8px 12px; border-radius: 7px; background: var(--orange-soft); color: var(--orange); font-size: 12px; }
-      .sales-signal-row { display: grid; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
-      .sales-signal-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; }
 
       /* Command Palette (Ctrl+K) */
       .sales-cmdk-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 2px; max-height: 360px; overflow-y: auto; }
@@ -1336,6 +1272,125 @@ const bundle = {
         .sales-setting-list, .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-knowledge-grid, .sales-funnel-steps, .sales-sabc-grid { grid-template-columns: 1fr; }
         .sales-setting-row:nth-child(2n):not(.is-full) { border-left: 0; }
       }
+      /* Follow-up queue and task-specific result controls. */
+      .sales-plan-summary {
+        display: flex; align-items: center; flex: none; padding: 10px 14px;
+        border-bottom: 1px solid var(--line); background: var(--bg); gap: 2px;
+      }
+      .sales-plan-summary button:not(.sales-button) {
+        display: inline-flex; align-items: center; border: 0; gap: 6px; text-align: left;
+        cursor: pointer; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12px;
+      }
+      .sales-plan-summary > button:not(.sales-button) {
+        display: grid; grid-template-columns: 32px auto; align-items: center;
+        flex: 1; justify-content: center; column-gap: 10px; row-gap: 3px; padding: 6px;
+      }
+      .sales-plan-summary > button:first-child { flex: 1.38; }
+      .sales-plan-summary > button > svg {
+        grid-row: 1/3; border-radius: 9px; box-sizing: border-box; width: 32px; height: 32px; padding: 7px;
+        color: var(--plan-color, var(--muted)); background: var(--plan-bg, var(--surface));
+        border: 1px solid var(--plan-border, var(--line));
+      }
+      .sales-plan-summary [data-tone="blue"] { --plan-color: var(--blue); --plan-bg: var(--blue-soft); --plan-border: var(--blue-stroke); }
+      .sales-plan-summary [data-tone="orange"] { --plan-color: var(--orange); --plan-bg: var(--orange-soft); --plan-border: var(--orange-stroke); }
+      .sales-plan-summary [data-tone="red"] { --plan-color: var(--red); --plan-bg: var(--red-soft); --plan-border: var(--red-stroke); }
+      .sales-plan-summary [data-tone="purple"] { --plan-color: var(--purple); --plan-bg: var(--purple-soft); --plan-border: var(--purple-stroke); }
+      .sales-plan-summary strong { color: var(--plan-color, var(--ink)); font-size: 20px; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; }
+      .sales-plan-summary > button:first-child strong { color: var(--ink); }
+      .sales-plan-summary small, .sales-plan-dialog small { color: var(--muted); font-size: 11.5px; font-weight: 400; }
+      .sales-plan-extra, .sales-plan-tools { display: grid; justify-items: start; gap: 3px; padding-left: 10px; }
+      .sales-plan-extra { border-left: 1px solid var(--line); }
+      .sales-plan-tools { justify-items: end; }
+      .sales-plan-extra button, .sales-plan-tools button { min-height: 24px; }
+      .sales-plan-extra b { color: var(--ink); font-variant-numeric: tabular-nums; }
+      .sales-plan-summary button:not(.sales-button):hover, .sales-plan-row:hover { background: var(--surface-hover); }
+      .sales-plan-summary.is-slim { padding-block: 3px; justify-content: space-between; }
+      .sales-plan-summary.is-slim > button:not(.sales-button), .sales-plan-summary.is-slim .sales-plan-tools { display: flex; flex: none; }
+      .sales-plan-summary.is-slim strong { font-size: 14px; }
+      .sales-plan-summary.is-slim > button > svg { width: 16px; height: 16px; padding: 0; background: transparent; border: none; }
+      .sales-plan-summary button:disabled, .sales-plan-row:disabled { opacity: .6; cursor: default; }
+      .sales-ctx-more > summary, .sales-recent-compact > summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+      .sales-ctx-more[open] summary { margin-bottom: 6px; }
+      .sales-attachment-row {
+        flex: none; gap: 6px; padding: 6px 18px; max-height: min(36dvh, 380px); overflow-y: auto; align-items: center;
+      }
+      .sales-attachment-row .sales-shot-import { flex-basis: 100%; min-width: 0; }
+      .sales-attachment-row .sales-shot-rows { max-height: 18dvh; overflow-y: auto; }
+      .sales-attachment-row .sales-label { font-size: 11.5px; margin-right: auto; }
+      .sales-attachment-row .sales-button { font-size: 12px; height: 27px; }
+      .sales-plan-panel .sales-actions { flex-wrap: wrap; }
+      .sales-plan-panel .sales-plan-item { padding: 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); }
+      .sales-plan-panel .sales-plan-item .sales-toolbar { align-items: center; }
+      .sales-plan-panel .sales-plan-item strong { font-size: 13.5px; }
+      .sales-plan-panel .sales-plan-item summary { color: var(--blue); font-size: 12px; }
+      @media (min-width: 1021px) {
+        .sales-native .sales-page[data-followups] { height: 100dvh; min-height: 0; overflow: hidden; }
+        .sales-native .sales-page[data-followups] .sales-cmdbar { flex: none; }
+      }
+      @media (max-width: 1160px) {
+        .sales-plan-summary > button:not(.sales-button) { grid-template-columns: minmax(0,auto); }
+        .sales-plan-summary > button > svg { display: none; }
+        .sales-plan-summary { padding: 5px 8px; }
+        .sales-plan-summary strong { font-size: 17px; }
+      }
+      @media (max-width: 1020px) {
+        .sales-plan-summary { flex-wrap: wrap; }
+        .sales-plan-summary > button:not(.sales-button) { min-width: 88px; }
+        .sales-plan-extra, .sales-plan-tools { display: flex; margin-left: auto; }
+      }
+      .sales-plan-warn { color: var(--orange); font-size: 12px; line-height: 1.5; }
+      .sales-plan-alert {
+        background: var(--blue-soft); color: var(--blue); padding: 6px 16px; font-size: 12px;
+        display: flex; align-items: center; gap: 9px; flex-wrap: wrap; border-bottom: 1px solid var(--blue-stroke);
+      }
+      .sales-plan-alert strong { max-width: min(540px, 100%); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .sales-plan-dialog, .sales-plan-form { display: grid; gap: 12px; min-width: 0; }
+      .sales-plan-dialog > *, .sales-plan-form > * { min-width: 0; }
+      .sales-plan-dialog .sales-muted { margin: 0; }
+      .sales-plan-filters { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+      .sales-plan-filters [aria-pressed="true"] { color: var(--blue); border-color: var(--blue-stroke); background: var(--blue-soft); }
+      .sales-plan-search { display: grid; grid-template-columns: minmax(0,1fr) minmax(108px, 22%); gap: 9px; }
+      .sales-plan-form input, .sales-plan-form select, .sales-plan-search input, .sales-plan-search select {
+        box-sizing: border-box; min-width: 0; width: 100%; font: inherit; font-size: 13px;
+        padding: 7px 9px; background: var(--bg); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 7px;
+      }
+      .sales-plan-rows { max-height: 47vh; overflow: auto; min-height: 60px; }
+      .sales-plan-row {
+        display: grid; grid-template-columns: 91px minmax(0,1fr) auto 12px; gap: 9px; align-items: center;
+        padding: 12px 6px; text-align: left; width: 100%; border: 0; border-bottom: 1px solid var(--line);
+        cursor: pointer; font: inherit; font-size: 13px; background: var(--bg); color: var(--ink);
+        font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.5;
+      }
+      .sales-plan-row .sales-pill { justify-self: start; }
+      .sales-plan-row small.sales-plan-warn { color: var(--orange); }
+      .sales-plan-row > svg { transform: rotate(-90deg); }
+      .sales-modal-box[data-variant="plan-edit"] { width: min(430px, calc(100vw - 28px)); }
+      .sales-plan-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+      .sales-plan-form label { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
+      .sales-plan-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+      .sales-plan-panel > .sales-toolbar strong { font-size: 13px; }
+      .sales-plan-panel .sales-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; }
+      .sales-plan-panel summary, .sales-legacy-quick summary { font-size: 12px; cursor: pointer; color: var(--muted); }
+      .sales-plan-panel .sales-muted { font-size: 12px; line-height: 1.6; margin: 0; }
+      .sales-plan-item { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+      .sales-plan-pinned { flex: none; padding: 10px 13px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--blue); background: var(--blue-soft); }
+      .sales-plan-pinned small { margin-left: auto; white-space: nowrap; color: var(--muted); }
+      .sales-plan-pinned span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sales-plan-panel .sales-plan-item[data-focused="true"] { border-color: var(--blue-stroke); box-shadow: inset 2px 0 var(--blue); }
+      .sales-plan-item strong { flex: 1; min-width: 86px; font-size: 13px; line-height: 1.6; }
+      .sales-plan-panel .sales-actions { gap: 5px; }
+      .sales-plan-panel .sales-button { padding-inline: 7px; }
+      .sales-plan-results { padding: 7px 0; border-top: 1px dashed var(--line-strong); }
+      .sales-plan-label { display: flex; align-items: center; gap: 5px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--heading); }
+      .sales-plan-panel blockquote, .sales-plan-form blockquote { border-left: 2px solid var(--blue-stroke); margin: 5px 0; font-size: 12px; background: var(--surface); padding: 7px; color: var(--muted); overflow-wrap: anywhere; }
+      .sales-plan-memo { resize: vertical; box-sizing: border-box; flex: 1; min-height: 55px; max-height: 140px; font: inherit; font-size: 13px; line-height: 1.6; padding: 8px 10px; min-width: 0; color: var(--ink); background: var(--bg); border: 1px solid var(--line-strong); border-radius: 9px; }
+      .sales-plan-memo:focus { outline: 2px solid var(--blue-stroke); }
+      .sales-legacy-quick[open] summary { margin-bottom: 8px; }
+      @media (max-width: 600px) {
+        .sales-plan-row { grid-template-columns: auto 1fr; padding: 9px 1px; }
+        .sales-plan-row > span:nth-child(3) { grid-column: 2; color: var(--muted); }
+        .sales-plan-row > svg { display: none; }
+      }
     `;
 
 
@@ -1365,6 +1420,7 @@ const bundle = {
     const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
     // SF Symbols 风格线性图标（与 workspace.js 同一套路径）：aria-hidden、无文字节点。
     const glyphPaths = {
+      clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 7v5l3 2',
       overview: 'M4 4.5h7v7H4zM13 4.5h7v4h-7zM13 10.5h7v9h-7zM4 13.5h7v6H4z',
       chat: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z',
       reply: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5zM12.5 8.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z',
@@ -1660,12 +1716,6 @@ const bundle = {
         evidence.length > 0 && h('details', null, h('summary', null, '看聊天原话'), evidenceList(evidence, spec.label + '的原话')),
         h(BusinessFactNote, { item, onEdit, onRevoke, locked: disabled }));
     }
-
-    const reviewedMetrics = {
-      conversation: ['communicationConfirmed', 'communicationAiRecognized'],
-      booking: ['appointmentConfirmed', 'appointmentAiRecognized'],
-      diagnosis: ['diagnosisConfirmed', 'diagnosisAiRecognized'],
-    };
 
     function DossierFields({ dossier }) {
       if (!dossier) return null;
@@ -2526,6 +2576,7 @@ const bundle = {
             text: item.text,
             refs: Array.isArray(item.refs) ? item.refs : [],
             redline: Array.isArray(item.redline) ? item.redline : [],
+            ...(Object.hasOwn(item, 'priceVerification') && { priceVerification: item.priceVerification }),
           })),
         } : coachFail(state, 'AI_OUTPUT_INVALID');
       }
@@ -2576,7 +2627,19 @@ const bundle = {
       }));
     }
 
-    function DraftCard({ title, badge, text, refs, knowledge, redline }) {
+    function coachDraftNeedsPriceCheck(draft) {
+      const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
+      const verification = draft?.priceVerification;
+      if (verification?.priceUnverified === true || text.includes('待核价')) return true;
+      const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
+      if (!price.test(text)) return false;
+      return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
+        !verification.citations.some(source => typeof source === 'string' ? source.trim() :
+          source && typeof source === 'object' && !Array.isArray(source) &&
+          Object.values(source).some(value => typeof value === 'string' && value.trim()));
+    }
+
+    function DraftCard({ title, badge, text, refs, knowledge, redline, priceBlocked }) {
       const body = useRef(null);
       const [note, setNote] = useState('');
       const hits = Array.isArray(redline) ? redline : [];
@@ -2588,7 +2651,9 @@ const bundle = {
             h('span', { className: 'sales-label' }, v2Length(text) + ' 字')),
           h('div', { className: 'sales-actions', style: { gap: '6px' } },
             note && h('small', { role: 'status', className: 'sales-label' }, note),
-            quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
+            priceBlocked
+              ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '待核价 · 暂停复制')
+              : quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
         hits.length > 0 && h('div', { className: 'sales-redline-warn', role: 'alert' },
           glyph('shield', 13),
           h('span', null, '发送前请检查措辞：' + hits.map(hit => (hit.level || 'P1') + ' ' + (draftRedlineNames[hit.category] || hit.category)).join('、'))),
@@ -2597,12 +2662,10 @@ const bundle = {
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, seedTrigger = null }) {
+    function CoachPanel({ lead, seedTrigger = null, batches = [], setBatches, onAttach }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
-      const [batches, setBatches] = useState([]);
-      const [uploading, setUploading] = useState(false);
       const [running, setRunning] = useState(false);
       const [answer, setAnswer] = useState(null);
       const [notice, setNotice] = useState(null);
@@ -2610,49 +2673,19 @@ const bundle = {
       const [gone, setGone] = useState(false);
       const scope = useRef(null);
       const stream = useRef(null);
-      const picker = useRef(null);
       const lastSeedId = useRef(null);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        setPreset(''); setPasted(''); setQuestion(''); setBatches([]); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
+        setPreset(''); setPasted(''); setQuestion(''); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
         lastSeedId.current = null;
         return () => controller.abort();
       }, [lead.id]);
       const screenshotsAllowed = wecomCustomerId(lead.id);
       const live = () => !scope.current?.signal.aborted;
 
-      async function upload(files) {
-        const problem = pcShotError(files);
-        if (problem) return setNotice({ error: true, text: problem });
-        const signal = scope.current.signal;
-        const body = new FormData();
-        for (const file of files) body.append('images', file, file.name || 'screenshot');
-        setUploading(true);
-        setNotice({ text: '正在识别截图…' });
-        try {
-          const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
-          let result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-          if (result?.status === 'pending_confirmation') {
-            const ok = !result.mismatchWarning || await askConfirm((mismatchText[result.mismatchReason] || '截图与当前客户需要确认') +
-              '\n截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || lead.name), '是这位，继续');
-            if (!ok || !live()) return setNotice(live() ? { text: '已取消这批截图。' } : null);
-            result = await v2Request(path + '/confirm', { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
-          }
-          if (!live()) return;
-          setBatches(list => [...list, { batchId: result.batchId, count: (result.insertedCount || 0) + (result.dedupedCount || 0) }]);
-          setNotice({ text: '截图已识别，可以问军师了。' });
-        } catch (error) {
-          if (!live()) return;
-          if (v2Revocation(error.code) === 'customer') return setGone(true);
-          setNotice({ error: true, text: error.message });
-        } finally {
-          if (live()) setUploading(false);
-        }
-      }
-
       async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || uploading || locked) return;
+        if (running || locked) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
@@ -2741,10 +2774,8 @@ const bundle = {
             onChange: event => setPasted(event.target.value) }),
           h('small', { className: v2Length(pasted) > 6000 ? 'sales-warning' : 'sales-label' }, v2Length(pasted) + '/6000 字')),
           screenshotsAllowed && h('div', { className: 'sales-actions' },
-            h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
-              onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
-            button(uploading ? '正在识别…' : '上传聊天截图', { disabled: uploading || running, onClick: () => picker.current?.click() }),
-            caption('最多 9 张，合计 10 MB')),
+            button('上传聊天截图', { disabled: running, onClick: onAttach }),
+            caption('在聊天区核对后，将新增记录用于本次提问。')),
           batches.length > 0 && h('div', { className: 'sales-actions', 'aria-label': '已识别的截图' },
             ...batches.map((batch, index) => h('span', { key: batch.batchId, className: 'sales-pill', 'data-tone': 'blue' },
               '截图 ' + batch.count + ' 条消息',
@@ -2755,7 +2786,7 @@ const bundle = {
         h('div', { className: 'sales-actions' },
           button(running ? '军师正在想…' : answer ? '重新生成' : '生成建议与草稿', {
             type: 'submit', className: 'sales-button sales-primary',
-            disabled: running || uploading || Boolean(locked),
+            disabled: running || Boolean(locked),
           }),
           running && button('停止', { onClick: () => stream.current?.abort() }))),
         answer && h('section', { className: 'sales-v2-answer', 'aria-live': 'polite', 'aria-label': '军师的回答' },
@@ -2770,6 +2801,7 @@ const bundle = {
           ...answer.drafts.map((draft, index) => h(DraftCard, {
             key: draft.id + ':' + index,
             title: '回复草稿 ' + (index + 1),
+            priceBlocked: coachDraftNeedsPriceCheck(draft),
             text: draft.text,
             refs: draft.refs,
             knowledge,
@@ -3036,24 +3068,42 @@ const bundle = {
     }
     function shotDraftRows(messages) {
       return (messages || []).map((message, index) => ({ key: index + ':' + (message.index ?? index),
+        sourceIndex: message.sourceIndex ?? message.index, position: index, imageIndex: message.imageIndex,
+        originalTime: message.occurredAt,
         direction: message.direction === 'incoming' || message.direction === 'outgoing' ? message.direction : '',
         content: message.content || '', time: shotLocalTime(message.occurredAt), timeText: message.timeText || '',
         estimated: message.timeEstimated === true }));
     }
-    function shotPayload(rows) {
-      return rows.map(row => ({ content: row.content.trim(), direction: row.direction, occurredAt: new Date(row.time).toISOString() }));
+    function shotPayload(rows, schema) {
+      return rows.map(row => ({ content: row.content.trim(), direction: row.direction,
+        occurredAt: row.time === shotLocalTime(row.originalTime) ? row.originalTime : new Date(row.time).toISOString(),
+        ...(schema === 2 && { sourceIndex: row.sourceIndex }) }));
     }
-    function shotProblem(rows) {
+    function shotMappingProblem(rows, draft) {
+      if (draft?.confirmationSchema === 2) {
+        const source = new Set(rows.map(row => row.sourceIndex));
+        if (source.size !== rows.length || rows.some(row => !Number.isSafeInteger(row.sourceIndex) || row.sourceIndex < 0)) {
+          return '原始消息行号缺失或重复，请重新识别后核对。';
+        }
+      } else if (draft?.multiImage && rows.some((row, index) => row.position !== index &&
+        (!Number.isInteger(row.imageIndex) || row.imageIndex !== draft.messages[index]?.imageIndex))) {
+        return '当前服务无法确认删行后的原图归属。请从末行删除，或分图上传。';
+      }
+      return '';
+    }
+    function shotProblem(rows, draft) {
       if (!rows.length) return '没有要保存的消息';
       if (rows.some(row => !row.direction)) return '还有消息没选是谁说的';
       if (rows.some(row => !row.content.trim())) return '有消息内容是空的，删掉或补上';
       if (rows.some(row => !Number.isFinite(new Date(row.time).getTime()))) return '有消息时间不对，请补上';
-      return '';
+      return shotMappingProblem(rows, draft);
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null }) {
-      const picker = useRef(null);
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts }) {
+      const localPicker = useRef(null);
+      const picker = quickShotPicker || localPicker;
       const scope = useRef(null);
+      const pending = useRef(false);
       const [busy, setBusy] = useState('');
       const [draft, setDraft] = useState(null);
       const [rows, setRows] = useState([]);
@@ -3061,58 +3111,87 @@ const bundle = {
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        return () => controller.abort();
-      }, [lead.id]);
-      const live = () => !scope.current?.signal.aborted;
+        const saved = shotDrafts?.current?.get(lead.id);
+        const restore = saved && (!saved.draft.expiresAt || Date.parse(saved.draft.expiresAt) > Date.now());
+        if (!restore) shotDrafts?.current?.delete(lead.id);
+        pending.current = !!restore;
+        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null);
+        const target = files => { if (!controller.signal.aborted) return upload(files); };
+        if (triggerUploadRef) triggerUploadRef.current = target;
+        return () => {
+          controller.abort();
+          if (triggerUploadRef?.current === target) triggerUploadRef.current = null;
+        };
+      }, [lead.id, triggerUploadRef, shotDrafts]);
+      useEffect(() => {
+        if (draft?.targetId === lead.id && pending.current) shotDrafts?.current?.set(lead.id, { draft, rows });
+      }, [draft, rows, lead.id, shotDrafts]);
       const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
 
       async function upload(files) {
+        const signal = scope.current?.signal;
+        if (!signal || signal.aborted) return;
+        if (pending.current) return setNotice({ error: true, text: '本批截图还在处理，请先核对保存或放弃，再添加新截图。' });
         const problem = pcShotError(files);
         if (problem) return setNotice({ error: true, text: problem });
         const body = new FormData();
         for (const file of files) body.append('images', file, file.name || 'screenshot.png');
+        pending.current = true;
         setBusy('reading');
         setNotice({ text: '正在识别截图，大约需要半分钟…' });
         try {
-          const result = await v2Request(path, { method: 'POST', body, signal: scope.current.signal, timeoutMs: 90000 });
-          if (!live()) return;
-          setDraft(result);
+          const result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
+          if (signal.aborted) return;
+          if (!result?.pendingBatchId || !Array.isArray(result.messages)) throw new Error('无法读取截图批次，请重新识别。');
+          setDraft({ ...result, multiImage: files.length > 1, targetId: lead.id });
           setRows(shotDraftRows(result.messages));
           setNotice({ text: '识别好了，请逐条核对，改好后保存。' });
         } catch (error) {
-          if (live()) setNotice({ error: true, text: error.message });
+          if (!signal.aborted) { pending.current = false; setNotice({ error: true, text: error.message }); }
         } finally {
-          if (live()) setBusy('');
+          if (!signal.aborted) setBusy('');
         }
       }
-      if (triggerUploadRef) triggerUploadRef.current = files => { if (!busy) void upload(files); };
       async function save() {
-        const problem = shotProblem(rows);
+        const signal = scope.current.signal;
+        if (signal.aborted || busy || draft?.targetId !== lead.id) return;
+        const problem = shotProblem(rows, draft);
         if (problem) return setNotice({ error: true, text: problem });
         setBusy('saving');
         try {
-          const result = await v2Request(path + '/confirm', { method: 'POST', signal: scope.current.signal,
-            json: { pendingBatchId: draft.pendingBatchId, messages: shotPayload(rows) } });
-          if (!live()) return;
+          const result = await v2Request(path + '/confirm', { method: 'POST', signal,
+            json: { pendingBatchId: draft.pendingBatchId, messages: shotPayload(rows, draft.confirmationSchema) } });
+          if (signal.aborted) return;
+          pending.current = false;
           setDraft(null); setRows([]);
+          shotDrafts?.current?.delete(lead.id);
           const dedupTotal = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
           const skipped = dedupTotal ? '，重复的 ' + dedupTotal + ' 条已跳过' : '';
-          setNotice({ text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + '。画像和飞书档案会随后更新。' });
+          setNotice(compact && onSaved ? null : { text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + '。' });
           onSaved?.(result);
         } catch (error) {
-          if (live()) setNotice({ error: true, text: error.message });
+          if (!signal.aborted) setNotice({ error: true, text: error.code === 'ALREADY_RESOLVED' ? '本批已处理，请刷新聊天记录核对结果。' : error.message });
         } finally {
-          if (live()) setBusy('');
+          if (!signal.aborted) setBusy('');
         }
       }
       async function discard() {
         const id = draft?.pendingBatchId;
+        shotDrafts?.current?.delete(lead.id);
+        pending.current = false;
         setDraft(null); setRows([]); setNotice({ text: '已放弃这批截图。' });
         if (id) await v2Request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal: scope.current.signal }).catch(() => undefined);
       }
       const change = (key, patch) => setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
+      const remove = key => {
+        const next = rows.filter(item => item.key !== key);
+        const problem = shotMappingProblem(next, draft);
+        if (problem) return setNotice({ error: true, text: problem });
+        setRows(next);
+        setNotice(null);
+      };
 
-      if (!draft) {
+      if (!draft || draft.targetId !== lead.id) {
         if (compact) {
           return h(Fragment, null,
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
@@ -3142,11 +3221,12 @@ const bundle = {
         unknown > 0 && caption('有 ' + unknown + ' 条识别不出是谁说的，请选「客户」或「我方」。', { className: 'sales-warning' }),
         h('ol', { className: 'sales-shot-rows' }, ...rows.map(row => h('li', { key: row.key, className: 'sales-shot-row', 'data-missing': !row.direction || undefined },
           h('div', { className: 'sales-shot-row-head' },
+            draft.multiImage && h('span', { className: 'sales-label' }, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'),
             h('select', { value: row.direction, 'aria-label': '谁说的', disabled: busy === 'saving', onChange: event => change(row.key, { direction: event.target.value }) },
               h('option', { value: '' }, '谁说的？'), ...shotSpeakers.map(([value, label]) => h('option', { key: value, value }, label))),
             h('input', { type: 'datetime-local', value: row.time, 'aria-label': '时间', disabled: busy === 'saving',
               onChange: event => change(row.key, { time: event.target.value, estimated: false }) }),
-            quietButton('删除', { disabled: busy === 'saving', onClick: () => setRows(list => list.filter(item => item.key !== row.key)) })),
+            quietButton('删除', { disabled: busy === 'saving', onClick: () => remove(row.key) })),
           (row.timeText || row.estimated) && h('small', { className: 'sales-muted' },
             row.estimated ? '截图上没看到时间，按前一条推算，请核对' : '截图上的时间：' + row.timeText),
           h('textarea', { rows: Math.min(6, Math.max(1, Math.ceil(row.content.length / 40))), value: row.content, maxLength: 2000,
@@ -3155,6 +3235,433 @@ const bundle = {
         h('div', { className: 'sales-actions' },
           button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length, onClick: () => void save() }),
           quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() })));
+    }
+    // The team uses the same authenticated m-api as H5. The queue is per actor,
+    // never reconstructed from a (possibly filtered or read-only) page of customers.
+    const planBuckets = {
+      active: '我的待办', late: '超时待核', soon: '近 60 分钟', later: '今天稍后', free: '未定时',
+      review: '建议待确认', retry: '待定下一步', future: '未来安排', hold: '已暂停', done: '今日完成', conflict: '时间冲突',
+    };
+    const planTypes = { call: '回电', paper: '发资料', message: '文字跟进', check: '内部核对' };
+    const planTone = { late: 'red', soon: 'blue', review: 'purple', retry: 'orange', free: 'orange', done: 'green' };
+    const planRestrictions = { stop: '客户已限制主动联系', wait: '等待客户主动联系', text: '仅文字沟通，不安排电话', closed: '该客户已结案或暂不跟进' };
+    const planResults = { miss: '未接通', partial: '接通未谈完', talked: '已完成沟通', sent: '已发', checked: '已核对' };
+
+    function planEndpoint(filters) {
+      const query = new URLSearchParams({ bucket: filters.bucket, limit: '20' });
+      for (const key of ['q', 'kind', 'cursor']) if (filters[key]) query.set(key, filters[key]);
+      return '/customers/followups?' + query;
+    }
+    function planTime(item, serverNow) {
+      const day = item.day && crmDateOk(item.day) ? crmDue(item.day, serverNow || Date.now()) : '日期待定';
+      if (!item.day && !item.start) return '未定时';
+      return day + (item.start ? ' ' + item.start + (item.end ? '–' + item.end : '') : ' · 未定时');
+    }
+    function planDisabled(item, restriction) {
+      return !!(item?.holdCode && item.holdCode !== 'manual') ||
+        !!(restriction && (restriction !== 'text' || item?.kind === 'call'));
+    }
+
+    // Only active views poll. Abort older reads *before* changing the filters
+    // or writing, so late replies cannot restore an obsolete version.
+    function usePlanRead(path, revision, suspend = false) {
+      const [display, setDisplay] = useState({});
+      const [tick, setTick] = useState(0);
+      const refresh = () => setTick(n => n + 1);
+      useEffect(() => {
+        if (suspend) return;
+        let dead = false, current, timer;
+        const delay = data => {
+          const until = Date.parse(data?.nextChangeAt) - Date.parse(data?.serverNow);
+          return Number.isFinite(until) && until > 0 ? Math.min(30000, Math.max(1200, until + 250)) : 30000;
+        };
+        const schedule = ms => { clearTimeout(timer); timer = setTimeout(read, ms); };
+        async function read() {
+          if (dead || document.hidden || current) return;
+          if (navigator.onLine === false) { offline(); return; }
+          const req = current = new AbortController();
+          try {
+            const data = await v2Request(path, { signal: req.signal });
+            if (dead || req.signal.aborted) return;
+            if (!Array.isArray(data?.items)) throw new Error('计划数据格式不正确');
+            setDisplay({ path, data });
+            schedule(delay(data));
+          } catch (error) {
+            if (dead || req.signal.aborted) return;
+            const denied = [401, 403, 404, 405].includes(error.status);
+            setDisplay(old => ({ path, error, data: !denied && old.path === path ? old.data : null }));
+            if (!denied && error.status !== 400) schedule(30000);
+          } finally {
+            if (req === current) current = null;
+          }
+        }
+        function offline() {
+          current?.abort(); current = null; clearTimeout(timer);
+          setDisplay(old => ({ path, data: old.path === path ? old.data : null, error: new Error('已离线，计划待同步') }));
+        }
+        function wake() {
+          if (!document.hidden) schedule(80);
+        }
+        void read();
+        window.addEventListener('online', wake);
+        window.addEventListener('offline', offline);
+        window.addEventListener('focus', wake);
+        document.addEventListener('visibilitychange', wake);
+        return () => {
+          dead = true; current?.abort(); clearTimeout(timer);
+          window.removeEventListener('online', wake);
+          window.removeEventListener('offline', offline);
+          window.removeEventListener('focus', wake);
+          document.removeEventListener('visibilitychange', wake);
+        };
+      }, [path, revision, tick, suspend]);
+      return { ...(display.path === path ? display : {}), refresh };
+    }
+
+    function PlanQueue({ initial, onPick, onClose, revision }) {
+      const [filters, setFilters] = useState({ bucket: initial });
+      const [input, setInput] = useState('');
+      const [back, setBack] = useState([]);
+      const area = useRef(null);
+      const path = planEndpoint(filters);
+      const { data, error, refresh } = usePlanRead(path, revision);
+      function change(next) {
+        setBack([]);
+        setFilters(old => ({ ...old, ...next, cursor: '' }));
+      }
+      useEffect(() => {
+        const q = input.trim();
+        if (q === (filters.q || '')) return;
+        const wait = setTimeout(() => change({ q }), 300);
+        return () => clearTimeout(wait);
+      }, [input, filters.q]);
+      useEffect(() => { if (area.current) area.current.scrollTop = 0; }, [path]);
+      const counts = data?.counts;
+      const pages = data?.nextCursor;
+      return h(Modal, { title: '我的跟进计划', variant: 'followups', onClose },
+        h('div', { className: 'sales-plan-dialog' },
+          h('div', { className: 'sales-toolbar' },
+            h('strong', null, '我的跟进计划'),
+            h('div', { className: 'sales-actions' },
+              data && h('small', null, '更新于 ' + clock(data.serverNow)),
+              quietButton('刷新', { onClick: refresh }), h(CloseButton, { onClose }))),
+          caption('按事项计算，含往日未完成。建议、暂停和未谈完单独列出。'),
+          h('div', { className: 'sales-plan-filters' },
+            ...Object.entries(planBuckets).map(([key, label]) => quietButton(label + (Number.isFinite(counts?.[key]) ? ' ' + counts[key] : ''), {
+              key, 'aria-pressed': filters.bucket === key, onClick: () => change({ bucket: key }),
+            }))),
+          h('div', { className: 'sales-plan-search' },
+            h('input', { type: 'search', 'aria-label': '搜索计划', placeholder: '搜索客户或计划', value: input, maxLength: 40,
+              onChange: event => setInput(event.target.value) }),
+            h('select', { value: filters.kind || '', 'aria-label': '动作类型', onChange: e => change({ kind: e.target.value }) },
+              h('option', { value: '' }, '全部动作'), ...Object.entries(planTypes).map(([key, title]) => h('option', { key, value: key }, title)))),
+          error && h('div', { role: 'alert', className: 'sales-plan-warn' }, error.message, ' ',
+            quietButton('重新读取首页', { onClick: () => { change({}); refresh(); } })),
+          !error && !data && caption('正在读取个人计划…'),
+          h('div', { ref: area, className: 'sales-plan-rows' },
+            data && !data.items.length && caption('当前条件下没有任务。'),
+            ...(data?.items || []).map(item => h('button', { key: item.id, type: 'button', className: 'sales-plan-row',
+              onClick: () => onPick(item), disabled: !!error },
+              h('span', { className: 'sales-pill', 'data-tone': planTone[item.bucket] }, planBuckets[item.bucket] || item.bucket),
+              h('span', null, h('b', null, item.customerName || '未命名客户'), ' · ', item.title,
+                item.conflictCount > 1 && h('small', { className: 'sales-plan-warn' }, ' 同时段 ' + item.conflictCount + ' 件')),
+              h('span', null, planTime(item, data.serverNow)), glyph('chevronDown', 12)))),
+          h('div', { className: 'sales-toolbar' },
+            quietButton('上一页', { disabled: !back.length, onClick: () => {
+              setFilters({ ...filters, cursor: back[back.length - 1] }); setBack(back.slice(0, -1));
+            } }),
+            h('small', null, '第 ' + (back.length + 1) + ' 页'),
+            quietButton('下一页', { disabled: !pages || !!error, onClick: () => {
+              setBack([...back, filters.cursor || '']); setFilters({ ...filters, cursor: pages });
+            } }))));
+    }
+
+    function PlanStrip({ onPick, revision, fallback, visible, onSummaries }) {
+      const [filter, setFilter] = useState('');
+      const [slim, setSlim] = useState(false);
+      const ids = visible && visible.split(',').filter(id => /^[A-Za-z0-9_\.-]{1,128}$/.test(id)).slice(0, 50);
+      const url = '/customers/followups?bucket=active&limit=1' + (ids?.length ? '&visible=' + encodeURIComponent(ids.join(',')) : '');
+      const { data, error, refresh } = usePlanRead(url, revision);
+      useEffect(() => { onSummaries?.(data?.summaryByCustomer || null); }, [data, onSummaries]);
+      if (error?.status === 404 || error?.status === 405) return fallback;
+      const totals = data?.counts;
+      const due = !error && data?.due?.first;
+      const actions = [
+        ['active', '我的待办', 'note'], ['late', '超时待核', 'follow'], ['soon', '近 60 分钟', 'clock'],
+        ['later', '今天稍后', 'clock'], ['free', '未定时', 'calendar'], ['review', '建议待确认', 'sparkle'],
+      ];
+      return h(Fragment, null,
+        h('section', { className: 'sales-plan-summary' + (slim ? ' is-slim' : ''), 'aria-label': '我的计划' },
+          ...(slim ? actions.slice(0, 1) : actions).map(([key, label, name]) => h('button', {
+            key, type: 'button', disabled: !!error, 'data-tone': planTone[key] || (key === 'active' ? 'blue' : ''),
+            onClick: () => setFilter(key), title: '本人全部工作号 · ' + label,
+          }, glyph(name), h('span', null, label), h('strong', null,
+            totals?.[key] ?? '—', key === 'active' && Number.isFinite(totals?.people)
+              ? h('small', null, ' 件 / ' + totals.people + ' 人') : h('small', null, key === 'review' ? ' 条' : ' 件')))),
+          !slim && h('div', { className: 'sales-plan-extra' }, ...['retry', totals?.conflict ? 'conflict' : 'done'].map(key =>
+            h('button', { type: 'button', key, onClick: () => setFilter(key), disabled: !!error },
+              glyph(key === 'done' ? 'check' : 'follow', 13), planBuckets[key], h('b', null, totals?.[key] ?? '—')))),
+          h('div', { className: 'sales-plan-tools' },
+            h('button', { type: 'button', title: error?.message || '刷新个人计划', onClick: refresh,
+              className: error ? 'sales-plan-warn' : '' },
+              error ? '同步中断 · 重试' : data ? '更新 ' + clock(data.serverNow) : '读取中…'),
+            quietButton(slim ? '展开计划' : '收起', { onClick: () => setSlim(v => !v) }))),
+        due && h('div', { className: 'sales-plan-alert', role: 'status' },
+          glyph('clock', 15), '提醒已到 · ' + data.due.count + ' 件',
+          h('strong', null, due.customerName + ' · ' + due.title),
+          quietButton('查看任务', { onClick: () => onPick(due) })),
+        filter && h(PlanQueue, { initial: filter, revision, onClose: () => setFilter(''), onPick: item => {
+          setFilter(''); onPick(item);
+        } }));
+    }
+
+    function planInitial(item, retry, today) {
+      return {
+        title: retry ? '核对后续安排 · ' + item.title.slice(0, 95) : item?.title || '',
+        kind: retry ? 'check' : item?.kind || 'call',
+        day: retry ? crmAddBusinessDays(today, 1) : item?.day || today,
+        start: retry ? '' : item?.start || '',
+        end: retry ? '' : item?.end || '',
+        lead: String(!retry && item?.start ? item.leadMinutes ?? -1 : 10), reason: '',
+      };
+    }
+
+    function planFields(form, today, item, retry) {
+      const { day, start, end, lead, kind } = form;
+      const title = form.title.trim(), reason = form.reason.trim();
+      if (!title || [...title].length > 120) throw new Error('请填写 1 到 120 字的具体事项。');
+      if (!crmDateOk(day) || day < today) throw new Error('请选择今天或之后的日期。');
+      if (end && (!start || end <= start)) throw new Error('请先选择开始时间，最晚时间须晚于开始时间。');
+      if (!retry && item?.origin === 'evidence' && (item.day !== day || (item.start || '') !== start ||
+          (item.end || '') !== end) && !reason) throw new Error('调整原约定时请补充改约或时间更正依据。');
+      return { title, kind, day, start: start || null, end: end || null,
+        leadMinutes: start && Number(lead) >= 0 ? Number(lead) : null, ...(reason && { reason }) };
+    }
+
+    function PlanEditor({ draft, onClose, onSave, busy, stale, today, restriction, error }) {
+      const { item, action } = draft;
+      const title = { create: '手动建计划', edit: '调整计划', retry: '安排下一次', accept: '核对并采纳' }[action];
+      const [values, setValues] = useState(() => planInitial(item, action === 'retry', today));
+      const [problem, setProblem] = useState('');
+      function field(key, name, type, props = {}) {
+        const common = { disabled: busy, value: values[key], onChange: e => setValues({ ...values, [key]: e.target.value }), ...props };
+        return h('label', null, name,
+          typeof type === 'string' ? h('input', { type, ...common })
+            : h('select', common, ...Object.entries(type).map(([k, v]) => h('option', { key: k, value: k }, v))));
+      }
+      function submit(e) {
+        e.preventDefault();
+        if (busy || stale) return;
+        try {
+          if (restriction === 'text' && values.kind === 'call') throw new Error('客户只允许文字沟通，请改用其他动作。');
+          const fields = planFields(values, today, item, action === 'retry');
+          setProblem('');
+          onSave(action, item, fields);
+        } catch (e) { setProblem(e.message); }
+      }
+      const reminderOptions = { '-1': '仅列入计划', 0: '到点提示', 10: '提前 10 分钟', 20: '提前 20 分钟',
+        30: '提前 30 分钟', 60: '提前 1 小时' };
+      if (values.lead && !Object.hasOwn(reminderOptions, values.lead))
+        reminderOptions[values.lead] = '提前 ' + values.lead + ' 分钟';
+      return h(Modal, { title, onClose: busy ? undefined : onClose, variant: 'plan-edit' },
+        h('form', { className: 'sales-plan-form', onSubmit: submit },
+          h('div', { className: 'sales-toolbar' }, h('strong', null, title), h(CloseButton, { onClose: busy ? undefined : onClose })),
+          item?.quote && h('blockquote', null, item.quote),
+          item && caption('原安排 · ' + planTime(item) + '　' + item.title),
+          field('title', '具体事项', 'text', { required: true, maxLength: 120, placeholder: '例如回电确认试听日期' }),
+          h('div', { className: 'sales-plan-fields' }, field('kind', '跟进动作', planTypes),
+            field('day', '计划日期（北京时间）', 'date', { min: today, required: true }),
+            field('start', '开始时间（可不填）', 'time'),
+            field('end', '最晚时间（可不填）', 'time')),
+          field('lead', '站内提醒', reminderOptions, { disabled: busy || !values.start }),
+          caption('只选日期进入未定时。提前量不改变原约定，关闭页面后请勿依赖站内提醒。'),
+          item && field('reason', '调整依据', 'text', { maxLength: 240, placeholder: '例如客户刚改约到明天，原话会保留' }),
+          (stale || problem || error) && caption(stale ? '任务或权限已变化，已保留输入。请核对最新内容后重新打开。' : problem || error,
+            { role: 'alert', className: 'sales-plan-warn' }),
+          h('div', { className: 'sales-actions' },
+            quietButton('取消', { disabled: busy, onClick: onClose }),
+            button(busy ? '保存中…' : title === '核对并采纳' ? '调整并采纳' : '保存计划', {
+              type: 'submit', className: 'sales-button sales-primary', disabled: busy || stale,
+            }))));
+    }
+
+    function planAcceptGroup(proposals, serverNow) {
+      // A short, visible group of explicit independent actions only. Ambiguous,
+      // expired or conflicting proposals always require an individual decision.
+      return proposals.length >= 2 && proposals.length <= 3 &&
+        new Set(proposals.map(item => item.kind)).size === proposals.length &&
+        proposals.every(item => item.origin === 'evidence' && item.quote && !item.change && !item.readOnly &&
+          !item.holdCode && item.kind !== 'check' && !(item.conflictCount > 1) && !item.overlapCount &&
+          (!item.day || item.day >= crmToday(serverNow)));
+    }
+
+    function PlanEntry({ item, data, focused, locked, onEdit, onAction }) {
+      const [recording, setRecording] = useState(false);
+      const root = useRef(null);
+      useEffect(() => {
+        if (focused) root.current?.scrollIntoView?.({ block: 'nearest' });
+      }, [focused]);
+      const { kind, state, bucket, readOnly, blockedReason } = item;
+      const legacy = item.origin === 'legacy';
+      const blocked = planDisabled(item, data.restriction);
+      const modify = data.canEdit && !legacy && !readOnly && state !== 'done' && state !== 'cancel';
+      const action = (label, name, result, main = false) => button(label, {
+        className: main ? 'sales-button sales-primary' : 'sales-button sales-small-button',
+        disabled: locked, onClick: () => onAction(name, item, result),
+      });
+      const editor = (label, type) => quietButton(label, { disabled: locked, onClick: () => onEdit({ action: type, item }) });
+      const review = state === 'review';
+      const time = planTime(item, data.serverNow);
+      const passed = item.day && item.day < crmToday(data.serverNow);
+      const origin = legacy ? '旧版日期计划' : item.origin === 'evidence' ? '沟通材料' : item.origin === 'rule' ? '规则建议' : '销售安排';
+      const due = item.remindAt && state === 'open' && !blocked && !legacy;
+      return h('article', { className: 'sales-plan-item', ref: root, 'data-focused': !!focused, 'data-plan-id': item.id },
+        h('div', { className: 'sales-toolbar' },
+          h('strong', null, item.title),
+          h('span', { className: 'sales-pill', 'data-tone': planTone[bucket] },
+            state === 'cancel' ? '已取消' : state === 'done' ? '已完成' : planBuckets[bucket] || '待核对')),
+        state === 'done' && item.result && caption((planResults[item.result] || '已处理') + (item.completedAt ? ' · ' + crmStamp(item.completedAt) : '')),
+        h('div', { className: 'sales-plan-label' }, glyph('clock', 13), time),
+        due && bucket !== 'late' && caption('站内提醒 ' + crmStamp(item.remindAt)),
+        item.originalSchedule?.day && ['day','start','end'].some(field => item.originalSchedule[field] !== item[field]) &&
+          caption('原约定 · ' + planTime(item.originalSchedule, data.serverNow)),
+        item.lastAttemptAt && caption('已拨 ' + item.attemptCount + ' 次 · 最近 ' + crmStamp(item.lastAttemptAt)),
+        item.quote ? h('details', { open: review || undefined }, h('summary', null, origin + (item.sourceAt ? ' · ' + crmStamp(item.sourceAt) : '')),
+          h('blockquote', null, item.quote)) : caption(origin),
+        item.reason && !['客户原话，待确认', '我方安排，待确认'].includes(item.reason) && (review || !item.reason.includes('待确认')) && caption(item.reason),
+        review && item.overlapCount > 0 && caption('同一时段已安排 ' + item.overlapCount + ' 件，请先核对再采纳。', { className: 'sales-plan-warn' }),
+        item.conflictCount > 1 && state === 'open' && caption('同一时段有 ' + item.conflictCount + ' 件安排，请核对时间。', { className: 'sales-plan-warn' }),
+        legacy && caption('在客户头部「下一步」维护此项。'),
+        blockedReason && caption(blockedReason, { className: 'sales-plan-warn' }),
+        bucket === 'late' && caption('时间已过，请先核实实际结果。'),
+        state === 'retry' && caption((planResults[item.result] || '本次未完成') + '，已停止本次提醒，后续需另排。'),
+        modify && h('div', { className: 'sales-actions' },
+          review ? h(Fragment, null,
+            !blocked && !passed && action(item.change === 'cancel' ? '核对取消' : item.change === 'reschedule' ? '确认改约' : '采纳', 'accept', null, true),
+            !blocked && editor(passed ? '更正时间后采纳' : '调整', 'accept'),
+            action('忽略', 'ignore'))
+            : state === 'hold' ? ((!blocked || ['change', 'source'].includes(item.holdCode) &&
+                !planDisabled(null, data.restriction)) && action('核对并恢复', 'resume'))
+              : state === 'retry' ? (!blocked && editor('安排下一次', 'retry'))
+                : state === 'open' && !blocked && h(Fragment, null,
+                  kind === 'call' ? quietButton(recording ? '收起结果' : '记录通话结果', {
+                    disabled: locked, onClick: () => setRecording(v => !v), 'aria-expanded': recording,
+                  }) : kind === 'check' ? action('核对完成', 'result', 'checked') : action('确认已发', 'result', 'sent'),
+                  editor('调整', 'edit'), action('暂停', 'pause')),
+          ['hold', 'open', 'retry'].includes(state) && action('取消此项', 'cancel')),
+        modify && recording && kind === 'call' && state === 'open' && !blocked &&
+          h('div', { className: 'sales-actions sales-plan-results' }, action('未接通', 'result', 'miss'),
+            action('接通未谈完', 'result', 'partial'), action('已接通并谈完', 'result', 'talked')));
+    }
+
+    function FollowupPanel({ id, editable, revision, focusTask, onChanged }) {
+      const path = '/customers/' + encodeURIComponent(id) + '/followups';
+      const [busy, setBusy] = useState(false);
+      const [draft, setDraft] = useState(null);
+      const [note, setNote] = useState(null);
+      const submit = useRef(null);
+      const scope = useRef(null);
+      const retry = useRef(null);
+      const { data, error, refresh } = usePlanRead(path, revision, busy);
+      useEffect(() => {
+        const controller = new AbortController();
+        scope.current = controller;
+        return () => controller.abort();
+      }, [id]);
+      const canEdit = editable && data?.canEdit === true;
+      const locked = !canEdit || busy || !!error;
+      function edit(next) { setNote(null); setDraft(next); }
+
+      async function write(action, item, fields = {}) {
+        if (locked || submit.current) return;
+        const signal = scope.current.signal;
+        const payload = { action, ...(item && { id: item.id, version: item.version }), ...fields };
+        const key = JSON.stringify(payload);
+        if (key !== retry.current?.key) retry.current = { key, requestId: crypto.randomUUID() };
+        submit.current = true;
+        setBusy(true); setNote(null);
+        try {
+          await v2Request(path, { method: 'POST', signal, json: { ...payload, requestId: retry.current.requestId } });
+          if (signal.aborted) return;
+          retry.current = null;
+          setDraft(null);
+          setNote({ text: fields.result === 'miss' || fields.result === 'partial'
+            ? '已保留联系目标，请核对下一步，未记为完成。' : '计划已更新' });
+          onChanged();
+        } catch (failure) {
+          if (signal.aborted) return;
+          setNote({ bad: true, text: failure.status === 409 ? '任务已变化，请核对最新版本。' :
+            failure.code === 'REQUEST_TIMEOUT' || failure.code === 'NETWORK_ERROR'
+              ? '结果暂不确定，将重新读取。请先核实，重试同一操作不会重复入账。' : failure.message });
+        } finally {
+          submit.current = false;
+          if (!signal.aborted) setBusy(false);
+        }
+      }
+      async function perform(name, item, result) {
+        const warning = name === 'resume' ? '已核对客户最新要求，并确认可以恢复「' + item.title + '」？'
+          : name === 'cancel' ? '取消「' + item.title + '」？不会记为已完成。'
+          : name === 'ignore' ? '忽略这条建议？' : result === 'sent' ? '确认已经通过其他渠道发出「' + item.title + '」？这里只记录结果。'
+            : result === 'talked' ? '确认已接通，并已完成「' + item.title + '」？' : '';
+        const signal = scope.current.signal;
+        if (warning && !await askConfirm(warning, '确认')) return;
+        if (!signal.aborted) void write(name, item, result ? { result } : {});
+      }
+      if (error?.status === 404 || error?.status === 405) return null;
+      const canCreate = canEdit && (!data.restriction || data.restriction === 'text');
+      const draw = item => h(PlanEntry, { key: item.id, item, locked, data: { ...data, canEdit },
+        focused: focusTask?.id === item.id ? focusTask : null, onEdit: edit, onAction: perform });
+      const open = data?.items.filter(item => !['done', 'cancel'].includes(item.state)) || [];
+      const history = data?.items.filter(item => ['done', 'cancel'].includes(item.state)) || [];
+      const proposals = open.filter(item => item.state === 'review' && !item.holdCode);
+      const safeBatch = planAcceptGroup(proposals, data?.serverNow);
+      async function adoptGroup() {
+        if (locked || submit.current || !safeBatch) return;
+        const signal = scope.current.signal;
+        submit.current = true;
+        setBusy(true);
+        setNote(null);
+        let count = 0;
+        try {
+          // Distinct versions and receipts: never re-accept rows already saved after an interruption.
+          for (const item of proposals) {
+            if (signal.aborted) return;
+            await v2Request(path, { method: 'POST', signal, json: {
+              id: item.id, version: item.version, action: 'accept', requestId: crypto.randomUUID(),
+            } });
+            count++;
+          }
+          if (!signal.aborted) setNote({ text: '已采纳 ' + count + ' 项，仅在工作台内提醒。' });
+        } catch (failure) {
+          if (!signal.aborted) setNote({ bad: true, text: '已确认 ' + count + ' 项，剩余结果请刷新核对。' + failure.message });
+        } finally {
+          submit.current = false;
+          if (!signal.aborted) { setBusy(false); onChanged(); }
+        }
+      }
+      const pinned = open.find(item => item.id === focusTask?.id);
+      if (pinned) open.unshift(...open.splice(open.indexOf(pinned), 1));
+      const old = draft?.item;
+      const stale = !canCreate || !!error || old && !open.some(item => item.id === old.id &&
+        item.version === old.version && item.state === old.state && item.holdCode === old.holdCode && !item.readOnly);
+      return h('section', { className: 'sales-soft-card sales-rail-card sales-plan-panel', 'aria-label': '客户跟进计划' },
+        h('div', { className: 'sales-toolbar' }, h('strong', null, '跟进计划', open.length ? ' · ' + open.length : ''),
+          canCreate && quietButton('新增计划', { onClick: () => edit({ action: 'create' }), disabled: locked })),
+        proposals.length > 0 && caption('从已核对的沟通材料提取 ' + proposals.length + ' 条建议，请核对原话。'),
+        canCreate && safeBatch && button('采纳 ' + proposals.length + ' 项', {
+          className: 'sales-button sales-primary', disabled: locked, onClick: adoptGroup,
+        }),
+        data?.restrictionSource?.quote && h('blockquote', null, data.restrictionSource.quote),
+        error && h('div', { role: 'alert', className: 'sales-plan-warn' }, error.message, quietButton('刷新', { onClick: refresh })),
+        note && caption(note.text, { role: 'status', className: note.bad ? 'sales-plan-warn' : 'sales-muted' }),
+        data?.restriction && caption(planRestrictions[data.restriction] || '联系受限'),
+        !data && !error && caption('读取计划中…'),
+        data && !open.length && caption('暂无待办或待确认建议'),
+        ...open.map(draw),
+        history.length > 0 && h('details', { open: history.some(item => item.id === focusTask?.id) },
+          h('summary', null, '处理记录 · ' + history.length), ...history.map(draw)),
+        draft && data && h(PlanEditor, { draft, onClose: () => setDraft(null), onSave: write,
+          error: note?.bad ? note.text : '', busy, stale, today: crmToday(data.serverNow), restriction: data.restriction }));
     }
 
     // —— 电脑端 V2 客户工作台（统一单画布：个人销售脉搏 + 统一客户队列 + 5 Tab 右侧检查器 + 6 维可编辑画像）——
@@ -3169,7 +3676,7 @@ const bundle = {
     const crmLegacyEnd = { legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' };
     const crmTagKinds = { custom: '自定义', need: '需求', budget: '预算', decision: '决策人', other: '其他' };
     const crmTagCaption = kind => crmTagKinds[kind] || ({ channel: '渠道', product: '产品' })[kind] || kind;
-    const crmQuickNotePresets = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
+    const crmQuickNotePresets = ['已核规模', '挖出痛点', '已约时间', '嫌贵', '需商量'];
     const crmEventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'grade-confirmed': '确认等级不变', 'grade-downgrade': '评级自动降级', 'queue-status': '跟进状态变更',
       handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注', memo: '客户备注',
       'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
@@ -3273,12 +3780,14 @@ const bundle = {
       return query;
     }
 
-    function CrmRow({ card, selected, onOpen }) {
+    function CrmRow({ card, selected, onOpen, plan }) {
       const { bucket, reason, dueDate } = card.actionBucket;
       const date = dueDate || card.nextFollowAt;
-      const meta = [crmReasons[reason] || reason, card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
+      const next = plan?.first;
+      const meta = next ? next.title + (plan.count > 1 ? ' ＋' + (plan.count - 1) : '') : [crmReasons[reason] || reason, card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
       const extraMeta = [
-        card.wecomAccountName && card.wecomAccountName,
+        crmStages[card.stage],
+        (card.readOnly ? '只读 · ' + (card.ownerName || card.wecomAccountName || '同事负责') : card.wecomAccountName),
         (card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认',
         card.contactRestricted && '限制联系',
         card.grade?.decayed && '已降级',
@@ -3290,77 +3799,25 @@ const bundle = {
         avatarTile(card.name),
         h('span', { className: 'sales-item-main' },
           h('span', { className: 'sales-item-title' },
-            h('span', null, card.name || '未命名客户'),
-            crmGradeLabel(card.grade?.grade),
-            h('span', { className: 'sales-label' }, crmStages[card.stage] || '')),
-          h('span', { className: 'sales-item-desc sales-row-headline' }, meta),
+            h('span', { title: card.name || '' }, card.name || '未命名客户'),
+            crmGradeLabel(card.grade?.grade)),
+          h('span', { className: 'sales-item-desc sales-row-headline', title: meta }, next && glyph(next.kind === 'call' ? 'follow' : 'note', 12), meta),
           extraMeta.length > 0 && h('span', { className: 'sales-row-meta' }, extraMeta.join(' · '))),
         h('span', { className: 'sales-item-side' },
-          h('span', { className: 'sales-row-status', 'data-tone': crmBucketTone[bucket] || '' },
-            h('i', { className: 'sales-row-dot', 'aria-hidden': true }),
-            bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认'),
-          crmDateOk(date) && h('span', null, '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8))))));
+          h('span', { className: 'sales-row-status', 'data-tone': next ? planTone[next.bucket] : crmBucketTone[bucket] || '' },
+            next ? (next.state === 'open' && next.start && ['soon', 'later'].includes(next.bucket)
+              ? next.start : planBuckets[next.bucket] || '待处理')
+              : card.readOnly ? '只读' : bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认'),
+          !next && crmDateOk(date) && h('span', null, '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8))))));
     }
 
-    // 精简 38px 个人进度与今日闭环提醒条
-    function PersonalPulseStrip({ counts, activeBucket, staleUploadCount = 0, onSelectBucket, onSelectUploadFilter, collapsed, onToggle }) {
-      const p0 = counts?.P0_URGENT ?? 0;
-      const p1o = counts?.P1_OVERDUE ?? 0;
-      const p1d = counts?.P1_DUE ?? 0;
-      const p2 = counts?.P2_WAITING ?? 0;
-      const p3 = counts?.P3_CLOSED ?? 0;
-      const reviewDue = counts?.GRADE_UPDATE ?? 0;
-      const dueNow = p0 + p1o + p1d;
-      const activePool = dueNow + p2;
-      const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
-      const r = 8;
-      const c = 2 * Math.PI * r;
-      const offset = c * (1 - clearPct / 100);
-      const ringColor = clearPct >= 75 ? 'var(--green)' : clearPct >= 45 ? 'var(--orange)' : 'var(--red)';
-      const segments = [
-        ['P0_URGENT', '等我回', p0, 'orange'],
-        ['P1_OVERDUE', '已逾期', p1o, 'red'],
-        ['P1_DUE', '今天跟进', p1d, 'purple'],
-        ['P2_WAITING', '等客户', p2, 'blue'],
-        ['P3_CLOSED', '已结案', p3, 'green'],
-      ].filter(([, , n]) => n > 0);
-
-      if (collapsed) {
-        return null;
-      }
-      return h('section', { className: 'sales-pulse-ribbon', 'aria-label': '个人销售脉搏' },
-        h('button', {
-          type: 'button', className: 'sales-ribbon-clear',
-          title: '点击直达等我回客户',
-          onClick: () => onSelectBucket('P0_URGENT'),
-        },
-        h('svg', { width: 20, height: 20, viewBox: '0 0 20 20', 'aria-hidden': true },
-          h('circle', { cx: 10, cy: 10, r, fill: 'none', stroke: 'var(--track)', strokeWidth: 2.4 }),
-          h('circle', {
-            cx: 10, cy: 10, r, fill: 'none', stroke: ringColor, strokeWidth: 2.4, strokeLinecap: 'round',
-            strokeDasharray: c.toFixed(1), strokeDashoffset: offset.toFixed(1),
-            transform: 'rotate(-90 10 10)',
-          })),
-        h('strong', null, '今日清零 ' + clearPct + '%'),
-        h('span', { className: 'sales-label' }, dueNow > 0 ? '剩余 ' + dueNow + ' 位急跟' : '今日急跟已清零')),
-        segments.length > 0 && h('div', { className: 'sales-ribbon-bar-wrap' },
-          h('div', { className: 'sales-prop-bar', role: 'group', 'aria-label': '客池分布比例条' },
-            ...segments.map(([key, label, n, tone]) => h('button', {
-              key, type: 'button', className: 'sales-prop-seg', 'data-tone': tone,
-              style: { flex: n, opacity: activeBucket && activeBucket !== 'ALL' && activeBucket !== key ? 0.35 : 1 },
-              title: label + '：' + n + ' 位（点击筛选）',
-              onClick: () => onSelectBucket(key),
-            })))),
-        h('div', { className: 'sales-ribbon-right' },
-          reviewDue > 0 && h('button', {
-            type: 'button', className: 'sales-closure-chip', 'data-tone': 'orange',
-            onClick: () => onSelectBucket('GRADE_UPDATE'),
-          }, '待复核评级 ' + reviewDue + ' 位 →'),
-          staleUploadCount > 0 && onSelectUploadFilter && h('button', {
-            type: 'button', className: 'sales-closure-chip', 'data-tone': 'blue',
-            onClick: onSelectUploadFilter,
-          }, '建议补图 ' + staleUploadCount + ' 位 →'),
-          quietButton('隐藏', { onClick: onToggle })));
+    // Older servers expose only customer buckets, never infer a completion rate.
+    function LegacyCustomerStrip({ counts, select }) {
+      return h('section', { className: 'sales-pulse-ribbon', 'aria-label': '原客户分组' },
+        h('strong', null, '客户分组'),
+        ...['P0_URGENT', 'P1_OVERDUE', 'P1_DUE'].map(key =>
+          quietButton(crmBuckets[key] + ' ' + (counts?.[key] ?? '—'), { key, onClick: () => select(key) })),
+        h('span', { className: 'sales-label' }, '当前服务暂不支持多项跟进计划'));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
@@ -3487,14 +3944,19 @@ const bundle = {
     }
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
+    function CrmTodoBoard({ quickShotPicker, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
       const [filters, setFilters] = useState({ bucket: '', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
+      const [planRevision, setPlanRevision] = useState(0);
       const [selectedId, setSelectedId] = useState(externalSelectedId || '');
-      const [pulseCollapsed, setPulseCollapsed] = useState(false);
+      const [taskFocus, setTaskFocus] = useState(null);
+      const noteDrafts = useRef(new Map());
+      const shotDrafts = useRef(new Map());
+      const [summaries, setSummaries] = useState(null);
+      const [currentLabel, setCurrentLabel] = useState(null);
       const [sopFilter, setSopFilter] = useState('');
       const [filterOpen, setFilterOpen] = useState(false);
       const cycle = useRef(null);
@@ -3581,11 +4043,11 @@ const bundle = {
       // 键盘 ↑/↓ 快速切客户，N 键快速聚焦 30 秒速记输入框
       useEffect(() => {
         const onKey = event => {
-          if (event.metaKey || event.ctrlKey || event.altKey) return;
+          if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.target?.closest?.('dialog')) return;
           const tag = event.target?.tagName;
           if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || event.target?.isContentEditable) return;
           if (event.key === 'n' || event.key === 'N') {
-            const noteInput = document.querySelector('.sales-quick-note-row input');
+            const noteInput = document.querySelector('.sales-composer textarea');
             if (noteInput) { event.preventDefault(); noteInput.focus(); }
             return;
           }
@@ -3615,20 +4077,17 @@ const bundle = {
         ['GRADE_UPDATE', '待更新'],
       ];
 
-      const staleUploadCount = (page?.items || []).filter(item => {
-        if (item.terminalType) return false;
-        const last = Date.parse(item.lastUploadedAt || '');
-        return !Number.isFinite(last) || (Date.now() - last > 7 * 86400000);
-      }).length;
       return h(Fragment, null,
-        h(PersonalPulseStrip, {
-          counts,
-          activeBucket: filters.bucket,
-          staleUploadCount,
-          onSelectBucket: key => { setSopFilter(''); void first({ ...filters, bucket: key }); },
-          onSelectUploadFilter: () => { setFilterOpen(true); setSopFilter('upload'); },
-          collapsed: pulseCollapsed,
-          onToggle: () => setPulseCollapsed(v => !v),
+        h(PlanStrip, {
+          revision: revision + ':' + planRevision,
+          visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(Boolean))].join(','),
+          onSummaries: setSummaries,
+          fallback: h(LegacyCustomerStrip, { counts, select: key => { setSopFilter(''); void first({ ...filters, bucket: key }); } }),
+          onPick: task => {
+            setSelectedId(task.customerId);
+            onSelectCustomer?.(task.customerId);
+            setTaskFocus(task);
+          },
         }),
         error && h('div', { className: 'sales-actions', style: { padding: '8px 20px' } }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void first(filters) })),
@@ -3637,7 +4096,7 @@ const bundle = {
             h('div', { className: 'sales-list-controls' },
               h('div', { className: 'sales-search-row' },
                 h('label', { className: 'sales-search-field' }, glyph('search', 13), h('input', {
-                  type: 'search', placeholder: '搜索客户称呼或下一步（↑↓ 切客 · N 速记）',
+                  type: 'search', placeholder: '搜索客户、机构或备注',
                   'aria-label': '搜索待办客户', value: search, onChange: event => setSearch(event.target.value),
                 })),
                 h('button', {
@@ -3647,7 +4106,7 @@ const bundle = {
                   title: '更多筛选（阶段 / 评级 / 等客户 / 已结案）',
                   onClick: () => setFilterOpen(v => !v),
                 }, glyph('sliders', 13), '筛选', extraFilterCount > 0 && h('span', { className: 'sales-filter-count' }, extraFilterCount))),
-              h('div', { className: 'sales-bucket-bar', role: 'group', 'aria-label': '待办分组' },
+              h('div', { className: 'sales-bucket-bar', role: 'group', 'aria-label': '客户分组', title: '按客户状态筛选，与个人计划的任务数分开计算' },
                 ...primaryBuckets.map(([key, label]) => h('button', {
                   key, type: 'button', className: 'sales-bucket-tab',
                   'aria-pressed': filters.bucket === key,
@@ -3685,8 +4144,11 @@ const bundle = {
                   extraFilterCount > 0 && quietButton('重置', {
                     onClick: () => { setSopFilter(''); void first({ ...filters, bucket: 'P0_URGENT', stage: '', grade: '' }); },
                   })))),
+            page && !loading && !activeCard && activeId && currentLabel?.id === activeId &&
+              h('div', { className: 'sales-plan-pinned' }, glyph('target', 14),
+                h('span', null, '当前查看 · ', currentLabel.name), h('small', null, '当前列表外')),
             page ? items.length ? h('ul', { className: 'sales-items' }, ...items.map(card => h(CrmRow, {
-              key: card.id, card, selected: card.id === activeId,
+              key: card.id, card, selected: card.id === activeId, plan: summaries?.[card.id],
               onOpen: id => { setSelectedId(id); onSelectCustomer?.(id); },
             })))
               : h('p', { className: 'sales-empty' }, '当前分组没有符合条件的客户。')
@@ -3698,9 +4160,18 @@ const bundle = {
             activeId
               ? h(CrmStatusPanel, {
                 key: activeId,
-                id: activeId,
+                id: activeId, quickShotPicker, noteDrafts, shotDrafts,
+                focusTask: taskFocus?.customerId === activeId ? taskFocus : null,
+                onLabel: setCurrentLabel, currentPlan: summaries?.[activeId]?.first,
+                onPlanChanged: () => setPlanRevision(n => n + 1),
                 canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
-                onChanged: () => void first(filters),
+                onChanged: () => {
+                  // A confirmed import can move the selected customer out of the current bucket.
+                  setSelectedId(activeId);
+                  onSelectCustomer?.(activeId);
+                  setPlanRevision(n => n + 1);
+                  void first(filters);
+                },
                 onMasterUpload: onMasterUpload ? () => onMasterUpload(activeId) : null,
                 masterReceipt: masterReceipts[activeId] || null,
               })
@@ -3826,7 +4297,7 @@ const bundle = {
 
     // 三栏聊天中心主视图：中栏（头部胶囊状态条 + 聊天记录与录音 + 底置 30 秒速记排期框）+ 右栏（画像与标签 | AI 军师 | 成交与交接）
     // 注意：前 6 个 useState 与前 3 个 useRef 保持稳定顺序以兼容 dealAdoptHarness 回归测试
-    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onMasterUpload, masterReceipt, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, currentPlan, onLabel }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -3834,9 +4305,10 @@ const bundle = {
       const [busy, setBusy] = useState(false);
       const [notice, setNotice] = useState(null);
       const [activeTab, setActiveTab] = useState('portrait');
-      const [noteText, setNoteText] = useState('');
-      const [noteTags, setNoteTags] = useState([]);
-      const [noteNextDate, setNoteNextDate] = useState('');
+      const previousNote = noteDrafts?.current?.get(id);
+      const [noteText, setNoteText] = useState(previousNote?.text || '');
+      const [noteTags, setNoteTags] = useState(previousNote?.tags || []);
+      const [noteNextDate, setNoteNextDate] = useState(previousNote?.next || '');
       const [noteBusy, setNoteBusy] = useState(false);
       const [tagInput, setTagInput] = useState('');
       const [tagSuggestions, setTagSuggestions] = useState([]);
@@ -3847,24 +4319,33 @@ const bundle = {
       const [dropActive, setDropActive] = useState(false);
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [coachSeed, setCoachSeed] = useState(null);
+      const [coachBatches, setCoachBatches] = useState([]);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
       const shotUploadRef = useRef(null);
       const audioUploadRef = useRef(null);
+      const latestRead = useRef(0);
       const path = '/customers/' + encodeURIComponent(id);
 
       async function load(signal = scope.current?.signal) {
+        const ticket = ++latestRead.current;
         try {
           const data = await v2Request(path, { signal });
-          if (signal?.aborted) return null;
+          if (signal?.aborted || ticket !== latestRead.current) return null;
           version.current = data.version;
           setDetail(data);
+          onLabel?.({ id, name: data.customer?.name || '当前客户' });
           setError('');
           return data;
         } catch (failure) {
-          if (signal?.aborted) return null;
-          if (crmErrorAction(failure) === 'missing') setGone(true);
+          if (signal?.aborted || ticket !== latestRead.current) return null;
+          if (crmErrorAction(failure) === 'missing' || [401, 403].includes(failure.status)) {
+            onLabel?.(null);
+            noteDrafts?.current?.delete(id);
+            shotDrafts?.current?.delete(id);
+            setGone(true);
+          }
           else setError(failure.message);
           return null;
         }
@@ -3873,7 +4354,7 @@ const bundle = {
         const controller = new AbortController();
         scope.current = controller;
         setDetail(null); setGone(false); setEditor(null); setNotice(null); setError('');
-        setActiveTab('portrait'); setCenterFeed('chat'); setNoteNextDate('');
+        setActiveTab('portrait'); setCenterFeed('chat');
         setPipelineReceipt(''); setCoachSeed(null);
         registered.current = null;
         void load(controller.signal);
@@ -3884,6 +4365,21 @@ const bundle = {
         }).catch(() => {});
         return () => controller.abort();
       }, [id]);
+
+      useEffect(() => {
+        if (!focusTask) return;
+        setRailOpen(true);
+        setActiveTab('portrait');
+      }, [focusTask]);
+      const mayWrite = Boolean(canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
+        !detail.customer?.readOnly && detail.customer?.canEdit !== false);
+      useEffect(() => {
+        if (!noteDrafts?.current || !detail || gone) return;
+        if (!mayWrite) shotDrafts?.current?.delete(id);
+        if (mayWrite && (noteText || noteTags.length || noteNextDate))
+          noteDrafts.current.set(id, { text: noteText, tags: noteTags, next: noteNextDate });
+        else noteDrafts.current.delete(id);
+      }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteText, noteTags, noteNextDate]);
 
       async function write(endpoint, body) {
         const signal = scope.current.signal;
@@ -3900,7 +4396,7 @@ const bundle = {
           throw Object.assign(failure, { handled: action });
         }
       }
-      async function run(task, success) {
+      async function run(task, success, closeEditor = false) {
         if (busy) return;
         setBusy(true);
         setNotice(null);
@@ -3908,13 +4404,13 @@ const bundle = {
         try {
           await task();
           if (signal.aborted) return;
-          setEditor(null);
+          if (closeEditor) setEditor(null);
           setNotice({ text: success });
           onChanged?.();
           await load(signal);
         } catch (failure) {
           if (signal.aborted) return;
-          if (failure.handled === 'refresh') { setEditor(null); setNotice({ error: true, text: failure.message }); return; }
+          if (failure.handled === 'refresh') { setNotice({ error: true, text: failure.message }); return; }
           throw failure;
         } finally {
           if (!signal.aborted) setBusy(false);
@@ -3934,7 +4430,7 @@ const bundle = {
               catch (failure) { if (scope.current.signal.aborted) throw failure; }
             }
           }
-        }, type === 'deal' ? '成交已登记' : '已保存');
+        }, type === 'deal' ? '成交已登记' : '已保存', true);
       }
       function accept(suggestion) {
         if (suggestion.type === 'sleeping') return setEditor({ type: 'wake', suggestion });
@@ -3946,8 +4442,10 @@ const bundle = {
         .catch(failure => setNotice({ error: true, text: failure.message }));
 
       useEffect(() => {
-        if (!canEdit || !wecomCustomerId(id)) return;
+        if (!mayWrite || !wecomCustomerId(id)) return;
         const onPaste = event => {
+          if (event.defaultPrevented || event.target?.closest?.('input, textarea:not(.sales-plan-memo), [contenteditable], dialog') ||
+              document.querySelector('dialog[open]')) return;
           const items = Array.from(event.clipboardData?.items || []);
           const imgs = items.filter(item => item.kind === 'file' && /^image\/(jpeg|png|webp)$/i.test(item.type))
             .map(item => item.getAsFile()).filter(Boolean);
@@ -3958,7 +4456,7 @@ const bundle = {
         };
         window.addEventListener('paste', onPaste);
         return () => window.removeEventListener('paste', onPaste);
-      }, [id, canEdit]);
+      }, [id, mayWrite]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
@@ -3969,11 +4467,10 @@ const bundle = {
 
       const card = detail.customer;
       const bucket = card.actionBucket || {};
-      const editable = Boolean(canEdit && !detail.readOnly && !card.readOnly && card.canEdit !== false);
+      const editable = mayWrite;
       const canUseCoach = Boolean(editable && card.ownerId);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
-
       const legacyTags = (card.tags || []).map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value);
       const systemTags = Array.isArray(card.systemTags) ? card.systemTags : [];
       const customTags = Array.isArray(card.customTags) ? card.customTags : [];
@@ -4103,14 +4600,16 @@ const bundle = {
         if (!dropped.length) return;
         event.preventDefault();
         const imgs = dropped.filter(f => /^image\/(jpeg|png|webp)$/i.test(f.type));
-        const audio = dropped.find(f => /^audio\//i.test(f.type) || /\.(m4a|mp3|wav|aac|amr|ogg)$/i.test(f.name || ''));
+        const audio = dropped.filter(f => /^audio\//i.test(f.type) || /\.(m4a|mp3|wav|aac|amr|ogg)$/i.test(f.name || ''));
         if (imgs.length && wecomCustomerId(id) && shotUploadRef.current) {
           setCenterFeed('chat');
           shotUploadRef.current(imgs);
-        } else if (audio && audioUploadRef.current) {
+        }
+        if (audio.length && audioUploadRef.current) {
           setCenterFeed('chat');
           audioUploadRef.current(audio);
-        } else {
+        }
+        if (!audio.length && !(imgs.length && wecomCustomerId(id))) {
           setNotice({ error: true, text: '请拖入 JPG/PNG/WebP 聊天截图或通话录音文件。' });
         }
       };
@@ -4125,7 +4624,7 @@ const bundle = {
         },
           dropActive && h('div', { className: 'sales-drop-overlay', 'aria-hidden': true },
             h('strong', null, '松手即可上传聊天截图或通话录音'),
-            h('span', null, 'AI 自动识别对话、计入日报并更新 6 维画像与飞书档案')),
+            h('span', null, '上传给 ' + (card.name || '当前客户') + ' · 截图需要核对，录音单独转写')),
           !editable && (detail.readOnly || card.readOnly) && h('div', { className: 'sales-readonly-bar', role: 'status' },
             h('span', null, '只读视角 · 仅支持查看客户档案与沟通记录')),
 
@@ -4138,26 +4637,25 @@ const bundle = {
                   crmGradeLabel(card.grade?.grade),
                   h('span', { className: 'sales-hero-status', 'data-tone': crmBucketTone[bucket.bucket] || '' },
                     h('i', { className: 'sales-row-dot', 'aria-hidden': true }),
-                    crmBuckets[bucket.bucket] || '待确认')),
+                    (currentPlan ? planBuckets[currentPlan.bucket] : crmBuckets[bucket.bucket]) || '待确认')),
                 h('div', { className: 'sales-hero-sub' },
                   h('span', { className: 'sales-label' }, [
                     card.wecomAccountName,
                     detail.portraitSummary,
-                    detail.evidenceCoverage === 'none' && '暂无聊天记录',
+                    card.ownerName && '负责人 ' + card.ownerName,
                   ].filter(Boolean).join(' · ')),
                   ...crmGradeMarks(card.grade))),
               h('div', { className: 'sales-actions', style: { flex: 'none' } },
-                editable && !editor && card.terminalType !== 'won' && button('登记成交', {
-                  className: 'sales-button', disabled: busy,
-                  onClick: () => setEditor({ type: 'deal' }),
-                }),
                 quietButton(railOpen ? '收起侧栏' : '展开画像/AI', {
                   title: '展开或收起右侧画像与 AI 军师栏',
                   onClick: () => setRailOpen(v => !v),
                 }))),
 
             // 1-Line Compact Inline Status Capsules (Click Any Capsule to Edit Only When Needed)
-            h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
+            h('details', { className: 'sales-ctx-more' },
+              h('summary', null, '阶段与评级 · ' + (crmStages[card.stage] || '待核对') +
+                (card.nextStep || card.nextFollowAt ? ' · 有原跟进安排' : '')),
+              h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
               contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
               contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
                 editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
@@ -4165,13 +4663,17 @@ const bundle = {
                   onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
                 })),
               contextChip('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || ''), null),
-              contextChip('下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
+              contextChip('原计划 · 下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
                 ? (card.wakeAt ? ' · 唤醒 ' + card.wakeAt : '')
                 : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
               card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
-              card.contactRestricted && h('span', { className: 'sales-pill', 'data-tone': 'red' }, '限制联系')),
+                editable && !editor && card.terminalType !== 'won' && button('登记成交', {
+                  className: 'sales-button', disabled: busy,
+                  onClick: () => setEditor({ type: 'deal' }),
+                }),
+              card.contactRestricted && h('span', { className: 'sales-pill', 'data-tone': 'red' }, '限制联系'))),
 
-            // Stream Switcher + Compact Media Upload Bar
+            // 消息与动态分开，所有上传入口共用当前客户的核对区。
             h('div', { className: 'sales-stream-bar' },
               h('div', { className: 'sales-stream-tabs', role: 'tablist', 'aria-label': '中栏内容切换' },
                 h('button', {
@@ -4184,27 +4686,10 @@ const bundle = {
                   'aria-selected': centerFeed === 'activity',
                   onClick: () => setCenterFeed('activity'),
                 }, glyph('clock', 12), '全部动态 (' + events.length + ')')),
-              editable && h('div', { className: 'sales-actions', style: { gap: '6px' } },
-                wecomCustomerId(id) && h('span', { className: 'sales-label', title: '在聊天页直接按 Ctrl+V 粘贴截图，或把图片/录音拖进来' }, 'Ctrl+V 贴图 / 拖入'),
-                wecomCustomerId(id) && h(ScreenshotImport, {
-                  lead: { id, name: card.name }, compact: true, triggerUploadRef: shotUploadRef,
-                  onSaved: res => {
-                    const count = Number(res?.insertedCount) || 0;
-                    setPipelineReceipt('已入档 ' + count + ' 条对话 · 自动计入今日有效沟通日报，6 维画像与飞书档案更新中');
-                    setEvidenceRevision(v => v + 1);
-                    void load();
-                    onChanged?.();
-                  },
-                }),
-                h(CrmAudioUploader, {
-                  id, compact: true, triggerAudioRef: audioUploadRef,
-                  onUploaded: () => {
-                    setPipelineReceipt('通话录音已入档 · 自动计入今日通话日报，AI 转写完成后将回灌画像与军师');
-                    setEvidenceRevision(v => v + 1);
-                    void load();
-                    onChanged?.();
-                  },
-                })))),
+              quietButton('跟进计划', { onClick: () => {
+                setRailOpen(true); setActiveTab('portrait');
+                requestAnimationFrame(() => document.querySelector('.sales-plan-panel')?.scrollIntoView({ block: 'nearest' }));
+              } }))),
 
           // Scrollable Center Stream (AI Pipeline Receipt → AI Suggestion → Optional Editor → Chat Bubbles + Recordings + Recent Follow-Ups)
           h('div', { className: 'sales-chat-scroll' },
@@ -4240,9 +4725,9 @@ const bundle = {
                 wecomCustomerId(id)
                   ? h(CrmEvidence, { key: 'tab-ev:' + id + ':' + evidenceRevision, id, defaultOpen: true, bare: true })
                   : h('div', { className: 'sales-soft-card' }, caption('非企微客户暂不支持聊天原图证据流，可直接使用下方速记记录沟通。')),
-                h('section', { className: 'sales-timeline-block sales-recent-compact', 'aria-label': '最近动态' },
+                h('details', { className: 'sales-recent-compact' },
+                  h('summary', null, '最近动态 · ' + events.length),
                   h('div', { className: 'sales-toolbar' },
-                    h('strong', { style: { fontSize: '12px', color: 'var(--muted)' } }, '最近动态'),
                     events.length > 3 && h('button', {
                       type: 'button', className: 'sales-link-button', style: { fontSize: '11.5px' },
                       onClick: () => setCenterFeed('activity'),
@@ -4262,9 +4747,39 @@ const bundle = {
                     h('span', null, ev.text || '—'))))
                   : caption('暂无跟进动态。'))),
 
-          // Sticky Bottom 30s Quick-Note + 1-Click Next-Follow Schedule Composer
+          editable && h('div', { className: 'sales-actions sales-attachment-row' },
+            wecomCustomerId(id) && h('span', { className: 'sales-label', title: '在聊天页直接按 Ctrl+V 粘贴截图，或把图片/录音拖进来' }, 'Ctrl+V 贴图 / 拖入'),
+            wecomCustomerId(id) && h(ScreenshotImport, {
+              lead: { id, name: card.name }, compact: true, triggerUploadRef: shotUploadRef, quickShotPicker, shotDrafts,
+              onSaved: res => {
+                const count = Number(res?.insertedCount) || 0;
+                if (railTab === 'coach' && res?.batchId && count > 0 && !res.replayed) {
+                  setCoachBatches(prev => prev.some(row => row.batchId === res.batchId) ? prev :
+                    [...prev, { batchId: res.batchId, count }]);
+                }
+                const skipped = Number(res?.dedupedCount ?? res?.dedupSkippedCount) || 0;
+                setPipelineReceipt('已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
+                  (res?.metricStatus === 'counted' ? ' · 本次已计入' : res?.reason ? ' · ' + res.reason : ''));
+                setEvidenceRevision(v => v + 1);
+                void load();
+                onChanged?.();
+              },
+            }),
+            h(CrmAudioUploader, {
+              id, compact: true, triggerAudioRef: audioUploadRef,
+              onUploaded: () => {
+                setPipelineReceipt('');
+                setEvidenceRevision(v => v + 1);
+                void load();
+                onChanged?.();
+              },
+            })),
+
+          // 内部跟进记录与具体任务的结果互相独立。
           editable && h('form', { className: 'sales-composer', onSubmit: saveQuickNote, 'aria-label': '30秒跟进速记' },
-            h('div', { className: 'sales-composer-chips' },
+            h('details', { className: 'sales-legacy-quick' },
+              h('summary', null, '快捷标签 · 按日跟进'),
+              h('div', { className: 'sales-composer-chips' },
               h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '常用跟进标签' },
                 ...crmQuickNotePresets.map(tag => {
                   const active = noteTags.includes(tag);
@@ -4286,11 +4801,17 @@ const bundle = {
                     type: 'date', min: todayStr, value: noteNextDate, disabled: noteBusy, 'aria-label': '自选下次跟进日',
                     onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
                     onChange: event => setNoteNextDate(event.target.value),
-                  })))),
+                  }))))),
             h('div', { className: 'sales-quick-note-row' },
-              h('input', {
-                type: 'text', value: noteText, maxLength: 500, disabled: noteBusy,
-                placeholder: '30 秒速记跟进（按 N 聚焦，回车保存' + (noteNextDate ? ' · 同步排期 ' + noteNextDate : '') + '）',
+              h('textarea', {
+                className: 'sales-plan-memo', rows: 2, value: noteText, maxLength: 500, disabled: noteBusy,
+                'aria-label': '内部跟进记录',
+                onKeyDown: event => {
+                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent?.isComposing) {
+                    event.preventDefault(); event.currentTarget.form.requestSubmit();
+                  }
+                },
+                placeholder: '内部跟进记录，不发送给客户。Ctrl + Enter 保存' + (noteNextDate ? ' · 排期 ' + noteNextDate : ''),
                 onChange: event => setNoteText(event.target.value),
               }),
               button(noteBusy ? '保存中…' : '记跟进', { type: 'submit', className: 'sales-button sales-primary', disabled: noteBusy || (!noteText.trim() && !noteTags.length) })))),
@@ -4306,6 +4827,7 @@ const bundle = {
 
           h('div', { className: 'sales-rail-body' },
             railTab === 'portrait' && h(Fragment, null,
+              h(FollowupPanel, { key: id, id, editable, focusTask, revision: evidenceRevision, onChanged: () => onPlanChanged?.() }),
               h(CrmPortraitGrid, {
                 id, editable, onSaved: () => void load(),
                 onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
@@ -4334,7 +4856,13 @@ const bundle = {
               ? h('section', { className: 'sales-soft-card', role: 'alert' },
                 h('strong', null, '客户已设勿扰 / 限制联系'),
                 caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。'))
-              : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name }, seedTrigger: coachSeed })),
+              : h(CoachPanel, { key: 'coach:' + id, lead: { id, name: card.name }, seedTrigger: coachSeed,
+                  batches: coachBatches, setBatches: setCoachBatches,
+                  onAttach() {
+                    if (quickShotPicker?.current) quickShotPicker.current.click();
+                    else setNotice({ error: true, text: '请先在聊天区核对当前截图批次。' });
+                  },
+                })),
 
             railTab === 'handoff' && h(Fragment, null,
               onMasterUpload && h('section', { className: 'sales-soft-card sales-rail-card' },
@@ -4360,9 +4888,9 @@ const bundle = {
     const hitLevel = level => level === 'block' ? '阻断' : level === 'warn' ? '提醒' : level;
 
     // 聊天记录：接口按时间倒序分页，界面按时间正序，「更早的记录」往前补；同一条消息只显示一次。
-    const evidenceSources = { wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写' };
-    const evidenceCoverageNote = { covered: '已接入企微会话存档。', partial: '只有截图或电话转写，记录可能不完整。',
-      none: '还没有聊天记录。接入企微会话存档或上传确认截图后会出现在这里；粘贴的聊天只用于当次提问，不会保存。' };
+    const evidenceSources = { wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写', legacy_collector: '历史聊天' };
+    const evidenceCoverageNote = { covered: '以下为已入档的沟通，记录可能不完整。', partial: '仅有部分沟通材料，记录可能不完整。',
+      none: '还没有聊天记录。上传截图并确认后可在这里查看。' };
     const evidenceTypes = { image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]', emotion: '[表情]',
       location: '[位置]', card: '[名片]', miniprogram: '[小程序]' };
     const evidenceText = message => (typeof message?.content === 'string' && message.content.trim()) || evidenceTypes[message?.msgType] || '[消息]';
@@ -4381,50 +4909,99 @@ const bundle = {
       };
     }
 
+    const pcAudioTypes = ['m4a', 'mp3', 'wav', 'aac', 'amr', 'ogg'];
+    function pcAudioExtension(file) {
+      const ext = /\.([a-z0-9]+)$/i.exec(file?.name || '')?.[1].toLowerCase();
+      if (!file?.size) throw new Error('录音文件为空，请重新选择。');
+      if (file.size > 50 * 1024 * 1024) throw new Error('录音文件不能超过 50 MB。');
+      if (!pcAudioTypes.includes(ext)) throw new Error('请选择 ' + pcAudioTypes.join(' / ') + ' 格式的录音。');
+      return ext;
+    }
+
     function CrmAudioUploader({ id, onUploaded, compact = false, triggerAudioRef = null }) {
       const picker = useRef(null);
-      const [busy, setBusy] = useState(false);
-      const [notice, setNotice] = useState(null);
-      const maxBytes = 50 * 1024 * 1024;
-      async function handleFile(file) {
-        if (!file) return;
-        if (file.size > maxBytes) return setNotice({ error: true, text: '录音文件不能超过 50 MB。' });
-        const extMatch = /\.[a-z0-9]{2,5}$/i.exec(file.name || '');
-        const ext = extMatch ? extMatch[0].toLowerCase() : '.m4a';
-        setBusy(true);
-        setNotice({ text: '正在上传通话录音并排队转写…' });
-        try {
-          const query = new URLSearchParams({ extension: ext, occurredAt: new Date().toISOString() });
-          await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
-            method: 'POST', body: file, timeoutMs: 120000,
-          });
-          setNotice({ text: '通话录音已上传入档，转写完成后将自动合并进证据流。' });
-          onUploaded?.();
-        } catch (failure) {
-          setNotice({ error: true, text: failure.message || '录音上传失败。' });
-        } finally {
-          setBusy(false);
+      const queue = useRef(null);
+      const onReceipt = useRef(onUploaded);
+      onReceipt.current = onUploaded;
+      const [rows, setRows] = useState([]);
+      useEffect(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const jobs = [];
+        let active = false, seq = 0;
+        const show = () => setRows(jobs.map(({ key, name, status, text }) => ({ key, name, status, text })));
+        async function drain() {
+          if (active || signal.aborted) return;
+          active = true;
+          try {
+            let job;
+            while (!signal.aborted && (job = jobs.find(item => item.status === 'queued'))) {
+              Object.assign(job, { status: 'uploading', text: '上传中…' });
+              show();
+              let receipt;
+              try {
+                // Retrying the same file keeps its original time in the server's duplicate check.
+                const query = new URLSearchParams({ extension: job.extension, occurredAt: job.occurredAt });
+                receipt = await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
+                  method: 'POST', body: job.file, signal, timeoutMs: 120000,
+                });
+              } catch (failure) {
+                if (signal.aborted) return;
+                Object.assign(job, { status: 'failed', text: failure.message || '录音上传失败。' });
+                show();
+                continue;
+              }
+              if (signal.aborted) return;
+              Object.assign(job, { status: 'saved', file: null,
+                text: receipt?.recording?.state === 'ready' ? '已入档，转写完成' : '已入档，可稍后查看转写状态' });
+              show();
+              onReceipt.current?.(receipt);
+            }
+          } finally { active = false; }
         }
-      }
-      if (triggerAudioRef) triggerAudioRef.current = file => { if (!busy) void handleFile(file); };
-      if (compact) {
-        return h(Fragment, null,
-          h('input', {
-            ref: picker, type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true,
-            onChange: event => { const f = event.target.files?.[0]; event.target.value = ''; void handleFile(f); },
-          }),
-          button(busy ? '上传中…' : '上传通话录音 (≤50MB)', { disabled: busy, onClick: () => picker.current?.click() }),
-          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
-      }
-      return h('section', { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
-        h('input', {
-          ref: picker, type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.ogg', hidden: true,
-          onChange: event => { const f = event.target.files?.[0]; event.target.value = ''; void handleFile(f); },
-        }),
-        h('div', { className: 'sales-actions' },
-          button(busy ? '上传中…' : '上传通话录音 (≤50MB)', { disabled: busy, onClick: () => picker.current?.click() }),
-          caption('支持 m4a / mp3 / wav / amr 等常见格式，上传后自动进入异步转写。')),
-        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
+        function enqueue(input) {
+          if (signal.aborted) return;
+          const files = Array.isArray(input) ? input : [input];
+          for (const file of files.filter(Boolean)) {
+            const job = { key: ++seq, name: file.name || '未命名录音' };
+            try {
+              Object.assign(job, { file, extension: pcAudioExtension(file), occurredAt: new Date().toISOString(),
+                status: 'queued', text: '等待上传' });
+            } catch (error) { Object.assign(job, { status: 'invalid', text: error.message }); }
+            jobs.push(job);
+          }
+          show();
+          void drain();
+        }
+        queue.current = { enqueue, retry(key) {
+          const job = jobs.find(item => item.key === key && item.status === 'failed');
+          if (!job || signal.aborted) return;
+          Object.assign(job, { status: 'queued', text: '等待重试' });
+          show();
+          void drain();
+        }, clear() {
+          for (let i = jobs.length - 1; i >= 0; i--) if (!['queued', 'uploading'].includes(jobs[i].status)) jobs.splice(i, 1);
+          show();
+        } };
+        if (triggerAudioRef) triggerAudioRef.current = enqueue;
+        setRows([]);
+        return () => {
+          controller.abort();
+          jobs.length = 0;
+          queue.current = null;
+          if (triggerAudioRef?.current === enqueue) triggerAudioRef.current = null;
+        };
+      }, [id, triggerAudioRef]);
+      const busy = rows.some(row => ['queued', 'uploading'].includes(row.status));
+      return h(compact ? Fragment : 'section', compact ? null : { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
+        h('input', { ref: picker, type: 'file', multiple: true, accept: pcAudioTypes.map(type => '.' + type).join(','), hidden: true,
+          onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; queue.current?.enqueue(files); } }),
+        button(busy ? '添加更多录音' : '上传通话录音 (≤50MB)', { disabled: false, onClick: () => picker.current?.click() }),
+        !compact && caption('支持 ' + pcAudioTypes.join(' / ') + '，每段最多 50 MB，可多选。'),
+        rows.length > 0 && h('div', { role: 'status', style: { flexBasis: '100%', overflowWrap: 'anywhere' } },
+          ...rows.map(row => h('div', { key: row.key, className: 'sales-feedback', 'data-error': ['failed', 'invalid'].includes(row.status) },
+            row.name + ' · ' + row.text, row.status === 'failed' && quietButton('重试', { onClick: () => queue.current?.retry(row.key) }))),
+          !busy && quietButton('清除上传列表', { onClick: () => queue.current?.clear() })));
     }
 
     function CrmEvidence({ id, defaultOpen = false, bare = false }) {
@@ -4527,12 +5104,13 @@ const bundle = {
         state.messages.length ? h('ol', { key: 'msgs', className: 'sales-v2-evidence' }, ...state.messages.map(message =>
           h('li', { key: message.id, 'data-side': message.direction === 'incoming' ? 'customer' : message.direction === 'outgoing' ? 'sales' : 'unknown' },
             h('p', null, evidenceText(message)),
-            h('small', null, crmStamp(message.occurredAt) + ' · ' + (evidenceSources[message.source] || '其他来源'),
+            h('small', null, ({ incoming: '客户', outgoing: '我方' }[message.direction] || '待核对') + ' · ' +
+              crmStamp(message.occurredAt) + (message.timeEstimated ? '（估算）' : '') + ' · ' + (evidenceSources[message.source] || '其他来源'),
               message.imageUrl && h('button', {
                 type: 'button', className: 'sales-quiet', style: { marginLeft: '8px', fontSize: '11.5px', height: '22px', padding: '0 7px' },
                 onClick: () => void openImage(message.imageUrl),
               }, '查看原图')))))
-          : state.loaded && !error ? caption('暂无聊天记录。', { key: 'empty' })
+          : state.loaded && !error && !state.coverage && !recordings.length ? caption('暂无聊天记录。', { key: 'empty' })
           : !state.loaded && !error && caption('正在读取聊天记录…', { key: 'loading' }),
         error && h('div', { key: 'err', className: 'sales-actions' }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load() })),
@@ -6524,8 +7102,7 @@ const bundle = {
       const [wecomAccounts, setWecomAccounts] = useState([]);
       const [selectedCustomerId, setSelectedCustomerId] = useState(linkedId);
       const [momentsOpen, setMomentsOpen] = useState(false);
-      const [quickShotOpen, setQuickShotOpen] = useState(false);
-      const [quickShotCustomerId, setQuickShotCustomerId] = useState('');
+      const quickShotPicker = useRef(null);
       const [cmdkOpen, setCmdkOpen] = useState(false);
       const [cmdkQuery, setCmdkQuery] = useState('');
       const [cmdkIdx, setCmdkIdx] = useState(0);
@@ -6748,7 +7325,7 @@ const bundle = {
       const cmdkActions = [
         { key: 'act:wb', label: '切到客户工作台', tag: '页面', run: () => go('workbench') },
         { key: 'act:rep', label: '切到日报与飞书总表', tag: '页面', run: () => go('reports') },
-        useV2Workbench && { key: 'act:shot', label: '快速上传聊天截图', tag: '动作', run: () => { setQuickShotCustomerId(selectedCustomerId || ''); setQuickShotOpen(true); } },
+        useV2Workbench && quickShotPicker?.current && { key: 'act:shot', label: '给当前客户上传聊天截图', tag: '动作', run: () => quickShotPicker.current?.click() },
         useV2Workbench && { key: 'act:mom', label: '打开朋友圈文案生成器', tag: 'AI', run: () => setMomentsOpen(true) },
         data?.qualityReview && { key: 'act:red', label: '打开红线风险处置', tag: '合规', run: () => showSettings('redline') },
         { key: 'act:set', label: '打开系统设置中心', tag: '设置', run: () => showSettings('') },
@@ -6786,6 +7363,7 @@ const bundle = {
             onSyncAccounts: setWecomAccounts,
             onMasterUpload: id => void triggerMasterUpload(id),
             masterReceipts,
+            quickShotPicker,
           });
         }
         return h('section', { className: 'sales-soft-card' },
@@ -6794,12 +7372,9 @@ const bundle = {
             : h('p', { className: 'sales-empty' }, data ? '暂无客户记录。' : '正在读取客户…'));
       })();
 
-      const wecomLeadsForShot = leads.filter(l => wecomCustomerId(l.id));
-      const activeShotTarget = quickShotCustomerId || selectedCustomerId || wecomLeadsForShot[0]?.id || '';
-      const activeShotName = leads.find(l => l.id === activeShotTarget)?.name || '当前客户';
 
       return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles),
-        h('div', { className: 'sales-page' },
+        h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
           // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
           h('header', { className: 'sales-cmdbar' },
             h('div', { className: 'sales-cmdbar-left' },
@@ -6829,10 +7404,6 @@ const bundle = {
                 const key = acc.corpId + ':' + acc.userId;
                 return h('option', { key, value: key }, (acc.displayName || acc.name || acc.userId) + (acc.customerCount != null ? ' · ' + acc.customerCount : ''));
               })),
-              useV2Workbench && h('button', {
-                type: 'button', className: 'sales-cmd-btn',
-                onClick: () => { setQuickShotCustomerId(selectedCustomerId || ''); setQuickShotOpen(true); },
-              }, glyph('camera', 13), '快传截图'),
               useV2Workbench && h('button', {
                 type: 'button', className: 'sales-cmd-btn',
                 onClick: () => setMomentsOpen(true),
@@ -6886,22 +7457,6 @@ const bundle = {
               h('span', { className: 'sales-label' }, '4 大教培栏目 · 今日 4 档节拍打卡 · 4:4:2 配比 · 14 天养号')),
             h(CloseButton, { onClose: () => setMomentsOpen(false) })),
           h(MomentsPanel)),
-
-        // Overlay 3: Quick Screenshot Upload Modal
-        quickShotOpen && h(Modal, { title: '快传聊天截图', onClose: () => setQuickShotOpen(false) },
-          h('div', { className: 'sales-toolbar', style: { marginBottom: '12px' } },
-            h('strong', { style: { fontSize: '15px' } }, '快传聊天截图'),
-            h(CloseButton, { onClose: () => setQuickShotOpen(false) })),
-          wecomLeadsForShot.length > 0 && h('div', { className: 'sales-form', style: { marginBottom: '12px' } },
-            h('label', null, '目标企微客户',
-              h('select', { value: activeShotTarget, onChange: event => setQuickShotCustomerId(event.target.value) },
-                ...wecomLeadsForShot.map(l => h('option', { key: l.id, value: l.id }, l.name))))),
-          wecomCustomerId(activeShotTarget)
-            ? h(ScreenshotImport, {
-              lead: { id: activeShotTarget, name: activeShotName },
-              onSaved: () => { setCrmRevision(v => v + 1); },
-            })
-            : caption('请先在左侧选择一位企微客户，再上传聊天截图。')),
 
         // Overlay 4: Ctrl+K Quick Command Palette
         cmdkOpen && (() => {
