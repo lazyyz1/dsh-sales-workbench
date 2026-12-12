@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
+import { isContactRestricted } from '../../purchase-grading.mjs';
 import { customerFlags } from '../mobile-api/customer-access.mjs';
 import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
@@ -69,7 +69,7 @@ function ambiguousName(db, customer, tenant, ownerTenantFor) {
   return false;
 }
 
-export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, now }) {
+export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now }) {
   async function handle(spec, request) {
     const url = new URL(request.url);
     const match = spec.matcher.exec(url.pathname);
@@ -146,26 +146,18 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     actor.corpId = scope.corpId;
     if (spec === confirm || spec === discard) {
       const body = await jsonBody(request, spec.bodyLimit);
-      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'painPoint'] : ['pendingBatchId']);
-      const { painPoint, ...batch } = body;
-      if (painPoint !== undefined && typeof painPoint !== 'boolean') throw invalid();
+      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'confirmationSchema', 'painPoint'] : ['pendingBatchId']);
+      if (body.painPoint !== undefined && typeof body.painPoint !== 'boolean') throw invalid();
       mobile.assertCanWrite(db, actor, scope);
-      const resolveBatch = spec === confirm ? screenshots.confirm : screenshots.discard;
-      const receipt = await mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...batch, customerId }));
-      // confirm 已拒绝重复批次。以提交时间归日，即使批内消息全部去重也保留人工标记。
-      if (painPoint === true) {
-        receipt.customerVersion = storage.transaction(() => {
-          mobile.assertCanWrite(db, actor, scope);
-          const { committed_at } = db.prepare('SELECT committed_at FROM confirmed_screenshot_batches WHERE batch_id=?').get(receipt.batchId);
-          const at = new Date(committed_at).toISOString();
-          const event = { id: randomUUID(), type: 'follow', at, occurredAt: at, recordedAt: at,
-            actor: actor.personName, employeeId: actor.realActorId, source: 'screenshot', sourceId: receipt.batchId,
-            channel: '截图', text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], nextAt: '' };
-          return storage.updateCustomer(customerId, lead => ({ ...lead, events: [event, ...(lead.events ?? [])] }),
-            { crmV2Written: true }).version;
-        });
-      }
-      return spec === confirm ? { ...receipt, dedupSkippedCount: receipt.dedupedCount } : receipt;
+      const input = { ...actor, ...body, customerId };
+      if (spec === discard) return mobile.screenshot(request, actor, scope, () => screenshots.discard(input));
+      return mobile.screenshot(request, actor, scope, () => screenshots.confirm({ ...input,
+        coachEligible: incoming => incoming > 0 && storage.runOn(db, () => {
+          const lead = storage.getCustomer(customerId)?.body;
+          const access = customerAccess.snapshot(identity).access(lead);
+          return access?.access.actions.coach && !isContactRestricted(lead, ratingFor?.(lead));
+        }),
+      }));
     }
     mobile.requireVlm();
     const files = await parseMultipartImages(request);

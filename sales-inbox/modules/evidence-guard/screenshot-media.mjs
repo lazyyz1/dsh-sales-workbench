@@ -9,6 +9,17 @@ export const confirmedImages = `FROM confirmed_screenshot_batches b JOIN pending
   ON p.batch_id=b.batch_id AND p.tenant_key=b.tenant_id AND p.corp_id=b.corp_id AND p.customer_id=b.customer_id
   WHERE b.tenant_id=? AND b.corp_id=? AND b.customer_id=? AND b.revoked_at IS NULL AND p.confirmed_at IS NOT NULL`;
 
+// 旧库在升级前也支持只读投影。消息的首张原图保留在 evidence_messages。
+export function screenshotMediaRefSql(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='screenshot_evidence_media'").get()) return 'media_ref';
+  return `coalesce((SELECT m.media_ref FROM screenshot_evidence_media m
+    JOIN confirmed_screenshot_batches b ON b.batch_id=m.batch_id
+    WHERE m.evidence_id=evidence_messages.id AND b.revoked_at IS NULL
+      AND b.tenant_id=evidence_messages.tenant_key AND b.corp_id=evidence_messages.corp_id
+      AND b.customer_id=evidence_messages.customer_id
+    ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1), media_ref)`;
+}
+
 export function screenshotMedia(db, directory, tenant, lead, ref) {
   const batch = screenshotBatchForRef(ref);
   const stored = batch && db.prepare(`SELECT value AS ref FROM json_each((

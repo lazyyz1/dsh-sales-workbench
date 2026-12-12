@@ -44,6 +44,7 @@ function migrate(db, settings, apply) {
     return customers.get(id);
   }
   const messages = counter(), claims = counter();
+  const localIds = new Set();
   const pending = [];
   const restoreTimes = [];
   const seen = new Map();
@@ -59,6 +60,7 @@ function migrate(db, settings, apply) {
       FROM local_chat_messages m LEFT JOIN customers c ON c.id=m.lead
       ORDER BY m.lead,m.id,m.owner=c.owner_id DESC,m.sent_at DESC,m.owner`).all();
     for (const row of rows) {
+      if (!apply) localIds.add(row.lead);
       messages.counts.total++;
       const lead = lookup(row.lead);
       if (!lead || !isWeComCustomerId(lead.id)) { messages.skip('unknownCustomer'); continue; }
@@ -134,7 +136,19 @@ function migrate(db, settings, apply) {
       update.run(JSON.stringify(lead), now, id);
     }
   }
-  return { messages: messages.counts, claims: claims.counts };
+  const report = { messages: messages.counts, claims: claims.counts };
+  if (!apply) {
+    // 同时核对客户卡和历史消息里的编号，缺卡的旧编号也不能漏报。
+    const ids = new Set(localIds), profileOnly = [];
+    for (const { id, chats } of db.prepare("SELECT id,json_array_length(body,'$.profile.chats') AS chats FROM customers").iterate()) {
+      ids.add(id);
+      if (chats > 0 && !localIds.has(id)) profileOnly.push(id);
+    }
+    const nonWecom = [...ids].filter(id => typeof id === 'string' && !id.startsWith('WECOM-'));
+    report.nonWecomCustomers = { count: nonWecom.length, customerIds: nonWecom.sort() };
+    report.profileChatsOnly = { count: profileOnly.length, customerIds: profileOnly.sort() };
+  }
+  return report;
 }
 
 export function migrateLocalChats(args) {

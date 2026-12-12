@@ -129,7 +129,7 @@ test('确认截图才记首联；触达写入失败回滚整批；全重复批�
   f.advance(60000);
   const again = await confirm(copy);
   assert.equal(again.insertedCount, 0);
-  assert.equal(again.customerVersion, undefined);
+  assert.equal(again.customerVersion, saved.version); // 每次确认都返回当前版本，全重复不改客户卡
   assert.deepEqual(f.storage.getCustomer(id), saved);
   assert.equal(saved.body.crmV2.gradeReviewAt ?? null, null);
 });

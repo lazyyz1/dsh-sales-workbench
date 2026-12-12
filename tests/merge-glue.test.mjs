@@ -830,7 +830,8 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
     assert.deepEqual(await workspace(), []);
     const result = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
     assert.deepEqual(await result.json(), { status: 'committed', batchId: pendingBatchId,
-      insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version });
+      insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version,
+      coachEligible: true });
     assert.deepEqual(await workspace(), [{ id: 'shot-' + pendingBatchId + '-00000000', at: '2026-12-08T02:21:00.000Z',
       direction: 'incoming', text: '想了解课程', source: '截图', type: 'text', timeEstimated: false, observedAt: new Date(f.now()).toISOString() }]);
   });

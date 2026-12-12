@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { RequestError } from '../../core/request-error.mjs';
 import { projectionValue } from '../../store/projection.mjs';
 import { immediate } from '../../store/schema.mjs';
+import { confirmedImages, screenshotMediaRefSql } from './screenshot-media.mjs';
 import { DEFAULT_LIMITS, EVIDENCE_COVERAGE, EVIDENCE_SOURCES, MOBILE_ERROR_CODES,
   isWeComCustomerId, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 
@@ -9,11 +10,8 @@ const [covered, , none] = EVIDENCE_COVERAGE;
 const scope = 'tenant_key=? AND corp_id=? AND customer_id=?';
 const active = scope + ' AND revoked_at IS NULL';
 const ordering = ' ORDER BY occurred_at DESC, id DESC';
-const columns = `id, tenant_key AS tenantKey, corp_id AS corpId, customer_id AS customerId,
-  external_userid AS externalUserid, owner_userid AS ownerUserid, direction, msg_type AS msgType,
-  content, media_ref AS mediaRef, source, native_id AS nativeId, batch_id AS batchId, version,
-  revoked_at AS revokedAt, confidence, occurred_at AS occurredAt, observed_at AS observedAt`;
 const hasText = value => typeof value === 'string' && value.trim().length > 0;
+const normalizedText = value => hasText(value) ? value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '';
 
 // SQLite 不能直接扩展 CHECK。原表可能已有日报触发器，重建时一并保留。
 function upgradeEvidenceSources(db) {
@@ -52,6 +50,11 @@ export function ensureEvidenceSchema(db) {
     batch_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, customer_id TEXT NOT NULL,
     evidence_ids_json TEXT NOT NULL, committed_at INTEGER NOT NULL, revoked_at INTEGER
   );
+  CREATE TABLE IF NOT EXISTS screenshot_evidence_media (
+    evidence_id TEXT NOT NULL, batch_id TEXT NOT NULL, media_ref TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (evidence_id,batch_id,media_ref)
+  );
+  CREATE INDEX IF NOT EXISTS idx_screenshot_media_latest ON screenshot_evidence_media(evidence_id,created_at);
   CREATE TABLE IF NOT EXISTS pending_screenshot_batches (
     batch_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, binding_id TEXT, tenant_key TEXT NOT NULL,
     corp_id TEXT NOT NULL, customer_id TEXT NOT NULL, partner_title TEXT, customer_name TEXT,
@@ -137,6 +140,7 @@ export function readChatMessages(db, tenant, corp, customer) {
     if (!count) return [];
     const fields = new Set(db.prepare("SELECT name FROM pragma_table_info('evidence_messages')").all().map(r => r.name));
     const optional = name => fields.has(name) ? name : 'NULL';
+    const legacy = new Set();
     // 旧工作台先取 sent_at、id 有序的历史消息，再追加截图，最后按实际时刻稳定排序。
     // 分析签名包含整个消息对象，原时间字符串、属性顺序和可选字段都要保持一致。
     return db.prepare(`SELECT id, native_id, coalesce(${optional('legacy_sent_at')}, occurred_at) AS at,
@@ -145,6 +149,13 @@ export function readChatMessages(db, tenant, corp, customer) {
       ${optional('legacy_sender_id')} AS sender, ${optional('legacy_raw_type')} AS raw_type
       FROM evidence_messages WHERE ${filter}
       ORDER BY source='screenshot_vlm', at, CASE WHEN source='legacy_collector' THEN native_id ELSE id END`).all(...args)
+      .filter(({ source, at, direction, text }) => {
+        const key = Math.floor(Date.parse(at) / 60000) + direction + normalizedText(text);
+        if (source === 'screenshot_vlm') return !legacy.has(key);
+        legacy.add(key);
+        return true;
+      })
+      // 聊天消息对象进入分析签名，不带原图引用，避免补传或撤销来源让分析失效。
       .map(({ id, native_id, msg_type, sender, raw_type, source, timeEstimated, at, observedAt, direction, text }) =>
         source === 'screenshot_vlm'
           ? { id: 'shot-' + id, at, observedAt, direction, text, source: '截图', type: 'text', timeEstimated: Boolean(timeEstimated) }
@@ -168,12 +179,12 @@ export function lastScreenshotCommit(db, tenant, corp, customer) {
 }
 
 function screenshotText(content) {
-  const text = hasText(content) ? content.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '';
+  const text = normalizedText(content);
   return { fingerprint: text ? createHash('sha256').update(text).digest('hex') : null, long: [...text].length >= 8 };
 }
 
-// 只比较写入前的有效截图。按原批次行序对齐，不能让估算时间或本批刚插入的行参与判重。
-function screenshotMatches(rows, history) {
+// 同批只合并相邻图片的首尾，跨批只和写入前的有效截图对齐。
+function screenshotMatches(rows, history, sameImage) {
   const groups = new Map();
   const matches = new Map();
   for (const [index, row] of rows.entries()) {
@@ -183,11 +194,24 @@ function screenshotMatches(rows, history) {
     const group = JSON.stringify([...scope, row.batchId ?? null]);
     if (!groups.has(group)) groups.set(group, { scope, items: [] });
     const { fingerprint, long } = screenshotText(row.content);
-    const item = { fingerprint, long, key: fingerprint && (row.direction ?? 'unknown') + fingerprint };
+    const item = { row, newId: row.id ?? randomUUID(), fingerprint, long, key: fingerprint && (row.direction ?? 'unknown') + fingerprint };
     groups.get(group).items.push(item);
     matches.set(index, item);
   }
-  for (const { scope, items } of groups.values()) {
+  for (const { scope, items: batch } of groups.values()) {
+    const images = Map.groupBy(batch.filter(item => Number.isInteger(item.row.imageIndex)), item => item.row.imageIndex);
+    for (const [index, right] of images) {
+      const left = images.get(index - 1);
+      if (!left) continue;
+      for (let n = Math.min(left.length, right.length); n > 0; n--) {
+        if (n === 1 && !right[0].long) break;
+        const tail = left.slice(-n);
+        if (!tail.every((item, i) => item.key && item.key === right[i].key)) continue;
+        for (let i = 0; i < n; i++) right[i].overlap = tail[i];
+        break;
+      }
+    }
+    const items = batch.filter(item => !item.overlap);
     const previous = history.all(...scope);
     for (const row of previous) {
       // 早期证据的指纹可为空。只在内存中补算，保持旧行原样。
@@ -196,22 +220,56 @@ function screenshotMatches(rows, history) {
     }
     const positions = Map.groupBy(previous.keys(), i => previous[i].key);
     const used = new Set();
+    // 草稿生成后也可能有别的批次先确认或被撤销，在写事务内重新核对原图。
+    const byId = new Map(previous.map(row => [row.id, row]));
+    for (const image of images.values()) {
+      const hash = image[0].row.imageHash;
+      if (!hash || !previous.length) continue;
+      // 上次可能只确认了部分行，未匹配的行继续查同图更早的有效批次。
+      for (const prior of sameImage.iterate(...scope, hash)) {
+        const slots = JSON.parse(prior.slots), refs = JSON.parse(prior.refs);
+        const old = JSON.parse(prior.ids).map(id => byId.get(id)).filter((row, i) =>
+          row && (slots ? slots[i] === prior.slot : prior.count === 1 || row.mediaRef === refs[prior.slot]));
+        let start = 0;
+        for (const item of image) {
+          if (item.overlap || item.id || !item.key) continue;
+          const i = old.findIndex((row, i) => i >= start && row.key === item.key && !used.has(row.id));
+          if (i < 0) continue;
+          item.id = old[i].id;
+          used.add(item.id);
+          start = i + 1;
+        }
+        if (image.every(item => item.overlap || item.id)) break;
+      }
+    }
     for (let i = 0; i < items.length; i++) {
-      if (!items[i].key) continue;
+      if (!items[i].key || items[i].id) continue;
       let best = 0, start;
       for (const pos of positions.get(items[i].key) ?? []) {
         let length = 0;
-        while (items[i + length]?.key && previous[pos + length]?.key === items[i + length].key &&
-            !used.has(pos + length)) length++;
+        while (items[i + length]?.key && !items[i + length].id && previous[pos + length]?.key === items[i + length].key &&
+            !used.has(previous[pos + length].id)) {
+          const { row } = items[i + length], old = previous[pos + length];
+          if (!row.timeEstimated && row.occurredAt != null && old.timeEstimated === 0 &&
+              Math.abs(new Date(row.occurredAt).getTime() - Date.parse(old.occurredAt)) > 30 * 60000) break;
+          length++;
+        }
         if (length > best) { best = length; start = pos; }
         if (best === items.length - i) break;
       }
       if (best < 2 && !(best === 1 && items[i].long)) continue;
       for (let n = 0; n < best; n++) {
         items[i + n].id = previous[start + n].id;
-        used.add(start + n);
+        used.add(items[i + n].id);
       }
       i += best - 1;
+    }
+    // 调整行序后，重叠行可能先于原行出现。先确定整批引用，再按确认顺序插入。
+    for (const item of batch) {
+      if (!item.overlap) continue;
+      let first = item.overlap;
+      while (first.overlap) first = first.overlap;
+      item.id = first.id ?? first.newId;
     }
   }
   return matches;
@@ -228,9 +286,16 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     max_version=max(max_version,excluded.max_version), revoked_at=coalesce(revoked_at,excluded.revoked_at), updated_at=excluded.updated_at`);
   const revokeNative = sql(`UPDATE evidence_messages SET revoked_at=?
     WHERE tenant_key=? AND corp_id=? AND source=? AND native_id=? AND revoked_at IS NULL`);
-  const history = sql(`SELECT id, direction, text_fingerprint AS fingerprint,
+  const history = sql(`SELECT id, direction, text_fingerprint AS fingerprint, occurred_at AS occurredAt, time_estimated AS timeEstimated,
+    media_ref AS mediaRef,
     CASE WHEN text_fingerprint IS NULL THEN content END AS content FROM evidence_messages
     WHERE ${active} AND source='screenshot_vlm' ORDER BY rowid`);
+  const sameImage = sql(`SELECT ids, slots, refs, h.key AS slot, json_array_length(hashes) AS count FROM (
+    SELECT b.evidence_ids_json AS ids, p.payload_json->'$.imageSlots' AS slots, p.media_refs_json AS refs,
+      p.image_hashes_json AS hashes, b.committed_at, b.rowid AS seq ${confirmedImages}
+    ), json_each(hashes) h WHERE h.value=? ORDER BY committed_at DESC,seq DESC`);
+  const addMedia = sql(`INSERT INTO screenshot_evidence_media(evidence_id,batch_id,media_ref,created_at)
+    VALUES(?,?,?,?) ON CONFLICT DO NOTHING`);
   const insert = sql(`INSERT INTO evidence_messages (id, tenant_key, corp_id, customer_id, external_userid,
     owner_userid, direction, msg_type, content, media_ref, source, native_id, batch_id, version,
     confidence, occurred_at, observed_at, text_fingerprint, time_estimated, legacy_sender_id, legacy_raw_type, legacy_sent_at)
@@ -240,7 +305,7 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     const ids = [], evidenceIds = [];
     let revoked = false;
     const at = timestamp(now());
-    const matches = screenshotMatches(rows, history);
+    const matches = screenshotMatches(rows, history, sameImage);
     for (const [index, row] of rows.entries()) {
       const tenantKey = evidenceTenant(row);
       const { corpId, customerId, source, direction = 'unknown', content,
@@ -265,11 +330,12 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
       const observedAt = timestamp(row.observedAt ?? at);
       const match = matches.get(index);
       if (!previous && match?.id) {
+        if (batchId && row.mediaRef) addMedia.run(match.id, batchId, row.mediaRef, Date.parse(at));
         evidenceIds.push(match.id);
         continue;
       }
       if (previous) revokeNative.run(at, tenantKey, corpId, source, nativeId);
-      const id = row.id ?? randomUUID();
+      const id = match?.newId ?? row.id ?? randomUUID();
       if (!hasText(id)) throw new RequestError(400, '无效的证据 ID');
       insert.run(id, tenantKey, corpId, customerId, externalUserid, row.ownerUserid ?? null,
         direction, row.msgType ?? 'text', content, row.mediaRef ?? null, source, nativeId, batchId, version,
@@ -283,6 +349,10 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     return { inserted: ids.length, deduped: rows.length - ids.length, ids, evidenceIds, revoked };
   }
 
+  const columns = `id, tenant_key AS tenantKey, corp_id AS corpId, customer_id AS customerId,
+    external_userid AS externalUserid, owner_userid AS ownerUserid, direction, msg_type AS msgType,
+    content, ${screenshotMediaRefSql(db)} AS mediaRef, source, native_id AS nativeId, batch_id AS batchId, version,
+    revoked_at AS revokedAt, confidence, occurred_at AS occurredAt, observed_at AS observedAt`;
   const selectActive = `SELECT ${columns} FROM evidence_messages WHERE ${active}`;
   const firstPage = sql(selectActive + ordering + ' LIMIT ?');
   const nextPage = sql(selectActive + ' AND (occurred_at, id) < (?, ?)' + ordering + ' LIMIT ?');

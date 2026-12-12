@@ -198,6 +198,67 @@ test('有效沟通按人、企微号和看板一致，22 点切日，期间按�
   assert.equal(board([today, tomorrow]).effectiveComm, 4);
 });
 
+test('C03 确认回执只按新增客户发言、当前军师权限和勿扰状态给出资格，纯重复仍有版本', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'receipt'), bearer = token(f);
+  const first = await screenshot(f, id, bearer, [png]);
+  const saved = await confirm(f, id, first);
+  assert.deepEqual(saved, { status: 'committed', batchId: first.pendingBatchId, customerId: id,
+    insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerVersion: f.storage.getCustomer(id).version,
+    coachEligible: true });
+  const repeat = await confirm(f, id, await screenshot(f, id, bearer, [png]));
+  assert.deepEqual(repeat, { ...saved, batchId: repeat.batchId, insertedCount: 0, dedupedCount: 2, dedupSkippedCount: 2,
+    customerVersion: f.storage.getCustomer(id).version, coachEligible: false });
+  const edit = await screenshot(f, id, bearer, [png]);
+  const mixed = await f.http('customers/' + id + '/screenshots/confirm', { body: {
+    pendingBatchId: edit.pendingBatchId, confirmationSchema: 2,
+    messages: edit.messages.map((row, sourceIndex) => ({ ...row, sourceIndex, direction: sourceIndex ? 'outgoing' : 'incoming' })),
+  } });
+  assert.deepEqual([mixed.insertedCount, mixed.dedupedCount, mixed.coachEligible], [1, 1, false]);
+  for (const key of ['restricted', 'removed']) {
+    const other = customer(f, key);
+    const pending = await screenshot(f, other, bearer, [png]);
+    f.storage.updateCustomer(other, lead => ({ ...lead,
+      crmV2: { ...lead.crmV2, contactRestricted: key === 'restricted' },
+      wecom: { ...lead.wecom, removed: key === 'removed' },
+    }), { crmV2Written: true });
+    const result = await confirm(f, other, pending);
+    assert.deepEqual([result.insertedCount, result.coachEligible], [2, false]);
+  }
+});
+
+test('C03 本批来信明确拒联时，CRM 勿扰标记尚未更新也不建议军师', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'stop'), bearer = token(f);
+  const draft = await screenshot(f, id, bearer, [png]);
+  const body = { pendingBatchId: draft.pendingBatchId, confirmationSchema: 2,
+    messages: [{ ...draft.messages[0], sourceIndex: 0, content: '以后不要再联系我' }] };
+  const saved = await f.http('customers/' + id + '/screenshots/confirm', { body });
+  assert.equal(f.storage.getCustomer(id).body.crmV2.contactRestricted, false);
+  assert.equal(saved.coachEligible, false);
+});
+
+test('C03 回读比较规范化行、行号、协议和痛点，客户后来变化不改第一次回执', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'replay'), bearer = token(f);
+  const path = 'customers/' + id + '/screenshots/confirm';
+  const { pendingBatchId } = await screenshot(f, id, bearer, [png, second]);
+  const row = { sourceIndex: 2, direction: 'incoming', content: ' 报价 ', occurredAt: '2026-12-10T10:00:00+08:00' };
+  const body = { pendingBatchId, confirmationSchema: 2, messages: [row] };
+  const saved = await f.http(path, { body });
+  assert.equal(saved.coachEligible, true);
+  f.storage.updateCustomer(id, lead => ({ ...lead, crmV2: { ...lead.crmV2, contactRestricted: true } }), { crmV2Written: true });
+  const version = f.storage.getCustomer(id).version;
+  assert.notEqual(version, saved.customerVersion);
+  const replay = await f.http(path, { body: { ...body, painPoint: false, messages: [
+    { occurredAt: '2026-12-10T02:00:00.000Z', content: '报价', direction: 'incoming', sourceIndex: 2 },
+  ] } });
+  assert.deepEqual(replay, { ...saved, replayed: true });
+  for (const change of [{ painPoint: true }, { confirmationSchema: undefined },
+    { messages: [{ ...row, content: '新报价' }] }, { messages: [{ ...row, sourceIndex: 0 }] }]) {
+    const error = await f.http(path, { body: { ...body, ...change }, status: 409 });
+    assert.equal(error.code, 'ALREADY_RESOLVED');
+  }
+  assert.equal(f.storage.getCustomer(id).version, version);
+});
+
 test('截图确认只接受布尔痛点标记，同批只记一次，回执包含追加事件后的版本', async t => {
   const { f } = screenshotFixture(t), id = customer(f, 'pain'), bearer = token(f);
   const path = 'customers/' + id + '/screenshots/confirm';
@@ -207,7 +268,7 @@ test('截图确认只接受布尔痛点标记，同批只记一次，回执包�
   const body = { pendingBatchId, painPoint: true };
   const result = await f.http(path, { body });
   const at = new Date(f.now()).toISOString();
-  assert.equal((await f.http(path, { body, status: 409 })).code, 'ALREADY_RESOLVED');
+  assert.deepEqual(await f.http(path, { body }), { ...result, replayed: true });
   const row = f.storage.getCustomer(id);
   assert.equal(result.customerVersion, row.version);
   const notes = row.body.events.filter(e => e.quickTags?.includes('挖出痛点'));
@@ -220,6 +281,30 @@ test('截图确认只接受布尔痛点标记，同批只记一次，回执包�
   const plain = await screenshot(f, id, bearer, [second]);
   await f.http(path, { body: { pendingBatchId: plain.pendingBatchId, painPoint: false } });
   assert.equal(f.storage.getCustomer(id).body.events.filter(e => e.quickTags?.length).length, 1);
+});
+
+test('痛点事件写入失败回滚整批，原草稿可以重试，全部去重时仍能标记痛点', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'rollback'), bearer = token(f);
+  const path = 'customers/' + id + '/screenshots/confirm';
+  const { pendingBatchId } = await screenshot(f, id, bearer, [png]);
+  const body = { pendingBatchId, painPoint: true };
+  const before = f.storage.getCustomer(id);
+  f.write(db => db.exec(`CREATE TRIGGER reject_pain AFTER UPDATE ON customers
+    WHEN NEW.body->>'$.events[0].text'='截图确认：挖出痛点'
+    BEGIN SELECT RAISE(ABORT, 'pain failed'); END`));
+  await f.http(path, { body, status: 500 });
+  assert.deepEqual(f.storage.getCustomer(id), before);
+  assert.deepEqual((await f.http('customers/' + id + '/evidence')).messages, []);
+  f.write(db => db.exec('DROP TRIGGER reject_pain'));
+  const saved = await f.http(path, { body });
+  assert.equal(saved.insertedCount, 2);
+  const duplicate = await screenshot(f, id, bearer, [png]);
+  const again = await f.http(path, { body: { pendingBatchId: duplicate.pendingBatchId, painPoint: true } });
+  const row = f.storage.getCustomer(id);
+  assert.deepEqual([again.insertedCount, again.customerVersion], [0, row.version]);
+  assert.deepEqual(row.body.events.filter(e => e.quickTags?.includes('挖出痛点')).map(e => e.sourceId),
+    [duplicate.pendingBatchId, pendingBatchId]);
+  assert.equal(row.body.events.filter(e => e.type === 'touch').length, 1);
 });
 
 test('批内按字节去重、保留原序号；已确认批次才提示跨批重复，客户和撤销隔离', async t => {
@@ -245,6 +330,23 @@ test('批内按字节去重、保留原序号；已确认批次才提示跨批�
   assert.deepEqual([duplicate.insertedCount, duplicate.dedupedCount, duplicate.dedupSkippedCount], [0, 2, 2]);
   f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=? WHERE customer_id=?').run(f.now(), id));
   assert.equal((await screenshot(f, id, bearer, [png])).alreadyUploaded, false);
+});
+
+test('R2 复用旧消息时，手机详情与证据列表的签名链接都能读取新图', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'replacement'), seller = token(f);
+  const first = await confirm(f, id, await screenshot(f, id, seller, [png]));
+  unlinkSync(join(f.folder, 'sales-screenshots', 'screenshot-' + first.batchId, '1.png'));
+  const latest = await confirm(f, id, await screenshot(f, id, seller, [second]));
+  assert.equal(latest.insertedCount, 0);
+  const viewer = token(f, f.boss), path = root + id;
+  const page = await result(request(f, path + '/evidence', viewer), 200);
+  const detail = await result(request(f, path, viewer), 200);
+  const link = page.messages[0].imageUrl;
+  assert.equal(page.messages[0].mediaRef, null);
+  assert.deepEqual(detail.customer.events.filter(e => e.type === '截图').map(e => e.imageUrl), [link, link]);
+  const response = await request(f, link, viewer);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), second);
 });
 
 test('详情和证据原图绑定当前票据与客户，打开时复查授权和批次，审计去重，清理后 410', async t => {

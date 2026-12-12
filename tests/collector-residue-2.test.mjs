@@ -70,6 +70,7 @@ test('历史聊天试运行无写入，备份在升级前，保留原截图、�
   assert.deepEqual(readFileSync(file), bytes);
   assert.deepEqual(readdirSync(folder), files);
   assert.deepEqual(preview, { applied: false, backup: null,
+    nonWecomCustomers: { count: 1, customerIds: ['missing'] }, profileChatsOnly: { count: 0, customerIds: [] },
     messages: { total: 7, insert: 3, customers: 1, skipped: 4,
       reasons: { mirror: 1, unsupportedType: 1, invalidMessage: 1, unknownCustomer: 1 } },
     claims: { total: 1, insert: 1, customers: 1, skipped: 0, reasons: {} } });
@@ -108,6 +109,28 @@ test('历史聊天试运行无写入，备份在升级前，保留原截图、�
     db.exec("UPDATE evidence_messages SET revoked_at='revoked' WHERE id='shot'");
     assert.equal(db.prepare('SELECT id FROM dirty').get().id, 'shot');
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally { db.close(); }
+});
+
+test('R4 试运行列出非企微编号和仅有画像聊天的客户，重复编号只报一次，不导入画像聊天', t => {
+  const { args, file } = setup(t);
+  const db = new DatabaseSync(file);
+  const only = weComCustomerId(corpId, 'profile');
+  try {
+    const add = db.prepare('INSERT INTO customers VALUES (?,?,?,?,?)');
+    for (const [customerId, chats] of [[only, [{ text: '仅画像' }]], ['local-card', []], ['WECOM-empty', []]]) {
+      add.run(customerId, 'current', JSON.stringify({ id: customerId, profile: { chats } }), 1, at);
+    }
+    db.prepare("UPDATE customers SET body=json_set(body,'$.profile.chats',json_array('两边都有')) WHERE id=?").run(id);
+    db.exec("INSERT INTO local_chat_messages SELECT * FROM local_chat_messages WHERE lead='missing'");
+    const preview = migrateLocalChats(args);
+    assert.deepEqual(preview.nonWecomCustomers, { count: 2, customerIds: ['local-card', 'missing'] });
+    assert.deepEqual(preview.profileChatsOnly, { count: 1, customerIds: [only] });
+    assert.equal(preview.messages.insert, 3);
+    assert.equal(migrateLocalChats([...args, '--apply']).messages.insert, 3);
+    assert.equal(db.prepare('SELECT count(*) n FROM evidence_messages WHERE customer_id<>?').get(id).n, 0);
+    db.exec('DROP TABLE local_chat_messages');
+    assert.deepEqual(migrateLocalChats(args).profileChatsOnly, { count: 2, customerIds: [only, id].sort() });
   } finally { db.close(); }
 });
 
@@ -189,6 +212,25 @@ test('写入认领事件失败时连同证据表升级及消息一起回滚，�
     assert.equal(db.prepare('SELECT version FROM customers').get().version, 7);
     assert.doesNotMatch(db.prepare("SELECT sql FROM sqlite_schema WHERE name='evidence_messages'").get().sql, /legacy_collector/);
   } finally { db.close(); }
+});
+
+test('R4 聊天同分钟同向同文优先历史消息，跨分钟、反向和同来源重复保留，证据全部可查', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = createEvidenceStore(db);
+  const shot = { ...scope, source: 'screenshot_vlm', content: 'ab 1', direction: 'incoming', occurredAt: at };
+  store.appendMessages([
+    { ...shot, source: 'legacy_collector', nativeId: 'old', content: 'ＡＢ１', occurredAt: '2026-12-01T09:01:59+08:00' },
+    shot, { ...shot, direction: 'outgoing' },
+    { ...shot, occurredAt: '2026-12-01T01:02:00Z' }, { ...shot, occurredAt: '2026-12-01T01:02:01Z' },
+  ]);
+  const chat = readChatMessages(db, tenantKey, corpId, id);
+  assert.deepEqual(chat.map(m => [m.source, m.direction, m.text]), [
+    ['截图', 'outgoing', 'ab 1'], ['employee-local', 'incoming', 'ＡＢ１'],
+    ['截图', 'incoming', 'ab 1'], ['截图', 'incoming', 'ab 1'],
+  ]);
+  assert.equal(chat[1].id, 'old');
+  assert.equal(store.listForCustomer(scope).messages.length, 5);
 });
 
 test('跨批截图只匹配同向连续片段或规范化后至少八字的单条，返回原 ID，撤销后可重传', t => {

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
 import { recordMediaTouch } from '../crm-v2/touch.mjs';
@@ -41,7 +42,13 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
     const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
       recordTouch: (id, event) => storage.runOn(db, () => recordMediaTouch(storage, id, event)),
-      customerVersion: id => storage.getCustomer(id)?.version,
+      recordPainPoint: (id, event) => storage.runOn(db, () => {
+        const follow = { ...event, id: randomUUID(), type: 'follow', occurredAt: event.at, recordedAt: event.at,
+          channel: '截图', text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], nextAt: '' };
+        return storage.updateCustomer(id, lead => ({ ...lead, events: [follow, ...(lead.events ?? [])] }),
+          { crmV2Written: true });
+      }),
+      customerVersion: id => storage.runOn(db, () => storage.getCustomer(id)?.version),
       storageDir: join(folder, 'sales-screenshots'), parseWithVlm({ images }) {
         const { signal, actor, scope } = operations.getStore();
         // 落原图期间权限可能变化，发送给模型前再核对一次。

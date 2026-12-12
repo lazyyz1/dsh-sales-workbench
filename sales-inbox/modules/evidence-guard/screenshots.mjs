@@ -190,12 +190,31 @@ function messageRows(messages, context, mediaRefs, at, imageCount) {
   });
 }
 
-function editedRows(messages, draft, at) {
+function confirmationHash(messages, confirmationSchema, painPoint) {
+  // 只摘要客户端可修改的字段。行序有意义，等价时区和首尾空白没有。
+  const edits = Array.isArray(messages) ? messages.map(row => ({
+    sourceIndex: confirmationSchema === 2 ? row?.sourceIndex : undefined,
+    direction: row?.direction, content: typeof row?.content === 'string' ? row.content.trim() : null,
+    occurredAt: isoTimestamp(row?.occurredAt),
+  })) : messages;
+  return digest(JSON.stringify({ messages: edits, confirmationSchema, painPoint: painPoint ?? false }));
+}
+
+function editedRows(messages, draft, at, confirmationSchema, multipleImages) {
+  if (confirmationSchema !== undefined) {
+    const indices = Array.isArray(messages) ? messages.map(row => row?.sourceIndex) : [];
+    if (confirmationSchema !== 2 || !indices.length || new Set(indices).size !== indices.length ||
+        indices.some(i => !Number.isInteger(i) || i < 0 || i >= draft.length)) {
+      throw new RequestError(422, '请核对截图原始行号', { code: MOBILE_ERROR_CODES.INVALID_ROW_MAPPING });
+    }
+  }
   if (!Array.isArray(messages) || messages.length < 1 || messages.length > 200) {
     throw new RequestError(422, '请确认 1 至 200 条消息');
   }
   const removed = Math.max(0, draft.length - messages.length);
-  return messages.map((message, index) => {
+  const byText = confirmationSchema === undefined && removed && multipleImages
+    ? Map.groupBy(draft, row => row.content.trim()) : null;
+  const edits = messages.map((message, index) => {
     const content = typeof message?.content === 'string' ? message.content.trim() : '';
     if (!['incoming', 'outgoing'].includes(message?.direction)) {
       throw new RequestError(422, '请选择消息方向', { code: 'DIRECTION_REQUIRED' });
@@ -204,11 +223,31 @@ function editedRows(messages, draft, at) {
     if (!content || [...content].length > 2000 || time === null || time > at + 5 * minute) {
       throw new RequestError(422, '消息内容或时间无效');
     }
-    const original = draft[index];
-    // 两端整批回传且没有原行 ID。删除前面的行后，按保留顺序和原文缩小候选范围。
-    const candidates = draft.slice(index, index + removed + 1);
-    const sameContent = candidates.filter(row => row.content.trim() === content);
-    const timeEstimated = (sameContent.length ? sameContent : candidates).some(row => {
+    const candidates = confirmationSchema === 2 ? [draft[message.sourceIndex]] : draft.slice(index, index + removed + 1);
+    const same = byText?.get(content) ?? candidates.filter(row => row.content.trim() === content);
+    return { direction: message.direction, content, time, candidates: same.length ? same : candidates };
+  });
+  if (byText && (edits.some(edit => edit.candidates.length !== 1) ||
+      new Set(edits.map(edit => edit.candidates[0])).size !== edits.length)) {
+    // 原文无法一一对应时按保留顺序正反对齐，最早和最晚位置一致才有唯一解。
+    let first = -1, last = draft.length;
+    for (const edit of edits) {
+      first = edit.candidates.find(row => row.index > first)?.index;
+      edit.first = first;
+    }
+    for (let i = edits.length - 1; i >= 0; i--) {
+      const edit = edits[i];
+      const latest = edit.candidates.findLast(row => row.index < last);
+      if (!latest || latest.index !== edit.first) {
+        throw new RequestError(422, '请更新客户端后重新确认', { code: MOBILE_ERROR_CODES.AMBIGUOUS_ROW_MAPPING });
+      }
+      last = latest.index;
+      edit.candidates = [latest];
+    }
+  }
+  return edits.map(({ candidates, direction, content, time }, index) => {
+    const original = candidates.length === 1 ? candidates[0] : draft[index];
+    const timeEstimated = candidates.some(row => {
       if (!row.timeEstimated) return false;
       const originalTime = isoTimestamp(row.occurredAt);
       // 时间框只回传到分钟，省略秒和毫秒也表示保留原时间。
@@ -217,7 +256,7 @@ function editedRows(messages, draft, at) {
     return { ...(original ?? draft[0]), index, id: draft[0].batchId + '-' + String(index).padStart(8, '0'),
       imageIndex: original?.imageIndex ?? null, timeText: original?.timeText ?? null, timeEstimated,
       mediaRef: original?.mediaRef ?? null, msgType: original?.msgType ?? 'text', confidence: original?.confidence ?? null,
-      direction: message.direction, content, occurredAt: new Date(time).toISOString() };
+      direction, content, occurredAt: new Date(time).toISOString() };
   });
 }
 
@@ -252,7 +291,7 @@ async function ignoreMissing(operation) {
 }
 
 export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, storageDir, limits = DEFAULT_LIMITS,
-  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, customerVersion, queueDossier, now = Date.now }) {
+  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, recordPainPoint, customerVersion, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
   if (typeof assertCanWrite !== 'function') throw forbidden();
@@ -279,18 +318,19 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       evidence_ids_json,committed_at,person_id,binding_id,owner_id) VALUES(?,?,?,?,?,?,?,?,?)`)
       .run(batchId, tenantKey, corpId, customerId, JSON.stringify(result.evidenceIds), at, personId, bindingId, ownerId);
     const enqueue = redlineService?.enqueuePendingScan ?? onCommitInTx;
-    if (enqueue) {
-      const inserted = new Set(result.ids);
-      for (const row of rows) {
-        if (!inserted.has(row.id) || row.direction !== 'outgoing') continue;
-        const pending = enqueue({ tenantKey, corpId, customerId, ownerId, evidenceId: row.id, evidenceVersion: row.version ?? 1 }, db);
-        if (typeof pending?.then === 'function') {
-          Promise.resolve(pending).catch(() => {});
-          throw new TypeError('Screenshot commit hook must be synchronous');
-        }
+    const inserted = new Set(result.ids);
+    let incoming = 0;
+    for (const row of rows) {
+      if (!inserted.has(row.id)) continue;
+      if (row.direction === 'incoming') incoming++;
+      if (!enqueue || row.direction !== 'outgoing') continue;
+      const pending = enqueue({ tenantKey, corpId, customerId, ownerId, evidenceId: row.id, evidenceVersion: row.version ?? 1 }, db);
+      if (typeof pending?.then === 'function') {
+        Promise.resolve(pending).catch(() => {});
+        throw new TypeError('Screenshot commit hook must be synchronous');
       }
     }
-    return result;
+    return { ...result, incoming };
   }
   const checkRate = createRateCheck(db, rateLimits);
   async function hashLegacyImages(scope) {
@@ -299,9 +339,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     for (const batch of legacy) {
       const hashes = [];
       for (const ref of JSON.parse(batch.media_refs_json)) {
-        if (screenshotBatchForRef(ref) !== batch.batch_id) continue;
-        const bytes = await ignoreMissing(() => readFile(join(storageDir, ref)));
-        if (bytes) hashes.push(digest(bytes));
+        const bytes = screenshotBatchForRef(ref) === batch.batch_id && await ignoreMissing(() => readFile(join(storageDir, ref)));
+        hashes.push(bytes ? digest(bytes) : null);
       }
       db.prepare('UPDATE pending_screenshot_batches SET image_hashes_json=? WHERE batch_id=? AND image_hashes_json IS NULL')
         .run(JSON.stringify(hashes), batch.batch_id);
@@ -371,6 +410,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
         for (const row of rows) {
           if (row.imageIndex === null) continue;
           if (seen.has(hashes[row.imageIndex])) row.alreadyUploaded = true;
+          // 哈希和文件名按去掉重复图片后的序号存储，客户端仍看上传时的原序号。
+          row.imageSlot = row.imageIndex;
           row.imageIndex = originals[row.imageIndex].index;
         }
         db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
@@ -401,7 +442,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return { actor, context, personId, bindingId };
   }
 
-  function pendingFor({ actor, context, personId, bindingId }, action) {
+  function pendingFor({ actor, context, personId, bindingId }, action, requestHash) {
     const { batchId: pendingBatchId, tenantKey, corpId, customerId } = context;
     const batch = db.prepare('SELECT * FROM pending_screenshot_batches WHERE batch_id=?').get(pendingBatchId);
     if (!batch) {
@@ -418,6 +459,10 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       throw new RequestError(403, '无权确认该批次', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
     }
     const authorized = authorize(actor, context, action);
+    if (batch.confirmed_at != null && action === 'screenshot_confirm') {
+      const saved = JSON.parse(batch.payload_json);
+      if (saved.receipt && saved.requestHash === requestHash) return { replay: { ...saved.receipt, replayed: true } };
+    }
     if (batch.confirmed_at != null || (batch.discarding_at != null && action !== 'screenshot_discard')) {
       throw new RequestError(409, '批次已处理', { code: MOBILE_ERROR_CODES.ALREADY_RESOLVED });
     }
@@ -426,27 +471,38 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return { batch, authorized, at };
   }
 
-  async function confirm({ customerId, pendingBatchId, messages, ...identity }) {
+  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, coachEligible, ...identity }) {
     const input = batchContext(customerId, pendingBatchId, identity);
     const { context, personId, bindingId } = input;
-    const { result, rows } = immediate(db, () => {
-      const { batch, authorized, at } = pendingFor(input, 'screenshot_confirm');
+    const requestHash = confirmationHash(messages, confirmationSchema, painPoint);
+    const { result, rows, receipt } = immediate(db, () => {
+      const { batch, authorized, at, replay } = pendingFor(input, 'screenshot_confirm', requestHash);
+      if (replay) return { receipt: replay };
       const draft = JSON.parse(batch.payload_json);
-      const rows = messages === undefined ? draft : editedRows(messages, draft, at);
+      const hashes = JSON.parse(batch.image_hashes_json ?? '[]'), refs = JSON.parse(batch.media_refs_json);
+      const rows = messages === undefined && confirmationSchema === undefined
+        ? draft : editedRows(messages, draft, at, confirmationSchema, Math.max(hashes.length, refs.length) > 1);
+      const imageSlots = rows.map(row => row.imageIndex == null ? null :
+        row.imageSlot ?? (row.mediaRef ? refs.indexOf(row.mediaRef) : row.imageIndex));
+      for (const [i, row] of rows.entries()) row.imageHash = hashes[imageSlots[i]];
       const result = commitRows(rows, { ...context, personId, bindingId, ownerId: ownerOf(authorized, { ownerId: batch.owner_id }) }, at);
-      if (result.inserted > 0) recordTouch?.(customerId, { at: new Date(at).toISOString(), source: 'screenshot',
-        sourceId: pendingBatchId, employeeId: personId, actor: input.actor.personName });
+      const event = { at: new Date(at).toISOString(), source: 'screenshot',
+        sourceId: pendingBatchId, employeeId: personId, actor: input.actor.personName };
+      if (result.inserted > 0) recordTouch?.(customerId, event);
       queueDossier?.(customerId, db);
-      const receipt = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at };
+      // 人工标记以确认时间归日，即使整批复用也保留。
+      if (painPoint === true) recordPainPoint?.(customerId, { ...event, employeeId: input.actor.realActorId ?? personId });
+      const receipt = { status: 'committed', batchId: pendingBatchId, customerId,
+        insertedCount: result.inserted, dedupedCount: result.deduped, dedupSkippedCount: result.deduped,
+        customerVersion: customerVersion?.(customerId) ?? null, coachEligible: Boolean(coachEligible?.(result.incoming)) };
+      const payload = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at,
+        ...(hashes.length > 1 || imageSlots.includes(null) ? { imageSlots } : {}), requestHash, receipt };
       db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')
-        .run(at, JSON.stringify(receipt), pendingBatchId);
-      return { result, rows };
+        .run(at, JSON.stringify(payload), pendingBatchId);
+      return { result, rows, receipt };
     });
-    notify({ ...context, personId, bindingId }, result, rows);
-    // 截图入档会更新客户的首联/最近跟进（提交后钩子也可能再写一次），响应时读最新版本号给前端。
-    const version = result.inserted > 0 ? customerVersion?.(customerId) : undefined;
-    return { status: 'committed', batchId: pendingBatchId, insertedCount: result.inserted, dedupedCount: result.deduped, customerId,
-      ...(version !== undefined && { customerVersion: version }) };
+    if (result) notify({ ...context, personId, bindingId }, result, rows);
+    return receipt;
   }
 
   async function discard({ customerId, pendingBatchId, ...identity }) {

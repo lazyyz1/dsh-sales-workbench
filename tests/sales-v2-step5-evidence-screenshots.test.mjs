@@ -6,7 +6,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { withReadProjectionSync } from '../sales-inbox/store/projection.mjs';
+import { withReadProjection, withReadProjectionSync } from '../sales-inbox/store/projection.mjs';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -14,6 +14,7 @@ import { DEFAULT_LIMITS, MOBILE_ERROR_CODES as codes, computeActionBucket, weCom
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { createEvidenceStore, ensureEvidenceSchema, lastScreenshotCommit, readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createScreenshotService, detectImageMime, parseMultipartImages } from '../sales-inbox/modules/evidence-guard/screenshots.mjs';
+import { screenshotMedia } from '../sales-inbox/modules/evidence-guard/screenshot-media.mjs';
 
 const scope = { tenantKey: 'tenant-a', corpId: 'ww-a', customerId: weComCustomerId('ww-a', 'external-a') };
 const otherId = weComCustomerId(scope.corpId, 'external-b');
@@ -175,12 +176,13 @@ test('overlapping screenshots dedupe by normalized text, direction and customer 
   const { service, store, clock } = fixture(t, { parseWithVlm: () => batches.shift() });
   assert.equal((await save(service)).insertedCount, 3);
   clock.at += 5 * day;
-  const next = await save(service);
+  // 三批是不同截图，避免命中相同图片字节的重传规则。
+  const next = await save(service, { ...upload, files: [webp] });
   assert.equal(next.insertedCount, 1);
   assert.equal(next.dedupedCount, 2);
   assert.deepEqual(store.getConfirmedBatch({ ...actor, batchId: next.batchId }).map(r => r.content), ['预算 ３ 万', '下周见', '周二联系']);
   batches.push(parsed('张三', '预算3万', '周二联系'));
-  const duplicate = await save(service);
+  const duplicate = await save(service, { ...upload, files: [jpeg] });
   assert.equal(duplicate.insertedCount, 2);
   const ids = batchId => store.getConfirmedBatch({ ...actor, batchId }).map(r => r.id);
   assert.notDeepEqual(ids(duplicate.batchId), [ids(next.batchId)[0], ids(next.batchId)[2]]);
@@ -226,11 +228,15 @@ test('mismatch, missing title and same-name ambiguity stage evidence and require
   assert.equal(store.listForCustomer(scope).latestActive, null);
   db.exec('DROP TRIGGER fail_confirm');
   const results = await Promise.allSettled([service.confirm(input), service.confirm(input)]);
-  assert.deepEqual(results[0].value, { status: 'committed', insertedCount: 1, dedupedCount: 0, batchId, customerId: scope.customerId });
-  assert.ok(isError(409, codes.ALREADY_RESOLVED)(results[1].reason));
+  assert.deepEqual(results[0].value, { status: 'committed', insertedCount: 1, dedupedCount: 0, dedupSkippedCount: 0,
+    batchId, customerId: scope.customerId, customerVersion: null, coachEligible: false });
+  assert.deepEqual(results[1].value, { ...results[0].value, replayed: true });
+  for (const change of others) await assert.rejects(service.confirm({ ...input, ...change }), isError(403, codes.FORBIDDEN_SCOPE));
   const receipt = db.prepare('SELECT payload_json FROM pending_screenshot_batches WHERE batch_id=?').get(batchId);
-  assert.deepEqual(JSON.parse(receipt.payload_json), { batchId, evidenceIds: store.getConfirmedBatch({ ...actor, batchId }).map(row => row.id),
-    confirmedAt: epoch });
+  const { requestHash, ...stored } = JSON.parse(receipt.payload_json);
+  assert.match(requestHash, /^[a-f0-9]{64}$/);
+  assert.deepEqual(stored, { batchId, evidenceIds: store.getConfirmedBatch({ ...actor, batchId }).map(row => row.id),
+    confirmedAt: epoch, receipt: results[0].value });
   for (const change of others.slice(2)) assert.equal(store.getConfirmedBatch({ ...actor, batchId, ...change }), null);
   await tick();
   assert.equal(events.length, 1);
@@ -563,6 +569,195 @@ test('receipt migration runs on initialized stores and both commit paths bind th
     db.prepare("UPDATE confirmed_screenshot_batches SET person_id='' WHERE batch_id=?").run(batchId);
     assert.equal(store.getConfirmedBatch({ ...key, personId, bindingId }), null);
     assert.equal(store.getConfirmedBatch(key, { allowUnscopedSystem: true }), null);
+  }
+});
+
+async function imageDraft(t, messages, files = [png, webp]) {
+  const storageDir = await mkdtemp(join(tmpdir(), 'sales-shot-'));
+  t.after(() => rm(storageDir, { recursive: true, force: true }));
+  const f = fixture(t, { storageDir, parseWithVlm: () => ({ chatPartnerTitle: customer.name,
+    messages: messages.map(row => ({ direction: 'incoming', ...row })) }) });
+  const draft = await f.service.upload({ ...upload, files });
+  const input = { ...actor, pendingBatchId: draft.pendingBatchId };
+  const row = sourceIndex => {
+    const { direction, content, occurredAt } = draft.messages[sourceIndex];
+    return { sourceIndex, direction, content, occurredAt };
+  };
+  const confirm = messages => f.service.confirm({ ...input, messages, confirmationSchema: 2 });
+  const saved = () => f.store.getConfirmedBatch({ ...actor, batchId: draft.pendingBatchId });
+  const media = ref => screenshotMedia(f.db, storageDir, scope.tenantKey, { ...customer, wecom: { corpId: scope.corpId } }, ref);
+  return { ...f, row, confirm, saved, media, input };
+}
+
+test('F4 按原始行号删除首行，改写报价仍能打开第二张原图', async t => {
+  const f = await imageDraft(t, [
+    { imageIndex: 0, content: '第一张将删除', timeText: '昨天 09:00' },
+    { imageIndex: 1, content: '第二张保留', msgType: 'quote', confidence: 0.72 },
+  ]);
+  await f.confirm([{ ...f.row(1), content: '第二张报价', imageIndex: 0, mediaRef: '伪造', confidence: 1, msgType: 'text' }]);
+  const [row] = f.store.listForCustomer(scope).messages;
+  assert.equal(row.content, '第二张报价');
+  assert.equal(row.mediaRef, 'screenshot-' + f.input.pendingBatchId + '/2.webp');
+  assert.deepEqual(Buffer.from(await f.media(row.mediaRef).arrayBuffer()), webp);
+  assert.deepEqual([row.msgType, row.confidence], ['quote', 0.72]);
+  assert.equal(readChatMessages(f.db, scope.tenantKey, scope.corpId, scope.customerId)[0].timeEstimated, true);
+});
+
+test('F4 同文跨图删除中间行再重排，原图、时间估算和确认顺序相互独立', async t => {
+  const f = await imageDraft(t, [0, 1, 2].map(imageIndex => ({ imageIndex, content: '好的' })), [png, webp, jpeg]);
+  await f.confirm([{ ...f.row(2), occurredAt: new Date(epoch - 60000).toISOString() }, f.row(0)]);
+  assert.deepEqual(f.saved().map(row => row.mediaRef.split('/').at(-1)), ['3.jpg', '1.png']);
+  assert.deepEqual(readChatMessages(f.db, scope.tenantKey, scope.corpId, scope.customerId)
+    .map(row => row.timeEstimated), [false, true]);
+});
+
+test('F4 缺失、非整数、越界或重复的原始行号拒绝整批，允许修正后确认', async t => {
+  const f = await imageDraft(t, [{ imageIndex: 0, content: '甲' }, { imageIndex: 1, content: '乙' }]);
+  const good = f.row(0);
+  for (const sourceIndex of [undefined, null, '1', 0.5, -1, 2, 0]) {
+    await assert.rejects(f.confirm([good, { ...f.row(1), sourceIndex }]), { status: 422, code: 'INVALID_ROW_MAPPING' });
+  }
+  await assert.rejects(f.confirm(undefined), { status: 422, code: 'INVALID_ROW_MAPPING' });
+  assert.equal(f.saved(), null);
+  await f.confirm([f.row(1), good]);
+  assert.deepEqual(f.saved().map(row => row.content), ['乙', '甲']);
+});
+
+test('F4 旧协议多图删行仅在原文能唯一定位时确认，单图仍可删改', async t => {
+  const rows = [{ imageIndex: 0, content: '甲' }, { imageIndex: 1, content: '乙' }, { imageIndex: 1, content: '甲' }];
+  const f = await imageDraft(t, rows);
+  const old = (...texts) => f.service.confirm({ ...f.input, messages: texts.map(content => ({
+    content, direction: 'incoming', occurredAt: new Date(epoch).toISOString(),
+  })) });
+  for (const content of ['甲', '改过的报价']) {
+    await assert.rejects(old(content), { status: 422, code: 'AMBIGUOUS_ROW_MAPPING', message: '请更新客户端后重新确认' });
+  }
+  await old('乙', '甲');
+  assert.deepEqual(f.saved().map(row => row.mediaRef.split('/').at(-1)), ['2.webp', '2.webp']);
+  const tail = await imageDraft(t, rows);
+  await tail.service.confirm({ ...tail.input, messages: [tail.row(0), tail.row(1)] });
+  assert.deepEqual(tail.saved().map(row => row.mediaRef.split('/').at(-1)), ['1.png', '2.webp']);
+  const reordered = await imageDraft(t, [...rows.slice(0, 2), { imageIndex: 1, content: '丙' }]);
+  await reordered.service.confirm({ ...reordered.input, messages: [reordered.row(1), reordered.row(0)] });
+  assert.deepEqual(reordered.saved().map(row => row.mediaRef.split('/').at(-1)), ['2.webp', '1.png']);
+  const single = await imageDraft(t, rows.map(row => ({ ...row, imageIndex: 0 })), [png]);
+  await single.service.confirm({ ...single.input, messages: [{ ...single.row(1), content: '修正' }] });
+  assert.match(single.saved()[0].mediaRef, /1\.png$/);
+});
+
+test('R1 相邻图首尾连续两行重叠，六行写四条且回执复用对应 ID', async t => {
+  const f = await imageDraft(t, [
+    { imageIndex: 0, content: '开头' },
+    { imageIndex: 0, content: '我想了解一下报名的时间' },
+    { imageIndex: 0, content: '明天下午可以吗', direction: 'outgoing' },
+    { imageIndex: 1, content: '我想了解一下报名的时间' },
+    { imageIndex: 1, content: '明天下午可以吗', direction: 'outgoing' },
+    { imageIndex: 1, content: '结尾' },
+  ]);
+  const result = await f.confirm([0, 1, 2, 3, 4, 5].map(f.row));
+  assert.deepEqual([result.insertedCount, result.dedupedCount], [4, 2]);
+  const ids = f.saved().map(row => row.id);
+  assert.deepEqual(ids.slice(3, 5), ids.slice(1, 3));
+  assert.equal(new Set(ids).size, 4);
+});
+
+test('R1 同图连发和相邻图单条短句保留，单条长句按规范化指纹和方向匹配', async t => {
+  const f = await imageDraft(t, [
+    { imageIndex: 0, content: '好的' }, { imageIndex: 0, content: '好的' },
+    { imageIndex: 1, content: '好的' }, { imageIndex: 1, content: 'ＡＢＣＤ １２３４' },
+    { imageIndex: 2, content: 'abcd1234' }, { imageIndex: 2, content: 'abcd1234', direction: 'outgoing' },
+  ], [png, webp, jpeg]);
+  const result = await f.service.confirm(f.input);
+  assert.deepEqual([result.insertedCount, result.dedupedCount], [5, 1]);
+  const ids = f.saved().map(row => row.id);
+  assert.equal(new Set(ids.slice(0, 3)).size, 3);
+  assert.equal(ids[3], ids[4]);
+  assert.notEqual(ids[4], ids[5]);
+});
+
+test('R2 清理旧图后复用原消息，证据列表切到最新有效原图，撤销后回退；聊天不带原图引用', async t => {
+  const f = await imageDraft(t, [{ imageIndex: 0, content: '能帮我看看这个课程吗' }], [png]);
+  await f.confirm([f.row(0)]);
+  const original = f.store.listForCustomer(scope).latestActive;
+  f.clock.at += 31 * day;
+  assert.equal((await f.service.cleanupExpired()).removedFiles, 1);
+  assert.throws(() => f.media(original.mediaRef), isError(410, 'MEDIA_EXPIRED'));
+  const chat = () => readChatMessages(f.db, scope.tenantKey, scope.corpId, scope.customerId);
+  await withReadProjection(async () => {
+    const latest = await save(f.service, { ...upload, files: [webp] });
+    assert.deepEqual([latest.insertedCount, latest.dedupedCount], [0, 1]);
+    const ref = 'screenshot-' + latest.batchId + '/1.webp';
+    const page = f.store.listForCustomer(scope);
+    assert.deepEqual(page.messages.map(row => [row.id, row.mediaRef]), [[original.id, ref]]);
+    assert.equal(page.latestActive.mediaRef, ref);
+    assert.equal(chat()[0].mediaRef, undefined);
+    const response = f.media(ref);
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), webp);
+    const third = await save(f.service, { ...upload, files: [jpeg] });
+    const thirdRef = 'screenshot-' + third.batchId + '/1.jpg';
+    assert.equal(f.store.listForCustomer(scope).latestActive.mediaRef, thirdRef);
+    f.store.revokeBatch({ ...scope, batchId: third.batchId });
+    assert.throws(() => f.media(thirdRef), isError(404, 'MEDIA_NOT_FOUND'));
+    assert.equal(f.store.listForCustomer(scope).latestActive.mediaRef, ref);
+  });
+});
+
+test('R3 只重传第二张图，短句复用该图 ID，方向改变或撤销后不复用', async t => {
+  const rows = [{ imageIndex: 0, content: '好的' }, { imageIndex: 1, content: '好的' }];
+  const f = await imageDraft(t, rows, [png, png, webp]);
+  const first = await f.confirm([f.row(0), f.row(1)]);
+  const original = f.saved();
+  assert.notEqual(original[0].id, original[1].id);
+  rows.pop();
+  const again = await save(f.service, { ...upload, files: [webp] });
+  assert.deepEqual([again.insertedCount, again.dedupedCount], [0, 1]);
+  assert.equal(f.store.getConfirmedBatch({ ...actor, batchId: again.batchId })[0].id, original[1].id);
+  rows[0].direction = 'outgoing';
+  assert.equal((await save(f.service, { ...upload, files: [webp] })).insertedCount, 1);
+  f.store.revokeBatch({ ...scope, batchId: first.batchId });
+  f.store.revokeBatch({ ...scope, batchId: again.batchId });
+  rows[0].direction = 'incoming';
+  assert.equal((await save(f.service, { ...upload, files: [webp] })).insertedCount, 1);
+});
+
+test('R3 同一张图单行短句重传不重复，异图短句照常保留', async t => {
+  const { service, store } = fixture(t, { parseWithVlm: () => parsed(customer.name, '好的') });
+  const a = await save(service);
+  const b = await save(service);
+  assert.deepEqual([b.insertedCount, b.dedupedCount], [0, 1]);
+  const ids = batchId => store.getConfirmedBatch({ ...actor, batchId }).map(row => row.id);
+  assert.deepEqual(ids(b.batchId), ids(a.batchId));
+  assert.equal((await save(service, { ...upload, files: [webp] })).insertedCount, 1);
+});
+
+test('R3 同图上次只确认部分行，再次整图确认仍能按原序找到早期的短句', async t => {
+  const { service, store } = fixture(t, { parseWithVlm: () => parsed(customer.name, '好的', '收到', '好的') });
+  const first = await save(service);
+  const draft = await service.upload(upload);
+  const partial = await service.confirm({ ...actor, pendingBatchId: draft.pendingBatchId, confirmationSchema: 2,
+    messages: [{ ...draft.messages[1], sourceIndex: 1 }] });
+  assert.equal(partial.insertedCount, 0);
+  const again = await save(service);
+  assert.equal(again.insertedCount, 0);
+  const ids = batchId => store.getConfirmedBatch({ ...actor, batchId }).map(row => row.id);
+  assert.deepEqual(ids(again.batchId), ids(first.batchId));
+});
+
+test('R3 异图同文仅在双方时间可靠且相差超过半小时才分开', async t => {
+  for (const [gap, estimated, inserted] of [
+    [2 * day, null, 1], [30 * 60000, null, 0], [30 * 60000 + 1, null, 1],
+    [2 * day, 0, 0], [2 * day, 1, 0],
+  ]) {
+    let index = 0;
+    const { service } = fixture(t, { parseWithVlm: () => ({ chatPartnerTitle: customer.name, messages: [{
+      content: '这周可以再约一个时间吗', direction: 'incoming',
+      occurredAt: index === estimated ? undefined : epoch - (index === 0 ? gap : 0),
+    }] }) });
+    await save(service);
+    index++;
+    const result = await save(service, { ...upload, files: [webp] });
+    assert.equal(result.insertedCount, inserted, JSON.stringify({ gap, estimated }));
   }
 });
 
