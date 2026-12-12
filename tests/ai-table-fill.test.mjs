@@ -13,6 +13,7 @@ import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createFeishuTargets } from '../sales-inbox/core/feishu-targets.mjs';
 import { reconcileSetupTables } from '../sales-inbox/core/setup-tables.mjs';
 import { dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
+import { fixture as mobileFixture } from './fixtures/b1-mobile.mjs';
 
 const fixtureLead = () => ({ id: 'C-1', name: '客户', owner: { id: 'P-1', name: '甲' } });
 const matchesSearch = path => path.includes('/records/search?');
@@ -402,11 +403,14 @@ test('总表时间跳过截图估时，保留消息内容和条数，来源清�
   assert.equal((await f.service.sync()).written, 0);
 });
 
-test('总表识别手机速记单独写入的跟进日，CRM 清空后不回填旧日期', async t => {
-  const lead = { ...fixtureLead(), nextAt: '2026-11-28', crmV2: { nextFollowAt: '2026-12-01' } };
+test('F11 总表识别手机速记单独写入的跟进日，CRM 清空后不回填旧日期', async t => {
+  const mobile = mobileFixture(t);
+  const { version } = mobile.customer('lead', mobile.seller, { nextAt: '2026-12-20' });
+  await mobile.http('customers/lead/quick-note', { body: { version, text: '约好回电', nextFollowAt: '2026-12-14' } });
+  const lead = mobile.storage.getCustomer('lead').body;
   const f = makeFixture(t, { leads: [lead], existing: [lead.id] });
   await f.service.sync();
-  assert.equal(f.rows.get(lead.id).fields.下次跟进日期, Date.parse('2026-12-01'));
+  assert.equal(f.rows.get(lead.id).fields.下次跟进日期, Date.parse('2026-12-14'));
   lead.crmV2.nextFollowAt = null;
   await f.service.sync();
   assert.equal(f.rows.get(lead.id).fields.下次跟进日期, null);

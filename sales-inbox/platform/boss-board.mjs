@@ -112,7 +112,7 @@ const funnel = [
 ];
 export function salesBoardProjection({ daily, radar, handledRadar, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
   allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
-  const { reports, people, focus } = daily.aggregate(dates, scoped);
+  const { reports, people, focus } = daily.aggregate(dates, scoped, false, at);
   const todayKey = dateInTimezone(at, profile.timezone);
   const keyHash = text => createHash('sha256').update(String(text || '')).digest('hex').slice(0, 12);
   const handledMap = (typeof handledRadar === 'function' ? handledRadar() : handledRadar) || {};
@@ -149,13 +149,13 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
   // 昨天的日报没交（今天的到下班才交，白天不提醒）
   try {
     const yesterday = shiftBusinessDate(todayKey, -1);
-    const yesterdayIdx = dates.indexOf(yesterday);
-    const previous = yesterdayIdx >= 0 ? reports[yesterdayIdx] : daily.aggregate([yesterday], scoped).reports.at(-1);
-    for (const row of previous?.activity || []) {
-      const person = current.find(item => item.id === row.id);
-      if (person && row.hasBusiness && !row.receipt) alerts.push({ id: 'radar:daily:' + person.id + ':' + yesterday,
+    const rows = daily.reviewRows?.(at, yesterday, scoped) || [];
+    const missing = Map.groupBy(rows.filter(row => row.employeeId && row.hasBusiness && !row.receipt), row => row.employeeId);
+    for (const person of current) {
+      const accounts = missing.get(person.id);
+      if (accounts) alerts.push({ id: 'radar:daily:' + person.id + ':' + yesterday,
         category: 'people', severity: 'warning', personId: person.id,
-        label: clip(person.name + ' 昨天的日报还没交'), drilldown: { target: 'sales.daily' } });
+        label: clip(person.name + ' 昨天的日报还没交（' + accounts.map(row => row.name).join('、') + '）'), drilldown: { target: 'sales.daily' } });
     }
   } catch { /* 昨天的日报算不出来就先不提醒 */ }
   const risks = reviewAllowed ? quality().filter(row => scoped(row.personId) && row.at <= new Date(at).toISOString() &&

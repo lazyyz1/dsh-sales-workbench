@@ -1,3 +1,7 @@
+export const otherDailyAccountId = 'WA-other';
+const component = value => encodeURIComponent(value).replaceAll('-', '%2D');
+export const dailyAccountId = (corp, user) => corp && user ? 'WA-' + component(corp) + '-' + component(user) : otherDailyAccountId;
+
 export function ownershipPeriods(lead) {
   const entered = Date.parse(lead.enteredAt);
   const handoffs = (lead.events || []).flatMap(row => {

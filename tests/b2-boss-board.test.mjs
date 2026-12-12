@@ -5,6 +5,8 @@ import { createBossBoardPluginService } from '../boss-board/service.mjs';
 import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 import { collectSalesBoardV2Signals } from '../sales-inbox/platform/boss-board-v2-signals.mjs';
 import { dailyInputs, dailyPreview, dailyWindow } from '../sales-inbox/daily-metrics.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { ensureEvidenceSchema } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { ensureRedlineSchema } from '../sales-inbox/modules/evidence-guard/redline.mjs';
 import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
@@ -217,6 +219,54 @@ test('team, explicit roster, review scopes and tenant keep rows and metadata sco
   f.advance(86400000);
   const expired = await f.board();
   assert.equal(expired.byWecomAccount.find(a => a.corpId === 'wwSecond').deputyId,null);
+});
+
+test('F16 昨日日报按有业务的绑定号查回执，只提示缺交号的显示名', async t => {
+  const f = setup(t), yesterday = '2026-12-09';
+  const enteredAt = yesterday + 'T10:00:00+08:00';
+  const active = (id, corpId, memberId) => f.customer(weComCustomerId(corpId, id), f.seller, { enteredAt,
+    wecom: { corpId, memberId, externalId: id } });
+  const alerts = async () => (await f.board()).alerts.filter(a => a.id.startsWith('radar:daily:'));
+  active('unbound', f.corp, 'queue');
+  f.customer(weComCustomerId(f.corp, 'idle'), f.seller, { enteredAt: '2026-12-08T10:00:00+08:00' });
+  assert.deepEqual(await alerts(), []);
+  active('main', f.corp, f.seller.name);
+  active('live', 'wwSecond', f.seller.name);
+  const both = await alerts();
+  assert.equal(both.length, 1);
+  assert.match(both[0].label, /（直播号、seller）/);
+  const receipts = f.storage.doc('personnel-feishu-sync');
+  const submit = corp => receipts.set(yesterday + '|WA-' + corp + '-seller', { receipt: { date: yesterday, recordId: 'rec' + corp } });
+  submit(f.corp);
+  const missing = await alerts();
+  assert.equal(missing.length, 1);
+  assert.equal(missing[0].personId, f.seller.id);
+  assert.match(missing[0].label, /（直播号）/);
+  submit('wwSecond');
+  assert.deepEqual(await alerts(), []);
+});
+
+test('日报重点客户与看板 S/A 储备逐个客户一致，只保留正常、未删除的目标客户', t => {
+  const { storage, accounts, corp, seller, now } = fixture(t);
+  for (const [id, grade, stage, terminalType] of [
+    ['active', 'S', 'contacting'], ['won', 'A', 'won'], ['lost', 'S', 'contacting', 'lost'],
+    ['sleeping', 'A', 'sleeping', 'sleeping'], ['removed', 'S', 'new'], ['nonTarget', 'S', 'proposal'],
+  ]) {
+    storage.insertCustomer({ id, name: id, grade: id === 'active' ? 'B' : grade, tenantKey: tenant, owner: { id: seller.id },
+      wecom: { corpId: corp, memberId: id, externalId: id, removed: id === 'removed' },
+      crmV2: { stage, terminalType, sabcGrade: grade, gradeSource: 'manual', nonTarget: id === 'nonTarget' } });
+  }
+  storage.insertCustomer({ id: 'foreign', name: '外租户', tenantKey: 'other', owner: { id: seller.id },
+    wecom: { corpId: corp, memberId: 'foreign' }, crmV2: { stage: 'new', sabcGrade: 'S' } });
+  const daily = createSalesDaily({ now, tenantForDaily: () => tenant,
+    loadLeads: () => storage.listCustomers().map(r => r.body), peopleFor: () => [seller] });
+  const focus = daily.aggregate([date]).focus.map(row => row.id);
+  const signals = collectSalesBoardV2Signals({ storage, accounts, tenantKey: tenant, at: now(), dates: [date],
+    allowedPersonIds: [seller.id], scoped: () => true, reviewAllowed: false });
+  // 每个客户单独放一个号，逐号核对名单，避免只比较总数。
+  const pipeline = signals.byWecomAccount.filter(row => row.saPipeline).map(row => row.userId);
+  assert.deepEqual(pipeline, ['active']);
+  assert.deepEqual(focus, pipeline);
 });
 
 test('S23 家长 S、同行 A 和机构老板 S 只有目标客户计入汇总、销售及工作号的 S/A 储备', t => {

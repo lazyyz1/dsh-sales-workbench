@@ -1,9 +1,8 @@
 import { dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
+import { dailyAccountId, otherDailyAccountId } from './business-ownership.mjs';
 
-export const otherDailyAccountId = 'WA-other';
-const component = value => encodeURIComponent(value).replaceAll('-', '%2D');
-export const dailyAccountId = (corp, user) => corp && user ? 'WA-' + component(corp) + '-' + component(user) : otherDailyAccountId;
+export { dailyAccountId, otherDailyAccountId };
 
 // The latest binding, queue state and alias are independent. A profile can outlive a binding.
 export function dailyAccountDirectory(db, tenant, configuredCorp) {
@@ -57,20 +56,47 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
 }
 
 export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible = () => true,
-  additions = new Map(), recordings, tenant, deals = [] }) {
+  additions = new Map(), recordings, tenant, deals = [], receiptIds, receipt }) {
   const inDay = value => {
     const at = new Date(value).getTime();
     return at >= window.start && at < window.end;
   };
-  const byCustomer = Map.groupBy(deals.filter(d => d.status === 'confirmed' && inDay(dealRegistrationTime(d))), d => d.customerId);
+  const byCustomer = Map.groupBy(deals.filter(d => inDay(dealRegistrationTime(d))), d => d.customerId);
   const groups = new Map();
+  const candidates = new Set(receiptIds ?? [...directory.accounts.keys(), otherDailyAccountId]);
+  function inScope(id) {
+    const account = directory.accounts.get(id);
+    return (!tenant || !account?.tenant || account.tenant === tenant) && visible(id, account);
+  }
+  function rowFor(id, fallback) {
+    const account = directory.accounts.get(id);
+    if (!groups.has(id)) groups.set(id, { id, name: id === otherDailyAccountId ? '其他来源' :
+      account?.alias || account?.name || fallback || id,
+      wechatAdded: 0, communicationConfirmed: 0, phoneCalls: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0,
+      newLeads: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 });
+    return groups.get(id);
+  }
   for (const lead of new Map(leads.map(lead => [lead.id, lead])).values()) {
     const rawId = dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId);
     const account = directory.accounts.get(rawId);
     if (tenant && lead.tenantKey && lead.tenantKey !== tenant) continue;
     if (directory.includes && !directory.includes(lead)) continue;
     const id = account?.ignored ? otherDailyAccountId : rawId;
-    if (!visible(id, id === otherDailyAccountId ? undefined : account)) continue;
+    const name = lead.owner?.name || lead.wecom?.memberId;
+    // 成交按确认时的号单独验权和归账，不能先按客户当前号过滤。
+    for (const deal of byCustomer.get(lead.id) || []) {
+      const saleId = deal.wecomAccountId || id;
+      if (!receiptIds) candidates.add(saleId);
+      if (deal.status !== 'confirmed' || !inScope(saleId)) continue;
+      const row = rowFor(saleId, saleId === id ? name : deal.ownerName);
+      const money = summarizeConfirmedDeals([deal]);
+      row.sales += money.count;
+      row.payments += money.payments;
+      row.saleAmount += Math.round(money.amount * 100);
+      row.paymentAmount += Math.round(money.paid * 100);
+    }
+    if (!inScope(id)) continue;
+    if (!receiptIds) candidates.add(id);
     const at = new Date(lead.wecom?.addedAt || lead.enteredAt).getTime();
     const fact = additions.get(lead.id);
     const added = fact ? fact.today : at >= window.start && at < window.end;
@@ -78,21 +104,17 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     const communications = effectiveCommunications(lead, recordings, inDay);
     const communicated = communications.length > 0;
     const phoneCalls = communications.filter(item => item.recording).length;
-    const sales = byCustomer.get(lead.id) || [];
-    if (!(recent && id !== otherDailyAccountId || added || communicated || phoneCalls || sales.length)) continue;
-    if (!groups.has(id)) groups.set(id, { id, name: id === otherDailyAccountId ? '其他来源' :
-      account?.alias || account?.name || lead.owner?.name || lead.wecom.memberId,
-      wechatAdded: 0, communicationConfirmed: 0, phoneCalls: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0,
-      newLeads: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 });
-    const row = groups.get(id);
+    if (!(recent && id !== otherDailyAccountId || added || communicated || phoneCalls)) continue;
+    const row = rowFor(id, name);
     row.wechatAdded += Number(Boolean(added));
     row.communicationConfirmed += Number(communicated);
     row.phoneCalls += phoneCalls;
-    const money = summarizeConfirmedDeals(sales);
-    row.sales += money.count;
-    row.payments += money.payments;
-    row.saleAmount += Math.round(money.amount * 100);
-    row.paymentAmount += Math.round(money.paid * 100);
+  }
+  // 最后一笔业务撤销后仍要用原同步键把已上传行清零。
+  if (receipt) for (const id of candidates) {
+    if (groups.has(id) || !inScope(id)) continue;
+    const prior = receipt(id, date);
+    if (prior) rowFor(id, prior.confirmedFields?.销售);
   }
   const rows = [...groups.values()].sort((a,b) => a.id.localeCompare(b.id));
   const totals = Object.fromEntries([...dailyMetrics.map(m => m.id), 'payments', 'newLeads', 'appointmentConfirmed',

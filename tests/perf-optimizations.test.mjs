@@ -188,7 +188,7 @@ test('static proxy reuses gzip bytes per path and ETag, evicts old entries and p
   assert.equal(reads, 29);
 });
 
-test('boss board uses the scoped yesterday report in the date range, with a fallback for today only', () => {
+test('boss board reads yesterday’s scoped account rows once without a second person aggregate', () => {
   const yesterday = '2026-12-02', today = '2026-12-03';
   const calls = [];
   const scoped = id => id === 'P-rep';
@@ -198,12 +198,15 @@ test('boss board uses the scoped yesterday report in the date range, with a fall
     return { focus: [], people: [{ id: 'P-rep', name: '销售' }], reports: dates.map(date => ({
       firstResponseSamples: [], preview: { totals: {} }, activity: [{ id: 'P-rep', hasBusiness: date === yesterday }],
     })) };
+  }, reviewRows(at, date, scope) {
+    calls.push([date, scope]);
+    return [{ id: 'WA-corp-rep', name: '一号', employeeId: 'P-rep', hasBusiness: true }];
   } };
   for (const dates of [[yesterday, today], [today]]) {
     calls.length = 0;
     const board = salesBoardProjection({ daily, dates, scoped, collection: () => [],
       profile: { timezone: 'Asia/Shanghai' }, at: Date.parse(today + 'T02:00:00Z') });
-    assert.deepEqual(calls, dates.includes(yesterday) ? [dates] : [dates, [yesterday]]);
+    assert.deepEqual(calls, [dates, [yesterday, scoped]]);
     assert.ok(board.alerts.some(item => item.id === 'radar:daily:P-rep:' + yesterday));
   }
 });

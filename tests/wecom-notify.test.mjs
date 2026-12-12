@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { makeDailyReport } from '../sales-inbox/sales-daily.mjs';
+import { fixture } from './fixtures/b1-mobile.mjs';
 import { applyDealState } from '../sales-inbox/modules/crm-v2/sync.mjs';
 import { prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
@@ -86,6 +88,37 @@ test('先排期再成交不生成到期提醒，遗留排期的成交、流失�
   await notices.tick();
   assert.deepEqual(notices.status().recent.filter(row => ['due', 'overdue'].includes(row.type)), []);
   assert.equal(env.calls.length, 0);
+});
+
+test('F11 手机速记约定当天进入日报待跟进和企微到期提醒，休眠看唤醒日', async t => {
+  const f = fixture(t), env = setup(t);
+  const { version } = f.customer('lead', f.seller, { name: '速记客户', nextAt: '2026-12-20', nextStep: '回电' });
+  await f.http('customers/lead/quick-note', { body: { version, text: '约好回电', nextFollowAt: '2026-12-14' } });
+  const lead = f.storage.getCustomer('lead').body;
+  env.config.corpId = f.corp;
+  env.leads.push(lead, { ...lead, id: 'sleep', name: '休眠客户',
+    crmV2: { terminalType: 'sleeping', nextFollowAt: null, wakeAt: '2026-12-14', nextStep: '唤醒回访' } });
+  const pending = date => makeDailyReport(env.leads, [f.seller], date + 'T09:31:00+08:00').pending;
+  assert.deepEqual(pending('2026-12-13'), []);
+  assert.deepEqual(pending('2026-12-14').map(r => [r.id, r.nextAt, r.nextStep, r.overdue]), [
+    ['lead', '2026-12-14', '回电', false], ['sleep', '2026-12-14', '唤醒回访', false],
+  ]);
+  env.clock('2026-12-14T09:31:00+08:00');
+  await env.create().tick();
+  assert.equal(env.calls.length, 1);
+  assert.match(env.calls[0].payload.text.content, /到期 · 速记客户 2026-12-14/);
+  assert.match(env.calls[0].payload.text.content, /到期 · 休眠客户 2026-12-14/);
+});
+
+test('F11 只有缺少新排期键时沿用旧计划，清空、终态和结案不再到期', () => {
+  const lead = { ...customer('回访'), nextAt: day, nextStep: '旧计划' };
+  const leads = [{}, { crmV2: {} }, { crmV2: { nextFollowAt: day, nextStep: '新计划' } },
+    { crmV2: { nextFollowAt: null } }, { crmV2: { terminalType: 'won' } },
+    { crmV2: { terminalType: 'lost', nextFollowAt: day } }, { queueOverride: 'closed', crmV2: { nextFollowAt: day } },
+    { crmV2: { stage: 'won', nextFollowAt: day } }, { crmV2: { stage: 'lost' } }]
+    .map((fields, i) => ({ ...lead, id: String(i), ...fields }));
+  const { pending } = makeDailyReport(leads, [lead.owner], at('09:31'));
+  assert.deepEqual(pending.map(row => [row.id, row.nextStep]), [['0', '旧计划'], ['1', '旧计划'], ['2', '新计划']]);
 });
 
 test('daily digest groups by owner ID, uses report pending and sends once per business day', async t => {

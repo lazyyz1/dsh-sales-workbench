@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { actorContext } from '../sales-inbox/core/authorization.mjs';
 import { updateNotificationSettings } from '../sales-inbox/core/notifications.mjs';
 import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
+import { createDailyChanges } from '../sales-inbox/daily-changes.mjs';
+import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createAppBaseCaller } from '../sales-inbox/feishu-app-base.mjs';
 import { followStatus } from '../sales-inbox/follow-status.mjs';
@@ -167,6 +169,108 @@ test('confirmed deals are the sole daily source and a deal-only day writes and v
   assert.equal(Object.keys(fields).length, 10);
   assert.deepEqual([fields.成交单数, fields.成交金额, fields.收款金额, fields.手上SA级客户], [2, 0.30, 0.30, undefined]);
   assert.equal(service.status(preview.rows[0], today, { metrics: preview.rows[0], activity: preview.activity[0] }).syncState, 'synced');
+});
+
+for (const scenario of ['直接回写', '失败重试', '手动锁定']) test('F15 唯一成交撤销后按号补零，卡片只发一次 · ' + scenario, async t => {
+  const remote = remoteTable(), cards = [];
+  let at = Date.parse(today + 'T22:00:00+08:00'), fail = false;
+  const { service: dailyUpload, setup } = uploader(t, remote, {
+    callFeishu(action, ...args) {
+      if (action === '+record-upsert' && fail) throw Object.assign(Error('未发送'), { definitelyNotSent: true });
+      return remote.callFeishu(action, ...args);
+    },
+  });
+  const storage = workbenchFor(dirname(setup.file)), changes = createDailyChanges(storage);
+  const { daily, lead, deals, call } = salesFixture({ dailyUpload, storage, changes, now: () => at,
+    readDailyConfig: () => ({ autoUpload: true }), notifyDaily: date => cards.push(date) });
+  const deal = deals.add(oldOwner.id, lead, { date: today, amount: 100, paid: 80 });
+  await daily.tick();
+  const fields = () => remote.records.get('rec1').fields;
+  assert.deepEqual([fields().同步键, fields().成交金额], [today + '|WA-corp-rep', 100]);
+  assert.deepEqual(changes.dirty(), []);
+  const locked = scenario === '手动锁定';
+  if (locked) assert.equal((await call(oldOwner.id, { action: 'daily-finalize', date: today })).receipt.mode, 'manual');
+  deals.revoke(oldOwner.id, deal.id, '退款');
+  assert.deepEqual(changes.dirty(), [today]);
+  const [row] = daily.reviewRows(at, today);
+  assert.deepEqual([row?.id, row?.hasBusiness, row?.dailyStatus], ['WA-corp-rep', false, locked ? '已手动锁定' : '有改动，要重新上传']);
+  fail = scenario === '失败重试';
+  await daily.tick();
+  if (fail) {
+    assert.deepEqual(changes.dirty(), [today]);
+    assert.equal(fields().成交金额, 100);
+    fail = false;
+    at += 59999;
+    await daily.tick();
+    assert.deepEqual(changes.dirty(), [today]);
+    at++;
+    await daily.tick();
+  }
+  await daily.tick();
+  assert.deepEqual(changes.dirty(), []);
+  assert.equal(remote.records.size, 1);
+  assert.equal(remote.requests.filter(r => r.method === 'PUT').length, locked ? 0 : 1);
+  assert.deepEqual(['新加好友','有效沟通','打电话','成交单数','成交金额','收款金额'].map(k => fields()[k]),
+    locked ? [0,0,0,1,100,80] : [0,0,0,0,0,0]);
+  assert.deepEqual(cards, [today]);
+});
+
+test('F15 只剩上传回执的号也保留零行，隔离人员行、其他日期、其他目标及无权查看的号', async t => {
+  const remote = remoteTable(), { service, setup } = uploader(t, remote);
+  const account = { id: 'WA-corp-former', name: '原工作号' };
+  await service.upload(account, today, () => ({ metrics: { sales: 1, saleAmount: 100 }, activity: {} }));
+  await service.upload(oldOwner, today, () => blankReport);
+  await service.upload({ id: 'WA-corp-other', name: '昨日号' }, day, () => blankReport);
+  const preview = async (dailyUpload, actor) => {
+    const { call } = salesFixture({ dailyUpload, loadLeads: () => [], dailyPeople: () => ({ accounts: new Map() }) });
+    return (await call(actor, null, 'view=personnel-preview&date=' + today)).rows;
+  };
+  const rows = await preview(createDailyUpload(setup), 'manager');
+  assert.deepEqual(rows.map(r => [r.id, r.name, r.saleAmount]), [[account.id, account.name, 0]]);
+  assert.deepEqual(await preview(service, oldOwner.id), []);
+  assert.deepEqual(await preview(createDailyUpload({ ...setup, table: 'different' }), 'manager'), []);
+});
+
+test('F2 登记后客户换号，原号独立统计成交并在撤销后归零，其他活动留在当前号', async t => {
+  const remote = remoteTable(), { service: dailyUpload } = uploader(t, remote);
+  let at = now();
+  const accounts = new Map([['WA-corp-rep', { employeeId: oldOwner.id, alias: '甲号' }],
+    ['WA-corp-second', { employeeId: newOwner.id, alias: '乙号' }]]);
+  const { lead, deals, call } = salesFixture({ dailyUpload, dailyPeople: () => ({ accounts }), now: () => at,
+    readRecordings: () => [{ uploadedAt: new Date(now()).toISOString() }] });
+  lead.enteredAt = new Date(now()).toISOString();
+  lead.events.push({ at: lead.enteredAt, quickTags: ['已接通'] });
+  const input = { date: today, amount: 100, paid: 50, requestId: 'first' };
+  const order = deals.add(oldOwner.id, lead, input);
+  assert.equal((await call(oldOwner.id, { action: 'daily-upload', date: today })).status, 200);
+  at += 86400000;
+  lead.wecom.memberId = 'second';
+  lead.owner = newOwner;
+  const rows = async actor => (await call(actor, null, 'view=personnel-preview&date=' + today)).rows
+    .map(r => [r.name, r.wechatAdded, r.communicationConfirmed, r.phoneCalls, r.sales, r.saleAmount, r.paymentAmount]);
+  assert.deepEqual(await rows(oldOwner.id), [['甲号', 0, 0, 0, 1, 100, 50]]);
+  assert.deepEqual(await rows(newOwner.id), [['乙号', 1, 1, 1, 0, 0, 0]]);
+  assert.equal(deals.add(newOwner.id, lead, input).wecomAccountId, 'WA-corp-rep');
+  deals.revoke(newOwner.id, order.id, '退款');
+  assert.deepEqual(await rows(oldOwner.id), [['甲号', 0, 0, 0, 0, 0, 0]]);
+  assert.equal((await call(oldOwner.id, { action: 'daily-upload', date: today })).status, 200);
+  assert.equal(remote.records.get('rec1').fields.成交金额, 0);
+});
+
+test('F2 AI 建议按确认时的号入账，缺少企微号的登记不存快照，旧成交沿用当前号', async () => {
+  const { lead, deals, call } = salesFixture();
+  const suggested = deals.suggest(lead, { state: 'won', quote: '已付款', amount: 100 });
+  lead.wecom.memberId = 'second-rep';
+  const confirmed = deals.confirm(oldOwner.id, suggested.id, { date: today }, lead);
+  assert.equal(confirmed.wecomAccountId, 'WA-corp-second%2Drep');
+  const unlinked = deals.add(oldOwner.id, { ...lead, wecom: null }, { amount: 30, date: today });
+  assert.equal(Object.hasOwn(unlinked, 'wecomAccountId'), false);
+  lead.wecom.memberId = 'rep';
+  const report = await call('manager', null, 'view=personnel-preview&date=' + today);
+  assert.deepEqual(report.rows.map(r => [r.id, r.sales, r.saleAmount]), [
+    ['WA-corp-rep', 1, 30], ['WA-corp-second%2Drep', 1, 100],
+  ]);
+  assert.equal(report.totals.saleAmount, 130);
 });
 
 test('deal registration validates Gregorian dates and strict currency and retries one request exactly once', async () => {

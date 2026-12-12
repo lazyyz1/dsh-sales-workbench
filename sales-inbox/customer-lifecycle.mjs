@@ -17,8 +17,14 @@ export function customerLifecycle(lead, firstOutgoingAt) {
   const override = manualQueueStates.has(lead.queueOverride) ? lead.queueOverride : null;
   const queueStatus = override || (lead.stage === '已结束' ? 'closed' : contacted ? 'following' : 'first');
   const isClosed = queueStatus === 'closed';
-  const rawPlan = { nextAt: lead.nextAt || '', nextStep: lead.nextStep || '' };
-  const activePlan = isClosed ? { nextAt: '', nextStep: '' } : rawPlan;
+  const crm = lead.crmV2;
+  const rawPlan = crm?.terminalType === 'sleeping'
+    ? { nextAt: crm.wakeAt || '', nextStep: crm.nextStep || '休眠到期，重新联系' }
+    : crm && Object.hasOwn(crm, 'nextFollowAt')
+      ? { nextAt: crm.nextFollowAt || '', nextStep: crm.nextStep || '' }
+      : { nextAt: lead.nextAt || '', nextStep: lead.nextStep || '' };
+  const terminal = ['won', 'lost'].includes(crm?.terminalType) || ['won', 'lost'].includes(crm?.stage);
+  const activePlan = isClosed || terminal ? { nextAt: '', nextStep: '' } : rawPlan;
   const stage = queueStatus === 'following' && contacted ? '已跟进'
     : queueStatus === 'first' && !lead.owner ? lead.stage || '待分派' : queueLabels[queueStatus];
   return { queueStatus, isClosed, stage, activePlan, rawPlan };

@@ -195,7 +195,7 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     storage.transaction(() => { runState.set('table-only-through', through); runState.delete('paused'); });
   }
   return createSalesDaily({
-    gradeOf, gradeView,
+    gradeOf, gradeView, tenantForDaily,
     deals,
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, dailyPeople, includeLead: includeDailyLead,

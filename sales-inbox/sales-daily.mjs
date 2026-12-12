@@ -1,6 +1,8 @@
 import { dailyAccountPreview } from './daily-accounts.mjs';
 import { dailyMetrics, dailyPreview, dailyWindow, dealRegistrationTime } from './daily-metrics.mjs';
 import { latestDealState } from './modules/crm-v2/sync.mjs';
+import { sabcGradeView } from './modules/crm-v2/legacy-mapping.mjs';
+import { isPipelineProspect } from './modules/crm-v2/view.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -188,7 +190,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
   uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, ai, funnelLedger, deals,
   readProfile, dateFor = value => dateInTimezone(value, readProfile?.().timezone), uploadTargetVersion, notifyDaily, gradeOf, gradeView,
-  paused = () => false, readInputs, readScreenshots = () => [], sourceTimes = () => [], runState = new Map(),
+  paused = () => false, tenantForDaily, readInputs, readScreenshots = () => [], sourceTimes = () => [], runState = new Map(),
   changes }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
   const dateTime = (date, time) => instantForDate(date, time, readProfile?.().timezone);
@@ -430,6 +432,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const window = dailyWindow(date, profile);
     const rosterStart = dailyWindow(shiftBusinessDate(date, -29), profile).start;
     const preview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible,
+      receiptIds: dailyUpload?.accountIds?.(date), receipt: dailyUpload?.receipt,
       leads: loadLeads().filter(includeLead), deals: deals?.all(), recordings: readRecordings,
       screenshots: readScreenshots(window.start, window.end), ...readInputs?.(window.start, window.end, rosterStart) });
     return reportWithStatus(preview);
@@ -453,7 +456,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       recordingsImported: preview.totals.phoneCalls }, pendingPlans: [], firstResponseSamples: [] };
   }
 
-  function aggregate(dates, scoped = () => true, includeDisabled = false) {
+  function aggregate(dates, scoped = () => true, includeDisabled = false, at = now()) {
     if (paused()) return { people: [], focus: [], reports: dates.map(date => ({ preview: { date, rows: [], totals: {}, coverage: {} },
       activity: [], snapshots: [], activityTotal: {}, pendingPlans: [], firstResponseSamples: [] })) };
     const leads = loadLeads().filter(includeLead);
@@ -464,24 +467,35 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       if (!cache.has(lead.id)) cache.set(lead.id, readRecordings?.(lead) || []);
       return cache.get(lead.id);
     } };
-    const today = dateFor(now());
+    const today = dateFor(at);
     // Only the board requests its live focus list. Scheduled and manual daily rows never read grades.
     const visible = new Set(people.map(p => p.id));
-    const focus = includeDisabled ? [] : leads.flatMap(lead => {
-      if (!visible.has(lead.owner?.id) || customerLifecycle(lead).isClosed) return [];
-      const view = gradeView?.(lead);
+    const tenant = tenantForDaily?.();
+    const candidates = includeDisabled ? [] : leads.filter(lead => visible.has(lead.owner?.id) && isMasterCustomer(lead) &&
+      (!tenant || !lead.tenantKey || lead.tenantKey === tenant));
+    const hasCrm = candidates.some(lead => lead.crmV2);
+    const focus = candidates.flatMap(lead => {
+      const { isClosed, activePlan } = customerLifecycle(lead);
+      // 尚未迁移的工作台仍显示旧等级，迁移后和看板共用 CRM 评级与终态。
+      if (!lead.crmV2 && (hasCrm || isClosed)) return [];
+      const view = lead.crmV2 ? sabcGradeView(lead.crmV2, at) : gradeView?.(lead);
       const item = !view && !gradeOf && gradeSuggestions?.rating?.(lead)?.active;
       const grade = view ? view.grade : gradeOf ? gradeOf(lead) :
         item ? item.effective?.cleared ? '' : item.effective?.grade || item.candidate?.grade : lead.grade;
-      return !(view?.nonTarget ?? lead.crmV2?.nonTarget ?? lead.chatGrade?.nonTarget) && ['S','A'].includes(grade)
-        ? [{ id: lead.id, name: lead.name, personId: lead.owner.id, grade, nextAt: customerLifecycle(lead).activePlan.nextAt || null }] : [];
+      return isPipelineProspect(lead, { grade, nonTarget: view?.nonTarget ?? lead.chatGrade?.nonTarget })
+        ? [{ id: lead.id, name: lead.name, personId: lead.owner.id, grade, nextAt: activePlan.nextAt || null }] : [];
     });
     return { reports: dates.map(date => reportFor(leads, people, date, today, input)), people, focus };
   }
 
-  function reviewRows(at, date = dateFor(at)) {
+  function reviewRows(at, date = dateFor(at), scoped) {
     if (paused()) return [];
-    return withReadProjectionSync(() => accountReport(date, dateFor(at)).activity);
+    return withReadProjectionSync(() => {
+      const directory = dailyPeople();
+      const visible = scoped && ((_id, account) => account?.employeeId && scoped(account.employeeId));
+      return accountReport(date, dateFor(at), visible, directory).activity.map(row =>
+        ({ ...row, employeeId: directory.accounts.get(row.id)?.employeeId }));
+    });
   }
 
   function overdueRows() {

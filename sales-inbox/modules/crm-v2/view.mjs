@@ -4,6 +4,12 @@ import { sabcGradeView, terminalTypes } from './legacy-mapping.mjs';
 
 export const bucketOrder = Object.freeze(['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED']);
 
+export function isPipelineProspect(lead, grade) {
+  const crm = lead.crmV2;
+  return !terminalTypes.includes(crm?.terminalType) && !terminalTypes.includes(crm?.stage) &&
+    !lead.wecom?.removed && isTopProspect(grade);
+}
+
 export function actionBucket(crmV2, facts, { now, grade } = {}) {
   if (!crmV2) return null;
   const today = dateInTimezone(now);
