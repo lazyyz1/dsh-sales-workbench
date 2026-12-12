@@ -13,6 +13,7 @@ import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
 import { createFollowupPlans } from './followup-plan.mjs';
+import { createFollowupTranscript } from './followup-transcript.mjs';
 import { customerPlanList, planBuckets, planPage } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { createPortraitRoute } from './portrait.mjs';
@@ -76,11 +77,12 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   customerAccess = createCustomerAccess({ storage, now }), recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
-  const followups = createFollowupPlans({ storage, now, cursors, dossiers });
+  const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier });
+  const transcript = createFollowupTranscript({ storage, now, recordings });
   const command = createCrmCommand({ storage, deals, now });
   function card(lead, at = now(), facts = customerFactsCompact(lead)) {
     const view = crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
@@ -259,9 +261,11 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
+    const transcriptPath = /^\/([A-Za-z0-9_.-]{1,128})\/followups\/transcript$/.exec(suffix);
+    if (transcriptPath) return transcript(request,identity,searchParams,transcriptPath[1]);
     // A 侧独立跟单接口。沿用宿主鉴权和前缀路由，保留 B 侧 CRM 原处理器。
-    const planRoute = /^\/(?:([A-Za-z0-9_.-]{1,128})\/)?followups$/.exec(suffix);
-    if (planRoute) return followups(request, identity, searchParams, planRoute[1]);
+    const planRoute = /^\/(?:([A-Za-z0-9_.-]{1,128})\/)?followups(?:\/(recognize|profile|availability))?$/.exec(suffix);
+    if (planRoute && (planRoute[1] || !planRoute[2])) return followups(request, identity, searchParams, planRoute[1], planRoute[2]);
     const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];

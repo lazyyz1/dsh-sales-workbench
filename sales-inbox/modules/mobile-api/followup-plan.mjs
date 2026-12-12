@@ -1,5 +1,5 @@
 // A 侧独立工作台投影。只读取已授权的客户和证据，写入仅限独立计划与操作回执。
-import { dateInTimezone, shiftBusinessDate, validClockTime } from '../../business-clock.mjs';
+import { dateInTimezone, shiftBusinessDate, validBusinessDate, validClockTime } from '../../business-clock.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { validWeComId } from '../../wecom-leads.mjs';
@@ -8,13 +8,38 @@ import { recordView } from './view-audit.mjs';
 import { activeBuckets, addConflicts, applyAction, buckets, comparePlans, kinds, projectPlans, validateCommand } from './followup-plan-logic.mjs';
 import { fingerprint, planInputs, planStore } from './followup-plan-store.mjs';
 import { accountKey, mayReadPlans, queueItems, summaries, todayBoard } from './followup-plan-board.mjs';
-import { customerProfile, interactionDays, interactionStart } from './followup-plan-profile.mjs';
+import { interactionDays, interactionStart } from './followup-plan-profile.mjs';
+import { changedSource, currentPlanHint, parseRecognition, recognizePlan } from './plan-recognition.mjs';
+import { editWorkbenchProfile, workbenchProfile } from './plan-profile-edit.mjs';
 
 const canWrite = (identity, access) => access.canEdit && !access.readOnly &&
   identity.session.sessionKind !== 'boss_feishu' && !identity.actor.roles?.includes('boss');
 const stamp = ms => new Date(ms).toISOString();
 const normal = text => text.replace(/\s+/gu, '').toLowerCase();
 const queueBuckets = ['active', 'conflict', ...buckets.filter(key => key !== 'cancel')];
+
+// Check only the editor's own schedule, across their work accounts. Neither
+// names nor task contents are returned with candidate slots.
+export function planAvailability(items, {day,start,end,exclude}, customerId, at) {
+  const minutes = time => Number(time.slice(0,2)) * 60 + Number(time.slice(3,5));
+  const format = value => String(Math.floor(value / 60)).padStart(2,'0') + ':' + String(value % 60).padStart(2,'0');
+  const first = minutes(start), duration = end ? minutes(end) - first : 0;
+  const intervals = items.filter(t => t.state === 'open' && t.bucket !== 'late' && t.day === day && t.start &&
+    !(t.customerId === customerId && t.id === exclude)).map(t => [minutes(t.start),minutes(t.end ?? t.start)]);
+  const overlap = time => intervals.filter(([from,to])=>time <= to && time + duration >= from).length;
+  const count = overlap(first);
+  const alternatives = [];
+  if (count) {
+    for (let delta=15; delta<=90 && alternatives.length<2; delta+=15) {
+      const value = first+delta;
+      if (value+duration>=1440 || overlap(value)) continue;
+      const next = format(value);
+      if (Date.parse(day + 'T' + next + ':00+08:00') <= at) continue;
+      alternatives.push({start:next,end:end ? format(value+duration) : null});
+    }
+  }
+  return { count,alternatives };
+}
 
 function queryParams(params) {
   const { bucket = 'active', q = '', kind = '', limit = '20', cursor, visible, wecomAccount, time } =
@@ -128,10 +153,11 @@ function queue(storage, identity, params, cursors, at) {
     today: todayBoard(forBoard, day), ...(visible && { summaryByCustomer: summaries(scoped, visibleAuthorized, day) }) });
 }
 
-function detail(storage, identity, id, body, at, dossiers) {
+function detail(storage, identity, id, body, at, dossiers, planModel) {
   const { actor } = identity;
   actor.assertCurrent();
-  const lead = storage.getCustomer(id)?.body;
+  const record = storage.getCustomer(id);
+  const lead = record?.body;
   const access = identity.customerAccess.snapshot(identity).access(lead);
   if (!mayReadPlans(actor, lead, access)) throw missing();
   const canEdit = canWrite(identity, access);
@@ -164,21 +190,92 @@ function detail(storage, identity, id, body, at, dossiers) {
     addConflicts([...items, ...others]);
   }
   items.sort(comparePlans);
+  // The details poll doubles as a change notification. Refresh a conversation
+  // only when its evidence or version actually changes, including revocations.
+  const mediaRevision = fingerprint([input.messages.map(m => [m.id,m.version,m.occurredAt]),
+    input.audioStates || []]);
+  const model = Boolean(canEdit && self && planModel?.available?.());
+  const guidance = model ? currentPlanHint(input,projection,planModel,at) : null;
   return reply(200, { items, restriction, restrictionSource, canEdit, wecomAccountName: access.wecomAccountName, serverNow: stamp(at),
+    customerVersion: record.version, mediaRevision,
     nextChangeAt: reminders(items, at).nextChangeAt, ...result,
-    interactionDays: interactionDays(input, at), ...customerProfile(lead, dossiers) });
+    ...(canEdit && { recognition: { available:true, model }, availability:self, ...(guidance && {guidance}) }),
+    interactionDays: interactionDays(input, at), ...workbenchProfile(storage, actor.tenantId, lead, dossiers, restriction, canEdit) });
 }
 
-export function createFollowupPlans({ storage, now, cursors, dossiers }) {
-  return async (request, identity, params, id) => {
+function recognitionSnapshot(storage, identity, id, at, dossiers) {
+  const { actor } = identity;
+  actor.assertCurrent();
+  const row = storage.getCustomer(id);
+  const lead = row?.body;
+  const access = identity.customerAccess.snapshot(identity).access(lead);
+  if (!mayReadPlans(actor, lead, access)) throw missing();
+  if (!canWrite(identity, access)) throw Object.assign(readOnly(), { customerFlags: readOnlyFlags });
+  authorizeWrite(lead, identity, '/followups');
+  const input = storage.read(db => planInputs(db, actor.tenantId, [lead]).get(id));
+  const projection = projectPlans(input,at);
+  if (projection.restriction && projection.restriction !== 'text') {
+    throw new RequestError(409, '当前客户已暂停主动跟进。', { code: 'CONTACT_RESTRICTED' });
+  }
+  const profile = workbenchProfile(storage,actor.tenantId,lead,dossiers,projection.restriction,false).profile;
+  const key = fingerprint([actor.tenantId, lead.owner?.id, row.version, profile, input.saved, input.messages, input.recordings]);
+  return { input, projection, profile, key };
+}
+
+export function createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier }) {
+  return async (request, identity, params, id, operation) => {
     if (!id) {
       if (request.method !== 'GET') throw wrongMethod();
       return queue(storage, identity, params, cursors, now());
     }
+    if (operation === 'availability') {
+      if (request.method !== 'GET') throw wrongMethod();
+      const values = parameters(params,['day','start','end','exclude']);
+      const { day,start,end,exclude } = values;
+      if (!validBusinessDate(day) || !validClockTime(start) || end !== undefined && (!validClockTime(end) || end <= start) ||
+          exclude !== undefined && !/^[A-Za-z0-9_.-]{1,180}$/.test(exclude)) throw invalid();
+      return readSnapshot(storage,()=> {
+        identity.actor.assertCurrent();
+        const at = now();
+        const lead = storage.getCustomer(id)?.body;
+        const access = identity.customerAccess.snapshot(identity).access(lead);
+        if (!mayReadPlans(identity.actor,lead,access)) throw missing();
+        if (lead.owner?.id !== identity.actor.realActorId || !canWrite(identity,access)) throw readOnly();
+        return reply(200,planAvailability(ownItems(storage,identity,at),values,id,at));
+      });
+    }
     parameters(params, []);
+    if (operation === 'profile') {
+      if (request.method !== 'POST') throw wrongMethod();
+      const body = await jsonBody(request);
+      return storage.transaction(() => {
+        const at = now();
+        identity.actor.assertCurrent();
+        const lead = storage.getCustomer(id)?.body;
+        const access = identity.customerAccess.snapshot(identity).access(lead);
+        if (!mayReadPlans(identity.actor,lead,access)) throw missing();
+        if (!canWrite(identity,access)) throw Object.assign(readOnly(), { customerFlags:readOnlyFlags });
+        const input = storage.read(db => planInputs(db,identity.actor.tenantId,[lead]).get(id));
+        const { restriction } = projectPlans(input,at);
+        return reply(200,editWorkbenchProfile({storage, identity, lead, dossiers, queueDossier, restriction, body, at}));
+      });
+    }
+    if (operation === 'recognize') {
+      if (request.method !== 'POST') throw wrongMethod();
+      const note = parseRecognition(await jsonBody(request));
+      const snapshot = at => readSnapshot(storage, () => recognitionSnapshot(storage,identity,id,at,dossiers));
+      const at = now();
+      const { input, projection, profile, key } = snapshot(at);
+      const result = await recognizePlan({ request, actor: identity.actor, input, projection, note, at,
+        model: input.lead.owner?.id === identity.actor.realActorId ? planModel : undefined,
+        profile: note.mode === 'recent' ? profile : undefined, recheck() {
+          if (snapshot(now()).key !== key || dateInTimezone(at) !== dateInTimezone(now())) throw changedSource();
+        } });
+      return reply(200, { ...result, serverNow: stamp(at) });
+    }
     if (!['GET', 'POST'].includes(request.method)) throw wrongMethod();
     const body = request.method === 'POST' ? await jsonBody(request) : null;
     // 写入及跨人查看留痕都必须与当前归属、角色、代管有效期绑定在同一事务。
-    return storage.transaction(() => detail(storage, identity, id, body, now(), dossiers));
+    return storage.transaction(() => detail(storage, identity, id, body, now(), dossiers, planModel));
   };
 }

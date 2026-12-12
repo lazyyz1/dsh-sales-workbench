@@ -18,7 +18,7 @@ export function evidenceRows(customerId, messages, recordings) {
   for (const m of messages) {
     if (!m?.id || m.revokedAt != null || (m.customerId && m.customerId !== customerId) ||
         !['screenshot_vlm', 'wecom_archive'].includes(m.source) || typeof m.content !== 'string') continue;
-    rows.push({ sourceId: m.id, sourceType: m.source, sourceVersion: m.version ?? 1,
+    rows.push({ sourceId: m.id, sourceType: m.source, sourceVersion: m.version ?? 1, batch: m.batchId,
       sourceAt: iso(m.occurredAt), direction: m.direction, text: m.content, msgType: m.msgType,
       timed: m.timeEstimated === 0 || m.timeEstimated === false || (m.source === 'wecom_archive' && m.timeEstimated == null),
       observedAt: iso(m.observedAt) });
@@ -45,9 +45,9 @@ export function evidenceRows(customerId, messages, recordings) {
     (a.observedAt ?? '').localeCompare(b.observedAt ?? '') || a.sourceId.localeCompare(b.sourceId));
 }
 
-const dayWords = /今天|今日|明天|明早|明晚|后天|(?:下|本|这)?(?:周|星期)[一二三四五六日天]|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]?|\d{4}-\d{2}-\d{2}/g;
+const dayWords = /今天|今日|今晚|明天|明早|明晚|后天|(?:下|本|这)?(?:周|星期)[一二三四五六日天]|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]?|\d{4}-\d{2}-\d{2}/g;
 function resolveDay(token, base) {
-  if (/^(?:今天|今日)$/.test(token)) return base;
+  if (/^(?:今天|今日|今晚)$/.test(token)) return base;
   if (/^(?:明天|明早|明晚|后天)$/.test(token)) return shiftBusinessDate(base, token === '后天' ? 2 : 1);
   if (/周|星期/.test(token)) {
     const delta = '一二三四五六日'.indexOf(token.at(-1).replace('天', '日')) - (new Date(base).getUTCDay() + 6) % 7;
@@ -58,20 +58,30 @@ function resolveDay(token, base) {
   return validBusinessDate(date) ? date : null;
 }
 
-const timeWords = /(?<!\d)(凌晨|早上|上午|中午|下午|晚上|今晚|明晚|明早)?(\d{1,2}|十[一二]?|[一二两三四五六七八九])(?::(\d{2})|[点时](半|一刻|三刻|\d{1,2}分?|三十分?)?)(?!\d)/g;
+const timeWords = /(?<!\d)(凌晨|早上|上午|中午|下午|晚上|今晚|明晚|明早)?(\d{1,2}|十[一二]?|[一二两三四五六七八九])(?::(\d{2})|[点时](半|一刻|三刻|\d{1,2}分?|[二三四五]?十[一二三四五六七八九]?分?|零?[一二三四五六七八九]分)?)(?!\d)/g;
+function minuteValue(suffix) {
+  if (!suffix) return 0;
+  if (suffix === '半') return 30;
+  if (suffix === '一刻') return 15;
+  if (suffix === '三刻') return 45;
+  if (/^\d/.test(suffix)) return parseInt(suffix, 10);
+  const digits = '零一二三四五六七八九';
+  const [before, after] = suffix.replace(/分$/, '').split('十');
+  if (after === undefined) return digits.indexOf(before.at(-1));
+  return (before ? digits.indexOf(before) : 1) * 10 + digits.indexOf(after);
+}
 function clock(match, inheritedPeriod) {
   const [, period = inheritedPeriod, hour, minute, suffix] = match;
   let h = Number(hour) || '零一二三四五六七八九'.indexOf(hour.replace('两', '二'));
   if (/^十/.test(hour)) h = 10 + (hour.length === 1 ? 0 : hour.endsWith('一') ? 1 : 2);
   if (/^0+$/.test(hour)) h = 0;
-  if (h < 12 && /下午|晚上|今晚|明晚/.test(period)) h += 12;
+  if (h < 12 && (/下午|晚上|今晚|明晚/.test(period) || period === '中午' && h <= 3)) h += 12;
   if (h === 12 && /凌晨/.test(period)) h = 0;
-  const m = minute ?? (suffix === '半' || /^三十/.test(suffix) ? 30 : suffix === '一刻' ? 15 :
-    suffix === '三刻' ? 45 : Number.parseInt(suffix ?? '0', 10));
+  const m = minute ?? minuteValue(suffix);
   return pad(h) + ':' + pad(m);
 }
 
-function schedule(text, sourceAt, now) {
+export function planSchedule(text, sourceAt, now) {
   // “今天 15:30 的电话改到明天下午两点” contains both the old and new date.
   const replacement = text.split(/改到|改为|改成|改约到?|推迟到|提前到|挪到/).at(-1);
   if (replacement !== text && replacement.match(dayWords)) text = replacement;
@@ -91,7 +101,7 @@ function schedule(text, sourceAt, now) {
   if (day && Date.parse(day + 'T' + (end ?? start ?? '23:59') + ':59+08:00') < now) {
     return { issue: '原话时间已过，请核对实际结果', expired: true };
   }
-  if (/改天|过几天|过段时间|有空|左右|大概|下周(?![一二三四五六日天])|下星期(?![一二三四五六日天])|下次再|稍后/.test(text) ||
+  if (/改天|过几天|过段时间|有空|左右|大概|大约|前后|下周(?![一二三四五六日天])|下星期(?![一二三四五六日天])|下次再|稍后/.test(text) ||
       (times[0] && !times[0][1] && !times[0][3] && Number(start.slice(0, 2)) < 12) ||
       (!start && /上午|下午|早上|晚上|明早|明晚|今晚|中午/.test(text))) return { issue: '只有大致时间，先内部核对' };
   return { day, start, end };
@@ -159,6 +169,48 @@ function visibleCandidates(values, restriction) {
   return [...visible.values()];
 }
 
+// A customer may send “明天 15:30” and “给我回个电” separately. Join
+// adjacent messages only when there is exactly one possible action. Both
+// source versions stay bound to the suggestion, never silently reschedule it.
+function adjacentTimes(rows, items, now) {
+  if (rows.length < 2 || !items.length) return;
+  const actions = Map.groupBy(items, it => it.sourceId);
+  const usable = row => row?.direction === 'incoming' && row.timed && row.sourceAt &&
+    Date.parse(row.sourceAt) <= now && row.sourceType !== 'phone_asr';
+  const joins = new Map();
+  for (let i = 0; i < rows.length; i++) {
+    const time = rows[i];
+    if (!usable(time) || actions.has(time.sourceId)) continue;
+    const content = normalize(time.text);
+    if (content.length > 38 || !content.match(timeWords) ||
+        !/^(?:那就|就|定在|时间是|时间)?(?:到|至|[-~—–，,。!！]?)(?:吧|钟)?$/.test(content.replace(dayWords,'').replace(timeWords,''))) continue;
+    const candidates = [rows[i-1],rows[i+1]].filter(row =>
+      usable(row) && row.sourceType === time.sourceType && row.batch === time.batch &&
+      Math.abs(Date.parse(time.sourceAt) - Date.parse(row.sourceAt)) <= 120000 &&
+      dateInTimezone(time.sourceAt) === dateInTimezone(row.sourceAt) && actions.has(row.sourceId));
+    if (candidates.length !== 1) continue;
+    const [row] = candidates;
+    const group = actions.get(row.sourceId);
+    const [item] = group;
+    if (group.length !== 1 || item.change || item.kind === 'check' || item.start) continue;
+    const requested = planSchedule(normalize(item.quote) + content, row.sourceAt, Date.parse(row.sourceAt));
+    if (!requested.day || !requested.start || requested.issue) continue;
+    if (joins.has(item)) joins.set(item,null);
+    else joins.set(item, {time,requested});
+  }
+  for (const [item, pair] of joins) {
+    if (!pair) continue;
+    const {time,requested} = pair;
+    const timeLink = {sourceId:time.sourceId, sourceVersion:time.sourceVersion, sourceAt:time.sourceAt};
+    Object.assign(item,requested,{ leadMinutes:10, timeLink, timeQuote:time.text.trim(), actionKey:item.id,
+      id:key([item.id,timeLink,time.text]),reason:'时间来自相邻消息，请逐条核对' });
+    if (Date.parse(requested.day + 'T' + (requested.end || requested.start) + ':59+08:00') < now) {
+      Object.assign(item,{ kind:'check', day:null, start:null, end:null, leadMinutes:null,
+        title:'核对跟进安排', reason:'相邻消息中的时间已过，请先核对实际结果' });
+    }
+  }
+}
+
 /** Candidates only. Actual changes, including replacing a manual plan, require an authorised decision. */
 export function suggestPlans({ customerId, messages = [], recordings = [], now, contactRestricted = false }) {
   const instant = new Date(now).getTime();
@@ -210,7 +262,7 @@ export function suggestPlans({ customerId, messages = [], recordings = [], now, 
       if ((!cancel && finished.test(part)) || (cancel && direction === 'outgoing') ||
           (incoming && reliable && (stop.test(part) || wait.test(part)))) continue;
       if (direction === 'outgoing' && !/我|给您|给你|会发|稍后发|答应/.test(part)) continue;
-      const when = reliable ? schedule(text, sourceAt, instant) : { issue: '说话人或发生时间待核对' };
+      const when = reliable ? planSchedule(text, sourceAt, instant) : { issue: '说话人或发生时间待核对' };
       for (const action of kinds) {
         const issue = when.issue || (action === 'check' ? '意向不明确，先内部核对' : null);
         const kind = issue ? 'check' : action;
@@ -221,11 +273,21 @@ export function suggestPlans({ customerId, messages = [], recordings = [], now, 
         const update = (issue && !when.expired) || action === 'check' ? null : cancel ? 'cancel' : change ? 'reschedule' : null;
         const title = issue ? '核对跟进安排' : update === 'cancel' ? (kind === 'call' ? '核对取消回电' : '核对取消发资料') :
           kind === 'paper' ? '发送' + (document || '资料') : kind === 'call' ? '回电' : '文字回复';
+        // Preserve a tentative reading for the *editor* only. The actionable
+        // projection stays an untimed check until the rep confirms both the
+        // speaker and the calendar day shown with the source.
+        const tentative = !reliable && action !== 'check' && !cancel && !change &&
+          sourceAt && Date.parse(sourceAt) <= instant && ![stop,wait,textOnly,finished,reschedule].some(rule => rule.test(utterance))
+          ? planSchedule(text,sourceAt,instant) : null;
+        const proposed = tentative?.day && tentative.start && !tentative.issue ? { ...tentative,
+          sourceDay:dateInTimezone(sourceAt), kind:action, leadMinutes:10,
+          title: action === 'paper' ? '发送' + (document || '资料') : action === 'call' ? '回电' : '文字回复' } : null;
         const unique = JSON.stringify([direction, sourceAt?.slice(0, 16), text, action]);
         if (candidates.has(unique)) continue;
         const id = key([customerId, sourceId, sourceVersion, action, text]);
         candidates.set(unique, { ...quoted, id, customerId, version: 1, kind, title, day, start, end,
           leadMinutes: start ? 10 : null, state: 'review', bucket: 'review', origin: 'evidence',
+          ...(proposed && { proposed }),
           ...(moved && { quote: row.text.trim().slice(0, 200) }),
           ...(update && { change: update }),
           ...(update && when.expired && { changeKind: action }),
@@ -236,5 +298,6 @@ export function suggestPlans({ customerId, messages = [], recordings = [], now, 
   }
   // Suppression by contact preference or supersession does not revoke the underlying source.
   const all = [...candidates.values()];
+  adjacentTimes(rows,all,instant);
   return { items: visibleCandidates(all, restriction), restriction, restrictionSource, sourceIds: all.map(item => item.id) };
 }

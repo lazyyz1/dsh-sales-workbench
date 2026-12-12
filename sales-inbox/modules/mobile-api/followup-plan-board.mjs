@@ -3,6 +3,7 @@ import { canReadOwner } from '../../platform/authorization.mjs';
 import { addConflicts, comparePlans, projectPlans } from './followup-plan-logic.mjs';
 import { fingerprint, planInputs } from './followup-plan-store.mjs';
 import { organization } from './followup-plan-profile.mjs';
+import { correctedOrganizations } from './plan-profile-edit.mjs';
 
 export const planBuckets = ['all', 'late', 'today', 'wait', 'done', 'stop'];
 export const accountKey = lead => lead.wecom.corpId + ':' + lead.wecom.memberId;
@@ -82,6 +83,7 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket) {
   const today = dateInTimezone(at);
   const allowed = rows.filter(({lead,access}) => mayReadPlans(identity.actor,lead,access));
   const inputs = storage.read(db => planInputs(db, identity.actor.tenantId, allowed.map(row => row.lead)));
+  const corrections = storage.read(db => correctedOrganizations(db,allowed.map(row => row.lead.id)));
   const planCounts = Object.fromEntries(planBuckets.map(key => [key, 0]));
   const runs = new Map(), selected = [];
   for (const row of allowed) {
@@ -94,7 +96,7 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket) {
       for (const item of items) runs.get(owner).push(item);
     }
     if (!row.matchesFilters) continue;
-    const org = organization(lead);
+    const org = corrections.get(lead.id) ?? organization(lead);
     const work = accountKey(lead);
     if (q && ![lead.name, lead.wecom.name, lead.wecom.remark, lead.owner?.name, org, access.wecomAccountName, work,
       stages[lead.crmV2.stage], ...items.map(item => item.title)].some(value => normalize(value).includes(q))) continue;

@@ -23,6 +23,34 @@ test('同一截图的资料和回电分别待采纳，未定时资料不借电�
   assert.notEqual(items[0].id, items[1].id);
   assert.match(items[0].title, /排期表/);
 });
+test('自动电话转写只提供可人工核实的时间，未确认前不产生回电时刻，拒绝或时间不清不预填',()=>{
+  const rows=text=>run([],{recordings:[{id:'voice',state:'ready',occurredAt:at,uploadedAt:at,
+    editor:'system',transcriptVersion:1,transcript:{segments:[{speaker:'客户',startSec:0,text}]}}]}).items;
+  const [likely]=rows('明天下午两点半回电');
+  assert.deepEqual(time(likely),['check',null,null,null,null]);
+  assert.deepEqual(time(likely.proposed),['call','2026-12-13','14:30',null,10]);
+  assert.equal(likely.proposed.sourceDay,'2026-12-12');
+  assert.ok(!rows('明天大概下午三点给我回电')[0]?.proposed);
+  assert.ok(!rows('不要再联系我，明天下午四点别打电话').some(it=>it.proposed));
+});
+test('分两条消息约回电，时间与动作同人、同批、相邻且唯一才共同提取',()=>{
+  const timeRow=shot('明天下午三点半',{id:'time',batchId:'a'});
+  const ask=shot('给我回个电',{id:'ask',batchId:'a',occurredAt:'2026-12-12T14:52:00+08:00'});
+  const result=run([timeRow,ask]).items[0];
+  assert.deepEqual(time(result),['call','2026-12-13','15:30',null,10]);
+  assert.equal(result.timeQuote,timeRow.content);
+  assert.equal(result.timeLink.sourceId,'time');
+  assert.equal(result.quote,ask.content);
+  assert.equal(run([timeRow,ask],{now:Date.parse('2026-12-13T16:00:00+08:00')}).items[0].id,result.id);
+  for (const change of [{direction:'outgoing'},{batchId:'b'},{timeEstimated:1},{source:'wecom_archive'},
+    {content:'明天下午三点半好像有别的事'},{occurredAt:'2026-12-12T13:52:00+08:00'}]) {
+    assert.equal(run([{...timeRow,...change},ask]).items[0].start,null);
+  }
+  const dual=run([timeRow,ask,shot('后天下午四点',{batchId:'a',id:'alt',occurredAt:'2026-12-12T14:53:00+08:00'})]);
+  assert.equal(dual.items[0].start,null);
+  const conflicting=run([shot('发我课程表',{batchId:'a',id:'first',occurredAt:'2026-12-12T14:50:00+08:00'}),timeRow,ask]);
+  assert.ok(conflicting.items.every(i=>!i.start));
+});
 
 test('同句两个动作和分句时间分别挂到正确动作，日期不被覆盖，原话标点不重写', () => {
   const row = shot('明天15:00发课表然后16:00给我打电话');

@@ -18,7 +18,7 @@ export function planStore(storage, tenant, lead, actorId, body) {
     digest, receipt: receipts.get(requestKey),
     save(plans, item, at) {
       // 原话随证据权限和撤回即时失效，不复制到持久化计划中。
-      doc.set(key, plans.map(({ quote, ...plan }) => plan));
+      doc.set(key, plans.map(({ quote, timeQuote, ...plan }) => plan));
       receipts.set(requestKey, { digest, id: item.id, version: item.version, action: body.action,
         ...(body.result && { result: body.result }), actorId, at });
     },
@@ -35,7 +35,7 @@ export function planInputs(db, tenant, leads, interactionSince = null) {
     inputs.get(JSON.parse(row.key)[2]).saved = JSON.parse(row.body);
   }
   for (const data of inputs.values()) {
-    data.sources = new Set(data.saved.map(item => item.sourceId).filter(Boolean));
+    data.sources = new Set(data.saved.flatMap(item => [item.sourceId,item.timeLink?.sourceId]).filter(Boolean));
     data.older = new Set();
     // 单客近七日互动独立于建议窗口；即使当日超过六十条也要能查看前几天的材料。
     if (interactionSince !== null) data.week = { messages: [], recordings: [] };
@@ -46,7 +46,7 @@ export function planInputs(db, tenant, leads, interactionSince = null) {
     const timed = db.prepare("SELECT 1 FROM pragma_table_info('evidence_messages') WHERE name='time_estimated'").get();
     // 通过企微企业、客户联合索引确定范围，旧证据只保留引用、联系限制、改约和取消。
     const rows = db.prepare(`SELECT m.id,m.customer_id AS customerId,m.source,m.occurred_at AS occurredAt,
-      m.observed_at AS observedAt,m.version,m.direction,m.content,m.msg_type AS msgType,
+      m.observed_at AS observedAt,m.version,m.direction,m.content,m.msg_type AS msgType,m.batch_id AS batchId,
       ${timed ? 'm.time_estimated' : 'NULL'} AS timeEstimated,
       row_number() OVER (PARTITION BY m.customer_id ORDER BY m.occurred_at DESC, m.id DESC) AS n
       FROM json_each(?) AS auth CROSS JOIN evidence_messages m
@@ -63,6 +63,13 @@ export function planInputs(db, tenant, leads, interactionSince = null) {
     }
   }
   if (tables.has('phone_recordings')) {
+    if (interactionSince !== null) {
+      const states = db.prepare(`SELECT recording_id, customer_id, body->>'$.state' AS state,
+        body->>'$.transcriptVersion' AS version FROM phone_recordings
+        WHERE tenant=? AND customer_id IN (SELECT value FROM json_each(?))
+        AND body->>'$.revokedAt' IS NULL ORDER BY recording_id`).iterate(tenant,ids);
+      for (const row of states) (inputs.get(row.customer_id).audioStates ??= []).push([row.recording_id,row.state,row.version]);
+    }
     const versions = tables.has('audio_transcript_versions');
     const rows = db.prepare(`WITH recent AS (
       SELECT recording_id, customer_id,

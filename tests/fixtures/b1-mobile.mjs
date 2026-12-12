@@ -9,7 +9,7 @@ import { legacyToCrmV2 } from '../../sales-inbox/modules/crm-v2/legacy-mapping.m
 import { createSalesAccounts } from '../../sales-inbox/sales-accounts.mjs';
 import { initializeWorkbench } from '../../sales-inbox/store/index.mjs';
 
-export function fixture(t, { env = {}, screenshotFetch } = {}) {
+export function fixture(t, { env = {}, screenshotFetch, transcribe } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-b1-'));
   const storage = initializeWorkbench(folder);
   let clock = Date.parse('2026-12-10T02:00:00Z');
@@ -29,7 +29,7 @@ export function fixture(t, { env = {}, screenshotFetch } = {}) {
   const admin = employee('admin', 'admin'), boss = employee('boss', 'boss');
   office.employeeRoles[boss.id] = { boss: 'boss' };
   const core = createWorkbenchCore({ dataDir: folder, clock: { now }, config: { company: { tenantKey: tenant }, office,
-    workerHome: folder, syncDaemon: false, ...(screenshotFetch && { mobileAi: { enabled: true },
+    workerHome: folder, syncDaemon: false, transcribe, ...(screenshotFetch && { mobileAi: { enabled: true },
       screenshotVlm: { apiBaseUrl: 'https://offline.example', apiKey: 'fixture', model: 'fixture' } }), platform: 'linux', env: Object.assign(env, { DSH_SALES_CONFIG_KEY: '54'.repeat(32) }) },
     fetch: screenshotFetch ?? (() => { throw Error('offline test'); }) });
   t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });

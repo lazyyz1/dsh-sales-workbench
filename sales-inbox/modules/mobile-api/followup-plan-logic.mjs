@@ -3,6 +3,9 @@ import { crmBusinessDate, dateInTimezone, validBusinessDate, validClockTime } fr
 import { RequestError } from '../../core/request-error.mjs';
 import { boundedText, fields, invalid } from './shared.mjs';
 import { suggestPlans } from './plan-suggestions.mjs';
+import { noteSuggestions } from './plan-language.mjs';
+import { changedSource, linkedRow } from './plan-recognition.mjs';
+import { redactFollowupText } from '../../sales-grading.mjs';
 import { fingerprint } from './followup-plan-store.mjs';
 
 const minute = 60000;
@@ -26,6 +29,10 @@ export function validateCommand(body) {
   const { action, requestId, id, version } = body;
   if (!actions.includes(action) || typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) throw invalid();
   const names = ['action', 'requestId', 'reason'];
+  if (action === 'create' && body.anchor !== undefined) {
+    if (typeof body.anchor !== 'string' || !/^[a-f0-9]{64}$/.test(body.anchor)) throw invalid();
+    names.push('anchor');
+  }
   if (action !== 'create') {
     if (typeof id !== 'string' || !id || id.length > 180 || !Number.isSafeInteger(version) || version < 1) throw invalid();
     names.push('id','version');
@@ -97,26 +104,39 @@ export function projectPlans(input, at, today = dateInTimezone(at)) {
   const customerId = lead.id;
   const candidates = suggestPlans({ customerId, messages, recordings, now: at });
   const restriction = restricted(lead) || candidates.restriction;
-  const resolved = new Set(saved.map(item => item.id));
+  const resolved = new Set(saved.flatMap(item => [item.id,item.actionKey].filter(Boolean)));
   const pending = candidates.items.filter(item => {
-    if (resolved.has(item.id)) return false;
+    if (resolved.has(item.id) || item.actionKey && resolved.has(item.actionKey)) return false;
     // 普通建议仅看近 30 天里的最近 60 条消息和 3 段录音；在办事项的变更、历史限制另行保留。
     const source = item.sourceType === 'phone_asr' ? item.sourceId.slice(0,item.sourceId.lastIndexOf(':') + 1) : item.sourceId;
     const expired = Date.parse(item.sourceAt) < at - 30 * 86400000 && !(item.day && item.day >= today);
     return (!expired && !input.older?.has(source)) || changedPlans(saved, item).length > 0;
   });
+  const notes = noteSuggestions(lead, saved, pending, at, today);
+  for (const note of notes.items) if (!blockFor(restriction, note.kind)) pending.push(note);
   const old = legacy(lead);
   const tasks = [...saved, ...pending, ...(old ? [old] : [])];
   const sources = new Set(candidates.sourceIds);
   const quotes = new Map(candidates.items.map(item => [item.id, item.quote]));
+  const timeQuotes = new Map(candidates.items.filter(it => it.timeQuote).map(it => [it.id,it.timeQuote]));
   const changes = new Map();
   for (const candidate of pending) {
     for (const target of changedPlans(tasks,candidate)) changes.set(target.id, candidate.id);
   }
   const items = tasks.map(task => {
     const item = { ...task, customerId, customerName: lead.name || lead.id };
+    if (item.origin === 'note') {
+      item.quote = notes.sources.get(item.sourceId);
+      if (!item.sourceReviewedAt && !item.quote && !finished(item)) item.holdCode = 'source';
+    }
+    if (item.origin === 'assisted') {
+      const row = linkedRow(input,item.anchor);
+      if (row) item.quote = redactFollowupText(row.text,240);
+      else if (!item.sourceReviewedAt && !finished(item)) item.holdCode = 'source';
+    }
     if (item.origin === 'evidence') {
       item.quote = quotes.get(item.id);
+      if (item.timeLink) item.timeQuote = timeQuotes.get(item.id);
       if (!item.sourceReviewedAt && !sources.has(item.id) && !finished(item)) item.holdCode = 'source';
     }
     if (!finished(item)) {
@@ -131,7 +151,7 @@ export function projectPlans(input, at, today = dateInTimezone(at)) {
     }
     // 证据导致的冻结或过期复核尚未落库，仍须让两个终端识别旧版本并重新核对。
     if (item.holdCode && task.holdCode !== item.holdCode || item.state === 'review' && item.kind === 'check') {
-      const token = [item.id, task.version, item.kind, item.holdCode, changes.get(item.id), candidates.restrictionSource?.sourceId];
+      const token = [item.id, task.version, item.kind, item.holdCode, changes.get(item.id), candidates.restrictionSource?.sourceId, item.proposed];
       item.version = Number.parseInt(fingerprint(token).slice(0, 12), 16) + 1;
     }
     item.bucket = bucketOf(item, at, today);
@@ -156,6 +176,13 @@ export function applyAction(input, projection, body, actorId, at) {
   const state = shown?.state;
   const next = current ? { ...current, version: current.version + 1 } :
     { id: randomUUID(), origin: 'manual', version: 1, createdAt: now };
+  delete next.proposed;
+  if (action === 'create' && body.anchor) {
+    const row = linkedRow(input,body.anchor);
+    if (!row || !row.timed || !['incoming','outgoing'].includes(row.direction)) throw changedSource();
+    Object.assign(next, { origin:'assisted', anchor:body.anchor, sourceId:row.sourceId,
+      sourceVersion:row.sourceVersion, sourceType:row.sourceType, sourceAt:row.sourceAt });
+  }
   if (body.reason !== undefined) next.reason = body.reason.trim();
   if (action === 'cancel' || action === 'ignore') {
     if ((state === 'review') !== (action === 'ignore')) throw invalid();
