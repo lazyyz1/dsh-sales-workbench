@@ -88,6 +88,30 @@ test('匿名深链接扫码后进入销售工作台，并保留浏览器继承�
   assert.equal(page.navigations[0], origin + '/?sales-entry=workbench&customer=c#sales-reports');
 });
 
+test('登录后不提供未获授权的老板入口，原书签不能代替岗位授权', async () => {
+  const page = await openPage('/office-login?next=%2Fboss-board', (endpoint, data) => {
+    if (endpoint === '/office-api/me') return Response.json({employee,plugins:[sales]});
+    assert.equal(endpoint,'/office-api/enter');
+    assert.equal(data.plugin,'sales');
+    return Response.json({ next:{entry:sales.entry} });
+  });
+  assert.equal(page.button('老板看板'),undefined);
+  await page.click('进入工作台');
+  assert.deepEqual(page.navigations,[origin+sales.entry]);
+});
+
+test('身份服务故障不按未登录降级，保留只读状态重试',async()=>{
+  let hit=0;
+  const page=await openPage('/office-login',endpoint=>{
+    assert.equal(endpoint,'/office-api/me');
+    return ++hit===1 ? Response.json({error:'模拟服务异常'},{status:503}) : Response.json({},{status:401});
+  });
+  assert.equal(page.button('飞书扫码登录'),undefined);
+  await page.click('重试');
+  assert.ok(page.button('飞书扫码登录'));
+  assert.equal(hit,2);
+});
+
 test('已登录员工改选老板时，销售深链接不会覆盖岗位入口', async () => {
   const page = await openPage('/office-login?next=%2Fsales%2Fteam', (endpoint, data) => {
     if (endpoint === '/office-api/me') return Response.json({ employee, plugins: [sales, boss] });
