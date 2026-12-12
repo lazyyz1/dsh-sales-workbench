@@ -412,7 +412,6 @@
             onSyncAccounts: setWecomAccounts,
             onMasterUpload: id => void triggerMasterUpload(id),
             masterReceipts,
-            onOpen: id => setSelectedCustomerId(id),
           });
         }
         return h('section', { className: 'sales-soft-card' },

@@ -329,13 +329,12 @@
     }
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ onOpen, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
+    function CrmTodoBoard({ revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
       const [filters, setFilters] = useState({ bucket: '', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
-      const [accounts, setAccounts] = useState([]);
       const [selectedId, setSelectedId] = useState(externalSelectedId || '');
       const [pulseCollapsed, setPulseCollapsed] = useState(false);
       const [sopFilter, setSopFilter] = useState('');
@@ -398,7 +397,6 @@
         const controller = new AbortController();
         v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
           if (!controller.signal.aborted && Array.isArray(data?.accounts)) {
-            setAccounts(data.accounts);
             onSyncAccounts?.(data.accounts);
           }
         }).catch(() => {});
@@ -817,20 +815,11 @@
       const canUseCoach = Boolean(editable && card.ownerId);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
-      const edit = (type, label) => editable && quietButton(label, { disabled: busy || (type === 'plan' && Boolean(blocked)),
-        'aria-label': label === '改' ? '修改' + ({ stage: '阶段', plan: '跟进计划', grade: '评级', tags: '标签' })[type] : undefined,
-        onClick: () => setEditor({ type }) });
-      const row = (label, value, action, full = false) => h('div', { className: 'sales-setting-row' + (full ? ' is-full' : ''), key: label },
-        h('div', { className: 'sales-setting-label' }, h('span', { className: 'sales-setting-copy' }, label)),
-        h('div', { className: 'sales-detail-value' },
-          h('div', { className: 'sales-detail-main' }, value),
-          action && h('span', { className: 'sales-detail-act' }, action)));
 
       const legacyTags = (card.tags || []).map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value);
       const systemTags = Array.isArray(card.systemTags) ? card.systemTags : [];
       const customTags = Array.isArray(card.customTags) ? card.customTags : [];
       const productTags = Array.isArray(card.productTags) ? card.productTags : [];
-      const hasAnyTag = systemTags.length || legacyTags.length || customTags.length || productTags.length;
 
       async function saveCustomTags(nextCustom) {
         const cleaned = [...new Set(nextCustom.map(t => String(t || '').trim()).filter(Boolean))].slice(0, 20);

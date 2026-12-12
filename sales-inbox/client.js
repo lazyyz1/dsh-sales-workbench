@@ -1362,7 +1362,6 @@ const bundle = {
     const archiveIcon = icon('M3 7h18v13H3zM3 4h18v3H3zM9 12h6');
     const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
     const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
-    const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
     const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
     // SF Symbols 风格线性图标（与 workspace.js 同一套路径）：aria-hidden、无文字节点。
     const glyphPaths = {
@@ -1422,50 +1421,6 @@ const bundle = {
     const placeholderText = value => /^(?:待补充|待确认|待安排|未提及|待判断|还不知道|还没安排|还没定|有几个说法，待确认)$/.test(String(value ?? '').trim());
     const quietValue = value => placeholderText(value) ? h('span', { className: 'is-placeholder' }, value) : value;
 
-    // 侧栏红点：链路异常才亮，正常时保持干净
-    let health = null;
-    const healthListeners = new Set();
-
-    function healthOk(value) {
-      if (!value || value.error) return false;
-      return Boolean(value.wecom?.token) && Boolean(value.wecom?.permission)
-        && Boolean(value.archive?.online) && Boolean(value.sync?.running);
-    }
-
-    async function refreshHealth() {
-      try {
-        const response = await fetch('/sales/api/status', { headers: { accept: 'application/json' } });
-        const result = await response.json();
-        health = response.ok ? result : { error: true };
-      } catch {
-        health = { error: true };
-      }
-      for (const listener of healthListeners) listener(health);
-    }
-
-    /** 「连接状态」的侧栏图标：异常时右上角挂一个红点。 */
-    function ConnGlyph(props) {
-      const [value, setValue] = useState(health);
-      useEffect(() => {
-        healthListeners.add(setValue);
-        void refreshHealth();
-        const timer = window.setInterval(() => { void refreshHealth(); }, 60000);
-        return () => {
-          healthListeners.delete(setValue);
-          window.clearInterval(timer);
-        };
-      }, []);
-      const bad = value !== null && !healthOk(value);
-      return h('span', { style: { position: 'relative', display: 'inline-flex' } },
-        connIcon(props),
-        bad && h('span', {
-          style: {
-            position: 'absolute', right: '-1px', top: '-1px', width: '6px', height: '6px',
-            borderRadius: '50%', background: 'var(--dsw-alias-state-danger-primary,#ff7875)',
-          },
-        }));
-    }
-
     let customerRead;
     function getLead(payload, signal) {
       if (!teamMode || payload || signal) return fetchLead(payload, signal);
@@ -1486,15 +1441,6 @@ const bundle = {
       if (teamMode) return { ...result, agents: [result.person], dailyAgents: [result.person],
         chatWorkspaceReady: true, gradeSuggestionReady: true };
       return result;
-    }
-
-    async function wecomFollow(payload) {
-      const response = await fetch('/api/sales/wecom-follow', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '企微客户操作失败');
-      return data;
     }
 
     const button = (label, props = {}) => h('button', { className: 'sales-button', type: 'button', ...props }, label);
@@ -1738,106 +1684,6 @@ const bundle = {
           : caption('聊天中暂未识别到明确的客户资料。'));
     }
 
-    function CustomerDossier({ lead, role, canEdit, onLoaded }) {
-      const [dossier, setDossier] = useState(null);
-      const [error, setError] = useState('');
-      const [editing, setEditing] = useState(false);
-      const [busy, setBusy] = useState(false);
-      const [repair, setRepair] = useState(null);
-      const [sorting, setSorting] = useState(false);
-      const [revision, setRevision] = useState(0);
-      useEffect(() => {
-        const request = new AbortController();
-        dailyRequest(role, null, request.signal, 'customer-dossier', lead.id).then(data => {
-          if (!request.signal.aborted) setDossier(data);
-        }).catch(error => {
-          if (!request.signal.aborted) setError(error.message);
-        });
-        return () => request.abort();
-      }, [role, lead.id, lead.events?.length, lead.chatFacts?.version, revision]);
-      useEffect(() => { if (dossier) onLoaded?.(dossier); }, [dossier, onLoaded]);
-
-      async function save(changes) {
-        setBusy(true);
-        setError('');
-        try {
-          setDossier(await dailyRequest(role, { action: 'dossier-edit', id: lead.id, version: dossier.version, changes }));
-          setEditing(false);
-        } catch (error) {
-          setError(error.message);
-          setRevision(value => value + 1);
-        } finally { setBusy(false); }
-      }
-
-      async function organize(preview) {
-        setBusy(true);
-        setSorting(!preview);
-        setError('');
-        setRepair(null);
-        try {
-          const result = await dailyRequest(role, { id: lead.id, retry: dossier.history?.state === 'failed',
-            action: preview ? 'dossier-repair-preview' : 'dossier-organize' });
-          if (preview) setRepair(result);
-          else setDossier(result);
-        } catch (error) {
-          setError(error.message);
-        } finally { setBusy(false); setSorting(false); }
-      }
-
-      function submit(event) {
-        event.preventDefault();
-        const values = new FormData(event.currentTarget);
-        const changes = Object.fromEntries(Object.entries(dossier.fields)
-          .filter(([key,item]) => values.get(key).trim() !== item.value)
-          .map(([key]) => [key, { value: values.get(key) }]));
-        if (changes.contact) changes.contact.reason = values.get('contactCorrectionReason');
-        if (!Object.keys(changes).length) { setEditing(false); return; }
-        void save(changes);
-      }
-      const rows = dossier?.activities || [];
-      const history = dossier?.history;
-      const progress = { complete: '历史资料整理完成', pending: '历史资料待继续整理', organizing: '正在整理历史资料',
-        failed: '历史资料部分失败，可重试', unavailable: '历史资料等待配置分析模型' };
-      return h('section', { className: 'sales-section', 'aria-label': '客户档案' },
-        h('div', { className: 'sales-actions' }, h('h3', null, '客户档案'),
-          canEdit && dossier && button(editing ? '收起修正' : '修正资料', {
-            disabled: busy, onClick: () => setEditing(value => !value),
-          })),
-        error && caption(error, { role: 'alert' }),
-        !dossier && !error && caption('正在读取客户档案…', { role: 'status' }),
-        history?.total > 0 && caption((sorting ? '正在整理历史资料' : progress[history.state]) + ' · ' +
-          history.done + ' / ' + history.total + ' 条', { role: 'status' }),
-        history?.previewOnly && caption('历史资料仅开放差异预览。'),
-        history?.total > 0 && !['unavailable', 'complete'].includes(history.state) && h('div', { className: 'sales-actions' },
-          button('预览下一批资料差异', { disabled: busy, onClick: () => void organize(true) }),
-          canEdit && !history.previewOnly && button(history.state === 'failed' ? '重试历史整理' : '继续整理历史资料',
-            { disabled: busy, onClick: () => void organize(false) })),
-        repair && h('details', { open: true }, h('summary', null, '本批差异预览'),
-          caption('预计整理到 ' + repair.done + ' / ' + repair.total + ' 条 · 当前档案与飞书均未写入'),
-          repair.state === 'failed' && caption('本批分析失败，已完成范围保留。', { role: 'alert' }),
-          ...((repair.changes || []).map(item => caption(item.label + ' · ' + (item.preserved ? '保留人工值 ' + (item.after || '已清空') :
-            (item.before || '待补充') + ' → ' + (item.after || '待补充')), { key: item.field }))),
-          ...[['新增自动事实', repair.added], ['旧自动事实失效', repair.inactive]].filter(([,items]) => items?.length)
-            .map(([label, items]) => h('details', { key: label }, h('summary', null, label + '（' + items.length + '）'),
-              ...items.map(item => caption((dossier.fields[item.field]?.label || item.field) + ' · ' + item.value + ' · “' + item.excerpt + '”',
-                { key: item.id })))),
-          repair.summary?.after && caption('飞书摘要预览 · ' + repair.summary.after)),
-        dossier && !editing && h(DossierFields, { dossier }),
-        editing && dossier && h('form', { className: 'sales-form', onSubmit: submit, key: dossier.version },
-          ...Object.entries(dossier.fields).map(([key,item]) => h('div', { key },
-            h('label', null, item.label, h('textarea', { name: key, defaultValue: item.value, rows: 1, maxLength: 800, disabled: busy })),
-            key === 'contact' && h('label', null, '联系限制修正依据', h('input', { name: 'contactCorrectionReason', maxLength: 500, disabled: busy })),
-            item.manual && button('恢复自动整理', { disabled: busy, onClick: () => void save({ [key]: { restore: true } }) }))),
-          button(busy ? '保存中…' : '保存修正', { type: 'submit', disabled: busy })),
-        dossier && h('details', { className: 'sales-customer-disclosure' },
-          h('summary', null, '跟进过程（' + rows.length + '）'),
-          rows.length ? h('ol', { className: 'sales-grade-evidence' },
-            ...rows.map(item => h('li', { key: item.id }, caption(when(item.at) + ' · ' + item.type),
-              h('span', null, item.detail), item.excerpt && h('details', null,
-                h('summary', null, '查看聊天依据'), h('p', null, item.excerpt)))))
-            : caption('暂无实质跟进记录。')));
-    }
-
     function CustomerMaster({ role, customers, initialId, onBack, onCustomer, configured, masterName }) {
       const [id, setId] = useState(() => customers.find(item => item.id === initialId)?.id ??
         [...customers].sort((a, b) => (Date.parse(b.chatFacts?.lastAt || b.lastChatAt) || 0) -
@@ -2029,75 +1875,6 @@ const bundle = {
                 if (reason?.trim()) void act({ action: 'deal-revoke', dealId: row.id, reason });
               } })))))),
         error && caption(error, { role: 'alert' }));
-    }
-
-    function DealRegister({ lead, role, today, canAdd, onSaved }) {
-      const [form, setForm] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const inFlight = useRef(false);
-      const [note, setNote] = useState(null);
-      const [history, setHistory] = useState(null);
-      const [historyError, setHistoryError] = useState('');
-      const [revision, setRevision] = useState(0);
-      useEffect(() => {
-        const controller = new AbortController();
-        setHistoryError('');
-        void dailyRequest(role, null, controller.signal, 'deals', lead.id).then(result => {
-          if (!controller.signal.aborted) setHistory({ role, id: lead.id, deals: result.deals || [] });
-        }, failure => {
-          if (!controller.signal.aborted) setHistoryError(failure.message);
-        });
-        return () => controller.abort();
-      }, [lead.id, role, revision]);
-
-      async function save(body) {
-        if (inFlight.current) return;
-        inFlight.current = true;
-        setBusy(true);
-        setNote(null);
-        try {
-          const result = await dailyRequest(role, body);
-          const revoked = body.action === 'deal-revoke';
-          const date = result.deal?.date || body.date;
-          const text = revoked ? '已撤销 ' + date + ' 的成交，该日日报会更新'
-            : '已登记 ' + date + ' 成交，会算进该日日报';
-          if (revoked) setHistory(current => current && { ...current, deals: current.deals.filter(row => row.id !== body.dealId) });
-          else setForm(null);
-          setRevision(value => value + 1);
-          setNote({ text });
-          try { await onSaved?.(result); }
-          catch (failure) { setNote({ text: text + '。客户列表刷新失败：' + failure.message, error: true }); }
-        } catch (failure) { setNote({ text: failure.message, error: true }); }
-        finally { inFlight.current = false; setBusy(false); }
-      }
-      const confirmed = history?.role === role && history.id === lead.id ? history.deals : [];
-      const edit = key => event => setForm(current => ({ ...current, [key]: event.target.value }));
-      function open() {
-        const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-        setNote(null);
-        setForm({ product: '', amount: '', paid: '', date: today, requestId });
-      }
-      return h('section', { className: 'sales-deal-register', 'aria-label': '成交' },
-        confirmed.length > 0 && h('div', { className: 'sales-deal-recent' },
-          h('h3', null, '已确认成交'),
-          h('ul', null, ...confirmed.map(row => h('li', { key: row.id },
-            h('span', null, row.date + ' · ¥' + Number(row.amount || 0).toLocaleString('zh-CN') + (row.product ? ' · ' + row.product : ''),
-              row.paid > 0 && h('small', null, '已收 ¥' + Number(row.paid).toLocaleString('zh-CN'))),
-            row.canRevoke && quietButton('撤销', { disabled: busy, onClick: async () => {
-              const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
-              if (reason?.trim()) void save({ action: 'deal-revoke', dealId: row.id, reason });
-            } }))))),
-        canAdd && (form ? h('div', { className: 'sales-deal-form' },
-          h('label', null, '产品', h('input', { value: form.product, disabled: busy, onChange: edit('product'), placeholder: '比如：线下赋能营' })),
-          h('label', null, '成交金额', h('input', { inputMode: 'decimal', value: form.amount, disabled: busy, onChange: edit('amount'), placeholder: '元' })),
-          h('label', null, '已收款', h('input', { inputMode: 'decimal', value: form.paid, disabled: busy, onChange: edit('paid'), placeholder: '没收写 0' })),
-          h('label', null, '成交日期', h('input', { type: 'date', max: today, value: form.date, disabled: busy, onChange: edit('date') })),
-          h('div', { className: 'sales-actions' }, button(busy ? '保存中…' : '保存成交', { className: 'sales-button sales-primary', disabled: busy,
-            onClick: () => void save({ action: 'deal-add', id: lead.id, ...form }) }),
-            quietButton('取消', { disabled: busy, onClick: () => setForm(null) })))
-          : button('登记成交', { disabled: busy, onClick: open })),
-        historyError && caption('成交历史刷新失败：' + historyError, { role: 'alert' }),
-        note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
     }
 
     function DailyBackfillCard({ onDone }) {
@@ -3710,13 +3487,12 @@ const bundle = {
     }
 
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ onOpen, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
+    function CrmTodoBoard({ revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer, onSyncAccounts, onMasterUpload, masterReceipts = {} }) {
       const [filters, setFilters] = useState({ bucket: '', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
-      const [accounts, setAccounts] = useState([]);
       const [selectedId, setSelectedId] = useState(externalSelectedId || '');
       const [pulseCollapsed, setPulseCollapsed] = useState(false);
       const [sopFilter, setSopFilter] = useState('');
@@ -3779,7 +3555,6 @@ const bundle = {
         const controller = new AbortController();
         v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
           if (!controller.signal.aborted && Array.isArray(data?.accounts)) {
-            setAccounts(data.accounts);
             onSyncAccounts?.(data.accounts);
           }
         }).catch(() => {});
@@ -4198,20 +3973,11 @@ const bundle = {
       const canUseCoach = Boolean(editable && card.ownerId);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
-      const edit = (type, label) => editable && quietButton(label, { disabled: busy || (type === 'plan' && Boolean(blocked)),
-        'aria-label': label === '改' ? '修改' + ({ stage: '阶段', plan: '跟进计划', grade: '评级', tags: '标签' })[type] : undefined,
-        onClick: () => setEditor({ type }) });
-      const row = (label, value, action, full = false) => h('div', { className: 'sales-setting-row' + (full ? ' is-full' : ''), key: label },
-        h('div', { className: 'sales-setting-label' }, h('span', { className: 'sales-setting-copy' }, label)),
-        h('div', { className: 'sales-detail-value' },
-          h('div', { className: 'sales-detail-main' }, value),
-          action && h('span', { className: 'sales-detail-act' }, action)));
 
       const legacyTags = (card.tags || []).map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value);
       const systemTags = Array.isArray(card.systemTags) ? card.systemTags : [];
       const customTags = Array.isArray(card.customTags) ? card.customTags : [];
       const productTags = Array.isArray(card.productTags) ? card.productTags : [];
-      const hasAnyTag = systemTags.length || legacyTags.length || customTags.length || productTags.length;
 
       async function saveCustomTags(nextCustom) {
         const cleaned = [...new Set(nextCustom.map(t => String(t || '').trim()).filter(Boolean))].slice(0, 20);
@@ -7020,7 +6786,6 @@ const bundle = {
             onSyncAccounts: setWecomAccounts,
             onMasterUpload: id => void triggerMasterUpload(id),
             masterReceipts,
-            onOpen: id => setSelectedCustomerId(id),
           });
         }
         return h('section', { className: 'sales-soft-card' },

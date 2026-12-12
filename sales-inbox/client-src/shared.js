@@ -23,7 +23,6 @@
     const archiveIcon = icon('M3 7h18v13H3zM3 4h18v3H3zM9 12h6');
     const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
     const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
-    const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
     const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
     // SF Symbols 风格线性图标（与 workspace.js 同一套路径）：aria-hidden、无文字节点。
     const glyphPaths = {
@@ -83,50 +82,6 @@
     const placeholderText = value => /^(?:待补充|待确认|待安排|未提及|待判断|还不知道|还没安排|还没定|有几个说法，待确认)$/.test(String(value ?? '').trim());
     const quietValue = value => placeholderText(value) ? h('span', { className: 'is-placeholder' }, value) : value;
 
-    // 侧栏红点：链路异常才亮，正常时保持干净
-    let health = null;
-    const healthListeners = new Set();
-
-    function healthOk(value) {
-      if (!value || value.error) return false;
-      return Boolean(value.wecom?.token) && Boolean(value.wecom?.permission)
-        && Boolean(value.archive?.online) && Boolean(value.sync?.running);
-    }
-
-    async function refreshHealth() {
-      try {
-        const response = await fetch('/sales/api/status', { headers: { accept: 'application/json' } });
-        const result = await response.json();
-        health = response.ok ? result : { error: true };
-      } catch {
-        health = { error: true };
-      }
-      for (const listener of healthListeners) listener(health);
-    }
-
-    /** 「连接状态」的侧栏图标：异常时右上角挂一个红点。 */
-    function ConnGlyph(props) {
-      const [value, setValue] = useState(health);
-      useEffect(() => {
-        healthListeners.add(setValue);
-        void refreshHealth();
-        const timer = window.setInterval(() => { void refreshHealth(); }, 60000);
-        return () => {
-          healthListeners.delete(setValue);
-          window.clearInterval(timer);
-        };
-      }, []);
-      const bad = value !== null && !healthOk(value);
-      return h('span', { style: { position: 'relative', display: 'inline-flex' } },
-        connIcon(props),
-        bad && h('span', {
-          style: {
-            position: 'absolute', right: '-1px', top: '-1px', width: '6px', height: '6px',
-            borderRadius: '50%', background: 'var(--dsw-alias-state-danger-primary,#ff7875)',
-          },
-        }));
-    }
-
     let customerRead;
     function getLead(payload, signal) {
       if (!teamMode || payload || signal) return fetchLead(payload, signal);
@@ -147,15 +102,6 @@
       if (teamMode) return { ...result, agents: [result.person], dailyAgents: [result.person],
         chatWorkspaceReady: true, gradeSuggestionReady: true };
       return result;
-    }
-
-    async function wecomFollow(payload) {
-      const response = await fetch('/api/sales/wecom-follow', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '企微客户操作失败');
-      return data;
     }
 
     const button = (label, props = {}) => h('button', { className: 'sales-button', type: 'button', ...props }, label);
