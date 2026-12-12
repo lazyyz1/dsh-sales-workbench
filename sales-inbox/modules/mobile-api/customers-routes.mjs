@@ -8,7 +8,7 @@ import { withReadProjectionSync } from '../../store/projection.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { createCrmCommand } from '../crm-v2/command.mjs';
 import { crmStages, legacyToCrmV2, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
-import { bucketCounts, bucketOrder, crmCardView } from '../crm-v2/view.mjs';
+import { bucketCounts, bucketOrder, crmCardView, isPipelineProspect } from '../crm-v2/view.mjs';
 import { authorizeWrite, invalid, jsonBody, missing, parameters, readSnapshot, mobileTenantRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
 import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
@@ -28,8 +28,9 @@ const badCursor = () => new RequestError(400, '分页已失效，请刷新列表
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 function listQuery(params) {
-  const { scope = 'mine', bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
-    parameters(params, ['scope', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  const { scope = 'mine', focus, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
+    parameters(params, ['scope', 'focus', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  if (focus !== undefined && focus !== 'saPipeline') throw invalid();
   if (!['mine', 'all'].includes(scope) || (bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
       (grade && !sabcGrades.includes(grade)) || Array.from(q).length > 40 ||
       !/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))) throw invalid();
@@ -37,7 +38,8 @@ function listQuery(params) {
       (wecomAccount.split(':').length !== 2 || !wecomAccount.split(':').every(validWeComId)) ||
       tag !== undefined && (!tag.trim() || [...tag].length > 20) ||
       targetOnly !== undefined && !['true','false','1','0'].includes(targetOnly)) throw invalid();
-  return { scope, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
+  return { scope: focus ? 'all' : scope, focus, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly,
+    q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
 }
 
 function createCursors(storage) {
@@ -74,7 +76,7 @@ function compareKeys(a, b) {
 }
 
 export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
-  customerAccess = createCustomerAccess({ storage }), recordingLinks, screenshotLinks, recordings }) {
+  customerAccess = createCustomerAccess({ storage }), activeSalesMembers, recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, deals, now });
@@ -97,29 +99,38 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     identity.actor.assertCurrent();
     const tenant = identity.workspaceTenant?.();
     if (!tenant || tenant !== identity.actor.tenantId) throw missing();
-    const { scope, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
+    const { scope, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
+    // 只有看板会话在验票和 assertCurrent 时按显式看板岗位复核，销售会话可能带旧版 boss 角色。
+    if (focus && (session.sessionKind !== 'boss_feishu' || !actor.roles?.includes('boss'))) {
+      throw new RequestError(403, '没有销售看板权限', { code: 'MOBILE_BOARD_FORBIDDEN' });
+    }
     const directory = customerAccess.snapshot(identity);
     const keys = ['touch-order-v1', actor.realActorId, tenant, session.corpId, session.sessionKind, scope,
       bucket, stage, grade, q, limit, ownerId, wecomAccount, tag, targetOnly];
+    if (focus) keys.push(focus);
     const query = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
     const asOf = saved?.asOf ?? new Date(time).toISOString();
     const instant = Date.parse(asOf);
-    const rows = storage.listCustomers({ ownerId: scope === 'mine' ? actor.realActorId : ownerId });
+    const rows = focus && activeSalesMembers
+      ? storage.listCustomers({ ownerIds: activeSalesMembers(tenant).map(p => p.id).filter(id => !ownerId || id === ownerId) })
+      : storage.listCustomers({ ownerId: scope === 'mine' ? actor.realActorId : ownerId });
     const cards = [];
     for (const { body, version } of rows) {
       const access = directory.access(body);
       if (!access || (scope === 'mine' && body.owner?.id !== actor.realActorId)) continue;
+      if (focus && !body.crmV2) continue;
       const lead = forDisplay(body, instant);
       if (stage && stage !== lead.crmV2.stage) continue;
       if (ownerId && ownerId !== lead.owner?.id || wecomAccount && wecomAccount !== lead.wecom.corpId + ':' + lead.wecom.memberId ||
           tag && !lead.crmV2.tags?.some(item => item.value === tag)) continue;
       if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
-      if (grade || ['true', '1'].includes(targetOnly)) {
+      if (focus || grade || ['true', '1'].includes(targetOnly)) {
         const view = sabcGradeView(lead.crmV2, instant);
+        if (focus && !isPipelineProspect(lead, view)) continue;
         if (grade && grade !== view.grade || view.nonTarget && (['S', 'A'].includes(grade) || ['true', '1'].includes(targetOnly))) continue;
       }
       const facts = customerFactsCompact(lead);
@@ -221,7 +232,11 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     return reply(200, { version: result.version, customer: card(result.body) });
   }
 
-  const authenticate = request => ({ ...mobileAuth(request, { customer: true }), customerAccess });
+  const authenticate = request => {
+    const url = new URL(request.url);
+    const boardList = request.method === 'GET' && url.pathname === root && url.searchParams.has('focus');
+    return { ...mobileAuth(request, { customer: !boardList }), customerAccess };
+  };
   return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);

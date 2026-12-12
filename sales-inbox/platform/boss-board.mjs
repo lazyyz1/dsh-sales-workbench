@@ -112,7 +112,8 @@ const funnel = [
 ];
 export function salesBoardProjection({ daily, radar, handledRadar, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
   allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
-  const { reports, people, focus } = daily.aggregate(dates, scoped, false, at);
+  const { reports, people, focus: dailyFocus } = daily.aggregate(dates, scoped, false, at);
+  const focus = v2Signals?.saPipelineIds ? dailyFocus.filter(row => v2Signals.saPipelineIds.has(row.id)) : dailyFocus;
   const todayKey = dateInTimezone(at, profile.timezone);
   const keyHash = text => createHash('sha256').update(String(text || '')).digest('hex').slice(0, 12);
   const handledMap = (typeof handledRadar === 'function' ? handledRadar() : handledRadar) || {};
@@ -193,7 +194,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const salesIds = new Set(v2Signals.bySales.map(p => p.personId));
     const won = sum(r => (r.preview.rows ?? []).reduce((n,p) => n + (salesIds.has(p.id) ? count(p.sales) : 0),0));
     const flow = [
-      ['added','新加好友',v2Signals.newCustomers,'按接待事实的业务日期，新增或重新添加的同一企业客户同日计一次。'],
+      ['added','新加好友',v2Signals.newCustomers,'按接待事实或轮询恢复记录的业务日期，同一企业客户新增或重新添加同日计一次。'],
       ['firstContacted','已首联',v2Signals.firstContacted,'按 CRM 首次联系时间的业务日期，每位客户计一次。'],
       ['effectiveComm','有效沟通',v2Signals.effectiveComm,'按日报结算窗口统计速记或截图确认标为“挖出痛点”、速记标为“已接通”或上传未撤销通话录音的客户，整个所选期间每位客户计一次。'],
       ['won','成交',won,'按日报结算窗口汇总销售已确认的成交登记单数。'],
@@ -229,10 +230,13 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const alertCount = list => list.reduce((n,row) => n + count(row.count ?? 1),0);
     const added = total('newCustomers');
     const deleted = total('deletedByCustomer');
+    const saPipeline = total('saPipeline');
+    const saOverdue = total('saOverdue');
     const uploadSuggested = total('uploadSuggested');
     const uploadWeekDone = total('uploadWeekDone');
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
-      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline: total('saPipeline'),
+      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline, saOverdue,
+      saHealth: saPipeline ? Math.round((saPipeline - saOverdue) * 100 / saPipeline) / 100 : null,
       uploadSuggested, uploadWeekDone,
       redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? alertCount(redlines) : total('redlineOpen'),
       ...(accountHealthEnabled && {

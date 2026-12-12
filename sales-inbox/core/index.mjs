@@ -720,8 +720,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const reviewAllowed = can(actor, 'quality:review');
     const fullDirectory = ['boss:board','sales:board:read'].every(permission =>
       (actor.scopeOf?.(permission) ?? actor.dataScope) === 'ALL');
+    const mobileAccess = actor.sessionKind === 'boss_feishu' && customerAccess.snapshot({
+      actor, session: { sessionKind: actor.sessionKind }, workspaceTenant: mobileTenant,
+      ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant,
+    });
     const v2Signals = collectSalesBoardV2Signals({ storage, tenantKey: companyIdentity()?.tenantKey, at, dates,
-      profile: readProfile(), fullDirectory, configuredCorps: configuredCorps(),
+      profile: readProfile(), fullDirectory, configuredCorps: configuredCorps(), mobileAccess,
       allowedPersonIds: allowed, scoped, accounts, reviewAllowed, customerFactsCompact: chatWorkspace.customerFactsCompact,
       canReviewOwner: id => canAccessOwner(actor, id, 'quality:review') });
     return salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null),
@@ -765,6 +769,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const screenshotLinks = createScreenshotLinks({ storage, now, directory: join(folder, 'sales-screenshots'), signingKey: settings.screenshotSigningKey });
   const mobileCustomers = createMobileCustomersRoutes({ storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
+    activeSalesMembers: accounts.activeSalesMembers,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
   // The journal formerly inherited the platform-specific cutoff. Preserve its existing

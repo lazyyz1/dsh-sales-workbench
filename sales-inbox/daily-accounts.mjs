@@ -99,7 +99,8 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     if (!receiptIds) candidates.add(id);
     const at = new Date(lead.wecom?.addedAt || lead.enteredAt).getTime();
     const fact = additions.get(lead.id);
-    const added = fact ? fact.today : at >= window.start && at < window.end;
+    const added = (fact ? fact.today : at >= window.start && at < window.end) ||
+      lead.events?.some(event => event?.type === 'wecom-restored' && !event.revokedAt && inDay(event.at));
     const recent = fact ? fact.recent : at >= rosterStart && at < window.end;
     const communications = effectiveCommunications(lead, recordings, inDay);
     const communicated = communications.length > 0;

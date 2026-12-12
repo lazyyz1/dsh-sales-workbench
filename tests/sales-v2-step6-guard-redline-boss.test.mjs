@@ -445,7 +445,7 @@ test('sales host authenticates mobile only on its sales path; provider intersect
   const projected = await readSalesBoard(onlySeller, boss);
   assert.ok(performance.now() - before < 1500, 'sales provider exceeded its 1.5s budget');
   assert.deepEqual(projected.v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
-    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, uploadSuggested: 2, uploadWeekDone: 0, riskyAccounts: 1, redlineOpen: 1 });
+    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, saOverdue: 1, saHealth: 0.5, uploadSuggested: 2, uploadWeekDone: 0, riskyAccounts: 1, redlineOpen: 1 });
   for (const id of Object.keys(handled)) {
     const item = projected.alerts.find(row => row.id === id);
     assert.deepEqual([item.handled, item.handledAt], [true, query.asOf]);

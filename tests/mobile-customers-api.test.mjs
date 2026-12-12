@@ -49,7 +49,8 @@ function fixture(t) {
   const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now, companyIdentity: () => company });
   const calls = [];
   const deals = createCustomerDeals({ storage, now, dateFor: dateInTimezone });
-  const newHandler = () => createMobileCustomersRoutes({ storage, mobileAuth, now, deals, regrade: (_lead, apply) => apply ? 'queued' : 'dry-run', customerFactsCompact(lead) {
+  const newHandler = () => createMobileCustomersRoutes({ storage, mobileAuth, now, deals, activeSalesMembers: accounts.activeSalesMembers,
+    regrade: (_lead, apply) => apply ? 'queued' : 'dry-run', customerFactsCompact(lead) {
     calls.push(lead.id);
     return chat.customerFactsCompact(lead);
   } });
@@ -72,7 +73,7 @@ function fixture(t) {
     assert.equal(response.status, status, JSON.stringify(data));
     return data;
   }
-  return { folder, storage, company, employee, seller, manager, other, sellerToken, boss, sessions, token, calls, add, http, now,
+  return { folder, storage, company, office, employee, seller, manager, other, sellerToken, boss, sessions, token, calls, add, http, now,
     advance: ms => { clock += ms; }, restartRoutes: () => { handle = newHandler(); } };
 }
 
@@ -107,6 +108,51 @@ test('正式客户、归属范围、企微主体、迁移及会话类型通过�
   }
   f.sessions.revoke(f.sellerToken);
   assert.equal((await f.http('/mine', { status: 401 })).code, 'MOBILE_SESSION_INVALID');
+});
+
+test('S/A 下钻只接受仍有显式老板权限的看板会话，普通客户入口保留原权限', async t => {
+  const f = fixture(t), query = '?focus=saPipeline';
+  f.add('active', { sabcGrade: 'S', gradeSource: 'manual' });
+  assert.deepEqual((await f.http()).items.map(item => item.id), ['active']);
+  for (const auth of [f.sellerToken, f.token(f.manager), f.token(f.employee('legacy', 'boss', 'east'))]) {
+    assert.equal((await f.http(query, { auth, status: 403 })).code, 'MOBILE_BOARD_FORBIDDEN');
+  }
+  for (const suffix of ['?focus=xxx', '?focus=', query + '&focus=saPipeline']) {
+    assert.equal((await f.http(suffix, { auth: f.boss, status: 400 })).code, 'INVALID_ARGUMENT');
+  }
+  f.office.employeeRoles[f.manager.id].sales = null;
+  assert.equal((await f.http(query, { auth: f.boss })).items[0].readOnly, true);
+  assert.equal((await f.http('?scope=all', { auth: f.boss, status: 403 })).code, 'MOBILE_SALES_REVOKED');
+  assert.equal((await f.http('/active' + query, { auth: f.boss, status: 403 })).code, 'MOBILE_SALES_REVOKED');
+  delete f.office.employeeRoles[f.manager.id];
+  assert.equal((await f.http(query, { auth: f.boss, status: 403 })).code, 'MOBILE_BOARD_FORBIDDEN');
+  f.advance(12 * 3600000);
+  assert.equal((await f.http(query, { auth: f.boss, status: 401 })).code, 'MOBILE_SESSION_EXPIRED');
+});
+
+test('S/A 下钻固定为全部范围，游标保留时点，不能与普通全量列表互用', async t => {
+  const f = fixture(t), auth = f.boss;
+  f.add('due', { sabcGrade: 'S', gradeSource: 'manual', nextFollowAt: today });
+  f.add('later', { sabcGrade: 'A', gradeSource: 'manual' }, { owner: f.other });
+  f.add('lower', { sabcGrade: 'B', gradeSource: 'manual' });
+  f.add('decayed', { sabcGrade: 'A', gradeSource: 'ai', gradeLastCustomerAt: '2026-11-10T08:00:00Z' });
+  f.add('legacy', null, { grade: 'S' });
+  f.add('foreign', { sabcGrade: 'A' }, { tenantKey: 'elsewhere' });
+  const query = '?focus=saPipeline&limit=1', all = '?scope=all&limit=1';
+  const first = await f.http(query + '&scope=mine', { auth });
+  assert.deepEqual(first.items.map(c => c.id), ['due']);
+  assert.ok(first.nextCursor);
+  const plain = await f.http(all, { auth });
+  f.advance(2000);
+  f.restartRoutes();
+  const second = await f.http(query + '&cursor=' + first.nextCursor, { auth });
+  assert.equal(second.asOf, first.asOf);
+  assert.deepEqual(second.counts, first.counts);
+  assert.deepEqual(second.items.map(c => c.id), ['later']);
+  assert.equal(second.nextCursor, null);
+  for (const path of [all + '&cursor=' + first.nextCursor, query + '&cursor=' + plain.nextCursor]) {
+    assert.equal((await f.http(path, { auth, status: 400 })).code, 'CURSOR_INVALID');
+  }
 });
 
 test('租户越界对所有客户读写隐藏客户和版本', async t => {

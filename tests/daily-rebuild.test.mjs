@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { dailyInputs, dailyWindow, screenshotCustomers } from '../sales-inbox/daily-metrics.mjs';
+import { dailyInputs, dailyPreview, dailyWindow, screenshotCustomers } from '../sales-inbox/daily-metrics.mjs';
+import { applyWeComLifecycle, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { callViewApi, createDailyViews } from '../sales-inbox/daily-views.mjs';
 import { createDailyChanges } from '../sales-inbox/daily-changes.mjs';
@@ -263,6 +264,80 @@ test('catch up the last armed cutoff on a morning restart without broadcasting p
   state.clear();
   await make().tick();
   assert.deepEqual(sent, [day]);
+});
+
+test('轮询恢复按业务日计入按号和按人新增，保留首次日期，同日恢复或接待事实只算一次', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE intake_event_facts(tenant_key, customer_id, owner_id, state_changed, event_type, occurred_at)');
+  const first = '2026-12-01', enteredAt = instant(first, '10:00');
+  const id = weComCustomerId('corp', 'returning');
+  let lead = accountLead(id, people[0], enteredAt);
+  Object.assign(lead.wecom, { externalId: 'returning', addedAt: enteredAt });
+  const change = (kind, at, operationId) => {
+    lead = applyWeComLifecycle(lead, { corpId: 'corp', externalId: 'returning', kind, operationId }, at, Error);
+  };
+  const fact = db.prepare("INSERT INTO intake_event_facts VALUES ('t',?,'p0',1,?,?)");
+  function check(date, expected) {
+    const window = dailyWindow(date), rosterStart = window.end - 30 * 86400000;
+    const input = { date, today: day, window, leads: [lead] };
+    const account = preview({ ...input, rosterStart, ...dailyInputs(db, 't', window.start, window.end, rosterStart) });
+    const person = dailyPreview({ ...input, people, ...dailyInputs(db, 't', window.start, window.end) });
+    assert.deepEqual([account.totals.wechatAdded, person.totals.wechatAdded, person.rows[0].wechatAdded],
+      [expected, expected, expected], date);
+  }
+  change('removed', instant('2026-12-05', '10:00'), 'remove1');
+  change('restored', instant(day, '09:00'), 'restore1');
+  check(day, 1);
+  check(first, 1);
+  check('2026-12-05', 0);
+  fact.run(id, 'added', enteredAt);
+  check(day, 1);
+  change('removed', instant(day, '10:00'), 'remove2');
+  change('restored', instant(day, '11:00'), 'restore2');
+  check(day, 1);
+  fact.run(id, 're_added', instant(day, '11:00'));
+  check(day, 1);
+  check(first, 1);
+  assert.deepEqual([lead.wecom.addedAt, lead.enteredAt], [enteredAt, enteredAt]);
+});
+
+test('同日首次添加、跨人重加和轮询恢复只归给一次，人员明细相加与按号合计一致', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE intake_event_facts(tenant_key, customer_id, owner_id, state_changed, event_type, occurred_at)');
+  const lead = { ...accountLead('one', people[1]), initialOwnerId: people[0].id, handoffAt: instant(day, '11:00'),
+    events: [{ type: 'wecom-restored', at: instant(day, '12:00') }] };
+  const rosterStart = window.end - 30 * 86400000;
+  const input = { date: day, window, today: day, people, leads: [lead] };
+  function check() {
+    const account = preview({ ...input, rosterStart, ...dailyInputs(db, 't', window.start, window.end, rosterStart) });
+    const person = dailyPreview({ ...input, ...dailyInputs(db, 't', window.start, window.end) });
+    assert.equal(account.totals.wechatAdded, 1);
+    assert.equal(person.totals.wechatAdded, 1);
+    assert.deepEqual(person.rows.map(row => row.wechatAdded), [1, 0, 0, 0]);
+  }
+  check();
+  const fact = db.prepare("INSERT INTO intake_event_facts VALUES ('t','one',?,1,?,?)");
+  fact.run('p1', 're_added', instant(day, '12:00'));
+  fact.run('p0', 'added', instant(day, '10:00'));
+  check();
+});
+
+test('已撤销的恢复不算新增，22 点恢复计入次日并归给恢复时的负责人', () => {
+  const lead = { ...accountLead('returning', people[1], instant('2026-12-01', '10:00')),
+    initialOwnerId: people[0].id, handoffAt: instant(day, '15:00'), events: [
+      { type: 'wecom-restored', at: instant(day, '22:00') },
+      { type: 'wecom-restored', at: instant(day, '21:59'), revokedAt: instant(day, '22:00') },
+    ] };
+  const input = { date: day, window, today: day, people, leads: [lead] };
+  assert.equal(preview(input).totals.wechatAdded, 0);
+  assert.equal(dailyPreview(input).totals.wechatAdded, 0);
+  const next = { ...input, date: '2026-12-11', window: dailyWindow('2026-12-11') };
+  assert.equal(preview(next).totals.wechatAdded, 1);
+  assert.deepEqual(dailyPreview(next).rows.map(r => r.wechatAdded), [0, 1, 0, 0]);
+  const friends = [{ ownerId: people[0].id, customerId: lead.id }];
+  assert.deepEqual(dailyPreview({ ...next, friends }).rows.map(r => r.wechatAdded), [1, 0, 0, 0]);
 });
 
 test('intake re-adds are deduplicated, metadata events are excluded, and multiple recordings count separately', t => {

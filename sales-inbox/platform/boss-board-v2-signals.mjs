@@ -1,4 +1,5 @@
 import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
+import { businessOwnerAt } from '../business-ownership.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { boardScreenshotStats, dailyWindow, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
 import { sabcGradeView } from '../modules/crm-v2/legacy-mapping.mjs';
@@ -8,7 +9,7 @@ import { CRM_STAGES } from '../modules/shared/contracts.mjs';
 
 const stageLabels = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', won: '已成交' };
 const counters = () => ({ customers: 0, newCustomers: 0, deletedByCustomer: 0, firstContacted: 0,
-  effectiveComm: 0, p0Urgent: 0, p1Overdue: 0, saPipeline: 0, uploadWeekDone: 0, uploadSuggested: 0, redlineOpen: 0 });
+  effectiveComm: 0, p0Urgent: 0, p1Overdue: 0, saPipeline: 0, saOverdue: 0, uploadWeekDone: 0, uploadSuggested: 0, redlineOpen: 0 });
 const accountKey = (corp, user) => corp && user ? JSON.stringify([corp,user]) : null;
 const byName = (a,b) => a.localeCompare(b, 'zh-CN');
 const healthOrder = ['healthy','warning','danger'];
@@ -36,26 +37,29 @@ function visibleAccounts(directory, sales, includeUnclaimed) {
   return visible;
 }
 
-function intakeCounts(db, tenant, dates, ids, verified) {
-  // Preserve team DISTINCT (corp, customer, business date, event class) across re-adds and multi-account events.
+function intakeCounts(db, tenant, dates, ids, verified, restored, hasFacts) {
+  // 轮询可能没有接待事实表。两种来源按企业、客户、业务日去重，已有事实优先保留原归属。
   return db.prepare(`WITH bindings AS (
       SELECT value->>0 AS corp,value->>1 AS userid,value->>2 AS person FROM json_each(?)
-    ), ranked AS (
-      SELECT f.corp_id,f.follow_userid,coalesce(nullif(f.owner_id,''),b.person) AS ownerId,
-        f.event_type='deleted_by_customer' AS deleted,
-        row_number() OVER (PARTITION BY f.corp_id,f.customer_id,f.business_date,f.event_type='deleted_by_customer'
-          ORDER BY f.occurred_at,f.event_key) AS seq
+    ), events(corp_id,follow_userid,ownerId,customer_id,business_date,deleted,occurred_at,event_key,polled) AS (
+      ${hasFacts ? `SELECT f.corp_id,f.follow_userid,coalesce(nullif(f.owner_id,''),b.person),f.customer_id,f.business_date,
+        f.event_type='deleted_by_customer',f.occurred_at,f.event_key,0
       FROM intake_event_facts f LEFT JOIN bindings b ON f.corp_id=b.corp AND f.follow_userid=b.userid
       WHERE f.tenant_key=? AND f.business_date IN (SELECT value FROM json_each(?)) AND f.state_changed=1
         AND f.event_type IN ('added','re_added','deleted_by_customer')
-        AND coalesce(nullif(f.owner_id,''),b.person) IN (SELECT value FROM json_each(?))
+      UNION ALL` : ''}
+      SELECT value->>0,value->>1,value->>2,value->>3,value->>4,0,value->>5,'',1 FROM json_each(?)
+    ), ranked AS (
+      SELECT *,row_number() OVER (PARTITION BY corp_id,customer_id,business_date,deleted
+        ORDER BY polled,occurred_at,event_key) AS seq FROM events WHERE ownerId IN (SELECT value FROM json_each(?))
     ) SELECT corp_id,follow_userid,ownerId,deleted,count(*) AS n FROM ranked WHERE seq=1
-      GROUP BY corp_id,follow_userid,ownerId,deleted`).all(JSON.stringify(verified),tenant,JSON.stringify(dates),ids);
+      GROUP BY corp_id,follow_userid,ownerId,deleted`).all(JSON.stringify(verified),
+        ...(hasFacts ? [tenant, JSON.stringify(dates)] : []), JSON.stringify(restored), ids);
 }
 
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
   accounts, reviewAllowed, canReviewOwner, customerFactsCompact, profile, fullDirectory = allowedPersonIds == null,
-  configuredCorps = [] }) {
+  configuredCorps = [], mobileAccess }) {
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
   return storage.read(db => {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
@@ -68,9 +72,11 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const authorizedIds = new Set(sales.keys());
     const ids = JSON.stringify([...authorizedIds]);
     const totals = counters();
+    const saPipelineIds = mobileAccess ? new Set() : null;
     const accountCounts = new Map([[null,counters()]]);
     const stageCounts = new Map(CRM_STAGES.map(key => [key,0]));
     const selectedDates = new Set(dates);
+    const restored = [];
     const customerAccounts = new Map();
     const verified = [];
     const bindings = [];
@@ -88,7 +94,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
 
     const today = dateInTimezone(at);
     const monday = shiftBusinessDate(today, -(new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7);
-    const windows = [...selectedDates].sort().map(date => dailyWindow(date, profile));
+    const sortedDates = [...selectedDates].sort();
+    const windows = sortedDates.map(date => dailyWindow(date, profile));
     const recordings = windows.length && sales.size ? windowRecordings(db, tenantKey, windows[0].start, windows.at(-1).end) : null;
     const contains = value => {
       const time = new Date(value).getTime();
@@ -106,6 +113,13 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const key = accountKey(wecom?.corpId,wecom?.memberId);
       customerAccounts.set(lead.id, { key, corpId: wecom?.corpId });
       add(key,owner,'customers');
+      for (const event of lead.events ?? []) {
+        if (event?.type !== 'wecom-restored' || event.revokedAt) continue;
+        // 和日报一样按业务日窗口（含 22 点切日）归日。
+        const instant = Date.parse(event.at), index = windows.findIndex(w => instant >= w.start && instant < w.end);
+        const day = index >= 0 ? sortedDates[index] : null;
+        if (day) restored.push([wecom?.corpId, wecom?.memberId, businessOwnerAt(lead, event.at), lead.id, day, event.at]);
+      }
       const groups = batches.get(lead.id) ?? [];
       const batch = groups.find(b => b.corpId === wecom?.corpId);
       if (batch?.doneThisWeek) add(key,owner,'uploadWeekDone');
@@ -123,7 +137,11 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const { bucket } = actionBucket(crm,facts,{ now: at, grade });
       if (bucket === 'P0_URGENT') add(key,owner,'p0Urgent');
       if (bucket === 'P1_OVERDUE') add(key,owner,'p1Overdue');
-      if (isPipelineProspect(lead, grade)) add(key,owner,'saPipeline');
+      if (isPipelineProspect(lead, grade) && (!mobileAccess || mobileAccess.access(lead))) {
+        saPipelineIds?.add(lead.id);
+        add(key,owner,'saPipeline');
+        if (bucket === 'P1_OVERDUE') add(key,owner,'saOverdue');
+      }
       if (screenshotUploadStatus(lead,batch?.lastAt,at).suggested) add(key,owner,'uploadSuggested');
     }
 
@@ -132,8 +150,9 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       : [...bindings, ...customerPairs.map(([corpId,userId,customerCount]) => ({ corpId,userId,customerCount,displayName: userId }))];
     const includeUnclaimed = fullDirectory && roster.length === people.length && (!allowed || allowed.size > 0);
     const visible = visibleAccounts(directory, sales, includeUnclaimed);
-    if (tables.has('intake_event_facts') && sales.size) {
-      for (const r of intakeCounts(db,tenantKey,dates,ids,verified)) {
+    const hasFacts = tables.has('intake_event_facts');
+    if ((hasFacts || restored.length) && sales.size) {
+      for (const r of intakeCounts(db,tenantKey,dates,ids,verified,restored,hasFacts)) {
         add(accountKey(r.corp_id,r.follow_userid),r.ownerId,r.deleted ? 'deletedByCustomer' : 'newCustomers',r.n);
       }
     }
@@ -184,7 +203,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       legacyMetricsEnabled = Boolean(db.prepare(`SELECT 1 FROM customers WHERE json_type(body,'$.crmV2')='object'
         AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?) LIMIT 1`).get(tenantKey));
     }
-    return { ...totals, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
+    return { ...totals, saPipelineIds, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
       allowedAccounts: [...visible.values()].map(a => ({ corpId: a.corpId, userid: a.userId })),
       accountHealthEnabled, riskyAccounts, redlineAlerts, byWecomAccount, bySales,
       stages: CRM_STAGES.filter(k => !['sleeping','lost'].includes(k)).map(key => ({

@@ -78,9 +78,10 @@ export function windowRecordings(db, tenant, start, end) {
 export function dailyInputs(db, tenant, start, end, rosterStart) {
   const exists = name => db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name);
   const hasIntake = tenant && exists('intake_event_facts');
-  const friends = rosterStart == null && hasIntake ? db.prepare(`SELECT DISTINCT customer_id AS customerId, owner_id AS ownerId
+  const friends = rosterStart == null && hasIntake ? db.prepare(`SELECT customer_id AS customerId, owner_id AS ownerId
     FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')
-      AND unixepoch(occurred_at,'subsec')*1000>=? AND unixepoch(occurred_at,'subsec')*1000<?`).all(tenant,start,end) : [];
+      AND unixepoch(occurred_at,'subsec')*1000>=? AND unixepoch(occurred_at,'subsec')*1000<?
+    ORDER BY unixepoch(occurred_at,'subsec'),owner_id`).all(tenant,start,end) : [];
   // Keep customers with older facts too, so a fallback timestamp cannot count them a second time.
   const additions = rosterStart != null && hasIntake ? db.prepare(`WITH added AS (
     SELECT customer_id, round(unixepoch(occurred_at,'subsec')*1000) AS at FROM intake_event_facts
@@ -122,19 +123,25 @@ export function dailyPreview({ date, today, window, people, leads, recordings, t
     appointmentConfirmed: 0, diagnosisConfirmed: 0, newLeads: 0 }));
   const byId = new Map(rows.map(row => [row.id, row]));
   const included = new Map(leads.map(lead => [lead.id, lead]));
-  const friendIds = new Map(people.map(p => [p.id, new Set()]));
   const customers = new Map(people.map(p => [p.id, new Set()]));
-  const intakeCustomers = new Set(friends.map(r => r.customerId));
+  // 同日跨人重加只归首条可见接待事实。即便事实不在人员范围内，也不能回退到首次添加重复归账。
+  const intakeOwners = new Map();
   for (const { ownerId, customerId } of friends) {
-    if (included.has(customerId)) friendIds.get(ownerId)?.add(customerId);
+    if (!intakeOwners.get(customerId)) intakeOwners.set(customerId, byId.get(ownerId));
   }
   for (const lead of included.values()) {
-    const added = lead.wecom?.addedAt || lead.enteredAt;
-    if (lead.wecom && !intakeCustomers.has(lead.id) && contains(added)) {
-      const owner = byId.get(lead.initialOwnerId ?? businessOwnerAt(lead, added));
-      if (owner) friendIds.get(owner.id).add(lead.id);
-    }
     if (tenant && lead.tenantKey && lead.tenantKey !== tenant) continue;
+    let owner = intakeOwners.get(lead.id);
+    if (lead.wecom && !intakeOwners.has(lead.id)) {
+      const added = lead.wecom.addedAt || lead.enteredAt;
+      if (contains(added)) {
+        owner = byId.get(lead.initialOwnerId ?? businessOwnerAt(lead, added));
+      } else {
+        const restored = lead.events?.findLast(event => event?.type === 'wecom-restored' && !event.revokedAt && contains(event.at));
+        if (restored) owner = byId.get(businessOwnerAt(lead, restored.at));
+      }
+    }
+    if (owner) owner.wechatAdded++;
     for (const { ownerId, recording } of effectiveCommunications(lead, recordings, contains, byId)) {
       if (!byId.has(ownerId)) continue;
       customers.get(ownerId).add(lead.id);
@@ -146,12 +153,11 @@ export function dailyPreview({ date, today, window, people, leads, recordings, t
   const groups = Map.groupBy(dayDeals, row => row.ownerId);
   for (const row of rows) {
     const { count, amount, paid, payments } = summarizeConfirmedDeals(groups.get(row.id) || []);
-    Object.assign(row, { wechatAdded: friendIds.get(row.id).size, communicationConfirmed: customers.get(row.id).size, sales: count,
+    Object.assign(row, { communicationConfirmed: customers.get(row.id).size, sales: count,
       saleAmount: amount, paymentAmount: paid, payments });
   }
   const totals = Object.fromEntries([...dailyMetrics.map(m => m.id), 'payments', 'newLeads', 'appointmentConfirmed',
     'diagnosisConfirmed'].map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]));
-  totals.wechatAdded = new Set([...friendIds.values()].flatMap(ids => [...ids])).size;
   totals.communicationConfirmed = new Set([...customers.values()].flatMap(ids => [...ids])).size;
   const money = summarizeConfirmedDeals(dayDeals);
   Object.assign(totals, { saleAmount: money.amount, paymentAmount: money.paid });

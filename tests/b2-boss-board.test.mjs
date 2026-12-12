@@ -158,7 +158,7 @@ test('account and sales matrices reconcile with summary, period flow and health'
   assert.equal(rep.effectiveComm,2);
   assert.equal(summary.riskyAccounts,2);
   assert.equal(rows.filter(a => ['warning','danger'].includes(a.health)).length,summary.riskyAccounts);
-  for (const key of ['newCustomers','deletedByCustomer','p0Urgent','p1Overdue','saPipeline','uploadWeekDone','uploadSuggested','redlineOpen']) {
+  for (const key of ['newCustomers','deletedByCustomer','p0Urgent','p1Overdue','saPipeline','saOverdue','uploadWeekDone','uploadSuggested','redlineOpen']) {
     assert.equal(sum(rows,key),summary[key],key);
     assert.equal(sum(sales,key),summary[key],key);
   }
@@ -170,6 +170,33 @@ test('account and sales matrices reconcile with summary, period flow and health'
   assert.equal(sum(sales,'customers'),10);
   assert.equal(summary.singleDeleteRate,1/3);
   assert.equal(board.alerts.find(a => a.id.startsWith('v2:redline:')).count,3);
+});
+
+test('看板新增兼容纯轮询，恢复按客户和日期去重，同日接待事实优先', async t => {
+  const f = fixture(t), { seller, manager, corp, storage } = f;
+  const id = weComCustomerId(corp, 'returning');
+  const restored = at => ({ type: 'wecom-restored', at: at + ':00+08:00' });
+  f.customer(id, seller, { enteredAt: '2026-12-01T08:00:00+08:00', events: [
+    restored('2026-12-10T09:00'), restored('2026-12-10T08:00'), restored('2026-12-08T08:00'),
+    { ...restored('2026-12-07T08:00'), revokedAt: '2026-12-07T09:00:00+08:00' },
+  ] });
+  const board = range => f.core.bossBoardHost.readSalesBoard({ range, asOf: new Date(f.now()).toISOString(),
+    timezone: 'Asia/Shanghai' }, actorContext(f.boss.id, 'boss', null, { tenantId: tenant }));
+  const today = await board('today');
+  assert.equal(today.members.find(p => p.personId === seller.id).businessActivity.newCustomers, 1);
+  assert.equal(today.v2Summary.newCustomers, 1);
+  assert.equal(values(today.v2Funnel.flow).added, 1);
+  assert.equal((await board('week')).v2Summary.newCustomers, 2);
+  createIntakeHostSync({ storage, tenantKey: tenant });
+  f.write(db => db.prepare(`INSERT INTO intake_event_facts(event_key,tenant_key,corp_id,customer_id,follow_userid,
+    owner_id,event_type,occurred_at,business_date,state_changed,created_at) VALUES('r',?,?,?,?,?,'re_added',?,?,1,?)`)
+    .run(tenant, corp, id, manager.name, manager.id, '2026-12-10T09:30:00+08:00', date, date));
+  const week = await board('week');
+  assert.equal(week.v2Summary.newCustomers, 2);
+  for (const person of [seller, manager]) {
+    assert.equal(week.bySales.find(p => p.personId === person.id).newCustomers, 1);
+    assert.equal(week.byWecomAccount.find(a => a.userId === person.name).newCustomers, 1);
+  }
 });
 
 test('有效沟通按经办人和历史负责人归属，录音优先业务归属，合计和期间跨人去重', t => {
@@ -246,6 +273,69 @@ test('F16 昨日日报按有业务的绑定号查回执，只提示缺交号的�
   assert.deepEqual(await alerts(), []);
 });
 
+test('手机看板 S/A 汇总、按人、按号与下钻名单一致，逾期仅取储备客户的交集', async t => {
+  const f = fixture(t), { seller, manager, boss, corp, storage } = f;
+  for (const [id, sabcGrade, stage, owner, overdue] of [
+    ['active', 'S', 'contacting', seller], ['late', 'A', 'contacting', manager, true],
+    ['won', 'S', 'won', seller], ['lost', 'A', 'lost', seller], ['sleeping', 'S', 'sleeping', seller],
+    ['removed', 'S', 'contacting', seller, true], ['nonTarget', 'S', 'contacting', seller, true],
+    ['lower', 'B', 'contacting', manager, true],
+  ]) {
+    storage.insertCustomer({ id: weComCustomerId(corp, id), name: id, tenantKey: tenant, owner: { id: owner.id, name: owner.name }, events: [],
+      wecom: { corpId: corp, memberId: owner.name, externalId: id, removed: id === 'removed' },
+      crmV2: { stage, terminalType: stage === 'contacting' ? null : stage, sabcGrade, gradeSource: 'manual',
+        nonTarget: id === 'nonTarget', nextFollowAt: overdue ? '2026-12-09' : '2026-12-11' } });
+  }
+  const service = createBossBoardPluginService({ getHost: () => f.core.bossBoardHost, now: f.now });
+  const { token } = f.sessions.issue(boss.id, { sessionKind: 'boss_feishu' });
+  const response = await service.handleWeb(new Request('https://offline.example/api/boss-board/v1/departments/sales', {
+    headers: { authorization: 'Bearer ' + token },
+  }));
+  assert.equal(response.status, 200);
+  const { v2Summary, bySales, byWecomAccount, focus } = await response.json();
+  const list = (extra = '') => f.http('customers?focus=saPipeline' + extra, { who: boss });
+  const ids = page => page.items.map(c => c.id).sort();
+  const all = await list(), overdue = await list('&bucket=P1_OVERDUE');
+  assert.deepEqual(ids(all), [weComCustomerId(corp, 'active'), weComCustomerId(corp, 'late')].sort());
+  assert.deepEqual(ids(overdue), [weComCustomerId(corp, 'late')]);
+  assert.deepEqual(focus.map(c => c.id).sort(), ids(all));
+  assert.equal(all.counts.P1_OVERDUE, 1);
+  assert.deepEqual([v2Summary.saPipeline, v2Summary.saOverdue, v2Summary.saHealth], [2, 1, 0.5]);
+  assert.equal(v2Summary.saPipeline, all.items.length);
+  assert.equal(v2Summary.saOverdue, overdue.items.length);
+  for (const person of [seller, manager]) {
+    const rep = bySales.find(row => row.personId === person.id);
+    const account = byWecomAccount.find(row => row.corpId === corp && row.userId === person.name);
+    const filter = '&wecomAccount=' + corp + ':' + person.name;
+    const page = await list(filter);
+    assert.deepEqual(ids(page), ids(await list('&ownerId=' + person.id)));
+    assert.deepEqual(ids(await list(filter + '&ownerId=' + (person === seller ? manager.id : seller.id))), []);
+    const late = await list(filter + '&bucket=P1_OVERDUE');
+    for (const row of [rep, account]) {
+      assert.deepEqual([row.saPipeline, row.saOverdue], [page.items.length, late.items.length]);
+    }
+  }
+});
+
+test('手机 S/A 看板只统计在职销售名下可查的客户，健康度按汇总人数保留两位小数', async t => {
+  const f = fixture(t);
+  const former = f.employee('former', 'sales_rep');
+  const hr = f.employee('only-hr', 'hr_admin');
+  f.write(db => db.prepare("UPDATE people SET status='disabled' WHERE id=?").run(former.id));
+  for (const owner of [f.seller, f.manager, f.admin, former, hr]) {
+    f.customer(weComCustomerId(f.corp, owner.name), owner, { grade: 'S', nextAt: owner === f.seller ? '2026-12-01' : '2026-12-11' });
+  }
+  f.customer(weComCustomerId('unknown', 'other'), f.seller, { grade: 'S', wecom: { corpId: 'unknown', memberId: 'seller' } });
+  const { token } = f.sessions.issue(f.boss.id, { sessionKind: 'boss_feishu' });
+  const board = await f.core.bossBoardHost.readSalesBoard({ asOf: new Date(f.now()).toISOString(),
+    timezone: 'Asia/Shanghai', range: 'today' }, f.sessions.verify(token).actor);
+  const page = await f.http('customers?focus=saPipeline', { who: f.boss });
+  assert.deepEqual([board.v2Summary.saPipeline, board.v2Summary.saOverdue, board.v2Summary.saHealth], [3, 1, 0.67]);
+  assert.deepEqual(page.items.map(c => c.id).sort(), board.focus.map(c => c.id).sort());
+  assert.equal(page.items.length, board.v2Summary.saPipeline);
+  assert.equal((await f.http('customers?scope=all', { who: f.boss })).items.length, 5);
+});
+
 test('日报重点客户与看板 S/A 储备逐个客户一致，只保留正常、未删除的目标客户', t => {
   const { storage, accounts, corp, seller, now } = fixture(t);
   for (const [id, grade, stage, terminalType] of [
@@ -315,5 +405,6 @@ test('sales department HTTP response includes zero-activity accounts and both ma
   assert.ok(body.byWecomAccount.some(a => a.personId === f.seller.id && a.customers === 0 && a.health === null));
   assert.ok(body.byWecomAccount.every(a => a.userId !== null));
   assert.equal(body.v2Summary.newCustomers,0);
+  assert.deepEqual([body.v2Summary.saPipeline, body.v2Summary.saOverdue, body.v2Summary.saHealth], [0, 0, null]);
   assert.ok([...body.v2Funnel.flow,...body.v2Funnel.stages].every(s => s.count === 0));
 });
