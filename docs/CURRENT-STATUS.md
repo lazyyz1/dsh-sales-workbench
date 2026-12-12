@@ -2,7 +2,7 @@
 
 > **阅读规则（人 & AI 必读）**
 > 1. **任何开发、审计、排查或上线前，请先读本文件。**
-> 2. **`main`** = 线上正在运行的最新稳定版（每次部署后同步）；日常开发与合流在 **`integration/sales-rebuild`**，新功能从它开 `feat/a-*` / `feat/b-*`，合入后删除分支。更新日期 `2026-12-10`，线上 `83eac49`（**日报改为按接待企微号统计**（2026-12-11，截点 22:00）；A 方修复 `2146674` 已合入；Batch 1 前后端已合并上线；**Batch 2 后端 3 项已全部上线**（6 字段画像、红线扩充与分页、看板 V2 漏斗与战报矩阵）；**Batch 3 第 1 项客户总表 2 分钟增量同步、第 2 项 AI 军师 v2、第 3 项朋友圈 v2、第 4 项飞书一户一档 5 段式已上线**（Batch 3 后端全部完成）（契约见 [handoff-batch3-contract.md](handoff-batch3-contract.md)），契约见 [handoff-batch2-contract.md](handoff-batch2-contract.md)；日报已打开，验收中；老板只读穿透白名单已开：李俊恒、胡浩）。
+> 2. **`main`** = 线上正在运行的最新稳定版（每次部署后同步）；日常开发与合流在 **`integration/sales-rebuild`**，新功能从它开 `feat/a-*` / `feat/b-*`，合入后删除分支。更新日期 `2026-12-12`，线上 `fc5a4f5`（**A 方 UI v4 前端重建 `69ca8be` 已合入上线**（2026-12-12 09:38）；**采集器残留后端口径调整 `d4f7370` 已单独上线**（09:40，跟进状态按跟进记录、截图估算时间入库、证据覆盖度不再要求会话存档，见 [handoff-batch3-contract.md](handoff-batch3-contract.md) 附节）；**日报改为按接待企微号统计**（2026-12-11，截点 22:00）；A 方修复 `2146674` 已合入；Batch 1 前后端已合并上线；**Batch 2 后端 3 项已全部上线**（6 字段画像、红线扩充与分页、看板 V2 漏斗与战报矩阵）；**Batch 3 第 1 项客户总表 2 分钟增量同步、第 2 项 AI 军师 v2、第 3 项朋友圈 v2、第 4 项飞书一户一档 5 段式已上线**（Batch 3 后端全部完成）（契约见 [handoff-batch3-contract.md](handoff-batch3-contract.md)），契约见 [handoff-batch2-contract.md](handoff-batch2-contract.md)；日报已打开，验收中；老板只读穿透白名单已开：李俊恒、胡浩）。
 > 3. 早期方案稿与过程稿已于 `2026-12-10` 从仓库删除（需要时查 git 历史）。**首响考核**和**销售电脑本地企微聊天采集**均已彻底下线，不要按旧代码或旧记忆恢复。
 
 ---
@@ -12,7 +12,7 @@
 | 服务 / 部署目录 | Systemd 单元 | 端口 / 作用 | 当前状态（`2026-12-10`） | 负责线 |
 | :--- | :--- | :--- | :--- | :--- |
 | **M1 独立企微进线**<br>`/opt/dsh-sales-intake` | `dsh-sales-intake.service` | `127.0.0.1:8091`<br>企微客户联系轮询、飞书总表建行/更新、飞书群新客卡片播报 | 🟢 **已独立上线运行中**<br>已部署到 `d7e3427`（`10:09` 部署；`10:34` 经腾讯云自动化助手重启一次，`active`、监听正常） | **A 线** |
-| **主工作台 / 手机端 / 老板看板 / 机器人**<br>`/opt/dsh-sales-workbench` | `dsh-sales-core.service`（及 `harness` / `office-gateway`） | 移动 H5（`/sales/m/`）、桌面端、老板看板、截图入档、红线、AI 分析、日报、飞书机器人 | 🟢 **已部署 `af5495a`（日报重构）**<br>AI 已恢复；日报新版已打开、验收中；红线灰度待打开 | **B 线为主**<br>（A 线维护看板交互与机器人/红线投递） |
+| **主工作台 / 手机端 / 老板看板 / 机器人**<br>`/opt/dsh-sales-workbench` | `dsh-sales-core.service`（及 `harness` / `office-gateway`） | 移动 H5（`/sales/m/`）、桌面端、老板看板、截图入档、红线、AI 分析、日报、飞书机器人 | 🟢 **已部署 `fc5a4f5`（2026-12-12，UI v4 前端 + 采集器残留后端口径）**<br>AI 已恢复；日报新版已打开、验收中；红线灰度待打开 | **B 线为主**<br>（A 线维护看板交互与机器人/红线投递） |
 | **Work Pulse 日报与活动采集**<br>`plugins/dsh-work-pulse/` | `dsh-work-pulse-core.service` 等 | 独立部门/员工工作脉搏与日报生成（第 4 批保留的独立运行时） | 🟢 **调度报错修复 `da3cca2` 已上线**<br>`10:09` 重启后每分钟 `tick failed` 已消失 | 共用底座<br>（A 线排查调度） |
 
 ### 双方代码与部署边界（防冲突约定）
@@ -73,7 +73,8 @@
 3. **重构总方案已对齐（2026-12-10）**：A 方修订稿合并为 3 个批次，替代原第 5 批重建 / 第 6 批计划；**分工 A = 前端、B = 后端，交接基线 `e85a894`**，边界与 Batch 1 接口见 [handoff-batch1-contract.md](handoff-batch1-contract.md)。现行规则仍见 [sales-sop-rules.md](sales-sop-rules.md)。
 4. **日报重构**（`c4e35ae`，**2026-12-10 14:23 已打开**，首张卡片 22:00 验收中）：方案见 [sales-daily-rebuild.md](sales-daily-rebuild.md)，交付报告见 [long-task/sales-daily-rebuild-report.md](long-task/sales-daily-rebuild-report.md)。暂停期（12-09 及以前）只写表不补卡。个人视图日期倒序需在飞书手动设置（应用无排序权限）。
 4. **主管权限边界拍板**：确认是否恢复“按团队限定范围的销售主管”角色（当前该角色被禁用，主管默认可看全公司客户）。
-5. **分支纪律**：每次部署上线后把 `integration/sales-rebuild` 同步到 `main`；已合入的功能分支及时删除。
+5. **采集器残留后续（2026-12-12 审计）**：第一步（跟进状态、老板雷达、截图估算时间、证据覆盖度）已上线 `d4f7370`。剩余：① 消息源统一到 `evidence_messages`、跨批次去重不再依赖时间；② 质检「漏问」只在有录音时判断；③ 「先同步企微聊天」等文案（后端 `followup-recommendation.mjs`、`customer-followup.mjs`，前端「会话存档」文案归 A）；④ 单独一次删死代码（采集路由、`archive.mjs`/`chat-sync.mjs`、`local-wecom-chats.mjs`、路由白名单、看板空壳参数；Work Pulse 的 pulse-only 运行时和 `collector-member-names` 保留）；⑤ 线上清点 `local-wecom-*` 客户编号（这类客户传不了截图）。
+6. **分支纪律**：每次部署上线后把 `integration/sales-rebuild` 同步到 `main`；已合入的功能分支及时删除。
 
 ---
 

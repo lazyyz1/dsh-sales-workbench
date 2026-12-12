@@ -30,7 +30,7 @@
 - 权限：核对结果与上次相同时不再新增审计；同一档 30 分钟内最多重核一次；飞书无写权限的档 30 分钟退避，不影响其他档。
 - 知识库：`feishuTargets.knowledge.slots: [{ key, title, token }]`（最多 8 个，key ∈ company/pricing/cases/faq/scripts/custom1..3），不配置时行为不变。
 
-## 附：采集器残留口径调整（后端，feat/b-collector-residue）
+## 附：采集器残留口径调整（后端，feat/b-collector-residue）——✅ 已上线 `d4f7370`（2026-12-12 09:40，随 `fc5a4f5`）
 
 - 客户卡不再下发 `statusUncertain`。`queueStatus` 仍取 `first / following / reactivate / closed`。普通跟进按最近的 CRM 触达、有效跟进或触达事件、可确定时间的收发消息计算。
 - `statusReason` 的普通文案为「刚加上，还没聊过」「今天刚加」「加了 N 天，还没聊过」「加了 N 天还没有跟进记录」「今天有跟进」「N 天前有跟进」「N 天没有新的跟进记录」。
