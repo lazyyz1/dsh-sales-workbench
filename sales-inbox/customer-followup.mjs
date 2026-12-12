@@ -886,7 +886,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       const task = body.action === 'organize-conversation' ? requestConversation(lead.id, actor, managerId) :
         requestTask(lead.id, actor, true, managerId, { manual: true, refresh: body.refresh === true, reviewGroup });
       if (!task && body.action === 'organize-conversation') return reply(200, { ...currentView(), organizeResult: 'no-new-sources' });
-      guard(task, 422, '请先同步有内容的企微聊天，或补录一条跟进');
+      guard(task, 422, '请先上传聊天截图，或补记一次沟通');
       if (task.state === 'queued') {
         manualQueue.add(task.id);
         drainManualQueue();

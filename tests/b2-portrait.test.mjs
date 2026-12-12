@@ -1,3 +1,5 @@
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,8 +42,11 @@ test('投影采用最近依据、保留人工清空和候选，需求回退并�
 });
 
 test('修改、恢复、冲突和非法输入；详情摘要与队列共享档案提交', async t => {
-  const f = fixture(t), id = 'portrait-edit', path = 'customers/' + id, url = path + '/portrait';
-  f.customer(id, f.seller, { profile: { chats: [{ from: '客户', at: '2026-12-10T12:00:00Z', text: '我想先了解儿童编程' }] } });
+  const f = fixture(t), id = weComCustomerId(f.corp, 'portrait-edit'), path = 'customers/' + id, url = path + '/portrait';
+  f.customer(id, f.seller, { wecom: { corpId: f.corp, externalId: 'portrait-edit', memberId: f.seller.name } });
+  f.write(db => createEvidenceStore(db).insertMessage({ tenantKey: f.storage.getCustomer(id).body.tenantKey,
+    corpId: f.corp, customerId: id, source: 'screenshot_vlm', direction: 'incoming',
+    occurredAt: '2026-12-10T12:00:00Z', content: '我想先了解儿童编程' }));
   const initial = await f.http(url);
   assert.equal(initial.summary, '');
   assert.equal(initial.fields.needDirection.quote, '我想先了解儿童编程');

@@ -264,7 +264,7 @@ test('migrated Feishu record identity blocks a duplicate row when the canonical 
   await assert.rejects(transfer.upload(b, { '客户 ID': b }), /迁移前的飞书原行暂未匹配/);
 });
 
-test('after migration the canonical chat workspace reads both bindings with no identity alias', t => {
+test('identity migration does not expose archive bindings or local messages in the chat workspace', t => {
   const env = fixture(t);
   migrateCustomerIdentity(env.folder, { ...policy, apply: true });
   const archivePath = join(env.folder, 'synthetic-archive.db');
@@ -277,8 +277,7 @@ test('after migration the canonical chat workspace reads both bindings with no i
   db.close();
   const workspace = createChatWorkspace({ folder: env.folder, archivePath, loadLeads: () => env.get('leads.json'),
     localWeCom: createLocalWeComChats(env.folder) });
-  assert.deepEqual(new Set(workspace.readMessages(env.get('leads.json')[0]).map(row => row.text)),
-    new Set(['本机归档聊天', '企微原归档聊天', '企微当前正文']));
+  assert.deepEqual(workspace.readMessages(env.get('leads.json')[0]), []);
 });
 
 test('apply to an empty offline directory keeps it empty', t => {

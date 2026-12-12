@@ -180,7 +180,7 @@ test('M5 quality evidence binds exact speaker and time, contact limits and disco
     salesText('M1', '最近要改善经营', 0, '客户'),
     salesText('M2', '哦', 1),
     salesText('M3', '请别再联系我', 2, '客户'),
-    salesText('R1', '我给你保证盈利', 3, '销售', '电话转写'),
+    { ...salesText('R1', '我给你保证盈利', 3, '销售', '电话转写'), recordingId: 'call' },
   ];
   const context = qualityInput(lead, evidence, config, true);
   const exact = (row, quote = row.text) => ({ ref: row.ref, quote, at: row.at, from: row.from });
@@ -329,4 +329,37 @@ test('M5 sales aggregation shares daily facts and leaves retired board samples e
   assert.equal(board.members[0].deviceOnline, null);
   assert.equal(board.members[0].lastSyncAt, null);
   assert.equal(board.focus[0].grade, 'S');
+});
+
+test('当天无录音时不报漏问或敷衍，截图承诺仍可质检，历史风险在汇总时复核录音', t => {
+  const { storage } = fixture(t);
+  const profile = defaultBusinessProfile(), config = profile.quality;
+  const shots = [salesText('M1', '想了解一下', 0, '客户'), salesText('M2', '哦', 1),
+    salesText('M3', '保证盈利', 2)];
+  const note = { ...salesText('F1', '电话沟通', 3, '人工记录', '电话跟进'), callId: 'manual' };
+  const call = { ...salesText('R1', '再聊聊', 1, '客户', '电话转写'), recordingId: 'recording' };
+  const full = [...shots, call];
+  const context = qualityInput(lead, full, config, true);
+  assert.equal(context.complete, true);
+  const issues = [
+    { category: 'missing_discovery', from: context.from, to: context.to, stage: context.stage, missing: [context.checklist[0]] },
+    { category: 'perfunctory_reply', evidence: [{ ...shots[1], quote: '哦' }] },
+    { category: 'over_promise', evidence: [{ ...shots[2], quote: '保证盈利' }] },
+  ];
+  const accepted = validateQuality(issues, full, context, config);
+  assert.equal(accepted.length, 3);
+  for (const partial of [shots, [...shots, note], [...shots, { ...call, from: '未知' }]]) {
+    const incomplete = qualityInput(lead, partial, config, true);
+    assert.equal(incomplete.complete, false);
+    assert.deepEqual(validateQuality(issues, partial, incomplete, config).map(row => row.category), ['over_promise']);
+  }
+  let current = full;
+  const quality = createBehaviorQuality({ storage, profile: () => profile, now: () => now,
+    getLead: () => lead, currentEvidence: () => current });
+  quality.record(lead, accepted);
+  assert.equal(quality.summaries().length, 3);
+  current = [...shots, { ...call, at: at(-1440) }];
+  assert.deepEqual(quality.summaries().map(row => row.category), ['over_promise']);
+  current = shots;
+  assert.deepEqual(quality.summaries().map(row => row.category), ['over_promise']);
 });

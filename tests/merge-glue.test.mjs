@@ -431,6 +431,50 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
     p0Urgent: 1, p1Overdue: 0, saPipeline: 2, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
 });
 
+test('手机与 PC 证据分页保留历史来源，详情时间线和画像不透出证据枚举，聊天沿用原来源', async t => {
+  const f = fixture(t);
+  f.bind();
+  const { id, path } = evidenceCustomer(f);
+  const login = { appId, tenantKey, openId: 'ou_merge', userId: 'employee', name: '测试销售' };
+  const cookie = f.accounts.loginCompanyFeishu(login, login).headers.get('set-cookie').split(';')[0];
+  const session = f.accounts.teamSession(cookie, appId, tenantKey);
+  const pc = f.core.mobileLogin.issuePcSession(session, cookie.split('=')[1]);
+  const store = createEvidenceStore(f.storage.open());
+  store.appendMessages([1, 2].map(i => ({ tenantKey, corpId, customerId: id, nativeId: 'old' + i,
+    source: 'legacy_collector', direction: 'incoming', content: '我想先了解儿童编程' + i, occurredAt: Date.UTC(2026, 11, i) })));
+  for (const token of [await f.token(), pc.token]) {
+    const get = async url => {
+      const response = await f.http(url, { token });
+      assert.equal(response.status, 200, url);
+      return response.json();
+    };
+    const first = await get(path + '/evidence?limit=1');
+    const last = await get(path + '/evidence?limit=1&cursor=' + first.nextCursor);
+    for (const page of [first, last]) {
+      assert.equal(page.messages[0].source, 'legacy_collector');
+      assert.equal(page.latestActive.source, 'legacy_collector');
+      assert.equal(page.latestActive.nativeId, 'old2');
+      assert.equal(Object.hasOwn(page.messages[0], 'legacy_sent_at'), false);
+    }
+    assert.equal(last.messages[0].nativeId, 'old1');
+    for (const url of [api + '/customers', path, path + '/portrait',
+      api + '/customers/by-external?corpId=' + corpId + '&externalId=partner']) {
+      assert.doesNotMatch(JSON.stringify(await get(url)), /legacy_collector/);
+    }
+  }
+  const response = await f.core.routes.get('/api/sales/chat-workspace')(
+    new Request(origin + '/api/sales/chat-workspace?mode=single&lead=' + id));
+  const chat = await response.json();
+  assert.deepEqual(chat.active.messages.map(row => row.source), ['employee-local', 'employee-local']);
+  assert.doesNotMatch(JSON.stringify(chat), /legacy_collector/);
+  for (const [route, query] of [['daily', '?view=customer-dossier&id=' + id], ['followup', '?lead=' + id]]) {
+    const url = '/api/sales/' + route;
+    const result = await f.core.routes.get(url)(new Request(origin + url + query));
+    assert.equal(result.status, 200, url);
+    assert.doesNotMatch(JSON.stringify(await result.json()), /legacy_collector/);
+  }
+});
+
 test('证据分页使用主库；客户转交、跨租户或跨主体均返回同一 404', async t => {
   const f = fixture(t);
   f.bind();
@@ -869,7 +913,7 @@ test('五分钟扫描与投递重试从主库恢复，处置回调只在成功�
   assert.deepEqual(resolved, [['confirmed', false]]);
 });
 
-test('确认路由接收超过旧上限的预览修改，与本地同指纹消息只合并一次', async t => {
+test('确认路由接收超过旧上限的预览修改，忽略本地同指纹消息', async t => {
   const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
   f.bind();
   const token = await f.token();
@@ -891,5 +935,5 @@ test('确认路由接收超过旧上限的预览修改，与本地同指纹消�
   const view = await (await f.core.routes.get('/api/sales/chat-workspace')(request)).json();
   assert.equal(view.active.messages.length, messages.length);
   assert.equal(view.active.messages.filter(m => m.text === '已有记录').length, 1);
-  assert.equal(view.active.messages.filter(m => m.source === '截图').length, 9);
+  assert.equal(view.active.messages.filter(m => m.source === '截图').length, 10);
 });

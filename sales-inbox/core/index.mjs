@@ -10,7 +10,6 @@ import { generateCaseDraft, generateStandaloneChatGrade, generateChatWorkspaceAn
 import { noContactPermission, readWeComSyncState as readSyncState } from '../status.mjs';
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { createDossierQueue } from '../modules/dossier-queue.mjs';
-import { createLocalWeComChats } from '../local-wecom-chats.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
 import { createCrmV2WriteHook } from '../modules/crm-v2/sync.mjs';
@@ -310,7 +309,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     } finally { db.close(); }
   });
   const dossierQueue = createDossierQueue(folder, { storage, now });
-  const localWeCom = createLocalWeComChats(folder, { storage });
   const analysisMessages = lead => chatWorkspace.readMessages(lead, undefined, true);
   const readMessages = lead => chatWorkspace.readMessages(lead);
   const readRecordings = lead => projectionValue([readRecordings, lead], () => recordings.rowsFor(lead));
@@ -465,11 +463,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     reviewOwnerForCard: configuredDelivery && redlineCustomerOwner,
     onRedlineResolve: config.redlineOnResolve ?? configuredDelivery?.onResolve });
   const chatWorkspace = createChatWorkspace({
-    screenshotMessages: mobileEvidence.screenshotMessages,
+    evidenceMessages: mobileEvidence.screenshotMessages,
     folder,
-    archivePath: hostArchiveCollection ? join(archiveHome, 'serverData', 'archive.db') : undefined,
     localChatSources,
-    localWeCom,
     loadLeads: load,
     getLead: id => {
       const lead = leadServices.getLead(id, { direct: true });
@@ -754,7 +750,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     settings: { ...oauth, mobileRedirect: config.mobileFeishu?.redirect ?? oauth?.mobileRedirect } });
   const salesTeam = accounts && createSalesTeam({
     issuePcSession: mobileLogin.issuePcSession,
-    accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
+    accounts, daily, chatWorkspace, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
     readOnlyResponse, notifySettings, businessLines, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: (actor, options) => leadServices.projectCustomers(ownedLeadsFor(actor), actor, options), ownedLeadsFor,
     customerById: (id, actor) => leadServices.projectCustomerById(leadServices.getLead(id, { direct: true }), actor),
@@ -765,7 +761,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       noContactPermission: contactPermissionWarnings(now()),
       feishu: await checkFeishu() }),
   });
-  const leadServices = createLeadServices({ storage, lastScreenshotAt: mobileEvidence.lastScreenshotAt, dossierConfig, dossierQueue, localWeCom, accounts, wecomLoginConfig, chatGrading,
+  const leadServices = createLeadServices({ storage, lastScreenshotAt: mobileEvidence.lastScreenshotAt, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
     callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, companyIdentity,
     retired: table => feishuTargets.retired(feishuTargets.table('wecom')?.base || feishuConfig.base, table).status === 'retired',

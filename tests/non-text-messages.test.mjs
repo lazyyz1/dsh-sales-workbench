@@ -1,3 +1,4 @@
+import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,8 +40,9 @@ test('upgrades an old SQLite schema, validates kinds and preserves revisions and
   insert.run(actor.owner, lead.id, 'in', '2026-11-24T02:01:00.000Z', 'incoming', '[非文本消息]', 'placeholder', 1011);
   insert.run(actor.owner, lead.id, 'link', '2026-11-24T02:02:00.000Z', 'incoming', 'https://fixture.test/13800138001', 'link', null);
   db.close();
+  seedHistoricalChats(archive.folder, lead, local.summary(lead, true).messages);
   let prompt;
-  const workspace = createChatWorkspace({ folder: archive.folder, archivePath: archive.file, loadLeads: () => [lead], localWeCom: local,
+  const workspace = createChatWorkspace({ folder: archive.folder, loadLeads: () => [lead], evidenceMessages: fixtureMessages(archive.folder),
     generate(input) { prompt = input; return { summary: '合成分析' }; } });
   const facts = workspace.customerFacts(lead);
   assert.deepEqual([facts.incomingCount, facts.outgoingCount, facts.firstOutgoingAt], [3, 1, fixtureAt]);

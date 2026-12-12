@@ -15,7 +15,7 @@ import { customerTransfers } from '../customer-transfers.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
 
-export function createLeadServices({ storage, dossierConfig, dossierQueue, localWeCom, accounts, wecomLoginConfig, chatGrading,
+export function createLeadServices({ storage, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, lastScreenshotAt = () => null, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, companyIdentity,
   aiTableOnly = () => false, ensureAiRow, uploadNewCustomer = id => customerMaster.upload(id),
@@ -56,10 +56,9 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
     }).filter(person => !person.id.startsWith('unclaimed-') && !['dismissed','placeholder'].includes(person.status) && (includeDisabled || person.status !== 'disabled'));
   }
 
-  function projectLead(lead, events = []) {
+  function projectLead(lead) {
     if (lead.wecom === true && dossierConfig?.sourceIds?.[lead.id]) lead = { ...lead, wecom: dossierConfig.sourceIds[lead.id] };
-    return events.length ? { ...lead, events: [...events.filter(event => !(lead.events || []).some(row => row.id === event.id)),
-      ...(lead.events || [])].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)) } : lead;
+    return lead;
   }
 
   function load(ownerId) {
@@ -73,11 +72,8 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
   }
 
   function readLeads(ownerId) {
-    const claims = Map.groupBy(localWeCom.claimEvents(), ([id]) => id);
-    const contacts = storage.listCustomers({ ownerId }).map(row => row.body);
-    if (storage.readOnly && !storage.sqlite) contacts.push(...localWeCom.importedLeads().filter(lead => !ownerId || lead.owner?.id === ownerId));
-    return contacts.filter(lead => supported(lead.id)).map(lead =>
-      projectLead(withOwnerName(lead), claims.get(lead.id)?.map(([, event]) => event)));
+    return storage.listCustomers({ ownerId }).map(row => row.body).filter(lead => supported(lead.id))
+      .map(lead => projectLead(withOwnerName(lead)));
   }
 
   function getLead(id, { direct = false } = {}) {
@@ -85,7 +81,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
     return projectionValue([getLead, id, direct], () => {
       if (storage.readOnly && (!direct || !storage.sqlite)) return load().find(lead => lead.id === id);
       const row = storage.getCustomer(id);
-      if (row) return projectLead(row.body, localWeCom.claimEvents(id).map(([, event]) => event));
+      if (row) return projectLead(row.body);
     });
   }
 

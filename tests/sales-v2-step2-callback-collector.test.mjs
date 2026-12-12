@@ -76,6 +76,7 @@ test('installed devices always get the company circuit and retired downloads ret
     const policy = await routes.deviceRoute(post({ action: 'policy', collectorProtocolVersion: version, circuitOpen: true }));
     assert.equal(policy.status, 200);
     const body = await policy.json();
+    assert.match(body.circuitReason, /上传聊天截图/);
     assert.equal(body.circuitScope, 'company');
     assert.equal(body.circuitAcknowledged, true);
     assert.equal(body.circuitOpen, true);

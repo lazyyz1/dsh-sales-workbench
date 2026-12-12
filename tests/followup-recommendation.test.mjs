@@ -18,7 +18,7 @@ test('concrete inquiry followed by a silent thread gets one dated activation sug
   assert.equal(advice.days, 2);
   assert.equal(advice.attempts, 1);
   assert.deepEqual(advice.time, { date: '2026-11-26', type: 'activation' });
-  assert.match(advice.blocker,/费用与结算/);
+  assert.match(advice.blocker,/客户问了「价格和收费」，还没答清/);
   assert.deepEqual(advice.evidence.map(entry => entry.id), ['question', 'same-day']);
 });
 test('multiple unanswered contact days are a review-only recommendation, silence alone never qualifies as PASS', () => {
@@ -26,7 +26,7 @@ test('multiple unanswered contact days are a review-only recommendation, silence
   assert.equal(advice.state,'watch');
   assert.equal(advice.attempts,2);
   assert.deepEqual(advice.time,{date:'2026-12-08',type:'review'});
-  assert.match(advice.blocker,/暂未说明/);
+  assert.match(advice.blocker,/客户还没说卡在哪/);
 });
 test('customer deferral and explicit refusal stay distinct and neither schedules automatic outreach', () => {
   const delayed = analyze([customer, { ...outreach, direction:'incoming', text:'我先留意一下，等后面时间合适的时候再咨询。' }]);
@@ -53,7 +53,7 @@ test('media replies and newer phone records prevent a false silence classificati
   assert.equal(reply.state,'reply');
   assert.equal(reply.days,undefined);
   const manual = analyze([customer,outreach], {}, { events: [{ type:'follow', id:'call', occurredAt:at('2026-11-24'), text:'电话沟通后客户会补充使用人数' }] });
-  assert.match(manual.label,/补录/);
+  assert.match(manual.label,/看一下你补记的跟进/);
   assert.equal(manual.time,undefined);
   assert.equal(manual.days,undefined);
   assert.equal(analyze([msg('system','incoming','2026-11-24','我已经添加了你，现在我们可以开始聊天。')]).state,'unknown');

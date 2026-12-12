@@ -311,7 +311,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
-export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
+export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, notifySettings, businessLines, collectorRoutes = createCollectorRoutes(), r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone }) {
@@ -546,7 +546,10 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         if (!last) return [];
         let messages = [];
         try {
-          messages = localWeCom?.summary?.({ ...lead, owner: last.from }, true, 6, false, last.at)?.messages || [];
+          // 交接后上传的截图即使标注了更早的时间，也不能向原负责人展示。
+          const cutoff = Date.parse(last.at);
+          messages = (chatWorkspace?.readMessages?.(lead, undefined, false, cutoff) || [])
+            .filter(row => !row.observedAt || Date.parse(row.observedAt) <= cutoff).slice(-6);
         } catch { messages = []; }
         return [{ id: lead.id, name: lead.name, at: last.at, to: last.to?.name || '', via: last.via,
           messages: messages.filter(row => Date.parse(row.at) <= Date.parse(last.at))

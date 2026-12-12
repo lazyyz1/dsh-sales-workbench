@@ -469,7 +469,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     return { analysis, portraitCommitted: true };
   }
 
-  async function run(snapshot, window, prior) {
+  async function run(snapshot, window, prior, qualityDate) {
     const { lead, signature, requestedModel, customerContext, longTermFacts } = snapshot;
     const started = now();
     const callId = ledger.start(lead.id, signature, requestedModel, started);
@@ -480,10 +480,11 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       const qualityConfig = snapshot.profile?.quality;
       const currentOwner = item => (item.businessOwner || businessOwnerAt(lead, item.at)) === lead.owner?.id;
       const qualityEvidence = qualityConfig ? window.evidence.filter(currentOwner) : [];
-      const included = new Set(qualityEvidence.map(item => item.evidenceId));
-      const qualityContext = qualityConfig && qualityInput(lead, qualityEvidence, qualityConfig,
-        [...snapshot.sources.values()].every(rows => rows.every(row => !currentOwner(row) || included.has(row.evidenceId))) &&
-          !qualityEvidence.some(row => row.recordingId && row.from === '未知'));
+      const dayEvidence = qualityEvidence.filter(row => dateFor(row.at) === qualityDate);
+      const included = new Set(dayEvidence.map(item => item.evidenceId));
+      const qualityContext = qualityConfig && qualityInput(lead, dayEvidence, qualityConfig,
+        dayEvidence.some(row => row.recordingId) &&
+        (snapshot.sources.get(qualityDate) || []).every(row => !currentOwner(row) || included.has(row.evidenceId)));
       const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + portraitCardInstructions +
         (qualityContext ? '\n\n' + qualityInstructions : '') +
         (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,identity,scale,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
@@ -580,7 +581,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
         }
         if (cached && prior.signature === refreshed.signature) return prior;
-        return run({ ...refreshed, sources: snapshot.sources }, window, prior);
+        return run({ ...refreshed, sources: snapshot.sources }, window, prior, date || today);
       }).finally(() => running.delete(lead.id));
       running.set(lead.id, { signature: snapshot.signature, promise });
       return promise;

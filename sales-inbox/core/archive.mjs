@@ -15,7 +15,7 @@ export function createArchiveServices({ archiveHome, hostArchiveCollection }) {
         const data = conversationId ? readConversation(conversationId, archiveHome) : listArchive(archiveHome);
         return reply(200, data);
       } catch (error) {
-        return reply(error.status ?? 500, { error: error.message || '读不到归档库' });
+        return reply(error.status ?? 500, { error: error.message || '历史聊天暂时无法读取，请在客户详情上传聊天截图' });
       }
     }],
   ];

@@ -16,7 +16,7 @@ function cleanText(raw) {
 
 function readArchive(archiveHome, allowedSourceIds) {
   const dbFile = join(archiveHome, 'serverData', 'archive.db');
-  if (!existsSync(dbFile)) throw new Error('未找到历史归档库');
+  if (!existsSync(dbFile)) throw new Error('未找到历史归档库，请在客户详情上传聊天截图');
   const db = new DatabaseSync(dbFile, { readOnly: true });
   try {
     const conversations = db.prepare(`
@@ -75,7 +75,7 @@ export function listArchive(archiveHome = DEFAULT_ARCHIVE_HOME) {
 export function readConversation(conversationId, archiveHome = DEFAULT_ARCHIVE_HOME) {
   const { conversations, messages } = readArchive(archiveHome);
   const conversation = conversations.find((item) => item.id === conversationId);
-  if (!conversation) throw new Error('会话不存在，可能已被清理');
+  if (!conversation) throw new Error('未找到这段会话，请在客户详情上传聊天截图');
   return {
     conversation: { id: conversation.id, name: conversation.name, type: conversation.type, lastAt: conversation.lastAt },
     messages: messages

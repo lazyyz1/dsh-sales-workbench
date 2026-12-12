@@ -1,20 +1,11 @@
+import { outgoingMessageKind, systemArchiveTypes } from '../outgoing-message.mjs';
+export { outgoingMessageKind, systemArchiveTypes };
+
 export const archiveMessageTypes = "'text', 'link', 'unsupported'";
 export const nonTextPlaceholder = '[非文本消息]';
-export const systemArchiveTypes = Object.freeze([38, 40, 501, 503, 671, 10000, 1001, 1002, 1004,
-  1006, 1017, 1018, 1022, 1051, 1052, 1055, 1073, 2063]);
 export const maxMessageCharacters = 7500;
 export const maxMessageBytes = 16000;
 const truncation = '…[已截断]';
-const humanKinds = new Set(['text', 'link', 'image', 'voice', 'video', 'file', 'sticker']);
-
-export function outgoingMessageKind(message) {
-  if (message.direction !== 'outgoing' && message.from !== '我') return 'other';
-  if (message.system || message.autoWelcome || message.automated ||
-      systemArchiveTypes.includes(Number(message.raw_type))) return 'system';
-  const kind = message.kind || message.type || 'text';
-  return humanKinds.has(kind) ? 'human' : ['placeholder', 'unsupported'].includes(kind) ? 'unknown' : 'other';
-}
-
 export function limitArchiveText(text) {
   if (text.length <= maxMessageCharacters && Buffer.byteLength(text) <= maxMessageBytes) return text;
   let chars = 0;

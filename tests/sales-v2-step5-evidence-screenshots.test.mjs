@@ -1,5 +1,5 @@
 import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
-import { createLocalWeComChats, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -12,7 +12,7 @@ import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import { DEFAULT_LIMITS, MOBILE_ERROR_CODES as codes, computeActionBucket, weComCustomerId } from '../sales-inbox/modules/shared/contracts.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
-import { createEvidenceStore, ensureEvidenceSchema, lastScreenshotCommit, readScreenshotMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { createEvidenceStore, ensureEvidenceSchema, lastScreenshotCommit, readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createScreenshotService, detectImageMime, parseMultipartImages } from '../sales-inbox/modules/evidence-guard/screenshots.mjs';
 
 const scope = { tenantKey: 'tenant-a', corpId: 'ww-a', customerId: weComCustomerId('ww-a', 'external-a') };
@@ -170,23 +170,24 @@ test('actual wire bytes including multipart framing allow exactly 30 MiB and rej
   await assert.rejects(parseMultipartImages(request(body, [Buffer.alloc(1)])), tooLarge);
 });
 
-test('overlapping screenshots dedupe by normalized text, direction and customer within the observation window', async t => {
+test('overlapping screenshots dedupe by normalized text, direction and customer across days only for contiguous short messages', async t => {
   const batches = [parsed('ＡＮＮＡ　ＣＨＥＮ', '你好', '预算 ３ 万', '下周见'), parsed('张三', '预算3万', ' 下周见 ', '周二联系')];
   const { service, store, clock } = fixture(t, { parseWithVlm: () => batches.shift() });
   assert.equal((await save(service)).insertedCount, 3);
+  clock.at += 5 * day;
   const next = await save(service);
   assert.equal(next.insertedCount, 1);
   assert.equal(next.dedupedCount, 2);
   assert.deepEqual(store.getConfirmedBatch({ ...actor, batchId: next.batchId }).map(r => r.content), ['预算 ３ 万', '下周见', '周二联系']);
   batches.push(parsed('张三', '预算3万', '周二联系'));
   const duplicate = await save(service);
-  assert.equal(duplicate.insertedCount, 0);
+  assert.equal(duplicate.insertedCount, 2);
   const ids = batchId => store.getConfirmedBatch({ ...actor, batchId }).map(r => r.id);
-  assert.deepEqual(ids(duplicate.batchId), [ids(next.batchId)[0], ids(next.batchId)[2]]);
+  assert.notDeepEqual(ids(duplicate.batchId), [ids(next.batchId)[0], ids(next.batchId)[2]]);
   const row = { ...scope, direction: 'incoming', content: '下周见', source: 'screenshot_vlm' };
   const result = store.appendMessages([{ ...row, tenantKey: 'other' }, { ...row, customerId: otherId }, { ...row, direction: 'outgoing' }]);
   assert.equal(result.inserted, 3);
-  assert.equal(store.listForCustomer(scope).messages.length, 5);
+  assert.equal(store.listForCustomer(scope).messages.length, 7);
   clock.at += day + 1;
   assert.equal(store.appendMessages([row]).inserted, 1);
 });
@@ -241,7 +242,7 @@ test('mismatch, missing title and same-name ambiguity stage evidence and require
 
 test('delayed confirmation dedupes against an intervening upload and reports only inserted messages to the hook', async t => {
   const events = [];
-  const batches = [parsed('其他', '重叠', '补充'), parsed('张三', '重叠')];
+  const batches = [parsed('其他', '同一条重叠的长消息', '补充'), parsed('张三', '同一条重叠的长消息')];
   const { store, clock, service } = fixture(t, { parseWithVlm: () => batches.shift(), onCommitted: e => events.push(e) });
   const pending = await service.upload(upload);
   clock.at += 1000;
@@ -467,7 +468,7 @@ test('daily image quota survives closing and reopening the database', async () =
 
 test('revoking either fully overlapping batch preserves evidence until the final reference is revoked', async t => {
   for (const ownerFirst of [false, true]) {
-    const { db, store, service } = fixture(t);
+    const { db, store, service } = fixture(t, { parseWithVlm: () => parsed('张三', '这条消息长度正好') });
     db.exec('DROP INDEX idx_active_screenshot_batches; ALTER TABLE confirmed_screenshot_batches DROP COLUMN revoked_at');
     ensureEvidenceSchema(db);
     const a = await save(service), b = await save(service);
@@ -614,9 +615,9 @@ test('确认草稿保留估算标记，只有手改时间的行参与聊天时�
   await service.confirm({ ...actor, pendingBatchId: draft.pendingBatchId, messages });
   assert.deepEqual(db.prepare('SELECT time_estimated AS flag FROM evidence_messages ORDER BY id').all().map(r => r.flag), [1, 0, 0, 1, 1]);
   assert.equal(store.listForCustomer(scope).coverage, 'covered');
-  const read = () => readScreenshotMessages(db, scope.tenantKey, scope.corpId, scope.customerId);
+  const read = () => readChatMessages(db, scope.tenantKey, scope.corpId, scope.customerId);
   const lead = { ...customer, events: [] };
-  const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], screenshotMessages: read });
+  const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], evidenceMessages: read });
   const facts = workspace.customerFacts(lead);
   assert.deepEqual(workspace.readMessages(lead).map(r => r.timeEstimated), [false, false, true, true, true]);
   assert.deepEqual([facts.count, facts.incomingCount, facts.outgoingCount, facts.recent.length], [5, 3, 2, 5]);
@@ -652,7 +653,7 @@ test('旧截图库可只读投影，迁移后 NULL 时间标记仍按非估算�
   const { db, store } = fixture(t);
   store.insertMessage({ ...scope, source: 'screenshot_vlm', direction: 'incoming', content: '旧消息' });
   db.exec('ALTER TABLE evidence_messages DROP COLUMN time_estimated; PRAGMA query_only=ON');
-  const read = () => readScreenshotMessages(db, scope.tenantKey, scope.corpId, scope.customerId);
+  const read = () => readChatMessages(db, scope.tenantKey, scope.corpId, scope.customerId);
   assert.equal(read()[0].timeEstimated, false);
   db.exec('PRAGMA query_only=OFF');
   ensureEvidenceSchema(db);
@@ -694,19 +695,29 @@ test('confirmed screenshot queues a dossier and follows the historical imported 
   try {
     const now = () => epoch;
     const lead = { ...customer, owner: { id: actor.personId, name: '销售' }, events: [] };
-    const history = createLocalWeComChats(folder);
     const queue = createDossierQueue(folder, { now });
     db.prepare('INSERT INTO local_chat_messages(owner,lead,id,sent_at,direction,body) VALUES(?,?,?,?,?,?)')
-      .run(actor.personId, lead.id, 'old', new Date(epoch - day).toISOString(), 'incoming', '之前的消息');
+      .run(actor.personId, lead.id, 'old', new Date(epoch - day).toISOString(), 'incoming', '不应读取的旧消息');
     db.prepare('INSERT INTO first_backfill_messages VALUES(?,?,?,?,?)').run('old-batch', actor.personId, lead.id, 'old-thread', 'old');
-    const service = createScreenshotService({ db, now, evidenceStore: createEvidenceStore(db, { now }),
+    const store = createEvidenceStore(db, { now });
+    store.insertMessage({ ...scope, source: 'legacy_collector', nativeId: 'old', direction: 'incoming',
+      occurredAt: epoch - day, content: '之前的消息' });
+    for (const source of ['wecom_archive', 'phone_asr']) {
+      store.insertMessage({ ...scope, source, direction: 'incoming', content: '不进入聊天流' });
+    }
+    lead.profile = { chats: [{ from: '我', text: '忽略旧画像', at: new Date(epoch).toISOString() }] };
+    const service = createScreenshotService({ db, now, evidenceStore: store,
       assertCanWrite: () => true, parseWithVlm: () => parsed('张三', '新截图'), queueDossier: queue.queueDossier });
     await save(service);
     assert.equal(queue.dossierJob(lead.id).due, epoch + 120000);
-    const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], localWeCom: history,
-      screenshotMessages: () => readScreenshotMessages(db, scope.tenantKey, scope.corpId, lead.id) });
+    const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], localWeCom: { summary: assert.fail, latestSummary: assert.fail },
+      evidenceMessages: () => readChatMessages(db, scope.tenantKey, scope.corpId, lead.id) });
     const view = await workspace(new Request('http://fixture.test/chat?lead=' + lead.id), actor.personId);
     assert.equal(view.status, 200);
-    assert.deepEqual((await view.json()).active.messages.map(row => row.text), ['之前的消息', '新截图']);
+    const messages = (await view.json()).active.messages;
+    assert.deepEqual(messages.map(row => row.text), ['之前的消息', '新截图']);
+    assert.deepEqual(messages.map(row => row.source), ['employee-local', '截图']);
+    assert.equal(workspace.customerFactsCompact(lead).count, 2);
+    assert.equal(workspace.customerFacts(lead).lastAt, new Date(epoch - day).toISOString());
   } finally { db.close(); }
 });

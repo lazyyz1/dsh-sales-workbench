@@ -133,7 +133,7 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
   }
   if (!rows.length) {
     return recommendation('unknown', '聊天记录还不够', '目前还没有能看的文字聊天。',
-      '先同步企微聊天，或补记一次沟通，再来看怎么跟。', { blocker: '没有聊天记录', basis: [] });
+      '先上传聊天截图，或补记一次沟通，再来看怎么跟。', { blocker: '没有聊天记录', basis: [] });
   }
   if (!finalSend) {
     if (latest && received?.id === latest.id && /[？?]|请问|怎么|如何|多少|能否|想了解/.test(latest.text)) {

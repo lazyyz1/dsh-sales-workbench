@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { createFeishuServices } from '../sales-inbox/core/feishu.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { contextHash } from '../sales-inbox/customer-ai-context.mjs';
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { actorContext, can } from '../sales-inbox/platform/authorization.mjs';
 import { bossSalesPath } from '../sales-inbox/platform/boss-board.mjs';
 import { verifyDepartmentSnapshotRequest } from '../sales-inbox/platform/department-http-provider.mjs';
@@ -72,13 +72,12 @@ function customer({ id, name }, index, extra = {}) {
 }
 
 function insertMessages(storage, write) {
-  const db = openLocalWeComDatabase(storage.filename);
-  try {
-    db.exec('BEGIN IMMEDIATE');
-    const add = db.prepare('INSERT INTO local_chat_messages (owner, lead, id, sent_at, direction, body) VALUES (?, ?, ?, ?, ?, ?)');
-    write((owner, lead, id, at, direction, body) => add.run(owner, lead, id, at, direction, body));
-    db.exec('COMMIT');
-  } finally { db.close(); }
+  const rows = [];
+  write((legacySenderId, customerId, id, occurredAt, direction, content) => rows.push({
+    ...tenant, corpId, customerId, nativeId: customerId + '-' + id, source: 'legacy_collector',
+    legacySenderId, occurredAt, observedAt: occurredAt, direction, content,
+  }));
+  storage.transaction(() => storage.read(db => createEvidenceStore(db).appendMessages(rows)));
 }
 
 test('request-scoped projection matches uncached JSON for customers, daily reports and sales board ranges', async t => {
@@ -233,6 +232,9 @@ test('former owner history uses the actual handoff time before applying the mess
     add(before.id, lead.id, 'at', stamp(at), 'outgoing', 'at-handoff');
     for (let i = 1; i <= 10; i++) add(after.id, lead.id, 'post-' + i, stamp(at + i), 'outgoing', 'private later chat');
   });
+  f.storage.transaction(() => f.storage.read(db => createEvidenceStore(db).insertMessage({ ...tenant, corpId, customerId: lead.id,
+    source: 'screenshot_vlm', direction: 'incoming', content: 'private later upload',
+    occurredAt: stamp(at - 3), observedAt: stamp(at + 1) })));
   const former = await (await f.request(teamPath + '/customers', before)).json();
   assert.deepEqual(former.leads, []);
   assert.deepEqual(former.transferredAway[0].messages.map(row => row.text), ['pre-handoff', 'at-handoff']);
@@ -242,7 +244,7 @@ test('former owner history uses the actual handoff time before applying the mess
   assert.equal((await f.request(teamPath + '/chat?mode=single&lead=' + lead.id, before)).status, 403);
   assert.equal((await f.request(teamPath + '/followup?lead=' + lead.id, before)).status, 403);
   const present = await (await f.request(teamPath + '/chat?mode=single&lead=' + lead.id, current)).json();
-  assert.equal(present.active.messages.length, 12);
+  assert.equal(present.active.messages.length, 13);
 });
 
 test('HR can read its scoped directory and cannot disable, edit or rebind sales accounts', async t => {
