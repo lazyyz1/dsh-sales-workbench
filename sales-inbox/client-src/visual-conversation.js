@@ -1,0 +1,565 @@
+    // The visual workbench uses the existing authenticated evidence, upload and quick-note endpoints.
+    const visualConversationStyles = `
+      .sales-visual .v-flow { overflow-anchor: none; }
+      .sales-visual .v-flow .words { min-width: 0; }
+      .sales-visual .v-flow .who { flex-wrap: wrap; overflow-wrap: anywhere; }
+      .sales-visual .v-flow .who .cut { max-width: 12em; }
+      .sales-visual .v-flow .who .v-origin, .sales-visual .v-flow .who .v-origin:hover {
+        display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent;
+        color: var(--muted); cursor: default; white-space: nowrap;
+      }
+      .sales-visual .v-flow .v-match .bubble, .sales-visual .v-flow .callout.v-match {
+        border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft);
+      }
+      .sales-visual .v-flow .callout audio, .sales-visual .v-file-media audio { width: 100%; height: 34px; }
+      .sales-visual .v-flow .callout summary { cursor: pointer; flex-wrap: wrap; }
+      .sales-visual .v-flow .callout .v-audio-track { position: relative; min-width: 0; height: 23px; }
+      .sales-visual .v-flow .callout .v-audio-track::before {
+        content: ""; position: absolute; inset: 0 4px;
+        background: linear-gradient(to right, var(--blue) var(--played, 0%), var(--blue-stroke) var(--played, 0%));
+        mask: repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 4px) center / 100% 8px no-repeat,
+          repeating-linear-gradient(90deg, #000 0 2px, transparent 2px 20px) center / 100% 16px no-repeat;
+      }
+      .sales-visual .v-flow .callout .v-audio-duration { font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .sales-visual .v-flow .v-note { overflow-wrap: anywhere; text-align: center; font-size: 12px; color: var(--muted); }
+      .sales-visual .v-review-hint, .sales-visual .v-draft-report { margin: 5px 0; font-size: 12px; overflow-wrap: anywhere; }
+      .sales-visual .v-draft-report { max-height: 60px; overflow: auto; }
+      .sales-visual .v-review-hint[data-error=true], .sales-visual .v-draft-report[role=alert],
+      .sales-visual .v-flow [role=alert], .sales-visual .file[data-failed=true] { color: var(--red); }
+      .sales-visual .file .txt.cut { flex: 1; text-align: left; }
+      .sales-visual .file .ico { flex: none; }
+      .sales-visual .v-file-media { display: grid; gap: 12px; overflow-wrap: anywhere; }
+      .sales-visual .v-file-media img { max-width: 100%; max-height: 66dvh; object-fit: contain; margin-inline: auto; }
+      .sales-visual .v-flow .v-archive-file { overflow-wrap: anywhere; min-width: 0; }
+      .sales-visual .v-flow .v-archive-file button { flex: none; }
+      .sales-visual .inputArea input[hidden] { display: none; }
+      .sales-visual .inputArea .attRow .file { min-width: 0; }
+      .sales-visual .inputArea .composeFoot small { min-width: 0; max-width: 45%; white-space: nowrap; }
+      .sales-visual .inputArea .composeFoot small svg { flex: none; }
+      @media (max-width:745px) { .sales-visual .inputArea .v-submit { margin-left: auto; } }
+      .sales-visual .chat .overlayDrop { pointer-events: none; }
+      .sales-visual .chat .overlayDrop[hidden] { display: none; }
+      .sales-visual .sales-modal-box[data-variant="shot-review"] { width: min(670px, 94vw); max-height: 88dvh; overflow: auto; }
+      .sales-visual .sales-shot-import .sales-shot-row textarea { width: 100%; }
+      .sales-visual .sales-shot-import .sales-shot-row-head input { max-width: 100%; }
+      .sales-visual .sales-shot-import .sales-actions { flex-wrap: wrap; }
+      .sales-visual .v-review-image { display: block; max-width: 100%; max-height: 46dvh; object-fit: contain; margin: 8px auto; }
+    `;
+
+    const visualImageAccept = '.jpg,.jpeg,.png,.webp';
+    const visualAudioAccept = pcAudioTypes.map(type => '.' + type).join(',');
+    const visualTime = stamp => Number.isFinite(Date.parse(stamp)) ? crmClock.format(new Date(stamp)) : '时间待核';
+    function visualDuration(seconds) {
+      if (!Number.isFinite(seconds) || seconds < 0) return '';
+      const total = Math.round(seconds);
+      return [Math.floor(total / 60), total % 60].map(n => String(n).padStart(2, '0')).join(':');
+    }
+
+    // The tick marks are a playback ruler. The evidence endpoint supplies no waveform or transcript.
+    function visualPlayback(event) {
+      const audio = event.currentTarget;
+      const track = audio.closest('details')?.querySelector('.v-audio-track');
+      if (!track || !Number.isFinite(audio.duration) || !audio.duration || !Number.isFinite(audio.currentTime)) return;
+      const percent = Math.min(100, Math.max(0, Math.round(audio.currentTime / audio.duration * 100)));
+      track.style.setProperty('--played', percent + '%');
+      track.setAttribute('aria-valuenow', String(percent));
+      track.title = '播放进度 ' + visualDuration(audio.currentTime) + ' / ' + visualDuration(audio.duration);
+    }
+
+    function visualChronology(state, events, filesOnly) {
+      const rows = [];
+      const seenImages = new Set();
+      for (const message of state.messages) {
+        if (filesOnly) {
+          if (!message.imageUrl && !['file', 'image'].includes(message.msgType)) continue;
+          if (message.imageUrl && seenImages.has(message.imageUrl)) continue;
+          if (message.imageUrl) seenImages.add(message.imageUrl);
+        }
+        rows.push({ key: 'message:' + message.id, at: message.occurredAt, message });
+      }
+      for (const rec of state.recordings || []) {
+        rows.push({ key: 'recording:' + rec.recordingId, at: rec.occurredAt, rec });
+      }
+      if (!filesOnly) for (const [index, event] of (events || []).entries()) {
+        if (event.type !== 'follow' || !['note', 'paste'].includes(event.source) || event.revokedAt) continue;
+        rows.push({ key: 'note:' + (event.id || event.at + ':' + index), at: event.at, note: event });
+      }
+      const time = row => Number.isFinite(Date.parse(row.at)) ? Date.parse(row.at) : -Infinity;
+      return rows.sort((a, b) => time(a) - time(b));
+    }
+
+    function visualSource(rows, jump) {
+      const id = jump?.sourceId ?? jump?.id;
+      if (!id) return null;
+      const rec = /^recording:(.+):\d+$/.exec(id);
+      if (rec || jump.sourceType === 'phone_asr') {
+        const row = rows.find(item => item.rec?.recordingId === (rec?.[1] || id));
+        if (row) return { key: row.key, hint: '已定位原录音，请播放核对。' };
+        if (rec) return { hint: '对应录音已不可用，请核对最新材料。' };
+      }
+      const row = rows.find(item => item.message && String(item.message.id) === String(id));
+      if (!row) return { missing: true };
+      const version = jump.sourceVersion ?? jump.version;
+      if ((version != null && row.message.version !== version) ||
+          (jump.sourceType && jump.sourceType !== row.message.source)) {
+        return { hint: '来源版本已变化，请核对最新记录。' };
+      }
+      return { key: row.key };
+    }
+
+    function visualBubble(text, quote, incoming) {
+      const start = quote ? text.indexOf(quote) : -1;
+      if (start >= 0) return h(Fragment, null, text.slice(0, start), h('mark', null, quote), text.slice(start + quote.length));
+      if (!incoming) return text;
+      // Emphasise literal document names and times only. Never manufacture an appointment from them.
+      const fragments = text.split(/((?:[一二三四五六七八九十\d]+个?校区的?)?(?:试点)?(?:排期表|报价单|报价表|课程安排|师资介绍|课程介绍|课表)|(?:今天|明天|后天)?(?:下午|上午|晚上|早上)?[一二三四五六七八九十两\d]{1,3}点(?:半|[一二三四五六七八九十\d]{1,3}分)?|(?:[01]?\d|2[0-3])[:：][0-5]\d(?:\s*(?:至|到|[-~—])\s*(?:[01]?\d|2[0-3])[:：][0-5]\d)?)/u);
+      return fragments.map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
+    }
+
+    function VisualEvidence({ card, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
+      preview, openImage, closePreview, onTranscript }) {
+      const rows = visualChronology(state, state.denied ? [] : card.events, filesOnly);
+      const target = visualSource(rows, filesOnly ? null : jump);
+      const anchor = useRef(null);
+      const previous = useRef(null);
+      const focused = useRef(null);
+      const firstLoad = useRef(true);
+      const lastFeed = useRef(filesOnly);
+      const tail = useRef(null);
+      const search = useRef({ jump, pages: 0 });
+      // The plan shortcuts and attachment tray can resize the viewport after
+      // the first paint. Follow the tail only if the reader was already there.
+      useEffect(() => {
+        const root = flow.current;
+        if (!root || filesOnly || typeof ResizeObserver === 'undefined') return;
+        let lastHeight = root.clientHeight;
+        const observer = new ResizeObserver(() => {
+          const tailGap = root.scrollHeight - root.scrollTop - lastHeight;
+          if (Math.abs(tailGap) < 3 && !previous.current) root.scrollTop = root.scrollHeight;
+          lastHeight = root.clientHeight;
+        });
+        observer.observe(root);
+        return () => observer.disconnect();
+      }, [filesOnly]);
+      useEffect(() => {
+        if (!state.loaded || loading || error) return;
+        const root = flow.current;
+        if (!root) return;
+        if (search.current.jump !== jump) search.current = { jump, pages: 0 };
+        // Bound automatic lookups. Older pages remain accessible via the explicit history control.
+        if (target?.missing && state.nextCursor && search.current.pages < 3) {
+          search.current.pages++;
+          void load();
+          return;
+        }
+        if (target && (focused.current?.jump !== jump || focused.current?.key !== target.key) && anchor.current) {
+          anchor.current.scrollIntoView({ block: 'center', behavior: 'auto' });
+          focused.current = { jump, key: target.key };
+        } else if (previous.current) {
+          const old = previous.current;
+          root.scrollTop = old.top + root.scrollHeight - old.height;
+        } else if (firstLoad.current || lastFeed.current !== filesOnly ||
+            (rows.at(-1)?.note && rows.at(-1).key !== tail.current)) {
+          root.scrollTop = filesOnly ? 0 : root.scrollHeight;
+        }
+        lastFeed.current = filesOnly;
+        tail.current = rows.at(-1)?.key;
+        firstLoad.current = false;
+        previous.current = null;
+      }, [state, card.events, loading, error, jump, filesOnly]);
+      const loadEarlier = () => {
+        const root = flow.current;
+        previous.current = root && { top: root.scrollTop, height: root.scrollHeight };
+        void load();
+      };
+      const content = [];
+      if (!filesOnly && (state.coverage === 'partial' || state.messages.some(msg => msg.source === 'legacy_collector'))) {
+        content.push(h('div', { key: 'coverage', className: 'v-note' }, '仅显示已入档的沟通，记录可能不完整。'));
+      }
+      if (state.nextCursor) content.push(h('button', { key: 'earlier', type: 'button', className: 'txt',
+        disabled: loading, onClick: loadEarlier }, loading ? '正在读取…' : '更早的记录'));
+      if (target && !target.key && state.loaded && !loading && !error) {
+        content.push(h('div', { key: 'missing', ref: anchor, role: 'status', className: 'internal' },
+          target.hint || (state.nextCursor ? '当前记录中未找到原话，可继续查看更早的记录。' : '未找到对应原话，材料可能已更新或撤回。')));
+      }
+      let day = '', startOfDay = 0;
+      for (const row of rows) {
+        const at = Date.parse(row.at);
+        const stamp = Number.isFinite(at) ? crmToday(at) : null;
+        if (day !== stamp) {
+          day = stamp;
+          startOfDay = content.length;
+          const date = day && day.split('-').map(Number);
+          const today = crmToday();
+          const prefix = day === today ? '今天 · ' : date && !today.startsWith(date[0] + '-') ? date[0] + ' 年 ' : '';
+          content.push(h('div', { key: 'day:' + row.key, className: 'dater', 'data-today': day === today || undefined },
+            date ? prefix + date[1] + ' 月 ' + date[2] + ' 日' : '日期待核对'));
+        }
+        const { rec, message, note } = row;
+        const match = row.key === target?.key;
+        const props = { key: row.key, ref: match ? anchor : undefined, 'data-source-id': rec?.recordingId || message?.id };
+        const time = visualTime(row.at);
+        if (note) {
+          content.push(h('div', { ...props, className: 'internal' },
+            h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
+            [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
+        } else if (rec) {
+          const audio = audioUrls[rec.recordingId];
+          content.push(h('details', { ...props, className: 'callout' + (match ? ' v-match' : ''), open: match || undefined,
+            onToggle: e => { if (!e.currentTarget.open) e.currentTarget.querySelector('audio')?.pause(); } },
+            h('summary', { onClick: e => {
+              if (!e.currentTarget.parentElement.open && rec.mediaUrl && !audio?.url && !audio?.loading) void playRecording(rec);
+            } }, visIcon('phone-incoming'), h('b', null, '通话录音'),
+              h('span', { className: 'quiet' }, time),
+              h('span', { className: 'sound grow v-audio-track', role: 'progressbar', title: '播放进度',
+                'aria-label': '录音播放进度', 'aria-valuenow': 0 }),
+              h('span', { className: 'v-audio-duration' }, visualDuration(rec.duration)),
+              rec.state && onTranscript
+                ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
+                    onClick: e => { e.preventDefault(); e.stopPropagation(); onTranscript(rec); } },
+                  !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
+                : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
+            match && h('div', { className: 'minor' }, target.hint),
+            h('div', { className: 'trans fine' },
+              audio?.url ? h('audio', { controls: true, src: audio.url, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
+                onLoadedMetadata: e => {
+                  const player = e.currentTarget;
+                  if (player.closest('details')?.open) void player.play().catch(() => {});
+                } }) :
+                h(Fragment, null, audio?.error && h('div', { role: 'alert' }, audio.error),
+                  rec.mediaUrl ? h('button', { type: 'button', disabled: !!audio?.loading, onClick: () => void playRecording(rec) },
+                    audio?.loading ? '正在加载…' : audio?.error ? '重试播放' : '播放录音') : '录音暂不可用'))));
+        } else {
+          const mine = message.direction === 'outgoing';
+          const who = mine ? (card.readOnly ? card.ownerName || '我方' : '我') :
+            message.direction === 'incoming' ? visName(card).name : '说话人待核对';
+          const source = evidenceSources[message.source] || '其他来源';
+          const image = message.imageUrl && h('button', { type: 'button', className: 'txt', title: '查看原图',
+            'aria-label': '查看原图 · ' + time, onClick: () => void openImage(message.imageUrl) }, visIcon('photo'), filesOnly ? '查看原图' : source);
+          content.push(filesOnly
+            ? h('div', { ...props, className: 'card line v-archive-file' },
+              h('span', { className: 'grow' }, source + ' · ' + time), image || '没有可查看的原件')
+            : h('div', { ...props, className: 'entry' + (mine ? ' mine' : '') + (match ? ' v-match' : ''), 'data-stamp': time },
+              h('span', { className: 'avatar', 'aria-hidden': true }, [...who][0]),
+              h('div', { className: 'words' },
+                h('div', { className: 'who' }, h('span', { className: 'cut' }, who),
+                  h('span', null, time + (message.timeEstimated ? '（估算）' : '')), image ||
+                    (message.source === 'screenshot_vlm' ? h('span', { className: 'txt v-origin', title: '来源为截图识别，当前没有可供预览的原图' },
+                      visIcon('photo'), source) : h('span', null, source))),
+                h('div', { className: 'bubble' }, visualBubble(evidenceText(message), match && jump?.quote, message.direction === 'incoming')))));
+        }
+      }
+      // Keep a full conversation from the latest day together. A short
+      // exchange still shares the viewport with yesterday's context.
+      if (!filesOnly && startOfDay > 0 && content.length - startOfDay >= 5) {
+        const latest = content.splice(startOfDay);
+        content.push(h('div', { key: 'latest:' + day, className: 'v-latest-day' }, ...latest));
+      }
+      if (state.loaded && !error && !rows.length) content.push(h('div', { key: 'empty', className: 'empty' },
+        filesOnly ? '当前已加载的记录中暂无附件。' : '还没有聊天记录。'));
+      if (!state.loaded && !error) content.push(h(ReadStatus,{key:'loading',text:'正在读取聊天记录…'}));
+      if (error) content.push(h('div', { key: 'error', className: 'v-note', role: 'alert' }, error, ' ',
+        h('button', { type: 'button', onClick: () => void load() }, '重试')));
+      if (preview) content.push(h(Modal, { key: 'photo', title: '截图原图', onClose: closePreview },
+        h('div', { className: 'v-file-media' }, h('div', { className: 'line' }, h('strong', null, '截图原图'), h(CloseButton, { onClose: closePreview })),
+          preview.loading && '正在加载加密原图…', preview.error && h('p', { role: 'alert' }, preview.error),
+          preview.url && h('img', { src: preview.url, alt: '聊天截图原图' }))));
+      return h(Fragment, null, ...content);
+    }
+
+    function visualFiles(existing, incoming, canUseImages) {
+      const files = existing.slice();
+      const warnings = [];
+      for (const file of incoming) {
+        const name = file.name || '剪贴板图片';
+        const image = shotTypes.has(file.type) || (!file.type && /\.(jpe?g|png|webp)$/i.test(name));
+        const key = JSON.stringify([name, file.size, file.lastModified]);
+        if (files.some(item => item.key === key)) { warnings.push(name + ' 已在草稿中'); continue; }
+        if (files.length >= 16) { warnings.push('每次最多暂存 16 件，请分批处理'); break; }
+        if (!file.size) { warnings.push(name + ' 为空'); continue; }
+        if (image) {
+          if (!canUseImages) { warnings.push('当前客户不支持截图入档'); continue; }
+          const error = pcShotError([...files.filter(item => item.image).map(item => item.file), file]);
+          if (error) { warnings.push(name + ' · ' + error); continue; }
+        } else {
+          try { pcAudioExtension(file); }
+          catch (error) { warnings.push(name + ' · ' + error.message); continue; }
+        }
+        files.push({ key, name, image, file, status: 'draft' });
+      }
+      return { files, warning: [...new Set(warnings)].join('；') };
+    }
+
+    function visualDraft(id, store) {
+      const saved = store?.current?.get(id);
+      const files = (saved?.files || []).map(row => ['queued', 'uploading'].includes(row.status)
+        ? { ...row, status: 'failed', text: '上次上传结果未知，请核对后再重试' } : row);
+      return { id, text: saved?.text || '', files };
+    }
+
+    function useLocalMedia(file) {
+      const [preview, setPreview] = useState(null);
+      useEffect(() => {
+        if (!file) return;
+        const src = URL.createObjectURL(file);
+        setPreview({ file, src });
+        return () => URL.revokeObjectURL(src);
+      }, [file]);
+      return preview && preview.file === file ? preview.src : null;
+    }
+    function VisualShotOriginals({ files, duplicate }) {
+      const [index, setIndex] = useState(null);
+      const url = useLocalMedia(files[index]);
+      return h('div', null,
+        h('div', { className: 'row wrap' }, ...files.map((file, i) => h('button', { type: 'button', key: i,
+          'aria-pressed': i === index, title: file.name, onClick: () => setIndex(index === i ? null : i) },
+        (index === i ? '收起' : '查看') + '原图 ' + (i + 1) + (duplicate?.includes(i) ? ' · 重复' : '')))),
+        index !== null && url && h('img', { className: 'v-review-image', alt: '待核对原图 ' + (index + 1), src: url }));
+    }
+    function VisualFilePreview({ entry, name, close, setTime }) {
+      const url = useLocalMedia(entry.file);
+      return h(Modal, { title: '本地预览', onClose: close },
+        h('div', { className: 'v-file-media' }, h('div', { className: 'line' },
+          h('strong', null, '本地预览 · ' + name), h(CloseButton, { onClose: close })),
+        h('span', null, entry.name),
+        url && (entry.image ? h('img', { src: url, alt: '暂存截图' }) : h('audio', { src: url, controls: true })),
+        !entry.image && h(Fragment, null,
+          h('span', { className: 'minor' }, '本地播放取决于浏览器对录音格式的支持。'),
+          h('label', { className: 'row wrap' }, '实际通话时间',
+            h('input', { type: 'datetime-local', value: entry.occurredAt ? shotLocalTime(entry.occurredAt) : '',
+              disabled: !setTime, max: shotLocalTime(new Date()), onChange: e => setTime(e.target.value) })),
+          h('small', null, '使用本机时区。未填时按上传时间入档。'))));
+    }
+    function VisualAttachment({ item, open, remove, retry, disabled }) {
+      const thumb = useLocalMedia(item.image ? item.file : null);
+      const failed = ['failed', 'invalid'].includes(item.status);
+      return h('div', { className: 'file', 'data-failed': failed, title: [item.name, item.text].filter(Boolean).join(' · ') },
+        item.image ? thumb && h('img', { src: thumb, alt: '' }) : visIcon('file-music'),
+        h('button', { type: 'button', className: 'txt cut', onClick: open }, item.name),
+        failed ? h('button', { type: 'button', className: 'txt', onClick: retry, disabled }, '重试') :
+          item.text && h('small', null, item.text),
+        h('button', { type: 'button', className: 'ico', 'aria-label': '移除附件 ' + item.name,
+          disabled, onClick: remove }, visIcon('x')));
+    }
+
+    function VisualConversation({ id, card, editable, actions, feed, setFeed, heading, children, evidenceRevision,
+      draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
+      const wecom = wecomCustomerId(id);
+      const canShot = wecom && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
+      const canRecord = actions?.uploadRecording !== false;
+      const name = visName(card).name;
+      const flow = useRef(null);
+      const allPicker = useRef(null);
+      const localPicker = useRef(null);
+      const imagePicker = quickShotPicker || localPicker;
+      const audioPicker = useRef(null);
+      const images = useRef(null);
+      const audio = useRef(null);
+      const scope = useRef(null);
+      const submitting = useRef(false);
+      const batch = useRef([]);
+      const [dragging, setDragging] = useState(false);
+      const [saving, setSaving] = useState(false);
+      const [review, setReview] = useState(!!shotDrafts?.current?.has(id));
+      const [report, setReport] = useState('');
+      const [local, setLocal] = useState(null);
+      const [draft, setDraft] = useState(visualDraft(id, editable && draftStore));
+      const current = useRef(draft);
+      const hasData = editable && (review || hasNoteTags || !!draft.text || draft.files.length > 0);
+      const sending = files => files.some(row => ['queued', 'uploading'].includes(row.status));
+      const busy = saving || sending(draft.files);
+      const inDialog = event => event.target?.closest?.('dialog') || document.querySelector('dialog[open]');
+
+      function patch(next) {
+        if (scope.current?.aborted || !editable || current.current?.id !== id) return;
+        const value = { ...current.current, ...next };
+        current.current = value;
+        if (value.text || value.files.length) draftStore?.current?.set(id, value);
+        else draftStore?.current?.delete(id);
+        setDraft(value);
+      }
+      function add(files) {
+        if (!editable || scope.current?.aborted || !files.length) return;
+        if (submitting.current || sending(current.current.files)) return setReport('本批正在保存，请完成后再添加附件。');
+        if (!canRecord && Array.from(files).some(file => !/^image\//.test(file.type))) return setReport('当前不可上传录音。');
+        const next = visualFiles(current.current.files, files, canShot);
+        patch({ files: next.files });
+        setReport(next.warning);
+      }
+      useEffect(() => {
+        const controller = new AbortController();
+        scope.current = controller.signal;
+        if (!editable) {
+          draftStore?.current?.delete(id);
+          shotDrafts?.current?.delete(id);
+        }
+        const restored = visualDraft(id, draftStore);
+        current.current = restored;
+        setDraft(restored);
+        setReport(''); setSaving(false); setLocal(null); setDragging(false);
+        setReview(!!shotDrafts?.current?.has(id));
+        submitting.current = false;
+        const paste = event => {
+          if (controller.signal.aborted || event.defaultPrevented || inDialog(event) ||
+              event.target?.closest?.('input,select,textarea:not([data-v-memo]),[contenteditable=true]')) return;
+          const files = Array.from(event.clipboardData?.files || []);
+          if (!files.length) for (const item of Array.from(event.clipboardData?.items || [])) {
+            const file = item.kind === 'file' && item.getAsFile();
+            if (file) files.push(file);
+          }
+          if (!files.length) return;
+          event.preventDefault();
+          add(files);
+        };
+        if (editable) window.addEventListener('paste', paste);
+        return () => {
+          controller.abort();
+          if (editable) window.removeEventListener('paste', paste);
+        };
+      }, [id, editable, canShot, canRecord, draftStore, shotDrafts]);
+      useEffect(() => { onDraftChange?.(id, hasData); }, [id, hasData]);
+      useEffect(() => {
+        if (feed !== 'chat' && flow.current) flow.current.scrollTop = 0;
+      }, [feed]);
+
+      // Each file retains its identity and occurrence time on retry. Only acknowledged rows leave the tray.
+      function queueChanged(updates) {
+        const updatesById = new Map(updates.map(item => [item.key, item]));
+        patch({ files: current.current.files.flatMap(row => {
+          const change = updatesById.get(row.key);
+          return change?.status === 'saved' ? [] : [change ? { ...row, ...change } : row];
+        }) });
+      }
+      async function save(retryKey) {
+        const signal = scope.current;
+        if (!editable || !signal || signal.aborted || submitting.current || sending(current.current.files)) return;
+        const snapshot = current.current;
+        const text = snapshot.text.trim();
+        const entries = snapshot.files.filter(item => !retryKey || item.key === retryKey);
+        const photos = entries.filter(item => item.image);
+        const clips = entries.filter(item => !item.image);
+        if (photos.length && !canShot || clips.length && !canRecord) return setReport('附件权限已变化，请移除附件后再保存。');
+        if (photos.length && (review || shotDrafts?.current?.has(id))) return setReport('请先核对上一批截图，或将这批截图移出草稿。');
+        if (photos.length && !images.current || clips.length && !audio.current) return setReport('上传组件正在准备，请稍后重试。');
+        submitting.current = true;
+        setSaving(true);
+        setReport('');
+        try {
+          // Save the note before the uploads change the CRM version. Attachment-only saves do not create empty notes.
+          if (!retryKey && (text || hasNoteTags)) {
+            const response = await onSubmitNote(text);
+            if (signal.aborted || response === false) return;
+            patch({ text: '' });
+          }
+          if (signal.aborted) return;
+          setFeed('chat');
+          const ready = entries.map(item => ({ ...item, status: 'queued', text: '等待上传',
+            occurredAt: item.occurredAt || null }));
+          batch.current = ready.map(item=>item.key);
+          const byKey = new Map(ready.map(item => [item.key, item]));
+          patch({ files: current.current.files.map(row => byKey.get(row.key) || row) });
+          if (clips.length) audio.current(ready.filter(item => !item.image));
+          if (photos.length) {
+            queueChanged(photos.map(item => ({ key: item.key, status: 'uploading', text: '识别中' })));
+            const result = await images.current(photos.map(item => item.file));
+            if (!signal.aborted) queueChanged(photos.map(item => ({ key: item.key, status: result ? 'saved' : 'failed',
+              text: result ? '等待核对' : '识别失败，可重试' })));
+          }
+        } catch (error) {
+          if (!signal.aborted) setReport(error.message || '保存失败，请核对后重试。');
+        } finally {
+          if (!signal.aborted) { submitting.current = false; setSaving(false); }
+        }
+      }
+      const onPick = event => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        add(files);
+      };
+      const choose = (ref, iconName, title) => h('button', { type: 'button', className: 'ico', 'aria-label': title, title,
+        disabled: busy, onClick: () => ref.current?.click() }, visIcon(iconName));
+      const submitDisabled = busy || !(draft.text.trim() || hasNoteTags || draft.files.length);
+      const filesOnly = feed === 'files';
+      const readOnly = !editable || draft.id !== id;
+      const failed = draft.files.find(row => row.status === 'failed' || row.status === 'invalid');
+      const batchKeys = batch.current ?? [];
+      const inFlight = draft.files.filter(row => ['queued','uploading'].includes(row.status) && batchKeys.includes(row.key));
+      const finished = batchKeys.length - inFlight.length;
+      return h('main', { className: 'chat col',
+        onDragOver: event => {
+          if (!event.dataTransfer?.types?.includes('Files')) return;
+          event.preventDefault();
+          if (!readOnly && !inDialog(event)) setDragging(true);
+        },
+        onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); },
+        onDrop: event => {
+          setDragging(false);
+          if (!event.dataTransfer?.files?.length) return;
+          event.preventDefault();
+          if (!readOnly && !inDialog(event)) add(Array.from(event.dataTransfer.files));
+        } },
+        heading,
+        h('div', { className: 'scroll v-flow', ref: flow, 'aria-label': filesOnly ? '附件' : feed === 'activity' ? '全部动态' : '聊天与录音' },
+          children,
+          filesOnly && !readOnly && draft.files.length > 0 && h(Fragment, null,
+            h('div', { className: 'dater' }, '本地草稿 · ' + draft.files.length + ' 件'),
+            ...draft.files.map(item => h('div', { key: item.key, className: 'card line v-archive-file' },
+              h('span', { className: 'grow cut' }, item.name), h('small', null, item.text || '未上传'),
+              h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
+          feed !== 'activity' && (wecom
+            ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
+              visual: { card, filesOnly, flow, jump, onTranscript } })
+            : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
+        readOnly ? h('div', { className: 'ropad row' }, visIcon('lock'),
+          '只读视角 · ' + (card.ownerName ? '由' + card.ownerName + '负责，' : '') + '可查看资料和记录') :
+          h('div', { className: 'inputArea' },
+            quickActions,
+            legacyActions,
+            canShot && h(ScreenshotImport, { key: 'shots:' + id, lead: { id, name }, triggerUploadRef: images, shotDrafts,
+              embedded: true, compact: true, onReviewChange: setReview, onSaved: receipt => onSaved('shot', receipt) }),
+            canRecord && h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
+              onUploaded: receipt => onSaved('audio', receipt) }),
+            inFlight.length > 0 && h(ReadCount,{title:'已处理附件',value:finished,total:batchKeys.length}),
+            (report || failed) && h('div', { className: 'v-draft-report', role: 'alert' }, report || failed.name + ' · ' + failed.text),
+            h('div', { className: 'box' },
+              h('div', { className: 'attRow' }, ...draft.files.map(item => h(VisualAttachment, {
+                key: item.key, item, disabled: busy, open: () => setLocal(item), retry: () => void save(item.key),
+                remove: () => { patch({ files: current.current.files.filter(row => row.key !== item.key) }); setReport(''); },
+              }))),
+              h('textarea', { rows: 2, maxLength: 500, 'aria-label': '内部跟进记录', 'data-v-memo': true,
+                disabled: saving, value: draft.text, placeholder: '记下跟进内容，或粘贴截图、拖入录音…',
+                onChange: event => patch({ text: event.target.value }), onKeyDown: event => {
+                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
+                      !event.nativeEvent?.isComposing && !event.isComposing && event.keyCode !== 229) {
+                    event.preventDefault();
+                    if (!submitDisabled) void save();
+                  }
+                } }),
+              h('div', { className: 'composeFoot' },
+                h('input', { type: 'file', hidden: true, multiple: true, ref: allPicker,
+                  accept: wecom ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
+                canShot && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
+                h('input', { type: 'file', hidden: true, multiple: true, ref: audioPicker, accept: visualAudioAccept, onChange: onPick }),
+                canRecord && canShot && choose(allPicker, 'plus', '添加截图和录音'),
+                canShot && choose(imagePicker, 'photo', '选择截图'),
+                canRecord && choose(audioPicker, 'microphone', '选择通话录音'),
+                h('small', { className: 'row' }, visIcon('lock'), '只存内部',
+                  h('span', { className: 'wide cut' }, ' · ' + name + ' · 不发客户')),
+                draft.text.trim() && onDraftPlan
+                  ? h('button', { type: 'button', className: 'txt push v-extract', disabled: busy,
+                    title: '把这段文字提取成计划草稿，原文仍保留在输入框', onClick: () => onDraftPlan(draft.text.trim()) }, visIcon('sparkles'), '提取计划')
+                  : h('span', { className: 'push quiet mono desk' }, 'Ctrl ↵'),
+                h('button', { type: 'button', className: 'primary v-submit', disabled: submitDisabled,
+                  onClick: () => void save() }, busy ? '保存中…' : '记录跟进'))),
+            local && h(VisualFilePreview, { entry: local, name, close: () => setLocal(null),
+              setTime: busy || local.status !== 'draft' ? null : value => {
+                const at = Date.parse(value);
+                if (value && (!Number.isFinite(at) || at > Date.now())) return;
+                const occurredAt = value ? new Date(at).toISOString() : null;
+                const next = { ...local, occurredAt };
+                setLocal(next);
+                patch({ files: current.current.files.map(item => item.key === local.key ? next : item) });
+              } })),
+        dragging && h('div', { className: 'overlayDrop', 'aria-hidden': true }, h('b', null,
+          '添加到 ' + name + (card.wecomAccountName ? ' · ' + card.wecomAccountName : '') + ' 的草稿')));
+    }

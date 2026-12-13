@@ -136,6 +136,9 @@ export const API_CONTRACTS = Object.freeze([
     route('POST', mobile('/auth/exchange'), 'exchange_code'), route('POST', mobile('/auth/logout'), 'mobile_bearer')),
   group('wecomJsSdk', 'A', route('GET', mobile('/wecom/jssdk-sign'), sales)),
   group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
+  // A 侧独立扩展，现有网关与宿主路由共用此声明。
+  group('followupPlan', 'A', route('GET', mobile('/customers/followups'), 'mobile_bearer'),
+    route('GET', customer + '/followups', 'mobile_bearer'), route('POST', customer + '/followups', sales)),
   group('customerDetail', 'B', route('GET', mobile('/customers/by-external'), 'mobile_bearer'), route('GET', customer, 'mobile_bearer'),
     route('GET', customer + '/portrait', 'mobile_bearer'), route('POST', customer + '/portrait', 'mobile_bearer')),
   group('crm', 'B',

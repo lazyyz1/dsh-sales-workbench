@@ -34,6 +34,8 @@ export function detailFieldText(field, value) {
   return field === 'enteredAt' ? businessTimestamp(value) : value;
 }
 
+export const customerPlanLabels = Object.freeze({ all:'全部', late:'逾期', today:'今天', wait:'等待', done:'完成', stop:'勿扰' });
+
 export function readFilters(search) {
   const p = new URLSearchParams(search);
   const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';
@@ -47,6 +49,12 @@ export function readFilters(search) {
     const val = (p.get(key) || '').trim();
     if (val) result[key] = Array.from(val).slice(0, 80).join('');
   }
+  if (!result.bucket && !result.ownerId && Object.hasOwn(customerPlanLabels,p.get('planBucket'))) {
+    result.planBucket = p.get('planBucket');
+    if (p.get('scope') === 'mine') result.scope = 'mine';
+  }
+  if (p.get('scope') === 'all') result.scope = 'all';
+  if (p.get('focus') === 'saPipeline') result.focus = 'saPipeline';
   return result;
 }
 
@@ -55,6 +63,12 @@ export function filterParams(filters) {
   for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) {
     if (filters[key]) query.set(key, filters[key]);
   }
+  if (filters.planBucket && !filters.bucket) {
+    query.set('planBucket',filters.planBucket);
+    if (filters.scope === 'mine') query.set('scope','mine');
+  }
+  if (filters.scope === 'all') query.set('scope','all');
+  if (filters.focus === 'saPipeline') query.set('focus',filters.focus);
   return query;
 }
 
@@ -181,6 +195,7 @@ export function planRestriction(customer) {
 
 export function createCustomerList(request, criteria, signal) {
   const filters = { ...criteria };
+  let groupingUnavailable = false;
   let page;
   let pageCount = 0;
   async function fetchPage(cursor) {
@@ -194,6 +209,38 @@ export function createCustomerList(request, criteria, signal) {
   async function first() {
     page = undefined;
     pageCount = 0;
+    if (filters.focus || (filters.scope === 'all' && !filters.planBucket && !filters.bucket)) {
+      // A board count must not acquire a default CRM bucket or lose its authorization filter.
+      page = await fetchPage();
+      if (!Array.isArray(page?.items)) throw new Error('客户名单暂时不可用。');
+      pageCount = 1;
+      return page;
+    }
+    if (filters.planBucket) {
+      const all = filters.scope === 'all';
+      try {
+        let planned;
+        try { planned = await fetchPage(); }
+        catch (failure) {
+          if (!all || signal?.aborted || failure.status !== 400 || failure.code !== 'INVALID_ARGUMENT') throw failure;
+          filters.scope = '';
+          planned = await fetchPage();
+        }
+        if (!Array.isArray(planned?.items)) throw new Error('客户列表暂时不可用。');
+        if (Number.isSafeInteger(planned.planCounts?.[filters.planBucket])) {
+          page = planned;
+          pageCount = 1;
+          return page;
+        }
+      } catch (error) {
+        // Only an unsupported query can fall back. Never retry an authorization failure.
+        if (signal?.aborted || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+      }
+      if (signal?.aborted) return;
+      groupingUnavailable = true;
+      filters.planBucket = '';
+      filters.scope = all ? 'all' : '';
+    }
     const auto = !filters.bucket;
     filters.bucket ||= 'P0_URGENT';
     try {
@@ -214,6 +261,8 @@ export function createCustomerList(request, criteria, signal) {
     if (!page?.nextCursor) return page;
     try {
       const data = await fetchPage(page.nextCursor);
+      if (!Array.isArray(data?.items) || (filters.planBucket && !Number.isSafeInteger(data.planCounts?.[filters.planBucket])))
+        throw new Error('客户列表分组已变化，请重新读取。');
       const cards = new Map(page.items.map(card => [card.id, card]));
       for (const card of data.items) cards.set(card.id, card);
       page = { ...data, items: [...cards.values()] };
@@ -224,7 +273,8 @@ export function createCustomerList(request, criteria, signal) {
       throw error;
     }
   }
-  return { first, more, filters, get page() { return page; }, get pageCount() { return pageCount; } };
+  return { first, more, filters, get page() { return page; }, get pageCount() { return pageCount; },
+    get groupingUnavailable() { return groupingUnavailable; } };
 }
 
 export function createCustomerDetail(request, id, signal) {

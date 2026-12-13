@@ -828,23 +828,10 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       ? 'AI 根据聊天、跟进记录和电话录音，总结这个客户是什么样的人、想要什么。' : '先同步企微聊天、补记跟进或导入电话录音，才能生成画像。') + '</p>' + historyLabel + button + statistics;
     const profile = result.portrait;
     const fields = lead.dossier?.fields || lead.customerContext?.dossier;
-    const scoped = lead.purchaseRating?.items.length ? lead.purchaseRating.active?.fields || {} : fields;
-    const portraitFact = (item, fallback) => item?.state === 'cleared' || item?.value || item?.withdrawn || item?.candidates?.length
-      ? factValue(item) : fallback;
     const business = fields?.business?.state === 'cleared' ? '已人工清空' : fields?.business?.value;
-    const facts = [...(business ? [['客户业务', business]] : []),
-      ...(lead.purchaseRating ? [] : [['意向', profile.intent]]), ['紧迫度', profile.urgency],
-      ['预算', portraitFact(scoped?.budget, fields ? '未提及' : profile.budget)],
-      ['决策人', portraitFact(scoped?.decision, fields ? '未明确' : profile.decisionMaker)]];
     const currentItems = (item, fallback) => !fields ? fallback : item?.items?.length ?
       item.items.map(fact => ({ text: fact.value, messageId: fact.evidenceId, excerpt: fact.excerpt, at: fact.at })) : item?.value ? [item.value] : [];
     const evidence = lead.messages.filter(message => (result.evidence || []).includes(message.id));
-    const latestCustomer = latestPortraitCustomerMessage(lead.messages);
-    const latestText = latestCustomer?.text.trim() || '';
-    const latestRemark = latestCustomer ? '<div class="portrait-latest"><h3>' + icon('quote', 13) + '最近客户原话</h3><p>“' +
-      escapeHtml(latestText.slice(0, 150) + (latestText.length > 150 ? '…' : '')) +
-      '”</p><button class="inline-evidence evidence-chip" type="button" data-evidence="' + escapeHtml(latestCustomer.id) + '">' + icon('clock', 11) +
-      escapeHtml(fmt(chartDate, latestCustomer.at) + ' ' + fmt(time, latestCustomer.at)) + ' · 查看消息</button></div>' : '';
     const listKinds = { 客户在问什么: ['inquiry', 'locate'], 客户想要什么: ['needs', 'checkCircle'], 客户担心什么: ['concerns', 'alert'], 下一步: ['next', 'arrow'],
       之前建议的下一步: ['next', 'arrow'], 可以这样聊: ['talk', 'message'], 要注意的: ['risk', 'alert'] };
     const list = (label, items = []) => {
@@ -864,7 +851,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     };
     const status = result.legacy ? '<p class="stale-note">' + icon('alert', 13) + '这是旧版画像，点下面「更新画像」重新生成</p>' :
       result.stale ? '<p class="stale-note">' + icon('alert', 13) + '后面又有新聊天，画像可以更新了</p>' : '';
-    const tags = Array.isArray(profile.tags) ? profile.tags : result.tags || [];
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(result.at)) / 60000));
     const updated = Number.isFinite(elapsed) ? elapsed < 60 ? elapsed + ' 分钟前' : briefDate(result.at) : '';
     const covered = result.coverage ? '看了 ' + result.coverage.count + ' 条聊天' : '以前生成的画像';
@@ -882,8 +868,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const replyDays = lastReply ? (Date.now() - Date.parse(lastReply)) / 86400000 : Infinity;
     const heat = !incoming.length || replyDays > 7 ? 'cold' : replyDays <= 2 && (asked >= 2 || incoming.length >= 4) ? 'hot' : 'warm';
     const heatLabel = { hot: '热', warm: '温', cold: '冷' }[heat];
-    const heatText = !incoming.length ? '客户还没说过有内容的话' :
-      [asked ? '主动问了 ' + asked + ' 个问题' : '说了 ' + incoming.length + ' 句', lastReply ? ago(lastReply) + '回过' : ''].filter(Boolean).join(' · ');
     const pill = (text, tone = 'soft') => '<span class="pv-pill" data-tone="' + tone + '">' + escapeHtml(text) + '</span>';
     const known = (card ? [card.subject, card.role !== '未知' && card.role, card.students && '学员 ' + card.students, card.city] :
       [business && business !== '已人工清空' && business]).filter(Boolean);
@@ -930,7 +914,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       '<span class="pv-why">' + escapeHtml(!incoming.length ? '客户还没说过有内容的话' : asked ? '主动问了 ' + asked + ' 个问题' : '说了 ' + incoming.length + ' 句') + '</span></div>';
     const worryItems = (currentItems(fields?.concerns, profile.objections) || []).map(item => typeof item === 'string' ? item : item?.text).filter(Boolean).slice(0, 4);
     const worries = worryItems.length ? '<ul class="pv-list">' + worryItems.map(item => '<li>' + escapeHtml(item) + '</li>').join('') + '</ul>' : '';
-    const legacyRemark = !card && latestCustomer ? '“' + escapeHtml(latestText.slice(0, 120) + (latestText.length > 120 ? '…' : '')) + '”' : '';
+    const latestText = !card && latestPortraitCustomerMessage(lead.messages)?.text.trim();
+    const legacyRemark = latestText ? '“' + escapeHtml(latestText.slice(0, 120) + (latestText.length > 120 ? '…' : '')) + '”' : '';
     const legacyHint = !card ? '<p class="pv-hint">' + icon('info', 12) + '旧版画像。点下面「更新画像」，能看到客户问过的问题、来意这些新内容。</p>' : '';
     const portraitCard = `<section class="pv" aria-label="客户画像">
       <header class="pv-head"><h3>${escapeHtml(headline)}</h3>

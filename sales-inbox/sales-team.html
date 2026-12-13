@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>销售工作台 · DeepSeek Harness</title>
-  <link rel="stylesheet" href="/sales/team-static/workspace.css">
   <style>
     /* Attio / Linear Modern Light Precision CRM — Seamless inside DeepSeek Harness */
     * { box-sizing: border-box; }
@@ -134,6 +133,25 @@
       body[data-sales-screen="login"] { padding: 20px 14px; }
       .sales-login { padding: 26px 20px 22px; }
     }
+    .sales-login .login-track { display:flex; align-items:flex-start; gap:6px; padding:0; margin:0 0 20px; list-style:none; font-size:12px; text-align:center; color:var(--muted); }
+    .login-track li { flex:1; }
+    .login-track li:before { content:''; display:block; height:4px; background:var(--line); border-radius:5px; margin-bottom:7px; }
+    .login-track [aria-current=step] { font-weight:600; color:var(--accent); }
+    .login-track [aria-current=step]:before { background:var(--accent); }
+    .login-track .done:before { background:var(--green,#18a058); }
+    .sales-login:not(.wecom-login) { padding:32px; border-radius:17px; box-shadow:0 15px 44px -30px #19294640; }
+    .sales-login:not(.wecom-login) .brands { margin-bottom:22px; }
+    .sales-login:not(.wecom-login) h1 { font-size:22px; }
+    .sales-login:not(.wecom-login) .primary { min-height:43px; font-size:14px; }
+    .sales-login .login-subtitle { font-size:13px; line-height:1.7; }
+    .sales-login #feishu-scan:not(:empty) { background:var(--bg); border-radius:10px; padding:13px; line-height:1.7; font-size:13px; }
+    #feishu-scan[data-error=true] { color:var(--danger,#ba3939); }
+    .sales-login #feishu-scan p { margin:4px 0; }
+    .sales-login #feishu-scan .waiting, .sales-boot-loading { display:flex; align-items:center; gap:7px; justify-content:center; }
+    #feishu-scan .waiting:before,.sales-boot-loading:before { content:''; width:12px; height:12px; border-radius:50%; border:2px solid var(--accent); border-right-color:transparent; animation:team-spin .85s linear infinite; }
+    @keyframes team-spin { to {transform:rotate(360deg);} }
+    @media (prefers-reduced-motion:reduce) { #feishu-scan .waiting:before,.sales-boot-loading:before { animation:none; } }
+    @media (max-width:450px) { .sales-login:not(.wecom-login) { padding:26px 18px; } }
   </style>
   <script>try{var t=localStorage.getItem('dsh_sales_theme_v2');if(t==='dark')document.documentElement.dataset.theme='dark';}catch(e){}</script>
   <link rel="modulepreload" href="/sales/team-static/sales-team-renderer.js">
@@ -403,6 +421,11 @@ The bird is [ByteDance IconPark's NewLark (飞书-新) vector](https://github.co
 </div>
       <h1 id="sales-login-title">销售工作台</h1>
       <p class="login-subtitle">使用公司的飞书账号进入团队工作台。</p>
+      <ol class="login-track" aria-label="登录进度">
+        <li aria-current="step">飞书登录</li>
+        <li>确认身份</li>
+        <li>进入工作台</li>
+      </ol>
       <button type="button" class="primary" data-action="feishu-start">
         飞书扫码登录
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>

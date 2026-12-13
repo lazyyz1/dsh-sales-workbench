@@ -1,0 +1,168 @@
+{
+  "description": "合成验收输入与目标结果。能力字段须由服务端显式声明。样本不证明现网已实现。",
+  "cases": [
+    {
+      "id": "H1-1",
+      "upload": {
+        "confirmationSchema": 2,
+        "pendingBatchId": "mock-1",
+        "messages": [
+          {
+            "index": 0,
+            "sourceIndex": 0,
+            "imageIndex": 0,
+            "direction": "incoming",
+            "content": "请发资料",
+            "occurredAt": "2026-12-10T08:00:11.123Z"
+          },
+          {
+            "index": 1,
+            "sourceIndex": 1,
+            "imageIndex": 0,
+            "direction": "outgoing",
+            "content": "稍后提供",
+            "occurredAt": "2026-12-10T08:01:11.123Z"
+          },
+          {
+            "index": 2,
+            "sourceIndex": 2,
+            "imageIndex": 1,
+            "direction": "incoming",
+            "content": "明天回电",
+            "occurredAt": "2026-12-10T08:02:11.123Z"
+          }
+        ]
+      },
+      "deleteSourceIndex": 1,
+      "expectedSourceIndices": [
+        0,
+        2
+      ],
+      "expectedImages": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "H1-2",
+      "evidence": {
+        "coverage": "partial",
+        "messages": [
+          {
+            "id": "e1",
+            "source": "legacy_collector",
+            "direction": "incoming",
+            "content": "历史样例"
+          }
+        ]
+      },
+      "expected": "历史聊天，不能推断已开通会话存档"
+    },
+    {
+      "id": "H1-3",
+      "receipt": {
+        "insertedCount": 0,
+        "dedupedCount": 3,
+        "dedupSkippedCount": 3,
+        "coachEligible": false,
+        "replayed": true
+      },
+      "autoCoach": false
+    },
+    {
+      "id": "H1-4",
+      "message": {
+        "index": 0,
+        "direction": null,
+        "content": "请确认由谁说出"
+      },
+      "canConfirm": false
+    },
+    {
+      "id": "H1-5",
+      "receipt": {
+        "insertedCount": 2,
+        "dedupedCount": 0,
+        "customerVersion": 4
+      },
+      "autoCoach": false,
+      "expected": "不声明有效沟通，不带新版字段"
+    },
+    {
+      "id": "H1-6",
+      "detail": {
+        "canEdit": false,
+        "readOnly": true,
+        "access": {
+          "relation": "colleague",
+          "readOnlyReason": "not_owner",
+          "actions": {
+            "quickNote": false,
+            "crm": false,
+            "portrait": false,
+            "uploadScreenshot": false,
+            "confirmScreenshot": false,
+            "uploadRecording": false,
+            "coach": false,
+            "handoffSave": false
+          }
+        }
+      },
+      "expected": "只读并留痕，保存返回 403"
+    },
+    {
+      "id": "H1-7",
+      "sessionRevoked": {
+        "status": 403,
+        "code": "MOBILE_SALES_REVOKED"
+      },
+      "foreignCustomer": {
+        "status": 404,
+        "code": "CUSTOMER_NOT_FOUND"
+      }
+    }
+  ],
+  "H3": [
+    {
+      "admin": true,
+      "explicit": true,
+      "expectedBoardAccess": true
+    },
+    {
+      "admin": true,
+      "explicit": false,
+      "expectedBoardAccess": false
+    },
+    {
+      "admin": true,
+      "explicit": false,
+      "previouslyAuthorized": true,
+      "expectedBoardAccess": false
+    },
+    {
+      "admin": false,
+      "explicit": true,
+      "expectedBoardAccess": false
+    }
+  ],
+  "H10": {
+    "customers": [
+      {
+        "label": "家长",
+        "grade": "S",
+        "nonTarget": true
+      },
+      {
+        "label": "同行",
+        "grade": "A",
+        "nonTarget": true
+      },
+      {
+        "label": "机构决策人",
+        "grade": "S",
+        "nonTarget": false
+      }
+    ],
+    "expectedPipeline": 1
+  }
+}

@@ -276,6 +276,64 @@
       .stack td { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 10px; border: 0; padding: 4px 0; }
       .stack td::before { content: attr(data-l); color: var(--subtle); font-size: 12px; }
     }
+    .page-head { align-items:center; }
+    .sync-tools { display:grid; gap:8px; justify-items:end; }
+    .sync-head { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--mute); font-variant-numeric:tabular-nums; }
+    .sync-head progress { width:68px; height:5px; accent-color:var(--blue); }
+    .admin-error { padding:14px; margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px; border:1px solid color-mix(in srgb, var(--red) 34%,transparent); background:color-mix(in srgb, var(--red) 6%,var(--bg)); border-radius:10px; }
+    .admin-error p { margin:5px 0 0; color:var(--mute); }
+    .admin-error .btn,.admin-error a { flex:none; }
+    .admin-skeleton { display:grid; gap:16px; color:var(--mute); padding:24px 0; font-size:13px; }
+    .admin-skeleton i { height:34px; background:var(--well); border-radius:8px; }
+    .kpi-cell { position:relative; grid-template-columns:minmax(0,1fr) auto; column-gap:9px; padding-block:20px; }
+    .kpi-cell[aria-pressed=true] { box-shadow:inset 0 -2px var(--blue); }
+    .kpi-label,.kpi-val,.kpi-sub { grid-column:1; }
+    .kpi-label { font-size:13px; color:var(--mute); }
+    .kpi-val { font-size:25px; margin-block:3px; }
+    .admin-ring,.admin-bars { grid-column:2; grid-row:1/4; align-self:center; justify-self:end; }
+    .admin-ring { width:61px; height:61px; border-radius:50%; display:grid; align-content:center; justify-items:center; background:radial-gradient(closest-side,var(--bg) 81%,transparent 83%),conic-gradient(var(--blue) var(--part),var(--well) 0); }
+    .admin-ring b { font-size:14px; font-variant-numeric:tabular-nums; }
+    .admin-ring small { font-size:10px; color:var(--mute); }
+    .admin-bars { display:flex; align-items:end; gap:4px; padding:7px; border-bottom:1px solid var(--line); }
+    .admin-bars i { width:9px; background:var(--blue); opacity:.8; border-radius:3px 3px 0 0; }
+    .admin-bars i:nth-child(even) { opacity:.5; }
+    button:disabled { cursor:default; opacity:.5; }
+    [hidden] { display:none!important; }
+    @media (max-width:980px) and (min-width:781px) { .admin-bars, .admin-ring { display:none; } }
+    @media (max-width:780px) {
+      header { height:auto; padding:12px 16px; align-items:center; gap:10px; }
+      header .brand .scope-tag, header .who-name, #btn-policy { display:none; }
+      header .brand { gap:5px; font-size:13px; }
+      header .who { margin-left:auto; gap:6px; align-items:center; }
+      header .who a, header .who button { padding-inline:4px; font-size:12px; }
+      .stack td > .bar, .stack td > *:nth-child(n+2) { grid-column:2; }
+      .nset-row { align-items:flex-start; flex-direction:column; gap:8px; }
+      dialog .nset-row .ops { margin:0; padding:0; border:none; }
+      .sync-tools { justify-items:start; gap:4px; }
+      .page-head { align-items:flex-start; }
+      .kpi-cell { padding-block:12px; }
+      .kpi-val { font-size:21px; }
+      .admin-ring { width:56px; height:56px; }
+      .tab-tools { max-width:100%; overflow:auto; margin-bottom:7px; }
+      .seg button { white-space:nowrap; }
+      #view .ops { flex-wrap:wrap; }
+      .kpi-label { font-size:12px; }
+    }
+    @media (max-width:550px) {
+      .page-head { gap:9px; margin-bottom:10px; }
+      .kpi-ribbon { grid-template-columns:repeat(3,minmax(0,1fr)); margin-bottom:10px; }
+      .kpi-ribbon .kpi-cell { grid-template-columns:minmax(0,1fr); padding:10px 6px; gap:5px; border:0; align-content:start; }
+      .kpi-ribbon .kpi-cell:first-child { padding-left:0; }
+      .kpi-ribbon .kpi-cell+.kpi-cell { border-left:1px solid var(--line); padding-left:9px; }
+      .kpi-val { font-size:18px; }
+      .kpi-label,.kpi-label .status-dot-wrap { font-size:11px; white-space:normal; line-height:1.45; overflow-wrap:anywhere; }
+      .kpi-label .dot,.admin-bars { display:none; }
+      .kpi-sub { font-size:11px; line-height:1.45; }
+      .admin-ring { display:none; }
+      .tabs button { padding-inline:7px; }
+      .stack td { grid-template-columns:5em minmax(0,1fr); }
+      .tab-bar { gap:8px; }
+    }
   </style>
 </head>
 <body>
@@ -284,7 +342,7 @@
     <div class="brand">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M23.0584 4.95203C22.8129 4.83203 22.7074 5.06103 22.5639 5.17704C22.5149 5.21454 22.4734 5.26354 22.4319 5.30854C22.0734 5.69155 21.6543 5.94306 21.1073 5.91306C20.3073 5.86806 19.6243 6.11957 19.0203 6.73158C18.8918 5.97706 18.4652 5.52655 17.8162 5.23754C17.4767 5.08753 17.1332 4.93703 16.8952 4.61052C16.7292 4.37801 16.6837 4.11901 16.6007 3.8635C16.5477 3.70949 16.4952 3.55199 16.3177 3.52549C16.1252 3.49549 16.0497 3.65699 15.9742 3.792C15.6722 4.34401 15.5552 4.95203 15.5667 5.56805C15.5932 6.95359 16.1782 8.05712 17.3407 8.84215C17.4727 8.93215 17.5067 9.02215 17.4652 9.15366C17.3857 9.42416 17.2917 9.68667 17.2087 9.95718C17.1557 10.1297 17.0767 10.1677 16.8917 10.0922C16.2537 9.82568 15.7027 9.43117 15.2156 8.95465C14.3891 8.15513 13.6416 7.2726 12.7096 6.58158C12.4906 6.42007 12.2716 6.27007 12.045 6.12707C11.094 5.20354 12.1696 4.44502 12.4186 4.35501C12.6791 4.26101 12.5091 3.938 11.6675 3.942C10.826 3.9455 10.056 4.22751 9.07446 4.60302C8.93096 4.65952 8.77995 4.70052 8.62545 4.73452C7.73492 4.56552 6.80989 4.52802 5.84386 4.63702C4.02481 4.83953 2.57177 5.69955 1.50373 7.1676C0.220694 8.93215 -0.0813148 10.9372 0.288196 13.0283C0.676708 15.2323 1.80174 17.0569 3.53029 18.4834C5.32285 19.9625 7.38741 20.6875 9.74298 20.5485C11.1735 20.466 12.7661 20.2745 14.5626 18.7539C15.0156 18.9795 15.4912 19.0695 16.2797 19.137C16.8872 19.1935 17.4722 19.107 17.9252 19.013C18.6347 18.8629 18.5857 18.2059 18.3292 18.0854C16.2497 17.1169 16.7062 17.5109 16.2912 17.1919C17.3477 15.9419 18.9618 13.7198 19.4598 10.6942C19.5088 10.3602 19.5713 9.88968 19.5638 9.61917C19.5598 9.45417 19.5978 9.39016 19.7863 9.37116C20.3073 9.31116 20.8128 9.16866 21.2773 8.91315C22.6249 8.17713 23.1684 6.96809 23.2964 5.51905C23.3154 5.29754 23.2924 5.06853 23.0584 4.95203ZM11.3165 17.9954C9.30097 16.4109 8.32344 15.8894 7.91992 15.9119C7.54241 15.9344 7.61042 16.3664 7.69342 16.6479C7.78042 16.9259 7.89342 17.1174 8.05193 17.3614C8.16143 17.5229 8.23694 17.7629 7.94243 17.9434C7.29341 18.3449 6.16487 17.8084 6.11187 17.7819C4.79833 17.0084 3.7003 15.9874 2.92628 14.5908C2.17875 13.2468 1.74474 11.8047 1.67324 10.2657C1.65424 9.89418 1.76374 9.76267 2.13375 9.69517C2.62077 9.60517 3.12278 9.58617 3.6093 9.65767C5.66636 9.95818 7.41741 10.8777 8.88545 12.3348C9.72348 13.1643 10.3575 14.1558 11.0105 15.1243C11.705 16.1529 12.4521 17.1329 13.4036 17.9364C13.7396 18.2179 14.0076 18.4319 14.2641 18.5899C13.4906 18.6764 12.1996 18.6949 11.3165 17.9964V17.9954ZM12.2826 11.7817C12.2826 11.6167 12.4146 11.4852 12.5806 11.4852C12.6181 11.4852 12.6521 11.4927 12.6826 11.5037C12.7241 11.5187 12.7621 11.5412 12.7921 11.5752C12.8451 11.6277 12.8751 11.7027 12.8751 11.7817C12.8751 11.9467 12.7431 12.0782 12.5771 12.0782C12.4111 12.0782 12.2826 11.9467 12.2826 11.7817ZM15.2831 13.3208C15.0906 13.3998 14.8981 13.4673 14.7131 13.4748C14.4261 13.4898 14.1131 13.3733 13.9431 13.2308C13.6791 13.0093 13.4901 12.8853 13.4111 12.4988C13.3771 12.3338 13.3961 12.0782 13.4261 11.9317C13.4941 11.6162 13.4186 11.4137 13.1961 11.2297C13.0151 11.0797 12.7846 11.0382 12.5316 11.0382C12.4371 11.0382 12.3506 10.9967 12.2861 10.9632C12.1806 10.9107 12.0936 10.7792 12.1766 10.6177C12.2031 10.5652 12.3316 10.4377 12.3616 10.4152C12.7051 10.2197 13.1011 10.2837 13.4676 10.4302C13.8071 10.5692 14.0641 10.8242 14.4336 11.1847C14.8111 11.6202 14.8791 11.7402 15.0941 12.0672C15.2641 12.3228 15.4186 12.5853 15.5247 12.8858C15.5887 13.0733 15.5057 13.2268 15.2831 13.3208Z"/></svg>
       <span>公司管理</span>
-      <span class="scope-tag">跨插件身份与离职兜底</span>
+      <span class="scope-tag">员工与企微</span>
     </div>
     <div class="who">
       <button type="button" class="hdr-btn outline" id="btn-policy">对账与继承策略</button>
@@ -298,12 +356,20 @@
     <div class="page-head">
       <div>
         <h1>员工身份与离职交接</h1>
-        <p class="sub">员工以公司飞书为准，企微工作号挂在员工名下。仅在办理离职继承、认领新企微号或分配跨插件角色时使用。</p>
+        <p class="sub">从飞书同步员工，管理企微工作号和岗位权限。</p>
       </div>
-      <div class="policy-strip" id="policy-strip"></div>
+      <div class="sync-tools">
+        <div class="sync-head">
+          <progress id="admin-progress" value="0" max="4" aria-label="管理资料加载进度"></progress>
+          <span id="admin-updated" role="status">正在载入</span>
+          <button type="button" class="btn" id="admin-refresh">刷新</button>
+        </div>
+        <div class="policy-strip" id="policy-strip"></div>
+      </div>
     </div>
 
     <div class="kpi-ribbon" id="kpi-ribbon"></div>
+    <div id="admin-errors"></div>
     <div id="notice"></div>
 
     <div class="tab-bar">
@@ -340,13 +406,13 @@
       applyTheme(next);
     });
 
-    const state = { tab: 'offboarding', employees: [], unboundHrAccounts: [], canAssignHr: false, unclaimed: [], offboarding: { settings: {}, items: [] }, query: '', showIgnored: false };
+    const state = { tab: 'offboarding', offFilter: 'all', employees: [], unboundHrAccounts: [], canAssignHr: false, unclaimed: [], offboarding: { settings: {}, items: [] }, query: '', showIgnored: false };
     const stateLabels = {
       detected: ['已检测到离职', 'a'], disabled: ['已停用', 'a'], transferred: ['客户已交接', 'g'],
       'wecom-waiting': ['等待企微处理', 'a'], 'wecom-done': ['全部完成', 'g'], 'wecom-failed': ['企微交接失败', 'r'],
     };
     const sourceLabels = { 'feishu-event': '飞书离职事件', 'feishu-reconcile': '飞书每晚对账', 'wecom-event': '企微删除成员', manual: '管理员操作' };
-    const roleLabels = { admin: '超级管理员', manager: '主管', sales: '销售' };
+    const roleLabels = { admin: '超级管理员', manager: '旧管理角色', sales: '销售' };
     const hrRoleLabels = { admin: '人事管理员', reviewer: '审核员', staff: '人事员工' };
     const pluginNames = { sales: '销售', hr: '人事', boss: '老板看板', 'work-pulse': '工作脉搏', company: '公司管理' };
 
@@ -367,11 +433,11 @@
       return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     };
     async function api(path, body) {
-      const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin',
+      const response = await fetch(path, { cache:'no-store', signal:AbortSignal.timeout(body === undefined ? 15000 : 45000), method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin',
         headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-      const data = await response.json().catch(() => ({}));
+      const data = await response.json().catch(() => null);
       if (response.status === 401) { location.replace('/office-login?next=%2Foffice-admin'); throw new Error('请先登录'); }
-      if (!response.ok) throw new Error(/[一-鿿]/.test(data.error || '') ? data.error : '操作没有成功，请稍后重试');
+      if (!data || !response.ok) throw new Error(/[一-鿿]/.test(data?.error || '') ? data.error : '操作没有成功，请稍后重试');
       return data;
     }
     function notice(text, ok = true) {
@@ -384,22 +450,34 @@
         const dialog = el('dialog', {}, el('h2', {}, title), el('p', { class: 'dlg-sub', style: 'border:0;padding:0;margin-top:6px' }, text), el('div', { class: 'ops' },
           el('button', { class: 'btn', onclick: () => { dialog.close(); resolve(false); } }, '取消'),
           el('button', { class: 'btn primary', onclick: () => { dialog.close(); resolve(true); } }, okText)));
-        dialog.addEventListener('close', () => dialog.remove());
+        dialog.addEventListener('close', () => { dialog.remove(); resolve(false); });
         document.body.append(dialog);
         dialog.showModal();
       });
     }
     async function act(path, body, done) {
-      try { await api(path, body); notice(done); await load(); }
-      catch (error) { notice(error.message, false); }
+      if (loading || writing || !ready || failed.me) return notice('正在更新管理资料，请稍后再试。',false);
+      writing = true;
+      syncStatus();
+      let check = false;
+      try { await api(path,body); check = true; notice(done); }
+      catch (error) {
+        check = error.name === 'TimeoutError' || error.name === 'TypeError';
+        notice(check ? '未能确认提交结果，正在刷新核对。请勿重复提交。' : error.message,false);
+      } finally {
+        writing = false;
+        syncStatus();
+        if (check) await load();
+      }
     }
     const activeStaff = () => state.employees.filter(row => row.status === 'active' && row.roles?.sales);
-    const staffSelect = (current, exclude) => el('select', { 'aria-label': '选择员工' },
-      el('option', { value: '' }, '选择接手员工…'),
+    const staffSelect = (current, exclude) => el('select', { 'aria-label': '选择员工', disabled:!!failed.employees, 'data-initial': current || '' },
+      el('option', { value: '' }, failed.employees ? '员工资料不可用' : '选择接手员工…'),
       activeStaff().filter(row => row.id !== exclude).map(row => el('option', { value: row.id, selected: row.id === current },
         row.name + (row.roles?.sales ? ' · ' + (roleLabels[row.roles.sales] || '销售') : ''))));
 
     function openPolicyDialog() {
+      if (loading || writing || failed.offboarding) return;
       const { settings } = state.offboarding;
       const mode = settings.wecomInherit || 'confirm';
       const time = el('input', { type: 'time', 'aria-label': '飞书每日对账时间', value: settings.reconcileAt || '02:30' });
@@ -409,6 +487,7 @@
           type: 'button',
           'aria-pressed': String(mode === value),
           onclick: async () => {
+            if (mode === value) return;
             if (value === 'auto' && !await confirmBox('改为全自动？', '以后员工在企微后台被删除后，系统会直接把他的企微客户转给接手人，不再等你确认。', '改为全自动')) return;
             dialog.close();
             act('/office-api/admin/settings', { wecomInherit: value }, value === 'auto' ? '已改为全自动离职继承。' : '已改为管理员确认后执行。');
@@ -429,7 +508,7 @@
           el('div', { class: 'ops' }, time)),
         el('div', { class: 'ops' },
           el('button', { class: 'btn', onclick: () => dialog.close() }, '关闭'),
-          el('button', { class: 'btn primary', onclick: () => { dialog.close(); act('/office-api/admin/settings', { reconcileAt: time.value }, '每日对账时间已更新。'); } }, '保存对账时间')));
+          el('button', { class: 'btn primary', onclick: () => { time.required=true; if (!time.reportValidity()) return; dialog.close(); act('/office-api/admin/settings', { reconcileAt: time.value }, '每日对账时间已更新。'); } }, '保存对账时间')));
       dialog.addEventListener('close', () => dialog.remove());
       document.body.append(dialog);
       dialog.showModal();
@@ -439,7 +518,10 @@
     function offboardingView() {
       const { settings, items } = state.offboarding;
       if (!items.length) return [el('div', { class: 'empty' }, '目前没有待处理的离职交接记录。员工在飞书离职后会自动进入这里。')];
-      const rows = items.map(item => {
+      const visible = items.filter(item => state.offFilter === 'all' || offGroup(item) === state.offFilter)
+        .sort((a,b) => Number(offGroup(b)==='failed') - Number(offGroup(a)==='failed'));
+      if (!visible.length) return [el('div',{class:'empty'},'当前筛选下没有离职交接记录。')];
+      const rows = visible.map(item => {
         const [label, tone] = stateLabels[item.state] || [item.state || '处理中', ''];
         const total = item.customers?.total ?? item.customerCount ?? 0;
         const moved = item.customers?.transferred ?? item.transferred ?? 0;
@@ -455,14 +537,14 @@
           el('td', { 'data-l': '进度' }, dotStatus(label, tone)),
           el('td', { 'data-l': '客户交接' }, total > 0
             ? [el('div', { class: 'num' }, moved + ' / ' + total + ' 位'),
-              el('div', { class: 'bar' }, el('i', { style: 'width:' + Math.min(100, Math.round(moved / total * 100)) + '%' }))]
+              el('div', { class: 'bar', role:'progressbar', 'aria-label':'客户交接进度', 'aria-valuenow':moved, 'aria-valuemax':total }, el('i', { style: 'width:' + Math.min(100, Math.round(moved / total * 100)) + '%' }))]
             : el('span', { class: 'muted' }, '无需交接')),
           el('td', { 'data-l': '企微客户' }, el('div', {}, wecom.state === 'done' ? '已转 ' + (wecom.done || 0) + ' 位' : wecom.state === 'failed' ? '失败 ' + (wecom.failed || 0) + ' 位' : wecom.waitingReason || '等待处理'),
-            wecom.failed ? el('div', { class: 'muted' }, '失败 ' + wecom.failed + ' 位，可重试') : null),
-          el('td', { 'data-l': '接手人' }, editable ? el('div', { class: 'ops' }, picker, el('button', { class: 'btn', onclick: async () => {
+            wecom.failed ? el('div', { class: 'muted' }, '请核对后重试') : null),
+          el('td', { 'data-l': '接手人' }, editable ? el('div', { class: 'ops' }, picker, el('button', { class: 'btn', disabled:!!failed.employees, onclick: async () => {
             const id = picker.value;
             const name = picker.selectedOptions[0]?.textContent || '';
-            if (!id || id === item.successor?.id) return;
+            if (!id || id === item.successor?.id) return notice('请选择新的接手员工。',false);
             if (await confirmBox('改由「' + name.split(' · ')[0] + '」接手？', '「' + item.name + '」名下已交接的客户会整批再转一次，并留下交接记录。', '确认改接手人'))
               act('/office-api/admin/offboarding/successor', { employeeId: item.employeeId, successorId: id }, '接手人已更新，客户正在重新交接。');
           } }, '更改')) : el('div', {}, item.successor?.name || '—', el('div', { class: 'muted' }, '超过 7 天已锁定'))),
@@ -497,7 +579,7 @@
             el('td', { 'data-l': '发现时间' }, when(row.discoveredAt)),
             el('td', { 'data-l': '指派给员工' }, row.ignored ? el('div', { class: 'ops' }, dotStatus('已忽略', ''),
               el('button', { class: 'btn', onclick: () => act('/office-api/admin/unclaimed/restore', { userId: row.userId }, '已恢复，可以重新指派。') }, '恢复')) : el('div', { class: 'ops' }, picker,
-              el('button', { class: 'btn primary', onclick: async () => {
+              el('button', { class: 'btn primary', disabled:!!failed.employees, onclick: async () => {
                 const name = (picker.selectedOptions[0]?.textContent || '').split(' · ')[0];
                 if (!picker.value) return notice('请先选择员工。', false);
                 if (await confirmBox('把「' + (row.name || row.userId) + '」指给' + name + '？', '这个企微号和名下 ' + (row.customerCount || 0) + ' 位客户都会转到' + name + '名下，并留下交接记录。', '确认指派'))
@@ -541,8 +623,7 @@
     }
 
     function employeesView() {
-      const q = state.query.trim();
-      const rows = state.employees.filter(row => !q || [row.name, row.department, ...(row.wecomAccounts || []).map(a => a.name + ' ' + a.userId)].join(' ').includes(q));
+      const rows = visibleEmployees();
       const statusDot = status => status === 'active' ? dotStatus('在职', 'g') : status === 'disabled' ? dotStatus('已离职', '') : dotStatus(status || '未知', 'a');
       return [el('div', { class: 'scroll' }, rows.length ? el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, ['员工', '公司状态', '跨插件岗位', '已绑企微工作号'].map(text => el('th', {}, text)))),
@@ -563,76 +644,174 @@
             : el('span', { class: 'muted' }, row.roles?.sales ? '待绑定' : '—'))))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
     }
 
-    function render(keepFocus) {
-      for (const tab of document.querySelectorAll('[role=tab]')) tab.setAttribute('aria-selected', String(tab.dataset.tab === state.tab));
-      const offCount = state.offboarding.items.filter(item => !['wecom-done'].includes(item.state)).length;
-      const uncCount = state.unclaimed.filter(row => !row.ignored).length;
-      const activeEmps = state.employees.filter(r => r.status === 'active');
-      const boundEmps = activeEmps.filter(r => (r.wecomAccounts || []).some(a => a.status !== 'unbound')).length;
-      const setCount = (id, n) => { const node = document.getElementById(id); node.hidden = !n; node.textContent = n; };
-      setCount('c-off', offCount); setCount('c-unc', uncCount);
-
-      const settings = state.offboarding.settings || {};
-      policyStrip.replaceChildren(
-        el('span', {}, '离职继承：', el('b', {}, (settings.wecomInherit || 'confirm') === 'auto' ? '全自动' : '管理员确认')),
-        el('span', {}, '·'),
-        el('span', {}, '每日对账：', el('b', {}, settings.reconcileAt || '02:30')),
-        el('button', { type: 'button', class: 'policy-link', onclick: openPolicyDialog }, '修改'));
-
-      kpiRibbon.replaceChildren(
-        el('button', { type: 'button', class: 'kpi-cell', onclick: () => { state.tab = 'offboarding'; render(); } },
-          el('span', { class: 'kpi-label' }, dotStatus('待处理离职交接', offCount ? 'a' : 'g')),
-          el('span', { class: 'kpi-val' }, offCount + ' 位'),
-          el('span', { class: 'kpi-sub' }, offCount ? '有离职员工待确认企微继承或交接' : '所有离职交接均已完成')),
-        el('button', { type: 'button', class: 'kpi-cell', onclick: () => { state.tab = 'unclaimed'; render(); } },
-          el('span', { class: 'kpi-label' }, dotStatus('待认领企微号', uncCount ? 'a' : 'g')),
-          el('span', { class: 'kpi-val' }, uncCount + ' 个'),
-          el('span', { class: 'kpi-sub' }, uncCount ? '企微通讯录新发现账号待指派归属' : '企微账号均已明确归属')),
-        el('button', { type: 'button', class: 'kpi-cell', onclick: () => { state.tab = 'employees'; render(); } },
-          el('span', { class: 'kpi-label' }, dotStatus('在职员工 · 企微覆盖', 'g')),
-          el('span', { class: 'kpi-val' }, boundEmps + ' / ' + activeEmps.length + ' 位'),
-          el('span', { class: 'kpi-sub' }, '总计 ' + state.employees.length + ' 条公司花名册记录')));
-
-      if (state.tab === 'unclaimed') {
-        tabTools.replaceChildren(el('label', { class: 'switch-label' },
-          el('input', { type: 'checkbox', class: 'switch', id: 'show-ignored', checked: state.showIgnored,
-            onchange: event => { state.showIgnored = event.target.checked; render(); } }),
-          '显示已忽略'));
-      } else if (state.tab === 'employees') {
-        const q = state.query.trim();
-        const matchCount = state.employees.filter(row => !q || [row.name, row.department, ...(row.wecomAccounts || []).map(a => a.name + ' ' + a.userId)].join(' ').includes(q)).length;
-        tabTools.replaceChildren(
-          el('input', { type: 'search', id: 'emp-search', placeholder: '搜索姓名、部门或企微号…', value: state.query,
-            oninput: event => { state.query = event.target.value; render(true); } }),
-          el('span', { style: 'font-size:12px;color:var(--subtle);font-variant-numeric:tabular-nums' }, matchCount + ' 人'));
-      } else {
-        tabTools.replaceChildren();
+    const offGroup = item => item.state === 'wecom-done' ? 'done' :
+      item.state === 'wecom-failed' ? 'failed' : 'pending';
+    const visibleEmployees = () => {
+      const q = state.query.trim().toLowerCase();
+      return state.employees.filter(row => !q ||
+        [row.name,row.department,...(row.wecomAccounts || []).map(a => a.name + ' ' + a.userId)].join(' ').toLowerCase().includes(q));
+    };
+    function render(searchOnly = false) {
+      for (const tab of document.querySelectorAll('[role=tab]')) tab.setAttribute('aria-selected',String(tab.dataset.tab === state.tab));
+      if (!ready) return;
+      if (searchOnly && state.tab === 'employees') {
+        const count = document.getElementById('employees-count');
+        if (count) count.textContent = visibleEmployees().length + ' 人';
+        if (!failed.employees) view.replaceChildren(...employeesView());
+        return;
       }
-
+      const off = state.offboarding.items;
+      const open = off.filter(r => offGroup(r) !== 'done').length;
+      const alerts = off.filter(r => offGroup(r) === 'failed').length;
+      const unclaimed = state.unclaimed.filter(r => !r.ignored);
+      const team = activeStaff();
+      const bound = team.filter(row => row.wecomAccounts?.some(a => a.status !== 'unbound')).length;
+      for (const [id,value] of [['c-off',failed.offboarding ? null : open],['c-unc',failed.unclaimed ? null : unclaimed.length]]) {
+        const badge = document.getElementById(id);
+        badge.hidden = !value;
+        badge.textContent = value ?? '';
+      }
+      const settings = state.offboarding.settings;
+      policyStrip.replaceChildren();
+      if (!failed.offboarding) policyStrip.append(
+        el('span',{},'离职继承 ',el('b',{},settings.wecomInherit === 'auto' ? '全自动' : '管理员确认')),
+        el('span',{},'·'),el('span',{},'每日对账 ',el('b',{},settings.reconcileAt)),
+        el('button',{type:'button',class:'policy-link',onclick:openPolicyDialog},'修改'));
+      const ring = (n,total,name) => {
+        if (!total) return null;
+        const pct = Math.round(100*n/total);
+        return el('span',{class:'admin-ring',style:'--part:' + pct + '%',title:name + ' ' + n + '/' + total},
+          el('b',{},pct+'%'),el('small',{},name));
+      };
+      const metric = (tab,name,tone,value,detail,chart) => {
+        const missing = failed[tab];
+        return el('button',{type:'button',class:'kpi-cell',onclick:() => activate(tab),
+          'aria-pressed':String(state.tab === tab)},
+          el('span',{class:'kpi-label'},dotStatus(name,missing ? 'r' : tone)),
+          el('span',{class:'kpi-val'},missing ? '—' : value),
+          el('span',{class:'kpi-sub'},missing ? '暂不可用，点击查看' : detail),
+          !missing && chart);
+      };
+      const accounts = unclaimed.map(r => r.customerCount);
+      const customerCount = accounts.every(Number.isSafeInteger) ? accounts.reduce((a,b)=>a+b,0) : null;
+      kpiRibbon.replaceChildren(
+        metric('offboarding','待处理离职交接',alerts ? 'r' : open ? 'a' : 'g',open + ' 位',
+          alerts ? alerts + ' 位企微交接失败 · 需处理' : off.length ? '已完成 ' + (off.length-open) + ' 位' : '暂无交接记录',
+          ring(off.length-open,off.length,'已完成')),
+        metric('unclaimed','待认领企微号',unclaimed.length ? 'a' : 'g',unclaimed.length + ' 个',
+          !unclaimed.length ? '暂无待指派账号' : customerCount == null ? '客户数量待核对' : '涉及 ' + customerCount + ' 位客户',
+          accounts.length && customerCount ? el('span',{class:'admin-bars','aria-hidden':'true'},
+            accounts.slice(0,7).map(n => el('i',{style:'height:'+Math.max(3,Math.round(38*n/Math.max(1,...accounts.slice(0,7))))+'px'}))) : null),
+        metric('employees','销售企微绑定',bound < team.length ? 'a' : 'g',bound + ' / ' + team.length + ' 位',
+          team.length ? '待绑定 ' + (team.length-bound) + ' 位' : '暂无在职销售',ring(bound,team.length,'覆盖率')));
+      tabTools.replaceChildren();
+      if (failed[state.tab]) {
+        view.replaceChildren(el('div',{class:'empty'},'此页暂不可用，请重新加载后再查看。'));
+        return;
+      }
+      if (state.tab === 'unclaimed') {
+        tabTools.append(el('label',{class:'switch-label'},
+          el('input',{type:'checkbox',class:'switch',id:'show-ignored',checked:state.showIgnored,
+            onchange:event => { state.showIgnored=event.target.checked; render(); }}),'显示已忽略'));
+      } else if (state.tab === 'employees') {
+        const updateSearch = event => { state.query=event.target.value; render(true); };
+        tabTools.append(
+          el('input',{type:'search',id:'emp-search','aria-label':'搜索姓名、部门或企微号',placeholder:'搜索姓名、部门或企微号…',value:state.query,
+            oninput:event => { if (!event.isComposing) updateSearch(event); },oncompositionend:updateSearch}),
+          el('span',{id:'employees-count',class:'muted',role:'status'},visibleEmployees().length + ' 人'));
+      } else if (off.length) {
+        tabTools.append(el('div',{class:'seg',role:'group','aria-label':'筛选交接状态'},
+          [['all','全部',off.length],['pending','进行中',open-alerts],['failed','失败',alerts],['done','完成',off.length-open]].map(([key,label,n]) =>
+            el('button',{type:'button','aria-pressed':String(state.offFilter===key),onclick:()=>{state.offFilter=key;render();}},label+' '+n))));
+      }
       const content = state.tab === 'offboarding' ? offboardingView() : state.tab === 'unclaimed' ? unclaimedView() : employeesView();
       view.replaceChildren(...[content].flat());
-      if (keepFocus) { const input = document.getElementById('emp-search'); input?.focus(); input?.setSelectionRange(input.value.length, input.value.length); }
     }
+    const resources = [
+      ['me','身份','/office-api/me', data => data?.employee && data?.roles && data.isAdmin !== false &&
+        (data.isAdmin === true || data.roles.company === 'admin' || data.roles.sales === 'admin')],
+      ['employees','员工与权限','/office-api/admin/employees', data => Array.isArray(data?.employees)],
+      ['unclaimed','企微号','/office-api/admin/unclaimed?includeIgnored=1', data => Array.isArray(data?.accounts)],
+      ['offboarding','离职交接','/office-api/admin/offboarding', data => Array.isArray(data?.items) &&
+        ['confirm','auto'].includes(data.settings?.wecomInherit) && !!data.settings?.reconcileAt],
+    ];
+    const progress = document.getElementById('admin-progress');
+    const refreshed = document.getElementById('admin-updated');
+    const refresh = document.getElementById('admin-refresh');
+    const errors = document.getElementById('admin-errors');
+    let loading = false, writing = false, completed = 0, lastSync = '', ready = false;
+    let failed = {};
+    function syncStatus() {
+      const busy = loading || writing;
+      policyBtn.disabled = busy || !ready || !!failed.offboarding;
+      refresh.disabled = busy;
+      view.setAttribute('aria-busy',String(busy));
+      view.inert = busy;
+      policyStrip.inert = busy;
+      progress.hidden = !loading;
+      progress.value = completed;
+      refreshed.textContent = writing ? '正在提交更改…' : loading ?
+        (ready ? '正在刷新 ' : '正在载入 ') + completed + ' / ' + resources.length :
+        Object.keys(failed).length ? '有资料未能更新' : '已更新 ' + lastSync;
+      refresh.textContent = Object.keys(failed).length ? '重新加载' : '刷新';
+    }
+
     async function load() {
-      const [me, employees, unclaimed, offboarding] = await Promise.allSettled([api('/office-api/me'), api('/office-api/admin/employees'),
-        api('/office-api/admin/unclaimed?includeIgnored=1'), api('/office-api/admin/offboarding')]);
-      if (me.status === 'fulfilled') {
-        document.getElementById('me').textContent = me.value.employee?.name || '';
-        state.canAssignHr = me.value.roles?.company === 'admin';
+      if (loading || writing) return;
+      loading = true;
+      completed = 0;
+      syncStatus();
+      if (!ready) view.replaceChildren(el('div',{class:'admin-skeleton',role:'status'},
+        el('strong',{},'正在核对身份、员工与企微资料…'),el('i'),el('i'),el('i')));
+      const results = await Promise.allSettled(resources.map(async ([key,label,path,valid]) => {
+        try {
+          const data = await api(path);
+          if (!valid(data)) throw new Error(key === 'me' ? '无法确认管理权限，请重新登录。' : label + '数据不完整。');
+          return data;
+        } finally { completed++; syncStatus(); }
+      }));
+      failed = {};
+      const current = {};
+      resources.forEach(([key,label],i) => {
+        const result = results[i];
+        if (result.status === 'fulfilled') current[key] = result.value;
+        else failed[key] = label + ' · ' + (result.reason.message || '尚未取得数据');
+      });
+      // Never keep an old roster or old write permissions on an access error.
+      if (failed.me) {
+        for (const [key] of resources) { delete current[key]; failed[key] = failed.me; }
       }
-      if (employees.status === 'fulfilled') {
-        state.employees = employees.value.employees || [];
-        state.unboundHrAccounts = employees.value.unboundHrAccounts || [];
-      }
-      if (unclaimed.status === 'fulfilled') state.unclaimed = unclaimed.value.accounts || [];
-      if (offboarding.status === 'fulfilled') state.offboarding = offboarding.value;
-      const failed = [employees, unclaimed, offboarding].find(result => result.status === 'rejected');
-      if (failed) notice(failed.reason.message, false);
+      document.getElementById('me').textContent = current.me?.employee?.name || '身份待核对';
+      state.canAssignHr = current.me?.roles?.company === 'admin';
+      state.employees = current.employees?.employees || [];
+      state.unboundHrAccounts = current.employees?.unboundHrAccounts || [];
+      state.unclaimed = current.unclaimed?.accounts || [];
+      state.offboarding = current.offboarding || { settings:{},items:[] };
+      loading = false;
+      ready = true;
+      lastSync = new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      errors.replaceChildren();
+      if (Object.keys(failed).length) errors.append(el('div',{class:'admin-error',role:'alert'},
+        el('div',{},el('strong',{},'部分信息暂不可用'),
+          ...[...new Set(Object.values(failed))].map(message => el('p',{},message))),
+        failed.me ? el('a',{href:'/office-login?next=%2Foffice-admin'},'重新登录') :
+          el('button',{class:'btn',type:'button',onclick:load},'重试加载')));
+      syncStatus();
       render();
     }
-    for (const tab of document.querySelectorAll('[role=tab]')) tab.addEventListener('click', () => { state.tab = tab.dataset.tab; render(); });
+    function activate(tab) {
+      state.tab = tab;
+      state.offFilter = 'all';
+      render();
+    }
+    refresh.addEventListener('click',load);
+    for (const tab of document.querySelectorAll('[role=tab]')) tab.addEventListener('click', () => activate(tab.dataset.tab));
     load();
-    setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) load(); }, 60000);
+    setInterval(() => {
+      if (document.hidden || document.querySelector('dialog[open]') || document.activeElement?.matches('input,select')) return;
+      if ([...view.querySelectorAll('select')].some(picker => picker.value !== picker.dataset.initial)) return;
+      load();
+    },60000);
   }
   </script>
 </body>

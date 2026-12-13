@@ -8,7 +8,11 @@ const normalize = text => text.replaceAll('\r\n', '\n');
 export function buildClient() {
   const sources = new URL('client-src/', sales);
   const files = JSON.parse(readFileSync(new URL('files.json', sources), 'utf8'));
-  return files.map(file => normalize(readFileSync(new URL(file, sources), 'utf8'))).join('');
+  return files.map(file => {
+    const code = normalize(readFileSync(new URL(file, sources), 'utf8'));
+    return ['../customer-media.mjs', '../../mobile-client/src/actor-name.js', '../../mobile-client/src/moment-card.js'].includes(file)
+      ? code.replace(/^export (?=(?:async )?function )/gm, '') : code;
+  }).join('');
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

@@ -62,6 +62,7 @@ import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } fro
 import { createMomentsSchedule } from '../modules/mobile-api/moments-schedule.mjs';
 import { coachRouteSpec, createCoachRoute } from '../modules/sidebar/coach-route.mjs';
 import { createCoachModel } from '../modules/sidebar/coach-model.mjs';
+import { createPlanModel } from '../modules/mobile-api/plan-recognition.mjs';
 import { withCustomerStreamAbort } from '../modules/sidebar/customer-streams.mjs';
 import { createTeamRoutes } from './team.mjs';
 import { disabledCollectorPaths } from './disabled-collector.mjs';
@@ -767,7 +768,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const recordingLinks = createRecordingLinks({ storage, now, recordings, signingKey: settings.recordingSigningKey });
   const screenshotLinks = createScreenshotLinks({ storage, now, directory: join(folder, 'sales-screenshots'), signingKey: settings.screenshotSigningKey });
+  const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
+  const planModel = createPlanModel({ modelOptions, budget: mobileAiBudget,
+    latest: lead => customerAnalysis.latest(lead), signature: lead => customerAnalysis.signature(lead),
+    available: () => config.mobileAi?.enabled === true && !pauseAi && !sandbox.settings().enabled && hasModel() });
   const mobileCustomers = createMobileCustomersRoutes({ storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
+    planModel,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     activeSalesMembers: accounts.activeSalesMembers,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
@@ -873,7 +879,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
-  const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
   const momentsSchedule = createMomentsSchedule({ storage, now, timezone: profile.timezone });
   const handlers = new Map([
     ...mobileLogin.handlers,

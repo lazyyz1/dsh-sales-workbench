@@ -7,7 +7,7 @@
       MOBILE_SESSION_INVALID: '登录已失效，请刷新页面后重试。',
       MOBILE_SESSION_EXPIRED: '登录已到期，请刷新页面后重试。',
       MOBILE_SESSION_VIEW_CHANGED: '查看视角已切换，请刷新页面。',
-      IDEMPOTENCY_KEY_REUSED: '这份交接单刚提交过不同的内容，请刷新后重新填写。',
+      IDEMPOTENCY_KEY_REUSED: '此操作已提交过不同内容，请刷新后再试。',
       MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
       MOBILE_SALES_REVOKED: '你目前没有销售岗位权限，请联系管理员。',
       MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',
@@ -206,7 +206,10 @@
       if (state.status !== 'streaming') return state;
       let payload;
       try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+      if (!payload || typeof payload !== 'object') return coachFail(state,'AI_OUTPUT_INVALID');
       if (event === 'meta') {
+        if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
+          return coachFail(state,'AI_OUTPUT_INVALID');
         return {
           ...state,
           meta: {
@@ -228,10 +231,15 @@
             text: item.text,
             refs: Array.isArray(item.refs) ? item.refs : [],
             redline: Array.isArray(item.redline) ? item.redline : [],
+            ...(Object.hasOwn(item, 'priceVerification') && { priceVerification: item.priceVerification }),
           })),
         } : coachFail(state, 'AI_OUTPUT_INVALID');
       }
-      if (event === 'done') return { ...state, status: 'done' };
+      if (event === 'done') {
+        if (state.expectedCustomerId && !state.text.diagnosis.trim() && !state.text.approach.trim() &&
+            !state.drafts.some(d=>d.text.trim())) return coachFail(state,'AI_OUTPUT_INVALID');
+        return { ...state, status: 'done' };
+      }
       if (event === 'error') return coachFail(state, typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR', payload.message);
       return state;
     }
@@ -278,7 +286,19 @@
       }));
     }
 
-    function DraftCard({ title, badge, text, refs, knowledge, redline }) {
+    function coachDraftNeedsPriceCheck(draft) {
+      const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
+      const verification = draft?.priceVerification;
+      if (verification?.priceUnverified === true || text.includes('待核价')) return true;
+      const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
+      if (!price.test(text)) return false;
+      return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
+        !verification.citations.some(source => typeof source === 'string' ? source.trim() :
+          source && typeof source === 'object' && !Array.isArray(source) &&
+          Object.values(source).some(value => typeof value === 'string' && value.trim()));
+    }
+
+    function DraftCard({ title, badge, text, refs, knowledge, redline, priceBlocked, onCard }) {
       const body = useRef(null);
       const [note, setNote] = useState('');
       const hits = Array.isArray(redline) ? redline : [];
@@ -290,7 +310,10 @@
             h('span', { className: 'sales-label' }, v2Length(text) + ' 字')),
           h('div', { className: 'sales-actions', style: { gap: '6px' } },
             note && h('small', { role: 'status', className: 'sales-label' }, note),
-            quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
+            onCard && !priceBlocked && quietButton('制作配图',{onClick:onCard}),
+            priceBlocked
+              ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '待核价 · 暂停复制')
+              : quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
         hits.length > 0 && h('div', { className: 'sales-redline-warn', role: 'alert' },
           glyph('shield', 13),
           h('span', null, '发送前请检查措辞：' + hits.map(hit => (hit.level || 'P1') + ' ' + (draftRedlineNames[hit.category] || hit.category)).join('、'))),
@@ -299,12 +322,10 @@
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, seedTrigger = null }) {
+    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
-      const [batches, setBatches] = useState([]);
-      const [uploading, setUploading] = useState(false);
       const [running, setRunning] = useState(false);
       const [answer, setAnswer] = useState(null);
       const [notice, setNotice] = useState(null);
@@ -312,49 +333,26 @@
       const [gone, setGone] = useState(false);
       const scope = useRef(null);
       const stream = useRef(null);
-      const picker = useRef(null);
       const lastSeedId = useRef(null);
+      const [editing,setEditing] = useState(false);
+      const box = useRef(null), editor = useRef(null);
+      useEffect(() => {
+        if (!visible) return;
+        const rail = box.current?.closest('.rs');
+        if (rail) rail.scrollTop = 0;
+      },[visible, running]);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        setPreset(''); setPasted(''); setQuestion(''); setBatches([]); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
+        setPreset(''); setPasted(''); setQuestion(''); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
         lastSeedId.current = null;
         return () => controller.abort();
       }, [lead.id]);
       const screenshotsAllowed = wecomCustomerId(lead.id);
       const live = () => !scope.current?.signal.aborted;
 
-      async function upload(files) {
-        const problem = pcShotError(files);
-        if (problem) return setNotice({ error: true, text: problem });
-        const signal = scope.current.signal;
-        const body = new FormData();
-        for (const file of files) body.append('images', file, file.name || 'screenshot');
-        setUploading(true);
-        setNotice({ text: '正在识别截图…' });
-        try {
-          const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
-          let result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-          if (result?.status === 'pending_confirmation') {
-            const ok = !result.mismatchWarning || await askConfirm((mismatchText[result.mismatchReason] || '截图与当前客户需要确认') +
-              '\n截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || lead.name), '是这位，继续');
-            if (!ok || !live()) return setNotice(live() ? { text: '已取消这批截图。' } : null);
-            result = await v2Request(path + '/confirm', { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
-          }
-          if (!live()) return;
-          setBatches(list => [...list, { batchId: result.batchId, count: (result.insertedCount || 0) + (result.dedupedCount || 0) }]);
-          setNotice({ text: '截图已识别，可以问军师了。' });
-        } catch (error) {
-          if (!live()) return;
-          if (v2Revocation(error.code) === 'customer') return setGone(true);
-          setNotice({ error: true, text: error.message });
-        } finally {
-          if (live()) setUploading(false);
-        }
-      }
-
       async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || uploading || locked) return;
+        if (running || stream.current || locked || !live()) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
@@ -370,9 +368,10 @@
         const leave = () => controller.abort();
         scope.current.signal.addEventListener('abort', leave, { once: true });
         stream.current = controller;
+        setEditing(false);
         setRunning(true);
         setNotice(null);
-        let state = { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:plan?.data?.mediaRevision, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
         setAnswer(state);
         const feed = v2SseParser(item => {
           state = coachReduce(state, item);
@@ -401,83 +400,64 @@
 
       useEffect(() => {
         if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
+        if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
+        onSeedUsed?.();
         const nextQ = seedTrigger.question || '';
         setQuestion(nextQ);
+        setPreset(seedTrigger.preset || '');
         void askCoach(seedTrigger.preset || '', nextQ);
       }, [seedTrigger?.id]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
-      const knowledge = answer?.meta?.knowledge || [];
-      const kStatus = answer?.meta?.knowledgeStatus;
-      return h(Fragment, null,
-        h('form', {
-          className: 'sales-soft-card sales-ai-card sales-form sales-v2-coach',
-          'aria-label': '问 AI 军师',
-          onSubmit: event => { event.preventDefault(); void askCoach(); },
-          noValidate: true,
-        },
-        h('div', { className: 'sales-toolbar' },
-          h('strong', { style: { fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' } }, glyph('sparkle', 13), 'AI 军师 v2'),
-          h('span', { className: 'sales-label' }, '自动结合 6 维画像与最近通话，供参考、不会自动回复客户 · 草稿限 180 字')),
-        h('div', { style: { display: 'grid', gap: '5px' } },
-          h('span', { className: 'sales-label' }, '快捷场景（点一下选中，可直接问军师）'),
-          h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '军师快捷问题' },
-            ...coachPresets.map(([key, label, hint]) => h('button', {
-              key, type: 'button', className: 'sales-quick-chip',
-              'aria-pressed': preset === key,
-              disabled: running || Boolean(locked),
-              title: hint,
-              onClick: () => setPreset(cur => cur === key ? '' : key),
-            }, label)))),
-        h('label', null, '补充问题（选填，优先于快捷场景）', h('input', {
-          type: 'text', value: question, maxLength: 600, disabled: running,
-          placeholder: '比如：客户担心老师不会用 AI 怎么回应？',
-          onChange: event => setQuestion(event.target.value),
-        }),
-        h('small', { className: v2Length(question) > 300 ? 'sales-warning' : 'sales-label' }, v2Length(question) + '/300 字')),
-        h('details', { className: 'sales-disclosure sales-coach-attach' },
-          h('summary', null, '附加聊天记录或临时截图（选填）'),
-          h('label', null, '粘贴聊天文本', h('textarea', { rows: 4, value: pasted, disabled: running, placeholder: '把最近的聊天粘贴进来，军师判断会更准',
-            onChange: event => setPasted(event.target.value) }),
-          h('small', { className: v2Length(pasted) > 6000 ? 'sales-warning' : 'sales-label' }, v2Length(pasted) + '/6000 字')),
-          screenshotsAllowed && h('div', { className: 'sales-actions' },
-            h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
-              onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
-            button(uploading ? '正在识别…' : '上传聊天截图', { disabled: uploading || running, onClick: () => picker.current?.click() }),
-            caption('最多 9 张，合计 10 MB')),
-          batches.length > 0 && h('div', { className: 'sales-actions', 'aria-label': '已识别的截图' },
-            ...batches.map((batch, index) => h('span', { key: batch.batchId, className: 'sales-pill', 'data-tone': 'blue' },
-              '截图 ' + batch.count + ' 条消息',
-              h('button', { type: 'button', className: 'sales-v2-chip-remove', 'aria-label': '移除这批截图', disabled: running,
-                onClick: () => setBatches(list => list.filter((_, at) => at !== index)) }, '×'))))),
-        notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
-        locked && caption(locked, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        h('div', { className: 'sales-actions' },
-          button(running ? '军师正在想…' : answer ? '重新生成' : '生成建议与草稿', {
-            type: 'submit', className: 'sales-button sales-primary',
-            disabled: running || uploading || Boolean(locked),
-          }),
-          running && button('停止', { onClick: () => stream.current?.abort() }))),
-        answer && h('section', { className: 'sales-v2-answer', 'aria-live': 'polite', 'aria-label': '军师的回答' },
-          h('div', { className: 'sales-actions' },
-            answer.meta?.preset && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, '场景 · ' + coachPresetLabel(answer.meta.preset)),
-            kStatus === 'partial' && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '部分知识库未读取，已参考已连通资料'),
-            kStatus && !['matched', 'partial'].includes(kStatus) && h('span', { className: 'sales-pill' }, '未匹配知识库，已给通用建议')),
-          answer.status === 'streaming' && !answer.section && caption('军师正在阅读画像、录音与最近聊天…', { role: 'status' }),
-          ...['diagnosis', 'approach'].filter(name => answer.text[name] || answer.section === name).map(name =>
-            h('article', { key: name, className: 'sales-soft-card' }, h('strong', { style: { fontSize: '12.5px' } }, coachSectionNames[name]),
-              h('p', { className: 'sales-v2-text' }, answer.text[name]))),
-          ...answer.drafts.map((draft, index) => h(DraftCard, {
-            key: draft.id + ':' + index,
-            title: '回复草稿 ' + (index + 1),
-            text: draft.text,
-            refs: draft.refs,
-            knowledge,
-            redline: draft.redline,
-          })),
-          answer.status === 'error' && caption(answer.error.message, { role: 'alert', className: 'sales-feedback', 'data-error': true })));
+      const done = answer?.status === 'done', failed = answer?.status === 'error';
+      const scenes = {icebreak:'message-circle',pain_call:'phone-call',objection:'shield-check',group_lock:'users',after_call:'phone-incoming'};
+      const hint = coachPresets.find(row => row[0] === preset)?.[2];
+      const disabled = running || !!locked;
+      return h('div',{className:'coach-v',ref:box},
+        answer && h('section',{className:'cx-results','aria-label':'军师的回答'},
+          h(CoachProgress,{answer,onStop:() => stream.current?.abort()}),
+          running && !failed && !done && answer.text.diagnosis &&
+            h('p',{className:'cx-hint'},'已收到分析内容，完成后可查看和复制草稿。'),
+          failed && h('div',{className:'cx-error'},
+            h('p',{role:'alert'},locked || answer.error.message),
+            !locked && visButton(answer.error.code === 'PAGE_LEFT' ? '重新生成' : '重试',() => void askCoach(),'','refresh',{disabled})),
+          done && h(CoachResult,{answer,onNextStep,onViewPlan,data:plan?.data})),
+        answer && !running && !locked && h('div',{className:'line cx-revise'},
+          visButton(editing ? '收起问题' : '调整问题',() => setEditing(!editing),'txt',editing ? 'chevron-up' : 'edit',{'aria-expanded':editing}),
+          done && !editing && visButton('重新生成',() => void askCoach(),'txt','refresh')),
+        (!answer || editing) && !locked && !running && h(Fragment,null,
+          h(CoachContext,{data:plan?.data,error:plan?.error,card:card || lead,onLocate,onProfile}),
+          h('form',{className:'cx-form','aria-label':'问 AI 军师',noValidate:true,
+            onSubmit:e => {e.preventDefault(); void askCoach();}},
+            h('div',{className:'line'},h('h2',null,'想怎么跟进？'),h('small',null,'可直接提问')),
+            h('div',{className:'cx-scenes',role:'group','aria-label':'军师快捷问题'},
+              ...[...coachPresets,['','自由提问','结合最近沟通']].map(([key,label,desc]) =>
+                visButton(label,() => {setPreset(cur => cur === key ? '' : key); if (!key) editor.current?.focus();},
+                  '',scenes[key] || 'edit',{key,'aria-pressed':preset === key,disabled,title:desc}))),
+            h('div',{className:'cx-box'},
+              h('textarea',{ref:editor,rows:3,value:question,maxLength:600,disabled,
+                'aria-label':'补充问题（选填）',placeholder:hint ? hint + '，还想补充什么？' : '客户想先试用，怎么自然地约下一次沟通？',
+                onChange:e => setQuestion(e.target.value),
+                onKeyDown:e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault(); void askCoach();
+                } }}),
+              h('div',{className:'line'},
+                screenshotsAllowed && visButton('上传聊天截图',onAttach,'txt','photo',{disabled}),
+                h('small',{className:'push' + (v2Length(question) > 300 ? ' red' : '')},v2Length(question) + '/300'))),
+            batches.length > 0 && h('div',{className:'row wrap','aria-label':'已识别的截图'},
+              ...batches.map((batch,i) => h('span',{key:batch.batchId,className:'pill blue'},
+                '截图 ' + batch.count + ' 条消息',
+                visButton('×',() => setBatches(list => list.filter((_,at) => at !== i)),'txt',null,{'aria-label':'移除这批截图',disabled})))),
+            h('details',{className:'cx-paste'},
+              h('summary',null,'粘贴聊天文本',pasted.trim() ? ' · 已附 ' + v2Length(pasted) + ' 字' : '（选填）'),
+              h('textarea',{rows:4,value:pasted,'aria-label':'粘贴聊天文本',disabled,placeholder:'补充未录入工作台的对话',
+                onChange:e => setPasted(e.target.value)}),
+              h('small',{className:v2Length(pasted) > 6000 ? 'red' : ''},v2Length(pasted) + '/6000 字')),
+            notice && caption(notice.text,{role:notice.error ? 'alert' : 'status',className:'sales-feedback','data-error':notice.error}),
+            visButton(answer ? '按新问题生成' : '生成建议与草稿',undefined,'primary cx-send','sparkles',{type:'submit',disabled,title:'Ctrl + Enter'}))),
+        h('small',{className:'cx-hint'},visIcon('lock'),'仅供内部参考，不会自动回复客户'));
     }
 
     // —— Batch 3 ③ 朋友圈管家 v2：4 大教培栏目 + 今日 4 档节拍打卡/撤销 + 4:4:2 配比 + 14 天养号 ——
@@ -499,18 +479,27 @@
       const [extra, setExtra] = useState('');
       const [busy, setBusy] = useState(false);
       const [scheduleBusy, setScheduleBusy] = useState(false);
+      const [reading,setReading] = useState(true);
+      const resultNode = useRef(null);
+      const todaySeq = useRef(0);
       const [result, setResult] = useState(null);
       const [notice, setNotice] = useState(null);
       const [locked, setLocked] = useState(false);
       const scope = useRef(null);
 
       async function loadToday(signal = scope.current?.signal) {
+        const cycle = ++todaySeq.current;
+        setReading(true);
         try {
           const data = await v2Request('/moments/today', { signal });
-          if (!signal?.aborted) { setTodayInfo(data); setTodayError(''); }
+          if (!Array.isArray(data?.slots)) throw new Error('发圈记录格式不完整，请重试。');
+          if (!signal?.aborted && cycle === todaySeq.current) { setTodayInfo(data); setTodayError(''); }
         } catch (error) {
-          if (!signal?.aborted) setTodayError(error.message || '读取今日发圈节拍失败');
-        }
+          if (!signal?.aborted && cycle === todaySeq.current) {
+            setTodayInfo(null);
+            setTodayError(error.message || '读取今日发圈节拍失败');
+          }
+        } finally { if (!signal?.aborted && cycle === todaySeq.current) setReading(false); }
       }
       useEffect(() => {
         const controller = new AbortController();
@@ -525,7 +514,7 @@
       }, [nurtureActive, column]);
 
       async function toggleNurture() {
-        if (scheduleBusy) return;
+        if (scheduleBusy || reading || !todayInfo || busy) return;
         setScheduleBusy(true);
         setNotice(null);
         try {
@@ -541,7 +530,7 @@
       }
 
       async function recordCheckin(col = column) {
-        if (scheduleBusy) return;
+        if (scheduleBusy || reading || !todayInfo || busy) return;
         setScheduleBusy(true);
         setNotice(null);
         try {
@@ -549,6 +538,7 @@
             method: 'POST', json: { column: col }, signal: scope.current?.signal,
           });
           if (!scope.current?.signal.aborted) {
+            if (!Array.isArray(nextToday?.slots)) { await loadToday(); return; }
             setTodayInfo(nextToday);
             setNotice({ text: '已打卡一条「' + momentColumnName(col) + '」发圈记录。' });
           }
@@ -560,7 +550,7 @@
       }
 
       async function undoCheckin(checkinId) {
-        if (scheduleBusy) return;
+        if (scheduleBusy || reading || !todayInfo || busy) return;
         setScheduleBusy(true);
         setNotice(null);
         try {
@@ -568,6 +558,7 @@
             method: 'POST', json: {}, signal: scope.current?.signal,
           });
           if (!scope.current?.signal.aborted) {
+            if (!Array.isArray(nextToday?.slots)) { await loadToday(); return; }
             setTodayInfo(nextToday);
             setNotice({ text: '已撤销该条打卡记录。' });
           }
@@ -580,7 +571,7 @@
 
       async function generate(event) {
         event.preventDefault();
-        if (busy || locked) return;
+        if (busy || scheduleBusy || locked) return;
         const styles = [...new Set([...presets, ...custom.split('、').map(value => value.trim()).filter(Boolean)])];
         if (!momentColumns.some(([k]) => k === column)) return setNotice({ error: true, text: '请选择栏目。' });
         if (styles.length > 3 || styles.some(value => v2Length(value) > 40)) return setNotice({ error: true, text: '最多 3 种风格，每种限 40 字。' });
@@ -601,8 +592,10 @@
             },
           });
           if (signal.aborted) return;
-          setResult(data);
-          setNotice({ text: '已生成 ' + data.drafts.length + ' 条文案。复制发布后可点下方「记已发圈」打卡。' });
+          if (!data?.drafts?.length) throw new Error('没有取得可用文案，请补充素材后重试。');
+          setResult({...data,sourceColumn:column});
+          setNotice({ text:'已生成 ' + data.drafts.length + ' 条文案，可复制或制作配图。' });
+          requestAnimationFrame(()=>resultNode.current?.scrollIntoView({block:'nearest'}));
         } catch (error) {
           if (signal.aborted) return;
           if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED', 'WECOM_BINDING_REQUIRED',
@@ -627,32 +620,34 @@
 
       return h('div', { className: 'sales-moments-wrap' },
         // Top Rhythm & 14-Day Nurture Bar
-        h('div', { className: 'sales-nurture-bar', 'data-active': nurtureActive ? 'true' : undefined },
+        todayInfo && h('div', { className: 'sales-nurture-bar', 'data-active': nurtureActive ? 'true' : undefined },
           h('div', { style: { display: 'grid', gap: '2px' } },
             h('strong', { style: { fontSize: '12.5px' } }, nurtureActive ? '14 天养号模式已开启' : '14 天新号 / 养号模式'),
             h('span', { className: 'sales-label' }, nurtureActive && todayInfo?.nurture?.until
               ? '养号期内禁用视频号转发导语，自动到期日：' + String(todayInfo.nurture.until).slice(0, 10)
-              : '新注册企微号或刚解封号建议开启，仅出生活化内容防折叠。')),
+              : '开启后以工作日常为主，暂停视频号转发导语。')),
           button(nurtureActive ? '关闭养号模式' : '开启 14 天养号', {
-            disabled: scheduleBusy,
+            disabled: scheduleBusy || reading || busy,
             onClick: () => void toggleNurture(),
           })),
 
-        todayError && caption(todayError, { className: 'sales-warning' }),
+        (reading || scheduleBusy) && h(ReadStatus,{text:reading ? '正在读取今日发圈记录…' : '正在保存发圈设置与记录…',compact:true}),
+        todayError && !reading && h(ReadStatus,{error:todayError,retry:()=>void loadToday(),compact:true}),
 
         // 4 Daily Slots Rhythm Strip
         slots.length > 0 && h('div', { style: { display: 'grid', gap: '7px' } },
           h('div', { className: 'sales-toolbar' },
-            h('strong', { style: { fontSize: '12.5px' } }, '今日发圈节拍（4 档）'),
+            h('strong', { style: { fontSize: '13px' } }, '今日发圈安排'),
             h('div', { className: 'sales-actions' },
-              button('记已发圈 · ' + momentColumnName(column), { disabled: scheduleBusy, onClick: () => void recordCheckin(column) }))),
+              h(ReadCount,{title:'已打卡',value:slots.filter(slot=>slot.done).length,total:slots.length}))),
           h('div', { className: 'sales-slots-grid' },
             ...slots.map(slot => h('div', { key: slot.key, className: 'sales-slot-card', 'data-done': slot.done ? 'true' : undefined },
               h('div', { className: 'sales-slot-time' },
                 h('span', null, slot.at),
                 slot.done ? h('span', { className: 'sales-pill', 'data-tone': 'green' }, '已发 ' + clock(slot.postedAt))
                   : slot.required ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '必发') : h('span', null, '选发')),
-              h('span', { className: 'sales-slot-label' }, slot.label))))),
+              h('span', { className: 'sales-slot-label',title:'计划 · ' + slot.label },
+                (slot.done && momentColumnName(checkins.find(ck=>ck.postedAt===slot.postedAt)?.column)) || slot.label))))),
 
         // Anti-Folding Yellow Warnings
         ...warnings.map((w, idx) => h('div', { key: w.code + ':' + idx, className: 'sales-redline-warn', role: 'alert' },
@@ -672,14 +667,17 @@
             ...checkins.map(ck => h('span', { key: ck.id, className: 'sales-pill' },
               clock(ck.postedAt) + ' ' + momentColumnName(ck.column),
               h('button', {
-                type: 'button', className: 'sales-v2-chip-remove', disabled: scheduleBusy, title: '撤销此打卡',
+                type: 'button', className: 'sales-v2-chip-remove', disabled: scheduleBusy || reading || busy, title:'撤销此打卡','aria-label':'撤销 ' + clock(ck.postedAt) + ' ' + momentColumnName(ck.column),
                 onClick: () => void undoCheckin(ck.id),
               }, '×'))))),
 
         // 4-Column Copy Generator Form
         h('form', { className: 'sales-form sales-v2-moments', onSubmit: generate, noValidate: true },
           h('div', { style: { display: 'grid', gap: '5px' } },
-            h('span', { className: 'sales-label' }, '选择教培栏目（朋友圈 v2）'),
+            h('div',{className:'sales-toolbar'},
+              h('strong',null,'选择栏目'),
+              todayInfo && button('记已发圈 · ' + momentColumnName(column),{disabled:scheduleBusy || reading || busy,
+                onClick:()=>void recordCheckin(column),title:'只记录已经发布的内容，按当前时间匹配最近的空档'})),
             h('div', { className: 'sales-col-grid', role: 'group', 'aria-label': '朋友圈栏目' },
               ...momentColumns.map(([key, label, sub]) => {
                 const disabled = busy || (nurtureActive && key === 'video_forward');
@@ -703,15 +701,18 @@
             !nurtureActive && h('label', null, '关联产品编号（选填）',
               h('input', { value: product, maxLength: 128, disabled: busy, placeholder: '留空按通用产品知识生成', onChange: event => setProduct(event.target.value) }))),
           h('div', { className: 'sales-daily-plan' },
-            h('label', null, '自定义风格（顿号分隔）', h('input', { value: custom, disabled: busy, placeholder: '如：幽默、校长视角', onChange: event => setCustom(event.target.value) })),
-            h('label', null, '补充素材 / 案例要点（选填）', h('input', { value: extra, maxLength: 500, disabled: busy, placeholder: '系统会自动脱敏客户姓名与金额', onChange: event => setExtra(event.target.value) }))),
-          notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+            h('label', null, '自定义风格（顿号分隔）', h('input', { value: custom, disabled: busy, placeholder: '如幽默、校长视角', onChange: event => setCustom(event.target.value) })),
+            h('label', null, '补充素材 / 案例要点（选填）', h('input', { value: extra, maxLength: 500, disabled: busy, placeholder: '请先隐去客户姓名、联系方式与金额', onChange: event => setExtra(event.target.value) }))),
+          todayInfo && caption('发布后再打卡，系统按打卡时间匹配最近的未完成时段。'),
+          notice && (busy ? h(ReadStatus,{text:'正在生成朋友圈文案…',compact:true}) :
+            caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error })),
           h('div', { className: 'sales-actions' },
             button(busy ? '生成中…' : result ? '重新生成文案' : '生成朋友圈文案', {
-              type: 'submit', className: 'sales-button sales-primary', disabled: busy || locked,
-            }))),
+              type: 'submit', className: 'sales-button sales-primary', disabled: busy || locked || scheduleBusy,
+            }),
+            button('用自己的文字配图',{onClick:()=>openMomentCard({title:momentColumnName(column),text:extra,signal:scope.current?.signal})}))),
 
-        result && h('section', { className: 'sales-v2-answer', 'aria-label': '生成结果' },
+        result && h('section', { ref:resultNode,className:'sales-v2-answer','aria-label':'生成结果' },
           h('div', { className: 'sales-actions' },
             result.format === 'weekend_4part' && h('span', { className: 'sales-pill', 'data-tone': 'purple' }, '周末 4 段式结构'),
             result.nurture && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '养号生活化模式'),
@@ -719,6 +720,7 @@
             result.knowledgeStatus && !['matched', 'partial', 'skipped'].includes(result.knowledgeStatus) && h('span', { className: 'sales-pill' }, '未匹配知识库，已生成通用版本')),
           ...result.drafts.map((draft, index) => h(DraftCard, {
             key: index,
+            onCard:()=>openMomentCard({title:momentColumnName(result.sourceColumn),text:draft.text,signal:scope.current?.signal}),
             title: draft.style || '文案 ' + (index + 1),
             badge: result.format === 'weekend_4part' ? '周末 4 段式' : null,
             text: draft.text,

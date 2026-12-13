@@ -92,6 +92,24 @@ export function createSseParser(onEvent) {
   };
 }
 
+export function screenshotCoachEligible(receipt) {
+  return receipt?.coachEligible === true && !receipt.replayed &&
+    Number.isSafeInteger(receipt.insertedCount) && receipt.insertedCount > 0;
+}
+
+// 新服务逐条给出核价结论。旧服务或不完整字段下，明显的报价保留为内部核对稿。
+export function coachDraftNeedsPriceCheck(draft) {
+  const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
+  const verification = draft?.priceVerification;
+  if (verification?.priceUnverified === true || text.includes('待核价')) return true;
+  const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
+  if (!price.test(text)) return false;
+  return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
+    !verification.citations.some(source => typeof source === 'string' ? source.trim() :
+      source && typeof source === 'object' && !Array.isArray(source) &&
+      Object.values(source).some(value => typeof value === 'string' && value.trim()));
+}
+
 export function createCoachState() {
   return { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
 }
@@ -107,8 +125,11 @@ export function applyCoachEvent(state, { event, data }) {
   if (state.status !== 'streaming') return state;
   let payload;
   try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+  if (!payload || typeof payload !== 'object') return coachFail(state,'AI_OUTPUT_INVALID');
   switch (event) {
     case 'meta':
+      if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
+        return coachFail(state,'AI_OUTPUT_INVALID');
       state.meta = {
         customerId: payload.customerId,
         preset: payload.preset || null,
@@ -132,10 +153,13 @@ export function applyCoachEvent(state, { event, data }) {
           id: String(item.id),
           text: item.text,
           refs: Array.isArray(item.refs) ? item.refs : [],
+          ...(Object.hasOwn(item, 'priceVerification') && { priceVerification: item.priceVerification }),
           ...(Array.isArray(item.redline) && item.redline.length ? { redline: item.redline } : {}),
         }));
       return state;
     case 'done':
+      if (state.expectedCustomerId && !state.text.diagnosis.trim() && !state.text.approach.trim() &&
+          !state.drafts.some(d=>d.text.trim())) return coachFail(state,'AI_OUTPUT_INVALID');
       state.status = 'done';
       return state;
     case 'error': {

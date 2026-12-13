@@ -7,12 +7,6 @@
     const riskLabels = { perfunctory_reply: '回复太敷衍', over_promise: '承诺说过头',
       missing_discovery: '有关键问题没问', contact_limit_breach: '违反联系限制' };
     const tableLabels = { leadsTable: '新客户表', wecomTable: '企微客户表', masterTable: '客户主表', dailyTable: '日报表', focusTable: '重点客户表' };
-    const boardStatus = { ok: '可用', delayed: '数据还没更新完', unconfigured: '待接入', forbidden: '无权限' };
-    const qualityText = { perfunctory_reply: '有回复太敷衍', over_promise: '有承诺说过头了', missing_discovery: '有关键问题没问', contact_limit_breach: '联系了说过别联系的客户' };
-    const attendanceLabels = { present: '出勤', late: '迟到', absent: '缺勤', leave: '请假', 'off-duty': '休息', unknown: '未知' };
-    const boardTime = (value, timezone) => value && safeDate(value) ? new Intl.DateTimeFormat('zh-CN', {
-      timeZone: timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).format(new Date(value)) : '—';
 
     function BusinessProfileSettings() {
       const [saved, setSaved] = useState(null);
@@ -42,7 +36,10 @@
       });
       async function load() {
         try {
-          const profile = normalizeProfile(await salesApi('business-profile'));
+          setFeedback(null);
+          const result=await salesApi('business-profile');
+          if (!Number.isInteger(result?.revision)) throw new Error('未取得客户规则版本，无法编辑。');
+          const profile=normalizeProfile(result);
           setSaved(profile);
           setDraft(profile);
           setFeedback(null);
@@ -83,7 +80,7 @@
         } catch (error) { setFeedback({ error: true, text: error.message }); }
         finally { setBusy(false); }
       }
-      if (!draft) return caption(feedback?.text || '正在读取…', { role: feedback?.error ? 'alert' : 'status' });
+      if (!draft) return h(ReadStatus,{error:feedback?.error && feedback.text,text:'正在读取客户规则…',retry:()=>void load()});
       const product = (index, key, value) => {
         update('products', draft.products.map((row, i) => i === index ? { ...row, [key]: value } : row));
         setPreview(null);
@@ -223,7 +220,14 @@
       const [proof, setProof] = useState(null);
       const [error, setError] = useState('');
       const [busy, setBusy] = useState(false);
-      const refresh = () => salesApi('behavior-quality').then(setState, failure => setError(failure.message));
+      const refresh = async () => {
+        setError('');
+        try {
+          const next=await salesApi('behavior-quality');
+          if (!Array.isArray(next?.rows)) throw new Error('未取得有效的抽查记录。');
+          setState(next);
+        } catch (failure) { setError(failure.message); setState(null); }
+      };
       useEffect(() => { void refresh(); }, []);
       async function review(id, action, verdict) {
         setBusy(true);
@@ -242,7 +246,7 @@
         catch (failure) { setError(failure.message); }
         finally { setBusy(false); }
       }
-      // 列表：人名代替内部编号；按类型、按人、是否已核对筛选；一次显示 20 条
+      if (!state) return h(ReadStatus,{error,text:'正在读取行为抽查记录…',retry:()=>void refresh()});
       const nameOf = id => people?.get(id) || '同事';
       const all = Array.isArray(state?.rows) ? state.rows.slice().sort((a, b) => Number(b.id === initialId) - Number(a.id === initialId)) : [];
       const gates = state?.gates || {};

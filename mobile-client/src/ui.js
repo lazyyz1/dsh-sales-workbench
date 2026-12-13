@@ -28,6 +28,23 @@ export function actionButton(text, onClick) {
 
 const iconSvgNs = 'http://www.w3.org/2000/svg';
 const uiIconPaths = Object.freeze({
+  menu: ['M4 6h16M4 12h16M4 18h16'],
+  office: ['M4 21V5l10-2v18M14 8l6 2v11M2 21h20M8 8h2M8 12h2M8 16h2'],
+  location: ['M12 22s7-7 7-12a7 7 0 1 0-14 0c0 5 7 12 7 12Z','M12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 1 0 0 5Z'],
+  people: ['M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z','M2 21v-1a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v1M16 4a4 4 0 0 1 0 8M17 15a6 6 0 0 1 5 6'],
+  info: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20','M12 11v5m0-9v.5'],
+  calendar: ['M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z','M8 3v4M16 3v4M3 10h18M8 15l2 2 5-4'],
+  more: ['M5 12h.1M12 12h.1M19 12h.1','M5 11.6v.8M12 11.6v.8M19 11.6v.8'],
+  calendarClock: ['M20 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6M7 2v4M16 2v4M3 9h17','M18 22a5 5 0 1 1 0-10 5 5 0 1 1 0 10Z','M18 15v2l1.5 1'],
+  drawer: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z','M14 4v16'],
+  paper: ['M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z','M14 3v6h6M8 13h8M8 17h6'],
+  call: ['M8 3H5a2 2 0 0 0-2 2c0 8 8 16 16 16a2 2 0 0 0 2-2v-3l-5-2-2 2a17 17 0 0 1-6-6l2-2Z','M15 4a6 6 0 0 1 5 5M15 8l1 1'],
+  message: ['M4 18a9 9 0 1 1 4 2L3 21Z'],
+  clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z','M12 7v5l3 2'],
+  quote: ['M4 6h6v6l-4 5M14 6h6v6l-4 5'],
+  lock: ['M7 10V7a5 5 0 0 1 10 0v3','M5 10h14v11H5Z','M12 14v3'],
+  picture: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z','M3 17l6-6 4 4 3-3 5 5M16 8h.5'],
+  chev: ['m9 6 6 6-6 6'],
   auto: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z', 'M12 3v18'],
   moon: ['M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z'],
   sun: ['M12 4V2', 'M12 22v-2', 'M4.93 4.93 3.51 3.51', 'M20.49 20.49l-1.42-1.42', 'M2 12h2', 'M20 12h2', 'M4.93 19.07l-1.42 1.42', 'M20.49 3.51l-1.42 1.42', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z'],
@@ -181,7 +198,14 @@ export function emptyState(title, detail) {
 }
 
 export function loading(text = '加载中…') {
-  const state = emptyState(text);
+  const state = element('main',undefined,'mobile-load');
+  const title = element('h1');
+  title.append(element('i',undefined,'mobile-spinner'),element('span',text));
+  state.append(title);
+  const preview = element('div',undefined,'mobile-load-preview');
+  preview.setAttribute('aria-hidden','true');
+  for (let i=0; i<3; i++) preview.append(element('i'));
+  state.append(preview);
   state.setAttribute('role', 'status');
   state.setAttribute('aria-busy', 'true');
   return state;
@@ -201,22 +225,6 @@ export function bottomBar(...actions) {
   group.append(...actions);
   footer.append(group);
   return footer;
-}
-
-export function confirmDialog(question) {
-  const dialog = element('dialog');
-  dialog.setAttribute('aria-label', question);
-  const cancel = actionButton('取消', () => dialog.close());
-  const confirm = actionButton('确认', () => dialog.close('confirm'));
-  dialog.append(element('p', question), cancel, confirm);
-  document.body.append(dialog);
-  return new Promise(resolve => {
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      resolve(dialog.returnValue === 'confirm');
-    }, { once: true });
-    dialog.showModal();
-  });
 }
 
 export function pageBack(label, back) {

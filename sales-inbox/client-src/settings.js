@@ -5,7 +5,9 @@
       const [message, setMessage] = useState('');
       async function load(signal) {
         const next = await salesApi('connection-status', null, signal);
-        if (!signal?.aborted) setStatus(next);
+        if (signal?.aborted) return;
+        if (!next?.wecom && !next?.feishu && !next?.sync) throw new Error('暂未取得服务状态，请重试。');
+        setStatus(next);
       }
       useEffect(() => {
         const controller = new AbortController();
@@ -25,7 +27,7 @@
               ? '客户同步器已连接。' : sync.reason || '同步器尚未启动，请检查企业微信配置。');
           }
           await load();
-        } catch (failure) { setError(failure.message); }
+        } catch (failure) { setStatus(null); setError(failure.message); }
         finally { setBusy(''); }
       }
       const { wecom, sync, feishu } = status || {};
@@ -36,7 +38,7 @@
         h('div', { className: 'sales-nset-ctrl' },
           h('span', { className: 'sales-nset-status', 'data-tone': tone },
             h('span', { className: 'sales-nset-dot', 'aria-hidden': true }),
-            tone === 'green' ? '正常' : tone === 'orange' ? '异常' : '读取中')));
+            tone === 'green' ? '正常' : tone === 'orange' ? '异常' : status || error ? '未取得' : '读取中')));
       const kvRow = (label, value) => h('div', { className: 'sales-nset-row' },
         h('div', { className: 'sales-nset-meta' }, h('span', { className: 'sales-nset-label' }, label)),
         h('div', { className: 'sales-nset-ctrl' }, h('span', { className: 'sales-nset-val' }, value)));
@@ -50,13 +52,14 @@
             h('div', { className: 'sales-nset-ctrl' },
               button(busy === 'connect' ? '连接中…' : '一键连接', { disabled: Boolean(busy) || !status, onClick: () => void refresh(true) }),
               quietButton(busy === 'refresh' ? '刷新中…' : '刷新状态', { disabled: Boolean(busy), onClick: () => void refresh(false) }))),
-          statusRow('企业微信', !wecom ? '等待读取' : wecomOk
+          busy && h(ReadStatus,{text:busy==='connect' ? '正在连接服务…' : '正在刷新服务状态…',compact:true}),
+          statusRow('企业微信', !wecom ? (status || error ? '未返回这项状态' : '等待读取') : wecomOk
             ? '令牌有效 · 已开通客户联系权限 · ' + wecom.members + ' 名成员' : wecom.message || '未连通',
             !wecom ? '' : wecomOk ? 'green' : 'orange'),
-          statusRow('同步器', !sync ? '等待读取' : syncOk ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
+          statusRow('同步器', !sync ? (status || error ? '未返回这项状态' : '等待读取') : syncOk ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
             (sync.lastPoll ? ' · 最近同步 ' + when(sync.lastPoll) : Number.isInteger(sync.seen) ? ' · 存量 ' + sync.seen + ' 位' : '') : '未运行',
             !sync ? '' : syncOk ? 'green' : 'orange'),
-          statusRow('飞书', !feishu ? '等待读取' : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
+          statusRow('飞书', !feishu ? (status || error ? '未返回这项状态' : '等待读取') : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
             (feishu.incremental ? ' · 2 分钟增量同步中' : '') +
             (feishu.failed ? ' · ' + feishu.failed + ' 条异常' : ''),
             !feishu ? '' : feishuOk ? 'green' : 'orange'),

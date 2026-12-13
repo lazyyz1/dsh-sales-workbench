@@ -467,13 +467,17 @@ function tlsRequest(origin, path, { cookie, body, headers = {} } = {}) {
 }
 
 test('standalone team gateway streams long audio and its separate authenticated loopback Bridge claims after restart', async t => {
-  const reserve = createServer();
-  await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve));
-  const port = reserve.address().port;
-  await new Promise(resolve => reserve.close(resolve));
+  // The gateway also starts an installer listener. Reserve both ports while
+  // selecting them so this suite does not collide with the standalone OAuth tests.
+  const listeners = [createServer(),createServer()];
+  const [port, installerPort] = await Promise.all(listeners.map(server => new Promise((resolve,reject) => {
+    server.once('error',reject);
+    server.listen(0,'127.0.0.1',()=>resolve(server.address().port));
+  }))).finally(() => Promise.all(listeners.filter(server=>server.listening)
+    .map(server=>new Promise(resolve=>server.close(resolve)))));
   const origin = 'https://127.0.0.1:' + port;
   const { folder, cleanups, people: { seller } } = await seed(t, { origin, port,
-    lan: { host: '127.0.0.1', subnet: '127.0.0.1', prefix: 32, certificate: tlsFile } });
+    lan: { host: '127.0.0.1', subnet: '127.0.0.1', prefix: 32, certificate: tlsFile, installerPort } });
   const start = () => startWorkbenchServer({ dataDir: folder, clock, logger, fetch: noNetwork, config: { port: 0,
     syncDaemon: false, env: { DSH_SALES_ASR_BRIDGE_TOKEN: token } } });
   let server = await start();

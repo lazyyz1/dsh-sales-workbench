@@ -190,11 +190,11 @@ test('v5 三栏聊天中心整合顶部胶囊状态、中栏聊天录音与速�
   });
   const view = component(CrmStatusPanel, { id: 'WECOM-0123456789abcdef01234567', canEdit: true });
   const out = text(view);
-  for (const label of ['聊天与录音', '画像与标签', 'AI 军师', '成交与交接',
+  for (const label of ['聊天与录音', '画像与标签', 'AI 军师',
     '广州 · 少儿英语 · 120人单店', '发课表', '登记成交', '记跟进', '明天', '电话跟进']) {
     assert.ok(out.includes(label), label);
   }
-  assert.doesNotMatch(out, /第一次回复|我已回复/);
+  assert.doesNotMatch(out, /第一次回复|我已回复|成交与交接|交接单|交接草稿|飞书客户总表同步/);
   const ro = loadTeamFactory(['CrmStatusPanel'], {
     stateValues: [{
       version: 3, readOnly: true,

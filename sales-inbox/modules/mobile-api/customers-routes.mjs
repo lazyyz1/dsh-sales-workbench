@@ -13,6 +13,9 @@ import { authorizeWrite, invalid, jsonBody, missing, parameters, readSnapshot, m
 import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
+import { createFollowupPlans } from './followup-plan.mjs';
+import { createFollowupTranscript } from './followup-transcript.mjs';
+import { customerPlanList, planBuckets, planPage } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { createPortraitRoute } from './portrait.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
@@ -28,9 +31,9 @@ const badCursor = () => new RequestError(400, '分页已失效，请刷新列表
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 function listQuery(params) {
-  const { scope = 'mine', focus, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
-    parameters(params, ['scope', 'focus', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
-  if (focus !== undefined && focus !== 'saPipeline') throw invalid();
+  const { scope = 'mine', focus, planBucket, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
+    parameters(params, ['scope', 'focus', 'planBucket', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  if (focus !== undefined && focus !== 'saPipeline' || planBucket !== undefined && (!planBuckets.includes(planBucket) || focus)) throw invalid();
   if (!['mine', 'all'].includes(scope) || (bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
       (grade && !sabcGrades.includes(grade)) || Array.from(q).length > 40 ||
       !/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))) throw invalid();
@@ -38,7 +41,7 @@ function listQuery(params) {
       (wecomAccount.split(':').length !== 2 || !wecomAccount.split(':').every(validWeComId)) ||
       tag !== undefined && (!tag.trim() || [...tag].length > 20) ||
       targetOnly !== undefined && !['true','false','1','0'].includes(targetOnly)) throw invalid();
-  return { scope: focus ? 'all' : scope, focus, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly,
+  return { scope: focus ? 'all' : scope, focus, planBucket, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly,
     q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
 }
 
@@ -75,10 +78,12 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
-  customerAccess = createCustomerAccess({ storage }), activeSalesMembers, recordingLinks, screenshotLinks, recordings }) {
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+  customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
+  const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier });
+  const transcript = createFollowupTranscript({ storage, now, recordings });
   const command = createCrmCommand({ storage, deals, now });
   // Project unconverted records for reads only. Authorization always uses the stored row.
   function forDisplay(lead, at) {
@@ -99,17 +104,19 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     identity.actor.assertCurrent();
     const tenant = identity.workspaceTenant?.();
     if (!tenant || tenant !== identity.actor.tenantId) throw missing();
-    const { scope, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
+    const { scope, focus, planBucket, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
     // 只有看板会话在验票和 assertCurrent 时按显式看板岗位复核，销售会话可能带旧版 boss 角色。
     if (focus && (session.sessionKind !== 'boss_feishu' || !actor.roles?.includes('boss'))) {
       throw new RequestError(403, '没有销售看板权限', { code: 'MOBILE_BOARD_FORBIDDEN' });
     }
+    const mine = scope === 'mine';
     const directory = customerAccess.snapshot(identity);
     const keys = ['touch-order-v1', actor.realActorId, tenant, session.corpId, session.sessionKind, scope,
       bucket, stage, grade, q, limit, ownerId, wecomAccount, tag, targetOnly];
     if (focus) keys.push(focus);
+    if (planBucket) keys.push('followup-cards-v1', planBucket);
     const query = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
@@ -117,38 +124,50 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const instant = Date.parse(asOf);
     const rows = focus && activeSalesMembers
       ? storage.listCustomers({ ownerIds: activeSalesMembers(tenant).map(p => p.id).filter(id => !ownerId || id === ownerId) })
-      : storage.listCustomers({ ownerId: scope === 'mine' ? actor.realActorId : ownerId });
-    const cards = [];
+      : storage.listCustomers({ ownerId: mine ? actor.realActorId : ownerId });
+    const eligible = [];
     for (const { body, version } of rows) {
       const access = directory.access(body);
-      if (!access || (scope === 'mine' && body.owner?.id !== actor.realActorId)) continue;
-      if (focus && !body.crmV2) continue;
+      if (!access || (mine && body.owner?.id !== actor.realActorId) || ownerId && ownerId !== body.owner?.id) continue;
+      // 计划、重点名单只看已升级的客户；普通列表照常展示旧客户（只读投影）。
+      if ((focus || planBucket) && !body.crmV2) continue;
       const lead = forDisplay(body, instant);
-      if (stage && stage !== lead.crmV2.stage) continue;
-      if (ownerId && ownerId !== lead.owner?.id || wecomAccount && wecomAccount !== lead.wecom.corpId + ':' + lead.wecom.memberId ||
-          tag && !lead.crmV2.tags?.some(item => item.value === tag)) continue;
-      if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
-      if (focus || grade || ['true', '1'].includes(targetOnly)) {
+      if (q && !planBucket && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
+      // 计划分组要看到本人全部安排才能算冲突，所以筛选只决定是否返回，不决定是否参与计算。
+      let matchesFilters = (!stage || stage === lead.crmV2.stage) &&
+        (!wecomAccount || wecomAccount === lead.wecom.corpId + ':' + lead.wecom.memberId) &&
+        (!tag || lead.crmV2.tags?.some(item => item.value === tag));
+      if (matchesFilters && (focus || grade || ['true', '1'].includes(targetOnly))) {
         const view = sabcGradeView(lead.crmV2, instant);
-        if (focus && !isPipelineProspect(lead, view)) continue;
-        if (grade && grade !== view.grade || view.nonTarget && (['S', 'A'].includes(grade) || ['true', '1'].includes(targetOnly))) continue;
+        if (focus && !isPipelineProspect(lead, view)) matchesFilters = false;
+        if (grade && grade !== view.grade || view.nonTarget && (['S', 'A'].includes(grade) || ['true', '1'].includes(targetOnly))) matchesFilters = false;
       }
+      if (planBucket || matchesFilters) eligible.push({ lead, version, access, matchesFilters });
+    }
+    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket) : null;
+    const window = filtered && !bucket ? planPage(filtered.rows, saved?.last, limit) : null;
+    if (window?.stale) throw badCursor();
+    const cards = [];
+    for (const { lead, version, access, extra } of window?.rows ?? filtered?.rows ?? eligible) {
       const facts = customerFactsCompact(lead);
-      const customer = { ...card(lead, instant, facts), version, ...customerFlags(access),
+      const customer = { ...card(lead, instant, facts), ...extra, version, ...customerFlags(access),
         ownerName: access.access.ownerName, wecomAccountName: access.access.wecomAccountName };
       customer.lastUploadedAt = customer.screenshotUpload.lastUploadedAt;
       const touched = Date.parse(lead.crmV2.lastTouchAt);
-      cards.push({ customer, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
+      cards.push({ customer, access, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
         sabcGrades.indexOf(customer.grade.grade), customer.grade.scale === 'chain' ? 0 : 1,
         customer.actionBucket.dueDate, Number.isFinite(touched) ? touched : null, customer.id] });
     }
-    const counts = bucketCounts(cards);
+    const counts = window ? undefined : bucketCounts(cards);
     const needsGradeReview = ({ customer }) => customer.grade.reviewDue && !customer.contactRestricted;
-    counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
-    const matches = cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket)) &&
+    if (counts) counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
+    const matches = window ? cards : cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket)) &&
       (!saved || compareKeys(row.key, saved.last) > 0)).sort((a, b) => compareKeys(a.key, b.key));
     const page = matches.slice(0, limit);
-    return { asOf, counts, items: page.map(row => row.customer), query, last: matches.length > limit ? page.at(-1).key : null };
+    // 跨人查看计划要留痕；普通列表只是名单，打开详情时再记。
+    if (filtered && !mine) for (const { customer, access } of page) recordView(storage, identity, customer.id, access, 'detail', 'followups', time);
+    return { asOf, counts, planCounts: filtered?.planCounts, items: page.map(row => row.customer), query,
+      last: window ? window.last : matches.length > limit ? page.at(-1).key : null };
   }
 
   function detail(id, identity, externalId, corpId) {
@@ -240,6 +259,11 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
+    const transcriptPath = /^\/([A-Za-z0-9_.-]{1,128})\/followups\/transcript$/.exec(suffix);
+    if (transcriptPath) return transcript(request,identity,searchParams,transcriptPath[1]);
+    // A 侧独立跟单接口。沿用宿主鉴权和前缀路由，保留 B 侧 CRM 原处理器。
+    const planRoute = /^\/(?:([A-Za-z0-9_.-]{1,128})\/)?followups(?:\/(recognize|profile|availability))?$/.exec(suffix);
+    if (planRoute && (planRoute[1] || !planRoute[2])) return followups(request, identity, searchParams, planRoute[1], planRoute[2]);
     const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
@@ -272,8 +296,10 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     }
     if (request.method !== (mutation ? 'POST' : 'GET')) throw wrongMethod();
     if (!suffix) return withReadProjectionSync(() => {
-      const { asOf, counts, items, query, last } = readSnapshot(storage, () => listPage(searchParams, identity));
-      return reply(200, { asOf, counts, items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
+      const list = () => listPage(searchParams, identity);
+      const crossView = searchParams.has('planBucket') && searchParams.get('scope') !== 'mine';
+      const { asOf, counts, planCounts, items, query, last } = crossView ? storage.transaction(list) : readSnapshot(storage, list);
+      return reply(200, { asOf, counts, planCounts, items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
     });
     if (suffix === '/by-external') {
       const { corpId, externalId } = parameters(searchParams, ['corpId', 'externalId']);

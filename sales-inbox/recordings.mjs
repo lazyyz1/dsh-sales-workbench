@@ -204,6 +204,30 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     return serveMedia(row, request);
   }
 
+  const asrConfigured = Boolean(transcribe || cloud || bridge);
+  function retryFailed(db, current) {
+    if (current.state !== 'failed') fail(409, '仅失败的录音可以重试');
+    enqueue(db,current,current.transcriptVersion + 1);
+    return { ...current, state: 'queued', issue: null };
+  }
+
+  // Recheck mobile authorization inside the writer, without exposing the
+  // original recording service's edit and revoke operations to this surface.
+  function retryForCustomer({customerId,recordingId,tenant,version,actor,authorize}) {
+    return storage.transaction(() => storage.read(db => {
+      const lead = scope(customerId,actor,'retry',tenant);
+      authorize(lead);
+      const row = read(db,recordingId,customerId);
+      if (!row || row.tenant !== tenant || row.customerId !== customerId || row.revokedAt) fail(404,'找不到该录音');
+      if (row.transcriptVersion !== version) fail(409,'转写已变化，请刷新后核对');
+      if (!asrConfigured) fail(503,'当前未配置录音转写服务');
+      if (!existsSync(fileFor(row))) fail(410,'录音文件已过留存期');
+      const next = retryFailed(db,row);
+      save(db,next);
+      return { recordingId, state:next.state, transcriptVersion:next.transcriptVersion };
+    }));
+  }
+
   async function handle(request, actor, tenant, kind) {
     if (kind === 'upload') {
       try { return await upload(request, actor, tenant); }
@@ -228,7 +252,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         .map(event => ({ id: event.id, occurredAt: event.occurredAt || event.at, text: event.text || '' })),
       canUpload: canWrite() && !storage.readOnly && canWriteOwner(actor, lead.owner?.id),
       canEdit: canWrite() && !storage.readOnly && canWriteOwner(actor, lead.owner?.id),
-      asrConfigured: Boolean(transcribe || cloud || bridge),
+      asrConfigured,
     });
     const row = !storage.readOnly && storage.read(db => read(db, id || '', customerId));
     if (!row || row.tenant !== tenant) fail(404, '找不到该录音');
@@ -254,12 +278,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         const transcript = normalizeTranscript({ segments: body.segments }, current.duration, { strict: true });
         return saveTranscript(db, current, body.version + 1, transcript, actorId(actor));
       }
-      if (body.action === 'retry' && current.state !== 'failed') fail(409, '仅失败的录音可以重试');
       if (body.action === 'revoke' && (!reason || reason.length > 500)) fail(400, '请填写撤销原因');
-      const result = body.action === 'retry' ? { ...current, state: 'queued', issue: null } :
+      const result = body.action === 'retry' ? retryFailed(db,current) :
         { ...current, state: 'revoked', revokedAt: stamp(), revokedBy: actorId(actor), revokeReason: reason, issue: null };
-      if (body.action === 'retry') enqueue(db, current, body.version + 1);
-      else db.prepare(`UPDATE audio_transcription_jobs SET state = 'cancelled', lease = NULL, expires = NULL
+      if (body.action === 'revoke') db.prepare(`UPDATE audio_transcription_jobs SET state = 'cancelled', lease = NULL, expires = NULL
         WHERE recording_id = ? AND state IN ('queued', 'running')`).run(id);
       save(db, result);
       if (body.action === 'revoke') onEvidence(result, db);
@@ -432,7 +454,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     }));
     return { purgedFiles, markedRows };
   }
-  return { handle, rowsFor, customerMedia, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
+  return { handle, rowsFor, customerMedia, retryForCustomer, asrConfigured, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
     resume() { active = new AbortController(); },
     async pause() { active?.abort(); await pending; } };
 }
