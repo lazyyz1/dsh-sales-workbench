@@ -115,7 +115,13 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     const actions = element('div', undefined, 'sheet-actions');
     actions.append(discard, save);
 
-    dialog.append(head, confirmBox, list, alertNode, actions);
+    // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通。
+    const painCheckbox = element('input');
+    painCheckbox.type = 'checkbox';
+    const painLabel = element('label', undefined, 'shot-confirm-check');
+    painLabel.append(painCheckbox, element('span', '这批聊天里挖出了客户痛点'));
+
+    dialog.append(head, confirmBox, list, painLabel, alertNode, actions);
 
     let receipt = null;
     let busy = false;
@@ -123,7 +129,7 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       busy = value;
       discard.disabled = closeBtn.disabled = value;
       save.disabled = value || !rows.length || !matchConfirmed;
-      matchCheckbox.disabled = value;
+      matchCheckbox.disabled = painCheckbox.disabled = value;
       for (const control of list.querySelectorAll('select, input, textarea, button')) control.disabled = value;
     }
 
@@ -204,14 +210,16 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       try {
         const result = await request(path + '/confirm', {
           method: 'POST',
-          json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }), messages: draftPayload(rows, draft.confirmationSchema) },
+          json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
+            messages: draftPayload(rows, draft.confirmationSchema), ...(painCheckbox.checked && { painPoint: true }) },
           signal,
         });
         if (signal.aborted) return;
-        receipt = result;
+        // painPointRecorded 只在本端使用，让侧栏回执也能说明已记痛点。
+        receipt = painCheckbox.checked ? { ...result, painPointRecorded: true } : result;
         dialog.close();
-        if (onSaved) toast(savedText(result) + '。');
-        onSaved?.(result);
+        if (onSaved) toast(savedText(receipt, { painPoint: painCheckbox.checked }) + '。');
+        onSaved?.(receipt);
       } catch (error) {
         if (!signal.aborted) alertNode.textContent = error.message;
       } finally {

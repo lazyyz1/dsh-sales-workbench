@@ -3493,11 +3493,12 @@ function draftPayload(rows, schema) {
 const shotMismatchReasons = Object.freeze({ title_mismatch: '截图里的聊天对象和当前客户名字不一致',
   missing_title: '截图里没有识别到聊天对象的名字', ambiguous_name: '有同名客户，需要你确认是这一位' });
 
-function savedText(result) {
+// 只传截图不计有效沟通；勾了「挖出痛点」才算，由调用方追加说明。
+function savedText(result, { painPoint = false } = {}) {
   const dedup = Number(result?.dedupSkippedCount ?? result?.dedupedCount) || 0;
   const skipped = dedup ? '，重复的 ' + dedup + ' 条已跳过' : '';
-  const status = { counted: '，已计入有效沟通', already_counted: '，本业务日已计过', not_eligible: '，未新增有效沟通', pending: '，有效沟通待核对' };
-  return (result?.replayed ? '已读取原回执，未重复入档。' : '') + '已保存 ' + (result?.insertedCount || 0) + ' 条到聊天记录' + skipped + (status[result?.metricStatus] || '');
+  return (result?.replayed ? '已读取原回执，未重复入档。' : '') + '已保存 ' + (result?.insertedCount || 0) + ' 条到聊天记录' + skipped +
+    (painPoint ? '，已记挖出痛点' : '');
 }
 
 
@@ -3614,7 +3615,13 @@ function reviewScreenshots({ request, path, signal, customerName, draft, onSaved
     const actions = element('div', undefined, 'sheet-actions');
     actions.append(discard, save);
 
-    dialog.append(head, confirmBox, list, alertNode, actions);
+    // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通。
+    const painCheckbox = element('input');
+    painCheckbox.type = 'checkbox';
+    const painLabel = element('label', undefined, 'shot-confirm-check');
+    painLabel.append(painCheckbox, element('span', '这批聊天里挖出了客户痛点'));
+
+    dialog.append(head, confirmBox, list, painLabel, alertNode, actions);
 
     let receipt = null;
     let busy = false;
@@ -3622,7 +3629,7 @@ function reviewScreenshots({ request, path, signal, customerName, draft, onSaved
       busy = value;
       discard.disabled = closeBtn.disabled = value;
       save.disabled = value || !rows.length || !matchConfirmed;
-      matchCheckbox.disabled = value;
+      matchCheckbox.disabled = painCheckbox.disabled = value;
       for (const control of list.querySelectorAll('select, input, textarea, button')) control.disabled = value;
     }
 
@@ -3703,14 +3710,16 @@ function reviewScreenshots({ request, path, signal, customerName, draft, onSaved
       try {
         const result = await request(path + '/confirm', {
           method: 'POST',
-          json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }), messages: draftPayload(rows, draft.confirmationSchema) },
+          json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
+            messages: draftPayload(rows, draft.confirmationSchema), ...(painCheckbox.checked && { painPoint: true }) },
           signal,
         });
         if (signal.aborted) return;
-        receipt = result;
+        // painPointRecorded 只在本端使用，让侧栏回执也能说明已记痛点。
+        receipt = painCheckbox.checked ? { ...result, painPointRecorded: true } : result;
         dialog.close();
-        if (onSaved) toast(savedText(result) + '。');
-        onSaved?.(result);
+        if (onSaved) toast(savedText(receipt, { painPoint: painCheckbox.checked }) + '。');
+        onSaved?.(receipt);
       } catch (error) {
         if (!signal.aborted) alertNode.textContent = error.message;
       } finally {
@@ -6357,7 +6366,7 @@ function sidebarPage(options) {
         const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
         if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
         drawBatches();
-        lastReceiptText = savedText(result);
+        lastReceiptText = savedText(result, { painPoint: result.painPointRecorded === true });
         if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
         drawReceipt();
         void plans.refresh();

@@ -960,13 +960,12 @@
         if (scope.current?.signal.aborted) return;
         if (type === 'shot') {
           const count = Number(receipt?.insertedCount) || 0;
-          if (railTab === 'coach' && receipt?.batchId && count > 0 && !receipt.replayed)
+          // 服务端明确判定本批不该带给军师（无新客户发言、勿扰或无权）时不附批次。
+          if (railTab === 'coach' && receipt?.batchId && count > 0 && !receipt.replayed && receipt.coachEligible !== false)
             setCoachBatches(prev => prev.some(r => r.batchId === receipt.batchId) ? prev : [...prev, { batchId: receipt.batchId, count }]);
           const skipped = Number(receipt?.dedupedCount ?? receipt?.dedupSkippedCount) || 0;
-          const metric = ({ counted:'本次已计入', already_counted:'本业务日已计过', not_eligible:'未新增有效沟通',
-            pending:'有效沟通待核对' })[receipt?.metricStatus] || receipt?.reason;
           setPipelineReceipt((receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
-            (metric ? ' · ' + metric : ''));
+            (receipt?.painPointRecorded ? ' · 已记挖出痛点' : ''));
         }
         setEvidenceRevision(n => n + 1);
         void load();

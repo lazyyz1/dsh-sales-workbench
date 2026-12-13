@@ -502,7 +502,7 @@ export function sidebarPage(options) {
         const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
         if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
         drawBatches();
-        lastReceiptText = savedText(result);
+        lastReceiptText = savedText(result, { painPoint: result.painPointRecorded === true });
         if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
         drawReceipt();
         void plans.refresh();

@@ -128,11 +128,12 @@ test('暂存附件校验真实限制，重复跳过，异常单件不影响可�
 
 test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人工确认，录音单独入档', async () => {
   const calls = [], saved = [], notes = [];
+  let confirmed;
   const { view, props, listeners, close, draw } = mount(async (url, { json }) => {
     calls.push(url);
     if (url.endsWith('/screenshots')) return { pendingBatchId: 'batch', messages: [
       { index: 0, imageIndex: 0, content: '联系我', occurredAt: now, direction: 'incoming' }] };
-    if (url.endsWith('/confirm')) { assert.equal(json.pendingBatchId, 'batch'); return { insertedCount: 1 }; }
+    if (url.endsWith('/confirm')) { assert.equal(json.pendingBatchId, 'batch'); confirmed = json; return { insertedCount: 1 }; }
     return { recording: { state: 'queued' } };
   });
   props.onSaved = type => saved.push(type);
@@ -163,9 +164,15 @@ test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人�
     '未填实际通话时间时让服务端按接收时间入档，避免客户端时钟偏快而被拒绝');
   assert.deepEqual(saved, ['audio']);
   assert.ok(props.shotDrafts.current.has(id));
-  const editor = draw('ScreenshotImport', by(view(), 'ScreenshotImport').props);
+  const shotProps = by(view(), 'ScreenshotImport').props;
+  const painBox = nodes(draw('ScreenshotImport', shotProps)).find(item => item.tag === 'input' && item.props.type === 'checkbox');
+  assert.equal(painBox.props.checked, false);
+  painBox.props.onChange({ target: { checked: true } });
+  const editor = draw('ScreenshotImport', shotProps);
+  assert.match(text(editor), /挖出了客户痛点/);
   click(editor, '保存到聊天记录');
   await flush();
+  assert.equal(confirmed.painPoint, true, '勾选「挖出痛点」随确认提交，计入有效沟通');
   assert.deepEqual(saved, ['audio', 'shot']);
   assert.equal(calls.length, 3);
   assert.ok(!props.shotDrafts.current.has(id));

@@ -45,9 +45,10 @@ export function draftPayload(rows, schema) {
 export const shotMismatchReasons = Object.freeze({ title_mismatch: '截图里的聊天对象和当前客户名字不一致',
   missing_title: '截图里没有识别到聊天对象的名字', ambiguous_name: '有同名客户，需要你确认是这一位' });
 
-export function savedText(result) {
+// 只传截图不计有效沟通；勾了「挖出痛点」才算，由调用方追加说明。
+export function savedText(result, { painPoint = false } = {}) {
   const dedup = Number(result?.dedupSkippedCount ?? result?.dedupedCount) || 0;
   const skipped = dedup ? '，重复的 ' + dedup + ' 条已跳过' : '';
-  const status = { counted: '，已计入有效沟通', already_counted: '，本业务日已计过', not_eligible: '，未新增有效沟通', pending: '，有效沟通待核对' };
-  return (result?.replayed ? '已读取原回执，未重复入档。' : '') + '已保存 ' + (result?.insertedCount || 0) + ' 条到聊天记录' + skipped + (status[result?.metricStatus] || '');
+  return (result?.replayed ? '已读取原回执，未重复入档。' : '') + '已保存 ' + (result?.insertedCount || 0) + ' 条到聊天记录' + skipped +
+    (painPoint ? '，已记挖出痛点' : '');
 }

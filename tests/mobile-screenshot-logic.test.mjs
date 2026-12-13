@@ -44,5 +44,7 @@ test('多图删行后按原始行号核对，保留秒数，旧协议拒绝跨�
   assert.deepEqual(draftPayload([rows[0],rows[2]],2).map(r => r.sourceIndex), [0,2]);
   assert.equal(draftPayload(rows)[0].occurredAt, messages[0].occurredAt);
   assert.equal('sourceIndex' in draftPayload(rows)[0],false);
-  assert.match(savedText({insertedCount:0,metricStatus:'not_eligible',replayed:true}), /原回执.*未新增有效沟通/);
+  assert.match(savedText({insertedCount:0,replayed:true}), /原回执.*已保存 0 条/);
+  assert.doesNotMatch(savedText({insertedCount:2}), /痛点|有效沟通/);
+  assert.match(savedText({insertedCount:2},{painPoint:true}), /已记挖出痛点/);
 });

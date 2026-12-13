@@ -109,15 +109,17 @@
         setBusy('saving');
         try {
           const result = await v2Request(path + '/confirm', { method: 'POST', signal,
-            json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }), messages: shotPayload(rows, draft.confirmationSchema) } });
+            json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
+              messages: shotPayload(rows, draft.confirmationSchema), ...(draft.painPoint && { painPoint: true }) } });
           if (signal.aborted) return;
           pending.current = false;
           setDraft(null); setRows([]);
           shotDrafts?.current?.delete(lead.id);
           const dedupTotal = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
           const skipped = dedupTotal ? '，重复的 ' + dedupTotal + ' 条已跳过' : '';
-          setNotice(compact && onSaved ? null : { text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + '。' });
-          onSaved?.(result);
+          const pain = draft.painPoint ? '，已记挖出痛点' : '';
+          setNotice(compact && onSaved ? null : { text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + pain + '。' });
+          onSaved?.(draft.painPoint ? { ...result, painPointRecorded: true } : result);
         } catch (error) {
           if (!signal.aborted) setNotice({ error: true, text: error.code === 'ALREADY_RESOLVED' ? '本批已处理，请刷新聊天记录核对结果。' : error.message });
         } finally {
@@ -185,6 +187,11 @@
             row.estimated ? '截图上没看到时间，按前一条推算，请核对' : '截图上的时间：' + row.timeText),
           h('textarea', { rows: Math.min(6, Math.max(1, Math.ceil(row.content.length / 40))), value: row.content, maxLength: 2000,
             'aria-label': '消息内容', disabled: busy === 'saving', onChange: event => change(row.key, { content: event.target.value }) })))),
+        // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通；只传截图不计。
+        h('label', { className: 'sales-nset-ctrl', style: { fontSize: '12px', color: 'var(--muted)', cursor: 'pointer' } },
+          h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.painPoint), disabled: busy === 'saving',
+            onChange: event => { const checked = event.target.checked; setDraft(current => current && { ...current, painPoint: checked }); } }),
+          '这批聊天里挖出了客户痛点'),
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         h('div', { className: 'sales-actions' },
           button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length, onClick: () => void save() }),
