@@ -342,9 +342,11 @@
           disabled, onClick: remove }, visIcon('x')));
     }
 
-    function VisualConversation({ id, card, editable, feed, setFeed, heading, children, evidenceRevision,
+    function VisualConversation({ id, card, editable, actions, feed, setFeed, heading, children, evidenceRevision,
       draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
       const wecom = wecomCustomerId(id);
+      const canShot = wecom && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
+      const canRecord = actions?.uploadRecording !== false;
       const name = visName(card).name;
       const flow = useRef(null);
       const allPicker = useRef(null);
@@ -379,7 +381,8 @@
       function add(files) {
         if (!editable || scope.current?.aborted || !files.length) return;
         if (submitting.current || sending(current.current.files)) return setReport('本批正在保存，请完成后再添加附件。');
-        const next = visualFiles(current.current.files, files, wecom);
+        if (!canRecord && Array.from(files).some(file => !/^image\//.test(file.type))) return setReport('当前不可上传录音。');
+        const next = visualFiles(current.current.files, files, canShot);
         patch({ files: next.files });
         setReport(next.warning);
       }
@@ -413,7 +416,7 @@
           controller.abort();
           if (editable) window.removeEventListener('paste', paste);
         };
-      }, [id, editable, draftStore, shotDrafts]);
+      }, [id, editable, canShot, canRecord, draftStore, shotDrafts]);
       useEffect(() => { onDraftChange?.(id, hasData); }, [id, hasData]);
       useEffect(() => {
         if (feed !== 'chat' && flow.current) flow.current.scrollTop = 0;
@@ -435,6 +438,7 @@
         const entries = snapshot.files.filter(item => !retryKey || item.key === retryKey);
         const photos = entries.filter(item => item.image);
         const clips = entries.filter(item => !item.image);
+        if (photos.length && !canShot || clips.length && !canRecord) return setReport('附件权限已变化，请移除附件后再保存。');
         if (photos.length && (review || shotDrafts?.current?.has(id))) return setReport('请先核对上一批截图，或将这批截图移出草稿。');
         if (photos.length && !images.current || clips.length && !audio.current) return setReport('上传组件正在准备，请稍后重试。');
         submitting.current = true;
@@ -511,9 +515,9 @@
           h('div', { className: 'inputArea' },
             quickActions,
             legacyActions,
-            wecom && h(ScreenshotImport, { key: 'shots:' + id, lead: { id, name }, triggerUploadRef: images, shotDrafts,
+            canShot && h(ScreenshotImport, { key: 'shots:' + id, lead: { id, name }, triggerUploadRef: images, shotDrafts,
               embedded: true, compact: true, onReviewChange: setReview, onSaved: receipt => onSaved('shot', receipt) }),
-            h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
+            canRecord && h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
               onUploaded: receipt => onSaved('audio', receipt) }),
             inFlight.length > 0 && h(ReadCount,{title:'已处理附件',value:finished,total:batchKeys.length}),
             (report || failed) && h('div', { className: 'v-draft-report', role: 'alert' }, report || failed.name + ' · ' + failed.text),
@@ -534,11 +538,11 @@
               h('div', { className: 'composeFoot' },
                 h('input', { type: 'file', hidden: true, multiple: true, ref: allPicker,
                   accept: wecom ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
-                wecom && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
+                canShot && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
                 h('input', { type: 'file', hidden: true, multiple: true, ref: audioPicker, accept: visualAudioAccept, onChange: onPick }),
-                wecom && choose(allPicker, 'plus', '添加截图和录音'),
-                wecom && choose(imagePicker, 'photo', '选择截图'),
-                choose(audioPicker, 'microphone', '选择通话录音'),
+                canRecord && canShot && choose(allPicker, 'plus', '添加截图和录音'),
+                canShot && choose(imagePicker, 'photo', '选择截图'),
+                canRecord && choose(audioPicker, 'microphone', '选择通话录音'),
                 h('small', { className: 'row' }, visIcon('lock'), '只存内部',
                   h('span', { className: 'wide cut' }, ' · ' + name + ' · 不发客户')),
                 draft.text.trim() && onDraftPlan

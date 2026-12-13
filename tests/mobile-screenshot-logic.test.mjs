@@ -29,3 +29,20 @@ test('截图草稿：识别不出谁说的留空必须人工选，保存时按�
   assert.equal(savedText({ insertedCount: 3, dedupedCount: 2 }), '已保存 3 条到聊天记录，重复的 2 条已跳过');
   assert.equal(savedText({ insertedCount: 1, dedupedCount: 0 }), '已保存 1 条到聊天记录');
 });
+
+test('多图删行后按原始行号核对，保留秒数，旧协议拒绝跨图错挂', () => {
+  const messages = [0,1,2].map(index => ({ index, imageIndex: index < 1 ? 0 : 1, content: '同文',
+    direction: 'incoming', occurredAt: '2026-12-09T02:21:38.500Z' }));
+  const rows = draftRows(messages);
+  const draft = { messages, multiImage: true };
+  assert.match(draftProblem(rows.slice(1), draft), /原图归属/);
+  assert.equal(draftProblem(rows.slice(0,1), draft), '');
+  const v2 = { ...draft, confirmationSchema: 2 };
+  assert.equal(draftProblem(rows.slice(1), v2), '');
+  assert.match(draftProblem([rows[1],rows[1]], v2), /行号/);
+  assert.deepEqual(draftPayload(rows.slice(1),2).map(r => r.sourceIndex), [1,2]);
+  assert.deepEqual(draftPayload([rows[0],rows[2]],2).map(r => r.sourceIndex), [0,2]);
+  assert.equal(draftPayload(rows)[0].occurredAt, messages[0].occurredAt);
+  assert.equal('sourceIndex' in draftPayload(rows)[0],false);
+  assert.match(savedText({insertedCount:0,metricStatus:'not_eligible',replayed:true}), /原回执.*未新增有效沟通/);
+});

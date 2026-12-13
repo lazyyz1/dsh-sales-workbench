@@ -139,6 +139,7 @@ test('协议 2 删除第一张同文消息后仍提交第二张原行号，旧�
   click(draw(), '保存到聊天记录');
   await flush();
   assert.equal(submitted.messages.length, 1);
+  assert.equal(submitted.confirmationSchema, 2);
   assert.equal(submitted.messages[0].sourceIndex, 6);
   const rows = api.shotDraftRows(messages);
   assert.ok(!('sourceIndex' in api.shotPayload(rows, 1)[0]));

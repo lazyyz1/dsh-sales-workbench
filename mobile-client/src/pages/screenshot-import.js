@@ -39,7 +39,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
     setPickState(true);
     try {
       const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-      if (!signal.aborted) review(draft);
+      if (!signal.aborted) await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1 }, onSaved });
     } catch (error) {
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {
@@ -49,7 +49,12 @@ export function screenshotImport({ request, customerId, customerName, signal, on
     }
   }
 
-  function review(draft) {
+  return box;
+}
+
+export function reviewScreenshots({ request, path, signal, customerName, draft, onSaved }) {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve(null);
     let rows = draftRows(draft.messages);
     const dialog = element('dialog', undefined, 'customer-editor shot-review decision-sheet');
     dialog.dataset.tone = draft.mismatchWarning ? 'amber' : 'cyan';
@@ -112,6 +117,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
 
     dialog.append(head, confirmBox, list, alertNode, actions);
 
+    let receipt = null;
     let busy = false;
     function setBusy(value) {
       busy = value;
@@ -164,6 +170,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
 
         const remove = actionButton('删除', () => { rows = rows.filter(r => r !== row); draw(); });
         const rowHead = element('div', undefined, 'shot-row-head');
+        if (draft.multiImage) rowHead.append(element('small', Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'));
         rowHead.append(pills, who, time, remove);
 
         const text = element('textarea');
@@ -191,18 +198,19 @@ export function screenshotImport({ request, customerId, customerName, signal, on
         alertNode.textContent = '请先勾选确认此批截图归属当前客户。';
         return;
       }
-      const problem = draftProblem(rows);
+      const problem = draftProblem(rows, draft);
       if (problem) { alertNode.textContent = problem; return; }
       setBusy(true);
       try {
         const result = await request(path + '/confirm', {
           method: 'POST',
-          json: { pendingBatchId: draft.pendingBatchId, messages: draftPayload(rows) },
+          json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }), messages: draftPayload(rows, draft.confirmationSchema) },
           signal,
         });
         if (signal.aborted) return;
+        receipt = result;
         dialog.close();
-        toast(savedText(result) + '。');
+        if (onSaved) toast(savedText(result) + '。');
         onSaved?.(result);
       } catch (error) {
         if (!signal.aborted) alertNode.textContent = error.message;
@@ -220,11 +228,10 @@ export function screenshotImport({ request, customerId, customerName, signal, on
     const close = () => { if (dialog.open) dialog.close(); };
     closeBtn.addEventListener('click', () => { if (!busy) close(); });
     signal.addEventListener('abort', close, { once: true });
-    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); resolve(receipt); }, { once: true });
     dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
     document.body.append(dialog);
     draw();
     dialog.showModal();
-  }
-  return box;
+  });
 }

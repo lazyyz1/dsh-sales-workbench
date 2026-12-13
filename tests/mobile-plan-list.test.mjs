@@ -24,6 +24,46 @@ test('手机 · 计划分组按人、顶部日程按件。工作号选项同时�
   assert.equal((await f.http(followupQueuePath({bucket:'late',wecomAccount:'wwTest:second'}).slice(1))).counts.late,0);
 });
 
+test('手机看板只取精确 S/A 名单，全部不套默认分组，拒绝时不换查询重试',async()=>{
+  for (const bucket of ['', 'P1_OVERDUE']) {
+    const calls=[];
+    const criteria=readFilters('?focus=saPipeline&bucket='+bucket+'&wecomAccount=ww%3Aone');
+    const list=createCustomerList(async path=>{
+      calls.push(path);
+      return {items:[],asOf:'at',nextCursor:calls.length===1?'more':null};
+    }, criteria);
+    await list.first(); await list.more();
+    for (const path of calls) {
+      const p=new URL(path,'http://localhost').searchParams;
+      assert.equal(p.get('focus'),'saPipeline');
+      assert.equal(p.get('bucket'),bucket||null);
+      assert.equal(p.get('wecomAccount'),'ww:one');
+    }
+    assert.match(calls[1], /cursor=more/);
+    for (const status of [400,403]) {
+      let n=0;
+      const blocked=createCustomerList(async()=>{ n++;throw Object.assign(Error(),{status,code:'INVALID_ARGUMENT'}); },criteria);
+      await assert.rejects(blocked.first(),{status});
+      assert.equal(n,1);
+    }
+  }
+});
+
+test('手机全部客户在新旧查询协议间保留工作号和搜索词', async()=>{
+  for (const mode of ['a','b','combined']) {
+    const list=createCustomerList(async path=>{
+      const p=new URL(path,'http://localhost').searchParams;
+      assert.equal(p.get('wecomAccount'),'x:y');
+      assert.equal(p.get('q'),'学校');
+      if (mode==='a' && p.has('scope') || mode==='b' && p.has('planBucket'))
+        throw Object.assign(Error(),{status:400,code:'INVALID_ARGUMENT'});
+      if (mode!=='a') assert.equal(p.get('scope'),'all');
+      return { items:[{id:'one'}],counts:{P0_URGENT:1},...(mode!=='b' && {planCounts:{all:1}}) };
+    },readFilters('?scope=all&planBucket=all&wecomAccount=x%3Ay&q=学校'));
+    assert.equal((await list.first()).items[0].id,'one');
+  }
+});
+
 test('手机 · 旧版列表降级且权限错误禁止重试，历史链接保持旧语义',async()=>{
   const params=readFilters('?scope=mine&planBucket=all');
   const calls=[];

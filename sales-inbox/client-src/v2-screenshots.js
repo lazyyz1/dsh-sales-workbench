@@ -109,7 +109,7 @@
         setBusy('saving');
         try {
           const result = await v2Request(path + '/confirm', { method: 'POST', signal,
-            json: { pendingBatchId: draft.pendingBatchId, messages: shotPayload(rows, draft.confirmationSchema) } });
+            json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }), messages: shotPayload(rows, draft.confirmationSchema) } });
           if (signal.aborted) return;
           pending.current = false;
           setDraft(null); setRows([]);

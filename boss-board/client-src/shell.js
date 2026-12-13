@@ -69,6 +69,7 @@
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
             if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
             const active = visible.filter(d => d.status !== 'unconfigured');
+            if (active.some(d => d.department === 'sales')) return 'sales';
             if (active.length === 1) return active[0].department;
             if (active.length > 1) return 'overview';
             return visible[0]?.department || 'overview';
@@ -78,6 +79,7 @@
           if (controller.signal.aborted) return;
           setLoading(false);
           if (failure.status === 401 || failure.status === 403) {
+            bbMobileToken = null;
             setBoard(null);
             setHealthList([]);
             setHealthOpen(false); setReceivedAt(''); setHealthError('');
@@ -91,7 +93,7 @@
               fallbackHref: failure.payload?.fallbackHref || null,
               fallbackHash: failure.payload?.fallbackHash || null,
               fallbackLabel: failure.payload?.fallbackLabel || '前往销售工作台',
-              loginHref: failure.payload?.loginHref || '/sales/team',
+              loginHref: /^\/(?![\/\\])/.test(failure.payload?.loginHref) ? failure.payload.loginHref : '/office-login?next=%2Fboss-board',
             });
             if (failure.status === 401 && onSessionExpired) onSessionExpired();
             return;
@@ -139,9 +141,9 @@
       function handleNavigate(drilldown) {
         if (!drilldown) return;
         if (onNavigate) return onNavigate(drilldown);
-        if (!standaloneMode && drilldown.harnessHash) {
+        if (!standaloneMode && drilldown.harnessHash?.startsWith('#')) {
           window.location.hash = drilldown.harnessHash;
-        } else if (drilldown.webHref) {
+        } else if (/^\/(?![\/\\])/.test(drilldown.webHref)) {
           window.location.assign(drilldown.webHref);
         }
       }
@@ -187,7 +189,7 @@
         h('div', { className: 'bb-shell' },
           h('header', { className: 'bb-topbar' },
             h('div', { className: 'bb-top-left' },
-              h('span', { className: 'bb-brand-title' }, '老板看板'),
+              h('span', { className: 'bb-brand-title' }, h('span', { className: 'bb-brand-bars', 'aria-hidden': true }, h('i'), h('i'), h('i')), '老板看板'),
               visibleDepts.length > 0 && h('span', { className: 'bb-vdiv', 'aria-hidden': true }),
               visibleDepts.length > 0 && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
                 ...visibleDepts.map(dept => h('button', {

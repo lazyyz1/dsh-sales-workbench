@@ -112,7 +112,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
   const fromBoss = bossViewer;
-  if (fromBoss || filters.ownerId) { delete filters.scope; delete filters.planBucket; }
+  if (!fromBoss) delete filters.focus;
+  if (fromBoss || filters.ownerId) { delete filters.planBucket; if (filters.scope !== 'all') delete filters.scope; }
   else if (!filters.bucket && !filters.planBucket) {
     filters.planBucket = 'all'; filters.scope = 'mine';
   }
@@ -120,20 +121,21 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   function drawScope() {
     scopeBar.replaceChildren();
     if (fromBoss || filters.ownerId) { scopeBar.hidden = true; return; }
-    if (filters.planBucket) {
-      for (const [scope,label] of [['mine','我的客户'],['','全部客户']]) {
+    if (filters.planBucket || list?.groupingUnavailable || filters.scope === 'all') {
+      for (const [scope,label] of [['mine','我的客户'],['all','全部客户']]) {
         const button = actionButton(label, () => {
-          if ((filters.scope || '') === scope) return;
-          filters.scope = scope; filters.planBucket = 'all'; reset();
+          if ((filters.scope || (filters.planBucket ? 'all' : '')) === scope) return;
+          filters.scope = scope; filters.bucket = ''; filters.planBucket = 'all'; reset();
         });
-        button.setAttribute('aria-pressed',String((filters.scope || '') === scope));
+        button.setAttribute('aria-pressed',String((filters.scope || (filters.planBucket ? 'all' : '')) === scope));
         scopeBar.append(button);
       }
-    } else if (list?.groupingUnavailable) {
+    }
+    if (list?.groupingUnavailable) {
       scopeBar.append(element('small','计划分组暂不可用'),actionButton('重试分组',()=>{
         filters.bucket=''; filters.planBucket='all'; filters.scope='mine'; reset();
       }));
-    } else scopeBar.append(element('small','按原客户状态分组'));
+    } else if (!filters.planBucket) scopeBar.append(element('small','按原客户状态分组'));
   }
 
   const search = element('input');
@@ -219,7 +221,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   }
   function syncUrl() {
     const url = new URL(location.href);
-    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag','scope','planBucket']) url.searchParams.delete(key);
+    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag','scope','planBucket','focus']) url.searchParams.delete(key);
     for (const [key, value] of filterParams(filters)) url.searchParams.set(key, value);
     history.replaceState(history.state, '', url);
   }
@@ -272,6 +274,15 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
 
   function drawTabs(counts) {
     tabs.replaceChildren();
+    if (filters.focus) {
+      for (const [key,label] of [['','跟进中 S/A'],['P1_OVERDUE','S/A 逾期']]) {
+        const button = actionButton(label, () => { filters.bucket = key; reset(); });
+        button.classList.add('filter-pill');
+        button.setAttribute('aria-pressed', String(key === (filters.bucket || '')));
+        tabs.append(button);
+      }
+      return;
+    }
     const group = filters.planBucket ? 'planBucket' : 'bucket';
     for (const [key, label] of Object.entries(filters.planBucket ? customerPlanLabels : bucketLabels)) {
       const button = actionButton(label, () => { filters[group] = key; reset(); });
@@ -380,7 +391,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
         },
       }));
     }
-    drawPulse(page);
+    if (!filters.focus) drawPulse(page);
     drawAccounts();
     drawScope();
     mode.value = filters.planBucket ? 'plan' : 'crm';
@@ -426,7 +437,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     } catch (error) {
       if (current.signal.aborted) return;
       if (!append) results.replaceChildren();
-      tail.replaceChildren(element('p', error.message), actionButton('重试', () => load(append, restore)));
+      tail.replaceChildren(element('p', filters.focus && error.status === 400 ? '当前服务暂不支持重点名单，请返回看板。' : error.message), actionButton('重试', () => load(append, restore)));
     } finally {
       if (!current.signal.aborted) { busy = false; results.setAttribute('aria-busy','false'); }
     }

@@ -53,6 +53,8 @@ export function readFilters(search) {
     result.planBucket = p.get('planBucket');
     if (p.get('scope') === 'mine') result.scope = 'mine';
   }
+  if (p.get('scope') === 'all') result.scope = 'all';
+  if (p.get('focus') === 'saPipeline') result.focus = 'saPipeline';
   return result;
 }
 
@@ -65,6 +67,8 @@ export function filterParams(filters) {
     query.set('planBucket',filters.planBucket);
     if (filters.scope === 'mine') query.set('scope','mine');
   }
+  if (filters.scope === 'all') query.set('scope','all');
+  if (filters.focus === 'saPipeline') query.set('focus',filters.focus);
   return query;
 }
 
@@ -205,9 +209,23 @@ export function createCustomerList(request, criteria, signal) {
   async function first() {
     page = undefined;
     pageCount = 0;
+    if (filters.focus || (filters.scope === 'all' && !filters.planBucket && !filters.bucket)) {
+      // A board count must not acquire a default CRM bucket or lose its authorization filter.
+      page = await fetchPage();
+      if (!Array.isArray(page?.items)) throw new Error('客户名单暂时不可用。');
+      pageCount = 1;
+      return page;
+    }
     if (filters.planBucket) {
+      const all = filters.scope === 'all';
       try {
-        const planned = await fetchPage();
+        let planned;
+        try { planned = await fetchPage(); }
+        catch (failure) {
+          if (!all || signal?.aborted || failure.status !== 400 || failure.code !== 'INVALID_ARGUMENT') throw failure;
+          filters.scope = '';
+          planned = await fetchPage();
+        }
         if (!Array.isArray(planned?.items)) throw new Error('客户列表暂时不可用。');
         if (Number.isSafeInteger(planned.planCounts?.[filters.planBucket])) {
           page = planned;
@@ -220,7 +238,8 @@ export function createCustomerList(request, criteria, signal) {
       }
       if (signal?.aborted) return;
       groupingUnavailable = true;
-      filters.planBucket = filters.scope = '';
+      filters.planBucket = '';
+      filters.scope = all ? 'all' : '';
     }
     const auto = !filters.bucket;
     filters.bucket ||= 'P0_URGENT';

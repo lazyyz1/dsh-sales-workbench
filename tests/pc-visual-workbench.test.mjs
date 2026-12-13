@@ -24,6 +24,26 @@ test('PC · 日报数据缺失时显示可恢复的错误，不能用初始化�
     assert.throws(() => ui.checkedDailyPreview({ ...valid, [key]: null }), /日报数据不完整/);
   }
 });
+
+test('PC · 全部客户在 A、B 和合流接口保留范围，403 不再降级', async () => {
+  for (const mode of ['a','b','both']) {
+    const result = await ui.crmReadFirst({scope:'all',planBucket:'all',q:'校区'},async path=>{
+      const p = new URL(path,'http://localhost').searchParams;
+      assert.equal(p.get('q'),'校区');
+      if (mode==='a' && p.has('scope') || mode==='b' && p.has('planBucket'))
+        throw Object.assign(Error(), {status:400,code:'INVALID_ARGUMENT'});
+      if (mode!=='a') assert.equal(p.get('scope'),'all');
+      return {items:[], ...(mode!=='b' && {planCounts:{all:0}})};
+    },new AbortController().signal);
+    assert.equal(result.legacy,mode==='b');
+  }
+  let calls=0;
+  await assert.rejects(ui.crmReadFirst({scope:'all',planBucket:'all'},async()=>{
+    calls++;
+    throw Object.assign(Error(),{status:403,code:'INVALID_ARGUMENT'});
+  },new AbortController().signal), {status:403});
+  assert.equal(calls,1);
+});
 const day = '2026-12-12', serverNow = day + 'T07:00:00Z';
 const call = { id: 'tel', customerId: 'c', customerName: '赵老师', title: '确认老师时间', kind: 'call', day,
   start: '15:30', bucket: 'soon', state: 'open', version: 1 };

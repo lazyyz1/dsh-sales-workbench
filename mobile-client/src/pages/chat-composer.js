@@ -21,7 +21,7 @@ export function reminderAction(data) {
   return { label: '改提醒', task: null, intent: 'select' };
 }
 
-export function chatComposer({ id, noteDrafts, customerName, signal, request, wecom, saveNote, afterMedia, menu, plan, noteOptions }) {
+export function chatComposer({ id, noteDrafts, customerName, signal, request, wecom, canRecord = true, saveNote, afterMedia, menu, plan, noteOptions }) {
   const root = element('div', undefined, 'chat-composer');
   const tasks = element('div', undefined, 'chat-quick');
   const form = element('form');
@@ -94,7 +94,8 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
   tag.classList.add('chat-note');
   bar.append(extras);
   if (sheet) bar.append(photo);
-  bar.append(mic, status, extractPlan, save);
+  if (canRecord) bar.append(mic);
+  bar.append(status, extractPlan, save);
   form.append(notes, bar, audioInput);
   root.append(tasks,pending,form);
   sync('');
@@ -116,6 +117,7 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
     }
   }
   async function sendAudio(files) {
+    if (!canRecord) return toast('当前不可上传录音');
     if (busy || !files.length || signal.aborted) return;
     if (files.length + failures.length > 6) return toast('单批最多 6 段，请先处理未完成的录音');
     if (files.length > 1 && !window.confirm('将这 ' + files.length + ' 段录音上传到「' + customerName + '」的内部档案？')) return;

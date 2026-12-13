@@ -123,9 +123,17 @@
         // A legacy host may reject the plan filters. Preserve the account,
         // search and CRM filters. Never retry an access or unrelated error.
         if (signal.aborted || !query.planBucket || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+        const all = query.scope === 'all';
         delete query.scope;
-        delete query.planBucket;
-        data = await read();
+        if (!all) delete query.planBucket;
+        try {
+          data = await read();
+        } catch (fallback) {
+          if (!all || signal.aborted || fallback.status !== 400 || fallback.code !== 'INVALID_ARGUMENT') throw fallback;
+          delete query.planBucket;
+          query.scope = 'all';
+          data = await read();
+        }
       }
       if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
       // Some earlier hosts accept the request but do not group by plan.
@@ -481,7 +489,10 @@
       }, []);
       function refilter(change) {
         const next = { ...filters, ...change };
-        if (legacy) { delete next.scope; delete next.planBucket; }
+        if (legacy) {
+          delete next.planBucket;
+          if (!next.scope) delete next.scope;
+        }
         void first(next);
       }
       function changed() {
@@ -663,6 +674,7 @@
       const [noteTags, setNoteTags] = useState(previousNote?.tags || []);
       const [noteNextDate, setNoteNextDate] = useState(previousNote?.next || '');
       const [noteBusy, setNoteBusy] = useState(false);
+      const noteRequest = useRef(null);
       const [tagInput, setTagInput] = useState('');
       const [tagSuggestions, setTagSuggestions] = useState([]);
       const [evidenceRevision, setEvidenceRevision] = useState(0);
@@ -831,7 +843,9 @@
       const card = detail.customer;
       const bucket = card.actionBucket || {};
       const editable = mayWrite && plan.data?.canEdit !== false;
-      const canUseCoach = Boolean(editable && card.ownerId);
+      const actions = detail.access?.actions;
+      const noteActions = detail.capabilities?.quickNoteAction === 1;
+      const canUseCoach = Boolean(editable && card.ownerId && actions?.coach !== false);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
       const legacyTags = (card.tags || []).map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value);
@@ -864,14 +878,25 @@
             source: 'note',
             ...(!blocked && crmDateOk(noteNextDate) && noteNextDate >= crmToday() ? { nextFollowAt: noteNextDate } : {}),
           };
+          if (noteActions) {
+            payload.action = noteTags.includes('未接通') ? 'attempt' : noteTags.includes('已接通') ? 'connected' : 'note';
+            if (payload.action === 'attempt') delete payload.nextFollowAt;
+            const key = JSON.stringify([id, payload]);
+            if (noteRequest.current?.key !== key) noteRequest.current = { key, value: crypto.randomUUID() };
+            payload.idempotencyKey = noteRequest.current.value;
+          }
           const updated = await v2Request(path + '/quick-note', {
             method: 'POST',
             json: payload,
             signal,
           });
           if (signal?.aborted) return;
-          if (Number.isSafeInteger(updated?.version)) version.current = updated.version;
-          if (updated?.customer) setDetail(updated);
+          if (Number.isSafeInteger(updated?.version) && updated.version < version.current) await load(signal);
+          else {
+            if (Number.isSafeInteger(updated?.version)) version.current = updated.version;
+            if (updated?.customer) setDetail(updated);
+          }
+          noteRequest.current = null;
           setNoteTags([]);
           setNoteNextDate('');
           setNotice({ text: payload.nextFollowAt ? '跟进速记已保存 · 已排下次跟进 ' + payload.nextFollowAt : '跟进速记已保存' });
@@ -938,8 +963,10 @@
           if (railTab === 'coach' && receipt?.batchId && count > 0 && !receipt.replayed)
             setCoachBatches(prev => prev.some(r => r.batchId === receipt.batchId) ? prev : [...prev, { batchId: receipt.batchId, count }]);
           const skipped = Number(receipt?.dedupedCount ?? receipt?.dedupSkippedCount) || 0;
-          setPipelineReceipt('已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
-            (receipt?.metricStatus === 'counted' ? ' · 本次已计入' : receipt?.reason ? ' · ' + receipt.reason : ''));
+          const metric = ({ counted:'本次已计入', already_counted:'本业务日已计过', not_eligible:'未新增有效沟通',
+            pending:'有效沟通待核对' })[receipt?.metricStatus] || receipt?.reason;
+          setPipelineReceipt((receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
+            (metric ? ' · ' + metric : ''));
         }
         setEvidenceRevision(n => n + 1);
         void load();
@@ -1022,14 +1049,20 @@
               h('summary', null, '速记跟进 · 快捷标签与按日安排'),
               h('div', { className: 'sales-composer-chips' },
               h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '常用跟进标签' },
-                ...crmQuickNotePresets.map(tag => {
+                ...[...crmQuickNotePresets, ...(noteActions && !blocked ? ['未接通', '已接通'] : [])].map(tag => {
                   const active = noteTags.includes(tag);
                   return h('button', {
                     key: tag, type: 'button', className: 'sales-quick-chip', 'aria-pressed': active, disabled: noteBusy,
-                    onClick: () => setNoteTags(list => active ? list.filter(x => x !== tag) : [...list, tag]),
+                    onClick: () => {
+                      if (tag === '未接通') setNoteNextDate('');
+                      const call = ['未接通', '已接通'];
+                      setNoteTags(list => active ? list.filter(x => x !== tag) :
+                        [...list.filter(x => !call.includes(tag) || !call.includes(x)), tag]);
+                    },
                   }, tag);
                 })),
-              !blocked && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
+              noteActions && noteTags.includes('未接通') && caption('只记录拨打尝试，原有约定保留。'),
+              !blocked && !noteTags.includes('未接通') && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
                 h('span', { className: 'sales-label' }, '下次:'),
                 ...quickFollowDates.map(([label, val]) => h('button', {
                   key: label, type: 'button', className: 'sales-quick-chip',
@@ -1072,7 +1105,7 @@
         if (!popup) return null;
         if (popup.portrait) return h(Fragment, null,
               h(CrmPortraitGrid, {
-                id, editable, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
+                id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
                 onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
               }),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
@@ -1127,7 +1160,7 @@
       }
       return h(Fragment, null,
         h(VisualConversation, {
-          key: id, id, card: chatCard, editable, feed: centerFeed, setFeed: setCenterFeed, heading,
+          key: id, id, card: chatCard, editable: editable && actions?.quickNote !== false, actions, feed: centerFeed, setFeed: setCenterFeed, heading,
           evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
           onDraftChange, jump, quickActions: quick, onTranscript: transcript, hasNoteTags: !!noteTags.length,
           onDraftPlan: plan.canCreate && plan.data?.recognition?.available && !plan.locked

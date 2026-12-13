@@ -1,8 +1,10 @@
-import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
+import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach, screenshotSelectionError } from '../coach-logic.js';
 import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { copyDraftText, draftLength, redlineLabel } from '../draft-logic.js';
 import { streamRevocation } from '../errors.js';
+import { reviewScreenshots } from './screenshot-import.js';
+import { savedText } from '../screenshot-logic.js';
 import { hasWeComEvidence } from '../evidence-logic.js';
 import { segmentedTabs, tagPillBar } from '../components.js';
 import { actionButton, actionLink, element, emptyState, iconSvg, loading, pageBack, toast } from '../ui.js';
@@ -270,9 +272,10 @@ export function sidebarPage(options) {
 
     const customer = detail.customer;
     const isReadOnly = Boolean(detail?.readOnly || detail?.canEdit === false || customer.readOnly || customer.canEdit === false);
-    const isRestricted = Boolean(customer.contactRestricted || planRestricted || options.contactBlocked?.());
+    const actions = detail.access?.actions;
+    const isRestricted = Boolean(actions?.coach === false || customer.contactRestricted || planRestricted || options.contactBlocked?.());
     if (isRestricted || isReadOnly) { lastAnswer = null; running?.abort(); }
-    const screenshotsAllowed = hasWeComEvidence(customer.id);
+    const screenshotsAllowed = hasWeComEvidence(customer.id) && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
     const blockedPlan = planRestricted || planRestriction(customer);
 
     const main = element('main', undefined, 'crm-page sidebar-page');
@@ -425,7 +428,7 @@ export function sidebarPage(options) {
       feedBar.setAttribute('aria-label', '快捷投喂区');
       const feedBtns = element('div', undefined, 'sidebar-feed-actions');
       if (screenshotsAllowed) feedBtns.append(pickBtn, picker);
-      feedBtns.append(audioBtn, audioPicker);
+      if (actions?.uploadRecording !== false) feedBtns.append(audioBtn, audioPicker);
 
       const feedFoot = element('div', undefined, 'sidebar-feed-foot');
       feedFoot.append(element('small', '支持 Ctrl+V 直接贴图或拖入截图/录音'));
@@ -472,36 +475,6 @@ export function sidebarPage(options) {
       submit.disabled = Boolean(running) || uploading || submit.dataset.locked === 'true';
     }
 
-    async function confirmMismatch(result) {
-      const dialog = element('dialog');
-      const heading = element('h2', '确认截图里的客户');
-      heading.id = 'sidebar-mismatch-title';
-      dialog.setAttribute('aria-labelledby', heading.id);
-      dialog.append(heading,
-        element('p', mismatchReasons[result.mismatchReason] || '截图与当前客户需要确认'),
-        element('p', '截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || customer.name), 'pre-line'));
-      const cancel = actionButton('不是这位', () => dialog.close());
-      const ok = actionButton('是这位，继续', () => dialog.close('confirm'));
-      ok.classList.add('primary');
-      const actions = element('div', undefined, 'editor-actions');
-      actions.append(cancel, ok);
-      dialog.append(actions);
-      document.body.append(dialog);
-      const leave = () => dialog.close();
-      signal.addEventListener('abort', leave, { once: true });
-      const confirmed = await new Promise(resolve => {
-        dialog.addEventListener('close', () => {
-          signal.removeEventListener('abort', leave);
-          dialog.remove();
-          resolve(dialog.returnValue === 'confirm');
-        }, { once: true });
-        dialog.showModal();
-      });
-      if (!confirmed || signal.aborted) return null;
-      return request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
-        { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
-    }
-
     async function handleScreenshots(files) {
       if (!screenshotsAllowed || isReadOnly || uploading || running) return;
       const problem = screenshotSelectionError(files);
@@ -517,9 +490,8 @@ export function sidebarPage(options) {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
         if (result.status === 'pending_confirmation') {
-          result = result.mismatchWarning ? await confirmMismatch(result)
-            : await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
-              { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
+          result = await reviewScreenshots({ request, path: '/customers/' + encodeURIComponent(customer.id) + '/screenshots',
+            signal: viewSignal, customerName: customer.name, draft: { ...result, multiImage: files.length > 1 } });
         }
         if (!result || signal.aborted) return;
         if (Number.isSafeInteger(result.customerVersion) && detail) {
@@ -530,8 +502,7 @@ export function sidebarPage(options) {
         const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
         if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
         drawBatches();
-        lastReceiptText = result.replayed ? '已读取之前的入档结果，未重复提交' :
-          '已入档 ' + inserted + ' 条对话' + (dedup ? ' · 跳过 ' + dedup + ' 条重复记录' : '');
+        lastReceiptText = savedText(result);
         if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
         drawReceipt();
         void plans.refresh();
@@ -557,7 +528,7 @@ export function sidebarPage(options) {
     }
 
     async function handleAudioFile(file) {
-      if (!file || isReadOnly || uploading) return;
+      if (!file || isReadOnly || actions?.uploadRecording === false || uploading) return;
       let ext;
       try { ext = mobileAudioExtension(file); } catch (error) { return toast(error.message); }
       uploading = true;
@@ -640,7 +611,7 @@ export function sidebarPage(options) {
       let refreshResult;
       refreshContext = () => {
         if (viewSignal.aborted) return;
-        if (isRestricted !== Boolean(customer.contactRestricted || planRestricted || options.contactBlocked?.())) return draw();
+        if (isRestricted !== Boolean(actions?.coach === false || customer.contactRestricted || planRestricted || options.contactBlocked?.())) return draw();
         const data = options.getContext?.() || contextData;
         if (data || options.onProfile) context.replaceChildren(mobileCoachContext(data,options));
         if (lastAnswer && !lastAnswer.invalidated && outdated(lastAnswer)) refreshResult?.(lastAnswer);
@@ -755,7 +726,7 @@ export function sidebarPage(options) {
       stop.hidden = true;
       const formActions = element('div', undefined, 'inline-actions');
       formActions.append(submit);
-      if (!isReadOnly) attachBody.append(quickSave);
+      if (!isReadOnly && actions?.quickNote !== false) attachBody.append(quickSave);
 
       form.append(presetRow, questionLabel, attach, formActions);
       const security = element('small',undefined,'mc-hint');
@@ -1053,7 +1024,7 @@ export function sidebarPage(options) {
       if (lastAnswer && !isRestricted && !isReadOnly) renderAnswer(lastAnswer);
     } else {
       // ==================== TAB 2: 6 维画像 + 三层标签 + 30 秒速记排期 ====================
-      if (!isReadOnly) {
+      if (!isReadOnly && actions?.quickNote !== false) {
         const noteCard = element('form', undefined, 'detail-card');
         noteCard.append(element('h2', '30 秒跟进速记'));
         const selectedTags = noteDraft.tags;
@@ -1143,7 +1114,7 @@ export function sidebarPage(options) {
         lbl.append(element('span', label));
         if (f.value) lbl.append(element('span', f.manual ? '手动' : 'AI', 'status-badge ' + (f.manual ? '' : 'info')));
         ch.append(lbl);
-        if (!isReadOnly && portraitData?.version) {
+        if (!isReadOnly && actions?.portrait !== false && portraitData?.version) {
           const ed = actionButton('改', () => {
             const nextVal = window.prompt('修改「' + label + '」（1–60 字）', f.value || '');
             if (nextVal == null) return;

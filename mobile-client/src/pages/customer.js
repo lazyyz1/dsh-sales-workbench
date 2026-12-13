@@ -441,6 +441,9 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       chipBox.append(chip);
     }
 
+    const callAction = model.detail.capabilities?.quickNoteAction === 1 && !planRestriction(model.detail.customer)
+      ? choiceSelect({ attempt: '未接通 · 保留原约定', connected: '已接通 · 记录通话' }, '', '普通速记') : null;
+    let pendingNote;
     const followWrap = element('label', '下次跟进日（选填）');
     const followInput = element('input');
     followInput.type = 'date';
@@ -456,7 +459,11 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     submitBtn.type = 'submit';
     actions.append(cancelBtn, submitBtn);
 
-    form.append(textWrap, chipBox, followWrap, alertNode, actions);
+    if (callAction) {
+      callAction.setAttribute('aria-label','通话结果');
+      callAction.addEventListener('change', () => { followWrap.hidden = callAction.value === 'attempt'; });
+    }
+    form.append(textWrap, chipBox, ...(callAction ? [callAction] : []), followWrap, alertNode, actions);
     dialog.append(head, form);
 
     const close = () => { if (dialog.open) dialog.close(); };
@@ -469,7 +476,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       event.preventDefault();
       if (submitBtn.disabled) return;
       const text = textarea.value.trim();
-      if (!text && !selectedTags.size) {
+      if (!text && !selectedTags.size && !callAction?.value) {
         alertNode.textContent = '请填写沟通要点或至少选择一个快捷标签';
         return;
       }
@@ -478,7 +485,13 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       try {
         const payload = { version: model.detail.version, text, source: 'note' };
         if (selectedTags.size) payload.quickTags = [...selectedTags];
-        if (followInput.value) payload.nextFollowAt = followInput.value;
+        if (followInput.value && callAction?.value !== 'attempt') payload.nextFollowAt = followInput.value;
+        if (model.detail.capabilities?.quickNoteAction === 1) {
+          payload.action = callAction?.value || 'note';
+          const key = JSON.stringify(payload);
+          if (pendingNote?.key !== key) pendingNote = { key, value: crypto.randomUUID() };
+          payload.idempotencyKey = pendingNote.value;
+        }
         await request('/customers/' + encodeURIComponent(id) + '/quick-note', { method: 'POST', json: payload, signal });
         if (signal.aborted) return;
         close();
@@ -615,6 +628,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     return wrap;
   }
 
+  const may = action => model.detail?.access?.actions?.[action] !== false;
   function canWriteCustomer() {
     const detail = model.detail, customer = detail?.customer;
     return !!customer && !bossViewer && !detail.readOnly && detail.canEdit !== false &&
@@ -868,10 +882,10 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
 
   function openView(key) {
     if (!model.detail || signal.aborted) return;
-    if (key === 'coach' && !canWriteCustomer()) return;
+    if (key === 'coach' && (!canWriteCustomer() || !may('coach'))) return;
     const tabs = element('div', undefined, 'chat-rail-tabs');
     for (const [name, label] of [['profile','画像与计划'],['coach','AI 军师']]) {
-      if (name === 'coach' && (!canWriteCustomer() || !coachDrawer)) continue;
+      if (name === 'coach' && (!may('coach') || !canWriteCustomer() || !coachDrawer)) continue;
       const tab = actionButton(label, () => openView(name));
       tab.setAttribute('aria-pressed', String(key === name));
       if (name === 'coach') tab.prepend(iconSvg('sparkles', 14));
@@ -898,7 +912,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
               reason:'来自军师的建议，保存前可修改。默认仅内部核对。' }] });
           },
           canPlan: () => canWriteCustomer() && planData?.canEdit && !planData.restriction,
-          contactBlocked: () => !canWriteCustomer() || model.detail?.customer?.contactRestricted || ['stop','closed','wait'].includes(planData?.restriction),
+          contactBlocked: () => !may('coach') || !canWriteCustomer() || model.detail?.customer?.contactRestricted || ['stop','closed','wait'].includes(planData?.restriction),
           ready(send) {
             submitScreenshot = send;
             if (pendingSuggestion) {
@@ -917,7 +931,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
   }
 
   async function saveInternal(text) {
-    if (!canWriteCustomer() || busy) throw new Error('暂时无法保存，请先核对客户状态');
+    if (!canWriteCustomer() || !may('quickNote') || busy) throw new Error('暂时无法保存，请先核对客户状态');
     const payload = { version: model.detail.version, text, source: 'note' };
     let updated;
     try { updated = await request('/customers/' + encodeURIComponent(id) + '/quick-note', { method: 'POST', json: payload, signal }); }
@@ -955,7 +969,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     evidence.reset();
     void loadEvidence();
     void refreshDetail();
-    if (inWecom && autoSuggest && canWriteCustomer() && screenshotCoachEligible(result) &&
+    if (inWecom && autoSuggest && may('coach') && canWriteCustomer() && screenshotCoachEligible(result) &&
         !model.detail.customer.contactRestricted && !['stop','closed','wait'].includes(planData?.restriction)) {
       if (!submitScreenshot) pendingSuggestion = result;
       else submitScreenshot(result);
@@ -1020,7 +1034,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     details.append(element('summary', '客户档案与标签'), statusCard(customer, isReadOnly),
       element('p', [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt),
         lastUploadHint(customer)?.text].filter(Boolean).join(' · '), 'detail-meta'), tagEditor);
-    const portrait = portraitCard(isReadOnly);
+    const portrait = portraitCard(isReadOnly || !may('portrait'));
     if (portrait) details.append(portrait);
     work.replaceChildren(details);
     for (const suggested of [customer.aiPendingSuggestion, customer.gradeSuggestion]) {
@@ -1028,12 +1042,12 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     }
     notes.replaceChildren(actionButton('画像与计划', () => openView('profile')), actionLink('朋友圈文案', homePath + 'moments'));
     if (!isReadOnly) {
-      notes.append(actionButton('速记与标签', openQuickNote));
+      if (may('quickNote')) notes.append(actionButton('速记与标签', openQuickNote));
       for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));
     }
     if (inWecom) {
       notes.append(actionLink('打开客户详情', homePath + 'c/' + encodeURIComponent(id)));
-      if (!isReadOnly) {
+      if (!isReadOnly && may('coach') && may('uploadScreenshot') && may('confirmScreenshot')) {
         const setting = element('label', '截图后问军师');
         const toggle = element('input');
         toggle.type = 'checkbox';
@@ -1044,11 +1058,15 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       }
     }
     profilePlan = plans.mount(bossViewer ? { ...model.detail, readOnly: true } : model.detail);
-    if (!isReadOnly) {
+    const canRecord = may('uploadRecording');
+    const wecom = hasWeComEvidence(id) && may('uploadScreenshot') && may('confirmScreenshot');
+    if (!isReadOnly && may('quickNote')) {
+      if (composer && composer.permissions !== [canRecord, wecom].join()) composer = null;
       composer ??= chatComposer({
-        id, signal, request, noteDrafts, customerName: customer.name, wecom: hasWeComEvidence(id), saveNote: saveInternal,
+        id, signal, request, noteDrafts, customerName: customer.name, wecom, canRecord, saveNote: saveInternal,
         afterMedia, menu: () => openView('tools'), plan: selectTask, noteOptions: openQuickNote,
       });
+      composer.permissions = [canRecord, wecom].join();
       state.append(composer.root);
     } else state.append(element('div', '只读 · 仅可查阅记录', 'chat-readonly'));
     renderPlan();

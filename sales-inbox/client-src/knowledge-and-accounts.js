@@ -56,10 +56,9 @@
             : h('p', { className: 'sales-nset-hint' }, '正文预览暂不可读，可从目录打开飞书原文。')));
     }
 
-    // 动态企微工作号管理（改显示别名 / 请假托管，直接对接 Batch 1 接口 POST /wecom-accounts/:corpId/:userId）。
+    // 工作号只维护展示别名，负责人由后端绑定。
     function WecomAccountsManager() {
       const [accounts, setAccounts] = useState([]);
-      const [people, setPeople] = useState([]);
       const [loading, setLoading] = useState(true);
       const [busyKey, setBusyKey] = useState('');
       const [notice, setNotice] = useState('');
@@ -69,27 +68,20 @@
       async function reload(signal) {
         setLoading(true);setLoadError('');
         try {
-          const [accData, pplData] = await Promise.all([
-            v2Request('/wecom-accounts', { signal }),
-            salesApi('people', null, signal).catch(() => null),
-          ]);
+          const accData = await v2Request('/wecom-accounts', { signal });
           if (signal?.aborted) return;
           if (!Array.isArray(accData?.accounts)) throw new Error('未取得工作号列表。');
           const list = accData.accounts;
-          if (!Array.isArray(pplData?.people)) setLoadError('人员名单未更新，暂停修改代管设置。');
           setAccounts(list);
-          setPeople(Array.isArray(pplData?.people) ? pplData.people.filter(p => p.status === 'active') : []);
           setDrafts(Object.fromEntries(list.map(acc => {
             const key = acc.corpId + ':' + acc.userId;
             return [key, {
               displayName: acc.displayName || acc.name || '',
-              deputyId: acc.deputy?.personId || '',
-              deputyUntil: acc.deputy?.until ? String(acc.deputy.until).slice(0, 10) : '',
             }];
           })));
         } catch (err) {
           if (!signal?.aborted) {
-            setAccounts([]);setPeople([]);
+            setAccounts([]);
             setLoadError(err?.message || '暂无法读取动态企微工作号');
           }
         } finally {
@@ -113,15 +105,6 @@
           const cleanName = (draft.displayName || '').trim();
           if ([...cleanName].length > 20) throw new Error('展示别名最多 20 字。');
           const body = { displayName: cleanName };
-          const minDate = crmToday();
-          const maxDate = crmShift(minDate, 60);
-          if (draft.deputyId) {
-            if (!draft.deputyUntil) throw new Error('设置请假代管时必须选择截止日期。');
-            if (draft.deputyUntil < minDate || draft.deputyUntil > maxDate) throw new Error('代管截止日须在今天至 60 天以内。');
-            body.deputy = { personId: draft.deputyId, until: draft.deputyUntil + 'T23:59:59+08:00' };
-          } else {
-            body.deputy = null;
-          }
           await v2Request('/wecom-accounts/' + encodeURIComponent(acc.corpId) + '/' + encodeURIComponent(acc.userId), {
             method: 'POST', json: body,
           });
@@ -139,14 +122,14 @@
         h('div', { className: 'sales-nset-heading' },
           h('h3', null, '企微工作号' + (!loading && (!loadError || accounts.length) ? ' · ' + accounts.length + ' 个' : '')),
           h('div', { className: 'sales-nset-ctrl' },
-            h('small', null, '支持任意数量，改展示别名或配 60 天内请假代管'),
+            h('small', null, '修改展示别名不会改变客户归属'),
             quietButton(loading ? '读取中…' : '刷新', { disabled: loading || !!busyKey, onClick: () => void reload() }))),
         notice && h('p', { role: 'status', className: 'sales-feedback', style: { margin: '8px 0 0' } }, notice),
         (loading || loadError) && h(ReadStatus,{text:'正在读取企微工作号…',compact:true,error:loadError,retry:()=>void reload()}),
         accounts.length === 0 && !loading && !loadError && h('p', { className: 'sales-nset-hint' }, '当前暂无已登记企微工作号。'),
         ...accounts.map(acc => {
           const key = acc.corpId + ':' + acc.userId;
-          const draft = drafts[key] || { displayName: acc.displayName || '', deputyId: '', deputyUntil: '' };
+          const draft = drafts[key] || { displayName: acc.displayName || '' };
           const saving = !!busyKey || !!loadError || loading;
           return h('div', { key, className: 'sales-nset-member' },
             h('div', { className: 'sales-nset-member-bar' },
@@ -154,29 +137,15 @@
                 h('span', { className: 'sales-nset-label' },
                   acc.displayName || acc.name || acc.userId,
                   acc.ownerName && h('small', { style: { color: 'var(--subtle)', fontWeight: 400 } }, '负责 · ' + acc.ownerName),
-                  h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'),
-                  acc.deputy?.name && pill('代管 · ' + acc.deputy.name, 'orange'))),
+                  h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'))),
               h('div', { className: 'sales-nset-ctrl' },
-                draft.deputyId && quietButton('取消代管', { disabled: saving, onClick: () => patchDraft(key, { deputyId: '', deputyUntil: '' }) }),
                 button(busyKey === key ? '保存中…' : '保存', { disabled: saving, onClick: () => void saveAccount(acc) }))),
             h('div', { className: 'sales-nset-acc-fields' },
               h('label', null, '展示别名（≤20 字）',
                 h('input', {
                   type: 'text', value: draft.displayName, maxLength: 20, disabled: saving,
                   onChange: e => patchDraft(key, { displayName: e.target.value }),
-                })),
-              h('label', null, '请假代管人',
-                h('select', {
-                  value: draft.deputyId, disabled: saving,
-                  onChange: e => patchDraft(key, { deputyId: e.target.value }),
-                },
-                h('option', { value: '' }, '不设代管'),
-                ...people.filter(p => p.id !== acc.ownerId).map(p => h('option', { key: p.id, value: p.id }, p.name)))),
-              draft.deputyId ? h('label', null, '代管截止日（60 天内）',
-                h('input', {
-                  type: 'date', value: draft.deputyUntil, min: crmToday(), max: crmShift(crmToday(), 60), disabled: saving,
-                  onChange: e => patchDraft(key, { deputyUntil: e.target.value }),
-                })) : h('span', null)));
+                }))));
         }));
     }
 

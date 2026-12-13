@@ -2860,7 +2860,7 @@ function openMomentCard({ title, text, signal }) {
                 h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
             : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
         role === 'manager' && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
-        caption('有效沟通按时段内上传并确认、含客户发言的截图去重计客户；电话按录音计；成交与收款按登记时间计。'));
+        caption('有效沟通取日报服务按客户去重的结果。截图已保存只表示材料入档。电话按录音计，成交与收款按登记时间计。'));
     }
 
     function teamAlerts({ ledger, report, onSettings, onReports }) {
@@ -4034,7 +4034,7 @@ function openMomentCard({ title, text, signal }) {
         setBusy('saving');
         try {
           const result = await v2Request(path + '/confirm', { method: 'POST', signal,
-            json: { pendingBatchId: draft.pendingBatchId, messages: shotPayload(rows, draft.confirmationSchema) } });
+            json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }), messages: shotPayload(rows, draft.confirmationSchema) } });
           if (signal.aborted) return;
           pending.current = false;
           setDraft(null); setRows([]);
@@ -4986,8 +4986,8 @@ function openMomentCard({ title, text, signal }) {
       return h('nav', { className: 'customers col', 'aria-label': '客户列表' },
         h('div', { className: 'leftTop', style: { border: 0 } },
           h('div', { className: 'seg' },
-            !legacy && visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
-            visButton(legacy ? '可见客户' : '全部客户', () => scope(''), !filters.scope || legacy ? 'on' : '', null, pressed(!filters.scope || legacy))),
+            visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
+            visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
               h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',
@@ -5455,9 +5455,17 @@ function openMomentCard({ title, text, signal }) {
         // A legacy host may reject the plan filters. Preserve the account,
         // search and CRM filters. Never retry an access or unrelated error.
         if (signal.aborted || !query.planBucket || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+        const all = query.scope === 'all';
         delete query.scope;
-        delete query.planBucket;
-        data = await read();
+        if (!all) delete query.planBucket;
+        try {
+          data = await read();
+        } catch (fallback) {
+          if (!all || signal.aborted || fallback.status !== 400 || fallback.code !== 'INVALID_ARGUMENT') throw fallback;
+          delete query.planBucket;
+          query.scope = 'all';
+          data = await read();
+        }
       }
       if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
       // Some earlier hosts accept the request but do not group by plan.
@@ -5813,7 +5821,10 @@ function openMomentCard({ title, text, signal }) {
       }, []);
       function refilter(change) {
         const next = { ...filters, ...change };
-        if (legacy) { delete next.scope; delete next.planBucket; }
+        if (legacy) {
+          delete next.planBucket;
+          if (!next.scope) delete next.scope;
+        }
         void first(next);
       }
       function changed() {
@@ -5995,6 +6006,7 @@ function openMomentCard({ title, text, signal }) {
       const [noteTags, setNoteTags] = useState(previousNote?.tags || []);
       const [noteNextDate, setNoteNextDate] = useState(previousNote?.next || '');
       const [noteBusy, setNoteBusy] = useState(false);
+      const noteRequest = useRef(null);
       const [tagInput, setTagInput] = useState('');
       const [tagSuggestions, setTagSuggestions] = useState([]);
       const [evidenceRevision, setEvidenceRevision] = useState(0);
@@ -6163,7 +6175,9 @@ function openMomentCard({ title, text, signal }) {
       const card = detail.customer;
       const bucket = card.actionBucket || {};
       const editable = mayWrite && plan.data?.canEdit !== false;
-      const canUseCoach = Boolean(editable && card.ownerId);
+      const actions = detail.access?.actions;
+      const noteActions = detail.capabilities?.quickNoteAction === 1;
+      const canUseCoach = Boolean(editable && card.ownerId && actions?.coach !== false);
       const suggestions = [card.aiPendingSuggestion, card.gradeSuggestion].filter(Boolean);
       const blocked = crmPlanBlocked(card);
       const legacyTags = (card.tags || []).map(tag => crmTagCaption(tag.kind) + ' · ' + tag.value);
@@ -6196,14 +6210,25 @@ function openMomentCard({ title, text, signal }) {
             source: 'note',
             ...(!blocked && crmDateOk(noteNextDate) && noteNextDate >= crmToday() ? { nextFollowAt: noteNextDate } : {}),
           };
+          if (noteActions) {
+            payload.action = noteTags.includes('未接通') ? 'attempt' : noteTags.includes('已接通') ? 'connected' : 'note';
+            if (payload.action === 'attempt') delete payload.nextFollowAt;
+            const key = JSON.stringify([id, payload]);
+            if (noteRequest.current?.key !== key) noteRequest.current = { key, value: crypto.randomUUID() };
+            payload.idempotencyKey = noteRequest.current.value;
+          }
           const updated = await v2Request(path + '/quick-note', {
             method: 'POST',
             json: payload,
             signal,
           });
           if (signal?.aborted) return;
-          if (Number.isSafeInteger(updated?.version)) version.current = updated.version;
-          if (updated?.customer) setDetail(updated);
+          if (Number.isSafeInteger(updated?.version) && updated.version < version.current) await load(signal);
+          else {
+            if (Number.isSafeInteger(updated?.version)) version.current = updated.version;
+            if (updated?.customer) setDetail(updated);
+          }
+          noteRequest.current = null;
           setNoteTags([]);
           setNoteNextDate('');
           setNotice({ text: payload.nextFollowAt ? '跟进速记已保存 · 已排下次跟进 ' + payload.nextFollowAt : '跟进速记已保存' });
@@ -6270,8 +6295,10 @@ function openMomentCard({ title, text, signal }) {
           if (railTab === 'coach' && receipt?.batchId && count > 0 && !receipt.replayed)
             setCoachBatches(prev => prev.some(r => r.batchId === receipt.batchId) ? prev : [...prev, { batchId: receipt.batchId, count }]);
           const skipped = Number(receipt?.dedupedCount ?? receipt?.dedupSkippedCount) || 0;
-          setPipelineReceipt('已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
-            (receipt?.metricStatus === 'counted' ? ' · 本次已计入' : receipt?.reason ? ' · ' + receipt.reason : ''));
+          const metric = ({ counted:'本次已计入', already_counted:'本业务日已计过', not_eligible:'未新增有效沟通',
+            pending:'有效沟通待核对' })[receipt?.metricStatus] || receipt?.reason;
+          setPipelineReceipt((receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
+            (metric ? ' · ' + metric : ''));
         }
         setEvidenceRevision(n => n + 1);
         void load();
@@ -6354,14 +6381,20 @@ function openMomentCard({ title, text, signal }) {
               h('summary', null, '速记跟进 · 快捷标签与按日安排'),
               h('div', { className: 'sales-composer-chips' },
               h('div', { className: 'sales-quick-chips', role: 'group', 'aria-label': '常用跟进标签' },
-                ...crmQuickNotePresets.map(tag => {
+                ...[...crmQuickNotePresets, ...(noteActions && !blocked ? ['未接通', '已接通'] : [])].map(tag => {
                   const active = noteTags.includes(tag);
                   return h('button', {
                     key: tag, type: 'button', className: 'sales-quick-chip', 'aria-pressed': active, disabled: noteBusy,
-                    onClick: () => setNoteTags(list => active ? list.filter(x => x !== tag) : [...list, tag]),
+                    onClick: () => {
+                      if (tag === '未接通') setNoteNextDate('');
+                      const call = ['未接通', '已接通'];
+                      setNoteTags(list => active ? list.filter(x => x !== tag) :
+                        [...list.filter(x => !call.includes(tag) || !call.includes(x)), tag]);
+                    },
                   }, tag);
                 })),
-              !blocked && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
+              noteActions && noteTags.includes('未接通') && caption('只记录拨打尝试，原有约定保留。'),
+              !blocked && !noteTags.includes('未接通') && h('div', { className: 'sales-composer-dates', role: 'group', 'aria-label': '顺手排下次跟进日' },
                 h('span', { className: 'sales-label' }, '下次:'),
                 ...quickFollowDates.map(([label, val]) => h('button', {
                   key: label, type: 'button', className: 'sales-quick-chip',
@@ -6404,7 +6437,7 @@ function openMomentCard({ title, text, signal }) {
         if (!popup) return null;
         if (popup.portrait) return h(Fragment, null,
               h(CrmPortraitGrid, {
-                id, editable, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
+                id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
                 onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
               }),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
@@ -6459,7 +6492,7 @@ function openMomentCard({ title, text, signal }) {
       }
       return h(Fragment, null,
         h(VisualConversation, {
-          key: id, id, card: chatCard, editable, feed: centerFeed, setFeed: setCenterFeed, heading,
+          key: id, id, card: chatCard, editable: editable && actions?.quickNote !== false, actions, feed: centerFeed, setFeed: setCenterFeed, heading,
           evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
           onDraftChange, jump, quickActions: quick, onTranscript: transcript, hasNoteTags: !!noteTags.length,
           onDraftPlan: plan.canCreate && plan.data?.recognition?.available && !plan.locked
@@ -7312,9 +7345,11 @@ function openMomentCard({ title, text, signal }) {
           disabled, onClick: remove }, visIcon('x')));
     }
 
-    function VisualConversation({ id, card, editable, feed, setFeed, heading, children, evidenceRevision,
+    function VisualConversation({ id, card, editable, actions, feed, setFeed, heading, children, evidenceRevision,
       draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
       const wecom = wecomCustomerId(id);
+      const canShot = wecom && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
+      const canRecord = actions?.uploadRecording !== false;
       const name = visName(card).name;
       const flow = useRef(null);
       const allPicker = useRef(null);
@@ -7349,7 +7384,8 @@ function openMomentCard({ title, text, signal }) {
       function add(files) {
         if (!editable || scope.current?.aborted || !files.length) return;
         if (submitting.current || sending(current.current.files)) return setReport('本批正在保存，请完成后再添加附件。');
-        const next = visualFiles(current.current.files, files, wecom);
+        if (!canRecord && Array.from(files).some(file => !/^image\//.test(file.type))) return setReport('当前不可上传录音。');
+        const next = visualFiles(current.current.files, files, canShot);
         patch({ files: next.files });
         setReport(next.warning);
       }
@@ -7383,7 +7419,7 @@ function openMomentCard({ title, text, signal }) {
           controller.abort();
           if (editable) window.removeEventListener('paste', paste);
         };
-      }, [id, editable, draftStore, shotDrafts]);
+      }, [id, editable, canShot, canRecord, draftStore, shotDrafts]);
       useEffect(() => { onDraftChange?.(id, hasData); }, [id, hasData]);
       useEffect(() => {
         if (feed !== 'chat' && flow.current) flow.current.scrollTop = 0;
@@ -7405,6 +7441,7 @@ function openMomentCard({ title, text, signal }) {
         const entries = snapshot.files.filter(item => !retryKey || item.key === retryKey);
         const photos = entries.filter(item => item.image);
         const clips = entries.filter(item => !item.image);
+        if (photos.length && !canShot || clips.length && !canRecord) return setReport('附件权限已变化，请移除附件后再保存。');
         if (photos.length && (review || shotDrafts?.current?.has(id))) return setReport('请先核对上一批截图，或将这批截图移出草稿。');
         if (photos.length && !images.current || clips.length && !audio.current) return setReport('上传组件正在准备，请稍后重试。');
         submitting.current = true;
@@ -7481,9 +7518,9 @@ function openMomentCard({ title, text, signal }) {
           h('div', { className: 'inputArea' },
             quickActions,
             legacyActions,
-            wecom && h(ScreenshotImport, { key: 'shots:' + id, lead: { id, name }, triggerUploadRef: images, shotDrafts,
+            canShot && h(ScreenshotImport, { key: 'shots:' + id, lead: { id, name }, triggerUploadRef: images, shotDrafts,
               embedded: true, compact: true, onReviewChange: setReview, onSaved: receipt => onSaved('shot', receipt) }),
-            h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
+            canRecord && h(CrmAudioUploader, { key: 'clips:' + id, id, triggerAudioRef: audio, onQueue: queueChanged,
               onUploaded: receipt => onSaved('audio', receipt) }),
             inFlight.length > 0 && h(ReadCount,{title:'已处理附件',value:finished,total:batchKeys.length}),
             (report || failed) && h('div', { className: 'v-draft-report', role: 'alert' }, report || failed.name + ' · ' + failed.text),
@@ -7504,11 +7541,11 @@ function openMomentCard({ title, text, signal }) {
               h('div', { className: 'composeFoot' },
                 h('input', { type: 'file', hidden: true, multiple: true, ref: allPicker,
                   accept: wecom ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
-                wecom && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
+                canShot && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
                 h('input', { type: 'file', hidden: true, multiple: true, ref: audioPicker, accept: visualAudioAccept, onChange: onPick }),
-                wecom && choose(allPicker, 'plus', '添加截图和录音'),
-                wecom && choose(imagePicker, 'photo', '选择截图'),
-                choose(audioPicker, 'microphone', '选择通话录音'),
+                canRecord && canShot && choose(allPicker, 'plus', '添加截图和录音'),
+                canShot && choose(imagePicker, 'photo', '选择截图'),
+                canRecord && choose(audioPicker, 'microphone', '选择通话录音'),
                 h('small', { className: 'row' }, visIcon('lock'), '只存内部',
                   h('span', { className: 'wide cut' }, ' · ' + name + ' · 不发客户')),
                 draft.text.trim() && onDraftPlan
@@ -7634,10 +7671,9 @@ function openMomentCard({ title, text, signal }) {
             : h('p', { className: 'sales-nset-hint' }, '正文预览暂不可读，可从目录打开飞书原文。')));
     }
 
-    // 动态企微工作号管理（改显示别名 / 请假托管，直接对接 Batch 1 接口 POST /wecom-accounts/:corpId/:userId）。
+    // 工作号只维护展示别名，负责人由后端绑定。
     function WecomAccountsManager() {
       const [accounts, setAccounts] = useState([]);
-      const [people, setPeople] = useState([]);
       const [loading, setLoading] = useState(true);
       const [busyKey, setBusyKey] = useState('');
       const [notice, setNotice] = useState('');
@@ -7647,27 +7683,20 @@ function openMomentCard({ title, text, signal }) {
       async function reload(signal) {
         setLoading(true);setLoadError('');
         try {
-          const [accData, pplData] = await Promise.all([
-            v2Request('/wecom-accounts', { signal }),
-            salesApi('people', null, signal).catch(() => null),
-          ]);
+          const accData = await v2Request('/wecom-accounts', { signal });
           if (signal?.aborted) return;
           if (!Array.isArray(accData?.accounts)) throw new Error('未取得工作号列表。');
           const list = accData.accounts;
-          if (!Array.isArray(pplData?.people)) setLoadError('人员名单未更新，暂停修改代管设置。');
           setAccounts(list);
-          setPeople(Array.isArray(pplData?.people) ? pplData.people.filter(p => p.status === 'active') : []);
           setDrafts(Object.fromEntries(list.map(acc => {
             const key = acc.corpId + ':' + acc.userId;
             return [key, {
               displayName: acc.displayName || acc.name || '',
-              deputyId: acc.deputy?.personId || '',
-              deputyUntil: acc.deputy?.until ? String(acc.deputy.until).slice(0, 10) : '',
             }];
           })));
         } catch (err) {
           if (!signal?.aborted) {
-            setAccounts([]);setPeople([]);
+            setAccounts([]);
             setLoadError(err?.message || '暂无法读取动态企微工作号');
           }
         } finally {
@@ -7691,15 +7720,6 @@ function openMomentCard({ title, text, signal }) {
           const cleanName = (draft.displayName || '').trim();
           if ([...cleanName].length > 20) throw new Error('展示别名最多 20 字。');
           const body = { displayName: cleanName };
-          const minDate = crmToday();
-          const maxDate = crmShift(minDate, 60);
-          if (draft.deputyId) {
-            if (!draft.deputyUntil) throw new Error('设置请假代管时必须选择截止日期。');
-            if (draft.deputyUntil < minDate || draft.deputyUntil > maxDate) throw new Error('代管截止日须在今天至 60 天以内。');
-            body.deputy = { personId: draft.deputyId, until: draft.deputyUntil + 'T23:59:59+08:00' };
-          } else {
-            body.deputy = null;
-          }
           await v2Request('/wecom-accounts/' + encodeURIComponent(acc.corpId) + '/' + encodeURIComponent(acc.userId), {
             method: 'POST', json: body,
           });
@@ -7717,14 +7737,14 @@ function openMomentCard({ title, text, signal }) {
         h('div', { className: 'sales-nset-heading' },
           h('h3', null, '企微工作号' + (!loading && (!loadError || accounts.length) ? ' · ' + accounts.length + ' 个' : '')),
           h('div', { className: 'sales-nset-ctrl' },
-            h('small', null, '支持任意数量，改展示别名或配 60 天内请假代管'),
+            h('small', null, '修改展示别名不会改变客户归属'),
             quietButton(loading ? '读取中…' : '刷新', { disabled: loading || !!busyKey, onClick: () => void reload() }))),
         notice && h('p', { role: 'status', className: 'sales-feedback', style: { margin: '8px 0 0' } }, notice),
         (loading || loadError) && h(ReadStatus,{text:'正在读取企微工作号…',compact:true,error:loadError,retry:()=>void reload()}),
         accounts.length === 0 && !loading && !loadError && h('p', { className: 'sales-nset-hint' }, '当前暂无已登记企微工作号。'),
         ...accounts.map(acc => {
           const key = acc.corpId + ':' + acc.userId;
-          const draft = drafts[key] || { displayName: acc.displayName || '', deputyId: '', deputyUntil: '' };
+          const draft = drafts[key] || { displayName: acc.displayName || '' };
           const saving = !!busyKey || !!loadError || loading;
           return h('div', { key, className: 'sales-nset-member' },
             h('div', { className: 'sales-nset-member-bar' },
@@ -7732,29 +7752,15 @@ function openMomentCard({ title, text, signal }) {
                 h('span', { className: 'sales-nset-label' },
                   acc.displayName || acc.name || acc.userId,
                   acc.ownerName && h('small', { style: { color: 'var(--subtle)', fontWeight: 400 } }, '负责 · ' + acc.ownerName),
-                  h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'),
-                  acc.deputy?.name && pill('代管 · ' + acc.deputy.name, 'orange'))),
+                  h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'))),
               h('div', { className: 'sales-nset-ctrl' },
-                draft.deputyId && quietButton('取消代管', { disabled: saving, onClick: () => patchDraft(key, { deputyId: '', deputyUntil: '' }) }),
                 button(busyKey === key ? '保存中…' : '保存', { disabled: saving, onClick: () => void saveAccount(acc) }))),
             h('div', { className: 'sales-nset-acc-fields' },
               h('label', null, '展示别名（≤20 字）',
                 h('input', {
                   type: 'text', value: draft.displayName, maxLength: 20, disabled: saving,
                   onChange: e => patchDraft(key, { displayName: e.target.value }),
-                })),
-              h('label', null, '请假代管人',
-                h('select', {
-                  value: draft.deputyId, disabled: saving,
-                  onChange: e => patchDraft(key, { deputyId: e.target.value }),
-                },
-                h('option', { value: '' }, '不设代管'),
-                ...people.filter(p => p.id !== acc.ownerId).map(p => h('option', { key: p.id, value: p.id }, p.name)))),
-              draft.deputyId ? h('label', null, '代管截止日（60 天内）',
-                h('input', {
-                  type: 'date', value: draft.deputyUntil, min: crmToday(), max: crmShift(crmToday(), 60), disabled: saving,
-                  onChange: e => patchDraft(key, { deputyUntil: e.target.value }),
-                })) : h('span', null)));
+                }))));
         }));
     }
 

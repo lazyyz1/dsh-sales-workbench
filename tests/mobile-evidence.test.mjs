@@ -91,8 +91,8 @@ test('聊天优先。聊天和附件共用证据分页，纯动态页不预取�
   assert.match(page, /show\(state\);\s*ensureChatLoaded\(\);/);
   assert.match(page, /activeTab !== 'activity' && !evidence\.state\.loaded && !evidence\.state\.loading\) void loadEvidence\(\);/);
   assert.equal(page.match(/createEvidenceList\(/g)?.length, 1);
-  assert.match(page, /if \(!isReadOnly\) \{\s*composer \?\?= chatComposer\(/);
-  assert.match(page, /wecom: hasWeComEvidence\(id\)/);
+  assert.match(page, /if \(!isReadOnly && may\('quickNote'\)\) \{[^}]*composer \?\?= chatComposer\(/);
+  assert.match(page, /const wecom = hasWeComEvidence\(id\) && may\('uploadScreenshot'\) && may\('confirmScreenshot'\);[\s\S]+wecom, canRecord, saveNote:/);
   assert.match(composer, /const sheet = wecom \? screenshotImport\([\s\S]*?onSaved: afterMedia/);
   assert.doesNotMatch(composer, /screenshots\/confirm/);
 });

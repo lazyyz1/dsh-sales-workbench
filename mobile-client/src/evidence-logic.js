@@ -5,7 +5,7 @@ export const evidenceSourceLabels = Object.freeze({
   wecom_archive:'会话存档', screenshot_vlm:'截图识别', phone_asr:'电话转写', legacy_collector:'历史聊天',
 });
 export const evidenceCoverageText = Object.freeze({
-  covered: '已接入企微会话存档',
+  covered: '已有沟通记录',
   partial: '仅显示已入档的沟通，记录可能不完整。',
   none: '还没有聊天记录。接入企微会话存档或上传确认截图后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
 });
