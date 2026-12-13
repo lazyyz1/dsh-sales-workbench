@@ -75,7 +75,7 @@ Token 由 `dsh_m_` 加 32 个随机字节的 base64url 编码组成。签发只�
 1. 校验 token 格式，通过手机索引定位员工，并在同一 SQLite 快照内核对文档记录。到达 `expiresAt` 即过期。
 2. 两类会话都要求人员在职、`sales_removed=0`，且签发时的 `salesEpoch` 和 `credentialEpoch` 与当前手机授权版本一致。
 3. 企微必须匹配签发时的绑定行 ID、员工 ID、企业 ID、成员 ID，行状态须为 `active` 且核验状态为 `verified`。同一企微号解绑后重新绑定会获得新的绑定行 ID。
-4. 飞书看板使用 PC 的有效看板角色和 `can(actor, 'sales:board:read')`。老板及具备销售看板权限的主管可登录，仅有人事看板权限的人员无法签发。
+4. 飞书看板只认 `core.json` 里 `office.employeeRoles` 显式配置的 `boss` 角色，每次请求都复核。旧的 admin、manager、owner 角色不会自动获得看板，撤销配置后旧会话即时失效（403 `MOBILE_BOARD_FORBIDDEN`）。
 5. 管理员单号解绑、换绑、最后一个未验证号重选会使原有 PC 凭据版本递增。新审计事件以 `mobileBindingOnly: true` 标记该范围。`accounts.credentialEpoch(id)` 沿用 PC 语义，`accounts.credentialEpoch(id, { mobile: true })` 只计员工级凭据撤销。其他已验证绑定继续使用签发时的原始版本。
 
 ## 撤权路径

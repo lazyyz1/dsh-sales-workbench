@@ -33,4 +33,4 @@ plugins/
 }
 ```
 
-本地开发见 [Windows 启动说明](../docs/colleague-quickstart.md)，部署人事入口见 [Linux 部署说明](../docs/linux-cloud-deploy.md#人事工作台)。
+本地开发见 [仓库首页的本地启动](../README.md#本地启动)，部署人事入口见 [Linux 部署说明](../docs/linux-cloud-deploy.md#人事工作台)。

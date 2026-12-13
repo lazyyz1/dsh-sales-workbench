@@ -27,9 +27,11 @@
 | 3 | `delta` | `{"text":"…"}`，按收到顺序追加到诊断 |
 | 4 | `section` | `{"name":"approach"}`，开始跟进做法 |
 | 5 | `delta` | `{"text":"…"}`，按收到顺序追加到做法 |
-| 6 | `drafts` | `{items:[{id,text,refs}]}`，一次发出 2–3 条完整草稿。本次响应内的 ID 为 `D1` 起的顺序编号 |
+| 6 | `drafts` | `{items:[{id,text,refs,priceVerification}]}`，一次发出 2–3 条完整草稿。本次响应内的 ID 为 `D1` 起的顺序编号。`priceVerification` 为 `{priceUnverified, citations}`：金额在引用的知识原文里出现过才保留，否则替换为 `［待核价］` 并标 `priceUnverified: true`，这类草稿不能一键复制或直接发送 |
 | 7 | `done` | `{}`，成功结束 |
 | 异常终点 | `error` | `{code,message}`，随后关闭流。已断开的连接可能收不到该事件 |
+
+诊断和做法的 `delta` 由服务端按句核对金额后再发出，跨分块的金额也会替换为 `［待核价］`。勿扰客户（标了勿扰，或说过别联系且之后没有明确同意再联系）在调用模型前直接返回 409 `CONTACT_RESTRICTED`；同事的客户只读，返回 403 `READ_ONLY`。
 
 每段至少一条非空内容。草稿正文每条最多 500 个 Unicode 码点，检查电话、微信、邮箱、链接等联系方式。任何一条不合格会使整组草稿失效。每条 `refs` 是本次 `meta.knowledge` 中已使用的编号数组，可为空。
 

@@ -2,11 +2,11 @@
 
 网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。客户、截图与签名接口使用 `sales_wecom` 会话，企业身份取自已核验的绑定。红线接口也接受 `boss_feishu`。
 
-工作台当前租户须有效且与员工 `actor.tenantId` 一致。客户卡显式设置的 `tenantKey` 须与工作台一致。历史卡缺少此字段或值为 null 时，服务端按当前负责人 ID 查询人员目录的飞书租户；全范围销售也适用。列表在分组计数和分页前剔除越界及无法证明归属的卡。按 ID 或企微号读取、写入、成交、交接和侧边栏军师访问越界客户均返回 404 `CUSTOMER_NOT_FOUND`。会话与当前工作台租户不符时，客户入口（含列表、军师）同样返回 404；朋友圈草稿和签名入口返回 403 `MOBILE_SCOPE_FORBIDDEN`。
+工作台当前租户须有效且与员工 `actor.tenantId` 一致。客户卡显式设置的 `tenantKey` 须与工作台一致。历史卡缺少此字段或值为 null 时，服务端按当前负责人 ID 查询人员目录的飞书租户；全范围销售也适用。列表在分组计数和分页前剔除越界及无法证明归属的卡。跨公司、跨租户或无法证明归属的客户，按 ID 或企微号读取、写入、成交、交接和侧边栏军师都返回 404 `CUSTOMER_NOT_FOUND`。同公司同事的客户可以读，写入返回 403 `READ_ONLY`。会话与当前工作台租户不符时，客户入口（含列表、军师）同样返回 404；朋友圈草稿和签名入口返回 403 `MOBILE_SCOPE_FORBIDDEN`。
 
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
-| `GET /sales/m-api/customers` | 可选 `bucket, stage, grade, q, cursor, limit, asOf` | `{asOf, counts, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，404 `CUSTOMER_NOT_FOUND` |
+| `GET /sales/m-api/customers` | 可选 `scope, planBucket, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, cursor, limit, asOf` | `{asOf, counts, planCounts?, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，403 `MOBILE_BOARD_FORBIDDEN` |
 | `GET /sales/m-api/customers/by-external` | 必填 `corpId, externalId`，按 `weComCustomerId` 定位 | `Detail` | 400 `INVALID_ARGUMENT`，404 `CUSTOMER_NOT_FOUND` |
 | `GET /sales/m-api/customers/:id` | 路径中的客户 ID | `Detail` | 404 `CUSTOMER_NOT_FOUND` |
 | `POST /sales/m-api/customers/:id/crm` | `{version, patch}` | `{version, customer: Card}` | 400 字段或组合无效，404 超出范围，409 版本或业务冲突，413 体积超限 |
@@ -30,7 +30,10 @@
 
 证据分页使用独立游标，见下方「证据、截图与红线」。
 
-- 列表取同一企微主体下已迁移的正式客户，按现有负责人读取权限过滤。销售查看本人客户，具有团队权限的主管可查看本团队客户。缺少企微主体、尚未迁移的客户均从列表排除。
+- `scope` 默认 `mine`，只列本人负责的客户；`scope=all` 列同公司全部客户，他人客户只读。`ownerId`、`wecomAccount`（`corpId:userId`）、`tag`、`targetOnly` 进一步筛选。
+- `planBucket` 取 `all / late / today / wait / done / stop`，按跟进计划分组，返回 `planCounts`，卡片另带 `planBucket, planSummary, organization, wecomAccount`。计划冲突按本人全部安排计算，不受搜索和工作号筛选影响。`scope=all` 时，查看他人的计划会留痕。
+- `focus=saPipeline` 只给看板会话（`boss_feishu` 且显式配置看板角色），返回在职销售名下的 S/A 重点客户，叠加 `bucket=P1_OVERDUE` 为其中逾期的客户。其他会话返回 403 `MOBILE_BOARD_FORBIDDEN`。`focus` 不能和 `planBucket` 同时用。
+- 未迁移的旧客户在普通列表里只读展示，不进计划分组和重点名单。
 - `stage` 支持 `new / contacting / proposal / appointed / sleeping / lost / won`。`grade` 支持 `S / A / B / C / pending`，取 `sabcGradeView` 的显示等级，包括 AI 等级的时间衰减。`q` 最长 40 个 Unicode 码点，在客户称呼、企微名称和企微备注中查找子串，忽略空白和大小写。
 - `counts` 始终含 `P0_URGENT / P1_OVERDUE / P1_DUE / P2_WAITING / P3_CLOSED` 五个整数，包含零值。`stage / grade / q` 同时影响计数和列表；`bucket` 只筛选列表。空的文本筛选项按未筛选处理。
 - `items` 依次按分组、S/A/B/C/pending、连锁优先、业务到期日升序、最近跟进时间（`crmV2.lastTouchAt`）降序、客户 ID 升序排列。日期和跟进时间的空值排在同组有值之后。
@@ -40,9 +43,9 @@
 
 ## 客户卡与详情
 
-`Card` 沿用 `crmCardView`，字段包括 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 包含展示等级、降级原因、待复核和回流等标记。`actionBucket` 含 `bucket, reason, dueDate, touchedToday, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。完整 reason 和优先级见[第五项交接报告](long-task/b1-sabc-bucket-report.md)。
+`Card` 沿用 `crmCardView`，字段包括 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 包含展示等级、降级原因、待复核和回流等标记。`actionBucket` 含 `bucket, reason, dueDate, touchedToday, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。完整 reason 和优先级以 `sales-inbox/modules/crm-v2/view.mjs` 为准。列表卡片另带 `version, canEdit, readOnly, access, ownerName, wecomAccountName`。
 
-`Detail` 结构为 `{version, customer, evidenceCoverage}`。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。
+`Detail` 结构为 `{version, canEdit, readOnly, access, capabilities, portraitSummary, customer, evidenceCoverage}`。`access` 为 `{relation: owner|colleague, readOnlyReason, ownerName, wecomAccountName, actions}`，前端按 `actions` 里的 `quickNote, portrait, crm, uploadScreenshot, confirmScreenshot, uploadRecording, coach, handoffSave` 决定显示哪些操作。`capabilities.quickNoteAction: 1` 表示速记支持 `action: note|attempt|connected` 和 `idempotencyKey`。查看他人客户会写查看记录。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。
 
 ## 写入与错误处理
 
@@ -57,6 +60,8 @@
 | 400 | `CURSOR_INVALID` | 清空游标和 `asOf`，重取首页 |
 | 401 / 403 | 手机会话模块的原码 | 登录过期或登出后重新登录；撤权或绑定失效时重新核对授权 |
 | 403 | `MOBILE_SCOPE_FORBIDDEN` | 有效的 `boss_feishu` 会话进入客户接口，需要企微销售会话 |
+| 403 | `READ_ONLY` | 同事的客户或看板会话，只能查看。响应带 `canEdit, readOnly, access` |
+| 403 | `MOBILE_BOARD_FORBIDDEN` | 没有显式看板角色却请求 `focus` |
 | 404 | `CUSTOMER_NOT_FOUND` | 客户缺失或超出可见范围时展示同一提示 |
 | 405 | `METHOD_NOT_ALLOWED` | 核对请求方法 |
 | 409 | `VERSION_CONFLICT` | 另有顶层 `version`。重新读取详情后提示“客户已被更新，已刷新”，由用户确认下一次写入 |
@@ -142,13 +147,13 @@
 |---|---|---|
 | `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
 | `POST /customers/:id/screenshots` | `multipart/form-data`，重复提交带 filename 的图片文件部分。支持 JPEG、PNG、WebP，按文件内容识别。最多 9 张，单张 10 MiB，含 multipart 边界的整包最多 30 MiB | 标题匹配时返回 `{status:"committed", batchId, insertedCount, dedupedCount, mismatchWarning:false, messages}`。需人工确认时返回 `{status:"pending_confirmation", code:"SCREENSHOT_MISMATCH", pendingBatchId, partnerTitle, customerName, mismatchReason, mismatchWarning:true, messages}` |
-| `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId}`，最多 16 KiB；使用发起上传的员工和绑定，在 10 分钟内确认 | `{status:"committed", batchId, insertedCount, dedupedCount}`。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
+| `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId, messages?, confirmationSchema?, painPoint?}`，最多 16 KiB；使用发起上传的员工和绑定，在 10 分钟内确认。改过行的新客户端传 `confirmationSchema: 2`，每行带原始 `sourceIndex`；`painPoint: true` 记一次「挖出痛点」 | `{status:"committed", batchId, insertedCount, dedupedCount, dedupSkippedCount, customerVersion, coachEligible}`。超时后用相同请求体重试，返回首次结果并带 `replayed: true`；`coachEligible` 为真时才自动触发军师。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
 | `GET /redline/alerts` | 可选 `status, limit, level, category, ownerId, customerId, cursor, paged` | 默认返回告警数组。传 `paged=1` 返回 `{items, nextCursor, counts}`。两种模式的告警行字段一致 |
 | `POST /redline/alerts/:id/resolve` | JSON `{expectedVersion, expectedEvidenceVersion, action, note?}`，最多 16 KiB。两个版本取告警行，action 为 `confirm / dismiss / remediate` | 更新后的告警行，含递增的 version、处置人、动作、备注和时间 |
 
-核心错误体为 `{error, code}`，A 服务未指定业务码时 code 为 null。会话错误为 401/403。读取缺失、跨主体、跨租户或无读权限的客户统一返回 404 `CUSTOMER_NOT_FOUND`。红线要求 `quality:review`，团队主管按团队范围查询或处置，越权返回 403 `FORBIDDEN_SCOPE`。
+核心错误体为 `{error, code}`，A 服务未指定业务码时 code 为 null。会话错误为 401/403。读取缺失、跨主体、跨租户或无读权限的客户统一返回 404 `CUSTOMER_NOT_FOUND`。红线要求 `quality:review`，能看到这个客户且有该权限即可查询和处置，越权返回 403 `FORBIDDEN_SCOPE`。
 
-截图超过张数、单张或整包字节数，核心返回 413 `BODY_TOO_LARGE`。格式不支持为 415，未识别到消息为 422 `EMPTY_EXTRACTION`，频控为 429 `RATE_LIMITED`。确认过期或不存在为 404，确认人或绑定不匹配为 403，重复确认为 409 `ALREADY_RESOLVED`。告警处置可能返回 409 `VERSION_CONFLICT`、`EVIDENCE_REVOKED` 或 `ALREADY_RESOLVED`。
+截图超过张数、单张或整包字节数，核心返回 413 `BODY_TOO_LARGE`。格式不支持为 415，未识别到消息为 422 `EMPTY_EXTRACTION`，频控为 429 `RATE_LIMITED`。确认过期或不存在为 404，确认人或绑定不匹配为 403，同一批用不同内容再次确认为 409 `ALREADY_RESOLVED`。`sourceIndex` 无效为 422 `INVALID_ROW_MAPPING`；旧客户端在多图批次里删行、无法唯一对应原图时为 422 `AMBIGUOUS_ROW_MAPPING`，提示更新客户端。告警处置可能返回 409 `VERSION_CONFLICT`、`EVIDENCE_REVOKED` 或 `ALREADY_RESOLVED`。
 
 ### 红线列表与原因
 
