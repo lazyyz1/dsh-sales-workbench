@@ -419,7 +419,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
             payload_json, media_refs_json, created_at, expires_at, owner_id, image_hashes_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
             mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer), JSON.stringify(hashes));
-        return { status: 'pending_confirmation', mismatchWarning: Boolean(mismatchReason), duplicateImages,
+        // confirmationSchema 告诉客户端可以按原始行号（messages[].index 即 sourceIndex）提交改过的行。
+        return { status: 'pending_confirmation', confirmationSchema: 2, mismatchWarning: Boolean(mismatchReason), duplicateImages,
           alreadyUploaded: seen.size > 0,
           ...(mismatchReason && { code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH }),
           pendingBatchId: batchId, expiresAt: new Date(createdAt + day).toISOString(), partnerTitle, customerName: name, mismatchReason,

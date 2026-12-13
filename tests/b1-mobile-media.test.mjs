@@ -201,6 +201,8 @@ test('有效沟通按人、企微号和看板一致，22 点切日，期间按�
 test('C03 确认回执只按新增客户发言、当前军师权限和勿扰状态给出资格，纯重复仍有版本', async t => {
   const { f } = screenshotFixture(t), id = customer(f, 'receipt'), bearer = token(f);
   const first = await screenshot(f, id, bearer, [png]);
+  assert.equal(first.confirmationSchema, 2);
+  assert.deepEqual(first.messages.map(row => row.index), first.messages.map((_, i) => i));
   const saved = await confirm(f, id, first);
   assert.deepEqual(saved, { status: 'committed', batchId: first.pendingBatchId, customerId: id,
     insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerVersion: f.storage.getCustomer(id).version,
