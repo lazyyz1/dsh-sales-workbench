@@ -284,8 +284,8 @@
     }
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
-      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, currentLabel, now }) {
-      const totals = page?.planCounts;
+      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now }) {
+      const totals = !legacy && page?.planCounts;
       const group = filters.planBucket || 'all';
       const filter = key => onChange({ planBucket: key, bucket: 'ALL' });
       const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
@@ -302,9 +302,12 @@
                 'aria-label': '搜索客户', onChange: e => onSearch(e.target.value) }),
               h('kbd', { className: 'desk' }, 'Ctrl K')),
             visTool('adjustments-horizontal', '更多筛选', showFilters, 'filter'))),
-        h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
-          ...(legacy ? ['all'] : ['all', 'late', 'today', 'wait', 'done']).map(k =>
-            visButton(visGroups[k] + ' ' + (totals?.[k] ?? (legacy ? items.length : '—')), () => filter(k),
+        legacy ? h('div', { className:'line v-groups',role:'status' },
+          h('small',null,'计划分组暂不可用'),
+          visButton('重试分组',onRetryGrouping,'txt','refresh',{disabled:loading,title:'重新读取我的客户与计划分组'}))
+        : h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
+          ...['all', 'late', 'today', 'wait', 'done'].map(k =>
+            visButton(visGroups[k] + ' ' + (totals?.[k] ?? '—'), () => filter(k),
               group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
         h('div', { className: 'scroll v-people','aria-busy':loading },
           error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
@@ -313,7 +316,8 @@
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
             plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
-        h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page && error ? '未更新' : (totals?.[group] ?? items.length) + ' 位客户'),
+        h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
+          totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),
           totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
           visTool('calendar-time', '我的安排', showAgenda, 'mob')),

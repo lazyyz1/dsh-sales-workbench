@@ -129,6 +129,10 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
         button.setAttribute('aria-pressed',String((filters.scope || '') === scope));
         scopeBar.append(button);
       }
+    } else if (list?.groupingUnavailable) {
+      scopeBar.append(element('small','计划分组暂不可用'),actionButton('重试分组',()=>{
+        filters.bucket=''; filters.planBucket='all'; filters.scope='mine'; reset();
+      }));
     } else scopeBar.append(element('small','按原客户状态分组'));
   }
 

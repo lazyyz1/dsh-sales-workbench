@@ -227,22 +227,6 @@ export function bottomBar(...actions) {
   return footer;
 }
 
-export function confirmDialog(question) {
-  const dialog = element('dialog');
-  dialog.setAttribute('aria-label', question);
-  const cancel = actionButton('取消', () => dialog.close());
-  const confirm = actionButton('确认', () => dialog.close('confirm'));
-  dialog.append(element('p', question), cancel, confirm);
-  document.body.append(dialog);
-  return new Promise(resolve => {
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      resolve(dialog.returnValue === 'confirm');
-    }, { once: true });
-    dialog.showModal();
-  });
-}
-
 export function pageBack(label, back) {
   const button = actionButton(label, back);
   button.classList.add('page-back');

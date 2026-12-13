@@ -5,7 +5,7 @@ import { buildClient } from '../scripts/build-client.mjs';
 
 function workbench() {
   let factory;
-  const names = ['visiblePlanSlots', 'VisualTimeline', 'VisualProfile', 'VisualStages', 'VisualMatrix', 'VisualTasks',
+  const names = ['visiblePlanSlots', 'VisualTimeline', 'VisualProfile', 'VisualStages', 'VisualMatrix', 'VisualTasks', 'VisualList', 'crmReadFirst',
     'planDuplicate','planReminderPreview','planQuickDays','planInitial','checkedDailyPreview', 'visualTaskPair', 'crmTaskTime', 'crmListQuery', 'planEndpoint', 'PlanEntry'];
   const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + names.join(', ') + ' };');
@@ -32,6 +32,44 @@ const flat = node => !node || typeof node !== 'object' ? [] : [node, ...node.chi
 const words = node => typeof node === 'string' ? node : (node?.children ?? []).map(words).join('');
 const buttons = node => flat(node).filter(it => it.type === 'button');
 const find = (node, label) => buttons(node).find(it => words(it) === label);
+
+test('PC · 只对明确的不支持参数重试旧查询，保留工作号、评级和检索条件', async () => {
+  const signal = new AbortController().signal;
+  const filters = {scope:'mine',planBucket:'today',grade:'A',q:'校长',wecomAccount:'ww:alpha'};
+  const calls = [];
+  const old = await ui.crmReadFirst(filters, async (path,options)=>{
+    assert.equal(options.signal,signal);
+    calls.push(path);
+    if (calls.length===1) throw Object.assign(new Error(),{status:400,code:'INVALID_ARGUMENT'});
+    return {items:[],counts:{},nextCursor:'more'};
+  },signal);
+  assert.equal(calls.length,2);
+  assert.deepEqual(Object.fromEntries(new URL(calls[1],'http://localhost').searchParams),
+    {grade:'A',q:'校长',wecomAccount:'ww:alpha'});
+  assert.equal(filters.scope,'mine');
+  assert.equal(old.legacy,true);
+  const view=ui.VisualList({page:old.data,items:[],filters:old.query,legacy:true,drafts:new Set()});
+  assert.match(words(view),/计划分组暂不可用/);
+  assert.ok(find(view,'重试分组'));
+  assert.doesNotMatch(words(view),/全部客户|全部 0|逾期 0/);
+  const ignored=await ui.crmReadFirst(filters,async()=>({items:[],counts:{}}),signal);
+  assert.equal(ignored.legacy,true);
+  assert.equal(ignored.query.scope,'mine');
+  const restored=await ui.crmReadFirst(filters,async()=>({items:[],planCounts:{today:0}}),signal);
+  assert.equal(restored.legacy,false);
+});
+
+test('PC · 登录、权限、网络、普通参数错误与已中止查询不触发降级',async()=>{
+  for (const [status,code,abort] of [[401,'INVALID_ARGUMENT'],[403,'FORBIDDEN'],[503,'OFFLINE'],[400,'BAD_ACCOUNT'],[400,undefined],[400,'INVALID_ARGUMENT',true]]) {
+    let calls=0;
+    const guard=new AbortController();
+    const err=Object.assign(new Error('test'),{status,code});
+    await assert.rejects(ui.crmReadFirst({planBucket:'today',scope:'mine'},async()=>{
+      calls++; if (abort) guard.abort(); throw err;
+    },guard.signal),e=>e===err);
+    assert.equal(calls,1);
+  }
+});
 
 test('PC · 日程再多也只展示四个时刻和现在，保留最近逾期、临近安排及当前客户', () => {
   const many = Array.from({ length: 720 }, (_, i) => ({ time: new Date((i + 600) * 60000).toISOString().slice(11, 16),

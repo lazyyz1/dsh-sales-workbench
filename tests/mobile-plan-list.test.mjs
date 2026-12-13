@@ -35,6 +35,7 @@ test('手机 · 旧版列表降级且权限错误禁止重试，历史链接保�
   assert.equal((await list.first()).items[0].id,'A');
   assert.equal(calls.length,2);
   assert.equal(list.filters.planBucket,'');
+  assert.equal(list.groupingUnavailable,true);
   assert.doesNotMatch(calls[1],/scope|planBucket/);
   const other=[];
   const restricted=createCustomerList(async path=>{other.push(path);throw Object.assign(new Error('denied'),{status:403})},params);
@@ -42,6 +43,28 @@ test('手机 · 旧版列表降级且权限错误禁止重试，历史链接保�
   assert.equal(other.length,1);
   assert.equal(readFilters('?bucket=P0_URGENT&planBucket=late').planBucket,undefined);
   assert.equal(readFilters('?ownerId=P-2&planBucket=late').planBucket,undefined);
+});
+
+test('手机 · 缺少计划计数时提示旧分组，普通请求错误和中止不能放宽条件', async()=>{
+  const filters=readFilters('?scope=mine&planBucket=late&grade=A');
+  const plain=createCustomerList(async()=>({items:[],counts:{P0_URGENT:0}}),filters);
+  await plain.first();
+  assert.equal(plain.groupingUnavailable,true);
+  const newServer=createCustomerList(async()=>({items:[],planCounts:{late:0}}),filters);
+  await newServer.first();
+  assert.equal(newServer.groupingUnavailable,false);
+  for (const code of ['BAD_ACCOUNT',undefined,'INVALID_ARGUMENT']) {
+    const controller=new AbortController();
+    let calls=0;
+    const list=createCustomerList(async()=>{
+      calls++;
+      if (code==='INVALID_ARGUMENT') controller.abort();
+      throw Object.assign(new Error('参数未确认'),{code,status:400});
+    },filters,controller.signal);
+    await assert.rejects(list.first(),{status:400});
+    assert.equal(calls,1);
+    assert.equal(list.filters.scope,'mine');
+  }
 });
 
 test('手机 · 勿扰不显示可外联标题，重排、待核对和完成有不同标签',()=>{

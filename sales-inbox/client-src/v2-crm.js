@@ -113,6 +113,27 @@
       return query;
     }
 
+    async function crmReadFirst(filters, request, signal) {
+      const query = { ...filters };
+      const read = () => request('/customers?' + crmListQuery(query), { signal });
+      let data;
+      try {
+        data = await read();
+      } catch (error) {
+        // A legacy host may reject the plan filters. Preserve the account,
+        // search and CRM filters. Never retry an access or unrelated error.
+        if (signal.aborted || !query.planBucket || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+        delete query.scope;
+        delete query.planBucket;
+        data = await read();
+      }
+      if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
+      // Some earlier hosts accept the request but do not group by plan.
+      // Keep the accepted query for cursors and never derive totals from one page.
+      const legacy = !query.planBucket || !Number.isSafeInteger(data.planCounts?.[query.planBucket]);
+      return { data, query, legacy };
+    }
+
     function crmTaskTime(task, state, now) {
       if (state === 'done') return '完成';
       if (state === 'late') {
@@ -350,22 +371,11 @@
         setLoading(true);
         setError('');
         try {
-          let chosen = { ...next };
-          let data;
-          try {
-            data = await v2Request('/customers?' + crmListQuery(chosen), { signal: controller.signal });
-          } catch (e) {
-            if (controller.signal.aborted || e.status !== 400 || !chosen.planBucket || legacy) throw e;
-            // Old hosts have no plan filters. Never present a page-only count as company-wide.
-            const { scope, planBucket, ...base } = chosen;
-            chosen = base;
-            data = await v2Request('/customers?' + crmListQuery(base), { signal: controller.signal });
-            if (!controller.signal.aborted) setLegacy(true);
-          }
+          const result = await crmReadFirst(next, v2Request, controller.signal);
           if (controller.signal.aborted) return;
-          if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
-          setFilters(chosen);
-          setPage(data);
+          setLegacy(result.legacy);
+          setFilters(result.query);
+          setPage(result.data);
           if (reset) resetScroll();
         } catch (failure) {
           if (!controller.signal.aborted) { setPage(null); setError(failure.message); }
@@ -380,6 +390,8 @@
         try {
           const data = await v2Request('/customers?' + crmListQuery(filters, page), { signal: controller.signal });
           if (controller.signal.aborted) return;
+          if (!Array.isArray(data?.items) || (!legacy && !Number.isSafeInteger(data.planCounts?.[filters.planBucket])))
+            throw new Error('客户列表分组已变化，请重新读取。');
           const cards = new Map(page.items.map(card => [card.id, card]));
           for (const card of data.items) cards.set(card.id, card);
           setPage({ ...data, items: [...cards.values()] });
@@ -509,6 +521,7 @@
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
+            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all' }),
             showAgenda: schedule, legacy, currentLabel }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,

@@ -19,11 +19,7 @@
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
     }, h('path', { d: path }));
-    const inboxIcon = icon('M4 5h16l2 10v4H2v-4L4 5zm-2 10h6l2 2h4l2-2h6');
-    const archiveIcon = icon('M3 7h18v13H3zM3 4h18v3H3zM9 12h6');
     const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
-    const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
-    const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
     // SF Symbols 风格线性图标（与 workspace.js 同一套路径）：aria-hidden、无文字节点。
     const glyphPaths = {
       clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 7v5l3 2',
@@ -80,8 +76,6 @@
       return hash % 5;
     };
     const avatarTile = (name, className = 'sales-tile') => h('span', { className, 'data-tone': avatarTone(name), 'aria-hidden': true }, [...(name || '客')][0]);
-    const placeholderText = value => /^(?:待补充|待确认|待安排|未提及|待判断|还不知道|还没安排|还没定|有几个说法，待确认)$/.test(String(value ?? '').trim());
-    const quietValue = value => placeholderText(value) ? h('span', { className: 'is-placeholder' }, value) : value;
 
     let customerRead;
     function getLead(payload, signal) {
@@ -111,13 +105,10 @@
     const resolveAgentName = (id, agents = []) => Array.isArray(agents) && agents.find(agent => agent.id === id)?.name ||
       (!id || /^P-/.test(id) ? '未知操作人' : id);
     const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
-    const stat = (label, value, note) => h('div', { className: 'sales-stat', key: label },
-      h('span', null, label), h('strong', null, value), note && h('small', null, note));
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '调整等级',
       'purchase-grade': '事项评级', 'purchase-fact': '修改事项资料', 'purchase-decision': '确认购买事项',
       'queue-status': '更新状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
     const queueLabels = { current: '全部在跟', first: '刚加上', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
-    const inCurrentQueue = item => !['reactivate', 'closed'].includes(item.queueStatus);
     const queueLabel = item => queueLabels[item.queueStatus] || item.stage;
     const fact = (label, value) => h('div', { key: label }, h('dt', null, label), h('dd', null, value));
     function evidenceList(items, label) {

@@ -444,7 +444,7 @@
         h('div', { className: 'sales-nset-ctrl' }, control));
     }
 
-    function SetupStep({ step, onStep, onConnect, requestSetup = body => salesApi('setup', body) }) {
+    function SetupStep({ step, onStep, requestSetup = body => salesApi('setup', body) }) {
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
@@ -595,7 +595,7 @@
 
     // 设置页：整页显示（不再是弹窗）。左边菜单分「我的 / 公司 / 团队」，右边统一「标题 + 说明 + 卡片」。
     function SetupWizard({ initial = null, admin = true, section = '', sections = [], onSelect, renderSection,
-      onClose, onLogout, onSetupChanged, onConnect }) {
+      onClose, onLogout, onSetupChanged }) {
       const [setup, setSetup] = useState(initial);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -652,7 +652,7 @@
               step && h('span', { className: 'sales-pill', 'data-tone': toneOf(step.status) }, stateText[step.status] || '还没检测')),
             blurb && h('p', null, blurb)),
           selected === 'connect' || selected === 'notify'
-            ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
+            ? (step ? h(SetupStep, { key: step.id, step, onStep: replace })
               : selected === 'connect'
                 ? h('div', { className: 'sales-set-stack' },
                   connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })

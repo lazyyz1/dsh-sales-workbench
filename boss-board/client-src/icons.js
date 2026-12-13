@@ -39,12 +39,6 @@
 
     const SidebarIcon = props => h(Icon, { name: 'dashboard', size: props?.size || 16 });
 
-    const avatarTone = name => {
-      let hash = 0;
-      for (const ch of String(name || '')) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-      return hash % 5;
-    };
-
     const formatTime = (value, timezone = 'Asia/Shanghai') => {
       if (!value) return '—';
       const ms = Date.parse(value);
@@ -79,5 +73,3 @@
       'off-duty': { label: '休息', tone: '' },
       unknown: { label: '未知', tone: '' },
     };
-
-    const deptIconName = id => ({ sales: 'sales', hr: 'hr', am: 'am', production: 'production' })[id] || 'overview';

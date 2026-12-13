@@ -191,6 +191,7 @@ export function planRestriction(customer) {
 
 export function createCustomerList(request, criteria, signal) {
   const filters = { ...criteria };
+  let groupingUnavailable = false;
   let page;
   let pageCount = 0;
   async function fetchPage(cursor) {
@@ -207,15 +208,18 @@ export function createCustomerList(request, criteria, signal) {
     if (filters.planBucket) {
       try {
         const planned = await fetchPage();
-        if (planned?.planCounts) {
+        if (!Array.isArray(planned?.items)) throw new Error('客户列表暂时不可用。');
+        if (Number.isSafeInteger(planned.planCounts?.[filters.planBucket])) {
           page = planned;
           pageCount = 1;
           return page;
         }
       } catch (error) {
         // Only an unsupported query can fall back. Never retry an authorization failure.
-        if (error.status !== 400 || error.code && error.code !== 'INVALID_ARGUMENT') throw error;
+        if (signal?.aborted || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
       }
+      if (signal?.aborted) return;
+      groupingUnavailable = true;
       filters.planBucket = filters.scope = '';
     }
     const auto = !filters.bucket;
@@ -238,6 +242,8 @@ export function createCustomerList(request, criteria, signal) {
     if (!page?.nextCursor) return page;
     try {
       const data = await fetchPage(page.nextCursor);
+      if (!Array.isArray(data?.items) || (filters.planBucket && !Number.isSafeInteger(data.planCounts?.[filters.planBucket])))
+        throw new Error('客户列表分组已变化，请重新读取。');
       const cards = new Map(page.items.map(card => [card.id, card]));
       for (const card of data.items) cards.set(card.id, card);
       page = { ...data, items: [...cards.values()] };
@@ -248,7 +254,8 @@ export function createCustomerList(request, criteria, signal) {
       throw error;
     }
   }
-  return { first, more, filters, get page() { return page; }, get pageCount() { return pageCount; } };
+  return { first, more, filters, get page() { return page; }, get pageCount() { return pageCount; },
+    get groupingUnavailable() { return groupingUnavailable; } };
 }
 
 export function createCustomerDetail(request, id, signal) {

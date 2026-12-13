@@ -409,25 +409,6 @@ footer .actions {
 }
 footer .actions > .action,
 footer .actions > a.action { flex: 1; min-width: 0; height: 38px; }
-footer .actions > details.customer-actions { position: relative; flex: none; }
-footer .actions > details.customer-actions > summary { list-style: none; height: 38px; padding: 0 12px; }
-footer .actions > details.customer-actions > summary::-webkit-details-marker { display: none; }
-.operation-grid {
-  position: absolute;
-  right: 0;
-  bottom: 46px;
-  min-width: 196px;
-  padding: 10px;
-  border-radius: 10px;
-  border: 1px solid var(--line-strong);
-  background: var(--bg);
-  box-shadow: 0 12px 32px rgba(17, 19, 24, 0.14);
-  display: grid;
-  gap: 6px;
-  z-index: 40;
-}
-.operation-grid .action { width: 100%; height: 34px; justify-content: flex-start; }
-.operation-grid p { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); }
 
 /* Boss Bottom Navigation Dock */
 .boss-dock {
@@ -1016,20 +997,8 @@ footer .actions > details.customer-actions > summary::-webkit-details-marker { d
 
 /* Boss Accounts & Team Lists */
 .boss-section { display: grid; gap: 10px; }
-.boss-accounts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.boss-account-card {
-  text-align: left;
-  padding: 10px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  display: grid;
-  gap: 4px;
-}
-.boss-account-card:active { background: var(--surface); }
 .boss-acc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .boss-acc-top strong { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.boss-account-card small { font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
 
 .boss-alerts, .boss-members { list-style: none; margin: 0; padding: 0; display: grid; }
 .boss-alert {
@@ -1057,11 +1026,7 @@ footer .actions > details.customer-actions > summary::-webkit-details-marker { d
 .boss-foot { margin: 0; text-align: center; font-size: 11.5px; color: var(--subtle); }
 
 /* Detail Page (One-Customer-One-File) */
-.detail-header-card { gap: 8px; }
-.detail-heading { align-items: center; gap: 6px; }
-.detail-heading h1 { font-size: 17px; }
 .detail-meta { margin: 0; font-size: 11.5px; color: var(--subtle); line-height: 1.5; }
-.detail-tab-pane { display: grid; gap: 12px; }
 
 /* Slim Cobalt AI Suggestion Strip */
 .suggestion-card {
@@ -1143,8 +1108,8 @@ dl { margin: 0; display: grid; }
 /* Tag Pill Bar (components.js tagPillBar) */
 .tag-bar-wrap { display: grid; gap: 7px; }
 .tag-bar-wrap.is-busy { opacity: 0.6; pointer-events: none; }
-.tag-bar, .tag-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.tag-chip, .tag-pill {
+.tag-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.tag-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1157,11 +1122,11 @@ dl { margin: 0; display: grid; }
   border: 1px solid var(--line);
   white-space: nowrap;
 }
-.tag-chip.system, .tag-pill.is-system { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-stroke); }
-.tag-chip.product, .tag-pill.is-product { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
-.tag-chip.custom, .tag-pill.is-custom { background: var(--surface); color: var(--heading); border-color: var(--line-strong); }
+.tag-pill.is-system { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-stroke); }
+.tag-pill.is-product { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
+.tag-pill.is-custom { background: var(--surface); color: var(--heading); border-color: var(--line-strong); }
 .chip-remove, .tag-remove { border: 0; background: transparent; color: inherit; font-size: 13px; padding: 0 2px; line-height: 1; opacity: 0.7; }
-.tag-add-btn, .tag-add-trigger { height: 23px; padding: 0 8px; font-size: 11px; border-style: dashed; background: transparent; color: var(--muted); cursor: pointer; }
+.tag-add-trigger { height: 23px; padding: 0 8px; font-size: 11px; border-style: dashed; background: transparent; color: var(--muted); cursor: pointer; }
 .tag-add-trigger:hover { color: var(--ink); border-color: var(--ink); }
 .tag-inline-editor { display: grid; gap: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); border-left: 1px solid var(--line); }
 .tag-input-row { display: flex; gap: 6px; align-items: center; }
@@ -1185,45 +1150,6 @@ dl { margin: 0; display: grid; }
   border-color: var(--blue-stroke) !important;
   font-weight: 600 !important;
 }
-
-/* Evidence Chat Stream & Recordings */
-.evidence-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 9px 11px;
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
-  background: var(--surface);
-}
-.evidence-body { display: grid; gap: 10px; }
-.evidence-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.evidence-item { display: grid; gap: 3px; max-width: 88%; }
-.evidence-item.customer { justify-self: start; }
-.evidence-item.sales { justify-self: end; justify-items: end; }
-.evidence-bubble {
-  margin: 0;
-  padding: 8px 11px;
-  border-radius: 9px;
-  font-size: 13px;
-  line-height: 1.5;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  color: var(--ink);
-}
-.evidence-item.sales .evidence-bubble { background: var(--blue-soft); border-color: var(--blue-stroke); }
-.evidence-meta-row { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--subtle); }
-.recording-card {
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  display: grid;
-  gap: 6px;
-}
-.recording-card audio { width: 100%; height: 34px; }
 
 /* Timeline */
 .timeline { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 1px solid var(--line); display: grid; gap: 11px; }
@@ -1456,26 +1382,6 @@ form input:focus, form select:focus, form textarea:focus { outline: none; border
 .sidebar-strip-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sidebar-strip-name strong { font-size: 14px; font-weight: 600; color: var(--ink); }
 .sidebar-strip-sub { margin: 0; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-drawer {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  padding: 8px 11px;
-}
-.sidebar-drawer > summary {
-  cursor: pointer;
-  list-style: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--heading);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.sidebar-drawer > summary::-webkit-details-marker { display: none; }
-.sidebar-drawer > summary::after { content: "▸"; color: var(--subtle); font-size: 11px; transition: transform 120ms ease; }
-.sidebar-drawer[open] > summary::after { transform: rotate(90deg); }
-.sidebar-drawer-body { margin-top: 9px; display: grid; gap: 8px; }
 .sidebar-ask { padding: 12px; gap: 9px; }
 .sidebar-ask-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sidebar-attach { padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); }
@@ -1487,8 +1393,6 @@ form input:focus, form select:focus, form textarea:focus { outline: none; border
 .sidebar-attach > summary::after { content: "▸"; font-size: 11px; color: var(--subtle); }
 .sidebar-attach[open] > summary::after { transform: rotate(90deg); }
 .sidebar-attach-body { margin-top: 8px; display: grid; gap: 8px; }
-.screenshot-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.screenshot-row small { font-size: 11px; color: var(--subtle); }
 .screenshot-batches { list-style: none; margin: 0; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
 .sidebar-answer { display: grid; gap: 10px; }
 .sidebar-answer > .status-badge { justify-self: start; }
@@ -1504,7 +1408,7 @@ form input:focus, form select:focus, form textarea:focus { outline: none; border
 .draft-card { border-left: 2.5px solid var(--blue); }
 .typing::after { content: "▍"; color: var(--blue); margin-left: 2px; }
 
-/* Handoff & Screenshot Import */
+/* Screenshot import */
 .packet summary {
   cursor: pointer;
   list-style: none;
@@ -1514,7 +1418,6 @@ form input:focus, form select:focus, form textarea:focus { outline: none; border
   font-size: 13px;
 }
 .packet summary small { font-weight: 400; font-size: 11.5px; color: var(--subtle); }
-.shot-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .shot-row { padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); display: grid; gap: 6px; }
 .shot-row.missing { border-color: var(--amber-stroke); }
 
@@ -1636,7 +1539,7 @@ dialog p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
 }
 @media (max-width: 380px) {
   main { padding: 10px 10px 88px; }
-  .boss-rings, .slots-grid, .col-grid { grid-template-columns: 1fr; }
+  .boss-rings, .col-grid { grid-template-columns: 1fr; }
   .ring-gauge:not(:first-child) { border-left: 0; border-top: 1px solid var(--line-soft); }
 }
 /* 聊天工作台。标题、日程和内部记录框常驻，只有会话与抽屉独立滚动。 */

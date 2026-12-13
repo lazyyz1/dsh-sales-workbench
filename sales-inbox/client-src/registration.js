@@ -76,7 +76,7 @@
         });
         ctx.slots.inject('sidebar.panellist', () => {
           // 每个部门插件只占侧栏一个入口（销售 / 人事 / …），部门内的页面用页内标签切换，方便以后合并。
-          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」里。
+          // 旧归档书签由 activateLink 引回客户工作台。
           const removeMine = ctx.slots.register({
             name: 'sidebar.panellist', id: mine, order: 0, label: () => '销售',
           }, salesIcon);

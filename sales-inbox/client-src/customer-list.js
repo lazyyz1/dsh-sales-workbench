@@ -77,7 +77,7 @@
       return h(SalesWorkbench, props);
     }
 
-    function SalesWorkbench({ view, navigate, initialData, onLogout }) {
+    function SalesWorkbench({ initialData, onLogout }) {
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer') || '';
       const [data, setData] = useState(initialData || null);
@@ -88,7 +88,7 @@
       const temporarySalesView = data?.viewMode === 'sales';
       const salesAccess = data?.salesAccess !== false;
       const boardAccess = teamMode ? data?.bossBoard === true : manager;
-      const [qualityId, setQualityId] = useState(link.get('quality'));
+      const [qualityId] = useState(link.get('quality'));
       const companySetup = data?.settingsAdmin ?? admin;
       const readOnlyCompany = manager && !companySetup;
       const peopleAdmin = data?.peopleAdmin ?? admin;
@@ -336,7 +336,6 @@
         const readOnly = content => companySetup ? content : h('fieldset', { className: 'sales-readonly', disabled: true },
           h('p', { className: 'sales-readonly-note' }, '这里只有超级管理员能改，你只能看。'), content);
         const renderSection = section => {
-          const back = () => selectSection(admin ? '' : 'accounts');
           return section === 'status' ? (companySetup ? h(StatusBlock) : null)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))

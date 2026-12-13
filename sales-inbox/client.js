@@ -4,7 +4,6 @@ const bundle = {
   factory(require, options) {
     const teamMode = options?.team === true;
     const teamApi = '/sales/team-api/';
-    const workspaceAssets = teamMode ? '/sales/team-static/' : '/api/sales/';
     function checkSession(response) {
       if (teamMode && response.status === 401) options.onSessionExpired();
       if (teamMode && response.status === 409) void response.clone().json().then(data => {
@@ -12,10 +11,7 @@ const bundle = {
       }, () => undefined);
     }
     const { createElement: h, Fragment, useEffect, useRef, useState } = require('react');
-    const inbox = 'sales-inbox';
     const mine = 'sales-mine';
-    const archive = 'sales-archive';
-    let preferredLeadId;
 // Shared by the desktop and H5 clients. A refreshed URL must refer to the
 // exact same customer, media kind and resource. The server reauthorizes each read.
 function customerMediaTarget(value, customerId, origin) {
@@ -570,11 +566,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-tag-pill[data-kind="system"] { background: var(--orange-soft); color: var(--orange); border-color: var(--orange-stroke); }
       .sales-tag-pill[data-kind="product"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); }
       .sales-tag-pill[data-kind="custom"] { background: var(--surface); color: var(--heading); border-color: var(--line-strong); }
-      .sales-tag-more {
-        height: 22px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 500;
-        border: 1px dashed var(--line-strong); background: transparent; color: var(--muted); cursor: pointer;
-      }
-      .sales-tag-more:hover { color: var(--ink); border-color: var(--ink); }
       .sales-meta-flag {
         font-size: 11px; font-weight: 500; color: var(--muted);
         padding: 1px 6px; border-radius: 5px; background: var(--well); border: 1px solid var(--line);
@@ -587,7 +578,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-muted { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
       .sales-warning { margin: 0; font-size: 12px; color: var(--orange); line-height: 1.5; }
       .sales-label { font-size: 11.5px; color: var(--subtle); }
-      .sales-positive { color: var(--green); font-weight: 500; }
       .sales-dot-state { width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-right: 7px; background: var(--subtle); flex: none; }
       .sales-dot-state[data-tone="red"] { background: var(--red); }
       .sales-dot-state[data-tone="orange"] { background: var(--orange); }
@@ -616,7 +606,6 @@ function openMomentCard({ title, text, signal }) {
         cursor: pointer; display: inline-flex; align-items: center; gap: 3px;
       }
       .sales-gap-ask-btn:hover { background: var(--blue); color: #fff; }
-
 
 
       /* Filters & Search */
@@ -752,16 +741,6 @@ function openMomentCard({ title, text, signal }) {
         background: var(--surface); border: 1px solid var(--line);
         display: grid; gap: 10px;
       }
-      .sales-ai-card {
-        background: var(--surface);
-        border: 1px solid var(--line);
-        border-left: 2.5px solid var(--blue);
-      }
-      .sales-ai-quote { padding: 6px 10px; border-radius: 6px; background: var(--bg); border-left: 2px solid var(--line-strong); }
-      .sales-readonly-bar {
-        padding: 8px 24px; background: var(--orange-soft); color: var(--orange);
-        border-bottom: 1px solid var(--orange-stroke); font-size: 12px; font-weight: 500;
-      }
       .sales-redline-warn {
         display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
         padding: 6px 10px; border-radius: 6px;
@@ -787,23 +766,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-ai-accept { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-stroke); height: 27px; padding: 0 11px; }
       .sales-ai-accept:hover:not(:disabled) { background: var(--blue); color: #fff; border-color: var(--blue); }
 
-      /* Attio Compact 2-Column Left-Aligned Property Card */
-      .sales-prop-card {
-        border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); overflow: hidden;
-      }
-      .sales-setting-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .sales-setting-row {
-        display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 8px;
-        padding: 9px 14px; border-bottom: 1px solid var(--line-soft);
-      }
-      .sales-setting-row:nth-child(2n):not(.is-full) { border-left: 1px solid var(--line-soft); }
-      .sales-setting-row:last-child { border-bottom: 0; }
-      .sales-setting-row.is-full { grid-column: 1 / -1; align-items: start; padding-top: 10px; padding-bottom: 10px; }
-      .sales-setting-copy { font-size: 11.5px; color: var(--subtle); white-space: nowrap; }
-      .sales-detail-value { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-      .sales-detail-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; font-size: 12.5px; font-weight: 500; color: var(--ink); line-height: 1.45; }
-      .sales-detail-act { flex: none; display: inline-flex; align-items: center; }
-
       .sales-quick-chips { display: flex; flex-wrap: wrap; gap: 5px; }
       .sales-quick-chip {
         height: 24px; padding: 0 9px; border-radius: 6px;
@@ -823,9 +785,6 @@ function openMomentCard({ title, text, signal }) {
 
       /* Tab 3 Inverted Compact Media Toolbar + Direct Stream */
       .sales-evidence-stream { display: grid; gap: 12px; }
-      .sales-coach-attach {
-        padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
-      }
       .sales-timeline-block { display: grid; gap: 10px; }
 
       .sales-form { display: grid; gap: 10px; }
@@ -929,11 +888,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-native tfoot th, .sales-native tfoot td {
         border-top: 1px solid var(--line); border-bottom: 0; background: var(--surface); font-weight: 600;
       }
-      .sales-stat { padding: 14px 16px; border-left: 1px solid var(--line); display: grid; gap: 3px; }
-      .sales-stat:first-child { border-left: 0; }
-      .sales-stat span { font-size: 11.5px; color: var(--muted); }
-      .sales-stat strong { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.025em; }
-      .sales-stat small { font-size: 11px; color: var(--subtle); }
 
       /* Visual Reports Funnel Strip & Inline Cell Comparison Bars */
       .sales-report-funnel {
@@ -983,11 +937,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-switch-input:checked { background: var(--blue); }
       .sales-switch-input:checked::after { transform: translateX(14px); }
       .sales-switch-input:disabled { opacity: 0.45; cursor: not-allowed; }
-      .sales-sabc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-      .sales-sabc-card {
-        padding: 9px 11px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
-        display: grid; gap: 4px;
-      }
       .sales-section-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .sales-section-title h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--heading); }
       .sales-sync-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
@@ -1015,12 +964,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-facts dt { font-size: 11px; color: var(--subtle); }
       .sales-facts dd { margin: 2px 0 0; font-size: 13px; color: var(--ink); }
       .sales-transfer-tally { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted); }
-      .sales-knowledge-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-      .sales-knowledge-grid section { padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); display: grid; gap: 8px; align-content: start; }
-      .sales-knowledge-grid h3 { margin: 0; font-size: 13px; font-weight: 600; }
-      .sales-knowledge-grid ul { margin: 0; padding-left: 16px; display: grid; gap: 5px; font-size: 12.5px; }
-      .sales-knowledge-grid a { color: var(--blue); text-decoration: none; }
-      .sales-account-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 
       /* ======================================================================
          Antigravity / Harness Native Flat-Row Overlay Modals & Settings Center
@@ -1118,8 +1061,7 @@ function openMomentCard({ title, text, signal }) {
         padding: 14px 0 8px; border-bottom: 1px solid var(--line);
       }
       .sales-nset-section:first-child > .sales-nset-heading { padding-top: 6px; }
-      .sales-nset-heading h3,
-      .sales-nset-heading-title {
+      .sales-nset-heading h3 {
         margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.01em;
       }
       .sales-nset-heading small { font-size: 11.5px; color: var(--subtle); font-weight: 400; }
@@ -1234,14 +1176,7 @@ function openMomentCard({ title, text, signal }) {
       .sales-nset-choice strong { font-size: 12.5px; font-weight: 600; color: var(--ink); }
       .sales-nset-choice small { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 
-      /* Knowledge Preview Quote & Slot Strip */
-      .sales-nset-slots { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0 4px; }
-      .sales-nset-slot {
-        display: inline-flex; align-items: center; gap: 6px;
-        height: 26px; padding: 0 9px; border-radius: 6px;
-        background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 500;
-      }
-      .sales-nset-slot[data-on="true"] { background: var(--green-soft); color: var(--green); }
+      /* Knowledge preview */
       .sales-nset-quote {
         margin: 8px 0 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--line-strong);
         display: grid; gap: 5px;
@@ -1288,11 +1223,10 @@ function openMomentCard({ title, text, signal }) {
       }
 
       @media (max-width: 1020px) {
-        .sales-setting-list, .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-knowledge-grid, .sales-funnel-steps, .sales-sabc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
       @media (max-width: 680px) {
-        .sales-setting-list, .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-knowledge-grid, .sales-funnel-steps, .sales-sabc-grid { grid-template-columns: 1fr; }
-        .sales-setting-row:nth-child(2n):not(.is-full) { border-left: 0; }
+        .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-funnel-steps { grid-template-columns: 1fr; }
       }
       /* Follow-up queue and task-specific result controls. */
       .sales-plan-dialog small { color: var(--muted); font-size: 11.5px; font-weight: 400; }
@@ -2088,11 +2022,7 @@ function openMomentCard({ title, text, signal }) {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
     }, h('path', { d: path }));
-    const inboxIcon = icon('M4 5h16l2 10v4H2v-4L4 5zm-2 10h6l2 2h4l2-2h6');
-    const archiveIcon = icon('M3 7h18v13H3zM3 4h18v3H3zM9 12h6');
     const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
-    const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
-    const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
     // SF Symbols 风格线性图标（与 workspace.js 同一套路径）：aria-hidden、无文字节点。
     const glyphPaths = {
       clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 7v5l3 2',
@@ -2149,8 +2079,6 @@ function openMomentCard({ title, text, signal }) {
       return hash % 5;
     };
     const avatarTile = (name, className = 'sales-tile') => h('span', { className, 'data-tone': avatarTone(name), 'aria-hidden': true }, [...(name || '客')][0]);
-    const placeholderText = value => /^(?:待补充|待确认|待安排|未提及|待判断|还不知道|还没安排|还没定|有几个说法，待确认)$/.test(String(value ?? '').trim());
-    const quietValue = value => placeholderText(value) ? h('span', { className: 'is-placeholder' }, value) : value;
 
     let customerRead;
     function getLead(payload, signal) {
@@ -2180,13 +2108,10 @@ function openMomentCard({ title, text, signal }) {
     const resolveAgentName = (id, agents = []) => Array.isArray(agents) && agents.find(agent => agent.id === id)?.name ||
       (!id || /^P-/.test(id) ? '未知操作人' : id);
     const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
-    const stat = (label, value, note) => h('div', { className: 'sales-stat', key: label },
-      h('span', null, label), h('strong', null, value), note && h('small', null, note));
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '调整等级',
       'purchase-grade': '事项评级', 'purchase-fact': '修改事项资料', 'purchase-decision': '确认购买事项',
       'queue-status': '更新状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
     const queueLabels = { current: '全部在跟', first: '刚加上', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
-    const inCurrentQueue = item => !['reactivate', 'closed'].includes(item.queueStatus);
     const queueLabel = item => queueLabels[item.queueStatus] || item.stage;
     const fact = (label, value) => h('div', { key: label }, h('dt', null, label), h('dd', null, value));
     function evidenceList(items, label) {
@@ -5038,8 +4963,8 @@ function openMomentCard({ title, text, signal }) {
     }
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
-      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, currentLabel, now }) {
-      const totals = page?.planCounts;
+      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now }) {
+      const totals = !legacy && page?.planCounts;
       const group = filters.planBucket || 'all';
       const filter = key => onChange({ planBucket: key, bucket: 'ALL' });
       const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
@@ -5056,9 +4981,12 @@ function openMomentCard({ title, text, signal }) {
                 'aria-label': '搜索客户', onChange: e => onSearch(e.target.value) }),
               h('kbd', { className: 'desk' }, 'Ctrl K')),
             visTool('adjustments-horizontal', '更多筛选', showFilters, 'filter'))),
-        h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
-          ...(legacy ? ['all'] : ['all', 'late', 'today', 'wait', 'done']).map(k =>
-            visButton(visGroups[k] + ' ' + (totals?.[k] ?? (legacy ? items.length : '—')), () => filter(k),
+        legacy ? h('div', { className:'line v-groups',role:'status' },
+          h('small',null,'计划分组暂不可用'),
+          visButton('重试分组',onRetryGrouping,'txt','refresh',{disabled:loading,title:'重新读取我的客户与计划分组'}))
+        : h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
+          ...['all', 'late', 'today', 'wait', 'done'].map(k =>
+            visButton(visGroups[k] + ' ' + (totals?.[k] ?? '—'), () => filter(k),
               group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
         h('div', { className: 'scroll v-people','aria-busy':loading },
           error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
@@ -5067,7 +4995,8 @@ function openMomentCard({ title, text, signal }) {
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
             plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
-        h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page && error ? '未更新' : (totals?.[group] ?? items.length) + ' 位客户'),
+        h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
+          totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),
           totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
           visTool('calendar-time', '我的安排', showAgenda, 'mob')),
@@ -5503,6 +5432,27 @@ function openMomentCard({ title, text, signal }) {
       return query;
     }
 
+    async function crmReadFirst(filters, request, signal) {
+      const query = { ...filters };
+      const read = () => request('/customers?' + crmListQuery(query), { signal });
+      let data;
+      try {
+        data = await read();
+      } catch (error) {
+        // A legacy host may reject the plan filters. Preserve the account,
+        // search and CRM filters. Never retry an access or unrelated error.
+        if (signal.aborted || !query.planBucket || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+        delete query.scope;
+        delete query.planBucket;
+        data = await read();
+      }
+      if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
+      // Some earlier hosts accept the request but do not group by plan.
+      // Keep the accepted query for cursors and never derive totals from one page.
+      const legacy = !query.planBucket || !Number.isSafeInteger(data.planCounts?.[query.planBucket]);
+      return { data, query, legacy };
+    }
+
     function crmTaskTime(task, state, now) {
       if (state === 'done') return '完成';
       if (state === 'late') {
@@ -5740,22 +5690,11 @@ function openMomentCard({ title, text, signal }) {
         setLoading(true);
         setError('');
         try {
-          let chosen = { ...next };
-          let data;
-          try {
-            data = await v2Request('/customers?' + crmListQuery(chosen), { signal: controller.signal });
-          } catch (e) {
-            if (controller.signal.aborted || e.status !== 400 || !chosen.planBucket || legacy) throw e;
-            // Old hosts have no plan filters. Never present a page-only count as company-wide.
-            const { scope, planBucket, ...base } = chosen;
-            chosen = base;
-            data = await v2Request('/customers?' + crmListQuery(base), { signal: controller.signal });
-            if (!controller.signal.aborted) setLegacy(true);
-          }
+          const result = await crmReadFirst(next, v2Request, controller.signal);
           if (controller.signal.aborted) return;
-          if (!Array.isArray(data?.items)) throw new Error('客户列表暂时不可用。');
-          setFilters(chosen);
-          setPage(data);
+          setLegacy(result.legacy);
+          setFilters(result.query);
+          setPage(result.data);
           if (reset) resetScroll();
         } catch (failure) {
           if (!controller.signal.aborted) { setPage(null); setError(failure.message); }
@@ -5770,6 +5709,8 @@ function openMomentCard({ title, text, signal }) {
         try {
           const data = await v2Request('/customers?' + crmListQuery(filters, page), { signal: controller.signal });
           if (controller.signal.aborted) return;
+          if (!Array.isArray(data?.items) || (!legacy && !Number.isSafeInteger(data.planCounts?.[filters.planBucket])))
+            throw new Error('客户列表分组已变化，请重新读取。');
           const cards = new Map(page.items.map(card => [card.id, card]));
           for (const card of data.items) cards.set(card.id, card);
           setPage({ ...data, items: [...cards.values()] });
@@ -5899,6 +5840,7 @@ function openMomentCard({ title, text, signal }) {
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
+            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all' }),
             showAgenda: schedule, legacy, currentLabel }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
@@ -8564,7 +8506,7 @@ function openMomentCard({ title, text, signal }) {
         h('div', { className: 'sales-nset-ctrl' }, control));
     }
 
-    function SetupStep({ step, onStep, onConnect, requestSetup = body => salesApi('setup', body) }) {
+    function SetupStep({ step, onStep, requestSetup = body => salesApi('setup', body) }) {
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
@@ -8715,7 +8657,7 @@ function openMomentCard({ title, text, signal }) {
 
     // 设置页：整页显示（不再是弹窗）。左边菜单分「我的 / 公司 / 团队」，右边统一「标题 + 说明 + 卡片」。
     function SetupWizard({ initial = null, admin = true, section = '', sections = [], onSelect, renderSection,
-      onClose, onLogout, onSetupChanged, onConnect }) {
+      onClose, onLogout, onSetupChanged }) {
       const [setup, setSetup] = useState(initial);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -8772,7 +8714,7 @@ function openMomentCard({ title, text, signal }) {
               step && h('span', { className: 'sales-pill', 'data-tone': toneOf(step.status) }, stateText[step.status] || '还没检测')),
             blurb && h('p', null, blurb)),
           selected === 'connect' || selected === 'notify'
-            ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
+            ? (step ? h(SetupStep, { key: step.id, step, onStep: replace })
               : selected === 'connect'
                 ? h('div', { className: 'sales-set-stack' },
                   connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
@@ -8848,12 +8790,6 @@ function openMomentCard({ title, text, signal }) {
     const riskLabels = { perfunctory_reply: '回复太敷衍', over_promise: '承诺说过头',
       missing_discovery: '有关键问题没问', contact_limit_breach: '违反联系限制' };
     const tableLabels = { leadsTable: '新客户表', wecomTable: '企微客户表', masterTable: '客户主表', dailyTable: '日报表', focusTable: '重点客户表' };
-    const boardStatus = { ok: '可用', delayed: '数据还没更新完', unconfigured: '待接入', forbidden: '无权限' };
-    const qualityText = { perfunctory_reply: '有回复太敷衍', over_promise: '有承诺说过头了', missing_discovery: '有关键问题没问', contact_limit_breach: '联系了说过别联系的客户' };
-    const attendanceLabels = { present: '出勤', late: '迟到', absent: '缺勤', leave: '请假', 'off-duty': '休息', unknown: '未知' };
-    const boardTime = (value, timezone) => value && safeDate(value) ? new Intl.DateTimeFormat('zh-CN', {
-      timeZone: timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).format(new Date(value)) : '—';
 
     function BusinessProfileSettings() {
       const [saved, setSaved] = useState(null);
@@ -9234,7 +9170,7 @@ function openMomentCard({ title, text, signal }) {
       return h(SalesWorkbench, props);
     }
 
-    function SalesWorkbench({ view, navigate, initialData, onLogout }) {
+    function SalesWorkbench({ initialData, onLogout }) {
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer') || '';
       const [data, setData] = useState(initialData || null);
@@ -9245,7 +9181,7 @@ function openMomentCard({ title, text, signal }) {
       const temporarySalesView = data?.viewMode === 'sales';
       const salesAccess = data?.salesAccess !== false;
       const boardAccess = teamMode ? data?.bossBoard === true : manager;
-      const [qualityId, setQualityId] = useState(link.get('quality'));
+      const [qualityId] = useState(link.get('quality'));
       const companySetup = data?.settingsAdmin ?? admin;
       const readOnlyCompany = manager && !companySetup;
       const peopleAdmin = data?.peopleAdmin ?? admin;
@@ -9493,7 +9429,6 @@ function openMomentCard({ title, text, signal }) {
         const readOnly = content => companySetup ? content : h('fieldset', { className: 'sales-readonly', disabled: true },
           h('p', { className: 'sales-readonly-note' }, '这里只有超级管理员能改，你只能看。'), content);
         const renderSection = section => {
-          const back = () => selectSection(admin ? '' : 'accounts');
           return section === 'status' ? (companySetup ? h(StatusBlock) : null)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
@@ -9858,7 +9793,7 @@ function openMomentCard({ title, text, signal }) {
         });
         ctx.slots.inject('sidebar.panellist', () => {
           // 每个部门插件只占侧栏一个入口（销售 / 人事 / …），部门内的页面用页内标签切换，方便以后合并。
-          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」里。
+          // 旧归档书签由 activateLink 引回客户工作台。
           const removeMine = ctx.slots.register({
             name: 'sidebar.panellist', id: mine, order: 0, label: () => '销售',
           }, salesIcon);
