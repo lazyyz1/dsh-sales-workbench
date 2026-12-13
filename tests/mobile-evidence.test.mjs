@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createEvidenceList, evidenceCoverageText, evidencePath, evidenceSide, evidenceSourceLabels, evidenceText } from '../mobile-client/src/evidence-logic.js';
+import { createEvidenceList, evidenceCoverageText, evidenceNotice, evidencePath, evidenceSide, evidenceSourceLabels, evidenceText } from '../mobile-client/src/evidence-logic.js';
 import { EVIDENCE_COVERAGE, EVIDENCE_SOURCES } from '../sales-inbox/modules/shared/contracts.mjs';
 
 const message = (id, extra = {}) => ({ id, direction: 'incoming', msgType: 'text', content: '消息' + id, source: 'wecom_archive',
@@ -10,6 +10,22 @@ const message = (id, extra = {}) => ({ id, direction: 'incoming', msgType: 'text
 test('来源与覆盖文案覆盖后端全部取值', () => {
   for (const source of EVIDENCE_SOURCES) assert.match(evidenceSourceLabels[source], /[㐀-鿿]/);
   for (const coverage of EVIDENCE_COVERAGE) assert.match(evidenceCoverageText[coverage], /[㐀-鿿]/);
+});
+
+test('手机聊天保留旧来源，翻页混入历史消息时不能暗示会话存档完整', async () => {
+  const pages=[
+    {messages:[message(3)],coverage:'covered',nextCursor:'older'},
+    {messages:[message(1,{source:'legacy_collector'})],coverage:'partial'},
+  ];
+  const list=createEvidenceList(async()=>pages.shift(),'customer-one');
+  await list.load();
+  assert.equal(evidenceNotice(list.state),'');
+  await list.load();
+  assert.equal(evidenceSourceLabels[list.state.messages[0].source],'历史聊天');
+  assert.match(evidenceNotice(list.state),/历史聊天.*只供查看.*不完整/);
+  assert.match(evidenceNotice({messages:[],coverage:'partial'}),/不完整/);
+  list.reset();
+  assert.equal(evidenceNotice(list.state),'');
 });
 
 test('消息方向与非文本占位', () => {

@@ -1923,12 +1923,20 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
 // 客户详情的聊天记录（证据）：分页读取 GET /customers/:id/evidence，按时间正序显示。不依赖 DOM，便于单测。
 
 const evidencePageSize = 30;
-const evidenceSourceLabels = Object.freeze({ wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写' });
+const evidenceSourceLabels = Object.freeze({
+  wecom_archive:'会话存档', screenshot_vlm:'截图识别', phone_asr:'电话转写', legacy_collector:'历史聊天',
+});
 const evidenceCoverageText = Object.freeze({
   covered: '已接入企微会话存档',
-  partial: '只有截图或电话转写，记录可能不完整',
+  partial: '仅显示已入档的沟通，记录可能不完整。',
   none: '还没有聊天记录。接入企微会话存档或上传确认截图后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
 });
+
+// Historical messages can be mixed with archived conversations on later pages.
+function evidenceNotice(state) {
+  if (state.messages?.some(row => row.source === 'legacy_collector')) return '历史聊天只供查看，记录可能不完整。';
+  return state.coverage === 'partial' ? evidenceCoverageText.partial : '';
+}
 const evidenceTypeLabels = Object.freeze({ image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]',
   emotion: '[表情]', location: '[位置]', card: '[名片]', miniprogram: '[小程序]' });
 
@@ -3963,6 +3971,8 @@ function chatEntry(row, options) {
 function renderChatTimeline(state, options) {
   const rows = options.files ? chatFiles(state) : chatRows(state,options.customer?.events);
   const list = element('ol', undefined, 'chat-list');
+  const notice = !options.files && evidenceNotice(state);
+  if (notice) list.append(element('li',notice,'coverage warn'));
   const today = shanghaiDay(options.serverNow ? Date.parse(options.serverNow) : Date.now());
   const onlyToday = rows.every(row => businessTimestamp(row.occurredAt).slice(0,10) === today);
   let lastDay;

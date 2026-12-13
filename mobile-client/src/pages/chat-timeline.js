@@ -1,7 +1,7 @@
 import { transcriptionLabel } from '../../../sales-inbox/customer-media.mjs';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { businessTimestamp, shanghaiDay } from '../customer-logic.js';
-import { evidenceSide, evidenceSourceLabels, evidenceText } from '../evidence-logic.js';
+import { evidenceNotice, evidenceSide, evidenceSourceLabels, evidenceText } from '../evidence-logic.js';
 
 export function chatFiles({ recordings = [], messages = [] }) {
   const images = new Map();
@@ -119,6 +119,8 @@ function chatEntry(row, options) {
 export function renderChatTimeline(state, options) {
   const rows = options.files ? chatFiles(state) : chatRows(state,options.customer?.events);
   const list = element('ol', undefined, 'chat-list');
+  const notice = !options.files && evidenceNotice(state);
+  if (notice) list.append(element('li',notice,'coverage warn'));
   const today = shanghaiDay(options.serverNow ? Date.parse(options.serverNow) : Date.now());
   const onlyToday = rows.every(row => businessTimestamp(row.occurredAt).slice(0,10) === today);
   let lastDay;
