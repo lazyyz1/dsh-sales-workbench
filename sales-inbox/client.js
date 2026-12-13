@@ -6006,7 +6006,6 @@ function openMomentCard({ title, text, signal }) {
       const [noteTags, setNoteTags] = useState(previousNote?.tags || []);
       const [noteNextDate, setNoteNextDate] = useState(previousNote?.next || '');
       const [noteBusy, setNoteBusy] = useState(false);
-      const noteRequest = useRef(null);
       const [tagInput, setTagInput] = useState('');
       const [tagSuggestions, setTagSuggestions] = useState([]);
       const [evidenceRevision, setEvidenceRevision] = useState(0);
@@ -6023,6 +6022,7 @@ function openMomentCard({ title, text, signal }) {
       const toolsRef = useRef(null);
       const latestRead = useRef(0);
       const lastProjection = useRef(null);
+      const noteRequest = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
       function showRail(tab = 'portrait') {
         if (tab === 'coach') setVisitedCoach(true);

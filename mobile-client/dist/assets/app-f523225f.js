@@ -5073,7 +5073,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
       button.setAttribute('aria-selected', String(activeTab === key));
       toolbar.append(button);
     }
-    if (!isReadOnly) {
+    if (!isReadOnly && may('coach')) {
       const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
       coach.replaceChildren(iconSvg('sparkles', 15), element('span','AI 军师'));
       coach.setAttribute('aria-label', '问 AI 军师');
