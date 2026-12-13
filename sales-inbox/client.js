@@ -75,6 +75,21 @@ async function readSessionMedia(value, { customerId, request, load, signal, orig
 function transcriptionLabel(state) {
   return ({ queued:'等待转写', running:'转写中', failed:'转写失败', ready:'查看转写' })[state] || '录音详情';
 }
+// Only display an internal actor's name when an already authorized record
+// matches the ID. A previous owner must not be relabeled as the current owner.
+function resolveAgentName(actor, agents = []) {
+  const value = typeof actor === 'string' ? actor.trim() : '';
+  if (!value) return '未知操作人';
+  const name = Array.isArray(agents) && agents.find(item =>
+    item?.id === value && typeof item.name === 'string' && item.name.trim() && !/^P-/i.test(item.name.trim()))?.name;
+  return name ? name.trim() : /^P-/i.test(value) ? '未知操作人' : value;
+}
+
+function timelineActor(event, customer, viewer) {
+  const actor = event.actorName || event.actor;
+  if (!actor) return '未记录操作人';
+  return resolveAgentName(actor,[{id:customer?.ownerId,name:customer?.ownerName},viewer]);
+}
 // Standalone frontend utility shared by the desktop and mobile bundles.
 // No external fonts, network requests, persistent drafts or publication calls.
 function momentCardLines(text, limit, measure) {
@@ -2105,8 +2120,6 @@ function openMomentCard({ title, text, signal }) {
     const button = (label, props = {}) => h('button', { className: 'sales-button', type: 'button', ...props }, label);
     const caption = (text, props = {}) => h('p', { className: 'sales-muted', ...props }, text);
     const status = stage => h('span', { className: 'sales-status', 'data-stage': stage }, stage);
-    const resolveAgentName = (id, agents = []) => Array.isArray(agents) && agents.find(agent => agent.id === id)?.name ||
-      (!id || /^P-/.test(id) ? '未知操作人' : id);
     const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '调整等级',
       'purchase-grade': '事项评级', 'purchase-fact': '修改事项资料', 'purchase-decision': '确认购买事项',
@@ -5847,7 +5860,7 @@ function openMomentCard({ title, text, signal }) {
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
             onPlanChanged: changed, onChanged: changed,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
-            drawer, setDrawer, personId: tools.personId, onArchiveSettings,
+            drawer, setDrawer, personId: tools.personId, personName:tools.personName, onArchiveSettings,
           }) : h('div', { className: 'empty v-empty' }, loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
           h('div', { className: 'scrim', onClick: () => setDrawer('') })));
     }
@@ -5969,7 +5982,7 @@ function openMomentCard({ title, text, signal }) {
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -6487,7 +6500,8 @@ function openMomentCard({ title, text, signal }) {
                   quietButton('回到聊天记录', { onClick: () => setCenterFeed('chat') })),
                 events.length > 0
                   ? h('ul', { className: 'sales-events' }, ...events.slice(0, 30).map((ev, idx) => h('li', { key: ev.id || idx },
-                    h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || ev.type || '跟进') + ' · ' + (ev.actor || '系统') + ' · ' + crmStamp(ev.at)),
+                    h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || eventLabel[ev.type] || ev.type || '跟进') + ' · ' +
+                      timelineActor(ev,card,{id:personId,name:personName}) + ' · ' + crmStamp(ev.at)),
                     h('span', null, ev.text || '—'))))
                   : caption('暂无跟进动态。'))),
         h('aside', { className: 'col', 'aria-label': '画像与计划' },
@@ -9497,7 +9511,7 @@ function openMomentCard({ title, text, signal }) {
             onSyncAccounts: setWecomAccounts,
             onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
-            tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id,
+            tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
               onAccount: setWecomAccount, onTheme: cycleTheme, onSocial: () => setMomentsOpen(true),
               onSettings: () => showSettings(''), onRefresh: () => void chatSync(), busy,

@@ -1920,6 +1920,22 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
   reset(saved);
 }
 
+// Only display an internal actor's name when an already authorized record
+// matches the ID. A previous owner must not be relabeled as the current owner.
+function resolveAgentName(actor, agents = []) {
+  const value = typeof actor === 'string' ? actor.trim() : '';
+  if (!value) return '未知操作人';
+  const name = Array.isArray(agents) && agents.find(item =>
+    item?.id === value && typeof item.name === 'string' && item.name.trim() && !/^P-/i.test(item.name.trim()))?.name;
+  return name ? name.trim() : /^P-/i.test(value) ? '未知操作人' : value;
+}
+
+function timelineActor(event, customer, viewer) {
+  const actor = event.actorName || event.actor;
+  if (!actor) return '未记录操作人';
+  return resolveAgentName(actor,[{id:customer?.ownerId,name:customer?.ownerName},viewer]);
+}
+
 // 客户详情的聊天记录（证据）：分页读取 GET /customers/:id/evidence，按时间正序显示。不依赖 DOM，便于单测。
 
 const evidencePageSize = 30;
@@ -4022,7 +4038,7 @@ const portraitFieldSpecs = Object.freeze([
   ['decision', '决策人关系'],
 ]);
 
-function customerTimeline(events) {
+function customerTimeline(events, customer, viewer) {
   const section = element('section', undefined, 'detail-card glass-card');
   section.append(element('h2', '最近动态'));
   if (!events.length) section.append(element('p', '暂无动态', 'list-state'));
@@ -4030,7 +4046,7 @@ function customerTimeline(events) {
   for (const event of events.slice(0, 25)) {
     const row = element('li');
     row.append(
-      element('small', businessTimestamp(event.at) + ' · ' + (event.actor || '未记录操作人')),
+      element('small', businessTimestamp(event.at) + ' · ' + timelineActor(event,customer,viewer)),
       element('strong', eventNames[event.type] || (/[\u3400-\u9fff]/.test(event.type) ? event.type : '客户动态')),
       element('p', event.text || '未记录内容')
     );
@@ -4264,7 +4280,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     const count = chatFiles(state).length;
     attachmentsTab.textContent = '附件' + (count ? ' ' + count : '');
     if (activeTab === 'activity') {
-      channel.replaceChildren(customerTimeline(model.detail.customer.events || []));
+      channel.replaceChildren(customerTimeline(model.detail.customer.events || [],model.detail.customer,person));
       return;
     }
     const parts = [];

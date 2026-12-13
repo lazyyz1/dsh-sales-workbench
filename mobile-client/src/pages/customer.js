@@ -1,6 +1,7 @@
 import { transcriptPath, transcriptPlans, transcriptNotice } from '../../../sales-inbox/customer-media.mjs';
 import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, extractTagGroups, gradeLabels, lastUploadHint, planRestriction, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
+import { timelineActor } from '../actor-name.js';
 import { createEvidenceList, hasWeComEvidence } from '../evidence-logic.js';
 import { quickDateChips, tagPillBar } from '../components.js';
 import { actionButton, actionLink, choiceSelect, detailRow, element, emptyState, iconSvg, loading, pageBack, readOnlyBanner, toast } from '../ui.js';
@@ -29,7 +30,7 @@ const portraitFieldSpecs = Object.freeze([
   ['decision', '决策人关系'],
 ]);
 
-export function customerTimeline(events) {
+export function customerTimeline(events, customer, viewer) {
   const section = element('section', undefined, 'detail-card glass-card');
   section.append(element('h2', '最近动态'));
   if (!events.length) section.append(element('p', '暂无动态', 'list-state'));
@@ -37,7 +38,7 @@ export function customerTimeline(events) {
   for (const event of events.slice(0, 25)) {
     const row = element('li');
     row.append(
-      element('small', businessTimestamp(event.at) + ' · ' + (event.actor || '未记录操作人')),
+      element('small', businessTimestamp(event.at) + ' · ' + timelineActor(event,customer,viewer)),
       element('strong', eventNames[event.type] || (/[\u3400-\u9fff]/.test(event.type) ? event.type : '客户动态')),
       element('p', event.text || '未记录内容')
     );
@@ -271,7 +272,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     const count = chatFiles(state).length;
     attachmentsTab.textContent = '附件' + (count ? ' ' + count : '');
     if (activeTab === 'activity') {
-      channel.replaceChildren(customerTimeline(model.detail.customer.events || []));
+      channel.replaceChildren(customerTimeline(model.detail.customer.events || [],model.detail.customer,person));
       return;
     }
     const parts = [];

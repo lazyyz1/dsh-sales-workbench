@@ -1,6 +1,7 @@
 [
   "entry.js",
   "../customer-media.mjs",
+  "../../mobile-client/src/actor-name.js",
   "../../mobile-client/src/moment-card.js",
   "styles.js",
   "visual-style.js",

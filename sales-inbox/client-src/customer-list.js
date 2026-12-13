@@ -404,7 +404,7 @@
             onSyncAccounts: setWecomAccounts,
             onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
-            tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id,
+            tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
               onAccount: setWecomAccount, onTheme: cycleTheme, onSocial: () => setMomentsOpen(true),
               onSettings: () => showSettings(''), onRefresh: () => void chatSync(), busy,
