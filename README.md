@@ -1,5 +1,7 @@
 # DeepSeek Harness 多部门 AI 工作台底座（销售工作台 · 老板看板 · Work Pulse · 插件基座）
 
+> **2026-12-13 · [销售前端总交接，B 从这里开始](docs/frontend-handoff/README.md)**　含整条 A 分支、B 候选与 #46 对照、合流阻断、接口、界面截图及测试结果。尚未合并或部署。
+
 > **⚠️ 重要阅读导航（先看这里再看其他文档）**
 > - **当前线上真实状态、已上线功能、待充值/待测试项与已下线功能**：统一见 **[docs/CURRENT-STATUS.md](docs/CURRENT-STATUS.md)**。
 > - **`main` 是线上正在运行的最新稳定版**；日常开发与合流在 `integration/sales-rebuild`，每次部署后同步到 `main`。
