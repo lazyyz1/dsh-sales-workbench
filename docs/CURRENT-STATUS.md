@@ -1,46 +1,32 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 更新日期：2026-12-13。
+> 更新日期：2026-12-14。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`fc5a4f5`**（2026-12-12） | UI v4 前端，采集器残留后端口径调整 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`0a6bf34`**（2026-12-14，`feat/sales-candidate`） | 前后端合流版本，见第二节 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `d7e3427`（2026-12-10） | 企微客户联系轮询、飞书总表建行和更新、新客卡片 |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2` | 员工工作脉搏与日报 |
 
 部署步骤见 [linux-cloud-deploy.md](linux-cloud-deploy.md)。生产配置在 `/etc/dsh-sales/core.json` 和 `core.env`，数据在 `/var/lib/dsh-sales/data`。
 
-## 二、待上线候选
+## 二、本次上线记录（2026-12-14）
 
-分支 **`feat/sales-candidate`**，还没有部署。内容包括：
+`fc5a4f5` → **`0a6bf34`**（`feat/sales-candidate`），停服 09:38:30–09:39:44。
 
-- **后端**：
-  - 权限改为同公司可读、他人只读；
-  - 代管下线，看板只给指定管理员；
-  - 勿扰客户不出草稿，AI 报价核价；
-  - 有效沟通换新口径，速记区分已接通和未接通；
-  - 截图去重和行号协议，确认回执；
-  - 日报按企微号统计并回写；
-  - 看板 S/A 下钻，重加计入新增；
-  - 质检复核，列表性能优化。
-- **前端**（A 交付，2026-12-13）：
-  - 三栏可视化工作台、跟进计划和提醒；
-  - 手机端和企微侧栏对齐；
-  - 军师、朋友圈制卡、统一看板。
-- **#46**（采集器残留清理）已包含在内。
-
-上线时按这个顺序做：
-
-1. 停服，备份数据目录并校验备份。
-2. 切到候选代码。
-3. 迁移历史聊天：先试运行 `node scripts/migrate-local-chats-to-evidence.mjs --data-dir <数据目录> --config /etc/dsh-sales/core.json`，确认后加 `--apply` 正式执行。新版只从证据表读聊天，不迁移的话历史聊天会看不到。2026-12-13 在生产库副本上演练过：224 位客户、3,698 条消息全部迁入，重复执行新增 0 条。
-4. 备份 `core.json`，加上 `office.employeeRoles`，给 **李俊恒、胡浩、山石** 配 `{"boss":"boss"}`。不配的话，上线后没人能进看板。
-5. 用 `node scripts/report-board-access.mjs` 复核，新规则下能进看板的应该正好是这三人。
-6. 启动服务，做冒烟检查：客户列表、历史聊天、截图确认、军师、日报预览、看板、工作日志入口。
-7. 通知老板：有效沟通从上线当天起按新口径统计。
+- **内容**：
+  - 后端：同公司可读、他人只读；代管下线；看板只给指定管理员；勿扰不出草稿；AI 报价核价；有效沟通新口径；速记区分已接通、未接通；截图去重和行号协议；日报按企微号回写；看板 S/A 下钻；重加计入新增；质检复核；列表性能。
+  - 前端（A 交付）：三栏可视化工作台、跟进计划和提醒、手机端和企微侧栏对齐、军师、朋友圈制卡、统一看板；截图确认的「挖出痛点」勾选。
+  - #46 采集器残留清理。
+- **备份**：数据目录和 `/etc/dsh-sales` 全量复制到 `/var/lib/dsh-sales/pre-cand-20261214-0938`，三个库 `integrity_check` 均为 ok；迁移脚本另存 `workbench.sqlite.bak-2026-12-14T01-39-00-365Z`；`core.json.bak-pre-board-roles`。
+- **聊天迁移**：224 位客户、3,698 条消息和 172 条认领全部迁入，二次运行新增 0。证据表共 3,703 条（含 5 条截图）。
+- **看板授权**：`core.json` 新增 `office.employeeRoles`，李俊恒、胡浩、山石为 `boss`。`report-board-access.mjs` 复核：新规则下正好这三人可进，普通销售不可进。
+- **检查**：preflight rc=0；core、gateway、intake、work-pulse、caddy 均 active；`/sales/m/` 和新打包 `app-17635abf.js` 200，m-api 未登录 401，`/sales/team`、`/boss-board` 跳办公域；09:43 总表同步一轮；日志无 ERROR。
+- **回滚**：停 `dsh-sales-core`，代码 `git checkout --detach fc5a4f5`，用 `core.json.bak-pre-board-roles` 恢复配置，重启 core 和 gateway。旧版仍读 `local_chat_messages`，迁移只新增不删除，不影响旧版。上线后新写入的数据要保留，就不要恢复数据目录备份。
+- **待做**：通知老板「有效沟通」从 2026-12-14 起按新口径统计；真机验收。
 
 上线后生效的规则变化见 [sales-sop-rules.md](sales-sop-rules.md)，开发约束见 [../AGENTS.md](../AGENTS.md)。
 
@@ -66,8 +52,8 @@
    - 在飞书里点客户直达链接；
    - 在企业微信手机端真机上传截图、AI 核对；
    - 双人红线卡片联动处置。
-3. **候选上线后的真机验收**：企微侧栏和手机端的截图、速记、军师、计划提醒，详见 [frontend-handoff/matrix.md](frontend-handoff/matrix.md)。
-4. **候选上线后再补**：
+3. **真机验收**（2026-12-14 已上线）：企微侧栏和手机端的截图、速记、军师、计划提醒，详见 [frontend-handoff/matrix.md](frontend-handoff/matrix.md)。
+4. **上线后再补**：
    - 看板的团队今日完成数；
    - 手机端飞书档案回执；
    - 跟进计划的后台提醒；
@@ -90,10 +76,10 @@
 | `DSH_SALES_PAUSE_DAILY` | `1` 时暂停日报 | 未设置 |
 | `DSH_SALES_SABC_V2_SINCE` | SABC v2 复核计时起点，不要改 | `2026-12-10T03:03:20.000Z` |
 | `DSH_SALES_REDLINE_FEISHU_OPEN_IDS` | 红线卡片接收人（1–5 个 `open_id`） | 未配置 |
-| `DSH_SALES_READONLY_VIEWERS` | 旧的只读查看白名单（李俊恒、胡浩） | 已设置。候选上线后不再使用，可以删除 |
+| `DSH_SALES_READONLY_VIEWERS` | 旧的只读查看白名单（李俊恒、胡浩） | 已设置。2026-12-14 上线后不再使用，可以删除 |
 
 ## 六、已下线，禁止恢复
 
 - **首响考核和超时静默**。
 - **销售电脑本地企微聊天采集**：聊天只来自销售上传的截图、录音和速记。Work Pulse 自己的 `pulse-only` 运行时保留。
-- **代管**：候选上线后停用。旧数据保留，不再生效。
+- **代管**：2026-12-14 上线后停用。旧数据保留，不再生效。
