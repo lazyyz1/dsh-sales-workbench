@@ -7,7 +7,7 @@
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`0a6bf34`**（2026-12-14，`feat/sales-candidate`） | 前后端合流版本，见第二节 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`1ae616f`**（2026-12-14，`feat/sales-candidate`） | 前后端合流版本，见第二节 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `d7e3427`（2026-12-10） | 企微客户联系轮询、飞书总表建行和更新、新客卡片 |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2` | 员工工作脉搏与日报 |
 
@@ -16,6 +16,8 @@
 ## 二、本次上线记录（2026-12-14）
 
 `fc5a4f5` → **`0a6bf34`**（`feat/sales-candidate`），停服 09:38:30–09:39:44。
+
+- **12:39 追加 `1ae616f`**：飞书日报汇总卡片改为紫色，和蓝色的客资卡片区分。只重启了 `dsh-sales-core`，没有迁移和配置改动。
 
 - **内容**：
   - 后端：同公司可读、他人只读；代管下线；看板只给指定管理员；勿扰不出草稿；AI 报价核价；有效沟通新口径；速记区分已接通、未接通；截图去重和行号协议；日报按企微号回写；看板 S/A 下钻；重加计入新增；质检复核；列表性能。
