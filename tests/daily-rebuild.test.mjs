@@ -97,7 +97,7 @@ test('one team card, ordered detail, grouped idle people, retry backoff and immu
   assert.equal(sent.length, 2);
   assert.deepEqual(sent[1], sent[0]);
   const card = sent[0].card;
-  assert.equal(card.header.template,'blue');
+  assert.equal(card.header.template,'purple');
   assert.equal(card.header.title.content,'销售日报 · 12月10日');
   assert.match(card.header.subtitle.content,/22:00.*22:00.*4 个号/);
   assert.deepEqual(card.elements.find(el => el.tag === 'table').rows.map(r => r.name), ['乙','甲']);

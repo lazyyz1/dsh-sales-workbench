@@ -106,7 +106,7 @@ export function dailyGroupCard(date, { rows, totals, window }, target) {
       active.push(Object.fromEntries(columns.map(([key]) => [key, key === 'amount' ? money(row.saleAmount) : String(row[key])])));
     } else idle.push(row.name);
   }
-  return { config: { wide_screen_mode: true }, header: { template: 'blue', title: plain('销售日报 · ' + month + '月' + day + '日'),
+  return { config: { wide_screen_mode: true }, header: { template: 'purple', title: plain('销售日报 · ' + month + '月' + day + '日'),
     subtitle: plain(window.label + ' · ' + rows.filter(row => row.id !== otherDailyAccountId).length + ' 个号') },
     elements: [
       { tag: 'div', text: plain('团队合计\n新加好友 ' + totals.wechatAdded + ' · 有效沟通 ' + totals.communicationConfirmed +
