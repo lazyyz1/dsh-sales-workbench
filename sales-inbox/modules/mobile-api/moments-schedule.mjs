@@ -6,10 +6,22 @@ import { timestampMs } from '../shared/contracts.mjs';
 import { invalid, readSnapshot } from './shared.mjs';
 
 export const columns = Object.freeze({
-  video_forward: { name: '视频号转发导语', instruction: '每条草稿用一两句具体的看点引出视频，不附链接；仍需给出 2–3 条不同角度的草稿。' },
-  case: { name: '脱敏客户案例', instruction: '机构、人名和金额一律匿名，仅用“某机构”“某老师”“XX万”等占位说法，不写真实机构名、人名或具体金额。' },
-  insight: { name: 'AI+教育干货', instruction: '分享一个教培场景下可操作的方法。' },
-  daily: { name: '真实工作日常', instruction: '围绕提供的工作细节，用生活化语气记录，不编造经历。' },
+  video_forward: {
+    name: '视频号转发导语', instruction: '每条草稿用一两句具体的看点引出视频，不附链接；仍需给出 2–3 条不同角度的草稿。',
+    angles: ['视频里的一个画面', '片中的数据或结论', '一个反常识的观点', '适合谁看', '看完能试的一个动作', '值得回看的操作细节', '视频解答的常见疑问'],
+  },
+  case: {
+    name: '脱敏客户案例', instruction: '机构、人名和金额一律匿名，仅用“某机构”“某老师”“XX万”等占位说法，不写真实机构名、人名或具体金额。',
+    angles: ['开始前的顾虑', '初次上手的难点', '决定试一试的转折', '老师的一句反馈', '落地后的工作变化', '校区试用时的小调整', '复盘时发现的误区'],
+  },
+  insight: {
+    name: 'AI+教育干货', instruction: '分享一个教培场景下可操作的方法。',
+    angles: ['能直接用的备课提示词', '批改作业的省时流程', '家校沟通的常见误区', '招生文案修改前后对比', '排课工具的一个用法', '整理课堂反馈的方法', '核对 AI 答案的小技巧'],
+  },
+  daily: {
+    name: '真实工作日常', instruction: '围绕提供的工作细节，用生活化语气记录，不编造经历。',
+    angles: ['备课时的小发现', '和校长聊天的一句话', '学员作业里的意外', '试用新工具踩的坑', '跑校区路上的见闻', '顺手整理的咨询记录', '下班前的跟进复盘'],
+  },
 });
 export const validColumn = value => typeof value === 'string' && Object.hasOwn(columns, value);
 const minute = 60_000;

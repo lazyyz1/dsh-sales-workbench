@@ -233,6 +233,61 @@ const today = rhythm + 'today', checkin = rhythm + 'checkin', nurture = rhythm +
 const undo = id => checkin + '/' + id + '/undo';
 const texts = (...items) => ({ drafts: items.map(text => ({ style: '自然', text, refs: [] })) });
 
+test('朋友圈系统提示要求口语短句和具体细节，避开套话、罗列和提问式结尾', async t => {
+  let system;
+  const f = fixture(t, { mobileAi: { enabled: true },
+    generate(ctx, _, prompt) { system = prompt; return drafts([]); } });
+  await f.http(moments, { column: 'daily' }, 200);
+  assert.match(system, /销售本人.*口语.*短句.*时间.*地点.*动作.*对方原话/);
+  assert.match(system, /不用.*说实话.*路径可以不一样/);
+  assert.match(system, /——.*不是……而是…….*第一、第二.*首先、其次/);
+  assert.match(system, /不堆感叹号和表情/);
+  assert.match(system, /结尾.*不升华.*不喊口号.*不向读者提问/);
+});
+
+test('真实工作日常不填素材也会检索，每次抽取不同切入点并逐条分配给模型', async t => {
+  const sequence = [0, 0, 0, 0.9, 0.99, 0.99, 0.99];
+  let query, context, system;
+  const f = fixture(t, { mobileAi: { enabled: true }, random: () => sequence.shift(),
+    loadKnowledge({ messages }) { query = messages[0].text; return { status: 'matched', candidates }; },
+    generate(ctx, _, prompt) { context = ctx; system = prompt; return drafts(['K1']); } });
+  for (const [count, first] of [[2, '备课时的小发现'], [3, '下班前的跟进复盘']]) {
+    await f.http(moments, { column: 'daily' }, 200);
+    const { angles } = context;
+    assert.equal(angles[0], first);
+    assert.equal(angles.length, count);
+    assert.equal(new Set(angles).size, count);
+    assert.equal(query, ['真实工作日常', ...angles].join(' '));
+    assert.equal(context.knowledge[0].excerpt, candidates[0].excerpt);
+    angles.forEach((angle, i) => assert.ok(system.includes(`第 ${i + 1} 条用「${angle}」`)));
+    assert.match(system, /开头、场景和主要观点都不能相同.*不能是同一件事换种说法/);
+  }
+});
+
+test('朋友圈近似草稿只保留前一条和原引用，内容差异大的两条都返回', async t => {
+  const first = '下午备课，把三页练习压成了一张表。';
+  const similar = '下午备课时把三页练习，压成了一张表！';
+  const other = '跑完校区才发现，笔记本还在前台。';
+  let output = texts(first, similar);
+  output.drafts[0].refs = ['K1'];
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: () => output });
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, [output.drafts[0]]);
+  output = texts(first, other);
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, output.drafts);
+  output = texts(first, other, similar);
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, output.drafts.slice(0, 2));
+  output = texts('中午，备课。', '下午备课。'); // 共有“午备”“备课”，并集四组，正好达到 0.5。
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, [output.drafts[0]]);
+  output = texts('早', '早', '好');
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, [output.drafts[0], output.drafts[2]]);
+});
+
+test('朋友圈去重只比较通过出站检查的文案，实名案例不挤掉脱敏版本', async t => {
+  const output = texts('张老师把家长会通知改成了三行。', '某老师把家长会通知改成了三行。');
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: () => output });
+  assert.deepEqual((await f.http(moments, { column: 'case' }, 200)).drafts, [output.drafts[1]]);
+});
+
 test('F10 旧 scene=customer_case 与新 column=case 共用案例脱敏和红线', async t => {
   const calls = [];
   const f = fixture(t, { mobileAi: { enabled: true }, generate(context) {
@@ -464,7 +519,7 @@ test('文案入口验证参数、模型结构、公开文字及引用', async t 
 
 test('假模型 HTTP 经过实际 JSON 调用，按产品和场景检索并只返回来源摘要', async t => {
   let query, prompt, calls = 0;
-  const f = fixture(t, { mobileAi: { enabled: true }, generate: undefined,
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: undefined, random: () => 0,
     async loadKnowledge({ messages }) { query = messages[0].text; return { status: 'matched', candidates }; },
     modelOptions: () => ({ apiKey: 'fixture', model: 'fixture-model', fetchImpl: async (_, init) => {
       calls++;
@@ -475,7 +530,8 @@ test('假模型 HTTP 经过实际 JSON 调用，按产品和场景检索并只�
       return Response.json({ choices: [{ message: { content: JSON.stringify(drafts(['K1'])) } }] });
     } }) });
   const result = await f.http(moments, { ...scene, styles: ['自然'], extra: '练习' }, 200);
-  assert.equal(query, '新版教材 新品介绍 练习');
+  assert.deepEqual(prompt.angles, ['一个容易忽略的细节', '日常遇到的小麻烦']);
+  assert.equal(query, ['新版教材 新品介绍 练习', ...prompt.angles].join(' '));
   assert.equal(prompt.knowledge[0].excerpt, candidates[0].excerpt);
   assert.deepEqual(result, { ...drafts(['K1']), knowledge: [{ ref: 'K1', title: '教材', url: candidates[0].url }], knowledgeStatus: 'matched', column: null, nurture: false });
   assert.equal(calls, 1);
