@@ -39,7 +39,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
     setPickState(true);
     try {
       const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-      if (!signal.aborted) await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1 }, onSaved });
+      if (!signal.aborted) await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1, originals: files }, onSaved });
     } catch (error) {
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {
@@ -109,6 +109,72 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     legendSides.append(element('i', undefined, 'shot-key in'), '客户', element('i', undefined, 'shot-key out'), '我方');
     legend.append(legendSides, element('span', '点气泡改文字 · 点头像换边'));
 
+    // 原图：缩略图条 + 弹窗内全屏查看。长截图按屏宽铺满、上下滑动；多张可前后切换；关掉后列表停在原处。
+    const originals = Array.isArray(draft.originals) ? draft.originals.filter(file => file instanceof Blob) : [];
+    const urls = originals.map(file => URL.createObjectURL(file));
+    const strip = element('div', undefined, 'shot-strip');
+    strip.hidden = !urls.length;
+    urls.forEach((url, index) => {
+      const thumb = plainButton('', 'shot-thumb', () => openViewer(index));
+      thumb.setAttribute('aria-label', '查看原图 ' + (index + 1));
+      const image = element('img');
+      image.src = url;
+      image.alt = '';
+      thumb.append(image, element('span', String(index + 1)));
+      if (draft.duplicateImages?.includes(index)) thumb.append(element('small', '重复'));
+      strip.append(thumb);
+    });
+
+    const viewer = element('div', undefined, 'shot-viewer');
+    viewer.hidden = true;
+    viewer.setAttribute('role', 'group');
+    viewer.setAttribute('aria-label', '截图原图');
+    const viewerTitle = element('strong');
+    const backBtn = plainButton('返回核对', '', closeViewer);
+    const zoomBtn = plainButton('放大', '', () => setZoom(!viewer.classList.contains('is-zoomed')));
+    const prevBtn = plainButton('上一张', '', () => openViewer(viewing - 1));
+    const nextBtn = plainButton('下一张', '', () => openViewer(viewing + 1));
+    const viewerHead = element('div', undefined, 'shot-viewer-head');
+    viewerHead.append(backBtn, viewerTitle, zoomBtn);
+    const viewerBody = element('div', undefined, 'shot-viewer-body');
+    const viewerImage = element('img');
+    viewerImage.addEventListener('click', () => setZoom(!viewer.classList.contains('is-zoomed')));
+    viewerBody.append(viewerImage);
+    const viewerFoot = element('div', undefined, 'shot-viewer-foot');
+    viewerFoot.append(prevBtn, nextBtn);
+    viewerFoot.hidden = urls.length < 2;
+    viewer.append(viewerHead, viewerBody, viewerFoot);
+    let viewing = -1;
+
+    function plainButton(text, className, onClick) {
+      const node = element('button', text || undefined, className || undefined);
+      node.type = 'button';
+      node.addEventListener('click', event => { event.stopPropagation(); onClick(); });
+      return node;
+    }
+    function setZoom(on) {
+      viewer.classList.toggle('is-zoomed', on);
+      zoomBtn.textContent = on ? '适合屏宽' : '放大';
+    }
+    function openViewer(index) {
+      if (!urls[index]) return;
+      viewing = index;
+      viewerImage.src = urls[index];
+      viewerImage.alt = '截图原图 ' + (index + 1);
+      viewerTitle.textContent = urls.length > 1 ? '原图 ' + (index + 1) + ' / ' + urls.length : '原图';
+      prevBtn.disabled = index === 0;
+      nextBtn.disabled = index === urls.length - 1;
+      setZoom(false);
+      viewer.hidden = false;
+      viewerBody.scrollTop = 0;
+      viewerBody.scrollLeft = 0;
+      backBtn.focus();
+    }
+    function closeViewer() {
+      viewer.hidden = true;
+      viewing = -1;
+    }
+
     const list = element('ol', undefined, 'shot-rows');
     const alertNode = element('p', '', 'form-error');
     alertNode.setAttribute('role', 'alert');
@@ -128,7 +194,7 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
 
     const foot = element('div', undefined, 'shot-foot');
     foot.append(alertNode, painLabel, actions);
-    dialog.append(head, confirmBox, legend, list, foot);
+    dialog.append(head, confirmBox, legend, strip, list, foot, viewer);
 
     let receipt = null;
     let busy = false;
@@ -219,7 +285,15 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       const body = element('div', undefined, 'shot-body');
       const meta = element('div', undefined, 'shot-meta');
       if (side === 'unknown') meta.append(element('small', '没认出是谁说的', 'is-warn'));
-      if (draft.multiImage) meta.append(element('small', Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'));
+      if (draft.multiImage) {
+        const label = Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对';
+        // 点「图 N」直接看这条消息所在的原图。
+        if (urls[row.imageIndex]) {
+          const tag = plainButton(label, 'shot-imgtag', () => openViewer(row.imageIndex));
+          tag.setAttribute('aria-label', '查看原图 ' + (row.imageIndex + 1));
+          meta.append(tag);
+        } else meta.append(element('small', label));
+      }
       if (row.alreadyUploaded) meta.append(element('small', '此前已入档，保存时跳过', 'is-warn'));
 
       const bubble = element('div', undefined, 'shot-bubble');
@@ -349,8 +423,17 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     const close = () => { if (dialog.open) dialog.close(); };
     closeBtn.addEventListener('click', () => { if (!busy) close(); });
     signal.addEventListener('abort', close, { once: true });
-    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); resolve(receipt); }, { once: true });
-    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener('close', () => {
+      signal.removeEventListener('abort', close);
+      for (const url of urls) URL.revokeObjectURL(url);
+      dialog.remove();
+      resolve(receipt);
+    }, { once: true });
+    // 返回键先关原图，再关弹窗。
+    dialog.addEventListener('cancel', event => {
+      if (!viewer.hidden) { event.preventDefault(); closeViewer(); return; }
+      if (busy) event.preventDefault();
+    });
     document.body.append(dialog);
     draw();
     dialog.showModal();

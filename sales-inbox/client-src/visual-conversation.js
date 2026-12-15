@@ -39,11 +39,28 @@
       @media (max-width:745px) { .sales-visual .inputArea .v-submit { margin-left: auto; } }
       .sales-visual .chat .overlayDrop { pointer-events: none; }
       .sales-visual .chat .overlayDrop[hidden] { display: none; }
-      .sales-visual .sales-modal-box[data-variant="shot-review"] { width: min(670px, 94vw); max-height: 88dvh; overflow: auto; }
-      .sales-visual .sales-modal-box[data-variant="shot-review"][open] { display: flex; flex-direction: column; overflow: hidden; }
+      .sales-visual .sales-modal-box[data-variant^="shot-review"] { width: min(670px, 94vw); max-height: 88dvh; overflow: auto; }
+      .sales-visual .sales-modal-box[data-variant="shot-review-split"] { width: min(1180px, 96vw); height: 88dvh; }
+      .sales-visual .sales-modal-box[data-variant^="shot-review"][open] { display: flex; flex-direction: column; overflow: hidden; }
       .sales-visual .sales-shot-import .sales-actions { flex-wrap: wrap; }
       /* 核对截图：微信式左右气泡，客户在左、我方在右（工作台浅蓝） */
-      .sales-visual .sales-modal-box[data-variant="shot-review"] .sales-shot-import { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .sales-modal-box[data-variant^="shot-review"] .sales-shot-import { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .sales-shot-main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .sales-shot-originals { display: flex; flex-wrap: wrap; gap: 6px; }
+      /* 打开原图：左原图、右核对；长截图在左栏按宽度铺满、上下滚动 */
+      .sales-visual .sales-modal-box .sales-shot-import[data-split=true] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px 16px; }
+      .sales-visual .sales-modal-box .sales-shot-import[data-split=true] > h3 { grid-column: 1 / -1; }
+      .sales-visual .v-shot-originals { min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+      .sales-visual .v-shot-originals-head { display: flex; align-items: center; gap: 6px; padding: 6px; border-bottom: 1px solid var(--line); background: var(--bg); }
+      .sales-visual .v-shot-originals-tabs { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; }
+      .sales-visual .v-shot-originals-head button { min-height: 26px; padding: 0 8px; font-weight: 400; flex: none; }
+      .sales-visual .v-shot-originals-tabs button[aria-pressed=true] { color: var(--focus); background: var(--blue-soft); border-color: var(--blue-stroke); }
+      .sales-visual .v-shot-originals-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+      .sales-visual .v-shot-originals-body .v-review-image { display: block; max-width: 100%; height: auto; margin: 0 auto; cursor: zoom-in; }
+      .sales-visual .v-shot-originals-body[data-actual=true] .v-review-image { max-width: none; cursor: zoom-out; }
+      @media (max-width: 900px) {
+        .sales-visual .sales-modal-box .sales-shot-import[data-split=true] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 42dvh) minmax(0, 1fr); }
+      }
       .sales-visual .sales-shot-import { --shot-in: var(--card); --shot-out: #e3edfd; }
       [data-theme="dark"] .sales-visual .sales-shot-import { --shot-in: #1b1e25; --shot-out: #19294a; }
       .sales-visual .sales-shot-legend { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
@@ -67,6 +84,8 @@
       .sales-visual .sales-shot-meta:empty { display: none; }
       .sales-visual .sales-shot-meta small { font-size: 10.5px; color: var(--subtle); padding: 0 5px; border-radius: 4px; background: var(--line-soft); }
       .sales-visual .sales-shot-meta small[data-warn=true] { color: var(--orange); background: var(--orange-soft); }
+      .sales-visual .sales-shot-imgtag { min-height: 0; padding: 0 5px; border: 0; border-radius: 4px; font-size: 10.5px; font-weight: 400; color: var(--subtle); background: var(--line-soft); }
+      .sales-visual .sales-shot-imgtag:hover, .sales-visual .sales-shot-imgtag[data-on=true] { color: var(--focus); background: var(--blue-soft); }
       .sales-visual .sales-shot-bubble { position: relative; min-width: 40px; padding: 8px 11px; border-radius: 6px; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; cursor: text; color: var(--ink); background: var(--shot-in); border: 1px solid var(--line); }
       .sales-visual .sales-shot-bubble::before { content: ""; position: absolute; top: 11px; border: 6px solid transparent; }
       .sales-visual .sales-shot-row[data-side=in] .sales-shot-bubble::before { left: -12px; border-right-color: var(--shot-in); }
@@ -81,7 +100,6 @@
       .sales-visual .sales-shot-tools button { min-height: 24px; padding: 0 8px; font-size: 11.5px; font-weight: 400; color: var(--muted); border-color: var(--line); }
       .sales-visual .sales-shot-tools button[data-danger=true] { color: var(--red); }
       .sales-visual .sales-shot-time-input { margin-top: 5px; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); }
-      .sales-visual .v-review-image { display: block; max-width: 100%; max-height: 46dvh; object-fit: contain; margin: 8px auto; }
     `;
 
     const visualImageAccept = '.jpg,.jpeg,.png,.webp';
@@ -345,14 +363,21 @@
       }, [file]);
       return preview && preview.file === file ? preview.src : null;
     }
-    function VisualShotOriginals({ files, duplicate }) {
-      const [index, setIndex] = useState(null);
+    // 核对截图的原图面板：长截图默认按面板宽度铺满、上下滚动；点图片在「适合宽度」和「原始大小」之间切换。
+    function VisualShotOriginals({ files, duplicate, index, onPick, onClose }) {
+      const [actual, setActual] = useState(false);
       const url = useLocalMedia(files[index]);
-      return h('div', null,
-        h('div', { className: 'row wrap' }, ...files.map((file, i) => h('button', { type: 'button', key: i,
-          'aria-pressed': i === index, title: file.name, onClick: () => setIndex(index === i ? null : i) },
-        (index === i ? '收起' : '查看') + '原图 ' + (i + 1) + (duplicate?.includes(i) ? ' · 重复' : '')))),
-        index !== null && url && h('img', { className: 'v-review-image', alt: '待核对原图 ' + (index + 1), src: url }));
+      return h('aside', { className: 'v-shot-originals', 'aria-label': '截图原图' },
+        h('div', { className: 'v-shot-originals-head' },
+          h('div', { className: 'v-shot-originals-tabs' }, ...files.map((file, i) => h('button', { type: 'button', key: i,
+            'aria-pressed': i === index, title: file.name, onClick: () => onPick(i) },
+            (files.length > 1 ? '原图 ' + (i + 1) : '原图') + (duplicate?.includes(i) ? ' · 重复' : '')))),
+          h('button', { type: 'button', onClick: () => setActual(!actual) }, actual ? '适合宽度' : '原始大小'),
+          h('button', { type: 'button', onClick: onClose }, '收起')),
+        // 换图时重新挂载，滚动回到顶部。
+        h('div', { key: index, className: 'v-shot-originals-body', 'data-actual': actual || undefined },
+          url && h('img', { className: 'v-review-image', alt: '待核对原图 ' + (index + 1), src: url,
+            title: actual ? '点击适合宽度' : '点击查看原始大小', onClick: () => setActual(!actual) })));
     }
     function VisualFilePreview({ entry, name, close, setTime }) {
       const url = useLocalMedia(entry.file);

@@ -3995,6 +3995,8 @@ function openMomentCard({ title, text, signal }) {
       const [reviewOpen, setReviewOpen] = useState(false);
       const [selected, setSelected] = useState('');
       const [timing, setTiming] = useState('');
+      // 正在对照的原图序号；null 表示没打开原图面板。
+      const [original, setOriginal] = useState(null);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -4002,7 +4004,7 @@ function openMomentCard({ title, text, signal }) {
         const restore = saved && (!saved.draft.expiresAt || Date.parse(saved.draft.expiresAt) > Date.now());
         if (!restore) shotDrafts?.current?.delete(lead.id);
         pending.current = !!restore;
-        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false);
+        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false); setOriginal(null);
         const target = files => { if (!controller.signal.aborted) return upload(files); };
         if (triggerUploadRef) triggerUploadRef.current = target;
         return () => {
@@ -4036,7 +4038,7 @@ function openMomentCard({ title, text, signal }) {
           const draft = { ...result, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
           const rows = shotDraftRows(result.messages);
           shotDrafts?.current?.set(lead.id, { draft, rows });
-          setDraft(draft); setRows(rows);
+          setDraft(draft); setRows(rows); setOriginal(null);
           if (embedded) setReviewOpen(true);
           setNotice({ text: '识别好了，请逐条核对，改好后保存。' });
           return true;
@@ -4110,6 +4112,8 @@ function openMomentCard({ title, text, signal }) {
 
       const unknown = rows.filter(row => !row.direction).length;
       const locked = busy === 'saving';
+      const originals = embedded && Array.isArray(draft.originals) ? draft.originals : [];
+      const viewing = Number.isInteger(original) && original >= 0 && original < originals.length ? original : null;
       // 点别的消息时收起上一条的改时间框。
       const select = key => { setSelected(key); if (timing !== key) setTiming(''); };
       // 微信式左右气泡：客户在左，我方在右；时间相同的连续消息只显示一次时间条。
@@ -4133,7 +4137,16 @@ function openMomentCard({ title, text, signal }) {
             h('div', { className: 'sales-shot-body' },
               h('div', { className: 'sales-shot-meta' },
                 side === 'unknown' && h('small', { 'data-warn': true }, '没认出是谁说的'),
-                draft.multiImage && h('small', null, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对')),
+                draft.multiImage && (Number.isInteger(row.imageIndex) && originals[row.imageIndex]
+                  // 点「图 N」直接在左侧打开这条消息所在的原图。
+                  ? h('button', { type: 'button', className: 'sales-shot-imgtag', 'data-on': viewing === row.imageIndex || undefined,
+                    title: '对照原图 ' + (row.imageIndex + 1), onClick: event => {
+                      // 打开原图后列表变窄、行会重排，让刚点的这条留在视野里。
+                      const item = event.currentTarget.closest('li');
+                      setOriginal(row.imageIndex);
+                      requestAnimationFrame(() => item?.scrollIntoView?.({ block: 'nearest' }));
+                    } }, '图 ' + (row.imageIndex + 1))
+                  : h('small', null, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'))),
               h(ShotBubble, { value: row.content, disabled: locked, onFocus: () => select(row.key),
                 onChange: content => change(row.key, { content }) }),
               side === 'unknown' && h('div', { className: 'sales-shot-pick' },
@@ -4150,9 +4163,16 @@ function openMomentCard({ title, text, signal }) {
       }
       if (embedded && !reviewOpen) return h('button', { className: 'v-review-hint', type: 'button', onClick: () => setReviewOpen(true) },
         '继续核对截图 · ' + rows.length + ' 条待确认');
-      const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },
+      // 打开原图后左右对照：左边原图（长截图按宽度铺满、上下滚动），右边逐条核对。
+      const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果',
+        'data-split': viewing !== null || undefined },
         h('h3', { className: 'sales-card-title' }, (embedded ? lead.name + ' · ' : '') + '核对识别结果 · ' + rows.length + ' 条'),
-        embedded && draft.originals?.length > 0 && h(VisualShotOriginals, { files: draft.originals, duplicate: draft.duplicateImages }),
+        viewing !== null && h(VisualShotOriginals, { files: originals, duplicate: draft.duplicateImages, index: viewing,
+          onPick: setOriginal, onClose: () => setOriginal(null) }),
+        h('div', { className: 'sales-shot-main' },
+        originals.length > 0 && viewing === null && h('div', { className: 'sales-shot-originals' },
+          ...originals.map((file, i) => h('button', { type: 'button', key: i, title: file.name, onClick: () => setOriginal(i) },
+            '查看原图' + (originals.length > 1 ? ' ' + (i + 1) : '') + (draft.duplicateImages?.includes(i) ? ' · 重复' : '')))),
         draft.mismatchWarning && caption((mismatchText[draft.mismatchReason] || '截图和当前客户需要确认') +
           '。截图聊天对象：' + (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || lead.name) + '。确认是这位再保存。',
           { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -4172,8 +4192,8 @@ function openMomentCard({ title, text, signal }) {
         h('div', { className: 'sales-actions' },
           button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length, onClick: () => void save() }),
           embedded && quietButton('稍后核对', { disabled: Boolean(busy), onClick: () => setReviewOpen(false) }),
-          quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() })));
-      return embedded ? h(Modal, { title: '核对截图识别结果', variant: 'shot-review',
+          quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() }))));
+      return embedded ? h(Modal, { title: '核对截图识别结果', variant: viewing !== null ? 'shot-review-split' : 'shot-review',
         onClose: () => { if (!busy) setReviewOpen(false); } }, editor) : editor;
     }
     // The team uses the same authenticated m-api as H5. The queue is per actor,
@@ -7099,11 +7119,28 @@ function openMomentCard({ title, text, signal }) {
       @media (max-width:745px) { .sales-visual .inputArea .v-submit { margin-left: auto; } }
       .sales-visual .chat .overlayDrop { pointer-events: none; }
       .sales-visual .chat .overlayDrop[hidden] { display: none; }
-      .sales-visual .sales-modal-box[data-variant="shot-review"] { width: min(670px, 94vw); max-height: 88dvh; overflow: auto; }
-      .sales-visual .sales-modal-box[data-variant="shot-review"][open] { display: flex; flex-direction: column; overflow: hidden; }
+      .sales-visual .sales-modal-box[data-variant^="shot-review"] { width: min(670px, 94vw); max-height: 88dvh; overflow: auto; }
+      .sales-visual .sales-modal-box[data-variant="shot-review-split"] { width: min(1180px, 96vw); height: 88dvh; }
+      .sales-visual .sales-modal-box[data-variant^="shot-review"][open] { display: flex; flex-direction: column; overflow: hidden; }
       .sales-visual .sales-shot-import .sales-actions { flex-wrap: wrap; }
       /* 核对截图：微信式左右气泡，客户在左、我方在右（工作台浅蓝） */
-      .sales-visual .sales-modal-box[data-variant="shot-review"] .sales-shot-import { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .sales-modal-box[data-variant^="shot-review"] .sales-shot-import { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .sales-shot-main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .sales-shot-originals { display: flex; flex-wrap: wrap; gap: 6px; }
+      /* 打开原图：左原图、右核对；长截图在左栏按宽度铺满、上下滚动 */
+      .sales-visual .sales-modal-box .sales-shot-import[data-split=true] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px 16px; }
+      .sales-visual .sales-modal-box .sales-shot-import[data-split=true] > h3 { grid-column: 1 / -1; }
+      .sales-visual .v-shot-originals { min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+      .sales-visual .v-shot-originals-head { display: flex; align-items: center; gap: 6px; padding: 6px; border-bottom: 1px solid var(--line); background: var(--bg); }
+      .sales-visual .v-shot-originals-tabs { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; }
+      .sales-visual .v-shot-originals-head button { min-height: 26px; padding: 0 8px; font-weight: 400; flex: none; }
+      .sales-visual .v-shot-originals-tabs button[aria-pressed=true] { color: var(--focus); background: var(--blue-soft); border-color: var(--blue-stroke); }
+      .sales-visual .v-shot-originals-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+      .sales-visual .v-shot-originals-body .v-review-image { display: block; max-width: 100%; height: auto; margin: 0 auto; cursor: zoom-in; }
+      .sales-visual .v-shot-originals-body[data-actual=true] .v-review-image { max-width: none; cursor: zoom-out; }
+      @media (max-width: 900px) {
+        .sales-visual .sales-modal-box .sales-shot-import[data-split=true] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 42dvh) minmax(0, 1fr); }
+      }
       .sales-visual .sales-shot-import { --shot-in: var(--card); --shot-out: #e3edfd; }
       [data-theme="dark"] .sales-visual .sales-shot-import { --shot-in: #1b1e25; --shot-out: #19294a; }
       .sales-visual .sales-shot-legend { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
@@ -7127,6 +7164,8 @@ function openMomentCard({ title, text, signal }) {
       .sales-visual .sales-shot-meta:empty { display: none; }
       .sales-visual .sales-shot-meta small { font-size: 10.5px; color: var(--subtle); padding: 0 5px; border-radius: 4px; background: var(--line-soft); }
       .sales-visual .sales-shot-meta small[data-warn=true] { color: var(--orange); background: var(--orange-soft); }
+      .sales-visual .sales-shot-imgtag { min-height: 0; padding: 0 5px; border: 0; border-radius: 4px; font-size: 10.5px; font-weight: 400; color: var(--subtle); background: var(--line-soft); }
+      .sales-visual .sales-shot-imgtag:hover, .sales-visual .sales-shot-imgtag[data-on=true] { color: var(--focus); background: var(--blue-soft); }
       .sales-visual .sales-shot-bubble { position: relative; min-width: 40px; padding: 8px 11px; border-radius: 6px; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; cursor: text; color: var(--ink); background: var(--shot-in); border: 1px solid var(--line); }
       .sales-visual .sales-shot-bubble::before { content: ""; position: absolute; top: 11px; border: 6px solid transparent; }
       .sales-visual .sales-shot-row[data-side=in] .sales-shot-bubble::before { left: -12px; border-right-color: var(--shot-in); }
@@ -7141,7 +7180,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-visual .sales-shot-tools button { min-height: 24px; padding: 0 8px; font-size: 11.5px; font-weight: 400; color: var(--muted); border-color: var(--line); }
       .sales-visual .sales-shot-tools button[data-danger=true] { color: var(--red); }
       .sales-visual .sales-shot-time-input { margin-top: 5px; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); }
-      .sales-visual .v-review-image { display: block; max-width: 100%; max-height: 46dvh; object-fit: contain; margin: 8px auto; }
     `;
 
     const visualImageAccept = '.jpg,.jpeg,.png,.webp';
@@ -7405,14 +7443,21 @@ function openMomentCard({ title, text, signal }) {
       }, [file]);
       return preview && preview.file === file ? preview.src : null;
     }
-    function VisualShotOriginals({ files, duplicate }) {
-      const [index, setIndex] = useState(null);
+    // 核对截图的原图面板：长截图默认按面板宽度铺满、上下滚动；点图片在「适合宽度」和「原始大小」之间切换。
+    function VisualShotOriginals({ files, duplicate, index, onPick, onClose }) {
+      const [actual, setActual] = useState(false);
       const url = useLocalMedia(files[index]);
-      return h('div', null,
-        h('div', { className: 'row wrap' }, ...files.map((file, i) => h('button', { type: 'button', key: i,
-          'aria-pressed': i === index, title: file.name, onClick: () => setIndex(index === i ? null : i) },
-        (index === i ? '收起' : '查看') + '原图 ' + (i + 1) + (duplicate?.includes(i) ? ' · 重复' : '')))),
-        index !== null && url && h('img', { className: 'v-review-image', alt: '待核对原图 ' + (index + 1), src: url }));
+      return h('aside', { className: 'v-shot-originals', 'aria-label': '截图原图' },
+        h('div', { className: 'v-shot-originals-head' },
+          h('div', { className: 'v-shot-originals-tabs' }, ...files.map((file, i) => h('button', { type: 'button', key: i,
+            'aria-pressed': i === index, title: file.name, onClick: () => onPick(i) },
+            (files.length > 1 ? '原图 ' + (i + 1) : '原图') + (duplicate?.includes(i) ? ' · 重复' : '')))),
+          h('button', { type: 'button', onClick: () => setActual(!actual) }, actual ? '适合宽度' : '原始大小'),
+          h('button', { type: 'button', onClick: onClose }, '收起')),
+        // 换图时重新挂载，滚动回到顶部。
+        h('div', { key: index, className: 'v-shot-originals-body', 'data-actual': actual || undefined },
+          url && h('img', { className: 'v-review-image', alt: '待核对原图 ' + (index + 1), src: url,
+            title: actual ? '点击适合宽度' : '点击查看原始大小', onClick: () => setActual(!actual) })));
     }
     function VisualFilePreview({ entry, name, close, setTime }) {
       const url = useLocalMedia(entry.file);

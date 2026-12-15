@@ -491,7 +491,7 @@ export function sidebarPage(options) {
           { method: 'POST', body, signal, timeoutMs: 90000 });
         if (result.status === 'pending_confirmation') {
           result = await reviewScreenshots({ request, path: '/customers/' + encodeURIComponent(customer.id) + '/screenshots',
-            signal: viewSignal, customerName: customer.name, draft: { ...result, multiImage: files.length > 1 } });
+            signal: viewSignal, customerName: customer.name, draft: { ...result, multiImage: files.length > 1, originals: files } });
         }
         if (!result || signal.aborted) return;
         if (Number.isSafeInteger(result.customerVersion) && detail) {

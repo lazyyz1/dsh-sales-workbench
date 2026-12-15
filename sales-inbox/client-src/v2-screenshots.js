@@ -84,6 +84,8 @@
       const [reviewOpen, setReviewOpen] = useState(false);
       const [selected, setSelected] = useState('');
       const [timing, setTiming] = useState('');
+      // 正在对照的原图序号；null 表示没打开原图面板。
+      const [original, setOriginal] = useState(null);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -91,7 +93,7 @@
         const restore = saved && (!saved.draft.expiresAt || Date.parse(saved.draft.expiresAt) > Date.now());
         if (!restore) shotDrafts?.current?.delete(lead.id);
         pending.current = !!restore;
-        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false);
+        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false); setOriginal(null);
         const target = files => { if (!controller.signal.aborted) return upload(files); };
         if (triggerUploadRef) triggerUploadRef.current = target;
         return () => {
@@ -125,7 +127,7 @@
           const draft = { ...result, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
           const rows = shotDraftRows(result.messages);
           shotDrafts?.current?.set(lead.id, { draft, rows });
-          setDraft(draft); setRows(rows);
+          setDraft(draft); setRows(rows); setOriginal(null);
           if (embedded) setReviewOpen(true);
           setNotice({ text: '识别好了，请逐条核对，改好后保存。' });
           return true;
@@ -199,6 +201,8 @@
 
       const unknown = rows.filter(row => !row.direction).length;
       const locked = busy === 'saving';
+      const originals = embedded && Array.isArray(draft.originals) ? draft.originals : [];
+      const viewing = Number.isInteger(original) && original >= 0 && original < originals.length ? original : null;
       // 点别的消息时收起上一条的改时间框。
       const select = key => { setSelected(key); if (timing !== key) setTiming(''); };
       // 微信式左右气泡：客户在左，我方在右；时间相同的连续消息只显示一次时间条。
@@ -222,7 +226,16 @@
             h('div', { className: 'sales-shot-body' },
               h('div', { className: 'sales-shot-meta' },
                 side === 'unknown' && h('small', { 'data-warn': true }, '没认出是谁说的'),
-                draft.multiImage && h('small', null, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对')),
+                draft.multiImage && (Number.isInteger(row.imageIndex) && originals[row.imageIndex]
+                  // 点「图 N」直接在左侧打开这条消息所在的原图。
+                  ? h('button', { type: 'button', className: 'sales-shot-imgtag', 'data-on': viewing === row.imageIndex || undefined,
+                    title: '对照原图 ' + (row.imageIndex + 1), onClick: event => {
+                      // 打开原图后列表变窄、行会重排，让刚点的这条留在视野里。
+                      const item = event.currentTarget.closest('li');
+                      setOriginal(row.imageIndex);
+                      requestAnimationFrame(() => item?.scrollIntoView?.({ block: 'nearest' }));
+                    } }, '图 ' + (row.imageIndex + 1))
+                  : h('small', null, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'))),
               h(ShotBubble, { value: row.content, disabled: locked, onFocus: () => select(row.key),
                 onChange: content => change(row.key, { content }) }),
               side === 'unknown' && h('div', { className: 'sales-shot-pick' },
@@ -239,9 +252,16 @@
       }
       if (embedded && !reviewOpen) return h('button', { className: 'v-review-hint', type: 'button', onClick: () => setReviewOpen(true) },
         '继续核对截图 · ' + rows.length + ' 条待确认');
-      const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },
+      // 打开原图后左右对照：左边原图（长截图按宽度铺满、上下滚动），右边逐条核对。
+      const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果',
+        'data-split': viewing !== null || undefined },
         h('h3', { className: 'sales-card-title' }, (embedded ? lead.name + ' · ' : '') + '核对识别结果 · ' + rows.length + ' 条'),
-        embedded && draft.originals?.length > 0 && h(VisualShotOriginals, { files: draft.originals, duplicate: draft.duplicateImages }),
+        viewing !== null && h(VisualShotOriginals, { files: originals, duplicate: draft.duplicateImages, index: viewing,
+          onPick: setOriginal, onClose: () => setOriginal(null) }),
+        h('div', { className: 'sales-shot-main' },
+        originals.length > 0 && viewing === null && h('div', { className: 'sales-shot-originals' },
+          ...originals.map((file, i) => h('button', { type: 'button', key: i, title: file.name, onClick: () => setOriginal(i) },
+            '查看原图' + (originals.length > 1 ? ' ' + (i + 1) : '') + (draft.duplicateImages?.includes(i) ? ' · 重复' : '')))),
         draft.mismatchWarning && caption((mismatchText[draft.mismatchReason] || '截图和当前客户需要确认') +
           '。截图聊天对象：' + (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || lead.name) + '。确认是这位再保存。',
           { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -261,7 +281,7 @@
         h('div', { className: 'sales-actions' },
           button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length, onClick: () => void save() }),
           embedded && quietButton('稍后核对', { disabled: Boolean(busy), onClick: () => setReviewOpen(false) }),
-          quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() })));
-      return embedded ? h(Modal, { title: '核对截图识别结果', variant: 'shot-review',
+          quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() }))));
+      return embedded ? h(Modal, { title: '核对截图识别结果', variant: viewing !== null ? 'shot-review-split' : 'shot-review',
         onClose: () => { if (!busy) setReviewOpen(false); } }, editor) : editor;
     }
