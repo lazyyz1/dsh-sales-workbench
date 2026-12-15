@@ -97,6 +97,8 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
   if (canRecord) bar.append(mic);
   bar.append(status, extractPlan, save);
   form.append(notes, bar, audioInput);
+  // 截图后台识别的状态条放在输入区上方：识别中、待核对、失败都在这里处理。
+  if (upload.strip) root.append(upload.strip);
   root.append(tasks,pending,form);
   sync('');
 

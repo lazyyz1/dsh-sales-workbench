@@ -46,6 +46,7 @@ export const errorMessages = Object.freeze({
   MODEL_LIMIT: '模型额度已用完。',
   MODEL_PAUSED: '模型服务已暂停，请稍后重试。',
   SCREENSHOT_MISMATCH: '截图与客户名称不一致，请核对。',
+  SCREENSHOT_QUEUE_FULL: '截图识别队列已满，请等部分任务完成后再上传。',
   EMPTY_EXTRACTION: '未识别到聊天消息，请选择清晰的截图。',
   RATE_LIMITED: '操作过于频繁，请稍后重试。',
   ALREADY_RESOLVED: '记录已处理，请刷新查看。',

@@ -456,6 +456,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const configuredDelivery = redlineDelivery?.isEnabled ? redlineDelivery : null;
   const onRedlineAlert = config.redlineOnAlert ?? configuredDelivery?.onAlert;
   const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
+    resolveSalesTask: (person, grant) => ({ ...mobileLogin.authorizeSalesTask(person, grant), customerAccess,
+      ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant }),
     mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox,
     queueDossier: queueGradeEvidence, onRedlineAlert,
     reviewOwnerForCard: configuredDelivery && redlineCustomerOwner,

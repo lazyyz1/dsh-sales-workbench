@@ -290,6 +290,23 @@ async function ignoreMissing(operation) {
   try { return await operation(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
+function draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages, alreadyUploaded, expiresAt, rows }) {
+  return { status: 'pending_confirmation', confirmationSchema: 2, mismatchWarning: Boolean(mismatchReason), duplicateImages,
+    alreadyUploaded, ...(mismatchReason && { code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH }),
+    pendingBatchId: batchId, expiresAt: new Date(expiresAt).toISOString(), partnerTitle, customerName: name, mismatchReason,
+    messages: rows.map(({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence, alreadyUploaded }) =>
+      ({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence,
+        ...(alreadyUploaded && { alreadyUploaded }) })) };
+}
+
+export function restoreScreenshotDraft(row) {
+  const rows = JSON.parse(row.payload_json);
+  const meta = JSON.parse(row.upload_json ?? '{}');
+  return draftResponse({ batchId: row.batch_id, name: row.customer_name, partnerTitle: row.partner_title,
+    mismatchReason: row.mismatch_reason || null, duplicateImages: meta.duplicateImages ?? [],
+    alreadyUploaded: meta.alreadyUploaded ?? rows.some(message => message.alreadyUploaded), expiresAt: row.expires_at, rows });
+}
+
 export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, storageDir, limits = DEFAULT_LIMITS,
   rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, recordPainPoint, customerVersion, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
@@ -356,7 +373,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       .catch(error => process.emitWarning(error instanceof Error ? error : String(error))));
   }
 
-  async function upload({ customer, files, reviewCustomer, ...identity }) {
+  async function prepare({ customer, files, ...identity }) {
     const actor = checkActor(identity);
     const { personId, tenantId: tenantKey, corpId, bindingId } = actor;
     const externalUserid = customer?.externalUserid ?? customer?.externalId ?? customer?.wecom?.externalId;
@@ -369,7 +386,6 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       throw new RequestError(403, '客户归属不一致', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
     }
     if (typeof customer.name !== 'string' || !customer.name.trim()) throw new RequestError(400, '缺少客户姓名');
-    const initial = { name: customer.name, remark: customer.remark, ambiguousName: customer.ambiguousName };
     checkCount(Array.isArray(files) ? files.length : 0, limits);
     const submitted = files.map(file => imageFile(file, limits));
     if (submitted.reduce((sum, image) => sum + image.buffer.length, 0) > limits.screenshotRequestMaxBytes) {
@@ -386,50 +402,82 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     const originals = [...unique.values()];
     const images = originals.map(item => item.image);
     const hashes = [...unique.keys()];
-    const scope = [tenantKey, corpId, customerId];
     const batchId = randomUUID();
     const context = { tenantKey, corpId, customerId, batchId };
     const mediaRefs = await saveImages(storageDir, batchId, images, at);
+    return { actor, images, batch: { ...context, at, mediaRefs, hashes, indices: originals.map(item => item.index),
+      duplicateImages, externalUserid: externalUserid ?? null } };
+  }
+
+  async function loadImages({ batchId, mediaRefs, hashes }) {
+    checkCount(mediaRefs.length, limits);
+    const images = [];
+    for (const [i, ref] of mediaRefs.entries()) {
+      if (screenshotBatchForRef(ref) !== batchId) throw new Error('无效的截图路径');
+      const bytes = await ignoreMissing(() => readFile(join(storageDir, ref)));
+      if (!bytes || digest(bytes) !== hashes[i]) throw new RequestError(404, '找不到原始截图', { code: 'MEDIA_NOT_FOUND' });
+      images.push(imageFile(bytes, limits));
+    }
+    return images;
+  }
+
+  async function removeBatch({ batchId, mediaRefs }) {
+    if (!storageDir || !mediaRefs.length) return;
+    if (mediaRefs.some(ref => screenshotBatchForRef(ref) !== batchId)) throw new Error('无效的截图路径');
+    await removeImages(storageDir, 'screenshot-' + batchId, mediaRefs);
+  }
+
+  function extract(batch, result) {
+    const { batchId, tenantKey, corpId, customerId, externalUserid, mediaRefs, at, hashes } = batch;
+    const rows = messageRows(result?.messages, { batchId, tenantKey, corpId, customerId, externalUserid }, mediaRefs, at, hashes.length);
+    return { rows, partnerTitle: typeof result?.chatPartnerTitle === 'string' ? result.chatPartnerTitle : '' };
+  }
+
+  async function stage(batch, { rows, partnerTitle }, review) {
+    const { tenantKey, corpId, customerId, batchId, hashes, mediaRefs, indices, duplicateImages } = batch;
+    const scope = [tenantKey, corpId, customerId];
+    const context = { tenantKey, corpId, customerId, batchId };
+    const title = normalizeTitle(partnerTitle);
+    await hashLegacyImages(scope);
+    return immediate(db, () => {
+      // 领取结果、复核姓名与写入必须在同一事务内，放弃和易主不能留下晚到的草稿。
+      const { actor: identity, customer } = review();
+      const actor = checkActor(identity);
+      const { personId, bindingId } = actor;
+      const { name, remark, ambiguousName, titlesChanged } = customer;
+      const matched = [name, remark].some(value => normalizeTitle(value) === title);
+      const mismatchReason = ambiguousName === true ? 'ambiguous_name'
+        : !title ? 'missing_title' : titlesChanged || !matched ? 'title_mismatch' : null;
+      const createdAt = now();
+      const authorized = authorize(actor, context, 'screenshot_stage');
+      const seen = new Set(db.prepare(`SELECT DISTINCT value FROM (
+        SELECT p.image_hashes_json AS hashes ${confirmedImages}), json_each(hashes)
+        WHERE value IN (SELECT value FROM json_each(?))`).all(...scope, JSON.stringify(hashes)).map(row => row.value));
+      for (const row of rows) {
+        if (row.imageIndex === null) continue;
+        if (seen.has(hashes[row.imageIndex])) row.alreadyUploaded = true;
+        // 哈希和文件名按去掉重复图片后的序号存储，客户端仍看上传时的原序号。
+        row.imageSlot = row.imageIndex;
+        row.imageIndex = indices[row.imageIndex];
+      }
+      db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
+          binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
+          payload_json, media_refs_json, created_at, expires_at, owner_id, image_hashes_json, upload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
+          mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer), JSON.stringify(hashes),
+          JSON.stringify({ duplicateImages, alreadyUploaded: seen.size > 0, uploadedAt: batch.at }));
+      return draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages,
+        alreadyUploaded: seen.size > 0, expiresAt: createdAt + day, rows });
+    });
+  }
+
+  async function upload({ customer, files, reviewCustomer, ...identity }) {
+    const { actor, images, batch } = await prepare({ ...identity, customer, files });
     try {
-      const { chatPartnerTitle, messages } = await parseWithVlm({ images, customer }) ?? {};
-      const partnerTitle = typeof chatPartnerTitle === 'string' ? chatPartnerTitle : '';
-      const title = normalizeTitle(partnerTitle);
-      const rows = messageRows(messages, { ...context, externalUserid: externalUserid ?? null }, mediaRefs, at, images.length);
-      await hashLegacyImages(scope);
-      return immediate(db, () => {
-        // 将姓名复核与写入放在同一事务，防止识别期间改名或出现同名卡。
-        const { name, remark, ambiguousName, titlesChanged } = reviewCustomer ? reviewCustomer() : initial;
-        const matched = [name, remark].some(value => normalizeTitle(value) === title);
-        const mismatchReason = ambiguousName === true ? 'ambiguous_name'
-          : !title ? 'missing_title' : titlesChanged || !matched ? 'title_mismatch' : null;
-        const createdAt = now();
-        const authorized = authorize(actor, context, 'screenshot_stage');
-        const seen = new Set(db.prepare(`SELECT DISTINCT value FROM (
-          SELECT p.image_hashes_json AS hashes ${confirmedImages}), json_each(hashes)
-          WHERE value IN (SELECT value FROM json_each(?))`).all(...scope, JSON.stringify(hashes)).map(row => row.value));
-        for (const row of rows) {
-          if (row.imageIndex === null) continue;
-          if (seen.has(hashes[row.imageIndex])) row.alreadyUploaded = true;
-          // 哈希和文件名按去掉重复图片后的序号存储，客户端仍看上传时的原序号。
-          row.imageSlot = row.imageIndex;
-          row.imageIndex = originals[row.imageIndex].index;
-        }
-        db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
-            binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
-            payload_json, media_refs_json, created_at, expires_at, owner_id, image_hashes_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
-            mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer), JSON.stringify(hashes));
-        // confirmationSchema 告诉客户端可以按原始行号（messages[].index 即 sourceIndex）提交改过的行。
-        return { status: 'pending_confirmation', confirmationSchema: 2, mismatchWarning: Boolean(mismatchReason), duplicateImages,
-          alreadyUploaded: seen.size > 0,
-          ...(mismatchReason && { code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH }),
-          pendingBatchId: batchId, expiresAt: new Date(createdAt + day).toISOString(), partnerTitle, customerName: name, mismatchReason,
-          messages: rows.map(({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence, alreadyUploaded }) =>
-            ({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence,
-              ...(alreadyUploaded && { alreadyUploaded }) })) };
-      });
+      const parsed = extract(batch, await parseWithVlm({ images, customer }));
+      return await stage(batch, parsed, () => ({ actor, customer: reviewCustomer ? reviewCustomer() : customer }));
     } catch (error) {
-      if (mediaRefs.length) await removeImages(storageDir, 'screenshot-' + batchId, mediaRefs);
+      await removeBatch(batch);
       throw error;
     }
   }
@@ -543,5 +591,5 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     return { expiredBatches, removedFiles };
   }
-  return { upload, confirm, discard, cleanupExpired };
+  return { upload, prepare, loadImages, removeBatch, extract, stage, confirm, discard, cleanupExpired };
 }

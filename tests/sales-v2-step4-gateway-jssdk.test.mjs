@@ -590,6 +590,28 @@ test('gateway and standalone host give explicit board credentials priority over 
   assert.equal((await fetch(host.origin + api + '/session')).status, 501);
 });
 
+test('截图后台识别通过本机网关保留 async 查询、202 和任务查询的身份', async t => {
+  const seen = [];
+  const send = await gateway(t, async (url, init) => {
+    if (init.body) for await (const chunk of init.body) void chunk;
+    seen.push([new URL(url).pathname + new URL(url).search, init.headers.get('authorization')]);
+    return Response.json({}, { status: init.method === 'POST' ? 202 : 200 });
+  });
+  const upload = screenshot + '?async=1';
+  const response = await send(upload, { method: 'POST', body: '--a--', headers: {
+    authorization: bearer, 'content-type': 'multipart/form-data; boundary=a',
+  } });
+  response.resume();
+  assert.equal(response.statusCode, 202);
+  const paths = [screenshot + '/pending', api + '/screenshot-jobs'];
+  for (const path of paths) {
+    const result = await send(path, { headers: { authorization: bearer } });
+    result.resume();
+    assert.equal(result.statusCode, 200);
+  }
+  assert.deepEqual(seen, [upload, ...paths].map(path => [path, bearer]));
+});
+
 test('plugin proxy scopes bearer forwarding and uses the upload deadline for screenshots', async t => {
   const timer = t.mock.method(globalThis, 'setTimeout');
   const forwarded = [];

@@ -147,19 +147,38 @@
 
 ## 证据、截图与红线
 
-以下路径以 `/sales/m-api` 开头，成功均为 HTTP 200。证据与截图使用企微客户卡的规范 `WECOM-…` ID。销售会话的租户和企微绑定、客户卡的企微主体以及当前负责人权限均由服务端核对。
+以下路径以 `/sales/m-api` 开头，异步上传成功为 HTTP 202，其余成功为 HTTP 200。证据与截图使用企微客户卡的规范 `WECOM-…` ID。销售会话的租户和企微绑定、客户卡的企微主体以及当前负责人权限均由服务端核对。
 
 | 方法与路径 | 参数 | 成功响应 |
 |---|---|---|
 | `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
-| `POST /customers/:id/screenshots` | `multipart/form-data`，重复提交带 filename 的图片文件部分。支持 JPEG、PNG、WebP，按文件内容识别。最多 9 张，单张 10 MiB，含 multipart 边界的整包最多 30 MiB | 标题匹配时返回 `{status:"committed", batchId, insertedCount, dedupedCount, mismatchWarning:false, messages}`。需人工确认时返回 `{status:"pending_confirmation", code:"SCREENSHOT_MISMATCH", pendingBatchId, partnerTitle, customerName, mismatchReason, mismatchWarning:true, messages}`。待确认响应带 `confirmationSchema: 2`，`messages[].index` 即确认时提交的 `sourceIndex` |
-| `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId, messages?, confirmationSchema?, painPoint?}`，最多 16 KiB；使用发起上传的员工和绑定，在 10 分钟内确认。改过行的新客户端传 `confirmationSchema: 2`，每行带原始 `sourceIndex`；`painPoint: true` 记一次「挖出痛点」 | `{status:"committed", batchId, insertedCount, dedupedCount, dedupSkippedCount, customerVersion, coachEligible}`。超时后用相同请求体重试，返回首次结果并带 `replayed: true`；`coachEligible` 为真时才自动触发军师。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
+| `POST /customers/:id/screenshots` | `multipart/form-data`，重复提交带 filename 的图片文件部分。支持 JPEG、PNG、WebP，按文件内容识别。最多 9 张，单张 10 MiB，含 multipart 边界的整包最多 30 MiB | 新页面在 URL 带 `?async=1`，202 返回识别批次。旧页面不传参数，同步等待 200 的 `pending_confirmation`。两种模式均需人工确认 |
+| `GET /customers/:id/screenshots/pending` | 无 | `{items}`，本客户当前员工和绑定的识别中、待核对和失败批次，含待核对消息 |
+| `GET /screenshot-jobs` | 无 | `{items}`，本人仍可写的客户中所有进行中和待核对批次，只返回摘要 |
+| `POST /customers/:id/screenshots/discard` | JSON `{pendingBatchId}`，最多 16 KiB | `{status:"discarded"}`，可放弃排队、运行、退避、失败、待核对批次。已确认的批次不可放弃 |
+| `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId, messages?, confirmationSchema?, painPoint?}`，最多 5 MiB。使用发起上传的员工和绑定，在识别完成后 24 小时内确认。改过行的新客户端传 `confirmationSchema: 2`，每行带原始 `sourceIndex`；`painPoint: true` 记一次「挖出痛点」 | `{status:"committed", batchId, insertedCount, dedupedCount, dedupSkippedCount, customerVersion, coachEligible}`。超时后用相同请求体重试，返回首次结果并带 `replayed: true`；`coachEligible` 为真时才自动触发军师。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
 | `GET /redline/alerts` | 可选 `status, limit, level, category, ownerId, customerId, cursor, paged` | 默认返回告警数组。传 `paged=1` 返回 `{items, nextCursor, counts}`。两种模式的告警行字段一致 |
 | `POST /redline/alerts/:id/resolve` | JSON `{expectedVersion, expectedEvidenceVersion, action, note?}`，最多 16 KiB。两个版本取告警行，action 为 `confirm / dismiss / remediate` | 更新后的告警行，含递增的 version、处置人、动作、备注和时间 |
 
 核心错误体为 `{error, code}`，A 服务未指定业务码时 code 为 null。会话错误为 401/403。读取缺失、跨主体、跨租户或无读权限的客户统一返回 404 `CUSTOMER_NOT_FOUND`。红线要求 `quality:review`，能看到这个客户且有该权限即可查询和处置，越权返回 403 `FORBIDDEN_SCOPE`。
 
 截图超过张数、单张或整包字节数，核心返回 413 `BODY_TOO_LARGE`。格式不支持为 415，未识别到消息为 422 `EMPTY_EXTRACTION`，频控为 429 `RATE_LIMITED`。确认过期或不存在为 404，确认人或绑定不匹配为 403，同一批用不同内容再次确认为 409 `ALREADY_RESOLVED`。`sourceIndex` 无效为 422 `INVALID_ROW_MAPPING`；旧客户端在多图批次里删行、无法唯一对应原图时为 422 `AMBIGUOUS_ROW_MAPPING`，提示更新客户端。告警处置可能返回 409 `VERSION_CONFLICT`、`EVIDENCE_REVOKED` 或 `ALREADY_RESOLVED`。
+
+### 截图后台识别
+
+新页面提交 `POST /sales/m-api/customers/:id/screenshots?async=1`，沿用原来的 multipart 文件字段。图片落盘且任务写入主库后即返回，例如
+
+```json
+{"status":"recognizing","phase":"queued","pendingBatchId":"批次ID","progress":{"total":2,"completed":0},"duplicateImages":[1]}
+```
+
+- 同一批次始终使用同一个 `pendingBatchId`。收到 202 后可以切走、刷新、关页。连接在收到响应前中断时先查客户批次，避免重复上传。图片还没有传完整时无法保证入队。除 `async=1` 外不接受任何查询参数。
+- 两个列表均按上传时间倒序，空列表为 `{"items":[]}`。每项含 `pendingBatchId, customerId, customerName, uploadedAt, sameBinding, status, progress`。时间均为 ISO 8601。进度以去重后的图片数为单位，第一期整批调用，`completed` 在待核对时从 0 变为 `total`，不估算中间百分比。
+- 入口可每 3 秒刷新摘要，有任务消失时按需查客户批次以区分失败、放弃和已确认。摘要跨本人仍有效的企微绑定，`sameBinding:false` 需切回上传绑定才能查看内容、确认或放弃。接口只给有权限的销售会话，客户易主、绑定失效或撤权后不可继续查原批次。不会返回内部路径或模型原始响应。
+- `recognizing` 有 `phase`（`queued` 排队、`running` 调用中、`retrying` 等待重试）、`attempts`（已开始尝试次数）。退避时还有 `retryAt`。202 接收回执只含上例字段。
+- `pending_confirmation` 有 `expiresAt`。客户接口附带原同步协议的 `confirmationSchema:2, partnerTitle, customerName, mismatchWarning, mismatchReason, duplicateImages, alreadyUploaded, messages`，有名称风险时带 `code:"SCREENSHOT_MISMATCH"`。客户核对名为识别完成时的姓名。每条消息含 `index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence`，已传过的图可有 `alreadyUploaded:true`。图片与重复图下标从 0 开始，按上传原顺序。修改或删除部分消息后仍用原始 `index` 提交 `sourceIndex`。部署前的旧草稿无法还原批内重复图清单时返回空数组。
+- `failed` 仅在客户接口显示，带 `code, attempts, expiresAt`，保留 24 小时供查看。失败后重新上传。格式错误或没有有效消息为 `AI_OUTPUT_INVALID` 或 `EMPTY_EXTRACTION`，原图不可用为 `MEDIA_NOT_FOUND`，模型错误码见下表。放弃、确认或过期后不再列出。仅上传及识别均不入证据、不触发军师、不计有效沟通。
+- 排队或执行的批次数达到上限返回 429 `SCREENSHOT_QUEUE_FULL`。原有上传频控仍返回 429 `RATE_LIMITED`。参数错误为 400 `INVALID_ARGUMENT`。他人客户的未确认批次不可读写，返回 403 `READ_ONLY`。未进入待核对阶段时确认返回 404。
 
 ### 红线列表与原因
 
@@ -190,9 +209,11 @@
 
 ### 截图模型和文件留存
 
-开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。设置独立截图模型时，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为 HTTPS 根地址（如 `https://vision.example/v1`）。仅填写模型名会导致 Core 部署预检失败。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
+开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。设置独立截图模型时，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为 HTTPS 根地址（如 `https://vision.example/v1`）。只填模型名时沿用工作台地址和密钥。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
 
-默认和覆盖通道均执行工作台沙箱检查、全局额度检查及熔断。截图沿用截图服务的频控，每次模型调用计入全局额度，员工的手机 AI 每日次数不扣减。
+默认和覆盖通道均服从沙箱、全局暂停、全局熔断与额度。截图调用单独结算，不改变全局连续失败数。每次尝试计入全局额度，员工的手机 AI 每日次数不扣减。
+
+`screenshotVlm` 可单独设置正整数 `concurrency`（默认全局 4）、`perPersonConcurrency`（默认每人 2）、`queueLimit`（默认全局 200）和 `perPersonQueueLimit`（默认每人 10）。容量含排队、运行及退避批次。旧页面同步与新任务共用上限。后台遇超时、网络瞬断、408、429、5xx 最多重试两次，默认退避 1 秒和 2 秒，按上游 Retry-After 可延长到 5 分钟。格式错误、空结果、额度不足、暂停和其他永久错误不重试。
 
 | 状态与错误码 | 上传端含义 |
 |---|---|
@@ -201,9 +222,9 @@
 | 503 `VLM_CONFIG_INVALID` | 填写了地址或密钥但三项未配齐，或覆盖地址不是有效的 HTTPS 根地址 |
 | 409 `SANDBOX_BLOCKED` | 沙箱禁止模型调用 |
 | 429 `MODEL_LIMIT` / 503 `MODEL_PAUSED` | 全局模型额度耗尽或模型通道已暂停 |
-| 502 `VLM_UPSTREAM_ERROR` / 504 `VLM_TIMEOUT` | 上游请求失败或无法解析响应，或超过 60 秒。客户端取消会传递给上游，核心返回 499 `CLIENT_DISCONNECTED` |
+| 502 `VLM_UPSTREAM_ERROR` / 504 `VLM_TIMEOUT` | 上游请求失败或无法解析响应，或超过 60 秒。仅旧同步请求的客户端取消会传递给上游，核心返回 499 `CLIENT_DISCONNECTED` |
 
-截图识别完成后，服务端在批次写事务内读取最新姓名和备注，并检查同租户、同企微企业的其他正式客户卡。同名返回 HTTP 200、`status: "pending_confirmation"`、`code: "SCREENSHOT_MISMATCH"` 和 `mismatchReason: "ambiguous_name"`。识别期间姓名或备注变化，或识别标题与最新姓名、备注均不匹配，原因是 `title_mismatch`；缺标题为 `missing_title`。待确认响应中的 `customerName` 为当前姓名。前端展示给销售核对后，使用 `pendingBatchId` 调用确认接口。coach 只接受本次销售绑定确认可读的截图，缺回执、员工或绑定不符、客户不符和已撤回均返回 409 `BATCH_NOT_CONFIRMED`。
+截图识别完成后，服务端在批次写事务内读取最新姓名和备注，并检查同租户、同企微企业的其他正式客户卡。同名的待核对批次返回 `status: "pending_confirmation"`、`code: "SCREENSHOT_MISMATCH"` 和 `mismatchReason: "ambiguous_name"`。识别期间姓名或备注变化，或识别标题与最新姓名、备注均不匹配，原因是 `title_mismatch`；缺标题为 `missing_title`。待确认响应中的 `customerName` 为当前姓名。前端展示给销售核对后，使用 `pendingBatchId` 调用确认接口。coach 只接受本次销售绑定确认可读的截图，缺回执、员工或绑定不符、客户不符和已撤回均返回 409 `BATCH_NOT_CONFIRMED`。
 
 证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。常规运行时每小时清理过期原图和待确认批次，核心停止时释放清理计时器。
 

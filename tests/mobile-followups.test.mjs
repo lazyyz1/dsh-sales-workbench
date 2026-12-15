@@ -273,7 +273,7 @@ test('企微贴图成功解锁后才启动一次军师，复制草稿不触发�
     request: async (path, options) => {
       if (options.method === 'POST') posts.push(path);
       if (path === '/customers/' + id) return { customer: { id, name: '张老师', canEdit: true }, version: 2 };
-      if (path.endsWith('/screenshots')) return { customerVersion: 3, insertedCount: 1, batchId: 'batch-a', coachEligible: true };
+      if (path.split('?')[0].endsWith('/screenshots')) return { customerVersion: 3, insertedCount: 1, batchId: 'batch-a', coachEligible: true };
       if (path.endsWith('/followups')) return { ...response, items: [] };
       return {};
     },

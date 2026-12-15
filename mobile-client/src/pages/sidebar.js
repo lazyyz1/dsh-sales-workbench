@@ -1,9 +1,9 @@
-import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach, screenshotSelectionError } from '../coach-logic.js';
+import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach } from '../coach-logic.js';
 import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { copyDraftText, draftLength, redlineLabel } from '../draft-logic.js';
 import { streamRevocation } from '../errors.js';
-import { reviewScreenshots } from './screenshot-import.js';
+import { reviewScreenshots, sendScreenshots, shotJobStrip } from './screenshot-import.js';
 import { savedText } from '../screenshot-logic.js';
 import { hasWeComEvidence } from '../evidence-logic.js';
 import { segmentedTabs, tagPillBar } from '../components.js';
@@ -423,6 +423,11 @@ export function sidebarPage(options) {
     audioBtn.classList.add('sidebar-feed-btn');
     audioBtn.append(iconSvg('mic', 13), element('span', '传录音'));
 
+    // 截图后台识别的状态条：识别中、待核对、失败都在投喂区里处理，核对保存后照常走回执和问军师。
+    const shotStrip = screenshotsAllowed && !isReadOnly && !options.insideDrawer
+      ? shotJobStrip({ request, customerId: customer.id, customerName: customer.name, signal: viewSignal,
+        onReceipt: receipt => void afterScreenshots(receipt) })
+      : null;
     if (!isReadOnly && !options.insideDrawer) {
       const feedBar = element('section', undefined, 'sidebar-feed-bar');
       feedBar.setAttribute('aria-label', '快捷投喂区');
@@ -441,7 +446,7 @@ export function sidebarPage(options) {
         chainLabel.append(chainBox, element('span', '截图后问军师'));
         feedFoot.append(chainLabel);
       }
-      feedBar.append(feedBtns, feedFoot, shotList, receiptSlot);
+      feedBar.append(feedBtns, feedFoot, ...(shotStrip ? [shotStrip.root] : []), shotList, receiptSlot);
       main.append(feedBar);
     }
 
@@ -477,36 +482,22 @@ export function sidebarPage(options) {
 
     async function handleScreenshots(files) {
       if (!screenshotsAllowed || isReadOnly || uploading || running) return;
-      const problem = screenshotSelectionError(files);
-      if (problem) return toast(problem);
-      const body = new FormData();
-      for (const file of files) body.append('images', file, file.name || 'screenshot.png');
-      let mayAsk = false;
+      const busy = shotStrip?.blocked();
+      if (busy) return void toast(busy);
+      let result = null;
       uploading = true;
       pickBtn.disabled = true;
-      pickBtn.replaceChildren(iconSvg('camera', 13), element('span', 'AI 识别中…'));
+      pickBtn.replaceChildren(iconSvg('camera', 13), element('span', '正在上传…'));
       syncSubmitState();
       try {
-        let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
-          { method: 'POST', body, signal, timeoutMs: 90000 });
+        const path = '/customers/' + encodeURIComponent(customer.id) + '/screenshots';
+        // 后台识别时服务端立即返回「识别中」，识别好了由状态条打开核对。
+        result = await sendScreenshots({ request, path, files, signal });
+        if (!result || signal.aborted || result.status === 'recognizing') return;
         if (result.status === 'pending_confirmation') {
-          result = await reviewScreenshots({ request, path: '/customers/' + encodeURIComponent(customer.id) + '/screenshots',
+          result = await reviewScreenshots({ request, path,
             signal: viewSignal, customerName: customer.name, draft: { ...result, multiImage: files.length > 1, originals: files } });
         }
-        if (!result || signal.aborted) return;
-        if (Number.isSafeInteger(result.customerVersion) && detail) {
-          detail = { ...detail, version: result.customerVersion };
-        }
-        mayAsk = screenshotCoachEligible(result);
-        const inserted = Number(result.insertedCount) || 0;
-        const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
-        if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
-        drawBatches();
-        lastReceiptText = savedText(result, { painPoint: result.painPointRecorded === true });
-        if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
-        drawReceipt();
-        void plans.refresh();
-        toast(lastReceiptText);
       } catch (error) {
         if (signal.aborted) return;
         if (streamRevocation(error.code) === 'customer') return customerGone();
@@ -519,7 +510,26 @@ export function sidebarPage(options) {
         syncSubmitState();
       }
       // ask 会检查上传锁，必须在 finally 解锁后再启动。
-      if (mayAsk && autoChainCoach && !isRestricted && !planRestricted && !signal.aborted && await verifyContact()) {
+      await afterScreenshots(result);
+    }
+
+    // 截图入档后：更新版本、记批次和回执、刷新计划，符合条件时接着问军师。
+    async function afterScreenshots(result) {
+      if (!result || signal.aborted) return;
+      if (Number.isSafeInteger(result.customerVersion) && detail) {
+        detail = { ...detail, version: result.customerVersion };
+      }
+      const mayAsk = screenshotCoachEligible(result);
+      const inserted = Number(result.insertedCount) || 0;
+      const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
+      if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
+      drawBatches();
+      lastReceiptText = savedText(result, { painPoint: result.painPointRecorded === true });
+      if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
+      drawReceipt();
+      void plans.refresh();
+      toast(lastReceiptText);
+      if (mayAsk && autoChainCoach && !isRestricted && !planRestricted && !uploading && !running && !signal.aborted && await verifyContact()) {
         if (activeSidebarTab !== 'coach' || viewSignal.aborted) {
           activeSidebarTab = 'coach';
           draw(true);

@@ -4,6 +4,7 @@ import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyS
 import { followupKinds } from '../followups.js';
 import { followupQueue } from './followup-queue.js';
 import { homePath } from '../router.js';
+import { shotJobs, shotPhaseText } from '../shot-jobs.js';
 
 export function mobilePlanLine(card) {
   const first = card.planSummary?.first;
@@ -24,6 +25,7 @@ export function mobilePlanLine(card) {
 export function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
+  link.dataset.customerId = card.id;
   const { bucket, reason, dueDate } = card.actionBucket;
   const plan = card.planSummary && mobilePlanLine(card);
   let dotTone = '';
@@ -96,6 +98,57 @@ export function customerCard(card) {
 
   link.append(avatar, body, side);
   return link;
+}
+
+// 客户列表上方的截图识别入口：识别中、待核对的批次，点一条进到该客户，识别好的直接打开核对。
+export function shotTray({ navigate }) {
+  const root = element('section', undefined, 'shot-tray glass-card');
+  root.setAttribute('aria-label', '截图识别');
+  root.hidden = true;
+  function draw(items) {
+    root.replaceChildren();
+    if (!items.length) { root.hidden = true; return; }
+    const running = items.filter(item => item.status === 'recognizing').length;
+    const ready = items.length - running;
+    const head = element('div', undefined, 'shot-tray-head');
+    head.append(element('strong', '截图识别'),
+      element('small', [running && '识别中 ' + running, ready && '待核对 ' + ready].filter(Boolean).join(' · ')));
+    const list = element('div', undefined, 'shot-tray-list');
+    for (const item of items) {
+      const button = element('button', undefined, 'shot-tray-item');
+      button.type = 'button';
+      button.dataset.state = item.status === 'recognizing' ? 'busy' : 'ready';
+      button.append(element('span', item.customerName || '客户'),
+        element('small', item.status === 'recognizing' ? shotPhaseText[item.phase] || '识别中' : '待核对'));
+      if (item.sameBinding === false) {
+        button.disabled = true;
+        button.title = '这批截图是用另一个企微号上传的，请切换到该企微号后核对';
+      }
+      button.addEventListener('click', () => {
+        if (item.status === 'pending_confirmation') shotJobs.want(item.pendingBatchId);
+        const href = homePath + 'c/' + encodeURIComponent(item.customerId);
+        if (typeof navigate === 'function') navigate(href); else location.href = href;
+      });
+      list.append(button);
+    }
+    root.append(head, list);
+    root.hidden = false;
+  }
+  return { root, draw };
+}
+
+// 客户行右侧挂「截图识别中 / 截图待核对」，待核对优先。
+export function paintShotFlags(results, items) {
+  const states = new Map();
+  for (const item of items) if (states.get(item.customerId) !== 'pending_confirmation') states.set(item.customerId, item.status);
+  for (const card of results.querySelectorAll('.customer-card')) {
+    card.querySelector('.shot-flag')?.remove();
+    const state = states.get(card.dataset.customerId);
+    if (!state) continue;
+    const ready = state === 'pending_confirmation';
+    const flag = element('small', ready ? '截图待核对' : '截图识别中', 'shot-flag' + (ready ? ' ready' : ''));
+    (card.querySelector('.customer-aside') || card).append(flag);
+  }
 }
 
 export function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss' }) {
@@ -187,6 +240,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   if (!fromBoss) main.classList.add('sales-list-page');
   const sync = { account: filters.wecomAccount || '' };
   if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot, sync }));
+  const tray = fromBoss ? null : shotTray({ navigate });
+  if (tray) main.append(tray.root);
   main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
@@ -398,6 +453,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     tabs.setAttribute('aria-label',filters.planBucket ? '按计划分组的客户人数' : '原客户状态分组');
     drawTabs(page.planCounts || page.counts);
     results.replaceChildren(...page.items.map(customerCard));
+    if (tray) paintShotFlags(results, shotJobs.items());
     if (!page.items.length) results.append(element('p', '当前分组没有符合条件的客户。', 'list-state'));
     drawFooterStrip(page);
     tail.replaceChildren();
@@ -510,5 +566,10 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     main.append(bossBottomDock('workbench', navigate));
   }
   show(main, redline);
+  if (tray) {
+    const stop = shotJobs.subscribe(items => { tray.draw(items); paintShotFlags(results, items); });
+    signal.addEventListener('abort', stop, { once: true });
+    shotJobs.start();
+  }
   reset(saved);
 }

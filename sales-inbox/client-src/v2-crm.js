@@ -155,7 +155,7 @@
       return task ? planBuckets[task.bucket] || '待处理' : '';
     }
 
-    function CrmRow({ card, selected, onOpen, plan, draft, now }) {
+    function CrmRow({ card, selected, onOpen, plan, draft, now, shot }) {
       const { bucket, reason, dueDate } = card.actionBucket || {};
       const date = dueDate || card.nextFollowAt;
       const { name, organization } = visName(card);
@@ -185,6 +185,8 @@
               readonly ? visIcon('lock') : state === 'done' ? visIcon('circle-check') : null, time)),
           h('div', { className: 'detail cut jobRow' },
             draft && h('span', { className: 'orange' }, '草稿'),
+            shot && h('span', { className: shot === 'pending_confirmation' ? 'orange' : 'muted' },
+              shot === 'pending_confirmation' ? '截图待核对' : '截图识别中'),
             readonly || stopped || closed
               ? h('span', { className: 'row muted' }, visIcon(stopped ? 'bell-off' : 'lock'),
                   stopped ? '暂停主动联系' : closed ? stage || '已结案' : (card.ownerName || '同事') + '负责')
@@ -521,6 +523,7 @@
           loading:tools.busy ? '正在刷新' : loading ? '读取客户中' : activity.reading ? '同步计划中' : '',
           failed:error || activity.error?.message, stamp:activity.receivedAt,
         }, onList: () => setDrawer('showL'), onQueue: schedule,
+          onShotJob: job => { shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
           activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,

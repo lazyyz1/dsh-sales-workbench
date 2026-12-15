@@ -3246,6 +3246,7 @@ function openMomentCard({ title, text, signal }) {
       SANDBOX_BLOCKED: '当前环境禁止模型调用。',
       EMPTY_EXTRACTION: '没有识别到聊天消息，请换清晰的截图。',
       SCREENSHOT_MISMATCH: '截图与客户名称不一致，请核对。',
+      SCREENSHOT_QUEUE_FULL: '截图识别排队的批次太多，请等部分识别完成后再上传。',
       RATE_LIMITED: '操作太频繁，请稍后重试。',
       VLM_UNCONFIGURED: '截图识别尚未配置，请联系管理员。',
       VLM_CONFIG_INVALID: '截图识别配置有误，请联系管理员。',
@@ -3941,6 +3942,34 @@ function openMomentCard({ title, text, signal }) {
     // —— 聊天截图入档：选图 → 识别 → 逐条核对修改 → 保存到聊天记录 ——
     // 哪些客户值得上传由销售自己判断；AI 只负责识别，保存前每条都能改，谁说的识别不出来必须人工选。
     const pad2 = value => String(value).padStart(2, '0');
+    // 上传前在本机压缩截图：宽度超过 1080 的等比缩小，统一转 JPEG。压不小、解不开或超出画布上限时原样上传。
+    async function compressShot(file) {
+      if (!file || typeof document === 'undefined' || typeof createImageBitmap !== 'function') return file;
+      if (file.type && !file.type.startsWith('image/')) return file;
+      let bitmap = null;
+      try {
+        bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, 1080 / bitmap.width);
+        if (scale === 1 && file.size <= 400 * 1024) return file;
+        const width = Math.round(bitmap.width * scale), height = Math.round(bitmap.height * scale);
+        if (!width || !height || width * height > 16000000) return file;
+        const canvas = document.createElement('canvas');
+        canvas.width = width; canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) return file;
+        context.fillStyle = '#fff'; context.fillRect(0, 0, width, height);
+        context.drawImage(bitmap, 0, 0, width, height);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+        canvas.width = 0; canvas.height = 0;
+        if (!blob || blob.size >= file.size) return file;
+        return new File([blob], (file.name || 'screenshot').replace(/\.[^./]*$/, '') + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified });
+      } catch { return file; } finally { bitmap?.close?.(); }
+    }
+    async function compressShots(files) {
+      const ready = [];
+      for (const file of files) ready.push(await compressShot(file));
+      return ready;
+    }
     function shotLocalTime(iso) {
       const date = new Date(iso);
       if (!Number.isFinite(date.getTime())) return '';
@@ -4012,6 +4041,81 @@ function openMomentCard({ title, text, signal }) {
       return row.timeText || (row.time ? row.time.slice(5, 10).replace('-', '/') + ' ' + clock : '时间待补');
     }
 
+    // —— 截图后台识别：本人名下识别中、待核对的批次。切客户、刷新都从服务端恢复 ——
+    // 有识别中的批次每 3 秒查一次，否则 30 秒；页面在后台时 60 秒。会话不能查（非企微销售）就停，等下次上传再查。
+    const shotJobs = (() => {
+      let items = [], timer = 0, inflight = null, blocked = false, want = '', started = false;
+      const listeners = new Set();
+      const originals = new Map();
+      const hidden = () => typeof document !== 'undefined' && document.hidden;
+      // 测试环境可能没有计时器，没有就只在上传、放弃时手动刷新。
+      const later = (fn, ms) => typeof setTimeout === 'function' ? setTimeout(fn, ms) : 0;
+      const cancelTimer = id => { if (id && typeof clearTimeout === 'function') clearTimeout(id); };
+      function schedule() {
+        cancelTimer(timer);
+        if (!started || !listeners.size || blocked) return;
+        const delay = hidden() ? 60000 : items.some(item => item.status === 'recognizing') ? 3000 : 30000;
+        timer = later(() => void refresh(), delay);
+      }
+      function refresh() {
+        cancelTimer(timer);
+        inflight ??= v2Request('/screenshot-jobs', { timeoutMs: 15000 }).then(data => {
+          blocked = false;
+          items = Array.isArray(data?.items) ? data.items : [];
+          const live = new Set(items.map(item => item.pendingBatchId));
+          for (const id of originals.keys()) if (!live.has(id)) originals.delete(id);
+          for (const listener of listeners) listener(items);
+        }, error => { if ([401, 403].includes(error?.status)) blocked = true; })
+          .finally(() => { inflight = null; schedule(); });
+        return inflight;
+      }
+      return {
+        items: () => items,
+        subscribe(listener) {
+          listeners.add(listener);
+          listener(items);
+          return () => { listeners.delete(listener); if (!listeners.size) cancelTimer(timer); };
+        },
+        // 顶栏入口挂载、或刚提交了后台识别时才开始轮询；只渲染单个客户时不额外请求。
+        start() { if (!started) { started = true; void refresh(); } },
+        // 上传或放弃后立即刷新；被会话拦下过的也重新试一次。
+        kick() { if (!started) return Promise.resolve(); blocked = false; return refresh(); },
+        originals,
+        // 从任务入口点进来的批次：打开该客户后直接弹出核对。
+        want(id) { if (id !== undefined) want = id; return want; },
+      };
+    })();
+    function useShotJobs() {
+      const [items, setItems] = useState(shotJobs.items());
+      useEffect(() => shotJobs.subscribe(setItems), []);
+      return items;
+    }
+    const shotPhaseText = { queued: '排队中', running: '识别中', retrying: '识别出错，稍后自动重试' };
+    // 顶栏入口：本人所有识别中、待核对的截图，点一条直接打开该客户的核对。
+    function ShotJobsTray({ onOpen }) {
+      const items = useShotJobs();
+      const [open, setOpen] = useState(false);
+      useEffect(() => { shotJobs.start(); }, []);
+      if (!items.length) return null;
+      const running = items.filter(item => item.status === 'recognizing').length;
+      const ready = items.length - running;
+      const label = [running && '识别中 ' + running, ready && '待核对 ' + ready].filter(Boolean).join(' · ');
+      return h(Fragment, null,
+        visButton(h(Fragment, null, visIcon('photo'), h('span', null, '截图 ' + label)),
+          () => setOpen(true), 'plain v-shot-tray' + (ready ? ' ready' : ''), null, { 'aria-label': '截图识别：' + label }),
+        open && h(Modal, { title: '截图识别', onClose: () => setOpen(false) },
+          h('div', { className: 'line' }, h('h2', null, '截图识别'), h(CloseButton, { onClose: () => setOpen(false) })),
+          caption('识别在后台进行，可以先处理别的客户。识别好的批次保留 24 小时，过期未核对会自动放弃。', { className: 'sales-muted' }),
+          h('ul', { className: 'v-shot-jobs' }, ...items.map(item => h('li', { key: item.pendingBatchId },
+            h('button', { type: 'button', disabled: item.sameBinding === false,
+              title: item.sameBinding === false ? '这批截图是用另一个企微号上传的，请切换到该企微号后核对' : undefined,
+              onClick: () => { setOpen(false); onOpen?.(item); } },
+              h('b', { className: 'cut' }, item.customerName || '客户'),
+              h('small', null, (item.progress?.total || 0) + ' 张'),
+              h('span', { className: 'push ' + (item.status === 'recognizing' ? 'muted' : 'orange') },
+                item.status === 'recognizing' ? shotPhaseText[item.phase] || '识别中' : '待核对')))))));
+    }
+
     function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange }) {
       const localPicker = useRef(null);
       const picker = quickShotPicker || localPicker;
@@ -4026,6 +4130,16 @@ function openMomentCard({ title, text, signal }) {
       const [timing, setTiming] = useState('');
       // 正在对照的原图序号；null 表示没打开原图面板。
       const [original, setOriginal] = useState(null);
+      // 后台识别：这位客户在本企微号下识别中、待核对的批次；识别失败的批次单独提示。
+      const jobs = useShotJobs();
+      const mine = jobs.filter(item => item.customerId === lead.id && item.sameBinding !== false);
+      const running = mine.find(item => item.status === 'recognizing');
+      const ready = mine.find(item => item.status === 'pending_confirmation');
+      const live = useRef({});
+      live.current = { running, ready };
+      const loaded = useRef('');
+      const watching = useRef('');
+      const [failed, setFailed] = useState(null);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -4033,6 +4147,7 @@ function openMomentCard({ title, text, signal }) {
         const restore = saved && (!saved.draft.expiresAt || Date.parse(saved.draft.expiresAt) > Date.now());
         if (!restore) shotDrafts?.current?.delete(lead.id);
         pending.current = !!restore;
+        loaded.current = ''; watching.current = ''; setFailed(null);
         setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false); setOriginal(null);
         const target = files => { if (!controller.signal.aborted) return upload(files); };
         if (triggerUploadRef) triggerUploadRef.current = target;
@@ -4048,21 +4163,92 @@ function openMomentCard({ title, text, signal }) {
         onReviewChange?.(draft?.targetId === lead.id);
       }, [draft, lead.id, onReviewChange]);
       const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
+      // 识别好了：载入待核对内容，出现「继续核对截图」；从顶栏入口点进来的直接打开核对。
+      useEffect(() => {
+        if (!ready || busy) return;
+        const wanted = shotJobs.want() === ready.pendingBatchId;
+        if (draft?.pendingBatchId === ready.pendingBatchId) {
+          if (wanted && embedded) { shotJobs.want(''); setReviewOpen(true); }
+          return;
+        }
+        if (draft || loaded.current === ready.pendingBatchId) return;
+        loaded.current = ready.pendingBatchId;
+        void loadPending(ready.pendingBatchId, wanted);
+      }, [ready?.pendingBatchId, draft?.pendingBatchId, busy]);
+      // 识别中的批次从列表里消失又没有变成待核对：多半是识别失败，查一次原因。
+      useEffect(() => {
+        const id = running?.pendingBatchId;
+        if (id) { watching.current = id; return; }
+        const gone = watching.current;
+        watching.current = '';
+        if (gone && !ready) void loadPending(gone, false);
+      }, [running?.pendingBatchId, ready?.pendingBatchId]);
+
+      async function loadPending(id, open) {
+        const signal = scope.current?.signal;
+        if (!signal || signal.aborted) return;
+        try {
+          const data = await v2Request(path + '/pending', { signal, timeoutMs: 20000 });
+          if (signal.aborted) return;
+          const item = (data?.items || []).find(entry => entry.pendingBatchId === id);
+          if (!item) return;
+          if (item.status === 'failed') return setFailed(item);
+          if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
+          const files = shotJobs.originals.get(id);
+          const next = { ...item, targetId: lead.id,
+            multiImage: (item.progress?.total || 0) > 1 || new Set(item.messages.map(message => message.imageIndex)).size > 1,
+            ...(embedded && files && { originals: files }) };
+          const nextRows = shotDraftRows(item.messages);
+          pending.current = true;
+          shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
+          setDraft(next); setRows(nextRows); setOriginal(null);
+          if (open) shotJobs.want('');
+          if (embedded) setReviewOpen(open);
+          setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
+        } catch (error) {
+          if (!signal.aborted) setNotice({ error: true, text: error.message });
+        }
+      }
+      // 取消识别中的批次，或清掉识别失败的批次。
+      async function drop(id, text) {
+        const signal = scope.current?.signal;
+        if (!signal || signal.aborted || !id) return;
+        setFailed(null);
+        setNotice({ text });
+        await v2Request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal }).catch(() => undefined);
+        if (!signal.aborted) void shotJobs.kick();
+      }
 
       async function upload(files) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted) return;
         if (pending.current) return setNotice({ error: true, text: '本批截图还在处理，请先核对保存或放弃，再添加新截图。' });
-        const problem = pcShotError(files);
-        if (problem) return setNotice({ error: true, text: problem });
-        const body = new FormData();
-        for (const file of files) body.append('images', file, file.name || 'screenshot.png');
+        const { running: busyJob, ready: readyJob } = live.current;
+        if (busyJob || readyJob) return setNotice({ error: true,
+          text: '这位客户还有一批截图' + (busyJob ? '在识别' : '待核对') + '，处理完再传新的。' });
+        if (files.length > pcShotLimits.count) return setNotice({ error: true, text: pcShotError(files) });
         pending.current = true;
         setBusy('reading');
         setNotice({ text: '正在识别截图，大约需要半分钟…' });
         try {
-          const result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
+          // 先在本机压缩再校验大小：原图超限但压缩后够小的也能传。
+          const ready = await compressShots(files);
           if (signal.aborted) return;
+          const problem = pcShotError(ready);
+          if (problem) { pending.current = false; setNotice({ error: true, text: problem }); return; }
+          const body = new FormData();
+          for (const file of ready) body.append('images', file, file.name || 'screenshot.png');
+          const result = await v2Request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
+          if (signal.aborted) return;
+          // 后台识别：服务端收下就返回，识别好了再从任务列表载入核对内容。
+          if (result?.status === 'recognizing' && result.pendingBatchId) {
+            pending.current = false;
+            if (embedded) shotJobs.originals.set(result.pendingBatchId, files);
+            shotJobs.start();
+            void shotJobs.kick();
+            setNotice({ text: '已提交识别，可以先处理别的客户，识别好了会提醒你核对。' });
+            return true;
+          }
           if (!result?.pendingBatchId || !Array.isArray(result.messages)) throw new Error('无法读取截图批次，请重新识别。');
           const draft = { ...result, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
           const rows = shotDraftRows(result.messages);
@@ -4096,6 +4282,7 @@ function openMomentCard({ title, text, signal }) {
           const pain = draft.painPoint ? '，已记挖出痛点' : '';
           setNotice(compact && onSaved ? null : { text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + pain + '。' });
           onSaved?.(draft.painPoint ? { ...result, painPointRecorded: true } : result);
+          void shotJobs.kick();
         } catch (error) {
           if (!signal.aborted) setNotice({ error: true, text: error.code === 'ALREADY_RESOLVED' ? '本批已处理，请刷新聊天记录核对结果。' : error.message });
         } finally {
@@ -4108,6 +4295,7 @@ function openMomentCard({ title, text, signal }) {
         pending.current = false;
         setDraft(null); setRows([]); setNotice({ text: '已放弃这批截图。' });
         if (id) await v2Request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal: scope.current.signal }).catch(() => undefined);
+        if (id) void shotJobs.kick();
       }
       const change = (key, patch) => setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
       const remove = key => {
@@ -4119,7 +4307,15 @@ function openMomentCard({ title, text, signal }) {
       };
 
       if (!draft || draft.targetId !== lead.id) {
-        if (embedded) return notice && caption(notice.text, { role: notice.error ? 'alert' : 'status',
+        if (embedded && running) return h('div', { className: 'minor v-review-hint v-shot-running', role: 'status' },
+          h('span', null, '截图' + (shotPhaseText[running.phase] || '识别中') + ' · ' + (running.progress?.total || 0) +
+            ' 张，可以先处理别的客户'),
+          quietButton('取消', { onClick: () => void drop(running.pendingBatchId, '已取消这批截图识别。') }),
+          notice?.error && h('span', { role: 'alert', style: { flexBasis: '100%', color: 'var(--red)' } }, notice.text));
+        if (embedded && failed) return h('div', { className: 'minor v-review-hint', role: 'alert', 'data-error': true },
+          h('span', null, '截图识别没有成功：' + (v2Messages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '') + '。'),
+          quietButton('知道了', { onClick: () => void drop(failed.pendingBatchId, '') }));
+        if (embedded) return notice?.text && caption(notice.text, { role: notice.error ? 'alert' : 'status',
           className: 'minor v-review-hint', 'data-error': notice.error });
         if (compact) {
           return h(Fragment, null,
@@ -5015,7 +5211,7 @@ function openMomentCard({ title, text, signal }) {
     }
 
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
-      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity }) {
+      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
@@ -5031,6 +5227,7 @@ function openMomentCard({ title, text, signal }) {
         h('div', { className: 'tabs' }, visButton('客户工作台', onHome, 'on', null, { 'aria-current': 'page' }),
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
+          h(ShotJobsTray, { onOpen: onShotJob }),
           activity && h(DeskSync,{activity,onRefresh}),
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
@@ -5164,6 +5361,9 @@ function openMomentCard({ title, text, signal }) {
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now }) {
       const totals = !legacy && page?.planCounts;
+      // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
+      const shots = new Map();
+      for (const job of useShotJobs()) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
       const group = filters.planBucket || 'all';
       const filter = key => onChange({ planBucket: key, bucket: 'ALL' });
       const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
@@ -5192,7 +5392,7 @@ function openMomentCard({ title, text, signal }) {
           !error && !items.length && (loading || !page ? h(ReadStatus,{text:'正在读取客户列表…'}) : h('div',{className:'empty'},'没有匹配的客户')),
           !error && outside && h('div', { className: 'fine v-outside cut', title: currentLabel.name }, '当前查看 · ' + currentLabel.name + '（列表外）'),
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
-            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), onOpen })),
+            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
         h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
           totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),
@@ -5673,7 +5873,7 @@ function openMomentCard({ title, text, signal }) {
       return task ? planBuckets[task.bucket] || '待处理' : '';
     }
 
-    function CrmRow({ card, selected, onOpen, plan, draft, now }) {
+    function CrmRow({ card, selected, onOpen, plan, draft, now, shot }) {
       const { bucket, reason, dueDate } = card.actionBucket || {};
       const date = dueDate || card.nextFollowAt;
       const { name, organization } = visName(card);
@@ -5703,6 +5903,8 @@ function openMomentCard({ title, text, signal }) {
               readonly ? visIcon('lock') : state === 'done' ? visIcon('circle-check') : null, time)),
           h('div', { className: 'detail cut jobRow' },
             draft && h('span', { className: 'orange' }, '草稿'),
+            shot && h('span', { className: shot === 'pending_confirmation' ? 'orange' : 'muted' },
+              shot === 'pending_confirmation' ? '截图待核对' : '截图识别中'),
             readonly || stopped || closed
               ? h('span', { className: 'row muted' }, visIcon(stopped ? 'bell-off' : 'lock'),
                   stopped ? '暂停主动联系' : closed ? stage || '已结案' : (card.ownerName || '同事') + '负责')
@@ -6039,6 +6241,7 @@ function openMomentCard({ title, text, signal }) {
           loading:tools.busy ? '正在刷新' : loading ? '读取客户中' : activity.reading ? '同步计划中' : '',
           failed:error || activity.error?.message, stamp:activity.receivedAt,
         }, onList: () => setDrawer('showL'), onQueue: schedule,
+          onShotJob: job => { shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
           activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
@@ -7207,6 +7410,16 @@ function openMomentCard({ title, text, signal }) {
       .sales-visual .v-flow .v-note { overflow-wrap: anywhere; text-align: center; font-size: 12px; color: var(--muted); }
       .sales-visual .v-review-hint, .sales-visual .v-draft-report { margin: 5px 0; font-size: 12px; overflow-wrap: anywhere; }
       .sales-visual .v-draft-report { max-height: 60px; overflow: auto; }
+      /* 截图后台识别：顶栏入口、任务列表、当前客户的识别中提示 */
+      .sales-visual .v-shot-tray { gap: 5px; font-size: 12px; color: var(--muted); }
+      .sales-visual .v-shot-tray.ready { color: var(--warn); background: var(--orange-soft); border-color: var(--orange-stroke); }
+      .sales-visual .v-shot-jobs { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; min-width: min(420px, 80vw); }
+      .sales-visual .v-shot-jobs button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); text-align: left; font-weight: 400; }
+      .sales-visual .v-shot-jobs button:hover:not(:disabled) { background: var(--surface-hover); }
+      .sales-visual .v-shot-jobs small { color: var(--subtle); flex: none; }
+      .sales-visual .v-shot-jobs .muted { color: var(--muted); } .sales-visual .v-shot-jobs .orange { color: var(--warn); }
+      .sales-visual .v-shot-running, .sales-visual .v-review-hint[data-error=true] { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .sales-visual .v-shot-running { color: var(--muted); }
       .sales-visual .v-review-hint[data-error=true], .sales-visual .v-draft-report[role=alert],
       .sales-visual .v-flow [role=alert], .sales-visual .file[data-failed=true] { color: var(--red); }
       .sales-visual .file .txt.cut { flex: 1; text-align: left; }

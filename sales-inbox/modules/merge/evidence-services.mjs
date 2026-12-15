@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
@@ -9,6 +8,7 @@ import { createScreenshotService } from '../evidence-guard/screenshots.mjs';
 import { authorizeWrite, missing } from '../mobile-api/shared.mjs';
 import { confirmedBatchFromEvidence } from './callbacks.mjs';
 import { createScreenshotVlm } from './screenshot-vlm.mjs';
+import { createScreenshotJobs } from './screenshot-jobs.mjs';
 
 export function evidenceActor({ actor, person, session, ownerTenantFor, customerAccess }) {
   return { ...actor, ownerTenantFor, customerAccess, sessionCorpId: session.corpId, personId: person.id, personName: person.name, sessionKind: session.sessionKind, corpId: session.corpId,
@@ -16,15 +16,14 @@ export function evidenceActor({ actor, person, session, ownerTenantFor, customer
 }
 
 export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
-  queueDossier, onRedlineAlert, onRedlineResolve, reviewOwnerForCard }) {
+  queueDossier, onRedlineAlert, onRedlineResolve, reviewOwnerForCard, resolveSalesTask }) {
   const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
-  const operations = new AsyncLocalStorage();
+  let pool;
   const byConnection = new WeakMap();
   const pending = new Set();
   let lifetime = new AbortController();
 
   function assertCanWrite(db, actor, scope) {
-    operations.getStore()?.signal.throwIfAborted();
     return storage.runOn(db, () => {
       const lead = storage.getCustomer(scope.customerId)?.body;
       if (scope.tenantId !== actor.tenantId || scope.corpId !== lead?.wecom?.corpId) throw missing();
@@ -33,9 +32,8 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
       return lead;
     });
   }
-  function services(connection) {
+  function onConnection(db) {
     if (storage.readOnly) throw storage.unavailable();
-    const db = connection ?? storage.open();
     if (byConnection.has(db)) return byConnection.get(db);
     const evidence = createEvidenceStore(db, { now });
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
@@ -49,14 +47,18 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
           { crmV2Written: true });
       }),
       customerVersion: id => storage.runOn(db, () => storage.getCustomer(id)?.version),
-      storageDir: join(folder, 'sales-screenshots'), parseWithVlm({ images }) {
-        const { signal, actor, scope } = operations.getStore();
-        // 落原图期间权限可能变化，发送给模型前再核对一次。
-        assertCanWrite(db, actor, scope);
-        return parse(images, signal);
-      } });
+      storageDir: join(folder, 'sales-screenshots') });
     const value = { db, evidence, redline, screenshots };
     byConnection.set(db, value);
+    return value;
+  }
+  function services(connection) {
+    const value = onConnection(connection ?? storage.open());
+    if (!connection) {
+      pool ??= createScreenshotJobs({ db: value.db, storage, screenshots: value.screenshots, config: screenshotVlm,
+        now, parse, assertCanWrite, resolveActor: (person, grant) => evidenceActor(resolveSalesTask(person, grant)) });
+      value.jobs = pool;
+    }
     return value;
   }
   function snapshot(read) {
@@ -65,10 +67,11 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     db.exec('BEGIN');
     try { return storage.runOn(db, read); } finally { db.exec('END'); }
   }
-  async function screenshot(request, actor, scope, work) {
-    const signal = AbortSignal.any([request.signal, lifetime.signal]);
+  async function screenshot(request, work, { background = false } = {}) {
+    // 异步上传已完整读完 multipart，之后的落盘和入队只随 Core 停服取消。
+    const signal = background ? lifetime.signal : AbortSignal.any([request.signal, lifetime.signal]);
     if (signal.aborted) throw new RequestError(499, '截图请求已取消', { code: 'CLIENT_DISCONNECTED' });
-    const operation = operations.run({ signal, actor, scope }, work);
+    const operation = work(signal);
     pending.add(operation);
     try { return await operation; }
     catch (error) {
@@ -100,15 +103,22 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     lastScreenshotAt: lead => forLead(lead, lastScreenshotCommit, null),
     services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
     start() {
-      const { redline } = services();
+      const { redline, jobs } = services();
       if (lifetime.signal.aborted) lifetime = new AbortController();
+      jobs.start();
       setImmediate(() => Promise.resolve().then(() => redline.drainPendingScans()).catch(error => process.emitWarning(error)));
     },
     async stop() {
       lifetime.abort();
+      await pool?.stop();
       await Promise.allSettled(pending);
+      pool = undefined;
       // 启动恢复和提交后的扫描都在下一轮执行，关闭主库前等它们结束。
       await new Promise(resolve => setImmediate(resolve));
     },
-    cleanup: () => services().screenshots.cleanupExpired() };
+    cleanup() {
+      const { jobs, screenshots } = services();
+      jobs.cleanup();
+      return screenshots.cleanupExpired();
+    } };
 }

@@ -1792,3 +1792,24 @@ dialog.chat-side:not(.chat-boss-rail)::backdrop { clip-path: inset(84px 0 0); }
   .chat-rail-tabs { gap: 9px; }
   .chat-quick .action { font-size: 11px; }
 }
+
+/* 截图后台识别：客户列表入口、行内标记、当前客户的状态条 */
+.shot-tray { display: grid; gap: 8px; padding: 10px 12px; margin: 0 0 10px; }
+.shot-tray-head { display: flex; align-items: baseline; gap: 8px; }
+.shot-tray-head strong { font-size: 13px; }
+.shot-tray-head small { color: var(--muted); font-size: 11.5px; }
+.shot-tray-list { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.shot-tray-item { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 70vw; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--card, transparent); color: var(--ink); font: inherit; font-size: 12.5px; cursor: pointer; }
+.shot-tray-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shot-tray-item small { color: var(--muted); font-size: 11px; }
+.shot-tray-item[data-state="ready"] { background: var(--amber-soft); border-color: var(--amber-stroke); }
+.shot-tray-item[data-state="ready"] small { color: var(--amber); }
+.shot-tray-item:disabled { opacity: 0.55; cursor: not-allowed; }
+.customer-aside .shot-flag { color: var(--muted); font-size: 10.5px; }
+.customer-aside .shot-flag.ready { color: var(--amber); font-weight: 600; }
+.shot-job-strip { display: flex; align-items: center; gap: 8px; padding: 7px 10px; margin: 0 0 6px; border-radius: var(--radius-sm); font-size: 12.5px; background: var(--blue-soft); color: var(--ink); }
+.shot-job-strip > span { flex: 1; min-width: 0; }
+.shot-job-strip .action { flex: none; padding: 4px 10px; font-size: 12px; }
+.shot-job-strip[data-tone="ready"] { background: var(--amber-soft); color: var(--amber); }
+.shot-job-strip[data-tone="danger"] { background: var(--red-soft); color: var(--red); }
+.shot-job-strip svg { flex: none; }

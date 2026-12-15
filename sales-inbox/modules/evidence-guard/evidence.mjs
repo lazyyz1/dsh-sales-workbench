@@ -81,10 +81,13 @@ export function ensureEvidenceSchema(db) {
       ['pending_screenshot_batches', 'owner_id', 'TEXT'],
       ['pending_screenshot_batches', 'discarding_at', 'INTEGER'],
       ['pending_screenshot_batches', 'image_hashes_json', 'TEXT'],
+      ['pending_screenshot_batches', 'upload_json', 'TEXT'],
     ]) {
       if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name=?').get(table, column))
         db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
     }
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_pending_shots_person ON pending_screenshot_batches
+      (tenant_key,person_id,binding_id,expires_at) WHERE confirmed_at IS NULL AND discarding_at IS NULL`);
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='evidence_native_state'").get()) return;
     db.exec(`CREATE TABLE IF NOT EXISTS evidence_native_state (
       tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, source TEXT NOT NULL, native_id TEXT NOT NULL,

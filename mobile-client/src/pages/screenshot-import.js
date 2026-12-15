@@ -1,8 +1,117 @@
 import { screenshotSelectionError } from '../coach-logic.js';
+import { compressScreenshots } from '../image-compress.js';
 import { draftPayload, draftProblem, draftRows, shotMismatchReasons, savedText } from '../screenshot-logic.js';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
+import { errorMessages } from '../errors.js';
+import { shotJobs, shotPhaseText } from '../shot-jobs.js';
 
 // 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
+// 压缩、校验、提交截图。服务端支持后台识别时立即返回「识别中」，识别好了再从任务列表核对；
+// 旧服务端仍同步返回待核对批次。返回 null 表示没有提交。
+export async function sendScreenshots({ request, path, files, signal }) {
+  // 先在本机压缩再校验大小：原图超限但压缩后够小的也能传。
+  const ready = await compressScreenshots(files);
+  if (signal.aborted) return null;
+  const problem = screenshotSelectionError(ready);
+  if (problem) { toast(problem); return null; }
+  const body = new FormData();
+  for (const file of ready) body.append('images', file, file.name || 'screenshot');
+  const result = await request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
+  if (!signal.aborted && result?.status === 'recognizing' && result.pendingBatchId) {
+    shotJobs.originals.set(result.pendingBatchId, files);
+    shotJobs.start();
+    void shotJobs.kick();
+    toast('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+  }
+  return result;
+}
+
+// 当前客户的后台识别状态条：识别中可取消，识别好了点「去核对」，失败的说明原因。
+// 从任务入口点进来的批次会自动打开核对。onReceipt 收到保存回执。
+export function shotJobStrip({ request, customerId, customerName, signal, onReceipt }) {
+  const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
+  const root = element('div', undefined, 'shot-job-strip');
+  root.setAttribute('role', 'status');
+  root.hidden = true;
+  let running = null, ready = null, failed = null, reviewing = false, watching = '';
+  function draw() {
+    root.replaceChildren();
+    root.dataset.tone = failed ? 'danger' : ready ? 'ready' : 'busy';
+    if (failed) {
+      const reason = (errorMessages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '');
+      root.append(iconSvg('alert', 13), element('span', '截图识别没有成功：' + reason));
+      root.append(actionButton('知道了', () => void drop(failed.pendingBatchId)));
+    } else if (ready) {
+      root.append(iconSvg('check', 13), element('span', '截图识别好了 · ' + (ready.progress?.total || 0) + ' 张'));
+      const go = actionButton('去核对', () => void open(ready.pendingBatchId));
+      go.classList.add('primary');
+      go.disabled = reviewing;
+      root.append(go);
+    } else if (running) {
+      root.append(element('i', undefined, 'mobile-spinner'),
+        element('span', '截图' + (shotPhaseText[running.phase] || '识别中') + ' · ' + (running.progress?.total || 0) + ' 张，可以先处理别的客户'));
+      root.append(actionButton('取消', () => void drop(running.pendingBatchId)));
+    }
+    root.hidden = !root.childElementCount;
+  }
+  async function pending(id) {
+    const data = await request(path + '/pending', { signal, timeoutMs: 20000 });
+    return (data?.items || []).find(item => item.pendingBatchId === id) || null;
+  }
+  async function open(id) {
+    if (reviewing || signal.aborted) return;
+    reviewing = true; draw();
+    try {
+      const item = await pending(id);
+      if (signal.aborted) return;
+      if (!item) { void shotJobs.kick(); return; }
+      if (item.status === 'failed') { failed = item; return; }
+      if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages)) return;
+      const multiImage = (item.progress?.total || 0) > 1 || new Set(item.messages.map(message => message.imageIndex)).size > 1;
+      const files = shotJobs.originals.get(id);
+      const receipt = await reviewScreenshots({ request, path, signal, customerName,
+        draft: { ...item, multiImage, ...(files && { originals: files }) } });
+      if (signal.aborted) return;
+      void shotJobs.kick();
+      if (receipt) onReceipt?.(receipt);
+    } catch (error) {
+      if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
+    } finally {
+      reviewing = false;
+      if (!signal.aborted) draw();
+    }
+  }
+  async function drop(id) {
+    failed = null; draw();
+    await request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal }).catch(() => undefined);
+    if (!signal.aborted) void shotJobs.kick();
+  }
+  const stop = shotJobs.subscribe(items => {
+    const mine = items.filter(item => item.customerId === customerId && item.sameBinding !== false);
+    running = mine.find(item => item.status === 'recognizing') || null;
+    ready = mine.find(item => item.status === 'pending_confirmation') || null;
+    // 识别中的批次消失又没有变成待核对：多半是识别失败，查一次原因。
+    if (running) watching = running.pendingBatchId;
+    else if (watching) {
+      const gone = watching; watching = '';
+      if (!ready) void pending(gone).then(item => { if (item?.status === 'failed' && !signal.aborted) { failed = item; draw(); } }).catch(() => undefined);
+    }
+    draw();
+    if (ready && shotJobs.want() === ready.pendingBatchId) { shotJobs.want(''); void open(ready.pendingBatchId); }
+  });
+  signal.addEventListener('abort', stop, { once: true });
+  shotJobs.start();
+  return {
+    root,
+    // 这位客户还有识别中或待核对的批次时，不能再传新的。
+    blocked() {
+      if (running) return '这位客户还有一批截图在识别，识别好核对后再传新的';
+      if (ready) return '这位客户还有一批截图待核对，核对保存或放弃后再传新的';
+      return '';
+    },
+  };
+}
+
 export function screenshotImport({ request, customerId, customerName, signal, onSaved, controls }) {
   const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
   const box = element('div', undefined, 'shot-import glass-card');
@@ -14,32 +123,36 @@ export function screenshotImport({ request, customerId, customerName, signal, on
   const pick = actionButton('', () => input.click());
   pick.classList.add('primary');
   const setPickState = busyFlag => {
-    pick.replaceChildren(iconSvg('camera', 14), element('span', busyFlag ? '正在识别截图…' : '上传聊天截图'));
+    pick.replaceChildren(iconSvg('camera', 14), element('span', busyFlag ? '正在上传截图…' : '上传聊天截图'));
   };
   setPickState(false);
-  box.append(input, pick, element('p', '支持多张长截图（自动去重首尾重叠）；识别后先核对再归档。', 'muted'));
+  box.append(input, pick, element('p', '支持多张长截图（自动去重首尾重叠）；识别在后台进行，识别好了再核对归档。', 'muted'));
   input.addEventListener('change', () => {
     const files = Array.from(input.files || []);
     input.value = '';
     void upload(files);
   });
+  const strip = shotJobStrip({ request, customerId, customerName, signal, onReceipt: receipt => {
+    if (onSaved) toast(savedText(receipt, { painPoint: receipt.painPointRecorded === true }) + '。');
+    onSaved?.(receipt);
+  } });
 
   if (controls) {
-    controls.pick = () => pick.click();
+    controls.pick = () => { const busy = strip.blocked(); if (busy) toast(busy); else pick.click(); };
     controls.upload = upload;
+    controls.strip = strip.root;
   }
   async function upload(files) {
     if (pick.disabled || signal.aborted) return;
-    const problem = screenshotSelectionError(files);
-    if (problem) return toast(problem);
-    const body = new FormData();
-    for (const file of files) body.append('images', file, file.name || 'screenshot');
+    const busy = strip.blocked();
+    if (busy) return void toast(busy);
     pick.disabled = true;
     controls?.busy?.(true);
     setPickState(true);
     try {
-      const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-      if (!signal.aborted) await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1, originals: files }, onSaved });
+      const draft = await sendScreenshots({ request, path, files, signal });
+      if (!draft || signal.aborted || draft.status === 'recognizing') return;
+      await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1, originals: files }, onSaved });
     } catch (error) {
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {

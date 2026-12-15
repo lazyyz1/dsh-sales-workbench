@@ -216,7 +216,7 @@
     }
 
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
-      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity }) {
+      onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
@@ -232,6 +232,7 @@
         h('div', { className: 'tabs' }, visButton('客户工作台', onHome, 'on', null, { 'aria-current': 'page' }),
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
+          h(ShotJobsTray, { onOpen: onShotJob }),
           activity && h(DeskSync,{activity,onRefresh}),
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
@@ -365,6 +366,9 @@
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now }) {
       const totals = !legacy && page?.planCounts;
+      // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
+      const shots = new Map();
+      for (const job of useShotJobs()) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
       const group = filters.planBucket || 'all';
       const filter = key => onChange({ planBucket: key, bucket: 'ALL' });
       const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
@@ -393,7 +397,7 @@
           !error && !items.length && (loading || !page ? h(ReadStatus,{text:'正在读取客户列表…'}) : h('div',{className:'empty'},'没有匹配的客户')),
           !error && outside && h('div', { className: 'fine v-outside cut', title: currentLabel.name }, '当前查看 · ' + currentLabel.name + '（列表外）'),
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
-            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), onOpen })),
+            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
         h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
           totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),

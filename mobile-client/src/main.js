@@ -8,6 +8,7 @@ import { momentsPage } from './pages/moments.js';
 import { sidebarPage } from './pages/sidebar.js';
 import { bossPage } from './pages/boss.js';
 import { redlinePage } from './pages/redline.js';
+import { shotJobs } from './shot-jobs.js';
 
 function startMobile() {
   applyTheme('light');
@@ -230,6 +231,9 @@ function startMobile() {
       const active = session.read();
       if (!active || active.token !== draftSession || active.sessionKind === 'boss_feishu') {
         noteDrafts.clear(); noteDrafts = new Map(); draftSession = active?.token || null;
+        // 截图识别状态跟着会话走：换账号、退出时清空；老板会话不查。
+        shotJobs.bind(null);
+        if (active && active.sessionKind !== 'boss_feishu') shotJobs.bind(request);
       }
       if (route === 'login') {
         const next = returnPath(url.searchParams.get('next'));
@@ -248,6 +252,7 @@ function startMobile() {
   }
 
   window.addEventListener('pagehide', leave);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) shotJobs.wake(); });
   window.addEventListener('pageshow', event => { if (event.persisted) render(); });
   window.addEventListener('storage', event => {
     if ((event.key === sessionKey || event.key === null) && !exchanging && !new URL(location.href).searchParams.has('code')) render();

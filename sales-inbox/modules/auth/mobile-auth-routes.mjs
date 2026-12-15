@@ -196,6 +196,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     }
   }
   return { handlers: [...paths.keys()].map(path => [path, handle]), issuePcSession,
+    authorizeSalesTask: sessions.authorizeSalesTask,
     startWecomFlow: once.startWecomFlow, consumeWecomFlow: once.consumeWecomFlow,
     issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
     mobileAuth: (request, options = {}) => mobileAuth(request, { ...options, sessions, companyIdentity,

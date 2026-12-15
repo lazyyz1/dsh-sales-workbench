@@ -122,6 +122,14 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     if (saved.credentialEpoch !== current.credentialEpoch) deny(403, 'MOBILE_CREDENTIAL_REVOKED', '登录凭据已撤销');
   }
 
+  // 后台任务不保存登录令牌，也不延长会话。每次执行重新读取人员、岗位、绑定和撤权版本。
+  function authorizeSalesTask(personId, grant) {
+    const session = { ...grant, sessionKind: 'sales_wecom' };
+    const current = authorize(personId, session);
+    checkEpochs(session, current);
+    return { actor: current.actor, person: current.person, session };
+  }
+
   function issue(personId, options, expected) {
     return storage.transaction(() => {
       const grant = issuanceGrant(personId, options);
@@ -222,5 +230,5 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       abortAfterCommit(storage, { personId, tokenHash }, 'MOBILE_LOGOUT');
     });
   }
-  return { requireSalesRole, issuanceGrant, issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
+  return { requireSalesRole, issuanceGrant, authorizeSalesTask, issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
 }

@@ -131,7 +131,7 @@ test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人�
   let confirmed;
   const { view, props, listeners, close, draw } = mount(async (url, { json }) => {
     calls.push(url);
-    if (url.endsWith('/screenshots')) return { pendingBatchId: 'batch', messages: [
+    if (url.split('?')[0].endsWith('/screenshots')) return { pendingBatchId: 'batch', messages: [
       { index: 0, imageIndex: 0, content: '联系我', occurredAt: now, direction: 'incoming' }] };
     if (url.endsWith('/confirm')) { assert.equal(json.pendingBatchId, 'batch'); confirmed = json; return { insertedCount: 1 }; }
     return { recording: { state: 'queued' } };

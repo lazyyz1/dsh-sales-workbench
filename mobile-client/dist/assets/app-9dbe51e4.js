@@ -48,6 +48,7 @@ const errorMessages = Object.freeze({
   MODEL_LIMIT: '模型额度已用完。',
   MODEL_PAUSED: '模型服务已暂停，请稍后重试。',
   SCREENSHOT_MISMATCH: '截图与客户名称不一致，请核对。',
+  SCREENSHOT_QUEUE_FULL: '截图识别队列已满，请等部分任务完成后再上传。',
   EMPTY_EXTRACTION: '未识别到聊天消息，请选择清晰的截图。',
   RATE_LIMITED: '操作过于频繁，请稍后重试。',
   ALREADY_RESOLVED: '记录已处理，请刷新查看。',
@@ -1468,6 +1469,72 @@ function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
   return root;
 }
 
+// 截图后台识别：本人名下识别中、待核对的批次，全应用共用一份。
+// 切客户、刷新都从服务端恢复；页面切换不会中断识别。
+// 有识别中的批次每 3 秒查一次，否则 30 秒；页面在后台时 60 秒。
+// 会话不能查（非企微销售、老板看板）就停下，等下次上传再试。
+function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, isHidden = () => document.hidden } = {}) {
+  let request = null, items = [], timer = 0, inflight = null, blocked = false, started = false, want = '';
+  const listeners = new Set();
+  const originals = new Map();
+
+  function plan() {
+    cancel(timer);
+    if (!started || !request || !listeners.size || blocked) return;
+    const delay = isHidden() ? 60000 : items.some(item => item.status === 'recognizing') ? 3000 : 30000;
+    timer = schedule(() => void refresh(), delay);
+  }
+  function publish(next) {
+    items = next;
+    const live = new Set(items.map(item => item.pendingBatchId));
+    for (const id of originals.keys()) if (!live.has(id)) originals.delete(id);
+    for (const listener of [...listeners]) listener(items);
+  }
+  function refresh() {
+    cancel(timer);
+    if (!request) return Promise.resolve(items);
+    const bound = request;
+    inflight ??= bound('/screenshot-jobs', { timeoutMs: 15000 }).then(data => {
+      if (bound !== request) return;
+      blocked = false;
+      publish(Array.isArray(data?.items) ? data.items : []);
+    }, error => { if ([401, 403].includes(error?.status)) blocked = true; })
+      .finally(() => { inflight = null; plan(); });
+    return inflight;
+  }
+
+  return {
+    // 主程序登录后绑定请求函数；换账号或退出时传 null 清空。
+    bind(next) {
+      if (next === request) return;
+      request = next || null;
+      blocked = false; started = false; want = ''; inflight = null;
+      cancel(timer);
+      originals.clear();
+      publish([]);
+    },
+    items: () => items,
+    subscribe(listener) {
+      listeners.add(listener);
+      listener(items);
+      return () => { listeners.delete(listener); if (!listeners.size) cancel(timer); else plan(); };
+    },
+    // 有界面要显示识别状态、或刚提交了后台识别时才开始轮询。
+    start() { if (!started) { started = true; void refresh(); } else if (!timer && !inflight) plan(); },
+    // 上传、保存、放弃后立即刷新；被会话拦下过的也重新试一次。
+    kick() { if (!started) return Promise.resolve(items); blocked = false; return refresh(); },
+    // 页面回到前台时补一次，避免按后台节奏等 60 秒。
+    wake() { if (started && listeners.size && !blocked) void refresh(); },
+    originals,
+    // 从任务入口点进来的批次：打开该客户后直接弹出核对。
+    want(id) { if (id !== undefined) want = id; return want; },
+  };
+}
+
+const shotJobs = createShotJobs();
+
+const shotPhaseText = { queued: '排队中', running: '识别中', retrying: '识别出错，稍后自动重试' };
+
 
 function mobilePlanLine(card) {
   const first = card.planSummary?.first;
@@ -1488,6 +1555,7 @@ function mobilePlanLine(card) {
 function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
+  link.dataset.customerId = card.id;
   const { bucket, reason, dueDate } = card.actionBucket;
   const plan = card.planSummary && mobilePlanLine(card);
   let dotTone = '';
@@ -1560,6 +1628,57 @@ function customerCard(card) {
 
   link.append(avatar, body, side);
   return link;
+}
+
+// 客户列表上方的截图识别入口：识别中、待核对的批次，点一条进到该客户，识别好的直接打开核对。
+function shotTray({ navigate }) {
+  const root = element('section', undefined, 'shot-tray glass-card');
+  root.setAttribute('aria-label', '截图识别');
+  root.hidden = true;
+  function draw(items) {
+    root.replaceChildren();
+    if (!items.length) { root.hidden = true; return; }
+    const running = items.filter(item => item.status === 'recognizing').length;
+    const ready = items.length - running;
+    const head = element('div', undefined, 'shot-tray-head');
+    head.append(element('strong', '截图识别'),
+      element('small', [running && '识别中 ' + running, ready && '待核对 ' + ready].filter(Boolean).join(' · ')));
+    const list = element('div', undefined, 'shot-tray-list');
+    for (const item of items) {
+      const button = element('button', undefined, 'shot-tray-item');
+      button.type = 'button';
+      button.dataset.state = item.status === 'recognizing' ? 'busy' : 'ready';
+      button.append(element('span', item.customerName || '客户'),
+        element('small', item.status === 'recognizing' ? shotPhaseText[item.phase] || '识别中' : '待核对'));
+      if (item.sameBinding === false) {
+        button.disabled = true;
+        button.title = '这批截图是用另一个企微号上传的，请切换到该企微号后核对';
+      }
+      button.addEventListener('click', () => {
+        if (item.status === 'pending_confirmation') shotJobs.want(item.pendingBatchId);
+        const href = homePath + 'c/' + encodeURIComponent(item.customerId);
+        if (typeof navigate === 'function') navigate(href); else location.href = href;
+      });
+      list.append(button);
+    }
+    root.append(head, list);
+    root.hidden = false;
+  }
+  return { root, draw };
+}
+
+// 客户行右侧挂「截图识别中 / 截图待核对」，待核对优先。
+function paintShotFlags(results, items) {
+  const states = new Map();
+  for (const item of items) if (states.get(item.customerId) !== 'pending_confirmation') states.set(item.customerId, item.status);
+  for (const card of results.querySelectorAll('.customer-card')) {
+    card.querySelector('.shot-flag')?.remove();
+    const state = states.get(card.dataset.customerId);
+    if (!state) continue;
+    const ready = state === 'pending_confirmation';
+    const flag = element('small', ready ? '截图待核对' : '截图识别中', 'shot-flag' + (ready ? ' ready' : ''));
+    (card.querySelector('.customer-aside') || card).append(flag);
+  }
 }
 
 function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss' }) {
@@ -1651,6 +1770,8 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
   if (!fromBoss) main.classList.add('sales-list-page');
   const sync = { account: filters.wecomAccount || '' };
   if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot, sync }));
+  const tray = fromBoss ? null : shotTray({ navigate });
+  if (tray) main.append(tray.root);
   main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
@@ -1862,6 +1983,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
     tabs.setAttribute('aria-label',filters.planBucket ? '按计划分组的客户人数' : '原客户状态分组');
     drawTabs(page.planCounts || page.counts);
     results.replaceChildren(...page.items.map(customerCard));
+    if (tray) paintShotFlags(results, shotJobs.items());
     if (!page.items.length) results.append(element('p', '当前分组没有符合条件的客户。', 'list-state'));
     drawFooterStrip(page);
     tail.replaceChildren();
@@ -1974,6 +2096,11 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
     main.append(bossBottomDock('workbench', navigate));
   }
   show(main, redline);
+  if (tray) {
+    const stop = shotJobs.subscribe(items => { tray.draw(items); paintShotFlags(results, items); });
+    signal.addEventListener('abort', stop, { once: true });
+    shotJobs.start();
+  }
   reset(saved);
 }
 
@@ -3464,6 +3591,51 @@ function coachErrorAction(code) {
   return 'retry';
 }
 
+// 上传前在本机压缩聊天截图：宽度超过 1080 的等比缩小，统一转 JPEG，减少上传和识别的数据量。
+// 压不小、解不开或超出画布上限时原样上传；逐张处理，避免手机内存吃紧。
+const maxWidth = 1080;
+const quality = 0.85;
+const maxPixels = 16_000_000;
+const keepBelowBytes = 400 * 1024;
+
+async function compressScreenshot(file) {
+  if (!file || typeof document === 'undefined' || typeof createImageBitmap !== 'function') return file;
+  if (file.type && !file.type.startsWith('image/')) return file;
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, maxWidth / bitmap.width);
+    if (scale === 1 && file.size <= keepBelowBytes) return file;
+    const width = Math.round(bitmap.width * scale);
+    const height = Math.round(bitmap.height * scale);
+    if (!width || !height || width * height > maxPixels) return file;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) return file;
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob || blob.size >= file.size) return file;
+    const name = (file.name || 'screenshot').replace(/\.[^./]*$/, '') + '.jpg';
+    return new File([blob], name, { type: 'image/jpeg', lastModified: file.lastModified });
+  } catch {
+    return file;
+  } finally {
+    bitmap?.close?.();
+  }
+}
+
+async function compressScreenshots(files) {
+  const ready = [];
+  for (const file of Array.from(files || [])) ready.push(await compressScreenshot(file));
+  return ready;
+}
+
 // 聊天截图入档的纯逻辑：识别草稿 → 可编辑行 → 确认请求体。与电脑端 v2-screenshots.js 同一套规则。
 
 const pad2 = value => String(value).padStart(2, '0');
@@ -3521,6 +3693,112 @@ function savedText(result, { painPoint = false } = {}) {
 
 
 // 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
+// 压缩、校验、提交截图。服务端支持后台识别时立即返回「识别中」，识别好了再从任务列表核对；
+// 旧服务端仍同步返回待核对批次。返回 null 表示没有提交。
+async function sendScreenshots({ request, path, files, signal }) {
+  // 先在本机压缩再校验大小：原图超限但压缩后够小的也能传。
+  const ready = await compressScreenshots(files);
+  if (signal.aborted) return null;
+  const problem = screenshotSelectionError(ready);
+  if (problem) { toast(problem); return null; }
+  const body = new FormData();
+  for (const file of ready) body.append('images', file, file.name || 'screenshot');
+  const result = await request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
+  if (!signal.aborted && result?.status === 'recognizing' && result.pendingBatchId) {
+    shotJobs.originals.set(result.pendingBatchId, files);
+    shotJobs.start();
+    void shotJobs.kick();
+    toast('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+  }
+  return result;
+}
+
+// 当前客户的后台识别状态条：识别中可取消，识别好了点「去核对」，失败的说明原因。
+// 从任务入口点进来的批次会自动打开核对。onReceipt 收到保存回执。
+function shotJobStrip({ request, customerId, customerName, signal, onReceipt }) {
+  const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
+  const root = element('div', undefined, 'shot-job-strip');
+  root.setAttribute('role', 'status');
+  root.hidden = true;
+  let running = null, ready = null, failed = null, reviewing = false, watching = '';
+  function draw() {
+    root.replaceChildren();
+    root.dataset.tone = failed ? 'danger' : ready ? 'ready' : 'busy';
+    if (failed) {
+      const reason = (errorMessages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '');
+      root.append(iconSvg('alert', 13), element('span', '截图识别没有成功：' + reason));
+      root.append(actionButton('知道了', () => void drop(failed.pendingBatchId)));
+    } else if (ready) {
+      root.append(iconSvg('check', 13), element('span', '截图识别好了 · ' + (ready.progress?.total || 0) + ' 张'));
+      const go = actionButton('去核对', () => void open(ready.pendingBatchId));
+      go.classList.add('primary');
+      go.disabled = reviewing;
+      root.append(go);
+    } else if (running) {
+      root.append(element('i', undefined, 'mobile-spinner'),
+        element('span', '截图' + (shotPhaseText[running.phase] || '识别中') + ' · ' + (running.progress?.total || 0) + ' 张，可以先处理别的客户'));
+      root.append(actionButton('取消', () => void drop(running.pendingBatchId)));
+    }
+    root.hidden = !root.childElementCount;
+  }
+  async function pending(id) {
+    const data = await request(path + '/pending', { signal, timeoutMs: 20000 });
+    return (data?.items || []).find(item => item.pendingBatchId === id) || null;
+  }
+  async function open(id) {
+    if (reviewing || signal.aborted) return;
+    reviewing = true; draw();
+    try {
+      const item = await pending(id);
+      if (signal.aborted) return;
+      if (!item) { void shotJobs.kick(); return; }
+      if (item.status === 'failed') { failed = item; return; }
+      if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages)) return;
+      const multiImage = (item.progress?.total || 0) > 1 || new Set(item.messages.map(message => message.imageIndex)).size > 1;
+      const files = shotJobs.originals.get(id);
+      const receipt = await reviewScreenshots({ request, path, signal, customerName,
+        draft: { ...item, multiImage, ...(files && { originals: files }) } });
+      if (signal.aborted) return;
+      void shotJobs.kick();
+      if (receipt) onReceipt?.(receipt);
+    } catch (error) {
+      if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
+    } finally {
+      reviewing = false;
+      if (!signal.aborted) draw();
+    }
+  }
+  async function drop(id) {
+    failed = null; draw();
+    await request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal }).catch(() => undefined);
+    if (!signal.aborted) void shotJobs.kick();
+  }
+  const stop = shotJobs.subscribe(items => {
+    const mine = items.filter(item => item.customerId === customerId && item.sameBinding !== false);
+    running = mine.find(item => item.status === 'recognizing') || null;
+    ready = mine.find(item => item.status === 'pending_confirmation') || null;
+    // 识别中的批次消失又没有变成待核对：多半是识别失败，查一次原因。
+    if (running) watching = running.pendingBatchId;
+    else if (watching) {
+      const gone = watching; watching = '';
+      if (!ready) void pending(gone).then(item => { if (item?.status === 'failed' && !signal.aborted) { failed = item; draw(); } }).catch(() => undefined);
+    }
+    draw();
+    if (ready && shotJobs.want() === ready.pendingBatchId) { shotJobs.want(''); void open(ready.pendingBatchId); }
+  });
+  signal.addEventListener('abort', stop, { once: true });
+  shotJobs.start();
+  return {
+    root,
+    // 这位客户还有识别中或待核对的批次时，不能再传新的。
+    blocked() {
+      if (running) return '这位客户还有一批截图在识别，识别好核对后再传新的';
+      if (ready) return '这位客户还有一批截图待核对，核对保存或放弃后再传新的';
+      return '';
+    },
+  };
+}
+
 function screenshotImport({ request, customerId, customerName, signal, onSaved, controls }) {
   const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
   const box = element('div', undefined, 'shot-import glass-card');
@@ -3532,32 +3810,36 @@ function screenshotImport({ request, customerId, customerName, signal, onSaved, 
   const pick = actionButton('', () => input.click());
   pick.classList.add('primary');
   const setPickState = busyFlag => {
-    pick.replaceChildren(iconSvg('camera', 14), element('span', busyFlag ? '正在识别截图…' : '上传聊天截图'));
+    pick.replaceChildren(iconSvg('camera', 14), element('span', busyFlag ? '正在上传截图…' : '上传聊天截图'));
   };
   setPickState(false);
-  box.append(input, pick, element('p', '支持多张长截图（自动去重首尾重叠）；识别后先核对再归档。', 'muted'));
+  box.append(input, pick, element('p', '支持多张长截图（自动去重首尾重叠）；识别在后台进行，识别好了再核对归档。', 'muted'));
   input.addEventListener('change', () => {
     const files = Array.from(input.files || []);
     input.value = '';
     void upload(files);
   });
+  const strip = shotJobStrip({ request, customerId, customerName, signal, onReceipt: receipt => {
+    if (onSaved) toast(savedText(receipt, { painPoint: receipt.painPointRecorded === true }) + '。');
+    onSaved?.(receipt);
+  } });
 
   if (controls) {
-    controls.pick = () => pick.click();
+    controls.pick = () => { const busy = strip.blocked(); if (busy) toast(busy); else pick.click(); };
     controls.upload = upload;
+    controls.strip = strip.root;
   }
   async function upload(files) {
     if (pick.disabled || signal.aborted) return;
-    const problem = screenshotSelectionError(files);
-    if (problem) return toast(problem);
-    const body = new FormData();
-    for (const file of files) body.append('images', file, file.name || 'screenshot');
+    const busy = strip.blocked();
+    if (busy) return void toast(busy);
     pick.disabled = true;
     controls?.busy?.(true);
     setPickState(true);
     try {
-      const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
-      if (!signal.aborted) await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1, originals: files }, onSaved });
+      const draft = await sendScreenshots({ request, path, files, signal });
+      if (!draft || signal.aborted || draft.status === 'recognizing') return;
+      await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1, originals: files }, onSaved });
     } catch (error) {
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {
@@ -4052,6 +4334,8 @@ function chatComposer({ id, noteDrafts, customerName, signal, request, wecom, ca
   if (canRecord) bar.append(mic);
   bar.append(status, extractPlan, save);
   form.append(notes, bar, audioInput);
+  // 截图后台识别的状态条放在输入区上方：识别中、待核对、失败都在这里处理。
+  if (upload.strip) root.append(upload.strip);
   root.append(tasks,pending,form);
   sync('');
 
@@ -6590,6 +6874,11 @@ function sidebarPage(options) {
     audioBtn.classList.add('sidebar-feed-btn');
     audioBtn.append(iconSvg('mic', 13), element('span', '传录音'));
 
+    // 截图后台识别的状态条：识别中、待核对、失败都在投喂区里处理，核对保存后照常走回执和问军师。
+    const shotStrip = screenshotsAllowed && !isReadOnly && !options.insideDrawer
+      ? shotJobStrip({ request, customerId: customer.id, customerName: customer.name, signal: viewSignal,
+        onReceipt: receipt => void afterScreenshots(receipt) })
+      : null;
     if (!isReadOnly && !options.insideDrawer) {
       const feedBar = element('section', undefined, 'sidebar-feed-bar');
       feedBar.setAttribute('aria-label', '快捷投喂区');
@@ -6608,7 +6897,7 @@ function sidebarPage(options) {
         chainLabel.append(chainBox, element('span', '截图后问军师'));
         feedFoot.append(chainLabel);
       }
-      feedBar.append(feedBtns, feedFoot, shotList, receiptSlot);
+      feedBar.append(feedBtns, feedFoot, ...(shotStrip ? [shotStrip.root] : []), shotList, receiptSlot);
       main.append(feedBar);
     }
 
@@ -6644,36 +6933,22 @@ function sidebarPage(options) {
 
     async function handleScreenshots(files) {
       if (!screenshotsAllowed || isReadOnly || uploading || running) return;
-      const problem = screenshotSelectionError(files);
-      if (problem) return toast(problem);
-      const body = new FormData();
-      for (const file of files) body.append('images', file, file.name || 'screenshot.png');
-      let mayAsk = false;
+      const busy = shotStrip?.blocked();
+      if (busy) return void toast(busy);
+      let result = null;
       uploading = true;
       pickBtn.disabled = true;
-      pickBtn.replaceChildren(iconSvg('camera', 13), element('span', 'AI 识别中…'));
+      pickBtn.replaceChildren(iconSvg('camera', 13), element('span', '正在上传…'));
       syncSubmitState();
       try {
-        let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
-          { method: 'POST', body, signal, timeoutMs: 90000 });
+        const path = '/customers/' + encodeURIComponent(customer.id) + '/screenshots';
+        // 后台识别时服务端立即返回「识别中」，识别好了由状态条打开核对。
+        result = await sendScreenshots({ request, path, files, signal });
+        if (!result || signal.aborted || result.status === 'recognizing') return;
         if (result.status === 'pending_confirmation') {
-          result = await reviewScreenshots({ request, path: '/customers/' + encodeURIComponent(customer.id) + '/screenshots',
+          result = await reviewScreenshots({ request, path,
             signal: viewSignal, customerName: customer.name, draft: { ...result, multiImage: files.length > 1, originals: files } });
         }
-        if (!result || signal.aborted) return;
-        if (Number.isSafeInteger(result.customerVersion) && detail) {
-          detail = { ...detail, version: result.customerVersion };
-        }
-        mayAsk = screenshotCoachEligible(result);
-        const inserted = Number(result.insertedCount) || 0;
-        const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
-        if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
-        drawBatches();
-        lastReceiptText = savedText(result, { painPoint: result.painPointRecorded === true });
-        if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
-        drawReceipt();
-        void plans.refresh();
-        toast(lastReceiptText);
       } catch (error) {
         if (signal.aborted) return;
         if (streamRevocation(error.code) === 'customer') return customerGone();
@@ -6686,7 +6961,26 @@ function sidebarPage(options) {
         syncSubmitState();
       }
       // ask 会检查上传锁，必须在 finally 解锁后再启动。
-      if (mayAsk && autoChainCoach && !isRestricted && !planRestricted && !signal.aborted && await verifyContact()) {
+      await afterScreenshots(result);
+    }
+
+    // 截图入档后：更新版本、记批次和回执、刷新计划，符合条件时接着问军师。
+    async function afterScreenshots(result) {
+      if (!result || signal.aborted) return;
+      if (Number.isSafeInteger(result.customerVersion) && detail) {
+        detail = { ...detail, version: result.customerVersion };
+      }
+      const mayAsk = screenshotCoachEligible(result);
+      const inserted = Number(result.insertedCount) || 0;
+      const dedup = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
+      if (result.batchId && !batches.some(b => b.batchId === result.batchId)) batches.push({ batchId: result.batchId, count: inserted + dedup });
+      drawBatches();
+      lastReceiptText = savedText(result, { painPoint: result.painPointRecorded === true });
+      if (!mayAsk && !isRestricted && autoChainCoach) lastReceiptText += ' · 可手动问军师';
+      drawReceipt();
+      void plans.refresh();
+      toast(lastReceiptText);
+      if (mayAsk && autoChainCoach && !isRestricted && !planRestricted && !uploading && !running && !signal.aborted && await verifyContact()) {
         if (activeSidebarTab !== 'coach' || viewSignal.aborted) {
           activeSidebarTab = 'coach';
           draw(true);
@@ -8491,6 +8785,9 @@ function startMobile() {
       const active = session.read();
       if (!active || active.token !== draftSession || active.sessionKind === 'boss_feishu') {
         noteDrafts.clear(); noteDrafts = new Map(); draftSession = active?.token || null;
+        // 截图识别状态跟着会话走：换账号、退出时清空；老板会话不查。
+        shotJobs.bind(null);
+        if (active && active.sessionKind !== 'boss_feishu') shotJobs.bind(request);
       }
       if (route === 'login') {
         const next = returnPath(url.searchParams.get('next'));
@@ -8509,6 +8806,7 @@ function startMobile() {
   }
 
   window.addEventListener('pagehide', leave);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) shotJobs.wake(); });
   window.addEventListener('pageshow', event => { if (event.persisted) render(); });
   window.addEventListener('storage', event => {
     if ((event.key === sessionKey || event.key === null) && !exchanging && !new URL(location.href).searchParams.has('code')) render();

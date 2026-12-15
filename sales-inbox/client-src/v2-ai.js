@@ -37,6 +37,7 @@
       SANDBOX_BLOCKED: '当前环境禁止模型调用。',
       EMPTY_EXTRACTION: '没有识别到聊天消息，请换清晰的截图。',
       SCREENSHOT_MISMATCH: '截图与客户名称不一致，请核对。',
+      SCREENSHOT_QUEUE_FULL: '截图识别排队的批次太多，请等部分识别完成后再上传。',
       RATE_LIMITED: '操作太频繁，请稍后重试。',
       VLM_UNCONFIGURED: '截图识别尚未配置，请联系管理员。',
       VLM_CONFIG_INVALID: '截图识别配置有误，请联系管理员。',

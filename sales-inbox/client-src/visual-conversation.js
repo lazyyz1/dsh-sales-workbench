@@ -24,6 +24,16 @@
       .sales-visual .v-flow .v-note { overflow-wrap: anywhere; text-align: center; font-size: 12px; color: var(--muted); }
       .sales-visual .v-review-hint, .sales-visual .v-draft-report { margin: 5px 0; font-size: 12px; overflow-wrap: anywhere; }
       .sales-visual .v-draft-report { max-height: 60px; overflow: auto; }
+      /* 截图后台识别：顶栏入口、任务列表、当前客户的识别中提示 */
+      .sales-visual .v-shot-tray { gap: 5px; font-size: 12px; color: var(--muted); }
+      .sales-visual .v-shot-tray.ready { color: var(--warn); background: var(--orange-soft); border-color: var(--orange-stroke); }
+      .sales-visual .v-shot-jobs { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; min-width: min(420px, 80vw); }
+      .sales-visual .v-shot-jobs button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); text-align: left; font-weight: 400; }
+      .sales-visual .v-shot-jobs button:hover:not(:disabled) { background: var(--surface-hover); }
+      .sales-visual .v-shot-jobs small { color: var(--subtle); flex: none; }
+      .sales-visual .v-shot-jobs .muted { color: var(--muted); } .sales-visual .v-shot-jobs .orange { color: var(--warn); }
+      .sales-visual .v-shot-running, .sales-visual .v-review-hint[data-error=true] { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .sales-visual .v-shot-running { color: var(--muted); }
       .sales-visual .v-review-hint[data-error=true], .sales-visual .v-draft-report[role=alert],
       .sales-visual .v-flow [role=alert], .sales-visual .file[data-failed=true] { color: var(--red); }
       .sales-visual .file .txt.cut { flex: 1; text-align: left; }
