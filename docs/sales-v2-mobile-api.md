@@ -256,14 +256,14 @@
 | `POST /customers/:id/followups/recognize` | `{mode: "sentence", text}` 或 `{mode: "recent"}` | 识别出的候选计划，另带 `serverNow`，不写入 |
 | `GET /customers/:id/followups/availability` | `day, start`，可选 `end, exclude` | 本人在该时段的冲突情况 |
 | `POST /customers/:id/followups/profile` | `{version, field, value}` 或 `{version, field, restore: true}` | 修改后的工作台画像 |
-| `GET /customers/:id/followups/transcript` | `recordingId`，可选 `offset, version` | `{recordingId, state, version, occurredAt, lines, total, nextOffset, asrConfigured, canRetry}` |
+| `GET /customers/:id/followups/transcript` | `recordingId`，可选 `offset, version` | `{recordingId, state, version, occurredAt, lines, total, nextOffset, pageSize, pageStarts, asrConfigured, canRetry}` |
 | `POST /customers/:id/followups/transcript` | `{recordingId, version, action: "retry"}` | 重新排队后的录音状态 |
 
 - **队列**：`bucket` 默认 `active`，另可取 `conflict` 或单个分组 `late / soon / later / free / review / retry / future / hold / done`。`kind` 取 `call / paper / message / check`。`limit` 为 1–50，默认 20。`q` 最多 40 个码点。`wecomAccount` 是 `corpId:userId`。`time` 只能和 `bucket=active` 一起用，按今天某个开始时间筛选。`visible` 是逗号分隔的客户 ID（最多 50 个），传了以后额外返回 `summaryByCustomer`。计划的顺序或版本变化后，旧游标返回 400 `CURSOR_INVALID`，从第一页重读。
 - **写入**：`action` 取 `create / edit / accept / ignore / cancel / result / retry / pause / resume`，`requestId` 为 1–128 个字母、数字、下划线或短横线。除 `create` 外都要带计划的 `id` 和 `version`。`create / edit / accept / retry` 可带 `kind, title, day, start, end, leadMinutes`：`title` 最多 120 个码点，`day` 不能早于今天，`leadMinutes` 为 0–1440。`result` 带 `result`，可选值随 `kind` 变化：`call` 取 `talked / miss / partial`，`paper` 和 `message` 取 `sent / partial`，`check` 取 `checked / partial`。可选 `reason` 最多 240 个码点。同一个 `requestId` 内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。
 - **识别**：`sentence` 识别一句话（最多 2000 个码点），`recent` 识别最近 14 天的沟通。客户暂停主动跟进时返回 409 `CONTACT_RESTRICTED`。识别期间沟通材料或计划有变化、或者跨了日，返回 409，前端要提示重新识别。识别结果只是候选，要销售核对后再用 `create` 或 `accept` 写入。
 - **时段冲突**：只给负责人本人。`day` 是业务日，`start`、`end` 是 `HH:MM`，`end` 要晚于 `start`。`exclude` 是改期时要排除的计划 ID。
-- **转写**：每页 24 行，`offset` 最大 20000，翻页时要带 `version`。转写版本变化返回 409 `TRANSCRIPT_CHANGED`。每行含 `index, text, truncated, speaker, startSec`。`speaker` 只有「客户」「销售」两种，分不清时显示「说话人待核对」。只有失败的录音可以重试。读取会写查看记录。
+- **转写**：每页 24 行，`offset` 最大 20000，翻页时要带 `version`。转写版本变化返回 409 `TRANSCRIPT_CHANGED`。每行含 `index, text, truncated, speaker, startSec, endSec`，起止秒数缺失时为 null。`pageStarts` 按页提供第一行的起始秒数，拖动音频时可按页序号乘 `pageSize` 直接请求对应页。跨页仍复验客户权限。`speaker` 只有「客户」「销售」两种，分不清时显示「说话人待核对」。只有失败的录音可以重试。读取会写查看记录。
 
 ## 朋友圈排期
 

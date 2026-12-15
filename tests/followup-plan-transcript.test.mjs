@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fixture } from './fixtures/b1-mobile.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { transcriptPosition } from '../sales-inbox/customer-media.mjs';
 
 const wav=Buffer.concat([Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000','hex'),Buffer.alloc(16000)]);
 async function upload(f) {
@@ -60,6 +61,14 @@ test('转写分页与版本绑定，已撤销不可查；只读查阅留痕，�
     speaker:'客户',text:'第'+i+'句，手机号13811112222'}))});
   const first=await f.http(read,{who:f.boss});
   assert.deepEqual([first.total,first.lines.length,first.nextOffset,first.version],[27,24,24,1]);
+  assert.equal(first.lines[0].endSec, 1/30);
+  assert.deepEqual(first.pageStarts,[0,24/30]);
+  assert.deepEqual(transcriptPosition(first,0.01),{offset:0,index:0});
+  assert.deepEqual(transcriptPosition(first,0.83),{offset:24,index:null});
+  const last=await f.http(read+'&version=1&offset=24');
+  assert.deepEqual(transcriptPosition(last,0.83),{offset:24,index:24});
+  assert.deepEqual(transcriptPosition(last,0.01),{offset:0,index:null});
+  assert.deepEqual(transcriptPosition(last,0.99),{offset:24,index:null});
   assert.doesNotMatch(JSON.stringify(first),/13811112222|mediaUrl|sha256|uploadedBy/);
   assert.equal((await f.http(read+'&version=1&offset=24')).lines.length,3);
   await f.http(read+'&version=0&offset=24',{status:409});

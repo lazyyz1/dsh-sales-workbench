@@ -47,6 +47,30 @@ function transcriptPlans(items, recording, index) {
     !item.readOnly && !item.holdCode && ['review','open'].includes(item.state));
 }
 
+function transcriptPosition(page, seconds) {
+  const current = page.lines[0]?.index ?? 0;
+  if (!Number.isFinite(seconds) || seconds < 0) return { offset:current, index:null };
+  const starts = page.pageStarts;
+  let offset = current;
+  if (starts?.length && Number.isInteger(page.pageSize) && page.pageSize > 0) {
+    let lo = 0, hi = starts.length;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (Number.isFinite(starts[mid]) && starts[mid] <= seconds) lo = mid;
+      else hi = mid;
+    }
+    offset = lo * page.pageSize;
+  }
+  if (offset === current) {
+    for (let i = page.lines.length - 1; i >= 0; i--) {
+      const item = page.lines[i];
+      if (Number.isFinite(item.startSec) && item.startSec <= seconds &&
+          (!Number.isFinite(item.endSec) || seconds < item.endSec)) return { offset, index:item.index };
+    }
+  }
+  return { offset, index:null };
+}
+
 async function readSessionMedia(value, { customerId, request, load, signal, origin = window.location.origin }) {
   const target = customerMediaTarget(value,customerId,origin);
   if (!target) throw Object.assign(new Error('媒体地址与当前客户不匹配。'), {code:'MEDIA_PATH_INVALID'});
@@ -1351,7 +1375,12 @@ function openMomentCard({ title, text, signal }) {
       .sales-visual .v-menu .sales-quick-chips { flex-wrap: wrap; }
       .sales-visual .v-more .opt { gap: 8px; }
       .sales-visual .v-more .opt > svg:first-child { margin-left: 0; }
-      .sales-visual .v-transcript { overflow: auto; max-height: 56dvh; min-width: 0; }
+      .sales-visual .v-call-player audio { width: 100%; height: 36px; display: block; }
+      .sales-visual .v-call-player select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px; }
+      .sales-visual .v-call-player [aria-pressed=true] { color: var(--focus); background: var(--blue-soft); }
+      .sales-visual .v-transcript { overflow: auto; max-height: 45dvh; min-width: 0; }
+      .sales-visual .v-transcript .v-listen-line { white-space: pre-wrap; text-align: left; overflow-wrap: anywhere; justify-content: flex-start; display: block; border: 0; padding: 4px 0; width: 100%; background: none; color: var(--ink); font: inherit; }
+      .sales-visual .v-transcript .v-listen-line:hover { color: var(--focus); }
       .sales-visual .v-transcript section { padding: 10px; border-bottom: 1px solid var(--line); }
       .sales-visual .v-transcript section[data-active=true] { border-radius: 8px; background: var(--blue-soft); }
       .sales-visual .v-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -4797,9 +4826,18 @@ function openMomentCard({ title, text, signal }) {
       const scope = useRef(null);
       const anchor = useRef(null);
       const selected = recording.selected;
+      const audio = useRef(null);
+      const reading = useRef(false);
+      const following = useRef(false);
+      const repeat = useRef(null);
+      const [activeLine, setActiveLine] = useState(null);
+      const [playError, setPlayError] = useState('');
+      const [loop, setLoop] = useState(false);
+      const [rate, setRate] = useState(1);
       async function fetchPage(cursor, retry) {
-        if (busy) return;
+        if (reading.current || scope.current?.signal.aborted) return;
         const signal = scope.current.signal;
+        reading.current = true;
         setBusy(true); setError('');
         try {
           if (retry) {
@@ -4808,36 +4846,106 @@ function openMomentCard({ title, text, signal }) {
             if (!signal.aborted) plan.refresh();
           }
           const next = await v2Request(transcriptPath(id,recording.recordingId,cursor), { signal });
-          if (!signal.aborted) setPage(next);
+          if (!signal.aborted) {
+            setPage(next);
+            if (page && page.state !== next.state && ['failed','ready'].includes(next.state)) plan.refresh();
+          }
         } catch (e) {
           if (signal.aborted) return;
+          following.current = false;
+          audio.current?.pause();
           if ([401,403,404,409,410].includes(e.status)) { setPage(null); plan.refresh(); }
           setError(e.message);
-        } finally { if (!signal.aborted) setBusy(false); }
+        } finally { if (!signal.aborted) { reading.current = false; setBusy(false); } }
       }
       useEffect(() => {
         scope.current = new AbortController();
+        reading.current = false;
         void fetchPage(selected == null ? null : { version:recording.transcriptVersion, offset:Math.floor(selected / 24) * 24 });
         return () => scope.current?.abort();
       }, [id, recording.recordingId]);
-      useEffect(() => { if (page) anchor.current?.scrollIntoView({ block:'nearest' }); }, [page]);
+      useEffect(() => {
+        const player = audio.current;
+        if (!player) return;
+        player.closest('.sales-visual')?.querySelectorAll('audio').forEach(other => { if (other !== player) other.pause(); });
+        return () => { player.pause(); player.removeAttribute('src'); player.load(); };
+      }, [Boolean(page),id,recording.recordingId]);
+      useEffect(() => {
+        if (busy || error || !page?.asrConfigured || !['queued','running'].includes(page.state)) return;
+        const timer = setInterval(() => { if (!document.hidden) void fetchPage(); }, 6000);
+        return () => clearInterval(timer);
+      }, [page,busy,error]);
+      useEffect(() => { if (page) anchor.current?.scrollIntoView({ block:'nearest' }); }, [page,activeLine]);
       const offset = page?.lines[0]?.index ?? 0;
-      const move = position => () => void fetchPage({ version: page.version, offset: position });
+      function stopLoop() { repeat.current = null; setLoop(false); }
+      const move = position => () => {
+        audio.current?.pause(); following.current = false; setActiveLine(null); stopLoop();
+        void fetchPage({ version: page.version, offset: position });
+      };
+      function sync(player) {
+        if (!following.current || !page?.lines.length || reading.current) return;
+        const part = repeat.current;
+        if (part && player.currentTime >= part.endSec) { player.currentTime = part.startSec; return; }
+        const at = transcriptPosition(page,player.currentTime);
+        if (at.offset !== offset) { void fetchPage({version:page.version,offset:at.offset}); return; }
+        setActiveLine(at.index);
+      }
+      useEffect(() => { if (audio.current) sync(audio.current); }, [page]);
+      function listen(line) {
+        const player = audio.current;
+        if (!player || !Number.isFinite(line.startSec)) return;
+        stopLoop(); setPlayError(''); following.current = true; setActiveLine(line.index);
+        player.currentTime = line.startSec;
+        player.playbackRate = rate;
+        void player.play().catch(e => {
+          if (e.name !== 'AbortError' && !scope.current?.signal.aborted) setPlayError('请点击播放器继续播放，或核对录音格式和登录状态。');
+        });
+      }
+      const current = page?.lines.find(line => line.index === activeLine);
+      const shift = seconds => () => {
+        const player = audio.current;
+        if (!player) return;
+        stopLoop(); following.current = true;
+        player.currentTime = Math.max(0,Math.min(player.duration || Infinity,player.currentTime + seconds));
+      };
       return h(Fragment, null,
-        busy && caption('正在读取转写…', { role:'status' }),
+        busy && !page && caption('正在读取转写…', { role:'status' }),
         error && h('div', { role:'alert', className:'sales-plan-warn' },error),
         page && h(Fragment, null, h('div', { className:'line wrap' },
           h('b', null, crmStamp(page.occurredAt)), h('small', null, page.total ? page.total + ' 段' : transcriptionLabel(page.state))),
+          h('div', { className:'v-call-player' },
+            h('audio', { ref:audio, controls:true, preload:'none', 'aria-label':'通话原音',
+              src:pcRecordingUrl(id,recording.recordingId),
+              onPlay:e=>{ following.current=true; setPlayError(''); sync(e.currentTarget); },
+              onTimeUpdate:e=>sync(e.currentTarget),
+              onSeeking:e=>{ const t=e.currentTarget.currentTime, part=repeat.current;
+                if (part && (t < part.startSec || t > part.endSec)) stopLoop();
+                following.current=true; },
+              onSeeked:e=>sync(e.currentTarget),
+              onEnded:e=>{ if (repeat.current) { e.currentTarget.currentTime=repeat.current.startSec; void e.currentTarget.play().catch(()=>stopLoop()); } },
+              onError:()=>setPlayError('原音暂时无法播放，请核对登录状态和录音格式。') }),
+            h('div', {className:'line wrap'},
+              visButton('退 5 秒',shift(-5),'txt sm'), visButton('进 5 秒',shift(5),'txt sm'),
+              h('select', { 'aria-label':'播放倍速', value:rate, onChange:e=>{
+                const speed=Number(e.currentTarget.value); setRate(speed); audio.current.playbackRate=speed;
+              } }, ...[1,1.25,1.5,2].map(n=>h('option',{key:n,value:n},n+' 倍速'))),
+              visButton(loop?'停止复读':'单句复读',()=>{
+                if (loop) return stopLoop();
+                listen(current); repeat.current=current; setLoop(true);
+              },'txt sm',null,{disabled:!loop && !(current?.endSec > current?.startSec),'aria-pressed':loop})),
+            playError && h('small',{role:'alert'},playError)),
           h('small', null, transcriptNotice(page)),
           page.lines.length > 0 && h('div', { className:'v-transcript' }, ...page.lines.map(line => {
-            const focus = selected === line.index && page.version === recording.transcriptVersion;
+            const focus = activeLine === line.index || (!following.current && selected === line.index && page.version === recording.transcriptVersion);
             const linked = plan.canEdit ? transcriptPlans(plan.data?.items,page,line.index) : [];
             return h('section', { key: line.index, ref:focus ? anchor : null, 'data-active': focus },
               h('div', { className:'line wrap' },
                 h('small', null, (line.startSec == null ? '' : visualDuration(line.startSec) + ' · ') + line.speaker),
                 ...linked.map(item => visButton(item.state === 'review' ? '核对计划' : '编辑计划', () => onAdjust(item), 'txt sm',
                   'calendar-event', { key:item.id, disabled:plan.locked, title:item.title }))),
-              h('p',null,line.text + (line.truncated ? '…' : '')));
+              line.startSec == null ? h('p',null,line.text + (line.truncated ? '…' : '')) :
+                h('button',{type:'button',className:'v-listen-line',onClick:()=>listen(line),
+                  'aria-label':'播放 '+visualDuration(line.startSec)+' '+line.speaker+' '+line.text},line.text + (line.truncated ? '…' : '')));
           })),
           (offset || page.nextOffset != null) ? h('div', { className:'line' },
             visButton('上一页',move(Math.max(0,offset-24)),'',null,{disabled:busy || !offset}),
@@ -6795,6 +6903,12 @@ function openMomentCard({ title, text, signal }) {
           !busy && quietButton('清除上传列表', { onClick: () => queue.current?.clear() })));
     }
 
+    // Native audio requests carry the PC session cookie. The team route
+    // rechecks the customer and recording on every Range request.
+    function pcRecordingUrl(customerId, recordingId) {
+      return teamApi + 'recording-media?' + new URLSearchParams({ customerId, recordingId });
+    }
+
     function CrmEvidence({ id, defaultOpen = false, bare = false, visual = null }) {
       const [state, setState] = useState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false });
       const [loading, setLoading] = useState(false);
@@ -6804,9 +6918,7 @@ function openMomentCard({ title, text, signal }) {
       const scope = useRef(null);
       const blobs = useRef([]);
       const previewGeneration = useRef(0);
-      const mediaGeneration = useRef(0);
       function releaseMedia() {
-        mediaGeneration.current++;
         previewGeneration.current++;
         for (const url of blobs.current) { try { URL.revokeObjectURL(url); } catch {} }
         blobs.current = [];
@@ -6840,22 +6952,13 @@ function openMomentCard({ title, text, signal }) {
         if (preview?.url) { try { URL.revokeObjectURL(preview.url); } catch {} }
         setPreview(null);
       }
-      async function playRecording(rec) {
-        const signal = scope.current?.signal;
-        const generation = mediaGeneration.current;
-        if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url || audioUrls[rec.recordingId]?.loading) return;
-        setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
-        try {
-          const blob = await readSessionMedia(rec.mediaUrl, { customerId:id, signal, request:v2Request, load: url => v2FetchBlob(url, { signal }) });
-          if (signal?.aborted || generation !== mediaGeneration.current) return;
-          const objUrl = URL.createObjectURL(blob);
-          blobs.current.push(objUrl);
-          setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { url: objUrl } }));
-        } catch (failure) {
-          if (!signal?.aborted && generation === mediaGeneration.current) {
-            setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { error: failure.message || '录音加载失败' } }));
-          }
-        }
+      function playRecording(rec) {
+        if (!rec?.recordingId || !rec.mediaUrl || scope.current?.signal.aborted) return;
+        const key = rec.recordingId;
+        setAudioUrls({ [key]: { url: pcRecordingUrl(id,key), onError: () => {
+          if (!scope.current?.signal.aborted) setAudioUrls(cur => cur[key]?.url ?
+            { [key]: { error: '无法播放，请核对登录状态和录音格式。' } } : cur);
+        } } });
       }
       async function load(current = state) {
         if (loading) return;
@@ -6895,7 +6998,7 @@ function openMomentCard({ title, text, signal }) {
             return h('div', { key: rec.recordingId, className: 'sales-v2-recording-row' },
               h('span', null, crmStamp(rec.occurredAt) + (dur ? ' · ' + dur : '')),
               audio?.url
-                ? h('audio', { controls: true, autoPlay: true, src: audio.url, style: { height: '30px', maxWidth: '240px' } })
+                ? h('audio', { controls: true, autoPlay: true, src: audio.url, onError:audio.onError, style: { height: '30px', maxWidth: '240px' } })
                 : audio?.error
                   ? caption(audio.error, { className: 'sales-feedback', 'data-error': true })
                   : quietButton(audio?.loading ? '加载中…' : '播放录音', { disabled: Boolean(audio?.loading), onClick: () => void playRecording(rec) }));
@@ -7352,12 +7455,12 @@ function openMomentCard({ title, text, signal }) {
               h('span', { className: 'v-audio-duration' }, visualDuration(rec.duration)),
               rec.state && onTranscript
                 ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
-                    onClick: e => { e.preventDefault(); e.stopPropagation(); onTranscript(rec); } },
+                    onClick: e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.closest('details')?.querySelector('audio')?.pause(); onTranscript(rec); } },
                   !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
                 : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
             match && h('div', { className: 'minor' }, target.hint),
             h('div', { className: 'trans fine' },
-              audio?.url ? h('audio', { controls: true, src: audio.url, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
+              audio?.url ? h('audio', { controls: true, src: audio.url, onError:audio.onError, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
                 onLoadedMetadata: e => {
                   const player = e.currentTarget;
                   if (player.closest('details')?.open) void player.play().catch(() => {});

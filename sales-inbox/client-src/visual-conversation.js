@@ -272,12 +272,12 @@
               h('span', { className: 'v-audio-duration' }, visualDuration(rec.duration)),
               rec.state && onTranscript
                 ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
-                    onClick: e => { e.preventDefault(); e.stopPropagation(); onTranscript(rec); } },
+                    onClick: e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.closest('details')?.querySelector('audio')?.pause(); onTranscript(rec); } },
                   !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
                 : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
             match && h('div', { className: 'minor' }, target.hint),
             h('div', { className: 'trans fine' },
-              audio?.url ? h('audio', { controls: true, src: audio.url, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
+              audio?.url ? h('audio', { controls: true, src: audio.url, onError:audio.onError, 'aria-label': '通话录音 ' + time, onTimeUpdate: visualPlayback,
                 onLoadedMetadata: e => {
                   const player = e.currentTarget;
                   if (player.closest('details')?.open) void player.play().catch(() => {});

@@ -50,7 +50,7 @@ async function setup(t, { lostResponse = false, noRoles = false, multi } = {}) {
   await once(probe, 'listening');
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
-  const calls = [], timers = [], errors = [];
+  const calls = [], timers = [], errors = [], timings = [];
   let host, source, queries = 0;
   const start = async () => {
     timers.length = 0;
@@ -59,7 +59,8 @@ async function setup(t, { lostResponse = false, noRoles = false, multi } = {}) {
         prepareHost: false, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32),
           DSH_SALES_DOUBAO_ASR_KEY: 'speech-test', DSH_SALES_ASR_API_KEY: 'legacy-test', DEEPSEEK_API_KEY: 'analysis-test' } },
       clock: { now: f.now, setInterval(fn, ms) { timers.push({ fn, ms }); return fn; }, clearInterval() {} },
-      logger: { log() {}, info() {}, warn() {}, error(...args) { errors.push(args); } },
+      logger: { log() {}, info(key, fields) { if (key === '[sales-asr]') timings.push(JSON.parse(fields)); },
+        warn() {}, error(...args) { errors.push(args); } },
       async fetch(url, init) {
         const body = JSON.parse(init.body);
         const op = new URL(url).pathname.split('/').pop();
@@ -94,8 +95,30 @@ async function setup(t, { lostResponse = false, noRoles = false, multi } = {}) {
     return { status: res.statusCode, bytes: Buffer.concat(await Array.fromAsync(res)), headers: res.headers };
   };
   const row = (i = 0) => f.storage.read(db => JSON.parse(db.prepare('SELECT body FROM phone_recordings WHERE recording_id=?').get(receipts[i]).body));
-  return { f, ids, row, calls, get, tick, stop: () => host.stop(), restart: async () => { await host.stop(); await start(); } };
+  return { f, ids, row, calls, timings, get, tick, stop: () => host.stop(), restart: async () => { await host.stop(); await start(); } };
 }
+
+test('录音超过一分钟后继续及时查结果，分段耗时不包含密钥、客户、原文或临时链接', async t => {
+  const s = await setup(t);
+  try {
+    await s.tick();
+    await s.get();
+    s.f.advance(65000);
+    await s.tick();
+    assert.equal(s.row().state,'running');
+    s.f.advance(4000);
+    await s.tick();
+    assert.equal(s.row().state,'ready');
+    const end = s.timings.at(-1);
+    assert.equal(end.phase,'result-handled');
+    assert.equal(end.providerAndPollingMs,69000);
+    assert.equal(end.totalMs,end.queueMs + end.providerAndPollingMs + end.rolesAndSaveMs);
+    assert.ok(s.timings.some(item=>item.phase==='source-read'));
+    assert.ok(s.timings.every(item=>item.trace===end.trace));
+    assert.doesNotMatch(JSON.stringify(s.timings),/asr-source|token=|WECOM-|speech-test|校区/);
+    assert.equal(s.calls.filter(c=>c.op==='submit').length,1);
+  } finally { await s.stop(); }
+});
 
 test('四位客户五个窗口同时上传，切走后独立转写、重复去重、乱序完成不串客户', async t => {
   const media = new Map();

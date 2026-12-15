@@ -142,6 +142,12 @@
           !busy && quietButton('清除上传列表', { onClick: () => queue.current?.clear() })));
     }
 
+    // Native audio requests carry the PC session cookie. The team route
+    // rechecks the customer and recording on every Range request.
+    function pcRecordingUrl(customerId, recordingId) {
+      return teamApi + 'recording-media?' + new URLSearchParams({ customerId, recordingId });
+    }
+
     function CrmEvidence({ id, defaultOpen = false, bare = false, visual = null }) {
       const [state, setState] = useState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false });
       const [loading, setLoading] = useState(false);
@@ -151,9 +157,7 @@
       const scope = useRef(null);
       const blobs = useRef([]);
       const previewGeneration = useRef(0);
-      const mediaGeneration = useRef(0);
       function releaseMedia() {
-        mediaGeneration.current++;
         previewGeneration.current++;
         for (const url of blobs.current) { try { URL.revokeObjectURL(url); } catch {} }
         blobs.current = [];
@@ -187,22 +191,13 @@
         if (preview?.url) { try { URL.revokeObjectURL(preview.url); } catch {} }
         setPreview(null);
       }
-      async function playRecording(rec) {
-        const signal = scope.current?.signal;
-        const generation = mediaGeneration.current;
-        if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url || audioUrls[rec.recordingId]?.loading) return;
-        setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
-        try {
-          const blob = await readSessionMedia(rec.mediaUrl, { customerId:id, signal, request:v2Request, load: url => v2FetchBlob(url, { signal }) });
-          if (signal?.aborted || generation !== mediaGeneration.current) return;
-          const objUrl = URL.createObjectURL(blob);
-          blobs.current.push(objUrl);
-          setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { url: objUrl } }));
-        } catch (failure) {
-          if (!signal?.aborted && generation === mediaGeneration.current) {
-            setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { error: failure.message || '录音加载失败' } }));
-          }
-        }
+      function playRecording(rec) {
+        if (!rec?.recordingId || !rec.mediaUrl || scope.current?.signal.aborted) return;
+        const key = rec.recordingId;
+        setAudioUrls({ [key]: { url: pcRecordingUrl(id,key), onError: () => {
+          if (!scope.current?.signal.aborted) setAudioUrls(cur => cur[key]?.url ?
+            { [key]: { error: '无法播放，请核对登录状态和录音格式。' } } : cur);
+        } } });
       }
       async function load(current = state) {
         if (loading) return;
@@ -242,7 +237,7 @@
             return h('div', { key: rec.recordingId, className: 'sales-v2-recording-row' },
               h('span', null, crmStamp(rec.occurredAt) + (dur ? ' · ' + dur : '')),
               audio?.url
-                ? h('audio', { controls: true, autoPlay: true, src: audio.url, style: { height: '30px', maxWidth: '240px' } })
+                ? h('audio', { controls: true, autoPlay: true, src: audio.url, onError:audio.onError, style: { height: '30px', maxWidth: '240px' } })
                 : audio?.error
                   ? caption(audio.error, { className: 'sales-feedback', 'data-error': true })
                   : quietButton(audio?.loading ? '加载中…' : '播放录音', { disabled: Boolean(audio?.loading), onClick: () => void playRecording(rec) }));

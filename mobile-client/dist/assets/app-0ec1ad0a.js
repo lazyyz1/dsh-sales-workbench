@@ -130,6 +130,30 @@ function transcriptPlans(items, recording, index) {
     !item.readOnly && !item.holdCode && ['review','open'].includes(item.state));
 }
 
+function transcriptPosition(page, seconds) {
+  const current = page.lines[0]?.index ?? 0;
+  if (!Number.isFinite(seconds) || seconds < 0) return { offset:current, index:null };
+  const starts = page.pageStarts;
+  let offset = current;
+  if (starts?.length && Number.isInteger(page.pageSize) && page.pageSize > 0) {
+    let lo = 0, hi = starts.length;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (Number.isFinite(starts[mid]) && starts[mid] <= seconds) lo = mid;
+      else hi = mid;
+    }
+    offset = lo * page.pageSize;
+  }
+  if (offset === current) {
+    for (let i = page.lines.length - 1; i >= 0; i--) {
+      const item = page.lines[i];
+      if (Number.isFinite(item.startSec) && item.startSec <= seconds &&
+          (!Number.isFinite(item.endSec) || seconds < item.endSec)) return { offset, index:item.index };
+    }
+  }
+  return { offset, index:null };
+}
+
 async function readSessionMedia(value, { customerId, request, load, signal, origin = window.location.origin }) {
   const target = customerMediaTarget(value,customerId,origin);
   if (!target) throw Object.assign(new Error('媒体地址与当前客户不匹配。'), {code:'MEDIA_PATH_INVALID'});
@@ -4982,17 +5006,89 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
   function showTranscript(recording) {
     const sheet = chatSheet('通话转写',signal);
     const read = new AbortController();
-    const leave = () => read.abort();
+    const audio = element('audio');
+    const player = element('div',undefined,'chat-replay');
+    const controls = element('div',undefined,'inline-actions');
+    const { recordingId, selected, transcriptVersion } = recording;
+    let working = false, loadingAudio = false, view, current, activeCard, blobUrl, timer, following = false;
+    const cards = new Map();
+    const releaseAudio = () => {
+      audio.pause();
+      if (blobUrl) { audio.removeAttribute('src'); audio.load(); URL.revokeObjectURL(blobUrl); blobUrl = null; }
+    };
+    const leave = () => { read.abort(); clearTimeout(timer); releaseAudio(); };
     signal.addEventListener('abort',leave,{once:true});
     sheet.dialog.addEventListener('close',() => { leave(); signal.removeEventListener('abort',leave); },{once:true});
     const {body} = sheet;
-    const { recordingId, selected, transcriptVersion } = recording;
     body.classList.add('chat-asr');
-    let working = false;
+    for (const node of channel.querySelectorAll('audio')) node.pause();
+    player.hidden = true;
+    audio.controls = true;
+    audio.hidden = true;
+    audio.setAttribute('aria-label','通话原音');
+    const play = actionButton('播放原音', () => void listen(0));
+    const rate = actionButton('1 倍速', () => {
+      const rates = [1,1.25,1.5,2];
+      audio.playbackRate = rates[(rates.indexOf(audio.playbackRate)+1)%rates.length];
+      rate.textContent = audio.playbackRate + ' 倍速';
+    });
+    const back = actionButton('退 5 秒', () => { audio.currentTime = Math.max(0,audio.currentTime-5); });
+    const forward = actionButton('进 5 秒', () => { audio.currentTime = Math.min(audio.duration || Infinity,audio.currentTime+5); });
+    controls.append(back,forward,rate);
+    controls.hidden = true;
+    player.append(play,audio,controls);
+    body.before(player);
+    function sync() {
+      if (!following || working || !view?.lines.length || read.signal.aborted) return;
+      const at = transcriptPosition(view,audio.currentTime);
+      if (at.offset !== view.lines[0].index) {
+        void loadTranscript({version:view.version,offset:at.offset});
+        return;
+      }
+      if (at.index === current) return;
+      current = at.index;
+      activeCard?.classList.remove('spotlight');
+      activeCard = cards.get(current);
+      activeCard?.classList.add('spotlight');
+      activeCard?.scrollIntoView({block:'nearest'});
+    }
+    audio.addEventListener('timeupdate',sync);
+    audio.addEventListener('play',()=>{following=true;sync();});
+    audio.addEventListener('seeked',()=>{following=true;sync();});
+    audio.addEventListener('error',()=>{
+      if (!blobUrl || read.signal.aborted) return;
+      releaseAudio(); play.hidden = false; audio.hidden = controls.hidden = true;
+      toast('原音无法播放，请核对录音格式。');
+    });
+    async function listen(seconds) {
+      if (loadingAudio || read.signal.aborted || !view) return;
+      loadingAudio = true; play.disabled = true; play.textContent = '加载原音…';
+      try {
+        if (!blobUrl) {
+          let source = recording.mediaUrl || evidence.state.recordings.find(r=>r.recordingId===recordingId)?.mediaUrl;
+          if (!source) {
+            const data = await request('/customers/'+encodeURIComponent(id)+'/evidence?limit=1',{signal:read.signal});
+            source = data.recordings?.find(r=>r.recordingId===recordingId)?.mediaUrl;
+          }
+          if (!source) throw Error('录音暂不可用');
+          const blob = await request.fetchBlob(source,{ signal:read.signal,customerId:id,timeoutMs:120000 });
+          if (read.signal.aborted || !view) return;
+          blobUrl = URL.createObjectURL(blob);
+          audio.src = blobUrl;
+          audio.hidden = controls.hidden = false; play.hidden = true;
+        }
+        following = true;
+        audio.currentTime = seconds;
+        await audio.play();
+      } catch (err) {
+        if (!read.signal.aborted) toast(blobUrl ? '请点击播放器继续播放。' : err.message || '原音加载失败');
+      } finally { loadingAudio = false; play.disabled = false; play.textContent = '播放原音'; }
+    }
     async function loadTranscript(cursor, retryVersion) {
       if (working || read.signal.aborted) return;
+      clearTimeout(timer);
       working = true;
-      body.replaceChildren(element('small','正在读取转写…'));
+      if (!view) body.replaceChildren(element('small','正在读取转写…'));
       try {
         if (retryVersion != null) {
           await request(transcriptPath(id),{ method:'POST', signal:read.signal, json:{ recordingId, action:'retry',version:retryVersion } });
@@ -5000,6 +5096,15 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
         }
         const page = await request(transcriptPath(id,recordingId,cursor),{ signal:read.signal });
         if (read.signal.aborted) return;
+        view = page; player.hidden = false; cards.clear(); current = undefined;
+        if (page.asrConfigured && ['queued','running'].includes(page.state)) {
+          const refresh = () => {
+            if (read.signal.aborted) return;
+            if (document.hidden) timer = setTimeout(refresh,6000);
+            else void loadTranscript();
+          };
+          timer = setTimeout(refresh,6000);
+        }
         body.replaceChildren(element('strong',businessTimestamp(page.occurredAt)),element('small',transcriptNotice(page)));
         let marked;
         for (const line of page.lines) {
@@ -5017,26 +5122,34 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
               head.append(adjust);
             }
           }
-          if (selected === line.index && transcriptVersion === page.version) {
-            card.className = 'spotlight'; marked = card;
+          if (!following && selected === line.index && transcriptVersion === page.version) {
+            card.className = 'spotlight'; marked = activeCard = card;
           }
-          card.append(head,element('p',line.text + (line.truncated ? '…' : ''),'pre-line'));
+          const text = line.text + (line.truncated ? '…' : '');
+          const words = line.startSec == null ? element('p',text,'pre-line') : actionButton(text,()=>void listen(line.startSec));
+          words.classList.add('chat-replay-line');
+          cards.set(line.index,card);
+          card.append(head,words);
           body.append(card);
         }
-        const controls = element('div',undefined,'inline-actions');
+        const pager = element('div',undefined,'inline-actions');
         const offset = page.lines[0]?.index ?? 0;
-        if (offset > 0) controls.append(actionButton('上一页', () => loadTranscript({version:page.version,offset:Math.max(0,offset-24)})));
-        if (page.nextOffset != null) controls.append(actionButton('下一页', () => loadTranscript({version:page.version,offset:page.nextOffset})));
-        if (page.canRetry && canWriteCustomer()) controls.append(actionButton('重试转写', () => loadTranscript(null,page.version)));
-        if (page.state !== 'ready') controls.append(actionButton('刷新转写状态', () => loadTranscript()));
-        body.append(controls);
+        const move = offset => { audio.pause(); following = false; void loadTranscript({version:page.version,offset}); };
+        if (offset > 0) pager.append(actionButton('上一页', () => move(Math.max(0,offset-24))));
+        if (page.nextOffset != null) pager.append(actionButton('下一页', () => move(page.nextOffset)));
+        if (page.canRetry && canWriteCustomer()) pager.append(actionButton('重试转写', () => loadTranscript(null,page.version)));
+        if (page.state !== 'ready') pager.append(actionButton('刷新转写状态', () => loadTranscript()));
+        body.append(pager);
         body.scrollTop = 0;
         marked?.scrollIntoView({block:'nearest'});
       } catch (error) {
         if (read.signal.aborted) return;
+        view = null; player.hidden = true; following = false; releaseAudio();
+        audio.hidden = true; play.hidden = false; rate.textContent = '1 倍速';
+        controls.hidden = true;
         if (error.status === 401 || error.code === 'CUSTOMER_ACCESS_REVOKED') { sheet.close(); return failure({status:404}); }
         body.replaceChildren(element('p',error.message || '转写暂不可用'),actionButton('重新读取', () => loadTranscript()));
-      } finally { working = false; }
+      } finally { working = false; sync(); }
     }
     sheet.open();
     void loadTranscript(selected == null ? null : {version:transcriptVersion,offset:Math.floor(selected/24)*24});

@@ -406,7 +406,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (lead) chatGrading.inspect(lead, undefined, now());
     });
   }
-  const recordings = createRecordings({ storage, folder, getLead, now,
+  const recordings = createRecordings({ storage, folder, getLead, now, logger,
     tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
     canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     transcribe: config.transcribe, bridge: config.audioBridge, doubaoAsr: config.doubaoAsr,

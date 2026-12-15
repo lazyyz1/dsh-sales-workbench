@@ -297,6 +297,24 @@ test('stageRecording 统一带点和大写后缀，仍校验文件头及不支�
   assert.deepEqual(readdirSync(folder), []);
 });
 
+test('已核验的同一录音复用时长，仍核对完整哈希、文件大小、格式和文件头', async t => {
+  const { folder } = temporary(t);
+  const bytes = wav(1);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const send = body => new Request('https://local.invalid', { method:'POST', body, headers:{'content-type':'audio/wav'} });
+  let checks = 0;
+  const options = { execute: () => assert.fail('不应重复执行 ffmpeg'), knownDuration(sha, size, extension) {
+    checks++;
+    assert.deepEqual([sha, size, extension],[hash, bytes.length, 'wav']);
+    return 1;
+  } };
+  const staged = await stageRecording(send(bytes), folder, 'WAV', maxRecordingBytes, options);
+  assert.equal(staged.duration, 1);
+  await staged.cleanup();
+  await assert.rejects(stageRecording(send(bytes),folder,'mp3',maxRecordingBytes,options),{status:415});
+  assert.equal(checks,1);
+});
+
 test('validates audio magic, decodes supported formats and bounds chunked uploads before publication', async t => {
   const { folder } = temporary(t);
   const send = bytes => new Request('http://localhost', { method: 'POST', body: bytes,

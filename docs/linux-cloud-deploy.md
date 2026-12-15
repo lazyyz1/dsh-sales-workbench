@@ -48,6 +48,10 @@ sudo systemctl is-active dsh-sales-core.service dsh-office-gateway.service
 
 录音入档后即可切换客户或关闭页面。上传中的文件要等到收到入档回执。多个客户可同时转写，Core 有 3 个独立的提交和查询任务，每 2 秒调度一次；等待豆包结果期间会让出位置。同一客户在多个窗口重复上传相同文件时沿用已有录音。
 
+正常查询间隔由前 5 分钟的 4 秒逐步延长至 10 秒，15 分钟后为 20 秒，网络错误另行退避。日志中的 `[sales-asr]` 使用匿名任务标识，记录提交、取音请求和结果处理耗时。识别等待包含服务商取音、排队与本机轮询。查看原音时电脑端使用登录会话访问现有的 `/sales/team-api/recording-media`，支持 Range；手机继续使用绑定会话的签名链接。
+
+Caddy 全局日志过滤器对 `token` 和 `sig` 查询参数脱敏。部署时将模板中的 `log default` 同步到实际 Caddyfile，验证后平滑重载。夜间备份将相同的录音文件硬链接到备份盘的上一份完整快照，数据库仍独立备份。不要原地改写备份内的媒体文件，恢复时复制到独立位置并验证 `SHA256SUMS`。不改变已有备份的保留期。
+
 **旧版 Harness 转写**。升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
 
 ### 人事工作台

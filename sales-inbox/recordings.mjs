@@ -42,7 +42,7 @@ export function normalizeTranscript(value, duration, { strict = false } = {}) {
 }
 
 export function createRecordings({ storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
-  transcribe, cloud, diarize, doubaoAsr, bridge = false, onUploaded = () => {}, onEvidence = () => {}, maxBytes }) {
+  transcribe, cloud, diarize, doubaoAsr, bridge = false, onUploaded = () => {}, onEvidence = () => {}, maxBytes, logger }) {
   let active;
   const pending = new Set();
   const workerCount = doubaoAsr ? 3 : 1;
@@ -65,13 +65,14 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         PRIMARY KEY(recording_id, version)
       );
       CREATE INDEX IF NOT EXISTS audio_transcription_queue ON audio_transcription_jobs(state, queued_at);
+      CREATE INDEX IF NOT EXISTS audio_due_queries ON audio_transcription_jobs(expires) WHERE state='running';
       CREATE TABLE IF NOT EXISTS audio_transcript_versions (
         recording_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(recording_id, version)
       );
     `)));
   }
   init();
-  const doubao = createDoubaoJobs({ provider: doubaoAsr, storage, now, canWrite, resolveTask, getLead, tenantFor, fileFor });
+  const doubao = createDoubaoJobs({ provider: doubaoAsr, storage, now, canWrite, resolveTask, getLead, tenantFor, fileFor, logger });
   // 只读启动（旧 JSON 数据、尚无 SQLite 库）时没有录音可读；有库时只读查询已有录音。
   const rowsFor = (lead, tenant = tenantFor(lead)) => !tenant || (storage.readOnly && !storage.sqlite) ? [] : storage.read(db => {
     if (storage.readOnly && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='phone_recordings'").get()) return [];
@@ -147,7 +148,16 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         note.length > 500 || explicitCall !== null && !callIdFormat.test(explicitCall) ||
         participants.length > 12 || participants.some(value => value.length > 80)) fail(400, '请填写有效的实际通话时间和录音信息');
     const occurredAt = new Date(time).toISOString();
-    const staged = await stageRecording(request, directory(tenant), params.get('extension'), maxBytes);
+    // The server hashes every upload. Only reuse validation for identical
+    // bytes already decoded under the same format, tenant and customer.
+    const staged = await stageRecording(request, directory(tenant), params.get('extension'), maxBytes, {
+      knownDuration(sha, size, extension) {
+        return storage.read(db => db.prepare(`SELECT json_extract(body,'$.duration') AS duration
+          FROM phone_recordings WHERE tenant=? AND customer_id=? AND content_hash=?
+          AND json_extract(body,'$.revokedAt') IS NULL AND json_extract(body,'$.size')=?
+          AND json_extract(body,'$.extension')=? LIMIT 1`).get(tenant, customerId, sha, size, extension)?.duration);
+      },
+    });
     try {
       const result = storage.transaction(() => storage.read(db => {
         const lead = checkScope();
@@ -314,10 +324,14 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     if (!lead?.owner?.id || row.tenant !== tenantFor(lead) || row.revokedAt || row.transcriptVersion + 1 !== task.version) {
       fail(403, '录音任务已失效');
     }
-    return { row, lead, expires: job.expires };
+    return { row, lead, expires: job.expires, queuedAt: job.queued_at };
   }
   function claim() {
     if (storage.readOnly || !canWrite()) return null;
+    // Avoid taking an SQLite write lock on every idle worker tick. The
+    // transaction below still checks eligibility again before claiming.
+    if (doubao && !storage.read(db => db.prepare(`SELECT 1 FROM audio_transcription_jobs
+      WHERE state='queued' OR (state='running' AND expires<=?) LIMIT 1`).get(now()))) return null;
     return storage.transaction(() => storage.read(db => {
       const job = db.prepare(`SELECT * FROM audio_transcription_jobs WHERE state = 'queued' OR (state = 'running' AND expires <= ?)
         ORDER BY CASE WHEN state = 'running' THEN expires ELSE queued_at END LIMIT 1`).get(now());
@@ -335,7 +349,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       const increment = doubao && job.state === 'running' ? 0 : 1;
       db.prepare(`UPDATE audio_transcription_jobs SET state = 'running', lease = ?, expires = ?, attempts = attempts + ?
         WHERE recording_id = ? AND version = ?`).run(handle, now() + leaseMs, increment, recordingId, version);
-      save(db, { ...row, state: 'running' });
+      if (row.state !== 'running') save(db, { ...row, state: 'running' });
       return { recordingId, customerId, version, handle };
     }));
   }
@@ -425,18 +439,22 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     if (!task) return;
     const signal = AbortSignal.any([AbortSignal.timeout(180000), ...(active ? [active.signal] : [])]);
     const running = (async () => {
-      let result, issue;
+      let result, issue, timing;
       try {
         if (doubao) {
-          result = await doubao.step(task, signal);
-          if (!result) return;
+          const ready = await doubao.step(task, signal);
+          if (!ready) return;
+          ({ result, timing } = ready);
         } else if (transcribe) result = await transcribe(() => taskMedia(task, signal), signal);
         else issue = 'TOOL_UNAVAILABLE';
       } catch (error) { issue = signal.aborted ? 'TIMEOUT' : error.code || 'TRANSCRIPTION_FAILED'; }
       if (!active?.signal.aborted) {
         try {
           if (!doubao && cloud && !signal.aborted && ['TOOL_UNAVAILABLE', 'TRANSCRIPTION_FAILED'].includes(issue)) await fallback(task, issue, signal);
-          else await finishTranscription(task, result, issue, signal);
+          else {
+            await finishTranscription(task, result, issue, signal);
+            if (timing) doubao.completed(timing);
+          }
         } catch (error) { if (error.status !== 403) throw error; }
       }
     })();
@@ -449,7 +467,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     let purgedFiles = 0;
     let markedRows = 0;
     storage.transaction(() => storage.read(db => {
-      const rows = db.prepare('SELECT body FROM phone_recordings').all().map(parse).filter(Boolean);
+      // Never materialise all historical transcripts during routine cleanup.
+      const rows = db.prepare(`SELECT recording_id AS id, customer_id AS customerId,
+        tenant, content_hash AS sha256, json_extract(body,'$.revokedAt') AS revokedAt,
+        json_extract(body,'$.mediaPurgedAt') AS mediaPurgedAt FROM phone_recordings`).all();
       const retained = new Set();
       for (const row of rows) {
         const revokedAt = row.revokedAt ? Date.parse(row.revokedAt) : NaN;
@@ -471,7 +492,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
           unlinked.add(blobKey);
         }
         if (!retained.has(blobKey)) {
-          save(db, { ...row, mediaPurgedAt: stamp() });
+          save(db, { ...read(db,row.id,row.customerId), mediaPurgedAt: stamp() });
           markedRows++;
         }
       }

@@ -33,6 +33,30 @@ export function transcriptPlans(items, recording, index) {
     !item.readOnly && !item.holdCode && ['review','open'].includes(item.state));
 }
 
+export function transcriptPosition(page, seconds) {
+  const current = page.lines[0]?.index ?? 0;
+  if (!Number.isFinite(seconds) || seconds < 0) return { offset:current, index:null };
+  const starts = page.pageStarts;
+  let offset = current;
+  if (starts?.length && Number.isInteger(page.pageSize) && page.pageSize > 0) {
+    let lo = 0, hi = starts.length;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (Number.isFinite(starts[mid]) && starts[mid] <= seconds) lo = mid;
+      else hi = mid;
+    }
+    offset = lo * page.pageSize;
+  }
+  if (offset === current) {
+    for (let i = page.lines.length - 1; i >= 0; i--) {
+      const item = page.lines[i];
+      if (Number.isFinite(item.startSec) && item.startSec <= seconds &&
+          (!Number.isFinite(item.endSec) || seconds < item.endSec)) return { offset, index:item.index };
+    }
+  }
+  return { offset, index:null };
+}
+
 export async function readSessionMedia(value, { customerId, request, load, signal, origin = window.location.origin }) {
   const target = customerMediaTarget(value,customerId,origin);
   if (!target) throw Object.assign(new Error('媒体地址与当前客户不匹配。'), {code:'MEDIA_PATH_INVALID'});

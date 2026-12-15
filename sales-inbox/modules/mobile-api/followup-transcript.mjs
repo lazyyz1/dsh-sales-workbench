@@ -57,11 +57,17 @@ export function createFollowupTranscript({ storage, now, recordings }) {
         const text = redactFollowupText(segment.text,900);
         return {index:i+(+offset), text, truncated:String(segment.text || '').length>900,
           speaker:['客户','销售'].includes(segment.speaker) ? segment.speaker : '说话人待核对',
-          startSec:Number.isFinite(segment.startSec) ? segment.startSec : null};
+          startSec:Number.isFinite(segment.startSec) ? segment.startSec : null,
+          endSec:Number.isFinite(segment.endSec) ? segment.endSec : null};
       });
+      // Only page boundaries travel with the text. Seeking across a long call
+      // costs one authorized page read instead of walking every prior page.
+      const pageStarts = [];
+      for (let i=0; i<rawLines.length; i+=PAGE) pageStarts.push(rawLines[i].startSec ?? null);
       const next = +offset + lines.length;
       recordView(storage,identity,customerId,permission,'recording',recordingId,now());
       return reply(200,{ recordingId, state:row.state, version:current, occurredAt:row.occurredAt, lines, total:rawLines.length,
+        pageStarts, pageSize:PAGE,
         nextOffset:next<rawLines.length ? next : null, asrConfigured:Boolean(recordings.asrConfigured),
         canRetry:row.state === 'failed' && Boolean(recordings.asrConfigured) && writable(lead,permission) });
     });

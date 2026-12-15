@@ -71,7 +71,7 @@ async function decodeDuration(file, extension, signal, execute) {
   throw new RequestError(422, '音频无法解码或时长超出四小时');
 }
 
-export async function stageRecording(request, directory, extension, maxBytes = maxRecordingBytes, { execute = exec } = {}) {
+export async function stageRecording(request, directory, extension, maxBytes = maxRecordingBytes, { execute = exec, knownDuration } = {}) {
   if (typeof extension === 'string') extension = extension.replace(/^\./, '').toLowerCase();
   if (!Object.hasOwn(formats, extension) || !request.body) throw new RequestError(415, '请选择支持的音频文件');
   const type = request.headers.get('content-type')?.split(';')[0].trim();
@@ -100,8 +100,11 @@ export async function stageRecording(request, directory, extension, maxBytes = m
   try {
     await pipeline(request.body, meter, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal: request.signal });
     if (!matchesMagic(extension, header)) throw new RequestError(415, '音频内容与文件格式不符');
-    const duration = await decodeDuration(file, extension, request.signal, execute);
-    return { file, cleanup, sha256: hash.digest('hex'), size, extension, type: formats[extension][0], duration };
+    const sha256 = hash.digest('hex');
+    const previous = knownDuration?.(sha256, size, extension);
+    const duration = Number.isFinite(previous) && previous > 0 && previous <= maxSeconds
+      ? previous : await decodeDuration(file, extension, request.signal, execute);
+    return { file, cleanup, sha256, size, extension, type: formats[extension][0], duration };
   } catch (error) {
     await cleanup();
     throw error;
