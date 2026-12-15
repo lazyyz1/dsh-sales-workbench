@@ -238,6 +238,33 @@ test('only OAuth endpoints forward approved redirects and flow cookies', async t
   assert.equal(observed, null);
 });
 
+test('手机办公回跳只允许飞书 callback 以 303 返回指定办公域的固定地址', async t => {
+  const office = 'https://office.example.test';
+  const path = api + '/auth/feishu/callback';
+  const good = office + '/office-login?step=feishu#' + 't'.repeat(32);
+  let location = good, status = 303;
+  const send = await gateway(t, () => new Response(null, { status, headers: { location } }),
+    origin.origin, { officeOrigins: [office] });
+  const ok = await send(path);
+  ok.resume();
+  assert.equal(ok.statusCode, 303);
+  assert.equal(ok.headers.location, good);
+  assert.equal(ok.headers['referrer-policy'], 'no-referrer');
+  for (const [route, target, code = 303] of [
+    [api + '/auth/feishu/start', good], [api + '/auth/wecom/callback', good], [path, good, 302],
+    [path, good.replace(office, 'https://other.example.test')], [path, good.replace('https://', 'https://a@')],
+    [path, good.replace('/office-login', '/office-admin')], [path, good.replace('feishu#', 'feishu&next=other#')],
+    [path, good.slice(0, -1)], [path, good + '?code=leak'],
+  ]) {
+    location = target;
+    status = code;
+    const blocked = await send(route);
+    blocked.resume();
+    assert.equal(blocked.statusCode, 502);
+    assert.equal(blocked.headers.location, undefined);
+  }
+});
+
 test('企微流程 Cookie 双向透传且与飞书流程隔离', async t => {
   const cookie = 'sales_mobile_wecom_flow=' + 'w'.repeat(43);
   const header = cookie + '; Path=/sales/m-api/auth/wecom; HttpOnly; SameSite=Lax; Secure';

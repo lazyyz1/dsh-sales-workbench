@@ -39,6 +39,17 @@
 
 ## 前端接口
 
+### 手机浏览器和微信内的办公登录
+
+用户从办公域打开大厅，选择岗位后点「用飞书登录」。手机默认在当前窗口打开飞书网页授权，返回后进入所选岗位。手机也可以选择「飞书扫码登录」。电脑沿用原扫码流程。
+
+1. 大厅向 `POST /office-api/login/start` 提交 `{ plugin, mobile: true }`。若当前 HTTPS 办公域已配置在 Core 的公开域名中，并且有 `mobileFeishu.redirect` 或 `feishuOAuth.mobileRedirect`，接口返回 `{ mode: "redirect", url }`，同时写入原浏览器专用的 `office_login` Cookie（HttpOnly、Secure、SameSite=Strict、Path=/office-api/login）。流程有效期 5 分钟。缺少回调或未启用同页授权时，仍返回原扫码响应 `{ flow, qr, url, interval }`。
+2. 使用公司登录应用已登记的 `https://<销售域>/sales/m-api/auth/feishu/callback`，发起和回调须到达同一个 Core 实例。服务端按一次性 state 区分办公流程和销售 H5 流程。办公流程将授权码保留在服务端，通过 303 跳回发起时已核验的办公域 `/office-login?step=feishu#<一次性回执>`。回执最多有效 60 秒，且不会超过原流程期限。该回调不发员工会话。
+3. 大厅清除网址片段，用 `POST /office-api/login/poll` 提交 `{ flow: 回执 }`。原办公域、发起浏览器的 Cookie 和回执必须同时匹配。服务端用 PKCE 换取身份，再按原有规则核对租户、在职状态与岗位。成功时返回 `{ state: "ok", employee, plugin, next }` 并写入办公会话。只在原链接与本次岗位一致时恢复书签，无法读取浏览器临时存储时进入岗位首页。
+4. 授权取消、超时或岗位未授权时，页面显示原因和「返回登录」。若授权时切换到了另一个浏览器，回到最初的浏览器重新发起。不要转发授权页或回执链接。
+
+### 岗位和人员管理
+
 - 人事岗位卡返回 `steps: []`，扫码成功返回 `next: {"step":null,"entry":"/hr-workbench"}`。已经登录的员工可从大厅调用 `POST /office-api/enter {"plugin":"hr"}` 沿用当前会话。销售的企微绑定和旧销售登录接口保留。
 - `POST /office-api/admin/roles` 需要独立公司管理权限（`platform_admin`、`super_admin`，或 `office.employeeRoles[P-id].company="admin"` 等明确公司授权）。仅有销售超级管理员权限者仍可在管理页处理销售业务，接口将其标为 `roles.company="sales_admin"`。请求为 `{"employeeId":"P-…","plugin":"hr","role":"reviewer","actorId":"hr-…"}`。角色支持 `admin`、`reviewer`、`staff` 和 `null`（撤权）。`actorId` 可选，人工区分多条原人事账号时指定；无对应原账号的新分配会生成新的业务主键。返回 HTTP 200 及 `{"employeeId":"P-…","plugin":"hr","role":"reviewer","actorId":"hr-…"}`。错误按 `{error,code}` 返回，未登录 401、无权限 403、绑定冲突 409。
 - `GET /office-api/admin/employees` 的 `status` 是公司状态，`roles` 保留原有有效角色字符串，新增 `pluginStates` 区分 `active / removed / unassigned / disabled`，每项含 `role`。同一响应中的 `unboundHrAccounts` 供管理员选择旧账号。

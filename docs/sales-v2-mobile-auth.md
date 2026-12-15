@@ -34,6 +34,8 @@
 
 ### 飞书配置和移动端鉴权
 
+办公大厅在手机上也复用已登记的 `GET /sales/m-api/auth/feishu/callback`。仅匹配有效办公 state 时，回调才会 303 返回原办公域的 `/office-login?step=feishu`，一次性回执放在网址片段中。办公流程只在办公域核对原浏览器 Cookie 并领取员工会话，详见[手机办公登录](office-feishu-identity.md#手机浏览器和微信内的办公登录)。原销售 H5 仍按 state 和手机流程 Cookie 完成校验，并使用 `/sales/m-api/auth/exchange` 换取手机会话。
+
 手机端优先读取 `core.json` 的 `mobileFeishu.redirect`，省略时沿用 `feishuOAuth.mobileRedirect`。只配置 `mobileFeishu.redirect` 时，PC 仍使用扫码登录。回调地址示例为 `https://sales.example.com/sales/m-api/auth/feishu/callback`。它必须使用 HTTPS，路径为表中的 callback，且不带查询、片段或用户信息。配置了 `gateway` 时，回调须与 `gateway.origin` 同源。将该地址登记到飞书应用重定向白名单，并从同一公开主机发起登录。手机端优先使用扫码登录应用的凭据，取不到时沿用 `feishuOAuth` 的 App ID 和 Secret，两种方式都使用公司的 `tenantKey`。
 
 每个 core 实例最多保留 64 个飞书流程，5 分钟到期自动清理，重启后须重新 start。网关需让同一流程的 start 和 callback 到达同一实例，并保留公开请求的协议和主机。流程 Cookie 为 `sales_mobile_feishu_flow`，属性为 `Path=/sales/m-api/auth/feishu; HttpOnly; SameSite=Lax`，HTTPS 请求附加 `Secure`。回调同时匹配 state 和 Cookie，并校验 S256 PKCE、应用、公司租户及已有员工身份。网络换取身份完成后才进入写事务。看板授权沿用任务 03 的 `sales:board:read` 判断。

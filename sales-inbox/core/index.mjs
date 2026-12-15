@@ -44,7 +44,8 @@ import { startAlertDeliveryLoop } from '../modules/evidence-guard/alert-delivery
 import { createRedlineFeishuDelivery } from '../modules/evidence-guard/redline-feishu-delivery.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
-import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
+import { callbackUrl, createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
+import { trustedHarnessOrigins } from '../node-http.mjs';
 import { createMobileCustomersRoutes, mobileCustomersRouteSpec, mobileRecordingUploadSpec } from '../modules/mobile-api/customers-routes.mjs';
 import { createCustomerAccess } from '../modules/mobile-api/customer-access.mjs';
 import { createRecordingLinks } from '../modules/mobile-api/recording-links.mjs';
@@ -741,8 +742,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       .map(row => ({ personId: row.id, name: row.name,
         department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })) });
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
+  const mobileRedirect = config.mobileFeishu?.redirect ?? oauth?.mobileRedirect;
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
-    settings: { ...oauth, mobileRedirect: config.mobileFeishu?.redirect ?? oauth?.mobileRedirect } });
+    settings: { ...oauth, mobileRedirect }, officeCallback: url => office.mobileCallback(url) });
   const salesTeam = accounts && createSalesTeam({
     issuePcSession: mobileLogin.issuePcSession,
     customersFor: actor => customerAccess.forTeam(actor, mobileTenant, id => accounts.directory.get(id)?.feishu_tenant),
@@ -1263,6 +1265,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hrRoles = config.createHrRoles?.({ database: sourceEnv.HR_WORKBENCH_NODE_DB, getApp: officeApp, tenant: tenantId,
     currentPerson: id => accounts.directory?.get(id), fetchImpl, now, logger });
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+    mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,
+      origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },
     hrRoles, offboarding, officeConfig: config.office,
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
   return { routes, start, stop, quiesce, health, syncIntakeOnce: intakeHostSync?.syncOnce,

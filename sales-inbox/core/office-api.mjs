@@ -3,6 +3,7 @@ import { publicPlugins, allowedPlugins, officePlugins, isOfficeAdmin } from '../
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 import { staffQrPng } from './staff-qr.mjs';
+import { feishuAuthorization, feishuUserInfo } from './feishu-oauth.mjs';
 
 const methods = new Map([
   ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding'].map(path => [path, 'GET']),
@@ -20,7 +21,7 @@ const showAccount = ({ corpId, userId, name, primary, status }) => ({ corpId, us
 const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
-export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity,
+export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogin, wecomLoginConfig, companyIdentity,
   offboarding, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
   salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
@@ -68,14 +69,65 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       feishuUserId: localPerson(data.employee.id).feishu_user_id });
   }
 
+  // 手机在同一窗口授权。state 仅供飞书回调，不能用来领会话。
+  function startMobile(origin, plugin) {
+    const app = mobileFeishu.getApp();
+    const tenantKey = tenant();
+    if (!app?.id || !app.secret || !tenantKey) return errorReply(503, '工作台尚未配置公司飞书登录');
+    const { state, verifier, url } = feishuAuthorization(app.id, mobileFeishu.callback);
+    const proof = randomBytes(24).toString('base64url');
+    flows.set(state, { proof, plugin, until: now() + 300000, mobile: { origin, appId: app.id,
+      tenantKey, verifier, epoch: accounts.loginWatermark() } });
+    const response = reply(200, { mode: 'redirect', url });
+    response.headers.set('set-cookie', flowCookie(proof, 300, true));
+    return response;
+  }
+
+  function mobileCallback(url) {
+    const state = url.searchParams.get('state');
+    const flow = flows.get(state);
+    if (!flow?.mobile || flow.returned || flow.until <= now() || url.searchParams.getAll('state').length !== 1 ||
+        url.origin !== mobileFeishu.callback.origin || url.pathname !== mobileFeishu.callback.pathname) return null;
+    flows.delete(state);
+    const codes = url.searchParams.getAll('code');
+    const code = !url.searchParams.has('error') && codes.length === 1 && /^[A-Za-z0-9_-]{1,512}$/.test(codes[0]) ? codes[0] : null;
+    // 回执仅交给完成授权的浏览器。授权码留在服务端，回到办公域后还须提交原 Strict Cookie。
+    const ticket = randomBytes(24).toString('base64url');
+    flows.set(ticket, { ...flow, returned: true, code, until: Math.min(flow.until, now() + 60000) });
+    return new Response(null, { status: 303, headers: { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      location: flow.mobile.origin + '/office-login?step=feishu#' + ticket } });
+  }
+
+  async function finishMobile(flow, authorize, prepare) {
+    const { appId, tenantKey, verifier, epoch } = flow.mobile;
+    if (!flow.code) return errorReply(403, '飞书授权未完成，请重新登录');
+    const current = () => mobileFeishu.getApp()?.id === appId && tenant() === tenantKey;
+    if (!current()) return errorReply(403, '公司登录配置已变更，请重新登录');
+    let data;
+    try {
+      ({ data } = await feishuUserInfo(mobileFeishu.fetchImpl, mobileFeishu.getApp(), mobileFeishu.callback, verifier, flow.code));
+    } catch { return errorReply(502, '未能取得飞书身份，请重新登录'); }
+    if (now() >= flow.until) return errorReply(410, '登录已过期，请重新登录');
+    if (!current() || data?.tenant_key !== tenantKey || !/^ou_[A-Za-z0-9_-]+$/.test(data.open_id || '')) {
+      return errorReply(403, '请在飞书切换到本公司身份后重新登录');
+    }
+    const identity = { appId, tenantKey, openId: data.open_id, unionId: data.union_id, userId: data.user_id, name: data.name };
+    return await accounts.loginCompanyFeishu(identity, companyIdentity(), true, epoch, authorize, prepare)
+      || errorReply(403, '飞书身份已失效，请重新登录');
+  }
+
   // 岗位选择与发起浏览器分别绑定，知道轮询编号或扫过二维码都无法单独领取会话。
   async function login(path, request, body) {
-    const secure = new URL(request.url).protocol === 'https:';
+    const { origin, protocol } = new URL(request.url);
+    const secure = protocol === 'https:';
     for (const [id, flow] of flows) if (flow.until <= now()) flows.delete(id);
     if (path === 'login/start') {
       const plugin = entryPlugin(body.plugin);
       if (!plugin) return errorReply(400, '请选择已开放的岗位');
       if (flows.size >= 128) return errorReply(429, '扫码请求较多，请稍后再试');
+      if (body.mobile === true && mobileFeishu?.callback && mobileFeishu.origins.includes(origin)) {
+        return startMobile(origin, plugin);
+      }
       const started = await feishuLogin.web(new Request(request.url), 'feishu-start', secure);
       const data = await started.json();
       if (!started.ok) return errorReply(started.status, data.error, data.code);
@@ -90,26 +142,35 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       return response;
     }
     const flow = flows.get(body.flow);
-    const cookies = (request.headers.get('cookie') || '').split(';').map(s => s.trim());
-    if (!flow || !cookies.includes('office_login=' + flow.proof)) return reply(200, { state: 'expired', error: '扫码已过期，请重新登录', code: 'FLOW_EXPIRED' });
+    const cookies = (request.headers.get('cookie') || '').split(';').map(s => s.trim()).filter(s => s.startsWith('office_login='));
+    if (!flow || cookies.length !== 1 || cookies[0] !== 'office_login=' + flow.proof ||
+        flow.mobile && (!flow.returned || flow.mobile.origin !== origin)) {
+      return reply(200, { state: 'expired', error: '登录已过期，请在发起登录的浏览器重试', code: 'FLOW_EXPIRED' });
+    }
     if (flow.busy) return reply(200, { state: 'waiting' });
     flow.busy = true;
     try {
-      const poll = new Request(request.url, { headers: { cookie: 'sales_feishu_flow=' + flow.proof } });
-      const result = await feishuLogin.web(poll, 'feishu-poll', secure,
-        person => rolesFor(person)[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED'),
-        async (person, identity) => {
-          await offboarding?.refreshProfile(person);
-          const current = localPerson(person.id);
-          if (current?.status !== 'active') return errorReply(403, '该员工已离职，请联系管理员', 'EMPLOYEE_DISABLED');
-          if (hrRoles && identity.name) {
-            try { await hrRoles.migrate(current, identity.name); }
-            catch (error) {
-              if (flow.plugin.id === 'hr') return errorReply(error.status || 503, '暂时无法核实人事权限，请联系公司管理员', 'HR_VERIFICATION_UNAVAILABLE');
-              logger.warn?.('[公司工作台] 人事身份未能核实', error.code || error.name);
-            }
+      const authorize = person => rolesFor(person)[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED');
+      const prepare = async (person, identity) => {
+        await offboarding?.refreshProfile(person);
+        const current = localPerson(person.id);
+        if (current?.status !== 'active') return errorReply(403, '该员工已离职，请联系管理员', 'EMPLOYEE_DISABLED');
+        if (hrRoles && identity.name) {
+          try { await hrRoles.migrate(current, identity.name); }
+          catch (error) {
+            if (flow.plugin.id === 'hr') return errorReply(error.status || 503, '暂时无法核实人事权限，请联系公司管理员', 'HR_VERIFICATION_UNAVAILABLE');
+            logger.warn?.('[公司工作台] 人事身份未能核实', error.code || error.name);
           }
-        });
+        }
+      };
+      let result;
+      if (flow.mobile) {
+        flows.delete(body.flow);
+        result = await finishMobile(flow, authorize, prepare);
+      } else {
+        const poll = new Request(request.url, { headers: { cookie: 'sales_feishu_flow=' + flow.proof } });
+        result = await feishuLogin.web(poll, 'feishu-poll', secure, authorize, prepare);
+      }
       const data = await result.json();
       if (result.ok && data.phase) return reply(200, { state: 'waiting' });
       flows.delete(body.flow);
@@ -117,7 +178,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       if (result.ok) {
         const cookie = result.headers.getSetCookie().find(value => value.startsWith('sales_workbench='));
         const session = cookie && await resolveSession(cookie);
-        if (!session) return errorReply(401, '登录会话已失效，请重新扫码');
+        if (!session) return errorReply(401, '登录会话已失效，请重新登录');
         const person = localPerson(session.person.id);
         if (!person || person.status !== 'active') return reply(200, { state: 'denied', error: '该员工已停用，请联系管理员', code: 'EMPLOYEE_DISABLED' });
         accounts.currentSession(session);
@@ -125,7 +186,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
           accounts.logout(session, secure);
           response = reply(200, { state: 'denied', error: denied(flow.plugin), code: 'PLUGIN_DENIED' });
         } else {
-          response = reply(200, { state: 'ok', employee: profile(person),
+          response = reply(200, { state: 'ok', employee: profile(person), ...(flow.mobile && { plugin: flow.plugin.id }),
             next: { step: flow.plugin.steps[0] || null, entry: flow.plugin.entry } });
           response.headers.append('set-cookie', cookie);
           if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(new URL(request.url).origin));
@@ -241,5 +302,5 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       return errorReply(error.status || 500, error instanceof RequestError ? error.message : '工作台暂时不可用', error instanceof RequestError && error.code);
     }
   }
-  return { handle, internalSession };
+  return { handle, internalSession, mobileCallback };
 }

@@ -440,6 +440,13 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       let location;
       if (oauthProvider && [302, 303].includes(result.status)) {
         location = oauthLocation(result.headers.get('location'), oauthProvider, config.origin.origin);
+        if (!location && url.pathname === '/sales/m-api/auth/feishu/callback' && result.status === 303) {
+          const target = URL.parse(result.headers.get('location') || '');
+          if (target?.protocol === 'https:' && officeOrigins.includes(target.origin) && !target.username && !target.password &&
+              target.pathname === '/office-login' && target.search === '?step=feishu' && /^#[\w-]{32}$/.test(target.hash)) {
+            location = target.href;
+          }
+        }
       }
       if (!location && result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
         return reply(res, 502, '销售工作台暂不可用');

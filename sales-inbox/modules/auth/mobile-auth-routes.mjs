@@ -68,7 +68,7 @@ export function callbackUrl(value) {
     !url.username && !url.password && !url.search && !url.hash ? url : null;
 }
 
-export function createMobileAuthRoutes({ storage, accounts, companyIdentity, settings, getApp, fetchImpl = fetch, now = Date.now }) {
+export function createMobileAuthRoutes({ storage, accounts, companyIdentity, settings, getApp, officeCallback, fetchImpl = fetch, now = Date.now }) {
   const sessions = createMobileSessions({ storage, accounts, now });
   const once = createOneTime({ storage, accounts, sessions, now });
   const callback = callbackUrl(settings?.mobileRedirect);
@@ -183,7 +183,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     try {
       if (!paths.has(url.pathname)) throw new RequestError(404, '找不到此操作');
       if (request.method !== paths.get(url.pathname)) throw new RequestError(405, '操作方式不支持');
-      if (url.pathname === callbackPath) return await finish(request, url);
+      if (url.pathname === callbackPath) return officeCallback?.(url) ?? await finish(request, url);
       if (oauth) return start(request, url);
       if (url.pathname === root + '/exchange') return reply(200, once.exchange((await readBody(request))?.code));
       const token = bearer(request);

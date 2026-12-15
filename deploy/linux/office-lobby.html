@@ -277,10 +277,12 @@
       applyTheme(next);
     });
     const params = new URLSearchParams(location.search);
+    const mobile = /Android|iPhone|iPad|iPod|HarmonyOS/i.test(globalThis.navigator?.userAgent || '');
+    const feishuReturnKey = 'office-feishu-return';
     const nextPlugin = document.body.dataset.nextPlugin;
     const requested = nextPlugin ? localTarget(decodeURIComponent(document.body.dataset.next)) : null;
     // HTTP 重定向不会收到片段，浏览器会把原书签的片段带到大厅。
-    if (requested && !requested.hash) requested.hash = location.hash;
+    if (requested && !requested.hash && params.get('step') !== 'feishu') requested.hash = location.hash;
     const wecomReturnKey = 'office-wecom-return';
     const arrow = () => {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -366,8 +368,8 @@
       location.replace(target.href);
     }
 
-    function enterRole(plugin, next) {
-      const target = plugin === nextPlugin && requested || localTarget(next?.entry);
+    function enterRole(plugin, next, destination = plugin === nextPlugin && requested) {
+      const target = destination || localTarget(next?.entry);
       if (plugin === 'sales' && target?.searchParams.get('bind') === '1') return wecom(target);
       enter(target);
     }
@@ -395,7 +397,7 @@
       let selected = enabled.find(plugin => plugin.id === (chosen?.id || nextPlugin)) || enabled[0];
       const feedback = el('p', { class:'error',role:'alert',hidden:true });
       let entering = false;
-      const caption = me ? '进入工作台' : '飞书扫码登录';
+      const caption = me ? '进入工作台' : mobile ? '用飞书登录' : '飞书扫码登录';
       const start = el('button', { type:'button',class:'primary',disabled:!selected,onclick:async () => {
         if (entering || !selected || signal.aborted) return;
         const target = selected;
@@ -421,6 +423,12 @@
           options.forEach((node,i) => {node.disabled = plugins[i].status !== 'ready';});
         }
       } },caption,arrow());
+      const scanInstead = !me && mobile && selected && el('button', { type:'button', class:'secondary', onclick: () => {
+        if (signal.aborted) return;
+        chosen = selected;
+        clearWecomReturn();
+        feishu(selected, false);
+      } }, '飞书扫码登录');
       const options = plugins.map(plugin => el('button', {
         type:'button',class:'option','aria-pressed':String(plugin === selected),disabled:plugin.status !== 'ready',
         onclick:event => {
@@ -441,22 +449,63 @@
         !selected ? el('p',{class:'notice',role:'status'},'暂无已开通的工作台，请联系管理员。') :
           missing && el('p',{class:'notice',role:'status'},'原链接对应的岗位未授权，请选择其他工作台。'),
         options.length && el('div',{class:'options',role:'group','aria-label':'选择岗位'},options),
-        feedback,selected && start,foot);
+        feedback,selected && start,scanInstead,foot);
     }
 
-    function feishu(plugin) {
+    async function finishFeishu() {
+      const signal = stop();
+      const ticket = location.hash.slice(1);
+      history.replaceState(null, '', '/office-login');
+      step(2);
+      show('飞书验证', progress('正在确认身份和岗位权限…'));
+      let saved;
+      try {
+        saved = JSON.parse(sessionStorage.getItem(feishuReturnKey));
+        sessionStorage.removeItem(feishuReturnKey);
+      } catch {}
+      try {
+        if (!/^[\w-]{32}$/.test(ticket)) throw new Error('登录已过期，请重新登录。');
+        const result = await api('/office-api/login/poll', { flow: ticket }, signal);
+        if (signal.aborted) return;
+        if (result.state !== 'ok') throw new Error(chinese(result.error, '未能完成飞书登录，请重试。'));
+        const target = saved && saved.plugin === result.plugin && localTarget(saved.target);
+        enterRole(result.plugin, result.next, target || null);
+      } catch (error) {
+        if (signal.aborted) return;
+        show('登录未完成', subtitle(networkText(error)),
+          el('button', { type:'button', class:'primary', onclick: () => location.replace('/office-login') }, '返回登录'));
+      }
+    }
+
+    function feishu(plugin, direct = mobile) {
       const signal = stop();
       step(2);
-      const scan = el('div', { class: 'scan' }, progress('正在获取飞书二维码…'));
-      show(plugin.name + '工作台', subtitle('请使用飞书扫一扫，并在手机上确认登录。'), scan,
+      const scan = el('div', { class: 'scan' }, progress(direct ? '正在打开飞书授权…' : '正在获取飞书二维码…'));
+      const hint = subtitle(direct ? '请用公司飞书账号授权，完成后会自动返回工作台。' : '请使用飞书扫一扫，并在手机上确认登录。');
+      show(plugin.name + '工作台', hint, scan,
         el('button', { type: 'button', class: 'secondary', onclick: () => pickRole() }, '换一个岗位'));
       let flow;
       const fail = message => scan.replaceChildren(el('p', { class: 'error',role:'alert' }, message),
-        el('button', { type: 'button', class: 'primary', onclick: () => feishu(plugin) }, '重新获取二维码'));
+        el('button', { type: 'button', class: 'primary', onclick: () => feishu(plugin, direct) }, direct ? '重新登录' : '重新获取二维码'));
       (async () => {
         try {
-          const started = await api('/office-api/login/start', { plugin: plugin.id }, signal);
+          const started = await api('/office-api/login/start', { plugin: plugin.id, ...(direct && { mobile: true }) }, signal);
           if (signal.aborted) return;
+          if (direct && started.mode === 'redirect') {
+            const url = new URL(started.url);
+            if (url.origin !== 'https://accounts.feishu.cn' || url.username || url.password) return fail('飞书授权地址无效。');
+            try {
+              sessionStorage.removeItem(feishuReturnKey);
+              if (requested && nextPlugin === plugin.id) sessionStorage.setItem(feishuReturnKey, JSON.stringify({
+                plugin: plugin.id, target: requested.pathname + requested.search + requested.hash,
+              }));
+            } catch {}
+            // 微信返回上一页时可能恢复原文档，保留可重试的入口。
+            scan.replaceChildren(el('a', { href: url.href, rel: 'noreferrer' }, '继续飞书授权'));
+            location.assign(url.href);
+            return;
+          }
+          if (mobile) hint.textContent = '请用飞书扫码，授权完成后回到本页，请勿刷新。';
           flow = started.flow;
           if (!flow) return fail('未取得登录凭证，请重新获取二维码。');
           const parts = [];
@@ -565,6 +614,7 @@
     }
 
     async function boot() {
+      if (params.get('step') === 'feishu') return finishFeishu();
       if (params.get('step') === 'wecom') {
         const ok = params.get('result') === 'ok';
         const reason = params.get('reason');
