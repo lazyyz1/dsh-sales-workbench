@@ -7,13 +7,20 @@
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`6ace4d5`**（2026-12-15，`feat/sales-candidate`） | 截图后台识别、长图切段、待核对原图恢复与通话转写统一版 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`b95ef3d`**（2026-12-15，`feat/sales-candidate`） | 手机办公登录同页飞书授权，保留电脑扫码、截图后台识别与通话转写 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `d7e3427`（2026-12-10） | 企微客户联系轮询、飞书总表建行和更新、新客卡片 |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2` | 员工工作脉搏与日报 |
 
 部署步骤见 [linux-cloud-deploy.md](linux-cloud-deploy.md)。生产配置在 `/etc/dsh-sales/core.json` 和 `core.env`，数据在 `/var/lib/dsh-sales/data`。
 
 ## 二、上线记录
+
+### 2026-12-15 17:26 · 手机办公入口飞书授权回跳
+
+- 从 `6ace4d5` 切至 `b95ef3d`，线上代码树为 `fc7cd91a6eca58796a1f58b065cb49e643e63f8b`。手机在办公域选择岗位后点「用飞书登录」，在当前页面授权并返回。保留扫码入口和电脑原流程。复用已登记的销售域手机回调，办公域凭原浏览器 Cookie 和一次性回执复核身份与岗位，详见[办公登录契约](office-feishu-identity.md#手机浏览器和微信内的办公登录)。未改角色、数据库结构、飞书应用或反代配置。
+- 17:26:17 重启销售 Core，办公网关随之重启。17:26:20 预检、健康检查和新版登录页通过。17:27:28 再次确认核心、办公网关、独立进线、Work Pulse 和 Caddy 均正常，调度运行中，豆包转写未暂停。
+- Windows 全量 1576 项，1562 通过、12 失败、2 跳过，失败用例名称与 `6ace4d5` 基线逐项相同。Windows 与 Linux 的登录相关专项各 162 项通过。隔离 HTTPS 双网关用模拟飞书身份验证了同页回跳、原岗位书签、取消、跨浏览器和未授权岗位拒绝。公网用安卓微信浏览器标识验证了单页发起、模拟取消后 303 回办公域、恢复岗位选择，电脑二维码正常，销售 H5 首页 200、未登录客户接口 401。真实安卓微信和飞书账号的成功授权仍待真机确认。
+- 上线前主库快照 `/var/backups/dsh-sales-office-mobile-20261215-b95ef3d/pre-release.sqlite` 通过快速完整性检查。原版本号、发布包与隔离测试记录同目录。回滚时切回 `6ace4d5` 并重启销售 Core 和关联办公网关，保留上线后的业务数据。正在授权的用户需要重新发起登录。
 
 ### 2026-12-15 16:58 · 截图与通话转写统一版
 
