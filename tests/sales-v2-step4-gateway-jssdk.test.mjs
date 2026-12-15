@@ -59,7 +59,7 @@ test('routeFor resolves mobile prefixes and preserves all registered legacy rout
     assert.equal(spec.access, 'team');
     if (prefix === api) assert.equal(spec.bodyLimit, 65536);
   }
-  assert.equal(routeFor(screenshot).bodyLimit, 31457280);
+  assert.equal(routeFor(screenshot).bodyLimit, 67108864);
   assert.equal(routeFor(screenshot).contentType, 'multipart/form-data');
   assert.equal(routeFor(screenshot + '/confirm').bodyLimit, DEFAULT_LIMITS.screenshotConfirmMaxBytes);
   for (const spec of routeSpecs) {
@@ -542,7 +542,7 @@ test('Caddy preserves streaming, separates screenshot limits and sends WeCom cal
   assert.ok(caddy.includes('import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443}'));
   assert.match(caddy, /@compressible not path \/sales\/m-api\/sidebar\/coach\s+encode @compressible zstd gzip/);
   assert.doesNotMatch(caddy, /flush_interval\s+-1/);
-  assert.match(caddy, /handle \/sales\/m-api\/customers\/\*\/screenshots \{\s+request_body \{\s+max_size 31457280\s+\}\s+import sales_gateway/);
+  assert.match(caddy, /handle \/sales\/m-api\/customers\/\*\/screenshots \{\s+request_body \{\s+max_size 67108864\s+\}\s+import sales_gateway/);
   assert.ok(caddy.indexOf('/screenshots {') < caddy.indexOf('@sales path'));
   assert.match(caddy, /@wecom_callback path \/sales\/callback\/wecom \/sales\/callback\/wecom\/\*\s+handle @wecom_callback \{\s+request_body \{\s+max_size 65536\s+\}\s+import sales_proxy \{\$DSH_SALES_INTAKE_UPSTREAM:127\.0\.0\.1:3443\}/);
   assert.ok(caddy.indexOf('handle @wecom_callback') < caddy.indexOf('handle /sales/callback/*'));

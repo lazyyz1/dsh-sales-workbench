@@ -108,7 +108,8 @@ test('published vocabulary, limits and nested contract records are immutable', (
   Object.values(contracts).forEach(checkFrozen);
   assert.deepEqual(contracts.HARD_CONSTRAINTS, { feishuIdempotencyWindowMs: 3300000 });
   assert.deepEqual(contracts.DEFAULT_LIMITS, {
-    screenshotMaxBytes: 10485760, screenshotMaxCount: 9, screenshotRequestMaxBytes: 31457280,
+    screenshotMaxBytes: 10485760, screenshotMaxCount: 9, screenshotOriginalsMaxBytes: 31457280,
+    screenshotMaxParts: 8, screenshotRequestMaxBytes: 67108864,
     screenshotMimeTypes: ['image/jpeg', 'image/png', 'image/webp'], screenshotRetentionDays: 30,
     pasteMaxChars: 6000, screenshotConfirmMaxBytes: 5242880, customerJsonMaxBytes: 16384, handoffJsonMaxBytes: 32768, momentsJsonMaxBytes: 16384,
     coachJsonMaxBytes: 65536, mobileTokenTtlMs: 43200000,

@@ -4,7 +4,7 @@ import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyS
 import { followupKinds } from '../followups.js';
 import { followupQueue } from './followup-queue.js';
 import { homePath } from '../router.js';
-import { shotJobs, shotPhaseText } from '../shot-jobs.js';
+import { shotJobs, shotProgressText } from '../shot-jobs.js';
 
 export function mobilePlanLine(card) {
   const first = card.planSummary?.first;
@@ -119,7 +119,7 @@ export function shotTray({ navigate }) {
       button.type = 'button';
       button.dataset.state = item.status === 'recognizing' ? 'busy' : 'ready';
       button.append(element('span', item.customerName || '客户'),
-        element('small', item.status === 'recognizing' ? shotPhaseText[item.phase] || '识别中' : '待核对'));
+        element('small', item.status === 'recognizing' ? shotProgressText(item) : '待核对'));
       if (item.sameBinding === false) {
         button.disabled = true;
         button.title = '这批截图是用另一个企微号上传的，请切换到该企微号后核对';

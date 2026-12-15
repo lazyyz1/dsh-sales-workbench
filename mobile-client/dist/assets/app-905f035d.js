@@ -1535,6 +1535,14 @@ const shotJobs = createShotJobs();
 
 const shotPhaseText = { queued: '排队中', running: '识别中', retrying: '识别出错，稍后自动重试' };
 
+// 识别中的批次说明：排队中、已识别 3/7 段、出错重试。progress 按实际识别的段数计，没切的图算 1 段。
+function shotProgressText(item) {
+  const total = item?.progress?.total || 0, done = Math.min(total, item?.progress?.completed || 0);
+  if (item?.phase === 'retrying') return shotPhaseText.retrying + (total > 1 ? '（已识别 ' + done + '/' + total + ' 段）' : '');
+  if (item?.phase === 'running' && total > 1) return '已识别 ' + done + '/' + total + ' 段';
+  return shotPhaseText[item?.phase] || '识别中';
+}
+
 
 function mobilePlanLine(card) {
   const first = card.planSummary?.first;
@@ -1649,7 +1657,7 @@ function shotTray({ navigate }) {
       button.type = 'button';
       button.dataset.state = item.status === 'recognizing' ? 'busy' : 'ready';
       button.append(element('span', item.customerName || '客户'),
-        element('small', item.status === 'recognizing' ? shotPhaseText[item.phase] || '识别中' : '待核对'));
+        element('small', item.status === 'recognizing' ? shotProgressText(item) : '待核对'));
       if (item.sameBinding === false) {
         button.disabled = true;
         button.title = '这批截图是用另一个企微号上传的，请切换到该企微号后核对';
@@ -3593,10 +3601,11 @@ function coachErrorAction(code) {
 
 // 上传前在本机压缩聊天截图：宽度超过 1080 的等比缩小，统一转 JPEG，减少上传和识别的数据量。
 // 压不小、解不开或超出画布上限时原样上传；逐张处理，避免手机内存吃紧。
-const maxWidth = 1080;
-const quality = 0.85;
-const maxPixels = 16_000_000;
-const keepBelowBytes = 400 * 1024;
+// 手机端和电脑端共用（电脑端构建时去掉 export），本文件不能有 import，顶层名字要带前缀免得和电脑端撞名。
+const compressMaxWidth = 1080;
+const compressQuality = 0.85;
+const compressMaxPixels = 16_000_000;
+const compressKeepBelow = 400 * 1024;
 
 async function compressScreenshot(file) {
   if (!file || typeof document === 'undefined' || typeof createImageBitmap !== 'function') return file;
@@ -3604,11 +3613,11 @@ async function compressScreenshot(file) {
   let bitmap = null;
   try {
     bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, maxWidth / bitmap.width);
-    if (scale === 1 && file.size <= keepBelowBytes) return file;
+    const scale = Math.min(1, compressMaxWidth / bitmap.width);
+    if (scale === 1 && file.size <= compressKeepBelow) return file;
     const width = Math.round(bitmap.width * scale);
     const height = Math.round(bitmap.height * scale);
-    if (!width || !height || width * height > maxPixels) return file;
+    if (!width || !height || width * height > compressMaxPixels) return file;
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -3617,7 +3626,7 @@ async function compressScreenshot(file) {
     context.fillStyle = '#fff';
     context.fillRect(0, 0, width, height);
     context.drawImage(bitmap, 0, 0, width, height);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', compressQuality));
     canvas.width = 0;
     canvas.height = 0;
     if (!blob || blob.size >= file.size) return file;
@@ -3634,6 +3643,116 @@ async function compressScreenshots(files) {
   const ready = [];
   for (const file of Array.from(files || [])) ready.push(await compressScreenshot(file));
   return ready;
+}
+
+// 长截图切段：只切明显的长图，每段约 2000 像素高，尽量在气泡之间的纯色空白处下刀（不重叠，免得下一段带半截气泡）；
+// 找不到空白时硬切，相邻段重叠 240 像素，保证每个气泡至少完整出现在一段里。
+// 切出来的段只用来识别，原图照常上传留作证据。手机端和电脑端共用（电脑端构建时去掉 export）。
+// 本文件不能有 import：电脑端是直接拼接源码的。
+const sliceMinRatio = 2.4;
+const sliceTarget = 2000;
+const sliceSearch = 360;
+const sliceGapRows = 10;
+const sliceOverlapGap = 0;
+const sliceOverlapBlind = 240;
+const sliceMaxParts = 8;
+
+// 纯函数：给定原图高度和「在 [from, to) 里找一处空白、返回下刀位置或 null」，算出各段的纵向范围。
+function planSlices(width, height, findGap) {
+  if (!(width > 0) || !(height > 0) || height / width < sliceMinRatio) return [];
+  const count = Math.min(sliceMaxParts, Math.ceil(height / sliceTarget));
+  const step = height / count;
+  const cuts = [];
+  for (let k = 1; k < count; k++) {
+    const want = Math.round(step * k);
+    const previous = cuts.length ? cuts[cuts.length - 1].y : 0;
+    const from = Math.max(previous + sliceTarget / 2, want - sliceSearch);
+    const to = Math.min(height - sliceTarget / 2, want + sliceSearch);
+    const gap = from < to ? findGap(Math.round(from), Math.round(to), want) : null;
+    cuts.push(gap == null ? { y: want, gap: false } : { y: gap, gap: true });
+  }
+  const parts = [];
+  for (let k = 0; k <= cuts.length; k++) {
+    const start = k === 0 ? 0 : cuts[k - 1].y - (cuts[k - 1].gap ? sliceOverlapGap : sliceOverlapBlind);
+    const end = k === cuts.length ? height : cuts[k].y;
+    parts.push({ top: Math.max(0, start), height: Math.min(height, end) - Math.max(0, start) });
+  }
+  return parts;
+}
+
+// 一行像素是否「空白」：横向抽样，和这一行左侧的底色相差都很小。
+function sliceBlankRow(data, width, row) {
+  const base = row * width * 4;
+  const x0 = Math.floor(width * 0.04), x1 = Math.ceil(width * 0.96);
+  const r = data[base + x0 * 4], g = data[base + x0 * 4 + 1], b = data[base + x0 * 4 + 2];
+  for (let x = x0; x < x1; x += 3) {
+    const i = base + x * 4;
+    if (Math.abs(data[i] - r) > 6 || Math.abs(data[i + 1] - g) > 6 || Math.abs(data[i + 2] - b) > 6) return false;
+  }
+  return true;
+}
+
+// 在 [from, to) 里找连续空白行，返回离 want 最近的一段空白的中线；没有就返回 null。
+function sliceFindGap(context, width, from, to, want) {
+  const data = context.getImageData(0, from, width, to - from).data;
+  let best = null, run = 0;
+  for (let row = 0; row <= to - from; row++) {
+    if (row < to - from && sliceBlankRow(data, width, row)) { run++; continue; }
+    if (run >= sliceGapRows) {
+      const middle = from + row - Math.ceil(run / 2);
+      if (best == null || Math.abs(middle - want) < Math.abs(best - want)) best = middle;
+    }
+    run = 0;
+  }
+  return best;
+}
+
+// 把一张图切成若干段 JPEG；不是长图、解不开或浏览器不支持时返回空数组（只传原图）。
+async function sliceScreenshot(file) {
+  if (!file || typeof document === 'undefined' || typeof createImageBitmap !== 'function') return [];
+  let bitmap = null;
+  const canvas = document.createElement('canvas');
+  try {
+    bitmap = await createImageBitmap(file);
+    const { width, height } = bitmap;
+    if (height / width < sliceMinRatio) return [];
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return [];
+    context.drawImage(bitmap, 0, 0);
+    const plan = planSlices(width, height, (from, to, want) => sliceFindGap(context, width, from, to, want));
+    const parts = [];
+    const piece = document.createElement('canvas');
+    piece.width = width;
+    for (const [index, range] of plan.entries()) {
+      piece.height = range.height;
+      const target = piece.getContext('2d');
+      target.fillStyle = '#fff';
+      target.fillRect(0, 0, width, range.height);
+      target.drawImage(canvas, 0, range.top, width, range.height, 0, 0, width, range.height);
+      const blob = await new Promise(resolve => piece.toBlob(resolve, 'image/jpeg', 0.85));
+      if (!blob) return [];
+      const name = (file.name || 'screenshot').replace(/\.[^./]*$/, '') + '-part' + (index + 1) + '.jpg';
+      parts.push({ file: new File([blob], name, { type: 'image/jpeg' }), part: index, parts: plan.length, top: range.top, height: range.height });
+    }
+    piece.width = piece.height = 0;
+    return parts;
+  } catch {
+    return [];
+  } finally {
+    canvas.width = canvas.height = 0;
+    bitmap?.close?.();
+  }
+}
+
+// 一批原图依次切段，结果带上所属原图序号。逐张处理，避免手机内存吃紧。
+async function sliceScreenshots(files) {
+  const all = [];
+  for (const [image, file] of Array.from(files || []).entries()) {
+    for (const part of await sliceScreenshot(file)) all.push({ ...part, image });
+  }
+  return all;
 }
 
 // 聊天截图入档的纯逻辑：识别草稿 → 可编辑行 → 确认请求体。与电脑端 v2-screenshots.js 同一套规则。
@@ -3701,8 +3820,14 @@ async function sendScreenshots({ request, path, files, signal }) {
   if (signal.aborted) return null;
   const problem = screenshotSelectionError(ready);
   if (problem) { toast(problem); return null; }
+  // 长截图切成几段并行识别，原图照常上传留作证据；切不了就只传原图。
+  const slices = await sliceScreenshots(ready);
+  if (signal.aborted) return null;
   const body = new FormData();
   for (const file of ready) body.append('images', file, file.name || 'screenshot');
+  for (const { file, image, part, parts, top, height } of slices) {
+    body.append(['segment', image, part, parts, top, height].join('.'), file, file.name);
+  }
   const result = await request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
   if (!signal.aborted && result?.status === 'recognizing' && result.pendingBatchId) {
     shotJobs.originals.set(result.pendingBatchId, files);
@@ -3729,14 +3854,14 @@ function shotJobStrip({ request, customerId, customerName, signal, onReceipt }) 
       root.append(iconSvg('alert', 13), element('span', '截图识别没有成功：' + reason));
       root.append(actionButton('知道了', () => void drop(failed.pendingBatchId)));
     } else if (ready) {
-      root.append(iconSvg('check', 13), element('span', '截图识别好了 · ' + (ready.progress?.total || 0) + ' 张'));
+      root.append(iconSvg('check', 13), element('span', '截图识别好了'));
       const go = actionButton('去核对', () => void open(ready.pendingBatchId));
       go.classList.add('primary');
       go.disabled = reviewing;
       root.append(go);
     } else if (running) {
       root.append(element('i', undefined, 'mobile-spinner'),
-        element('span', '截图' + (shotPhaseText[running.phase] || '识别中') + ' · ' + (running.progress?.total || 0) + ' 张，可以先处理别的客户'));
+        element('span', '截图' + shotProgressText(running) + '，可以先处理别的客户'));
       root.append(actionButton('取消', () => void drop(running.pendingBatchId)));
     }
     root.hidden = !root.childElementCount;

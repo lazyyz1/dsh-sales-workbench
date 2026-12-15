@@ -312,7 +312,7 @@ test('痛点事件写入失败回滚整批，原草稿可以重试，全部去�
 test('批内按字节去重、保留原序号；已确认批次才提示跨批重复，客户和撤销隔离', async t => {
   const { f, counts } = screenshotFixture(t), id = customer(f, 'photos'), other = customer(f, 'other'), bearer = token(f);
   const first = await screenshot(f, id, bearer, [png, png, second, png, second]);
-  assert.deepEqual(counts, [2]);
+  assert.deepEqual(counts, [1, 1]);
   assert.deepEqual(first.duplicateImages, [1, 3, 4]);
   assert.deepEqual(first.messages.map(m => m.imageIndex), [0, 0, 2, 2]);
   assert.equal(first.alreadyUploaded, false);

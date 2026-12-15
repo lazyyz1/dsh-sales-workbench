@@ -90,7 +90,9 @@ export const HARD_CONSTRAINTS = Object.freeze({ feishuIdempotencyWindowMs: 55 * 
 export const DEFAULT_LIMITS = Object.freeze({
   screenshotMaxBytes: 10 * 1024 * 1024,
   screenshotMaxCount: 9,
-  screenshotRequestMaxBytes: 30 * 1024 * 1024,
+  screenshotOriginalsMaxBytes: 30 * 1024 * 1024,
+  screenshotMaxParts: 8,
+  screenshotRequestMaxBytes: 64 * 1024 * 1024,
   screenshotMimeTypes: Object.freeze(['image/jpeg', 'image/png', 'image/webp']),
   screenshotRetentionDays: 30,
   pasteMaxChars: 6000,

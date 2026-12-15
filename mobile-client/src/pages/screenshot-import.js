@@ -1,9 +1,10 @@
 import { screenshotSelectionError } from '../coach-logic.js';
 import { compressScreenshots } from '../image-compress.js';
+import { sliceScreenshots } from '../image-slice.js';
 import { draftPayload, draftProblem, draftRows, shotMismatchReasons, savedText } from '../screenshot-logic.js';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { errorMessages } from '../errors.js';
-import { shotJobs, shotPhaseText } from '../shot-jobs.js';
+import { shotJobs, shotProgressText } from '../shot-jobs.js';
 
 // 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
 // 压缩、校验、提交截图。服务端支持后台识别时立即返回「识别中」，识别好了再从任务列表核对；
@@ -14,8 +15,14 @@ export async function sendScreenshots({ request, path, files, signal }) {
   if (signal.aborted) return null;
   const problem = screenshotSelectionError(ready);
   if (problem) { toast(problem); return null; }
+  // 长截图切成几段并行识别，原图照常上传留作证据；切不了就只传原图。
+  const slices = await sliceScreenshots(ready);
+  if (signal.aborted) return null;
   const body = new FormData();
   for (const file of ready) body.append('images', file, file.name || 'screenshot');
+  for (const { file, image, part, parts, top, height } of slices) {
+    body.append(['segment', image, part, parts, top, height].join('.'), file, file.name);
+  }
   const result = await request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
   if (!signal.aborted && result?.status === 'recognizing' && result.pendingBatchId) {
     shotJobs.originals.set(result.pendingBatchId, files);
@@ -42,14 +49,14 @@ export function shotJobStrip({ request, customerId, customerName, signal, onRece
       root.append(iconSvg('alert', 13), element('span', '截图识别没有成功：' + reason));
       root.append(actionButton('知道了', () => void drop(failed.pendingBatchId)));
     } else if (ready) {
-      root.append(iconSvg('check', 13), element('span', '截图识别好了 · ' + (ready.progress?.total || 0) + ' 张'));
+      root.append(iconSvg('check', 13), element('span', '截图识别好了'));
       const go = actionButton('去核对', () => void open(ready.pendingBatchId));
       go.classList.add('primary');
       go.disabled = reviewing;
       root.append(go);
     } else if (running) {
       root.append(element('i', undefined, 'mobile-spinner'),
-        element('span', '截图' + (shotPhaseText[running.phase] || '识别中') + ' · ' + (running.progress?.total || 0) + ' 张，可以先处理别的客户'));
+        element('span', '截图' + shotProgressText(running) + '，可以先处理别的客户'));
       root.append(actionButton('取消', () => void drop(running.pendingBatchId)));
     }
     root.hidden = !root.childElementCount;

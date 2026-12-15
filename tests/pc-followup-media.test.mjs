@@ -5,7 +5,10 @@ import { runInNewContext } from 'node:vm';
 
 // Execute the real handlers, including retained callbacks across rerenders. No browser or network.
 const code = ['v2-ai', 'v2-screenshots', 'v2-records'].map(name =>
-  readFileSync(new URL('../sales-inbox/client-src/' + name + '.js', import.meta.url), 'utf8')).join('\n');
+  readFileSync(new URL('../sales-inbox/client-src/' + name + '.js', import.meta.url), 'utf8')).join('\n') +
+  // 截图压缩、切段和电脑端构建一样从手机端拼进来。
+  ['image-compress', 'image-slice'].map(name => readFileSync(new URL('../mobile-client/src/' + name + '.js', import.meta.url), 'utf8')
+    .replace(/^export (?=(?:async )?function )/gm, '')).join('\n');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const h = (tag, props, ...children) => ({ tag, props, children: children.flat().filter(Boolean) });
 const button = (label, props) => h('button', props, label);

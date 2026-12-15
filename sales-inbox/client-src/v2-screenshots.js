@@ -1,34 +1,7 @@
     // —— 聊天截图入档：选图 → 识别 → 逐条核对修改 → 保存到聊天记录 ——
     // 哪些客户值得上传由销售自己判断；AI 只负责识别，保存前每条都能改，谁说的识别不出来必须人工选。
     const pad2 = value => String(value).padStart(2, '0');
-    // 上传前在本机压缩截图：宽度超过 1080 的等比缩小，统一转 JPEG。压不小、解不开或超出画布上限时原样上传。
-    async function compressShot(file) {
-      if (!file || typeof document === 'undefined' || typeof createImageBitmap !== 'function') return file;
-      if (file.type && !file.type.startsWith('image/')) return file;
-      let bitmap = null;
-      try {
-        bitmap = await createImageBitmap(file);
-        const scale = Math.min(1, 1080 / bitmap.width);
-        if (scale === 1 && file.size <= 400 * 1024) return file;
-        const width = Math.round(bitmap.width * scale), height = Math.round(bitmap.height * scale);
-        if (!width || !height || width * height > 16000000) return file;
-        const canvas = document.createElement('canvas');
-        canvas.width = width; canvas.height = height;
-        const context = canvas.getContext('2d');
-        if (!context) return file;
-        context.fillStyle = '#fff'; context.fillRect(0, 0, width, height);
-        context.drawImage(bitmap, 0, 0, width, height);
-        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
-        canvas.width = 0; canvas.height = 0;
-        if (!blob || blob.size >= file.size) return file;
-        return new File([blob], (file.name || 'screenshot').replace(/\.[^./]*$/, '') + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified });
-      } catch { return file; } finally { bitmap?.close?.(); }
-    }
-    async function compressShots(files) {
-      const ready = [];
-      for (const file of files) ready.push(await compressShot(file));
-      return ready;
-    }
+    // 上传前压缩、切长图用手机端的 image-compress.js 和 image-slice.js（构建时拼进来）。
     function shotLocalTime(iso) {
       const date = new Date(iso);
       if (!Number.isFinite(date.getTime())) return '';
@@ -150,6 +123,13 @@
       return items;
     }
     const shotPhaseText = { queued: '排队中', running: '识别中', retrying: '识别出错，稍后自动重试' };
+    // 识别中的批次说明：排队中、已识别 3/7 段、出错重试。progress 按实际识别的段数计，没切的图算 1 段。
+    function shotProgressText(item) {
+      const total = item?.progress?.total || 0, done = Math.min(total, item?.progress?.completed || 0);
+      if (item?.phase === 'retrying') return shotPhaseText.retrying + (total > 1 ? '（已识别 ' + done + '/' + total + ' 段）' : '');
+      if (item?.phase === 'running' && total > 1) return '已识别 ' + done + '/' + total + ' 段';
+      return shotPhaseText[item?.phase] || '识别中';
+    }
     // 顶栏入口：本人所有识别中、待核对的截图，点一条直接打开该客户的核对。
     function ShotJobsTray({ onOpen }) {
       const items = useShotJobs();
@@ -170,9 +150,8 @@
               title: item.sameBinding === false ? '这批截图是用另一个企微号上传的，请切换到该企微号后核对' : undefined,
               onClick: () => { setOpen(false); onOpen?.(item); } },
               h('b', { className: 'cut' }, item.customerName || '客户'),
-              h('small', null, (item.progress?.total || 0) + ' 张'),
               h('span', { className: 'push ' + (item.status === 'recognizing' ? 'muted' : 'orange') },
-                item.status === 'recognizing' ? shotPhaseText[item.phase] || '识别中' : '待核对')))))));
+                item.status === 'recognizing' ? shotProgressText(item) : '待核对')))))));
     }
 
     function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange }) {
@@ -291,12 +270,18 @@
         setNotice({ text: '正在识别截图，大约需要半分钟…' });
         try {
           // 先在本机压缩再校验大小：原图超限但压缩后够小的也能传。
-          const ready = await compressShots(files);
+          const ready = await compressScreenshots(files);
           if (signal.aborted) return;
           const problem = pcShotError(ready);
           if (problem) { pending.current = false; setNotice({ error: true, text: problem }); return; }
+          // 长截图切成几段并行识别，原图照常上传留作证据；切不了就只传原图。
+          const slices = await sliceScreenshots(ready);
+          if (signal.aborted) return;
           const body = new FormData();
           for (const file of ready) body.append('images', file, file.name || 'screenshot.png');
+          for (const { file, image, part, parts, top, height } of slices) {
+            body.append(['segment', image, part, parts, top, height].join('.'), file, file.name);
+          }
           const result = await v2Request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
           if (signal.aborted) return;
           // 后台识别：服务端收下就返回，识别好了再从任务列表载入核对内容。
@@ -367,8 +352,7 @@
 
       if (!draft || draft.targetId !== lead.id) {
         if (embedded && running) return h('div', { className: 'minor v-review-hint v-shot-running', role: 'status' },
-          h('span', null, '截图' + (shotPhaseText[running.phase] || '识别中') + ' · ' + (running.progress?.total || 0) +
-            ' 张，可以先处理别的客户'),
+          h('span', null, '截图' + shotProgressText(running) + '，可以先处理别的客户'),
           quietButton('取消', { onClick: () => void drop(running.pendingBatchId, '已取消这批截图识别。') }),
           notice?.error && h('span', { role: 'alert', style: { flexBasis: '100%', color: 'var(--red)' } }, notice.text));
         if (embedded && failed) return h('div', { className: 'minor v-review-hint', role: 'alert', 'data-error': true },

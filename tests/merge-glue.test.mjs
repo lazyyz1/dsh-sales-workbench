@@ -854,7 +854,7 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
 test('识图未配置、上游错误、超时、非 JSON、空消息均清除原图且无草稿证据', async t => {
   for (const [code, status, mode] of [
     ['VLM_UNCONFIGURED',503,'missing'], ['VLM_UPSTREAM_ERROR',502,'upstream'], ['VLM_TIMEOUT',504,'timeout'],
-    ['EMPTY_EXTRACTION',422,'malformed'], ['EMPTY_EXTRACTION',422,'empty'],
+    ['AI_OUTPUT_INVALID',422,'malformed'], ['EMPTY_EXTRACTION',422,'empty'],
   ]) {
     const f = fixture(t, { screenshotVlm: mode === 'missing' ? undefined : screenshotVlm, mobileAi: { enabled: true } });
     f.bind();

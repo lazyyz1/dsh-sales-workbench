@@ -213,6 +213,8 @@ function screenshotMatches(rows, history, sameImage) {
   for (const { scope, items: batch } of groups.values()) {
     const images = Map.groupBy(batch.filter(item => Number.isInteger(item.row.imageIndex)), item => item.row.imageIndex);
     for (const [index, right] of images) {
+      // 新草稿已在展示前比对接缝。不能在销售核对后再按旧规则删除刻意保留的短句。
+      if (right[0].row.seamsMerged) continue;
       const left = images.get(index - 1);
       if (!left) continue;
       for (let n = Math.min(left.length, right.length); n > 0; n--) {

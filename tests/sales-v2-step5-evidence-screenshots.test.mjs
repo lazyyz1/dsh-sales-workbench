@@ -122,10 +122,10 @@ test('native revisions, replays, scope and revocation preserve the latest active
 });
 
 const boundary = 'step5-boundary';
-function multipart(files) {
+function multipart(files, field = i => 'image' + i) {
   const chunks = [Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="note"\r\n\r\nnote\r\n')];
   for (const [i, buffer] of files.entries()) {
-    chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="image' + i +
+    chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="' + field(i) +
       '"; filename="scan.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'), buffer, Buffer.from('\r\n'));
   }
   return Buffer.concat([...chunks, Buffer.from('--' + boundary + '--\r\n')]);
@@ -156,18 +156,22 @@ test('detects complete image signatures and parses multiple multipart files with
   await assert.rejects(parseMultipartImages(request(multipart([png]).subarray(0, -12))), isError(400));
 });
 
-test('actual wire bytes including multipart framing allow exactly 30 MiB and reject one more byte', async () => {
+test('actual wire bytes including multipart framing allow exactly 64 MiB and reject one more byte', async () => {
   const maxFile = DEFAULT_LIMITS.screenshotMaxBytes;
-  const overhead = multipart(Array(3).fill(Buffer.alloc(0))).length;
-  const sizes = [maxFile, maxFile, DEFAULT_LIMITS.screenshotRequestMaxBytes - 2 * maxFile - overhead];
-  const body = multipart(sizes.map(size => {
+  const build = files => multipart(files, n => n < 3 ? 'images' : 'segment.0.' + (n - 3) + '.4.' + ((n - 3) * 1900) + '.2000');
+  const overhead = build(Array(7).fill(Buffer.alloc(0))).length;
+  const sizes = [...Array(6).fill(maxFile), DEFAULT_LIMITS.screenshotRequestMaxBytes - 6 * maxFile - overhead];
+  const body = build(sizes.map(size => {
     const bytes = Buffer.alloc(size);
     png.copy(bytes);
     return bytes;
   }));
-  assert.equal(body.length, 30 * 1024 * 1024);
+  assert.equal(body.length, 64 * 1024 * 1024);
   const files = await parseMultipartImages(request(body));
-  assert.deepEqual(files.map(file => file.buffer.length), sizes);
+  assert.deepEqual([...files, ...files[0].segments].map(file => file.buffer.length), sizes);
+  await assert.rejects(parseMultipartImages(request(multipart([png, png, png, png])), {
+    screenshotOriginalsMaxBytes: 3 * png.length,
+  }), tooLarge);
   await assert.rejects(parseMultipartImages(request(body, [Buffer.alloc(1)])), tooLarge);
 });
 

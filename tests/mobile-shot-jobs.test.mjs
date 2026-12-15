@@ -70,3 +70,11 @@ test('截图识别状态：会话无权查询时停下，上传后再试；换�
   assert.equal(store.want(), '');
   stop();
 });
+
+test('截图识别进度：切了段的显示已识别几段，没切的只说排队、识别中或重试', async () => {
+  const { shotProgressText } = await import('../mobile-client/src/shot-jobs.js');
+  assert.equal(shotProgressText({ phase: 'queued', progress: { total: 7, completed: 0 } }), '排队中');
+  assert.equal(shotProgressText({ phase: 'running', progress: { total: 7, completed: 3 } }), '已识别 3/7 段');
+  assert.equal(shotProgressText({ phase: 'running', progress: { total: 1, completed: 0 } }), '识别中');
+  assert.equal(shotProgressText({ phase: 'retrying', progress: { total: 4, completed: 9 } }), '识别出错，稍后自动重试（已识别 4/4 段）');
+});

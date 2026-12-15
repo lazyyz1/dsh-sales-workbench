@@ -3,6 +3,8 @@
   "../customer-media.mjs",
   "../../mobile-client/src/actor-name.js",
   "../../mobile-client/src/moment-card.js",
+  "../../mobile-client/src/image-compress.js",
+  "../../mobile-client/src/image-slice.js",
   "styles.js",
   "visual-style.js",
   "visual-icons.js",

@@ -63,3 +63,11 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
 export const shotJobs = createShotJobs();
 
 export const shotPhaseText = { queued: '排队中', running: '识别中', retrying: '识别出错，稍后自动重试' };
+
+// 识别中的批次说明：排队中、已识别 3/7 段、出错重试。progress 按实际识别的段数计，没切的图算 1 段。
+export function shotProgressText(item) {
+  const total = item?.progress?.total || 0, done = Math.min(total, item?.progress?.completed || 0);
+  if (item?.phase === 'retrying') return shotPhaseText.retrying + (total > 1 ? '（已识别 ' + done + '/' + total + ' 段）' : '');
+  if (item?.phase === 'running' && total > 1) return '已识别 ' + done + '/' + total + ' 段';
+  return shotPhaseText[item?.phase] || '识别中';
+}

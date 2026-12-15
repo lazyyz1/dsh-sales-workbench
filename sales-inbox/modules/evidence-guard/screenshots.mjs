@@ -8,6 +8,7 @@ import { immediate } from '../../store/schema.mjs';
 import { DEFAULT_LIMITS, MOBILE_ERROR_CODES, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 import { checkEvidenceScope } from './evidence.mjs';
 import { confirmedImages, screenshotBatchForRef } from './screenshot-media.mjs';
+import { normalizeTitle } from './screenshot-segments.mjs';
 
 const minute = 60_000;
 const day = 24 * 60 * minute;
@@ -17,7 +18,6 @@ const riff = Buffer.from('RIFF');
 const webp = Buffer.from('WEBP');
 const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const defaultRates = { perMinute: 10, perDay: 200 };
-const normalizeTitle = title => typeof title === 'string' ? title.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '';
 const tooLarge = message => new RequestError(413, message, { code: MOBILE_ERROR_CODES.PAYLOAD_TOO_LARGE });
 const digest = buffer => createHash('sha256').update(buffer).digest('hex');
 
@@ -41,6 +41,30 @@ function imageFile(file, limits) {
 function checkCount(count, limits) {
   if (!count) throw new RequestError(400, '至少需要一张截图');
   if (count > limits.screenshotMaxCount) throw tooLarge('截图数量超过限制');
+}
+
+const invalidSegment = () => new RequestError(400, '截图段的原图、序号或位置无效', { code: 'INVALID_ARGUMENT' });
+
+function attachSegments(files, segments, limits) {
+  for (const { name, file } of segments) {
+    const match = /^segment\.(\d+)\.(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
+    if (!match) throw invalidSegment();
+    const [image, part, parts, top, height] = match.slice(1).map(Number);
+    if (parts > limits.screenshotMaxParts) throw tooLarge('单图分段数量超过限制');
+    if (!files[image] || part >= parts || !height || !Number.isSafeInteger(top + height)) throw invalidSegment();
+    (files[image].segments ??= []).push({ ...file, part, parts, top, height });
+  }
+  for (const { segments: pieces } of files) {
+    if (!pieces) continue;
+    pieces.sort((a, b) => a.part - b.part);
+    for (const [i, { part, parts, top, height }] of pieces.entries()) {
+      const prior = pieces[i - 1];
+      if (part !== i || parts !== pieces.length || (!prior && top !== 0) ||
+          prior && (top <= prior.top || top > prior.top + prior.height || top + height <= prior.top + prior.height)) {
+        throw invalidSegment();
+      }
+    }
+  }
 }
 
 async function readBody(request, maxBytes) {
@@ -81,10 +105,9 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
   }
   if (!matches(0, start)) throw invalid();
   let at = start.length;
-  const files = [];
-  let partCount = 0;
+  const files = [], segments = [];
+  let regularParts = 0, originalBytes = 0;
   while (!closing(at)) {
-    if (++partCount > 32) throw invalid();
     if (!matches(at, crlf)) throw invalid();
     const headerEnd = body.indexOf('\r\n\r\n', at + 2);
     if (headerEnd < 0 || headerEnd - at - 2 > 8192) throw invalid();
@@ -99,9 +122,10 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
     }
     const disposition = fields.get('content-disposition');
     if (!/^form-data(?:\s*;|$)/i.test(disposition ?? '')) throw invalid();
-    let filename;
-    try { filename = new MIMEType('multipart/' + disposition).params.get('filename'); }
+    let params;
+    try { params = new MIMEType('multipart/' + disposition).params; }
     catch { throw invalid(); }
+    const filename = params.get('filename'), name = params.get('name') ?? '';
     const dataStart = headerEnd + 4;
     let end = body.indexOf(delimiter, dataStart);
     // A boundary prefix inside image bytes only counts if it finishes a delimiter line.
@@ -109,12 +133,22 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
       end = body.indexOf(delimiter, end + delimiter.length);
     }
     if (end < 0) throw invalid();
-    if (filename !== null) {
-      checkCount(files.length + 1, limits);
-      files.push(imageFile({ filename, buffer: body.subarray(dataStart, end) }, limits));
+    if (name === 'segment' || name.startsWith('segment.')) {
+      if (!filename) throw invalidSegment();
+      if (segments.length >= limits.screenshotMaxCount * limits.screenshotMaxParts) throw tooLarge('截图段过多');
+      segments.push({ name, file: imageFile({ filename, buffer: body.subarray(dataStart, end) }, limits) });
+    } else {
+      if (++regularParts > 32) throw invalid();
+      if (filename !== null) {
+        checkCount(files.length + 1, limits);
+        originalBytes += end - dataStart;
+        if (originalBytes > limits.screenshotOriginalsMaxBytes) throw tooLarge('截图原图超过总大小限制');
+        files.push(imageFile({ filename, buffer: body.subarray(dataStart, end) }, limits));
+      }
     }
     at = end + delimiter.length;
   }
+  attachSegments(files, segments, limits);
   checkCount(files.length, limits);
   return files;
 }
@@ -208,7 +242,8 @@ function editedRows(messages, draft, at, confirmationSchema, multipleImages) {
       throw new RequestError(422, '请核对截图原始行号', { code: MOBILE_ERROR_CODES.INVALID_ROW_MAPPING });
     }
   }
-  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 200) {
+  // 带唯一原始行号的编辑不能增加行数。长图合并超过 200 行时仍可整批核对。
+  if (!Array.isArray(messages) || messages.length < 1 || (confirmationSchema === undefined && messages.length > 200)) {
     throw new RequestError(422, '请确认 1 至 200 条消息');
   }
   const removed = Math.max(0, draft.length - messages.length);
@@ -260,7 +295,16 @@ function editedRows(messages, draft, at, confirmationSchema, multipleImages) {
   });
 }
 
-async function saveImages(root, batchId, images, at) {
+// 临时段名不符合原图引用格式，签名媒体接口也不能读取。
+function segmentRef(batchId, ordinal) {
+  const dir = 'screenshot-' + batchId;
+  if (screenshotBatchForRef(dir + '/1.jpg') !== batchId || !Number.isSafeInteger(ordinal) || ordinal < 0) {
+    throw new Error('无效的截图段路径');
+  }
+  return dir + '/segment-' + ordinal + '.tmp';
+}
+
+async function saveImages(root, batchId, images, pieces, at) {
   if (!root) return [];
   // The caller's filenames and business identifiers never become path components.
   const dir = 'screenshot-' + batchId;
@@ -274,7 +318,14 @@ async function saveImages(root, batchId, images, at) {
       await writeFile(join(root, ref), image.buffer, { flag: 'wx', mode: 0o600 });
       await utimes(join(root, ref), new Date(at), new Date(at));
     }
-    return refs;
+    const mediaRefs = refs.slice();
+    for (const [ordinal, buffer] of pieces) {
+      const ref = segmentRef(batchId, ordinal);
+      refs.push(ref);
+      await writeFile(join(root, ref), buffer, { flag: 'wx', mode: 0o600 });
+      await utimes(join(root, ref), new Date(at), new Date(at));
+    }
+    return mediaRefs;
   } catch (error) {
     await removeImages(root, dir, refs);
     throw error;
@@ -388,7 +439,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     if (typeof customer.name !== 'string' || !customer.name.trim()) throw new RequestError(400, '缺少客户姓名');
     checkCount(Array.isArray(files) ? files.length : 0, limits);
     const submitted = files.map(file => imageFile(file, limits));
-    if (submitted.reduce((sum, image) => sum + image.buffer.length, 0) > limits.screenshotRequestMaxBytes) {
+    const bytes = submitted.reduce((sum, image) => sum + image.buffer.length, 0);
+    if (bytes > Math.min(limits.screenshotOriginalsMaxBytes, limits.screenshotRequestMaxBytes)) {
       throw tooLarge('截图请求超过总大小限制');
     }
     const at = now();
@@ -404,40 +456,72 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     const hashes = [...unique.keys()];
     const batchId = randomUUID();
     const context = { tenantKey, corpId, customerId, batchId };
-    const mediaRefs = await saveImages(storageDir, batchId, images, at);
-    return { actor, images, batch: { ...context, at, mediaRefs, hashes, indices: originals.map(item => item.index),
+    const segments = [], pieces = new Map();
+    for (const [slot, { index }] of originals.entries()) {
+      const slices = files[index].segments;
+      if (!slices) segments.push({ slot, part: 0, parts: 1 });
+      else for (const { part, parts, top, height, buffer } of slices) {
+        pieces.set(segments.length, buffer);
+        segments.push({ slot, part, parts, top, height, hash: digest(buffer) });
+      }
+    }
+    const mediaRefs = await saveImages(storageDir, batchId, images, pieces, at);
+    return { actor, images, batch: { ...context, at, mediaRefs, hashes, segments, indices: originals.map(item => item.index),
+      originalBytes: images.reduce((sum, image) => sum + image.buffer.length, 0),
       duplicateImages, externalUserid: externalUserid ?? null } };
   }
 
-  async function loadImages({ batchId, mediaRefs, hashes }) {
-    checkCount(mediaRefs.length, limits);
-    const images = [];
-    for (const [i, ref] of mediaRefs.entries()) {
-      if (screenshotBatchForRef(ref) !== batchId) throw new Error('无效的截图路径');
-      const bytes = await ignoreMissing(() => readFile(join(storageDir, ref)));
-      if (!bytes || digest(bytes) !== hashes[i]) throw new RequestError(404, '找不到原始截图', { code: 'MEDIA_NOT_FOUND' });
-      images.push(imageFile(bytes, limits));
+  async function checkedFile(ref, hash) {
+    const bytes = await ignoreMissing(() => readFile(join(storageDir, ref)));
+    if (!bytes || digest(bytes) !== hash) {
+      throw new RequestError(404, '找不到截图文件', { code: 'MEDIA_NOT_FOUND' });
     }
-    return images;
+    return imageFile(bytes, limits);
   }
 
-  async function removeBatch({ batchId, mediaRefs }) {
+  function loadOriginal({ batchId, mediaRefs, hashes }, slot) {
+    if (screenshotBatchForRef(mediaRefs[slot]) !== batchId) throw new Error('无效的截图路径');
+    return checkedFile(mediaRefs[slot], hashes[slot]);
+  }
+
+  function loadSegment(batch, ordinal) {
+    const { slot, hash } = batch.segments[ordinal];
+    return hash ? checkedFile(segmentRef(batch.batchId, ordinal), hash) : loadOriginal(batch, slot);
+  }
+
+  async function removeSegments({ batchId, segments = [] }) {
+    if (!storageDir) return;
+    for (const [ordinal, segment] of segments.entries()) {
+      if (segment.hash) await ignoreMissing(() => unlink(join(storageDir, segmentRef(batchId, ordinal))));
+    }
+  }
+
+  async function removeBatch(batch) {
+    const { batchId, mediaRefs } = batch;
     if (!storageDir || !mediaRefs.length) return;
     if (mediaRefs.some(ref => screenshotBatchForRef(ref) !== batchId)) throw new Error('无效的截图路径');
+    await removeSegments(batch);
     await removeImages(storageDir, 'screenshot-' + batchId, mediaRefs);
   }
 
-  function extract(batch, result) {
+  function extract(batch, result, { seamsMerged = false } = {}) {
     const { batchId, tenantKey, corpId, customerId, externalUserid, mediaRefs, at, hashes } = batch;
-    const rows = messageRows(result?.messages, { batchId, tenantKey, corpId, customerId, externalUserid }, mediaRefs, at, hashes.length);
-    return { rows, partnerTitle: typeof result?.chatPartnerTitle === 'string' ? result.chatPartnerTitle : '' };
+    const rows = messageRows(result?.messages, { batchId, tenantKey, corpId, customerId, externalUserid,
+      ...(seamsMerged && { seamsMerged }) }, mediaRefs, at, hashes.length);
+    return { rows, partnerTitle: typeof result?.chatPartnerTitle === 'string' ? result.chatPartnerTitle : '',
+      titleConflict: result?.titleConflict === true };
   }
 
-  async function stage(batch, { rows, partnerTitle }, review) {
+  async function stage(batch, { rows, partnerTitle, titleConflict }, review) {
     const { tenantKey, corpId, customerId, batchId, hashes, mediaRefs, indices, duplicateImages } = batch;
     const scope = [tenantKey, corpId, customerId];
     const context = { tenantKey, corpId, customerId, batchId };
     const title = normalizeTitle(partnerTitle);
+    // 分段调用没有读过原图。恢复时也可能直接使用之前已落库的段结果。
+    if (storageDir) {
+      for (const slot of mediaRefs.keys()) await loadOriginal(batch, slot);
+    }
+    await removeSegments(batch);
     await hashLegacyImages(scope);
     return immediate(db, () => {
       // 领取结果、复核姓名与写入必须在同一事务内，放弃和易主不能留下晚到的草稿。
@@ -447,7 +531,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const { name, remark, ambiguousName, titlesChanged } = customer;
       const matched = [name, remark].some(value => normalizeTitle(value) === title);
       const mismatchReason = ambiguousName === true ? 'ambiguous_name'
-        : !title ? 'missing_title' : titlesChanged || !matched ? 'title_mismatch' : null;
+        : !title ? 'missing_title' : titlesChanged || titleConflict || !matched ? 'title_mismatch' : null;
       const createdAt = now();
       const authorized = authorize(actor, context, 'screenshot_stage');
       const seen = new Set(db.prepare(`SELECT DISTINCT value FROM (
@@ -465,7 +549,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
           payload_json, media_refs_json, created_at, expires_at, owner_id, image_hashes_json, upload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
           mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer), JSON.stringify(hashes),
-          JSON.stringify({ duplicateImages, alreadyUploaded: seen.size > 0, uploadedAt: batch.at }));
+          JSON.stringify({ duplicateImages, alreadyUploaded: seen.size > 0, uploadedAt: batch.at, segmentCount: batch.segments.length }));
       return draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages,
         alreadyUploaded: seen.size > 0, expiresAt: createdAt + day, rows });
     });
@@ -570,6 +654,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     if (!Number.isFinite(retentionDays) || retentionDays < 0) throw new TypeError('无效的原图留存天数');
     const at = now();
     const expiredBatches = db.prepare('DELETE FROM pending_screenshot_batches WHERE confirmed_at IS NULL AND expires_at<=?').run(at).changes;
+    const activeJob = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='screenshot_jobs'").get()
+      && db.prepare("SELECT 1 FROM screenshot_jobs WHERE batch_id=? AND state!='failed'");
     let removedFiles = 0;
     const dirs = storageDir && await ignoreMissing(() => readdir(storageDir, { withFileTypes: true }));
     for (const dir of dirs || []) {
@@ -578,10 +664,12 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const entries = await ignoreMissing(() => readdir(directory, { withFileTypes: true }));
       let removedFromDir = 0;
       for (const entry of entries ?? []) {
-        if (!entry.isFile() || !/^[1-9]\d*\.(jpg|png|webp)$/.test(entry.name)) continue;
+        const temporary = /^segment-\d+\.tmp$/.test(entry.name);
+        if (!entry.isFile() || !temporary && !/^[1-9]\d*\.(jpg|png|webp)$/.test(entry.name)) continue;
         const path = join(directory, entry.name);
         const info = await ignoreMissing(() => stat(path));
-        if (info && info.mtimeMs <= at - retentionDays * day) {
+        if (info && (temporary ? info.mtimeMs <= at - 60 * minute && !activeJob?.get(dir.name.slice('screenshot-'.length))
+          : info.mtimeMs <= at - retentionDays * day)) {
           await ignoreMissing(() => unlink(path));
           removedFromDir++;
         }
@@ -591,5 +679,5 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     return { expiredBatches, removedFiles };
   }
-  return { upload, prepare, loadImages, removeBatch, extract, stage, confirm, discard, cleanupExpired };
+  return { upload, prepare, loadSegment, removeBatch, removeSegments, extract, stage, confirm, discard, cleanupExpired };
 }

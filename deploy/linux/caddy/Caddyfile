@@ -83,7 +83,7 @@
 		}
 		handle /sales/m-api/customers/*/screenshots {
 			request_body {
-				max_size 31457280
+				max_size 67108864
 			}
 			import sales_gateway
 		}

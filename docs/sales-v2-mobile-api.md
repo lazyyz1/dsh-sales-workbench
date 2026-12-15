@@ -152,7 +152,7 @@
 | 方法与路径 | 参数 | 成功响应 |
 |---|---|---|
 | `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
-| `POST /customers/:id/screenshots` | `multipart/form-data`，重复提交带 filename 的图片文件部分。支持 JPEG、PNG、WebP，按文件内容识别。最多 9 张，单张 10 MiB，含 multipart 边界的整包最多 30 MiB | 新页面在 URL 带 `?async=1`，202 返回识别批次。旧页面不传参数，同步等待 200 的 `pending_confirmation`。两种模式均需人工确认 |
+| `POST /customers/:id/screenshots` | `multipart/form-data`，原图最多 9 张，每图可另附 1–8 段。JPEG、PNG、WebP 按文件内容识别。每文件 10 MiB，原图合计 30 MiB，含段和 multipart 边界的整包最多 64 MiB | 新页面在 URL 带 `?async=1`，202 返回识别批次。旧页面不传参数，同步等待 200 的 `pending_confirmation`。两种模式均需人工确认 |
 | `GET /customers/:id/screenshots/pending` | 无 | `{items}`，本客户当前员工和绑定的识别中、待核对和失败批次，含待核对消息 |
 | `GET /screenshot-jobs` | 无 | `{items}`，本人仍可写的客户中所有进行中和待核对批次，只返回摘要 |
 | `POST /customers/:id/screenshots/discard` | JSON `{pendingBatchId}`，最多 16 KiB | `{status:"discarded"}`，可放弃排队、运行、退避、失败、待核对批次。已确认的批次不可放弃 |
@@ -166,18 +166,32 @@
 
 ### 截图后台识别
 
-新页面提交 `POST /sales/m-api/customers/:id/screenshots?async=1`，沿用原来的 multipart 文件字段。图片落盘且任务写入主库后即返回，例如
+新页面提交 `POST /sales/m-api/customers/:id/screenshots?async=1`。同一个 FormData 内原图按选择顺序重复传 `images`，段的文件字段名为 `segment.<image>.<part>.<parts>.<top>.<height>`。所有文件均带 filename，二进制直传。下面的例子可直接使用浏览器切图结果。
+
+```js
+const form = new FormData();
+for (const original of originals) form.append('images', original, original.name);
+for (const { file, image, part, parts, top, height } of slices) {
+  form.append(['segment', image, part, parts, top, height].join('.'), file, file.name);
+}
+```
+
+- 五个数字均为十进制整数。原图序号 `image` 按去重前的原图文件顺序，段号 `part` 按从上到下的顺序，都从 0 开始。例 `segment.0.1.3.1800.2000` 是首图共 3 段中的第二段，覆盖上传原图的纵向像素 [1800, 3800)。段可乱序提交。
+- 同图分段要传齐 `0..parts-1`，总数一致，首段从 0 开始，上下边界逐段递增，相邻段可重叠或正好相接，不能留空隙。缺段、重复段号、越界原图序号或错误坐标返回 400 `INVALID_ARGUMENT`。超量或超大返回 413 `BODY_TOO_LARGE`。不传段的原图独立识别一次，可与切段原图混传。旧页面的原图字段名仍可用，保留 `segment` 和 `segment.` 前缀给分段协议。
+- 原图按文件字节去重，保留第一次出现的原图和它的分段方案，忽略重复原图的段。分段只用于识别，原图序号、查看原图、`duplicateImages`、`alreadyUploaded` 和确认入档均以原图为准。
+
+图片落盘且任务写入主库后即返回，例如
 
 ```json
 {"status":"recognizing","phase":"queued","pendingBatchId":"批次ID","progress":{"total":2,"completed":0},"duplicateImages":[1]}
 ```
 
 - 同一批次始终使用同一个 `pendingBatchId`。收到 202 后可以切走、刷新、关页。连接在收到响应前中断时先查客户批次，避免重复上传。图片还没有传完整时无法保证入队。除 `async=1` 外不接受任何查询参数。
-- 两个列表均按上传时间倒序，空列表为 `{"items":[]}`。每项含 `pendingBatchId, customerId, customerName, uploadedAt, sameBinding, status, progress`。时间均为 ISO 8601。进度以去重后的图片数为单位，第一期整批调用，`completed` 在待核对时从 0 变为 `total`，不估算中间百分比。
+- 两个列表均按上传时间倒序，空列表为 `{"items":[]}`。每项含 `pendingBatchId, customerId, customerName, uploadedAt, sameBinding, status, progress`。时间均为 ISO 8601。202 和两个列表的 `progress:{completed,total}` 均按去重后实际识别的段计数，未切原图算 1 段。每成功一段加 1，含有效空段，重试不重复计数。可直接显示「已识别 3/7 段」。是否可核对以 `status=pending_confirmation` 为准，整批全空时进度也会到达总数。旧草稿回退到原图数。
 - 入口可每 3 秒刷新摘要，有任务消失时按需查客户批次以区分失败、放弃和已确认。摘要跨本人仍有效的企微绑定，`sameBinding:false` 需切回上传绑定才能查看内容、确认或放弃。接口只给有权限的销售会话，客户易主、绑定失效或撤权后不可继续查原批次。不会返回内部路径或模型原始响应。
-- `recognizing` 有 `phase`（`queued` 排队、`running` 调用中、`retrying` 等待重试）、`attempts`（已开始尝试次数）。退避时还有 `retryAt`。202 接收回执只含上例字段。
+- `recognizing` 有 `phase`（`queued` 排队、`running` 至少一段在运行或正在合并、`retrying` 余段均在退避）、`attempts`（本批单段已开始尝试次数的最大值）。退避时还有最早的 `retryAt`。202 接收回执只含上例字段。
 - `pending_confirmation` 有 `expiresAt`。客户接口附带原同步协议的 `confirmationSchema:2, partnerTitle, customerName, mismatchWarning, mismatchReason, duplicateImages, alreadyUploaded, messages`，有名称风险时带 `code:"SCREENSHOT_MISMATCH"`。客户核对名为识别完成时的姓名。每条消息含 `index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence`，已传过的图可有 `alreadyUploaded:true`。图片与重复图下标从 0 开始，按上传原顺序。修改或删除部分消息后仍用原始 `index` 提交 `sourceIndex`。部署前的旧草稿无法还原批内重复图清单时返回空数组。
-- `failed` 仅在客户接口显示，带 `code, attempts, expiresAt`，保留 24 小时供查看。失败后重新上传。格式错误或没有有效消息为 `AI_OUTPUT_INVALID` 或 `EMPTY_EXTRACTION`，原图不可用为 `MEDIA_NOT_FOUND`，模型错误码见下表。放弃、确认或过期后不再列出。仅上传及识别均不入证据、不触发军师、不计有效沟通。
+- `failed` 仅在客户接口显示，带 `code, attempts, expiresAt` 和最后的进度，保留 24 小时供查看。永久错误或单段重试耗尽后整批终止，不生成缺段的草稿，销售可重新上传。模型输出格式错误为 `AI_OUTPUT_INVALID`，仅整批合并后仍无有效文字消息才返回 `EMPTY_EXTRACTION`。原图或段不可用为 `MEDIA_NOT_FOUND`，模型错误码见下表。放弃、确认或过期后不再列出。仅上传及识别均不入证据、不触发军师、不计有效沟通。
 - 排队或执行的批次数达到上限返回 429 `SCREENSHOT_QUEUE_FULL`。原有上传频控仍返回 429 `RATE_LIMITED`。参数错误为 400 `INVALID_ARGUMENT`。他人客户的未确认批次不可读写，返回 403 `READ_ONLY`。未进入待核对阶段时确认返回 404。
 
 ### 红线列表与原因
@@ -209,11 +223,25 @@
 
 ### 截图模型和文件留存
 
-开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。设置独立截图模型时，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为 HTTPS 根地址（如 `https://vision.example/v1`）。只填模型名时沿用工作台地址和密钥。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
+开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。设置独立截图模型时，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为 HTTPS 根地址（如 `https://vision.example/v1`）。只填模型名时沿用工作台地址和密钥。每次请求只含文字说明和一段图片的 `image_url.url`（`data:<mime>;base64,...`）。有段时不额外识别原图。
 
-默认和覆盖通道均服从沙箱、全局暂停、全局熔断与额度。截图调用单独结算，不改变全局连续失败数。每次尝试计入全局额度，员工的手机 AI 每日次数不扣减。
+默认和覆盖通道均服从沙箱、全局暂停、全局熔断与额度。每段每次实际准入计 1 次全局模型调用，重试同计。截图调用单独结算，不改变全局连续失败数，不扣员工的手机 AI 每日次数。员工截图频控仍按滚动 1 分钟 10 批和 24 小时 200 张上传原图（含重复原图）计算，分段和重试均不增加员工用量。
 
-`screenshotVlm` 可单独设置正整数 `concurrency`（默认全局 4）、`perPersonConcurrency`（默认每人 2）、`queueLimit`（默认全局 200）和 `perPersonQueueLimit`（默认每人 10）。容量含排队、运行及退避批次。旧页面同步与新任务共用上限。后台遇超时、网络瞬断、408、429、5xx 最多重试两次，默认退避 1 秒和 2 秒，按上游 Retry-After 可延长到 5 分钟。格式错误、空结果、额度不足、暂停和其他永久错误不重试。
+`screenshotVlm` 可设置下列正整数，同步和后台共用上限。按在途调用数少的销售优先，同数轮转。单人多批也优先照顾在途段少的批次。
+
+| 作用 | 全局默认 | 每人默认 |
+|---|---|---|
+| 同时执行的批次 | `concurrency=4` | `perPersonConcurrency=2` |
+| 同时执行的段调用 | `segmentConcurrency=8` | `perPersonSegmentConcurrency=6` |
+| 排队、运行及退避中的总批次 | `queueLimit=200` | `perPersonQueueLimit=10` |
+
+后台只重试出错段。超时、网络瞬断、408、429、5xx 最多重试两次。因模型输出格式错误（`AI_OUTPUT_INVALID`）每段最多重试一次，和网络错误共用每段最多 3 次尝试的上限。按尝试顺序默认退避 1 秒和 2 秒，按上游 Retry-After 可延长到 5 分钟。退避不占调用名额。重试重新验权、准入和计费，已落库的成功段与格式重试记录跨重启保留。额度不足、暂停和其他永久错误不重试。旧同步请求沿用首次错误直接返回的行为。
+
+只有图片、表情包、时间分隔线或空白时，模型可返回 `{"t":"可见标题","m":[]}`，也兼容旧格式 `{"messages":[]}`。有效空段不重试，保留标题参与归属复核，不补造消息，不跨过空段去重。下一条无时标消息继续沿用前一条有效时间。模型内容 JSON 损坏、被截断、缺少消息数组或行字段非法都按格式错误处理。同步模式下格式错误和整批全空均为 422，按错误码区分。
+
+识别结果按原图顺序和段号合并，再统一生成行号和时间。仅比对相邻段或相邻原图的尾部与头部各最多 8 条。同图在空白处切开且下一段 `top` 等于上一段 `top + height` 时，接缝两侧全部保留。硬切重叠（如 240 像素）才比对同图接缝。方向须相同且明确，双方可见的时间和标题不能冲突。单条完整文本至少 8 字才独立去重，纯短句至少连续匹配 3 条且不能全是同一句。首尾裁断有足够的前后缀证据时保留完整气泡及对应原图，无法确定则都保留。段内共享同一时间分隔线的消息复用该时标。下一段开头缺时间的消息沿用前一条时间并标记估算，全批开头缺时标则用首个可读时标或上传时间。
+
+新草稿确认时不再重复执行旧版的批内首尾去重，跨批证据复用规则不变。`confirmationSchema:2` 可核对超过 200 行的大批次，须保留唯一、有效的 `sourceIndex`，最多提交原草稿的行数。旧版无原始行号的编辑仍限 200 条。确认整包仍限 5 MiB。
 
 | 状态与错误码 | 上传端含义 |
 |---|---|
@@ -226,7 +254,9 @@
 
 截图识别完成后，服务端在批次写事务内读取最新姓名和备注，并检查同租户、同企微企业的其他正式客户卡。同名的待核对批次返回 `status: "pending_confirmation"`、`code: "SCREENSHOT_MISMATCH"` 和 `mismatchReason: "ambiguous_name"`。识别期间姓名或备注变化，或识别标题与最新姓名、备注均不匹配，原因是 `title_mismatch`；缺标题为 `missing_title`。待确认响应中的 `customerName` 为当前姓名。前端展示给销售核对后，使用 `pendingBatchId` 调用确认接口。coach 只接受本次销售绑定确认可读的截图，缺回执、员工或绑定不符、客户不符和已撤回均返回 409 `BATCH_NOT_CONFIRMED`。
 
-证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。常规运行时每小时清理过期原图和待确认批次，核心停止时释放清理计时器。
+按规范化后的非空标题计票，同票取阅读顺序最早的一项。多种非空标题冲突时即便多数标题与客户匹配，仍提示 `title_mismatch`。全部缺失才按缺标题处理。同名客户提醒仍优先。
+
+证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。临时段以服务端生成的 `segment-序号.tmp` 放在批次私有目录内，不签发媒体链接。写入待核对草稿前删除段，放弃或终止时清理本批文件。每小时清理过期原图、待确认批次以及无活动任务且超过 1 小时的孤立段，核心停止时释放清理计时器。
 
 ## 速记、画像、录音与媒体
 
