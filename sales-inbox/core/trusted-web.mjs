@@ -8,7 +8,7 @@ export function publicHttpsOrigin(value) {
 
 export function workbenchCsp(callbackOrigin, ancestors = "'none'") {
   const callback = publicHttpsOrigin(callbackOrigin);
-  return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+  return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; " +
     "frame-src 'self' " + wecomFrames + (callback ? ' ' + callback : '') +
     "; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors " + ancestors + "; object-src 'none'";
 }

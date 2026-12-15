@@ -11,7 +11,7 @@ import { runInNewContext } from 'node:vm';
 import { createSalesGateway, readSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { createTeamRoutes } from '../sales-inbox/core/team.mjs';
 import { createWeComLogin } from '../sales-inbox/sales-wecom-login.mjs';
-import { rateLimit } from '../sales-inbox/core/trusted-web.mjs';
+import { rateLimit, workbenchCsp } from '../sales-inbox/core/trusted-web.mjs';
 import { verifyDpapi } from '../sales-inbox/core/wecom-environment.mjs';
 import { createSalesAccounts, createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
 import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
@@ -54,6 +54,21 @@ async function gatewayFixture(t, settings) {
     req.end(body ? JSON.stringify(body) : undefined);
   });
 }
+
+function assertWorkbenchCsp(csp, ancestors) {
+  const directives = csp.split(/;\s*/);
+  assert.deepEqual(directives.filter(directive => directive.includes('blob:')), [
+    "img-src 'self' data: blob:", "media-src 'self' blob:",
+  ]);
+  assert.ok(directives.includes("script-src 'self'"));
+  assert.ok(directives.includes("default-src 'self'"));
+  assert.ok(directives.includes("object-src 'none'"));
+  assert.ok(directives.includes('frame-ancestors ' + ancestors));
+}
+
+test('workbench CSP allows blob: previews only for images and media', () => {
+  assertWorkbenchCsp(workbenchCsp(), "'none'");
+});
 
 test('gateway admits only the new team projections and pairs trusted WeCom callback CSP with the parent page', async t => {
   let callback = publicOrigin + '/sales/wecom-return';
@@ -105,8 +120,10 @@ test('gateway admits only the new team projections and pairs trusted WeCom callb
   const headers = { host: new URL(callback).host, origin: publicOrigin };
   const parentCsp = (await send('/sales/team')).headers.get('content-security-policy');
   assert.match(parentCsp, /frame-src [^;]+https:\/\/callback\.fixture\.test/);
-  assert.match((await team.handleSalesTeam(new Request(publicOrigin + '/sales/team'))).headers.get('content-security-policy'),
-    /frame-src [^;]+https:\/\/callback\.fixture\.test/);
+  assertWorkbenchCsp(parentCsp, "'none'");
+  const coreCsp = (await team.handleSalesTeam(new Request(publicOrigin + '/sales/team'))).headers.get('content-security-policy');
+  assert.match(coreCsp, /frame-src [^;]+https:\/\/callback\.fixture\.test/);
+  assertWorkbenchCsp(coreCsp, "'self'");
   const returned = await send('/sales/wecom-return', { headers });
   assert.equal(returned.status, 200);
   assert.match(returned.headers.get('content-security-policy'), /frame-ancestors https:\/\/office\.fixture\.test$/);
