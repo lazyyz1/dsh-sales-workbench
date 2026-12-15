@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, unlink } from 'node:fs/promises';
+import { devNull } from 'node:os';
 import { join } from 'node:path';
-import { Transform } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { RequestError } from './core/request-error.mjs';
@@ -55,10 +56,13 @@ async function decodeDuration(file, extension, signal, execute) {
     const audio = streams.filter(stream => stream.codec_type === 'audio');
     if (audio.length !== 1 || streams.some(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1) ||
         codecs && !codecs.includes(audio[0].codec_name)) throw new Error('format');
+    // FFmpeg 6 can report the start of the final packet in out_time_us.
+    // Count decoded 16-bit mono samples so the final utterance is not clipped.
     const decoded = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', ...input, '-map', '0:a:0',
-      '-vn', '-sn', '-dn', '-t', String(maxSeconds + 1), '-stats_period', '5', '-progress', 'pipe:1', '-f', 'null', '-'],
+      '-vn', '-sn', '-dn', '-t', String(maxSeconds + 1), '-stats_period', '5', '-progress', 'pipe:1',
+      '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', '-y', '-f', 's16le', devNull],
     { signal, timeout: 90000, windowsHide: true, maxBuffer: 32768 });
-    const seconds = Number([...decoded.stdout.matchAll(/^out_time_us=(\d+)\r?$/gm)].at(-1)?.[1]) / 1e6;
+    const seconds = Number([...decoded.stdout.matchAll(/^total_size=(\d+)\r?$/gm)].at(-1)?.[1]) / 32000;
     if (seconds > 0 && seconds <= maxSeconds) return seconds;
   } catch (error) {
     if (error.code === 'ENOENT') throw new RequestError(503, '录音校验服务未安装 FFmpeg / ffprobe', { code: 'MEDIA_TOOLS_MISSING' });
@@ -126,5 +130,9 @@ export function recordingMedia(file, row, request, { internal = false } = {}) {
     headers.set('content-range', 'bytes ' + start + '-' + end + '/' + size);
   }
   headers.set('content-length', String(end - start + 1));
-  return new Response(request.method === 'HEAD' ? null : createReadStream(file, { start, end, signal: request.signal }), { status, headers });
+  // Node 24.18's implicit async-iterator conversion can close a stream twice
+  // when the peer disconnects after receiving Content-Length bytes.
+  const body = request.method === 'HEAD' ? null : Readable.toWeb(
+    createReadStream(file, { start, end, signal: request.signal }), { strategy: { highWaterMark: 1 } });
+  return new Response(body, { status, headers });
 }

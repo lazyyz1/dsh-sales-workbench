@@ -409,8 +409,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const recordings = createRecordings({ storage, folder, getLead, now,
     tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
     canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
-    transcribe: config.transcribe, bridge: config.audioBridge,
-    cloud: createCloudTranscription(config.audioAsr, fetchImpl),
+    transcribe: config.transcribe, bridge: config.audioBridge, doubaoAsr: config.doubaoAsr,
+    cloud: config.doubaoAsr ? undefined : createCloudTranscription(config.audioAsr, fetchImpl),
     diarize({ row, lead, transcript }, signal) {
       if (sandbox.settings().enabled) return null;
       const key = apiKey();
@@ -1062,7 +1062,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       }), '可能成交识别失败'],
     ] : []),
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
-    ...(!config.audioBridge && !portraitAcceptance ? [['audio-transcription', 2000, recordings.tick, '录音转写任务处理失败']] : []),
+    // Each slot has its own timer so a slow request or speaker model cannot block the others.
+    ...(!config.audioBridge && !portraitAcceptance && !(config.doubaoAsr && pauseAi)
+      ? Array.from({ length: recordings.workerCount }, (_, index) => [
+        index ? 'audio-transcription-' + (index + 1) : 'audio-transcription', 2000, recordings.tick, '录音转写任务处理失败',
+      ]) : []),
     ...(!portraitAcceptance ? [['chat-grading', 60000, stopped => chatGrading.tick(stopped), '客户评级任务暂时无法处理']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, stopped => notices.tick(stopped), '工作台通知任务失败'],
       ['behavior-quality', 15000, stopped => !stopped() && !sandbox.settings().enabled && quality.tick(stopped), '行为抽查失败']] : []),
@@ -1172,6 +1176,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         ...(portraitAcceptance && { readOnly: true }) },
       feishuBot: feishuBot.status(),
       model: { configured: hasModel() },
+      ...(config.doubaoAsr && { recordingAsr: { provider: 'volc.seedasr.auc', paused: pauseAi } }),
       ...(journal && { workJournal: journal.health() }),
     };
   }

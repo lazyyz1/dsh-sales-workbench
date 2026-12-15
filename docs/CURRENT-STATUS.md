@@ -7,13 +7,23 @@
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`9b82fe4`**（2026-12-15，`feat/sales-candidate`） | 前后端合流版本，见第二节 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`a8ba72b`**（2026-12-15，`feat/sales-doubao-asr`） | 基于 `9b82fe4` 单独发布录音转写，前端版本未变 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `d7e3427`（2026-12-10） | 企微客户联系轮询、飞书总表建行和更新、新客卡片 |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2` | 员工工作脉搏与日报 |
 
 部署步骤见 [linux-cloud-deploy.md](linux-cloud-deploy.md)。生产配置在 `/etc/dsh-sales/core.json` 和 `core.env`，数据在 `/var/lib/dsh-sales/data`。
 
-## 二、本次上线记录（2026-12-14）
+## 二、上线记录
+
+### 2026-12-15 12:35 · 豆包录音文件识别 2.0
+
+- 由 `9b82fe4` 升到 `a8ba72b`，只包含 `013d724`、`6f723fe`、`a8ba72b`。修正 MP3 转码同路径、Linux 录音时长低估和重复关闭音频流问题。未发布本地其他界面或播放预览改动。
+- 独立 Core 使用豆包 `volc.seedasr.auc` 听写、分句和分离说话人。保留 DeepSeek，按编号判断角色，无法确认时保留未知。原录音继续保存在销售服务私有目录。临时取音授权和任务续查见 [部署说明](linux-cloud-deploy.md)。
+- 新增 `audio_doubao_tasks` 表。3 个独立调度任务可以并行提交和查询，结果与原录音、客户及转写版本绑定。上传入档后可切客户、关闭页面。新录音自动入队，历史失败录音由负责人手动重试。
+- 12:35:30 重启 Core，12:35:37 健康检查通过。预检通过，5 个服务 active，未登录客户列表 401，无效取音凭证 404。Linux 录音专项 34 项全部通过，网关并发读取 1500 次内容一致。实际豆包调用使用官方样音，实际 DeepSeek 调用使用模拟对话，真实客户录音全链路待验收。
+- 切换前的只读快照为 `/var/backups/dsh-sales-asr-20261215-6f723fe/pre-a8ba72b.sqlite`。回滚时先处理在途任务，停用 `dsh-sales-core.service.d/doubao-asr.conf` 并执行 `systemctl daemon-reload`，代码切回 `9b82fe4` 后重启 Core。保留业务数据。旧环境未启用转写。
+
+### 2026-12-14 起 · 前后端合流
 
 `fc5a4f5` → **`0a6bf34`**（`feat/sales-candidate`），停服 09:38:30–09:39:44。
 
@@ -71,10 +81,11 @@
    - `r4-setup`、`r4-upgrade-sandbox`、`sandbox-login`、`linux-config-migration`（后两项要在 Linux 上跑）；
    - `recordings-m4b` 长音频网关用例：在本机 Windows 上不稳定，报 `ECONNRESET`。
 
-## 五、线上开关（`/etc/dsh-sales/core.env`）
+## 五、线上开关（默认在 `/etc/dsh-sales/core.env`）
 
 | 变量 | 作用 | 当前值 |
 |---|---|---|
+| `DSH_SALES_DOUBAO_ASR_KEY` | 豆包录音文件识别 2.0 | 已配置，单独保存于 `/etc/dsh-sales/doubao-asr.env`，仅销售 Core 加载 |
 | `DSH_SALES_TABLE_ROWS_BY_INTAKE` | `1` 时 `WECOM-` 客户只由 M1 建行 | `1` |
 | `DSH_SALES_PAUSE_AI` | `1` 时停用模型调用 | 未设置 |
 | `DSH_SALES_PAUSE_DAILY` | `1` 时暂停日报 | 未设置 |

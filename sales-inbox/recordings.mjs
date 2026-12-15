@@ -8,6 +8,7 @@ import { readBody, reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { recordingMedia, recordingMediaPath, stageRecording } from './recording-media.mjs';
 import { recordMediaTouch } from './modules/crm-v2/touch.mjs';
+import { createDoubaoJobs } from './doubao-jobs.mjs';
 
 const leaseMs = 240000;
 const callIdFormat = /^[A-Za-z0-9_-]{1,100}$/;
@@ -32,7 +33,8 @@ export function normalizeTranscript(value, duration, { strict = false } = {}) {
     if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec < 0 || endSec < startSec ||
         endSec > duration + (strict ? 0 : 1) || !text || characters > 240000) fail(422, '转写段落文本或时间戳有误');
     const speaker = typeof segment.speaker === 'string' && segment.speaker.trim();
-    return { startSec: Math.min(startSec, duration), endSec: Math.min(endSec, duration),
+    const speakerId = !strict && typeof segment.speakerId === 'string' && /^\d{1,6}$/.test(segment.speakerId) ? segment.speakerId : null;
+    return { startSec: Math.min(startSec, duration), endSec: Math.min(endSec, duration), ...(speakerId && { speakerId }),
       speaker: speaker && !/^(unknown(?:[ _-]speaker)?|unidentified|n\/a|未识别|无法区分)$/i.test(speaker) ? speaker.slice(0, 80) : '未知', text };
   }).sort((a, b) => a.startSec - b.startSec);
   if (Buffer.byteLength(JSON.stringify(segments)) > 950000) fail(422, '转写文本过长，请拆分录音后导入');
@@ -40,8 +42,10 @@ export function normalizeTranscript(value, duration, { strict = false } = {}) {
 }
 
 export function createRecordings({ storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
-  transcribe, cloud, diarize, bridge = false, onUploaded = () => {}, onEvidence = () => {}, maxBytes }) {
-  let active, pending;
+  transcribe, cloud, diarize, doubaoAsr, bridge = false, onUploaded = () => {}, onEvidence = () => {}, maxBytes }) {
+  let active;
+  const pending = new Set();
+  const workerCount = doubaoAsr ? 3 : 1;
   const directory = tenant => join(folder, 'recordings', hash(tenant));
   const fileFor = row => join(directory(row.tenant), row.sha256);
   const select = 'SELECT body FROM phone_recordings WHERE recording_id = ? AND customer_id = ?';
@@ -67,6 +71,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     `)));
   }
   init();
+  const doubao = createDoubaoJobs({ provider: doubaoAsr, storage, now, canWrite, resolveTask, getLead, tenantFor, fileFor });
   // 只读启动（旧 JSON 数据、尚无 SQLite 库）时没有录音可读；有库时只读查询已有录音。
   const rowsFor = (lead, tenant = tenantFor(lead)) => !tenant || (storage.readOnly && !storage.sqlite) ? [] : storage.read(db => {
     if (storage.readOnly && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='phone_recordings'").get()) return [];
@@ -204,9 +209,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     return serveMedia(row, request);
   }
 
-  const asrConfigured = Boolean(transcribe || cloud || bridge);
+  const asrConfigured = Boolean(doubao || transcribe || cloud || bridge);
   function retryFailed(db, current) {
     if (current.state !== 'failed') fail(409, '仅失败的录音可以重试');
+    doubao?.forget(db, current.id);
     enqueue(db,current,current.transcriptVersion + 1);
     return { ...current, state: 'queued', issue: null };
   }
@@ -284,7 +290,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       if (body.action === 'revoke') db.prepare(`UPDATE audio_transcription_jobs SET state = 'cancelled', lease = NULL, expires = NULL
         WHERE recording_id = ? AND state IN ('queued', 'running')`).run(id);
       save(db, result);
-      if (body.action === 'revoke') onEvidence(result, db);
+      if (body.action === 'revoke') {
+        doubao?.forget(db, id);
+        onEvidence(result, db);
+      }
       return result;
     }));
     return reply(200, { recording: view(next, true) });
@@ -311,19 +320,21 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     if (storage.readOnly || !canWrite()) return null;
     return storage.transaction(() => storage.read(db => {
       const job = db.prepare(`SELECT * FROM audio_transcription_jobs WHERE state = 'queued' OR (state = 'running' AND expires <= ?)
-        ORDER BY queued_at LIMIT 1`).get(now());
+        ORDER BY CASE WHEN state = 'running' THEN expires ELSE queued_at END LIMIT 1`).get(now());
       if (!job) return null;
       const { recording_id: recordingId, customer_id: customerId, version } = job;
       const row = read(db, recordingId, customerId);
       const lead = row && getLead(customerId);
       if (!lead?.owner?.id || row.tenant !== tenantFor(lead) || row.revokedAt || row.transcriptVersion + 1 !== version) {
+        doubao?.forget(db, recordingId);
         db.prepare("UPDATE audio_transcription_jobs SET state = 'cancelled', lease = NULL, expires = NULL WHERE recording_id = ? AND version = ?")
           .run(recordingId, version);
         return null;
       }
       const handle = randomUUID();
-      db.prepare(`UPDATE audio_transcription_jobs SET state = 'running', lease = ?, expires = ?, attempts = attempts + 1
-        WHERE recording_id = ? AND version = ?`).run(handle, now() + leaseMs, recordingId, version);
+      const increment = doubao && job.state === 'running' ? 0 : 1;
+      db.prepare(`UPDATE audio_transcription_jobs SET state = 'running', lease = ?, expires = ?, attempts = attempts + ?
+        WHERE recording_id = ? AND version = ?`).run(handle, now() + leaseMs, increment, recordingId, version);
       save(db, { ...row, state: 'running' });
       return { recordingId, customerId, version, handle };
     }));
@@ -342,13 +353,17 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       try { if (!issue) transcript = normalizeTranscript(result, row.duration); }
       catch { issue = 'INVALID_TRANSCRIPT'; }
       const failures = {
-        TOOL_UNAVAILABLE: '云端尚未配置语音转写密钥（DSH_SALES_ASR_API_KEY），配置后可点重试',
+        TOOL_UNAVAILABLE: '云端尚未启用语音转写，配置后可点重试',
+        ASR_ACCESS: '豆包语音识别鉴权失败，请管理员检查密钥和模型权限',
+        ASR_UNREACHABLE: '暂时无法连接豆包语音识别，请稍后重试',
+        ASR_SILENCE: '未识别到人声，请核对录音',
         TRANSCRIPTION_FAILED: '转写工具未完成处理，可重试',
         INVALID_TRANSCRIPT: '转写结果缺少有效文本或时间戳，可重试',
         MEDIA_UNAVAILABLE: '转写任务无法读取原录音，可重试',
         TIMEOUT: '录音转写超时，可重试',
       };
       const failure = Object.hasOwn(failures, issue) ? failures[issue] : '录音转写失败，可重试';
+      doubao?.forget(db, row.id);
       db.prepare(`UPDATE audio_transcription_jobs SET state = ?, issue = ?, lease = NULL, expires = NULL
         WHERE recording_id = ? AND version = ?`).run(transcript ? 'done' : 'failed', transcript ? null : failure, row.id, task.version);
       if (transcript) saveTranscript(db, row, task.version, transcript, 'system');
@@ -368,6 +383,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       const labeled = await Promise.race([aborted, diarize({ row, lead, transcript }, labelSignal)]);
       if (labelSignal.aborted || !allowed(labeled, ['segments']) || !Array.isArray(labeled.segments) ||
           !labeled.segments.every(segment => ['销售', '客户', '未知'].includes(segment?.speaker))) return transcript;
+      if (doubao) {
+        if (labeled.segments.length !== transcript.segments.length) return transcript;
+        return { ...transcript, segments: transcript.segments.map((part, i) => ({ ...part, speaker: labeled.segments[i].speaker })) };
+      }
       const normalized = normalizeTranscript(labeled, row.duration, { strict: true });
       const length = segments => segments.reduce((sum, segment) => sum + segment.text.length, 0);
       return length(normalized.segments) >= length(transcript.segments) * 0.6 ? normalized : transcript;
@@ -386,7 +405,8 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     catch { return finish(task, result, 'INVALID_TRANSCRIPT'); }
     // Leave time to commit the raw transcript before the lease expires.
     const timeoutMs = Math.min(45000, Math.floor(expires - now() - 1000));
-    if (timeoutMs > 0 && transcript.segments.every(segment => segment.speaker === '未知')) {
+    if (timeoutMs > 0 && transcript.segments.every(segment => segment.speaker === '未知') &&
+        (!doubao || transcript.segments.some(segment => segment.speakerId))) {
       transcript = await labelTranscript(row, lead, transcript, signal, timeoutMs);
     }
     return finish(task, transcript);
@@ -400,24 +420,28 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     await finishTranscription(task, result, result ? undefined : issue, signal);
   }
   async function tick() {
-    if (bridge || active?.signal.aborted || pending) return pending;
+    if (bridge || active?.signal.aborted || pending.size >= workerCount) return;
     const task = claim();
     if (!task) return;
     const signal = AbortSignal.any([AbortSignal.timeout(180000), ...(active ? [active.signal] : [])]);
-    pending = (async () => {
+    const running = (async () => {
       let result, issue;
       try {
-        if (transcribe) result = await transcribe(() => taskMedia(task, signal), signal);
+        if (doubao) {
+          result = await doubao.step(task, signal);
+          if (!result) return;
+        } else if (transcribe) result = await transcribe(() => taskMedia(task, signal), signal);
         else issue = 'TOOL_UNAVAILABLE';
       } catch (error) { issue = signal.aborted ? 'TIMEOUT' : error.code || 'TRANSCRIPTION_FAILED'; }
       if (!active?.signal.aborted) {
         try {
-          if (cloud && !signal.aborted && ['TOOL_UNAVAILABLE', 'TRANSCRIPTION_FAILED'].includes(issue)) await fallback(task, issue, signal);
+          if (!doubao && cloud && !signal.aborted && ['TOOL_UNAVAILABLE', 'TRANSCRIPTION_FAILED'].includes(issue)) await fallback(task, issue, signal);
           else await finishTranscription(task, result, issue, signal);
         } catch (error) { if (error.status !== 403) throw error; }
       }
-    })().finally(() => { pending = null; });
-    return pending;
+    })();
+    pending.add(running);
+    try { await running; } finally { pending.delete(running); }
   }
   function cleanupRevokedMedia(retentionDays = 30) {
     if (storage.readOnly || !canWrite() || !Number.isFinite(retentionDays) || retentionDays < 0) return { purgedFiles: 0, markedRows: 0 };
@@ -454,7 +478,8 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     }));
     return { purgedFiles, markedRows };
   }
-  return { handle, rowsFor, customerMedia, retryForCustomer, asrConfigured, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
+  return { handle, rowsFor, customerMedia, retryForCustomer, asrConfigured, asrSource: doubao?.source, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
+    workerCount,
     resume() { active = new AbortController(); },
-    async pause() { active?.abort(); await pending; } };
+    async pause() { active?.abort(); await Promise.allSettled(pending); } };
 }

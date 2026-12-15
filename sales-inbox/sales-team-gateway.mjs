@@ -8,6 +8,7 @@ import { Readable, Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { uploadStream } from './node-http.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
+import { asrSourcePath } from './doubao-asr.mjs';
 import { mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { acceptsGzip } from './core/http.mjs';
@@ -242,7 +243,7 @@ export function readSalesGateway(file) {
 }
 
 export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083',
-  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, officeOrigins = [], now = Date.now }) {
+  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, asrSource, officeOrigins = [], now = Date.now }) {
   const loginAllowed = rateLimit(now, { limit: 12, capacity: 2048, duration: 60000 });
   const gzipAssets = new Map();
   const options = { requestTimeout: 150000, headersTimeout: 8000, keepAliveTimeout: 5000 };
@@ -296,6 +297,15 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
       if (config.peers && !config.peers.check(req.socket.remoteAddress || '', 'ipv4')) {
         return reply(res, 403, '此地址仅供办公内网访问');
+      }
+      if (asrSource && url.pathname === asrSourcePath) {
+        if (!['GET', 'HEAD'].includes(req.method) || req.headers.origin || req.headers.cookie ||
+            req.headers.authorization || req.headers['sec-fetch-site']) return reply(res, 404, '找不到此操作');
+        const headers = req.headers.range ? { range: req.headers.range } : {};
+        const audio = asrSource(new Request(url, { method: req.method, headers }));
+        if (!audio) return reply(res, 404, '找不到此操作');
+        res.writeHead(audio.status, { ...responseHeaders, ...Object.fromEntries(audio.headers) });
+        return audio.body ? await pipeline(Readable.fromWeb(audio.body), res) : res.end();
       }
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(302, { ...responseHeaders, location: '/sales/team' });

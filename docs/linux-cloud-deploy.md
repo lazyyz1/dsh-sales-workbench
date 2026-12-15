@@ -40,7 +40,15 @@ sudo systemctl restart dsh-sales-core.service
 sudo systemctl is-active dsh-sales-core.service dsh-office-gateway.service
 ```
 
-升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
+### 独立 Core 录音转写
+
+在 Core 私有环境文件设置 `DSH_SALES_DOUBAO_ASR_KEY`，使用豆包语音的录音文件识别 2.0 标准版（`volc.seedasr.auc`）。办公网关共用 `core.env` 时，用 `dsh-sales-core.service.d/doubao-asr.conf` 单独加载 `EnvironmentFile=/etc/dsh-sales/doubao-asr.env`，密钥文件由 root 持有、权限 0600。保留 DeepSeek 配置，不配置 `DSH_SALES_ASR_BRIDGE_TOKEN`。启用豆包后不会再将录音交给其他转写服务。重启 Core 后核对本机 `/healthz` 的 `recordingAsr.provider` 和 `paused`。已有失败任务需负责人手动重试。
+
+豆包通过 `gateway.origin` 下的 `GET/HEAD /sales/asr-source` 拉取原音频。销售域的 HTTPS 反代须允许此路径和 Range，访问日志不得记录查询串。每个任务使用独立随机凭证，数据库只保留凭证摘要，最多 15 分钟有效，撤销、完成或失败即失效。不要将客户播放链接、会话信息或内部地址提供给转写服务。任务编号和查询进度保存在 `audio_doubao_tasks`，重启后接着查询，超过 3 小时 5 分钟标记超时。DeepSeek 按说话人编号判断角色，无法判断时保留原文并标记未知。
+
+录音入档后即可切换客户或关闭页面。上传中的文件要等到收到入档回执。多个客户可同时转写，Core 有 3 个独立的提交和查询任务，每 2 秒调度一次；等待豆包结果期间会让出位置。同一客户在多个窗口重复上传相同文件时沿用已有录音。
+
+**旧版 Harness 转写**。升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
 
 ### 人事工作台
 

@@ -283,7 +283,7 @@ test('stageRecording 统一带点和大写后缀，仍校验文件头及不支�
   const send = body => new Request('http://localhost', { method: 'POST', body, headers: { 'content-type': 'application/octet-stream' } });
   const execute = async command => command === 'ffprobe'
     ? { stdout: JSON.stringify({ streams: [{ codec_type: 'audio', codec_name: 'aac' }] }) }
-    : { stdout: 'out_time_us=1000000\n' };
+    : { stdout: 'total_size=32000\nout_time_us=768000\n' };
   for (const [input, bytes, extension, type] of [
     ['.wav', wav(1), 'wav', 'audio/wav'], ['WAV', wav(1), 'wav', 'audio/wav'],
     ['.M4A', Buffer.from('\x00\x00\x00\x18ftypM4A '), 'm4a', 'audio/mp4'],
@@ -711,6 +711,27 @@ test('direct SiliconFlow ASR compresses audio, calls audio/transcriptions with B
   assert.equal(existsSync(dirname(seen[0].dst)), false);
 });
 
+test('direct SiliconFlow ASR re-encodes an MP3 recording to 16 kHz without overwriting the input', async () => {
+  const mp3 = execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+    'sine=frequency=440:sample_rate=44100:duration=1', '-c:a', 'libmp3lame', '-f', 'mp3', 'pipe:1'], { windowsHide: true });
+  const transcribe = createSiliconFlowTranscription({
+    apiKey: 'sf-test-key',
+    async fetchImpl(_url, { body }) {
+      const file = body.get('file');
+      assert.equal(file.name, 'recording.mp3');
+      assert.equal(file.type, 'audio/mpeg');
+      const rate = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries',
+        'stream=sample_rate', '-of', 'csv=p=0', 'pipe:0'], { input: Buffer.from(await file.arrayBuffer()), windowsHide: true });
+      assert.equal(rate.toString().trim(), '16000');
+      return Response.json({ text: '转写完成' });
+    },
+  });
+  const result = await transcribe(async () => new Response(mp3, {
+    headers: { 'content-type': 'audio/mpeg', 'content-disposition': 'inline; filename="recording.mp3"' },
+  }));
+  assert.deepEqual(result, { text: '转写完成' });
+});
+
 test('scoped supervisor cannot upload others’ recordings, cover art attached_pic is allowed, and minor clock skew is tolerated', async t => {
   const { folder, cleanups, people: { seller, supervisor } } = await seed(t);
   const core = createWorkbenchCore({ dataDir: folder, clock, logger,
@@ -741,7 +762,7 @@ test('scoped supervisor cannot upload others’ recordings, cover art attached_p
         { codec_type: 'audio', codec_name: 'mp3' },
         { codec_type: 'video', codec_name: 'mjpeg', disposition: { attached_pic: 1 } },
       ] }) };
-      return { stdout: 'out_time_us=12000000\n' };
+      return { stdout: 'total_size=384000\nout_time_us=11900000\n' };
     },
   });
   try {
