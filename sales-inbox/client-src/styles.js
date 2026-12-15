@@ -562,9 +562,6 @@
       .sales-v2-refs a:hover { text-decoration: underline; }
       .sales-v2-redline blockquote { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--bg); border-left: 2.5px solid var(--red); font-size: 12.5px; }
       .sales-shot-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-      .sales-shot-row { padding: 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); display: grid; gap: 6px; }
-      .sales-shot-row[data-missing="true"] { border-color: var(--orange-stroke); }
-      .sales-shot-row-head { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
       .sales-events { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 1px solid var(--line); display: grid; gap: 10px; }
       .sales-events li { position: relative; padding: 0; font-size: 12.5px; display: grid; gap: 2px; line-height: 1.5; }
       .sales-events li::before {

@@ -104,6 +104,11 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       confirmBox.hidden = true;
     }
 
+    const legend = element('div', undefined, 'shot-legend');
+    const legendSides = element('span');
+    legendSides.append(element('i', undefined, 'shot-key in'), '客户', element('i', undefined, 'shot-key out'), '我方');
+    legend.append(legendSides, element('span', '点气泡改文字 · 点头像换边'));
+
     const list = element('ol', undefined, 'shot-rows');
     const alertNode = element('p', '', 'form-error');
     alertNode.setAttribute('role', 'alert');
@@ -121,16 +126,24 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     const painLabel = element('label', undefined, 'shot-confirm-check');
     painLabel.append(painCheckbox, element('span', '这批聊天里挖出了客户痛点'));
 
-    dialog.append(head, confirmBox, list, painLabel, alertNode, actions);
+    const foot = element('div', undefined, 'shot-foot');
+    foot.append(alertNode, painLabel, actions);
+    dialog.append(head, confirmBox, legend, list, foot);
 
     let receipt = null;
     let busy = false;
+    // 选中、改时间只切换样式类，不重画列表：重画会让滚动跳回顶部，也会让正在编辑的气泡失焦。
+    let selected = null;
+    let timing = null;
+    const nodes = new Map();
+
     function setBusy(value) {
       busy = value;
       discard.disabled = closeBtn.disabled = value;
       save.disabled = value || !rows.length || !matchConfirmed;
       matchCheckbox.disabled = painCheckbox.disabled = value;
-      for (const control of list.querySelectorAll('select, input, textarea, button')) control.disabled = value;
+      for (const control of list.querySelectorAll('input, button')) control.disabled = value;
+      for (const bubble of list.querySelectorAll('.shot-bubble')) setEditable(bubble, !value);
     }
 
     matchCheckbox.addEventListener('change', () => {
@@ -138,64 +151,164 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       setBusy(busy);
     });
 
-    function draw() {
+    function setEditable(bubble, on) {
+      if (!on) return void (bubble.contentEditable = 'false');
+      try { bubble.contentEditable = 'plaintext-only'; } catch { bubble.contentEditable = 'true'; }
+    }
+
+    function status() {
       heading.textContent = '核对截图消息 · ' + rows.length + ' 条';
       const unknown = rows.filter(row => !row.direction).length;
-      alertNode.textContent = unknown ? '有 ' + unknown + ' 条未识别发言方，请点选「客户」或「我方」。' : '';
-      list.replaceChildren(...rows.map(row => {
-        const sideClass = row.direction === 'incoming' ? ' is-incoming' : row.direction === 'outgoing' ? ' is-outgoing' : ' missing';
-        const item = element('li', undefined, 'shot-row' + sideClass);
+      alertNode.textContent = unknown ? '有 ' + unknown + ' 条没认出是谁说的，请点「客户说的」或「我方说的」。' : '';
+    }
 
-        const who = element('select');
-        who.setAttribute('aria-label', '谁说的');
-        for (const [value, label] of [['', '谁说的？'], ['incoming', '客户'], ['outgoing', '我方']]) {
-          const option = element('option', label);
-          option.value = value;
-          who.append(option);
-        }
-        who.value = row.direction;
-        who.addEventListener('change', () => { row.direction = who.value; draw(); });
+    function mark() {
+      for (const [r, node] of nodes) {
+        node.classList.toggle('is-selected', r === selected);
+        node.classList.toggle('is-timing', r === timing);
+      }
+    }
 
-        const pills = element('div', undefined, 'shot-speaker-pills');
-        for (const [val, label] of [['incoming', '客户'], ['outgoing', '我方']]) {
-          const pill = element('button', label, 'shot-speaker-pill');
-          pill.type = 'button';
-          pill.setAttribute('aria-pressed', String(row.direction === val));
-          pill.addEventListener('click', () => {
-            row.direction = val;
-            draw();
-          });
-          pills.append(pill);
-        }
+    // withTime 不传时保持当前行的改时间状态，点别的行就收起。
+    function select(row, withTime) {
+      if (!rows.includes(row)) return;
+      selected = row;
+      timing = withTime === undefined ? (timing === row ? row : null) : withTime ? row : null;
+      mark();
+    }
 
-        const time = element('input');
-        time.type = 'datetime-local';
-        time.value = row.time;
-        time.setAttribute('aria-label', '时间');
-        time.addEventListener('change', () => { row.time = time.value; row.estimated = false; });
+    // 换边只替换这一条，列表其余部分和滚动位置都不动。
+    function setSide(row, direction) {
+      row.direction = direction;
+      selected = row;
+      const old = nodes.get(row);
+      const next = messageNode(row);
+      nodes.set(row, next);
+      old.replaceWith(next);
+      mark();
+      status();
+      setBusy(busy);
+    }
 
-        const remove = actionButton('删除', () => { rows = rows.filter(r => r !== row); draw(); });
-        const rowHead = element('div', undefined, 'shot-row-head');
-        if (draft.multiImage) rowHead.append(element('small', Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'));
-        rowHead.append(pills, who, time, remove);
+    function timeLabel(row) {
+      const clock = row.time ? row.time.slice(11, 16) : '';
+      if (row.estimated) return clock + '（按前条推算，请核对）';
+      return row.timeText || (row.time ? row.time.slice(5, 10).replace('-', '/') + ' ' + clock : '时间待补');
+    }
 
-        const text = element('textarea');
-        text.value = row.content;
-        text.maxLength = 2000;
-        text.rows = Math.min(6, Math.max(2, Math.ceil(row.content.length / 18)));
-        text.setAttribute('aria-label', '消息内容');
-        text.addEventListener('input', () => { row.content = text.value; });
+    function timeNode(row) {
+      const item = element('li', undefined, 'shot-time' + (row.estimated ? ' is-estimated' : ''));
+      const button = element('button', undefined);
+      button.type = 'button';
+      if (row.estimated) button.append(iconSvg('alert', 11));
+      button.append(element('span', timeLabel(row)));
+      button.setAttribute('aria-label', '修改时间：' + timeLabel(row));
+      button.addEventListener('click', () => {
+        select(row, true);
+        nodes.get(row)?.querySelector('.shot-time-input')?.focus();
+      });
+      item.append(button);
+      return item;
+    }
 
-        item.append(rowHead);
-        if (row.alreadyUploaded) {
-          item.append(element('small', '此图此前已上传过（确认时重复消息将自动跳过）', 'muted'));
-        }
-        if (row.timeText || row.estimated) {
-          item.append(element('small', row.estimated ? '未识别到时间（按前条推算），请核对' : '截图时间：' + row.timeText, 'muted'));
-        }
-        item.append(text);
-        return item;
-      }));
+    function messageNode(row) {
+      const side = row.direction === 'incoming' ? 'in' : row.direction === 'outgoing' ? 'out' : 'unknown';
+      const item = element('li', undefined, 'shot-row is-' + side + (row.alreadyUploaded ? ' is-dup' : ''));
+      item.addEventListener('click', () => select(row));
+
+      const body = element('div', undefined, 'shot-body');
+      const meta = element('div', undefined, 'shot-meta');
+      if (side === 'unknown') meta.append(element('small', '没认出是谁说的', 'is-warn'));
+      if (draft.multiImage) meta.append(element('small', Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'));
+      if (row.alreadyUploaded) meta.append(element('small', '此前已入档，保存时跳过', 'is-warn'));
+
+      const bubble = element('div', undefined, 'shot-bubble');
+      bubble.textContent = row.content;
+      bubble.setAttribute('role', 'textbox');
+      bubble.setAttribute('aria-multiline', 'true');
+      bubble.setAttribute('aria-label', '消息内容');
+      setEditable(bubble, true);
+      bubble.addEventListener('focus', () => select(row));
+      bubble.addEventListener('paste', event => {
+        const text = event.clipboardData?.getData('text/plain');
+        if (text === undefined) return;
+        event.preventDefault();
+        document.execCommand('insertText', false, text);
+      });
+      bubble.addEventListener('input', () => {
+        const text = bubble.innerText.replace(/\n$/, '');
+        row.content = text.slice(0, 2000);
+        if (text.length > 2000) bubble.textContent = row.content;
+      });
+
+      const tools = element('div', undefined, 'shot-tools');
+      if (side !== 'unknown') {
+        const other = side === 'in' ? 'outgoing' : 'incoming';
+        tools.append(actionButton('⇄ 换到' + (side === 'in' ? '我方' : '客户'), () => setSide(row, other)));
+      }
+      const timeBtn = actionButton('', event => {
+        event.stopPropagation();
+        select(row, timing !== row);
+      });
+      timeBtn.append(iconSvg('clock', 12), element('span', '改时间'));
+      const remove = actionButton('删除', event => {
+        event.stopPropagation();
+        rows = rows.filter(r => r !== row);
+        if (selected === row) selected = null;
+        if (timing === row) timing = null;
+        draw();
+      });
+      remove.classList.add('is-danger');
+      tools.append(timeBtn, remove);
+
+      const time = element('input', undefined, 'shot-time-input');
+      time.type = 'datetime-local';
+      time.value = row.time;
+      time.setAttribute('aria-label', '时间');
+      time.addEventListener('change', () => { row.time = time.value; row.estimated = false; draw(); });
+
+      body.append(meta, bubble);
+      if (side === 'unknown') {
+        const pick = element('div', undefined, 'shot-pick');
+        const toIn = actionButton('← 客户说的', () => setSide(row, 'incoming'));
+        const toOut = actionButton('我方说的 →', () => setSide(row, 'outgoing'));
+        toOut.classList.add('is-out');
+        pick.append(toIn, toOut);
+        body.append(pick);
+      }
+      body.append(tools, time);
+
+      if (side !== 'unknown') {
+        const avatar = element('button', side === 'in' ? '客' : '我', 'shot-avatar');
+        avatar.type = 'button';
+        avatar.setAttribute('aria-label', '换成' + (side === 'in' ? '我方' : '客户') + '说的');
+        avatar.addEventListener('click', event => {
+          event.stopPropagation();
+          setSide(row, side === 'in' ? 'outgoing' : 'incoming');
+        });
+        item.append(avatar);
+      }
+      item.append(body);
+      return item;
+    }
+
+    // 删行、改时间会影响时间分隔条，需要整体重画；重画前后保持滚动位置。
+    function draw() {
+      const top = list.scrollTop;
+      status();
+      nodes.clear();
+      const children = [];
+      let lastTime = null;
+      for (const row of rows) {
+        if (row.time !== lastTime || row.estimated) children.push(timeNode(row));
+        lastTime = row.time;
+        const node = messageNode(row);
+        nodes.set(row, node);
+        children.push(node);
+      }
+      list.replaceChildren(...children);
+      list.scrollTop = top;
+      mark();
       setBusy(busy);
     }
 

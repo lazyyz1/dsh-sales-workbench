@@ -872,9 +872,6 @@ function openMomentCard({ title, text, signal }) {
       .sales-v2-refs a:hover { text-decoration: underline; }
       .sales-v2-redline blockquote { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--bg); border-left: 2.5px solid var(--red); font-size: 12.5px; }
       .sales-shot-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-      .sales-shot-row { padding: 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); display: grid; gap: 6px; }
-      .sales-shot-row[data-missing="true"] { border-color: var(--orange-stroke); }
-      .sales-shot-row-head { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
       .sales-events { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 1px solid var(--line); display: grid; gap: 10px; }
       .sales-events li { position: relative; padding: 0; font-size: 12.5px; display: grid; gap: 2px; line-height: 1.5; }
       .sales-events li::before {
@@ -3925,7 +3922,6 @@ function openMomentCard({ title, text, signal }) {
     }
     // —— 聊天截图入档：选图 → 识别 → 逐条核对修改 → 保存到聊天记录 ——
     // 哪些客户值得上传由销售自己判断；AI 只负责识别，保存前每条都能改，谁说的识别不出来必须人工选。
-    const shotSpeakers = [['incoming', '客户'], ['outgoing', '我方']];
     const pad2 = value => String(value).padStart(2, '0');
     function shotLocalTime(iso) {
       const date = new Date(iso);
@@ -3965,6 +3961,39 @@ function openMomentCard({ title, text, signal }) {
       return shotMappingProblem(rows, draft);
     }
 
+    // 核对气泡用纯文本可编辑区；不受控，避免每次输入回写文字导致光标跳动。
+    let shotEditMode = '';
+    function shotEditable() {
+      if (shotEditMode) return shotEditMode;
+      try {
+        const probe = document.createElement('div');
+        probe.contentEditable = 'plaintext-only';
+        shotEditMode = probe.contentEditable === 'plaintext-only' ? 'plaintext-only' : 'true';
+      } catch { shotEditMode = 'true'; }
+      return shotEditMode;
+    }
+    function ShotBubble({ value, disabled, onChange, onFocus }) {
+      const node = useRef(null);
+      useEffect(() => {
+        const el = node.current;
+        if (el && el.innerText.replace(/\n$/, '') !== value) el.textContent = value;
+      }, [value]);
+      return h('div', { ref: node, className: 'sales-shot-bubble', role: 'textbox', 'aria-multiline': true, 'aria-label': '消息内容',
+        contentEditable: disabled ? 'false' : shotEditable(), suppressContentEditableWarning: true, onFocus,
+        onPaste: event => {
+          const text = event.clipboardData?.getData('text/plain');
+          if (text === undefined) return;
+          event.preventDefault();
+          document.execCommand('insertText', false, text);
+        },
+        onInput: event => onChange(event.currentTarget.innerText.replace(/\n$/, '').slice(0, 2000)) });
+    }
+    function shotTimeLabel(row) {
+      const clock = row.time ? row.time.slice(11, 16) : '';
+      if (row.estimated) return clock + '（按前条推算，请核对）';
+      return row.timeText || (row.time ? row.time.slice(5, 10).replace('-', '/') + ' ' + clock : '时间待补');
+    }
+
     function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange }) {
       const localPicker = useRef(null);
       const picker = quickShotPicker || localPicker;
@@ -3975,6 +4004,8 @@ function openMomentCard({ title, text, signal }) {
       const [rows, setRows] = useState([]);
       const [notice, setNotice] = useState(null);
       const [reviewOpen, setReviewOpen] = useState(false);
+      const [selected, setSelected] = useState('');
+      const [timing, setTiming] = useState('');
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -4089,6 +4120,45 @@ function openMomentCard({ title, text, signal }) {
       }
 
       const unknown = rows.filter(row => !row.direction).length;
+      const locked = busy === 'saving';
+      // 点别的消息时收起上一条的改时间框。
+      const select = key => { setSelected(key); if (timing !== key) setTiming(''); };
+      // 微信式左右气泡：客户在左，我方在右；时间相同的连续消息只显示一次时间条。
+      function shotBubbleRows() {
+        const items = [];
+        let lastTime = null;
+        for (const row of rows) {
+          if (row.time !== lastTime || row.estimated) {
+            items.push(h('li', { key: 'time:' + row.key, className: 'sales-shot-time', 'data-estimated': row.estimated || undefined },
+              h('button', { type: 'button', disabled: locked, 'aria-label': '修改时间：' + shotTimeLabel(row),
+                onClick: () => { setSelected(row.key); setTiming(row.key); } }, shotTimeLabel(row))));
+          }
+          lastTime = row.time;
+          const side = row.direction === 'incoming' ? 'in' : row.direction === 'outgoing' ? 'out' : 'unknown';
+          const flip = side === 'in' ? 'outgoing' : 'incoming';
+          const swap = () => { change(row.key, { direction: flip }); setSelected(row.key); };
+          items.push(h('li', { key: row.key, className: 'sales-shot-row', 'data-side': side,
+            'data-selected': selected === row.key || undefined, onClick: () => select(row.key) },
+            side !== 'unknown' && h('button', { type: 'button', className: 'sales-shot-avatar', disabled: locked,
+              'aria-label': '换成' + (side === 'in' ? '我方' : '客户') + '说的', onClick: swap }, side === 'in' ? '客' : '我'),
+            h('div', { className: 'sales-shot-body' },
+              h('div', { className: 'sales-shot-meta' },
+                side === 'unknown' && h('small', { 'data-warn': true }, '没认出是谁说的'),
+                draft.multiImage && h('small', null, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对')),
+              h(ShotBubble, { value: row.content, disabled: locked, onFocus: () => select(row.key),
+                onChange: content => change(row.key, { content }) }),
+              side === 'unknown' && h('div', { className: 'sales-shot-pick' },
+                button('← 客户说的', { disabled: locked, onClick: () => change(row.key, { direction: 'incoming' }) }),
+                button('我方说的 →', { disabled: locked, 'data-side': 'out', onClick: () => change(row.key, { direction: 'outgoing' }) })),
+              selected === row.key && h('div', { className: 'sales-shot-tools' },
+                side !== 'unknown' && button('⇄ 换到' + (side === 'in' ? '我方' : '客户'), { disabled: locked, onClick: swap }),
+                button('改时间', { disabled: locked, onClick: event => { event.stopPropagation(); setTiming(timing === row.key ? '' : row.key); } }),
+                button('删除', { disabled: locked, 'data-danger': true, onClick: event => { event.stopPropagation(); remove(row.key); } })),
+              timing === row.key && h('input', { type: 'datetime-local', className: 'sales-shot-time-input', value: row.time,
+                'aria-label': '时间', disabled: locked, onChange: event => change(row.key, { time: event.target.value, estimated: false }) }))));
+        }
+        return items;
+      }
       if (embedded && !reviewOpen) return h('button', { className: 'v-review-hint', type: 'button', onClick: () => setReviewOpen(true) },
         '继续核对截图 · ' + rows.length + ' 条待确认');
       const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果' },
@@ -4099,19 +4169,11 @@ function openMomentCard({ title, text, signal }) {
           { role: 'alert', className: 'sales-feedback', 'data-error': true }),
         Array.isArray(draft.duplicateImages) && draft.duplicateImages.length > 0 && caption('本批有 ' + draft.duplicateImages.length + ' 张重复截图，已自动跳过识别。', { className: 'sales-muted' }),
         draft.alreadyUploaded && caption('提示：部分截图之前已上传入档，确认时重复消息将自动跳过。', { className: 'sales-warning' }),
-        unknown > 0 && caption('有 ' + unknown + ' 条识别不出是谁说的，请选「客户」或「我方」。', { className: 'sales-warning' }),
-        h('ol', { className: 'sales-shot-rows' }, ...rows.map(row => h('li', { key: row.key, className: 'sales-shot-row', 'data-missing': !row.direction || undefined },
-          h('div', { className: 'sales-shot-row-head' },
-            draft.multiImage && h('span', { className: 'sales-label' }, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'),
-            h('select', { value: row.direction, 'aria-label': '谁说的', disabled: busy === 'saving', onChange: event => change(row.key, { direction: event.target.value }) },
-              h('option', { value: '' }, '谁说的？'), ...shotSpeakers.map(([value, label]) => h('option', { key: value, value }, label))),
-            h('input', { type: 'datetime-local', value: row.time, 'aria-label': '时间', disabled: busy === 'saving',
-              onChange: event => change(row.key, { time: event.target.value, estimated: false }) }),
-            quietButton('删除', { disabled: busy === 'saving', onClick: () => remove(row.key) })),
-          (row.timeText || row.estimated) && h('small', { className: 'sales-muted' },
-            row.estimated ? '截图上没看到时间，按前一条推算，请核对' : '截图上的时间：' + row.timeText),
-          h('textarea', { rows: Math.min(6, Math.max(1, Math.ceil(row.content.length / 40))), value: row.content, maxLength: 2000,
-            'aria-label': '消息内容', disabled: busy === 'saving', onChange: event => change(row.key, { content: event.target.value }) })))),
+        h('div', { className: 'sales-shot-legend' },
+          h('span', null, h('i', { className: 'sales-shot-key' }), '客户', h('i', { className: 'sales-shot-key out' }), '我方'),
+          h('span', null, '点气泡改文字 · 点头像换边')),
+        h('ol', { className: 'sales-shot-rows' }, ...shotBubbleRows()),
+        unknown > 0 && caption('有 ' + unknown + ' 条没认出是谁说的，请点「客户说的」或「我方说的」。', { className: 'sales-warning' }),
         // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通；只传截图不计。
         h('label', { className: 'sales-nset-ctrl', style: { fontSize: '12px', color: 'var(--muted)', cursor: 'pointer' } },
           h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.painPoint), disabled: busy === 'saving',
@@ -7049,9 +7111,47 @@ function openMomentCard({ title, text, signal }) {
       .sales-visual .chat .overlayDrop { pointer-events: none; }
       .sales-visual .chat .overlayDrop[hidden] { display: none; }
       .sales-visual .sales-modal-box[data-variant="shot-review"] { width: min(670px, 94vw); max-height: 88dvh; overflow: auto; }
-      .sales-visual .sales-shot-import .sales-shot-row textarea { width: 100%; }
-      .sales-visual .sales-shot-import .sales-shot-row-head input { max-width: 100%; }
+      .sales-visual .sales-modal-box[data-variant="shot-review"][open] { display: flex; flex-direction: column; overflow: hidden; }
       .sales-visual .sales-shot-import .sales-actions { flex-wrap: wrap; }
+      /* 核对截图：微信式左右气泡，客户在左、我方在右（工作台浅蓝） */
+      .sales-visual .sales-modal-box[data-variant="shot-review"] .sales-shot-import { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .sales-shot-import { --shot-in: var(--card); --shot-out: #e3edfd; }
+      [data-theme="dark"] .sales-visual .sales-shot-import { --shot-in: #1b1e25; --shot-out: #19294a; }
+      .sales-visual .sales-shot-legend { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+      .sales-visual .sales-shot-legend > span:first-child { display: inline-flex; align-items: center; gap: 4px; }
+      .sales-visual .sales-shot-key { width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--line-strong); background: var(--shot-in); }
+      .sales-visual .sales-shot-key.out { margin-left: 8px; background: var(--shot-out); border-color: var(--blue-stroke); }
+      .sales-visual .sales-shot-rows { flex: 1; min-height: 160px; overflow: auto; overscroll-behavior: contain; list-style: none; margin: 0; padding: 4px 14px 14px; display: block; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
+      .sales-visual .sales-shot-time { text-align: center; margin: 12px 0 8px; }
+      .sales-visual .sales-shot-time button { border: 0; background: transparent; min-height: 0; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 400; color: var(--subtle); }
+      .sales-visual .sales-shot-time button:hover { background: var(--surface-hover); }
+      .sales-visual .sales-shot-time[data-estimated=true] button { color: var(--orange); background: var(--orange-soft); }
+      .sales-visual .sales-shot-row { display: flex; gap: 9px; align-items: flex-start; margin: 0 0 12px; padding: 0; border: 0; background: transparent; }
+      .sales-visual .sales-shot-row[data-side=out] { flex-direction: row-reverse; }
+      .sales-visual .sales-shot-row[data-side=unknown] { justify-content: center; }
+      .sales-visual .sales-shot-avatar { width: 34px; height: 34px; min-height: 0; padding: 0; flex: none; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--muted); background: var(--shot-in); border: 1px solid var(--line); }
+      .sales-visual .sales-shot-row[data-side=out] .sales-shot-avatar { background: var(--blue); border-color: var(--blue); color: #fff; }
+      .sales-visual .sales-shot-body { max-width: 72%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+      .sales-visual .sales-shot-row[data-side=out] .sales-shot-body { align-items: flex-end; }
+      .sales-visual .sales-shot-row[data-side=unknown] .sales-shot-body { max-width: 86%; align-items: center; }
+      .sales-visual .sales-shot-meta { display: flex; gap: 5px; margin: 0 2px 3px; }
+      .sales-visual .sales-shot-meta:empty { display: none; }
+      .sales-visual .sales-shot-meta small { font-size: 10.5px; color: var(--subtle); padding: 0 5px; border-radius: 4px; background: var(--line-soft); }
+      .sales-visual .sales-shot-meta small[data-warn=true] { color: var(--orange); background: var(--orange-soft); }
+      .sales-visual .sales-shot-bubble { position: relative; min-width: 40px; padding: 8px 11px; border-radius: 6px; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; cursor: text; color: var(--ink); background: var(--shot-in); border: 1px solid var(--line); }
+      .sales-visual .sales-shot-bubble::before { content: ""; position: absolute; top: 11px; border: 6px solid transparent; }
+      .sales-visual .sales-shot-row[data-side=in] .sales-shot-bubble::before { left: -12px; border-right-color: var(--shot-in); }
+      .sales-visual .sales-shot-row[data-side=out] .sales-shot-bubble { background: var(--shot-out); border-color: var(--blue-stroke); }
+      .sales-visual .sales-shot-row[data-side=out] .sales-shot-bubble::before { right: -12px; border-left-color: var(--shot-out); }
+      .sales-visual .sales-shot-row[data-side=unknown] .sales-shot-bubble { border: 1.5px dashed var(--orange); }
+      .sales-visual .sales-shot-bubble:focus { box-shadow: 0 0 0 2px var(--blue-stroke); }
+      .sales-visual .sales-shot-pick { display: flex; gap: 8px; margin-top: 6px; }
+      .sales-visual .sales-shot-pick button { border-radius: 14px; color: var(--muted); font-weight: 400; }
+      .sales-visual .sales-shot-pick button[data-side=out] { color: var(--blue); border-color: var(--blue-stroke); }
+      .sales-visual .sales-shot-tools { display: flex; gap: 4px; margin-top: 5px; }
+      .sales-visual .sales-shot-tools button { min-height: 24px; padding: 0 8px; font-size: 11.5px; font-weight: 400; color: var(--muted); border-color: var(--line); }
+      .sales-visual .sales-shot-tools button[data-danger=true] { color: var(--red); }
+      .sales-visual .sales-shot-time-input { margin-top: 5px; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); }
       .sales-visual .v-review-image { display: block; max-width: 100%; max-height: 46dvh; object-fit: contain; margin: 8px auto; }
     `;
 

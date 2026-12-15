@@ -1418,8 +1418,58 @@ form input:focus, form select:focus, form textarea:focus { outline: none; border
   font-size: 13px;
 }
 .packet summary small { font-weight: 400; font-size: 11.5px; color: var(--subtle); }
-.shot-row { padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); display: grid; gap: 6px; }
-.shot-row.missing { border-color: var(--amber-stroke); }
+/* 核对截图：微信式左右气泡，客户在左、我方在右（工作台浅蓝） */
+.shot-review { --shot-out: #e3edfd; --shot-out-stroke: var(--blue-stroke); }
+:root[data-theme="dark"] .shot-review { --shot-out: #19294a; }
+.shot-review[open] { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.shot-review .sheet-head { padding: 14px 16px 0; }
+.shot-review .shot-confirm-box { margin: 0 16px 10px; padding: 9px 11px; border-radius: 9px; display: grid; gap: 5px; font-size: 12px; line-height: 1.55; border: 1px solid var(--line); }
+.shot-review[data-tone="amber"] .shot-confirm-box { background: var(--amber-soft); border-color: var(--amber-stroke); }
+.shot-review .shot-confirm-box .form-error { color: var(--amber); font-weight: 500; }
+.shot-confirm-check { display: flex; gap: 6px; align-items: center; font-size: 12.5px; font-weight: 500; }
+.shot-legend { display: flex; justify-content: space-between; gap: 8px; padding: 0 16px 8px; font-size: 11.5px; color: var(--muted); }
+.shot-legend > span:first-child { display: inline-flex; align-items: center; gap: 4px; }
+.shot-key { width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--line-strong); background: var(--card); }
+.shot-key.out { margin-left: 8px; background: var(--shot-out); border-color: var(--shot-out-stroke); }
+.shot-rows { flex: 1; min-height: 120px; overflow: auto; overscroll-behavior: contain; margin: 0; padding: 4px 10px 12px; list-style: none; background: var(--surface); border-block: 1px solid var(--line); }
+.shot-time { text-align: center; margin: 12px 0 8px; }
+.shot-time button { border: 0; background: transparent; font: inherit; font-size: 11px; color: var(--subtle); padding: 2px 7px; border-radius: 5px; display: inline-flex; align-items: center; gap: 4px; }
+.shot-time button:hover { background: var(--surface-hover); }
+.shot-time.is-estimated button { color: var(--amber); background: var(--amber-soft); }
+.shot-row { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; }
+.shot-row.is-out { flex-direction: row-reverse; }
+.shot-row.is-unknown { justify-content: center; }
+.shot-avatar { width: 34px; height: 34px; flex: none; border-radius: 7px; display: grid; place-items: center; font: inherit; font-size: 13px; font-weight: 600; padding: 0; border: 1px solid var(--line); background: var(--card); color: var(--muted); cursor: pointer; }
+.is-out .shot-avatar { background: var(--blue); border-color: var(--blue); color: #fff; }
+.shot-body { max-width: 74%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.is-out .shot-body { align-items: flex-end; }
+.is-unknown .shot-body { max-width: 86%; align-items: center; }
+.shot-meta { display: flex; gap: 5px; margin: 0 2px 3px; }
+.shot-meta:empty { display: none; }
+.shot-meta small { font-size: 10.5px; color: var(--subtle); padding: 0 5px; border-radius: 4px; background: var(--line-soft); }
+.shot-meta small.is-warn { color: var(--amber); background: var(--amber-soft); }
+.shot-bubble { position: relative; min-width: 40px; padding: 8px 11px; border-radius: 6px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; cursor: text; color: var(--ink); background: var(--card); border: 1px solid var(--line); }
+.shot-bubble::before { content: ""; position: absolute; top: 11px; border: 6px solid transparent; }
+.is-in .shot-bubble::before { left: -12px; border-right-color: var(--card); }
+.is-out .shot-bubble { background: var(--shot-out); border-color: var(--shot-out-stroke); }
+.is-out .shot-bubble::before { right: -12px; border-left-color: var(--shot-out); }
+.is-unknown .shot-bubble { border: 1.5px dashed var(--amber); }
+.shot-bubble:focus { box-shadow: 0 0 0 2px var(--blue-stroke); }
+.shot-row.is-dup .shot-bubble { opacity: 0.55; }
+.shot-pick { display: flex; gap: 8px; margin-top: 6px; }
+.shot-pick .action { height: 28px; border-radius: 14px; font-size: 12px; color: var(--muted); }
+.shot-pick .action.is-out { color: var(--blue); border-color: var(--blue-stroke); }
+.shot-tools { display: none; gap: 4px; margin-top: 5px; }
+.shot-row.is-selected .shot-tools { display: flex; }
+.shot-tools .action { height: 24px; padding: 0 8px; font-size: 11.5px; font-weight: 400; color: var(--muted); border-color: var(--line); gap: 3px; }
+.shot-tools .action.is-danger { color: var(--red); }
+.shot-time-input { display: none; margin-top: 5px; font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); color: var(--ink); }
+.shot-row.is-timing .shot-time-input { display: block; }
+.shot-foot { padding: 10px 16px 14px; display: grid; gap: 8px; }
+.shot-foot .form-error { color: var(--amber); }
+.shot-foot .form-error:empty { display: none; }
+.shot-review .sheet-actions { display: flex; justify-content: space-between; gap: 8px; }
+.shot-review .sheet-btn-danger { color: var(--red); border-color: var(--line); }
 
 /* Dialogs & Bottom Sheets */
 dialog {

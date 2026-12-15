@@ -13,6 +13,10 @@ const file = name => new File(['data'], name, { type: name.endsWith('.png') ? 'i
 const nodes = node => typeof node === 'object' ? [node, ...node.children.flatMap(nodes)] : [node];
 const text = node => nodes(node).filter(item => typeof item === 'string').join(' ');
 const click = (tree, label) => nodes(tree).find(node => node?.tag === 'button' && text(node) === label).props.onClick();
+// 截图核对是气泡：文字在 ShotBubble 里改，删除按钮只在选中的那条下面出现。
+const bubble = tree => nodes(tree).find(node => node?.tag?.name === 'ShotBubble');
+const pickRow = (tree, i) => nodes(tree).filter(node => node?.tag === 'li' && node.props.className === 'sales-shot-row')[i].props.onClick();
+const removeRow = tree => nodes(tree).find(node => node?.tag === 'button' && text(node) === '删除').props.onClick({ stopPropagation() {} });
 
 function componentHarness(request) {
   const hooks = [];
@@ -107,13 +111,15 @@ test('截图防并发覆盖，错客回调失效，旧服务阻止多图删行�
   draw();
   const paste = triggerUploadRef.current;
   await Promise.all([paste(shots()), paste(shots())]);
-  nodes(draw()).find(node => node.tag === 'textarea').props.onChange({ target: { value: '修改中' } });
+  bubble(draw()).props.onChange('修改中');
   await paste(shots());
   assert.equal(calls.length, 1);
-  assert.equal(nodes(draw()).find(node => node.tag === 'textarea').props.value, '修改中');
-  click(draw(), '删除');
+  assert.equal(bubble(draw()).props.value, '修改中');
+  pickRow(draw(), 0);
+  removeRow(draw());
   assert.match(text(draw()), /原图归属/);
-  nodes(draw()).filter(node => node.tag === 'button' && text(node) === '删除')[1].props.onClick();
+  pickRow(draw(), 1);
+  removeRow(draw());
   click(draw(), '保存到聊天记录');
   await flush();
   assert.equal(calls[1].json.messages.length, 1);
@@ -135,7 +141,8 @@ test('协议 2 删除第一张同文消息后仍提交第二张原行号，旧�
   const draw = () => api.draw('ScreenshotImport', { lead: { id: 'x' }, triggerUploadRef });
   draw();
   await triggerUploadRef.current(shots());
-  click(draw(), '删除');
+  pickRow(draw(), 0);
+  removeRow(draw());
   click(draw(), '保存到聊天记录');
   await flush();
   assert.equal(submitted.messages.length, 1);
