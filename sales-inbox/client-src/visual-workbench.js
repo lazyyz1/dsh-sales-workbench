@@ -20,140 +20,26 @@
       return /^[SABC]$/.test(grade) ? visPill(grade + ' 级', ({ S: 'gold', A: 'red', B: 'blue' })[grade] || '') : visPill('待分级');
     }
 
-    function CallTranscript({ id, recording, plan, onAdjust }) {
-      const [page, setPage] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState('');
-      const scope = useRef(null);
-      const anchor = useRef(null);
-      const selected = recording.selected;
-      const audio = useRef(null);
-      const reading = useRef(false);
-      const following = useRef(false);
-      const repeat = useRef(null);
-      const [activeLine, setActiveLine] = useState(null);
-      const [playError, setPlayError] = useState('');
-      const [loop, setLoop] = useState(false);
-      const [rate, setRate] = useState(1);
-      async function fetchPage(cursor, retry) {
-        if (reading.current || scope.current?.signal.aborted) return;
-        const signal = scope.current.signal;
-        reading.current = true;
-        setBusy(true); setError('');
-        try {
-          if (retry) {
-            await v2Request(transcriptPath(id), { method: 'POST', signal, json: { recordingId: recording.recordingId,
-              version: page.version, action:'retry' } });
-            if (!signal.aborted) plan.refresh();
-          }
-          const next = await v2Request(transcriptPath(id,recording.recordingId,cursor), { signal });
-          if (!signal.aborted) {
-            setPage(next);
-            if (page && page.state !== next.state && ['failed','ready'].includes(next.state)) plan.refresh();
-          }
-        } catch (e) {
-          if (signal.aborted) return;
-          following.current = false;
-          audio.current?.pause();
-          if ([401,403,404,409,410].includes(e.status)) { setPage(null); plan.refresh(); }
-          setError(e.message);
-        } finally { if (!signal.aborted) { reading.current = false; setBusy(false); } }
-      }
+    function CallTranscript({ id, recording, plan, onAdjust, onClose }) {
+      const host = useRef(null);
+      const latest = useRef(null);
+      latest.current = { plan, onAdjust, onClose };
       useEffect(() => {
-        scope.current = new AbortController();
-        reading.current = false;
-        void fetchPage(selected == null ? null : { version:recording.transcriptVersion, offset:Math.floor(selected / 24) * 24 });
-        return () => scope.current?.abort();
-      }, [id, recording.recordingId]);
-      useEffect(() => {
-        const player = audio.current;
-        if (!player) return;
-        player.closest('.sales-visual')?.querySelectorAll('audio').forEach(other => { if (other !== player) other.pause(); });
-        return () => { player.pause(); player.removeAttribute('src'); player.load(); };
-      }, [Boolean(page),id,recording.recordingId]);
-      useEffect(() => {
-        if (busy || error || !page?.asrConfigured || !['queued','running'].includes(page.state)) return;
-        const timer = setInterval(() => { if (!document.hidden) void fetchPage(); }, 6000);
-        return () => clearInterval(timer);
-      }, [page,busy,error]);
-      useEffect(() => { if (page) anchor.current?.scrollIntoView({ block:'nearest' }); }, [page,activeLine]);
-      const offset = page?.lines[0]?.index ?? 0;
-      function stopLoop() { repeat.current = null; setLoop(false); }
-      const move = position => () => {
-        audio.current?.pause(); following.current = false; setActiveLine(null); stopLoop();
-        void fetchPage({ version: page.version, offset: position });
-      };
-      function sync(player) {
-        if (!following.current || !page?.lines.length || reading.current) return;
-        const part = repeat.current;
-        if (part && player.currentTime >= part.endSec) { player.currentTime = part.startSec; return; }
-        const at = transcriptPosition(page,player.currentTime);
-        if (at.offset !== offset) { void fetchPage({version:page.version,offset:at.offset}); return; }
-        setActiveLine(at.index);
-      }
-      useEffect(() => { if (audio.current) sync(audio.current); }, [page]);
-      function listen(line) {
-        const player = audio.current;
-        if (!player || !Number.isFinite(line.startSec)) return;
-        stopLoop(); setPlayError(''); following.current = true; setActiveLine(line.index);
-        player.currentTime = line.startSec;
-        player.playbackRate = rate;
-        void player.play().catch(e => {
-          if (e.name !== 'AbortError' && !scope.current?.signal.aborted) setPlayError('请点击播放器继续播放，或核对录音格式和登录状态。');
+        for (const other of host.current.closest('.sales-visual')?.querySelectorAll('audio') || []) other.pause();
+        const player = mountCallTranscript(host.current, {
+          id, recording, request: v2Request, formatTime: crmStamp,
+          mediaPath: pcRecordingUrl(id, recording.recordingId),
+          close: () => latest.current.onClose(),
+          refresh: () => latest.current.plan.refresh(),
+          plan: () => {
+            const p = latest.current.plan;
+            return { canEdit: p.canEdit, locked: p.locked, items: p.data?.items };
+          },
+          adjust: item => latest.current.onAdjust(item),
         });
-      }
-      const current = page?.lines.find(line => line.index === activeLine);
-      const shift = seconds => () => {
-        const player = audio.current;
-        if (!player) return;
-        stopLoop(); following.current = true;
-        player.currentTime = Math.max(0,Math.min(player.duration || Infinity,player.currentTime + seconds));
-      };
-      return h(Fragment, null,
-        busy && !page && caption('正在读取转写…', { role:'status' }),
-        error && h('div', { role:'alert', className:'sales-plan-warn' },error),
-        page && h(Fragment, null, h('div', { className:'line wrap' },
-          h('b', null, crmStamp(page.occurredAt)), h('small', null, page.total ? page.total + ' 段' : transcriptionLabel(page.state))),
-          h('div', { className:'v-call-player' },
-            h('audio', { ref:audio, controls:true, preload:'none', 'aria-label':'通话原音',
-              src:pcRecordingUrl(id,recording.recordingId),
-              onPlay:e=>{ following.current=true; setPlayError(''); sync(e.currentTarget); },
-              onTimeUpdate:e=>sync(e.currentTarget),
-              onSeeking:e=>{ const t=e.currentTarget.currentTime, part=repeat.current;
-                if (part && (t < part.startSec || t > part.endSec)) stopLoop();
-                following.current=true; },
-              onSeeked:e=>sync(e.currentTarget),
-              onEnded:e=>{ if (repeat.current) { e.currentTarget.currentTime=repeat.current.startSec; void e.currentTarget.play().catch(()=>stopLoop()); } },
-              onError:()=>setPlayError('原音暂时无法播放，请核对登录状态和录音格式。') }),
-            h('div', {className:'line wrap'},
-              visButton('退 5 秒',shift(-5),'txt sm'), visButton('进 5 秒',shift(5),'txt sm'),
-              h('select', { 'aria-label':'播放倍速', value:rate, onChange:e=>{
-                const speed=Number(e.currentTarget.value); setRate(speed); audio.current.playbackRate=speed;
-              } }, ...[1,1.25,1.5,2].map(n=>h('option',{key:n,value:n},n+' 倍速'))),
-              visButton(loop?'停止复读':'单句复读',()=>{
-                if (loop) return stopLoop();
-                listen(current); repeat.current=current; setLoop(true);
-              },'txt sm',null,{disabled:!loop && !(current?.endSec > current?.startSec),'aria-pressed':loop})),
-            playError && h('small',{role:'alert'},playError)),
-          h('small', null, transcriptNotice(page)),
-          page.lines.length > 0 && h('div', { className:'v-transcript' }, ...page.lines.map(line => {
-            const focus = activeLine === line.index || (!following.current && selected === line.index && page.version === recording.transcriptVersion);
-            const linked = plan.canEdit ? transcriptPlans(plan.data?.items,page,line.index) : [];
-            return h('section', { key: line.index, ref:focus ? anchor : null, 'data-active': focus },
-              h('div', { className:'line wrap' },
-                h('small', null, (line.startSec == null ? '' : visualDuration(line.startSec) + ' · ') + line.speaker),
-                ...linked.map(item => visButton(item.state === 'review' ? '核对计划' : '编辑计划', () => onAdjust(item), 'txt sm',
-                  'calendar-event', { key:item.id, disabled:plan.locked, title:item.title }))),
-              line.startSec == null ? h('p',null,line.text + (line.truncated ? '…' : '')) :
-                h('button',{type:'button',className:'v-listen-line',onClick:()=>listen(line),
-                  'aria-label':'播放 '+visualDuration(line.startSec)+' '+line.speaker+' '+line.text},line.text + (line.truncated ? '…' : '')));
-          })),
-          (offset || page.nextOffset != null) ? h('div', { className:'line' },
-            visButton('上一页',move(Math.max(0,offset-24)),'',null,{disabled:busy || !offset}),
-            h('small',null,(offset+1) + '–' + (offset+page.lines.length) + ' / ' + page.total),
-            visButton('下一页',move(page.nextOffset),'',null,{disabled:busy || page.nextOffset == null})) : null,
-          page.canRetry && plan.canEdit && visButton('重试转写',() => void fetchPage(null,true),'primary',null,{disabled:busy || plan.locked})),
-        (!page || page.state !== 'ready') && !busy && visButton('刷新转写状态',() => void fetchPage(),'txt','refresh'));
+        return player.dispose;
+      }, [id, recording.recordingId]);
+      return h('div', { ref: host, className: 'call-replay-host' });
     }
 
     function WorkbenchFact({ id, fact, data, enabled, onSaved, onReload, onFull }) {

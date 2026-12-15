@@ -33,7 +33,7 @@ export function createMediaLinks({ storage, signingKey, now, type, template, par
       const lead = storage.getCustomer(customerId)?.body;
       const access = identity.customerAccess.snapshot(identity).access(lead);
       if (!access) throw missing();
-      const response = serve(request, lead, resourceId, identity.actor.tenantId);
+      const response = serve(request, lead, resourceId, identity.actor.tenantId, identity, access);
       if (response.ok) recordView(storage, identity, customerId, access, type, resourceId, at);
       response.headers.set('x-customer-read-only', String(access.readOnly));
       response.headers.set('x-customer-can-edit', String(access.canEdit));

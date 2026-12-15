@@ -129,15 +129,16 @@ test('军师流：首字节前按 firstByteMs 等待，之后按 idleMs 判断�
   assert.ok(Date.now() - started < 2000);
 });
 
-test('截图校验：空 MIME 交给服务端识别，HEIC 拦下；整包按请求体（含分隔开销）计算', () => {
+test('截图校验：空 MIME 交给服务端识别，HEIC 拦下；原图按 30 MiB 校验，整包预算单算', () => {
   const file = (size, type = 'image/png') => ({ size, type });
   assert.equal(screenshotSelectionError([file(1, '')]), null);
   assert.match(screenshotSelectionError([file(1, 'image/heic')]), /JPG/);
   const MB = 1024 * 1024;
-  // 三张各 10 MB 正好 30 MB：加上 multipart 开销会超过服务端整包上限，提前拦下。
-  assert.match(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB)]), /30 MB/);
+  // 整包现在有 64 MiB，30 MiB 只约束整图的总字节数。
+  assert.equal(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB)]), null);
+  assert.match(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB), file(1)]), /30 MB/);
   assert.equal(screenshotSelectionError([file(10 * MB), file(10 * MB), file(9 * MB)]), null);
-  // 开销按实际格式估算（每张约两百字节），离上限只差几 KB 的请求不再被误拦。
+  // 离上限只差几 KB 的请求不应被误拦。
   assert.equal(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB - 4096)]), null);
 });
 

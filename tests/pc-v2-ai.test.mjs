@@ -168,7 +168,11 @@ test('截图按电脑端网关上限检查张数、类型和整包大小', () =>
   assert.equal(pcShotError([]), '请选择截图');
   assert.equal(pcShotError(Array.from({ length: 10 }, () => file(1))), '一次最多选 9 张截图');
   assert.equal(pcShotError([file(1, 'image/heic')]), '只支持 JPG、PNG、WebP 截图');
-  assert.match(pcShotError([file(6e6), file(5e6)]), /10 MB/);
+  assert.equal(pcShotError([file(6e6), file(5e6)]), '');
+  assert.equal(pcShotError([file(11e6)],true), '');
+  assert.match(pcShotError([file(10*1024*1024+1)]), /单张截图不能超过 10 MB/);
+  assert.equal(pcShotError(Array.from({length:3},()=>file(10*1024*1024))), '');
+  assert.match(pcShotError(Array.from({length:4},()=>file(8*1024*1024))), /30 MB/);
   assert.equal(pcShotError([file(1e6, ''), file(2e6, 'image/jpeg')]), '');
 });
 

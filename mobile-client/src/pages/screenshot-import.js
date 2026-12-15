@@ -1,6 +1,6 @@
 import { screenshotSelectionError } from '../coach-logic.js';
 import { compressScreenshots } from '../image-compress.js';
-import { sliceScreenshots } from '../image-slice.js';
+import { sliceScreenshots, screenshotDraftImages } from '../image-slice.js';
 import { draftPayload, draftProblem, draftRows, shotMismatchReasons, savedText } from '../screenshot-logic.js';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { errorMessages } from '../errors.js';
@@ -25,8 +25,7 @@ export async function sendScreenshots({ request, path, files, signal }) {
   }
   const result = await request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
   if (!signal.aborted && result?.status === 'recognizing' && result.pendingBatchId) {
-    shotJobs.originals.set(result.pendingBatchId, files);
-    shotJobs.start();
+    shotJobs.originals.set(result.pendingBatchId, ready);
     void shotJobs.kick();
     toast('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
   }
@@ -74,10 +73,9 @@ export function shotJobStrip({ request, customerId, customerName, signal, onRece
       if (!item) { void shotJobs.kick(); return; }
       if (item.status === 'failed') { failed = item; return; }
       if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages)) return;
-      const multiImage = (item.progress?.total || 0) > 1 || new Set(item.messages.map(message => message.imageIndex)).size > 1;
       const files = shotJobs.originals.get(id);
       const receipt = await reviewScreenshots({ request, path, signal, customerName,
-        draft: { ...item, multiImage, ...(files && { originals: files }) } });
+        draft: { ...item, ...screenshotDraftImages(item,files) } });
       if (signal.aborted) return;
       void shotJobs.kick();
       if (receipt) onReceipt?.(receipt);
@@ -230,15 +228,16 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     legend.append(legendSides, element('span', '点气泡改文字 · 点头像换边'));
 
     // 原图：缩略图条 + 弹窗内全屏查看。长截图按屏宽铺满、上下滑动；多张可前后切换；关掉后列表停在原处。
-    const originals = Array.isArray(draft.originals) ? draft.originals.filter(file => file instanceof Blob) : [];
-    const urls = originals.map(file => URL.createObjectURL(file));
+    const originals = Array.isArray(draft.originals) ? draft.originals : [];
+    const urls = originals.map(file => file instanceof Blob ? URL.createObjectURL(file) : null);
     const strip = element('div', undefined, 'shot-strip');
     strip.hidden = !urls.length;
     urls.forEach((url, index) => {
       const thumb = plainButton('', 'shot-thumb', () => openViewer(index));
       thumb.setAttribute('aria-label', '查看原图 ' + (index + 1));
       const image = element('img');
-      image.src = url;
+      if (url) image.src = url;
+      else { image.hidden = true; thumb.textContent = '原图'; thumb.disabled = !originals[index]; }
       image.alt = '';
       thumb.append(image, element('span', String(index + 1)));
       if (draft.duplicateImages?.includes(index)) thumb.append(element('small', '重复'));
@@ -259,12 +258,23 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     const viewerBody = element('div', undefined, 'shot-viewer-body');
     const viewerImage = element('img');
     viewerImage.addEventListener('click', () => setZoom(!viewer.classList.contains('is-zoomed')));
-    viewerBody.append(viewerImage);
+    const viewerStatus = element('p', '', 'list-state');
+    viewerStatus.setAttribute('role','status');
+    viewerBody.append(viewerImage,viewerStatus);
     const viewerFoot = element('div', undefined, 'shot-viewer-foot');
     viewerFoot.append(prevBtn, nextBtn);
     viewerFoot.hidden = urls.length < 2;
     viewer.append(viewerHead, viewerBody, viewerFoot);
     let viewing = -1;
+    let reading;
+    let remoteUrl;
+    function releaseRemote() {
+      reading?.abort();
+      reading = null;
+      viewerImage.removeAttribute('src');
+      if (remoteUrl) URL.revokeObjectURL(remoteUrl);
+      remoteUrl = null;
+    }
 
     function plainButton(text, className, onClick) {
       const node = element('button', text || undefined, className || undefined);
@@ -276,10 +286,13 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       viewer.classList.toggle('is-zoomed', on);
       zoomBtn.textContent = on ? '适合屏宽' : '放大';
     }
-    function openViewer(index) {
-      if (!urls[index]) return;
+    async function openViewer(index) {
+      if (index < 0 || index >= originals.length || signal.aborted) return;
+      releaseRemote();
       viewing = index;
-      viewerImage.src = urls[index];
+      viewerImage.hidden = true;
+      viewerStatus.hidden = false;
+      viewerStatus.textContent = '正在读取原图…';
       viewerImage.alt = '截图原图 ' + (index + 1);
       viewerTitle.textContent = urls.length > 1 ? '原图 ' + (index + 1) + ' / ' + urls.length : '原图';
       prevBtn.disabled = index === 0;
@@ -289,8 +302,28 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       viewerBody.scrollTop = 0;
       viewerBody.scrollLeft = 0;
       backBtn.focus();
+      if (!originals[index]) {
+        viewerStatus.textContent = '此图与前面的图片重复，请查看对应原图。';
+        return;
+      }
+      const current = reading = new AbortController();
+      try {
+        if (!urls[index]) {
+          const blob = await request.fetchBlob(originals[index],{
+            signal:current.signal,customerId:draft.customerId,
+          });
+          if (signal.aborted || current.signal.aborted || !dialog.open) return;
+          remoteUrl = URL.createObjectURL(blob);
+        }
+        viewerImage.src = urls[index] || remoteUrl;
+        viewerStatus.hidden = true;
+        viewerImage.hidden = false;
+      } catch (error) {
+        if (!current.signal.aborted && !signal.aborted) viewerStatus.textContent = error.message || '原图暂不可用';
+      }
     }
     function closeViewer() {
+      releaseRemote();
       viewer.hidden = true;
       viewing = -1;
     }
@@ -408,7 +441,7 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       if (draft.multiImage) {
         const label = Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对';
         // 点「图 N」直接看这条消息所在的原图。
-        if (urls[row.imageIndex]) {
+        if (originals[row.imageIndex]) {
           const tag = plainButton(label, 'shot-imgtag', () => openViewer(row.imageIndex));
           tag.setAttribute('aria-label', '查看原图 ' + (row.imageIndex + 1));
           meta.append(tag);
@@ -545,7 +578,8 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     signal.addEventListener('abort', close, { once: true });
     dialog.addEventListener('close', () => {
       signal.removeEventListener('abort', close);
-      for (const url of urls) URL.revokeObjectURL(url);
+      releaseRemote();
+      for (const url of urls) if (url) URL.revokeObjectURL(url);
       dialog.remove();
       resolve(receipt);
     }, { once: true });

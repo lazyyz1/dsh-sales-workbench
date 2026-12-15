@@ -77,6 +77,7 @@
     // 有识别中的批次每 3 秒查一次，否则 30 秒；页面在后台时 60 秒。会话不能查（非企微销售）就停，等下次上传再查。
     const shotJobs = (() => {
       let items = [], timer = 0, inflight = null, blocked = false, want = '', started = false;
+      let changed = false;
       const listeners = new Set();
       const originals = new Map();
       const hidden = () => typeof document !== 'undefined' && document.hidden;
@@ -91,14 +92,17 @@
       }
       function refresh() {
         cancelTimer(timer);
-        inflight ??= v2Request('/screenshot-jobs', { timeoutMs: 15000 }).then(data => {
+        if (inflight) return inflight;
+        changed = false;
+        inflight = v2Request('/screenshot-jobs', { timeoutMs: 15000 }).then(data => {
+          if (changed) return;
           blocked = false;
           items = Array.isArray(data?.items) ? data.items : [];
           const live = new Set(items.map(item => item.pendingBatchId));
           for (const id of originals.keys()) if (!live.has(id)) originals.delete(id);
           for (const listener of listeners) listener(items);
-        }, error => { if ([401, 403].includes(error?.status)) blocked = true; })
-          .finally(() => { inflight = null; schedule(); });
+        }, error => { if (!changed && [401, 403].includes(error?.status)) blocked = true; })
+          .finally(() => { inflight = null; if (changed) return refresh(); schedule(); });
         return inflight;
       }
       return {
@@ -111,7 +115,12 @@
         // 顶栏入口挂载、或刚提交了后台识别时才开始轮询；只渲染单个客户时不额外请求。
         start() { if (!started) { started = true; void refresh(); } },
         // 上传或放弃后立即刷新；被会话拦下过的也重新试一次。
-        kick() { if (!started) return Promise.resolve(); blocked = false; return refresh(); },
+        kick(submitted = false) {
+          if (submitted) started = true;
+          if (!started) return Promise.resolve();
+          blocked = false; changed = Boolean(inflight);
+          return refresh();
+        },
         originals,
         // 从任务入口点进来的批次：打开该客户后直接弹出核对。
         want(id) { if (id !== undefined) want = id; return want; },
@@ -233,9 +242,7 @@
           if (item.status === 'failed') return setFailed(item);
           if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
           const files = shotJobs.originals.get(id);
-          const next = { ...item, targetId: lead.id,
-            multiImage: (item.progress?.total || 0) > 1 || new Set(item.messages.map(message => message.imageIndex)).size > 1,
-            ...(embedded && files && { originals: files }) };
+          const next = { ...item, targetId: lead.id, ...screenshotDraftImages(item, files) };
           const nextRows = shotDraftRows(item.messages);
           pending.current = true;
           shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
@@ -287,9 +294,8 @@
           // 后台识别：服务端收下就返回，识别好了再从任务列表载入核对内容。
           if (result?.status === 'recognizing' && result.pendingBatchId) {
             pending.current = false;
-            if (embedded) shotJobs.originals.set(result.pendingBatchId, files);
-            shotJobs.start();
-            void shotJobs.kick();
+            if (embedded) shotJobs.originals.set(result.pendingBatchId, ready);
+            void shotJobs.kick(true);
             setNotice({ text: '已提交识别，可以先处理别的客户，识别好了会提醒你核对。' });
             return true;
           }
@@ -374,7 +380,7 @@
             onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
           h('div', { className: 'sales-actions' },
             button(busy === 'reading' ? '正在识别…' : '上传聊天截图', { className: 'sales-button sales-primary', disabled: Boolean(busy), onClick: () => picker.current?.click() }),
-            caption('沟通多的客户才需要上传。最多 9 张，合计 10 MB；识别后先核对再保存。')),
+            caption('最多 9 张，压缩后每张不超过 10 MB，合计不超过 30 MB。识别后先核对再保存。')),
           notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
       }
 
@@ -435,11 +441,11 @@
       const editor = h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '核对截图识别结果',
         'data-split': viewing !== null || undefined },
         h('h3', { className: 'sales-card-title' }, (embedded ? lead.name + ' · ' : '') + '核对识别结果 · ' + rows.length + ' 条'),
-        viewing !== null && h(VisualShotOriginals, { files: originals, duplicate: draft.duplicateImages, index: viewing,
+        viewing !== null && h(VisualShotOriginals, { customerId:lead.id, files: originals, duplicate: draft.duplicateImages, index: viewing,
           onPick: setOriginal, onClose: () => setOriginal(null) }),
         h('div', { className: 'sales-shot-main' },
         originals.length > 0 && viewing === null && h('div', { className: 'sales-shot-originals' },
-          ...originals.map((file, i) => h('button', { type: 'button', key: i, title: file.name, onClick: () => setOriginal(i) },
+          ...originals.map((file, i) => h('button', { type: 'button', key: i, title: file?.name, disabled: !file, onClick: () => setOriginal(i) },
             '查看原图' + (originals.length > 1 ? ' ' + (i + 1) : '') + (draft.duplicateImages?.includes(i) ? ' · 重复' : '')))),
         draft.mismatchWarning && caption((mismatchText[draft.mismatchReason] || '截图和当前客户需要确认') +
           '。截图聊天对象：' + (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || lead.name) + '。确认是这位再保存。',

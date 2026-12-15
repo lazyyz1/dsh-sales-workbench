@@ -79,7 +79,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
       throw error;
     }
     wake();
-    if (background) return { status: 'recognizing', phase: 'queued', pendingBatchId: batchId,
+    if (background) return { status: 'recognizing', phase: 'queued', pendingBatchId: batchId, originalCount: files.length,
       progress: { total: batch.segments.length, completed: 0 }, duplicateImages: batch.duplicateImages };
 
     // 旧页面仍等待 200 或原来的错误，并且保留原会话的取消与续验语义。
@@ -277,7 +277,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
     if (!rows.length && !active.size) lastTurn.clear();
   }
 
-  function list(identity, customerId) {
+  function list(identity, customerId, signOriginals) {
     const tenant = identity.workspaceTenant(), person = identity.person.id;
     const binding = String(identity.session.bindingId);
     const { access } = identity.customerAccess.snapshot(identity);
@@ -285,11 +285,14 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
     const filter = 'tenant_key=? AND person_id=?' + (detail ? ' AND customer_id=? AND binding_id=?' : '');
     const args = detail ? [tenant, person, customerId, binding] : [tenant, person];
     const jobs = db.prepare(`SELECT batch_id,corp_id,customer_id,binding_id,created_at,state,attempts,error_code,
+      image_count + coalesce(json_array_length(input_json,'$.batch.duplicateImages'),0) AS original_count,
       coalesce(json_array_length(input_json,'$.batch.segments'),image_count) AS total,
       (SELECT count(*) FROM screenshot_job_segments s WHERE s.batch_id=j.batch_id AND s.state='done') AS completed,
       expires_at,available_at FROM screenshot_jobs j WHERE ${filter} AND
       (state!='failed' OR (? AND expires_at>?))`).all(...args, Number(detail), now());
     const drafts = db.prepare(`SELECT batch_id,corp_id,customer_id,binding_id,created_at,expires_at,
+      json_array_length(media_refs_json) AS file_count,
+      json_array_length(media_refs_json) + coalesce(json_array_length(upload_json,'$.duplicateImages'),0) AS original_count,
       coalesce(upload_json->>'$.uploadedAt',created_at) AS uploaded_at,
       coalesce(upload_json->>'$.segmentCount',json_array_length(media_refs_json)) AS total
       ${detail ? ',customer_name,partner_title,mismatch_reason,payload_json,upload_json' : ''}
@@ -308,11 +311,15 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
       const lead = customers.get(id);
       if (!lead || lead.wecom.corpId !== row.corp_id) continue;
       const item = { pendingBatchId: row.batch_id, customerId: id, customerName: lead.name,
-        sameBinding: row.binding_id === binding, uploadedAt: iso(row.uploaded_at ?? row.created_at),
+        originalCount: row.original_count, sameBinding: row.binding_id === binding, uploadedAt: iso(row.uploaded_at ?? row.created_at),
         progress: { total: row.total, completed: row.completed ?? row.total } };
       if (!row.state) {
         Object.assign(item, { status: 'pending_confirmation', expiresAt: iso(row.expires_at) },
           detail && restoreScreenshotDraft(row));
+        if (detail && signOriginals) {
+          item.originalUrls = signOriginals(lead, identity, row);
+          item.originalCount = item.originalUrls.length;
+        }
       } else if (row.state === 'failed') {
         Object.assign(item, { status: 'failed', code: row.error_code, expiresAt: iso(row.expires_at), attempts: row.attempts });
       } else {

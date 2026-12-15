@@ -67,7 +67,7 @@ export function createFollowupTranscript({ storage, now, recordings }) {
       const next = +offset + lines.length;
       recordView(storage,identity,customerId,permission,'recording',recordingId,now());
       return reply(200,{ recordingId, state:row.state, version:current, occurredAt:row.occurredAt, lines, total:rawLines.length,
-        pageStarts, pageSize:PAGE,
+        pageStarts, pageSize:PAGE, duration:Number.isFinite(row.duration) ? row.duration : null,
         nextOffset:next<rawLines.length ? next : null, asrConfigured:Boolean(recordings.asrConfigured),
         canRetry:row.state === 'failed' && Boolean(recordings.asrConfigured) && writable(lead,permission) });
     });

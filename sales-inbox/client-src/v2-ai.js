@@ -246,14 +246,16 @@
     }
 
     const v2Length = value => Array.from(value).length;
-    const pcShotLimits = { count: 9, total: 10 * 1024 * 1024 };
+    const pcShotLimits = { count: 9, single: 10 * 1024 * 1024, total: 30 * 1024 * 1024 };
     const shotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
-    function pcShotError(files) {
+    function pcShotError(files, beforeCompression = false) {
       if (!files.length) return '请选择截图';
       if (files.length > pcShotLimits.count) return '一次最多选 ' + pcShotLimits.count + ' 张截图';
       if (files.some(file => file.type && !shotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
-      const total = files.reduce((sum, file) => sum + file.size + 256, 128);
-      if (total > pcShotLimits.total) return '截图合计不能超过 10 MB，请分几次上传';
+      if (beforeCompression) return '';
+      if (files.some(file => file.size > pcShotLimits.single)) return '单张截图不能超过 10 MB';
+      const total = files.reduce((sum, file) => sum + file.size, 0);
+      if (total > pcShotLimits.total) return '截图合计不能超过 30 MB，请分几次上传';
       return '';
     }
     const wecomCustomerId = id => typeof id === 'string' && /^WECOM-[a-f0-9]{24}$/.test(id);

@@ -71,6 +71,37 @@ test('截图识别状态：会话无权查询时停下，上传后再试；换�
   stop();
 });
 
+test('旧轮询不能清掉刚上传的原图，多个催刷新合并成一次新请求', async () => {
+  const {store}=harness();
+  const old=Promise.withResolvers();
+  let calls=0;
+  store.bind(async()=>++calls===1?old.promise:{items:[{pendingBatchId:'new',status:'recognizing'}]});
+  store.start();
+  store.originals.set('new',['file']);
+  const updated=store.kick();
+  void store.kick();
+  old.resolve({items:[]});
+  await updated;
+  assert.equal(calls,2);
+  assert.equal(store.items()[0].pendingBatchId,'new');
+  assert.equal(store.originals.has('new'),true);
+});
+
+test('切换员工复用请求函数时，迟到的旧会话响应不会覆盖新员工状态', async () => {
+  const {store}=harness();
+  const old=Promise.withResolvers();
+  let calls=0;
+  const request=async()=>++calls===1?old.promise:{items:[{pendingBatchId:'current'}]};
+  store.bind(request);
+  store.start();
+  store.bind(null);
+  store.bind(request);
+  await store.kick();
+  old.resolve({items:[{pendingBatchId:'former'}]});
+  await flush();
+  assert.deepEqual(store.items(),[{pendingBatchId:'current'}]);
+});
+
 test('截图识别进度：切了段的显示已识别几段，没切的只说排队、识别中或重试', async () => {
   const { shotProgressText } = await import('../mobile-client/src/shot-jobs.js');
   assert.equal(shotProgressText({ phase: 'queued', progress: { total: 7, completed: 0 } }), '排队中');

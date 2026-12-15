@@ -34,8 +34,8 @@ async function until(condition) {
   }
 }
 
-function setup(t, screenshotFetch, { modelQuota, ...screenshotConfig } = {}) {
-  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota });
+function setup(t, screenshotFetch, { modelQuota, transcribe, ...screenshotConfig } = {}) {
+  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota, transcribe });
   f.lead = (key, owner = f.seller, extra) => {
     const id = weComCustomerId(f.corp, key);
     f.customer(id, owner, { name: '客户', wecom: { externalId: key, corpId: f.corp, memberId: owner.name }, ...extra });
@@ -58,6 +58,114 @@ function setup(t, screenshotFetch, { modelQuota, ...screenshotConfig } = {}) {
   return f;
 }
 
+test('待核对原图随会话恢复，只能由上传绑定在有效期内读取完整图，确认后链接失效', async t => {
+  const f = setup(t, async () => success());
+  const id = f.lead('draft-preview');
+  const receipt = await f.upload(id, { files:[1,1,3], segments:split([11,12,13]) });
+  await until(() => drafts(f).length === 1);
+  const login = (person=f.seller) => f.sessions.issue(person.id, {sessionKind:'sales_wecom',corpId:f.corp,userId:person.name}).token;
+  const get = (url, token) => {
+    const target = new URL(url,'https://offline.example');
+    return f.core.routes.get(routeFor(target.pathname).path)(new Request(target,{headers:{authorization:'Bearer '+token}}));
+  };
+  const draft = async token => (await (await get('/sales/m-api/'+path(id)+'/pending',token)).json()).items[0];
+  const first = login(), firstDraft = await draft(first);
+  assert.equal(firstDraft.originalCount,3);
+  assert.equal(firstDraft.progress.total,4);
+  assert.equal(firstDraft.originalUrls.length,3);
+  assert.equal(firstDraft.originalUrls[0], firstDraft.originalUrls[1]);
+  assert.doesNotMatch(JSON.stringify(firstDraft.originalUrls),/sales-screenshots|segment-|\.png/);
+  assert.equal('originalUrls' in (await f.http('screenshot-jobs')).items[0], false);
+  const renewed = login(), restored = await draft(renewed);
+  assert.equal((await get(firstDraft.originalUrls[0],renewed)).status,403);
+  for (const [i,b] of [1,1,3].entries()) {
+    const result = await get(restored.originalUrls[i],renewed);
+    assert.equal(result.status,200);
+    assert.match(result.headers.get('cache-control'),/no-store/);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()),png(b));
+  }
+  const url = restored.originalUrls[0];
+  assert.equal((await get(url,login(f.manager))).status,403);
+  f.advance(300001);
+  assert.equal((await get(url,renewed)).status,403);
+  const fresh = (await draft(renewed)).originalUrls[0];
+  assert.equal((await get(fresh,renewed)).status,200);
+  await f.http(path(id)+'/confirm',{body:{pendingBatchId:receipt.pendingBatchId}});
+  assert.equal((await get(fresh,renewed)).status,404);
+});
+
+test('单张长图按一张显示，转交、放弃或过期后旧签名不再返回原图', async t => {
+  for (const reason of ['handoff','discard','expired']) await t.test(reason,async t=>{
+    const f=setup(t,async()=>success());
+    const id=f.lead('single-'+reason);
+    const data=await f.upload(id,{segments:split([21,22,23,24,25])});
+    await until(()=>drafts(f).length===1);
+    const {token}=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name});
+    const get=async value=>{
+      const url=new URL(value,'https://offline.example');
+      return f.core.routes.get(routeFor(url.pathname).path)(new Request(url,{headers:{authorization:'Bearer '+token}}));
+    };
+    const item=(await (await get('/sales/m-api/'+path(id)+'/pending')).json()).items[0];
+    assert.deepEqual([item.originalCount,item.originalUrls.length,item.progress.total],[1,1,5]);
+    const original=item.originalUrls[0];
+    if(reason==='discard') await f.http(path(id)+'/discard',{body:{pendingBatchId:data.pendingBatchId}});
+    if(reason==='handoff') f.storage.updateCustomer(id,row=>({...row,owner:{id:f.manager.id,name:f.manager.name}}));
+    if(reason==='expired') f.write(db=>db.prepare('UPDATE pending_screenshot_batches SET expires_at=?').run(f.now()-1));
+    assert.ok([403,404].includes((await get(original)).status));
+  });
+});
+
+test('旧版草稿跳过重复图后保留原编号，文件被替换时不发出错误的图', async t=>{
+  const f=setup(t,async()=>success());
+  const id=f.lead('legacy-sparse');
+  const {pendingBatchId}=await f.upload(id,{files:[1,1,2]});
+  await until(()=>drafts(f).length===1);
+  f.write(db=>db.exec("UPDATE pending_screenshot_batches SET upload_json=json_remove(upload_json,'$.originalSlots')"));
+  const {token}=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name});
+  const get=value=>{
+    const url=new URL(value,'https://offline.example');
+    return f.core.routes.get(routeFor(url.pathname).path)(new Request(url,{headers:{authorization:'Bearer '+token}}));
+  };
+  const {items:[draft]}=await (await get('/sales/m-api/'+path(id)+'/pending')).json();
+  assert.equal(draft.originalCount,3);
+  assert.equal(draft.originalUrls[1],null);
+  assert.deepEqual(Buffer.from(await (await get(draft.originalUrls[2])).arrayBuffer()),png(2));
+  // 线上旧版没有 upload_json，只在消息里保存了上传序号和实际文件序号。
+  f.write(db=>db.exec('UPDATE pending_screenshot_batches SET upload_json=NULL'));
+  const previous=(await (await get('/sales/m-api/'+path(id)+'/pending')).json()).items[0];
+  assert.equal(previous.originalCount,3);
+  assert.equal(previous.originalUrls[1],null);
+  assert.deepEqual(Buffer.from(await (await get(previous.originalUrls[2])).arrayBuffer()),png(2));
+  writeFileSync(join(dir(f,pendingBatchId),'2.png'),png(3));
+  assert.equal((await get(draft.originalUrls[2])).status,404);
+});
+
+test('截图等待模型时其他客户的通话可完成转写，迟到的截图仍需手动核对', async t=>{
+  const gate=Promise.withResolvers();
+  const f=setup(t,()=>gate.promise,{transcribe:async()=>({segments:[{startSec:0,endSec:1,speaker:'客户',text:'只来自电话'}]})});
+  const shot=f.lead('shot-in-flight'),call=f.lead('call-other');
+  const {pendingBatchId}=await f.upload(shot);
+  try {
+    await until(()=>job(f,pendingBatchId)?.state==='running');
+    const {token}=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name});
+    const wav=Buffer.concat([Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000','hex'), Buffer.alloc(16000)]);
+    const route='/sales/m-api/customers/'+call+'/recordings';
+    const res=await f.core.routes.get(routeFor(route).path)(new Request('https://offline.example'+route+'?extension=wav',
+      {method:'POST',headers:{'content-type':'audio/wav',authorization:'Bearer '+token},body:wav}));
+    assert.equal(res.status,202);
+    const {recording:{recordingId}}=await res.json();
+    await f.core.recordings.tick();
+    const target='/followups/transcript?recordingId='+recordingId;
+    assert.equal((await f.http('customers/'+call+target)).lines[0].text,'只来自电话');
+    await f.http('customers/'+shot+target,{status:404});
+    assert.equal(job(f,pendingBatchId).state,'running');
+  } finally { gate.resolve(success()); }
+  await until(()=>drafts(f).length===1);
+  assert.equal((await f.http(path(shot)+'/pending')).items[0].status,'pending_confirmation');
+  assert.deepEqual((await f.http('customers/'+shot+'/evidence')).messages,[]);
+  assert.deepEqual((await f.http(path(call)+'/pending')).items,[]);
+});
+
 test('后台截图 202 与页面断开互不影响，换会话恢复原始行号和图序，确认后只入档一次', async t => {
   const gate = Promise.withResolvers();
   let modelSignal;
@@ -72,7 +180,7 @@ test('后台截图 202 与页面断开互不影响，换会话恢复原始行号
   const id = f.lead('reload'), client = new AbortController();
   const result = await f.upload(id, { signal: client.signal, files: [1, 1, 2] });
   const { pendingBatchId } = result;
-  assert.deepEqual(result, { status: 'recognizing', pendingBatchId, phase: 'queued',
+  assert.deepEqual(result, { status: 'recognizing', pendingBatchId, phase: 'queued', originalCount: 3,
     progress: { completed: 0, total: 2 }, duplicateImages: [1] });
   client.abort();
   await until(() => modelSignal);

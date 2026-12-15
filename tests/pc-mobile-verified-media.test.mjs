@@ -9,6 +9,23 @@ const expired=()=>Object.assign(new Error('expired'),{code:'MEDIA_LINK_INVALID'}
 const audio='/sales/m-api/customers/c/recording-media?recordingId=r&expires=1';
 const photo='/sales/m-api/customers/c/screenshot-media?ref=shot&expires=1';
 
+test('待核对原图签名更新只查本人当前绑定的同一批次和图片，不能换成已入档原图',async()=>{
+  const source=photo.replace('ref=shot','ref=pending%3Abatch%3A1');
+  const fresh=source.replace('expires=1','expires=2');
+  let loads=0;
+  const value=await readSessionMedia(source,{customerId:'c',origin,
+    load(url){if(++loads===1)throw expired();return url;},
+    request(path){
+      assert.equal(path,'/customers/c/screenshots/pending');
+      return {items:[
+        {status:'pending_confirmation',sameBinding:false,originalUrls:[fresh+'0']},
+        {status:'pending_confirmation',sameBinding:true,originalUrls:[fresh.replace('batch','other'),null,fresh]},
+      ]};
+    }});
+  assert.equal(value,fresh);
+  assert.equal(loads,2);
+});
+
 test('媒体续期 · 仅接受当前工作台同一客户的媒体地址',async()=>{
   for(const value of ['https://external.invalid'+audio,'//external.invalid'+photo,audio.replace('customers/c','customers/b'),photo+'&ref=another','/sales/m-api/customers/c']) {
     assert.equal(customerMediaTarget(value,'c',origin),null);

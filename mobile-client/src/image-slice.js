@@ -10,9 +10,14 @@ const sliceOverlapGap = 0;
 const sliceOverlapBlind = 240;
 const sliceMaxParts = 8;
 
+// 中等高度的截图优先整图处理，避免多次模型调用；窄而长的聊天仍需切段。
+function sliceNeeded(width, height) {
+  return width > 0 && height > 0 && height / width >= sliceMinRatio && (height >= 3200 || height / width >= 4);
+}
+
 // 纯函数：给定原图高度和「在 [from, to) 里找一处空白、返回下刀位置或 null」，算出各段的纵向范围。
 export function planSlices(width, height, findGap) {
-  if (!(width > 0) || !(height > 0) || height / width < sliceMinRatio) return [];
+  if (!sliceNeeded(width, height)) return [];
   const count = Math.min(sliceMaxParts, Math.ceil(height / sliceTarget));
   const step = height / count;
   const cuts = [];
@@ -68,7 +73,7 @@ export async function sliceScreenshot(file) {
   try {
     bitmap = await createImageBitmap(file);
     const { width, height } = bitmap;
-    if (height / width < sliceMinRatio) return [];
+    if (!sliceNeeded(width, height)) return [];
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -102,8 +107,36 @@ export async function sliceScreenshot(file) {
 // 一批原图依次切段，结果带上所属原图序号。逐张处理，避免手机内存吃紧。
 export async function sliceScreenshots(files) {
   const all = [];
-  for (const [image, file] of Array.from(files || []).entries()) {
-    for (const part of await sliceScreenshot(file)) all.push({ ...part, image });
+  // Reserve space for multipart boundaries. A partial set of segments is
+  // invalid, so an oversized image falls back to its full upload as a unit.
+  const originals = Array.from(files || []);
+  let remaining = 64 * 1024 * 1024 - 256 * 1024 - originals.reduce((n,file)=>n+file.size,0);
+  for (const [image, file] of originals.entries()) {
+    if (remaining <= 0) break;
+    const pieces = await sliceScreenshot(file);
+    const bytes = sliceUploadBytes(pieces, remaining);
+    if (!bytes) continue;
+    remaining -= bytes;
+    for (const part of pieces) all.push({ ...part, image });
   }
   return all;
+}
+
+export function sliceUploadBytes(pieces, remaining) {
+  if (!pieces.length || pieces.length > sliceMaxParts) return 0;
+  let bytes = 0;
+  for (const { file } of pieces) {
+    if (!(file.size > 0) || file.size > 10 * 1024 * 1024) return 0;
+    bytes += file.size;
+  }
+  return bytes <= remaining ? bytes : 0;
+}
+
+// Do not infer the number of original files from the number of VLM calls.
+export function screenshotDraftImages(item, localFiles) {
+  const remote = item.originalUrls || [];
+  const count = item.originalCount ?? Math.max(remote.length, localFiles?.length || 0,
+    ...(item.messages || []).map(m => Number.isInteger(m.imageIndex) ? m.imageIndex + 1 : 0));
+  const originals = Array.from({length:count}, (_,i) => localFiles?.[i] || remote[i] || null);
+  return { multiImage: count > 1, originals: originals.some(Boolean) ? originals : [] };
 }

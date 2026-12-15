@@ -1100,7 +1100,9 @@
               visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
                 { key, role: 'tab', 'aria-selected': centerFeed === key }))),
           canUseCoach && visButton('AI 军师', () => showRail('coach'), 'txt narrow', 'sparkles')));
-      const modal = (title, contents) => h(Modal, { title, variant: popup?.fact ? 'plan-edit' : undefined, onClose: () => openPopup(null) },
+      const modal = (title, contents) => popup?.recording
+        ? h(Modal, { title, variant:'transcript', onClose:()=>openPopup(null) }, contents)
+        : h(Modal, { title, variant: popup?.fact ? 'plan-edit' : undefined, onClose: () => openPopup(null) },
         h('div', { className: 'line' }, h('h2', null, title), h(CloseButton, { onClose: () => openPopup(null) })),
         h('div', { className: 'v-pop' }, contents));
       function popupContents() {
@@ -1145,7 +1147,7 @@
           caption('请核对资料与对方要求。生成提纲和复制都不会记为已发。'),
           canUseCoach && !plan.data?.restriction && visButton('请军师准备提纲', () =>
             triggerCoachFromContext('请根据已核实的沟通记录和知识库，为这项工作列出可核对的资料提纲，不做未经确认的报价：' + popup.material.title), 'primary', 'sparkles'));
-        if (popup.recording) return h(CallTranscript, { id, recording:popup.recording, plan,
+        if (popup.recording) return h(CallTranscript, { id, recording:popup.recording, plan, onClose:()=>openPopup(null),
           onAdjust: item => { openPopup(null); plan.edit({ action: item.state === 'review' ? 'accept' : 'edit', item }); } });
         if (popup.fact) return h(WorkbenchFact, { id, fact: popup.fact, data: plan.data, enabled: editable && !plan.locked,
           onFull: () => openPopup({ portrait: true, title: '画像与标签' }), onReload: plan.refresh,

@@ -10,6 +10,11 @@ export function buildClient() {
   const files = JSON.parse(readFileSync(new URL('files.json', sources), 'utf8'));
   return files.map(file => {
     const code = normalize(readFileSync(new URL(file, sources), 'utf8'));
+    // The shared media helpers already precede the player in the desktop bundle.
+    if (file === '../../mobile-client/src/call-transcript.js') {
+      return code.replace(/^import \{ [\w, ]+ \} from '\.\.\/\.\.\/sales-inbox\/customer-media\.mjs';\n/, '')
+        .replace(/^export function /gm, 'function ');
+    }
     return ['../customer-media.mjs', '../../mobile-client/src/actor-name.js', '../../mobile-client/src/moment-card.js',
       '../../mobile-client/src/image-compress.js', '../../mobile-client/src/image-slice.js'].includes(file)
       ? code.replace(/^export (?=(?:async )?function )/gm, '') : code;

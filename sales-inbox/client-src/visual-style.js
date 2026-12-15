@@ -26,15 +26,6 @@
       .sales-visual .v-menu .sales-quick-chips { flex-wrap: wrap; }
       .sales-visual .v-more .opt { gap: 8px; }
       .sales-visual .v-more .opt > svg:first-child { margin-left: 0; }
-      .sales-visual .v-call-player audio { width: 100%; height: 36px; display: block; }
-      .sales-visual .v-call-player select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px; }
-      .sales-visual .v-call-player [aria-pressed=true] { color: var(--focus); background: var(--blue-soft); }
-      .sales-visual .v-transcript { overflow: auto; max-height: 45dvh; min-width: 0; }
-      .sales-visual .v-transcript .v-listen-line { white-space: pre-wrap; text-align: left; overflow-wrap: anywhere; justify-content: flex-start; display: block; border: 0; padding: 4px 0; width: 100%; background: none; color: var(--ink); font: inherit; }
-      .sales-visual .v-transcript .v-listen-line:hover { color: var(--focus); }
-      .sales-visual .v-transcript section { padding: 10px; border-bottom: 1px solid var(--line); }
-      .sales-visual .v-transcript section[data-active=true] { border-radius: 8px; background: var(--blue-soft); }
-      .sales-visual .v-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; }
       .sales-visual .v-transcript-open { padding: 0; min-height: 20px; font-size: 12px; }
       .sales-visual .v-fact-origin { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line); background: var(--surface); border-radius: 9px; }
       .sales-visual .v-fact-origin b { font-size: 14px; overflow-wrap: anywhere; }

@@ -445,11 +445,12 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     const at = now();
     checkRate(personId, at, submitted.length);
-    const unique = new Map(), duplicateImages = [];
+    const unique = new Map(), duplicateImages = [], originalSlots = [];
     for (const [index, image] of submitted.entries()) {
       const hash = digest(image.buffer);
       if (unique.has(hash)) duplicateImages.push(index);
-      else unique.set(hash, { index, image });
+      else unique.set(hash, { index, image, slot: unique.size });
+      originalSlots.push(unique.get(hash).slot);
     }
     const originals = [...unique.values()];
     const images = originals.map(item => item.image);
@@ -468,7 +469,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     const mediaRefs = await saveImages(storageDir, batchId, images, pieces, at);
     return { actor, images, batch: { ...context, at, mediaRefs, hashes, segments, indices: originals.map(item => item.index),
       originalBytes: images.reduce((sum, image) => sum + image.buffer.length, 0),
-      duplicateImages, externalUserid: externalUserid ?? null } };
+      duplicateImages, originalSlots, externalUserid: externalUserid ?? null } };
   }
 
   async function checkedFile(ref, hash) {
@@ -549,9 +550,10 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
           payload_json, media_refs_json, created_at, expires_at, owner_id, image_hashes_json, upload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
           mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer), JSON.stringify(hashes),
-          JSON.stringify({ duplicateImages, alreadyUploaded: seen.size > 0, uploadedAt: batch.at, segmentCount: batch.segments.length }));
-      return draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages,
-        alreadyUploaded: seen.size > 0, expiresAt: createdAt + day, rows });
+          JSON.stringify({ duplicateImages, originalSlots: batch.originalSlots, alreadyUploaded: seen.size > 0,
+            uploadedAt: batch.at, segmentCount: batch.segments.length }));
+      return { ...draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages,
+        alreadyUploaded: seen.size > 0, expiresAt: createdAt + day, rows }), originalCount: indices.length + duplicateImages.length };
     });
   }
 

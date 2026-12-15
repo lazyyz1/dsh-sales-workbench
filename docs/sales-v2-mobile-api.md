@@ -153,7 +153,7 @@
 |---|---|---|
 | `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
 | `POST /customers/:id/screenshots` | `multipart/form-data`，原图最多 9 张，每图可另附 1–8 段。JPEG、PNG、WebP 按文件内容识别。每文件 10 MiB，原图合计 30 MiB，含段和 multipart 边界的整包最多 64 MiB | 新页面在 URL 带 `?async=1`，202 返回识别批次。旧页面不传参数，同步等待 200 的 `pending_confirmation`。两种模式均需人工确认 |
-| `GET /customers/:id/screenshots/pending` | 无 | `{items}`，本客户当前员工和绑定的识别中、待核对和失败批次，含待核对消息 |
+| `GET /customers/:id/screenshots/pending` | 无 | `{items}`，本客户当前员工和绑定的识别中、待核对和失败批次。待核对项含消息和按上传顺序排列的 `originalUrls` |
 | `GET /screenshot-jobs` | 无 | `{items}`，本人仍可写的客户中所有进行中和待核对批次，只返回摘要 |
 | `POST /customers/:id/screenshots/discard` | JSON `{pendingBatchId}`，最多 16 KiB | `{status:"discarded"}`，可放弃排队、运行、退避、失败、待核对批次。已确认的批次不可放弃 |
 | `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId, messages?, confirmationSchema?, painPoint?}`，最多 5 MiB。使用发起上传的员工和绑定，在识别完成后 24 小时内确认。改过行的新客户端传 `confirmationSchema: 2`，每行带原始 `sourceIndex`；`painPoint: true` 记一次「挖出痛点」 | `{status:"committed", batchId, insertedCount, dedupedCount, dedupSkippedCount, customerVersion, coachEligible}`。超时后用相同请求体重试，返回首次结果并带 `replayed: true`；`coachEligible` 为真时才自动触发军师。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
@@ -183,10 +183,12 @@ for (const { file, image, part, parts, top, height } of slices) {
 图片落盘且任务写入主库后即返回，例如
 
 ```json
-{"status":"recognizing","phase":"queued","pendingBatchId":"批次ID","progress":{"total":2,"completed":0},"duplicateImages":[1]}
+{"status":"recognizing","phase":"queued","pendingBatchId":"批次ID","originalCount":3,"progress":{"total":2,"completed":0},"duplicateImages":[1]}
 ```
 
 - 同一批次始终使用同一个 `pendingBatchId`。收到 202 后可以切走、刷新、关页。连接在收到响应前中断时先查客户批次，避免重复上传。图片还没有传完整时无法保证入队。除 `async=1` 外不接受任何查询参数。
+- 回执、摘要和待核对详情中的 `originalCount` 按提交的整图计数，含重复图。每张图的分段数不影响原图号。客户端保留 multipart 开销余量，超出整包或单段预算时该图只上传完整图，不提交残缺的分段组。
+- 客户待核对详情的 `originalUrls` 仅指向上传后留存的完整图，使用同一会话的 Bearer 访问现有 `GET /customers/:id/screenshot-media`。重复图复用首次出现的链接，旧批次无法确定原图时该位置为 null，其他图序号不移动。摘要不下发原图地址。每次要求本人、原企微绑定、同租户、同客户和仍有写入资格，确认、放弃、过期和转交后不得用旧链接查看。签名时效最长 5 分钟，过期时仅从同一客户的待核对列表续取同一资源一次。已确认原图继续使用原证据权限。
 - 两个列表均按上传时间倒序，空列表为 `{"items":[]}`。每项含 `pendingBatchId, customerId, customerName, uploadedAt, sameBinding, status, progress`。时间均为 ISO 8601。202 和两个列表的 `progress:{completed,total}` 均按去重后实际识别的段计数，未切原图算 1 段。每成功一段加 1，含有效空段，重试不重复计数。可直接显示「已识别 3/7 段」。是否可核对以 `status=pending_confirmation` 为准，整批全空时进度也会到达总数。旧草稿回退到原图数。
 - 入口可每 3 秒刷新摘要，有任务消失时按需查客户批次以区分失败、放弃和已确认。摘要跨本人仍有效的企微绑定，`sameBinding:false` 需切回上传绑定才能查看内容、确认或放弃。接口只给有权限的销售会话，客户易主、绑定失效或撤权后不可继续查原批次。不会返回内部路径或模型原始响应。
 - `recognizing` 有 `phase`（`queued` 排队、`running` 至少一段在运行或正在合并、`retrying` 余段均在退避）、`attempts`（本批单段已开始尝试次数的最大值）。退避时还有最早的 `retryAt`。202 接收回执只含上例字段。
@@ -307,7 +309,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 | `POST /customers/:id/followups/recognize` | `{mode: "sentence", text}` 或 `{mode: "recent"}` | 识别出的候选计划，另带 `serverNow`，不写入 |
 | `GET /customers/:id/followups/availability` | `day, start`，可选 `end, exclude` | 本人在该时段的冲突情况 |
 | `POST /customers/:id/followups/profile` | `{version, field, value}` 或 `{version, field, restore: true}` | 修改后的工作台画像 |
-| `GET /customers/:id/followups/transcript` | `recordingId`，可选 `offset, version` | `{recordingId, state, version, occurredAt, lines, total, nextOffset, pageSize, pageStarts, asrConfigured, canRetry}` |
+| `GET /customers/:id/followups/transcript` | `recordingId`，可选 `offset, version` | `{recordingId, state, version, occurredAt, duration, lines, total, nextOffset, pageSize, pageStarts, asrConfigured, canRetry}`，`duration` 为录音秒数，未知时为 null |
 | `POST /customers/:id/followups/transcript` | `{recordingId, version, action: "retry"}` | 重新排队后的录音状态 |
 
 - **队列**：`bucket` 默认 `active`，另可取 `conflict` 或单个分组 `late / soon / later / free / review / retry / future / hold / done`。`kind` 取 `call / paper / message / check`。`limit` 为 1–50，默认 20。`q` 最多 40 个码点。`wecomAccount` 是 `corpId:userId`。`time` 只能和 `bucket=active` 一起用，按今天某个开始时间筛选。`visible` 是逗号分隔的客户 ID（最多 50 个），传了以后额外返回 `summaryByCustomer`。计划的顺序或版本变化后，旧游标返回 400 `CURSOR_INVALID`，从第一页重读。

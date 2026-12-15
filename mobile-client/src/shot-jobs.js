@@ -4,6 +4,7 @@
 // 会话不能查（非企微销售、老板看板）就停下，等下次上传再试。
 export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, isHidden = () => document.hidden } = {}) {
   let request = null, items = [], timer = 0, inflight = null, blocked = false, started = false, want = '';
+  let generation = 0, changed = false;
   const listeners = new Set();
   const originals = new Map();
 
@@ -22,13 +23,20 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
   function refresh() {
     cancel(timer);
     if (!request) return Promise.resolve(items);
-    const bound = request;
-    inflight ??= bound('/screenshot-jobs', { timeoutMs: 15000 }).then(data => {
-      if (bound !== request) return;
+    if (inflight) return inflight;
+    const epoch = generation;
+    changed = false;
+    inflight = request('/screenshot-jobs', { timeoutMs: 15000 }).then(data => {
+      if (epoch !== generation || changed) return;
       blocked = false;
       publish(Array.isArray(data?.items) ? data.items : []);
-    }, error => { if ([401, 403].includes(error?.status)) blocked = true; })
-      .finally(() => { inflight = null; plan(); });
+    }, error => { if (epoch === generation && !changed && [401, 403].includes(error?.status)) blocked = true; })
+      .finally(() => {
+        if (epoch !== generation) return;
+        inflight = null;
+        if (changed) return refresh();
+        plan();
+      });
     return inflight;
   }
 
@@ -36,6 +44,7 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
     // 主程序登录后绑定请求函数；换账号或退出时传 null 清空。
     bind(next) {
       if (next === request) return;
+      generation++;
       request = next || null;
       blocked = false; started = false; want = ''; inflight = null;
       cancel(timer);
@@ -51,7 +60,7 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
     // 有界面要显示识别状态、或刚提交了后台识别时才开始轮询。
     start() { if (!started) { started = true; void refresh(); } else if (!timer && !inflight) plan(); },
     // 上传、保存、放弃后立即刷新；被会话拦下过的也重新试一次。
-    kick() { if (!started) return Promise.resolve(items); blocked = false; return refresh(); },
+    kick() { started = true; blocked = false; changed = Boolean(inflight); return refresh(); },
     // 页面回到前台时补一次，避免按后台节奏等 60 秒。
     wake() { if (started && listeners.size && !blocked) void refresh(); },
     originals,

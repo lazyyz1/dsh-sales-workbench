@@ -345,7 +345,7 @@
         if (!file.size) { warnings.push(name + ' 为空'); continue; }
         if (image) {
           if (!canUseImages) { warnings.push('当前客户不支持截图入档'); continue; }
-          const error = pcShotError([...files.filter(item => item.image).map(item => item.file), file]);
+          const error = pcShotError([...files.filter(item => item.image).map(item => item.file), file], true);
           if (error) { warnings.push(name + ' · ' + error); continue; }
         } else {
           try { pcAudioExtension(file); }
@@ -374,18 +374,33 @@
       return preview && preview.file === file ? preview.src : null;
     }
     // 核对截图的原图面板：长截图默认按面板宽度铺满、上下滚动；点图片在「适合宽度」和「原始大小」之间切换。
-    function VisualShotOriginals({ files, duplicate, index, onPick, onClose }) {
+    function VisualShotOriginals({ customerId, files, duplicate, index, onPick, onClose }) {
       const [actual, setActual] = useState(false);
-      const url = useLocalMedia(files[index]);
+      const [remote, setRemote] = useState(null);
+      const source = files[index];
+      useEffect(() => {
+        setActual(false);
+        if (typeof source !== 'string') return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        setRemote(null);
+        readSessionMedia(source, { customerId, request:v2Request, signal, load: path=>v2FetchBlob(path,{signal}) })
+          .then(file => { if (!signal.aborted) setRemote({source,file}); })
+          .catch(error => { if (!signal.aborted) setRemote({source,error:error.message || '原图暂不可用'}); });
+        return () => controller.abort();
+      }, [customerId,source,index]);
+      const current = source === remote?.source ? remote : null;
+      const url = useLocalMedia(typeof source === 'string' ? current?.file : source);
       return h('aside', { className: 'v-shot-originals', 'aria-label': '截图原图' },
         h('div', { className: 'v-shot-originals-head' },
           h('div', { className: 'v-shot-originals-tabs' }, ...files.map((file, i) => h('button', { type: 'button', key: i,
-            'aria-pressed': i === index, title: file.name, onClick: () => onPick(i) },
+            'aria-pressed': i === index, title: file?.name, disabled: !file, onClick: () => onPick(i) },
             (files.length > 1 ? '原图 ' + (i + 1) : '原图') + (duplicate?.includes(i) ? ' · 重复' : '')))),
           h('button', { type: 'button', onClick: () => setActual(!actual) }, actual ? '适合宽度' : '原始大小'),
           h('button', { type: 'button', onClick: onClose }, '收起')),
         // 换图时重新挂载，滚动回到顶部。
         h('div', { key: index, className: 'v-shot-originals-body', 'data-actual': actual || undefined },
+          !url && h('span',{role:current?.error?'alert':'status'}, current?.error || '正在读取原图…'),
           url && h('img', { className: 'v-review-image', alt: '待核对原图 ' + (index + 1), src: url,
             title: actual ? '点击适合宽度' : '点击查看原始大小', onClick: () => setActual(!actual) })));
     }

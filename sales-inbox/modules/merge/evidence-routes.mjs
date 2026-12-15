@@ -111,7 +111,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
         if (!actor.bindingId || actor.sessionKind !== 'sales_wecom') {
           throw new RequestError(403, '请使用已绑定企微的销售会话', { code: 'MOBILE_SCOPE_FORBIDDEN' });
         }
-        return jobs.list(identity, customerId);
+        return jobs.list(identity, customerId, screenshotLinks?.pendingUrls);
       });
     }
     const scope = { tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId };

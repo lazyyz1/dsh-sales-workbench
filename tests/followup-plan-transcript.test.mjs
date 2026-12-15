@@ -4,6 +4,9 @@ import { fixture } from './fixtures/b1-mobile.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { transcriptPosition } from '../sales-inbox/customer-media.mjs';
+import { request as send } from 'node:http';
+import { once } from 'node:events';
+import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 
 const wav=Buffer.concat([Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000','hex'),Buffer.alloc(16000)]);
 async function upload(f) {
@@ -20,6 +23,51 @@ async function upload(f) {
   const path=relative+'/followups/transcript';
   return {id, recordingId,relative,path,read:path+'?recordingId='+recordingId};
 }
+
+test('手机网关 · 转写读取、本人重试、分页和拒绝越权均经过真实路由', async t=>{
+  let count = 0;
+  const f = fixture(t,{transcribe:async()=>{
+    if (!count++) throw Error('offline');
+    return {segments:Array.from({length:27},(_,i)=>({startSec:i/30,endSec:(i+1)/30,
+      speaker:i%2?'客户':'销售',text:'合成对话'+i}))};
+  }});
+  const { path, read, recordingId, id } = await upload(f);
+  await f.core.recordings.tick();
+  const origin = new URL('https://sales.example');
+  const gateway = createSalesGateway({readConfig:()=>({origin}),upstream:origin.origin,fetchImpl:(url,init)=>{
+    const req=new Request(url,init);
+    return f.core.routes.get(routeFor(new URL(req.url).pathname).path)(req);
+  }});
+  gateway.listen(0,'127.0.0.1');
+  await once(gateway,'listening');
+  t.after(()=>new Promise(resolve=>gateway.close(resolve)));
+  const seller=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name}).token;
+  const viewer=f.sessions.issue(f.boss.id,{sessionKind:'boss_feishu'}).token;
+  async function call(suffix, token, status, body) {
+    const res=await new Promise((resolve,reject)=>send({hostname:'127.0.0.1',port:gateway.address().port,agent:false,
+      path:'/sales/m-api/'+suffix,method:body?'POST':'GET', headers:{host:origin.host,
+        ...(token && {authorization:'Bearer '+token}),...(body && {origin:origin.origin,'content-type':'application/json'})}},
+      resolve).on('error',reject).end(body && JSON.stringify(body)));
+    const data=JSON.parse(Buffer.concat(await Array.fromAsync(res)).toString());
+    assert.equal(res.statusCode,status,data.error);
+    return data;
+  }
+  await call(read,null,401);
+  assert.equal((await call(read,seller,200)).canRetry,true);
+  assert.equal((await call(read,viewer,200)).canRetry,false);
+  const retry={recordingId,version:0,action:'retry'};
+  await call(path,viewer,403,retry);
+  assert.equal((await call(path,seller,200,retry)).state,'queued');
+  await f.core.recordings.tick();
+  const first=await call(read,seller,200);
+  assert.equal(first.total,27);
+  assert.equal(first.duration,1);
+  assert.deepEqual(first.lines.slice(0,2).map(line=>line.speaker), ['销售','客户']);
+  assert.deepEqual(transcriptPosition(first,0.82),{offset:24,index:null});
+  assert.equal((await call(read+'&version=1&offset=24',viewer,200)).lines[0].index,24);
+  await call(read.replace(id,'absent'),seller,404);
+  await call(read.replace('transcript','transcript-extra'),seller,404);
+});
 
 test('录音 · 失败后本人可重新排队，防止跨客户、跨角色或重复操作。自动转写只生成待核对项', async t=>{
   let n=0;

@@ -1,6 +1,7 @@
 [
   "entry.js",
   "../customer-media.mjs",
+  "../../mobile-client/src/call-transcript.js",
   "../../mobile-client/src/actor-name.js",
   "../../mobile-client/src/moment-card.js",
   "../../mobile-client/src/image-compress.js",

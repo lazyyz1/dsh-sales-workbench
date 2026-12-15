@@ -63,6 +63,19 @@ export async function readSessionMedia(value, { customerId, request, load, signa
   try { return await load(target.path); }
   catch (error) {
     if (error.code !== 'MEDIA_LINK_INVALID' || signal?.aborted) throw error;
+    if (target.kind === 'screenshot' && target.ref.startsWith('pending:')) {
+      const result = await request('/customers/' + target.id + '/screenshots/pending', { signal });
+      for (const draft of result.items || []) {
+        if (draft.status !== 'pending_confirmation' || !draft.sameBinding) continue;
+        for (const url of draft.originalUrls || []) {
+          const fresh = customerMediaTarget(url, target.id, origin);
+          if (fresh?.kind === target.kind && fresh.ref === target.ref && fresh.path !== target.path && !signal?.aborted) {
+            return load(fresh.path);
+          }
+        }
+      }
+      throw error;
+    }
     let cursor;
     for (let n = 0; n < 4; n++) {
       const query = new URLSearchParams({limit:'30'});
