@@ -8,7 +8,6 @@ export const snapshotFreshMs = 30_000;
 export const snapshotStaleMs = 300_000;
 export const attendanceStates = Object.freeze(['present', 'late', 'absent', 'leave', 'off-duty', 'unknown']);
 export const boardStatuses = Object.freeze(['ok', 'delayed', 'unconfigured', 'forbidden']);
-export const departmentHealthStatuses = Object.freeze(['ok', 'delayed', 'unconfigured', 'disabled', 'forbidden']);
 export const tones = Object.freeze(['neutral', 'good', 'warning', 'danger']);
 export const alertSeverities = Object.freeze(['info', 'warning', 'danger']);
 export const sectionTypes = Object.freeze(['metricGroup', 'funnel', 'distribution', 'records']);

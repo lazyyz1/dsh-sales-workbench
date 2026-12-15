@@ -5,7 +5,6 @@ const validOpen = value => /^ou_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUnion = value => /^on_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUser = value => /^[A-Za-z0-9_.@-]{1,128}$/.test(value || '') && value !== 'all';
 export const validChatId = value => /^oc_[A-Za-z0-9_-]{1,125}$/.test(value || '');
-export const groupTimeoutType = () => false;
 const groupCacheMs = 5 * 60000;
 const plain = content => ({ tag: 'plain_text', content });
 

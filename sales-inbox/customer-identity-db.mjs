@@ -1,7 +1,6 @@
 ﻿import { createHash } from 'node:crypto';
 
 const hash = key => createHash('sha256').update(JSON.stringify(key)).digest('hex');
-export const pendingChatId = (tenant, source, conversation) => 'claim-' + hash([tenant, source, conversation]);
 export const migratedChatId = lead => 'claim-' + hash(['legacy', lead]);
 export const isPendingChatId = id => typeof id === 'string' && /^claim-[a-f0-9]{64}$/.test(id);
 

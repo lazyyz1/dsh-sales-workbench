@@ -338,14 +338,6 @@ export async function generateChatWorkspaceAnalysis({ kind, messages, target, fo
   };
 }
 
-export async function generateGradeSignals({ instructions, messages, customerContext }) {
-  const apiKey = readApiKey();
-  if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });
-  return completeChatJson(apiKey, instructions, { conversation: messages, customerContext }, {
-    temperature: 0, thinking: { type: 'disabled' },
-  });
-}
-
 export async function generateStandaloneChatGrade({ instructions, messages }, { apiKey = readApiKey(), fetchImpl = fetch, model } = {}) {
   if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });
   return completeChatJson(apiKey, instructions, { conversation: messages }, {

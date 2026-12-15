@@ -4,7 +4,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| **[CURRENT-STATUS.md](CURRENT-STATUS.md)** | 线上实际版本、服务、开关、待上线候选、待办和已下线功能。**先读这份** |
+| **[CURRENT-STATUS.md](CURRENT-STATUS.md)** | 线上实际版本、服务、开关、待办和已下线功能。**先读这份** |
 | **[sales-sop-rules.md](sales-sop-rules.md)** | 销售业务规则：目标客户、评级、跟进、勿扰、有效沟通、日报、权限 |
 | [sales-v2-mobile-api.md](sales-v2-mobile-api.md) | 客户列表、详情、写入、证据、截图、红线接口（测试会读，不要改路径） |
 | [sales-v2-mobile-auth.md](sales-v2-mobile-auth.md) | 手机和飞书会话、撤权（测试会读，不要改路径） |

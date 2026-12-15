@@ -48,12 +48,6 @@ export function screenshotSelectionError(files) {
   return null;
 }
 
-export const mismatchReasons = Object.freeze({
-  title_mismatch: '截图里的聊天对象和当前客户名字不一致',
-  missing_title: '截图里没有识别到聊天对象的名字',
-  ambiguous_name: '有同名客户，需要你确认是这一位',
-});
-
 /**
  * 逐块解析 SSE 文本。块与行、事件之间没有对应关系，跨块的 \r\n 也要正确拼接。
  * 注释行（以冒号开头，如心跳）忽略；同一事件的多行 data 以换行拼接。

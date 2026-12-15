@@ -60,11 +60,6 @@ export function boardScreenshotStats(db, tenant, windows, weekStart, at) {
     .all(JSON.stringify(windows.map(w => [w.start,w.end])),weekStart,at,tenant);
 }
 
-export function screenshotOwner(lead, batch) {
-  if (!lead || (lead.wecom?.corpId && lead.wecom.corpId !== batch.corpId)) return null;
-  return batch.ownerId || businessOwnerAt(lead, new Date(batch.confirmedAt).toISOString());
-}
-
 export function windowRecordings(db, tenant, start, end) {
   if (!tenant || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='phone_recordings'").get()) return () => [];
   const recordings = db.prepare(`SELECT customer_id AS customerId,

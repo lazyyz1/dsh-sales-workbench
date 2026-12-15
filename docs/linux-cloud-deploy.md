@@ -84,7 +84,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
    .\deploy\linux\migration\export-windows.ps1 -DataDir '<原数据目录>' -BackupDir '<新备份目录>' -KeyDir '<独立密钥目录>' -Node 'D:\kk\node.exe'
    ~~~
 
-2. 经受限通道传输备份目录下的 `db/`。密钥 `workbench-key.bin` 走独立通道。SQLite 主库与通知账本的快照均包含已提交的 WAL 数据。按清单单独复制录音媒体（`recordings/`）、签名采集包、仍由文件保存的业务状态。Windows Archive 和 DPAPI 文件留在原机归档。
+2. 经受限通道传输备份目录下的 `db/`。密钥 `workbench-key.bin` 走独立通道。SQLite 主库与通知账本的快照均包含已提交的 WAL 数据。按清单单独复制录音媒体（`recordings/`）和仍由文件保存的业务状态。Windows Archive 和 DPAPI 文件留在原机归档。
 3. 在 Linux 上用服务用户从权限受控的父目录恢复到**新目录**。工具校验 staging 中两库的 SHA-256、大小、行数、`quick_check` 和 `foreign_key_check`，再同盘一次发布目录。随后复制上一步的附件。
 
    ~~~bash

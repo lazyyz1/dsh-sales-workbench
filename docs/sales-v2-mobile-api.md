@@ -11,6 +11,8 @@
 | `GET /sales/m-api/customers/:id` | 路径中的客户 ID | `Detail` | 404 `CUSTOMER_NOT_FOUND` |
 | `POST /sales/m-api/customers/:id/crm` | `{version, patch}` | `{version, customer: Card}` | 400 字段或组合无效，404 超出范围，409 版本或业务冲突，413 体积超限 |
 | `POST /sales/m-api/customers/:id/crm/suggestion` | `{version, decision, signature, wakeAt?, dealId?}` | `{version, customer: Card}` | 同上，另有 409 `NO_SUGGESTION / SUGGESTION_CHANGED` |
+| `POST /sales/m-api/customers/:id/crm/confirm-grade` | `{version}` | `{version, customer: Card}` | 销售「确认等级不变」，S/A/B/C 重新计时。已结案或没有在跟进等级时 409，版本不符 409 `VERSION_CONFLICT` |
+| `POST /sales/m-api/customers/:id/crm/regrade` | `{apply: boolean}` | `{id, status}` | 仅 `admin / platform_admin` 角色，且要对该客户有写权限，否则 403。`apply: false` 只预览，`true` 才加入重评队列 |
 | `POST /sales/m-api/customers/:id/deals` | `{version, requestId, amount, paid?, date?, product?}` | `{deal: {id, amount, paid, date, product}, version, customer: Card}` | 400 参数错误，404 客户不可见或不可写，409 版本、幂等键冲突或未迁移，413 正文超限 |
 | `GET /sales/m-api/wecom/jssdk-sign` | `url`，当前企微页面的完整 HTTPS URL，去除片段后作为一个查询参数编码 | `{corpId, agentId, timestamp, nonceStr, signature, agentSignature}` | 400 URL 无效，401/403 会话或绑定无效，409 `SANDBOX_BLOCKED` 沙箱拦截企微读取，502 企微请求失败，503 公开地址未配置 |
 
@@ -72,6 +74,8 @@
 
 ## M5 成交交接草稿
 
+> 三端的销售交接入口目前都已隐藏，旧链接 `/sales/m/c/:id/handoff` 会跳回客户页（`mobile-client/src/main.js`）。接口保留，等独立交接（生成后推送核准的飞书目标）验收后再决定复用还是替换。
+
 | 方法与路径 | 请求 | 成功响应 |
 |---|---|---|
 | `POST /sales/m-api/customers/:id/handoffs` | JSON 对象 `{customerVersion, idempotencyKey, promises, notes?}`，上限 32 KiB | 首次保存 201，重试命中 200，均直接返回同一个结构 `Packet` |
@@ -88,11 +92,12 @@
 
 ## M5 朋友圈文案草稿
 
-`POST /sales/m-api/moments/draft` 接受 JSON 对象 `{scene, styles?, productId?, extra?}`，上限 16 KiB。三个 M5 接口均不接受查询参数，POST 仅接受表中约定的 JSON 字段。
+`POST /sales/m-api/moments/draft` 接受 JSON 对象 `{column?, scene?, styles?, productId?, extra?}`，上限 16 KiB。三个 M5 接口均不接受查询参数，POST 仅接受表中约定的 JSON 字段。
 
 | 字段 | 约束 |
 |---|---|
-| `scene` | 必填，`new_product` 新品介绍、`customer_case` 客户案例、`promotion` 优惠活动、`daily_share` 日常分享、`holiday` 节日问候 |
+| `column` | 现行朋友圈页面使用的栏目：`video_forward` 视频号转发导语、`case` 脱敏客户案例、`insight` AI+教育干货、`daily` 真实工作日常。传了 `column` 时以它为准，`scene` 可省略 |
+| `scene` | 旧客户端字段，未传 `column` 时必填：`new_product` 新品介绍、`customer_case` 客户案例、`promotion` 优惠活动、`daily_share` 日常分享、`holiday` 节日问候。`customer_case` 等同 `column: "case"`，走同一套案例脱敏 |
 | `styles` | 最多 3 个风格字符串，每个非空、最多 40 个码点。省略或空数组由模型选择 |
 | `productId` | 选填，最多 128 个码点。查到产品时使用业务档案中的产品名检索，否则使用传入值 |
 | `extra` | 选填，最多 500 个码点，与产品、场景一起参与知识匹配 |
@@ -111,6 +116,7 @@
 ```
 
 - 每次返回 2–3 条草稿。每条正文非空、最多 800 个码点，风格和正文均检查手机号、带标记的微信号等联系方式。每条草稿的 `refs` 只填实际使用的知识编号，未使用知识时可返回空数组。知识摘要只返回出处。接口只返回草稿，不写朋友圈正文日志，也不触发企微发表。
+- 响应另带 `column`（未传时为 `null`）和 `nurture`（当前是否处于养号期）。`column: "insight"` 在周末生成时另带 `format: "weekend_4part"`，每条正文固定 4 段。养号期内请求 `video_forward`，或生成期间刚开启养号，返回 409 `NURTURE_MODE`；养号期的其他栏目改写成生活化文案，不使用 `productId`。
 - `knowledgeStatus` 沿用飞书检索结果：`matched` 命中，`no-match` 已读取但无匹配，`unconfigured` 未配置知识源，`failed` 读取失败。后三种均可生成通用文案，`knowledge` 与每条文案的 `refs` 为空数组。
 - 独立服务 JSON 配置项 `mobileAi.enabled` 默认为 `false`，`mobileAi.dailyLimit` 默认为 `30`，接受非负整数，设为 0 表示无人可调用。启用后使用工作台已有模型、密钥和请求通道。
 - 同一工作台按员工 ID、上海业务日共用 SQLite 计数，跨日重新计数。取得名额即计一次，超时或输出无效也计数。扣减事务同时删除早于当前上海业务日减 7 天的计数，保留边界日。
@@ -200,3 +206,91 @@
 截图识别完成后，服务端在批次写事务内读取最新姓名和备注，并检查同租户、同企微企业的其他正式客户卡。同名返回 HTTP 200、`status: "pending_confirmation"`、`code: "SCREENSHOT_MISMATCH"` 和 `mismatchReason: "ambiguous_name"`。识别期间姓名或备注变化，或识别标题与最新姓名、备注均不匹配，原因是 `title_mismatch`；缺标题为 `missing_title`。待确认响应中的 `customerName` 为当前姓名。前端展示给销售核对后，使用 `pendingBatchId` 调用确认接口。coach 只接受本次销售绑定确认可读的截图，缺回执、员工或绑定不符、客户不符和已撤回均返回 409 `BATCH_NOT_CONFIRMED`。
 
 证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。常规运行时每小时清理过期原图和待确认批次，核心停止时释放清理计时器。
+
+## 速记、画像、录音与媒体
+
+以下路径以 `/sales/m-api/customers/:id` 开头，都不接受查询参数（媒体链接除外）。写操作只给负责人本人的销售会话，同事的客户返回 403 `READ_ONLY`，读取他人客户会写查看记录（5 分钟内同一资源只记一次）。
+
+| 方法与路径 | 请求 | 成功响应 |
+|---|---|---|
+| `POST …/quick-note` | `{version, text, quickTags?, source?, action?, nextFollowAt?, idempotencyKey?}` | 200，返回与客户详情相同的 `Detail` |
+| `GET …/portrait` | 无 | 200 `{version, fields, summary}` |
+| `POST …/portrait` | `{version, changes}` | 200，修改后的同一结构 |
+| `POST …/recordings` | 音频原始字节，查询参数 `extension`、可选 `occurredAt`、`callId` | 首次 202、同一文件重复上传 200，均为 `{recording: {recordingId, state, occurredAt, duration}, version}` |
+| `GET …/recording-media` | `recordingId, expires, sig` | 录音文件，支持 HTTP Range |
+| `GET …/screenshot-media` | `ref, expires, sig` | 截图原图 |
+
+**速记**
+
+- `text` 去掉首尾空白后最多 2000 个码点，可以为空，但这时至少要带一个标签。`quickTags` 只能取 `已核规模 / 挖出痛点 / 已约时间 / 未接通 / 已接通 / 嫌贵 / 需商量`。`source` 取 `note`（默认）或 `paste`。
+- `action` 取 `note / attempt / connected`。省略时，带「未接通」标签按 `attempt` 处理，其余按 `note`。`attempt` 自动补「未接通」，`connected` 自动补「已接通」，两个标签不能同时出现。
+- `attempt` 只记一次联系尝试（`crmV2.lastAttemptAt`）：不算首次联系，不推进阶段，也不改最近跟进时间。`note` 和 `connected` 按跟进记录处理。
+- `nextFollowAt` 是今天或以后的业务日。已结案客户返回 409 `CUSTOMER_CLOSED`，勿扰客户返回 409 `CONTACT_RESTRICTED`；这两种情况下速记本身仍可以写，只是不能排期。
+- `idempotencyKey` 最长 128 个码点，回执保留 24 小时。同一个键、内容相同时返回首次结果；内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。版本不符返回 409 `VERSION_CONFLICT`，客户未迁移返回 409 `CRM_NOT_MIGRATED`。每人每分钟最多 20 条，超出返回 429 `RATE_LIMITED`。
+
+**画像**
+
+- `fields` 固定 6 个键：`city` 所在城市、`subject` 经营科目、`scale` 校区与学员规模、`needDirection` 核心需求方向、`blocker` 未转化卡点、`decision` 决策人关系。每项含 `label, value, state, manual, quote, at, candidates`，`needDirection` 另带 `category`。`summary` 由城市、科目、规模拼成。
+- 修改时 `version` 取读到的画像版本（字符串）。`changes` 的每一项是 `{value}`（最多 60 个码点）或 `{restore: true}`（恢复成 AI 值）。版本不符返回 409 `VERSION_CONFLICT`。客户档案未启用返回 404 `DOSSIER_DISABLED`。每人每分钟最多改 30 次，超出返回 429 `RATE_LIMITED`。
+
+**录音**
+
+- 请求体是音频原始字节，`Content-Type` 为 `audio/*`、`application/octet-stream` 或 `application/ogg`，不能压缩。`extension` 取 `mp3 / wav / m4a / ogg / aac / amr`，服务端会核对文件内容，格式不支持返回 415。单个文件最大 50 MiB，时长最多 4 小时。
+- `occurredAt` 是带时区的实际通话时间，不能晚于当前时间 2 分钟以上，省略时取上传时刻。可选请求头 `X-Sales-Recording-Metadata` 是 URL 编码的 JSON `{note?, participants?}`：`note` 最多 500 字，`participants` 是逗号分隔的名单，最多 12 人。
+- 同一客户、同一文件按内容哈希去重。重复上传返回原记录；原记录已撤销时返回 409。每人每分钟最多传 6 个，超出返回 429 `RATE_LIMITED`。上传成功只表示已入队，转写进度从 `GET /customers/:id/followups/transcript` 读取。
+
+**媒体链接**
+
+- 证据、详情时间线和录音列表里的 `imageUrl`、`mediaUrl` 都是服务端签好的地址，有效期 5 分钟，并且不会晚于当前会话的到期时间。签名绑定租户、会话 token、客户和资源。请求时仍要带同一个手机会话的 Bearer。
+- 签名无效或过期返回 403 `MEDIA_LINK_INVALID`；没有读权限返回 404 `CUSTOMER_NOT_FOUND`。成功打开会写查看记录。响应头 `X-Customer-Read-Only`、`X-Customer-Can-Edit` 告诉前端当前是否只读。
+
+## 跟进计划
+
+计划只属于客户负责人。同公司的同事可以读（只读、留痕），只有本人可以写。
+
+| 方法与路径 | 请求 | 成功响应 |
+|---|---|---|
+| `GET /customers/followups` | 可选 `bucket, q, kind, limit, cursor, visible, wecomAccount, time` | `{items, nextCursor, counts, serverNow, today, …}`，本人全部客户的计划队列 |
+| `GET /customers/:id/followups` | 无 | 单客计划：`{items, restriction, restrictionSource, canEdit, customerVersion, mediaRevision, interactionDays, …}` |
+| `POST /customers/:id/followups` | `{action, requestId, …}` | 同上，另带 `changedId, replayed` |
+| `POST /customers/:id/followups/recognize` | `{mode: "sentence", text}` 或 `{mode: "recent"}` | 识别出的候选计划，另带 `serverNow`，不写入 |
+| `GET /customers/:id/followups/availability` | `day, start`，可选 `end, exclude` | 本人在该时段的冲突情况 |
+| `POST /customers/:id/followups/profile` | `{version, field, value}` 或 `{version, field, restore: true}` | 修改后的工作台画像 |
+| `GET /customers/:id/followups/transcript` | `recordingId`，可选 `offset, version` | `{recordingId, state, version, occurredAt, lines, total, nextOffset, asrConfigured, canRetry}` |
+| `POST /customers/:id/followups/transcript` | `{recordingId, version, action: "retry"}` | 重新排队后的录音状态 |
+
+- **队列**：`bucket` 默认 `active`，另可取 `conflict` 或单个分组 `late / soon / later / free / review / retry / future / hold / done`。`kind` 取 `call / paper / message / check`。`limit` 为 1–50，默认 20。`q` 最多 40 个码点。`wecomAccount` 是 `corpId:userId`。`time` 只能和 `bucket=active` 一起用，按今天某个开始时间筛选。`visible` 是逗号分隔的客户 ID（最多 50 个），传了以后额外返回 `summaryByCustomer`。计划的顺序或版本变化后，旧游标返回 400 `CURSOR_INVALID`，从第一页重读。
+- **写入**：`action` 取 `create / edit / accept / ignore / cancel / result / retry / pause / resume`，`requestId` 为 1–128 个字母、数字、下划线或短横线。除 `create` 外都要带计划的 `id` 和 `version`。`create / edit / accept / retry` 可带 `kind, title, day, start, end, leadMinutes`：`title` 最多 120 个码点，`day` 不能早于今天，`leadMinutes` 为 0–1440。`result` 带 `result`，可选值随 `kind` 变化：`call` 取 `talked / miss / partial`，`paper` 和 `message` 取 `sent / partial`，`check` 取 `checked / partial`。可选 `reason` 最多 240 个码点。同一个 `requestId` 内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。
+- **识别**：`sentence` 识别一句话（最多 2000 个码点），`recent` 识别最近 14 天的沟通。客户暂停主动跟进时返回 409 `CONTACT_RESTRICTED`。识别期间沟通材料或计划有变化、或者跨了日，返回 409，前端要提示重新识别。识别结果只是候选，要销售核对后再用 `create` 或 `accept` 写入。
+- **时段冲突**：只给负责人本人。`day` 是业务日，`start`、`end` 是 `HH:MM`，`end` 要晚于 `start`。`exclude` 是改期时要排除的计划 ID。
+- **转写**：每页 24 行，`offset` 最大 20000，翻页时要带 `version`。转写版本变化返回 409 `TRANSCRIPT_CHANGED`。每行含 `index, text, truncated, speaker, startSec`。`speaker` 只有「客户」「销售」两种，分不清时显示「说话人待核对」。只有失败的录音可以重试。读取会写查看记录。
+
+## 朋友圈排期
+
+都只接受销售会话，不接受查询参数，成功返回 200。
+
+| 方法与路径 | 请求 | 成功响应 |
+|---|---|---|
+| `GET /sales/m-api/moments/today` | 无 | `{slots, warnings, ratio, nurture, checkins}` |
+| `POST /sales/m-api/moments/checkin` | `{column, postedAt?}` | 打卡后的 `today` 结构 |
+| `POST /sales/m-api/moments/checkin/:id/undo` | 无请求体 | 撤销后的 `today` 结构 |
+| `POST /sales/m-api/moments/nurture` | `{active: boolean}` | `{nurture: {active, since, until}}` |
+
+- `column` 取值和朋友圈草稿相同。`postedAt` 省略时取当前时间，必须是今天且不晚于现在。前后一分钟内已经打过卡，返回 409 `DUPLICATE_CHECKIN`。
+- 只能撤销本人今天的有效打卡，找不到时返回 404 `CHECKIN_NOT_FOUND`。
+- `warnings[]` 每项含 `code` 和中文 `message`，只作提醒，不拦截：今天除「日常」以外的栏目（含案例）合计超过 2 条，或者距上次发圈不足 2 小时。`ratio` 统计最近 10 条的栏目配比，目标是推广 4、日常 4、案例 2。
+- 开启养号期持续 14 天，期间不出视频号转发导语，见上面的朋友圈草稿。关闭后立即结束。
+
+## 工作号、标签与查看记录
+
+| 方法与路径 | 请求 | 成功响应 |
+|---|---|---|
+| `GET /sales/m-api/wecom-accounts` | 无 | `{accounts: Account[]}` |
+| `PATCH` 或 `POST /sales/m-api/wecom-accounts/:corpId/:userId` | `{displayName}` | `{account: Account}` |
+| `GET /sales/m-api/tags/suggestions` | 无 | `{customHot: [{tag, count}], productTags}` |
+| `GET /sales/m-api/view-audit` | 可选 `customerId, viewerId, limit` | `{items}` |
+
+- **工作号**：有 `settings:manage` 权限，或者数据范围是全部或团队的人，看全公司的工作号；普通销售只看自己名下的。`Account` 含 `corpId, userId, name, displayName, ownerId, ownerName, isPrimary, bindingStatus, status, customerCount`。`deputy`、`healthStatus` 固定为 `null`：代管已经下线，健康度没有启用。
+- **改显示名**：只有 `settings:manage` 可以改，最多 20 个码点，传 `null` 或空串恢复企微原名。看板会话改返回 403 `READ_ONLY`，没有权限返回 403 `MOBILE_SCOPE_FORBIDDEN`，找不到工作号返回 404 `WECOM_ACCOUNT_NOT_FOUND`。请求里带非空的 `deputy` 一律返回 400。
+- **标签建议**：`customHot` 是本公司近 90 天自定义标签的使用次数，取前 30 个；`productTags` 是业务档案里的产品名。
+- **查看记录**：只给有 `settings:manage` 权限的人，否则返回 403 `FORBIDDEN`。按时间倒序返回，`limit` 默认 50、最多 200。每条含 `id, tenantKey, viewerId, sessionKind, customerId, resourceType, resourceId, at`。记录保留 180 天。

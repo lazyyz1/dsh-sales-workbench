@@ -178,9 +178,6 @@ export function readChatMessages(db, tenant, corp, customer) {
   });
 }
 
-// 兼容原有的截图读取入口，聊天投影统一包含已迁移的历史消息。
-export { readChatMessages as readScreenshotMessages };
-
 export function lastScreenshotCommit(db, tenant, corp, customer) {
   const schema = projectionValue([lastScreenshotCommit, db, db.prepare('PRAGMA schema_version').get().schema_version], () =>
     db.prepare("SELECT name FROM pragma_table_info('confirmed_screenshot_batches')").all().map(row => row.name));

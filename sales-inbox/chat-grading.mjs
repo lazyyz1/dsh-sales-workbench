@@ -5,7 +5,6 @@ import { gradeReview, returnSignal, reviewDueText, settleGradeReview } from './m
 import { mergeSuggestion } from './modules/crm-v2/suggestion.mjs';
 export const chatGradeRules = Object.freeze({ version: 'chat-sabc-v2' });
 export const chatGrades = ['S', 'A', 'B', 'C'];
-export const chatGradeStatuses = [...chatGrades, '待回复', '待评估'];
 /** 给人看的等级文字：S/A/B/C 加「级」，待回复、待评估原样 */
 export const customerGradeText = grade => chatGrades.includes(grade) ? grade + ' 级' : String(grade || '待评估');
 const day = 86400000;

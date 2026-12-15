@@ -69,7 +69,6 @@
       .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
       .sales-visual .v-only-filter { margin-left: 0; }
       .sales-visual .v-people .rowTime { flex-shrink: 0; }
-      .sales-visual .ops-select { display: grid; gap: 8px; }
       @media(max-width:745px) {
         .sales-visual .v-empty { grid-column: 1; }
         .sales-visual .v-menu { right: -4px; }
@@ -95,7 +94,7 @@
       :where(.sales-visual) h2 { font-size: 14px; }
       :where(.sales-visual) h3 { font-size: 13px; }
       .sales-visual .mono { font-family: ui-monospace,Consolas,monospace; font-size: 11px; }
-      .sales-visual .row, .sales-visual .line, .sales-visual .pills, .sales-visual .controls, .sales-visual .top, .sales-visual .tabs, .sales-visual .name, .sales-visual .composeFoot, .sales-visual .file, .sales-visual .avatar, .sales-visual .watch { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .sales-visual .row, .sales-visual .line, .sales-visual .controls, .sales-visual .top, .sales-visual .tabs, .sales-visual .name, .sales-visual .composeFoot, .sales-visual .file, .sales-visual .avatar { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .sales-visual .line { justify-content: space-between; }
       .sales-visual .grow { flex: 1; min-width: 0; }
       .sales-visual .push { margin-left: auto; }
@@ -267,7 +266,7 @@
         .sales-visual aside.col { display: none; }
         .sales-visual .container.showR aside { display: flex; position: absolute; inset: 0 0 0 auto; width: min(354px,94%); z-index: 6; }
         .sales-visual .narrow { display: inline-flex; }
-        .sales-visual .sash, .sales-visual .narrowHide, .sales-visual .top .sep { display: none; }
+        .sales-visual .sash, .sales-visual .top .sep { display: none; }
         .sales-visual .container.showR .scrim { display: block; position: absolute; inset: 0; z-index: 5; background: #13182040; }
         .sales-visual .top .controls { gap: 2px; }
       }
@@ -422,7 +421,6 @@
       .sales-visual .chatTop .tabs { margin: 2px 0 0; height: 34px; }
       .sales-visual .paused { display: flex; gap: 6px; align-items: center; color: var(--muted); margin-top: 10px; }
       .sales-visual mark { border-radius: 3px; color: var(--focus); font-weight: 500; background: var(--blue-soft); padding: 0 2px; }
-      .sales-visual .entry.spot .bubble { outline: 2px solid var(--blue); outline-offset: 3px; background: var(--blue-soft); }
       .sales-visual .planCard, .sales-visual .faceV, .sales-visual .calV { padding: 12px 13px; }
       .sales-visual .checkSteps, .sales-visual .micro6 { display: flex; gap: 3px; }
       .sales-visual .checkSteps i, .sales-visual .micro6 i { width: 13px; height: 5px; border-radius: 2px; display: block; background: var(--track); }
@@ -475,7 +473,6 @@
         .sales-visual .progressHead { min-height: 68px; }
         .sales-visual .trackTime { height: 66px; }
         .sales-visual .tickIcon { height: 23px; width: 23px; }
-        .sales-visual .tasks { margin-top: 4px; }
         .sales-visual .rs { padding: 9px; }
         .sales-visual .rs .card { padding: 10px 12px; margin-bottom: 9px; }
         .sales-visual .fact { padding-block: 5px; }
@@ -525,9 +522,6 @@
         .sales-visual .mstrip .dial b { font-size: 9px; }
         .sales-visual .top .controls .mob { display: none; }
         .sales-visual .mstrip button>svg { height: 15px; width: 15px; }
-        .sales-visual .tinyPlan { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; flex: 1; }
-        .sales-visual .tinyPlan span { display: inline-flex; align-items: center; gap: 4px; }
-        .sales-visual .tinyPlan svg { width: 15px; height: 15px; }
         .sales-visual .chatTop { padding-top: 10px; }
         .sales-visual .chatTop .tabs { height: 34px; }
         .sales-visual .ctaNext { padding: 6px 8px; }
@@ -539,7 +533,6 @@
         .sales-visual .stepV .acts button { min-height: 32px; }
       }
       @media(max-width:355px) {
-        .sales-visual .tinyPlan { gap: 3px; }
         .sales-visual .mstrip { padding-inline: 4px; }
         .sales-visual .fact { padding: 6px; }
         .sales-visual .chatTop h1 { font-size: 14px; }
@@ -575,8 +568,6 @@
       @media(max-width:370px) {
         .sales-visual .entry .avatar { display: none; }
         .sales-visual .words { max-width: 96%; }
-        .sales-visual .tinyPlan svg { width: 13px; }
-        .sales-visual .tinyPlan { gap: 4px; }
         .sales-visual .quick .push { margin-left: auto; }
         .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { width: 28px; }
         .sales-visual .rowTime { font-size: 11px; }
@@ -588,7 +579,6 @@
         .sales-visual .chat .v-flow>.dater:first-child, .sales-visual .chat .v-latest-day>.dater[data-today] { display: none; }
         .sales-visual .bubble { text-wrap: balance; }
         .sales-visual .evt { min-height: 29px; }
-        .sales-visual .dailyPanel { overflow-x: hidden; }
       }
       @media(min-width:746px) and (max-width:840px) {
         .sales-visual .trackWrap { padding-inline: 4px; }
@@ -600,7 +590,6 @@
         .sales-visual .headTools .dayBtn svg { display: none; }
       }
       @media(max-width:340px) {
-        .sales-visual .tinyPlan span { font-size: 11px; }
         .sales-visual .mstrip button { font-size: 11.5px; }
       }
     `;

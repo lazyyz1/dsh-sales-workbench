@@ -392,7 +392,6 @@
       .bb-kpi-val[data-tone="orange"] { color: var(--bb-orange); }
       .bb-kpi-val[data-tone="green"] { color: var(--bb-green); }
       .bb-kpi-val small { font-size: 12.5px; font-weight: 500; color: var(--bb-subtle); letter-spacing: 0; }
-      .bb-kpi-arrow { font-size: 16px; color: var(--bb-subtle); font-weight: 400; margin: 0 1px; }
       .bb-kpi-sub {
         font-size: 11.5px;
         color: var(--bb-subtle);
@@ -403,18 +402,6 @@
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .bb-kpi-bar-wrap {
-        margin-top: 2px;
-        width: 100%;
-        max-width: 128px;
-        height: 4px;
-        border-radius: 999px;
-        background: var(--bb-track);
-        overflow: hidden;
-      }
-      .bb-kpi-bar-fill { height: 100%; border-radius: 999px; background: var(--bb-green); transition: width 320ms ease; }
-      .bb-kpi-bar-fill[data-tone="orange"] { background: var(--bb-orange); }
-      .bb-kpi-bar-fill[data-tone="red"] { background: var(--bb-red); }
       .bb-root button.bb-kpi-cell:hover { background: var(--bb-surface); }
       .bb-mini-ring {
         flex: none;
@@ -512,16 +499,6 @@
         white-space: nowrap;
       }
       .bb-funnel-val small { font-size: 11px; font-weight: 400; color: var(--bb-subtle); margin-left: 2px; }
-      .bb-funnel-conv {
-        text-align: right;
-        font-size: 11px;
-        color: var(--bb-subtle);
-        white-space: nowrap;
-      }
-      .bb-funnel-conv[data-bottleneck="true"] {
-        color: var(--bb-orange);
-        font-weight: 600;
-      }
 
       /* Chart 2: Attio 10px Flat Stage Bar + Crisp 5-Col Legend (Overflow-Safe) */
       .bb-prop-bar {
@@ -757,12 +734,6 @@
         border: 1px solid var(--bb-line);
       }
 
-      .bb-micro-bar { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--bb-muted); }
-      .bb-micro-track { display: block; width: 44px; height: 4px; border-radius: 999px; background: var(--bb-track); overflow: hidden; flex: none; }
-      .bb-micro-fill { display: block; height: 100%; border-radius: 999px; background: var(--bb-blue); }
-      .bb-micro-fill[data-tone="green"] { background: var(--bb-green); }
-      .bb-micro-fill[data-tone="orange"] { background: var(--bb-orange); }
-      .bb-micro-fill[data-tone="red"] { background: var(--bb-red); }
 
       /* Right Action Rail: Tabbed [待决雷达 | S/A 重点] */
       .bb-rail-tabs {
@@ -1023,16 +994,9 @@
       .bb-drawer-bubble small { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--bb-subtle); }
 
       /* V5 Interactive Matrix Scope Sync + Inline Communication Conversion Bar */
-      .bb-pill-btn { cursor: pointer; font-family: inherit; transition: opacity 120ms ease; }
-      .bb-pill-btn:hover { opacity: 0.82; }
       .bb-row-clickable { cursor: pointer; transition: background 110ms ease; }
       .bb-row-clickable.is-selected td { background: var(--bb-blue-fill); }
       .bb-row-clickable.is-selected td:first-child { box-shadow: inset 2.5px 0 0 var(--bb-blue); }
-      .bb-comm-cell { display: grid; gap: 3px; min-width: 60px; }
-      .bb-comm-track { display: block; height: 3px; border-radius: 99px; background: var(--bb-track); overflow: hidden; }
-      .bb-comm-fill { display: block; height: 100%; border-radius: 99px; background: var(--bb-blue); }
-      .bb-comm-fill[data-tone="green"] { background: var(--bb-green); }
-      .bb-comm-fill[data-tone="orange"] { background: var(--bb-orange); }
       .bb-person-scope-bar {
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
         padding: 6px 10px; border-radius: 7px; font-size: 12px; color: var(--bb-blue);

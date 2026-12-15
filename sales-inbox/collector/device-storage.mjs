@@ -8,12 +8,6 @@ export function writeJson(file, value) {
   renameSync(temp, file);
 }
 
-export function httpsOrigin(origin) {
-  const url = new URL(origin);
-  if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password) throw new Error('工作台地址有误');
-  return url.origin;
-}
-
 function dpapi(powershell, protect, input) {
   const method = protect ? 'Protect' : 'Unprotect';
   const script = `
