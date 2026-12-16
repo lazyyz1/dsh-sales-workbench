@@ -225,12 +225,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       Number.isFinite(Date.parse(approval.since)) ? approval : null;
   }
   const intakeEnabled = () => residentSetting() ? Boolean(approvedIntake()) : !portraitAcceptance;
+  const masterConfig = config.intakeMaster;
+  const eventFeed = Boolean(masterConfig?.fetchEvents || masterConfig?.eventsUrl && masterConfig.internalToken);
+  // A failed event fetch must not silently restart the other writer.
+  const pollEnabled = () => !eventFeed && intakeEnabled();
   const legacyDaemon = capabilities.wecomApiSync !== 'core';
   const daemon = legacyDaemon ? createWeComDaemon({ home: workerHome, script: join(HERE, 'wecom-sync.mjs'),
-    readConfig: readSyncConfig, logger, enabled: capabilities.wecomApiSync === 'legacy-worker' && intakeEnabled(), port: config.workerPort,
+    readConfig: readSyncConfig, logger, enabled: capabilities.wecomApiSync === 'legacy-worker' && pollEnabled(), port: config.workerPort,
     intakeSince: portraitAcceptance ? approvedIntake()?.since : undefined,
     pipeLogs: config.harnessEntry === false, dataDir: folder, env: sourceEnv }) : createWeComApiSync({
-    storage, now, logger, fetchImpl, enabled: intakeEnabled,
+    storage, now, logger, fetchImpl, enabled: pollEnabled,
     readConfig: () => {
       const worker = readSyncConfig();
       return { ...worker, intakeSince: approvedIntake()?.since ?? worker.intakeSince };
@@ -382,7 +386,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     sourceEnv.DSH_OFFICE_PUBLIC_ORIGIN || sourceEnv.DSH_OFFICE_PUBLIC_HOST || sourceEnv.HR_WORKBENCH_PUBLIC_ORIGIN) ? {} : undefined);
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, gatewayConfig } =
     createAccountServices({ folder, storage, readSyncConfig, settings,
-      claimDatabase: () => (readSyncConfig().intakeMaster ?? config.intakeMaster)?.dbFile ?? intakeFile,
+      claimDatabase: () => masterConfig?.claimDbFile ?? (readSyncConfig().intakeMaster ?? masterConfig)?.dbFile ?? intakeFile,
       office: officeConfig, publish: (...args) => platform.context('sales').publish(...args),
       disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });
   const dismissedMembers = () => accounts.members({ includeDismissed: true, includePlaceholders: true })
@@ -1043,8 +1047,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   let nextRecordingCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
-  const masterConfig = config.intakeMaster;
-  const intakeHostSync = masterConfig?.fetchEvents || masterConfig?.eventsUrl && masterConfig.internalToken
+  const intakeHostSync = eventFeed
     ? createIntakeHostSync({ storage, deals, now, tenantKey: () => companyIdentity()?.tenantKey,
       configuredCorps: () => [...configuredCorps(), readSyncConfig().corpId, ...(masterConfig.ownedCorpIds ?? [])],
       resolveOwner: (...args) => accounts.directory.leadOwner(...args),
@@ -1109,9 +1112,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(scheduledFollowup ? [
       ['customer-followup', 6000, runFollowup, '客户跟进档案任务暂时无法处理'],
     ] : []),
-    ...(!legacyDaemon ? [['wecom-api-sync', 5000, daemon.tick, '企微同步失败']] : []),
-    ...(capabilities.wecomApiSync === 'legacy-worker' && intakeEnabled() ? [
-      ['wecom-sync', 15000, () => intakeEnabled() && daemon.ensure(), '企微同步器启动失败'],
+    ...(!legacyDaemon && !eventFeed ? [['wecom-api-sync', 5000, daemon.tick, '企微同步失败']] : []),
+    ...(capabilities.wecomApiSync === 'legacy-worker' && pollEnabled() ? [
+      ['wecom-sync', 15000, () => pollEnabled() && daemon.ensure(), '企微同步器启动失败'],
     ] : []),
     ...(!portraitAcceptance ? [['redline-scan', 5 * 60_000, () => mobileEvidence.services().redline.drainPendingScans(), '截图红线扫描失败', { unref: true }],
       ['screenshot-cleanup', 60 * 60_000, mobileEvidence.cleanup, '过期截图清理失败', { unref: true }]] : []),
@@ -1275,6 +1278,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hrRoles = config.createHrRoles?.({ database: sourceEnv.HR_WORKBENCH_NODE_DB, getApp: officeApp, tenant: tenantId,
     currentPerson: id => accounts.directory?.get(id), fetchImpl, now, logger });
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+    readSyncConfig, claimFetch: fetchImpl,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },
     hrRoles, offboarding, followup, customerAccess, publish: (...args) => platform.context('sales').publish(...args), officeConfig: config.office,

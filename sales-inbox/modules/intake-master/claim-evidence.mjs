@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { RequestError } from '../../core/request-error.mjs';
 import { weComCustomerId } from '../../customer-keys.mjs';
 
-export function claimEvidence(database, corp, user, now) {
+export function claimEvidence(database, corp, user, now, { pending, verified } = {}) {
   let db;
   try {
     db = new DatabaseSync(database(), { readOnly: true });
@@ -14,7 +14,7 @@ export function claimEvidence(database, corp, user, now) {
         !Number.isSafeInteger(scan.cursor) || scan.cursor < 0 ||
         db.prepare('SELECT coalesce(max(seq),0) AS n FROM intake_events').get().n < scan.cursor ||
         db.prepare('SELECT status FROM wecom_corps WHERE corp_id=?').get(corp)?.status !== 'active') throw Error();
-    const observed = new Set(scan.singles.map(row => JSON.stringify(row)));
+    const observed = new Set((scan.needsDetail ?? scan.singles).map(row => JSON.stringify(row)));
     const rows = db.prepare(`SELECT l.* FROM intake_ledger l
       WHERE l.corp_id=? AND l.follow_userid=? AND l.friend_status='active'
         AND NOT EXISTS (SELECT 1 FROM intake_ledger r WHERE r.corp_id=l.corp_id AND r.customer_id=l.customer_id
@@ -24,8 +24,12 @@ export function claimEvidence(database, corp, user, now) {
     const proof = new Map();
     for (const r of rows) {
       const key = JSON.stringify([r.external_userid, user, r.relation_epoch, r.entered_at]);
-      if (observed.has(key) && r.customer_id === weComCustomerId(corp, r.external_userid))
-        proof.set(r.external_userid, JSON.stringify([epoch, key]));
+      if (!observed.has(key) || r.customer_id !== weComCustomerId(corp, r.external_userid)) continue;
+      const fingerprint = JSON.stringify([epoch, key]);
+      if (scan.needsDetail) pending?.set(r.external_userid, { fingerprint, enteredAt: r.entered_at });
+      // A scan finishing during the detail request must not expand that request's scope.
+      if ((scan.needsDetail || verified) && verified?.get(r.external_userid) !== fingerprint) continue;
+      proof.set(r.external_userid, fingerprint);
     }
     return proof;
   } catch {

@@ -14,8 +14,8 @@
 | POST `/office-api/admin/sales-policy` | 仅公司管理员可提交 `departments` 编号数组和当前 `version`。空数组关闭部门自动授权，重复或过期的规则版本返回 409。 |
 | POST `/office-api/admin/sales-access` | 公司管理员指定本租户在职员工 `employeeId`，`action` 为 grant、deny 或 inherit。禁止修改自己的资格、主管、超级管理员和已移出销售名单的员工。 |
 | GET `/office-api/admin/unclaimed` | 可见队列中保留已核验使用人但有待处理存量的工作号。普通认领只允许已核验的本人。未绑定时不允许预览和提交，也不会自动创建绑定。 |
-| POST `/office-api/admin/unclaimed/preview` | 传入 `userId` 与 `employeeId`，接待企业取自工作台配置。返回工作号、候选员工、拟认领、排除、保留已分配人数、任务数、档案任务数及五分钟有效的 `preview`。 |
-| POST `/office-api/admin/unclaimed/assign` | 提交相同参数及 `preview`。复核在职资格、公司、队列、成员、绑定、客户版本和任务范围。过期或变更需重新预览。提交和回执在本地同一事务中完成，重复提交相同确认返回原回执。 |
+| POST `/office-api/admin/unclaimed/preview` | 传入 `userId` 与 `employeeId`，接待企业取自工作台配置。若 M1 跳过部分成员，服务端只对本次候选逐户补查企微完整接待详情。工作号或添加时间不匹配、详情不完整的客户继续待核。返回工作号、候选员工、拟认领、排除、保留已分配人数、任务数、档案任务数及五分钟有效的 `preview`。 |
+| POST `/office-api/admin/unclaimed/assign` | 提交相同参数及 `preview`。有跳过成员时重新查详情，不接受客户端提供的核验结果。网络查询后复核管理员会话、双方资格与企业，无法核验时返回 409。复核在职资格、公司、队列、成员、绑定、客户版本和任务范围。过期或变更需重新预览。提交和回执在本地同一事务中完成，重复提交相同确认返回原回执。 |
 | POST `/office-api/wecom/restriction` 与 `/office-api/admin/wecom-restriction` | 传入 `corpId`、`userId` 与 `restriction`。本人和管理员分别走各自入口，复用[手机端限加登记契约](sales-v2-mobile-api.md)。 |
 
 部门配置使用独立的飞书企业范围。登录及原有通讯录对账读取 [飞书用户详情](https://open.feishu.cn/document/server-docs/contact-v3/user/get)，使用 [UserOrder 的主部门标识](https://github.com/larksuite/oapi-sdk-go/blob/v3_main/service/contact/v3/model.go#L6041-L6048) 匹配部门，只有一个明确所属部门时可采用该编号。多部门无唯一主部门、通讯录不可用或任职状态不完整时，暂停新增授权。部门名称仅供选择和展示，显式冻结暂停自动资格。已生效的独立岗位与老板看板配置不随部门改动而重写。角色变动不触发离职交接。

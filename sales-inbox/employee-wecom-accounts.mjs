@@ -288,7 +288,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       })));
   }
 
-  function claimScope(db, corpId, userId, id, actorId, until, selective) {
+  function claimScope(db, corpId, userId, id, actorId, until, selective, details) {
     requireFreeAccount(storage,corpId,userId);
     const slot = queued(db, corpId, userId);
     const employee = get(id), actor = get(actorId);
@@ -314,7 +314,12 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       (!customerOnly || card.wecom.pausedBindingId === binding.id && !card.wecom.backfill) &&
       card.id === weComCustomerId(corpId, card.wecom.externalId) &&
       (!card.wecomOwnerId || card.wecomOwnerId === slot.owner_key));
-    const proof = eligible.length ? claimEvidence(claimDatabase, corpId, userId, now()) : new Map();
+    const proof = eligible.length ? claimEvidence(claimDatabase, corpId, userId, now(), details) : new Map();
+    if (details?.pending) {
+      const allowed = new Set(eligible.map(r => r.body.wecom.externalId));
+      for (const external of details.pending.keys()) if (!allowed.has(external)) details.pending.delete(external);
+      return;
+    }
     const rows = eligible.filter(({body}) => proof.has(body.wecom.externalId));
     const assigned = db.prepare(`SELECT id,version FROM customers WHERE owner_id<>? AND body->>'$.wecom.corpId'=?
       AND body->>'$.wecom.memberId'=? AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?) ORDER BY id`)
@@ -338,10 +343,21 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       ...(customerOnly && {customerOnly:true}), eligible: rows.length, excluded: candidates.length - rows.length, assigned: assigned.length,
       tasks: tasks.length, dossiers: dossiers.length, expiresAt: until, preview: until + '.' + version } };
   }
-  function previewClaim(corpId, userId, id, actorId, selective = false) {
-    return storage.read(db => claimScope(db, corpId, userId, id, actorId, now() + 300000, selective).view);
+  function pendingClaimChecks(corpId, userId, id, actorId, preview) {
+    const pending = new Map();
+    if (preview !== undefined) {
+      const key = JSON.stringify([actorId,corpId,userId,id,preview]);
+      if (storage.doc('wecom-claim-receipts').get(key)) return pending;
+      if (typeof preview !== 'string' || !/^\d+\.[a-f0-9]{64}$/.test(preview) || now() >= Number(preview.split('.')[0]))
+        throw new RequestError(409, '请重新预览认领范围');
+    }
+    storage.read(db => claimScope(db, corpId, userId, id, actorId, 0, false, { pending }));
+    return pending;
   }
-  function assignUnclaimed(corpId, userId, id, actorId, preview, selected) {
+  function previewClaim(corpId, userId, id, actorId, selective = false, verified) {
+    return storage.read(db => claimScope(db, corpId, userId, id, actorId, now() + 300000, selective, { verified }).view);
+  }
+  function assignUnclaimed(corpId, userId, id, actorId, preview, selected, verified) {
     return write(db => {
       if (typeof preview !== 'string' || !/^\d+\.[a-f0-9]{64}$/.test(preview))
         throw new RequestError(409, '请先预览认领范围');
@@ -360,7 +376,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       }
       const until = Number(preview.split('.')[0]);
       if (now() >= until) throw new RequestError(409, '预览已过期，请重新核对');
-      const { slot, rows: eligible, proof, actor, employee, linkedId, view } = claimScope(db, corpId, userId, id, actorId, until, selective);
+      const { slot, rows: eligible, proof, actor, employee, linkedId, view } = claimScope(db, corpId, userId, id, actorId, until, selective, { verified });
       if (view.preview !== preview) throw new RequestError(409, '客户或绑定范围已变化，请重新预览');
       const rows = selective ? eligible.filter((_,i)=>selected.includes(view.choices[i].key)) : eligible;
       if (selective && rows.length!==selected.length) throw new RequestError(409,'所选客户不在本次预览中');
@@ -375,7 +391,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       // A large batch can straddle a callback. Abort the workbench transaction
       // if the independent intake ledger changed while the cards were written.
       if (rows.length) {
-        const latest = claimEvidence(claimDatabase, corpId, userId, now());
+        const latest = claimEvidence(claimDatabase, corpId, userId, now(), { verified });
         if (now() >= until || rows.some(({body}) => latest.get(body.wecom.externalId) !== proof.get(body.wecom.externalId)))
           throw new RequestError(409, '接待关系或核验时效已变化，请重新预览');
       }
@@ -398,7 +414,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
   }
 
   return {
-    wecomAccounts, bindingOwner, forWeCom, leadOwner, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, clearEmptyQueue, previewClaim,
+    wecomAccounts, bindingOwner, forWeCom, leadOwner, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, clearEmptyQueue, pendingClaimChecks, previewClaim,
     primaryWecom, unbindWecom, unclaimed, assignUnclaimed,
     ignoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, true),
     restoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, false),

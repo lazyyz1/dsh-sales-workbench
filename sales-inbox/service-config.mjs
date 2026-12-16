@@ -27,6 +27,16 @@ export function readServiceConfig(file, processEnv = process.env) {
     throw new Error('env 仅接受工作台配置项及字符串值');
   }
   config.env = { ...processEnv, ...env };
+  const intake = config.intakeMaster;
+  if (intake?.eventsUrl !== undefined) {
+    const url = URL.parse(intake.eventsUrl);
+    if (!url || url.protocol !== 'http:' || !['127.0.0.1','localhost','[::1]'].includes(url.hostname) ||
+        url.username || url.password || url.pathname !== '/internal/intake/events' || url.search || url.hash)
+      throw new Error('M1 事件入口须使用本机 /internal/intake/events');
+    intake.internalToken ??= config.env.DSH_SALES_INTAKE_EVENT_TOKEN;
+    if (typeof intake.internalToken !== 'string' || !intake.internalToken.trim())
+      throw new Error('M1 事件入口缺少内部凭据，请检查独立服务配置');
+  }
   config.proxyToken ??= config.env.DSH_SALES_CORE_PROXY_TOKEN || undefined;
   if (config.proxyToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(config.proxyToken)) {
     throw new Error('独立服务代理令牌格式有误');

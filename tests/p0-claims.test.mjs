@@ -1,3 +1,5 @@
+import { createIntakeMasterService } from '../sales-inbox/modules/intake-master/service.mjs';
+import { verifyClaimDetails } from '../sales-inbox/modules/intake-master/claim-details.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -33,7 +35,7 @@ function sample(t) {
   const args=[corp,user,seller.id,admin.id];
   const preview=(selective=true)=>directory.previewClaim(...args,selective);
   const submit=(p,keys)=>directory.assignUnclaimed(...args,p.preview,keys);
-  return {...f,store,db,id,add,card,scan,slot,bind,preview,submit,user};
+  return {...f,store,db,id,add,card,scan,slot,bind,preview,submit,user,directory,args,file};
 }
 
 test('历史卡缺少关系字段时以 M1 为准，106 户中排除全部 10 户多人接待和无活动关系',t=>{
@@ -80,4 +82,36 @@ test('其他工作号未完成轮询也保留待核，完整轮询恢复后允�
     assert.equal(f.submit(preview,chosen).transferred,1);
     assert.equal(f.storage.getCustomer(f.id('single')).body.events.length,1);
   } finally { f.db.close(); }
+});
+
+test('24 个成员有 16 个返回 84061，M1 实际轮询后逐户核验，106 户只放行 96 户',async t=>{
+  const f=sample(t);
+  const team=[f.user,'another',...Array.from({length:6},(_,i)=>'empty'+i),...Array.from({length:16},(_,i)=>'skip'+i)];
+  const contacts=Array.from({length:106},(_,i)=>'contact'+i);
+  const service=createIntakeMasterService({dbFile:f.file,now:f.now,logger:{},requestIntervalMs:0,
+    createWeComApi:()=>({async get(path,q){
+      if(path.endsWith('/get_follow_user_list'))return {follow_user:team};
+      if(q.userid.startsWith('skip'))throw Object.assign(Error('unavailable'),{code:84061});
+      return {external_userid:q.userid===f.user?contacts:q.userid==='another'?contacts.slice(0,10):[]};
+    }})});
+  try{
+    for(const [i,id] of contacts.entries()){f.card(id);f.add(id);if(i<10)f.add(id,'another')}
+    f.bind();
+    const scan=await service.pollCorp(f.corp);
+    assert.equal(scan.skippedUsers.length,16);
+    assert.equal(f.preview().eligible,0);
+    const pending=f.directory.pendingClaimChecks(...f.args);
+    assert.equal(pending.size,96);
+    const confirmed=await verifyClaimDetails(pending,f.corp,f.user,{corpId:f.corp,secret:'fixture'},async url=>{
+      const u=new URL(url);
+      if(u.pathname.endsWith('/gettoken'))return Response.json({errcode:0,access_token:'fixture'});
+      const id=u.searchParams.get('external_userid');
+      return Response.json({errcode:0,external_contact:{external_userid:id},follow_user:[{userid:f.user,createtime:f.now()/1000}]});
+    });
+    const result=f.directory.previewClaim(...f.args,true,confirmed);
+    assert.deepEqual([result.eligible,result.excluded],[96,10]);
+    f.add('contact100','another');
+    assert.throws(()=>f.directory.assignUnclaimed(...f.args,result.preview,[result.choices[0].key],confirmed),{status:409});
+    assert.equal(f.storage.listCustomers({ownerId:f.slot.id}).length,106);
+  } finally {await service.close(); f.db.close()}
 });

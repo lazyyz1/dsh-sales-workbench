@@ -1,3 +1,4 @@
+import { verifyClaimDetails } from '../modules/intake-master/claim-details.mjs';
 import { accountHistory } from '../wecom-account-history.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { addRestriction, setAddRestriction } from '../wecom-add-restrictions.mjs';
@@ -29,7 +30,7 @@ const showAccount = ({ corpId, userId, name, primary, status }) => ({ corpId, us
 const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
-export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogin, wecomLoginConfig, companyIdentity,
+export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity,
   offboarding, followup, customerAccess, publish, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
   salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
@@ -535,8 +536,22 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
         if (!body.userId || typeof body.userId !== 'string') return errorReply(400, '请选择企微账号');
         if (path.endsWith('/preview') || path.endsWith('/assign')) {
           if (!rolesFor(localPerson(body.employeeId)).sales) return errorReply(400, '请选择本公司在职销售员工');
-          if (path.endsWith('/preview')) return reply(200, directory.previewClaim(corp, body.userId, body.employeeId, actor,body.selective===true));
-          return reply(200, directory.assignUnclaimed(corp, body.userId, body.employeeId, actor, body.preview,body.selected));
+          const previewing = path.endsWith('/preview'), company = tenant();
+          const args = [corp, body.userId, body.employeeId, actor];
+          const pending = directory.pendingClaimChecks(...args, previewing ? undefined : body.preview ?? null);
+          let verified;
+          if (pending.size) {
+            const config = readSyncConfig?.();
+            verified = await verifyClaimDetails(pending, corp, body.userId, config, claimFetch, request.signal);
+            // No SQLite transaction spans the network. Re-check the session and roles
+            // before rebuilding the scope and validating the preview in the write transaction.
+            if (accounts.currentSession(session) !== actor || !isOfficeAdmin(context(session).roles) ||
+                company !== tenant() || corp !== wecomLoginConfig()?.corpId || config.secret !== readSyncConfig()?.secret ||
+                !rolesFor(localPerson(body.employeeId)).sales)
+              throw new RequestError(403, '管理权限或企业配置已变化，请刷新');
+          }
+          if (previewing) return reply(200, directory.previewClaim(...args, body.selective===true, verified));
+          return reply(200, directory.assignUnclaimed(...args, body.preview, body.selected, verified));
         } else if (path.endsWith('/ignore')) directory.ignoreUnclaimed(corp, body.userId, actor);
         else directory.restoreUnclaimed(corp, body.userId, actor);
         return ok();

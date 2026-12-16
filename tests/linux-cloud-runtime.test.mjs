@@ -331,3 +331,41 @@ test('AI runs honor the customer ID map and stop before writing a second batch a
   assert.equal(calls.length, 2);
   assert.ok(calls.every(path => path.includes('/tableA/')));
 });
+
+test('云端开启 M1 事件后不并行启动旧进线轮询，来源失联不自动回切，仅读库时不切换来源',async t=>{
+  for (const enabled of [false,true]) {
+    const dataDir=init(t,{corpId,secret});
+    const intakeMaster={claimDbFile:join(dataDir,'intake-master.sqlite')};
+    if(enabled)Object.assign(intakeMaster,{eventsUrl:'http://127.0.0.1:8091/internal/intake/events',internalToken:'local-test'});
+    const core=createWorkbenchCore({dataDir,logger:quiet,
+      config:{platform:'linux',cloud:true,prepareHost:false,intakeMaster,env:{DSH_SALES_CONFIG_KEY:'b'.repeat(64)}},
+      clock:{now:Date.now,setInterval:()=>({unref(){}}),clearInterval(){}},
+      fetch:async url=>{assert.equal(new URL(url).pathname,'/internal/intake/events');return new Response(null,{status:503})}});
+    try {
+      await core.start();
+      const timers=core.health().scheduler.timers;
+      assert.equal(timers.includes('intake-consumer'),enabled);
+      assert.equal(timers.includes('wecom-api-sync'),!enabled);
+      assert.equal(core.health().wecomSync.running,!enabled);
+      if(enabled){
+        await assert.rejects(core.syncIntakeOnce(),/503/);
+        assert.equal(core.health().wecomSync.running,false);
+      }
+    } finally { await core.stop(); }
+  }
+});
+
+test('M1 事件凭据可从指定环境读取，未就绪或非本机入口不得启动', async t=>{
+  const {readServiceConfig}=await import('../sales-inbox/service-config.mjs');
+  const config=join(init(t),'service.json');
+  const target='http://127.0.0.1:8091/internal/intake/events';
+  const env={DSH_SALES_INTAKE_EVENT_TOKEN:'local-fixture'};
+  const configure=eventsUrl=>writeFileSync(config,JSON.stringify({cloud:true,intakeMaster:{eventsUrl}}));
+  configure(target);
+  assert.throws(()=>readServiceConfig(config,{}),/M1/);
+  assert.equal(readServiceConfig(config,env).intakeMaster.internalToken,env.DSH_SALES_INTAKE_EVENT_TOKEN);
+  for(const invalid of ['https://example.invalid/internal/intake/events',target+'?corp=1',target+'/other']){
+    configure(invalid);
+    assert.throws(()=>readServiceConfig(config,env),/M1/);
+  }
+});

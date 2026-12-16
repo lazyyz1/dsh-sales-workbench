@@ -460,12 +460,14 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
         verified.add(external);
       }
       for (const key of changed) ambiguous.add(key.split(':')[1]);
-      const singles = skippedUsers.size ? [] : rows.filter(r => {
+      const singles = rows.filter(r => {
         const key = relationKey(corpId, r.external_userid, r.follow_userid);
         return seen.has(key) && !ambiguous.has(r.external_userid);
       }).map(r => [r.external_userid, r.follow_userid, r.relation_epoch, r.entered_at]);
       sql('INSERT INTO master_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-        .run('claim-scan:' + corpId, JSON.stringify({ startedAt, cursor: watermark(), singles }));
+        .run('claim-scan:' + corpId, JSON.stringify({ startedAt, cursor: watermark(),
+          // Old readers must still see no eligible rows on a partial scan.
+          ...(skippedUsers.size ? { singles: [], needsDetail: singles } : { singles }) }));
     });
   }
 

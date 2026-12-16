@@ -315,5 +315,5 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
   }
   return { get, list, access, resolvePerson, bindingOwner, feishuOpenIdFor, feishuUnionIdFor, leadOwner,
     forWeCom, login, bind, manage, offboard, restoreEmployment, retrySalesHandoffs: salesRole.retry, removeDirectoryAccount, setBindingStatus, releaseUnverifiedBinding, wecomAccounts,
-    primaryWecom, unbindWecom, unclaimed, previewClaim: accounts.previewClaim, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
+    primaryWecom, unbindWecom, unclaimed, pendingClaimChecks: accounts.pendingClaimChecks, previewClaim: accounts.previewClaim, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
 }

@@ -39,14 +39,14 @@ function hrDatabase(folder) {
   return database;
 }
 
-function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom) {
+function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom, claim) {
   const folder = mkdtempSync(join(tmpdir(), 'office-api-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   let at = Date.now();
   const now = () => at;
   const storage = initializeWorkbench(folder);
   const accounts = createSalesAccounts({ storage, now, office: true,
-    claimDatabase: () => scanFixture(folder, corpId, { unused:['one','two'], old:['first','next'], shared:['history'] }, now) });
+    claimDatabase: () => claim ? scanFixture(folder, corpId, claim.members, claim.now, claim.skipped) : scanFixture(folder, corpId, { unused:['one','two'], old:['first','next'], shared:['history'] }, now) });
   let user = 'seller';
   const mockFeishu = async (url, init) => {
     const path = new URL(url).pathname;
@@ -83,7 +83,7 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom)
   const offboarding = employee && createOffboarding({ storage, accounts, settings:{get:()=>null}, rolesFor: p => accounts.officeRolesFor(p),
     tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, wecom, department: async () => '同名部门' } });
   const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
-    followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
+    claimFetch:claim?.fetch, readSyncConfig:wxConfig, followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
     companyIdentity, storage, hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
       seller: { sales: 'sales', ...(workPulseAvailable !== undefined && { 'work-pulse': 'employee' }) },
       admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' }, operator: {company:'admin'},
@@ -694,4 +694,52 @@ test('办公网关连真实本机核心完成扫码、岗位复验和退出，�
   assert.equal((await send('/office-api/admin/offboarding', null, token)).json().settings.wecomInherit, 'auto');
   assert.equal((await send('/hr-archive/api/workbench/auth/feishu/logout', {}, token)).status, 204);
   assert.equal((await send('/office-api/me', null, token)).status, 401);
+});
+
+test('M1 轮询遇到 84061 时仅凭完整详情补证，提交再查，跨页多人、错误时间、无效数据均不放行', async t => {
+  let changed = false, calls = 0;
+  const created = Math.floor(Date.now()/1000) - 60;
+  const claim = { members:{old:['one','two','multi','stale','invalid','mismatch','missing','error']},
+    now:()=>created*1000, skipped:new Set(Array.from({length:16},(_,i)=>'blocked'+i)),
+    async fetch(url, opts) {
+      assert.equal(opts?.method ?? 'GET','GET');
+      const u=new URL(url);
+      assert.equal(u.origin,'https://qyapi.weixin.qq.com');
+      if(u.pathname.endsWith('/gettoken'))return Response.json({errcode:0,access_token:'local',expires_in:7200});
+      assert.equal(u.pathname,'/cgi-bin/externalcontact/get');
+      calls++;
+      const id=u.searchParams.get('external_userid');
+      if(id==='error')return Response.json({errcode:40003});
+      const more=id==='multi' || id==='two' && changed;
+      const second=u.searchParams.has('cursor');
+      const one={userid:second?'else':'old',createtime:id==='stale'?created-1:created};
+      return Response.json({errcode:0,external_contact:{external_userid:id==='mismatch'?'other':id},
+        follow_user:id==='invalid'?[one,{}]:id==='missing'?[]:[one],...(more&&!second&&{next_cursor:'page2'})});
+    }};
+  const f=fixture(t,true,undefined,undefined,undefined,undefined,claim);
+  const admin=(await f.signIn('admin','company')).session;
+  await f.signIn('seller','sales');
+  const employeeId=f.person('seller').id,userId='old';
+  const d=f.accounts.directory,owner=d.leadOwner(corpId,userId,'历史号');
+  const key=id=>weComCustomerId(corpId,id);
+  for(const externalId of claim.members.old) f.storage.insertCustomer({id:key(externalId),owner,
+    wecom:{corpId,externalId,memberId:userId},events:[]});
+  d.bind(employeeId,{corpId,userId});
+  const post=(action,extra={})=>f.request('admin/unclaimed/'+action,{userId,employeeId,...extra},admin);
+  const p=await (await post('preview',{selective:true})).json();
+  assert.deepEqual([p.eligible,p.excluded],[2,6]);
+  assert.equal(JSON.stringify(p).includes('external_userid'),false);
+  const chosen={preview:p.preview,selected:p.choices.map(r=>r.key)};
+  changed=true;
+  assert.equal((await post('assign',chosen)).status,409);
+  for(const id of ['one','two'])assert.equal(f.storage.getCustomer(key(id)).owner_id,owner.id);
+  const p2=await (await post('preview',{selective:true})).json();
+  assert.equal(p2.eligible,1);
+  const next={preview:p2.preview,selected:[p2.choices[0].key]};
+  assert.equal((await post('assign',next)).status,200);
+  const before=calls;
+  assert.equal((await post('assign',next)).status,200);
+  assert.equal(calls,before);
+  assert.equal(f.storage.getCustomer(key('one')).owner_id,employeeId);
+  assert.equal(f.storage.getCustomer(key('two')).owner_id,owner.id);
 });

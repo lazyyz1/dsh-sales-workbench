@@ -3,7 +3,7 @@ import { openIntakeDatabase } from '../../sales-inbox/modules/intake-master/sche
 import { createIntakeStore } from '../../sales-inbox/modules/intake-master/store.mjs';
 import { relationKey } from '../../sales-inbox/modules/shared/contracts.mjs';
 
-export function scanFixture(folder, corpId, members, now = Date.now) {
+export function scanFixture(folder, corpId, members, now = Date.now, skipped = new Set()) {
   const file = join(folder, 'intake-master.sqlite');
   const db = openIntakeDatabase(file);
   try {
@@ -17,7 +17,7 @@ export function scanFixture(folder, corpId, members, now = Date.now) {
         store.recordRelationEvent({ eventKey, type: 'added', corpId, externalId, followUserId,
           occurredAt: now(), enteredAt: now(), addWay: 16 });
     }
-    store.finishScan(corpId, store.watermark(), seen, [], new Set(), new Set(Object.keys(members)));
+    store.finishScan(corpId, store.watermark(), seen, [], skipped, new Set([...Object.keys(members), ...skipped]));
     return file;
   } finally { db.close(); }
 }
