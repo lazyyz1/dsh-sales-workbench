@@ -1,4 +1,5 @@
-﻿import { test } from 'node:test';
+﻿import { scanFixture } from './fixtures/claim-m1.mjs';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -134,6 +135,7 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: sales.person.id }).id, sales.person.id);
   assert.equal(accounts.directory.get(sales.person.id).id, sales.person.id);
   assert.equal(accounts.directory.unclaimed(corpId)[0].customerCount, 1);
+  scanFixture(folder, corpId, { 'fixture-user':['external'] });
   const claim = accounts.directory.previewClaim(corpId, 'fixture-user', sales.person.id, sales.person.id);
   accounts.directory.assignUnclaimed(corpId, 'fixture-user', sales.person.id, sales.person.id, claim.preview);
   assert.deepEqual((await (await team('customers', sales.cookie)).json()).leads.map(lead => lead.owner.id), [sales.person.id]);
@@ -457,6 +459,7 @@ test('verified binding uses the migrated alias when the historical record had no
   const firstLogin = await login(accounts, 'first-login');
   accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' });
   accounts.directory.forWeCom(corpId, 'fixture-pending', '企微人员');
+  scanFixture(folder, corpId, { 'fixture-pending':['pending-customer'] });
   const preview = accounts.directory.previewClaim(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id);
   assert.equal(preview.excluded, 1);
   assert.throws(() => accounts.directory.assignUnclaimed(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id, preview.preview), /冲突/);

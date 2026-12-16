@@ -105,7 +105,7 @@ test('Caddy redirects exact browser GET entries with their query and preserves m
   assert.deepEqual(entries, ['/sales', '/sales/team', '/boss-board', '/office-login']);
   assert.match(caddy, /@office_home \{\s+method GET\s+path \/\s+\}/);
   assert.match(caddy, /handle @office_pages \{\s+redir \* https:\/\/\{\$DSH_OFFICE_DOMAIN\}\{uri\} 302/);
-  assert.match(caddy, /handle \/sales\/team-api\/recordings-upload \{\s+request_body \{\s+max_size 52428800\s+\}\s+import sales_gateway/);
+  assert.match(caddy, /handle \/sales\/team-api\/recordings-upload \{\s+request_body \{\s+max_size 104857600\s+\}\s+import sales_recording_gateway/);
   assert.match(caddy, /handle \/sales\/callback\/\* \{\s+request_body \{\s+max_size 65536\s+\}\s+import sales_gateway/);
   assert.match(caddy, /@sales path \/sales\/\*[^\n]*\n\s+handle @sales \{[\s\S]*?import sales_gateway/);
 });
@@ -176,4 +176,17 @@ test('Harness may append its own settings to the profile patch but not change th
 test('the Harness sidebar opens the workbench without local collection', () => {
   const page = readFileSync(new URL('../sales-inbox/sales-team.js', import.meta.url), 'utf8');
   assert.doesNotMatch(page, /desktopOnboarding|collectorPair/);
+});
+
+test('办公域与销售域的新录音接口都优先使用 100 MiB，保留其他接口上限', () => {
+  const office = read('caddy/hr.Caddyfile');
+  const sales = read('caddy/Caddyfile');
+  for (const config of [office, sales]) {
+    const index = config.indexOf('/sales/m-api/customers/*/recordings');
+    assert.ok(index > 0);
+    assert.match(config.slice(index), /^[^{]*\{\s*request_body \{\s*max_size 104857600\s+\}/);
+    assert.match(config, /600s/);
+  }
+  assert.match(office, /\/recordings[\s\S]*?handle \{\s*request_body \{\s*max_size 11534336/);
+  assert.match(sales, /\/screenshots \{\s*request_body \{\s*max_size 67108864/);
 });

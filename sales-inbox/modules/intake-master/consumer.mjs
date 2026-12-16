@@ -1,3 +1,4 @@
+import { requireIntakeRunning } from './rollback.mjs';
 import { types } from 'node:util';
 import { INTAKE_EVENT_TYPES, validateIntakeEvent, weComCustomerId } from '../shared/contracts.mjs';
 import { immediate, prefixHash } from './schema.mjs';
@@ -54,6 +55,7 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
   const receipts = replayOnly ? 'intake_replay_receipts' : 'intake_consumed_events';
   if (replayOnly) sourceKey = 'replay:' + sourceKey;
   runTransaction(tx => {
+    requireIntakeRunning(tx);
     ensureConsumerSchema(tx);
     if (replayOnly) tx.exec(`CREATE TABLE IF NOT EXISTS intake_replay_receipts (
       event_key TEXT PRIMARY KEY, seq INTEGER NOT NULL, corp_id TEXT NOT NULL,
@@ -61,7 +63,10 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
     tx.prepare(`INSERT INTO intake_consumer_state(source_key,instance_epoch,updated_at) VALUES (?,'',?)
       ON CONFLICT(source_key) DO NOTHING`).run(sourceKey, stamp());
   });
-  const readState = tx => tx.prepare('SELECT * FROM intake_consumer_state WHERE source_key=?').get(sourceKey);
+  const readState = tx => {
+    requireIntakeRunning(tx);
+    return tx.prepare('SELECT * FROM intake_consumer_state WHERE source_key=?').get(sourceKey);
+  };
   const state = () => readDb(readState);
   const update = (tx, epoch, seq, key, hash) => tx.prepare(`UPDATE intake_consumer_state SET instance_epoch=?,
     last_seq=?, last_event_key=?, last_prefix_hash=?, updated_at=? WHERE source_key=?`)

@@ -31,6 +31,8 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, harnessEnt
   const teamAssets = new Map([
     ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
     ['/sales/team-static/sales-team.js', ['sales-team.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/recording-worker.js', ['wwwroot/recording-worker.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/mediabunny-1.66.8.js', ['wwwroot/mediabunny-1.66.8.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/workbench.js', ['client.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/sales-team-renderer.js', ['wwwroot/sales-team-renderer.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/workspace.js', ['workspace.js', 'text/javascript; charset=utf-8']],

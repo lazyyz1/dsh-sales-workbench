@@ -170,7 +170,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   }
 
   const trustedOrigins = trustedHarnessOrigins(options.env || process.env);
-  const server = createServer({ headersTimeout: 8000, requestTimeout: 155000 }, async (req, res) => {
+  const server = createServer({ headersTimeout: 8000, requestTimeout: 605000 }, async (req, res) => {
     try {
       const request = localRequest(req, 'http:', trustedOrigins, res);
       await writeResponse(res, await dispatch(request), req.method);

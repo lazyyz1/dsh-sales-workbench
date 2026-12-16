@@ -1,3 +1,4 @@
+import { requireIntakeRunning } from './rollback.mjs';
 import { ensureIntakeFacts, recordIntakeFact } from './facts.mjs';
 import { createIntakeConsumer } from './consumer.mjs';
 
@@ -6,7 +7,7 @@ const losses = new Set(['deleted_by_customer', 'deleted_by_staff', 'transfer_del
 export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals, accountHealth, tenantKey, configuredCorps,
   now = Date.now, limit = 200, replayOnly = false, onError = error => process.emitWarning(error) }) {
   const runTransaction = work => storage.transaction(() => storage.read(work));
-  runTransaction(ensureIntakeFacts);
+  runTransaction(db => { requireIntakeRunning(db); ensureIntakeFacts(db); });
   const consumer = createIntakeConsumer({ readDb: work => storage.read(work), runTransaction, fetchEvents, limit, now,
     strictContinuity: true, replayOnly });
   function applyEvent(event, db) {
@@ -90,6 +91,7 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
   }
   async function syncOnce() {
     const state = await consumer.pollOnce({ applyEvent });
+    storage.read(requireIntakeRunning);
     if (!replayOnly) await Promise.resolve().then(() => accountHealth?.retryPendingAlerts?.()).catch(onError);
     return state;
   }

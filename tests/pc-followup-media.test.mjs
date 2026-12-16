@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 const code = ['v2-ai', 'v2-screenshots', 'v2-records'].map(name =>
   readFileSync(new URL('../sales-inbox/client-src/' + name + '.js', import.meta.url), 'utf8')).join('\n') +
   // 截图压缩、切段和电脑端构建一样从手机端拼进来。
-  ['image-compress', 'image-slice'].map(name => readFileSync(new URL('../mobile-client/src/' + name + '.js', import.meta.url), 'utf8')
+  ['image-compress', 'image-slice', 'recording-compress'].map(name => readFileSync(new URL('../mobile-client/src/' + name + '.js', import.meta.url), 'utf8')
     .replace(/^export (?=(?:async )?function )/gm, '')).join('\n');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const h = (tag, props, ...children) => ({ tag, props, children: children.flat().filter(Boolean) });
@@ -51,7 +51,7 @@ test('PC 录音使用六种真实裸后缀，拒绝空文件、超大文件和�
   }
   for (const name of ['电话', '电话.wav.exe', '电话.flac']) assert.throws(() => pcAudioExtension(file(name)), /格式/);
   assert.throws(() => pcAudioExtension({ name: '电话.wav', size: 0 }), /为空/);
-  assert.throws(() => pcAudioExtension({ name: '电话.wav', size: 50 * 1024 * 1024 + 1 }), /50 MB/);
+  assert.throws(() => pcAudioExtension({ name: '电话.wav', size: 300 * 1024 * 1024 + 1 }), /300 MB/);
 });
 
 test('录音多选和拖动共用串行队列，失败只重试本条且保留原时间', async () => {

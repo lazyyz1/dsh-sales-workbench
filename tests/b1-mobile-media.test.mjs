@@ -104,8 +104,9 @@ test('录音先判只读和越界，历史代管人到期前后均不能上传',
   }
 });
 
-test('50 MiB 上限；滑动一分钟 6 次按人合计，切换会话和客户仍限流', async t => {
+test('100 MiB 上限；滑动一分钟 6 次按人合计，切换会话和客户仍限流', async t => {
   const f = fixture(t), id = customer(f, 'limit'), other = customer(f, 'limit2');
+  assert.equal(maxRecordingBytes, 100 * 1024 * 1024);
   const oversized = (id, bearer) => recording(f, id, bearer, { headers: { 'content-length': String(maxRecordingBytes + 1) } });
   for (let index = 0; index < 6; index++) {
     await result(oversized(index % 2 ? id : other, token(f)), 413);

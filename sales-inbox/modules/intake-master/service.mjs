@@ -165,6 +165,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
   async function scan(corpId) {
     const corp = store.getCorp(corpId);
     if (corp?.status !== 'active') throw new Error('未找到启用的主体');
+    const startedAt = now();
     const start = store.watermark();
     const api = await apiFor(corp);
     const directory = await api.get('/externalcontact/get_follow_user_list');
@@ -197,7 +198,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
           type: 'added', corpId, externalId, followUserId: user, occurredAt: prev ? now() : details.enteredAt });
       }
     }
-    store.finishScan(corpId, start, seen, additions, skippedUsers, new Set(directory.follow_user));
+    store.finishScan(corpId, start, seen, additions, skippedUsers, new Set(directory.follow_user), startedAt);
     return { observed: seen.size, skippedUsers: [...skippedUsers] };
   }
   async function enrich(corpId) {

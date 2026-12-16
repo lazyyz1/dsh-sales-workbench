@@ -1,3 +1,4 @@
+import { scanFixture } from './fixtures/claim-m1.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,7 +45,8 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom)
   let at = Date.now();
   const now = () => at;
   const storage = initializeWorkbench(folder);
-  const accounts = createSalesAccounts({ storage, now, office: true });
+  const accounts = createSalesAccounts({ storage, now, office: true,
+    claimDatabase: () => scanFixture(folder, corpId, { unused:['one','two'], old:['first','next'], shared:['history'] }, now) });
   let user = 'seller';
   const mockFeishu = async (url, init) => {
     const path = new URL(url).pathname;

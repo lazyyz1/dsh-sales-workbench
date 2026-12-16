@@ -4130,14 +4130,98 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
   return { mount, refresh, perform };
 }
 
+// Keep a compressed clip only while its original File is retained by a draft.
+// No persistent browser storage and no upload until the worker has finished.
+const compressedRecordings = new WeakMap();
+function needsRecordingCompression(file) { return file.size > 30 * 1024 * 1024; }
+
+// Some file pickers omit the MIME type for M4A. The server still checks magic bytes and decodes the file.
+function recordingBody(file) {
+  if (typeof file.type !== 'string' || /^(audio\/|application\/(octet-stream|ogg)$)/i.test(file.type)) return file;
+  return new File([file], file.name, { type: 'application/octet-stream', lastModified: file.lastModified });
+}
+
+function runRecordingWorker(file, signal, progress) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker('/sales/team-static/recording-worker.js', { type: 'module' });
+    let timer;
+    function finish(result) {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      worker.terminate();
+      if (signal?.aborted) reject(signal.reason || new Error('已停止上传。'));
+      else resolve(result);
+    }
+    const cancel = () => finish({ failed: true });
+    const watchdog = () => {
+      clearTimeout(timer);
+      timer = setTimeout(cancel, 120000);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    worker.onerror = worker.onmessageerror = cancel;
+    worker.onmessage = ({ data }) => {
+      if (Number.isInteger(data.percent)) {
+        watchdog();
+        progress?.('压缩中 ' + data.percent + '%');
+      } else finish(data);
+    };
+    watchdog();
+    try { worker.postMessage(file); } catch { cancel(); }
+  });
+}
+
+async function prepareRecording(file, extension, signal, progress) {
+  const limit = 100 * 1024 * 1024;
+  if (signal?.aborted) throw signal.reason || new Error('已停止上传。');
+  if (file.size > 300 * 1024 * 1024) throw new Error('录音文件不能超过 300 MB。');
+  if (!needsRecordingCompression(file)) return { file, extension };
+  const cached = compressedRecordings.get(file);
+  if (cached) return cached;
+  progress?.('正在检查录音…');
+  const result = await runRecordingWorker(file, signal, progress).catch(() => ({ failed: true }));
+  if (signal?.aborted) throw signal.reason || new Error('已停止上传。');
+  if (result.tooLong) throw new Error('录音超过 4 小时，请分段后上传。');
+  if (result.blob?.size > 0 && result.blob.size < file.size && result.blob.size <= limit) {
+    const compressed = { file: result.blob, extension: result.extension };
+    compressedRecordings.set(file, compressed);
+    return compressed;
+  }
+  if (file.size > limit) throw new Error(result.failed
+    ? '本机无法压缩这条录音，请用新版电脑浏览器上传或先将文件压缩至 100 MB 以内。'
+    : '录音压缩后仍超过 100 MB，请分段上传。');
+  return { file, extension, fallback: !!result.failed };
+}
+
+function recordingUploadError(error) {
+  if (error.status === 413) return '录音超过上传入口限制，请核对文件大小和网关配置（上限 100 MB）。';
+  if (error.status === 415) return '录音内容与格式不符或不受支持，请换用 M4A 或 MP3 文件。';
+  if (error.status === 422) return '录音无法完整解码或超过 4 小时，请检查后重试。';
+  if ([408, 504].includes(error.status) || error.code === 'REQUEST_TIMEOUT')
+    return '录音上传超时，请先核对是否已入档，再重试。';
+  return error.message || '录音上传未确认，请先核对附件。';
+}
+
+
 const mobileAudioTypes = ['m4a', 'mp3', 'wav', 'aac', 'amr', 'ogg'];
 const mobileAudioAccept = mobileAudioTypes.map(type => '.' + type).join(',') + ',audio/*';
 function mobileAudioExtension(file) {
   const type = /\.([a-z0-9]+)$/i.exec(file?.name)?.[1]?.toLowerCase();
   if (!file?.size) throw new Error('录音文件为空，请重新选择');
-  if (file.size > 50 * 1024 * 1024) throw new Error('录音文件不能超过 50 MB');
+  if (file.size > 300 * 1024 * 1024) throw new Error('录音文件不能超过 300 MB');
   if (!mobileAudioTypes.includes(type)) throw new Error('请选择 ' + mobileAudioTypes.join(' / ') + ' 格式的录音');
   return type;
+}
+async function uploadRecordingFile({ file, extension, id, signal, request, progress, occurredAt }) {
+  const ready = needsRecordingCompression(file)
+    ? await prepareRecording(file, extension, signal, progress) : { file, extension };
+  if (signal.aborted) throw signal.reason || new Error('已停止上传。');
+  if (needsRecordingCompression(file)) progress?.(ready.fallback ? '压缩不可用，上传原件' : '上传中');
+  const params = new URLSearchParams({ extension: ready.extension, ...(occurredAt && { occurredAt }) });
+  const receipt = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + params, {
+    method: 'POST', body: recordingBody(ready.file), signal, timeoutMs: 600000,
+  });
+  if (!receipt?.recording?.recordingId) throw new Error('录音回执不完整，请先核对附件');
+  return receipt;
 }
 // Keep the product's per-person six uploads/minute limit. The server performs
 // content deduplication; do not assume equal filenames mean equal recordings.
@@ -4152,16 +4236,14 @@ async function uploadMobileClips({ files, id, request, signal, progress }) {
     try { extension = mobileAudioExtension(file); }
     catch (error) { failed.push({name:file.name,message:error.message}); continue; }
     try {
-      const result = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + new URLSearchParams({extension}), {
-        method:'POST',body:file,signal,timeoutMs:120000,
-      });
+      const result = await uploadRecordingFile({ file, extension, id, request, signal,
+        progress: stage => progress?.(index + 1, files.length, stage) });
       if (signal.aborted) break;
-      if (!result?.recording?.recordingId) throw new Error('录音回执不完整，请先核对附件');
       saved.push(result);
     } catch (error) {
       if (signal.aborted) break;
       if ([401,403,404].includes(error.status)) throw error;
-      failed.push({ file, name:file.name, message:error.message || '上传未确认，请先核对附件' });
+      failed.push({ file, name:file.name, message:recordingUploadError(error) });
       if (error.status === 429) {
         for (const pending of files.slice(index+1)) failed.push({file:pending,name:pending.name,message:'达到上传频率上限，请稍后再试'});
         break;
@@ -5220,7 +5302,7 @@ function chatComposer({ id, noteDrafts, customerName, signal, request, wecom, ca
   let busy = false;
   const upload = { busy: value => sync(value ? '识别中…' : '') };
   const extras = chatIcon('plus', '速记标签与客户操作', menu);
-  const mic = chatIcon('mic', '上传通话录音（≤50 MB）', () => audioInput.click());
+  const mic = chatIcon('mic', '上传通话录音（≤300 MB）', () => audioInput.click());
   const photo = chatIcon('picture', '上传聊天截图', () => upload.pick?.());
   const sheet = wecom ? screenshotImport({ request, customerId: id, customerName, signal, controls: upload, onSaved: afterMedia }) : null;
   if (sheet) {
@@ -5302,7 +5384,7 @@ function chatComposer({ id, noteDrafts, customerName, signal, request, wecom, ca
     sync('上传中…');
     try {
       const {failed,saved} = await uploadMobileClips({ files,id,request,signal,
-        progress: (n,total) => sync('上传 ' + n + '/' + total) });
+        progress: (n,total,stage = '上传') => sync(stage + ' ' + n + '/' + total) });
       if (signal.aborted) return;
       failures.push(...failed);
       showFailures();
@@ -7293,7 +7375,7 @@ async function connectWecom({ ww, request, href, signal }) {
 
 
 // 360px 企微聊天工具栏「智能副驾」& 客户 AI 军师 v2：
-// 无感切客监测 → 极简顶条 → 待处理 AI 建议一键采纳 → 置顶 1 秒投喂栏（Ctrl+V 贴图 / 拖拽 / 50MB 录音 / 传完自动出建议）
+// 无感切客监测 → 极简顶条 → 待处理 AI 建议一键采纳 → 置顶 1 秒投喂栏（Ctrl+V 贴图 / 拖拽 / 300MB 录音 / 传完自动出建议）
 // → 双 Tab（AI 军师 + 6 维画像缺口雷达反推话术 | 6 维画像与 30 秒速记排期）→ 发完顺手排下次跟进日。
 
 const sidebarPortraitSpecs = Object.freeze([
@@ -7825,10 +7907,10 @@ function sidebarPage(options) {
       audioBtn.replaceChildren(iconSvg('mic', 13), element('span', '上传中…'));
       syncSubmitState();
       try {
-        const query = new URLSearchParams({ extension: ext, occurredAt: new Date().toISOString() });
-        const uploaded = await request('/customers/' + encodeURIComponent(customer.id) + '/recordings?' + query, {
-          method: 'POST', body: file, signal, timeoutMs: 120000,
-        });
+        const uploaded = await uploadRecordingFile({ file, extension: ext, id: customer.id, request, signal,
+          occurredAt: new Date().toISOString(), progress: stage => {
+            if (!signal.aborted) audioBtn.replaceChildren(iconSvg('mic', 13), element('span', stage));
+          } });
         if (signal.aborted) return;
         if (Number.isSafeInteger(uploaded?.version)) detail = { ...detail, version: uploaded.version };
         void plans.refresh();
@@ -7836,7 +7918,7 @@ function sidebarPage(options) {
         drawReceipt();
         toast('通话录音已上传入档');
       } catch (error) {
-        if (!signal.aborted) toast(error.message || '录音上传失败');
+        if (!signal.aborted) toast(recordingUploadError(error));
       } finally {
         uploading = false;
         audioBtn.disabled = false;

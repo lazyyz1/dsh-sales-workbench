@@ -1,3 +1,6 @@
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pauseIntake, resumeIntake, verifyPause } from '../sales-inbox/modules/intake-master/rollback.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './fixtures/b1-mobile.mjs';
@@ -259,4 +262,44 @@ test('未升级 M1 没有版本字段时不推进正式进度，升级后仍可�
   await sync.syncOnce();
   assert.deepEqual(positions, [0,0]);
   assert.equal(report(date, true).acquisitions.first, 1);
+});
+
+test('冻结 M1 增量可跨重启，回退期间禁止旧写入、在途请求和错误恢复，积压只补一次', async t => {
+  let workbench;
+  t.after(() => workbench?.close());
+  const { folder, db, add, host, report, feed } = replay(t);
+  workbench = new DatabaseSync(join(folder, 'workbench.sqlite'));
+  add('outside', 16);
+  add('handoff', 202);
+  const sync = host();
+  assert.equal((await sync.syncOnce()).last_seq, 2);
+  const before = report();
+  assert.equal(before.totals.wechatAdded, 1);
+  add('backlog', 16);
+  let checkpoint;
+  const inflight = host(args => {
+    const page = feed(args);
+    checkpoint = pauseIntake(workbench, db);
+    return page;
+  });
+  await assert.rejects(inflight.syncOnce(), /paused/);
+  assert.equal(checkpoint.cursor, 2);
+  assert.deepEqual(pauseIntake(workbench, db), checkpoint);
+  assert.throws(() => host(), /paused/);
+  assert.throws(() => workbench.exec('DELETE FROM intake_event_facts'), /paused/);
+  assert.throws(() => resumeIntake(workbench, db, 'wrong'), /token/);
+  const other = openIntakeDatabase(':memory:');
+  try { assert.throws(() => resumeIntake(workbench, other, checkpoint.token), /epoch/); }
+  finally { other.close(); }
+  assert.deepEqual(verifyPause(workbench), checkpoint);
+  assert.deepEqual(report(), before);
+  resumeIntake(workbench, db, checkpoint.token);
+  assert.throws(() => verifyPause(workbench), /checkpoint/);
+  assert.equal((await host().syncOnce()).last_seq, 3);
+  assert.equal((await host().syncOnce()).last_seq, 3);
+  assert.equal(report().totals.wechatAdded, 2);
+  const second = pauseIntake(workbench, db);
+  assert.notEqual(second.token, checkpoint.token);
+  assert.throws(() => resumeIntake(workbench, db, checkpoint.token), /token/);
+  resumeIntake(workbench, db, second.token);
 });

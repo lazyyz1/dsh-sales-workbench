@@ -44,7 +44,7 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
   let busy = false;
   const upload = { busy: value => sync(value ? '识别中…' : '') };
   const extras = chatIcon('plus', '速记标签与客户操作', menu);
-  const mic = chatIcon('mic', '上传通话录音（≤50 MB）', () => audioInput.click());
+  const mic = chatIcon('mic', '上传通话录音（≤300 MB）', () => audioInput.click());
   const photo = chatIcon('picture', '上传聊天截图', () => upload.pick?.());
   const sheet = wecom ? screenshotImport({ request, customerId: id, customerName, signal, controls: upload, onSaved: afterMedia }) : null;
   if (sheet) {
@@ -126,7 +126,7 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
     sync('上传中…');
     try {
       const {failed,saved} = await uploadMobileClips({ files,id,request,signal,
-        progress: (n,total) => sync('上传 ' + n + '/' + total) });
+        progress: (n,total,stage = '上传') => sync(stage + ' ' + n + '/' + total) });
       if (signal.aborted) return;
       failures.push(...failed);
       showFailures();

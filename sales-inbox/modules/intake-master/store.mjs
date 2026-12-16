@@ -419,7 +419,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   }
 
   // A callback accepted while a scan was in flight wins over that scan's snapshot.
-  function finishScan(corpId, startCursor, seen, additions, skippedUsers = new Set(), visibleUsers) {
+  function finishScan(corpId, startCursor, seen, additions, skippedUsers = new Set(), visibleUsers, startedAt = now()) {
     return immediate(db, () => {
       const changed = new Set(sql('SELECT external_userid,follow_userid FROM intake_events WHERE corp_id=? AND seq>?')
         .all(corpId, startCursor).map(r => relationKey(corpId, r.external_userid, r.follow_userid)));
@@ -451,6 +451,21 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
         } else counts[key] = 1;
       }
       sql("UPDATE master_meta SET value=? WHERE key='poll_missing_counts'").run(JSON.stringify(counts));
+      // Only a completed scan can attest to uniqueness. Include raw sightings even if
+      // a stale add was suppressed, and invalidate callbacks racing this scan.
+      const verified = new Set(), ambiguous = new Set();
+      for (const key of seen) {
+        const [, external, member] = key.split(':');
+        if (verified.has(external) || !visibleUsers?.has(member) || skippedUsers.has(member)) ambiguous.add(external);
+        verified.add(external);
+      }
+      for (const key of changed) ambiguous.add(key.split(':')[1]);
+      const singles = skippedUsers.size ? [] : rows.filter(r => {
+        const key = relationKey(corpId, r.external_userid, r.follow_userid);
+        return seen.has(key) && !ambiguous.has(r.external_userid);
+      }).map(r => [r.external_userid, r.follow_userid, r.relation_epoch, r.entered_at]);
+      sql('INSERT INTO master_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+        .run('claim-scan:' + corpId, JSON.stringify({ startedAt, cursor: watermark(), singles }));
     });
   }
 

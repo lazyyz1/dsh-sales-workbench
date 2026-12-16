@@ -453,7 +453,11 @@ test('standalone gateway preserves TLS, allowed employee routes, origin policy, 
     assert.match(page.text, /sales-login-template/);
     assert.match(page.headers['content-security-policy'], /default-src 'self'.*frame-ancestors 'none'/);
     const assets = ['/sales/team-static/sales-team.js', '/sales/team-static/workbench.js',
-      '/sales/team-static/sales-team-renderer.js', '/sales/team-static/workspace.js', '/sales/team-static/workspace.css'];
+      '/sales/team-static/sales-team-renderer.js', '/sales/team-static/workspace.js', '/sales/team-static/workspace.css',
+      '/sales/team-static/recording-worker.js', '/sales/team-static/mediabunny-1.66.8.js'];
+    const worker = await request(gateway.origin, '/sales/team-static/recording-worker.js');
+    assert.match(worker.headers['content-security-policy'], /script-src 'self'/);
+    assert.match(worker.text, /\.\/mediabunny-1\.66\.8\.js/);
     for (const path of assets) assert.equal((await request(gateway.origin, path, { method: 'HEAD' })).status, 200);
     for (const path of ['customers', 'daily', 'chat', 'notification-status', 'wecom-status', 'wecom-connection']) {
       assert.equal((await request(gateway.origin, '/sales/team-api/' + path)).status, 401);

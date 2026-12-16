@@ -12,7 +12,7 @@ import { RequestError } from './core/request-error.mjs';
 export const recordingUploadPath = '/sales/team-api/recordings-upload';
 export const recordingPath = '/sales/team-api/recordings';
 export const recordingMediaPath = '/sales/team-api/recording-media';
-export const maxRecordingBytes = 50 * 1024 * 1024;
+export const maxRecordingBytes = 100 * 1024 * 1024;
 const maxSeconds = 4 * 60 * 60;
 const exec = promisify(execFile);
 const formats = {
@@ -61,7 +61,7 @@ async function decodeDuration(file, extension, signal, execute) {
     const decoded = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', ...input, '-map', '0:a:0',
       '-vn', '-sn', '-dn', '-t', String(maxSeconds + 1), '-stats_period', '5', '-progress', 'pipe:1',
       '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', '-y', '-f', 's16le', devNull],
-    { signal, timeout: 90000, windowsHide: true, maxBuffer: 32768 });
+    { signal, timeout: 180000, windowsHide: true, maxBuffer: 32768 });
     const seconds = Number([...decoded.stdout.matchAll(/^total_size=(\d+)\r?$/gm)].at(-1)?.[1]) / 32000;
     if (seconds > 0 && seconds <= maxSeconds) return seconds;
   } catch (error) {

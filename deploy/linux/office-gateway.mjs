@@ -840,6 +840,7 @@ export function createOfficeGateway({
     }
   });
 
+  server.requestTimeout = 600000;
   return server;
 }
 

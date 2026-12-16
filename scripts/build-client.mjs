@@ -16,7 +16,7 @@ export function buildClient() {
         .replace(/^export function /gm, 'function ');
     }
     return ['../customer-media.mjs', '../../mobile-client/src/actor-name.js', '../../mobile-client/src/moment-card.js',
-      '../../mobile-client/src/image-compress.js', '../../mobile-client/src/image-slice.js'].includes(file)
+      '../../mobile-client/src/recording-compress.js', '../../mobile-client/src/image-compress.js', '../../mobile-client/src/image-slice.js'].includes(file)
       ? code.replace(/^export (?=(?:async )?function )/gm, '') : code;
   }).join('');
 }

@@ -101,6 +101,8 @@ const salesPaths = new Map([
   ['/sales/team-api/business-profile', ['GET', 'POST']],
   ['/sales/team', ['GET', 'HEAD']],
   ['/sales/team-static/sales-team.js', ['GET', 'HEAD']],
+  ['/sales/team-static/recording-worker.js', ['GET', 'HEAD']],
+  ['/sales/team-static/mediabunny-1.66.8.js', ['GET', 'HEAD']],
   ['/sales/team-static/workbench.js', ['GET', 'HEAD']],
   ['/sales/team-static/sales-team-renderer.js', ['GET', 'HEAD']],
   ['/sales/team-static/workspace.js', ['GET', 'HEAD']],
@@ -246,7 +248,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
   fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, asrSource, officeOrigins = [], now = Date.now }) {
   const loginAllowed = rateLimit(now, { limit: 12, capacity: 2048, duration: 60000 });
   const gzipAssets = new Map();
-  const options = { requestTimeout: 150000, headersTimeout: 8000, keepAliveTimeout: 5000 };
+  const options = { requestTimeout: 600000, headersTimeout: 8000, keepAliveTimeout: 5000 };
   const handle = async (req, res) => {
     try {
       const config = readConfig();
@@ -416,7 +418,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const controller = new AbortController();
       res.on('close', () => { if (!res.writableEnded) controller.abort(); });
       if (res.destroyed) return;
-      const timeout = coach ? DEFAULT_LIMITS.sseTimeoutMs : upload || screenshot ? 150000 : 90000;
+      const timeout = coach ? DEFAULT_LIMITS.sseTimeoutMs : upload ? 600000 : screenshot ? 150000 : 90000;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
       const forward = requestBody => fetchImpl(upstream + path, {
         method: req.method === 'HEAD' && !media && !spa ? 'GET' : req.method, headers: requestHeaders, body: requestBody,
@@ -452,6 +454,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         return reply(res, 502, '销售工作台暂不可用');
       }
       const headers = { ...responseHeaders };
+      if (url.pathname === '/sales/team-static/recording-worker.js')
+        headers['content-security-policy'] = "default-src 'none'; script-src 'self'";
       if (spa) headers['content-security-policy'] = mobileCsp;
       if (url.pathname === '/sales/team') headers['content-security-policy'] = workbenchCsp(callbackOrigin);
       if (url.pathname === '/boss-board') headers['content-security-policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";

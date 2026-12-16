@@ -7,7 +7,7 @@ import { disabledCollectorPaths, disabledCollectorReply } from './core/disabled-
 import { mobileRecordingPath, mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
-export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 145000 } = {}) {
+export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 600000 } = {}) {
   const base = new URL(address);
   const port = Number(base.port);
   if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(base.hostname) ||
@@ -74,7 +74,7 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
     // stream for minutes on slow links and must not be cut mid-body.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException('上游响应超时', 'TimeoutError')),
-      upload || screenshot ? uploadTimeout : responseTimeout);
+      upload ? uploadTimeout : screenshot ? Math.min(uploadTimeout, 145000) : responseTimeout);
     try {
       const method = request?.method || spec.methods[0];
       let result;

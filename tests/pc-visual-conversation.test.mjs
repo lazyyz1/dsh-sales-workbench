@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 const source = ['progress', 'v2-ai', 'v2-records', 'v2-screenshots', 'visual-workbench', 'visual-conversation'].map(name =>
   readFileSync(new URL('../sales-inbox/client-src/' + name + '.js', import.meta.url), 'utf8')).join('\n') +
   // 截图压缩、切段和电脑端构建一样从手机端拼进来。
-  ['image-compress', 'image-slice'].map(name => readFileSync(new URL('../mobile-client/src/' + name + '.js', import.meta.url), 'utf8')
+  ['image-compress', 'image-slice', 'recording-compress'].map(name => readFileSync(new URL('../mobile-client/src/' + name + '.js', import.meta.url), 'utf8')
     .replace(/^export (?=(?:async )?function )/gm, '')).join('\n');
 const h = (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat().filter(Boolean) });
 const nodes = row => typeof row === 'object' ? [row, ...row.children.flatMap(nodes)] : [row];

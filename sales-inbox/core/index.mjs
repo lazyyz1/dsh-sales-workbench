@@ -382,6 +382,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     sourceEnv.DSH_OFFICE_PUBLIC_ORIGIN || sourceEnv.DSH_OFFICE_PUBLIC_HOST || sourceEnv.HR_WORKBENCH_PUBLIC_ORIGIN) ? {} : undefined);
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, gatewayConfig } =
     createAccountServices({ folder, storage, readSyncConfig, settings,
+      claimDatabase: () => (readSyncConfig().intakeMaster ?? config.intakeMaster)?.dbFile ?? intakeFile,
       office: officeConfig, publish: (...args) => platform.context('sales').publish(...args),
       disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });
   const dismissedMembers = () => accounts.members({ includeDismissed: true, includePlaceholders: true })

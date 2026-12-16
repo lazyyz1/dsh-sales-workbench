@@ -10,11 +10,12 @@ import { segmentedTabs, tagPillBar } from '../components.js';
 import { actionButton, actionLink, element, emptyState, iconSvg, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerFollowups } from './followup-panel.js';
-import { mobileAudioAccept, mobileAudioExtension } from '../recording-logic.js';
+import { recordingUploadError } from '../recording-compress.js';
+import { mobileAudioAccept, mobileAudioExtension, uploadRecordingFile } from '../recording-logic.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
 
 // 360px 企微聊天工具栏「智能副驾」& 客户 AI 军师 v2：
-// 无感切客监测 → 极简顶条 → 待处理 AI 建议一键采纳 → 置顶 1 秒投喂栏（Ctrl+V 贴图 / 拖拽 / 50MB 录音 / 传完自动出建议）
+// 无感切客监测 → 极简顶条 → 待处理 AI 建议一键采纳 → 置顶 1 秒投喂栏（Ctrl+V 贴图 / 拖拽 / 300MB 录音 / 传完自动出建议）
 // → 双 Tab（AI 军师 + 6 维画像缺口雷达反推话术 | 6 维画像与 30 秒速记排期）→ 发完顺手排下次跟进日。
 
 const sidebarPortraitSpecs = Object.freeze([
@@ -546,10 +547,10 @@ export function sidebarPage(options) {
       audioBtn.replaceChildren(iconSvg('mic', 13), element('span', '上传中…'));
       syncSubmitState();
       try {
-        const query = new URLSearchParams({ extension: ext, occurredAt: new Date().toISOString() });
-        const uploaded = await request('/customers/' + encodeURIComponent(customer.id) + '/recordings?' + query, {
-          method: 'POST', body: file, signal, timeoutMs: 120000,
-        });
+        const uploaded = await uploadRecordingFile({ file, extension: ext, id: customer.id, request, signal,
+          occurredAt: new Date().toISOString(), progress: stage => {
+            if (!signal.aborted) audioBtn.replaceChildren(iconSvg('mic', 13), element('span', stage));
+          } });
         if (signal.aborted) return;
         if (Number.isSafeInteger(uploaded?.version)) detail = { ...detail, version: uploaded.version };
         void plans.refresh();
@@ -557,7 +558,7 @@ export function sidebarPage(options) {
         drawReceipt();
         toast('通话录音已上传入档');
       } catch (error) {
-        if (!signal.aborted) toast(error.message || '录音上传失败');
+        if (!signal.aborted) toast(recordingUploadError(error));
       } finally {
         uploading = false;
         audioBtn.disabled = false;

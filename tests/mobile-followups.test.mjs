@@ -145,7 +145,7 @@ test('录音提交裸后缀，与当前服务端的六个格式一致，不将�
     assert.throws(() => mobileAudioExtension({ name, size: 1000 }), /格式/);
   }
   assert.throws(() => mobileAudioExtension({ name: 'a.wav', size: 0 }), /空/);
-  assert.throws(() => mobileAudioExtension({ name: 'a.wav', size: 51 * 1024 * 1024 }), /50 MB/);
+  assert.throws(() => mobileAudioExtension({ name: 'a.wav', size: 301 * 1024 * 1024 }), /300 MB/);
 });
 
 function setupDom(t) {

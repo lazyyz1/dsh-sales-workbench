@@ -304,7 +304,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 
 **录音**
 
-- 请求体是音频原始字节，`Content-Type` 为 `audio/*`、`application/octet-stream` 或 `application/ogg`，不能压缩。`extension` 取 `mp3 / wav / m4a / ogg / aac / amr`，服务端会核对文件内容，格式不支持返回 415。单个文件最大 50 MiB，时长最多 4 小时。
+- 请求体是音频原始字节，`Content-Type` 为 `audio/*`、`application/octet-stream` 或 `application/ogg`，不接受 HTTP Content-Encoding 压缩。`extension` 取 `mp3 / wav / m4a / ogg / aac / amr`，服务端会核对文件内容，格式不支持返回 415。单个请求最大 100 MiB，录音最多 4 小时。电脑、手机和企微侧栏允许选择 300 MiB 以内的文件，30 MiB 以内直接上传，较大文件在支持的浏览器中本地转码，目标码率 48 kbps，保留单声道或双声道。原本码率较低、不支持本地转码或转码未减小体积时，允许直接上传 100 MiB 以内的原件。上传超时 600 秒，收到入档回执前请勿离开当前客户页。回听和服务端去重使用实际上传的文件，原始文件留在设备上。
 - `occurredAt` 是带时区的实际通话时间，不能晚于当前时间 2 分钟以上，省略时取上传时刻。可选请求头 `X-Sales-Recording-Metadata` 是 URL 编码的 JSON `{note?, participants?}`：`note` 最多 500 字，`participants` 是逗号分隔的名单，最多 12 人。
 - 同一客户、同一文件按内容哈希去重。重复上传返回原记录；原记录已撤销时返回 409。每人每分钟最多传 6 个，超出返回 429 `RATE_LIMITED`。上传成功只表示已入队，转写进度从 `GET /customers/:id/followups/transcript` 读取。
 

@@ -20,6 +20,7 @@
   "visual-workbench.js",
   "customer-archive.js",
   "v2-crm.js",
+  "../../mobile-client/src/recording-compress.js",
   "v2-records.js",
   "visual-conversation.js",
   "connection-panel.js",

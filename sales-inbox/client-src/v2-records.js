@@ -36,7 +36,7 @@
     function pcAudioExtension(file) {
       const ext = /\.([a-z0-9]+)$/i.exec(file?.name || '')?.[1].toLowerCase();
       if (!file?.size) throw new Error('录音文件为空，请重新选择。');
-      if (file.size > 50 * 1024 * 1024) throw new Error('录音文件不能超过 50 MB。');
+      if (file.size > 300 * 1024 * 1024) throw new Error('录音文件不能超过 300 MB。');
       if (!pcAudioTypes.includes(ext)) throw new Error('请选择 ' + pcAudioTypes.join(' / ') + ' 格式的录音。');
       return ext;
     }
@@ -71,15 +71,20 @@
               try {
                 // Preserve an explicitly entered call time. For an undated file the
                 // mobile endpoint records its own receipt time and checks the hash.
-                const query = new URLSearchParams({extension:job.extension,...(job.occurredAt && {occurredAt:job.occurredAt})});
+                const prepared = needsRecordingCompression(job.file)
+                  ? await prepareRecording(job.file, job.extension, signal, text => { job.text = text; show(); }) : job;
+                if (signal.aborted) return;
+                job.text = prepared.fallback ? '压缩不可用，上传原件…' : '上传中…';
+                show();
+                const query = new URLSearchParams({extension:prepared.extension,...(job.occurredAt && {occurredAt:job.occurredAt})});
                 receipt = await v2Request('/customers/' + encodeURIComponent(id) + '/recordings?' + query, {
-                  method: 'POST', body: job.file, signal, timeoutMs: 120000,
+                  method: 'POST', body: recordingBody(prepared.file), signal, timeoutMs: 600000,
                 });
                 if (!receipt?.recording?.state && !receipt?.recording?.recordingId)
                   throw new Error('未取得录音回执，请先核对附件再重试。');
               } catch (failure) {
                 if (signal.aborted) return;
-                Object.assign(job, { status: 'failed', text: failure.message || '录音上传失败。' });
+                Object.assign(job, { status: 'failed', text: recordingUploadError(failure) });
                 show();
                 continue;
               }
@@ -134,8 +139,8 @@
       return h(compact ? Fragment : 'section', compact ? null : { className: 'sales-soft-card', 'aria-label': '上传通话录音' },
         h('input', { ref: picker, type: 'file', multiple: true, accept: pcAudioTypes.map(type => '.' + type).join(','), hidden: true,
           onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; queue.current?.enqueue(files); } }),
-        button(busy ? '添加更多录音' : '上传通话录音 (≤50MB)', { disabled: false, onClick: () => picker.current?.click() }),
-        !compact && caption('支持 ' + pcAudioTypes.join(' / ') + '，每段最多 50 MB，可多选。'),
+        button(busy ? '添加更多录音' : '上传通话录音 (≤300 MB)', { disabled: false, onClick: () => picker.current?.click() }),
+        !compact && caption('支持 ' + pcAudioTypes.join(' / ') + '，每段最多 300 MB，可多选。'),
         rows.length > 0 && h('div', { role: 'status', style: { flexBasis: '100%', overflowWrap: 'anywhere' } },
           ...rows.map(row => h('div', { key: row.key, className: 'sales-feedback', 'data-error': ['failed', 'invalid'].includes(row.status) },
             row.name + ' · ' + row.text, row.status === 'failed' && quietButton('重试', { onClick: () => queue.current?.retry(row.key) }))),

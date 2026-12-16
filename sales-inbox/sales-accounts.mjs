@@ -25,8 +25,8 @@ const teamToken = rawCookie => (rawCookie || '').split(';').map(value => value.t
   .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
 const publicPerson = ({ id, name }) => ({ id, name });
 
-export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false, publish, tenantKey }) {
-  const directory = storage.readOnly ? null : createPeople(storage, now, office, publish, tenantKey);
+export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false, publish, tenantKey, claimDatabase }) {
+  const directory = storage.readOnly ? null : createPeople(storage, now, office, publish, tenantKey, claimDatabase);
   const salesPolicy = createSalesPolicy({ storage, directory, office, now });
   const records = storage.doc('sales-accounts');
   const sessionLimits = storage.doc('sales-session-limits');

@@ -1,3 +1,4 @@
+import { claimEvidence } from './modules/intake-master/claim-evidence.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { weComCustomerId, validWeComId } from './wecom-leads.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -72,7 +73,7 @@ export function ensureEmployeeAccounts(db) {
   }
 }
 
-export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, tenantKey, canReceive }) {
+export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, tenantKey, canReceive, claimDatabase }) {
   const timestamp = () => new Date(now()).toISOString();
   const write = fn => storage.transaction(() => storage.read(fn));
   function wecomAccounts(id, { includeUnbound = false } = {}) {
@@ -305,7 +306,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     const candidates = storage.listCustomers({ ownerId: slot.owner_key }).filter(({body}) => body.tenantKey == null || body.tenantKey === tenant);
     if (db.prepare(`SELECT 1 FROM people WHERE id=? AND (placeholder=0 OR feishu_tenant IS NOT NULL)`).get(slot.owner_key))
       throw new RequestError(409, '队列与真实员工身份冲突，请先核对');
-    const rows = candidates.filter(({ body: card }) => !card.feishuPilot && !card.wecom?.local && card.owner?.id === slot.owner_key &&
+    const eligible = candidates.filter(({ body: card }) => !card.feishuPilot && !card.wecom?.local && card.owner?.id === slot.owner_key &&
       (!card.tenantKey || card.tenantKey === tenant) && card.wecom?.corpId === corpId &&
       card.wecom.memberId === userId && validWeComId(card.wecom.externalId) &&
       !card.wecom.removed && !card.wecom.transferReview && !card.wecom.pendingInheritance &&
@@ -313,6 +314,8 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       (!customerOnly || card.wecom.pausedBindingId === binding.id && !card.wecom.backfill) &&
       card.id === weComCustomerId(corpId, card.wecom.externalId) &&
       (!card.wecomOwnerId || card.wecomOwnerId === slot.owner_key));
+    const proof = eligible.length ? claimEvidence(claimDatabase, corpId, userId, now()) : new Map();
+    const rows = eligible.filter(({body}) => proof.has(body.wecom.externalId));
     const assigned = db.prepare(`SELECT id,version FROM customers WHERE owner_id<>? AND body->>'$.wecom.corpId'=?
       AND body->>'$.wecom.memberId'=? AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?) ORDER BY id`)
       .all(slot.owner_key, corpId, userId, tenant);
@@ -324,12 +327,13 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       db.prepare('SELECT lead,generation FROM customer_dossier_jobs WHERE lead IN (SELECT value FROM json_each(?)) ORDER BY lead')
         .all(customerIds) : [];
     const version = createHmac('sha256', previewSecret).update(JSON.stringify([tenant,corpId,userId,id,actorId,until,selective,
-      employee.sales_epoch,slot,binding,customerOnly,candidates.map(r => [r.body.id,r.version]).sort(),assigned,tasks,dossiers])).digest('hex');
+      employee.sales_epoch,slot,binding,customerOnly,rows.map(r => proof.get(r.body.wecom.externalId)).sort(),
+      candidates.map(r => [r.body.id,r.version]).sort(),assigned,tasks,dossiers])).digest('hex');
     const choices = selective ? rows.map(({body}) => ({
       key:createHmac('sha256',previewSecret).update(version + ':' + body.id).digest('hex').slice(0,24),
       suffix:body.id.slice(-8),
     })) : undefined;
-    return { slot, rows, actor, employee, linkedId:binding.employee_id, view: { corpId, userId, name: slot.name, employeeId: id, employeeName: employee.name,
+    return { slot, rows, proof, actor, employee, linkedId:binding.employee_id, view: { corpId, userId, name: slot.name, employeeId: id, employeeName: employee.name,
       ...(selective && {choices}),
       ...(customerOnly && {customerOnly:true}), eligible: rows.length, excluded: candidates.length - rows.length, assigned: assigned.length,
       tasks: tasks.length, dossiers: dossiers.length, expiresAt: until, preview: until + '.' + version } };
@@ -356,7 +360,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       }
       const until = Number(preview.split('.')[0]);
       if (now() >= until) throw new RequestError(409, '预览已过期，请重新核对');
-      const { slot, rows: eligible, actor, employee, linkedId, view } = claimScope(db, corpId, userId, id, actorId, until, selective);
+      const { slot, rows: eligible, proof, actor, employee, linkedId, view } = claimScope(db, corpId, userId, id, actorId, until, selective);
       if (view.preview !== preview) throw new RequestError(409, '客户或绑定范围已变化，请重新预览');
       const rows = selective ? eligible.filter((_,i)=>selected.includes(view.choices[i].key)) : eligible;
       if (selective && rows.length!==selected.length) throw new RequestError(409,'所选客户不在本次预览中');
@@ -368,6 +372,13 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       audit(db, id, actorId, 'wecom-claim', timestamp(), { corpId, userId, previousOwner: slot.owner_key,
         customers: rows.length, excluded: view.excluded, reason });
       const result = { ok: true, transferred: rows.length, excluded: view.excluded };
+      // A large batch can straddle a callback. Abort the workbench transaction
+      // if the independent intake ledger changed while the cards were written.
+      if (rows.length) {
+        const latest = claimEvidence(claimDatabase, corpId, userId, now());
+        if (now() >= until || rows.some(({body}) => latest.get(body.wecom.externalId) !== proof.get(body.wecom.externalId)))
+          throw new RequestError(409, '接待关系或核验时效已变化，请重新预览');
+      }
       receipts.set(key, selective ? {...result,selection} : result);
       return result;
     });

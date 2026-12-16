@@ -1,3 +1,4 @@
+import { scanFixture } from './fixtures/claim-m1.mjs';
 import { customerAcquisitions } from '../sales-inbox/daily-acquisitions.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { prepareWeComImport, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -17,7 +18,8 @@ function fixture(t) {
   const folder = mkdtempSync(join(tmpdir(), 'employee-accounts-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const storage = initializeWorkbench(folder);
-  const directory = createPeople(storage);
+  const directory = createPeople(storage, Date.now, undefined, undefined, undefined,
+    () => scanFixture(folder, corp, { unclaimed:['before'] }, () => Date.now() - 1000));
   return { storage, directory, folder };
 }
 
@@ -76,9 +78,10 @@ test('启动迁移保留员工键，冻结离职账号和占位引用，多次�
 });
 
 test('V4 人工停用保留企微绑定，新客进队列仅分配客户，不把工作号给接手人', t => {
-  const {storage} = fixture(t);
+  const {storage,folder} = fixture(t);
   const office = {employeeRoles:{}}, tenant = 'tenant';
-  const accounts = createSalesAccounts({storage,office,tenantKey:()=>tenant});
+  const accounts = createSalesAccounts({storage,office,tenantKey:()=>tenant,
+    claimDatabase: () => scanFixture(folder, corp, { wxA:['new','prior'] }, () => Date.now() - 1000)});
   const d = accounts.directory;
   const [seller,receiver,admin] = ['old','next','admin'].map(id=>d.login(identity(id),null,{unassigned:true}));
   for (const p of [seller,receiver,admin]) office.employeeRoles[p.id]={sales:'sales'};
