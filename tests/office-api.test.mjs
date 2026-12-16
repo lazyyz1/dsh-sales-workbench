@@ -743,3 +743,81 @@ test('M1 轮询遇到 84061 时仅凭完整详情补证，提交再查，跨页�
   assert.equal(f.storage.getCustomer(key('one')).owner_id,employeeId);
   assert.equal(f.storage.getCustomer(key('two')).owner_id,owner.id);
 });
+
+test('部门调岗事件只触发查证，任务跨重启、失败重试，撤销旧会话且不误办离职', async t=>{
+  let department='od_sales',reads=0,unavailable=false;
+  const employee=async()=>{
+    reads++;
+    if(unavailable)throw Error('offline');
+    return {department_ids:[department],status:{is_activated:true,is_resigned:false}};
+  };
+  const f=fixture(t,true,false,employee);
+  const admin=(await f.signIn('admin','company')).session;
+  await f.request('admin/sales-policy',{departments:['od_sales'],version:0},admin);
+  const {session}=await f.signIn('rep','sales');
+  const me=async()=> (await (await f.request('me',undefined,session)).json()).roles.sales;
+  assert.equal(await me(),'sales');
+  const day=new Date(f.now()+8*3600000).toISOString().slice(0,10);
+  f.storage.doc('office-directory-state').set('reconciled:'+tenantKey,{day,status:'ok'});
+  const event=id=>({header:{tenant_key:tenantKey,app_id:appId,event_type:'contact.user.updated_v3',event_id:id},
+    event:{object:{user_id:'rep',department_ids:['od_other'],status:{is_resigned:false}}}});
+  const reboot=()=>createOffboarding({accounts:f.accounts,storage:f.storage,settings:{get:()=>null},now:f.now,
+    rolesFor:p=>f.accounts.officeRolesFor(p),tenant:()=>tenantKey,appId:()=>appId,
+    platforms:{employee,department:async()=> '测试部门'},logger:{warn(){}}});
+  reads=0;
+  const bad=event('bad');bad.header.tenant_key='another';
+  f.offboarding.feishuEvent(bad);
+  await reboot().tick();
+  assert.equal(reads,0);
+  f.offboarding.feishuEvent(event('first'));
+  f.offboarding.feishuEvent(event('first'));
+  assert.equal(await me(),'sales');
+  await reboot().tick();
+  assert.equal(reads,1);
+  assert.equal(await me(),'sales');
+  department='od_ops';unavailable=true;
+  f.offboarding.feishuEvent(event('second'));
+  await reboot().tick();
+  assert.equal(reads,2);
+  assert.equal(await me(),'sales');
+  unavailable=false;
+  f.advance(61000);
+  await reboot().tick();
+  assert.equal(reads,3);
+  assert.equal(await me(),undefined);
+  assert.equal(f.person('rep').status,'active');
+  assert.equal(f.offboarding.list().items.length,0);
+  department='od_sales';
+  f.offboarding.feishuEvent(event('back'));
+  await reboot().tick();
+  assert.equal(f.accounts.officeRolesFor(f.person('rep')).sales,'sales');
+  assert.equal(await me(),undefined);
+  assert.equal((await f.signIn('rep','sales')).data.state,'ok');
+});
+
+test('在途的旧部门响应不能越过后到的调岗通知，员工主部门复核完成后不重复查询',async t=>{
+  const old=Promise.withResolvers();
+  let response={department_ids:['od_support'],status:{is_activated:true,is_resigned:false}},calls=0;
+  const f=fixture(t,true,false,async()=>{calls++;return response});
+  const admin=(await f.signIn('admin','company')).session;
+  await f.request('admin/sales-policy',{departments:['od_sales'],version:0},admin);
+  assert.equal((await f.signIn('joiner','sales')).data.state,'denied');
+  const today=new Date(f.now()+8*3600000).toISOString().slice(0,10);
+  f.storage.doc('office-directory-state').set('reconciled:'+tenantKey,{day:today,status:'ok'});
+  const p=f.person('joiner');
+  response=old.promise;
+  const slow=f.offboarding.refreshProfile(p,{force:true});
+  const event={header:{tenant_key:tenantKey,app_id:appId,event_type:'contact.user.updated_v3',event_id:'moved'},
+    event:{object:{user_id:'joiner',department_ids:['od_sales']}}};
+  f.offboarding.feishuEvent(event);
+  old.resolve({department_ids:['od_sales'],status:{is_activated:true,is_resigned:false}});
+  await slow;
+  assert.equal(f.accounts.officeRolesFor(f.person('joiner')).sales,undefined);
+  response={department_ids:['od_support'],status:{is_activated:true,is_resigned:false}};
+  calls=0;
+  await f.offboarding.tick();
+  f.offboarding.feishuEvent(event);
+  await f.offboarding.tick();
+  assert.equal(calls,1);
+  assert.equal(f.accounts.officeRolesFor(f.person('joiner')).sales,undefined);
+});

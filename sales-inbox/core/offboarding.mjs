@@ -91,6 +91,8 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   now = Date.now, timezone = () => 'Asia/Shanghai', publish, logger = console, companyOnly = false, onEmploymentRevoked }) {
   const jobs = storage.doc('office-offboarding');
   const metadata = storage.doc('office-directory-state');
+  const departmentChecks = storage.doc('office-department-refresh');
+  const readRevision = id => 'latest-read:' + JSON.stringify([tenant(), id]);
   const busy = new Set();
   const directory = accounts.directory;
   const policy = () => (settings.get('offboarding')?.wecomInherit ?? initialMode) === 'auto' ? 'auto' : 'confirm';
@@ -343,6 +345,17 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       const term = employment(person.id);
       if (obj.leader_user_id !== undefined && (!term || Number(header.create_time) > Date.parse(term.at))) {
         metadata.set('leader:' + person.id, { id: leaderId || null, epoch: term?.id ?? 0 });
+      }
+      // Treat the callback as a hint only. A signed change may be delayed or
+      // incomplete. Persist the recheck and invalidate any earlier directory read.
+      if (!companyOnly && accounts.salesPolicy?.policy(tenant()).departments.length) {
+        storage.transaction(() => {
+          const latest = departmentChecks.get(person.id);
+          if (latest?.event === header.event_id && latest.tenant === tenant()) return;
+          metadata.set(readRevision(person.id), randomUUID());
+          departmentChecks.set(person.id, { event: header.event_id, tenant: tenant(), app: appId(),
+            epoch: term?.id ?? 0, pending: true });
+        });
       }
       return false;
     }
@@ -653,7 +666,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     const [type, id] = directoryKey(person);
     if (!id) throw new Error('历史员工缺少可用于统一应用对账的飞书身份');
     // Persist before the request, including negative/failed reads and overlapping workers.
-    const revisionKey = 'latest-read:' + JSON.stringify([tenant(),person.id]);
+    const revisionKey = readRevision(person.id);
     const revision = randomUUID();
     const ruleVersion = accounts.salesPolicy?.policy(tenant()).version;
     metadata.set(revisionKey,revision);
@@ -686,9 +699,15 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return storage.transaction(() => {
       if (!current() || directory.get(person.id)?.status !== 'active') return metadata.get(key);
       if (user.leader_user_id !== undefined) metadata.set('leader:' + person.id, { id: leader?.id || null, epoch });
-      if (!companyOnly && ruleVersion === accounts.salesPolicy?.policy(tenant()).version)
-        accounts.salesPolicy?.observe(person, primaryDepartmentId,
-          user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true);
+      if (!companyOnly && ruleVersion === accounts.salesPolicy?.policy(tenant()).version) {
+        const inactive = user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true;
+        const check = departmentChecks.get(person.id);
+        const sameAccess = directory.get(person.id).sales_epoch === person.sales_epoch;
+        accounts.salesPolicy?.observe(person, primaryDepartmentId, inactive);
+        if (check?.pending && sameAccess && (primaryDepartmentId || inactive) &&
+            check.tenant === tenant() && check.app === appId() && check.epoch === epoch)
+          departmentChecks.set(person.id, { ...check, pending: false });
+      }
       metadata.set(key,profile);
       return profile;
     });
@@ -745,6 +764,18 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       catch (error) {
         metadata.set(key, { ...attempt, retryAt: now() + 900000, status: 'failed', issue: message(error) });
         logger.warn('[sales-inbox] 离职对账待重试', message(error));
+      }
+    }
+    if (!companyOnly && appId() && accounts.salesPolicy?.policy(tenant()).departments.length) {
+      for (const [id, check] of departmentChecks.entries()) {
+        if (stopped()) return;
+        if (!check.pending || check.tenant !== tenant() || check.app !== appId()) continue;
+        const person = directory.get(id);
+        if (person?.status !== 'active' || person.feishu_tenant !== tenant() ||
+            check.epoch !== (employment(id)?.id ?? 0)) continue;
+        // Failed or superseded reads keep the request pending for the next tick.
+        try { await readProfile(person, { force: true }); }
+        catch { logger.warn?.('[sales-inbox] 飞书部门变更待重新核验'); }
       }
     }
     for (const job of companyOnly ? [] : currentJobs()) {
