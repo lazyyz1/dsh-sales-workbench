@@ -465,6 +465,11 @@
             role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
 
+        report.acquisitions && h('div',{className:'sales-acq', 'aria-label':'获客口径核对'},
+          ...[['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']].map(([label,key,unit])=>
+            h('div',{key},h('small',null,label),h('b',null,report.acquisitions[key]),h('small',null,unit))),
+          h('p',null,'按同一客户当天首次有效添加归账 · 待认领新增 ',report.acquisitions.unclaimed,
+            ' 位 · 待核 ',report.acquisitions.pending,' 条 · 首获历史待核 ',report.acquisitions.unknownFirst,' 位')),
         mgrAlerts.length > 0 && h('div', { className: 'sales-redline-warn', role: 'status' },
           glyph('shield', 13),
           h('span', null, '待处理提醒：' + mgrAlerts.slice(0, 3).map(a => a.text).join('；') + (mgrAlerts.length > 3 ? ' 等 ' + mgrAlerts.length + ' 项' : '')),

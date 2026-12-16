@@ -1012,6 +1012,7 @@
           else openPlans();
         }, 'push', 'calendar-plus', { disabled: plan.locked }));
       const meta = [plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
+        ({review:'接待关系待核',waiting:'企微接替中',assigned:'工作台已交接',inherited:'企微已接替'})[card.transfer],
         ...new Set([plan.data?.profile?.city, ...(plan.data?.profileTopics || (detail.portraitSummary || '').split(' · '))].filter(Boolean))].filter(Boolean);
       const shortName = visName(card).name;
       const displayName = plan.data?.profile?.org && !shortName.includes(plan.data.profile.org)

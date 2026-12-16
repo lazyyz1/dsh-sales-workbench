@@ -59,6 +59,8 @@
 
 ## 客户卡与详情
 
+V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transfer` 和 `customer.archive`。转接标识为 review（接待关系待核）、waiting（等待企微）、assigned（工作台已交接）或 inherited（已确认接替）。档案返回状态及可选检查项 directory、document、moved、incoming、former，分别表示接手目录、原件、位置、接手人和旧人访问核验。没有字段表示暂无结果。客户端不根据回执推断权限，仍使用每次请求返回的 `canEdit` 和 `access.actions`。
+
 `Card` 沿用 `crmCardView`，字段包括 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 包含展示等级、降级原因、待复核和回流等标记。`actionBucket` 含 `bucket, reason, dueDate, touchedToday, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。完整 reason 和优先级以 `sales-inbox/modules/crm-v2/view.mjs` 为准。列表卡片另带 `version, canEdit, readOnly, access, ownerName, wecomAccountName`。
 
 `Detail` 结构为 `{version, canEdit, readOnly, access, capabilities, portraitSummary, customer, evidenceCoverage}`。`access` 为 `{relation: owner|colleague, readOnlyReason, ownerName, wecomAccountName, actions}`，前端按 `actions` 里的 `quickNote, portrait, crm, uploadScreenshot, confirmScreenshot, uploadRecording, coach, handoffSave` 决定显示哪些操作。`capabilities.quickNoteAction: 1` 表示速记支持 `action: note|attempt|connected` 和 `idempotencyKey`。查看他人客户会写查看记录。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。

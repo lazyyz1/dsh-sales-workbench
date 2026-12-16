@@ -334,6 +334,106 @@
       .stack td { grid-template-columns:5em minmax(0,1fr); }
       .tab-bar { gap:8px; }
     }
+/* Preserve the console's compact rows; use colour for the action that needs attention. */
+    .page-head { align-items:center; margin: 8px 0 24px; }
+    h1 { font-size:23px; letter-spacing:-.035em; margin-bottom:7px; }
+    .kpi-ribbon { border:1px solid var(--line-strong); border-radius:15px; overflow:hidden; box-shadow:0 3px 12px #12243a06; }
+    .kpi-ribbon .kpi-cell { padding:20px 22px; background:linear-gradient(120deg,var(--bg),var(--surface)); }
+    .kpi-cell[aria-pressed=true] { background:linear-gradient(115deg,var(--blue-soft),transparent); }
+    .kpi-cell:hover { background:var(--blue-soft); }
+    .kpi-cell:focus-visible { outline-offset:-4px; }
+    .kpi-sub,.muted { color:var(--mute); }
+    .kpi-cell:first-child .admin-ring { background:radial-gradient(closest-side,var(--bg) 81%,transparent 83%),conic-gradient(var(--green) var(--part),var(--track) 0); }
+    .admin-bars i { background:var(--amber); }
+    button { transition:background .16s,color .16s,box-shadow .16s,transform .16s; }
+    .btn:not(:disabled):hover { box-shadow:0 2px 5px #15234312; transform:translateY(-1px); }
+    button:not(:disabled):active { transform:translateY(1px); }
+    .tab-bar { margin:0 0 16px; }
+    .tab-tools { flex-wrap:wrap; }
+    .tabs [aria-selected=true] { color:var(--blue); }
+    .scroll { border:1px solid var(--line); border-radius:12px; }
+    .stack th { background:var(--surface); color:var(--mute); }
+    .stack td,.stack th { padding:14px 12px; }
+    .stack .avatar { border:1px solid color-mix(in srgb,var(--blue) 16%,transparent); color:var(--blue); background:var(--blue-soft); }
+    tr:nth-child(3n+2) .avatar { color:var(--green); background:var(--green-soft); border-color:var(--green-soft); }
+    tr:nth-child(3n+3) .avatar { color:var(--amber); background:var(--amber-soft); border-color:var(--amber-soft); }
+    .check-tools { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 18px; padding:14px 16px; border:1px solid var(--line);
+      background:linear-gradient(108deg,var(--blue-soft),transparent 70%); border-radius:12px; }
+    .check-tools .copy { flex:1; min-width:180px; }
+    .check-tools b { display:block; font-size:14px; margin-bottom:4px; }
+    .check-tools .btn { background:var(--bg); }
+    .check-tools .btn.primary { background:var(--blue); color:white; border-color:var(--blue); }
+    .route-mark { display:grid; place-items:center; width:36px; height:36px; border:1px solid var(--line); background:var(--bg);
+      border-radius:11px; font-weight:600; font-size:19px; color:var(--blue); }
+    .state-note { display:inline-flex; align-items:center; gap:6px; border-radius:7px; padding:4px 8px; font-size:12px;
+      font-weight:500; color:var(--mute); background:var(--well); line-height:1.5; }
+    .state-note::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; }
+    .state-note[data-tone=g] { color:var(--green); background:var(--green-soft); }
+    .state-note[data-tone=a] { color:var(--amber); background:var(--amber-soft); }
+    .state-note[data-tone=r] { color:var(--red); background:var(--red-soft); }
+    .row-link { display:inline-flex; align-items:center; gap:5px; color:var(--blue); padding:5px 0; border:none; background:none; font-size:12px; }
+    .account-edit { display:grid; border:1px solid var(--line); background:var(--surface); padding:9px 11px; border-radius:10px;
+      text-align:left; gap:4px; color:var(--ink); max-width:100%; overflow-wrap:anywhere; }
+    .account-edit:not(:disabled):hover { border-color:var(--blue); }
+    .account-edit small { color:var(--mute); font-size:11.5px; }
+    .account-edit .flag { color:var(--amber); }
+    .account-edit b { font-size:12.5px; font-weight:550; }
+    dialog { border-radius:16px; max-height:88dvh; padding:24px; overflow:auto; }
+    dialog::backdrop { backdrop-filter:blur(3px); }
+    dialog h2 { line-height:1.45; font-size:18px; letter-spacing:-.025em; }
+    dialog .dlg-sub { font-size:13px; padding:5px 0 16px; line-height:1.7; }
+    dialog input:not([type=checkbox]),dialog select { border:1px solid var(--line-strong); border-radius:9px; color:var(--ink);
+      background:var(--bg); min-height:38px; padding:7px 10px; max-width:100%; min-width:0; font-size:13px; }
+    dialog input[type=text],dialog input[type=search] { width:100%; }
+    dialog input[type=checkbox] { width:18px; height:18px; accent-color:var(--blue); }
+    dialog label.nset-row { cursor:pointer; padding:12px; border-radius:9px; margin:0 0 6px; flex-direction:row; align-items:center; }
+    dialog label.nset-row:has(:checked) { background:var(--blue-soft); }
+    .field-pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:12px 0; }
+    .field-pair label { display:grid; gap:7px; color:var(--mute); font-size:12px; min-width:0; }
+    .dialog-body { padding-top:12px; }
+    .audit-dialog { width:min(860px,calc(100% - 32px)); }
+    .audit-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    .audit-totals { display:flex; border-radius:12px; background:var(--surface); padding:14px 0; margin:12px 0 16px; }
+    .audit-totals div { flex:1; padding:0 16px; display:grid; gap:3px; color:var(--mute); font-size:12px; }
+    .audit-totals div+div { border-left:1px solid var(--line-strong); }
+    .audit-totals b { color:var(--ink); font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+    .audit-totals div.warn b { color:var(--amber); }
+    .audit-list { max-height:45dvh; overflow:auto; padding-right:4px; }
+    .audit-line { display:grid; grid-template-columns:1fr 1fr 1.1fr 1.35fr; align-items:start; gap:12px; padding:14px 0;
+      border-bottom:1px solid var(--line); font-size:13px; line-height:1.55; overflow-wrap:anywhere; }
+    .audit-line small { display:block; margin:3px 0 5px; font-size:12px; color:var(--mute); }
+    .audit-line .customer-code { font-size:13px; font-variant-numeric:tabular-nums; letter-spacing:.02em; }
+    .audit-line .checks { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:8px; }
+    .audit-line .checks small { margin:0; color:var(--mute); }
+    .audit-line .checks small[data-ok=true] { color:var(--green); }
+    .audit-line .checks small[data-ok=false] { color:var(--amber); }
+    .audit-filters { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding-bottom:12px; border-bottom:1px solid var(--line); }
+    .audit-filters input[type=search] { flex:1; min-width:145px; }
+    .audit-filters .btn[aria-pressed=true] { color:var(--blue); background:var(--blue-soft); border-color:transparent; }
+    @media (max-width:780px) {
+      .stack td { padding:7px 0; min-width:0; }
+      .stack tr { padding:14px; }
+      .stack td > * { min-width:0; overflow-wrap:anywhere; }
+      .tabs button,.btn,.row-link,.seg button,.hdr-btn,.who a { min-height:42px; }
+      .tab-tools { overflow:visible; }
+      .page-head { margin:0 0 14px; }
+      .page-head h1 { font-size:20px; }
+      .audit-line { grid-template-columns:1fr 1fr; gap:8px 12px; }
+      .state-note { font-size:12px; }
+      dialog { padding:18px; }
+      .check-tools { align-items:flex-start; padding:14px; }
+      .check-tools .copy { min-width:calc(100% - 50px); }
+      .check-tools .btn { flex:1; }
+      dialog .ops { gap:8px; flex-wrap:wrap; }
+      .audit-totals div { padding:0 8px; }
+      .audit-totals b { font-size:19px; }
+      .audit-dialog { max-height:94dvh; width:calc(100% - 16px); }
+      .field-pair { grid-template-columns:1fr; }
+      .audit-filters input[type=search] { flex-basis:100%; }
+    }
+    @media(max-width:550px) { .kpi-ribbon .kpi-cell:first-child { padding-left:9px; } }
+    @media (prefers-reduced-motion:reduce) { button { transition:none; } }
+
   </style>
 </head>
 <body>
@@ -409,7 +509,7 @@
     const state = { tab: 'offboarding', offFilter: 'all', employees: [], unboundHrAccounts: [], canAssignHr: false, unclaimed: [], offboarding: { settings: {}, items: [] }, query: '', showIgnored: false };
     const stateLabels = {
       detected: ['已检测到离职', 'a'], disabled: ['已停用', 'a'], transferred: ['客户已交接', 'g'],
-      'wecom-waiting': ['等待企微处理', 'a'], 'wecom-done': ['全部完成', 'g'], 'wecom-failed': ['企微交接失败', 'r'],
+      'wecom-waiting': ['等待企微处理', 'a'], 'wecom-done': ['企微已处理', 'g'], 'wecom-failed': ['企微待核对', 'r'],
     };
     const sourceLabels = { 'feishu-event': '飞书离职事件', 'feishu-reconcile': '飞书每晚对账', 'wecom-event': '企微删除成员', manual: '管理员操作' };
     const roleLabels = { admin: '超级管理员', manager: '旧管理角色', sales: '销售' };
@@ -445,9 +545,9 @@
       clearTimeout(notice.timer);
       notice.timer = setTimeout(() => noticeBox.replaceChildren(), 6000);
     }
-    function confirmBox(title, text, okText = '确定') {
+    function confirmBox(title, text, okText = '确定', summary) {
       return new Promise(resolve => {
-        const dialog = el('dialog', {}, el('h2', {}, title), el('p', { class: 'dlg-sub', style: 'border:0;padding:0;margin-top:6px' }, text), el('div', { class: 'ops' },
+        const dialog = el('dialog', {}, el('h2', {}, title), summary, el('p', { class: 'dlg-sub', style: 'border:0;padding:0;margin-top:6px' }, text), el('div', { class: 'ops' },
           el('button', { class: 'btn', onclick: () => { dialog.close(); resolve(false); } }, '取消'),
           el('button', { class: 'btn primary', onclick: () => { dialog.close(); resolve(true); } }, okText)));
         dialog.addEventListener('close', () => { dialog.remove(); resolve(false); });
@@ -515,6 +615,135 @@
     }
     policyBtn.addEventListener('click', openPolicyDialog);
 
+const reviewLabels = {
+      assigned:['已接手','g'], waiting:['待认领','a'], manual:['保留人工分配','a'], unavailable:['身份待核','a'],
+      external:['仅企微有记录','a'], rejected:['客户拒绝','r'], capacity:['接待已满','r'], failed:['接替失败','r'],
+      submitted:['等待企微','a'], ready:['待提交',''], review:['暂缓处理','a'], ambiguous:['时间待核','a'],
+      done:['接替成功','g'], multiple:['多人接待','a'], stale:['时间不符','a'], conflict:['原接待已变','a'],
+      matched:['关系一致','g'], candidate:['待核对主责','a'], unknown:['回执待核','a'], unverified:['未核实','a'],
+      unbound:['未绑定',''], bound:['已建档',''], verified:['权限已核验','g'],
+      'permission-denied':['缺编辑权限','r'], 'acl-review-needed':['权限待核','a'], none:['暂无记录','']
+    };
+    const badge = code => {
+      const [label,tone] = reviewLabels[code] || reviewLabels.unknown;
+      return el('span',{class:'state-note','data-tone':tone},label);
+    };
+    function totals(items) {
+      return el('div',{class:'audit-totals'},items.map(([text,value,warn])=>
+        el('div',{class:warn?'warn':''},el('b',{},String(value)),text)));
+    }
+    function openReview(title, description) {
+      const content = el('div',{class:'dialog-body'});
+      const dialog = el('dialog',{class:'audit-dialog','aria-label':title},
+        el('div',{class:'audit-head'},el('h2',{},title),el('button',{class:'btn',onclick:()=>dialog.close()},'关闭')),
+        el('p',{class:'dlg-sub'},description),content);
+      presentDialog(dialog);
+      return {dialog,content};
+    }
+    function renderReview(content, result, kind) {
+      const rows = result.rows;
+      const platform = row => row.contacts || (row.state ? [row] : []);
+      const problem = row => ['manual','unavailable','waiting','external'].includes(row.responsibility) ||
+        platform(row).some(c => c.state!=='done' || c.relation!=='matched') ||
+        ['acl-review-needed','permission-denied','unverified','bound'].includes(row.archive?.status);
+      const count = rows.filter(problem).length;
+      const search = el('input',{type:'search',placeholder:'搜索客户编号尾号或接手人','aria-label':'筛选核对明细'});
+      const list = el('div',{class:'audit-list',role:'list'});
+      const note = el('div',{role:'status',class:'muted'});
+      let filter = 'all', limit = 30;
+      const buttons = [['all','全部'],['issue','待核对'],['ok','已核对']].map(([key,label]) =>
+        el('button',{class:'btn','data-mode':key,onclick:()=>{filter=key;limit=30;draw();}},label));
+      function draw() {
+        const q = search.value.trim().toLowerCase();
+        for (const b of buttons) b.setAttribute('aria-pressed',String(b.dataset.mode===filter));
+        const shown = rows.filter(r=>(filter==='all' || (filter==='issue')===problem(r)) &&
+          [r.customerId?.slice(-8),r.suffix,r.ownerName].join(' ').toLowerCase().includes(q));
+        list.replaceChildren(...shown.slice(0,limit).map(row => {
+          const archive = row.archive;
+          const code = row.suffix || row.customerId?.slice(-8);
+          const checkNames = {directory:'接手目录',document:'原件身份',moved:'所在位置',incoming:'接手人编辑',former:'旧人访问'};
+          const checks = archive?.checks && el('div',{class:'checks'},Object.entries(checkNames).map(([id,name]) =>
+            el('small',{'data-ok':String(archive.checks[id])},(archive.checks[id]?'✓ ':'○ ') + name)));
+          const retry = async () => {
+            if (retryButton.disabled) return;
+            if (!await confirmBox('只核对这一份档案？','按已配置的目录和权限策略处理原档案。不会再次转移企微客户，也不会重写正文。','核验权限')) return;
+            retryButton.disabled = true;
+            try {
+              const data = await api('/office-api/admin/archive/retry',{customerId:row.customerId});
+              row.archive = data.archive;
+              renderReview(content,result,kind);
+            } catch(error) { note.textContent=error.message; retryButton.disabled=false; }
+          };
+          const retryButton = row.customerId && ['acl-review-needed','permission-denied','bound'].includes(archive?.status) &&
+            row.responsibility==='assigned' && el('button',{class:'row-link',onclick:retry},'单独核验档案');
+          const contacts = platform(row);
+          return el('div',{class:'audit-line',role:'listitem'},
+            el('div',{},el('small',{},'客户尾号'),el('b',{class:'customer-code'},code || '待核对')),
+            el('div',{},el('small',{},'工作台主责'),row.responsibility ? badge(row.responsibility) : '只读查询',
+              row.ownerName && el('small',{},row.ownerName)),
+            el('div',{},el('small',{},'企微接替'),contacts.length ? contacts.map(c=>el('div',{},badge(c.state),
+              c.relation && c.relation!==c.state && el('small',{},reviewLabels[c.relation]?.[0] || '待核对'),
+              c.from && el('small',{},c.from.slice(-6)+' → '+(c.to?.slice(-6)||'待定')),
+              c.takeoverAt && el('small',{},when(c.takeoverAt)))) : '—'),
+            el('div',{},el('small',{},'飞书档案'),archive ? badge(archive.status) : '—',
+              archive?.issues?.length ? el('small',{},archive.issues.join('，')) : null,
+              archive?.at && el('small',{},when(archive.at)),retryButton),checks);
+        }));
+        if (!shown.length) list.append(el('div',{class:'empty'},rows.length?'当前筛选没有匹配的客户。':
+          kind==='archive'?'当前没有可核验的已绑定档案。':'本次未查到可核验的记录，不能确认接替成功。'));
+        if (shown.length > limit) list.append(el('button',{class:'row-link',onclick:()=>{limit+=30;draw();}},'查看更多'));
+      }
+      search.addEventListener('input',()=>{limit=30;draw();});
+      content.replaceChildren(totals([['可核对',rows.length],['已核对',rows.length-count],['待核对',count,true]]),
+        el('div',{class:'audit-filters'},...buttons,search),note,list);
+      if (result.unverified) note.textContent='另有 '+result.unverified+' 份档案待核实员工与公司归属，暂不开放操作。';
+      if (result.unmatched) note.textContent='另有 '+result.unmatched+' 条回执无法匹配可见客户。';
+      draw();
+    }
+    async function showReview(item) {
+      const {dialog,content}=openReview(item ? item.name + ' · 逐户核对' : '一户一档 · 权限核对',
+        item ? '分别查看工作台负责人、企微接替回执和飞书档案权限。' : '仅显示本公司可见的已绑定档案。核对目录、原件和双方权限。');
+      content.textContent='正在读取最近的核验结果…';
+      try {
+        const result=await api(item?'/office-api/admin/offboarding/details?employeeId='+encodeURIComponent(item.employeeId):'/office-api/admin/archive');
+        if (dialog.open) renderReview(content,result,item?'employee':'archive');
+      } catch(error) { content.textContent=error.message; }
+    }
+    function openPairCheck() {
+      const {dialog,content}=openReview('核对企微转接','选择原工作号和接手号。这里只查询企微已有结果，不发起转接或更改主责。');
+      const options = new Map();
+      for (const p of state.employees) for (const a of p.wecomAccounts || []) {
+        if (a.bindingStatus==='verified' && a.corpId===state.wecomCorpId &&
+            (a.status==='active' || !options.has(a.userId))) options.set(a.userId,p.name+' · '+a.name+' · '+a.userId.slice(-6));
+      }
+      const picker = title => el('select',{'aria-label':title},el('option',{value:''},title),
+        [...options].map(([id,label])=>el('option',{value:id},label)));
+      const from = picker('原工作号'), to = picker('接手工作号');
+      const type = el('select',{'aria-label':'接替类型'},el('option',{value:'active'},'在职转接'),el('option',{value:'resigned'},'离职继承'));
+      const box = el('div',{role:'status'});
+      const run = el('button',{class:'btn primary',onclick:async()=>{
+        if (!from.value || !to.value || from.value===to.value) { box.textContent='请选择两个不同的工作号。'; return; }
+        for(const el of [from,to,run,type]) el.disabled=true;
+        box.textContent='正在核对企微回执与实际接待关系…';
+        try {
+          const result=await api('/office-api/admin/transfer/check',{corpId:state.wecomCorpId,from:from.value,to:to.value,mode:type.value});
+          if (dialog.open) renderReview(box,result,'pair');
+        } catch(error) { box.textContent=error.message; }
+        finally { for(const el of [from,to,run,type]) el.disabled=false; }
+      }},'只读查询');
+      for (const node of [from,to,type]) node.addEventListener('change',()=>box.replaceChildren());
+      content.append(el('div',{class:'field-pair'},el('label',{},'转出',from),el('label',{},'接收',to)),
+        el('div',{class:'audit-filters'},type,run),box);
+    }
+    function reviewTools() {
+      const flagged = state.offboarding.items.filter(i=>i.wecom?.failed || i.reviewCount).length;
+      return el('div',{class:'check-tools'},el('span',{class:'route-mark','aria-hidden':'true'},'⇄'),
+        el('div',{class:'copy'},el('b',{},'客户交接核对'),el('div',{class:'muted'},flagged ?
+          flagged+' 个批次有待核对项，点击员工行中的「逐户核对」查看。':'已在企微办理转接？选择两个工作号即可核对接替结果。')),
+        el('button',{class:'btn',onclick:()=>showReview()},'一户一档'),
+        el('button',{class:'btn primary',onclick:openPairCheck},'核对企微转接'));
+    }
+
     function offboardingView() {
       const { settings, items } = state.offboarding;
       if (!items.length) return [el('div', { class: 'empty' }, '目前没有待处理的离职交接记录。员工在飞书离职后会自动进入这里。')];
@@ -534,29 +763,30 @@
               el('span', { class: 'avatar', 'aria-hidden': 'true' }, [...(item.name || '?')][0]),
               el('div', {}, el('div', { class: 'person-name' }, item.name),
                 el('div', { class: 'muted' }, (sourceLabels[item.source] || item.source || '') + ' · ' + when(item.detectedAt))))),
-          el('td', { 'data-l': '进度' }, dotStatus(label, tone)),
+          el('td', { 'data-l': '进度' }, dotStatus(label, tone),
+            el('div',{},el('button',{class:'row-link',onclick:()=>showReview(item)},'逐户核对',item.reviewCount ? ' · '+item.reviewCount : ''))),
           el('td', { 'data-l': '客户交接' }, total > 0
             ? [el('div', { class: 'num' }, moved + ' / ' + total + ' 位'),
               el('div', { class: 'bar', role:'progressbar', 'aria-label':'客户交接进度', 'aria-valuenow':moved, 'aria-valuemax':total }, el('i', { style: 'width:' + Math.min(100, Math.round(moved / total * 100)) + '%' }))]
             : el('span', { class: 'muted' }, '无需交接')),
           el('td', { 'data-l': '企微客户' }, el('div', {}, wecom.state === 'done' ? '已转 ' + (wecom.done || 0) + ' 位' : wecom.state === 'failed' ? '失败 ' + (wecom.failed || 0) + ' 位' : wecom.waitingReason || '等待处理'),
-            wecom.failed ? el('div', { class: 'muted' }, '请核对后重试') : null),
+            wecom.failed ? el('div', { class: 'muted' }, '已接替 ' + (wecom.done || 0) + ' 位') : null),
           el('td', { 'data-l': '接手人' }, editable ? el('div', { class: 'ops' }, picker, el('button', { class: 'btn', disabled:!!failed.employees, onclick: async () => {
             const id = picker.value;
             const name = picker.selectedOptions[0]?.textContent || '';
             if (!id || id === item.successor?.id) return notice('请选择新的接手员工。',false);
-            if (await confirmBox('改由「' + name.split(' · ')[0] + '」接手？', '「' + item.name + '」名下已交接的客户会整批再转一次，并留下交接记录。', '确认改接手人'))
+            if (await confirmBox('改由「' + name.split(' · ')[0] + '」接手？', '仅调整原批次中归属未变的客户。后续人工分配保留，已提交的企微转接不重复发起。', '确认改接手人'))
               act('/office-api/admin/offboarding/successor', { employeeId: item.employeeId, successorId: id }, '接手人已更新，客户正在重新交接。');
           } }, '更改')) : el('div', {}, item.successor?.name || '—', el('div', { class: 'muted' }, '超过 7 天已锁定'))),
           el('td', { 'data-l': '操作' }, el('div', { class: 'ops' },
-            item.state === 'wecom-waiting' && (settings.wecomInherit || 'confirm') === 'confirm' && !wecom.waitingReason
+            item.state === 'wecom-waiting' && !item.confirmed && (settings.wecomInherit || 'confirm') === 'confirm' && !wecom.waitingReason
               ? el('button', { class: 'btn primary', onclick: async () => {
-                if (await confirmBox('转移「' + item.name + '」的企微客户？', '系统会调用企微“离职继承”，把他的企微客户转给接手人的主企微号。客户不会收到提示。', '确认转移'))
+                if (await confirmBox('转移「' + item.name + '」的企微客户？', '将通过企微离职继承提交给接手人的主企微号。最终状态以每位客户的回执为准。', '确认转移'))
                   act('/office-api/admin/offboarding/wecom-confirm', { employeeId: item.employeeId }, '已提交企微离职继承，结果会自动更新。');
               } }, '确认转移') : null,
-            ['wecom-failed', 'detected', 'disabled'].includes(item.state)
-              ? el('button', { class: 'btn', disabled: !editable && item.state !== 'wecom-failed', title: !editable && item.state !== 'wecom-failed' ? '已超过 7 天锁定期' : undefined,
-                onclick: () => act('/office-api/admin/offboarding/retry', { employeeId: item.employeeId }, '已重新执行。') }, '重试') : null)));
+            item.reviewCount || ['wecom-failed', 'detected', 'disabled'].includes(item.state)
+              ? el('button', { class: 'btn',
+                onclick: () => act('/office-api/admin/offboarding/retry', { employeeId: item.employeeId }, '已安排复核，已提交的客户不会重复转接。') }, '重新核对') : null)));
       });
       return [el('div', { class: 'scroll' }, el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, ['员工', '进度', '客户交接', '企微客户', '接手人', '操作'].map(text => el('th', {}, text)))),
@@ -579,7 +809,8 @@
         el('div', { style:'max-height:42vh;overflow:auto' }, options.map(input => el('label', { class:'nset-row' },
           el('span', {class:'nset-meta'}, el('b',{},names[input.value] || '部门名称待核实'),
             el('small',{},input.value + ' · 已登记 ' + state.employees.filter(p => p.primaryDepartmentId === input.value).length + ' 人')),input))),
-        extra, el('div',{class:'ops'}, el('button',{class:'btn',onclick:()=>dialog.close()},'取消'),
+        el('label',{class:'nset-meta'},el('small',{},'未列出的部门可填写飞书部门编号'),extra),
+        el('div',{class:'ops'}, el('button',{class:'btn',onclick:()=>dialog.close()},'取消'),
           el('button',{class:'btn primary',onclick:async () => {
             const departments = [...new Set([...options.filter(x=>x.checked).map(x=>x.value),...extra.value.split(/[，,\s]+/).filter(Boolean)])];
             const matches = state.employees.filter(p => p.status === 'active' && departments.includes(p.primaryDepartmentId));
@@ -619,7 +850,7 @@
       };
       const dialog = el('dialog',{},el('h2',{},account.name + ' · ' + account.userId.slice(-6)),
         el('p',{class:'dlg-sub'},'按北京时间填写。只有日期可留空时间，期限未知可都留空。到期后需人工确认，不影响老客户。'),
-        el('div',{class:'ops'},date,time),el('div',{class:'ops'},
+        el('div',{class:'field-pair'},el('label',{},'截止日期',date),el('label',{},'具体时刻（选填）',time)),el('div',{class:'ops'},
           el('button',{class:'btn',onclick:()=>dialog.close()},'取消'),
           current && current.status !== 'normal' && el('button',{class:'btn',onclick:()=>save('restore')},'确认已恢复'),
           el('button',{class:'btn primary',onclick:()=>save('limit')},'保存限加期限')));
@@ -649,8 +880,8 @@
                 try {
                   const p = await api('/office-api/admin/unclaimed/preview', { userId:row.userId, employeeId });
                   if (await confirmBox('将「' + p.name + ' · ' + p.userId.slice(-6) + '」指给' + p.employeeName + '？',
-                    '待认领 ' + p.eligible + ' 位，冲突排除 ' + p.excluded + ' 位，保留已有分配 ' + p.assigned +
-                    ' 位。涉及跟进任务 ' + p.tasks + ' 条、档案任务 ' + p.dossiers + ' 条。不会移动飞书档案或修改历史获客。','确认指派'))
+                    '涉及跟进任务 ' + p.tasks + ' 条、档案任务 ' + p.dossiers + ' 条。历史获客记录和飞书档案位置保持不变。','确认指派',
+                    totals([['拟认领',p.eligible],['排除冲突',p.excluded,p.excluded>0],['保留原分配',p.assigned]])))
                     act('/office-api/admin/unclaimed/assign', { userId: row.userId, employeeId, preview:p.preview }, '已指给' + name + '。');
                 } catch (error) { notice(error.message,false); }
               } }, '指派'),
@@ -710,14 +941,15 @@
             state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null),
             state.salesPolicy && salesControls(row)),
           el('td', { 'data-l': '已绑企微工作号' }, el('div', { class: 'chips' }, (row.wecomAccounts || []).filter(a => a.status !== 'unbound').length
-            ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('button', { class: 'btn quiet',
+            ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('button', { class: 'account-edit',
               title: a.userId, disabled:a.bindingStatus !== 'verified', onclick:()=>editLimit(a) },
-              (a.name || a.userId) + ' · ' + a.userId.slice(-6) + (a.primary ? ' · 主' : '') + ' · ' +
-              (a.restriction?.label || (a.bindingStatus === 'verified' ? '登记限加' : '待核验'))))
+              el('b',{},(a.name || a.userId) + (a.primary ? ' · 主号' : '')),
+              el('small',{class:a.restriction?.reminder?'flag':''},'尾号 '+a.userId.slice(-6)+' · '+
+                (a.restriction?.label || (a.bindingStatus === 'verified' ? '登记限加' : '待核验')))))
             : el('span', { class: 'muted' }, row.roles?.sales ? '待绑定' : '—'))))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
     }
 
-    const offGroup = item => item.state === 'wecom-done' ? 'done' :
+    const offGroup = item => item.reviewCount ? 'failed' : item.state === 'wecom-done' ? 'done' :
       item.state === 'wecom-failed' ? 'failed' : 'pending';
     const visibleEmployees = () => {
       const q = state.query.trim().toLowerCase();
@@ -799,7 +1031,7 @@
             el('button',{type:'button','aria-pressed':String(state.offFilter===key),onclick:()=>{state.offFilter=key;render();}},label+' '+n))));
       }
       const content = state.tab === 'offboarding' ? offboardingView() : state.tab === 'unclaimed' ? unclaimedView() : employeesView();
-      view.replaceChildren(...[content].flat());
+      view.replaceChildren(...(state.tab==='offboarding' && state.salesAccess ? [reviewTools()] : []), ...[content].flat());
     }
     const resources = [
       ['me','身份','/office-api/me', data => data?.employee && data?.roles && data.isAdmin !== false &&
@@ -857,8 +1089,10 @@
       }
       document.getElementById('me').textContent = current.me?.employee?.name || '身份待核对';
       state.canAssignHr = current.me?.roles?.company === 'admin';
+      state.salesAccess = Boolean(current.me?.roles?.sales);
       state.actor = current.me?.employee?.id;
       state.salesPolicy = current.employees?.salesPolicy;
+      state.wecomCorpId = current.employees?.wecomCorpId;
       state.employees = current.employees?.employees || [];
       state.unboundHrAccounts = current.employees?.unboundHrAccounts || [];
       state.unclaimed = current.unclaimed?.accounts || [];

@@ -24,6 +24,29 @@ function source(meta) {
   return { revision: meta.revision, capturedAt: snapshotDate(meta.capturedAt) };
 }
 
+// Missing tables mean "not observed", not an empty queue. Never load payloads, credentials or media.
+export function transferBacklog(core, m1, tenant, corpId) {
+  const counts = (db,table,sql,...params) => {
+    if (!hasTable(db,table)) return null;
+    const rows = db.prepare(sql).all(...params);
+    return Object.fromEntries(rows.map(row => [row.state,row.n]));
+  };
+  return {
+    screenshots:counts(core,'screenshot_jobs',`SELECT state,count(*) n FROM screenshot_jobs
+      WHERE tenant_key=? AND corp_id=? GROUP BY state`,tenant,corpId),
+    recordings:counts(core,'audio_transcription_jobs',`SELECT j.state,count(*) n FROM audio_transcription_jobs j
+      JOIN phone_recordings r USING(recording_id,customer_id) JOIN customers c ON c.id=j.customer_id
+      WHERE r.tenant=? AND c.body->>'$.wecom.corpId'=? GROUP BY j.state`,tenant,corpId),
+    archive:counts(core,'documents',`SELECT d.body->>'$.phase' state,count(*) n FROM documents d
+      JOIN customers c ON c.id=d.body->>'$.customerId' WHERE d.namespace='customer-followup-outbox'
+      AND c.body->>'$.wecom.corpId'=? AND (c.body->>'$.tenantKey' IS NULL OR c.body->>'$.tenantKey'=?)
+      AND d.body->>'$.phase' IN ('queued','creating','writing-document','partial','retry','permission-denied','needs-review','waiting-target')
+      GROUP BY state`,corpId,tenant),
+    intake:counts(m1,'publish_receipts',`SELECT kind || '/' || status state,count(*) n FROM publish_receipts
+      WHERE corp_id=? AND status IN ('pending','sending','needs-review') GROUP BY kind,status`,corpId),
+  };
+}
+
 export function auditSalesIntake(core, m1, manifest, salt) {
   const { tenant, corpId, from, through } = manifest;
   if (!tenant || !validWeComId(corpId) || !validBusinessDate(from) || !validBusinessDate(through) ||
@@ -123,7 +146,7 @@ export function auditSalesIntake(core, m1, manifest, salt) {
     }
   }
   const inWindow = rows.filter(r => r.day && r.day >= from && r.day <= through);
-  return { scope, counts: { customers: customers.length, access: tally(customers, 'decision'),
+  return { scope, queues:transferBacklog(core,m1,tenant,corpId), counts: { customers: customers.length, access: tally(customers, 'decision'),
     review: tally(customers, 'review'), reasons: tally(customers, 'reason'),
     alignment: tally(customers, 'alignment'), intakeOnly: intakeOnly.length,
     archiveJobs: tally(customers, 'archiveJob'), additions: tally(inWindow, 'kind') },

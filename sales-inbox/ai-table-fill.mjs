@@ -255,6 +255,19 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       const lead = current.get(record.id ?? record.fields.客户编号);
       return lead && !isManagedByIntakeMaster(lead, config) && !(skipDeferred && deferred(lead));
     });
+    if (action === 'batch_update' && rowsByIntake && records.some(r => isWeComCustomerId(r.id))) {
+      const fresh = recordIds.key === targetKey(config) && now() - recordIds.at < 1000 ?
+        recordIds.rows : await existingRows(app,config,stopped);
+      if (stopped()) return 0;
+      const protectedFields = new Set(['客户编号','负责销售','接待企微账号','客户来源','从哪来','渠道活码','渠道来源','加微时间','加好友时间']);
+      records = records.map(record => {
+        if (!isWeComCustomerId(record.id)) return record;
+        if (fresh.get(record.id) !== record.record_id) throw new Error('客户编号与总表记录已变化，请核对后重试');
+        const fields = Object.fromEntries(Object.entries(record.fields).filter(([name,value]) =>
+          !protectedFields.has(aiTableColumn(config.fieldMap,name)) && value != null && value !== ''));
+        return { ...record, fields };
+      }).filter(record => Object.keys(record.fields).length);
+    }
     if (!records.length) return 0;
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
       { method: 'POST', payload: { records: records.map(record => ({ ...(record.record_id && { record_id: record.record_id }),

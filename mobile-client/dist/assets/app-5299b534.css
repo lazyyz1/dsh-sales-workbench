@@ -3,6 +3,20 @@
    Attio / Linear Modern Light Precision CRM (Default) + Neutral Charcoal Dark
    ========================================================================== */
 
+.mc-acq { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:14px; gap:14px;
+  margin:12px 0; border-radius:14px; background:var(--card); box-shadow:var(--card-shadow); }
+.mc-acq strong { font-size:23px; font-weight:600; font-variant-numeric:tabular-nums; margin-right:4px; }
+.mc-acq div:nth-child(2) strong { color:var(--blue); }
+.mc-acq small,.mc-acq p { color:var(--muted); font-size:12px; line-height:1.6; }
+.mc-acq small:first-child { display:block; margin-bottom:3px; }
+.mc-acq p { grid-column:1/-1; margin:0; padding-top:10px; border-top:1px solid var(--line); }
+.mc-limits { grid-column:1/-1; background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:0 12px; }
+.mc-limits summary { cursor:pointer; padding:12px 0; line-height:1.55; min-height:44px; color:var(--heading); font-weight:550; }
+.mc-limit { padding:4px 0 8px; border-top:1px solid var(--line); }
+.mc-limit input { width:100%; min-width:0; min-height:44px; }
+.mc-limit button { margin-top:8px; margin-right:6px; min-height:44px; }
+.mc-transfer { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; }
+.mc-transfer span { padding:6px 9px; border-radius:8px; font-size:12px; background:var(--blue-soft); color:var(--blue); }
 :root {
   color-scheme: light;
   --canvas: #f3f5f8;

@@ -863,6 +863,23 @@
       }
       .sales-nset-acc-fields label { display: grid; gap: 4px; font-size: 11px; line-height: 1.35; color: var(--subtle); }
       .sales-nset-acc-fields input, .sales-nset-acc-fields select { width: 100%; }
+      .sales-work-id.sales-nset-member { margin:10px 0; padding:14px; border:1px solid var(--line); border-radius:12px; gap:11px; }
+      .sales-work-id[data-alert=true] { border-left:3px solid #d97706; }
+      .sales-work-id summary { color:var(--blue); cursor:pointer; font-size:12px; }
+      .sales-work-id[data-alert=true] summary { color:#b96912; }
+      .sales-work-id details .sales-nset-acc-fields { display:flex; gap:10px; flex-wrap:wrap; }
+      .sales-work-id details label { flex:1 1 126px; }
+      .sales-id-primary { padding:3px 7px; border-radius:6px; color:var(--blue); background:rgba(38,109,240,.08); }
+      .sales-acl-stages { display:flex; gap:8px; flex-wrap:wrap; padding:12px 0 6px; font-size:12px; }
+      .sales-acl-stages span { border-radius:7px; background:rgba(217,119,6,.1); color:#b96912; padding:5px 9px; }
+      .sales-acl-stages [data-ok=true] { background:rgba(24,160,88,.09); color:#16905c; }
+      .sales-acq { display:grid; grid-template-columns:repeat(auto-fit,minmax(128px,1fr)); gap:14px;
+        margin:8px 0 16px; padding:16px; border-radius:12px; border:1px solid var(--line); background:var(--surface); }
+      .sales-acq b { font-size:20px; margin-right:4px; font-variant-numeric:tabular-nums; }
+      .sales-acq div:nth-child(2) b { color:var(--blue); }
+      .sales-acq small:first-child { display:block; margin-bottom:6px; }
+      .sales-acq small,.sales-acq p { color:var(--muted); font-size:12px; }
+      .sales-acq p { grid-column:1/-1; margin:0; border-top:1px solid var(--line); padding-top:10px; }
 
       /* Segmented 2-option AI Mode Picker (Zero bulky card boxes) */
       .sales-nset-choices {

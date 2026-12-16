@@ -300,9 +300,18 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       async members(resource) {
         const scopes = resource.type === 'wiki' ? ['container', 'single_page'] : [null];
         const results = await Promise.all(scopes.map(async scope => {
-          const { items } = await permission(path(resource, '/members', scope ? { perm_type: scope } : {}));
-          if (!Array.isArray(items)) throw invalidResponse();
-          return items.map(item => ({ ...item, ...(scope && { perm_type: item.perm_type || scope }) }));
+          const members = [], cursors = new Set();
+          let cursor;
+          do {
+            const page = await permission(path(resource, '/members', {
+              ...(scope && { perm_type:scope }), ...(cursor && {page_token:cursor}) }));
+            if (!Array.isArray(page.items)) throw invalidResponse();
+            members.push(...page.items.map(item => ({ ...item, ...(scope && { perm_type:item.perm_type || scope }) })));
+            cursor = page.has_more && page.page_token;
+            if (page.has_more && (typeof cursor !== 'string' || !cursor || cursors.has(cursor))) throw invalidResponse();
+            if (cursor) cursors.add(cursor);
+          } while (cursor);
+          return members;
         }));
         return results.flat();
       },
@@ -319,11 +328,11 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       async linkSharing(resource) {
         return (await permission(path(resource, '/public'))).permission_public?.link_share_entity;
       },
-      async probeAccess(resource, personId) {
+      async probeAccess(resource, personId, action = 'view') {
         const token = await accessTokenFor?.(personId);
         if (!token) return 'unverified';
         try {
-          const result = await exchange(path(resource, '/members/auth', { action: 'view' }), { token });
+          const result = await exchange(path(resource, '/members/auth', { action }), { token });
           if (typeof result.data?.auth_result === 'boolean') return result.data.auth_result ? 'allowed' : 'denied';
         } catch {
           // An expired token, missing scope or transport failure is not a denial of the link.

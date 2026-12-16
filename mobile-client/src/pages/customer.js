@@ -1004,6 +1004,14 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     details.append(element('summary', '客户档案与标签'), statusCard(customer, isReadOnly),
       element('p', [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt),
         lastUploadHint(customer)?.text].filter(Boolean).join(' · '), 'detail-meta'), tagEditor);
+    if (customer.transfer || customer.archive) {
+      const block = element('div',undefined,'mc-transfer');
+      const title = { review:'接待关系待核对',waiting:'企微接替中',assigned:'工作台已交接',inherited:'企微已接替' }[customer.transfer];
+      const status = {verified:'档案权限已核验',bound:'已绑定原档案','acl-review-needed':'档案权限待核对',
+        'permission-denied':'档案编辑权限不足'}[customer.archive?.status];
+      for (const label of [title,status].filter(Boolean)) block.append(element('span',label));
+      details.append(block);
+    }
     const portrait = portraitCard(isReadOnly || !may('portrait'));
     if (portrait) details.append(portrait);
     work.replaceChildren(details);

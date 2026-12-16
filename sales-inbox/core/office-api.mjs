@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { addRestriction, setAddRestriction } from '../wecom-add-restrictions.mjs';
+import { actorContext } from './authorization.mjs';
 import { publicPlugins, allowedPlugins, officePlugins, isOfficeAdmin } from '../plugins-registry.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
@@ -7,11 +8,13 @@ import { staffQrPng } from './staff-qr.mjs';
 import { feishuAuthorization, feishuUserInfo } from './feishu-oauth.mjs';
 
 const methods = new Map([
-  ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding'].map(path => [path, 'GET']),
+  ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
+    'admin/offboarding/details','admin/archive'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
     'admin/sales-policy', 'admin/sales-access', 'wecom/restriction', 'admin/wecom-restriction',
-    'admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry'].map(path => [path, 'POST']),
+    'admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry',
+    'admin/transfer/check','admin/archive/retry'].map(path => [path, 'POST']),
 ]);
 const errorCode = { 400: 'INVALID_INPUT', 401: 'LOGIN_REQUIRED', 403: 'ACCESS_DENIED', 404: 'NOT_FOUND',
   405: 'METHOD_NOT_ALLOWED', 409: 'CONFLICT', 413: 'BODY_TOO_LARGE', 415: 'INVALID_CONTENT_TYPE',
@@ -24,7 +27,7 @@ const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
 export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogin, wecomLoginConfig, companyIdentity,
-  offboarding, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
+  offboarding, followup, customerAccess, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
   salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
@@ -264,6 +267,69 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
         return ok();
       }
       if (!isOfficeAdmin(data.roles)) return errorReply(403, '此操作需要公司管理员或销售超级管理员权限');
+      if (['admin/offboarding/details','admin/transfer/check','admin/archive','admin/archive/retry'].includes(path)) {
+        const company = tenant();
+        const check = () => {
+          accounts.currentSession(session);
+          const roles = rolesFor(localPerson(actor));
+          if (!salesEnabled || tenant() !== company || !isOfficeAdmin(roles) ||
+              (data.roles.sales && data.roles.sales !== roles.sales)) throw new RequestError(403,'管理权限已变化');
+          if (data.roles.sales) accounts.currentSalesSession(session);
+        };
+        check();
+        const scope = customerAccess?.snapshot({ actor:actorContext(actor,data.roles.sales || [],check,{tenantId:company}),
+          session:{sessionKind:'sales_pc'}, workspaceTenant:tenant, ownerTenantFor:id=>directory.get(id)?.feishu_tenant });
+        const allowed = lead => data.roles.sales && !session.salesRevoked && scope?.access(lead);
+        const archive = lead => allowed(lead) && followup ? followup.archiveState(lead.id,lead.owner?.id) : {status:'unverified'};
+        if (path === 'admin/offboarding/details') {
+          const employeeId = url.searchParams.get('employeeId');
+          if (!localPerson(employeeId)) return errorReply(404,'找不到本公司员工');
+          const result = offboarding.details(employeeId);
+          return reply(200,{rows:result.rows.map(row=>{
+            const card = storage.getCustomer(row.customerId)?.body;
+            return { ...row, archive:archive(card), ownerName:localPerson(row.ownerId)?.name || '',
+              customerId:allowed(card) ? row.customerId : null, suffix:row.customerId.slice(-8) };
+          })});
+        }
+        if (!data.roles.sales || session.salesRevoked) return errorReply(403,'请先核实销售工作台资格');
+        if (path === 'admin/transfer/check') {
+          const corp = wecomLoginConfig().corpId;
+          if (!corp || body.corpId !== corp || !['active','resigned'].includes(body.mode)) return errorReply(400,'请核实企微企业和查询类型');
+          const result = await offboarding.reviewPair(corp,body.from,body.to,body.mode==='resigned',()=>{
+            check();
+            if (wecomLoginConfig().corpId !== corp) throw new RequestError(409,'工作号所属企业已变化');
+          });
+          const rows = result.rows.filter(r=>allowed(storage.getCustomer(r.customerId)?.body));
+          return reply(200,{ ...result, rows, unmatched:result.total-rows.length });
+        }
+        if (path === 'admin/archive') {
+          const rows = [];
+          let unverified = 0;
+          for (const {body:lead} of storage.listCustomers()) {
+            if (!allowed(lead)) {
+              if (scope?.companyProof(lead).decision === 'propose' && followup.archiveState(lead.id,lead.owner?.id).status !== 'unbound') unverified++;
+              continue;
+            }
+            const state = archive(lead);
+            if (state.status !== 'unbound') rows.push({customerId:lead.id, ownerName:localPerson(lead.owner?.id)?.name || '',
+              archive:state, responsibility:lead.owner?.id?.startsWith('unclaimed-') ? 'waiting' : 'assigned'});
+          }
+          return reply(200,{rows,unverified});
+        }
+        const card = typeof body.customerId === 'string' && storage.getCustomer(body.customerId)?.body;
+        if (!allowed(card)) return errorReply(404,'找不到本公司的客户');
+        const holder = localPerson(card.owner?.id);
+        const authorized = () => {
+          check();
+          accounts.currentSalesSession(session);
+          if (!rolesFor(localPerson(actor)).sales || !holder || !rolesFor(localPerson(holder.id)).sales ||
+              storage.getCustomer(card.id)?.body.owner?.id !== holder.id) throw new RequestError(409,'请先核实当前负责人和销售资格');
+        };
+        authorized();
+        await followup.retryAcl(card.id,authorized);
+        authorized();
+        return reply(200,{archive:archive(storage.getCustomer(card.id).body)});
+      }
       if (path === 'admin/sales-policy' || path === 'admin/sales-access') {
         if (!salesEnabled || data.roles.company !== 'admin') return errorReply(403, '销售授权需要公司管理员身份');
         if (path === 'admin/sales-policy') return reply(200, accounts.salesPolicy.setPolicy(tenant(), actor, body, officeConfig));
@@ -298,7 +364,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
             primaryDepartmentId: cached?.primaryDepartmentId || null, departmentNames: cached?.departmentNames || {},
             wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(accountView) };
         });
-        return reply(200, { employees, salesPolicy: accounts.salesPolicy.policy(tenant()),
+        return reply(200, { employees, wecomCorpId:wecomLoginConfig?.()?.corpId, salesPolicy: accounts.salesPolicy.policy(tenant()),
           unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }
       if (path.startsWith('admin/unclaimed')) {

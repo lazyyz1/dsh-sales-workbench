@@ -377,6 +377,7 @@ test('F26 F27 F30 F31: table retry uses the saved document receipt even if its o
 
 test('F27 F34 F36, H08 H13: stale ownership cannot publish, known old document stays fixed on handoff', async t => {
   const env = fixture(t);
+  env.api.permissions.set('seller-node-2',[{member_type:'userid',member_id:secondOwner.id,perm:'edit',perm_type:'container'}]);
   const older = await env.api.create('100', 'seller-node-1', '已核对的手写档案');
   await env.publisher.bind(customer, owner.id, older.node_token);
   await saveFixture(env);

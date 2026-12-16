@@ -1,5 +1,6 @@
 import { ensureIntakeFacts, recordIntakeFact } from './facts.mjs';
 import { createIntakeConsumer } from './consumer.mjs';
+import { INTERNAL_TRANSFER_ADD_WAYS } from './acquisition.mjs';
 
 const losses = new Set(['deleted_by_customer', 'deleted_by_staff', 'transfer_deleted']);
 
@@ -54,7 +55,8 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
         wecom.memberName = followNameSnapshot || wecom.memberName;
       if (wecom.addedMemberId === userId && event.relationEpoch === 1) wecom.state ||= event.stateCode;
     } else if (type === 'owner_changed') {
-      if (protectedWon() || !event.previousOwnerUserid || event.previousOwnerUserid !== wecom.memberId ||
+      if (protectedWon() || INTERNAL_TRANSFER_ADD_WAYS.has(event.addWay) || event.otherActiveFollowers > 0 ||
+          !event.previousOwnerUserid || event.previousOwnerUserid !== wecom.memberId ||
           lead.events?.some(e => e.type === 'handoff')) return;
       nextOwner = { id: owner.id, name: owner.name };
       Object.assign(wecom, { memberId: userId, memberName: followNameSnapshot || owner.name });

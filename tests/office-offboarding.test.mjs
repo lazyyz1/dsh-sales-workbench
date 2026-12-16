@@ -108,7 +108,7 @@ function fixture(t) {
   lead('接手人原有客户', manager, null, null);
   const response = data => Response.json(data);
   const requests = [], resigned = new Set(), deleted = new Set(), hidden = new Set(), deletedWx = new Set();
-  const pollResults = new Map(), takeoverTimes = new Map();
+  const pollResults = new Map(), takeoverTimes = new Map(), followers = new Map();
   let appTenant = tenant;
   let readableDepartment = true;
   let simulateTimeout = false;
@@ -132,6 +132,11 @@ function fixture(t) {
     if (path.endsWith('/contact/v3/departments/od_sales')) return response(readableDepartment ?
       { code: 0, data: { department: { open_department_id: 'od_sales', name: '销售部' } } } : { code: 41050 });
     if (path.endsWith('/gettoken')) return response({ errcode: 0, access_token: 'wx-fixture' });
+    if (path.endsWith('/externalcontact/get')) {
+      const id = url.searchParams.get('external_userid');
+      return response({ errcode:0, external_contact:{external_userid:id,name:'模拟客户'},
+        follow_user:(followers.get(id) || []).map(userid => ({userid,createtime:time/1000,add_way:202})) });
+    }
     if (path.endsWith('/user/get')) return response({ errcode: deletedWx.has(url.searchParams.get('userid')) ? 60111 : 0 });
     if (path.endsWith('/get_unassigned_list')) return response(body.cursor ?
       { errcode: 0, info: [], is_last: true } : { errcode: 0, info: [
@@ -158,7 +163,7 @@ function fixture(t) {
   const remove = (service, userId) => service.wecomDeleted({ corpId: corp, memberId: userId, occurred: now() / 1000, id: 'delete-' + userId });
   return { now, advance: ms => { time += ms; }, denyDepartment: () => { readableDepartment = false; },
     setAppTenant: value => { appTenant = value; }, storage, directory, accounts, service, event, requests, resigned,
-    remove, deleted, hidden, deletedWx, pollResults, takeoverTimes, timeout: () => { simulateTimeout = true; }, admin, seller, manager };
+    remove, deleted, hidden, deletedWx, pollResults, takeoverTimes, followers, timeout: () => { simulateTimeout = true; }, admin, seller, manager };
 }
 
 test('离职事件原子撤权、默认给直属上级、七日内仅改原批次，重复事件不重复交接', async t => {
@@ -190,6 +195,59 @@ test('离职事件原子撤权、默认给直属上级、七日内仅改原批�
   assert.throws(() => s.changeSuccessor(seller.id, manager.id, admin.id), { status: 409 });
 });
 
+test('V4 改接手人跳过后来人工分配的客户，保留约定并逐户显示冲突', t => {
+  const f = fixture(t), s = f.service();
+  s.feishuEvent(f.event('deleted', { user_id:'seller', leader_user_id:'ou_manager' }));
+  f.storage.updateCustomer(externalLead, lead => ({ ...lead, nextStep:'按约周五联系',
+    events:[{id:'manual',type:'handoff',reason:'人工指定',at:new Date(f.now()).toISOString()},...lead.events] }));
+  s.changeSuccessor(f.seller.id, f.admin.id, f.admin.id);
+  assert.equal(f.storage.getCustomer(externalLead).owner_id,f.manager.id);
+  assert.equal(f.storage.getCustomer(externalLead).body.nextStep,'按约周五联系');
+  assert.equal(f.storage.getCustomer('客户乙').owner_id,f.admin.id);
+  assert.equal(s.details(f.seller.id).rows.find(r=>r.customerId===externalLead).responsibility,'manual');
+});
+
+test('V4 离职回执逐户核验，唯一接待才更新工作号，多接待与过期回执留待核对', async t => {
+  for (const kind of ['matched','multiple','stale']) {
+    const f = fixture(t), s = f.service();
+    f.storage.updateCustomer(externalLead, lead => ({...lead,nextStep:'尊重客户约定',crmV2:{contactRestricted:true}}));
+    s.feishuEvent(f.event('deleted', { user_id:'seller', leader_user_id:'ou_manager' }));
+    f.remove(s,'wx-seller');
+    s.confirm(f.seller.id,f.admin.id);
+    f.followers.set('ext1',kind==='multiple'?['wx-manager','wx-admin']:['wx-manager']);
+    f.takeoverTimes.set('ext1',f.now()/1000-(kind==='stale'?7200:0));
+    f.pollResults.set('ext1',1);
+    f.pollResults.set('extRemote',3);
+    await s.tick();
+    const card = f.storage.getCustomer(externalLead).body;
+    assert.equal(card.wecom.memberId,kind==='matched'?'wx-manager':'wx-seller');
+    assert.equal(card.nextStep,'尊重客户约定');
+    assert.equal(card.crmV2.contactRestricted,true);
+    assert.equal(s.details(f.seller.id).rows.find(r=>r.customerId===externalLead).contacts[0].relation,kind);
+    s.retry(f.seller.id,f.admin.id);
+    await s.tick();
+    assert.equal(f.requests.filter(r=>r.path.endsWith('transfer_customer')).length,1);
+  }
+});
+
+test('V4 在职按两个工作号只查回执，同名未注册账号、空记录及多接待均不改客户', async t => {
+  const f = fixture(t), service = f.service();
+  const before = f.storage.getCustomer(externalLead);
+  const check = to => service.reviewPair(corp,'wx-seller',to,false,()=>{});
+  await assert.rejects(check('unknown'),{status:404});
+  f.pollResults.set('ext1',1);
+  f.takeoverTimes.set('ext1',f.now()/1000);
+  f.followers.set('ext1',['wx-manager','wx-admin']);
+  assert.equal((await check('wx-manager')).rows[0].relation,'multiple');
+  f.followers.set('ext1',['wx-manager']);
+  const result = await check('wx-manager');
+  assert.equal(result.rows[0].relation,'candidate');
+  assert.equal(result.readOnly,true);
+  assert.equal(result.unmatched,1);
+  assert.deepEqual(f.storage.getCustomer(externalLead),before);
+  assert.ok(f.requests.every(r=>!r.path.endsWith('transfer_customer')));
+});
+
 test('企微离职继承首发需确认；跨页扫描与逐客结果、重试、重启和回调重放', async t => {
   const f = fixture(t), s = f.service();
   const transfers = () => f.requests.filter(r => r.path.endsWith('/transfer_customer'));
@@ -219,7 +277,7 @@ test('企微离职继承首发需确认；跨页扫描与逐客结果、重试�
   f.pollResults.set('extRemote', 1);
   await restarted.tick();
   await restarted.tick();
-  assert.deepEqual(transfers().map(r => r.body.external_userid), [['ext1', 'extRemote'], ['extRemote']]);
+  assert.deepEqual(transfers().map(r => r.body.external_userid), [['ext1', 'extRemote']]);
   assert.equal(restarted.list().items[0].state, 'wecom-done');
   assert.ok(f.storage.read(db => db.prepare("SELECT count(*) n FROM people_events WHERE type='offboarding-wecom-result'").get()).n >= 2);
 });
@@ -289,10 +347,11 @@ test('已登记的企微继承回执晚于二次交接时，保留当前业务�
   const previous = update(snapshot, { kind: 'matching-clues', memberId: 'wx-seller', matchingClues: { remark: '原客户' } });
   const observed = update(previous, { kind: 'owner-changed', memberId: 'wx-manager', ownerName: '企微主管' });
   assert.equal(observed.owner.id, f.admin.id);
-  assert.equal(observed.wecomOwnerId, f.manager.id);
-  assert.equal(observed.wecom.memberId, 'wx-manager');
-  assert.equal(observed.wecom.pendingInheritance, undefined);
-  assert.deepEqual(observed.events.map(e => e.type), ['wecom-inherited', 'handoff', 'handoff']);
+  assert.equal(observed.wecomOwnerId, snapshot.wecomOwnerId);
+  assert.equal(observed.wecom.memberId, 'wx-seller');
+  assert.equal(observed.wecom.transferReview.reason,'manual');
+  assert.equal(observed.wecom.pendingInheritance.to,'wx-manager');
+  assert.deepEqual(observed.events.map(e => e.type), ['handoff', 'handoff']);
 });
 
 test('销售岗位移除后仍对账飞书员工，收到飞书离职证据才停用全公司并启动企微继承', async t => {

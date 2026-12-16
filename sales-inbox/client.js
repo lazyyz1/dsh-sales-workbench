@@ -2075,6 +2075,23 @@ function screenshotDraftImages(item, localFiles) {
       }
       .sales-nset-acc-fields label { display: grid; gap: 4px; font-size: 11px; line-height: 1.35; color: var(--subtle); }
       .sales-nset-acc-fields input, .sales-nset-acc-fields select { width: 100%; }
+      .sales-work-id.sales-nset-member { margin:10px 0; padding:14px; border:1px solid var(--line); border-radius:12px; gap:11px; }
+      .sales-work-id[data-alert=true] { border-left:3px solid #d97706; }
+      .sales-work-id summary { color:var(--blue); cursor:pointer; font-size:12px; }
+      .sales-work-id[data-alert=true] summary { color:#b96912; }
+      .sales-work-id details .sales-nset-acc-fields { display:flex; gap:10px; flex-wrap:wrap; }
+      .sales-work-id details label { flex:1 1 126px; }
+      .sales-id-primary { padding:3px 7px; border-radius:6px; color:var(--blue); background:rgba(38,109,240,.08); }
+      .sales-acl-stages { display:flex; gap:8px; flex-wrap:wrap; padding:12px 0 6px; font-size:12px; }
+      .sales-acl-stages span { border-radius:7px; background:rgba(217,119,6,.1); color:#b96912; padding:5px 9px; }
+      .sales-acl-stages [data-ok=true] { background:rgba(24,160,88,.09); color:#16905c; }
+      .sales-acq { display:grid; grid-template-columns:repeat(auto-fit,minmax(128px,1fr)); gap:14px;
+        margin:8px 0 16px; padding:16px; border-radius:12px; border:1px solid var(--line); background:var(--surface); }
+      .sales-acq b { font-size:20px; margin-right:4px; font-variant-numeric:tabular-nums; }
+      .sales-acq div:nth-child(2) b { color:var(--blue); }
+      .sales-acq small:first-child { display:block; margin-bottom:6px; }
+      .sales-acq small,.sales-acq p { color:var(--muted); font-size:12px; }
+      .sales-acq p { grid-column:1/-1; margin:0; border-top:1px solid var(--line); padding-top:10px; }
 
       /* Segmented 2-option AI Mode Picker (Zero bulky card boxes) */
       .sales-nset-choices {
@@ -3697,6 +3714,11 @@ function screenshotDraftImages(item, localFiles) {
             role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
 
+        report.acquisitions && h('div',{className:'sales-acq', 'aria-label':'获客口径核对'},
+          ...[['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']].map(([label,key,unit])=>
+            h('div',{key},h('small',null,label),h('b',null,report.acquisitions[key]),h('small',null,unit))),
+          h('p',null,'按同一客户当天首次有效添加归账 · 待认领新增 ',report.acquisitions.unclaimed,
+            ' 位 · 待核 ',report.acquisitions.pending,' 条 · 首获历史待核 ',report.acquisitions.unknownFirst,' 位')),
         mgrAlerts.length > 0 && h('div', { className: 'sales-redline-warn', role: 'status' },
           glyph('shield', 13),
           h('span', null, '待处理提醒：' + mgrAlerts.slice(0, 3).map(a => a.text).join('；') + (mgrAlerts.length > 3 ? ' 等 ' + mgrAlerts.length + ' 项' : '')),
@@ -6343,6 +6365,11 @@ function screenshotDraftImages(item, localFiles) {
     function archivePresentation(record, id, editable) {
       if (!record || record.id !== id) return null;
       const { sync, task } = record;
+      if (record.acl && record.acl.status !== 'verified') return {
+        state:'issue', label:'档案权限待核', retry:false, checks:record.acl.checks,
+        settings:editable && record.allowSelfSelectLocation === true,
+        message:record.acl.issues?.join('，') || '请由管理员核实接手人和原档案权限。'
+      };
       const doc = sync?.document;
       const url = sync?.url;
       const active = ['queued','running'].includes(task?.state);
@@ -6459,6 +6486,9 @@ function screenshotDraftImages(item, localFiles) {
           {'aria-label':view.label,title:view.label}),
         open && h(Modal,{title:'飞书档案状态',variant:'archive',onClose:() => setOpen(false)},
           h('div',{className:'line'},h('h2',null,'飞书档案状态'),h(CloseButton,{onClose:()=>setOpen(false)})),
+          view.checks && h('div',{className:'sales-acl-stages'},
+            ...[['directory','目录'],['incoming','接手人'],['document','原件'],['former','旧人权限']].map(([k,label])=>
+              h('span',{key:k,'data-ok':String(view.checks[k])},view.checks[k]?'✓ ':'○ ',label))),
           h('p',{role:'status',className:'v-archive-message'},
             busy ? '正在提交，请等待飞书回执…' : checking ? '正在读取最新回执…' : error || view.message),
           checkedAt && !checking && !busy && h('small',null,'最近检查 ' + checkedAt),
@@ -7481,6 +7511,7 @@ function screenshotDraftImages(item, localFiles) {
           else openPlans();
         }, 'push', 'calendar-plus', { disabled: plan.locked }));
       const meta = [plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
+        ({review:'接待关系待核',waiting:'企微接替中',assigned:'工作台已交接',inherited:'企微已接替'})[card.transfer],
         ...new Set([plan.data?.profile?.city, ...(plan.data?.profileTopics || (detail.portraitSummary || '').split(' · '))].filter(Boolean))].filter(Boolean);
       const shortName = visName(card).name;
       const displayName = plan.data?.profile?.org && !shortName.includes(plan.data.profile.org)
@@ -8987,11 +9018,12 @@ function screenshotDraftImages(item, localFiles) {
           const key = acc.corpId + ':' + acc.userId;
           const draft = drafts[key] || { displayName: acc.displayName || '' };
           const saving = !!busyKey || !!loadError || loading;
-          return h('div', { key, className: 'sales-nset-member' },
+          return h('div', { key, className: 'sales-nset-member sales-work-id','data-alert':String(!!acc.restriction?.reminder) },
             h('div', { className: 'sales-nset-member-bar' },
               h('div', { className: 'sales-nset-meta' },
                 h('span', { className: 'sales-nset-label' },
                   acc.displayName || acc.name || acc.userId,
+                  acc.isPrimary && h('small',{className:'sales-id-primary'},'主号'),
                   acc.ownerName && h('small', { style: { color: 'var(--subtle)', fontWeight: 400 } }, '负责 · ' + acc.ownerName),
                   h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'))),
               !personal && h('div', { className: 'sales-nset-ctrl' },

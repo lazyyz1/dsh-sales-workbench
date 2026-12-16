@@ -79,7 +79,7 @@ function compareKeys(a, b) {
 }
 
 export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
-  customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings }) {
+  customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier });
@@ -195,8 +195,12 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       try { portraitSummary = projectPortrait(dossiers.view(lead)).summary; }
       catch { /* A dossier read failure must not hide the customer card. */ }
     }
+    const transfer = lead.wecom?.transferReview ? 'review' : lead.wecom?.pendingInheritance ? 'waiting' :
+      lead.events?.some(e => e.type === 'wecom-inherited') ? 'inherited' : lead.events?.some(e=>e.type==='handoff') ? 'assigned' : null;
+    const archive = archiveState?.(lead.id,lead.owner?.id);
     return { version: row.version, ...flags, capabilities: { quickNoteAction: 1 }, portraitSummary,
       customer: { ...customer, version: row.version, ...flags, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
+        ...(transfer && { transfer }), ...(archive && archive.status !== 'unbound' && { archive:{status:archive.status,checks:archive.checks} }),
         wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: events.slice(0, 20) },
       evidenceCoverage: customer.actionBucket.evidenceCoverage };
   }

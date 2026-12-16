@@ -224,7 +224,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   const moments = actionLink('朋友圈文案', homePath + 'moments');
   const drawerOps = element('div', undefined, 'inline-actions');
   drawerOps.append(refresh, logout);
-  const limitPanel = element('details');
+  const limitPanel = element('details',undefined,'mc-limits');
   limitPanel.hidden = true;
   if (!bossViewer) panel.append(limitPanel);
   panel.append(drawerOps);
@@ -238,7 +238,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
       element('p','限加只影响新增好友。按北京时间填写，日期与时刻可留空。','detail-meta'));
     for (const account of editable) {
       const saved = account.restriction;
-      const group = element('details');
+      const group = element('details',undefined,'mc-limit');
       group.open = !!saved?.reminder;
       const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
       group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));

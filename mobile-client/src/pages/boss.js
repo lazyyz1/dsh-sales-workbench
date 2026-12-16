@@ -252,9 +252,14 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     main.append(syncLine);
     if (board.acquisitions) {
       const a = board.acquisitions;
-      main.append(element('p','实际加微 ' + a.actual + ' 次 · 日报新增 ' + a.daily + ' 位 · 首次新客 ' +
-        a.first + ' 位 · 当前持有 ' + a.held + ' 位 · 新增待认领 ' + a.unclaimed + ' 位 · 存量待认领 ' +
-        a.unclaimedHeld + ' 位 · 归属待核 ' + a.pending + ' 条 · 首获待核 ' + a.unknownFirst + ' 位','detail-meta'));
+      const summary = element('section',undefined,'mc-acq');
+      for (const [name,key,unit] of [['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']]) {
+        const cell = element('div');
+        cell.append(element('small',name),element('strong',String(a[key])),element('small',unit));
+        summary.append(cell);
+      }
+      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
+      main.append(summary);
     }
     if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
     if (note) main.append(element('p', note.text, 'coverage warn'));

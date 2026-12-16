@@ -11,6 +11,7 @@ import { createFeishuOAuth } from '../sales-inbox/core/feishu-oauth.mjs';
 import { createSalesFeishuLogin } from '../sales-inbox/sales-feishu-login.mjs';
 import { createWeComLogin } from '../sales-inbox/sales-wecom-login.mjs';
 import { createOfficeApi } from '../sales-inbox/core/office-api.mjs';
+import { createCustomerAccess } from '../sales-inbox/modules/mobile-api/customer-access.mjs';
 import { createOffboarding } from '../sales-inbox/core/offboarding.mjs';
 import { createHrRoles } from '../integrations/hr-workbench/roles.mjs';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
@@ -37,7 +38,7 @@ function hrDatabase(folder) {
   return database;
 }
 
-function fixture(t, oauth = true, workPulseAvailable, employee) {
+function fixture(t, oauth = true, workPulseAvailable, employee, followup) {
   const folder = mkdtempSync(join(tmpdir(), 'office-api-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   let at = Date.now();
@@ -80,6 +81,7 @@ function fixture(t, oauth = true, workPulseAvailable, employee) {
   const offboarding = employee && createOffboarding({ storage, accounts, rolesFor: p => accounts.officeRolesFor(p),
     tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, department: async () => '同名部门' } });
   const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
+    followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
     companyIdentity, storage, hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
       seller: { sales: 'sales', ...(workPulseAvailable !== undefined && { 'work-pulse': 'employee' }) },
       admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' },
@@ -109,6 +111,24 @@ function fixture(t, oauth = true, workPulseAvailable, employee) {
   }
   return { accounts, storage, request, signIn, person, api, wecomLogin, advance: ms => { at += ms; } };
 }
+
+test('V4 一户一档管理隔离公司和岗位，单户权限复核不触发企微转接', async t => {
+  const calls = [];
+  const f = fixture(t,true,false,null,{archiveState:()=>({status:'acl-review-needed',issues:['旧链接待核']}),
+    async retryAcl(id,check) { check(); calls.push(id); }});
+  const admin = await f.signIn('admin','company'), seller = await f.signIn('seller','sales');
+  const owner = f.person('seller');
+  for (const [id,company] of [['mine',tenantKey],['foreign','other']])
+    f.storage.insertCustomer({id,name:id,tenantKey:company,owner:{id:owner.id},wecom:{corpId,memberId:'wx-seller'},events:[]});
+  assert.equal((await f.request('admin/archive',undefined,seller.session)).status,403);
+  const res = await (await f.request('admin/archive',undefined,admin.session)).json();
+  assert.deepEqual(res.rows.map(row=>row.customerId),['mine']);
+  const retry = (id,session) => f.request('admin/archive/retry',{customerId:id},session);
+  assert.equal((await retry('mine',seller.session)).status,403);
+  assert.equal((await retry('foreign',admin.session)).status,404);
+  assert.equal((await retry('mine',admin.session)).status,200);
+  assert.deepEqual(calls,['mine']);
+});
 
 test('V4 主部门开通普通销售，员工调岗撤销旧票，人工停用优先且不影响其他岗位', async t => {
   let primary = 'od_sales';

@@ -1784,7 +1784,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
   const moments = actionLink('朋友圈文案', homePath + 'moments');
   const drawerOps = element('div', undefined, 'inline-actions');
   drawerOps.append(refresh, logout);
-  const limitPanel = element('details');
+  const limitPanel = element('details',undefined,'mc-limits');
   limitPanel.hidden = true;
   if (!bossViewer) panel.append(limitPanel);
   panel.append(drawerOps);
@@ -1798,7 +1798,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
       element('p','限加只影响新增好友。按北京时间填写，日期与时刻可留空。','detail-meta'));
     for (const account of editable) {
       const saved = account.restriction;
-      const group = element('details');
+      const group = element('details',undefined,'mc-limit');
       group.open = !!saved?.reminder;
       const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
       group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));
@@ -6510,6 +6510,14 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     details.append(element('summary', '客户档案与标签'), statusCard(customer, isReadOnly),
       element('p', [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt),
         lastUploadHint(customer)?.text].filter(Boolean).join(' · '), 'detail-meta'), tagEditor);
+    if (customer.transfer || customer.archive) {
+      const block = element('div',undefined,'mc-transfer');
+      const title = { review:'接待关系待核对',waiting:'企微接替中',assigned:'工作台已交接',inherited:'企微已接替' }[customer.transfer];
+      const status = {verified:'档案权限已核验',bound:'已绑定原档案','acl-review-needed':'档案权限待核对',
+        'permission-denied':'档案编辑权限不足'}[customer.archive?.status];
+      for (const label of [title,status].filter(Boolean)) block.append(element('span',label));
+      details.append(block);
+    }
     const portrait = portraitCard(isReadOnly || !may('portrait'));
     if (portrait) details.append(portrait);
     work.replaceChildren(details);
@@ -8801,9 +8809,14 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     main.append(syncLine);
     if (board.acquisitions) {
       const a = board.acquisitions;
-      main.append(element('p','实际加微 ' + a.actual + ' 次 · 日报新增 ' + a.daily + ' 位 · 首次新客 ' +
-        a.first + ' 位 · 当前持有 ' + a.held + ' 位 · 新增待认领 ' + a.unclaimed + ' 位 · 存量待认领 ' +
-        a.unclaimedHeld + ' 位 · 归属待核 ' + a.pending + ' 条 · 首获待核 ' + a.unknownFirst + ' 位','detail-meta'));
+      const summary = element('section',undefined,'mc-acq');
+      for (const [name,key,unit] of [['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']]) {
+        const cell = element('div');
+        cell.append(element('small',name),element('strong',String(a[key])),element('small',unit));
+        summary.append(cell);
+      }
+      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
+      main.append(summary);
     }
     if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
     if (note) main.append(element('p', note.text, 'coverage warn'));

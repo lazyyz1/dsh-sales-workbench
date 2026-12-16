@@ -3,6 +3,11 @@
     function archivePresentation(record, id, editable) {
       if (!record || record.id !== id) return null;
       const { sync, task } = record;
+      if (record.acl && record.acl.status !== 'verified') return {
+        state:'issue', label:'档案权限待核', retry:false, checks:record.acl.checks,
+        settings:editable && record.allowSelfSelectLocation === true,
+        message:record.acl.issues?.join('，') || '请由管理员核实接手人和原档案权限。'
+      };
       const doc = sync?.document;
       const url = sync?.url;
       const active = ['queued','running'].includes(task?.state);
@@ -119,6 +124,9 @@
           {'aria-label':view.label,title:view.label}),
         open && h(Modal,{title:'飞书档案状态',variant:'archive',onClose:() => setOpen(false)},
           h('div',{className:'line'},h('h2',null,'飞书档案状态'),h(CloseButton,{onClose:()=>setOpen(false)})),
+          view.checks && h('div',{className:'sales-acl-stages'},
+            ...[['directory','目录'],['incoming','接手人'],['document','原件'],['former','旧人权限']].map(([k,label])=>
+              h('span',{key:k,'data-ok':String(view.checks[k])},view.checks[k]?'✓ ':'○ ',label))),
           h('p',{role:'status',className:'v-archive-message'},
             busy ? '正在提交，请等待飞书回执…' : checking ? '正在读取最新回执…' : error || view.message),
           checkedAt && !checking && !busy && h('small',null,'最近检查 ' + checkedAt),

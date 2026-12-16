@@ -1,4 +1,14 @@
     const boardStyles = `
+      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
+        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
+      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }
+      .bb-acq div:first-child { border:0; }
+      .bb-acq strong { color:var(--bb-heading); font-size:23px; margin-right:4px; font-weight:600; font-variant-numeric:tabular-nums; }
+      .bb-acq div:nth-child(2) strong { color:var(--bb-blue); }
+      .bb-acq small:first-child { display:block; margin-bottom:5px; }
+      .bb-acq small,.bb-acq p { color:var(--bb-muted); font-size:12px; }
+      .bb-acq p { grid-column:1/-1; margin:14px 18px 0; padding-block:10px; border-top:1px solid var(--bb-line); line-height:1.6; }
+      @media(max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
       /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
         --bb-bg: #ffffff;

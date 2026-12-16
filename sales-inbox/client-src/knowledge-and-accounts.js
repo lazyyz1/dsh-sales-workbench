@@ -146,11 +146,12 @@
           const key = acc.corpId + ':' + acc.userId;
           const draft = drafts[key] || { displayName: acc.displayName || '' };
           const saving = !!busyKey || !!loadError || loading;
-          return h('div', { key, className: 'sales-nset-member' },
+          return h('div', { key, className: 'sales-nset-member sales-work-id','data-alert':String(!!acc.restriction?.reminder) },
             h('div', { className: 'sales-nset-member-bar' },
               h('div', { className: 'sales-nset-meta' },
                 h('span', { className: 'sales-nset-label' },
                   acc.displayName || acc.name || acc.userId,
+                  acc.isPrimary && h('small',{className:'sales-id-primary'},'主号'),
                   acc.ownerName && h('small', { style: { color: 'var(--subtle)', fontWeight: 400 } }, '负责 · ' + acc.ownerName),
                   h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'))),
               !personal && h('div', { className: 'sales-nset-ctrl' },

@@ -363,6 +363,7 @@ test('with rowsByIntake, WeCom intake customers only get rows from M1: the workb
   const known = { ...fixtureLead(), id: 'WECOM-bbbbbbbbbbbbbbbbbbbbbbbb' };
   const manual = { ...fixtureLead(), id: 'C-manual' };
   const { service, requests, rows } = makeFixture(t, { leads: [fresh, known, manual], existing: [known.id], rowsByIntake: true });
+  Object.assign(rows.get(known.id).fields,{负责销售:'人工指定',从哪来:'首次进线',渠道活码:'原始渠道'});
   await service.basics(() => false);
   await service.run({ reason: 'manual' });
   const created = requests.filter(row => row.path.includes('batch_create')).flatMap(row => row.payload.records.map(r => r.fields.客户编号));
@@ -372,7 +373,9 @@ test('with rowsByIntake, WeCom intake customers only get rows from M1: the workb
   assert.equal(rows.has(fresh.id), false);
   assert.ok(requests.some(row => row.path.includes('batch_update') &&
     row.payload.records.some(record => record.record_id === 'rec_' + known.id)));
-  assert.equal(rows.get(known.id).fields.负责销售, '甲');
+  assert.equal(rows.get(known.id).fields.负责销售, '人工指定');
+  assert.equal(rows.get(known.id).fields.从哪来, '首次进线');
+  assert.equal(rows.get(known.id).fields.渠道活码, '原始渠道');
 });
 
 const fixedChat = () => [{ direction: 'incoming', text: '课程多少钱？', at: '2026-11-27T01:00:00Z' }];

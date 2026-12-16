@@ -7,6 +7,16 @@ const bundle = {
     const panelId = 'boss-board';
 
     const boardStyles = `
+      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
+        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
+      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }
+      .bb-acq div:first-child { border:0; }
+      .bb-acq strong { color:var(--bb-heading); font-size:23px; margin-right:4px; font-weight:600; font-variant-numeric:tabular-nums; }
+      .bb-acq div:nth-child(2) strong { color:var(--bb-blue); }
+      .bb-acq small:first-child { display:block; margin-bottom:5px; }
+      .bb-acq small,.bb-acq p { color:var(--bb-muted); font-size:12px; }
+      .bb-acq p { grid-column:1/-1; margin:14px 18px 0; padding-block:10px; border-top:1px solid var(--bb-line); line-height:1.6; }
+      @media(max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
       /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
         --bb-bg: #ffffff;
@@ -1798,11 +1808,11 @@ const bundle = {
                     style: { color: item.danger ? 'var(--bb-red)' : item.risk > 0 ? 'var(--bb-orange)' : undefined },
                   }, item.risk ?? '—'))))),
 
-            dept.acquisitions && h('p', { className: 'bb-muted' },
-              '实际加微 ' + dept.acquisitions.actual + ' 次 · 日报新增 ' + dept.acquisitions.daily + ' 位 · 首次新客 ' +
-              dept.acquisitions.first + ' 位 · 当前持有 ' + dept.acquisitions.held + ' 位 · 存量待认领 ' +
-              dept.acquisitions.unclaimedHeld + ' 位 · 新增待认领 ' + dept.acquisitions.unclaimed +
-              ' 位 · 来源待核 ' + dept.acquisitions.pending + ' 条 · 首获待核 ' + dept.acquisitions.unknownFirst + ' 位'),
+            dept.acquisitions && h('section',{className:'bb-acq','aria-label':'获客口径'},
+              ...[['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']].map(([title,key,unit])=>
+                h('div',{key},h('small',null,title),h('strong',null,dept.acquisitions[key]),h('small',null,unit))),
+              h('p',null,'新增待认领 ',dept.acquisitions.unclaimed,' 位 · 存量待认领 ',dept.acquisitions.unclaimedHeld,
+                ' 位 · 归属待核 ',dept.acquisitions.pending,' 条 · 首获历史待核 ',dept.acquisitions.unknownFirst,' 位')),
             // Matrix Table
             activeMode === 'accounts'
               ? (filteredAccounts.length > 0

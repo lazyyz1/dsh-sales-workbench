@@ -101,15 +101,21 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
   }
   let next;
   if (kind === 'owner-changed') {
+    const observations = Array.isArray(body.matchingClues?.relations) ? body.matchingClues.relations : [];
+    const seen = observations.find(r => r.memberId === memberId);
+    const previousAssignment = events.find(e => e.type === 'handoff');
+    const needsReview = Boolean(lead.wecom.pendingInheritance) || new Set(observations.map(r=>r.memberId)).size > 1 ||
+      (seen && INTERNAL_TRANSFER_ADD_WAYS.has(seen.addWay)) ||
+      (previousAssignment && previousAssignment.actor !== '企业微信');
+    if (needsReview) {
+      // A poll is evidence of a relationship, never confirmation of an internal transfer.
+      const wecom = { ...lead.wecom, ...matchingClues(body,lead.wecom,at),
+        transferReview:{ from:lead.wecom.memberId, to:memberId,
+          reason: observations.length > 1 ? 'multiple' : previousAssignment ? 'manual' : 'unverified' } };
+      return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
+    }
     const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
       { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
-    const receipt = lead.wecom.pendingInheritance;
-    if (receipt && receipt.from === lead.wecom.memberId && receipt.to === memberId) {
-      // 企微回调可能晚于销售管理员的第二次交接，只确认平台侧的接替结果。
-      const { pendingInheritance, ...source } = lead.wecom;
-      return { ...lead, wecomOwnerId: owner.id, wecom: { ...source, memberId, memberName: ownerName.trim(), ...matchingClues(body, lead.wecom, at) },
-        events: [{ ...event, type: 'wecom-inherited', text: '企微已确认离职客户接替', memberId }, ...events] };
-    }
     if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) {
       const wecom = { ...lead.wecom, memberId, memberName: ownerName.trim(), ...matchingClues(body, lead.wecom, at) };
       return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
@@ -122,11 +128,11 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
       .map(row => Date.parse(row.handoffAt || row.at)).filter(Number.isFinite));
     const handoffAt = takeover > previous && takeover <= Date.parse(at) ? new Date(takeover).toISOString() : at;
     // 接手的人不用自己安排：自动排一条今天的下一步，原来的计划也带上
-    if (lead.queueOverride !== 'closed' && lead.stage !== '已结束') {
+    if (lead.queueOverride !== 'closed' && lead.stage !== '已结束' && !lead.nextAt && !lead.nextStep && !lead.crmV2?.nextFollowAt) {
       const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(at));
-      const before = String(lead.nextStep || '').trim();
-      Object.assign(next, { nextAt: today, nextStep: ('刚从 ' + (lead.owner?.name || '同事') + ' 接手：先看看以前聊到哪，再跟客户打个招呼' +
-        (before ? '。原来的计划：' + before : '')).slice(0, 200) });
+      next.nextAt = today;
+      if (!lead.crmV2?.contactRestricted && !lead.crmV2?.terminalType)
+        next.nextStep = ('刚从 ' + (lead.owner?.name || '同事') + ' 接手，请先核对以往的沟通记录。').slice(0, 200);
     }
     Object.assign(event, { type: 'handoff', handoffAt, fromOwner: lead.owner, toOwner: owner,
       text: '企微客户转交至 ' + owner.name,

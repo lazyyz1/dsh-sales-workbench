@@ -159,7 +159,28 @@ test('M4a overwrite rejects stale revisions, saves the reviewed original and pre
     item.blocks[0].text === '写入前的第二次人工修改'));
 });
 
-test('M4a revokes direct shares even while the new owner directory is unavailable', async t => {
+test('V4 接手人正文权限未读回时不移动、不撤权，单户重试只处理权限并保留原文及评论', async t => {
+  const env = fixture(t);
+  await saveFixture(env);
+  const binding = bindingFor(env);
+  const original = structuredClone(env.api.documents.get(binding.documentId));
+  env.api.permissions.set('seller-node-2',[{member_type:'userid',member_id:secondOwner.id,perm:'edit',perm_type:'container'}]);
+  const grant = env.api.grant;
+  env.api.grant = (resource,...args) => resource.type === 'wiki' ? grant(resource,...args) : undefined;
+  env.setLead({owner:secondOwner});
+  await env.publisher.tickAcl();
+  assert.equal(env.api.nodes.get(binding.nodeToken).parent_node_token,'seller-node-1');
+  assert.equal(env.view().acl.status,'acl-review-needed');
+  assert.equal(env.api.calls.some(r => r.op === 'revoke'),false);
+  env.api.grant = grant;
+  await env.publisher.retryAcl(customer);
+  assert.equal(env.api.nodes.get(binding.nodeToken).parent_node_token,'seller-node-2');
+  assert.deepEqual(env.api.documents.get(binding.documentId),original);
+  assert.equal(env.api.calls.filter(r=>r.op==='move').length,1);
+  assert.equal(env.view().acl.status,'verified');
+});
+
+test('M4a 未核实接手人目录时保留原件及协作者，等待单户复核', async t => {
   const env = fixture(t);
   await saveFixture(env);
   const binding = bindingFor(env);
@@ -167,7 +188,7 @@ test('M4a revokes direct shares even while the new owner directory is unavailabl
   env.api.nodes.delete('seller-node-2');
   env.setLead({ owner: secondOwner });
   await env.publisher.tickAcl();
-  assert.equal(env.api.permissions.get(binding.nodeToken).length, 0);
+  assert.equal(env.api.permissions.get(binding.nodeToken).length, 1);
   assert.equal(env.api.nodes.get(binding.nodeToken).parent_node_token, 'seller-node-1');
   assert.equal(env.view().acl.status, 'acl-review-needed');
   assert.match(env.view().acl.issues.join(), /尚未|仍未/);
@@ -234,6 +255,7 @@ test('M4a reconciles ACL before the next publish, records inherited exposure and
   env.api.permissions.set(binding.nodeToken, [old]);
   env.api.permissions.set(binding.documentId, [{ ...old, perm_type: undefined }]);
   env.api.permissions.set(env.target.rootNode, [old]);
+  env.api.permissions.set('seller-node-2',[{...old,member_id:secondOwner.id}]);
   env.api.probes.set(binding.nodeToken + '|' + owner.id, 'allowed');
   env.setLead({ owner: secondOwner });
   await env.publisher.tickAcl();
