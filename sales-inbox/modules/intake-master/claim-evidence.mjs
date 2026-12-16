@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { RequestError } from '../../core/request-error.mjs';
-import { weComCustomerId } from '../shared/contracts.mjs';
+import { weComCustomerId } from '../../customer-keys.mjs';
 
 export function claimEvidence(database, corp, user, now) {
   let db;
