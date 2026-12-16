@@ -1,12 +1,10 @@
-import { createHash } from 'node:crypto';
+import { validWeComId, weComCustomerId } from './customer-keys.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
 import { INTERNAL_TRANSFER_ADD_WAYS } from './modules/intake-master/acquisition.mjs';
 
-export const weComCustomerId = (corpId, externalId) =>
-  'WECOM-' + createHash('sha256').update(corpId + ':' + externalId).digest('hex').slice(0, 24);
+export { validWeComId, weComCustomerId };
 export const isWeComCustomerId = value => typeof value === 'string' && /^WECOM-[a-f0-9]{24}$/.test(value);
 export const isLocalWeComCustomerId = value => typeof value === 'string' && value.startsWith('local-wecom-');
-export const validWeComId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 export const validWeComName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
 
 // A workbench poll has no M1 epoch. Use the exact WeCom member + creation time,

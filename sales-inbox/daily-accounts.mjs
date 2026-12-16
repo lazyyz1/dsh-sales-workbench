@@ -2,7 +2,7 @@ import { waitingCustomers } from './wecom-takeovers.mjs';
 import { dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
 import { dailyAccountId, otherDailyAccountId } from './business-ownership.mjs';
-import { customerAcquisitions, countAcquisitions, emptyAcquisitions } from './daily-acquisitions.mjs';
+import { customerAcquisitions, countAcquisitions, emptyAcquisitions, ownershipConflicts } from './daily-acquisitions.mjs';
 
 export { dailyAccountId, otherDailyAccountId };
 
@@ -52,7 +52,8 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
       FROM customers WHERE body->>'$.tenantKey' IS NOT NULL`).all()) remember(row.corp, row.tenant);
   }
   const waiting = new Set(waitingCustomers(db,tenant).keys());
-  return { accounts, waiting, held: id => holders.has(id), includes(lead) {
+  const conflicts = ownershipConflicts(db, tables, tenant, [configuredCorp], waiting);
+  return { accounts, waiting, conflicts, held: id => holders.has(id), includes(lead) {
     const account = accounts.get(dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId));
     const ownerTenant = ownerTenants.get(lead.owner?.id);
     const key = lead.tenantKey ?? ownerTenant ?? account?.tenant;
@@ -62,7 +63,7 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
   } };
 }
 
-export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible = () => true,
+export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible, companyRollup = !visible,
   acquisition, recordings, tenant, deals = [], receiptIds, receipt }) {
   const acquisitions = emptyAcquisitions();
   const operators = new Map();
@@ -75,7 +76,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
   const candidates = new Set(receiptIds ?? [...directory.accounts.keys(), otherDailyAccountId]);
   function inScope(id) {
     const account = directory.accounts.get(id);
-    return (!tenant || !account?.tenant || account.tenant === tenant) && visible(id, account);
+    return (!tenant || !account?.tenant || account.tenant === tenant) && (!visible || visible(id, account));
   }
   function rowFor(id, fallback) {
     const account = directory.accounts.get(id);
@@ -138,6 +139,9 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     }
     if (!inScope(id)) continue;
     if (directory.waiting?.has(lead.id)) acquisitions.takeoverHeld++;
+    else if (directory.conflicts?.has(lead.id)) {
+      if (companyRollup) acquisitions.conflictHeld++;
+    }
     else if (directory.held ? directory.held(lead.owner?.id) : lead.owner?.id && !lead.owner.id.startsWith('unclaimed-'))
       acquisitions.held++;
     else acquisitions.unclaimedHeld++;

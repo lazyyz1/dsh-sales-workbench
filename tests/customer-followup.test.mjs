@@ -397,6 +397,33 @@ test('F27 F34 F36, H08 H13: stale ownership cannot publish, known old document s
   assert.ok(env.view().notes.some(item => item.type === 'handoff'));
 });
 
+test('同一客户由甲转乙后，乙的新沟通继续更新原档，保留甲的纪要和人工批注', async t => {
+  const env = fixture(t);
+  env.api.permissions.set('seller-node-2', [{member_type:'userid',member_id:secondOwner.id,perm:'edit',perm_type:'container'}]);
+  const first = await saveFixture(env);
+  assert.equal(first.saved.publish.synced, true);
+  const binding = () => env.storage.doc('customer-followup-bindings').get(customer + '|' + env.target.id);
+  const { documentId, nodeToken } = binding();
+  const at = '2026-11-25T16:00:00+08:00';
+  env.advance(35 * 60000);
+  env.setLead({ owner: secondOwner, events: [{ id:'transfer-ab', type:'handoff', fromOwner:owner,
+    toOwner:secondOwner, at, actor:owner.name, text:'由乙继续服务' }] });
+  env.add(msg('customer-2','周五到校看演示','incoming','2026-11-25T16:05:00+08:00'));
+  const second = await saveFixture(env);
+  assert.equal(second.saved.publish.synced, true);
+  env.restart();
+  assert.equal(binding().documentId,documentId);
+  assert.equal(binding().nodeToken,nodeToken);
+  assert.equal(env.api.documents.size,1);
+  const doc = env.api.documents.get(documentId);
+  const content = doc.blocks.map(b => b.text).join('\n');
+  assert.match(content,/我们老师会漏跟进/);
+  assert.match(content,/周五到校看演示/);
+  assert.match(content,/老板人工补充/);
+  assert.deepEqual(doc.comments,['保留评论']);
+  assert.ok(env.view().notes.some(note => note.type === 'handoff'));
+});
+
 test('F37: identity reconciliation preserves two document receipts and canonically retains one binding', async t => {
   const env = fixture(t);
   await saveFixture(env);

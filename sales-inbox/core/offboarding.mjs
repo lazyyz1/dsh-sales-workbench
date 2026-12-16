@@ -571,7 +571,8 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
             if (c.relation === 'matched' && row.body.wecom.memberId === userId) {
               storage.updateCustomer(customerId, lead => {
                 const { pendingInheritance, transferReview, removedAt, removedBy, ...wecom } = lead.wecom;
-                return { ...lead, wecomOwnerId:receiver.id, wecom:{ ...wecom, memberId:submittedTo,
+                return { ...lead, wecomOwnerId:receiver.id, wecom:{ ...wecom,
+                  addedMemberId:wecom.addedMemberId || wecom.memberId, memberId:submittedTo,
                   memberName:binding.name, removed:false }, events:[{ type:'wecom-inherited', actor:'企业微信',
                   at:iso(now()), memberId:submittedTo, text:'企微已确认离职客户接替', takeoverAt:c.takeoverAt },...(lead.events || [])] };
               });

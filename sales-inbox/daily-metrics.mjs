@@ -2,7 +2,7 @@ import { businessTimezone, instantForDate, shiftBusinessDate } from './business-
 import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
 import { hasAcquisitionKind } from './modules/intake-master/acquisition.mjs';
-import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions } from './daily-acquisitions.mjs';
+import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions, intakeFactSource } from './daily-acquisitions.mjs';
 
 export const dailyMetrics = [
   ['wechatAdded', '新加好友'], ['communicationConfirmed', '有效沟通'], ['phoneCalls', '打电话'],
@@ -73,22 +73,23 @@ export function windowRecordings(db, tenant, start, end) {
   return lead => byCustomer.get(lead.id);
 }
 
-export function dailyInputs(db, tenant, start, end, rosterStart) {
+export function dailyInputs(db, tenant, start, end, rosterStart, options) {
   const exists = name => db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name);
   const hasIntake = tenant && exists('intake_event_facts');
+  const facts = intakeFactSource(db, options?.includeReplay);
   const classified = hasIntake && hasAcquisitionKind(db);
   const eligible = classified ? "(acquisition_kind IS NULL OR acquisition_kind='external')" : '1';
   const friends = rosterStart == null && hasIntake ? db.prepare(`SELECT customer_id AS customerId, owner_id AS ownerId
-    FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added') AND ${eligible}
+    FROM ${facts} WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added') AND ${eligible}
       AND unixepoch(occurred_at,'subsec')*1000>=? AND unixepoch(occurred_at,'subsec')*1000<?
     ORDER BY unixepoch(occurred_at,'subsec'),owner_id`).all(tenant,start,end) : [];
   // Keep customers with older facts too, so a fallback timestamp cannot count them a second time.
   const additions = rosterStart != null && hasIntake ? db.prepare(`WITH added AS (
-    SELECT customer_id, CASE WHEN ${eligible} THEN round(unixepoch(occurred_at,'subsec')*1000) ELSE -1 END AS at FROM intake_event_facts
+    SELECT customer_id, CASE WHEN ${eligible} THEN round(unixepoch(occurred_at,'subsec')*1000) ELSE -1 END AS at FROM ${facts}
     WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added'))
     SELECT customer_id, max(at>=? AND at<?) AS today, max(at>=? AND at<?) AS recent
     FROM added GROUP BY customer_id`).all(tenant,start,end,rosterStart,end) : [];
-  return { tenant, friends, acquisition: acquisitionSource(db, tenant), additions: new Map(additions.map(row => [row.customer_id,row])),
+  return { tenant, friends, acquisition: acquisitionSource(db, tenant, options), additions: new Map(additions.map(row => [row.customer_id,row])),
     screenshots: exists('evidence_messages') ? screenshotCustomers(db, tenant, start, end) : [],
     recordings: windowRecordings(db, tenant, start, end) };
 }

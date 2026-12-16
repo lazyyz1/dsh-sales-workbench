@@ -6,7 +6,7 @@ import { sabcGradeView } from '../modules/crm-v2/legacy-mapping.mjs';
 import { actionBucket, isPipelineProspect, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 import { boardWecomDirectory } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { CRM_STAGES } from '../modules/shared/contracts.mjs';
-import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions } from '../daily-acquisitions.mjs';
+import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions, ownershipConflicts } from '../daily-acquisitions.mjs';
 
 const stageLabels = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', won: '已成交' };
 const counters = () => ({ customers: 0, newCustomers: 0, deletedByCustomer: 0, firstContacted: 0,
@@ -56,7 +56,7 @@ function deletionCounts(db, tenant, dates, ids, verified) {
 
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
   accounts, reviewAllowed, canReviewOwner, customerFactsCompact, profile, fullDirectory = allowedPersonIds == null,
-  configuredCorps = [], mobileAccess, companyRollup = false }) {
+  configuredCorps = [], mobileAccess, companyRollup = false, includeReplay = false }) {
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
   return storage.read(db => {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
@@ -146,7 +146,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         add(accountKey(r.corp_id,r.follow_userid),r.ownerId,'deletedByCustomer',r.n);
     }
     if ((sales.size || includeUnclaimed) && tables.has('customers')) {
-      const source = acquisitionSource(db, tenantKey);
+      const source = acquisitionSource(db, tenantKey, { includeReplay });
       const candidates = new Map(cards.map(({body}) => [body.id, body]));
       // The current holder may differ from the original employee. Only load acquisition
       // data here, and apply the employee scope to the winning event, never to a runner-up.
@@ -156,6 +156,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       // Aggregate only exact queue matches. Historical cards without tenant evidence
       // remain inaccessible to individuals and never enter a restricted team view.
       const waiting = includeUnclaimed ? waitingCustomers(db,tenantKey) : new Map();
+      const conflicts = includeUnclaimed ? ownershipConflicts(db, tables, tenantKey, configuredCorps, waiting) : new Set();
+      acquisitions.conflictHeld = conflicts.size;
       for (const [id,lead] of waiting) candidates.set(id,lead);
       const queued = new Set();
       if (includeUnclaimed && tables.has('unclaimed_wecom_accounts')) {
@@ -184,7 +186,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       for (const lead of candidates.values()) {
         if (!isMasterCustomer(lead) || lead.tenantKey && lead.tenantKey !== tenantKey) continue;
         if (waiting.has(lead.id)) acquisitions.takeoverHeld++;
-        else if (includeUnclaimed && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
+        else if (includeUnclaimed && !conflicts.has(lead.id) && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
             visible.has(accountKey(lead.wecom?.corpId,lead.wecom?.memberId)))) acquisitions.unclaimedHeld++;
         for (const [index, window] of windows.entries()) {
           const result = customerAcquisitions(lead, source, window, sortedDates[index]);

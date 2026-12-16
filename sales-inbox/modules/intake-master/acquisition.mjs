@@ -18,6 +18,18 @@ export function acquisitionKind({ addWay, enteredAt, conflict, backfill }) {
   return 'external';
 }
 
+// A re-add replaces the ledger row. The current method is evidence only for
+// that precise incarnation and actual entry time, never for an earlier add.
+export function ledgerMethod(event, row) {
+  if (!row || event.timeProvisional || row.time_provisional || !event.enteredAt ||
+      row.corp_id !== event.corpId || row.customer_id !== event.customerId ||
+      row.external_userid !== event.externalId || row.follow_userid !== event.followUserId ||
+      row.relation_epoch !== event.relationEpoch ||
+      Date.parse(row.entered_at) !== Date.parse(event.enteredAt) ||
+      !Number.isSafeInteger(row.add_way) || row.add_way <= 0) return null;
+  return row.add_way;
+}
+
 // Do not silently recalculate old closed reports. Legacy cards/facts retain their
 // original path until a separate reconciliation has been accepted.
 export function eligibleCardAdd(lead) {
@@ -37,16 +49,17 @@ export function reconcileAdditions(events) {
     const { type, corpId, customerId, followUserId, relationEpoch, enteredAt, addWay, stateCode } = event;
     if (!(isAddition(type) && event.stateChanged === true) && type !== 'profile_updated') continue;
     const key = JSON.stringify([corpId, customerId, followUserId, relationEpoch]);
-    if (!batches.has(key)) batches.set(key, { corpId, customerId, followUserId, relationEpoch, evidence: [] });
+    if (!batches.has(key)) batches.set(key, { corpId, customerId, externalId: event.externalId, followUserId, relationEpoch, evidence: [] });
     const row = batches.get(key);
     row.evidence.push(event.eventKey);
     if (isAddition(type)) {
       row.type ??= type;
       if (row.type !== type) row.conflict = true;
     }
-    if (addWay != null && addWay !== 0) {
-      if (row.addWay && row.addWay !== addWay) row.conflict = true;
-      row.addWay ??= addWay;
+    for (const method of [addWay, event.ledgerAddWay]) {
+      if (!method) continue;
+      if (row.addWay && row.addWay !== method) row.conflict = true;
+      row.addWay ??= method;
     }
     if (enteredAt && !event.timeProvisional) {
       if (row.enteredAt && Date.parse(enteredAt) !== Date.parse(row.enteredAt)) row.conflict = true;

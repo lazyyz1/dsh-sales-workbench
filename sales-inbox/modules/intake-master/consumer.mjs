@@ -48,11 +48,16 @@ export function createIntakeEventConsumer(options) {
   }) };
 }
 
-export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now, strictContinuity = false,
+export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now, strictContinuity = false, replayOnly = false,
   readDb = work => work(db), runTransaction = work => immediate(db, () => work(db)) }) {
   const stamp = () => new Date(now()).toISOString();
+  const receipts = replayOnly ? 'intake_replay_receipts' : 'intake_consumed_events';
+  if (replayOnly) sourceKey = 'replay:' + sourceKey;
   runTransaction(tx => {
     ensureConsumerSchema(tx);
+    if (replayOnly) tx.exec(`CREATE TABLE IF NOT EXISTS intake_replay_receipts (
+      event_key TEXT PRIMARY KEY, seq INTEGER NOT NULL, corp_id TEXT NOT NULL,
+      customer_id TEXT NOT NULL, consumed_at TEXT NOT NULL)`);
     tx.prepare(`INSERT INTO intake_consumer_state(source_key,instance_epoch,updated_at) VALUES (?,'',?)
       ON CONFLICT(source_key) DO NOTHING`).run(sourceKey, stamp());
   });
@@ -115,7 +120,7 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
         const advanced = runTransaction(tx => {
           if (!matches(instanceEpoch, cursor, cursorKey, cursorHash, tx)) return false;
           const at = stamp();
-          const receipt = tx.prepare('SELECT corp_id,customer_id,seq FROM intake_consumed_events WHERE event_key=?').get(eventKey);
+          const receipt = tx.prepare(`SELECT corp_id,customer_id,seq FROM ${receipts} WHERE event_key=?`).get(eventKey);
           if (strictContinuity && receipt && (receipt.corp_id !== corpId || receipt.customer_id !== customerId || receipt.seq !== seq))
             throw new Error('Intake receipt conflicts with source');
           if (!receipt) {
@@ -123,7 +128,7 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
               const result = applyEvent(event, tx);
               if (typeof result?.then === 'function') throw new TypeError('applyEvent returned a Promise');
             }
-            tx.prepare(`INSERT INTO intake_consumed_events(event_key,seq,corp_id,customer_id,consumed_at)
+            tx.prepare(`INSERT INTO ${receipts}(event_key,seq,corp_id,customer_id,consumed_at)
               VALUES (?,?,?,?,?)`).run(eventKey, seq, corpId, customerId, at);
           }
           update(tx, instanceEpoch, seq, eventKey, nextHash);

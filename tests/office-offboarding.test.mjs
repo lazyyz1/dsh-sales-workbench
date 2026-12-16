@@ -378,6 +378,7 @@ test('V4 离职回执逐户核验，唯一接待才更新工作号，多接待�
     await s.tick();
     const card = f.storage.getCustomer(externalLead).body;
     assert.equal(card.wecom.memberId,kind==='matched'?'wx-manager':'wx-seller');
+    if (kind==='matched') assert.equal(card.wecom.addedMemberId,'wx-seller');
     assert.equal(card.nextStep,'尊重客户约定');
     assert.equal(card.crmV2.contactRestricted,true);
     assert.equal(s.details(f.seller.id).rows.find(r=>r.customerId===externalLead).contacts[0].relation,kind);

@@ -3,7 +3,7 @@ import { HARD_CONSTRAINTS, INTAKE_EVENT_TYPES, WECOM_DELETE_TRANSFER_SOURCE, isW
   relationKey, validWeComId, validateIntakeEvent, weComCustomerId } from '../shared/contracts.mjs';
 import { immediate, prefixHash } from './schema.mjs';
 import { newFriendNoticeKey } from '../../wecom-new-friend-notices.mjs';
-import { acquisitionKind, INTERNAL_TRANSFER_ADD_WAYS } from './acquisition.mjs';
+import { acquisitionKind, INTERNAL_TRANSFER_ADD_WAYS, isAddition, ledgerMethod } from './acquisition.mjs';
 
 const windowMs = HARD_CONSTRAINTS.feishuIdempotencyWindowMs;
 const iso = ms => new Date(ms).toISOString();
@@ -470,7 +470,13 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       const checkpoint = sql('SELECT event_key,prefix_hash FROM intake_events WHERE seq=?').get(checkpointSeq);
       const checkpointEventKey = checkpoint?.event_key ?? null;
       const checkpointPrefixHash = checkpoint?.prefix_hash ?? null;
-      return { instanceEpoch: getInstanceEpoch(), checkpointSeq, checkpointEventKey, checkpointPrefixHash, events: events.map(streamEvent),
+      const page = events.map(streamEvent);
+      for (const event of page) {
+        if (event.eventVersion !== 1 || !event.stateChanged || !isAddition(event.type)) continue;
+        const method = ledgerMethod(event, getRelation(event.corpId, event.externalId, event.followUserId));
+        if (method) event.ledgerAddWay = method;
+      }
+      return { instanceEpoch: getInstanceEpoch(), checkpointSeq, checkpointEventKey, checkpointPrefixHash, events: page,
         nextCursor, nextCursorSeq: nextCursor >= visibleHead ? head : nextCursor, watermark: visibleHead };
     });
   }

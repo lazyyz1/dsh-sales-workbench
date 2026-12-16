@@ -6,7 +6,7 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCustomerAccess } from '../sales-inbox/modules/mobile-api/customer-access.mjs';
 import { businessTimezone, validBusinessDate } from '../sales-inbox/business-clock.mjs';
-import { acquisitionKind, intakeDay, reconcileAdditions } from '../sales-inbox/modules/intake-master/acquisition.mjs';
+import { acquisitionKind, intakeDay, ledgerMethod, reconcileAdditions } from '../sales-inbox/modules/intake-master/acquisition.mjs';
 import { bindingAt } from '../sales-inbox/modules/intake-master/facts.mjs';
 import { validWeComId, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
@@ -47,6 +47,20 @@ export function transferBacklog(core, m1, tenant, corpId) {
   };
 }
 
+// Scan the whole tenant/corp history. A date filter could hide an older batch
+// that an unclassified reader would still count after a binary rollback.
+function rollbackExposure(db, tenant, corpId) {
+  const where = "tenant_key=? AND corp_id=? AND state_changed=1 AND event_type IN ('added','re_added')";
+  const isolatedAdditions = hasTable(db, 'intake_replay_facts') ? db.prepare(
+    'SELECT count(*) n FROM intake_replay_facts WHERE ' + where).get(tenant, corpId).n : 0;
+  const fields = new Set(db.prepare('PRAGMA table_info(intake_event_facts)').all().map(c => c.name));
+  const live = fields.has('acquisition_kind') ? db.prepare(`SELECT count(*) liveVersionedAdditions,
+    count(*) FILTER (WHERE acquisition_kind <> 'external') legacyMiscounts
+    FROM intake_event_facts WHERE ${where} AND acquisition_kind IS NOT NULL`).get(tenant, corpId)
+    : { liveVersionedAdditions: 0, legacyMiscounts: 0 };
+  return { isolatedAdditions, ...live, requiresIsolation: live.liveVersionedAdditions > 0 };
+}
+
 export function auditSalesIntake(core, m1, manifest, salt) {
   const { tenant, corpId, from, through } = manifest;
   if (!tenant || !validWeComId(corpId) || !validBusinessDate(from) || !validBusinessDate(through) ||
@@ -65,7 +79,9 @@ export function auditSalesIntake(core, m1, manifest, salt) {
   const jobs = hasTable(core, 'customer_dossier_jobs') ? new Map(core.prepare(`SELECT lead,
     CASE WHEN issue<>'' THEN 'issue' WHEN due IS NOT NULL THEN 'queued' ELSE 'idle' END status
     FROM customer_dossier_jobs`).all().map(r => [r.lead, r.status])) : new Map();
-  const ledger = m1.prepare(`SELECT customer_id,external_userid,follow_userid,relation_epoch,entered_at,add_way,
+  const provisional = new Set(m1.prepare('PRAGMA table_info(intake_ledger)').all().map(r => r.name)).has('time_provisional');
+  const ledger = m1.prepare(`SELECT corp_id,customer_id,external_userid,follow_userid,relation_epoch,entered_at,add_way,
+    ${provisional ? 'time_provisional' : '0 AS time_provisional'},
     friend_status FROM intake_ledger WHERE corp_id=? ORDER BY customer_id,entered_at,follow_userid`).all(corpId);
   const relations = Map.groupBy(ledger, r => r.customer_id);
   const customers = [];
@@ -103,10 +119,10 @@ export function auditSalesIntake(core, m1, manifest, salt) {
   for (const item of additions) {
     const { customerId, followUserId, enteredAt, relationEpoch } = item;
     const member = relations.get(customerId)?.find(r => r.follow_userid === followUserId && r.relation_epoch === relationEpoch);
-    const exact = member && enteredAt && Date.parse(member.entered_at) === Date.parse(enteredAt);
-    const supplement = !item.addWay && exact && member.add_way > 0;
-    const conflict = item.conflict || Boolean(exact && item.addWay && member.add_way && item.addWay !== member.add_way);
-    const addWay = item.addWay || (supplement ? member.add_way : null);
+    const method = ledgerMethod(item, member);
+    const supplement = !item.addWay && method;
+    const conflict = item.conflict || Boolean(method && item.addWay && item.addWay !== method);
+    const addWay = item.addWay || method;
     const key = JSON.stringify([customerId, followUserId, enteredAt]);
     const row = { customer: token('customer', customerId), account: token('account', followUserId),
       epoch: relationEpoch, day: item.day, employee: operator(followUserId, enteredAt),
@@ -146,7 +162,8 @@ export function auditSalesIntake(core, m1, manifest, salt) {
     }
   }
   const inWindow = rows.filter(r => r.day && r.day >= from && r.day <= through);
-  return { scope, queues:transferBacklog(core,m1,tenant,corpId), counts: { customers: customers.length, access: tally(customers, 'decision'),
+  return { scope, rollback: rollbackExposure(core, tenant, corpId),
+    queues:transferBacklog(core,m1,tenant,corpId), counts: { customers: customers.length, access: tally(customers, 'decision'),
     review: tally(customers, 'review'), reasons: tally(customers, 'reason'),
     alignment: tally(customers, 'alignment'), intakeOnly: intakeOnly.length,
     archiveJobs: tally(customers, 'archiveJob'), additions: tally(inWindow, 'kind') },

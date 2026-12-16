@@ -4,11 +4,11 @@ import { createIntakeConsumer } from './consumer.mjs';
 const losses = new Set(['deleted_by_customer', 'deleted_by_staff', 'transfer_deleted']);
 
 export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals, accountHealth, tenantKey, configuredCorps,
-  now = Date.now, limit = 200, onError = error => process.emitWarning(error) }) {
+  now = Date.now, limit = 200, replayOnly = false, onError = error => process.emitWarning(error) }) {
   const runTransaction = work => storage.transaction(() => storage.read(work));
   runTransaction(ensureIntakeFacts);
   const consumer = createIntakeConsumer({ readDb: work => storage.read(work), runTransaction, fetchEvents, limit, now,
-    strictContinuity: true });
+    strictContinuity: true, replayOnly });
   function applyEvent(event, db) {
     const { corpId, customerId, externalId, followUserId, followNameSnapshot, type } = event;
     const tenant = typeof tenantKey === 'function' ? tenantKey() :
@@ -16,6 +16,17 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
     if (!tenant || (event.tenantKey && event.tenantKey !== tenant)) throw new Error('Invalid intake tenant');
     if (configuredCorps && !configuredCorps().includes(corpId)) throw new Error('Invalid intake enterprise');
     if (event.ownerUserid && event.ownerUserid !== followUserId) throw new Error('Invalid intake member');
+    if (!replayOnly && event.eventVersion == null)
+      throw new Error('Unversioned M1 feed: upgrade the source before advancing the live cursor');
+    const lead = storage.getCustomer(customerId)?.body;
+    if (lead && ((lead.tenantKey && lead.tenantKey !== tenant) || (lead.wecom?.corpId && lead.wecom.corpId !== corpId) ||
+        (lead.wecom?.externalId && lead.wecom.externalId !== externalId))) throw new Error('Intake customer tenant mismatch');
+    if (replayOnly || event.eventVersion !== 2) {
+      // Pre-upgrade events describe history, not actions to apply to today's CRM.
+      // Do not resolve a live queue slot, edit a card or trigger account alerts.
+      recordIntakeFact(db, tenant, event, '', new Date(now()).toISOString(), true);
+      return;
+    }
     const userId = followUserId;
     const owner = resolveOwner(corpId, userId, followNameSnapshot || userId);
     if (!owner?.id) throw new Error('Unresolved intake owner');
@@ -26,9 +37,6 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
       Promise.resolve(health).catch(onError);
       throw new TypeError('Account health event writes must be synchronous');
     }
-    const lead = storage.getCustomer(customerId)?.body;
-    if (lead && ((lead.tenantKey && lead.tenantKey !== tenant) || (lead.wecom?.corpId && lead.wecom.corpId !== corpId) ||
-        (lead.wecom?.externalId && lead.wecom.externalId !== externalId))) throw new Error('Intake customer tenant mismatch');
     const added = type === 'added' || type === 're_added';
     const otherPrimary = event.primaryOwnerUserid && event.primaryOwnerUserid !== userId;
     if (!lead) {
@@ -62,7 +70,7 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
       wecom.transferReview = { from:wecom.memberId, to:userId,
         reason:event.otherActiveFollowers > 0 ? 'multiple' : 'unverified' };
     } else if (added) {
-      name = event.customerName || name;
+      if (!name || name === externalId) name = event.customerName || name;
       if (!otherPrimary && !nextOwner?.id) {
         nextOwner = { id: owner.id, name: owner.name };
         Object.assign(wecom, { memberId: userId, memberName: followNameSnapshot || owner.name });
@@ -82,7 +90,7 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
   }
   async function syncOnce() {
     const state = await consumer.pollOnce({ applyEvent });
-    await Promise.resolve().then(() => accountHealth?.retryPendingAlerts?.()).catch(onError);
+    if (!replayOnly) await Promise.resolve().then(() => accountHealth?.retryPendingAlerts?.()).catch(onError);
     return state;
   }
   return { syncOnce };

@@ -470,6 +470,7 @@
             h('div',{key},h('small',null,label),h('b',null,report.acquisitions[key]),h('small',null,unit))),
           h('p',null,'按同一客户当天首次有效添加归账 · 待认领新增 ',report.acquisitions.unclaimed,
             ' 位 · 存量待认领 ',report.acquisitions.unclaimedHeld || 0,' 位 · 原号待接管 ',report.acquisitions.takeoverHeld || 0,
+            ' 位 · 归属冲突 ',report.acquisitions.conflictHeld || 0,
             ' 位 · 待核 ',report.acquisitions.pending,' 条 · 首获历史待核 ',report.acquisitions.unknownFirst,' 位')),
         mgrAlerts.length > 0 && h('div', { className: 'sales-redline-warn', role: 'status' },
           glyph('shield', 13),

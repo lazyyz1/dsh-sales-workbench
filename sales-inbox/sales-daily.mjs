@@ -427,11 +427,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     return reportWithStatus(preview);
   }
 
-  function accountReport(date, today, visible, directory = dailyPeople()) {
+  function accountReport(date, today, visible, directory = dailyPeople(), companyRollup = !visible) {
     const profile = readProfile?.();
     const window = dailyWindow(date, profile);
     const rosterStart = dailyWindow(shiftBusinessDate(date, -29), profile).start;
-    const preview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible,
+    const preview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible, companyRollup,
       receiptIds: dailyUpload?.accountIds?.(date), receipt: dailyUpload?.receipt,
       leads: loadLeads().filter(includeLead), deals: deals?.all(), recordings: readRecordings,
       screenshots: readScreenshots(window.start, window.end), ...readInputs?.(window.start, window.end, rosterStart) });
@@ -886,7 +886,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           const date = url.searchParams.get('date') ?? today;
           if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
           const directory = dailyPeople();
-          const report = accountReport(date, today, visible, directory);
+          const report = accountReport(date, today, visible, directory, all);
           const { preview, activity, activityTotal } = report;
           const receipt = ownWrites ? activity.find(row => row.receipt && directory.accounts.get(row.id)?.employeeId === owner)?.receipt ?? null : null;
           return Response.json({ ...preview, pending: [], activity, activityTotal, receipt, at, pendingReviews: [], overdueDaily: [],

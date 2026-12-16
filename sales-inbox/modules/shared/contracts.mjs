@@ -193,6 +193,9 @@ export function validateIntakeEvent(event, { allowUnknownMetadata = false } = {}
   const { seq, eventKey, corpId, externalId, followUserId, relationEpoch, type, occurredAt, source } = event;
   if (event.eventVersion != null && ![1, 2].includes(event.eventVersion)) return false;
   if (event.addWay != null && (!Number.isSafeInteger(event.addWay) || event.addWay < 0)) return false;
+  if (event.ledgerAddWay != null && (event.eventVersion !== 1 || !Number.isSafeInteger(event.ledgerAddWay) ||
+      event.ledgerAddWay <= 0 || !['added','re_added'].includes(type) || event.stateChanged !== true ||
+      event.timeProvisional || !event.enteredAt || !Number.isFinite(timestampMs(event.enteredAt)))) return false;
   if (event.eventVersion === 2 && (!Object.hasOwn(event, 'addWay') ||
       typeof event.timeProvisional !== 'boolean' || typeof event.stateChanged !== 'boolean' ||
       !Number.isFinite(timestampMs(event.createdAt)) ||

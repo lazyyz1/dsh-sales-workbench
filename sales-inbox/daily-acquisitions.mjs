@@ -1,22 +1,35 @@
 import { businessOwnerAt } from './business-ownership.mjs';
 import { createHash } from 'node:crypto';
 import { acquisitionKind } from './modules/intake-master/acquisition.mjs';
+import { customerCompany } from './modules/mobile-api/customer-company.mjs';
 
 const key = (...parts) => JSON.stringify(parts);
 const instant = value => value == null ? NaN : +new Date(value);
 const inWindow = (ms, window) => ms >= window.start && ms < window.end;
 
+// Only internal comparisons opt in. Once a live fact exists its replay copy
+// must no longer participate, even if a later profile update changed the time.
+export function intakeFactSource(db, includeReplay) {
+  if (!includeReplay || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='intake_replay_facts'").get())
+    return 'intake_event_facts';
+  const fields = 'tenant_key,customer_id,corp_id,follow_userid,owner_id,acquisition_kind,event_key,relation_epoch,' +
+    'business_date,add_way,ledger_add_way,time_provisional,entered_at,method_conflict,event_type,occurred_at,state_changed';
+  return `(SELECT ${fields} FROM intake_event_facts UNION ALL SELECT ${fields} FROM intake_replay_facts r
+    WHERE NOT EXISTS (SELECT 1 FROM intake_event_facts f WHERE f.event_key=r.event_key AND f.tenant_key=r.tenant_key))`;
+}
+
 // Materialize once per read. No SQLite handles or current-owner lookups escape the transaction.
-export function acquisitionSource(db, tenant) {
+export function acquisitionSource(db, tenant, { includeReplay = false } = {}) {
   const columns = table => new Set(db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(row => row.name));
   const fields = columns('intake_event_facts');
   const column = name => fields.has(name) ? name : 'NULL';
   const facts = !tenant || !fields.size ? [] : db.prepare(`SELECT customer_id AS customerId,
     ${column('corp_id')} AS corp, ${column('follow_userid')} AS member, ${column('owner_id')} AS owner,
     ${column('acquisition_kind')} AS kind, ${column('event_key')} AS eventKey, ${column('relation_epoch')} AS epoch,
-    ${column('business_date')} AS day, ${column('add_way')} AS addWay, ${column('time_provisional')} AS provisional,
+    ${column('business_date')} AS day, coalesce(nullif(${column('add_way')},0),${column('ledger_add_way')}) AS addWay,
+    ${column('time_provisional')} AS provisional,
     ${column('entered_at')} AS enteredAt, ${column('method_conflict')} AS conflict, event_type AS type, occurred_at AS at
-    FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')
+    FROM ${intakeFactSource(db, includeReplay)} WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')
     ORDER BY occurred_at,eventKey`).all(tenant);
   const hasBindings = tenant && columns('employee_wecom_accounts').has('bound_at');
   const intervals = !hasBindings ? [] : db.prepare(`SELECT a.corp_id,a.user_id,a.employee_id,a.bound_at,a.unbound_at,
@@ -32,7 +45,28 @@ export function acquisitionSource(db, tenant) {
 }
 
 export function emptyAcquisitions() {
-  return { actual: 0, daily: 0, first: 0, held: 0, unclaimedHeld: 0, takeoverHeld: 0, unclaimed: 0, former: 0, pending: 0, unknownFirst: 0 };
+  return { actual: 0, daily: 0, first: 0, held: 0, unclaimedHeld: 0, takeoverHeld: 0, conflictHeld: 0,
+    unclaimed: 0, former: 0, pending: 0, unknownFirst: 0 };
+}
+
+// Count the same confirmed queue mismatches as the read-only intake audit.
+// Missing tenant evidence alone never makes a customer visible or a conflict.
+export function ownershipConflicts(db, tables, tenant, configuredCorps, waiting) {
+  const conflicts = new Set();
+  if (!tenant || !['customers','people','employee_wecom_accounts','unclaimed_wecom_accounts','wecom_account_profiles']
+    .every(table => tables.has(table))) return conflicts;
+  const ownerTenant = db.prepare('SELECT feishu_tenant FROM people WHERE id=?');
+  const { companyProof } = customerCompany(db, tenant, configuredCorps, tenant, id => ownerTenant.get(id)?.feishu_tenant);
+  for (const row of db.prepare(`SELECT id,body->>'$.id' cardId,body->>'$.owner.id' owner,
+      body->>'$.wecom.corpId' corpId,body->>'$.wecom.memberId' memberId,body->>'$.wecom.externalId' externalId
+    FROM customers WHERE body->>'$.tenantKey' IS NULL AND NOT coalesce(body->>'$.feishuPilot',0)
+      AND body->>'$.wecom.corpId' IS NOT NULL`).iterate()) {
+    if (waiting.has(row.id) || row.cardId !== row.id) continue;
+    const { id, owner, corpId, memberId, externalId } = row;
+    if (companyProof({ id, owner: { id: owner }, wecom: { corpId, memberId, externalId } }).reason === 'owner_conflict')
+      conflicts.add(id);
+  }
+  return conflicts;
 }
 
 // One company customer can establish several relationships. Choose the winner before
@@ -88,11 +122,15 @@ export function customerAcquisitions(lead, source, window, date) {
   }
   const legacyCard = !Object.hasOwn(wx, 'addWay');
   const initialKey = memberKey(initialMember,initialAt);
-  // Preserve an earlier legacy observation when a later relationship is discovered.
-  // A corrected earlier M1 add still supersedes a later fallback card timestamp.
+  // A second member's add/transfer must not erase the first member's card-only
+  // acquisition. A corrected observation of the original relation takes priority.
   const authoritative = raw.some(f => f.type === 'added' && instant(f.at) <= initialAt);
+  const distinctInitial = initialMember && wx.addedMemberId && acquisitionKind({
+    ...wx, enteredAt: wx.addedAt || lead.enteredAt,
+  }) === 'external' && !raw.some(f => f.member === initialMember && f.type === 'added') &&
+    !observed.some(r => r.memberId === initialMember);
   if (Number.isFinite(initialAt) && !entries.has(initialKey) && ((!raw.length && !observed.length) ||
-      legacyCard && !authoritative && [...entries.values()].every(r => r.ms > initialAt))) {
+      distinctInitial || legacyCard && !authoritative && [...entries.values()].every(r => r.ms > initialAt))) {
     const legacy = !Object.hasOwn(wx, 'addWay');
     const kind = legacy ? 'external' : acquisitionKind({ ...wx, enteredAt: wx.addedAt || lead.enteredAt });
     entries.set(memberKey(initialMember, initialAt), { ms: initialAt, member: initialMember, corp, kind,
