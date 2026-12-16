@@ -1798,6 +1798,11 @@ const bundle = {
                     style: { color: item.danger ? 'var(--bb-red)' : item.risk > 0 ? 'var(--bb-orange)' : undefined },
                   }, item.risk ?? '—'))))),
 
+            dept.acquisitions && h('p', { className: 'bb-muted' },
+              '实际加微 ' + dept.acquisitions.actual + ' 次 · 日报新增 ' + dept.acquisitions.daily + ' 位 · 首次新客 ' +
+              dept.acquisitions.first + ' 位 · 当前持有 ' + dept.acquisitions.held + ' 位 · 存量待认领 ' +
+              dept.acquisitions.unclaimedHeld + ' 位 · 新增待认领 ' + dept.acquisitions.unclaimed +
+              ' 位 · 来源待核 ' + dept.acquisitions.pending + ' 条 · 首获待核 ' + dept.acquisitions.unknownFirst + ' 位'),
             // Matrix Table
             activeMode === 'accounts'
               ? (filteredAccounts.length > 0

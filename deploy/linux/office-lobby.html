@@ -441,8 +441,9 @@
       },el('span',{class:'mark','aria-hidden':'true'}),el('span',{class:'text'},
         el('b',{},plugin.name,plugin.status !== 'ready' ? el('span',{class:'soon-pill'},'即将上线') : null),
         plugin.description ? el('small',{},plugin.description) : null)));
+      const due = me?.wecomAccounts?.filter(a => a.restriction?.reminder).length || 0;
       const foot = me && el('div',{class:'foot'},
-        allowed.has('sales') && el('button',{type:'button',class:'text-button',onclick:()=>wecom()},'管理企微绑定'),
+        allowed.has('sales') && el('button',{type:'button',class:'text-button',onclick:()=>wecom()},'我的企微账号' + (due ? ' · ' + due + ' 条限加提醒' : '')),
         el('button',{type:'button',class:'text-button',onclick:logout},'退出登录'));
       const missing = me && nextPlugin && !allowed.has(nextPlugin);
       show('公司工作台',subtitle(me ? (me.employee?.name || '已登录') + '，请选择已开通的工作台。' : '选择岗位后，用公司飞书账号登录。'),
@@ -549,12 +550,15 @@
       const accounts = (me.wecomAccounts || []).filter(row => row.status !== 'unbound');
       const list = accounts.length ? el('div', { class: 'accounts' }, accounts.map(row => el('div', { class: 'account' },
         el('span', { class: 'account-orb', 'aria-hidden': 'true' }),
-        el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, '企微号 · ' + row.userId)),
+        el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, '尾号 ' + row.userId.slice(-6) +
+          ' · ' + (row.bindingStatus === 'verified' ? '已核验' : '待核验') + ' · 负责 ' + (row.ownedCustomers || 0) + ' 位客户'),
+          row.bindingStatus === 'verified' && el('button', { type:'button',class:'text-button',onclick:()=>editLimit(row,target) },
+            row.restriction?.label || '登记限加好友')),
           row.primary ? el('span', { class: 'primary-tag' }, '主账号') : el('span', { class: 'ops' },
           el('button', { type: 'button', class: 'text-button', onclick: () => change('primary', row, target) }, '设为主号'),
           accounts.length > 1 ? el('button', { type: 'button', class: 'text-button danger', onclick: () => change('unbind', row, target) }, '解绑') : null))))
-        : el('div', { class: 'empty' }, '建议绑定工作用的企业微信，以便自动归属名下客户。');
-      show('绑定企业微信', subtitle((who ? who + '，' : '') + '用你工作用的企业微信扫码。有多个企微号就逐个绑定，日报按你本人汇总。'),
+        : el('div', { class: 'empty' }, '可逐个核验工作号。历史客户由管理员核对后认领。');
+      show('绑定企业微信', subtitle((who ? who + '，' : '') + '请用工作企微核验。绑定只确认使用人，历史客户需另行认领。'),
         notice ? el('p', { class: 'notice' + (notice.error ? ' error' : '') }, notice.text) : null,
         list,
         el('button', { type: 'button', class: accounts.length ? 'secondary' : 'primary', style: accounts.length ? 'margin-top:0' : null,
@@ -566,6 +570,31 @@
         } }, '进入销售工作台', arrow()) : null,
         el('div', { class: 'foot' }, el('button', { type: 'button', class: 'text-button', onclick: logout }, '不是我，退出登录')));
     }
+    function editLimit(row,target) {
+      const current = row.restriction;
+      const date = el('input',{type:'date',value:current?.until?.slice(0,10),'aria-label':'截止日期'});
+      const time = el('input',{type:'time',value:current?.until?.slice(11),'aria-label':'截止时间'});
+      const save = async action => {
+        if (action === 'limit' && time.value && !date.value) { date.required=true; date.reportValidity(); return; }
+        const signal = stop();
+        dialog.close();
+        try {
+          await api('/office-api/wecom/restriction',{corpId:row.corpId,userId:row.userId,
+            restriction:{action,version:current?.version || 0,until:date.value + (time.value ? 'T'+time.value : '')}},signal);
+          if (!signal.aborted) wecom(target,{text:action === 'restore' ? '已确认恢复，请核对企微接待设置。' : '已记录期限，老客户可正常跟进。'});
+        } catch(error) { if (!signal.aborted) wecom(target,{error:true,text:networkText(error)}); }
+      };
+      const dialog = el('dialog',{},el('h2',{},row.name + ' · ' + row.userId.slice(-6)),
+        el('p',{},'限加好友截止时间（北京时间）。只知道日期可不填时刻，期限未知可留空。到期后请核实。'),
+        el('div',{class:'row'},date,time),
+        current && current.status !== 'normal' && el('button',{class:'text-button',onclick:()=>save('restore')},'确认已恢复'),
+        el('div',{class:'row'},el('button',{class:'secondary',onclick:()=>dialog.close()},'取消'),
+          el('button',{class:'primary',onclick:()=>save('limit')},'保存限加期限')));
+      dialog.addEventListener('close',()=>dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
     async function startWecom(event, target, employeeId) {
       event.currentTarget.disabled = true;
       const signal = stop();
@@ -585,11 +614,12 @@
       } catch (error) { if (!signal.aborted) wecom(target, { error: true, text: networkText(error) }); }
     }
     async function change(action, row, target) {
-      if (action === 'unbind' && !await ask('解绑「' + (row.name || row.userId) + '」？', '解绑后这个企微号的新客户不再归到你名下。')) return;
+      if (action === 'unbind' && !await ask('解绑「' + (row.name || row.userId) + '」？',
+        '此号当前负责 ' + (row.ownedCustomers || 0) + ' 位客户。历史客户不转移，后续新客不再分给你。')) return;
       const signal = stop();
       show('绑定企业微信',progress('正在保存企微设置…'));
       try {
-        await api('/office-api/wecom/' + action, { userId: row.userId },signal);
+        await api('/office-api/wecom/' + action, { corpId:row.corpId, userId: row.userId },signal);
         if (signal.aborted) return;
         wecom(target, { text: action === 'unbind' ? '已解绑。' : '已设为主账号。' });
       } catch (error) { if (!signal.aborted) wecom(target, { error: true, text: networkText(error) }); }

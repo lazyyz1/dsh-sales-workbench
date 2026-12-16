@@ -201,7 +201,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
         if (!person.wecomAccounts.some(row => row.primary && row.bindingStatus === 'verified')) {
           accounts.primaryWecom(id, account.userId, account.corpId);
         }
-        accounts.finishClaim(db, person, account.corpId, account.userId, actorId);
+        accounts.clearEmptyQueue(db, account.corpId, account.userId);
       }
       auditPerson(db, id, actorId, 'wecom-' + status, time, { previous: account.bindingStatus, ...detail });
     }));
@@ -303,11 +303,14 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
     return storage.transaction(() => storage.read(db => {
       const person = get(id);
       if (person?.status !== 'disabled' || !person.company_departure_source) return;
+      storage.doc('office-sales-grants').delete(id);
+      if (storage.doc('office-sales-exceptions').get(id)?.action === 'grant')
+        storage.doc('office-sales-exceptions').delete(id);
       db.prepare("UPDATE people SET status='active', company_departure_source=NULL, updated_at=? WHERE id=?").run(at(), id);
       auditPerson(db, id, null, 'enable', at(), { source });
     }));
   }
   return { get, list, access, resolvePerson, bindingOwner, feishuOpenIdFor, feishuUnionIdFor, leadOwner,
     forWeCom, login, bind, manage, offboard, restoreEmployment, retrySalesHandoffs: salesRole.retry, removeDirectoryAccount, setBindingStatus, releaseUnverifiedBinding, wecomAccounts,
-    primaryWecom, unbindWecom, unclaimed, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
+    primaryWecom, unbindWecom, unclaimed, previewClaim: accounts.previewClaim, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
 }

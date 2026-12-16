@@ -1,5 +1,6 @@
 import { dateInTimezone, instantForDate, validClockTime } from '../business-clock.mjs';
 import { auditPerson } from '../people.mjs';
+import { verifiedDepartment } from '../sales-access-policy.mjs';
 import { createFeishuApi } from '../feishu-api.mjs';
 import { createWeComContactApi } from '../wecom-contact-api.mjs';
 import { weComCustomerId } from '../wecom-leads.mjs';
@@ -43,7 +44,7 @@ export function offboardingPlatforms({ getApp, readSyncConfig, fetchImpl, now, e
         Object.assign(client, { tenantKey, checkedAt: now() });
       }
       try {
-        const data = await api.authorized('/contact/v3/users/' + encodeURIComponent(id) + '?user_id_type=' + type);
+        const data = await api.authorized('/contact/v3/users/' + encodeURIComponent(id) + '?user_id_type=' + type + '&department_id_type=open_department_id');
         const user = data.data?.user;
         if (!user || user[type] !== id || typeof user.status?.is_resigned !== 'boolean') {
           throw new Error('飞书员工身份或任职状态缺失，请检查通讯录权限');
@@ -467,13 +468,17 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       }
       if (name) departmentNames[dept] = name;
     }
-    const profile = { epoch, departmentIds, departmentNames, department: Object.values(departmentNames).join('、') || previous.department || '',
+    if ((employment(person.id)?.id ?? 0) !== epoch || person.feishu_tenant !== tenant()) return;
+    const primaryDepartmentId = verifiedDepartment(user);
+    if (!companyOnly) accounts.salesPolicy?.observe(person, primaryDepartmentId,
+      user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true);
+    const profile = { epoch, primaryDepartmentId, departmentIds, departmentNames, department: Object.values(departmentNames).join('、') || previous.department || '',
       leaderId: user.leader_user_id === undefined ? previous.leaderId : leader?.id || null, checkedAt: iso(now()) };
     metadata.set(key, profile);
     return profile;
   }
-  async function refreshProfile(person) {
-    try { return await readProfile(person); }
+  async function refreshProfile(person, options) {
+    try { return await readProfile(person, options); }
     catch { return metadata.get('profile:' + person.id); }
   }
   async function revokePulse(job) {

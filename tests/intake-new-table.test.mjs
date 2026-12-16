@@ -122,7 +122,8 @@ test('cloud intake retries until the new table row exists, then sends its link t
   const directory = createPeople(storage, clock.now);
   const employee = directory.login({ tenantKey, appId: 'cli_fixture', openId: 'ou_seller', userId: 'fs-seller', name: '销售' });
   assert.equal(directory.unclaimed(corpId)[0].customerCount, 1);
-  directory.assignUnclaimed(corpId, 'seller', employee.id, employee.id);
+  const claim = directory.previewClaim(corpId, 'seller', employee.id, employee.id);
+  directory.assignUnclaimed(corpId, 'seller', employee.id, employee.id, claim.preview);
   assert.equal(storage.getCustomer(id).body.owner.id, employee.id);
   await tick('wecom-new-friend');
   await tick('wecom-new-friend');

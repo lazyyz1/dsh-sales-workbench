@@ -250,6 +250,12 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     const syncLine=element('div',undefined,'mc-line');
     syncLine.append(element('small','读取于 '+received,'detail-meta'),actionButton('刷新',load));
     main.append(syncLine);
+    if (board.acquisitions) {
+      const a = board.acquisitions;
+      main.append(element('p','实际加微 ' + a.actual + ' 次 · 日报新增 ' + a.daily + ' 位 · 首次新客 ' +
+        a.first + ' 位 · 当前持有 ' + a.held + ' 位 · 新增待认领 ' + a.unclaimed + ' 位 · 存量待认领 ' +
+        a.unclaimedHeld + ' 位 · 归属待核 ' + a.pending + ' 条 · 首获待核 ' + a.unknownFirst + ' 位','detail-meta'));
+    }
     if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
     if (note) main.append(element('p', note.text, 'coverage warn'));
 

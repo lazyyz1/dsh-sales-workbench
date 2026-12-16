@@ -194,7 +194,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const salesIds = new Set(v2Signals.bySales.map(p => p.personId));
     const won = sum(r => (r.preview.rows ?? []).reduce((n,p) => n + (salesIds.has(p.id) ? count(p.sales) : 0),0));
     const flow = [
-      ['added','新加好友',v2Signals.newCustomers,'按接待事实或轮询恢复记录的业务日期，同一企业客户新增或重新添加同日计一次。'],
+      ['added','新加好友',v2Signals.newCustomers,'同一客户每个业务日只计首次有效外部加微，按实际添加时的工作号归属。'],
       ['firstContacted','已首联',v2Signals.firstContacted,'按 CRM 首次联系时间的业务日期，每位客户计一次。'],
       ['effectiveComm','有效沟通',v2Signals.effectiveComm,'按日报结算窗口统计速记或截图确认标为“挖出痛点”、速记标为“已接通”或上传未撤销通话录音的客户，整个所选期间每位客户计一次。'],
       ['won','成交',won,'按日报结算窗口汇总销售已确认的成交登记单数。'],
@@ -202,7 +202,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const rows = list => reviewAllowed ? list : list.map(row => ({ ...row, redlineOpen: null }));
     const byWecomAccount = rows(v2Signals.byWecomAccount).filter(a => a.corpId != null ||
       Object.values(a).some(v => typeof v === 'number' && v > 0));
-    matrix = { v2Funnel: { stages: v2Signals.stages, closed: v2Signals.closed, flow },
+    matrix = { acquisitions: v2Signals.acquisitions, v2Funnel: { stages: v2Signals.stages, closed: v2Signals.closed, flow },
       byWecomAccount, bySales: rows(v2Signals.bySales) };
   }
   if (v2Signals) {

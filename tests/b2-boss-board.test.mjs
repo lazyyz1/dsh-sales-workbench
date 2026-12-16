@@ -172,6 +172,25 @@ test('account and sales matrices reconcile with summary, period flow and health'
   assert.equal(board.alerts.find(a => a.id.startsWith('v2:redline:')).count,3);
 });
 
+test('V4 看板和日报共用纯轮询首加，未绑号单列，转接不会改获客号', async t => {
+  const f = fixture(t), { seller, manager, corp, directory } = f;
+  const enteredAt = new Date(f.now()).toISOString();
+  const queue = directory.leadOwner(corp, 'queue', '待认领');
+  for (const [id, owner, member, way] of [['lead',manager,seller.name,16],['waiting',queue,'queue',16],['transfer',manager,manager.name,202]]) {
+    f.customer(weComCustomerId(corp, id), owner, { enteredAt, wecom: { corpId: corp, externalId: id, memberId: owner === manager ? manager.name : member,
+      addedMemberId: member, addWay: way, relations: [{ memberId: member, enteredAt, addWay: way }] } });
+  }
+  const read = () => f.core.bossBoardHost.readSalesBoard({ range: 'today', asOf: enteredAt, timezone: 'Asia/Shanghai' },
+    actorContext(f.boss.id,'boss',null,{ tenantId: tenant }));
+  const board = await read();
+  assert.equal(board.v2Summary.newCustomers, 2);
+  assert.equal(board.acquisitions.unclaimed, 1);
+  assert.equal(board.bySales.find(x => x.personId === seller.id).newCustomers, 1);
+  assert.equal(board.byWecomAccount.find(x => x.userId === 'queue').newCustomers, 1);
+  assert.equal(board.byWecomAccount.find(x => x.userId === manager.name).newCustomers, 0);
+  assert.equal(board.members.find(x => x.personId === seller.id).businessActivity.newCustomers, 1);
+});
+
 test('看板新增兼容纯轮询，恢复按客户和日期去重，同日接待事实优先', async t => {
   const f = fixture(t), { seller, manager, corp, storage } = f;
   const id = weComCustomerId(corp, 'returning');

@@ -27,6 +27,84 @@ const accountLead = (id, owner, enteredAt = instant(day,'10:00')) => ({
 const preview = (inputs = {}) => dailyAccountPreview({ date: day, today: day, window,
   rosterStart: window.end - 30 * 86400000, directory: { accounts: new Map() }, leads: [], ...inputs });
 
+test('V4 多号实加、首获、日报和当前持有独立，转接保留初始获客号及发生时员工', () => {
+  const enteredAt = instant(day,'09:00');
+  const lead = { ...accountLead('c', people[1], enteredAt), initialOwnerId: 'p0', handoffAt: instant(day,'12:00'),
+    wecom: { corpId: 'corp', memberId: 'D', addedMemberId: 'C', addWay: 16, relations: [
+      { memberId: 'C', enteredAt, addWay: 16 }, { memberId: 'C', enteredAt, addWay: 16 },
+      { memberId: 'D', enteredAt: instant(day,'11:00'), addWay: 16 },
+      { memberId: 'E', enteredAt: instant(day,'11:30'), addWay: 202 },
+    ] } };
+  const input = { leads: [lead], people, date: day, window };
+  const account = preview(input), person = dailyPreview(input);
+  assert.equal(account.rows.find(r => r.id === 'WA-corp-C')?.wechatAdded, 1);
+  assert.equal(account.totals.wechatAdded, 1);
+  assert.equal(person.rows[0].wechatAdded, 1);
+  assert.equal(person.rows[1].wechatAdded, 0);
+  assert.equal(account.acquisitions.actual, 2);
+  assert.equal(account.acquisitions.first, 1);
+  assert.equal(account.acquisitions.held, 1);
+  assert.deepEqual(person.acquisitions, account.acquisitions);
+});
+
+test('V4 未绑定进线归号，按有效绑定时段补归一次，同日换人保持一行可追溯', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE people(id,feishu_tenant);
+    INSERT INTO people VALUES('p0','t'),('p1','t');
+    CREATE TABLE employee_wecom_accounts(corp_id,user_id,employee_id,bound_at,unbound_at,status,binding_status)`);
+  const leads = ['09:00','11:00'].map((time,i) => {
+    const enteredAt = instant(day,time);
+    return { id:'c'+i,owner:{id:'unclaimed-slot'},tenantKey:'t',enteredAt,
+      wecom:{corpId:'corp',memberId:'C',addedMemberId:'C',addWay:16,relations:[{memberId:'C',enteredAt,addWay:16}]} };
+  });
+  function read() {
+    const input = {leads,people,date:day,window,...dailyInputs(db,'t',window.start,window.end)};
+    return [preview(input),dailyPreview(input)];
+  }
+  const [start, unclaimed] = read();
+  assert.equal(start.acquisitions.unclaimed,2);
+  assert.equal(start.acquisitions.held,0);
+  assert.equal(unclaimed.totals.wechatAdded,0);
+  const bind = db.prepare("INSERT INTO employee_wecom_accounts VALUES('corp','C',?,?,?,?,'verified')");
+  bind.run('p0',instant(day,'08:00'),instant(day,'10:00'),'unbound');
+  bind.run('p1',instant(day,'10:00'),null,'active');
+  for (let i=0;i<2;i++) {
+    const [account,person] = read();
+    assert.equal(account.rows.length,1);
+    assert.equal(account.rows[0].mixedOperators,true);
+    assert.equal(account.totals.wechatAdded,2);
+    assert.equal(account.acquisitions.unclaimed,0);
+    assert.deepEqual(person.rows.map(r=>r.wechatAdded),[1,1,0,0]);
+    assert.deepEqual(person.rows.flatMap(r=>r.acquisitionRefs || []).sort(),account.rows[0].acquisitionRefs);
+  }
+});
+
+test('V4 同刻多号待核，跨日重加按真实时间计数，补齐只刷新相应业务日', t => {
+  const folder = mkdtempSync(join(tmpdir(),'v4-relations-'));
+  const storage = initializeWorkbench(folder);
+  t.after(() => { storage.close(); rmSync(folder,{recursive:true,force:true}); });
+  const enteredAt = instant('2026-12-01','10:00');
+  const lead = { ...accountLead('repeat',people[0],enteredAt), events:[], wecom:{corpId:'corp',memberId:'A',
+    addedMemberId:'A',addWay:16,relations:[{memberId:'A',enteredAt,addWay:16}]} };
+  storage.insertCustomer(lead);
+  const changes = createDailyChanges(storage);
+  changes.ack(day,changes.watch(day,window));
+  const later = {memberId:'B',enteredAt:instant('2026-12-09','22:00'),addWay:16};
+  storage.updateCustomer(lead.id,c=>({...c,wecom:{...c.wecom,relations:[...c.wecom.relations,later]}}));
+  assert.deepEqual(changes.dirty(),[day]);
+  const updated = storage.getCustomer(lead.id).body;
+  const report = preview({leads:[updated]});
+  assert.equal(report.totals.wechatAdded,1);
+  assert.equal(report.acquisitions.first,0);
+  assert.equal(report.rows.find(a=>a.id==='WA-corp-B').wechatAdded,1);
+  updated.wecom.relations.push({...later,memberId:'C'});
+  const tie = preview({leads:[updated]});
+  assert.equal(tie.acquisitions.actual,2);
+  assert.equal(tie.acquisitions.pending,1);
+  assert.equal(tie.totals.wechatAdded,0);
+});
+
 test('22:00 starts the next report for friends, recording uploads and deal registration', () => {
   const times = ['21:59','22:00','22:01'].map(t => instant(day, t));
   const leads = times.map((enteredAt, i) => accountLead('c' + i, people[0], enteredAt));

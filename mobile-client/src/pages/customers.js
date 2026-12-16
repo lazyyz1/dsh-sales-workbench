@@ -224,7 +224,55 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   const moments = actionLink('朋友圈文案', homePath + 'moments');
   const drawerOps = element('div', undefined, 'inline-actions');
   drawerOps.append(refresh, logout);
+  const limitPanel = element('details');
+  limitPanel.hidden = true;
+  if (!bossViewer) panel.append(limitPanel);
   panel.append(drawerOps);
+
+  function showLimits() {
+    const editable = accounts.filter(a => a.canEditRestriction);
+    if (bossViewer || !editable.length) return;
+    limitPanel.hidden = false;
+    const due = editable.filter(a => a.restriction?.reminder);
+    limitPanel.replaceChildren(element('summary','我的企微账号' + (due.length ? ' · ' + due.length + ' 条限加提醒' : '')),
+      element('p','限加只影响新增好友。按北京时间填写，日期与时刻可留空。','detail-meta'));
+    for (const account of editable) {
+      const saved = account.restriction;
+      const group = element('details');
+      group.open = !!saved?.reminder;
+      const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
+      group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));
+      const field = (type, label, value) => {
+        const wrap = element('label',label), input = element('input');
+        input.type = type;
+        input.value = value || '';
+        wrap.append(input);
+        group.append(wrap);
+        return input;
+      };
+      const date = field('date','截止日期',saved?.until.slice(0,10));
+      const time = field('time','截止时间',saved?.until.slice(11));
+      const message = element('p','','detail-meta');
+      const save = async action => {
+        if (action === 'limit' && time.value && !date.value) { message.textContent = '请先选择日期'; return; }
+        if (group.hasAttribute('aria-busy')) return;
+        group.setAttribute('aria-busy','true');
+        try {
+          const data = await request('/wecom-accounts/' + encodeURIComponent(account.corpId) + '/' + encodeURIComponent(account.userId),
+            { method:'POST',signal,json:{restriction:{action,version:saved?.version || 0,until:date.value + (time.value ? 'T'+time.value : '')}} });
+          if (signal.aborted) return;
+          account.restriction = data.restriction;
+          showLimits();
+          drawAccounts();
+        } catch (error) { message.textContent = error.message || '保存失败，请刷新后重试'; }
+        finally { group.removeAttribute('aria-busy'); }
+      };
+      group.append(actionButton('保存限加期限',()=>save('limit')));
+      if (saved && saved.status !== 'normal') group.append(actionButton('确认已恢复',()=>save('restore')));
+      group.append(message);
+      limitPanel.append(group);
+    }
+  }
 
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
@@ -318,6 +366,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
       btn.setAttribute('aria-pressed', String(filters.wecomAccount === key));
       const title = acc.displayName || acc.name || acc.userId;
       btn.append(element('span', title));
+      if (acc.restriction?.reminder && acc.canEditRestriction) btn.append(element('small',acc.restriction.label));
       if (Number.isFinite(acc.customerCount)) btn.append(element('small', String(acc.customerCount)));
       btn.addEventListener('click', () => {
         filters.wecomAccount = filters.wecomAccount === key ? '' : key;
@@ -556,6 +605,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
       if (signal.aborted || !Array.isArray(data?.accounts)) return;
       accounts = data.accounts;
       drawAccounts();
+      showLimits();
     })
     .catch(() => undefined);
 

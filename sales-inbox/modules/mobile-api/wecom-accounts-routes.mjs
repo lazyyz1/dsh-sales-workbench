@@ -1,6 +1,7 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { auditPerson } from '../../people.mjs';
+import { addRestriction, setAddRestriction } from '../../wecom-add-restrictions.mjs';
 import { can } from '../../platform/authorization.mjs';
 import { bodyLimit, fields, invalid, jsonBody, mobileTenantRoute, parameters, readOnly, wrongMethod } from './shared.mjs';
 
@@ -84,15 +85,28 @@ export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps 
       corps: JSON.stringify([session.corpId, ...configuredCorps()].filter(Boolean)) };
     if (url.pathname === root) {
       if (request.method !== 'GET') throw wrongMethod();
-      return reply(200, { accounts: storage.read(db => db.prepare(accountQuery).all(args)).map(accountView) });
+      const accounts = storage.read(db => db.prepare(accountQuery).all(args)).map(accountView);
+      for (const row of accounts) {
+        if (row.status !== 'active' || row.bindingStatus !== 'verified') continue;
+        const restriction = addRestriction(storage, args.tenant, row.corpId, row.userId, now());
+        if (restriction) row.restriction = restriction;
+        row.canEditRestriction = session.sessionKind !== 'boss_feishu' && (admin || row.ownerId === actor.realActorId);
+      }
+      return reply(200, { accounts });
     }
     const match = wecomAccountPath.exec(url.pathname.replace(/%40/g, '@'));
     if (!match) throw invalid();
     if (!['PATCH', 'POST'].includes(request.method)) throw wrongMethod();
     const body = await jsonBody(request);
-    fields(body, ['displayName', 'deputy']);
+    fields(body, ['displayName', 'deputy', 'restriction']);
     if (body.deputy != null) throw invalid();
     if (session.sessionKind === 'boss_feishu') throw readOnly();
+    if (Object.hasOwn(body, 'restriction')) {
+      if (Object.keys(body).length !== 1) throw invalid();
+      actor.assertCurrent();
+      return reply(200, { restriction: setAddRestriction({ storage, tenant: args.tenant, corp: match[1],
+        member: match[2], actorId: actor.realActorId, admin, change: body.restriction, now }) });
+    }
     if (!admin) throw denied();
     if (!Object.keys(body).length) throw invalid();
     args.corp = match[1];

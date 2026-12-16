@@ -1,4 +1,5 @@
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,7 +29,9 @@ test('启动迁移保留员工键，冻结离职账号和占位引用，多次�
       if (id !== 'unclaimed') attachFeishu(db, 'P-' + id, identity(id), at);
     }
   }));
-  storage.insertCustomer({ id: 'before', owner: { id: 'P-unclaimed', name: '原负责人' }, events: [] });
+  const before = weComCustomerId(corp, 'before');
+  storage.insertCustomer({ id: before, owner: { id: 'P-unclaimed', name: '原负责人' }, events: [],
+    wecom: { corpId: corp, memberId: 'unclaimed', externalId: 'before' } });
   migrate();
   const snapshot = () => storage.read(db => ['people', 'employee_wecom_accounts', 'unclaimed_wecom_accounts', 'people_events']
     .map(table => db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').all()));
@@ -46,21 +49,23 @@ test('启动迁移保留员工键，冻结离职账号和占位引用，多次�
   assert.equal(directory.login(identity('employee', 'second')).id, 'P-employee');
   assert.equal(directory.login({ ...identity('different', 'second'), openId: 'ou_secondemployee' }), null);
   assert.equal(directory.unclaimed(corp)[0].customerCount, 1);
-  assert.throws(() => directory.bind('P-employee', { corpId: corp, userId: 'unclaimed' }), /管理员认领/);
+  assert.throws(() => directory.assignUnclaimed(corp, 'unclaimed', 'P-employee', 'P-employee'), /预览/);
   directory.ignoreUnclaimed(corp, 'unclaimed', 'P-employee');
   directory.forWeCom(corp, 'unclaimed', '新名');
   assert.deepEqual(directory.unclaimed(corp), []);
   assert.throws(() => directory.bind('P-employee', { corpId: corp, userId: 'unclaimed' }), /已忽略/);
   directory.restoreUnclaimed(corp, 'unclaimed', 'P-employee');
   storage.transaction(() => storage.read(db => db.exec("CREATE TRIGGER interrupt_claim BEFORE UPDATE ON customers BEGIN SELECT RAISE(ABORT, '中断认领'); END")));
-  assert.throws(() => directory.assignUnclaimed(corp, 'unclaimed', 'P-employee', 'P-employee'), /中断认领/);
+  const { preview } = directory.previewClaim(corp, 'unclaimed', 'P-employee', 'P-employee');
+  const claim = () => directory.assignUnclaimed(corp, 'unclaimed', 'P-employee', 'P-employee', preview);
+  assert.throws(claim, /中断认领/);
   assert.equal(directory.bindingOwner(corp, 'unclaimed'), undefined);
-  assert.equal(storage.getCustomer('before').body.owner.id, 'P-unclaimed');
+  assert.equal(storage.getCustomer(before).body.owner.id, 'P-unclaimed');
   storage.transaction(() => storage.read(db => db.exec('DROP TRIGGER interrupt_claim')));
-  directory.assignUnclaimed(corp, 'unclaimed', 'P-employee', 'P-employee');
-  directory.assignUnclaimed(corp, 'unclaimed', 'P-employee', 'P-employee');
-  assert.equal(storage.getCustomer('before').body.owner.id, 'P-employee');
-  assert.deepEqual(storage.getCustomer('before').body.events.map(e => [e.fromOwner.id, e.reason]), [['P-unclaimed', '企微号认领']]);
+  claim();
+  claim();
+  assert.equal(storage.getCustomer(before).body.owner.id, 'P-employee');
+  assert.deepEqual(storage.getCustomer(before).body.events.map(e => [e.fromOwner.id, e.reason]), [['P-unclaimed', '企微号认领']]);
   assert.equal(directory.get('P-unclaimed').status, 'placeholder');
   migrate();
   assert.deepEqual(directory.unclaimed(corp), []);

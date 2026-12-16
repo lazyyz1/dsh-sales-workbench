@@ -8,7 +8,7 @@ import { reply } from './core/http.mjs';
 import { actorContext, can, canReadOwner, canWriteOwner, withBrowserWrite } from './core/authorization.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { customerTransfers } from './customer-transfers.mjs';
-import { configuredOfficeRoles, pluginRolesFor } from './plugins-registry.mjs';
+import { createSalesPolicy } from './sales-access-policy.mjs';
 import { salesRosterStatus } from './sales-role.mjs';
 import { revokeMobilePerson, revokePcMobileSessions } from './modules/auth/mobile-sessions.mjs';
 import { customerFlags } from './modules/mobile-api/customer-access.mjs';
@@ -27,6 +27,7 @@ const publicPerson = ({ id, name }) => ({ id, name });
 
 export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false, publish, tenantKey }) {
   const directory = storage.readOnly ? null : createPeople(storage, now, office, publish, tenantKey);
+  const salesPolicy = createSalesPolicy({ storage, directory, office, now });
   const records = storage.doc('sales-accounts');
   const sessionLimits = storage.doc('sales-session-limits');
   const memberNames = storage.doc('collector-member-names');
@@ -39,20 +40,15 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     const assigned = storage.read(db => new Map(db.prepare(`SELECT a.person_id,a.roles FROM people_access a
       JOIN people p ON p.id=a.person_id WHERE p.feishu_tenant=?`).all(tenant)
       .map(row => [row.person_id,JSON.parse(row.roles)])));
-    return people.filter(p => pluginRolesFor(p,assigned.get(p.id),office).sales);
+    return people.filter(p => salesPolicy.resolve(p,assigned.get(p.id)).plugins.sales);
   }
   function accessFor(person) {
     const access = directory.access(person.id);
-    const configured = configuredOfficeRoles(person, office);
-    if (!Object.hasOwn(configured, 'sales')) return access;
-    const salesRoles = ['super_admin', 'admin', 'owner', 'manager', 'sales', 'sales_manager', 'sales_rep'];
-    const roles = (access.roles ?? [person.role]).filter(role => !salesRoles.includes(role));
-    if (['admin', 'manager', 'sales'].includes(configured.sales)) roles.push(configured.sales);
-    return { ...access, roles };
+    return { ...access, roles: salesPolicy.resolve(person, access.roles).roles };
   }
   const rolesFor = person => person ? accessFor(person).roles ?? [person.role] : [];
-  const officeRolesFor = (person, config = office, hrRole) => pluginRolesFor(person,
-    person && (directory.access(person.id).roles ?? [person.role]), config, hrRole);
+  const officeRolesFor = (person, config = office, hrRole) => person ?
+    salesPolicy.resolve(person, directory.access(person.id).roles, config, hrRole).plugins : {};
   function boardRolesFor(person) {
     const role = officeRolesFor(person).boss;
     return role === 'boss' ? ['boss'] : role === 'hr' ? ['hr_admin'] : [];
@@ -319,7 +315,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
   return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
-    salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
+    salesPolicy, salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 

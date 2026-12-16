@@ -563,13 +563,76 @@
         el('tbody', {}, rows)))];
     }
 
+    function presentDialog(dialog) {
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+    function editDepartments() {
+      const policy = state.salesPolicy;
+      const names = Object.assign({}, ...state.employees.map(p => p.departmentNames || {}));
+      const ids = [...new Set([...policy.departments, ...Object.keys(names)])].filter(id => id !== '0');
+      const options = ids.map(id => el('input', { type:'checkbox', value:id, checked:policy.departments.includes(id) }));
+      const extra = el('input', { type:'text', placeholder:'其他部门 ID，多个用逗号分隔', 'aria-label':'其他飞书部门编号' });
+      const dialog = el('dialog', {}, el('h2', {}, '按飞书主部门开通销售'),
+        el('p', { class:'dlg-sub' }, '仅开通普通销售。子部门需单独勾选，部门改名无需调整。人工停用优先。'),
+        el('div', { style:'max-height:42vh;overflow:auto' }, options.map(input => el('label', { class:'nset-row' },
+          el('span', {class:'nset-meta'}, el('b',{},names[input.value] || '部门名称待核实'),
+            el('small',{},input.value + ' · 已登记 ' + state.employees.filter(p => p.primaryDepartmentId === input.value).length + ' 人')),input))),
+        extra, el('div',{class:'ops'}, el('button',{class:'btn',onclick:()=>dialog.close()},'取消'),
+          el('button',{class:'btn primary',onclick:async () => {
+            const departments = [...new Set([...options.filter(x=>x.checked).map(x=>x.value),...extra.value.split(/[，,\s]+/).filter(Boolean)])];
+            const matches = state.employees.filter(p => p.status === 'active' && departments.includes(p.primaryDepartmentId));
+            const remove = state.employees.filter(p => p.salesSource === 'department' && !departments.includes(p.primaryDepartmentId));
+            if (!await confirmBox('确认部门授权范围？','已登记主部门匹配 ' + matches.length + ' 人。预计撤销 ' + remove.length +
+              ' 人的部门授权。新增资格在下次飞书登录或通讯录对账核实后生效，独立岗位保留。','保存规则')) return;
+            dialog.close();
+            act('/office-api/admin/sales-policy',{departments,version:policy.version},'部门授权规则已保存。');
+          }},'核对范围')));
+      presentDialog(dialog);
+    }
+    const sources = { configuration:'个人配置', assigned:'独立岗位', department:'飞书主部门', denied:'人工停用',
+      manual:'人工开通', inactive:'已停用', none:'未开通' };
+    function salesControls(row) {
+      const edit = state.canAssignHr && row.id !== state.actor && row.status === 'active' &&
+        row.pluginStates?.sales?.status !== 'removed' && !['admin','manager'].includes(row.roles?.sales);
+      const action = (kind, text) => el('button',{class:'btn quiet',onclick:async () => {
+        if (await confirmBox(text + ' · ' + row.name + '？', kind === 'grant' ?
+          '此员工将能查看同公司的全部客户，仅能修改本人负责的客户。不会认领历史客户。' :
+          '授权变化立即生效，保留账号绑定和客户归属。恢复按规则时将重新使用部门或独立岗位。',text))
+          act('/office-api/admin/sales-access',{ employeeId:row.id, action:kind },'已更新销售权限。');
+      }},text);
+      return el('div',{class:'ops'},el('small',{class:'muted'},'销售 · ' + (sources[row.salesSource] || '待核对')),
+        edit && (row.roles.sales ? action('deny','停用销售') : action('grant','开通销售')),
+        edit && ['denied','manual'].includes(row.salesSource) && action('inherit','恢复按规则'));
+    }
+    function editLimit(account) {
+      const current = account.restriction;
+      const date = el('input',{type:'date',value:current?.until?.slice(0,10),'aria-label':'截止日期'});
+      const time = el('input',{type:'time',value:current?.until?.slice(11),'aria-label':'截止时间'});
+      const save = action => {
+        if (action === 'limit' && !date.value && time.value) return notice('请先选择截止日期。',false);
+        dialog.close();
+        act('/office-api/admin/wecom-restriction',{corpId:account.corpId,userId:account.userId,
+          restriction:{action,version:current?.version || 0,until:date.value+(time.value?'T'+time.value:'')}},
+          action === 'restore' ? '已确认恢复，请核对企微接待设置。' : '已登记限加好友。');
+      };
+      const dialog = el('dialog',{},el('h2',{},account.name + ' · ' + account.userId.slice(-6)),
+        el('p',{class:'dlg-sub'},'按北京时间填写。只有日期可留空时间，期限未知可都留空。到期后需人工确认，不影响老客户。'),
+        el('div',{class:'ops'},date,time),el('div',{class:'ops'},
+          el('button',{class:'btn',onclick:()=>dialog.close()},'取消'),
+          current && current.status !== 'normal' && el('button',{class:'btn',onclick:()=>save('restore')},'确认已恢复'),
+          el('button',{class:'btn primary',onclick:()=>save('limit')},'保存限加期限')));
+      presentDialog(dialog);
+    }
     function unclaimedView() {
       const rows = state.unclaimed.filter(row => state.showIgnored || !row.ignored);
       if (!rows.length) return [el('div', { class: 'empty' }, '没有未认领的企微账号。企微通讯录里新出现、尚未绑定员工的号会出现在这里。')];
       return [el('div', { class: 'scroll' }, el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, ['企微账号', '名下客户', '发现时间', '指派给员工'].map(text => el('th', {}, text)))),
         el('tbody', {}, rows.map(row => {
-          const picker = staffSelect('');
+          const picker = staffSelect(row.boundEmployeeId || '');
+          if (row.boundEmployeeId) picker.disabled = true;
           return el('tr', {},
             el('td', { 'data-l': '企微账号' },
               el('div', { class: 'person-cell' },
@@ -582,10 +645,16 @@
               el('button', { class: 'btn primary', disabled:!!failed.employees, onclick: async () => {
                 const name = (picker.selectedOptions[0]?.textContent || '').split(' · ')[0];
                 if (!picker.value) return notice('请先选择员工。', false);
-                if (await confirmBox('把「' + (row.name || row.userId) + '」指给' + name + '？', '这个企微号和名下 ' + (row.customerCount || 0) + ' 位客户都会转到' + name + '名下，并留下交接记录。', '确认指派'))
-                  act('/office-api/admin/unclaimed/assign', { userId: row.userId, employeeId: picker.value }, '已指给' + name + '。');
+                const employeeId = picker.value;
+                try {
+                  const p = await api('/office-api/admin/unclaimed/preview', { userId:row.userId, employeeId });
+                  if (await confirmBox('将「' + p.name + ' · ' + p.userId.slice(-6) + '」指给' + p.employeeName + '？',
+                    '待认领 ' + p.eligible + ' 位，冲突排除 ' + p.excluded + ' 位，保留已有分配 ' + p.assigned +
+                    ' 位。涉及跟进任务 ' + p.tasks + ' 条、档案任务 ' + p.dossiers + ' 条。不会移动飞书档案或修改历史获客。','确认指派'))
+                    act('/office-api/admin/unclaimed/assign', { userId: row.userId, employeeId, preview:p.preview }, '已指给' + name + '。');
+                } catch (error) { notice(error.message,false); }
               } }, '指派'),
-              el('button', { class: 'btn quiet', onclick: async () => {
+              !row.boundEmployeeId && el('button', { class: 'btn quiet', onclick: async () => {
                 if (await confirmBox('忽略「' + (row.name || row.userId) + '」？', '忽略后这个号不会出现在名单和日报里，通讯录同步也不会再把它加回来。', '忽略'))
                   act('/office-api/admin/unclaimed/ignore', { userId: row.userId }, '已忽略。');
               } }, '忽略'))));
@@ -638,9 +707,13 @@
               (pluginNames[plugin] || plugin) + (plugin === 'sales' ? ' · ' + (roleLabels[role] || role) : ''))),
             row.pluginStates?.sales?.status === 'removed' ? el('span', { class: 'chip' }, '已移出销售') : null,
             !Object.keys(row.roles || {}).length && row.pluginStates?.sales?.status !== 'removed' ? el('span', { class: 'muted' }, '无有效岗位') : null,
-            state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null)),
+            state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null),
+            state.salesPolicy && salesControls(row)),
           el('td', { 'data-l': '已绑企微工作号' }, el('div', { class: 'chips' }, (row.wecomAccounts || []).filter(a => a.status !== 'unbound').length
-            ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('span', { class: 'chip' + (a.primary ? ' p' : ''), title: a.userId }, (a.name || a.userId) + (a.primary ? ' · 主' : '')))
+            ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('button', { class: 'btn quiet',
+              title: a.userId, disabled:a.bindingStatus !== 'verified', onclick:()=>editLimit(a) },
+              (a.name || a.userId) + ' · ' + a.userId.slice(-6) + (a.primary ? ' · 主' : '') + ' · ' +
+              (a.restriction?.label || (a.bindingStatus === 'verified' ? '登记限加' : '待核验'))))
             : el('span', { class: 'muted' }, row.roles?.sales ? '待绑定' : '—'))))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
     }
 
@@ -714,6 +787,7 @@
           el('input',{type:'checkbox',class:'switch',id:'show-ignored',checked:state.showIgnored,
             onchange:event => { state.showIgnored=event.target.checked; render(); }}),'显示已忽略'));
       } else if (state.tab === 'employees') {
+        if (state.canAssignHr && state.salesPolicy) tabTools.append(el('button',{class:'btn',onclick:editDepartments},'销售部门授权'));
         const updateSearch = event => { state.query=event.target.value; render(true); };
         tabTools.append(
           el('input',{type:'search',id:'emp-search','aria-label':'搜索姓名、部门或企微号',placeholder:'搜索姓名、部门或企微号…',value:state.query,
@@ -783,6 +857,8 @@
       }
       document.getElementById('me').textContent = current.me?.employee?.name || '身份待核对';
       state.canAssignHr = current.me?.roles?.company === 'admin';
+      state.actor = current.me?.employee?.id;
+      state.salesPolicy = current.employees?.salesPolicy;
       state.employees = current.employees?.employees || [];
       state.unboundHrAccounts = current.employees?.unboundHrAccounts || [];
       state.unclaimed = current.unclaimed?.accounts || [];

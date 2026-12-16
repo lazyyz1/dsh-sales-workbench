@@ -191,7 +191,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, ai, funnelLedger, deals,
   readProfile, dateFor = value => dateInTimezone(value, readProfile?.().timezone), uploadTargetVersion, notifyDaily, gradeOf, gradeView,
   paused = () => false, tenantForDaily, readInputs, readScreenshots = () => [], sourceTimes = () => [], runState = new Map(),
-  changes }) {
+  changes, recordAcquisitionReceipt }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
   const dateTime = (date, time) => instantForDate(date, time, readProfile?.().timezone);
   const peopleFor = (leads, includeDisabled = false, roster = listPeople) => roster(leads, { includeDisabled }).filter(person =>
@@ -537,6 +537,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       }
     }
     const receipt = await dailyUpload.upload(frozen.metrics, date, () => frozen, { beforeWrite: validateSnapshot, mode });
+    recordAcquisitionReceipt?.({ date, accountId: person.id, mode, recordId: receipt?.recordId ?? null,
+      refs: frozen.metrics.acquisitionRefs ?? [], mixedOperators: Boolean(frozen.metrics.mixedOperators),
+      recordedAt: new Date(now()).toISOString() });
     if (!roster) await dailyUpload.ensureViews?.([frozen.metrics]);
     return { receipt };
   }

@@ -1,7 +1,8 @@
 import { businessTimezone, instantForDate, shiftBusinessDate } from './business-clock.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
-import { eligibleCardAdd, hasAcquisitionKind } from './modules/intake-master/acquisition.mjs';
+import { hasAcquisitionKind } from './modules/intake-master/acquisition.mjs';
+import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions } from './daily-acquisitions.mjs';
 
 export const dailyMetrics = [
   ['wechatAdded', '新加好友'], ['communicationConfirmed', '有效沟通'], ['phoneCalls', '打电话'],
@@ -86,7 +87,7 @@ export function dailyInputs(db, tenant, start, end, rosterStart) {
     WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added'))
     SELECT customer_id, max(at>=? AND at<?) AS today, max(at>=? AND at<?) AS recent
     FROM added GROUP BY customer_id`).all(tenant,start,end,rosterStart,end) : [];
-  return { tenant, friends, additions: new Map(additions.map(row => [row.customer_id,row])),
+  return { tenant, friends, acquisition: acquisitionSource(db, tenant), additions: new Map(additions.map(row => [row.customer_id,row])),
     screenshots: exists('evidence_messages') ? screenshotCustomers(db, tenant, start, end) : [],
     recordings: windowRecordings(db, tenant, start, end) };
 }
@@ -110,7 +111,7 @@ export function effectiveCommunications(lead, recordings, contains = () => true,
 
 export const dealRegistrationTime = row => row.confirmedAt || (row.source === 'manual' && row.createdAt);
 
-export function dailyPreview({ date, today, window, people, leads, recordings, tenant, friends = [], deals }) {
+export function dailyPreview({ date, today, window, people, leads, recordings, tenant, friends = [], deals, acquisition }) {
   const contains = value => {
     if (!value) return false;
     const at = new Date(value).getTime();
@@ -124,22 +125,23 @@ export function dailyPreview({ date, today, window, people, leads, recordings, t
   const customers = new Map(people.map(p => [p.id, new Set()]));
   // 同日跨人重加只归首条可见接待事实。即便事实不在人员范围内，也不能回退到首次添加重复归账。
   const intakeOwners = new Map();
+  const acquisitions = emptyAcquisitions();
   for (const { ownerId, customerId } of friends) {
     if (!intakeOwners.get(customerId)) intakeOwners.set(customerId, byId.get(ownerId));
   }
   for (const lead of included.values()) {
     if (tenant && lead.tenantKey && lead.tenantKey !== tenant) continue;
-    let owner = intakeOwners.get(lead.id);
-    if (lead.wecom && !intakeOwners.has(lead.id)) {
-      const added = lead.wecom.addedAt || lead.enteredAt;
-      if (contains(added) && eligibleCardAdd(lead)) {
-        owner = byId.get(lead.initialOwnerId ?? businessOwnerAt(lead, added));
-      } else {
-        const restored = lead.events?.findLast(event => event?.type === 'wecom-restored' && !event.revokedAt && contains(event.at));
-        if (restored) owner = byId.get(businessOwnerAt(lead, restored.at));
-      }
+    const result = customerAcquisitions(lead, acquisition, window, date);
+    const owner = !acquisition && intakeOwners.has(lead.id) ? intakeOwners.get(lead.id) : byId.get(result.winner?.owner);
+    countAcquisitions(acquisitions, result, r => byId.has(r.owner));
+    if (byId.has(lead.owner?.id)) {
+      acquisitions.held++;
+      acquisitions.pending += result.pending;
     }
-    if (owner) owner.wechatAdded++;
+    if (owner) {
+      owner.wechatAdded++;
+      if (result.winner) (owner.acquisitionRefs ??= []).push(result.winner.ref);
+    }
     for (const { ownerId, recording } of effectiveCommunications(lead, recordings, contains, byId)) {
       if (!byId.has(ownerId)) continue;
       customers.get(ownerId).add(lead.id);
@@ -159,6 +161,6 @@ export function dailyPreview({ date, today, window, people, leads, recordings, t
   totals.communicationConfirmed = new Set([...customers.values()].flatMap(ids => [...ids])).size;
   const money = summarizeConfirmedDeals(dayDeals);
   Object.assign(totals, { saleAmount: money.amount, paymentAmount: money.paid });
-  return { date, today, window, metrics: dailyMetrics, rows, totals, reviews: [], appointments: [], diagnoses: [],
+  return { date, today, window, acquisitions, metrics: dailyMetrics, rows, totals, reviews: [], appointments: [], diagnoses: [],
     coverage: { sale: { missing: false }, payment: { missing: false } }, availableDates: [date] };
 }

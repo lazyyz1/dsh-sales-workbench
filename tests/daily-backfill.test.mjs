@@ -106,6 +106,30 @@ function makeDailyHarness(t, options = {}, beforeLookup) {
   return { daily, call, feishuRows, getNotifyCalls: () => notifyCalls, people, leads };
 }
 
+test('V4 补传保留获客号与加微依据，内部转接不计数，飞书行不带客户标识', async t => {
+  const traces = [];
+  const h = makeDailyHarness(t, { recordAcquisitionReceipt: entry => traces.push(entry) });
+  const [original] = h.leads;
+  original.initialOwnerId = original.owner.id;
+  original.owner = h.people[1];
+  Object.assign(original.wecom, { addedMemberId:'rep1', memberId:'rep2', addWay:16, relations:[
+    { memberId:'rep1', enteredAt:original.enteredAt, addWay:16 },
+    { memberId:'rep2', enteredAt:'2026-11-28T09:19:00+08:00', addWay:202 },
+  ] });
+  const day = '2026-11-28';
+  const actor = actorContext('P-boss', ['boss']);
+  const run = () => h.call('POST','',{action:'daily-backfill',from:day,to:day,pacingMs:0},actor);
+  assert.equal((await run()).status,200);
+  assert.equal([...h.feishuRows.values()].find(r=>r.同步键===day+'|WA-corp-rep1').新加好友,1);
+  assert.equal(traces.length,1);
+  assert.equal(traces[0].accountId,'WA-corp-rep1');
+  assert.equal(traces[0].refs.length,1);
+  assert.equal(JSON.stringify([...h.feishuRows.values()]).includes(traces[0].refs[0]),false);
+  assert.equal((await run()).status,200);
+  assert.equal(traces.length,1);
+  assert.equal(h.getNotifyCalls(),0);
+});
+
 test('补传的预览与执行遵守当天截点，人员离职或移出岗位仍按客户所在号计入', async t => {
   let clock = Date.parse('2026-12-03T18:59:59+08:00');
   const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },

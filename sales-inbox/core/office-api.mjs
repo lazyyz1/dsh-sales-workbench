@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { addRestriction, setAddRestriction } from '../wecom-add-restrictions.mjs';
 import { publicPlugins, allowedPlugins, officePlugins, isOfficeAdmin } from '../plugins-registry.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
@@ -8,7 +9,8 @@ import { feishuAuthorization, feishuUserInfo } from './feishu-oauth.mjs';
 const methods = new Map([
   ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
-    'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
+    'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
+    'admin/sales-policy', 'admin/sales-access', 'wecom/restriction', 'admin/wecom-restriction',
     'admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry'].map(path => [path, 'POST']),
 ]);
 const errorCode = { 400: 'INVALID_INPUT', 401: 'LOGIN_REQUIRED', 403: 'ACCESS_DENIED', 404: 'NOT_FOUND',
@@ -27,6 +29,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
+  const accountView = row => ({ ...showAccount(row), bindingStatus: row.bindingStatus,
+    restriction: row.status === 'active' ? addRestriction(storage, tenant(), row.corpId, row.userId, now()) : null });
   const pluginAvailable = plugin => plugin.id === 'work-pulse' ? workPulseAvailable
     : plugin.id === 'work-journal' ? workJournalAvailable : plugin.id !== 'sales' || salesEnabled;
   const entryPlugin = id => officePlugins.find(plugin => plugin.id === id && plugin.status === 'ready' && pluginAvailable(plugin));
@@ -56,7 +60,11 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => plugin.steps);
     return { employee: profile(person), roles, plugins, pendingSteps,
-      wecomAccounts: directory.wecomAccounts(person.id).map(showAccount) };
+      wecomAccounts: directory.wecomAccounts(person.id).map(row => ({ ...accountView(row),
+        ownedCustomers: storage.read(db => db.prepare(`SELECT count(*) AS n FROM customers WHERE owner_id=?
+          AND body->>'$.wecom.corpId'=? AND body->>'$.wecom.memberId'=? AND
+          (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?)`).get(person.id,row.corpId,row.userId,tenant()).n),
+      })) };
   }
   async function internalSession(request) {
     const session = await resolveSession(request.headers.get('cookie'));
@@ -152,7 +160,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
     try {
       const authorize = person => rolesFor(person)[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED');
       const prepare = async (person, identity) => {
-        await offboarding?.refreshProfile(person);
+        await offboarding?.refreshProfile(person, { force: Boolean(salesEnabled && accounts.salesPolicy?.policy(tenant()).departments.length) });
         const current = localPerson(person.id);
         if (current?.status !== 'active') return errorReply(403, '该员工已离职，请联系管理员', 'EMPLOYEE_DISABLED');
         if (hrRoles && identity.name) {
@@ -230,6 +238,13 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
       const data = context(session);
       if (path === 'me') return reply(200, data);
       const actor = accounts.currentSession(session);
+      if (path === 'wecom/restriction' || path === 'admin/wecom-restriction') {
+        const admin = path.startsWith('admin/');
+        if (!salesEnabled || (admin ? !isOfficeAdmin(data.roles) : !data.roles.sales))
+          return errorReply(403, '没有此工作号的管理权限');
+        return reply(200, { restriction: setAddRestriction({ storage, tenant: tenant(), corp: body.corpId,
+          member: body.userId, actorId: actor, admin, change: body.restriction, now }) });
+      }
       if (path === 'enter') {
         const plugin = entryPlugin(body.plugin);
         if (!plugin) return errorReply(400, '请选择已开放的岗位');
@@ -244,11 +259,19 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
           const result = wecomLogin.begin(session, url.origin);
           return result.ok ? result : errorReply(result.status, (await result.json()).error);
         }
-        if (path === 'wecom/primary') directory.primaryWecom(actor, body.userId);
-        else directory.unbindWecom(actor, body.userId);
+        if (path === 'wecom/primary') directory.primaryWecom(actor, body.userId, body.corpId);
+        else directory.unbindWecom(actor, body.userId, body.corpId);
         return ok();
       }
       if (!isOfficeAdmin(data.roles)) return errorReply(403, '此操作需要公司管理员或销售超级管理员权限');
+      if (path === 'admin/sales-policy' || path === 'admin/sales-access') {
+        if (!salesEnabled || data.roles.company !== 'admin') return errorReply(403, '销售授权需要公司管理员身份');
+        if (path === 'admin/sales-policy') return reply(200, accounts.salesPolicy.setPolicy(tenant(), actor, body, officeConfig));
+        const target = localPerson(body.employeeId);
+        if (!target) return errorReply(404, '找不到本公司的员工');
+        accounts.salesPolicy.override(target, actor, body.action, officeConfig);
+        return ok();
+      }
       if (path === 'admin/roles') {
         if (data.roles.company !== 'admin') return errorReply(403, '分配人事权限需要公司管理员身份');
         if (body.plugin !== 'hr' || ![null, 'admin', 'reviewer', 'staff'].includes(body.role) ||
@@ -269,22 +292,27 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
             const status = person.status === 'disabled' ? 'disabled' : plugin.id === 'sales' && person.sales_removed ? 'removed' : role ? 'active' : 'unassigned';
             pluginStates[plugin.id] = { status, role };
           }
+          const cached = storage.doc('office-directory-state').get('profile:' + person.id);
           return { ...profile(person), status: person.status, roles, pluginStates,
-            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(showAccount) };
+            salesSource: accounts.salesPolicy.decision(person, officeConfig).source,
+            primaryDepartmentId: cached?.primaryDepartmentId || null, departmentNames: cached?.departmentNames || {},
+            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(accountView) };
         });
-        return reply(200, { employees, unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
+        return reply(200, { employees, salesPolicy: accounts.salesPolicy.policy(tenant()),
+          unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }
       if (path.startsWith('admin/unclaimed')) {
         const corp = wecomLoginConfig().corpId;
         if (path === 'admin/unclaimed') {
           const includeIgnored = url.searchParams.get('includeIgnored') === '1';
-          return reply(200, { accounts: directory.unclaimed(corp || '', { includeIgnored }).map(({ ignored, ...row }) => includeIgnored ? { ...row, ignored } : row) });
+          return reply(200, { accounts: directory.unclaimed(corp || '', { includeIgnored, tenant: tenant() }).map(({ ignored, ...row }) => includeIgnored ? { ...row, ignored } : row) });
         }
         if (!corp) return errorReply(409, '请先配置企业微信企业身份');
         if (!body.userId || typeof body.userId !== 'string') return errorReply(400, '请选择企微账号');
-        if (path.endsWith('/assign')) {
+        if (path.endsWith('/preview') || path.endsWith('/assign')) {
           if (!rolesFor(localPerson(body.employeeId)).sales) return errorReply(400, '请选择本公司在职销售员工');
-          directory.assignUnclaimed(corp, body.userId, body.employeeId, actor);
+          if (path.endsWith('/preview')) return reply(200, directory.previewClaim(corp, body.userId, body.employeeId, actor));
+          return reply(200, directory.assignUnclaimed(corp, body.userId, body.employeeId, actor, body.preview));
         } else if (path.endsWith('/ignore')) directory.ignoreUnclaimed(corp, body.userId, actor);
         else directory.restoreUnclaimed(corp, body.userId, actor);
         return ok();

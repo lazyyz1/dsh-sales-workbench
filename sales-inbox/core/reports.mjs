@@ -209,6 +209,12 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     readProfile, dateFor, uploadTargetVersion,
     uploadConfigured, ai, notifyDaily,
     paused, runState, changes: createDailyChanges(storage),
+    recordAcquisitionReceipt: entry => {
+      const tenant = tenantForDaily?.();
+      if (!tenant || storage.readOnly) return;
+      const id = JSON.stringify([tenant, entry.date, entry.accountId, entry.recordId, entry.recordedAt]);
+      storage.doc('daily-acquisition-receipts').set(id, entry);
+    },
     readInputs: (start, end, rosterStart) => storage.readOnly && !storage.sqlite ? {} :
       storage.read(db => dailyInputs(db, tenantForDaily?.(), start, end, rosterStart)),
     sourceTimes: () => storage.readOnly && !storage.sqlite ? [] : storage.read(db => {
@@ -220,6 +226,7 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
         if ((includeDailyLead && !includeDailyLead(lead)) || (lead.tenantKey && lead.tenantKey !== tenant) ||
             (directory?.includes && !directory.includes(lead))) continue;
         times.push(...effectiveCommunications(lead));
+        for (const relation of lead.wecom?.relations ?? []) times.push({ at: relation.enteredAt });
       }
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get())
         times.push(...db.prepare('SELECT DISTINCT committed_at AS at FROM confirmed_screenshot_batches WHERE tenant_id=?').all(tenant));

@@ -30,6 +30,18 @@
 
 `url` 必须位于工作台公开 origin 的 `/sales/m` 或其子路径。保留原始查询串的顺序和转义。签名返回的 `timestamp` 以秒为单位，两种签名共用 `timestamp` 和 `nonceStr`。服务端从会话的已核验绑定确定企业、从工作台配置确定应用，获取票据前和返回结果前复核授权。调用者不传 `corpId` 或 `agentId`。无效地址返回 `INVALID_ARGUMENT`，会话错误沿用手机会话码，验权期间撤权返回 `FORBIDDEN`，企微失败返回 `WECOM_UPSTREAM_ERROR`，公开地址缺失返回 `WECOM_UNCONFIGURED`。
 
+## 企微工作号限加登记（V4 第二阶段）
+
+`GET /sales/m-api/wecom-accounts` 的在用已核验账号返回 `canEditRestriction`。有登记时附带 `restriction`，包含版本、状态、期限、更新时间、展示文案、限加期间是否观察到新增好友和当前有效提醒。无登记时初始版本为 0。提醒仅在工作台内展示，键由企业、工作号、期限版本、提醒类型组成。
+
+`POST /sales/m-api/wecom-accounts/:corpId/:userId` 和同路径 PATCH 接受单独的 `restriction` 对象。本人销售会话或有工作号管理权限的管理员可操作。其他人、看板会话、未核验和失效绑定不可操作。不允许同时更改别名、使用人或客户归属。
+
+```json
+{"restriction":{"version":0,"action":"limit","until":"2026-12-22T18:30"}}
+```
+
+期限使用北京时间，支持精确到分钟、仅日期和空字符串。仅日期在该日进入到期待核，不推定解封时刻。延期沿用 `limit` 并提交最新版本，确认恢复使用 `restore`。响应为最新 `restriction`。状态包括 `normal`、`undated`、`limited` 和 `due`。同一人重试相同提交返回原结果，旧版本有冲突返回 409 `VERSION_CONFLICT`。非法日期返回 400 `INVALID_ARGUMENT`。限加不改变登录、老客跟进或实际进线记录。
+
 ## 列表与翻页
 
 证据分页使用独立游标，见下方「证据、截图与红线」。

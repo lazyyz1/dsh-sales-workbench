@@ -346,7 +346,7 @@
               companySetup && h(WecomAccountsManager),
               peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync }),
               companySetup && h(ViewAuditPanel),
-              !teamAccounts && h(OwnSalesAccount, { data }))
+              !companySetup && salesAccess && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel)
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : null;
@@ -407,7 +407,7 @@
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
               onAccount: setWecomAccount, onTheme: cycleTheme, onSocial: () => setMomentsOpen(true),
-              onSettings: () => showSettings(''), onRefresh: () => void chatSync(), busy,
+              onSettings: () => showSettings(''), onAccounts: () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
               onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,

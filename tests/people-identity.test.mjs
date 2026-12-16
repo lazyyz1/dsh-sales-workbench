@@ -133,6 +133,9 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.equal(sales.session().person.id, sales.person.id);
   assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: sales.person.id }).id, sales.person.id);
   assert.equal(accounts.directory.get(sales.person.id).id, sales.person.id);
+  assert.equal(accounts.directory.unclaimed(corpId)[0].customerCount, 1);
+  const claim = accounts.directory.previewClaim(corpId, 'fixture-user', sales.person.id, sales.person.id);
+  accounts.directory.assignUnclaimed(corpId, 'fixture-user', sales.person.id, sales.person.id, claim.preview);
   assert.deepEqual((await (await team('customers', sales.cookie)).json()).leads.map(lead => lead.owner.id), [sales.person.id]);
   const collision = await login(accounts, 'other');
   const rejected = await scan(collision, 'fixture-user');
@@ -452,12 +455,14 @@ test('verified binding uses the migrated alias when the historical record had no
   assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user' }).id, seller.person.id);
   const pending = accounts.directory.resolvePerson({ legacyOwnerId: oldPending });
   const firstLogin = await login(accounts, 'first-login');
-  assert.throws(() => accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' }), /管理员认领/);
+  accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' });
   accounts.directory.forWeCom(corpId, 'fixture-pending', '企微人员');
-  accounts.directory.assignUnclaimed(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id);
+  const preview = accounts.directory.previewClaim(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id);
+  assert.equal(preview.excluded, 1);
+  assert.throws(() => accounts.directory.assignUnclaimed(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id, preview.preview), /冲突/);
   assert.equal(firstLogin.session().person.id, firstLogin.person.id);
   assert.equal(accounts.directory.get(pending.id).status, 'placeholder');
-  assert.equal(initializeWorkbench(folder).getCustomer(weComCustomerId(corpId,'second')).owner_id, firstLogin.person.id);
+  assert.equal(initializeWorkbench(folder).getCustomer(weComCustomerId(corpId,'second')).owner_id, pending.id);
   assert.throws(() => accounts.directory.bind(firstLogin.person.id, {corpId,userId:'fixture-user'}), {status:409});
 });
 

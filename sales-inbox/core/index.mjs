@@ -744,6 +744,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
   const mobileRedirect = config.mobileFeishu?.redirect ?? oauth?.mobileRedirect;
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
+    refreshSalesProfile: person => offboarding.refreshProfile(person, { force: true }),
     settings: { ...oauth, mobileRedirect }, officeCallback: url => office.mobileCallback(url) });
   const salesTeam = accounts && createSalesTeam({
     issuePcSession: mobileLogin.issuePcSession,

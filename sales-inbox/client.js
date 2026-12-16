@@ -5957,11 +5957,12 @@ function screenshotDraftImages(item, localFiles) {
             h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
     }
 
-    function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
+    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDaily, onSocial,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
+      const reminders = accounts.filter(a => a.canEditRestriction && a.restriction?.reminder);
       const accountName = v => v.displayName || v.name || v.userId;
       const name = account ? (current ? accountName(current) : '当前工作号') : '全部工作号';
       const pick = value => doThenClose(() => onAccount(value));
@@ -5975,6 +5976,8 @@ function screenshotDraftImages(item, localFiles) {
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
           h(ShotJobsTray, { onOpen: onShotJob }),
+          onAccounts && reminders.length > 0 && visButton('限加提醒 ' + reminders.length, onAccounts, 'plain', null,
+            { title: reminders.map(a => accountName(a) + ' · ' + a.restriction.label).join('，') }),
           activity && h(DeskSync,{activity,onRefresh}),
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
@@ -5994,6 +5997,7 @@ function screenshotDraftImages(item, localFiles) {
                 return visButton(accountName(a) + ' · ' + a.userId, pick(id), 'opt', account === id ? 'check' : 'brand-wechat', { key: id });
               }))
             : h(Fragment, null, choice('我的计划', onQueue, 'calendar-event'),
+              onAccounts && choice('我的企微账号', onAccounts, 'brand-wechat'),
               choice('我的日报与历史成交', onDaily, 'history'), choice('朋友圈', onSocial, 'sparkles'),
               visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
               choice('快捷命令', onCommand, 'search'), choice('刷新数据', onRefresh, 'refresh', busy),
@@ -6884,10 +6888,12 @@ function screenshotDraftImages(item, localFiles) {
       }, [revision, wecomAccount]);
       useEffect(() => {
         const controller = new AbortController();
-        v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
+        const syncAccounts = () => v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
           if (!controller.signal.aborted && Array.isArray(data?.accounts)) onSyncAccounts?.(data.accounts);
         }).catch(() => {});
-        return () => controller.abort();
+        void syncAccounts();
+        window.addEventListener('sales-account-changed', syncAccounts);
+        return () => { window.removeEventListener('sales-account-changed', syncAccounts); controller.abort(); };
       }, [revision]);
       useEffect(() => {
         const value = Array.from(search).slice(0, 40).join('');
@@ -8892,7 +8898,7 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     // 工作号只维护展示别名，负责人由后端绑定。
-    function WecomAccountsManager() {
+    function WecomAccountsManager({ personal = false, employeeId } = {}) {
       const [accounts, setAccounts] = useState([]);
       const [loading, setLoading] = useState(true);
       const [busyKey, setBusyKey] = useState('');
@@ -8906,12 +8912,13 @@ function screenshotDraftImages(item, localFiles) {
           const accData = await v2Request('/wecom-accounts', { signal });
           if (signal?.aborted) return;
           if (!Array.isArray(accData?.accounts)) throw new Error('未取得工作号列表。');
-          const list = accData.accounts;
+          const list = personal ? accData.accounts.filter(a => a.ownerId === employeeId) : accData.accounts;
           setAccounts(list);
           setDrafts(Object.fromEntries(list.map(acc => {
             const key = acc.corpId + ':' + acc.userId;
             return [key, {
               displayName: acc.displayName || acc.name || '',
+              date: acc.restriction?.until?.slice(0,10) || '', time: acc.restriction?.until?.slice(11) || '',
             }];
           })));
         } catch (err) {
@@ -8952,12 +8959,26 @@ function screenshotDraftImages(item, localFiles) {
         }
       }
 
+      async function saveLimit(acc, action) {
+        if (loading || busyKey || loadError) return;
+        const key = acc.corpId + ':' + acc.userId;
+        const { date, time } = drafts[key];
+        if (action === 'limit' && time && !date) return setNotice('请先选择截止日期。');
+        setBusyKey(key);
+        try {
+          await v2Request('/wecom-accounts/' + encodeURIComponent(acc.corpId) + '/' + encodeURIComponent(acc.userId),
+            { method:'POST', json:{ restriction:{action,version:acc.restriction?.version || 0,until:date + (time ? 'T' + time : '')} } });
+          setNotice(action === 'restore' ? '已确认恢复，请核对企微接待设置。' : '已登记限加，老客户可正常维护。');
+          window.dispatchEvent(new Event('sales-account-changed'));
+        } catch (err) { setNotice(err.message || '未能保存，请核对当前状态。'); }
+        finally { await reload(); setBusyKey(''); }
+      }
       const patchDraft = (key, patch) => setDrafts(cur => ({ ...cur, [key]: { ...(cur[key] || {}), ...patch } }));
       return h('section', { className: 'sales-nset-section', 'aria-label': '企微工作号管理' },
         h('div', { className: 'sales-nset-heading' },
-          h('h3', null, '企微工作号' + (!loading && (!loadError || accounts.length) ? ' · ' + accounts.length + ' 个' : '')),
+          h('h3', null, (personal ? '我的企微账号' : '企微工作号') + (!loading && (!loadError || accounts.length) ? ' · ' + accounts.length + ' 个' : '')),
           h('div', { className: 'sales-nset-ctrl' },
-            h('small', null, '修改展示别名不会改变客户归属'),
+            h('small', null, personal ? '限加不影响老客户跟进' : '修改展示别名不会改变客户归属'),
             quietButton(loading ? '读取中…' : '刷新', { disabled: loading || !!busyKey, onClick: () => void reload() }))),
         notice && h('p', { role: 'status', className: 'sales-feedback', style: { margin: '8px 0 0' } }, notice),
         (loading || loadError) && h(ReadStatus,{text:'正在读取企微工作号…',compact:true,error:loadError,retry:()=>void reload()}),
@@ -8973,9 +8994,17 @@ function screenshotDraftImages(item, localFiles) {
                   acc.displayName || acc.name || acc.userId,
                   acc.ownerName && h('small', { style: { color: 'var(--subtle)', fontWeight: 400 } }, '负责 · ' + acc.ownerName),
                   h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'))),
-              h('div', { className: 'sales-nset-ctrl' },
+              !personal && h('div', { className: 'sales-nset-ctrl' },
                 button(busyKey === key ? '保存中…' : '保存', { disabled: saving, onClick: () => void saveAccount(acc) }))),
-            h('div', { className: 'sales-nset-acc-fields' },
+            acc.canEditRestriction && h('details', { open: !!acc.restriction?.reminder },
+              h('summary', null, '尾号 ' + acc.userId.slice(-6) + ' · ' + (acc.restriction?.label || '登记限加好友')),
+              h('p', {className:'sales-nset-hint'}, '北京时间，时刻可选。期限未知可留空，到期后请核实。'),
+              h('div', {className:'sales-nset-acc-fields'},
+                h('label', null, '截止日期', h('input',{type:'date',value:draft.date,disabled:saving,onChange:e=>patchDraft(key,{date:e.target.value})})),
+                h('label', null, '截止时间', h('input',{type:'time',value:draft.time,disabled:saving,onChange:e=>patchDraft(key,{time:e.target.value})})),
+                quietButton('保存限加期限',{disabled:saving,onClick:()=>saveLimit(acc,'limit')}),
+                acc.restriction && acc.restriction.status !== 'normal' && quietButton('确认已恢复',{disabled:saving,onClick:()=>saveLimit(acc,'restore')}))),
+            !personal && h('div', { className: 'sales-nset-acc-fields' },
               h('label', null, '展示别名（≤20 字）',
                 h('input', {
                   type: 'text', value: draft.displayName, maxLength: 20, disabled: saving,
@@ -9188,7 +9217,8 @@ function screenshotDraftImages(item, localFiles) {
             h('span', { className: 'sales-nset-label' }, '销售登录页'),
             h('p', { className: 'sales-nset-sub' }, '重新扫码登录或切换绑定企业微信')),
           h('div', { className: 'sales-nset-ctrl' },
-            h('a', { href: '/sales/team', target: '_blank', rel: 'noreferrer', className: 'sales-button' }, '打开销售登录页 ↗'))));
+            h('a', { href: '/sales/team?bind=1', target: '_blank', rel: 'noreferrer', className: 'sales-button' }, '核验企微工作号 ↗'))),
+        h(WecomAccountsManager, { personal: true, employeeId: person.id }));
     }
 
     function TeamLoginSettings({ onCompanyLogin, request = (body, signal) => salesApi('team-login', body, signal) }) {
@@ -10679,7 +10709,7 @@ function screenshotDraftImages(item, localFiles) {
               companySetup && h(WecomAccountsManager),
               peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync }),
               companySetup && h(ViewAuditPanel),
-              !teamAccounts && h(OwnSalesAccount, { data }))
+              !companySetup && salesAccess && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel)
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : null;
@@ -10740,7 +10770,7 @@ function screenshotDraftImages(item, localFiles) {
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
               onAccount: setWecomAccount, onTheme: cycleTheme, onSocial: () => setMomentsOpen(true),
-              onSettings: () => showSettings(''), onRefresh: () => void chatSync(), busy,
+              onSettings: () => showSettings(''), onAccounts: () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
               onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,

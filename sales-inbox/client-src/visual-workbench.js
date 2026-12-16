@@ -101,11 +101,12 @@
             h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
     }
 
-    function VisualTop({ theme, onTheme, account, accounts, onAccount, onDaily, onSocial,
+    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDaily, onSocial,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
+      const reminders = accounts.filter(a => a.canEditRestriction && a.restriction?.reminder);
       const accountName = v => v.displayName || v.name || v.userId;
       const name = account ? (current ? accountName(current) : '当前工作号') : '全部工作号';
       const pick = value => doThenClose(() => onAccount(value));
@@ -119,6 +120,8 @@
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
           h(ShotJobsTray, { onOpen: onShotJob }),
+          onAccounts && reminders.length > 0 && visButton('限加提醒 ' + reminders.length, onAccounts, 'plain', null,
+            { title: reminders.map(a => accountName(a) + ' · ' + a.restriction.label).join('，') }),
           activity && h(DeskSync,{activity,onRefresh}),
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
@@ -138,6 +141,7 @@
                 return visButton(accountName(a) + ' · ' + a.userId, pick(id), 'opt', account === id ? 'check' : 'brand-wechat', { key: id });
               }))
             : h(Fragment, null, choice('我的计划', onQueue, 'calendar-event'),
+              onAccounts && choice('我的企微账号', onAccounts, 'brand-wechat'),
               choice('我的日报与历史成交', onDaily, 'history'), choice('朋友圈', onSocial, 'sparkles'),
               visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
               choice('快捷命令', onCommand, 'search'), choice('刷新数据', onRefresh, 'refresh', busy),

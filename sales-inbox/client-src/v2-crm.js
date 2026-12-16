@@ -419,10 +419,12 @@
       }, [revision, wecomAccount]);
       useEffect(() => {
         const controller = new AbortController();
-        v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
+        const syncAccounts = () => v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
           if (!controller.signal.aborted && Array.isArray(data?.accounts)) onSyncAccounts?.(data.accounts);
         }).catch(() => {});
-        return () => controller.abort();
+        void syncAccounts();
+        window.addEventListener('sales-account-changed', syncAccounts);
+        return () => { window.removeEventListener('sales-account-changed', syncAccounts); controller.abort(); };
       }, [revision]);
       useEffect(() => {
         const value = Array.from(search).slice(0, 40).join('');

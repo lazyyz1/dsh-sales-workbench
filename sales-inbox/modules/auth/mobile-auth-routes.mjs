@@ -68,7 +68,7 @@ export function callbackUrl(value) {
     !url.username && !url.password && !url.search && !url.hash ? url : null;
 }
 
-export function createMobileAuthRoutes({ storage, accounts, companyIdentity, settings, getApp, officeCallback, fetchImpl = fetch, now = Date.now }) {
+export function createMobileAuthRoutes({ storage, accounts, companyIdentity, settings, getApp, officeCallback, refreshSalesProfile, fetchImpl = fetch, now = Date.now }) {
   const sessions = createMobileSessions({ storage, accounts, now });
   const once = createOneTime({ storage, accounts, sessions, now });
   const callback = callbackUrl(settings?.mobileRedirect);
@@ -148,6 +148,14 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
       if (data?.tenant_key !== flow.tenant || !/^ou_[A-Za-z0-9_-]+$/.test(data.open_id || '')) throw new RequestError(403, '飞书身份无效');
       const identity = { appId: flow.appId, tenantKey: flow.tenant, openId: data.open_id, unionId: data.union_id,
         userId: data.user_id, name: data.name };
+      if (flow.purpose !== 'boss' && refreshSalesProfile && accounts.salesPolicy?.policy(flow.tenant).departments.length) {
+        if (flows.get(key) !== flow || now() >= flow.until || app().id !== flow.appId ||
+            companyIdentity()?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
+        if (flow.purpose === 'bind') once.peekBindTicket(flow.ticket, flow.bindGuard);
+        const candidate = accounts.identifyCompanyFeishu(identity, companyIdentity(), flow.epoch, { unassigned: true });
+        if (candidate?.status !== 'active' || candidate.sales_removed) throw new RequestError(403, '员工授权已变化');
+        await refreshSalesProfile(candidate);
+      }
       let destination = flow.next;
       const exchangeCode = storage.transaction(() => {
         if (flows.get(key) !== flow || now() >= flow.until) throw new RequestError(410, '流程已过期');

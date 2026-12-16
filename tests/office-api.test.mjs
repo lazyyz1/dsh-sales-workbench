@@ -15,6 +15,7 @@ import { createOffboarding } from '../sales-inbox/core/offboarding.mjs';
 import { createHrRoles } from '../integrations/hr-workbench/roles.mjs';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createOfficeGateway } from '../deploy/linux/office-gateway.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const office = 'https://office.example';
 const sales = 'https://sales.example';
@@ -36,7 +37,7 @@ function hrDatabase(folder) {
   return database;
 }
 
-function fixture(t, oauth = true, workPulseAvailable) {
+function fixture(t, oauth = true, workPulseAvailable, employee) {
   const folder = mkdtempSync(join(tmpdir(), 'office-api-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   let at = Date.now();
@@ -76,7 +77,9 @@ function fixture(t, oauth = true, workPulseAvailable) {
   const database = hrDatabase(folder);
   const hrRoles = createHrRoles({ database, tenant: () => tenantKey, getApp: () => ({ id: appId, secret: settings.appSecret }),
     currentPerson: id => accounts.directory.get(id), fetchImpl: mockFeishu, now });
-  const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig,
+  const offboarding = employee && createOffboarding({ storage, accounts, rolesFor: p => accounts.officeRolesFor(p),
+    tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, department: async () => '同名部门' } });
+  const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
     companyIdentity, storage, hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
       seller: { sales: 'sales', ...(workPulseAvailable !== undefined && { 'work-pulse': 'employee' }) },
       admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' },
@@ -104,8 +107,40 @@ function fixture(t, oauth = true, workPulseAvailable) {
     assert.equal((await (await request('login/poll', { flow }, proof)).json()).state, 'expired');
     return { data: await response.json(), session: cookie(response, 'sales_workbench') };
   }
-  return { accounts, storage, request, signIn, person, api, wecomLogin };
+  return { accounts, storage, request, signIn, person, api, wecomLogin, advance: ms => { at += ms; } };
 }
+
+test('V4 主部门开通普通销售，员工调岗撤销旧票，人工停用优先且不影响其他岗位', async t => {
+  let primary = 'od_sales';
+  const f = fixture(t, true, false, async id => {
+    if (id === 'unavailable') throw new Error('通讯录不可用');
+    return { status: { is_resigned: false, is_activated: true }, department_ids: ['od_other', 'od_sales'],
+      orders: [{ department_id: primary, is_primary_dept: true }] };
+  });
+  const admin = (await f.signIn('admin','company')).session;
+  const policy = { departments: ['od_sales'], version: 0 };
+  const request = (path, data, session = admin) => f.request('admin/' + path, data, session);
+  assert.equal((await request('sales-policy', policy)).status, 200);
+  const first = await f.signIn('newbie','sales');
+  assert.equal(first.data.state, 'ok');
+  const person = f.person('newbie');
+  assert.deepEqual(f.accounts.rolesFor(person), ['sales_rep']);
+  assert.equal(f.accounts.officeRolesFor(person).boss, undefined);
+  assert.equal((await request('sales-policy', policy, first.session)).status, 403);
+  assert.equal((await f.signIn('unavailable','sales')).data.state, 'denied');
+  primary = 'od_other';
+  assert.equal((await f.signIn('newbie','sales')).data.state, 'denied');
+  assert.equal((await (await f.request('me', undefined, first.session)).json()).roles.sales, undefined);
+  const override = action => request('sales-access', { employeeId: person.id, action });
+  assert.equal((await override('grant')).status, 200);
+  assert.equal((await f.signIn('newbie','sales')).data.state, 'ok');
+  assert.equal((await override('deny')).status, 200);
+  primary = 'od_sales';
+  assert.equal((await f.signIn('newbie','sales')).data.state, 'denied');
+  assert.equal((await override('inherit')).status, 200);
+  assert.equal((await f.signIn('newbie','sales')).data.state, 'ok');
+  assert.equal((await (await request('employees')).json()).employees.find(p => p.id === person.id).salesSource, 'department');
+});
 
 for (const oauth of [true, false]) test((oauth ? '网页授权' : '设备码') + '统一登录按岗位发会话，兼容旧员工，拒绝未授权员工', async t => {
   const f = fixture(t, oauth);
@@ -185,6 +220,87 @@ for (const available of [false, true]) test(`工作脉搏${available ? '已配�
   assert.equal((await f.request('login/start', { plugin: 'work-pulse' })).status, available ? 200 : 400);
 });
 
+test('V4 多部门缺主部门不授权，明确冻结时暂停自动资格，独立角色与人工停用保持有效', async t => {
+  let data = { department_ids:['od_sales','od_support'], status:{is_resigned:false,is_activated:true} };
+  const f = fixture(t, true, false, async () => data);
+  const admin = (await f.signIn('admin','company')).session;
+  const change = (employeeId,action) => f.request('admin/sales-access',{ employeeId,action },admin);
+  const departments = ['od_sales'];
+  assert.equal((await f.request('admin/sales-policy',{departments,version:0},admin)).status,200);
+  assert.equal((await f.request('admin/sales-policy',{departments,version:0},admin)).status,409);
+  assert.equal((await f.signIn('new','sales')).data.state,'denied');
+  data.orders = [{department_id:'od_sales',is_primary_dept:true}];
+  assert.equal((await f.signIn('new','sales')).data.state,'ok');
+  data.status.is_frozen = true;
+  assert.equal((await f.signIn('new','sales')).data.state,'denied');
+  data.status.is_frozen = false;
+  data.department_ids = ['od_support'];
+  data.orders = [];
+  assert.equal((await f.signIn('seller','sales')).data.state,'ok');
+  assert.equal((await change(f.person('seller').id,'deny')).status,200);
+  assert.equal((await f.signIn('seller','sales')).data.state,'denied');
+  assert.equal((await change(f.person('seller').id,'inherit')).status,200);
+  assert.equal((await f.signIn('seller','sales')).data.state,'ok');
+});
+
+test('V4 验证企微身份不转移存量，范围变更后须重新预览，确认可重试且排除其他分配', async t => {
+  const f = fixture(t);
+  const seller = await f.signIn('seller','sales'), admin = await f.signIn('admin','company');
+  const employeeId = f.person('seller').id, userId = 'old';
+  const slot = f.accounts.directory.leadOwner(corpId, userId, '老账号');
+  const add = (externalId, memberId = userId) => {
+    const id = weComCustomerId(corpId, externalId);
+    f.storage.insertCustomer({ id, owner: slot, wecom: { corpId, externalId, memberId }, events: [] });
+    return id;
+  };
+  const id = add('first');
+  add('mismatch','elsewhere');
+  f.accounts.directory.bind(employeeId, { corpId, userId });
+  assert.equal(f.storage.getCustomer(id).body.owner.id, slot.id);
+  const send = (action, preview, session = admin.session) =>
+    f.request('admin/unclaimed/' + action, { employeeId, userId, preview }, session);
+  assert.equal((await send('preview', null, seller.session)).status, 403);
+  const first = await (await send('preview')).json();
+  assert.equal(first.eligible, 1);
+  assert.equal(first.excluded, 1);
+  assert.equal((await send('assign')).status, 409);
+  add('next');
+  assert.equal((await send('assign', first.preview)).status, 409);
+  assert.equal(f.storage.getCustomer(id).body.owner.id, slot.id);
+  const next = await (await send('preview')).json();
+  assert.equal(next.eligible, 2);
+  assert.equal((await send('assign', next.preview)).status, 200);
+  assert.equal((await send('assign', next.preview)).status, 200);
+  const card = f.storage.getCustomer(id).body;
+  assert.equal(card.owner.id, employeeId);
+  assert.equal(card.events.length, 1);
+  assert.equal(f.storage.getCustomer(weComCustomerId(corpId, 'mismatch')).body.owner.id, slot.id);
+});
+
+test('V4 两个人预览同一工作号只允许一次认领，过期预览无效，重试不重复交接', async t => {
+  const f = fixture(t);
+  await f.signIn('seller','sales');
+  await f.signIn('salesChief','sales');
+  const { session } = await f.signIn('admin','company');
+  const userId = 'shared', externalId = 'history';
+  const owner = f.accounts.directory.leadOwner(corpId, userId, '工作号');
+  const id = weComCustomerId(corpId, externalId);
+  f.storage.insertCustomer({id,owner,wecom:{corpId,userId,externalId,memberId:userId},events:[]});
+  const post = (action, who, preview) => f.request('admin/unclaimed/' + action,
+    {employeeId:f.person(who).id,userId,preview},session);
+  const preview = async who => (await (await post('preview',who)).json()).preview;
+  const old = await preview('seller');
+  f.advance(300001);
+  assert.equal((await post('assign','seller',old)).status,409);
+  const one = await preview('seller'), two = await preview('salesChief');
+  const results = await Promise.all([post('assign','seller',one),post('assign','salesChief',two)]);
+  assert.equal(results.filter(r=>r.ok).length,1);
+  const winner = results[0].ok ? 'seller' : 'salesChief';
+  assert.equal((await post('assign',winner,results[0].ok ? one : two)).status,200);
+  assert.equal(f.storage.getCustomer(id).body.owner.id,f.person(winner).id);
+  assert.equal(f.storage.getCustomer(id).body.events.length,1);
+});
+
 test('跨域企微回跳只允许发起扫码的浏览器完成，多个账号可切主号和解绑', async t => {
   const f = fixture(t);
   const { session } = await f.signIn('seller', 'sales');
@@ -214,7 +330,9 @@ test('跨域企微回跳只允许发起扫码的浏览器完成，多个账号�
   assert.equal((await run('ignore')).status, 200);
   assert.deepEqual((await (await f.request('admin/unclaimed', undefined, admin.session)).json()).accounts, []);
   assert.equal((await run('restore')).status, 200);
-  assert.equal((await run('assign')).status, 200);
+  assert.equal((await run('assign')).status, 409);
+  const { preview } = await (await run('preview')).json();
+  assert.equal((await f.request('admin/unclaimed/assign', { userId: 'pending', employeeId, preview }, admin.session)).status, 200);
   assert.equal(f.accounts.directory.bindingOwner(corpId, 'pending').id, employeeId);
 });
 
