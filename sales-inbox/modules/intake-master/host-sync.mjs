@@ -37,6 +37,7 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
       storage.insertCustomer({ id: customerId, tenantKey: tenant, owner: { id: primary.id, name: primary.name },
         name: event.customerName || externalId, source: '企微客户联系', enteredAt: event.enteredAt || event.occurredAt,
         stage: '待首联', events: [], wecom: { corpId, externalId, memberId: event.primaryOwnerUserid || userId,
+          ...(primary.takeoverId && {takeoverId:primary.takeoverId}),
           ...(primary.pausedBindingId && {pausedBindingId:primary.pausedBindingId}),
           memberName: otherPrimary ? primary.name : followNameSnapshot || owner.name, state: event.stateCode,
           addedMemberId: followUserId, addWay: event.timeProvisional ? null : event.addWay ?? null, removed: false } });

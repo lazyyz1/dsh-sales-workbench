@@ -248,7 +248,7 @@
           await request(body);
           if (['transfer-all', 'dismiss', 'restore'].includes(body.action)) await onChanged();
           setMessage({
-            disable: '已停用，他不能再登录和同步了。',
+            disable: '已移出销售岗位，其他独立岗位不受影响。',
             enable: '已恢复。该员工需重新登录飞书。',
             dismiss: '已移出销售名单。名下客户已保留，可在「已移出」中批量转交。',
             restore: '已恢复到销售名单。',
@@ -344,8 +344,8 @@
             person.id !== currentPersonId && person.status === 'pending-login' && !person.feishuBound && rolesEditable && quietButton('移出销售名单', { disabled: working,
               onClick: async () => await askConfirm('将「' + person.name + '」移出销售名单？通讯录同步会保留此设置。名下客户仍会保留，管理员可另行转交。') &&
                 void save({ action: 'dismiss', id: person.id }) }),
-            person.id !== currentPersonId && quietButton('办理离职', { disabled: working,
-              onClick: async () => await askConfirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
+            person.id !== currentPersonId && quietButton('移出销售岗位', { disabled: working,
+              onClick: async () => await askConfirm('移出「' + person.name + '」的销售岗位？将解除企微绑定，并按原岗位规则交接客户。若是员工离职后保留原号，请取消，在飞书确认离职后到「公司管理 → 企微工作号」指定接管人。') &&
                 void save({ action: 'disable', id: person.id }) })),
           person.status === 'active' && h('details', { className: 'sales-nset-disclosure', style: { borderBottom: 0, padding: '4px 0 0' } },
             h('summary', { style: { fontSize: '12px', color: 'var(--subtle)' } }, person.wecomBound ? '换绑企微账号' : '手动绑定企微账号'),

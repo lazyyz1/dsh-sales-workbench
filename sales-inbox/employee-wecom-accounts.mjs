@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { weComCustomerId, validWeComId } from './wecom-leads.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { transferCustomerBatch } from './core/customer-handoff.mjs';
+import { pendingTakeover, requireFreeAccount } from './wecom-takeovers.mjs';
 import { accountHistory, syncAccountName } from './wecom-account-history.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 
@@ -134,7 +135,10 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       if (owner && tenant && owner.feishu_tenant !== tenant) throw new RequestError(409,'企微接待人不属于当前公司');
       const verified = account?.bindingStatus === 'verified';
       if (verified && canReceive(owner)) return owner;
+      const pending = pendingTakeover(storage,corpId,userId);
+      if (pending && tenant && pending.tenant !== tenant) throw new RequestError(409,'工作号公司不一致');
       const queuedOwner = discover(db, corpId, userId, account?.name || name);
+      if (pending) queuedOwner.takeoverId = pending.takeoverId;
       if (verified && tenant) {
         const binding = db.prepare("SELECT id FROM employee_wecom_accounts WHERE corp_id=? AND user_id=? AND status='active'").get(corpId,userId);
         queuedOwner.pausedBindingId = binding.id;
@@ -153,6 +157,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       const employee = get(id);
       if (employee?.status !== 'active' || employee.sales_removed) throw new RequestError(409, '人员已停用或已移出销售岗位');
       if (!validId(corpId) || !validId(userId)) throw new RequestError(400, '企微账号标识无效');
+      requireFreeAccount(storage,corpId,userId);
       const linked = bindingOwner(corpId, userId);
       const history = db.prepare('SELECT 1 FROM employee_wecom_accounts WHERE corp_id = ? AND user_id = ? LIMIT 1').get(corpId, userId);
       const previous = !history && legacyOwner(corpId, userId);
@@ -272,7 +277,8 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       WHERE u.corp_id=$corp AND (u.ignored=0 OR $ignored)
         AND ($tenant IS NULL OR ((u.tenant_key IS NULL OR u.tenant_key=$tenant) AND (b.id IS NULL OR p.feishu_tenant=$tenant)))
       ORDER BY u.discovered_at,u.user_id`)
-      .all({corp:corpId, ignored:Number(includeIgnored), tenant}).map(row => ({
+      .all({corp:corpId, ignored:Number(includeIgnored), tenant})
+      .filter(row=>!pendingTakeover(storage,row.corp_id,row.user_id)).map(row => ({
         corpId: row.corp_id, userId: row.user_id, name: row.name, discoveredAt: row.discovered_at,
         ...accountHistory(storage,tenant,row.corp_id,row.user_id),
         ...(row.employee_id && { boundEmployeeId: row.employee_id, verified: row.binding_status === 'verified' }),
@@ -282,6 +288,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
   }
 
   function claimScope(db, corpId, userId, id, actorId, until) {
+    requireFreeAccount(storage,corpId,userId);
     const slot = queued(db, corpId, userId);
     const employee = get(id), actor = get(actorId);
     const tenant = tenantKey?.() || actor?.feishu_tenant;
@@ -349,6 +356,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
   }
 
   function setIgnored(corpId, userId, actorId, ignored) {
+    requireFreeAccount(storage,corpId,userId);
     return write(db => {
       const slot = queued(db, corpId, userId);
       if (!slot) throw new RequestError(404, '找不到未认领企微账号');

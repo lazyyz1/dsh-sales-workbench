@@ -8817,7 +8817,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
         cell.append(element('small',name),element('strong',String(a[key])),element('small',unit));
         summary.append(cell);
       }
-      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 原销售新增 '+(a.former || 0)+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
+      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 原号待接管 '+(a.takeoverHeld || 0)+' 位 · 原销售新增 '+(a.former || 0)+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
       main.append(summary);
     }
     if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));

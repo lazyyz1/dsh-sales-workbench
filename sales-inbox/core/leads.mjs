@@ -27,7 +27,8 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
     const person = accounts.directory.leadOwner(corpId, memberId, name || '企微成员');
-    return { id: person.id, name: person.name, ...(person.pausedBindingId && {pausedBindingId:person.pausedBindingId}) };
+    return { id: person.id, name: person.name, ...(person.pausedBindingId && {pausedBindingId:person.pausedBindingId}),
+      ...(person.takeoverId && {takeoverId:person.takeoverId}) };
   };
   let refreshingLeadData = false;
 

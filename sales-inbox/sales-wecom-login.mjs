@@ -180,7 +180,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     return reply({ ok: true, bindingStatus: 'pending-verify' });
   }
 
-  function begin(session, officeOrigin) {
+  function begin(session, officeOrigin, takeover) {
     sweep();
     const cfg = getConfig();
     if (session.method !== 'feishu') return reply({ error: '请先使用公司飞书扫码登录' }, 401);
@@ -192,7 +192,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const expiresAt = now() + stateLife;
     const browserKey = officeOrigin && randomBytes(24).toString('base64url');
     flows.set(state, { sessionKey: session.key, corpId: cfg.corpId, agentId: cfg.agentId,
-      ...(officeOrigin && { officeOrigin, session, browserKey }),
+      ...(officeOrigin && { officeOrigin, session, browserKey, takeover }),
       redirectUrl: cfg.redirectUrl, expiresAt });
     const url = new URL('https://open.work.weixin.qq.com/wwopen/sso/qrConnect');
     url.search = new URLSearchParams({
@@ -228,7 +228,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     return new Response(null, { status: 303, headers: { location: finish.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
 
-  async function officeFinish(request, sessionAllowed, resolveSession) {
+  async function officeFinish(request, sessionAllowed, resolveSession, verifyAccount) {
     sweep();
     const url = new URL(request.url);
     const ticket = url.searchParams.get('ticket');
@@ -246,7 +246,8 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
         throw new RequestError(403, '登录员工已变更，请重新发起绑定');
       }
       if (!sessionAllowed(flow.session.person.id)) throw new RequestError(403, '你没有销售岗位权限，请联系管理员');
-      accounts.linkWeCom(flow.session, flow.profile);
+      if (flow.takeover) verifyAccount(accounts.currentSalesSession(flow.session),flow.takeover,flow.profile);
+      else accounts.linkWeCom(flow.session, flow.profile);
     } catch (cause) { error = cause instanceof RequestError ? cause.message : '绑定未完成，请联系管理员核对账号'; }
     const response = officeResult(url.origin, error);
     response.headers.set('set-cookie', finishCookie('', 0, url.origin));

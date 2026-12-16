@@ -191,6 +191,36 @@ test('V4 看板和日报共用纯轮询首加，未绑号单列，转接不会�
   assert.equal(board.members.find(x => x.personId === seller.id).businessActivity.newCustomers, 1);
 });
 
+test('原号待接管在全公司日报和看板单列，接管后清零，历史新增不记给新人', async t => {
+  const {createOffboarding}=await import('../sales-inbox/core/offboarding.mjs');
+  const {dailyAccountDirectory,dailyAccountPreview}=await import('../sales-inbox/daily-accounts.mjs');
+  const f=fixture(t), {storage,accounts,now,seller,manager,admin,corp}=f;
+  const enteredAt=new Date(now()).toISOString();
+  const leaving=createOffboarding({storage,accounts,now,rolesFor:p=>accounts.officeRolesFor(p),settings:{get:()=>null},
+    tenant:()=>tenant,appId:()=> 'app',platforms:{}});
+  f.customer(weComCustomerId(corp,'old'),seller,{enteredAt,wecom:{
+    corpId:corp,memberId:seller.name,externalId:'old',addWay:16}});
+  f.advance(1000);
+  leaving.feishuEvent({header:{tenant_key:tenant,app_id:'app',event_type:'contact.user.deleted_v3',event_id:'gone'},
+    event:{object:{user_id:seller.name}}});
+  const totals=async(expected)=>{
+    const query={range:'today',asOf:new Date(now()).toISOString(),timezone:'Asia/Shanghai'};
+    const board=await f.core.bossBoardHost.readSalesBoard(query,actorContext(f.boss.id,'boss',null,{tenantId:tenant}));
+    const window=dailyWindow(date);
+    const daily=dailyAccountPreview({date,window,rosterStart:window.start,leads:storage.listCustomers().map(r=>r.body),
+      directory:storage.read(db=>dailyAccountDirectory(db,tenant,corp)),...storage.read(db=>dailyInputs(db,tenant,window.start,window.end))});
+    for (const a of [daily.acquisitions,board.acquisitions]) assert.deepEqual([a.daily,a.unclaimedHeld,a.takeoverHeld],[1,0,expected]);
+    assert.equal(board.bySales.find(p=>p.personId===manager.id).newCustomers,0);
+    const limited=await f.core.bossBoardHost.readSalesBoard({...query,personIds:[manager.id]},actorContext(f.boss.id,'boss',null,{tenantId:tenant}));
+    assert.equal(limited.acquisitions.takeoverHeld,0);
+  };
+  await totals(1);
+  leaving.assignAccount(seller.id,{...leaving.list().items[0].accounts[0],mode:'reuse',successorId:manager.id},admin.id);
+  leaving.verifyAccount(manager.id,leaving.takeoversFor(manager.id)[0],{corpId:corp,userId:seller.name});
+  leaving.acceptAccount(manager.id,leaving.takeoversFor(manager.id)[0]);
+  await totals(0);
+});
+
 test('V4 企业汇总保留同日离岗前获客和已证实的历史队列，个人范围不借用汇总', async t => {
   const f = fixture(t), {seller,manager,corp,directory} = f;
   const at = new Date(f.now()).toISOString();

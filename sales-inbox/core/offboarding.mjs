@@ -1,6 +1,9 @@
 import { dateInTimezone, instantForDate, validClockTime } from '../business-clock.mjs';
+import { createAccountTakeover } from './account-takeover.mjs';
+import { reserveAccount, releaseReservation } from '../wecom-takeovers.mjs';
 import { randomUUID } from 'node:crypto';
 import { auditPerson } from '../people.mjs';
+import { addRestriction } from '../wecom-add-restrictions.mjs';
 import { verifiedDepartment } from '../sales-access-policy.mjs';
 import { checkPair, transferResults, evaluateTransfer, verifyReceiver } from './transfer-results.mjs';
 import { createFeishuApi } from '../feishu-api.mjs';
@@ -140,6 +143,10 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     const last = handoff(row);
     return { owner:row.owner_id, event:last?.id || (last ? JSON.stringify([last.at,last.toOwner?.id,last.actor,last.reason]) : null) };
   };
+  const retained = group => group.mode === 'reuse';
+  const retainedIds = job => new Set(job.groups.filter(retained).flatMap(g=>g.customerIds));
+  const crossGroups = job => job.groups.filter(g=>!retained(g));
+  const needsSuccessor = job => crossGroups(job).length > 0 || job.customers.length > retainedIds(job).size;
   function responsibility(job, row) {
     if (!row || row.body.tenantKey && row.body.tenantKey !== job.tenant) return 'unavailable';
     const expected = job.assignments?.find(entry => entry.id === row.id);
@@ -147,12 +154,17 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (expected.owner !== row.owner_id || expected.event !== assignment(row).event) return 'manual';
     } else if (row.owner_id !== (job.successorId || job.id) || job.successorId &&
         !['员工离职自动交接','管理员修改离职接手人'].includes(handoff(row)?.reason)) return 'manual';
+    const group = job.groups.find(g=>retained(g) && g.customerIds.includes(row.id));
+    if (group) return group.acceptedAt && group.assignee === row.owner_id ? 'assigned' : 'waiting';
     return row.owner_id === job.successorId ? 'assigned' : 'waiting';
   }
   function details(employeeId) {
     const job = jobFor(currentKey(employeeId));
     const contacts = new Map();
-    for (const group of job.groups) for (const c of group.contacts) {
+    for (const group of job.groups.filter(retained)) for (const id of group.customerIds) {
+      contacts.set(id,[{from:group.userId,original:true,state:group.acceptedAt ? 'kept' : 'keeping'}]);
+    }
+    for (const group of crossGroups(job)) for (const c of group.contacts) {
       const id = weComCustomerId(group.corpId,c.id);
       const state = c.ambiguous ? 'ambiguous' : c.result === 3 ? 'rejected' : c.result === 4 ? 'capacity' :
         c.result === 5 ? 'unknown' : c.state;
@@ -196,16 +208,26 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return ok();
   }
   function summary(job) {
-    const people = job.groups.flatMap(group => group.contacts);
+    const people = crossGroups(job).flatMap(group => group.contacts);
+    const accounts = job.groups.filter(g=>g.takeoverId).map(g=>({
+      id:g.takeoverId, version:g.revision, mode:g.mode, name:g.name, userId:g.userId, corpId:g.corpId,
+      restriction:addRestriction(storage,job.tenant,g.corpId,g.userId,now())?.label,
+      count:g.customerIds.length, assignee:g.assignee, assigneeName:directory.get(g.assignee || '')?.name,
+      acceptedAt:g.acceptedAt, transferred:g.transferred, excluded:g.excluded, deleted:g.deleted,
+      verified:!!g.proof && g.proof.until > now()
+    }));
+    const pending = accounts.filter(a=>a.mode==='reuse' && !a.acceptedAt).length;
     const done = people.filter(p => p.state === 'done').length;
     const failed = people.filter(p => p.state === 'failed').length;
-    const reviewCount = people.filter(p => p.ambiguous || p.state === 'review' ||
+    const excluded = accounts.reduce((sum,g)=>sum+(g.excluded || 0),0);
+    const reviewCount = excluded + people.filter(p => p.ambiguous || p.state === 'review' ||
       p.state === 'done' && p.relation !== 'matched').length;
-    const wait = job.issue || (job.groups.some(group => !group.deleted) ? '等待企微后台删除该成员' :
+    const wait = job.issue || (crossGroups(job).length && crossGroups(job).every(group => !group.deleted) ? '等待企微后台删除该成员' :
       job.state === 'disabled' ? '等待可接手的在职销售' : undefined);
     return { employeeId: job.id, name: job.name, detectedAt: iso(job.detected), source: job.source, state: job.state,
+      accounts, pendingAccounts:pending, needsSuccessor:needsSuccessor(job), crossAccounts:crossGroups(job).length,
       successor: { id: job.successorId || null, name: directory.get(job.successorId || '')?.name || '' },
-      customers: { total: job.customers.length, transferred: job.transferred }, reviewCount, confirmed:Boolean(job.confirmed),
+      customers: { total: job.customers.length, transferred: job.transferred + accounts.reduce((n,g)=>n+(g.transferred || 0),0) }, reviewCount, confirmed:Boolean(job.confirmed),
       wecom: { state: job.state === 'wecom-done' ? 'done' : job.state === 'wecom-failed' ? 'failed' : 'waiting',
         done, failed, ...(wait && { waitingReason: wait }) }, canChangeUntil: iso(job.detected + week) };
   }
@@ -214,11 +236,18 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return storage.transaction(() => {
       const job = jobFor(id);
       if (!currentTerm(job) || (!selected && (job.state !== 'disabled' || job.needsLeader))) return;
+      if (!needsSuccessor(job)) {
+        if (selected) throw conflict('请按公司工作号指定接管人');
+        changeState(job,job.groups.length ? 'wecom-waiting' : 'wecom-done');
+        jobs.set(id,job);
+        return;
+      }
       const next = selected || successor(job);
       if (!next && (job.customers.length || job.groups.length)) return;
-      const rows = job.customers.map(key => storage.getCustomer(key));
+      const held = retainedIds(job);
+      const rows = job.customers.filter(key=>!held.has(key)).map(key => storage.getCustomer(key));
       const transferable = rows.filter(row => ['waiting','assigned'].includes(responsibility(job,row)));
-      const reason = job.transferred ? '管理员修改离职接手人' : '员工离职自动交接';
+      const reason = selected && job.transferred ? '管理员修改离职接手人' : '员工离职自动交接';
       if (next && job.actions.includes(actions.customers)) transferCustomerBatch({ storage, rows: transferable.filter(row => row.owner_id !== next.id), person: next,
         actor: actor(actorId), reason, now, publish });
       const preserved = (job.assignments ?? []).filter(a => !transferable.some(r => r.id === a.id));
@@ -260,16 +289,19 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
           .all(person.id, term?.at || ''));
         const groups = [...links.filter(a => a.bindingStatus === 'verified'), ...historical].map(a => {
           const receipt = metadata.get('deleted-account:' + JSON.stringify([a.corpId, a.userId]));
-          return { corpId: a.corpId, userId: a.userId, boundAt: a.boundAt,
-            deleted: a.reason === '企微通讯录删除成员' || Boolean(receipt?.owner === person.id && receipt.boundAt === a.boundAt),
-            scanned: false, contacts: [] };
+          const deleted = a.reason === '企微通讯录删除成员' || Boolean(receipt?.owner === person.id && receipt.boundAt === a.boundAt);
+          return { corpId:a.corpId, userId:a.userId, boundAt:a.boundAt, deleted, scanned:false, contacts:[],
+            name:a.name || a.userId, mode:deleted ? 'transfer' : 'reuse',
+            customerIds:[], takeoverId:randomUUID(), revision:randomUUID() };
         });
-        const customers = companyOnly ? [] : storage.listCustomers({ ownerId: person.id });
+        const customers = companyOnly ? [] : storage.listCustomers({ ownerId: person.id })
+          .filter(row=>!row.body.tenantKey || row.body.tenantKey===tenant());
         const salesAssets = !companyOnly && (groups.length || links.length || customers.length);
         const plan = companyOnly ? [actions.session] : employeeOffboardActions(rolesFor(person), Boolean(salesAssets));
         for (const { body: lead } of customers) {
           const wx = lead.wecom;
           const group = groups.find(g => g.corpId === wx?.corpId && g.userId === wx?.memberId);
+          if (group && wx.externalId && !wx.local) group.customerIds.push(lead.id);
           if (group && wx.externalId && !wx.local && !wx.removed && !group.contacts.some(c => c.id === wx.externalId)) {
             group.contacts.push({ id: wx.externalId, state: 'ready' });
           }
@@ -279,6 +311,8 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
           needsLeader: !leaderKnown && !cachedLeader && Boolean(groups.length || customers.length), leaderId: leaderKnown ? leaderId : cachedLeader?.id,
           actions: plan, groups, customers: customers.map(row => row.id),
           assignments: customers.map(row => ({ id:row.id, ...assignment(row) })), transferred: 0 };
+        if (!needsSuccessor(job)) job.needsLeader = false;
+        for (const group of groups.filter(retained)) reserveAccount(storage,job,group);
         audit(person.id, null, 'offboarding-detected', { batch: key, source, eventId, actions: plan });
         directory.offboard(person.id, null, 'offboarding-revoke', { source, eventId, reason: '员工离职',
           actions: plan.filter(a => [actions.session, actions.accounts].includes(a)),
@@ -338,7 +372,21 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     update(jobKey(job), current => {
       if (!currentTerm(current)) return;
       const group = current.groups.find(g => g.corpId === corpId && g.userId === userId && g.boundAt === boundAt);
-      if (group && !group.deleted) {
+      if (group && !group.deleted && !group.acceptedAt) {
+        if (group.takeoverId && directory.bindingOwner(corpId,userId)) return;
+        const previousCount=current.customers.length;
+        takeovers.includeArrivals(current,group);
+        if (current.customers.length!==previousCount) changeState(current,'disabled');
+        releaseReservation(storage,group);
+        if (retained(group)) {
+          group.mode='transfer';
+          group.revision=randomUUID();
+          delete group.proof;
+          delete group.assignee;
+          group.confirmed=false;
+          current.confirmed=false;
+          changeState(current,'disabled');
+        }
         group.deleted = true;
         audit(job.id, null, 'offboarding-wecom-deleted', { corpId, userId, boundAt });
       }
@@ -369,7 +417,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     const group = () => jobFor(id).groups[index];
     const personId = jobFor(id).id;
     const save = work => update(id, job => work(job.groups[index]));
-    if (!group().deleted || stopped()) return;
+    if (retained(group()) || !group().deleted || stopped()) return;
     const { corpId, userId } = group();
     function markRejected(c, code) {
       Object.assign(c,{state:'failed',result:code,checkedAt:now(),relation:'failed'});
@@ -385,7 +433,8 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     }
     const otherTerms = () => currentJobs().filter(j => j.id === personId && jobKey(j) !== id)
       .flatMap(j => j.groups.filter(g => g.corpId === corpId && g.userId === userId).map(g => ({ job: j, group: g })));
-    const allowedToSubmit = () => currentTerm(jobFor(id)) && (policy() === 'auto' || jobFor(id).confirmed);
+    const allowedToSubmit = () => currentTerm(jobFor(id)) && !directory.bindingOwner(corpId,userId) &&
+      (policy() === 'auto' || (group().confirmed ?? jobFor(id).confirmed));
     if (!group().scanned && !allowedToSubmit()) return;
     const api = platforms.wecom(corpId);
     if (!group().scanned) {
@@ -583,9 +632,9 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (stopped()) return;
       update(id, current => {
         current.issue = null;
-        const states = current.groups.flatMap(g => g.contacts.map(c => c.state));
+        const states = crossGroups(current).flatMap(g => g.contacts.map(c => c.state));
         changeState(current, states.includes('failed') ? 'wecom-failed' :
-          current.groups.every(g => g.scanned) && states.every(s => s === 'done') ? 'wecom-done' : 'wecom-waiting');
+          current.groups.every(g => retained(g) ? g.acceptedAt : g.scanned) && states.every(s => s === 'done') ? 'wecom-done' : 'wecom-waiting');
       });
     } catch (error) {
       setIssue(id, message(error));
@@ -668,7 +717,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (stopped()) return;
       try { await readProfile(p, { force: true }); } catch (error) { firstError ||= error; }
     }
-    for (const job of currentJobs().filter(currentTerm)) for (const group of job.groups.filter(g => !g.deleted)) {
+    for (const job of currentJobs().filter(currentTerm)) for (const group of job.groups.filter(g => !g.deleted && !g.acceptedAt)) {
       if (stopped()) return;
       try { await platforms.wecom(group.corpId).get('/user/get', { userid: group.userId }); }
       catch (error) {
@@ -716,15 +765,20 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (!eligible(person, employeeId)) throw conflict('请选择在职且有销售岗位权限的接手人');
       if (job.successorId === nextId) return;
       transfer(id, person, actorId);
-      update(id, j => { j.confirmed = false; });
+      update(id, j => {
+        j.confirmed=false;
+        for (const group of crossGroups(j)) group.confirmed=false;
+      });
     });
     return ok();
   }
   function confirm(employeeId, actorId) {
     const id = currentKey(employeeId);
     update(id, job => {
+      if (!crossGroups(job).length) throw conflict('原号换人无需企微继承，请按工作号接管');
       if (!job.confirmed) audit(employeeId, actorId, 'offboarding-wecom-confirm', { batch: id, successorId: job.successorId });
       job.confirmed = true;
+      for (const group of crossGroups(job)) group.confirmed=true;
     });
     return ok();
   }
@@ -759,7 +813,10 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return checkPair({api:platforms.wecom(corp),pages,tenant:tenant(),corp,from,to,resigned,
       storage,directory,eligible,now,check});
   }
-  return { feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair, approveUnmatched,
+  const takeovers = createAccountTakeover({storage,directory,now,publish,eligible,jobFor,currentJobs,currentKey,
+    currentTerm,update,busy,responsibility,assignment,changeState,audit,transfer});
+  const {assignAccount,takeoversFor,verifyAccount,acceptAccount} = takeovers;
+  return { assignAccount,takeoversFor,verifyAccount,acceptAccount, feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair, approveUnmatched,
     list() {
       const last = metadata.get('reconciled:' + tenant()) || {};
       return { settings: { wecomInherit: policy(), reconcileAt: reconcileAt(), timezone: timezone() },

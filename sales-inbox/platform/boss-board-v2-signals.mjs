@@ -1,3 +1,4 @@
+import { waitingCustomers } from '../wecom-takeovers.mjs';
 import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { boardScreenshotStats, dailyWindow, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
@@ -154,6 +155,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         candidates.set(row.id, JSON.parse(row.body));
       // Aggregate only exact queue matches. Historical cards without tenant evidence
       // remain inaccessible to individuals and never enter a restricted team view.
+      const waiting = includeUnclaimed ? waitingCustomers(db,tenantKey) : new Map();
+      for (const [id,lead] of waiting) candidates.set(id,lead);
       const queued = new Set();
       if (includeUnclaimed && tables.has('unclaimed_wecom_accounts')) {
         for (const {body} of db.prepare(`SELECT c.body FROM customers c JOIN unclaimed_wecom_accounts u
@@ -180,7 +183,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         (!r.owner || r.owner.startsWith('unclaimed-')) && (r.paused || visible.has(accountKey(r.corp, r.member))));
       for (const lead of candidates.values()) {
         if (!isMasterCustomer(lead) || lead.tenantKey && lead.tenantKey !== tenantKey) continue;
-        if (includeUnclaimed && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
+        if (waiting.has(lead.id)) acquisitions.takeoverHeld++;
+        else if (includeUnclaimed && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
             visible.has(accountKey(lead.wecom?.corpId,lead.wecom?.memberId)))) acquisitions.unclaimedHeld++;
         for (const [index, window] of windows.entries()) {
           const result = customerAcquisitions(lead, source, window, sortedDates[index]);

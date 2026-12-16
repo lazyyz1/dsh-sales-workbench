@@ -55,7 +55,7 @@ export function prepareWeComImport(body, at, existing, RequestError, resolveOwne
     note: backfill === true ? '从企微同步的存量客户。' : '企微新增客户，等待接待人记录首联。', enteredAt, nextAt: '',
     events: [{ type: 'import', id: 'wecom-import:' + id, at, actor: '企业微信',
       text: (backfill === true ? '存量客户直接归属 ' : '新增客户直接归属 ') + owner.name,
-      ...(backfill === true || owner.pausedBindingId || INTERNAL_TRANSFER_ADD_WAYS.has(addWay) ? {} :
+      ...(backfill === true || owner.pausedBindingId || owner.takeoverId || INTERNAL_TRANSFER_ADD_WAYS.has(addWay) ? {} :
         { wecomNotice: { type: 'assigned', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } }) }],
   };
   if (!lead.owner) {
@@ -67,6 +67,7 @@ export function prepareWeComImport(body, at, existing, RequestError, resolveOwne
     ...matchingClues(body, lead.wecom, at),
     ...(!existing && { addedMemberId: memberId, addWay: Number.isSafeInteger(addWay) ? addWay : null,
       state: typeof body.state === 'string' ? body.state.trim().slice(0, 500) : '' }),
+    ...(!existing && owner.takeoverId && {takeoverId:owner.takeoverId}),
     ...(!existing && owner.pausedBindingId && {pausedBindingId:owner.pausedBindingId}),
     ...(!existing && backfill === true ? { backfill: true } : {}) };
   return lead;

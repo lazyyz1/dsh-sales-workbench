@@ -1,3 +1,4 @@
+import { waitingCustomers } from './wecom-takeovers.mjs';
 import { dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
 import { dailyAccountId, otherDailyAccountId } from './business-ownership.mjs';
@@ -50,7 +51,8 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
     for (const row of db.prepare(`SELECT DISTINCT body->>'$.wecom.corpId' AS corp, body->>'$.tenantKey' AS tenant
       FROM customers WHERE body->>'$.tenantKey' IS NOT NULL`).all()) remember(row.corp, row.tenant);
   }
-  return { accounts, held: id => holders.has(id), includes(lead) {
+  const waiting = new Set(waitingCustomers(db,tenant).keys());
+  return { accounts, waiting, held: id => holders.has(id), includes(lead) {
     const account = accounts.get(dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId));
     const ownerTenant = ownerTenants.get(lead.owner?.id);
     const key = lead.tenantKey ?? ownerTenant ?? account?.tenant;
@@ -135,7 +137,8 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       }
     }
     if (!inScope(id)) continue;
-    if (directory.held ? directory.held(lead.owner?.id) : lead.owner?.id && !lead.owner.id.startsWith('unclaimed-'))
+    if (directory.waiting?.has(lead.id)) acquisitions.takeoverHeld++;
+    else if (directory.held ? directory.held(lead.owner?.id) : lead.owner?.id && !lead.owner.id.startsWith('unclaimed-'))
       acquisitions.held++;
     else acquisitions.unclaimedHeld++;
     acquisitions.pending += result.pending;

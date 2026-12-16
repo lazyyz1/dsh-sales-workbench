@@ -15,7 +15,7 @@ const methods = new Map([
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
     'admin/sales-policy', 'admin/sales-access', 'wecom/restriction', 'admin/wecom-restriction',
-    'admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry',
+    'admin/offboarding/account','wecom/accept','admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry',
     'admin/transfer/check','admin/archive/retry','admin/offboarding/approve-unmatched'].map(path => [path, 'POST']),
 ]);
 const errorCode = { 400: 'INVALID_INPUT', 401: 'LOGIN_REQUIRED', 403: 'ACCESS_DENIED', 404: 'NOT_FOUND',
@@ -238,7 +238,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
       const path = url.pathname.slice('/office-api/'.length);
       if (!methods.has(path)) return errorReply(404, '找不到此操作');
       if (!salesEnabled && (path.startsWith('wecom/') || path.startsWith('admin/unclaimed') ||
-          path === 'admin/offboarding/wecom-confirm' || path === 'admin/offboarding/successor')) return errorReply(404, '找不到此操作');
+          path === 'admin/offboarding/wecom-confirm' || path === 'admin/offboarding/account' || path === 'admin/offboarding/successor')) return errorReply(404, '找不到此操作');
       if (methods.get(path) !== request.method) return errorReply(405, '操作方式不支持');
       if (path === 'plugins') return reply(200, { plugins: publicPlugins()
         .filter(plugin => workJournalAvailable || plugin.id !== 'work-journal')
@@ -253,7 +253,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
         if (!body || typeof body !== 'object' || Array.isArray(body)) return errorReply(400, '提交内容格式有误');
       }
       if (path.startsWith('login/')) return await login(path, request, body);
-      if (path === 'wecom/finish') return await wecomLogin.officeFinish(request, id => Boolean(rolesFor(localPerson(id)).sales), resolveSession);
+      if (path === 'wecom/finish') return await wecomLogin.officeFinish(request, id => Boolean(rolesFor(localPerson(id)).sales),
+        resolveSession, (id,task,profile)=>offboarding.verifyAccount(id,task,profile));
       const session = await resolveSession(request.headers.get('cookie'));
       if (path === 'logout') {
         const response = accounts.logout(session, url.protocol === 'https:');
@@ -261,7 +262,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
         return response;
       }
       const data = context(session,path === 'me');
-      if (path === 'me') return reply(200, data);
+      if (path === 'me') {
+        if (data.roles.sales && offboarding?.takeoversFor) data.takeovers = offboarding.takeoversFor(accounts.currentSalesSession(session));
+        return reply(200, data);
+      }
       const actor = accounts.currentSession(session);
       if (path === 'wecom/restriction' || path === 'admin/wecom-restriction') {
         const admin = path.startsWith('admin/');
@@ -281,8 +285,19 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
       if (path.startsWith('wecom/')) {
         if (!data.roles.sales) return errorReply(403, '你没有销售岗位权限，请联系管理员');
         if (path === 'wecom/start') {
-          const result = wecomLogin.begin(session, url.origin);
+          let task;
+          if (body.takeover) {
+            const available = offboarding.takeoversFor(accounts.currentSalesSession(session));
+            task = available.find(a=>a.id===body.takeover.id && a.version===body.takeover.version && a.corpId===wecomLoginConfig().corpId);
+            if (!task) return errorReply(409,'接管任务已变化，请刷新后重新扫码');
+          }
+          const result = wecomLogin.begin(session,url.origin,task);
           return result.ok ? result : errorReply(result.status, (await result.json()).error);
+        }
+        if (path === 'wecom/accept') {
+          accounts.currentSalesSession(session);
+          if (!localPerson(body.employeeId)) return errorReply(404,'找不到本公司的交接记录');
+          return reply(200,offboarding.acceptAccount(actor,body));
         }
         if (path === 'wecom/primary') directory.primaryWecom(actor, body.userId, body.corpId);
         else storage.transaction(() => {
@@ -433,6 +448,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
       if (path === 'admin/offboarding') return reply(200, offboarding.list());
       if (path === 'admin/settings') return reply(200, await offboarding.setSettings(body, actor));
       if (!localPerson(body.employeeId)) return errorReply(404, '找不到本公司的员工');
+      if (path === 'admin/offboarding/account') {
+        if (!rolesFor(localPerson(body.successorId)).sales) return errorReply(400,'请选择本公司在职销售员工');
+        return reply(200,offboarding.assignAccount(body.employeeId,body,actor));
+      }
       if (path.endsWith('/successor')) {
         if (!rolesFor(localPerson(body.successorId)).sales) return errorReply(400, '请选择本公司在职销售员工');
         return reply(200, await offboarding.changeSuccessor(body.employeeId, body.successorId, actor));

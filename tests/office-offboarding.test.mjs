@@ -8,7 +8,7 @@ import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { pluginRolesFor } from '../sales-inbox/plugins-registry.mjs';
-import { applyWeComLifecycle, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { applyWeComLifecycle, prepareWeComImport, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { discovered, fakeClock, fakeSockets, signedEventRequest } from './fixtures/feishu-bot-offline.mjs';
 import { encodeFrame, decodeFrame } from '../sales-inbox/feishu-ws-frame.mjs';
@@ -166,7 +166,7 @@ function fixture(t) {
     remove, deleted, hidden, deletedWx, pollResults, takeoverTimes, followers, reject: code => {rejectCode=code;}, timeout: () => { simulateTimeout = true; }, admin, seller, manager };
 }
 
-test('离职事件原子撤权、默认给直属上级、七日内仅改原批次，重复事件不重复交接', async t => {
+test('离职原子撤权，工作号保留，未关联客户默认交上级，七日内仅改原批次', async t => {
   const f = fixture(t), s = f.service(), { seller, manager, admin, directory, storage } = f;
   storage.doc('sales-accounts').set(seller.id, { sessions: [{ key: 'old' }] });
   storage.doc('collector-devices').set('device', { personId: seller.id, signingKey: 'key', verifiedState: true });
@@ -180,25 +180,182 @@ test('离职事件原子撤权、默认给直属上级、七日内仅改原批�
   assert.equal(storage.doc('collector-devices').get('device').revokedAt, undefined);
   assert.deepEqual(directory.wecomAccounts(seller.id, { includeUnbound: true }).map(a => [a.status, a.reason]),
     [['unbound', '员工离职'], ['unbound', '员工离职']]);
-  for (const id of [externalLead, '客户乙']) {
-    const row = storage.getCustomer(id);
-    assert.equal(row.owner_id, manager.id);
-    assert.deepEqual(row.body.events.map(e => e.reason), ['员工离职自动交接']);
-  }
-  assert.equal(s.list().items[0].wecom.waitingReason, '等待企微后台删除该成员');
+  assert.equal(storage.getCustomer(externalLead).owner_id,seller.id);
+  assert.equal(storage.getCustomer('客户乙').owner_id,manager.id);
+  assert.deepEqual(storage.getCustomer('客户乙').body.events.map(e=>e.reason),['员工离职自动交接']);
+  assert.equal(s.list().items[0].pendingAccounts,2);
   s.changeSuccessor(seller.id, admin.id, admin.id);
   s.changeSuccessor(seller.id, admin.id, admin.id);
   assert.equal(storage.getCustomer('客户乙').owner_id, admin.id);
   assert.equal(storage.getCustomer('接手人原有客户').owner_id, manager.id);
-  assert.equal(storage.getCustomer(externalLead).body.events.length, 2);
+  assert.equal(storage.getCustomer(externalLead).body.events.length,0);
+  assert.equal(storage.getCustomer('客户乙').body.events.length,2);
   f.advance(7 * 86400000);
   assert.throws(() => s.changeSuccessor(seller.id, manager.id, admin.id), { status: 409 });
+});
+
+test('原号换人默认逐号保留，不随上级交接，自动模式也不提交跨号请求', async t => {
+  const f = fixture(t), s = f.service();
+  s.setSettings('auto',f.admin.id);
+  const leave = f.event('deleted',{user_id:'seller',leader_user_id:'ou_manager'});
+  s.feishuEvent(leave);
+  s.feishuEvent(leave);
+  const restarted = f.service();
+  await restarted.tick();
+  const item = restarted.list().items[0];
+  assert.equal(f.storage.getCustomer(externalLead).owner_id,f.seller.id);
+  assert.equal(f.directory.get(f.seller.id).status,'disabled');
+  assert.equal(f.storage.getCustomer('客户乙').owner_id,f.manager.id);
+  assert.deepEqual(item.accounts.map(a=>[a.userId,a.mode,a.count]),[['wx-seller','reuse',1],['wx-seller2','reuse',0]]);
+  assert.equal(item.customers.transferred,1);
+  assert.equal(f.requests.some(r=>r.path.includes('/externalcontact/')),false);
+  assert.throws(()=>f.directory.bind(f.admin.id,{corpId:corp,userId:'wx-seller'}),{status:409});
+  assert.throws(()=>restarted.confirm(f.seller.id,f.admin.id),{status:409});
+});
+
+test('原号换人逐号指定、扫码、预览、确认。错号、并发改派、重复确认均不误交接', async t => {
+  const f = fixture(t), s = f.service(), {directory:d, seller, manager, admin, storage} = f;
+  const second = weComCustomerId(corp,'two');
+  storage.insertCustomer({id:second,owner:{id:seller.id},wecom:{corpId:corp,memberId:'wx-seller2',externalId:'two'},events:[]});
+  s.feishuEvent(f.event('deleted',{user_id:'seller',leader_user_id:'ou_manager'}));
+  const assign = (a,person)=>s.assignAccount(seller.id,{id:a.id,version:a.version,mode:'reuse',successorId:person.id},admin.id);
+  const [a,b]=s.list().items[0].accounts;
+  assign(a,manager);
+  assert.throws(()=>assign(a,admin),{status:409});
+  assign(b,admin);
+  const task=s.takeoversFor(manager.id)[0];
+  const profile={corpId:corp,userId:'wx-seller',name:'公司接待号（新名）'};
+  assert.throws(()=>s.acceptAccount(manager.id,task),{status:409});
+  assert.throws(()=>s.verifyAccount(admin.id,task,profile),{status:409});
+  assert.throws(()=>s.verifyAccount(manager.id,task,{...profile,userId:'wx-seller2'}),{status:409});
+  s.verifyAccount(manager.id,task,profile);
+  assert.equal(d.bindingOwner(corp,'wx-seller'),undefined);
+  const verified=s.takeoversFor(manager.id)[0];
+  assert.equal(verified.count,1);
+  assert.ok(verified.preview);
+  const restarted=f.service();
+  const result=restarted.acceptAccount(manager.id,verified);
+  assert.equal(result.transferred,1);
+  assert.deepEqual(restarted.acceptAccount(manager.id,verified),result);
+  assert.equal(d.bindingOwner(corp,'wx-seller').id,manager.id);
+  assert.equal(d.wecomAccounts(manager.id).find(a=>a.primary).userId,'wx-manager');
+  const {body:after}=storage.getCustomer(externalLead);
+  assert.equal(after.owner.id,manager.id);
+  assert.equal(after.wecomOwnerId,manager.id);
+  assert.equal(after.initialOwnerId,seller.id);
+  assert.equal(after.wecom.memberId,'wx-seller');
+  assert.equal(after.archiveReview.claimEventId,after.events[0].id);
+  assert.deepEqual(after.events.map(e=>e.reason),['公司工作号接管']);
+  assert.equal(storage.getCustomer(second).owner_id,seller.id);
+  const other=restarted.takeoversFor(admin.id)[0];
+  restarted.verifyAccount(admin.id,other,{...profile,userId:'wx-seller2'});
+  const stale=restarted.takeoversFor(admin.id)[0];
+  storage.updateCustomer(second,l=>({...l,owner:{id:manager.id},events:[{type:'handoff',id:'manual'}]}));
+  assert.throws(()=>restarted.acceptAccount(admin.id,stale),{status:409});
+  assert.equal(d.bindingOwner(corp,'wx-seller2'),undefined);
+  const latest=restarted.takeoversFor(admin.id)[0];
+  assert.equal(latest.excluded,1);
+  restarted.acceptAccount(admin.id,latest);
+  assert.equal(storage.getCustomer(second).owner_id,manager.id);
+  assert.equal(restarted.list().items[0].state,'wecom-done');
+  assert.equal(f.requests.length,0);
+});
+
+test('原号换人期间新好友单列，未确认先不分给接手人，确认后新客直接归接手人', t => {
+  const f=fixture(t), s=f.service(), d=f.directory;
+  s.feishuEvent(f.event('deleted',{user_id:'seller',leader_user_id:'ou_manager'}));
+  s.assignAccount(f.seller.id,{...s.list().items[0].accounts[0],mode:'reuse',successorId:f.manager.id},f.admin.id);
+  const profile={corpId:corp,userId:'wx-seller',name:'原号'};
+  s.verifyAccount(f.manager.id,s.takeoversFor(f.manager.id)[0],profile);
+  const before=s.takeoversFor(f.manager.id)[0];
+  const at=new Date(f.now()).toISOString();
+  const card=prepareWeComImport({corpId:corp,externalId:'gap',memberId:'wx-seller',name:'进线',ownerName:'原号',
+    addWay:16,enteredAt:at},at,null,RequestError,d.leadOwner);
+  f.storage.insertCustomer(card);
+  assert.notEqual(card.owner.id,f.manager.id);
+  assert.equal(card.events[0].wecomNotice,undefined);
+  assert.equal(d.unclaimed(corp).some(a=>a.userId==='wx-seller'),false);
+  assert.throws(()=>s.acceptAccount(f.manager.id,before),{status:409});
+  const current=s.takeoversFor(f.manager.id)[0];
+  assert.deepEqual([current.count,current.incoming],[2,1]);
+  assert.equal(s.acceptAccount(f.manager.id,current).transferred,2);
+  assert.equal(f.storage.getCustomer(card.id).owner_id,f.manager.id);
+  assert.equal(d.leadOwner(corp,'wx-seller','新名').id,f.manager.id);
+  assert.equal(s.details(f.seller.id).rows.find(r=>r.customerId===card.id).responsibility,'assigned');
+});
+
+test('主动选跨号只作用于所选工作号，删除前不提交，另一号仍可正常接管', async t => {
+  const f=fixture(t), s=f.service();
+  s.feishuEvent(f.event('deleted',{user_id:'seller',leader_user_id:'ou_manager'}));
+  const id=f.seller.id, [a,b]=s.list().items[0].accounts;
+  s.assignAccount(id,{...a,mode:'transfer',successorId:f.manager.id},f.admin.id);
+  assert.equal(f.storage.getCustomer(externalLead).owner_id,f.manager.id);
+  assert.throws(()=>s.assignAccount(id,{...a,mode:'reuse',successorId:f.admin.id},f.admin.id),{status:409});
+  s.assignAccount(id,{...b,mode:'reuse',successorId:f.admin.id},f.admin.id);
+  const task=s.takeoversFor(f.admin.id)[0];
+  s.verifyAccount(f.admin.id,task,{corpId:corp,userId:'wx-seller2'});
+  s.acceptAccount(f.admin.id,s.takeoversFor(f.admin.id)[0]);
+  assert.equal(f.directory.bindingOwner(corp,'wx-seller2').id,f.admin.id);
+  await s.tick();
+  const sends=()=>f.requests.filter(r=>r.path.endsWith('/transfer_customer'));
+  assert.equal(sends().length,0);
+  f.remove(s,'wx-seller');
+  await s.tick();
+  assert.equal(sends().length,0);
+  s.confirm(id,f.admin.id);
+  await s.tick();
+  await s.tick();
+  assert.deepEqual(sends().map(r=>r.body),[{handover_userid:'wx-seller',takeover_userid:'wx-manager',external_userid:['ext1']}]);
+  assert.equal(f.directory.bindingOwner(corp,'wx-seller2').id,f.admin.id);
+});
+
+test('重新指定、超过核验时限或接管人失去资格时旧确认失效，原号和客户继续保留', t => {
+  const f=fixture(t), s=f.service(), id=f.seller.id;
+  s.feishuEvent(f.event('deleted',{user_id:'seller',leader_user_id:'ou_manager'}));
+  const choose=p=>s.assignAccount(id,{...s.list().items[0].accounts[0],mode:'reuse',successorId:p.id},f.admin.id);
+  const scan=p=>{
+    s.verifyAccount(p.id,s.takeoversFor(p.id)[0],{corpId:corp,userId:'wx-seller'});
+    return s.takeoversFor(p.id)[0];
+  };
+  choose(f.admin);
+  const initial=scan(f.admin);
+  choose(f.manager);
+  assert.throws(()=>s.acceptAccount(f.admin.id,initial),{status:409});
+  const expired=scan(f.manager);
+  f.advance(600001);
+  assert.throws(()=>s.acceptAccount(f.manager.id,expired),{status:409});
+  const fresh=scan(f.manager);
+  f.directory.manage(f.manager.id,f.admin.id,'disable');
+  assert.throws(()=>s.acceptAccount(f.manager.id,fresh),{status:409});
+  assert.equal(f.directory.bindingOwner(corp,'wx-seller'),undefined);
+  assert.equal(f.storage.getCustomer(externalLead).owner_id,id);
+  choose(f.admin);
+  assert.equal(s.acceptAccount(f.admin.id,scan(f.admin)).transferred,1);
+});
+
+test('等待接管期间来了新客户，随后企微删除原成员，跨号交接包含新客且不激活过期扫码', async t => {
+  const f=fixture(t),s=f.service(),id=f.seller.id;
+  s.feishuEvent(f.event('deleted',{user_id:'seller',leader_user_id:'ou_manager'}));
+  s.assignAccount(id,{...s.list().items[0].accounts[0],mode:'reuse',successorId:f.admin.id},f.admin.id);
+  s.verifyAccount(f.admin.id,s.takeoversFor(f.admin.id)[0],{corpId:corp,userId:'wx-seller'});
+  const pending=s.takeoversFor(f.admin.id)[0];
+  const at=new Date(f.now()).toISOString();
+  const card=prepareWeComImport({corpId:corp,externalId:'between',memberId:'wx-seller',name:'咨询',ownerName:'原号',
+    addWay:16,enteredAt:at},at,null,RequestError,f.directory.leadOwner);
+  f.storage.insertCustomer(card);
+  f.remove(s,'wx-seller');
+  assert.throws(()=>s.acceptAccount(f.admin.id,pending),{status:409});
+  s.confirm(id,f.admin.id);
+  await s.tick();
+  const submit=f.requests.find(r=>r.path.endsWith('/transfer_customer'));
+  assert.deepEqual(submit.body.external_userid,['ext1','between']);
+  assert.equal(f.storage.getCustomer(card.id).owner_id,f.manager.id);
 });
 
 test('V4 改接手人跳过后来人工分配的客户，保留约定并逐户显示冲突', t => {
   const f = fixture(t), s = f.service();
   s.feishuEvent(f.event('deleted', { user_id:'seller', leader_user_id:'ou_manager' }));
-  f.storage.updateCustomer(externalLead, lead => ({ ...lead, nextStep:'按约周五联系',
+  f.storage.updateCustomer(externalLead, lead => ({ ...lead, owner:{id:f.manager.id}, nextStep:'按约周五联系',
     events:[{id:'manual',type:'handoff',reason:'人工指定',at:new Date(f.now()).toISOString()},...lead.events] }));
   s.changeSuccessor(f.seller.id, f.admin.id, f.admin.id);
   assert.equal(f.storage.getCustomer(externalLead).owner_id,f.manager.id);
@@ -289,6 +446,8 @@ test('企微离职继承首发需确认；跨页扫描与逐客结果、重试�
   assert.equal(s.approveUnmatched(f.seller.id,remote,f.admin.id).ok,true);
   const restarted = f.service();
   f.remove(restarted, 'wx-seller2');
+  assert.equal(restarted.list().items[0].confirmed,false);
+  restarted.confirm(f.seller.id,f.admin.id);
   f.pollResults.set('ext1', 1);
   f.pollResults.set('extRemote', 4);
   await restarted.tick();
@@ -475,7 +634,10 @@ test('历史待验企微号删除不会停用飞书员工，重新绑定后的�
   s.feishuEvent(f.event('deleted', { user_id: 'seller', leader_user_id: 'ou_manager' }));
   const before = f.now();
   f.advance(10000);
-  f.directory.bind(f.manager.id, { corpId: corp, userId: 'wx-seller' });
+  const [a]=s.list().items[0].accounts;
+  s.assignAccount(f.seller.id,{...a,mode:'reuse',successorId:f.manager.id},f.admin.id);
+  s.verifyAccount(f.manager.id,s.takeoversFor(f.manager.id)[0],{corpId:corp,userId:'wx-seller'});
+  s.acceptAccount(f.manager.id,s.takeoversFor(f.manager.id)[0]);
   s.wecomDeleted({ corpId: corp, memberId: 'wx-seller', occurred: before / 1000, id: 'delayed-before-binding' });
   assert.equal(f.directory.get(f.manager.id).status, 'active');
 });
@@ -490,8 +652,8 @@ test('同一员工复职后再次离职启用独立批次，旧任期只轮询�
   const obj = { user_id: 'seller', leader_user_id: 'ou_manager' };
   const first = f.event('deleted', obj, { event_id: 'first', create_time: String(f.now()) });
   s.feishuEvent(first);
-  s.confirm(f.seller.id, f.admin.id);
   f.remove(s, 'wx-seller');
+  s.confirm(f.seller.id, f.admin.id);
   await s.tick();
   assert.equal(pulses.length, 1);
   assert.equal(f.requests.filter(r => r.path.endsWith('/transfer_customer')).length, 1);

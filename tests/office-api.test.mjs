@@ -78,7 +78,7 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup) {
   const database = hrDatabase(folder);
   const hrRoles = createHrRoles({ database, tenant: () => tenantKey, getApp: () => ({ id: appId, secret: settings.appSecret }),
     currentPerson: id => accounts.directory.get(id), fetchImpl: mockFeishu, now });
-  const offboarding = employee && createOffboarding({ storage, accounts, rolesFor: p => accounts.officeRolesFor(p),
+  const offboarding = employee && createOffboarding({ storage, accounts, settings:{get:()=>null}, rolesFor: p => accounts.officeRolesFor(p),
     tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, department: async () => '同名部门' } });
   const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
     followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
@@ -394,6 +394,50 @@ test('V4 本人核验后才可认领，过期预览无效，竞争提交不重�
   assert.equal((await post('assign','seller',results[0].ok ? one : two)).status,200);
   assert.equal(f.storage.getCustomer(id).body.owner.id,f.person('seller').id);
   assert.equal(f.storage.getCustomer(id).body.events.length,1);
+});
+
+test('原号换人办公端从管理员指定到接手人扫码确认，普通绑定不能绕过', async t => {
+  const f=fixture(t,true,false,async()=>({}));
+  const {session:admin}=await f.signIn('admin','company');
+  const {session:seller}=await f.signIn('seller','sales');
+  await f.signIn('former','sales');
+  await f.signIn('candidate','sales');
+  const old=f.person('former'), next=f.person('candidate'), userId='corporate';
+  assert.ok((await f.request('admin/sales-access',{employeeId:next.id,action:'grant'},admin)).ok);
+  const {session:receiver}=await f.signIn('candidate','sales');
+  f.accounts.directory.bind(old.id,{corpId,userId});
+  const id=weComCustomerId(corpId,'client');
+  f.storage.insertCustomer({id,owner:{id:old.id},tenantKey,wecom:{corpId,memberId:userId,externalId:'client'},events:[]});
+  f.offboarding.feishuEvent({header:{tenant_key:tenantKey,app_id:appId,event_type:'contact.user.deleted_v3',
+    event_id:'depart'},event:{object:{user_id:'former'}}});
+  const job=(await (await f.request('admin/offboarding',undefined,admin)).json()).items[0];
+  const {id:account,version}=job.accounts[0];
+  const change={employeeId:old.id,id:account,version,mode:'reuse',successorId:next.id};
+  assert.equal((await f.request('admin/offboarding/account',change,seller)).status,403);
+  assert.equal((await f.request('admin/offboarding/account',change,admin)).status,200);
+  const list=async session=>(await (await f.request('me',undefined,session)).json()).takeovers;
+  assert.deepEqual(await list(seller),[]);
+  const [task]=await list(receiver);
+  assert.equal(task.verified,false);
+  assert.equal((await f.request('wecom/accept',task,receiver)).status,409);
+  const scan=async (body,code)=>{
+    const start=await f.request('wecom/start',body,receiver);
+    const url=new URL((await start.json()).url), cb=new URL(url.searchParams.get('redirect_uri'));
+    cb.search=new URLSearchParams({state:url.searchParams.get('state'),code});
+    const ticket=new URL((await f.wecomLogin.officeCallback(cb)).headers.get('location'));
+    const finish=await f.request('wecom/finish'+ticket.search,undefined,cookie(start,'office_wecom_browser'));
+    return new URL(finish.headers.get('location')).searchParams.get('result');
+  };
+  assert.equal(await scan({},userId),'error');
+  assert.equal(await scan({takeover:task},'wrong'),'error');
+  assert.equal(await scan({takeover:task},userId),'ok');
+  const [verified]=await list(receiver);
+  assert.equal(verified.verified,true);
+  assert.equal(f.storage.getCustomer(id).owner_id,old.id);
+  assert.equal((await f.request('wecom/accept',verified,seller)).status,409);
+  assert.equal((await f.request('wecom/accept',verified,receiver)).status,200);
+  assert.equal(f.storage.getCustomer(id).owner_id,next.id);
+  assert.deepEqual(await list(receiver),[]);
 });
 
 test('跨域企微回跳只允许发起扫码的浏览器完成，多个账号可切主号和解绑', async t => {

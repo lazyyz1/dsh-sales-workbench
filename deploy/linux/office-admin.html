@@ -432,6 +432,21 @@
       .audit-filters input[type=search] { flex-basis:100%; }
     }
     @media(max-width:550px) { .kpi-ribbon .kpi-cell:first-child { padding-left:9px; } }
+    .takeover-grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(370px,100%),1fr)); }
+    .takeover-card { min-width:0; padding:18px; border:1px solid var(--line); border-radius:15px;
+      background:var(--surface); display:flex; flex-direction:column; gap:14px; }
+    .takeover-card .account-title { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+    .account-title .person-cell { flex:1; min-width:min(200px,100%); overflow-wrap:anywhere; }
+    .takeover-card .journey { display:flex; align-items:center; gap:6px; margin:2px 0; font-size:12px; color:var(--mute); }
+    .takeover-card .journey span { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+    .takeover-card .journey i { flex:1; min-width:3px; height:1px; background:var(--line); }
+    .takeover-card .journey .past { color:var(--green); }
+    .takeover-card .journey .now { color:var(--blue); font-weight:600; }
+    .takeover-card .ops { margin-top:auto; }
+    .takeover-card select { flex:1; min-width:120px; max-width:100%; }
+    .takeover-card .muted { line-height:1.65; }
+    .takeover-card .takeover-count { font-size:13px; padding:10px 12px; background:var(--blue-soft); border-radius:9px; overflow-wrap:anywhere; }
+    @media(max-width:440px) { .takeover-card { padding:13px; } .takeover-card .journey { font-size:11px; gap:4px; } }
     @media (prefers-reduced-motion:reduce) { button { transition:none; } }
 
   </style>
@@ -475,6 +490,7 @@
     <div class="tab-bar">
       <div class="tabs" role="tablist">
         <button role="tab" data-tab="offboarding" aria-selected="true">离职交接<span class="count" id="c-off" hidden></span></button>
+        <button role="tab" data-tab="takeovers" aria-selected="false">企微工作号<span class="count" id="c-take" hidden></span></button>
         <button role="tab" data-tab="unclaimed" aria-selected="false">未认领企微号<span class="count" id="c-unc" hidden></span></button>
         <button role="tab" data-tab="employees" aria-selected="false">员工与权限</button>
       </div>
@@ -616,6 +632,7 @@
     policyBtn.addEventListener('click', openPolicyDialog);
 
 const reviewLabels = {
+      keeping:['原号待接管','a'], kept:['原号已接管','g'],
       assigned:['已接手','g'], waiting:['待认领','a'], manual:['保留人工分配','a'], unavailable:['身份待核','a'],
       external:['仅企微有记录','a'], rejected:['客户拒绝','r'], capacity:['接待已满','r'], failed:['接替失败','r'],
       submitted:['等待企微','a'], ready:['待提交',''], review:['暂缓处理','a'], ambiguous:['时间待核','a'],
@@ -644,7 +661,7 @@ const reviewLabels = {
       const rows = result.rows;
       const platform = row => row.contacts || (row.state ? [row] : []);
       const problem = row => ['manual','unavailable','waiting','external'].includes(row.responsibility) ||
-        platform(row).some(c => c.state!=='done' || c.relation!=='matched') ||
+        platform(row).some(c => c.state!=='kept' && (c.state!=='done' || c.relation!=='matched')) ||
         ['acl-review-needed','permission-denied','unverified','bound'].includes(row.archive?.status);
       const count = rows.filter(problem).length;
       const search = el('input',{type:'search',placeholder:'搜索客户编号尾号或接手人','aria-label':'筛选核对明细'});
@@ -687,7 +704,7 @@ const reviewLabels = {
               row.ownerName && el('small',{},row.ownerName)),
             el('div',{},el('small',{},'企微接替'),contacts.length ? contacts.map(c=>el('div',{},badge(c.state),
               c.relation && c.relation!==c.state && el('small',{},reviewLabels[c.relation]?.[0] || '待核对'),
-              c.from && el('small',{},c.from.slice(-6)+' → '+(c.to?.slice(-6)||'待定')),
+              c.from && el('small',{},c.from.slice(-6)+(c.original?' · 原号不变':' → '+(c.to?.slice(-6)||'待定'))),
               c.takeoverAt && el('small',{},when(c.takeoverAt)))) : '—'),
             el('div',{},el('small',{},'飞书档案'),archive ? badge(archive.status) : '—',
               archive?.issues?.length ? el('small',{},archive.issues.join('，')) : null,
@@ -772,6 +789,56 @@ const reviewLabels = {
         el('button',{class:'btn primary',onclick:openPairCheck},'核对企微转接'));
     }
 
+    function takeoverView() {
+      if (failed.offboarding) return [el('div',{class:'empty'},'暂时无法读取工作号，请刷新重试。')];
+      const tasks=state.offboarding.items.flatMap(item=>(item.accounts || []).map(a=>({a,item})));
+      const open=a=>a.mode==='reuse' && !a.acceptedAt;
+      const ordered=tasks.sort((x,y)=>Number(open(y.a))-Number(open(x.a)));
+      const cards=ordered.map(({a,item})=>{
+        const cross=a.mode==='transfer';
+        const stage=a.acceptedAt?3:a.verified?2:a.assignee?1:0;
+        const status=cross?'跨号转移':['待指定','待扫码','待确认','已接管'][stage];
+        const picker=staffSelect(a.assignee,item.employeeId);
+        picker.setAttribute('aria-label',a.name+' 接管人');
+        const submit=async mode=>{
+          const transfer=mode==='transfer';
+          if (transfer && item.successor?.id && picker.value && picker.value!==item.successor.id)
+            return notice('跨号转移沿用本批次接手人'+item.successor.name+'。如需更改，请先到离职交接核对。',false);
+          const id=transfer && item.successor?.id || picker.value;
+          const to=activeStaff().find(r=>r.id===id);
+          if (!to) return notice('请先选择有销售资格的接手人。',false);
+          if (!transfer && id===a.assignee) return notice('已指定该员工，请由本人扫码核验。',false);
+          const title=transfer?'改为跨企微号转移？':'将「'+a.name+'」交给'+to.name+'？';
+          const message=transfer?'工作台将把该号范围内的客户交给'+to.name+'，停止原号接管。仅在原号确定不再使用时选择。企微删除成员后才会按继承策略向接手人主号提交。':
+            '接管人需在「我的企微账号」扫码并确认。已另行分配的客户会保留，原有获客链接和限加状态不变。'+
+            (a.assignee?'更换人选将作废之前的扫码结果。':'');
+          if (await confirmBox(title,message,transfer?'确认跨号转移':'确认指定',
+              totals([['原工作号',a.userId.slice(-6)],['原有客户',a.count+' 位'],['接手人',to.name]])))
+            act('/office-api/admin/offboarding/account',{employeeId:item.employeeId,id:a.id,version:a.version,mode,successorId:id},
+              transfer?'已切换，请在离职交接中核对企微处理进度。':'已指定'+to.name+'，请由本人扫码并确认。');
+        };
+        return el('section',{class:'takeover-card','aria-label':a.name},
+          el('div',{class:'account-title'},el('div',{class:'person-cell'},
+            el('span',{class:'avatar','aria-hidden':'true'},[...a.name][0]),
+            el('div',{},el('div',{class:'person-name'},a.name),el('div',{class:'muted'},'尾号 '+a.userId.slice(-6)+' · 原使用人 '+item.name))),
+            dotStatus(status,a.acceptedAt?'g':cross?'':'a')),
+          el('div',{class:'takeover-count'},'原有客户 '+a.count+' 位 · '+(cross?'接手人 '+(item.successor?.name || '待指定'):
+            a.assigneeName?'接管人 '+a.assigneeName:'保留原号及客户关系'),a.restriction?' · '+a.restriction:''),
+          !cross && el('div',{class:'journey'},['指定员工','本人扫码','确认范围','接管完成'].flatMap((s,i)=>[
+            i?el('i',{'aria-hidden':'true'}):null,el('span',{class:stage===3 || stage>i?'past':stage===i?'now':''},(stage===3 || stage>i?'✓ ':'')+s)])),
+          open(a)?el('div',{class:'ops'},picker,
+            el('button',{class:'btn primary',disabled:!!failed.employees,onclick:()=>submit('reuse')},a.assignee?'更换人选':'指定接管人'),
+            el('button',{class:'btn quiet',disabled:!!failed.employees,onclick:()=>submit('transfer')},'跨号转移')):
+            el('div',{class:'muted'},cross?(a.deleted?'原号已删除，请到离职交接查看逐户回执。':'等待企微确认删除原成员，尚未提交接替。'):
+              '已交接 '+a.transferred+' 位 · 排除 '+a.excluded+' 位 · '+when(a.acceptedAt)));
+      });
+      return [el('div',{class:'check-tools'},el('span',{class:'route-mark','aria-hidden':'true'},'↻'),
+        el('div',{class:'copy'},el('b',{},'公司工作号 · 默认原号换人'),
+          el('div',{class:'muted'},'每个号可分别指定接管人。保留原号时无需在企微删除员工。仅停用或废弃原号时选择跨号转移。')),
+        el('button',{class:'btn',onclick:()=>activate('employees')},'查看在用工作号')),
+        cards.length?el('div',{class:'takeover-grid'},cards):el('div',{class:'empty'},'暂无离职工作号。可在员工与权限查看在用工作号。')];
+    }
+
     function offboardingView() {
       const { settings, items } = state.offboarding;
       if (!items.length) return [el('div', { class: 'empty' }, '目前没有待处理的离职交接记录。员工在飞书离职后会自动进入这里。')];
@@ -779,7 +846,9 @@ const reviewLabels = {
         .sort((a,b) => Number(offGroup(b)==='failed') - Number(offGroup(a)==='failed'));
       if (!visible.length) return [el('div',{class:'empty'},'当前筛选下没有离职交接记录。')];
       const rows = visible.map(item => {
-        const [label, tone] = stateLabels[item.state] || [item.state || '处理中', ''];
+        const pending=item.pendingAccounts || 0;
+        const [label, tone] = pending && item.state!=='wecom-failed' ? ['待接管 '+pending+' 个号','a'] :
+          stateLabels[item.state] || [item.state || '处理中', ''];
         const total = item.customers?.total ?? item.customerCount ?? 0;
         const moved = item.customers?.transferred ?? item.transferred ?? 0;
         const editable = item.canChangeUntil && Date.parse(item.canChangeUntil) > Date.now();
@@ -797,17 +866,18 @@ const reviewLabels = {
             ? [el('div', { class: 'num' }, moved + ' / ' + total + ' 位'),
               el('div', { class: 'bar', role:'progressbar', 'aria-label':'客户交接进度', 'aria-valuenow':moved, 'aria-valuemax':total }, el('i', { style: 'width:' + Math.min(100, Math.round(moved / total * 100)) + '%' }))]
             : el('span', { class: 'muted' }, '无需交接')),
-          el('td', { 'data-l': '企微客户' }, el('div', {}, wecom.state === 'done' ? '已转 ' + (wecom.done || 0) + ' 位' : wecom.state === 'failed' ? '失败 ' + (wecom.failed || 0) + ' 位' : wecom.waitingReason || '等待处理'),
+          el('td', { 'data-l': '企微客户' }, el('div', {}, item.accounts?.length && !item.crossAccounts ? '原号保留' : wecom.state === 'done' ? '已转 ' + (wecom.done || 0) + ' 位' : wecom.state === 'failed' ? '失败 ' + (wecom.failed || 0) + ' 位' : wecom.waitingReason || '等待处理'),
             wecom.failed ? el('div', { class: 'muted' }, '已接替 ' + (wecom.done || 0) + ' 位') : null),
-          el('td', { 'data-l': '接手人' }, editable ? el('div', { class: 'ops' }, picker, el('button', { class: 'btn', disabled:!!failed.employees, onclick: async () => {
+          el('td', { 'data-l': '接手人' }, item.needsSuccessor===false ? '按工作号接管' : editable ? el('div', { class: 'ops' }, picker, el('button', { class: 'btn', disabled:!!failed.employees, onclick: async () => {
             const id = picker.value;
             const name = picker.selectedOptions[0]?.textContent || '';
             if (!id || id === item.successor?.id) return notice('请选择新的接手员工。',false);
-            if (await confirmBox('改由「' + name.split(' · ')[0] + '」接手？', '仅调整原批次中归属未变的客户。后续人工分配保留，已提交的企微转接不重复发起。', '确认改接手人'))
+            if (await confirmBox('改由「' + name.split(' · ')[0] + '」接手？', '仅调整跨号转移及未关联工作号的客户。原号接管和后续人工分配保留，已提交的企微转接不重复发起。', '确认改接手人'))
               act('/office-api/admin/offboarding/successor', { employeeId: item.employeeId, successorId: id }, '接手人已更新，客户正在重新交接。');
           } }, '更改')) : el('div', {}, item.successor?.name || '—', el('div', { class: 'muted' }, '超过 7 天已锁定'))),
           el('td', { 'data-l': '操作' }, el('div', { class: 'ops' },
-            item.state === 'wecom-waiting' && !item.confirmed && (settings.wecomInherit || 'confirm') === 'confirm' && !wecom.waitingReason
+            item.accounts?.length ? el('button',{class:pending?'btn primary':'btn',onclick:()=>activate('takeovers')},pending?'分配工作号':'工作号记录') : null,
+            item.crossAccounts!==0 && item.state === 'wecom-waiting' && !item.confirmed && (settings.wecomInherit || 'confirm') === 'confirm' && !wecom.waitingReason
               ? el('button', { class: 'btn primary', onclick: async () => {
                 if (await confirmBox('转移「' + item.name + '」的企微客户？', '将通过企微离职继承提交给接手人的主企微号。最终状态以每位客户的回执为准。', '确认转移'))
                   act('/office-api/admin/offboarding/wecom-confirm', { employeeId: item.employeeId }, '已提交企微离职继承，结果会自动更新。');
@@ -1005,7 +1075,8 @@ const reviewLabels = {
       const unclaimed = state.unclaimed.filter(r => !r.ignored);
       const team = activeStaff();
       const bound = team.filter(row => row.wecomAccounts?.some(a => a.status !== 'unbound')).length;
-      for (const [id,value] of [['c-off',failed.offboarding ? null : open],['c-unc',failed.unclaimed ? null : unclaimed.length]]) {
+      const pendingAccounts=off.reduce((n,item)=>n+(item.pendingAccounts || 0),0);
+      for (const [id,value] of [['c-take',pendingAccounts],['c-off',failed.offboarding ? null : open],['c-unc',failed.unclaimed ? null : unclaimed.length]]) {
         const badge = document.getElementById(id);
         badge.hidden = !value;
         badge.textContent = value ?? '';
@@ -1013,7 +1084,7 @@ const reviewLabels = {
       const settings = state.offboarding.settings;
       policyStrip.replaceChildren();
       if (!failed.offboarding) policyStrip.append(
-        el('span',{},'离职继承 ',el('b',{},settings.wecomInherit === 'auto' ? '全自动' : '管理员确认')),
+        el('span',{},'跨号继承 ',el('b',{},settings.wecomInherit === 'auto' ? '全自动' : '管理员确认')),
         el('span',{},'·'),el('span',{},'每日对账 ',el('b',{},settings.reconcileAt)),
         el('button',{type:'button',class:'policy-link',onclick:openPolicyDialog},'修改'));
       const ring = (n,total,name) => {
@@ -1059,12 +1130,12 @@ const reviewLabels = {
           el('input',{type:'search',id:'emp-search','aria-label':'搜索姓名、部门或企微号',placeholder:'姓名、部门、企微号或曾用名…',value:state.query,
             oninput:event => { if (!event.isComposing) updateSearch(event); },oncompositionend:updateSearch}),
           el('span',{id:'employees-count',class:'muted',role:'status'},visibleEmployees().length + ' 人'));
-      } else if (off.length) {
+      } else if (state.tab==='offboarding' && off.length) {
         tabTools.append(el('div',{class:'seg',role:'group','aria-label':'筛选交接状态'},
           [['all','全部',off.length],['pending','进行中',open-alerts],['failed','失败',alerts],['done','完成',off.length-open]].map(([key,label,n]) =>
             el('button',{type:'button','aria-pressed':String(state.offFilter===key),onclick:()=>{state.offFilter=key;render();}},label+' '+n))));
       }
-      const content = state.tab === 'offboarding' ? offboardingView() : state.tab === 'unclaimed' ? unclaimedView() : employeesView();
+      const content = state.tab === 'takeovers' ? takeoverView() : state.tab === 'offboarding' ? offboardingView() : state.tab === 'unclaimed' ? unclaimedView() : employeesView();
       view.replaceChildren(...(state.tab==='offboarding' && state.salesAccess ? [reviewTools()] : []), ...[content].flat());
     }
     const resources = [

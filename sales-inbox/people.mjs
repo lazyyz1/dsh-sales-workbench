@@ -1,3 +1,4 @@
+import { endReservations } from './wecom-takeovers.mjs';
 import { createRevocationService } from './core/revocation.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { createEmployeeAccounts, ensureEmployeeAccounts, publicAccount } from './employee-wecom-accounts.mjs';
@@ -304,6 +305,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
     return storage.transaction(() => storage.read(db => {
       const person = get(id);
       if (person?.status !== 'disabled' || !person.company_departure_source) return;
+      endReservations(storage,id);
       storage.doc('office-sales-grants').delete(id);
       if (storage.doc('office-sales-exceptions').get(id)?.action === 'grant')
         storage.doc('office-sales-exceptions').delete(id);

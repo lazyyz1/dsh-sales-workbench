@@ -32,7 +32,7 @@ export function acquisitionSource(db, tenant) {
 }
 
 export function emptyAcquisitions() {
-  return { actual: 0, daily: 0, first: 0, held: 0, unclaimedHeld: 0, unclaimed: 0, former: 0, pending: 0, unknownFirst: 0 };
+  return { actual: 0, daily: 0, first: 0, held: 0, unclaimedHeld: 0, takeoverHeld: 0, unclaimed: 0, former: 0, pending: 0, unknownFirst: 0 };
 }
 
 // One company customer can establish several relationships. Choose the winner before
@@ -109,7 +109,7 @@ export function customerAcquisitions(lead, source, window, date) {
   }
   // A verified link can remain in place while its employee has no sales access.
   // Later assignment must not credit that employee or the recipient for the held add.
-  const held = wx.pausedBindingId && entries.get(initialKey);
+  const held = (wx.pausedBindingId || wx.takeoverId) && entries.get(initialKey);
   if (held) { held.owner = null; held.paused = true; }
   const all = [...entries.values()].sort((a,b) => a.ms - b.ms);
   const external = all.filter(r => r.kind === 'external' && Number.isFinite(r.ms));
