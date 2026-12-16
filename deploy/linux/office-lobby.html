@@ -168,7 +168,8 @@
     .text-button.danger { color: var(--danger); }
     .text-button.danger:hover { background: var(--danger-soft); color: var(--danger); }
     .empty { margin-bottom: 16px; padding: 14px; border: 1px dashed var(--line-strong); border-radius: 9px; background: var(--l2); color: var(--muted); font-size: 12.5px; text-align: center; }
-    .foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; justify-content: center; gap: 8px; }
+    .foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-wrap:wrap; justify-content: center; gap: 8px; }
+    .notice:empty { display:none; }
     dialog {
       width: min(380px, calc(100% - 32px)); padding: 20px 22px; border: 1px solid var(--line-strong); border-radius: 12px;
       background: var(--l1); color: var(--ink); box-shadow: 0 18px 48px rgba(17, 19, 24, 0.14);
@@ -238,6 +239,12 @@
     .takeover .lead small { margin-left:auto; flex:none; color:var(--accent); font-size:12px; }
     .takeover p { margin:8px 0 12px; font-size:12px; line-height:1.7; color:var(--muted); }
     .takeover button { font-size:13px; min-height:42px; width:100%; }
+    .transfer-search { display:flex; gap:8px; margin:12px 0; }
+    .transfer-search input { flex:1; min-width:0; border:1px solid var(--line); border-radius:10px; padding:10px; font:inherit; background:var(--l1); color:var(--heading); }
+    .transfer-search button { width:auto; margin:0; padding:8px 14px; }
+    .transfer-list { max-height:36vh; overflow:auto; margin:10px 0; }
+    .transfer-list .account { justify-content:space-between; align-items:center; overflow-wrap:anywhere; }
+    .transfer-list small { display:block; }
     .accounts { border-radius:14px; background:var(--l1); }
     .accounts .account { padding:14px; align-items:flex-start; gap:11px; flex-wrap:wrap; }
     .account .text { min-width:min(175px,75%); }
@@ -475,6 +482,7 @@
       const due = me?.wecomAccounts?.filter(a => a.restriction?.reminder).length || 0;
       const foot = me && el('div',{class:'foot'},
         allowed.has('sales') && el('button',{type:'button',class:'text-button',onclick:()=>wecom()},'我的企微账号' + (me?.takeovers?.length ? ' · '+me.takeovers.length+' 个待接管':'') + (due ? ' · ' + due + ' 条限加提醒' : '')),
+        allowed.has('sales') && el('button',{type:'button',class:'text-button',onclick:()=>transfers()},'客户交接'+(me?.pendingTransfers?' · '+me.pendingTransfers+' 位待接手':'')),
         el('button',{type:'button',class:'text-button',onclick:logout},'退出登录'));
       const missing = me && nextPlugin && !allowed.has(nextPlugin);
       show('公司工作台',subtitle(me ? (me.employee?.name || '已登录') + '，请选择已开通的工作台。' : '选择岗位后，用公司飞书账号登录。'),
@@ -595,7 +603,7 @@
           el('div',{class:'lead'},el('b',{},task.name),el('small',{},task.verified?'已核验 · 待确认':'公司原号 · 待接管')),
           el('p',{},'尾号 '+task.userId.slice(-6)+' · 共 '+task.count+' 位客户'+(task.incoming?'，含等候期间新增 '+task.incoming+' 位':'')+
             (task.excluded?'，另有 '+task.excluded+' 位已排除':'')+'。'+(task.verified?'确认后加入我的客户，原账号和历史跟进保留。':'请切换至这个企微号扫码，核验后再确认。')),
-          el('button',{class:'primary',type:'button',onclick:task.verified?accept:e=>startWecom(e,target,me.employee.id,reference)},
+          el('button',{class:'primary',type:'button',disabled:!task.verified && me.wecomBindingEnabled===false,onclick:task.verified?accept:e=>startWecom(e,target,me.employee.id,reference)},
             task.verified?'确认接管 '+task.count+' 位客户':'扫码核验原号'));
       });
       const list = accounts.length ? el('div', { class: 'accounts' }, accounts.map(row => el('div', { class: 'account',
@@ -616,14 +624,70 @@
         (takeovers.length?'管理员已指定你接管以下工作号。请逐号核验。':'请用工作企微核验。绑定只确认使用人，历史客户需另行认领。')),
         notice ? el('p', { class: 'notice' + (notice.error ? ' error' : '') }, notice.text) : null,
         ...takeovers, list,
+        el('button',{type:'button',class:'secondary',onclick:()=>transfers()},'客户交接'+(me.pendingTransfers?' · '+me.pendingTransfers+' 位待接手':'')),
+        me.wecomBindingEnabled===false && el('p',{class:'notice'},'企微网页扫码尚未配置，请联系公司管理员。已绑定的工作号仍可使用。'),
         el('button', { type: 'button', class: accounts.length || takeovers.length ? 'secondary' : 'primary', style: accounts.length ? 'margin-top:0' : null,
-          onclick: event => startWecom(event, target, me.employee.id) },
+          disabled:me.wecomBindingEnabled===false, onclick: event => startWecom(event, target, me.employee.id) },
           accounts.length ? '再绑定一个企微号' : '企业微信扫码绑定'),
         target ? el('button', { type: 'button', class: 'primary', style: 'margin-top:8px', onclick: () => {
           target.searchParams.delete('bind');
           enter(target);
         } }, '进入销售工作台', arrow()) : null,
         el('div', { class: 'foot' }, el('button', { type: 'button', class: 'text-button', onclick: logout }, '不是我，退出登录')));
+    }
+    async function transfers(search='',notice='') {
+      const signal=stop();
+      const call=(action,body={})=>api('/office-api/wecom/transfers',{action,...body},signal);
+      const back=el('button',{type:'button',class:'text-button',onclick:()=>wecom()},'返回我的企微账号');
+      const status=el('p',{class:'notice',role:'status'},notice);
+      show('客户交接',progress('正在核对客户和工作号…'));
+      function button(label,run,style='secondary') {
+        return el('button',{type:'button',class:style,onclick:async event=>{
+          const node=event.currentTarget;
+          node.disabled=true;
+          try { await run(); }
+          catch(error){ if (!signal.aborted) { status.className='notice error';status.textContent=networkText(error);status.scrollIntoView({block:'nearest'}); } }
+          finally { node.disabled=false; }
+        }},label);
+      }
+      try {
+        const data=await call('list',{search});
+        if (signal.aborted) return;
+        const pending=data.pending.map(p=>{
+          const act=(action,label,style)=>button(label,async()=>{
+            if (!await ask(label+'「'+p.name+'」？',action==='accept'?'确认后由你负责，原有沟通和约定保留。原档案权限另行核验。':'保留原负责人，不变更企微好友关系。')) return;
+            await call(action,{customerId:p.customerId,id:p.id});
+            if (!signal.aborted) transfers(search,action==='accept'?'已接手，可在我的客户中继续跟进。':'已处理，客户归属保持不变。');
+          },style);
+          const receiving=p.side==='receiver';
+          return el('section',{class:'takeover'},el('div',{class:'lead'},el('b',{},p.name),
+            el('small',{},receiving?'待我接手':p.side==='sender'?'等待对方确认':'主管复核')),
+            el('p',{},p.sender+'（'+p.from+'）交给 '+p.receiver+'（'+p.to+'）',
+              p.nextAt?'。下次跟进 '+p.nextAt:'',p.stale?'。资料已变化，请退回或撤回后重新发起。':''),
+            receiving && !p.stale && act('accept','确认接手','primary'),
+            receiving?act('decline','退回交接'):p.side==='sender'?act('cancel','撤回交接'):act('return','主管退回'));
+        });
+        const query=el('input',{type:'search',placeholder:'搜索我的客户名称或编号尾号',value:search,'aria-label':'搜索我的客户'});
+        const form=el('form',{class:'transfer-search',onsubmit:e=>{e.preventDefault();transfers(query.value);}},query,el('button',{class:'secondary'},'查找'));
+        const lookup=async row=>{
+          status.textContent='正在向企微核实双方好友关系…';
+          const result=await call('lookup',{customerId:row.customerId});
+          if (signal.aborted) return;
+          status.textContent=result.options.length?'':'没有其他已核验的在职接待人。企微已移交的客户请由管理员核对回执。';
+          const options=result.options.map(o=>button('交给 '+o.name+' · '+o.account+'（'+o.userId.slice(-6)+'）',async()=>{
+            if (!await ask('交给'+o.name+'继续服务？','对方确认前「'+row.name+'」仍由你负责。不会在企微再次转移客户。')) return;
+            await call('offer',{customerId:row.customerId,to:o.userId,receiverId:o.receiverId,version:result.version});
+            if (!signal.aborted) transfers(search,'已发起交接，等待对方确认。');
+          }));
+          show('选择接手人',subtitle(row.name+' · '+row.customerId.slice(-8)),status,...options,button('返回客户交接',()=>transfers(search),'text-button'));
+        };
+        const list=el('div',{class:'accounts transfer-list'},data.mine.map(row=>el('div',{class:'account'},
+          el('span',{class:'text'},el('b',{},row.name),el('small',{},'尾号 '+row.customerId.slice(-8))),
+          button('发起交接',()=>lookup(row),'text-button'))));
+        show('客户交接',subtitle('双方都保留好友时，由原销售发起，接手人确认。企微直接移交请由管理员核对回执。'),
+          status,...pending,form,list,data.more && subtitle('仅显示前 50 位，请输入更完整的名称。'),
+          !data.mine.length && subtitle('未找到可交接的客户。'),button('刷新交接',()=>transfers(search),'text-button'),back);
+      } catch(error) { if (!signal.aborted) show('客户交接',subtitle(networkText(error)),back); }
     }
     function editLimit(row,target) {
       const current = row.restriction;
@@ -701,6 +765,11 @@
     }
 
     async function boot() {
+      if (params.get('step') === 'transfers') {
+        const id=location.hash.slice(1);
+        if (id) history.replaceState(null,'','/office-login?step=transfers');
+        return transfers(/^WECOM-[a-f0-9]{24}$/.test(id)?id:'');
+      }
       if (params.get('step') === 'feishu') return finishFeishu();
       if (params.get('step') === 'wecom') {
         const ok = params.get('result') === 'ok';

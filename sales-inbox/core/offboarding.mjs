@@ -814,10 +814,14 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return checkPair({api:platforms.wecom(corp),pages,tenant:tenant(),corp,from,to,resigned,
       storage,directory,eligible,now,check});
   }
+  async function activeFollowers(corp, externalId) {
+    const detail = await platforms.wecom(corp).detail(externalId);
+    return detail.follows.map(row => row.userid);
+  }
   const takeovers = createAccountTakeover({storage,directory,now,publish,eligible,jobFor,currentJobs,currentKey,
     currentTerm,update,busy,responsibility,assignment,changeState,audit,transfer});
   const {assignAccount,takeoversFor,verifyAccount,acceptAccount} = takeovers;
-  return { assignAccount,takeoversFor,verifyAccount,acceptAccount, feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair, approveUnmatched,
+  return { assignAccount,takeoversFor,verifyAccount,acceptAccount, feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair, activeFollowers, approveUnmatched,
     list() {
       const last = metadata.get('reconciled:' + tenant()) || {};
       return { settings: { wecomInherit: policy(), reconcileAt: reconcileAt(), timezone: timezone() },

@@ -698,10 +698,20 @@ const reviewLabels = {
           const retryButton = row.customerId && ['acl-review-needed','permission-denied','bound'].includes(archive?.status) &&
             row.responsibility==='assigned' && el('button',{class:'row-link',onclick:retry},archive.claimVersion?'核对并授权迁档':'单独核验档案');
           const contacts = platform(row);
+          const apply = row.confirmation && el('button',{class:'row-link',onclick:async()=>{
+            if (!await confirmBox('确认移交客户 '+code+'？',row.ownerName+' 转给 '+row.receiverName+
+              '。将重新查询企微回执，保留获客、跟进和原档案。档案权限需单独核验。','确认移交')) return;
+            apply.disabled=true;
+            try {
+              await api('/office-api/admin/transfer/confirm',{...result.pair,customerId:row.customerId,confirmation:row.confirmation});
+              row.responsibility='assigned';row.ownerName=row.receiverName;row.relation='matched';delete row.confirmation;
+              draw();note.textContent='已交接，请在「一户一档」核验原件权限。';
+            } catch(error) { note.textContent=error.message;apply.disabled=false; }
+          }},'确认转给 '+row.receiverName);
           return el('div',{class:'audit-line',role:'listitem'},
             el('div',{},el('small',{},'客户尾号'),el('b',{class:'customer-code'},code || '待核对')),
             el('div',{},el('small',{},'工作台主责'),row.responsibility ? badge(row.responsibility) : '只读查询',
-              row.ownerName && el('small',{},row.ownerName)),
+              row.ownerName && el('small',{},row.ownerName),apply),
             el('div',{},el('small',{},'企微接替'),contacts.length ? contacts.map(c=>el('div',{},badge(c.state),
               c.relation && c.relation!==c.state && el('small',{},reviewLabels[c.relation]?.[0] || '待核对'),
               c.from && el('small',{},c.from.slice(-6)+(c.original?' · 原号不变':' → '+(c.to?.slice(-6)||'待定'))),
@@ -755,7 +765,7 @@ const reviewLabels = {
       } catch(error) { content.textContent=error.message; }
     }
     function openPairCheck() {
-      const {dialog,content}=openReview('核对企微转接','选择原工作号和接手号。这里只查询企微已有结果，不发起转接或更改主责。');
+      const {dialog,content}=openReview('核对企微转接','查询不更改主责。已成功且接待关系唯一的在职移交可逐户确认，不重复提交企微。');
       const options = new Map();
       for (const p of state.employees) for (const a of p.wecomAccounts || []) {
         if (a.bindingStatus==='verified' && a.corpId===state.wecomCorpId &&
@@ -771,7 +781,9 @@ const reviewLabels = {
         for(const el of [from,to,run,type]) el.disabled=true;
         box.textContent='正在核对企微回执与实际接待关系…';
         try {
-          const result=await api('/office-api/admin/transfer/check',{corpId:state.wecomCorpId,from:from.value,to:to.value,mode:type.value});
+          const pair={corpId:state.wecomCorpId,from:from.value,to:to.value,mode:type.value};
+          const result=await api('/office-api/admin/transfer/check',pair);
+          result.pair=pair;
           if (dialog.open) renderReview(box,result,'pair');
         } catch(error) { box.textContent=error.message; }
         finally { for(const el of [from,to,run,type]) el.disabled=false; }
@@ -929,7 +941,7 @@ const reviewLabels = {
         if (await confirmBox(text + ' · ' + row.name + '？', kind === 'grant' ?
           '此员工将能查看同公司的全部客户，仅能修改本人负责的客户。不会认领历史客户。' :
           '授权变化立即生效，保留账号绑定和客户归属。恢复按规则时将重新使用部门或独立岗位。',text))
-          act('/office-api/admin/sales-access',{ employeeId:row.id, action:kind },'已更新销售权限。');
+          act('/office-api/admin/sales-access',{ employeeId:row.id, action:kind, version:row.salesAccessVersion },'已更新销售权限。');
       }},text);
       return el('div',{class:'ops'},el('small',{class:'muted'},'销售 · ' + (sources[row.salesSource] || '待核对')),
         edit && (row.roles.sales ? action('deny','停用销售') : action('grant','开通销售')),
@@ -980,11 +992,19 @@ const reviewLabels = {
                 if (!picker.value) return notice('请先选择员工。', false);
                 const employeeId = picker.value;
                 try {
-                  const p = await api('/office-api/admin/unclaimed/preview', { userId:row.userId, employeeId });
-                  if (await confirmBox((p.customerOnly ? '仅将待分配客户从「' : '将「') + p.name + ' · ' + p.userId.slice(-6) + '」指给' + p.employeeName + '？',
-                    (p.customerOnly ? '原企微绑定保持不变。' : '') + '涉及跟进任务 ' + p.tasks + ' 条、档案任务 ' + p.dossiers + ' 条。历史获客记录和飞书档案位置保持不变。','确认指派',
-                    totals([['拟认领',p.eligible],['排除冲突',p.excluded,p.excluded>0],['保留原分配',p.assigned]])))
-                    act('/office-api/admin/unclaimed/assign', { userId: row.userId, employeeId, preview:p.preview }, '已指给' + name + '。');
+                  const p = await api('/office-api/admin/unclaimed/preview', { userId:row.userId, employeeId, selective:true });
+                  if (!p.choices?.length) return notice('暂无可指派客户，'+p.excluded+' 位已排除，请核对接待关系。',false);
+                  const choices=p.choices.map(item=>el('input',{type:'checkbox',value:item.key,style:'width:auto'}));
+                  const counter=el('p',{class:'muted',role:'status'},'已选 0 位，每批最多 100 位');
+                  const selected=()=>choices.filter(c=>c.checked).map(c=>c.value);
+                  const fields=el('div',{onchange:()=>{counter.textContent='已选 '+selected().length+' 位，每批最多 100 位';}},
+                    totals([['可选',p.eligible],['排除待核',p.excluded,p.excluded>0],['保留原分配',p.assigned]]),counter,
+                    el('div',{style:'max-height:28vh;overflow:auto'},p.choices.map((item,i)=>el('label',{class:'switch-label',style:'display:flex;padding:7px'},choices[i],'客户尾号 '+item.suffix))));
+                  if (!await confirmBox('选择「'+p.name+'」的客户','仅处理勾选的客户。绑定、原档案位置及历史获客保持不变。','核对选择',fields)) return;
+                  const keys=selected();
+                  if (!keys.length || keys.length>100) return notice('本次未提交，请选择 1 至 100 位客户。',false);
+                  if (await confirmBox('将 '+keys.length+' 位客户指派给'+name+'？','其余 '+(p.eligible-keys.length)+' 位继续待认领。预览五分钟内有效，档案权限单独核验。','确认指派'))
+                    act('/office-api/admin/unclaimed/assign', { userId:row.userId,employeeId,preview:p.preview,selected:keys }, '已指派 '+keys.length+' 位客户。');
                 } catch (error) { notice(error.message,false); }
               } }, row.customerOnly ? '仅分配新客' : '指派'),
               !row.boundEmployeeId && el('button', { class: 'btn quiet', onclick: async () => {
@@ -1026,8 +1046,16 @@ const reviewLabels = {
 
     function employeesView() {
       const rows = visibleEmployees();
+      const setup=state.salesSetup;
+      const hints=setup && [
+        !setup.companyAdmins && '尚无公司管理员，请先指定公司管理员后再开通岗位。',
+        !state.salesPolicy?.departments?.length && '销售部门自动授权未启用，现有独立授权保留。',
+        !setup.binding.enabled && '企微网页扫码待配置，请核对'+setup.binding.missing.join('、')+'。',
+      ].filter(Boolean);
       const statusDot = status => status === 'active' ? dotStatus('在职', 'g') : status === 'disabled' ? dotStatus('已离职', '') : dotStatus(status || '未知', 'a');
-      return [el('div', { class: 'scroll' }, rows.length ? el('table', { class: 'stack' },
+      return [...(hints?.length ? [el('div',{class:'check-tools'},el('div',{class:'copy'},
+        el('b',{},'销售入职检查'),hints.map(text=>el('div',{class:'muted'},text))))] : []),
+        el('div', { class: 'scroll' }, rows.length ? el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, ['员工', '公司状态', '跨插件岗位', '已绑企微工作号'].map(text => el('th', {}, text)))),
         el('tbody', {}, rows.map(row => el('tr', {},
           el('td', { 'data-l': '员工' },
@@ -1198,6 +1226,7 @@ const reviewLabels = {
       state.actor = current.me?.employee?.id;
       state.salesPolicy = current.employees?.salesPolicy;
       state.wecomCorpId = current.employees?.wecomCorpId;
+      state.salesSetup = current.employees?.salesSetup;
       state.employees = current.employees?.employees || [];
       state.unboundHrAccounts = current.employees?.unboundHrAccounts || [];
       state.unclaimed = current.unclaimed?.accounts || [];

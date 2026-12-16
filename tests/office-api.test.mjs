@@ -38,7 +38,7 @@ function hrDatabase(folder) {
   return database;
 }
 
-function fixture(t, oauth = true, workPulseAvailable, employee, followup) {
+function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom) {
   const folder = mkdtempSync(join(tmpdir(), 'office-api-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   let at = Date.now();
@@ -79,7 +79,7 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup) {
   const hrRoles = createHrRoles({ database, tenant: () => tenantKey, getApp: () => ({ id: appId, secret: settings.appSecret }),
     currentPerson: id => accounts.directory.get(id), fetchImpl: mockFeishu, now });
   const offboarding = employee && createOffboarding({ storage, accounts, settings:{get:()=>null}, rolesFor: p => accounts.officeRolesFor(p),
-    tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, department: async () => '同名部门' } });
+    tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, wecom, department: async () => '同名部门' } });
   const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
     followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
     companyIdentity, storage, hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
@@ -109,8 +109,136 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup) {
     assert.equal((await (await request('login/poll', { flow }, proof)).json()).state, 'expired');
     return { data: await response.json(), session: cookie(response, 'sales_workbench') };
   }
-  return { accounts, storage, request, signIn, person, api, wecomLogin, offboarding, advance: ms => { at += ms; } };
+  return { accounts, storage, request, signIn, person, api, wecomLogin, offboarding, now, advance: ms => { at += ms; } };
 }
+
+async function activePair(t) {
+  let follows = ['wxA','wxB'], result = 1, takeoverAt;
+  const f = fixture(t,true,false,async () => ({}),null, () => ({
+    detail: async () => ({ follows: follows.map(userid => ({ userid })) }),
+    post: async path => {
+      assert.equal(path,'/externalcontact/transfer_result');
+      return { customer:[{external_userid:'shared',status:result,takeover_time:takeoverAt}] };
+    },
+  }));
+  const admin = (await f.signIn('admin','company')).session;
+  const a = (await f.signIn('seller','sales')).session;
+  await f.signIn('next','sales');
+  const source = f.person('seller'), receiver = f.person('next');
+  const permission = action => f.request('admin/sales-access',{ employeeId:receiver.id, action },admin);
+  assert.ok((await permission('grant')).ok);
+  const b = (await f.signIn('next','sales')).session;
+  for (const [p,userId] of [[source,'wxA'],[receiver,'wxB']]) f.accounts.directory.bind(p.id,{corpId,userId,name:userId});
+  f.advance(3000);
+  takeoverAt = Math.floor(f.now()/1000);
+  const id = weComCustomerId(corpId,'shared');
+  f.storage.insertCustomer({ id, name:'星河', tenantKey, owner:{id:source.id,name:source.name}, nextStep:'周五回访',
+    wecom:{corpId,externalId:'shared',memberId:'wxA',state:'first'},crmV2:{contactRestricted:true},events:[] });
+  const card = () => f.storage.getCustomer(id);
+  const send = (actor,action,extra={}) => f.request('wecom/transfers',{customerId:id,action,...extra},actor);
+  const offer = () => send(a,'offer',{to:'wxB',version:card().version,receiverId:receiver.id});
+  return {...f, a,b,admin,permission,source,receiver,id,card,send,offer,
+    followers: v => { follows=v; },result: v => {result=v;}};
+}
+
+test('双方保留好友时只允许本人发起、指定销售接手，重复确认不重复交接',async t=>{
+  const f=await activePair(t);
+  const choices=await (await f.send(f.a,'lookup')).json();
+  assert.equal(choices.options[0].userId,'wxB');
+  assert.equal((await f.send(f.b,'lookup')).status,403);
+  const offer=await (await f.offer()).json();
+  assert.ok(offer.id);
+  assert.equal(f.card().owner_id,f.source.id);
+  const accept = who=>f.send(who,'accept',{id:offer.id});
+  assert.equal((await accept(f.admin)).status,403);
+  const inbox=await (await f.send(f.b,'list')).json();
+  assert.equal(inbox.pending[0].id,offer.id);
+  f.followers(['wxB']);
+  assert.equal((await accept(f.b)).status,409);
+  f.followers(['wxA','wxB']);
+  assert.equal((await accept(f.b)).status,200);
+  assert.equal((await accept(f.b)).status,200);
+  const card=f.card().body;
+  assert.deepEqual([card.owner.id,card.wecom.memberId,card.wecom.addedMemberId,card.initialOwnerId,card.events.length],
+    [f.receiver.id,'wxB','wxA',f.source.id,1]);
+  assert.equal(card.nextStep,'周五回访');
+  assert.equal(card.crmV2.contactRestricted,true);
+  assert.equal(card.wecom.state,'first');
+  assert.equal(card.archiveReview.claimEventId,card.events[0].id);
+});
+
+test('交接可退回和撤销，停岗后旧请求及旧授权页面均失效',async t=>{
+  const f=await activePair(t);
+  const {employees,salesSetup}=await (await f.request('admin/employees',undefined,f.admin)).json();
+  assert.equal(salesSetup.binding.enabled,true);
+  assert.ok(salesSetup.companyAdmins>0);
+  assert.doesNotMatch(JSON.stringify(salesSetup),/test-secret/);
+  const version=employees.find(p=>p.id===f.receiver.id).salesAccessVersion;
+  for (const [action,who] of [['decline',f.b],['cancel',f.a],['return',f.admin]]) {
+    const {id}=await (await f.offer()).json();
+    assert.equal((await f.send(who,action,{id})).status,200);
+    assert.equal((await f.send(f.b,'accept',{id})).status,409);
+  }
+  const {id}=await (await f.offer()).json();
+  assert.ok((await f.permission('deny')).ok);
+  assert.equal((await f.request('admin/sales-access',{employeeId:f.receiver.id,action:'grant',version},f.admin)).status,409);
+  assert.equal((await f.send(f.b,'accept',{id})).status,403);
+  await f.permission('grant');
+  const fresh=(await f.signIn('next','sales')).session;
+  assert.equal((await f.send(fresh,'accept',{id})).status,409);
+  assert.equal(f.card().owner_id,f.source.id);
+});
+
+test('存量认领可指定部分，排除多人和移交中客户，错选、重复和遗漏选择均不扩大范围',async t=>{
+  const f=await activePair(t), userId='unused', employeeId=f.receiver.id;
+  const slot=f.accounts.directory.leadOwner(corpId,userId,'历史号');
+  const add=(externalId,extra={})=>{
+    const id=weComCustomerId(corpId,externalId);
+    f.storage.insertCustomer({id,owner:slot,name:'不返回客户姓名',events:[],wecom:{corpId,externalId,memberId:userId,...extra}});
+    return id;
+  };
+  const first=add('one'),second=add('two');
+  add('multiple',{relations:[{memberId:userId},{memberId:'wxA'}]});
+  add('inflight',{pendingInheritance:{to:'wxA'}});
+  f.accounts.directory.bind(employeeId,{corpId,userId});
+  const p=await (await f.request('admin/unclaimed/preview',{employeeId,userId,selective:true},f.admin)).json();
+  assert.deepEqual([p.eligible,p.excluded],[2,2]);
+  assert.doesNotMatch(JSON.stringify(p),/不返回客户姓名/);
+  const submit=selected=>f.request('admin/unclaimed/assign',{employeeId,userId,preview:p.preview,selected},f.admin);
+  assert.equal((await submit()).status,409);
+  assert.equal((await submit([])).status,400);
+  assert.equal((await submit(['0'.repeat(24)])).status,409);
+  const choice=p.choices.find(c=>c.suffix===first.slice(-8)).key;
+  assert.equal((await submit([choice,choice])).status,400);
+  assert.equal((await (await submit([choice])).json()).transferred,1);
+  assert.equal((await submit([choice])).status,200);
+  assert.equal((await submit(p.choices.map(r=>r.key))).status,409);
+  assert.equal(f.storage.getCustomer(first).owner_id,employeeId);
+  assert.equal(f.storage.getCustomer(second).owner_id,slot.id);
+});
+
+test('在职企微回执只读查询，逐户确认前重查真实接待和最新版本',async t=>{
+  const f=await activePair(t);
+  const pair={corpId,mode:'active',from:'wxA',to:'wxB'};
+  const read=async()=> (await (await f.request('admin/transfer/check',pair,f.admin)).json()).rows[0];
+  assert.equal((await read()).confirmation,undefined);
+  f.followers(['wxB']);
+  const first=await read();
+  assert.ok(first.confirmation);
+  const confirm=(row,who=f.admin)=>f.request('admin/transfer/confirm',{...pair,customerId:f.id,confirmation:row.confirmation},who);
+  assert.equal((await confirm(first,f.a)).status,403);
+  f.result(3);
+  assert.equal((await confirm(first)).status,409);
+  f.result(1);
+  f.storage.updateCustomer(f.id,c=>({...c,note:'新增跟进'}));
+  assert.equal((await confirm(first)).status,409);
+  assert.equal(f.card().owner_id,f.source.id);
+  const fresh=await read();
+  assert.equal((await confirm(fresh)).status,200);
+  assert.equal(f.card().owner_id,f.receiver.id);
+  assert.equal(f.card().body.note,'新增跟进');
+  assert.equal(f.card().body.wecom.addedMemberId,'wxA');
+});
 
 test('V4 一户一档管理隔离公司和岗位，单户权限复核不触发企微转接', async t => {
   const calls = [];

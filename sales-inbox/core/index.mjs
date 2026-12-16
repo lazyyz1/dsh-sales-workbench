@@ -1271,7 +1271,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },
-    hrRoles, offboarding, followup, customerAccess, officeConfig: config.office,
+    hrRoles, offboarding, followup, customerAccess, publish: (...args) => platform.context('sales').publish(...args), officeConfig: config.office,
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
   return { routes, start, stop, quiesce, health, syncIntakeOnce: intakeHostSync?.syncOnce,
     office, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,

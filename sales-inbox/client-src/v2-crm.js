@@ -1025,6 +1025,16 @@
         h('summary', { title: '客户操作', 'aria-label': '客户操作' }, visIcon('dots')),
         h('div', { className: 'v-menu' },
           visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
+          editable && /^WECOM-[a-f0-9]{24}$/.test(id) && visButton('客户交接', async () => {
+            try {
+              const response = await fetch('/office-api/me', { credentials: 'same-origin', cache: 'no-store' });
+              if (response.ok && (await response.json()).roles?.sales) {
+                location.assign('/office-login?step=transfers#' + id);
+                return;
+              }
+            } catch { /* 独立销售入口可能没有办公域会话。 */ }
+            setNotice({ error: true, text: '请从公司办公入口登录销售岗位，在「我的企微账号」中打开客户交接。' });
+          }, 'opt', 'user'),
           visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
           visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
               h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },

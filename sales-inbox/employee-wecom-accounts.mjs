@@ -287,7 +287,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       })));
   }
 
-  function claimScope(db, corpId, userId, id, actorId, until) {
+  function claimScope(db, corpId, userId, id, actorId, until, selective) {
     requireFreeAccount(storage,corpId,userId);
     const slot = queued(db, corpId, userId);
     const employee = get(id), actor = get(actorId);
@@ -308,6 +308,8 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     const rows = candidates.filter(({ body: card }) => !card.feishuPilot && !card.wecom?.local && card.owner?.id === slot.owner_key &&
       (!card.tenantKey || card.tenantKey === tenant) && card.wecom?.corpId === corpId &&
       card.wecom.memberId === userId && validWeComId(card.wecom.externalId) &&
+      !card.wecom.removed && !card.wecom.transferReview && !card.wecom.pendingInheritance &&
+      !(card.wecom.relations || []).some(r=>r.conflict || r.memberId !== userId) &&
       (!customerOnly || card.wecom.pausedBindingId === binding.id && !card.wecom.backfill) &&
       card.id === weComCustomerId(corpId, card.wecom.externalId) &&
       (!card.wecomOwnerId || card.wecomOwnerId === slot.owner_key));
@@ -321,27 +323,43 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     const dossiers = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customer_dossier_jobs'").get() ?
       db.prepare('SELECT lead,generation FROM customer_dossier_jobs WHERE lead IN (SELECT value FROM json_each(?)) ORDER BY lead')
         .all(customerIds) : [];
-    const version = createHmac('sha256', previewSecret).update(JSON.stringify([tenant,corpId,userId,id,actorId,until,
+    const version = createHmac('sha256', previewSecret).update(JSON.stringify([tenant,corpId,userId,id,actorId,until,selective,
       employee.sales_epoch,slot,binding,customerOnly,candidates.map(r => [r.body.id,r.version]).sort(),assigned,tasks,dossiers])).digest('hex');
+    const choices = selective ? rows.map(({body}) => ({
+      key:createHmac('sha256',previewSecret).update(version + ':' + body.id).digest('hex').slice(0,24),
+      suffix:body.id.slice(-8),
+    })) : undefined;
     return { slot, rows, actor, employee, linkedId:binding.employee_id, view: { corpId, userId, name: slot.name, employeeId: id, employeeName: employee.name,
+      ...(selective && {choices}),
       ...(customerOnly && {customerOnly:true}), eligible: rows.length, excluded: candidates.length - rows.length, assigned: assigned.length,
       tasks: tasks.length, dossiers: dossiers.length, expiresAt: until, preview: until + '.' + version } };
   }
-  function previewClaim(corpId, userId, id, actorId) {
-    return storage.read(db => claimScope(db, corpId, userId, id, actorId, now() + 300000).view);
+  function previewClaim(corpId, userId, id, actorId, selective = false) {
+    return storage.read(db => claimScope(db, corpId, userId, id, actorId, now() + 300000, selective).view);
   }
-  function assignUnclaimed(corpId, userId, id, actorId, preview) {
+  function assignUnclaimed(corpId, userId, id, actorId, preview, selected) {
     return write(db => {
       if (typeof preview !== 'string' || !/^\d+\.[a-f0-9]{64}$/.test(preview))
         throw new RequestError(409, '请先预览认领范围');
       const receipts = storage.doc('wecom-claim-receipts');
+      const selective = selected !== undefined;
+      if (selective && (!Array.isArray(selected) || !selected.length || selected.length > 100 ||
+          selected.some(x => typeof x!=='string' || !/^[a-f0-9]{24}$/.test(x)) || new Set(selected).size!==selected.length))
+        throw new RequestError(400,'请选择 1 至 100 位不同客户');
+      const selection = selective ? [...selected].sort().join(',') : undefined;
       const key = JSON.stringify([actorId,corpId,userId,id,preview]);
       const receipt = receipts.get(key);
-      if (receipt) return receipt;
+      if (receipt) {
+        if (selection!==receipt.selection) throw new RequestError(409,'本次预览已提交，请重新核对');
+        const {selection:unused,...saved}=receipt;
+        return saved;
+      }
       const until = Number(preview.split('.')[0]);
       if (now() >= until) throw new RequestError(409, '预览已过期，请重新核对');
-      const { slot, rows, actor, employee, linkedId, view } = claimScope(db, corpId, userId, id, actorId, until);
+      const { slot, rows: eligible, actor, employee, linkedId, view } = claimScope(db, corpId, userId, id, actorId, until, selective);
       if (view.preview !== preview) throw new RequestError(409, '客户或绑定范围已变化，请重新预览');
+      const rows = selective ? eligible.filter((_,i)=>selected.includes(view.choices[i].key)) : eligible;
+      if (selective && rows.length!==selected.length) throw new RequestError(409,'所选客户不在本次预览中');
       if (!rows.length && view.excluded) throw new RequestError(409, '客户归属存在冲突，请先核实');
       const reason = view.customerOnly ? '停用期间新客分配' : '企微号认领';
       transferCustomerBatch({ storage, rows, person: employee, actor, reason, now, claimOwnerKey: slot.owner_key,
@@ -350,7 +368,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       audit(db, id, actorId, 'wecom-claim', timestamp(), { corpId, userId, previousOwner: slot.owner_key,
         customers: rows.length, excluded: view.excluded, reason });
       const result = { ok: true, transferred: rows.length, excluded: view.excluded };
-      receipts.set(key, result);
+      receipts.set(key, selective ? {...result,selection} : result);
       return result;
     });
   }
