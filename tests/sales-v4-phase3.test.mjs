@@ -102,6 +102,33 @@ test('V4 79 份模拟待核原件与 9 份对照，权限不足或缺目录时�
   }
 });
 
+test('原号换人后组织内只读链接可保留，在职原销售查编辑权，离职员工查读取权，越界分享不迁档',async()=>{
+  for (const [scope,employed,access,expected] of [
+    ['tenant_readable',true,'denied','verified'],['tenant_readable',false,'denied','verified'],
+    ['tenant_readable',true,'allowed','acl-review-needed'],['tenant_readable',false,'allowed','acl-review-needed'],
+    ['tenant_readable',true,'unverified','acl-review-needed'],['tenant_editable',true,'denied','acl-review-needed'],
+    ['anyone_readable',false,'denied','acl-review-needed'],['unknown',true,'denied','acl-review-needed'],
+  ]) {
+    const api=fakeFeishu(),verified=await api.create('100','seller-node-1','原件');
+    const binding={nodeToken:verified.node_token,documentId:verified.obj_token,owner:'old',parent:'seller-node-1'};
+    const before=structuredClone(api.documents.get(binding.documentId));
+    const target={space:'100',rootNode:'root-node',allowMove:true};
+    api.permissions.set('seller-node-2',[{member_type:'userid',member_id:'new',perm:'edit',perm_type:'container'}]);
+    for(const token of [binding.nodeToken,binding.documentId,'seller-node-2','root-node']) api.links.set(token,scope);
+    const probes=[];
+    api.probeAccess=async(resource,id,action)=>{probes.push([id,action]);return access};
+    const acl=await reconcileFollowupAcl({api,binding,target,verified,owner:'new',parent:'seller-node-2',
+      active:()=>{},membersFor:id=>[{member_type:'userid',member_id:id}],isCurrentMember:()=>employed,
+      formerOwners:['old'],now:()=>now});
+    assert.equal(acl.status,expected,scope+' '+employed+' '+access);
+    if(scope==='tenant_readable'){
+      assert.deepEqual(probes,[['old',employed?'edit':'view'],['old',employed?'edit':'view']]);
+      assert.equal(acl.organizationReadable,true);
+    } else assert.ok(!api.calls.some(c=>['move','grant','revoke'].includes(c.op)));
+    assert.deepEqual(api.documents.get(binding.documentId),before);
+  }
+});
+
 test('V4 模拟归属变更中断时事务回退，隔离快照可复核，跟进与客资原始证据保留', t => {
   const folder = mkdtempSync(join(tmpdir(),'v4-rehearsal-'));
   const storage = initializeWorkbench(folder);

@@ -89,10 +89,18 @@ export function createAccountTakeover({storage,directory,now,publish,eligible,jo
     const {slot,incoming} = queue(job,g);
     const rows = [...old,...incoming];
     const verified = g.proof?.until>now() && g.proof.epoch===person.sales_epoch;
+    const name = verified ? g.proof.name : g.name;
     const view = {employeeId:job.id,id:g.takeoverId,version:g.revision,corpId:g.corpId,userId:g.userId,
-      name:g.proof?.name || g.name, count:rows.length, incoming:incoming.length, excluded:ids.size-old.length, verified};
-    if (verified) view.preview=signature([job.tenant,job.epoch,person.id,g.proof,view,
-      rows.map(r=>[r.id,r.version]).sort()]);
+      name, ...(name!==g.name && {previousName:g.name}),
+      count:rows.length, incoming:incoming.length, excluded:ids.size-old.length, verified};
+    if (verified) {
+      const records = storage.read(db=>db.prepare(`SELECT key,version FROM documents
+        WHERE namespace='customer-followup-bindings' AND substr(key,1,instr(key,'|')-1)
+          IN (SELECT value FROM json_each(?)) ORDER BY key`).all(JSON.stringify(rows.map(r=>r.id))));
+      view.archives=records.length;
+      view.preview=signature([job.tenant,job.epoch,person.id,g.proof,view,records,
+        rows.map(r=>[r.id,r.version]).sort()]);
+    }
     return {old,incoming,slot,view};
   }
 
@@ -135,15 +143,16 @@ export function createAccountTakeover({storage,directory,now,publish,eligible,jo
       syncAccountName(storage,job.tenant,g.corpId,g.userId,g.name,view.name,new Date(now()).toISOString());
       for (const [rows,owner] of [[old,job.id],[incoming,slot?.owner_key]]) {
         if (rows.length) transferCustomerBatch({storage,rows,person,actor:person,now,publish,
-          reason:'公司工作号接管',claimOwnerKey:owner});
+          reason:'公司工作号接管',claimOwnerKey:owner,
+          project:card=>({...card,wecom:{...card.wecom,memberName:view.name}})});
       }
       if (slot) storage.read(db=>db.prepare(`DELETE FROM unclaimed_wecom_accounts WHERE corp_id=? AND user_id=?
         AND NOT EXISTS (SELECT 1 FROM customers WHERE owner_id=?)`).run(g.corpId,g.userId,slot.owner_key));
       const affected=new Set([...old,...incoming].map(r=>r.id));
-      const result={ok:true,transferred:view.count,excluded:view.excluded};
+      const result={ok:true,transferred:view.count,excluded:view.excluded,archives:view.archives};
       update(key,current=>{
         const account=current.groups.find(a=>a.takeoverId===g.takeoverId);
-        Object.assign(account,{name:view.name,acceptedAt:new Date(now()).toISOString(),acceptedPreview:request.preview,result,
+        Object.assign(account,{name:view.name,previousName:view.previousName,acceptedAt:new Date(now()).toISOString(),acceptedPreview:request.preview,result,
           transferred:view.count,excluded:view.excluded,revision:randomUUID()});
         delete account.proof;
         for (const row of incoming) { account.customerIds.push(row.id); current.customers.push(row.id); }

@@ -16,7 +16,8 @@ export async function confirmEditor(api, resource, identities, active, allowGran
   return found(await api.members(resource));
 }
 
-export async function reconcileFollowupAcl({ api, binding, target, owner, parent, verified, membersFor, active, now, formerOwners }) {
+export async function reconcileFollowupAcl({ api, binding, target, owner, parent, verified, membersFor, active, now, formerOwners,
+  isCurrentMember = () => false }) {
   const former = [...new Set([...(binding.acl?.former || []), binding.owner, ...formerOwners])]
     .filter(id => id && id !== owner && !id.startsWith('unclaimed-'));
   const issues = new Set();
@@ -29,6 +30,16 @@ export async function reconcileFollowupAcl({ api, binding, target, owner, parent
   }
   const resources = [binding, ...(binding.ledger?.pages || [])].flatMap(doc => [wiki(doc.nodeToken), { type: 'docx', token: doc.documentId }]);
   const identities = new Map(former.map(id => [id, membersFor(id)]));
+  // An organization link is read-only. It must not confer editing rights or
+  // substitute for proof that a departed employee has lost access.
+  const inheritedRisk = (member,id) => member.perm_type === 'container' && isMember(member,identities.get(id)) &&
+    !(member.perm === 'view' && isCurrentMember(id));
+  async function sharing(resource) {
+    const value = await attempt('无法核对档案链接分享设置', () => api.linkSharing(resource));
+    if (value !== 'closed' && value !== 'tenant_readable')
+      issues.add(value ? '档案链接分享访问超出组织内只读范围或无法识别' : '档案链接分享状态待核对');
+    return value;
+  }
   const incoming = membersFor(owner);
   if ([...identities.values()].some(list => !list.length) || !incoming.length) issues.add('负责人飞书身份待核对');
   if (!parent || parent === target.rootNode) issues.add('接手人个人目录尚未核实');
@@ -54,12 +65,11 @@ export async function reconcileFollowupAcl({ api, binding, target, owner, parent
   for (const token of new Set([parent,target.rootNode].filter(Boolean))) {
     const listed = await attempt('无法核对父目录继承权限', () => api.members(wiki(token)));
     if (!Array.isArray(listed)) issues.add('目录协作者待核对');
-    else if (listed.some(m => m.perm_type === 'container' && [...identities.values()].some(ids => isMember(m,ids))))
+    else if (listed.some(m => former.some(id => inheritedRisk(m,id))))
       issues.add('目录继承仍可能允许原负责人访问');
   }
   for (const resource of [...resources,wiki(parent),...(target.rootNode ? [wiki(target.rootNode)] : [])]) {
-    const shared = await attempt('无法核对档案链接分享设置', () => api.linkSharing(resource));
-    if (shared !== 'closed') issues.add(shared ? '档案链接仍可通过分享访问' : '档案链接分享状态待核对');
+    await sharing(resource);
   }
   if (issues.size) return finish();
   for (const resource of resources) {
@@ -104,28 +114,34 @@ export async function reconcileFollowupAcl({ api, binding, target, owner, parent
   for (const token of new Set([fromDirectory, parent, target.rootNode].filter(Boolean))) {
     const directory = wiki(token);
     const listed = await attempt('无法核对父目录继承权限', () => api.members(directory));
-    const inherited = Object.fromEntries(former.map(id => [id, (listed || []).some(member =>
-      member.perm_type === 'container' && isMember(member, identities.get(id)))]));
+    const inherited = Object.fromEntries(former.map(id => [id, (listed || []).some(member => inheritedRisk(member,id))]));
+    if (token===parent || token===target.rootNode) await sharing(directory);
     if ((token === parent || token === target.rootNode || !moved) && Object.values(inherited).some(Boolean)) {
       issues.add('目录继承仍可能允许原负责人访问');
     }
     record.resources.push({ ...directory, directory: true, inherited, verified: Boolean(listed) });
   }
 
+  let organizationReadable = true;
   for (const resource of resources) {
     const listed = await attempt('无法读回档案协作者', () => api.members(resource));
-    const shared = await attempt('无法核对档案链接分享设置', () => api.linkSharing(resource));
-    if (shared !== 'closed') issues.add(shared ? '档案链接仍可通过分享访问' : '档案链接分享状态待核对');
-    const formerAccess = {};
+    const shared = await sharing(resource);
+    if (shared !== 'tenant_readable') organizationReadable = false;
+    const formerAccess = {}, formerActions = {};
     for (const id of former) {
       if (listed?.some(member => isMember(member, identities.get(id)))) issues.add('原负责人仍在档案协作者列表');
-      const access = await attempt('原负责人旧链接访问待验证', () => api.probeAccess(resource, id));
+      const action = shared === 'tenant_readable' && isCurrentMember(id) ? 'edit' : 'view';
+      formerActions[id] = action;
+      const access = await attempt('原负责人旧链接访问待验证', () => api.probeAccess(resource, id, action));
       formerAccess[id] = access || 'unverified';
-      if (access !== 'denied') issues.add(access === 'allowed' ? '原负责人仍可打开旧链接' : '原负责人旧链接访问待验证');
+      if (access !== 'denied') issues.add(action === 'edit' ?
+        (access === 'allowed' ? '原负责人仍可编辑原档案' : '原负责人编辑权限待验证') :
+        (access === 'allowed' ? '原负责人仍可打开旧链接' : '原负责人旧链接访问待验证'));
     }
-    record.resources.push({ ...resource, shared, formerAccess });
+    record.resources.push({ ...resource, shared, formerAccess, formerActions });
   }
 
+  record.organizationReadable = organizationReadable;
   record.formerVerified = !issues.size;
   return finish();
 }

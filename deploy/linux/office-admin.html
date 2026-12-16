@@ -678,7 +678,7 @@ const reviewLabels = {
         list.replaceChildren(...shown.slice(0,limit).map(row => {
           const archive = row.archive;
           const code = row.suffix || row.customerId?.slice(-8);
-          const checkNames = {directory:'接手目录',document:'原件身份',moved:'所在位置',incoming:'接手人编辑',former:'旧人访问'};
+          const checkNames = {directory:'接手目录',document:'原件身份',moved:'所在位置',incoming:'接手人编辑',former:'原负责人权限'};
           const checks = archive?.checks && el('div',{class:'checks'},Object.entries(checkNames).map(([id,name]) =>
             el('small',{'data-ok':String(archive.checks[id])},(archive.checks[id]?'✓ ':'○ ') + name)));
           const retry = async () => {
@@ -717,6 +717,8 @@ const reviewLabels = {
               c.from && el('small',{},c.from.slice(-6)+(c.original?' · 原号不变':' → '+(c.to?.slice(-6)||'待定'))),
               c.takeoverAt && el('small',{},when(c.takeoverAt)))) : '—'),
             el('div',{},el('small',{},'飞书档案'),archive ? badge(archive.status) : '—',
+              archive && el('small',{},archive.organizationReadable===true?'组织内持链接可读':
+                archive.organizationReadable===false?'未全部满足组织内只读':'分享范围待核验'),
               archive?.issues?.length ? el('small',{},archive.issues.join('，')) : null,
               archive?.at && el('small',{},when(archive.at)),retryButton),checks);
         }));
@@ -757,7 +759,7 @@ const reviewLabels = {
     }
     async function showReview(item) {
       const {dialog,content}=openReview(item ? item.name + ' · 逐户核对' : '一户一档 · 权限核对',
-        item ? '分别查看工作台负责人、企微接替回执和飞书档案权限。' : '仅显示本公司可见的已绑定档案。核对目录、原件和双方权限。');
+        item ? '分别查看工作台负责人、企微接替回执和飞书档案权限。' : '组织内持链接可读。另查现负责人编辑权和离职人员撤权。未核实前保留原件。');
       content.textContent='正在读取最近的核验结果…';
       try {
         const result=await api(item?'/office-api/admin/offboarding/details?employeeId='+encodeURIComponent(item.employeeId):'/office-api/admin/archive');
@@ -822,7 +824,7 @@ const reviewLabels = {
           if (!transfer && id===a.assignee) return notice('已指定该员工，请由本人扫码核验。',false);
           const title=transfer?'改为跨企微号转移？':'将「'+a.name+'」交给'+to.name+'？';
           const message=transfer?'工作台将把该号范围内的客户交给'+to.name+'，停止原号接管。仅在原号确定不再使用时选择。企微删除成员后才会按继承策略向接手人主号提交。':
-            '接管人需在「我的企微账号」扫码并确认。已另行分配的客户会保留，原有获客链接和限加状态不变。'+
+            '请先收回原号的登录权限，按需改名，保留原企微成员。接管人需在「我的企微账号」扫码并确认。已另行分配的客户会保留，原有获客链接和限加状态不变。'+
             (a.assignee?'更换人选将作废之前的扫码结果。':'');
           if (await confirmBox(title,message,transfer?'确认跨号转移':'确认指定',
               totals([['原工作号',a.userId.slice(-6)],['原有客户',a.count+' 位'],['接手人',to.name]])))
@@ -838,6 +840,9 @@ const reviewLabels = {
             a.assigneeName?'接管人 '+a.assigneeName:'保留原号及客户关系'),a.restriction?' · '+a.restriction:''),
           !cross && el('div',{class:'journey'},['指定员工','本人扫码','确认范围','接管完成'].flatMap((s,i)=>[
             i?el('i',{'aria-hidden':'true'}):null,el('span',{class:stage===3 || stage>i?'past':stage===i?'now':''},(stage===3 || stage>i?'✓ ':'')+s)])),
+          a.previousName && el('div',{class:'muted'},'原名 '+a.previousName+'，企微成员编号不变'),
+          a.archivesAtAcceptance>0 && el('div',{class:'ops'},el('span',{class:'muted'},'接管时关联 '+a.archivesAtAcceptance+' 份档案'),
+            state.salesAccess && el('button',{class:'row-link',onclick:()=>showReview()},'核对档案权限')),
           open(a)?el('div',{class:'ops'},picker,
             el('button',{class:'btn primary',disabled:!!failed.employees,onclick:()=>submit('reuse')},a.assignee?'更换人选':'指定接管人'),
             el('button',{class:'btn quiet',disabled:!!failed.employees,onclick:()=>submit('transfer')},'跨号转移')):
@@ -846,7 +851,7 @@ const reviewLabels = {
       });
       return [el('div',{class:'check-tools'},el('span',{class:'route-mark','aria-hidden':'true'},'↻'),
         el('div',{class:'copy'},el('b',{},'公司工作号 · 默认原号换人'),
-          el('div',{class:'muted'},'每个号可分别指定接管人。保留原号时无需在企微删除员工。仅停用或废弃原号时选择跨号转移。')),
+          el('div',{class:'muted'},'飞书确认离职后收回公司原号，可改名。指定在职销售，由本人扫码确认。只换部门不会发起离职交接，原号不再使用时才选跨号转移。')),
         el('button',{class:'btn',onclick:()=>activate('employees')},'查看在用工作号')),
         cards.length?el('div',{class:'takeover-grid'},cards):el('div',{class:'empty'},'暂无离职工作号。可在员工与权限查看在用工作号。')];
     }

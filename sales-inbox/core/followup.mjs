@@ -187,6 +187,11 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   });
   publisher = createFollowupPublisher({
     storage, source: followup.source, dateFor, readTarget, transport, ownerLocationFor,
+    isCurrentMember(id) {
+      const person = accounts.directory.get(id);
+      const tenant = companyIdentity()?.tenantKey;
+      return Boolean(tenant && person?.feishu_tenant === tenant && person.status === 'active' && !person.placeholder);
+    },
     eligibleOwner(id,customerId) {
       if (!accounts.officeRolesFor) return true;
       const person = accounts.directory.get(id);
@@ -435,7 +440,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     archiveState(id,owner) {
       const state = publisher.aclStatus(id,owner);
       return { status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
-        checks:state?.checks, at:state?.at, issues:state?.issues ?? [] };
+          checks:state?.checks, organizationReadable:state?.organizationReadable, at:state?.at, issues:state?.issues ?? [] };
     },
     syncLinkBackfill: customerId => publisher.syncLinkBackfill(customerId),
     model: () => followupConfig()?.model || env.DSH_SALES_FOLLOWUP_MODEL || '',

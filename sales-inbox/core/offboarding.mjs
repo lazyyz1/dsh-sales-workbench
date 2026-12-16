@@ -214,6 +214,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       restriction:addRestriction(storage,job.tenant,g.corpId,g.userId,now())?.label,
       count:g.customerIds.length, assignee:g.assignee, assigneeName:directory.get(g.assignee || '')?.name,
       acceptedAt:g.acceptedAt, transferred:g.transferred, excluded:g.excluded, deleted:g.deleted,
+      previousName:g.previousName, archivesAtAcceptance:g.result?.archives,
       verified:!!g.proof && g.proof.until > now()
     }));
     const pending = accounts.filter(a=>a.mode==='reuse' && !a.acceptedAt).length;

@@ -592,15 +592,19 @@
         const accept=async event=>{
           const submit=event.currentTarget;
           if (!await ask('确认接管「'+task.name+'」？','接管 '+task.count+' 位客户，含等候期间新客 '+task.incoming+
-            ' 位。排除 '+task.excluded+' 位。原企微号、获客链接和限加状态不变，历史业绩保留。档案权限另行核对。')) return;
+            ' 位。排除 '+task.excluded+' 位。原企微号、获客链接和限加状态不变，历史业绩保留。'+
+            (task.archives?'关联 '+task.archives+' 份原档案，权限另行核对。':'不移动飞书档案。'))) return;
           submit.disabled=true;
           try {
             const result=await api('/office-api/wecom/accept',{...reference,preview:task.preview},signal);
-            if (!signal.aborted) wecom(target,{text:'已接管 '+result.transferred+' 位客户，可进入工作台跟进。'});
+            if (!signal.aborted) wecom(target,{text:'已接管 '+result.transferred+' 位客户，可进入工作台跟进。'+
+              (result.archives?'涉及 '+result.archives+' 份原档案，请联系管理员单独核验权限。':'')});
           } catch(error) { if (!signal.aborted) wecom(target,{error:true,text:networkText(error)}); }
         };
         return el('section',{class:'takeover','aria-label':task.name},
           el('div',{class:'lead'},el('b',{},task.name),el('small',{},task.verified?'已核验 · 待确认':'公司原号 · 待接管')),
+          task.previousName && el('p',{},'原名「'+task.previousName+'」，已核对为同一企微成员。'),
+          task.archives>0 && el('p',{},'关联 '+task.archives+' 份原档案，接管后单独核验权限。'),
           el('p',{},'尾号 '+task.userId.slice(-6)+' · 共 '+task.count+' 位客户'+(task.incoming?'，含等候期间新增 '+task.incoming+' 位':'')+
             (task.excluded?'，另有 '+task.excluded+' 位已排除':'')+'。'+(task.verified?'确认后加入我的客户，原账号和历史跟进保留。':'请切换至这个企微号扫码，核验后再确认。')),
           el('button',{class:'primary',type:'button',disabled:!task.verified && me.wecomBindingEnabled===false,onclick:task.verified?accept:e=>startWecom(e,target,me.employee.id,reference)},

@@ -230,7 +230,15 @@ test('原号换人逐号指定、扫码、预览、确认。错号、并发改�
   assert.throws(()=>s.verifyAccount(manager.id,task,{...profile,userId:'wx-seller2'}),{status:409});
   s.verifyAccount(manager.id,task,profile);
   assert.equal(d.bindingOwner(corp,'wx-seller'),undefined);
+    const prior=s.takeoversFor(manager.id)[0];
+    const original={owner:seller.id,nodeToken:'origin',documentId:'doc'};
+    const files=storage.doc('customer-followup-bindings');
+    files.set(externalLead+'|target',original);
+    assert.throws(()=>s.acceptAccount(manager.id,prior),{status:409});
   const verified=s.takeoversFor(manager.id)[0];
+    assert.equal(verified.previousName,a.name);
+    assert.equal(verified.name,profile.name);
+    assert.equal(verified.archives,1);
   assert.equal(verified.count,1);
   assert.ok(verified.preview);
   const restarted=f.service();
@@ -244,6 +252,10 @@ test('原号换人逐号指定、扫码、预览、确认。错号、并发改�
   assert.equal(after.wecomOwnerId,manager.id);
   assert.equal(after.initialOwnerId,seller.id);
   assert.equal(after.wecom.memberId,'wx-seller');
+    assert.equal(after.wecom.memberName,profile.name);
+    assert.equal(result.archives,1);
+    assert.deepEqual(files.get(externalLead+'|target'),original);
+    assert.equal(restarted.list().items[0].accounts[0].previousName,a.name);
   assert.equal(after.archiveReview.claimEventId,after.events[0].id);
   assert.deepEqual(after.events.map(e=>e.reason),['公司工作号接管']);
   assert.equal(storage.getCustomer(second).owner_id,seller.id);

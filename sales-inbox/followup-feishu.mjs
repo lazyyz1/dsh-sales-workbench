@@ -335,7 +335,7 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
-  ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, claimFor = () => null,
+  ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, claimFor = () => null, isCurrentMember,
   workbenchUrlFor = () => '', canWrite = () => true,
   now = Date.now, safeCapacity, dateFor, autoPublish = () => true, generateGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
@@ -468,7 +468,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     });
     if (cooling) return cooling;
     const acl = await reconcileFollowupAcl({ api, binding: { ...binding, acl: pending }, target, owner, parent, verified,
-      membersFor, active: checked, now, formerOwners: knownFormer });
+      membersFor, active: checked, now, formerOwners: knownFormer, isCurrentMember });
     checked();
     if (acl.status === 'verified' && force) {
       const version = approvalFor(key.split('|')[0],owner,binding,target);
@@ -720,7 +720,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     }
     if (denied.get(key)) return { status: 'permission-denied', issues: ['飞书档案缺少编辑权限'] };
     const acl = binding.acl;
-    return acl ? { status:acl.status, issues:acl.issues, at:acl.at,
+    return acl ? { status:acl.status, issues:acl.issues, at:acl.at, organizationReadable:acl.organizationReadable,
       checks:{ directory:!!acl.directoryVerified, document:!!acl.documentVerified, moved:!!acl.moved,
         incoming:!!acl.granted, former:!!acl.formerVerified } } : null;
   }
