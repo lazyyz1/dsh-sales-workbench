@@ -6,6 +6,7 @@ import { sabcGradeView } from '../modules/crm-v2/legacy-mapping.mjs';
 import { actionBucket, isPipelineProspect, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 import { boardWecomDirectory } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { CRM_STAGES } from '../modules/shared/contracts.mjs';
+import { hasAcquisitionKind } from '../modules/intake-master/acquisition.mjs';
 
 const stageLabels = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', won: '已成交' };
 const counters = () => ({ customers: 0, newCustomers: 0, deletedByCustomer: 0, firstContacted: 0,
@@ -38,15 +39,19 @@ function visibleAccounts(directory, sales, includeUnclaimed) {
 }
 
 function intakeCounts(db, tenant, dates, ids, verified, restored, hasFacts) {
+  const classified = hasFacts && hasAcquisitionKind(db);
+  const owner = "coalesce(nullif(f.owner_id,''),b.person)";
   // 轮询可能没有接待事实表。两种来源按企业、客户、业务日去重，已有事实优先保留原归属。
   return db.prepare(`WITH bindings AS (
       SELECT value->>0 AS corp,value->>1 AS userid,value->>2 AS person FROM json_each(?)
     ), events(corp_id,follow_userid,ownerId,customer_id,business_date,deleted,occurred_at,event_key,polled) AS (
-      ${hasFacts ? `SELECT f.corp_id,f.follow_userid,coalesce(nullif(f.owner_id,''),b.person),f.customer_id,f.business_date,
+      ${hasFacts ? `SELECT f.corp_id,f.follow_userid,${classified ?
+        'CASE WHEN f.acquisition_kind IS NULL THEN ' + owner + ' ELSE f.owner_id END' : owner},f.customer_id,f.business_date,
         f.event_type='deleted_by_customer',f.occurred_at,f.event_key,0
       FROM intake_event_facts f LEFT JOIN bindings b ON f.corp_id=b.corp AND f.follow_userid=b.userid
       WHERE f.tenant_key=? AND f.business_date IN (SELECT value FROM json_each(?)) AND f.state_changed=1
         AND f.event_type IN ('added','re_added','deleted_by_customer')
+        ${classified ? "AND (f.acquisition_kind IS NULL OR f.acquisition_kind='external')" : ''}
       UNION ALL` : ''}
       SELECT value->>0,value->>1,value->>2,value->>3,value->>4,0,value->>5,'',1 FROM json_each(?)
     ), ranked AS (

@@ -48,7 +48,7 @@ export function createIntakeEventConsumer(options) {
   }) };
 }
 
-export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now,
+export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now, strictContinuity = false,
   readDb = work => work(db), runTransaction = work => immediate(db, () => work(db)) }) {
   const stamp = () => new Date(now()).toISOString();
   runTransaction(tx => {
@@ -89,6 +89,7 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
       if (instanceEpoch !== instance_epoch || watermark < last_seq ||
           (last_seq > 0 && (!last_prefix_hash || (checkpointPrefixHash && checkpointPrefixHash !== last_prefix_hash))) ||
           (last_seq > 0 && last_event_key && checkpointEventKey !== undefined && checkpointEventKey !== last_event_key)) {
+        if (strictContinuity && instance_epoch) throw new Error('Intake source or checkpoint changed');
         const reset = runTransaction(tx => {
           if (!matches(instance_epoch, last_seq, last_event_key, last_prefix_hash, tx)) return false;
           update(tx, instanceEpoch, 0, '', '');
@@ -103,12 +104,18 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
         const { seq, eventKey, corpId, externalId } = raw;
         const customerId = weComCustomerId(corpId, externalId);
         if (Object.hasOwn(raw, 'customerId') && raw.customerId !== customerId) throw new Error('Invalid intake event customerId');
-        const event = { ...raw, customerId };
-        const nextHash = raw.prefixHash || prefixHash(cursorHash, seq, eventKey);
+        const expected = prefixHash(cursorHash, seq, eventKey);
+        if (strictContinuity && (seq !== cursor + 1 || (raw.prefixHash && raw.prefixHash !== expected)))
+          throw new Error('Intake sequence gap or invalid prefix');
+        const nextHash = raw.prefixHash || expected;
+        const event = strictContinuity ? { ...raw, customerId, instanceEpoch, prefixHash: nextHash } : { ...raw, customerId };
         const advanced = runTransaction(tx => {
           if (!matches(instanceEpoch, cursor, cursorKey, cursorHash, tx)) return false;
           const at = stamp();
-          if (!tx.prepare('SELECT 1 FROM intake_consumed_events WHERE event_key=?').get(eventKey)) {
+          const receipt = tx.prepare('SELECT corp_id,customer_id,seq FROM intake_consumed_events WHERE event_key=?').get(eventKey);
+          if (strictContinuity && receipt && (receipt.corp_id !== corpId || receipt.customer_id !== customerId || receipt.seq !== seq))
+            throw new Error('Intake receipt conflicts with source');
+          if (!receipt) {
             if (INTAKE_EVENT_TYPES.includes(event.type)) {
               const result = applyEvent(event, tx);
               if (typeof result?.then === 'function') throw new TypeError('applyEvent returned a Promise');

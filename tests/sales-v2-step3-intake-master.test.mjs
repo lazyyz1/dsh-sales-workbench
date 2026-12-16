@@ -220,6 +220,9 @@ test('add, signed customer deletion and re-add update one row and advance the re
   const f = fixture(t);
   await f.send('add_external_contact');
   await f.drain();
+  assert.equal(f.notices.length, 0);
+  await f.enrich();
+  await f.drain();
   f.advance(17_000);
   await f.send('del_follow_user');
   await f.drain();
@@ -227,9 +230,10 @@ test('add, signed customer deletion and re-add update one row and advance the re
   assert.equal(f.records[0].fields.流失时间, start + 17_000);
   f.advance(1000);
   await f.send('add_external_contact');
+  await f.enrich();
   await f.drain();
   const { events } = f.s.store.listEventsSince();
-  assert.deepEqual(events.map(e => [e.seq, e.type, e.relationEpoch]), [[1, 'added', 1], [2, 'deleted_by_customer', 1], [3, 're_added', 2]]);
+  assert.deepEqual(events.map(e => [e.seq, e.type, e.relationEpoch]), [[1, 'added', 1], [3, 'deleted_by_customer', 1], [4, 're_added', 2]]);
   assert.ok(events.every(validateIntakeEvent));
   assert.equal(f.records.length, 1);
   assert.equal(f.records[0].fields.好友状态, '正常');
@@ -553,7 +557,7 @@ test('signed add ACK persists immediately, enrichment coalesces and a signed edi
   let calls = 0;
   f.api.detail = async () => { calls++; started.resolve(); return remote.promise; };
   const relation = () => f.s.store.getRelation(corp.corp_id, 'contact', 'seller');
-  const detail = name => ({ name, follows: [{ userid: 'seller', createtime: start / 1000, remark: name + '备注' }] });
+  const detail = name => ({ name, follows: [{ userid: 'seller', createtime: start / 1000, add_way: 16, remark: name + '备注' }] });
   try {
     const timeout = AbortSignal.timeout(1000);
     await Promise.race([f.send('add_external_contact'), new Promise((_, reject) =>
@@ -721,6 +725,9 @@ test('existing M1 ledger, stream and pending receipts survive repeated schema up
   f.db.exec(`DROP TABLE intake_customer_state;
     DROP TABLE publisher_authority;
     ALTER TABLE intake_events DROP COLUMN prefix_hash;
+    ALTER TABLE intake_events DROP COLUMN event_version;
+    ALTER TABLE intake_events DROP COLUMN add_way;
+    ALTER TABLE intake_events DROP COLUMN time_provisional;
     ALTER TABLE publish_receipts DROP COLUMN awaiting_enrichment;
     ALTER TABLE publish_receipts DROP COLUMN ledger_version;
     ALTER TABLE publish_receipts DROP COLUMN lease_generation;
@@ -733,6 +740,8 @@ test('existing M1 ledger, stream and pending receipts survive repeated schema up
   await f.restart();
   await f.restart();
   assert.equal(f.s.store.listEventsAfter().events[0].stateChanged, true);
+  assert.equal(f.s.store.listEventsAfter().events[0].eventVersion, 1);
+  assert.equal(f.s.store.listEventsAfter().events[0].addWay, null);
   assert.equal(f.s.store.listEventsAfter().events[0].prefixHash, createHash('sha256').update('GENESIS|1|legacy').digest('hex'));
   assert.equal(f.db.prepare('SELECT primary_owner FROM intake_customer_state').get().primary_owner, 'seller');
   assert.throws(() => f.db.exec("UPDATE intake_events SET prefix_hash=''"), /append-only/);
@@ -806,7 +815,9 @@ test('two complete absences switch persisted primary owner and update the existi
   f.advance(1000);
   f.record('B', 'added', { followUserId: 'B' });
   await f.drain();
-  f.api.get = async path => path.endsWith('follow_user_list') ? { follow_user: ['B'] } : { external_userid: ['contact'] };
+  // Both members must be visible before an empty customer list can constitute an absence.
+  f.api.get = async (path, q) => path.endsWith('follow_user_list') ? { follow_user: ['A', 'B'] } :
+    { external_userid: q.userid === 'B' ? ['contact'] : [] };
   const owner = () => f.db.prepare('SELECT primary_owner FROM intake_customer_state').get().primary_owner;
   await f.s.pollCorp(corp.corp_id);
   assert.equal(owner(), 'A');
@@ -1043,7 +1054,7 @@ test('two absences preserve A across migration until B takes over the existing r
   f.record('first-owner', 'added', { followUserId: 'A' });
   await f.drain();
   assert.deepEqual(f.records.map(r => r.fields.负责销售), ['A']);
-  f.api.get = async () => ({ follow_user: [] });
+  f.api.get = async path => path.endsWith('follow_user_list') ? { follow_user: ['A'] } : { external_userid: [] };
   await f.s.pollCorp(corp.corp_id);
   await f.s.pollCorp(corp.corp_id);
   const state = () => f.db.prepare('SELECT primary_owner,last_published_owner FROM intake_customer_state').get();
@@ -1332,6 +1343,22 @@ test('pollCorp 遇到个别成员返回 84061 时按成员跳过且不误判 unk
   await assert.rejects(f.s.pollCorp(corp.corp_id), /other err/);
 });
 
+test('无部门分流的回调先核验添加方式，内部转接和暂不可见的成员不误发新客通知', async t => {
+  const f = fixture(t);
+  await f.send('add_external_contact');
+  await f.drain();
+  assert.equal(f.notices.length, 0);
+  f.api.detail = async () => ({ name: '转接', follows: [{ userid: 'seller', createtime: start / 1000, add_way: 202 }] });
+  await f.enrich();
+  await f.drain();
+  assert.equal(f.notices.length, 0);
+  assert.equal(f.rows().filter(r => r.kind === 'group_notice').length, 0);
+  f.api.get = async () => ({ follow_user: [] });
+  await f.s.pollCorp(corp.corp_id);
+  await f.s.pollCorp(corp.corp_id);
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').friend_status, 'active');
+});
+
 test('add_way=201/202 内部共享与管理员分配仍同步多维表，但抑制新客进线群通知', async t => {
   // Case 1: pollCorp 扫描到 add_way=202, 201, 16 三个新客户
   const f1 = fixture(t);
@@ -1459,6 +1486,7 @@ test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重�
 
   f.advance(5_000);
   await f.send('add_external_contact', { extra: '<State>dy_card_02</State>' });
+  await f.enrich();
   await f.drain();
   const reMsg = f.notices[1];
   assert.equal(reMsg.msg_type, 'interactive');

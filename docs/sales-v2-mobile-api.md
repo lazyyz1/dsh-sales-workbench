@@ -4,6 +4,8 @@
 
 工作台当前租户须有效且与员工 `actor.tenantId` 一致。客户卡显式设置的 `tenantKey` 须与工作台一致。历史卡缺少此字段或值为 null 时，服务端按当前负责人 ID 查询人员目录的飞书租户；全范围销售也适用。列表在分组计数和分页前剔除越界及无法证明归属的卡。跨公司、跨租户或无法证明归属的客户，按 ID 或企微号读取、写入、成交、交接和侧边栏军师都返回 404 `CUSTOMER_NOT_FOUND`。同公司同事的客户可以读，写入返回 403 `READ_ONLY`。会话与当前工作台租户不符时，客户入口（含列表、军师）同样返回 404；朋友圈草稿和签名入口返回 403 `MOBILE_SCOPE_FORBIDDEN`。
 
+**企微公司归属校验（V4 第一阶段）**　客户显式租户和已知负责人租户发生冲突时拒绝访问。服务端只给已核验来源的新卡记录公司归属，忽略导入请求自报的租户。同公司待认领新卡可在全部客户中只读查看，不能直接写入。历史卡仅能关联到待认领队列时，离线对账列出候选，线上读取与写入均不接受候选作为授权依据。归属冲突、内部编号和对账理由不通过客户接口返回。详情、证据、原图和录音沿用同一服务端校验和查看审计。
+
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
 | `GET /sales/m-api/customers` | 可选 `scope, planBucket, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, cursor, limit, asOf` | `{asOf, counts, planCounts?, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，403 `MOBILE_BOARD_FORBIDDEN` |

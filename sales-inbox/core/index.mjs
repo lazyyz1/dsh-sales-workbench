@@ -1041,6 +1041,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const masterConfig = config.intakeMaster;
   const intakeHostSync = masterConfig?.fetchEvents || masterConfig?.eventsUrl && masterConfig.internalToken
     ? createIntakeHostSync({ storage, deals, now, tenantKey: () => companyIdentity()?.tenantKey,
+      configuredCorps: () => [...configuredCorps(), readSyncConfig().corpId, ...(masterConfig.ownedCorpIds ?? [])],
       resolveOwner: (...args) => accounts.directory.leadOwner(...args),
       fetchEvents: masterConfig.fetchEvents ?? intakeEventsFetcher(masterConfig, fetchImpl),
       accountHealth: masterConfig.accountHealth ?? config.accountHealth,

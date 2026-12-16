@@ -1,6 +1,7 @@
 import { businessTimezone, instantForDate, shiftBusinessDate } from './business-clock.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
+import { eligibleCardAdd, hasAcquisitionKind } from './modules/intake-master/acquisition.mjs';
 
 export const dailyMetrics = [
   ['wechatAdded', '新加好友'], ['communicationConfirmed', '有效沟通'], ['phoneCalls', '打电话'],
@@ -73,13 +74,15 @@ export function windowRecordings(db, tenant, start, end) {
 export function dailyInputs(db, tenant, start, end, rosterStart) {
   const exists = name => db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name);
   const hasIntake = tenant && exists('intake_event_facts');
+  const classified = hasIntake && hasAcquisitionKind(db);
+  const eligible = classified ? "(acquisition_kind IS NULL OR acquisition_kind='external')" : '1';
   const friends = rosterStart == null && hasIntake ? db.prepare(`SELECT customer_id AS customerId, owner_id AS ownerId
-    FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')
+    FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added') AND ${eligible}
       AND unixepoch(occurred_at,'subsec')*1000>=? AND unixepoch(occurred_at,'subsec')*1000<?
     ORDER BY unixepoch(occurred_at,'subsec'),owner_id`).all(tenant,start,end) : [];
   // Keep customers with older facts too, so a fallback timestamp cannot count them a second time.
   const additions = rosterStart != null && hasIntake ? db.prepare(`WITH added AS (
-    SELECT customer_id, round(unixepoch(occurred_at,'subsec')*1000) AS at FROM intake_event_facts
+    SELECT customer_id, CASE WHEN ${eligible} THEN round(unixepoch(occurred_at,'subsec')*1000) ELSE -1 END AS at FROM intake_event_facts
     WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added'))
     SELECT customer_id, max(at>=? AND at<?) AS today, max(at>=? AND at<?) AS recent
     FROM added GROUP BY customer_id`).all(tenant,start,end,rosterStart,end) : [];
@@ -129,7 +132,7 @@ export function dailyPreview({ date, today, window, people, leads, recordings, t
     let owner = intakeOwners.get(lead.id);
     if (lead.wecom && !intakeOwners.has(lead.id)) {
       const added = lead.wecom.addedAt || lead.enteredAt;
-      if (contains(added)) {
+      if (contains(added) && eligibleCardAdd(lead)) {
         owner = byId.get(lead.initialOwnerId ?? businessOwnerAt(lead, added));
       } else {
         const restored = lead.events?.findLast(event => event?.type === 'wecom-restored' && !event.revokedAt && contains(event.at));

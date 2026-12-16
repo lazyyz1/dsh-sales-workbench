@@ -215,7 +215,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       log(`已导入 ${contact.name} → ${ownerName}（${result.created ? '新建' : '更新'}）`);
     }
     return { at: new Date(now()).toISOString(), owner: first.userid, name: contact.name, ownerName,
-      matchingClues: true, clueSnapshot: clueVersion(matchingClues(contact, first)) };
+      matchingClues: true, followers: contact.follows.map(item => item.userid), clueSnapshot: clueVersion(matchingClues(contact, first)) };
   }
 
   async function lifecycle(state, id, kind, extra = {}) {
@@ -352,12 +352,17 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
           if (state.missing[id]?.removed || seen.operation?.signature === JSON.stringify(['removed', undefined])) {
             processed++;
             await lifecycle(state, id, 'restored');
+            seen.refreshRelations = true;
             delete state.missing[id];
             save(state);
             continue;
           }
           delete state.missing[id];
-          if (seen.matchingClues && seen.owner && owners.has(seen.owner)) continue;
+          if (seen.matchingClues && seen.owner && owners.has(seen.owner) && !seen.refreshRelations &&
+              [...owners].every(user => user === seen.owner || seen.followers?.includes(user))) {
+            seen.followers = [...owners];
+            continue;
+          }
           processed++;
           const contact = await detail(id);
           const current = contact.follows.find(item => item.userid === seen.owner);
@@ -368,7 +373,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
               seen.matchingClues = true;
             }
             seen.clueSnapshot = clueVersion(clues);
-          } else {
+          } else if (!denied(state, seen.owner) && state.members.includes(seen.owner)) {
             const next = contact.follows.find(item => state.members.includes(item.userid));
             if (next) {
               await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
@@ -377,6 +382,8 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
               seen.clueSnapshot = clueVersion(matchingClues(contact, next));
             }
           }
+          seen.followers = contact.follows.map(item => item.userid);
+          delete seen.refreshRelations;
           save(state);
         } catch (error) {
           if (!seen) state.pending[id] = { at: new Date(now()).toISOString(), error: error.message };
@@ -388,7 +395,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         if (seen.baseline || present.has(id)) continue;
         const missing = state.missing[id];
         if (missing?.removed) continue;
-        if (!removalComplete || (seen.owner && denied(state, seen.owner))) {
+        if (!removalComplete || (seen.owner && (denied(state, seen.owner) || !state.members.includes(seen.owner)))) {
           if (!seen.operation) delete state.missing[id];
           continue;
         }

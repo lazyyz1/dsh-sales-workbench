@@ -14,6 +14,8 @@ import { screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 import { customerTransfers } from '../customer-transfers.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
+import { INTERNAL_TRANSFER_ADD_WAYS } from '../modules/intake-master/acquisition.mjs';
+import { createCustomerAccess } from '../modules/mobile-api/customer-access.mjs';
 
 export function createLeadServices({ storage, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, lastScreenshotAt = () => null, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
@@ -367,6 +369,18 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
     const created = storage.transaction(() => {
       if (storage.getCustomer(id)) return false;
       const lead = prepareWeComImport(body, at, null, RequestError, resolveOwner);
+      const tenant = companyIdentity?.()?.tenantKey;
+      if (tenant) {
+        const config = readSyncConfig();
+        const corps = [config.corpId, ...(config.intakeMaster?.ownedCorpIds ?? [])];
+        if (corps.includes(body.corpId)) {
+          const scope = createCustomerAccess({ storage, configuredCorps: () => corps }).snapshot({
+            actor: { tenantId: tenant }, workspaceTenant: () => tenant,
+            ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant,
+          });
+          if (scope.companyProof(lead).decision !== 'review') lead.tenantKey = tenant;
+        }
+      }
       if (observedByCallback) lead.wecom.observedAt = now();
       storage.insertCustomer({ ...lead, feishuSync: '同步中' });
       intakeUploads.set(id, { attempts: 0, issue: '', next: now() });
@@ -374,7 +388,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
     });
     if (created) {
       await uploadIntake(id);
-      if (!body.backfill) await onIntake(id);
+      if (!body.backfill && !INTERNAL_TRANSFER_ADD_WAYS.has(body.addWay)) await onIntake(id);
     }
     return { lead: getLead(id), created };
   }

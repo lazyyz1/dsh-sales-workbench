@@ -90,8 +90,10 @@ export function openIntakeDatabase(file = 'intake-master.sqlite') {
         CREATE TABLE IF NOT EXISTS master_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       `);
       for (const [table, columns] of Object.entries({
-        intake_ledger: { enrichment_failures: 'INTEGER NOT NULL DEFAULT 0', needs_enrichment: 'INTEGER NOT NULL DEFAULT 0', remark: 'TEXT', profile_version: 'INTEGER NOT NULL DEFAULT 0' },
-        intake_events: { primary_owner_userid: 'TEXT', other_active_followers: 'INTEGER', prefix_hash: "TEXT NOT NULL DEFAULT ''", state_changed: 'INTEGER NOT NULL DEFAULT 1' },
+        intake_ledger: { enrichment_failures: 'INTEGER NOT NULL DEFAULT 0', needs_enrichment: 'INTEGER NOT NULL DEFAULT 0',
+          remark: 'TEXT', profile_version: 'INTEGER NOT NULL DEFAULT 0', time_provisional: 'INTEGER NOT NULL DEFAULT 0' },
+        intake_events: { primary_owner_userid: 'TEXT', other_active_followers: 'INTEGER', prefix_hash: "TEXT NOT NULL DEFAULT ''", state_changed: 'INTEGER NOT NULL DEFAULT 1',
+          event_version: 'INTEGER NOT NULL DEFAULT 1', add_way: 'INTEGER', time_provisional: 'INTEGER NOT NULL DEFAULT 0' },
         intake_customer_state: { last_published_owner: "TEXT NOT NULL DEFAULT ''" },
         publish_receipts: { awaiting_enrichment: 'INTEGER NOT NULL DEFAULT 0', ledger_version: 'INTEGER NOT NULL DEFAULT 0', lease_generation: 'INTEGER NOT NULL DEFAULT 0', claimed_at: 'INTEGER' },
       })) {

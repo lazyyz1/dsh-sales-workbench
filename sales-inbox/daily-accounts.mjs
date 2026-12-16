@@ -1,6 +1,7 @@
 import { dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
 import { dailyAccountId, otherDailyAccountId } from './business-ownership.mjs';
+import { eligibleCardAdd } from './modules/intake-master/acquisition.mjs';
 
 export { dailyAccountId, otherDailyAccountId };
 
@@ -99,9 +100,9 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     if (!receiptIds) candidates.add(id);
     const at = new Date(lead.wecom?.addedAt || lead.enteredAt).getTime();
     const fact = additions.get(lead.id);
-    const added = (fact ? fact.today : at >= window.start && at < window.end) ||
+    const added = (fact ? fact.today : eligibleCardAdd(lead) && at >= window.start && at < window.end) ||
       lead.events?.some(event => event?.type === 'wecom-restored' && !event.revokedAt && inDay(event.at));
-    const recent = fact ? fact.recent : at >= rosterStart && at < window.end;
+    const recent = fact ? fact.recent : eligibleCardAdd(lead) && at >= rosterStart && at < window.end;
     const communications = effectiveCommunications(lead, recordings, inDay);
     const communicated = communications.length > 0;
     const phoneCalls = communications.filter(item => item.recording).length;

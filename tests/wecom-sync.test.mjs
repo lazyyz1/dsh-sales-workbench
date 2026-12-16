@@ -180,6 +180,33 @@ test('owner change produces one handoff and notification, preserves chats and im
   assert.deepEqual(sent.filter(row => row.text.content.includes('客户转交')).map(row => row.touser), ['b']);
 });
 
+test('只轮询也保留多人接待，原号暂时不可见时不改主责、不判流失', async t => {
+  const f = fixture(t);
+  const sync = f.create();
+  await sync.tick();
+  f.lists.set('a', ['customer']);
+  const first = { ...follow('a'), add_way: 16, state: 'original' };
+  f.details.set('customer', [first]);
+  await sync.tick();
+  f.lists.set('b', ['customer']);
+  const second = { ...follow('b', 3456), add_way: 202 };
+  f.details.set('customer', [first,second]);
+  await sync.tick();
+  await sync.tick();
+  const card = () => f.records.get('customer').wecom;
+  assert.deepEqual(card().relations.map(r => [r.memberId, r.addWay]), [['a',16],['b',202]]);
+  f.lists.delete('a');
+  f.details.set('customer', [second]);
+  await sync.tick();
+  f.lists.set('b', []);
+  await sync.tick();
+  await sync.tick();
+  assert.equal(card().memberId, 'a');
+  assert.equal(card().state, 'original');
+  assert.equal(Boolean(card().removed), false);
+  assert.deepEqual(f.posts.map(p => p.kind), [undefined, 'matching-clues']);
+});
+
 test('84061 warns only once, skips that member until the next business day, and status names the member', async t => {
   const env = fixture(t);
   env.lists.set('a', 84061);

@@ -191,6 +191,12 @@ const intakeFields = ['seq', 'eventKey', 'corpId', 'externalId', 'followUserId',
 export function validateIntakeEvent(event, { allowUnknownMetadata = false } = {}) {
   if (!event || typeof event !== 'object' || Array.isArray(event) || !intakeFields.every(key => Object.hasOwn(event, key))) return false;
   const { seq, eventKey, corpId, externalId, followUserId, relationEpoch, type, occurredAt, source } = event;
+  if (event.eventVersion != null && ![1, 2].includes(event.eventVersion)) return false;
+  if (event.addWay != null && (!Number.isSafeInteger(event.addWay) || event.addWay < 0)) return false;
+  if (event.eventVersion === 2 && (!Object.hasOwn(event, 'addWay') ||
+      typeof event.timeProvisional !== 'boolean' || typeof event.stateChanged !== 'boolean' ||
+      !Number.isFinite(timestampMs(event.createdAt)) ||
+      (event.enteredAt != null && !Number.isFinite(timestampMs(event.enteredAt))))) return false;
   return positiveInteger(seq) && typeof eventKey === 'string' && eventKey.trim().length > 0 &&
     [corpId, externalId, followUserId].every(validWeComId) && positiveInteger(relationEpoch) &&
     (INTAKE_EVENT_TYPES.includes(type) || (allowUnknownMetadata && event.stateChanged === false &&

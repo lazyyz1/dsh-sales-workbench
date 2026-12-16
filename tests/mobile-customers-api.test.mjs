@@ -77,6 +77,41 @@ function fixture(t) {
     advance: ms => { clock += ms; }, restartRoutes: () => { handle = newHandler(); } };
 }
 
+test('待认领历史客户的拟修复不放权，已证明公司归属的新卡只读且查阅不认领', async t => {
+  const f = fixture(t);
+  const queue = (member, owner, tenant = 'tenant') => f.storage.transaction(() => f.storage.read(db =>
+    db.prepare(`INSERT INTO unclaimed_wecom_accounts(corp_id,user_id,name,discovered_at,owner_key,tenant_key)
+      VALUES(?,?,?,datetime('now'),?,?)`).run(corpId, member, '同名', owner, tenant)));
+  function add(memberId, owner, externalId, extra = {}) {
+    const id = weComCustomerId(corpId, externalId);
+    f.add(id, {}, { wecom: { corpId, memberId, externalId }, owner: { id: owner }, ...extra });
+    return id;
+  }
+  queue('queued', 'unclaimed-slot');
+  queue('legacy', 'P-old', null);
+  const a = add('queued', 'unclaimed-slot', 'wmOne');
+  const b = add('legacy', 'P-old', 'wmTwo');
+  const conflict = add('queued', 'P-previous', 'wmThree');
+  const foreign = add('queued', 'unclaimed-slot', 'wmFour', { tenantKey: 'elsewhere' });
+  f.add('wrong-id', {}, { wecom: { corpId, memberId: 'queued', externalId: 'wmOne' }, owner: { id: 'unclaimed-slot' } });
+  assert.deepEqual((await f.http()).items, []);
+  assert.deepEqual((await f.http('?scope=all')).items, []);
+  for (const id of [a,b]) await f.http('/' + id, { status: 404 });
+  const newCard = add('queued', 'unclaimed-slot', 'wmNew', { tenantKey: 'tenant' });
+  assert.deepEqual((await f.http('?scope=all')).items.map(x => x.id), [newCard]);
+  assert.equal((await f.http('/' + newCard)).canEdit, false);
+  assert.equal((await f.http('/' + newCard)).readOnly, true);
+  assert.equal((await f.http('/' + newCard + '/crm', { method: 'POST', status: 403 })).code, 'READ_ONLY');
+  assert.equal(f.storage.getCustomer(newCard).body.owner.id, 'unclaimed-slot');
+  assert.equal(f.storage.getCustomer(a).body.tenantKey, undefined);
+  assert.equal(f.storage.read(db => db.prepare('SELECT count(*) n FROM customer_view_audit').get().n), 1);
+  for (const id of [conflict, foreign, 'wrong-id']) await f.http('/' + id, { status: 404 });
+  f.storage.transaction(() => f.storage.read(db => db.exec("UPDATE unclaimed_wecom_accounts SET ignored=1 WHERE user_id='queued'")));
+  await f.http('/' + a, { status: 404 });
+  queue('other-tenant', 'unclaimed-other', 'elsewhere');
+  await f.http('/' + b, { status: 404 });
+});
+
 test('正式客户、归属范围、企微主体、迁移及会话类型通过同一入口校验', async t => {
   const f = fixture(t);
   f.add('mine');
