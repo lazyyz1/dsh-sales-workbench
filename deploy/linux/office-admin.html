@@ -674,7 +674,7 @@ const reviewLabels = {
         const q = search.value.trim().toLowerCase();
         for (const b of buttons) b.setAttribute('aria-pressed',String(b.dataset.mode===filter));
         const shown = rows.filter(r=>(filter==='all' || (filter==='issue')===problem(r)) &&
-          [r.customerId?.slice(-8),r.suffix,r.ownerName].join(' ').toLowerCase().includes(q));
+          [r.customerId?.slice(-8),r.suffix,r.ownerName,r.accountSuffix].join(' ').toLowerCase().includes(q));
         list.replaceChildren(...shown.slice(0,limit).map(row => {
           const archive = row.archive;
           const code = row.suffix || row.customerId?.slice(-8);
@@ -709,7 +709,8 @@ const reviewLabels = {
             } catch(error) { note.textContent=error.message;apply.disabled=false; }
           }},'确认转给 '+row.receiverName);
           return el('div',{class:'audit-line',role:'listitem'},
-            el('div',{},el('small',{},'客户尾号'),el('b',{class:'customer-code'},code || '待核对')),
+            el('div',{},el('small',{},'客户尾号'),el('b',{class:'customer-code'},code || '待核对'),
+              row.accountSuffix && el('small',{},'工作号尾号 '+row.accountSuffix)),
             el('div',{},el('small',{},'工作台主责'),row.responsibility ? badge(row.responsibility) : '只读查询',
               row.ownerName && el('small',{},row.ownerName),apply),
             el('div',{},el('small',{},'企微接替'),contacts.length ? contacts.map(c=>el('div',{},badge(c.state),
@@ -757,12 +758,47 @@ const reviewLabels = {
       if (result.unmatched) note.textContent='另有 '+result.unmatched+' 条回执无法匹配可见客户。';
       draw();
     }
-    async function showReview(item) {
+    async function archiveOverview() {
+      const {dialog,content}=openReview('销售档案与客资','按当前负责人汇总。准备个人目录不移动原件，迁档和权限须逐户核验。');
+      content.textContent='正在核对销售、客户和个人目录…';
+      try {
+        const { rows }=await api('/office-api/admin/archive/overview');
+        if (!dialog.open) return;
+        const labels={configured:'已绑定目录',review:'建目录待核',missing:'未绑定目录',unavailable:'总目录待配置'};
+        const message=el('p',{role:'status',class:'muted'});
+        const list=el('div',{class:'audit-list'});
+        const total=key=>rows.reduce((n,r)=>n+r[key],0);
+        for (const row of rows) {
+          const label=el('small',{},labels[row.folder]);
+          const prepare=el('button',{class:'btn',onclick:async()=>{
+            if (!await confirmBox('为'+row.name+'准备个人目录？','将先查找「'+row.name+'｜客户跟进」。已有目录须核实本人编辑权限。缺少目录时创建并授予本人编辑权，本次不迁档。','确认准备')) return;
+            prepare.disabled=true;
+            message.textContent='正在核验飞书身份、目录和权限…';
+            try {
+              const result=await api('/office-api/admin/archive/folder',{employeeId:row.employeeId,version:row.version});
+              label.textContent=labels[result.state];
+              prepare.remove();
+              message.textContent=row.name+'的个人目录已绑定。原件位置未变。';
+            } catch(error) { message.textContent=error.message; prepare.disabled=false; }
+          }},row.folder==='review'?'重新核验':'准备目录');
+          list.append(el('div',{class:'audit-line'},
+            el('div',{},el('b',{},row.name),el('small',{},row.accounts+' 个已核验工作号')),
+            el('div',{},row.customers+' 位客户',el('small',{},row.archived+' 份已绑定档案')),
+            el('div',{},row.review+' 份待核',el('small',{},row.eligible+' 位符合自动建档条件')),
+            el('div',{},label,['missing','review'].includes(row.folder) && prepare,
+              row.archived>0 && el('button',{class:'row-link',onclick:()=>showReview(null,row.employeeId)},'逐户查看'))));
+        }
+        content.replaceChildren(totals([['当前客户',total('customers')],['已绑档案',total('archived')],['权限待核',total('review'),total('review')>0]]),
+          list,message,el('small',{class:'muted'},'符合条件仅统计未绑定原档的客户，自动整理和发布仍按现有开关执行。'));
+      } catch(error) { content.textContent=error.message; }
+    }
+    async function showReview(item,employeeId) {
       const {dialog,content}=openReview(item ? item.name + ' · 逐户核对' : '一户一档 · 权限核对',
         item ? '分别查看工作台负责人、企微接替回执和飞书档案权限。' : '组织内持链接可读。另查现负责人编辑权和离职人员撤权。未核实前保留原件。');
       content.textContent='正在读取最近的核验结果…';
       try {
-        const result=await api(item?'/office-api/admin/offboarding/details?employeeId='+encodeURIComponent(item.employeeId):'/office-api/admin/archive');
+        const result=await api(item?'/office-api/admin/offboarding/details?employeeId='+encodeURIComponent(item.employeeId):
+          '/office-api/admin/archive'+(employeeId?'?employeeId='+encodeURIComponent(employeeId):''));
         if (dialog.open) renderReview(content,result,item?'employee':'archive',item);
       } catch(error) { content.textContent=error.message; }
     }
@@ -1157,6 +1193,7 @@ const reviewLabels = {
           el('input',{type:'checkbox',class:'switch',id:'show-ignored',checked:state.showIgnored,
             onchange:event => { state.showIgnored=event.target.checked; render(); }}),'显示已忽略'));
       } else if (state.tab === 'employees') {
+        if (state.salesAccess) tabTools.append(el('button',{class:'btn',onclick:archiveOverview},'销售档案与客资'));
         if (state.canAssignHr && state.salesPolicy) tabTools.append(el('button',{class:'btn',onclick:editDepartments},'销售部门授权'));
         const updateSearch = event => { state.query=event.target.value; render(true); };
         tabTools.append(

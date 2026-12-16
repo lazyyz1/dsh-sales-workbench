@@ -687,6 +687,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const r4 = createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, storage, logger, profile, quality,
     connectionStatus: () => connections.status(), connect: ensureSyncDaemon, teamLogin });
   followup = createFollowupServices({ lastScreenshotAt: mobileEvidence.lastScreenshotAt, storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings, dossiers, gradeSuggestions,
+    feishuAppId: feishu.appId,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
     harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel, model: () => profileModel(env),
@@ -1049,6 +1050,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       fetchEvents: masterConfig.fetchEvents ?? intakeEventsFetcher(masterConfig, fetchImpl),
       accountHealth: masterConfig.accountHealth ?? config.accountHealth,
       onError: error => logger.warn('[sales-inbox] 账号健康告警待重试', error.message) }) : null;
+  async function runFollowup(stopped) {
+    await followup.tick({stopped,manualOnly:portraitAcceptance});
+    if (!portraitAcceptance && !stopped()) await followup.prepareNextFolder(stopped);
+  }
   const scheduler = createScheduler([
     ...(intakeHostSync ? [['intake-consumer', 30000, intakeHostSync.syncOnce, '进客事件同步失败']] : []),
     ...(journal?.tasks ?? []),
@@ -1096,12 +1101,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       }, '已撤销录音物理文件清理失败'],
       ['daily-upload', 60000, stopped => !pauseDaily && daily.tick(stopped), '日报自动上传任务失败'],
       ['customer-analysis', 10000, async stopped => {
-        if (!scheduledFollowup && followup.configured()) await followup.tick({ stopped });
+        if (!scheduledFollowup && followup.configured()) await runFollowup(stopped);
         if (!stopped()) await analysisTick(stopped);
       }, '客户档案任务暂时无法处理'],
     ] : []),
     ...(scheduledFollowup ? [
-      ['customer-followup', 6000, stopped => followup.tick({ stopped, manualOnly: portraitAcceptance }), '客户跟进档案任务暂时无法处理'],
+      ['customer-followup', 6000, runFollowup, '客户跟进档案任务暂时无法处理'],
     ] : []),
     ...(!legacyDaemon ? [['wecom-api-sync', 5000, daemon.tick, '企微同步失败']] : []),
     ...(capabilities.wecomApiSync === 'legacy-worker' && intakeEnabled() ? [

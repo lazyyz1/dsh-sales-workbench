@@ -240,6 +240,33 @@ test('在职企微回执只读查询，逐户确认前重查真实接待和最�
   assert.equal(f.card().body.wecom.addedMemberId,'wxA');
 });
 
+test('管理员目录准备独立于客户迁档，员工汇总排除异租户，岗位变化使旧操作失效', async t=>{
+  const writes=[];
+  const f=fixture(t,true,false,null,{
+    employeeFolder:()=>({state:'missing'}),
+    archiveState:id=>({status:id==='old'?'acl-review-needed':'unbound'}),
+    autoArchiveEligible:()=>true,
+    async prepareEmployeeFolder(id,check,operator){ check();writes.push([id,operator]);return {state:'configured'}; },
+    retryAcl:()=>assert.fail('准备目录不能迁档'),
+  });
+  const admin=(await f.signIn('admin','company')).session, sales=(await f.signIn('seller','sales')).session;
+  const owner=f.person('seller'),actor=f.person('admin');
+  for(const id of ['old','new','other']) f.storage.insertCustomer({id,name:id,tenantKey:id==='other'?'outside':tenantKey,
+    owner:{id:owner.id},wecom:{corpId,memberId:'seller'},events:[]});
+  const query=who=>f.request('admin/archive/overview',undefined,who);
+  assert.equal((await query(sales)).status,403);
+  const info=await (await query(admin)).json();
+  const row=info.rows.find(r=>r.employeeId===owner.id);
+  assert.deepEqual([row.customers,row.archived,row.review,row.eligible,row.folder],[2,1,1,1,'missing']);
+  const prepare=(who,version)=>f.request('admin/archive/folder',{employeeId:owner.id,version},who);
+  assert.equal((await prepare(sales,row.version)).status,403);
+  assert.equal((await prepare(admin,'old')).status,409);
+  assert.equal((await prepare(admin,row.version)).status,200);
+  await f.request('admin/sales-access',{employeeId:owner.id,action:'deny'},admin);
+  assert.equal((await prepare(admin,row.version)).status,409);
+  assert.deepEqual(writes,[[owner.id,actor.id]]);
+});
+
 test('V4 一户一档管理隔离公司和岗位，单户权限复核不触发企微转接', async t => {
   const calls = [];
   const f = fixture(t,true,false,null,{archiveState:()=>({status:'acl-review-needed',issues:['旧链接待核']}),

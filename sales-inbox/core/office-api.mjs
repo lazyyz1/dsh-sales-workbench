@@ -12,12 +12,12 @@ import { salesHandover } from './sales-handover.mjs';
 
 const methods = new Map([
   ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
-    'admin/offboarding/details','admin/archive'].map(path => [path, 'GET']),
+    'admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
     'admin/sales-policy', 'admin/sales-access', 'wecom/restriction', 'admin/wecom-restriction',
     'admin/offboarding/account','wecom/accept','admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry',
-    'wecom/transfers','admin/transfer/check','admin/transfer/confirm','admin/archive/retry','admin/offboarding/approve-unmatched'].map(path => [path, 'POST']),
+    'wecom/transfers','admin/transfer/check','admin/transfer/confirm','admin/archive/retry','admin/archive/folder','admin/offboarding/approve-unmatched'].map(path => [path, 'POST']),
 ]);
 const errorCode = { 400: 'INVALID_INPUT', 401: 'LOGIN_REQUIRED', 403: 'ACCESS_DENIED', 404: 'NOT_FOUND',
   405: 'METHOD_NOT_ALLOWED', 409: 'CONFLICT', 413: 'BODY_TOO_LARGE', 415: 'INVALID_CONTENT_TYPE',
@@ -346,7 +346,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
         return ok();
       }
       if (!isOfficeAdmin(data.roles)) return errorReply(403, '此操作需要公司管理员或销售超级管理员权限');
-      if (['admin/offboarding/details','admin/transfer/check','admin/transfer/confirm','admin/archive','admin/archive/retry','admin/offboarding/approve-unmatched'].includes(path)) {
+      if (['admin/offboarding/details','admin/transfer/check','admin/transfer/confirm','admin/archive','admin/archive/overview',
+        'admin/archive/folder','admin/archive/retry','admin/offboarding/approve-unmatched'].includes(path)) {
         if (!data.roles.sales || session.salesRevoked || !customerAccess) return errorReply(403,'请先核实销售工作台资格');
         const company = tenant();
         const check = () => {
@@ -361,6 +362,48 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
           session:{sessionKind:'sales_pc'}, workspaceTenant:tenant, ownerTenantFor:id=>directory.get(id)?.feishu_tenant });
         const read = work => storage.transaction(() => { check(); return work(freshScope()); });
         const archive = lead => followup ? followup.archiveState(lead.id,lead.owner?.id) : {status:'unverified'};
+        const folderVersion = person => createHash('sha256').update(JSON.stringify([
+          actor,accessVersion(person),person.name,person.feishu_user_id,followup.folderScope?.(),
+        ])).digest('hex');
+        if (path === 'admin/archive/overview') return read(scope => {
+          if (!followup?.employeeFolder || session.salesView) throw new RequestError(403,'请使用具备销售资格的管理会话');
+          const rows = new Map();
+          for (const p of accounts.members()) {
+            if (p.feishu_tenant!==company || p.status!=='active' || !rolesFor(p).sales) continue;
+            const person=localPerson(p.id);
+            rows.set(p.id,{employeeId:p.id,name:p.name,version:folderVersion(person),
+              folder:followup.employeeFolder(p.id).state,customers:0,archived:0,review:0,eligible:0,
+              accounts:directory.wecomAccounts(p.id).filter(b=>b.status==='active' && b.bindingStatus==='verified').length});
+          }
+          for (const {body:lead} of storage.listCustomers()) {
+            const row=rows.get(lead.owner?.id);
+            if (!row || !scope.access(lead)) continue;
+            row.customers++;
+            const status=archive(lead).status;
+            if (status==='unbound') {
+              if (followup.autoArchiveEligible(lead)) row.eligible++;
+            } else {
+              row.archived++;
+              if (status!=='verified') row.review++;
+            }
+          }
+          return reply(200,{rows:[...rows.values()]});
+        });
+        if (path === 'admin/archive/folder') {
+          if (!followup?.prepareEmployeeFolder || session.salesView) throw new RequestError(403,'请使用具备销售资格的管理会话');
+          const authorize = () => {
+            check();
+            const person=localPerson(body.employeeId);
+            if (session.salesView || !person || person.status!=='active' || !rolesFor(person).sales ||
+                body.version!==folderVersion(person)) throw new RequestError(409,'销售资格、员工或目录已变化，请刷新核对');
+          };
+          authorize();
+          const result=await followup.prepareEmployeeFolder(body.employeeId,authorize,actor);
+          authorize();
+          storage.transaction(()=>storage.read(db=>auditPerson(db,body.employeeId,actor,'sales-folder-ready',
+            new Date(now()).toISOString(),{state:result.state})));
+          return reply(200,result);
+        }
         if (path === 'admin/offboarding/details') {
           const employeeId = url.searchParams.get('employeeId');
           if (!localPerson(employeeId)) return errorReply(404,'找不到本公司员工');
@@ -408,14 +451,17 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, wecomLogi
         if (path === 'admin/archive') return read(scope => {
           const rows = [];
           let unverified = 0;
+          const employeeId = url.searchParams.get('employeeId');
           for (const {body:lead} of storage.listCustomers()) {
+            if (employeeId && lead.owner?.id!==employeeId) continue;
             if (!scope.access(lead)) {
               if (scope.companyProof(lead).decision === 'propose' && archive(lead).status !== 'unbound') unverified++;
               continue;
             }
             const state = archive(lead);
             if (state.status !== 'unbound' && scope.viewed(lead,'archive')) rows.push({customerId:lead.id, ownerName:localPerson(lead.owner?.id)?.name || '',
-              archive:state, responsibility:lead.owner?.id?.startsWith('unclaimed-') ? 'waiting' : 'assigned'});
+              archive:state, accountSuffix:lead.wecom?.memberId?.slice(-6),
+              responsibility:lead.owner?.id?.startsWith('unclaimed-') ? 'waiting' : 'assigned'});
           }
           return reply(200,{rows,unverified});
         });

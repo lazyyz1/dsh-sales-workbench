@@ -951,6 +951,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     return reply(200, currentView());
   }
   return { handle, tick, claim, service, finish, view, requestTask, workPulsePlans, workPulsePlanOwner, applyWorkPulsePlanUpdate,
+    autoArchiveEligible: lead => !deferred(lead) && dossierFacts(lead).eligible,
     pause() { paused = true; return manualWork; }, resume() { paused = false; drainManualQueue(); },
     checkInput(id) {
     const lead = getLead(id);

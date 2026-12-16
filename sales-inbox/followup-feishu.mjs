@@ -218,7 +218,7 @@ export function validateFollowupTarget(value, original) {
   return {
     id, space, spaceName: typeof value.spaceName === 'string' ? value.spaceName.trim().slice(0, 80) : '',
     rootNode: rootNode || null, parents: cleanParents,
-    allowSalesSelfSelect, allowSalesCreateFolder,
+    allowSalesSelfSelect, allowSalesCreateFolder, autoPrepareFolders:value.autoPrepareFolders===true,
     renderMode, enableGraphics: value.enableGraphics !== false,
     model: typeof value.model === 'string' ? value.model.trim().slice(0, 80) : '',
     bitableEnabled, linkField: bitableEnabled ? linkField : '', progressField: bitableEnabled ? progressField : '',
@@ -336,7 +336,7 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
   ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, claimFor = () => null, isCurrentMember,
-  workbenchUrlFor = () => '', canWrite = () => true,
+  workbenchUrlFor = () => '', canWrite = () => true, requireOwnerApproval = false,
   now = Date.now, safeCapacity, dateFor, autoPublish = () => true, generateGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
   const creates = storage.doc('customer-followup-create-claims');
@@ -362,7 +362,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
   function approvalFor(customer, owner, binding, target) {
     if (!binding) return null;
     const claim = claimFor(customer);
-    if (!claim && !binding.owner?.startsWith('unclaimed-')) return null;
+    if (!claim && !binding.owner?.startsWith('unclaimed-') && !(requireOwnerApproval && binding.owner!==owner)) return null;
     if (claim && binding.createdForClaim === claim && binding.owner === owner && binding.parent === resolveParentToken(owner,target)) return null;
     const version = contextHash([customer,owner,claim,target.id,binding.nodeToken,binding.documentId,
       resolveParentToken(owner,target),target.allowMove]);
@@ -770,7 +770,10 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
             checked();
             denied.delete(key);
           }
-          const op = outbox.get(files.get(customer)?.operationId);
+          // Imported bindings can have no local publishing job. Verification is
+          // already complete and must not be overwritten by an invalid lookup.
+          const operationId = files.get(customer)?.operationId;
+          const op = operationId && outbox.get(operationId);
           if (op?.owner === owner && op.phase === 'needs-review' && op.issue === '转接后的飞书访问权限待核对') {
             outbox.set(op.id, { ...op, phase: 'queued', due: null });
           }

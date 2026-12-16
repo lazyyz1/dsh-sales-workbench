@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, lastScreenshotAt, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, workbenchOrigin, dateFor = businessDate,
-  env = settings.env, targets, listLeads, analysisFor, gradeFor, deferred }) {
+  env = settings.env, targets, listLeads, analysisFor, gradeFor, deferred, feishuAppId }) {
   const ownerLocations = storage.doc('followup-owner-locations');
   const folderClaims = storage.doc('followup-folder-claims');
   const pendingFolders = new Map();
@@ -36,7 +36,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   };
   function membersFor(id) {
     const tenant = companyIdentity?.()?.tenantKey;
-    const app = settings.env.DSH_SALES_FEISHU_APP_ID?.trim();
+    const app = feishuAppId?.() || settings.env.DSH_SALES_FEISHU_APP_ID?.trim();
     const person = accounts.directory.get(id);
     if (!tenant || person?.feishu_tenant !== tenant) return [];
     const openId = app && accounts.directory.feishuOpenIdFor(id, app, tenant);
@@ -84,13 +84,20 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     if (claimed && claimed.personId !== selfPersonId) {
       throw new RequestError(409, '该目录已被「' + claimed.name + '」选为个人跟进目录，请选择或新建其他目录');
     }
+    if (storage.read(db=>db.prepare(`SELECT 1 FROM documents WHERE namespace='customer-followup-bindings'
+      AND body->>'$.nodeToken'=? LIMIT 1`).get(nodeToken)))
+      throw new RequestError(409,'客户原档案不能用作个人目录');
   }
-  function ensureFolder(personId, target, api, parentToken, title, authorized = () => {}) {
+  const normalize = text => String(text || '').normalize('NFKC').replace(/\s/g,'');
+  const folderKey = (tenant,target,id) => JSON.stringify([tenant,target.space,target.rootNode,id]);
+  function ensureFolder(personId, target, api, parentToken, title, authorized = () => {}, selectedBy = personId) {
     const tenant = companyIdentity()?.tenantKey;
-    const key = JSON.stringify([tenant, target.space, target.rootNode, personId]);
+    const key = folderKey(tenant,target,personId);
+    const employee = { ...accounts.directory.get(personId) }, app = feishuAppId?.();
     if (pendingFolders.has(key)) {
       const current = pendingFolders.get(key);
-      if (current.parentToken !== parentToken || current.title !== title) throw new RequestError(409,'正在创建另一目录，请稍后核对');
+      if (current.parentToken !== parentToken || current.title !== title || current.selectedBy!==selectedBy)
+        throw new RequestError(409,'正在创建另一目录，请稍后核对');
       return current.task;
     }
     const previous = ownerLocationFor(personId)?.nodeToken;
@@ -98,7 +105,9 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       authorized();
       const person = accounts.directory.get(personId);
       if (!tenant || companyIdentity()?.tenantKey !== tenant || person?.feishu_tenant !== tenant ||
-          person.status && person.status !== 'active' || person.sales_removed ||
+          person.status && person.status !== 'active' || person.sales_removed || person.placeholder ||
+          person.sales_epoch!==employee?.sales_epoch || person.feishu_user_id!==employee?.feishu_user_id ||
+          person.name!==employee?.name || app!==feishuAppId?.() ||
           accounts.officeRolesFor && !accounts.officeRolesFor(person).sales ||
           !canWrite() || readTarget()?.id !== target.id || previous !== ownerLocationFor(personId)?.nodeToken)
         throw new RequestError(409,'销售身份、目录或权限已变化，请重新核对');
@@ -108,6 +117,10 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       const incoming = membersFor(personId);
       if (!incoming.length) throw new RequestError(409,'尚未核验接手人的飞书身份');
       if (parentToken) await verifyWikiNodeInScope(api,target,parentToken);
+      for (const token of new Set([parentToken,target.rootNode].filter(Boolean))) {
+        if (!['closed','tenant_readable'].includes(await api.linkSharing({type:'wiki',token})))
+          throw new RequestError(409,'上级目录分享范围待核实，请先检查组织内只读权限');
+      }
       active();
       const saved = ownerLocations.get(personId);
       if (saved?.nodeToken && saved.title === title && saved.space === target.space) {
@@ -119,42 +132,99 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
           return saved;
         }
       }
+      // A title match prevents duplicate creation. Never grant rights to an
+      // existing folder unless we have the exact creation receipt for this employee.
+      const siblings = await api.children(target.space,parentToken || undefined);
+      const matches = siblings.filter(n=>normalize(n.title)===normalize(title));
+      if (matches.length>1 || matches.length && (matches[0].node_type!=='origin' || !matches[0].node_token))
+        throw new RequestError(409,'同名目录不唯一或为快捷方式，请管理员核对原件');
+      active();
+      const existing = matches[0]?.node_token;
+      let createdHere = false;
       let token = storage.transaction(() => {
         const prior = folderClaims.get(key);
         if (prior) {
-          if (!prior.token || prior.parent !== parentToken)
+          if (prior.parent !== parentToken || (prior.title && prior.title!==title) ||
+              (!prior.token && !existing) || (prior.token && existing && prior.token!==existing))
             throw new RequestError(409,'已有建目录请求待核实，请核对原目录，勿重复创建');
-          return prior.token;
+          createdHere = Boolean(prior.token && prior.title===title && prior.employee===employee.feishu_user_id &&
+            prior.epoch===employee.sales_epoch);
+          return prior.token || existing;
         }
-        folderClaims.set(key,{parent:parentToken,at:now()});
+        if (existing) return existing;
+        folderClaims.set(key,{parent:parentToken,title,at:now(),employee:employee.feishu_user_id,epoch:employee.sales_epoch});
       });
       if (!token) {
         const created = await api.createFolder(target.space,parentToken || undefined,title);
         if (!created?.node_token) throw new RequestError(502,'飞书知识库目录创建结果待核对');
         token = created.node_token;
-        folderClaims.set(key,{parent:parentToken,token,at:now()});
+        createdHere=true;
+        folderClaims.set(key,{...folderClaims.get(key),token});
       }
       const {node,pathTitles} = await verifyWikiNodeInScope(api,target,token);
       active();
-      if ((node.parent_node_token || '') !== (parentToken || '')) throw new RequestError(409,'新目录位置不符，请核对');
+      if ((node.parent_node_token || '') !== (parentToken || '') || node.obj_type!=='docx' ||
+          normalize(node.title)!==normalize(title) || !node.obj_token)
+        throw new RequestError(409,'目录位置或名称发生了变化，请核对');
       assertNodeNotClaimed(target, token, personId);
-      if (!await confirmEditor(api,{type:'wiki',token},incoming,active))
-        throw new RequestError(409,'目录已创建，接手人编辑权限尚未读回，请重新核验');
+      for (const resource of [{type:'wiki',token},{type:'docx',token:node.obj_token}]) {
+        if (!['closed','tenant_readable'].includes(await api.linkSharing(resource)))
+          throw new RequestError(409,'目录分享超出组织内只读范围或无法确认，请核对');
+      }
+      active();
+      if (!await confirmEditor(api,{type:'wiki',token},incoming,active,createdHere))
+        throw new RequestError(409,'已有个人目录，请先核实该员工的目录编辑权限');
       active();
       return storage.transaction(() => {
         assertNodeNotClaimed(target, token, personId);
         const saved = {personId,space:target.space,nodeToken:token,title:node.title || title,pathTitles,
-          url:target.origin + '/wiki/' + token,selectedBy:personId,selectedAt:new Date(now()).toISOString()};
+          url:target.origin + '/wiki/' + token,selectedBy,selectedAt:new Date(now()).toISOString()};
         ownerLocations.set(personId,saved);
         if (ownerLocationFor(personId)?.nodeToken !== token) throw new RequestError(409,'个人目录保存后未生效');
         folderClaims.delete(key);
         return saved;
       });
     })().finally(() => pendingFolders.delete(key));
-    pendingFolders.set(key,{task,parentToken,title});
+    pendingFolders.set(key,{task,parentToken,title,selectedBy});
     return task;
   }
   const canProvision = target => target?.auto && target.allowSalesCreateFolder && target.rootNode;
+  function employeeFolder(id) {
+    const target=readTarget();
+    if (!target) return {state:'unavailable'};
+    if (ownerLocationFor(id)?.nodeToken) return {state:'configured'};
+    if (!target.rootNode) return {state:'unavailable'};
+    return {state:folderClaims.get(folderKey(companyIdentity()?.tenantKey,target,id))?'review':'missing'};
+  }
+  async function prepareEmployeeFolder(id,authorized,selectedBy) {
+    authorized();
+    const person=accounts.directory.get(id), target=readTarget();
+    if (!target?.rootNode || !canWrite() || isSandbox?.()) throw new RequestError(409,'请先核实可写的公司知识库总目录');
+    if (!person?.name || person.feishu_tenant!==companyIdentity()?.tenantKey || person.status!=='active' ||
+        !accounts.officeRolesFor?.(person).sales) throw new RequestError(403,'仅能为本公司在职销售准备目录');
+    if (ownerLocationFor(id)?.nodeToken) return employeeFolder(id);
+    const api=transport();
+    if (!api) throw new RequestError(409,'飞书应用尚未配置');
+    await ensureFolder(id,target,api,target.rootNode,person.name+'｜客户跟进',authorized,selectedBy);
+    return employeeFolder(id);
+  }
+  let nextScan=0, nextIndex=0;
+  async function prepareNextFolder(stopped = () => false) {
+    const enabled=()=>!stopped() && !storage.readOnly && !isSandbox?.() && canWrite() &&
+      readTarget()?.autoPrepareFolders && readTarget()?.rootNode && autoPublish?.();
+    if (now()<nextScan || !enabled()) return;
+    nextScan=now()+300000;
+    const candidates=accounts.activeSalesMembers(companyIdentity()?.tenantKey).filter(p=>
+      accounts.officeRolesFor(p).sales==='sales' && employeeFolder(p.id).state==='missing');
+    if (!candidates.length) return;
+    const {id}=candidates[nextIndex++%candidates.length];
+    try {
+      return await prepareEmployeeFolder(id,()=>{
+        if (!enabled() || accounts.officeRolesFor(accounts.directory.get(id)).sales!=='sales')
+          throw new RequestError(409,'自动建目录条件已变化');
+      },'automatic');
+    } catch { return {state:'review'}; }
+  }
   let heartbeat;
   const proxyRunner = { status() {
     return heartbeat && now() - heartbeat.at < 20000 && heartbeat.ready
@@ -186,7 +256,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       aclStatus: (...args) => publisher.aclStatus(...args), needsMigration: id => publisher.needsMigration(id) }, now, dateFor,
   });
   publisher = createFollowupPublisher({
-    storage, source: followup.source, dateFor, readTarget, transport, ownerLocationFor,
+    storage, source: followup.source, dateFor, readTarget, transport, ownerLocationFor, requireOwnerApproval:true,
     isCurrentMember(id) {
       const person = accounts.directory.get(id);
       const tenant = companyIdentity()?.tenantKey;
@@ -213,8 +283,8 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     ownerFor: id => getLead(id)?.owner?.id,
     claimFor(id) {
       const lead = getLead(id);
-      const claim = lead?.events?.find(e => e.type === 'handoff' && e.reason === '企微号认领');
-      return lead?.archiveReview?.claimEventId || claim?.id || claim?.at || null;
+      const claim = lead?.events?.find(e => e.type === 'handoff');
+      return claim?.id || claim?.at || lead?.archiveReview?.claimEventId || null;
     },
     formerOwnersFor: id => (getLead(id)?.events || []).filter(event => event.type === 'handoff').map(event => event.fromOwner?.id),
   });
@@ -415,7 +485,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
         : '飞书知识库目录已读通（当前未启用主表回写）。发布权限以实际发布回执为准。' });
     }
     if (body.action !== 'save' || !body.config || typeof body.config.enabled !== 'boolean') throw new RequestError(400, '档案设置格式有误');
-    const allowedKeys = ['enabled', 'auto', 'allowMove', 'allowSalesSelfSelect', 'allowSalesCreateFolder',
+    const allowedKeys = ['enabled', 'auto', 'autoPrepareFolders', 'allowMove', 'allowSalesSelfSelect', 'allowSalesCreateFolder',
       'space', 'spaceName', 'rootNode', 'parents', 'linkField', 'progressField', 'bitableEnabled',
       'renderMode', 'enableGraphics', 'model', 'baseUrl'];
     const config = Object.fromEntries(allowedKeys.filter(key => Object.hasOwn(body.config, key)).map(key => [key, body.config[key]]));
@@ -436,7 +506,8 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     return reply(200, { saved: true, config });
   }
   return {
-    ...followup, configuration, location, retryAcl:publisher.retryAcl,
+    ...followup, configuration, location, retryAcl:publisher.retryAcl, employeeFolder, prepareEmployeeFolder, prepareNextFolder,
+    folderScope: () => [readTarget()?.id,feishuAppId?.()],
     archiveState(id,owner) {
       const state = publisher.aclStatus(id,owner);
       return { status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
