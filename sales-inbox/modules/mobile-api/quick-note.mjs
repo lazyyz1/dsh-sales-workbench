@@ -50,6 +50,7 @@ export function recordQuickNote({ storage, queueDossier, id, identity, body, now
     actor: identity.person.name, employeeId,
     channel: source === 'paste' ? '粘贴' : '速记', text, nextAt: nextFollowAt ?? '', source, quickTags: [...tags] };
   const row = storage.updateCustomer(id, lead => {
+    if (lead.wecom?.memberId) event.workMemberId = lead.wecom.memberId;
     const crm = lead.crmV2;
     if (!crm) throw new RequestError(409, '客户数据还没升级，请稍后再试', { code: 'CRM_NOT_MIGRATED' });
     // 与 crm-v2/command.mjs 一致：结案客户、勿扰客户不能排下次跟进（记录本身仍允许）。

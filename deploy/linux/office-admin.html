@@ -588,7 +588,7 @@
           'aria-pressed': String(mode === value),
           onclick: async () => {
             if (mode === value) return;
-            if (value === 'auto' && !await confirmBox('改为全自动？', '以后员工在企微后台被删除后，系统会直接把他的企微客户转给接手人，不再等你确认。', '改为全自动')) return;
+            if (value === 'auto' && !await confirmBox('改为全自动？', '企微删除员工后，已匹配的客户自动提交给接手人。工作台无客户卡的记录仍需逐位核对。', '改为全自动')) return;
             dialog.close();
             act('/office-api/admin/settings', { wecomInherit: value }, value === 'auto' ? '已改为全自动离职继承。' : '已改为管理员确认后执行。');
           },
@@ -599,7 +599,7 @@
         el('div', { class: 'nset-row' },
           el('div', { class: 'nset-meta' },
             el('b', {}, '企微客户离职继承'),
-            el('small', {}, '系统内停用、解绑与档案交接始终自动完成；此处控制是否自动触发企微离职继承。')),
+            el('small', {}, '本设置只控制企微离职继承。工作台交接、未匹配客户和飞书档案权限分别核对。')),
           seg),
         el('div', { class: 'nset-row' },
           el('div', { class: 'nset-meta' },
@@ -640,7 +640,7 @@ const reviewLabels = {
       presentDialog(dialog);
       return {dialog,content};
     }
-    function renderReview(content, result, kind) {
+    function renderReview(content, result, kind, item) {
       const rows = result.rows;
       const platform = row => row.contacts || (row.state ? [row] : []);
       const problem = row => ['manual','unavailable','waiting','external'].includes(row.responsibility) ||
@@ -666,16 +666,20 @@ const reviewLabels = {
             el('small',{'data-ok':String(archive.checks[id])},(archive.checks[id]?'✓ ':'○ ') + name)));
           const retry = async () => {
             if (retryButton.disabled) return;
-            if (!await confirmBox('只核对这一份档案？','按已配置的目录和权限策略处理原档案。不会再次转移企微客户，也不会重写正文。','核验权限')) return;
+            if (archive.claimVersion) {
+              if (!await confirmBox('单独授权迁移这份历史档案？','客户尾号 '+code+'，接手人 '+row.ownerName+
+                '。请核实实际使用时段和客户归属。确认后将按目录策略授予接手人权限、移动原件并核对旧权限。','确认授权迁移')) return;
+            } else if (!await confirmBox('只核对这一份档案？','按已配置的目录和权限策略处理原档案。不会再次转移企微客户，也不会重写正文。','核验权限')) return;
             retryButton.disabled = true;
             try {
-              const data = await api('/office-api/admin/archive/retry',{customerId:row.customerId});
+              const data = await api('/office-api/admin/archive/retry',{customerId:row.customerId,
+                ...(archive.claimVersion && {approveMigration:true,claimVersion:archive.claimVersion})});
               row.archive = data.archive;
-              renderReview(content,result,kind);
+              renderReview(content,result,kind,item);
             } catch(error) { note.textContent=error.message; retryButton.disabled=false; }
           };
           const retryButton = row.customerId && ['acl-review-needed','permission-denied','bound'].includes(archive?.status) &&
-            row.responsibility==='assigned' && el('button',{class:'row-link',onclick:retry},'单独核验档案');
+            row.responsibility==='assigned' && el('button',{class:'row-link',onclick:retry},archive.claimVersion?'核对并授权迁档':'单独核验档案');
           const contacts = platform(row);
           return el('div',{class:'audit-line',role:'listitem'},
             el('div',{},el('small',{},'客户尾号'),el('b',{class:'customer-code'},code || '待核对')),
@@ -696,6 +700,30 @@ const reviewLabels = {
       search.addEventListener('input',()=>{limit=30;draw();});
       content.replaceChildren(totals([['可核对',rows.length],['已核对',rows.length-count],['待核对',count,true]]),
         el('div',{class:'audit-filters'},...buttons,search),note,list);
+      if (item && result.remoteReview?.length) {
+        const remote = el('div',{class:'audit-list'},el('b',{},'企微有记录，工作台无客户卡 · '+result.remoteReview.length+' 位'),
+          el('small',{},'未包含在批量继承中。核实原账号、客户及接手人后，可逐位确认。'));
+        for (const r of result.remoteReview) {
+          const receiver = state.employees.find(p=>p.id===r.successorId)?.name;
+          const label = '客户尾号 '+r.suffix+' · '+r.from.slice(-6)+' → '+(receiver || '接手人待核')+' '+(r.target?.slice(-6)||'');
+          if (!r.reviewKey) {
+            const status = {ready:'已确认，等待提交',submitted:'已提交，等待企微回执',failed:'接替失败',done:'企微已接替，工作台无卡',ambiguous:'回执待核对'};
+            remote.append(el('div',{class:'ops'},el('span',{},label),el('small',{},status[r.state] || '请核实接手人及主工作号')));
+            continue;
+          }
+          const submit = el('button',{class:'btn',disabled:!receiver || !r.target,onclick:async()=>{
+            if (!await confirmBox('单独提交这位客户的企微接替？',label+'。只提交这一位，不新建客户卡或移动档案。','确认提交')) return;
+            submit.disabled=true;
+            try {
+              await api('/office-api/admin/offboarding/approve-unmatched',{employeeId:item.employeeId,reviewKey:r.reviewKey,
+                successorId:r.successorId,target:r.target,boundAt:r.boundAt});
+              submit.textContent='已确认，等待企微处理';
+            } catch(error) { note.textContent=error.message; submit.disabled=false; }
+          }},'单独确认');
+          remote.append(el('div',{class:'ops'},el('span',{},label),submit));
+        }
+        content.append(remote);
+      }
       if (result.unverified) note.textContent='另有 '+result.unverified+' 份档案待核实员工与公司归属，暂不开放操作。';
       if (result.unmatched) note.textContent='另有 '+result.unmatched+' 条回执无法匹配可见客户。';
       draw();
@@ -706,7 +734,7 @@ const reviewLabels = {
       content.textContent='正在读取最近的核验结果…';
       try {
         const result=await api(item?'/office-api/admin/offboarding/details?employeeId='+encodeURIComponent(item.employeeId):'/office-api/admin/archive');
-        if (dialog.open) renderReview(content,result,item?'employee':'archive');
+        if (dialog.open) renderReview(content,result,item?'employee':'archive',item);
       } catch(error) { content.textContent=error.message; }
     }
     function openPairCheck() {
@@ -764,7 +792,7 @@ const reviewLabels = {
               el('div', {}, el('div', { class: 'person-name' }, item.name),
                 el('div', { class: 'muted' }, (sourceLabels[item.source] || item.source || '') + ' · ' + when(item.detectedAt))))),
           el('td', { 'data-l': '进度' }, dotStatus(label, tone),
-            el('div',{},el('button',{class:'row-link',onclick:()=>showReview(item)},'逐户核对',item.reviewCount ? ' · '+item.reviewCount : ''))),
+            state.salesAccess && el('div',{},el('button',{class:'row-link',onclick:()=>showReview(item)},'逐户核对',item.reviewCount ? ' · '+item.reviewCount : ''))),
           el('td', { 'data-l': '客户交接' }, total > 0
             ? [el('div', { class: 'num' }, moved + ' / ' + total + ' 位'),
               el('div', { class: 'bar', role:'progressbar', 'aria-label':'客户交接进度', 'aria-valuenow':moved, 'aria-valuemax':total }, el('i', { style: 'width:' + Math.min(100, Math.round(moved / total * 100)) + '%' }))]
@@ -862,29 +890,33 @@ const reviewLabels = {
       return [el('div', { class: 'scroll' }, el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, ['企微账号', '名下客户', '发现时间', '指派给员工'].map(text => el('th', {}, text)))),
         el('tbody', {}, rows.map(row => {
-          const picker = staffSelect(row.boundEmployeeId || '');
-          if (row.boundEmployeeId) picker.disabled = true;
+          const picker = staffSelect(row.customerOnly ? '' : row.boundEmployeeId || '');
+          const claimable = row.customerOnly || row.verified;
+          picker.disabled = !row.customerOnly;
           return el('tr', {},
             el('td', { 'data-l': '企微账号' },
               el('div', { class: 'person-cell' },
                 el('span', { class: 'avatar', 'aria-hidden': 'true' }, [...(row.name || row.userId || '?')][0]),
-                el('div', {}, el('div', { class: 'person-name' }, row.name || row.userId), el('div', { class: 'muted' }, row.userId)))),
+                el('div', {}, el('div', { class: 'person-name' }, row.name || row.userId), el('div', { class: 'muted' }, row.userId),
+                  row.previousNames?.length ? el('small',{},'曾用名 · '+row.previousNames.join('、')) : null,
+                  row.lastSyncedAt && el('small',{},'同步于 '+when(row.lastSyncedAt))))),
             el('td', { 'data-l': '名下客户', class: 'num' }, (row.customerCount || 0) + ' 位'),
             el('td', { 'data-l': '发现时间' }, when(row.discoveredAt)),
             el('td', { 'data-l': '指派给员工' }, row.ignored ? el('div', { class: 'ops' }, dotStatus('已忽略', ''),
-              el('button', { class: 'btn', onclick: () => act('/office-api/admin/unclaimed/restore', { userId: row.userId }, '已恢复，可以重新指派。') }, '恢复')) : el('div', { class: 'ops' }, picker,
-              el('button', { class: 'btn primary', disabled:!!failed.employees, onclick: async () => {
+              el('button', { class: 'btn', onclick: () => act('/office-api/admin/unclaimed/restore', { userId: row.userId }, '已恢复，可以重新指派。') }, '恢复')) : el('div', { class: 'ops' },
+              claimable ? picker : el('span',{class:'muted'},'请先由销售本人扫码核验'),
+              claimable && el('button', { class: 'btn primary', disabled:!!failed.employees, onclick: async () => {
                 const name = (picker.selectedOptions[0]?.textContent || '').split(' · ')[0];
                 if (!picker.value) return notice('请先选择员工。', false);
                 const employeeId = picker.value;
                 try {
                   const p = await api('/office-api/admin/unclaimed/preview', { userId:row.userId, employeeId });
-                  if (await confirmBox('将「' + p.name + ' · ' + p.userId.slice(-6) + '」指给' + p.employeeName + '？',
-                    '涉及跟进任务 ' + p.tasks + ' 条、档案任务 ' + p.dossiers + ' 条。历史获客记录和飞书档案位置保持不变。','确认指派',
+                  if (await confirmBox((p.customerOnly ? '仅将待分配客户从「' : '将「') + p.name + ' · ' + p.userId.slice(-6) + '」指给' + p.employeeName + '？',
+                    (p.customerOnly ? '原企微绑定保持不变。' : '') + '涉及跟进任务 ' + p.tasks + ' 条、档案任务 ' + p.dossiers + ' 条。历史获客记录和飞书档案位置保持不变。','确认指派',
                     totals([['拟认领',p.eligible],['排除冲突',p.excluded,p.excluded>0],['保留原分配',p.assigned]])))
                     act('/office-api/admin/unclaimed/assign', { userId: row.userId, employeeId, preview:p.preview }, '已指给' + name + '。');
                 } catch (error) { notice(error.message,false); }
-              } }, '指派'),
+              } }, row.customerOnly ? '仅分配新客' : '指派'),
               !row.boundEmployeeId && el('button', { class: 'btn quiet', onclick: async () => {
                 if (await confirmBox('忽略「' + (row.name || row.userId) + '」？', '忽略后这个号不会出现在名单和日报里，通讯录同步也不会再把它加回来。', '忽略'))
                   act('/office-api/admin/unclaimed/ignore', { userId: row.userId }, '已忽略。');
@@ -945,7 +977,9 @@ const reviewLabels = {
               title: a.userId, disabled:a.bindingStatus !== 'verified', onclick:()=>editLimit(a) },
               el('b',{},(a.name || a.userId) + (a.primary ? ' · 主号' : '')),
               el('small',{class:a.restriction?.reminder?'flag':''},'尾号 '+a.userId.slice(-6)+' · '+
-                (a.restriction?.label || (a.bindingStatus === 'verified' ? '登记限加' : '待核验')))))
+                (a.restriction?.label || (a.bindingStatus === 'verified' ? '登记限加' : '待核验'))),
+              a.previousNames?.length ? el('small',{},'曾用名 · '+a.previousNames.join('、')) : null,
+              a.lastSyncedAt && el('small',{},'同步于 '+when(a.lastSyncedAt))))
             : el('span', { class: 'muted' }, row.roles?.sales ? '待绑定' : '—'))))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
     }
 
@@ -954,7 +988,7 @@ const reviewLabels = {
     const visibleEmployees = () => {
       const q = state.query.trim().toLowerCase();
       return state.employees.filter(row => !q ||
-        [row.name,row.department,...(row.wecomAccounts || []).map(a => a.name + ' ' + a.userId)].join(' ').toLowerCase().includes(q));
+        [row.name,row.department,...(row.wecomAccounts || []).map(a => [a.name,a.userId,...(a.previousNames || [])].join(' '))].join(' ').toLowerCase().includes(q));
     };
     function render(searchOnly = false) {
       for (const tab of document.querySelectorAll('[role=tab]')) tab.setAttribute('aria-selected',String(tab.dataset.tab === state.tab));
@@ -1022,7 +1056,7 @@ const reviewLabels = {
         if (state.canAssignHr && state.salesPolicy) tabTools.append(el('button',{class:'btn',onclick:editDepartments},'销售部门授权'));
         const updateSearch = event => { state.query=event.target.value; render(true); };
         tabTools.append(
-          el('input',{type:'search',id:'emp-search','aria-label':'搜索姓名、部门或企微号',placeholder:'搜索姓名、部门或企微号…',value:state.query,
+          el('input',{type:'search',id:'emp-search','aria-label':'搜索姓名、部门或企微号',placeholder:'姓名、部门、企微号或曾用名…',value:state.query,
             oninput:event => { if (!event.isComposing) updateSearch(event); },oncompositionend:updateSearch}),
           el('span',{id:'employees-count',class:'muted',role:'status'},visibleEmployees().length + ' 人'));
       } else if (off.length) {

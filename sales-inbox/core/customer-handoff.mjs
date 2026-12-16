@@ -8,12 +8,14 @@ export function handoffCustomer({ storage, lead, person, actor, reason, now = Da
     const current = project(raw);
     const previousAccountOwner = current.wecomOwnerId ?? current.owner?.id;
     return { ...current, owner,
+      ...(claimOwnerKey && { archiveReview: { claimEventId:eventId, ownerId:person.id, at } }),
       initialOwnerId: current.initialOwnerId ?? current.owner?.id,
       ...(current.wecom?.externalId && !current.wecom.local ? {
         wecomOwnerId: claimOwnerKey && claimOwnerKey === previousAccountOwner ? person.id : previousAccountOwner,
       } : {}),
       events: [{ id: eventId, type: 'handoff', at, actor: actor.name, employeeId: actor.id,
         fromOwner: current.owner, toOwner: owner, text: '客户转交至 ' + owner.name,
+        ...(current.wecom?.memberId && { fromMemberId: current.wecom.memberId }),
         ...(reason && { reason }) }, ...(current.events || [])],
     };
   }).body;

@@ -64,7 +64,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     } });
   const workbench = workbenchOrigin || 'http://127.0.0.1:' + (config.workbenchPort || 3083);
   const worker = !listLeads && { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
-  const names = new Map();
+  const names = new Map(), nameFetchedAt = new Map();
   const retryMemberNames = new Map();
 
   function load() {
@@ -133,11 +133,12 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       let budget = 20;
       for (const userId of members) {
         let name;
-        if (budget && !names.has(userId) && !(retryMemberNames.get(userId) > now())) {
+        if (budget && (!names.has(userId) || now() - nameFetchedAt.get(userId) >= 1800000) && !(retryMemberNames.get(userId) > now())) {
           budget--;
           try {
             name = await lookupName(userId);
             names.set(userId, name);
+            nameFetchedAt.set(userId, now());
             retryMemberNames.delete(userId);
           } catch {
             // 无权读取显示名时仍登记账号，通讯录变更也可补上名字。
@@ -191,6 +192,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     try {
       const name = await lookupName(member);
       names.set(member, name);
+      nameFetchedAt.set(member, now());
       return name;
     } catch (error) {
       warnMember(state, member, error, `取员工姓名失败 userid=${member}：`, dryRun);
@@ -376,10 +378,13 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
           } else if (!denied(state, seen.owner) && state.members.includes(seen.owner)) {
             const next = contact.follows.find(item => state.members.includes(item.userid));
             if (next) {
-              await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
-                ownerName: await memberName(state, next.userid, false), matchingClues: matchingClues(contact, next) });
-              seen.owner = next.userid;
-              seen.clueSnapshot = clueVersion(matchingClues(contact, next));
+              const clues = matchingClues(contact, next);
+              const observed = clueVersion([seen.owner,next.userid,clues]);
+              if (seen.lastTransferObservation !== observed) {
+                await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
+                  ownerName: await memberName(state, next.userid, false), matchingClues: clues });
+                seen.lastTransferObservation = observed;
+              }
             }
           }
           seen.followers = contact.follows.map(item => item.userid);

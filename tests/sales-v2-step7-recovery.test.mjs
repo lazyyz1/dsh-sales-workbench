@@ -476,7 +476,8 @@ test('host sync projects the authoritative ledger with after-commit hooks, healt
   const loss = record('deleted_by_customer', 'first');
   assert.deepEqual([loss.primaryOwnerUserid, loss.otherActiveFollowers], ['second', 1]);
   await sync.syncOnce();
-  assert.deepEqual([card().owner.id, card().wecom.memberId, card().wecom.removed], [claimKey('second'), 'second', false]);
+  assert.deepEqual([card().owner.id, card().wecom.memberId, card().wecom.removed], [claimKey('first'), 'first', false]);
+  assert.equal(card().wecom.transferReview.to,'second');
   assert.ok(db.prepare("SELECT 1 FROM intake_event_facts WHERE event_type='owner_changed'").get());
   record('deleted_by_customer', 'second');
   await sync.syncOnce();

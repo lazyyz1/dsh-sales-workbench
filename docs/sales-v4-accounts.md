@@ -4,23 +4,29 @@
 
 ## 公司管理
 
+同一员工有多次重叠的飞书查询时只接受最后一次发起的结果。新增部门授权需确认已激活、未离职，且主部门、任期与策略版本仍有效。通信失败或必要状态缺失不新增销售权限。
+
+工作号按租户、企微企业与成员编号保留曾用名 `previousNames` 和最近一次取得有效显示名的时间 `lastSyncedAt`。昵称或本地别名不参与认领。GET `/office-api/me` 向本人销售返回每个工作号的 `ownedCustomers` 及 `unbindImpact`，后者包括未完成待办数 `tasks`、档案绑定数 `files` 与范围版本 `version`。POST `/office-api/wecom/unbind` 提交企业、成员和版本。有客户时必须携带当前版本，范围变化返回 409。解绑不改派现有客户。
+
 | 接口 | 操作与核验 |
 |---|---|
 | GET `/office-api/admin/employees` | 返回员工有效岗位、`salesSource`、主部门编号、已知部门名、工作号和 `salesPolicy`。员工来源可为配置、独立岗位、部门、人工开通、人工停用、已停用或未开通。 |
 | POST `/office-api/admin/sales-policy` | 仅公司管理员可提交 `departments` 编号数组和当前 `version`。空数组关闭部门自动授权，重复或过期的规则版本返回 409。 |
 | POST `/office-api/admin/sales-access` | 公司管理员指定本租户在职员工 `employeeId`，`action` 为 grant、deny 或 inherit。禁止修改自己的资格、主管、超级管理员和已移出销售名单的员工。 |
-| GET `/office-api/admin/unclaimed` | 可见队列中保留已核验使用人但有待处理存量的工作号。绑定使用人和客户主责可以不同。 |
+| GET `/office-api/admin/unclaimed` | 可见队列中保留已核验使用人但有待处理存量的工作号。普通认领只允许已核验的本人。未绑定时不允许预览和提交，也不会自动创建绑定。 |
 | POST `/office-api/admin/unclaimed/preview` | 传入 `userId` 与 `employeeId`，接待企业取自工作台配置。返回工作号、候选员工、拟认领、排除、保留已分配人数、任务数、档案任务数及五分钟有效的 `preview`。 |
 | POST `/office-api/admin/unclaimed/assign` | 提交相同参数及 `preview`。复核在职资格、公司、队列、成员、绑定、客户版本和任务范围。过期或变更需重新预览。提交和回执在本地同一事务中完成，重复提交相同确认返回原回执。 |
 | POST `/office-api/wecom/restriction` 与 `/office-api/admin/wecom-restriction` | 传入 `corpId`、`userId` 与 `restriction`。本人和管理员分别走各自入口，复用[手机端限加登记契约](sales-v2-mobile-api.md)。 |
 
 部门配置使用独立的飞书企业范围。登录及原有通讯录对账读取 [飞书用户详情](https://open.feishu.cn/document/server-docs/contact-v3/user/get)，使用 [UserOrder 的主部门标识](https://github.com/larksuite/oapi-sdk-go/blob/v3_main/service/contact/v3/model.go#L6041-L6048) 匹配部门，只有一个明确所属部门时可采用该编号。多部门无唯一主部门、通讯录不可用或任职状态不完整时，暂停新增授权。部门名称仅供选择和展示，显式冻结暂停自动资格。已生效的独立岗位与老板看板配置不随部门改动而重写。角色变动不触发离职交接。
 
+人工停用或失去销售资格时，已核验工作号保留原绑定。新进线记录停用时对应的绑定。队列及预览标记 `customerOnly: true` 时，只能将这一绑定下停用期间的新客分配给其他在职销售，不转移工作号或混入历史存量。再次恢复销售、重新绑定或客户已被分配后须重新预览。客户分配不追记获客业绩。
+
 ## 日报与看板
 
 按号日报、按人统计、飞书日报和老板看板复用 `daily-acquisitions.mjs`。统计先判断公司与来源，再按企业、客户、实际接待号和添加时间对齐事件与轮询。首次有效添加发生在北京时间 22:00 整时，归入下一业务日。没有足够依据区分先后的同刻多号关系保留实际次数，日报归属待核。新数据无可靠方式时不以客户卡创建时间补计；旧记录通过原始兼容路径保留日报，不据此推断首次新客。
 
-`acquisitions` 包含实际加微 `actual`、日报新增 `daily`、已确认首获 `first`、当前持有 `held`、待认领存量 `unclaimedHeld`、待认领新增 `unclaimed`、待核 `pending`、首获历史待核 `unknownFirst`。所选期间内的日报新增按业务日累计，持有指标取当前快照。按人仅归属有效时段内已核验的使用人，未绑定的接待号仍保留工作号进线。注意只在相同授权范围下核对总数。
+`acquisitions` 包含实际加微 `actual`、日报新增 `daily`、已确认首获 `first`、当前持有 `held`、待认领存量 `unclaimedHeld`、待认领新增 `unclaimed`、公司看板原销售历史新增 `former`、待核 `pending`、首获历史待核 `unknownFirst`。所选期间内的日报新增按业务日累计，持有指标取当前快照。按人仅归属有效时段内已核验的使用人，未绑定的接待号仍保留工作号进线。注意只在相同授权范围下核对总数。
 
 `acquisitionRefs` 是获客事实的摘要，用于核对按号、按人和看板同一笔计数。飞书仍使用原有按日期与企微号生成的同步键和列，客户及来源编号不写入日报。成功回执在本地 `daily-acquisition-receipts` 保留摘要。同号当天多个使用人以 `mixedOperators` 标示，保留按号一行。迟到的新关系标记原窗口需重算。沿用人工锁定、撤回保护及群卡去重。跨日另加新号按有效外部关系计当日新增，首获不重复，正式启用前需业务验收。
 
@@ -30,11 +36,12 @@
 
 | 方法和路径 | 输入和返回 |
 |---|---|
-| GET `/office-api/admin/offboarding/details` | 传 `employeeId`。按当前任期列出每位客户工作台主责、各工作号接替状态、核对时间和档案检查项。仅企微有记录的客户单列。 |
+| GET `/office-api/admin/offboarding/details` | 传 `employeeId`。按当前任期列出每位客户工作台主责、各工作号接替状态、核对时间和档案检查项。仅企微有记录的客户单列在 `remoteReview`，只提供尾号、原工作号、接手人、接收号及当前处理状态。逐户明细要求管理员同时具备销售资格，按客户访问规则过滤。同事客户五分钟内重复查看只记一次。 |
 | POST `/office-api/admin/transfer/check` | 传 `corpId`、`from`、`to`、`mode`（active 或 resigned）。仅查询已登记的同企业账号组合。返回只读结果、匹配明细和未匹配数。空回执与未核验不视作成功。 |
+| POST `/office-api/admin/offboarding/approve-unmatched` | 单独确认仅企微存在的一位离职客户。提供 `employeeId`、`reviewKey`、`successorId`、`target`、`boundAt`。任期、接手人、绑定或本地客户状态变化须重新核实。确认后进入后台提交队列，无客户卡时不会建卡。 |
 | POST `/office-api/admin/offboarding/retry` | 已提交过的客户只查结果。此入口不重新提交已拒绝、接待已满或响应不明确的客户。 |
 | GET `/office-api/admin/archive` | 列出本公司可见的已绑定档案及上次核验结果。未检查的绑定显示「已建档」，不视作权限已验证。 |
-| POST `/office-api/admin/archive/retry` | 传单一 `customerId`。再次核验操作者、当前负责人及有效目录。只处理档案权限与原件位置，不重发客户转接或重写正文。 |
+| POST `/office-api/admin/archive/retry` | 传单一 `customerId`。收到 `claimVersion` 时，还要单独确认 `approveMigration: true` 并回传 `claimVersion`。核验操作者、认领批次、原件、当前负责人、目录以及分享范围，普通重试和后台核验不能代为确认。只处理档案权限与原件位置，不重发客户转接或重写正文。 |
 
 工作台按批次保存原负责人及最近一次交接事件。后续人工分配变化、接收人失效、跨企业、旧任期、多个实际接待人等均不能自动覆盖。已在企微办理的在职转接可在管理页按两个工作号只读核对，真实样本验收前不启用自动改派。
 

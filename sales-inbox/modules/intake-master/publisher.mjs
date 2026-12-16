@@ -318,7 +318,6 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
         const latest = store.latestCardUpdate(row);
         const { data } = await feishu(path + '/records/' + encodeURIComponent(id), { method: 'PUT', payload: { fields: {
           ...(owner && cols.wecomAccount && { [cols.wecomAccount]: ownerName }),
-          ...(owner && !cols.wecomAccount && { [cols.owner]: ownerName }),
           ...(owner && p.profileUpdate && owner.customer_name && { [cols.customerName]: owner.customer_name }),
           ...(owner && p.profileUpdate && store.isOriginalRelation(owner) && {
             ...(owner.add_way && { [cols.addWay]: way(owner.add_way) }),

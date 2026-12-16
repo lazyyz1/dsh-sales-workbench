@@ -124,19 +124,22 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       const recent = originalId(r);
       if (recent !== otherDailyAccountId && inScope(recent)) rowFor(recent, recent === id ? name : r.member);
     }
+    const communications = effectiveCommunications(lead, recordings, inDay).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+    for (const [index,event] of communications.entries()) {
+      const workId = originalId({corp:lead.wecom?.corpId,member:event.member});
+      if (!inScope(workId)) continue;
+      if (index === 0 || event.recording) {
+        const row = rowFor(workId,workId === id ? name : event.member);
+        if (!index) row.communicationConfirmed++;
+        if (event.recording) row.phoneCalls++;
+      }
+    }
     if (!inScope(id)) continue;
     if (directory.held ? directory.held(lead.owner?.id) : lead.owner?.id && !lead.owner.id.startsWith('unclaimed-'))
       acquisitions.held++;
     else acquisitions.unclaimedHeld++;
     acquisitions.pending += result.pending;
     if (!receiptIds) candidates.add(id);
-    const communications = effectiveCommunications(lead, recordings, inDay);
-    const communicated = communications.length > 0;
-    const phoneCalls = communications.filter(item => item.recording).length;
-    if (!(communicated || phoneCalls)) continue;
-    const row = rowFor(id, name);
-    row.communicationConfirmed += Number(communicated);
-    row.phoneCalls += phoneCalls;
   }
   // 最后一笔业务撤销后仍要用原同步键把已上传行清零。
   if (receipt) for (const id of candidates) {

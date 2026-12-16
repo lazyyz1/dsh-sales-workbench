@@ -159,6 +159,32 @@ test('M4a overwrite rejects stale revisions, saves the reviewed original and pre
     item.blocks[0].text === '写入前的第二次人工修改'));
 });
 
+test('V4 存量认领需逐份批准，旧批次、后台核验和普通重试不能授权或移动', async t => {
+  const env = fixture(t);
+  await saveFixture(env);
+  const binding = bindingFor(env);
+  env.api.permissions.set('seller-node-2',[{member_type:'userid',member_id:secondOwner.id,perm:'edit',perm_type:'container'}]);
+  env.setLead({owner:secondOwner});
+  let claim = 'first';
+  const publisher = createFollowupPublisher({storage:env.storage,source:env.service.source,readTarget:()=>env.target,
+    transport:()=>env.api,checkInput:env.service.checkInput,membersFor:id=>[{member_id:id,member_type:'userid'}],
+    claimFor:()=>claim,autoPublish:()=>false});
+  const status = ()=>publisher.aclStatus(customer,secondOwner.id);
+  const stale = status().claimVersion;
+  claim='second';
+  const before = env.api.calls.length;
+  await publisher.tick();
+  await publisher.tickAcl();
+  await assert.rejects(publisher.retryAcl(customer,()=>{}),{status:409});
+  await assert.rejects(publisher.retryAcl(customer,()=>{},stale),{status:409});
+  assert.equal(env.api.calls.length,before);
+  assert.equal(env.api.nodes.get(binding.nodeToken).parent_node_token,'seller-node-1');
+  await publisher.retryAcl(customer,()=>{},status().claimVersion);
+  assert.equal(env.api.nodes.get(binding.nodeToken).parent_node_token,'seller-node-2');
+  assert.equal(status().status,'verified');
+  assert.equal(env.api.calls.filter(c=>c.op==='move').length,1);
+});
+
 test('V4 接手人正文权限未读回时不移动、不撤权，单户重试只处理权限并保留原文及评论', async t => {
   const env = fixture(t);
   await saveFixture(env);
@@ -259,11 +285,20 @@ test('M4a reconciles ACL before the next publish, records inherited exposure and
   env.api.probes.set(binding.nodeToken + '|' + owner.id, 'allowed');
   env.setLead({ owner: secondOwner });
   await env.publisher.tickAcl();
+  assert.match(env.view().acl.issues.join(),/目录继承/);
+  assert.equal(env.api.calls.some(c=>['grant','move','revoke'].includes(c.op)),false);
+  env.api.permissions.delete(env.target.rootNode);
+  env.api.links.set(binding.documentId,'tenant');
+  await env.publisher.retryAcl(customer);
+  assert.match(env.view().acl.issues.join(),/分享访问/);
+  assert.equal(env.api.calls.some(c=>['grant','move','revoke'].includes(c.op)),false);
+  env.api.links.delete(binding.documentId);
+  await env.publisher.retryAcl(customer);
   assert.equal(env.api.nodes.get(binding.nodeToken).parent_node_token, 'seller-node-2');
   assert.equal(env.api.calls.filter(call => call.op === 'revoke').length, 2);
   assert.equal(env.api.permissions.get(binding.nodeToken).some(member => member.member_id === secondOwner.id && member.perm === 'edit'), true);
   assert.equal(env.view().acl.status, 'acl-review-needed');
-  assert.match(env.view().acl.issues.join(), /目录继承.*旧链接/);
+  assert.match(env.view().acl.issues.join(), /旧链接/);
   assert.ok(env.api.calls.some(call => call.op === 'probe' && call.person === owner.id && call.resource.type === 'docx'));
   const blocked = await saveFixture(env);
   assert.equal(blocked.saved.publish.document, null);
@@ -277,7 +312,6 @@ test('M4a reconciles ACL before the next publish, records inherited exposure and
   await env.publisher.tickAcl();
   assert.equal(audit.entries().length, count, '忽略核验时间，沿用升级前最后一条审计');
   assert.notEqual(auditBinding.get(key).acl.at, legacy.acl.at);
-  env.api.permissions.delete(env.target.rootNode);
   env.api.probes.set(binding.nodeToken + '|' + owner.id, 'denied');
   env.advance(61000);
   const calls = env.api.calls.length;

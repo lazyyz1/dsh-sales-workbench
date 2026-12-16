@@ -10,7 +10,7 @@ const salesRoles = new Set(['super_admin','admin','owner','manager','sales','sal
 export function verifiedDepartment(user) {
   const ids = user.department_ids;
   if (!Array.isArray(ids) || !ids.length || user.status?.is_resigned !== false ||
-      user.status?.is_activated === false || user.status?.is_frozen || user.status?.is_exited) return null;
+      user.status?.is_activated !== true || user.status?.is_frozen || user.status?.is_exited) return null;
   const primary = user.orders?.filter?.(entry => entry?.is_primary_dept === true) ?? [];
   const id = primary.length === 1 ? primary[0].department_id :
     !primary.length && ids.length === 1 ? ids[0] : null;

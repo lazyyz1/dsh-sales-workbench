@@ -1,6 +1,7 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { auditPerson } from '../../people.mjs';
+import { accountHistory } from '../../wecom-account-history.mjs';
 import { addRestriction, setAddRestriction } from '../../wecom-add-restrictions.mjs';
 import { can } from '../../platform/authorization.mjs';
 import { bodyLimit, fields, invalid, jsonBody, mobileTenantRoute, parameters, readOnly, wrongMethod } from './shared.mjs';
@@ -88,6 +89,7 @@ export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps 
       const accounts = storage.read(db => db.prepare(accountQuery).all(args)).map(accountView);
       for (const row of accounts) {
         if (row.status !== 'active' || row.bindingStatus !== 'verified') continue;
+        Object.assign(row,accountHistory(storage,args.tenant,row.corpId,row.userId));
         const restriction = addRestriction(storage, args.tenant, row.corpId, row.userId, now());
         if (restriction) row.restriction = restriction;
         row.canEditRestriction = session.sessionKind !== 'boss_feishu' && (admin || row.ownerId === actor.realActorId);

@@ -335,7 +335,8 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
-  ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, workbenchUrlFor = () => '', canWrite = () => true,
+  ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, claimFor = () => null,
+  workbenchUrlFor = () => '', canWrite = () => true,
   now = Date.now, safeCapacity, dateFor, autoPublish = () => true, generateGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
   const creates = storage.doc('customer-followup-create-claims');
@@ -356,6 +357,17 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     if (selfSelected?.space === target.space && atom(selfSelected.nodeToken)) return selfSelected.nodeToken;
     return target.parents?.[ownerId] || null;
   };
+  // A customer claim is not permission to move an existing document. Bind the
+  // approval to this customer, handoff, original document, employee and destination.
+  function approvalFor(customer, owner, binding, target) {
+    if (!binding) return null;
+    const claim = claimFor(customer);
+    if (!claim && !binding.owner?.startsWith('unclaimed-')) return null;
+    if (claim && binding.createdForClaim === claim && binding.owner === owner && binding.parent === resolveParentToken(owner,target)) return null;
+    const version = contextHash([customer,owner,claim,target.id,binding.nodeToken,binding.documentId,
+      resolveParentToken(owner,target),target.allowMove]);
+    return binding.acl?.approvedClaim === version && binding.owner === owner ? null : version;
+  }
   const hold = (op, patch) => storage.transaction(() => {
     const current = outbox.get(op.id);
     guard(current?.lease?.key === op.lease.key, 409, '飞书发布任务版本已变化');
@@ -387,10 +399,11 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     if (op.lease.until - now() < 60000) hold(op, { lease: { ...op.lease, until: now() + leaseLength } });
     return current;
   }
-  function saveBinding(key, op, target, node, parent) {
+  function saveBinding(key, op, target, node, parent, createdForClaim) {
     guard(node?.obj_type === 'docx' && atom(node.obj_token) && atom(node.node_token) &&
       node.parent_node_token === parent && String(node.space_id) === target.space, 409, '文档身份或目录无法核验');
     const binding = { nodeToken: node.node_token, documentId: node.obj_token, parent: node.parent_node_token, owner: op.owner,
+      ...(createdForClaim && {createdForClaim}),
       url: target.origin + '/wiki/' + node.node_token, space: target.space, rootNode: target.rootNode,
       base: target.base, table: target.table };
     return storage.transaction(() => {
@@ -434,6 +447,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     });
   }
   async function reconcile(key, binding, owner, parent, target, api, checked, force = false) {
+    if (!force && approvalFor(key.split('|')[0],owner,binding,target)) throw error(409,'存量档案需管理员单独确认迁移');
     if (!force && aclCooling(binding, owner)) return binding;
     const verified = await verifyBinding(binding, target, api);
     if (!force && binding.owner === owner && binding.acl?.status !== 'acl-review-needed') {
@@ -456,6 +470,10 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const acl = await reconcileFollowupAcl({ api, binding: { ...binding, acl: pending }, target, owner, parent, verified,
       membersFor, active: checked, now, formerOwners: knownFormer });
     checked();
+    if (acl.status === 'verified' && force) {
+      const version = approvalFor(key.split('|')[0],owner,binding,target);
+      if (version || binding.acl?.approvedClaim) acl.approvedClaim = version || binding.acl.approvedClaim;
+    }
     const next = { ...bindings.get(key), acl, ...(acl.moved && { owner, parent }) };
     recordAcl(key, next);
     return next;
@@ -486,7 +504,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       const verified = await api.node(node.node_token);
       active(op,target,parent);
       guard(verified?.node_token === node.node_token && verified?.obj_token === node.obj_token,409,'新建文档读回不一致，保留建档回执');
-      binding = saveBinding(key, op, target, verified, parent);
+      binding = saveBinding(key, op, target, verified, parent, claimFor(op.customerId));
     }
 
     return reconcile(key, binding, op.owner, parent, target, api, () => active(op, target, parent));
@@ -547,6 +565,10 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       const current = active(op, target);
       const key = boundKey(op.customerId, target);
       const existing = bindings.get(key);
+      if (approvalFor(customerId,op.owner,existing,target)) {
+        hold(op, { phase:'needs-review',issue:'转接后的飞书访问权限待核对',due:null });
+        return;
+      }
       if (manual && !op.manual) hold(op, { manual: true });
       documentKey = key;
       const denial = denied.get(key);
@@ -659,6 +681,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     for (const [key, binding] of bindings.entries()) {
       const [customerId, targetId] = key.split('|');
       if (targetId !== target.id || binding.owner !== ownerId || ownerFor(customerId) !== ownerId) continue;
+      if (approvalFor(customerId,ownerId,binding,target)) { skipped++; continue; }
       if (binding.parent === newParentToken) { skipped++; continue; }
       try {
         const check = () => guard(canWrite() && eligibleOwner(ownerId,customerId) && readTarget()?.id === target.id && readTarget().allowMove &&
@@ -690,6 +713,8 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const key = target && boundKey(customer, target);
     const binding = key && bindings.get(key);
     if (!binding) return null;
+    const claimVersion = approvalFor(customer,owner,binding,target);
+    if (claimVersion) return {status:'acl-review-needed',claimVersion,issues:['存量认领未授权迁档，请管理员独立核验接手人与目录']};
     if (binding.acl?.owner !== owner && binding.owner !== owner) {
       return { status: 'acl-review-needed', issues: ['客户已转接，飞书档案权限待核对'] };
     }
@@ -704,25 +729,32 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const binding = target && bindings.get(boundKey(customer, target));
     return Boolean(binding && !binding.ledger?.anchors);
   }
-  async function tickAcl(only, authorized = () => {}) {
+  async function tickAcl(only, authorized = () => {}, confirmation) {
     const target = readTarget(), api = target && canWrite() && transport();
     if (storage.readOnly || !api) return;
     for (const [key, binding] of bindings.entries()) {
       const [customer, targetId] = key.split('|');
       if (targetId !== target.id || running.has(customer) || only && customer !== only) continue;
       const owner = ownerFor(customer);
+      const approval = approvalFor(customer,owner,binding,target);
+      if (approval && (!only || confirmation !== approval)) continue;
+      if (only && confirmation && approval !== confirmation) continue;
       if (!owner || !only && (binding.owner === owner && binding.acl?.status !== 'acl-review-needed' ||
           aclCooling(binding, owner))) continue;
       running.add(customer);
       let expectedParent = resolveParentToken(owner, target);
       const checked = () => {
         authorized();
+        guard(!checkInput(customer)?.identityPending && claimFor(customer) === expectedClaim,
+          409,'客户身份或认领批次待核对');
         guard(canWrite() && eligibleOwner(owner,customer) && readTarget()?.id === target.id && readTarget().allowMove === target.allowMove &&
           resolveParentToken(owner, readTarget()) === expectedParent && ownerFor(customer) === owner &&
           bindings.get(key)?.documentId === binding.documentId && bindings.get(key)?.nodeToken === binding.nodeToken,
           409, '档案归属或目录配置已变更');
       };
+      const expectedClaim = claimFor(customer);
       try {
+        checked();
         if (!expectedParent && only && ensureParent) {
           const token = await ensureParent(owner,target,api,checked);
           if (token) expectedParent = token;
@@ -764,16 +796,20 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const target = readTarget();
     return Boolean(target && bindings.get(boundKey(customer, target)));
   }
-  async function retryAcl(id, authorized) {
+  async function retryAcl(id, authorized, confirmation) {
     guard(id && isBound(id) && canWrite() && !storage.readOnly && transport() && !running.has(id),409,'档案不可用或正在核验');
-    await tickAcl(id, authorized);
+    const target = readTarget(), owner = ownerFor(id);
+    const approval = approvalFor(id,owner,bindings.get(boundKey(id,target)),target);
+    guard(!checkInput(id)?.identityPending && (!approval || confirmation === approval && typeof authorized === 'function'),
+      409,'客户身份、目录或档案审批信息已变化，请重新核验');
+    await tickAcl(id, authorized, confirmation);
     return aclStatus(id,ownerFor(id));
   }
   return { run, bind, aclStatus, isBound, permissionDeniedCount, needsMigration, tickAcl, retryAcl, migrateOwnerDocuments, syncLinkBackfill, async tick() {
     const target = readTarget();
     if (!target || !canWrite() || storage.readOnly) return;
-    await tickAcl();
     if (!autoPublish()) return;
+    await tickAcl();
     const found = outbox.entries().find(([, row]) => ['queued', 'waiting-target', 'retry', 'permission-denied', 'partial', 'creating', 'writing-document'].includes(row.phase) &&
       (!row.lease || row.lease.until <= now()) && (!row.due || row.due <= now()));
     if (found) await run(found[0]);

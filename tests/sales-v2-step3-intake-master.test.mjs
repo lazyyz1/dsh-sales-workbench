@@ -251,6 +251,7 @@ test('a second active follower keeps the customer card open, transfer and staff 
   assert.equal(second.otherActiveFollowers, 1);
   assert.equal(JSON.parse(f.rows().at(-1).payload_json).otherActiveFollowers, 1);
   await f.drain();
+  f.records[0].fields.负责销售 = '人工指定';
   const deletion = f.record('del', 'deleted_by_customer');
   assert.equal(deletion.otherActiveFollowers, 1);
   const change = f.s.store.listEventsAfter().events.at(-1);
@@ -258,7 +259,7 @@ test('a second active follower keeps the customer card open, transfer and staff 
     ['owner_changed', 'seller', 'B', true]);
   assert.equal(JSON.parse(f.rows().at(-1).payload_json).ownerUserid, 'B');
   await f.drain();
-  assert.equal(f.records[0].fields.负责销售, 'B');
+  assert.equal(f.records[0].fields.负责销售, '人工指定');
   assert.equal(f.records[0].fields.好友状态, '正常');
   f.advance(3000);
   await f.send('del_external_contact', { user: 'B', extra: '<Source><![CDATA[DELETE_BY_TRANSFER]]></Source>' });
@@ -680,7 +681,7 @@ test('failed enrichment backs off exponentially per corporation and resets after
   let failures = 2;
   f.api.detail = async externalId => {
     if (externalId === 'contact' && failures-- > 0) throw new Error('unavailable');
-    return { name: externalId, follows: [{ userid: 'seller', createtime: start / 1000 }] };
+    return { name: externalId, follows: [{ userid: 'seller', createtime: start / 1000, add_way:16 }] };
   };
   await assert.rejects(f.enrich(), /unavailable/);
   await f.s.enrichPending(other);
@@ -828,7 +829,7 @@ test('two complete absences switch persisted primary owner and update the existi
   assert.deepEqual(events.map(e => [e.previousOwnerUserid, e.ownerUserid, e.stateChanged]), [['A', 'B', true]]);
   assert.ok(f.rows().some(r => r.kind === 'bitable_update' && JSON.parse(r.payload_json).eventKey === events[0].eventKey));
   await f.drain();
-  assert.deepEqual(f.records.map(r => r.fields.负责销售), ['B']);
+  assert.deepEqual(f.records.map(r => r.fields.负责销售), ['A']);
 });
 
 test('late add and repeated same-direction deletions remain audit-only', t => {
@@ -1067,7 +1068,7 @@ test('two absences preserve A across migration until B takes over the existing r
   assert.deepEqual(changes.map(e => [e.previousOwnerUserid, e.ownerUserid]), [['A','B']]);
   assert.deepEqual({ ...state() }, { primary_owner: 'B', last_published_owner: 'B' });
   await f.drain();
-  assert.deepEqual(f.records.map(r => [r.record_id, r.fields.负责销售]), [['rec1','B']]);
+  assert.deepEqual(f.records.map(r => [r.record_id, r.fields.负责销售]), [['rec1','A']]);
 });
 
 test('receipt CHECK migration preserves attempted identities and closes previously stranded notices', async t => {

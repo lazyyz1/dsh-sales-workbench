@@ -143,7 +143,8 @@ test('callback and worker converge on one customer and immediately try the maste
   followers = followers.slice(0, 1);
   await send('del_follow_user');
   await run();
-  assert.equal(storage.getCustomer(leadId).body.wecom.memberId, 'other');
+  assert.equal(storage.getCustomer(leadId).body.wecom.memberId, 'earliest');
+  assert.equal(storage.getCustomer(leadId).body.wecom.transferReview.to, 'other');
   followers = [];
   await send('del_external_contact', 'other');
   await run();

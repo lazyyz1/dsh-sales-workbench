@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertActorCurrent, actorId, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
-import { businessOwnerAt } from './business-ownership.mjs';
+import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { validBusinessTime } from './business-facts.mjs';
 import { readBody, reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -189,6 +189,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         const row = { id: randomUUID(), customerId, tenant, callId,
           ...(explicitCall && { manualCallId: explicitCall }), occurredAt, note, sha256, size, type, extension, duration,
           participants: [...new Set(participants.length ? participants : [lead.name, actorId(actor)].filter(Boolean))],
+          workMemberId:communicationMember(lead,businessOwner,occurredAt),
           uploadedBy: actorId(actor), businessOwner, uploadedAt: stamp(), transcriptVersion: 0, state: 'queued' };
         db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)').run(row.id, customerId, tenant, sha256, occurredAt, JSON.stringify(row));
         enqueue(db, row, 1);

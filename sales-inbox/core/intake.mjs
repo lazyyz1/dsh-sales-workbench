@@ -79,7 +79,8 @@ export function createIntake({ storage, readSyncConfig, leads, directory, offboa
     }
     const next = current || earliest;
     if (!next) {
-      if (removal && existing.wecom.memberId === memberId) await lifecycle('removed');
+      if (removal && (existing.wecom.memberId === memberId || existing.wecom.transferReview?.to === memberId))
+        await lifecycle('removed');
       return;
     }
     if (type === 'add_external_contact') await lifecycle('restored');

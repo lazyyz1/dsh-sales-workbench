@@ -74,7 +74,8 @@ export function createBossBoard({ registry, profile, now, people }) {
     async function loadDepartment(id) {
       if (id === 'sales' && !can(actor, 'sales:board:read')) return base(id, query, 'forbidden');
       try {
-        const result = await platform.bossBoardData(id, snapshot, actor);
+        const result = await platform.bossBoardData(id, id === 'sales' && query.scope === 'ALL'
+          ? Object.freeze({ ...snapshot, companyRollup:true }) : snapshot, actor);
         if (id === 'sales') return { ...base(id, query, result?.status || 'delayed'), ...result };
         return externalBoard(id, query, result, roster);
       } catch { return base(id, query, 'delayed'); }

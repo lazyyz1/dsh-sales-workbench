@@ -84,7 +84,7 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup) {
     followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
     companyIdentity, storage, hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
       seller: { sales: 'sales', ...(workPulseAvailable !== undefined && { 'work-pulse': 'employee' }) },
-      admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' },
+      admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' }, operator: {company:'admin'},
     } } } });
   const request = (path, body, cookies) => api.handle(new Request(office + '/office-api/' + path, {
     method: body === undefined ? 'GET' : 'POST', headers: { origin: office, cookie: cookies || '', 'content-type': 'application/json' },
@@ -109,7 +109,7 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup) {
     assert.equal((await (await request('login/poll', { flow }, proof)).json()).state, 'expired');
     return { data: await response.json(), session: cookie(response, 'sales_workbench') };
   }
-  return { accounts, storage, request, signIn, person, api, wecomLogin, advance: ms => { at += ms; } };
+  return { accounts, storage, request, signIn, person, api, wecomLogin, offboarding, advance: ms => { at += ms; } };
 }
 
 test('V4 一户一档管理隔离公司和岗位，单户权限复核不触发企微转接', async t => {
@@ -128,6 +128,74 @@ test('V4 一户一档管理隔离公司和岗位，单户权限复核不触发�
   assert.equal((await retry('foreign',admin.session)).status,404);
   assert.equal((await retry('mine',admin.session)).status,200);
   assert.deepEqual(calls,['mine']);
+});
+
+test('V4 部门查询后发结果优先，缺激活信息或调出后迟到的响应不能新开权限', async t => {
+  let result = {department_ids:['od_sales'],status:{is_resigned:false}};
+  const f = fixture(t,true,false,async()=>result);
+  const admin = (await f.signIn('admin','company')).session;
+  assert.equal((await f.request('admin/sales-policy',{departments:['od_sales'],version:0},admin)).status,200);
+  assert.equal((await f.signIn('newbie','sales')).data.state,'denied');
+  const p = f.person('newbie'), old = Promise.withResolvers();
+  const refresh = ()=>f.offboarding.refreshProfile(p,{force:true});
+  result = old.promise;
+  const slow = refresh();
+  const status = {is_activated:true,is_resigned:false};
+  result = {department_ids:['od_ops'],status};
+  await refresh();
+  old.resolve({department_ids:['od_sales'],status});
+  await slow;
+  assert.equal(f.accounts.officeRolesFor(f.person('newbie')).sales,undefined);
+  result = {department_ids:['od_sales'],status};
+  await refresh();
+  assert.equal(f.accounts.officeRolesFor(f.person('newbie')).sales,'sales');
+});
+
+test('V4 公司单岗禁止逐户查询，销售管理员按租户过滤并在五分钟内只记录一次', async t => {
+  const f = fixture(t,true,false,async()=>({}));
+  const admin = (await f.signIn('admin','company')).session;
+  const operator = (await f.signIn('operator','company')).session;
+  await f.signIn('seller','sales');
+  const owner = {id:f.person('seller').id,name:'模拟销售'};
+  const ids = ['inside','outside'].map(k=>weComCustomerId(corpId,k));
+  ids.forEach((id,i)=>f.storage.insertCustomer({id,owner,tenantKey:i?'other':tenantKey,wecom:{corpId,memberId:'m'}}));
+  f.offboarding.details = ()=>({rows:ids.map(customerId=>({customerId,ownerId:owner.id}))});
+  const get = cookie=>f.request('admin/offboarding/details?employeeId='+owner.id,undefined,cookie);
+  assert.equal((await get(operator)).status,403);
+  for(let i=0;i<2;i++) assert.deepEqual((await (await get(admin)).json()).rows.map(r=>r.customerId),[ids[0]]);
+  const views = ()=>f.storage.read(db=>db.prepare('SELECT count(*) n FROM customer_view_audit WHERE viewer_id=? AND customer_id=?')
+    .get(f.person('admin').id,ids[0]).n);
+  assert.equal(views(),1);
+  f.advance(300001);
+  await get(admin);
+  assert.equal(views(),2);
+});
+
+test('V4 企微改名保留历史和同步时间，解绑预览排除外租户并校验范围', async t => {
+  const f = fixture(t);
+  const {session} = await f.signIn('seller','sales');
+  const d = f.accounts.directory, owner = {id:f.person('seller').id,name:'销售'};
+  for (const userId of ['primary','renamed']) d.bind(owner.id,{corpId,userId,name:'原工作号'});
+  d.forWeCom(corpId,'renamed','新工作号');
+  d.forWeCom(corpId,'renamed','renamed');
+  const id = weComCustomerId(corpId,'abc'), wecom = {corpId,memberId:'renamed'};
+  f.storage.insertCustomer({id,owner,tenantKey,wecom});
+  f.storage.insertCustomer({id:'outside',owner,tenantKey:'other',wecom});
+  f.storage.doc('a-followup-plans-v1').set(JSON.stringify([tenantKey,corpId,id]),[{state:'open'},{state:'done'}]);
+  f.storage.doc('customer-followup-bindings').set(id+'|test',{owner:owner.id});
+  const view = async ()=>(await (await f.request('me',undefined,session)).json()).wecomAccounts.find(a=>a.userId==='renamed');
+  const row = await view();
+  assert.equal(row.name,'新工作号');
+  assert.deepEqual(row.previousNames,['原工作号']);
+  assert.ok(Date.parse(row.lastSyncedAt));
+  assert.deepEqual([row.ownedCustomers,row.unbindImpact.tasks,row.unbindImpact.files],[1,1,1]);
+  const unbind = version=>f.request('wecom/unbind',{userId:'renamed',corpId,version},session);
+  f.storage.doc('customer-followup-tasks').set('t',{customerId:id,state:'queued'});
+  assert.equal((await unbind(row.unbindImpact.version)).status,409);
+  const next = await view();
+  assert.equal(next.unbindImpact.tasks,2);
+  assert.equal((await unbind(next.unbindImpact.version)).status,200);
+  assert.equal(f.storage.getCustomer(id).owner_id,owner.id);
 });
 
 test('V4 主部门开通普通销售，员工调岗撤销旧票，人工停用优先且不影响其他岗位', async t => {
@@ -297,7 +365,7 @@ test('V4 验证企微身份不转移存量，范围变更后须重新预览，�
   assert.equal(f.storage.getCustomer(weComCustomerId(corpId, 'mismatch')).body.owner.id, slot.id);
 });
 
-test('V4 两个人预览同一工作号只允许一次认领，过期预览无效，重试不重复交接', async t => {
+test('V4 本人核验后才可认领，过期预览无效，竞争提交不重复交接', async t => {
   const f = fixture(t);
   await f.signIn('seller','sales');
   await f.signIn('salesChief','sales');
@@ -309,15 +377,22 @@ test('V4 两个人预览同一工作号只允许一次认领，过期预览无�
   const post = (action, who, preview) => f.request('admin/unclaimed/' + action,
     {employeeId:f.person(who).id,userId,preview},session);
   const preview = async who => (await (await post('preview',who)).json()).preview;
+  assert.equal((await post('preview','seller')).status,409);
+  assert.equal(f.accounts.directory.bindingOwner(corpId,userId),undefined);
+  f.accounts.directory.bind(f.person('seller').id,{corpId,userId});
+  assert.equal((await post('preview','salesChief')).status,409);
   const old = await preview('seller');
+  assert.ok(old);
   f.advance(300001);
   assert.equal((await post('assign','seller',old)).status,409);
-  const one = await preview('seller'), two = await preview('salesChief');
-  const results = await Promise.all([post('assign','seller',one),post('assign','salesChief',two)]);
+  const one = await preview('seller');
+  f.advance(1);
+  const two = await preview('seller');
+  assert.equal((await post('assign','salesChief',one)).status,409);
+  const results = await Promise.all([post('assign','seller',one),post('assign','seller',two)]);
   assert.equal(results.filter(r=>r.ok).length,1);
-  const winner = results[0].ok ? 'seller' : 'salesChief';
-  assert.equal((await post('assign',winner,results[0].ok ? one : two)).status,200);
-  assert.equal(f.storage.getCustomer(id).body.owner.id,f.person(winner).id);
+  assert.equal((await post('assign','seller',results[0].ok ? one : two)).status,200);
+  assert.equal(f.storage.getCustomer(id).body.owner.id,f.person('seller').id);
   assert.equal(f.storage.getCustomer(id).body.events.length,1);
 });
 
@@ -351,8 +426,10 @@ test('跨域企微回跳只允许发起扫码的浏览器完成，多个账号�
   assert.deepEqual((await (await f.request('admin/unclaimed', undefined, admin.session)).json()).accounts, []);
   assert.equal((await run('restore')).status, 200);
   assert.equal((await run('assign')).status, 409);
-  const { preview } = await (await run('preview')).json();
-  assert.equal((await f.request('admin/unclaimed/assign', { userId: 'pending', employeeId, preview }, admin.session)).status, 200);
+  assert.equal((await run('preview')).status,409);
+  assert.equal(f.accounts.directory.bindingOwner(corpId,'pending'),undefined);
+  f.accounts.directory.bind(employeeId,{corpId,userId:'pending'});
+  assert.deepEqual((await (await f.request('admin/unclaimed',undefined,admin.session)).json()).accounts,[]);
   assert.equal(f.accounts.directory.bindingOwner(corpId, 'pending').id, employeeId);
 });
 

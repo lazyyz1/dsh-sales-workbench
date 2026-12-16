@@ -132,6 +132,13 @@ export function openIntakeDatabase(file = 'intake-master.sqlite') {
         AND NOT EXISTS (SELECT 1 FROM intake_ledger l WHERE l.corp_id=r.corp_id AND l.external_userid=r.external_userid
           AND l.follow_userid=json_extract(r.payload_json,'$.followUserId')
           AND l.relation_epoch=json_extract(r.payload_json,'$.relationEpoch') AND l.friend_status='active')`);
+      // Resume only never-attempted v2 notices from the same still-active relation.
+      db.exec(`UPDATE intake_ledger AS l SET needs_enrichment=1 WHERE friend_status='active'
+        AND needs_enrichment=0 AND EXISTS (SELECT 1 FROM publish_receipts r WHERE r.corp_id=l.corp_id
+        AND r.external_userid=l.external_userid AND r.kind='group_notice' AND r.status='pending'
+        AND r.awaiting_enrichment=1 AND r.first_attempt_at IS NULL AND json_extract(r.payload_json,'$.eventVersion')=2
+        AND json_extract(r.payload_json,'$.followUserId')=l.follow_userid
+        AND json_extract(r.payload_json,'$.relationEpoch')=l.relation_epoch)`);
       if (db.prepare("SELECT 1 FROM intake_events WHERE prefix_hash='' LIMIT 1").get()) {
         db.exec('DROP TRIGGER events_no_update');
         const save = db.prepare('UPDATE intake_events SET prefix_hash=? WHERE seq=?');

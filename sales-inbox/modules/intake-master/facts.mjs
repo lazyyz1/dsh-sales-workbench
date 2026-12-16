@@ -14,7 +14,7 @@ export function ensureIntakeFacts(db) {
     event_version: 'INTEGER', relation_epoch: 'INTEGER', add_way: 'INTEGER', state_code: 'TEXT',
     platform_at: 'TEXT', observed_at: 'TEXT', entered_at: 'TEXT', acquisition_kind: 'TEXT',
     source_seq: 'INTEGER', source_epoch: 'TEXT', prefix_hash: 'TEXT', time_provisional: 'INTEGER',
-    binding_id: 'INTEGER', bound_at: 'TEXT', unbound_at: 'TEXT',
+    binding_id: 'INTEGER', bound_at: 'TEXT', unbound_at: 'TEXT', method_conflict: 'INTEGER',
   })) {
     if (!columns.has(key)) db.exec('ALTER TABLE intake_event_facts ADD COLUMN ' + key + ' ' + type);
   }
@@ -52,7 +52,7 @@ export function recordIntakeFact(db, tenant, event, ownerId, receivedAt) {
   if (!added && type !== 'profile_updated') return true;
   const events = db.prepare(`SELECT event_key eventKey,event_type type,state_changed stateChanged,
       add_way addWay,state_code stateCode,entered_at enteredAt,time_provisional timeProvisional,
-      occurred_at AS effectiveAt,acquisition_kind AS kind
+      occurred_at AS effectiveAt,acquisition_kind AS kind,method_conflict AS conflict
     FROM intake_event_facts WHERE tenant_key=? AND corp_id=? AND customer_id=? AND follow_userid=? AND relation_epoch=?
       AND (event_type='profile_updated' OR (event_type IN ('added','re_added') AND state_changed=1))
     ORDER BY source_seq`).all(tenant, corpId, customerId, followUserId, relationEpoch)
@@ -63,11 +63,12 @@ export function recordIntakeFact(db, tenant, event, ownerId, receivedAt) {
   if (added && original.eventKey !== eventKey)
     db.prepare("UPDATE intake_event_facts SET acquisition_kind='duplicate' WHERE event_key=?").run(eventKey);
   const first = added && original.eventKey === eventKey;
-  if (first || original.kind !== fact.kind || (fact.enteredAt && original.effectiveAt !== fact.enteredAt)) {
+  if (first || original.kind !== fact.kind || Boolean(original.conflict) !== Boolean(fact.conflict) ||
+      (fact.enteredAt && original.effectiveAt !== fact.enteredAt)) {
     const binding = bindingAt(db, tenant, corpId, followUserId, fact.enteredAt);
-    db.prepare(`UPDATE intake_event_facts SET acquisition_kind=?,occurred_at=coalesce(?,occurred_at),
+    db.prepare(`UPDATE intake_event_facts SET acquisition_kind=?,method_conflict=?,occurred_at=coalesce(?,occurred_at),
       business_date=coalesce(?,business_date),owner_id=?,binding_id=?,bound_at=?,unbound_at=? WHERE event_key=?`)
-      .run(fact.kind, fact.enteredAt ?? null, fact.day, binding?.employee_id ?? '', binding?.id ?? null,
+      .run(fact.kind, Number(Boolean(fact.conflict)), fact.enteredAt ?? null, fact.day, binding?.employee_id ?? '', binding?.id ?? null,
         binding?.bound_at ?? null, binding?.unbound_at ?? null, original.eventKey);
   }
   return !added || original.eventKey === eventKey;

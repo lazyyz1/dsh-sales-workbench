@@ -32,7 +32,7 @@
 
 ## 企微工作号限加登记（V4 第二阶段）
 
-`GET /sales/m-api/wecom-accounts` 的在用已核验账号返回 `canEditRestriction`。有登记时附带 `restriction`，包含版本、状态、期限、更新时间、展示文案、限加期间是否观察到新增好友和当前有效提醒。无登记时初始版本为 0。提醒仅在工作台内展示，键由企业、工作号、期限版本、提醒类型组成。
+`GET /sales/m-api/wecom-accounts` 的在用已核验账号返回 `canEditRestriction`。通讯录已返回有效名称时可附 `previousNames`（曾用名数组）和 `lastSyncedAt`（最近一次姓名同步时间）。有登记时附带 `restriction`，包含版本、状态、期限、更新时间、展示文案、限加期间是否观察到新增好友和当前有效提醒。无登记时初始版本为 0。提醒仅在工作台内展示，键由企业、工作号、期限版本、提醒类型组成。
 
 `POST /sales/m-api/wecom-accounts/:corpId/:userId` 和同路径 PATCH 接受单独的 `restriction` 对象。本人销售会话或有工作号管理权限的管理员可操作。其他人、看板会话、未核验和失效绑定不可操作。不允许同时更改别名、使用人或客户归属。
 

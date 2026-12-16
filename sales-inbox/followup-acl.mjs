@@ -49,6 +49,19 @@ export async function reconcileFollowupAcl({ api, binding, target, owner, parent
         String(node?.space_id) !== target.space) issues.add('续页已改变，保留原件');
   }
   if (issues.size) return finish();
+  // Check inherited access and link exposure before any grant or move. The
+  // post-move checks below still verify actual access after inheritance changes.
+  for (const token of new Set([parent,target.rootNode].filter(Boolean))) {
+    const listed = await attempt('无法核对父目录继承权限', () => api.members(wiki(token)));
+    if (!Array.isArray(listed)) issues.add('目录协作者待核对');
+    else if (listed.some(m => m.perm_type === 'container' && [...identities.values()].some(ids => isMember(m,ids))))
+      issues.add('目录继承仍可能允许原负责人访问');
+  }
+  for (const resource of [...resources,wiki(parent),...(target.rootNode ? [wiki(target.rootNode)] : [])]) {
+    const shared = await attempt('无法核对档案链接分享设置', () => api.linkSharing(resource));
+    if (shared !== 'closed') issues.add(shared ? '档案链接仍可通过分享访问' : '档案链接分享状态待核对');
+  }
+  if (issues.size) return finish();
   for (const resource of resources) {
     const editable = await attempt('接手人编辑权限申请失败', () => confirmEditor(api,resource,incoming,active));
     if (!editable) issues.add(resource.type === 'docx' ? '接手人正文编辑权限未确认' : '接手人节点编辑权限未确认');

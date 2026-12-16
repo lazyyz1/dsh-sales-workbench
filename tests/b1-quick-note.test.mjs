@@ -148,7 +148,7 @@ test('粘贴首联、事件、下一次跟进与档案任务同次写入，响�
   const { id, ...event } = row.events[0];
   assert.ok(id);
   assert.deepEqual(event, { at, occurredAt: at, recordedAt: at, type: 'follow', actor: f.seller.name, employeeId: f.seller.id,
-    source: 'paste', channel: '粘贴', text: 'A方案', quickTags: ['已约时间'], nextAt: '2026-12-10' });
+    source: 'paste', channel: '粘贴', workMemberId: 'seller', text: 'A方案', quickTags: ['已约时间'], nextAt: '2026-12-10' });
   assert.deepEqual([row.crmV2.firstContactAt, row.crmV2.lastTouchAt, row.crmV2.lastTouchSource], [at, at, 'quick-note']);
   assert.deepEqual({ ...job(f) }, { generation: 1, due: f.now() + 120000 });
   // 兼容旧数据：即使 stage 仍为 new，也应识别已有的首联时间。

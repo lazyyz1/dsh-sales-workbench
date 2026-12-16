@@ -27,7 +27,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
     const person = accounts.directory.leadOwner(corpId, memberId, name || '企微成员');
-    return { id: person.id, name: person.name };
+    return { id: person.id, name: person.name, ...(person.pausedBindingId && {pausedBindingId:person.pausedBindingId}) };
   };
   let refreshingLeadData = false;
 
@@ -410,7 +410,9 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
           staleObservation = true;
           return;
         }
-        const next = applyWeComLifecycle(previous, body, at, RequestError, resolveOwner);
+        // Existing contact metadata does not require (or create) a new customer assignment.
+        const next = applyWeComLifecycle(previous, body, at, RequestError, (corp,member,name) =>
+          accounts.directory.bindingOwner(corp,member) ?? resolveOwner(corp,member,name));
         changed = next !== previous;
         if (observedByCallback) return { ...next, wecom: { ...next.wecom, observedAt: now() } };
         return changed ? next : undefined;

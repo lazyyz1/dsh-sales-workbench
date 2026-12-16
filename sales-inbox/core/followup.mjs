@@ -206,6 +206,11 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     },
     checkInput: followup.checkInput, expectedRow: id => customerMaster.originalReceipt(id), canWrite, now, membersFor, autoPublish,
     ownerFor: id => getLead(id)?.owner?.id,
+    claimFor(id) {
+      const lead = getLead(id);
+      const claim = lead?.events?.find(e => e.type === 'handoff' && e.reason === '企微号认领');
+      return lead?.archiveReview?.claimEventId || claim?.id || claim?.at || null;
+    },
     formerOwnersFor: id => (getLead(id)?.events || []).filter(event => event.type === 'handoff').map(event => event.fromOwner?.id),
   });
 
@@ -429,7 +434,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     ...followup, configuration, location, retryAcl:publisher.retryAcl,
     archiveState(id,owner) {
       const state = publisher.aclStatus(id,owner);
-      return { status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),
+      return { status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
         checks:state?.checks, at:state?.at, issues:state?.issues ?? [] };
     },
     syncLinkBackfill: customerId => publisher.syncLinkBackfill(customerId),

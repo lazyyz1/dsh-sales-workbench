@@ -730,6 +730,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     });
     const v2Signals = collectSalesBoardV2Signals({ storage, tenantKey: companyIdentity()?.tenantKey, at, dates,
       profile: readProfile(), fullDirectory, configuredCorps: configuredCorps(), mobileAccess,
+      companyRollup:query.companyRollup === true && query.scope === 'ALL',
       allowedPersonIds: allowed, scoped, accounts, reviewAllowed, customerFactsCompact: chatWorkspace.customerFactsCompact,
       canReviewOwner: id => canAccessOwner(actor, id, 'quality:review') });
     return salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null),

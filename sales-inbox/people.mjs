@@ -92,6 +92,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
   const at = () => new Date(now()).toISOString();
   // 名单状态与任职状态独立。移出期间收到的企微离职事件，在恢复名单时仍然有效。
   const accounts = createEmployeeAccounts({ storage, now, get, tenantKey, audit: auditPerson,
+    canReceive: person => Boolean(salesRole.activeRole(person)),
     legacyOwner: (corpId, userId) => resolvePerson({ legacyOwnerId: weComOwnerId(corpId, userId) }) });
   function rosterPerson(row, groupedAccounts) {
     if (!row) return row;

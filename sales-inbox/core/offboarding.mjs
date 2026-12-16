@@ -1,4 +1,5 @@
 import { dateInTimezone, instantForDate, validClockTime } from '../business-clock.mjs';
+import { randomUUID } from 'node:crypto';
 import { auditPerson } from '../people.mjs';
 import { verifiedDepartment } from '../sales-access-policy.mjs';
 import { checkPair, transferResults, evaluateTransfer, verifyReceiver } from './transfer-results.mjs';
@@ -166,7 +167,33 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       return { customerId, responsibility:status, contacts:contacts.get(customerId) ?? [],
         ...(row && ['waiting','assigned','manual'].includes(status) && { ownerId:row.owner_id }) };
     });
-    return { employeeId, rows };
+    const primary = job.successorId && directory.wecomAccounts(job.successorId).find(a=>a.primary && a.bindingStatus==='verified');
+    const unmatched = job.groups.flatMap(group => group.contacts.filter(c => c.remoteOnly && c.reviewKey &&
+      !storage.getCustomer(weComCustomerId(group.corpId,c.id)))
+      .map(c => ({from:group.userId, suffix:c.id.slice(-6), successorId:c.receiverId || c.approved?.successorId || job.successorId,
+        state:c.ambiguous ? 'ambiguous' : c.state, target:c.target || c.approved?.target,
+        ...(c.state === 'review' && c.relation === 'unmatched' && primary?.corpId === group.corpId &&
+          {reviewKey:c.reviewKey,target:primary.userId,boundAt:primary.boundAt})})));
+    return { employeeId, rows, unmatched };
+  }
+  function approveUnmatched(employeeId, {reviewKey,successorId,target:expectedTarget,boundAt}, actorId) {
+    const id = currentKey(employeeId);
+    if (busy.has(id)) throw conflict('正在核对该批次，请稍后重试');
+    update(id,job=>{
+      if (!currentTerm(job) || !reviewKey || job.successorId !== successorId ||
+          !eligible(directory.get(successorId),employeeId)) throw conflict('接手人或任期已变化，请刷新');
+      const group = job.groups.find(g=>g.contacts.some(c=>c.reviewKey===reviewKey));
+      const contact = group?.contacts.find(c=>c.reviewKey===reviewKey);
+      if (!contact?.remoteOnly || !group.deleted || contact.relation !== 'unmatched' ||
+          storage.getCustomer(weComCustomerId(group.corpId,contact.id))) throw conflict('未匹配范围已变化，请重新核对');
+      if (contact.approved?.successorId === successorId) return;
+      const target = directory.wecomAccounts(successorId).find(a=>a.primary && a.corpId===group.corpId && a.bindingStatus==='verified');
+      if (contact.state !== 'review' || !target || expectedTarget !== target.userId || boundAt !== target.boundAt) throw conflict('接替状态或主工作号已变化');
+      contact.approved = {actorId,successorId,target:target.userId,boundAt:target.boundAt,at:now()};
+      contact.state = 'ready';
+      audit(employeeId,actorId,'offboarding-unmatched-confirm',{batch:id,reviewKey,successorId,target:target.userId});
+    });
+    return ok();
   }
   function summary(job) {
     const people = job.groups.flatMap(group => group.contacts);
@@ -344,6 +371,18 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     const save = work => update(id, job => work(job.groups[index]));
     if (!group().deleted || stopped()) return;
     const { corpId, userId } = group();
+    function markRejected(c, code) {
+      Object.assign(c,{state:'failed',result:code,checkedAt:now(),relation:'failed'});
+      const key = weComCustomerId(corpId,c.id);
+      const card = storage.getCustomer(key);
+      const pending = card?.body.wecom?.pendingInheritance;
+      if (!currentTerm(jobFor(id)) || pending?.batch !== id || pending.at !== c.submittedAt ||
+          pending.from !== userId || pending.to !== c.target) return;
+      storage.updateCustomer(key, lead => {
+        const { pendingInheritance, ...wecom } = lead.wecom;
+        return { ...lead, wecom:{...wecom,transferReview:{from:userId,to:c.target,reason:'failed'}} };
+      });
+    }
     const otherTerms = () => currentJobs().filter(j => j.id === personId && jobKey(j) !== id)
       .flatMap(j => j.groups.filter(g => g.corpId === corpId && g.userId === userId).map(g => ({ job: j, group: g })));
     const allowedToSubmit = () => currentTerm(jobFor(id)) && (policy() === 'auto' || jobFor(id).confirmed);
@@ -360,7 +399,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
               if (!Number(row.dimission_time)) throw new Error('企微未返回离职时间，无法区分该账号不同任期的客户');
               if (Number(row.dimission_time) < since) continue;
             }
-            g.contacts.push({ id: row.external_userid, state: 'ready' });
+            g.contacts.push({ id: row.external_userid, state: 'ready', remoteOnly:true });
           }
         }
         g.scanned = true;
@@ -377,42 +416,56 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       save(g => {
         for (const c of g.contacts.filter(c => c.state === 'ready').slice(0,100)) {
           const row = storage.getCustomer(weComCustomerId(corpId,c.id));
-          if (row && (responsibility(current,row) !== 'assigned' || row.body.wecom?.memberId !== userId ||
-              row.body.wecom?.externalId !== c.id || row.body.wecom?.corpId !== corpId)) {
+          if (!row) {
+            if (!c.remoteOnly || current.customers.includes(weComCustomerId(corpId,c.id))) {
+              Object.assign(c,{state:'review',relation:'manual',checkedAt:now()});
+              continue;
+            }
+            const approved = c.approved;
+            const binding = directory.wecomAccounts(recipient.id).find(a => a.corpId===corpId && a.userId===target);
+            if (approved && approved.successorId === recipient.id && approved.target === target && approved.boundAt === binding?.boundAt) {
+              selected.push(c.id);
+            } else {
+              Object.assign(c,{state:'review',relation:'unmatched',checkedAt:now(),reviewKey:randomUUID()});
+              delete c.approved;
+            }
+          } else if (!current.customers.includes(row.id) || responsibility(current,row) !== 'assigned' || row.body.wecom?.memberId !== userId ||
+              row.body.wecom?.externalId !== c.id || row.body.wecom?.corpId !== corpId) {
             Object.assign(c, {state:'review',relation:'manual',checkedAt:now()});
           } else selected.push(c.id);
         }
       });
-      if (!selected.length) return;
-      const batch = new Set(selected);
-      save(g => {
-        for (const c of g.contacts.filter(c => batch.has(c.id))) Object.assign(c, {
-          target, receiverId: recipient.id, state: 'submitted', submittedAt: now() });
-        for (const externalId of selected) {
-          const lead = storage.getCustomer(weComCustomerId(corpId, externalId));
-          if (lead?.body.wecom?.memberId === userId) storage.updateCustomer(lead.id, current => ({ ...current,
-            wecom: { ...current.wecom, pendingInheritance: { from: userId, to: target } } }));
-        }
-        audit(personId, null, 'offboarding-wecom-submit', { batch: id, action: actions.inheritance, corpId, userId, target, customers: selected });
-      });
-      try {
-        const response = await api.post('/externalcontact/resigned/transfer_customer',
-          { handover_userid: userId, takeover_userid: target, external_userid: selected }, () => {
-            if (!allowedToSubmit() || directory.bindingOwner(corpId,target)?.id !== recipient.id ||
-                !eligible(directory.get(recipient.id),personId)) throw new Error('企微继承待重新核对任期和确认状态');
-          });
+      if (selected.length) {
+        const batch = new Set(selected), submittedAt = now();
         save(g => {
-          for (const row of response.customer || []) {
-            const c = g.contacts.find(c => c.id === row.external_userid && batch.has(c.id));
-            if (c && row.errcode) Object.assign(c, { state: 'failed', result: row.errcode });
+          for (const c of g.contacts.filter(c => batch.has(c.id))) Object.assign(c, {
+            target, receiverId: recipient.id, state: 'submitted', submittedAt });
+          for (const externalId of selected) {
+            const lead = storage.getCustomer(weComCustomerId(corpId, externalId));
+            if (lead?.body.wecom?.memberId === userId) storage.updateCustomer(lead.id, current => ({ ...current,
+              wecom: { ...current.wecom, pendingInheritance: { from: userId, to: target, batch:id, at:submittedAt } } }));
           }
-          audit(personId, null, 'offboarding-wecom-receipt', { batch: id, corpId, userId, target, results: response.customer || [] });
+          audit(personId, null, 'offboarding-wecom-submit', { batch: id, action: actions.inheritance, corpId, userId, target, customers: selected });
         });
-      } catch (error) {
-        if (Number.isInteger(error.code)) save(g => {
-          for (const c of g.contacts.filter(c => batch.has(c.id))) Object.assign(c, { state: 'failed', result: error.code });
-        });
-        throw error;
+        try {
+          const response = await api.post('/externalcontact/resigned/transfer_customer',
+            { handover_userid: userId, takeover_userid: target, external_userid: selected }, () => {
+              if (!allowedToSubmit() || directory.bindingOwner(corpId,target)?.id !== recipient.id ||
+                  !eligible(directory.get(recipient.id),personId)) throw new Error('企微继承待重新核对任期和确认状态');
+            });
+          save(g => {
+            for (const row of response.customer || []) {
+              const c = g.contacts.find(c => c.id === row.external_userid && batch.has(c.id));
+              if (c && row.errcode) markRejected(c,row.errcode);
+            }
+            audit(personId, null, 'offboarding-wecom-receipt', { batch: id, corpId, userId, target, results: response.customer || [] });
+          });
+        } catch (error) {
+          if (Number.isInteger(error.code)) save(g => {
+            for (const c of g.contacts.filter(c => batch.has(c.id))) markRejected(c,error.code);
+          });
+          throw error;
+        }
       }
     }
     const targets = new Set(group().contacts.filter(c => c.state === 'submitted').map(c => c.target));
@@ -479,7 +532,8 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
             const customerId = weComCustomerId(corpId,c.id);
             const row = storage.getCustomer(customerId);
             const pending = row?.body.wecom?.pendingInheritance;
-            if (pending?.from === userId && pending.to === submittedTo && responsibility(jobFor(id),row) === 'assigned') {
+            if (pending?.from === userId && pending.to === submittedTo && pending.batch === id &&
+                pending.at === c.submittedAt && responsibility(jobFor(id),row) === 'assigned') {
               storage.updateCustomer(customerId, lead => {
                 const { pendingInheritance, ...wecom } = lead.wecom;
                 return { ...lead, wecom:{...wecom, transferReview:{ from:userId,to:submittedTo,
@@ -547,13 +601,20 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     if (!force && (previous.epoch ?? 0) === epoch && now() - Date.parse(previous.checkedAt) < 900000) return previous;
     const [type, id] = directoryKey(person);
     if (!id) throw new Error('历史员工缺少可用于统一应用对账的飞书身份');
+    // Persist before the request, including negative/failed reads and overlapping workers.
+    const revisionKey = 'latest-read:' + JSON.stringify([tenant(),person.id]);
+    const revision = randomUUID();
+    const ruleVersion = accounts.salesPolicy?.policy(tenant()).version;
+    metadata.set(revisionKey,revision);
+    const current = () => metadata.get(revisionKey) === revision && person.feishu_tenant === tenant() &&
+      (employment(person.id)?.id ?? 0) === epoch;
     const user = await platforms.employee(id, type, tenant());
+    if (!current()) return metadata.get(key);
     const leader = lookup(user.leader_user_id, type);
     if (user.deleted || user.status?.is_resigned === true) {
       detect(person, 'feishu-reconcile', { observedEpoch: epoch, leaderId: leader?.id || leaderFor(person.id)?.id, leaderKnown: true });
       return;
     }
-    if (user.leader_user_id !== undefined) metadata.set('leader:' + person.id, { id: leader?.id || null, epoch });
     const departmentIds = user.department_ids ?? previous.departmentIds ?? [];
     const departmentNames = {};
     for (const dept of departmentIds) {
@@ -568,14 +629,18 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       }
       if (name) departmentNames[dept] = name;
     }
-    if ((employment(person.id)?.id ?? 0) !== epoch || person.feishu_tenant !== tenant()) return;
     const primaryDepartmentId = verifiedDepartment(user);
-    if (!companyOnly) accounts.salesPolicy?.observe(person, primaryDepartmentId,
-      user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true);
     const profile = { epoch, primaryDepartmentId, departmentIds, departmentNames, department: Object.values(departmentNames).join('、') || previous.department || '',
       leaderId: user.leader_user_id === undefined ? previous.leaderId : leader?.id || null, checkedAt: iso(now()) };
-    metadata.set(key, profile);
-    return profile;
+    return storage.transaction(() => {
+      if (!current() || directory.get(person.id)?.status !== 'active') return metadata.get(key);
+      if (user.leader_user_id !== undefined) metadata.set('leader:' + person.id, { id: leader?.id || null, epoch });
+      if (!companyOnly && ruleVersion === accounts.salesPolicy?.policy(tenant()).version)
+        accounts.salesPolicy?.observe(person, primaryDepartmentId,
+          user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true);
+      metadata.set(key,profile);
+      return profile;
+    });
   }
   async function refreshProfile(person, options) {
     try { return await readProfile(person, options); }
@@ -694,7 +759,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return checkPair({api:platforms.wecom(corp),pages,tenant:tenant(),corp,from,to,resigned,
       storage,directory,eligible,now,check});
   }
-  return { feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair,
+  return { feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair, approveUnmatched,
     list() {
       const last = metadata.get('reconciled:' + tenant()) || {};
       return { settings: { wecomInherit: policy(), reconcileAt: reconcileAt(), timezone: timezone() },

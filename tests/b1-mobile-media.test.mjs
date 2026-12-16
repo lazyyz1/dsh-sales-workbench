@@ -277,7 +277,7 @@ test('截图确认只接受布尔痛点标记，同批只记一次，回执包�
   assert.equal(notes.length, 1);
   const { id: eventId, ...event } = notes[0];
   assert.ok(eventId);
-  assert.deepEqual(event, { type: 'follow', source: 'screenshot', sourceId: pendingBatchId, channel: '截图',
+  assert.deepEqual(event, { type: 'follow', source: 'screenshot', sourceId: pendingBatchId, channel: '截图', workMemberId: 'seller',
     text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], actor: f.seller.name, employeeId: f.seller.id,
     at, occurredAt: at, recordedAt: at, nextAt: '' });
   const plain = await screenshot(f, id, bearer, [second]);

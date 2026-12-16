@@ -1,6 +1,5 @@
 import { ensureIntakeFacts, recordIntakeFact } from './facts.mjs';
 import { createIntakeConsumer } from './consumer.mjs';
-import { INTERNAL_TRANSFER_ADD_WAYS } from './acquisition.mjs';
 
 const losses = new Set(['deleted_by_customer', 'deleted_by_staff', 'transfer_deleted']);
 
@@ -38,6 +37,7 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
       storage.insertCustomer({ id: customerId, tenantKey: tenant, owner: { id: primary.id, name: primary.name },
         name: event.customerName || externalId, source: '企微客户联系', enteredAt: event.enteredAt || event.occurredAt,
         stage: '待首联', events: [], wecom: { corpId, externalId, memberId: event.primaryOwnerUserid || userId,
+          ...(primary.pausedBindingId && {pausedBindingId:primary.pausedBindingId}),
           memberName: otherPrimary ? primary.name : followNameSnapshot || owner.name, state: event.stateCode,
           addedMemberId: followUserId, addWay: event.timeProvisional ? null : event.addWay ?? null, removed: false } });
       return;
@@ -55,11 +55,11 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
         wecom.memberName = followNameSnapshot || wecom.memberName;
       if (wecom.addedMemberId === userId && event.relationEpoch === 1) wecom.state ||= event.stateCode;
     } else if (type === 'owner_changed') {
-      if (protectedWon() || INTERNAL_TRANSFER_ADD_WAYS.has(event.addWay) || event.otherActiveFollowers > 0 ||
-          !event.previousOwnerUserid || event.previousOwnerUserid !== wecom.memberId ||
-          lead.events?.some(e => e.type === 'handoff')) return;
-      nextOwner = { id: owner.id, name: owner.name };
-      Object.assign(wecom, { memberId: userId, memberName: followNameSnapshot || owner.name });
+      // M1 chooses a primary follower, not a CRM owner. Only an independent
+      // transfer receipt can authorize a handoff.
+      if (!event.previousOwnerUserid || event.previousOwnerUserid !== wecom.memberId || userId === wecom.memberId) return;
+      wecom.transferReview = { from:wecom.memberId, to:userId,
+        reason:event.otherActiveFollowers > 0 ? 'multiple' : 'unverified' };
     } else if (added) {
       name = event.customerName || name;
       if (!otherPrimary && !nextOwner?.id) {

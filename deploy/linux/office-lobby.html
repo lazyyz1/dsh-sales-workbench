@@ -578,6 +578,8 @@
         el('span', { class: 'account-orb', 'aria-hidden': 'true' },[...(row.name || row.userId)][0]),
         el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, '尾号 ' + row.userId.slice(-6) +
           ' · ' + (row.bindingStatus === 'verified' ? '已核验' : '待核验') + ' · 负责 ' + (row.ownedCustomers || 0) + ' 位客户'),
+          !!row.previousNames?.length && el('small', {}, '曾用名 · ' + row.previousNames.join('、')),
+          row.lastSyncedAt && el('small', {}, '同步于 ' + new Date(row.lastSyncedAt).toLocaleString('zh-CN')),
           row.bindingStatus === 'verified' && el('button', { type:'button',class:'text-button limit',onclick:()=>editLimit(row,target) },
             row.restriction?.label || '登记限加好友')),
           row.primary ? el('span', { class: 'primary-tag' }, '主账号') : el('span', { class: 'ops' },
@@ -641,11 +643,13 @@
     }
     async function change(action, row, target) {
       if (action === 'unbind' && !await ask('解绑「' + (row.name || row.userId) + '」？',
-        '此号当前负责 ' + (row.ownedCustomers || 0) + ' 位客户。历史客户不转移，后续新客不再分给你。')) return;
+        '此号当前负责 ' + (row.ownedCustomers || 0) + ' 位客户，关联 ' + (row.unbindImpact?.tasks || 0) +
+        ' 条待办、' + (row.unbindImpact?.files || 0) + ' 份档案。历史客户不转移，待办和档案保留，后续新客不再分给你。')) return;
       const signal = stop();
       show('绑定企业微信',progress('正在保存企微设置…'));
       try {
-        await api('/office-api/wecom/' + action, { corpId:row.corpId, userId: row.userId },signal);
+        await api('/office-api/wecom/' + action, { corpId:row.corpId, userId: row.userId,
+          ...(action === 'unbind' && {version:row.unbindImpact?.version}) },signal);
         if (signal.aborted) return;
         wecom(target, { text: action === 'unbind' ? '已解绑。' : '已设为主账号。' });
       } catch (error) { if (!signal.aborted) wecom(target, { error: true, text: networkText(error) }); }

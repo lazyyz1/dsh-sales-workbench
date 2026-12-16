@@ -106,7 +106,12 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], now 
           handoffSave: canEdit && lead.crmV2.terminalType === 'won' },
       } };
     }
-    return { access, companyProof };
+    function viewed(lead, resource) {
+      const result = access(lead);
+      if (result?.audited) recordView(storage,identity,lead.id,result,'detail',resource,now());
+      return result;
+    }
+    return { access, companyProof, viewed };
   }
 
   function authorize(lead, identity) {

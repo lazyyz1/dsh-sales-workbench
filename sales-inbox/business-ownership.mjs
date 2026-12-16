@@ -33,3 +33,17 @@ export function businessOwnerAt(lead, at) {
   if (!Number.isFinite(occurred)) return null;
   return ownershipPeriods(lead).find(row => occurred < row.end)?.owner?.id ?? null;
 }
+
+// Preserve the actual work account on new activities. For an old row, use the
+// account recorded at handoff or the original acquisition account when provable.
+export function communicationMember(lead, ownerId, at) {
+  const member = lead.wecom?.memberId;
+  const atMs = Date.parse(at);
+  const transfer = (lead.events || []).filter(e => e.type === 'handoff' && e.fromOwner?.id === ownerId &&
+    e.fromMemberId && Date.parse(e.handoffAt || e.at) >= atMs)
+    .sort((a,b) => Date.parse(a.handoffAt || a.at) - Date.parse(b.handoffAt || b.at))[0];
+  if (transfer) return transfer.fromMemberId;
+  if (ownerId && lead.initialOwnerId === ownerId && lead.owner?.id !== ownerId && lead.wecom?.addedMemberId)
+    return lead.wecom.addedMemberId;
+  return member;
+}

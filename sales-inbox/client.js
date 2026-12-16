@@ -9028,6 +9028,8 @@ function screenshotDraftImages(item, localFiles) {
                   h('small', { style: { color: 'var(--blue)', fontWeight: 500 } }, (acc.customerCount ?? 0) + ' 户'))),
               !personal && h('div', { className: 'sales-nset-ctrl' },
                 button(busyKey === key ? '保存中…' : '保存', { disabled: saving, onClick: () => void saveAccount(acc) }))),
+            !!acc.previousNames?.length && h('p',{className:'sales-nset-hint'},'曾用名 · '+acc.previousNames.join('、')),
+            acc.lastSyncedAt && h('p',{className:'sales-nset-hint'},'同步于 '+new Date(acc.lastSyncedAt).toLocaleString('zh-CN')),
             acc.canEditRestriction && h('details', { open: !!acc.restriction?.reminder },
               h('summary', null, '尾号 ' + acc.userId.slice(-6) + ' · ' + (acc.restriction?.label || '登记限加好友')),
               h('p', {className:'sales-nset-hint'}, '北京时间，时刻可选。期限未知可留空，到期后请核实。'),

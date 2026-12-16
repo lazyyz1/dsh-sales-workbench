@@ -185,9 +185,11 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       }
       const chat = chatFor(corp, followUserId, deptName);
       const waiting = (eventKey.startsWith('poll:') && acquisitionKind(event) === 'pending') ||
-        (facts.needsEnrichment && (event.timeProvisional || facts.hasDepartmentRouting ||
+        (facts.needsEnrichment && (event.timeProvisional || acquisitionKind(event) === 'pending' || facts.hasDepartmentRouting ||
         Object.keys(JSON.parse(corp.business_line_routes_json || '{}')?.deptName || {}).length > 0));
       if (chat || waiting) queue('group_notice', chat || '', [followUserId, relationEpoch], Boolean(waiting));
+      if (waiting) sql(`UPDATE intake_ledger SET needs_enrichment=1 WHERE corp_id=? AND external_userid=?
+        AND follow_userid=? AND relation_epoch=? AND friend_status='active'`).run(corpId,externalId,followUserId,relationEpoch);
     }
   }
 
@@ -362,7 +364,22 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       const profile = { ...streamEvent(original), ...relationSnapshot(r) };
       const facts = { friendStatus: 'active', addWay: r.add_way };
       publishProfileChange(corp, previous, r, iso(now()));
-      if (original.eventVersion === 1 || profile.timeProvisional || acquisitionKind(profile) === 'pending') return;
+      if (original.eventVersion === 1) return;
+      if (profile.timeProvisional || acquisitionKind(profile) === 'pending') {
+        const waiting = sql(`SELECT op_key FROM publish_receipts WHERE kind='group_notice' AND corp_id=?
+          AND customer_id=? AND json_extract(payload_json,'$.eventKey')=? AND awaiting_enrichment=1
+          AND status='pending' AND first_attempt_at IS NULL`).get(corpId,profile.customerId,original.eventKey);
+        if (!waiting) return;
+        const attempts = previous.enrichment_failures + 1;
+        if (attempts >= 5) {
+          sql(`UPDATE publish_receipts SET status='needs-review',awaiting_enrichment=0,last_error='missing_add_method',
+            updated_at=? WHERE op_key=?`).run(iso(now()),waiting.op_key);
+        } else {
+          sql(`UPDATE intake_ledger SET needs_enrichment=1,enrichment_failures=? WHERE corp_id=? AND external_userid=?
+            AND follow_userid=? AND relation_epoch=?`).run(attempts,corpId,externalId,user,previous.relation_epoch);
+        }
+        return;
+      }
       resolveNotice(corp, profile, facts);
     });
   }

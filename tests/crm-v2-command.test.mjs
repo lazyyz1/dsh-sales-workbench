@@ -197,7 +197,7 @@ test('storeLead 二次读取的客户卡仍同步企微删除、恢复、旧 PC 
   assert.equal(saved.crmV2.terminalType, null);
 }));
 
-test('storeLead 企微转交保留交接事件并清空停联、赢单和输单客户的主动计划', () => withStorage(storage => {
+test('storeLead 仅观察到接待变化时保留停联、赢单和输单客户的主责和原计划', () => withStorage(storage => {
   storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now: () => now }));
   for (const externalId of ['restricted', 'won', 'lost']) {
     const corpId = 'wwTransfer';
@@ -207,11 +207,12 @@ test('storeLead 企微转交保留交接事件并清空停联、赢单和输单�
     storage.insertCustomer(card);
     const saved = storeLead(storage, card.id, lead => applyWeComLifecycle(lead, { corpId, externalId,
       kind: 'owner-changed', memberId: 'new', ownerName: '新销售', operationId: 'transfer' }, new Date(now).toISOString(), RequestError));
-    assert.equal(saved.events[0].type, 'handoff');
-    assert.equal(saved.events[0].toOwner.id, saved.owner.id);
-    assert.equal(saved.nextAt, today);
+    assert.deepEqual(saved.events,card.events);
+    assert.deepEqual(saved.owner,card.owner);
+    assert.equal(saved.wecom.transferReview.to,'new');
+    assert.equal(saved.nextAt, card.nextAt);
     assert.deepEqual([saved.crmV2.contactRestricted, saved.crmV2.terminalType], [externalId === 'restricted', card.crmV2.terminalType]);
-    assert.deepEqual([saved.crmV2.nextFollowAt, saved.crmV2.nextStep], [null, '']);
+    assert.deepEqual([saved.crmV2.nextFollowAt, saved.crmV2.nextStep], [card.crmV2.nextFollowAt,card.crmV2.nextStep]);
     assert.notEqual(actionBucket(saved.crmV2, null, { now }).bucket, 'P1_DUE');
   }
 }));

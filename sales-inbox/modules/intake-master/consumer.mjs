@@ -79,13 +79,16 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
     requireSync(applyEvent);
     for (;;) {
       const { instance_epoch, last_seq, last_event_key, last_prefix_hash } = state();
-      const { instanceEpoch, watermark, checkpointEventKey, checkpointPrefixHash, events } = await fetchEvents({
+      const { instanceEpoch, watermark, checkpointSeq, checkpointEventKey, checkpointPrefixHash, events } = await fetchEvents({
         afterSeq: last_seq, checkpointSeq: last_seq, limit, includeProfileUpdates: true,
       });
       if (typeof instanceEpoch !== 'string' || !instanceEpoch.trim() ||
           !Number.isSafeInteger(watermark) || watermark < 0 || !Array.isArray(events)) {
         throw new Error('Invalid intake event page');
       }
+      if (strictContinuity && last_seq > 0 && (checkpointSeq !== last_seq ||
+          checkpointEventKey !== last_event_key || checkpointPrefixHash !== last_prefix_hash || !last_prefix_hash))
+        throw new Error('Intake checkpoint missing or changed');
       if (instanceEpoch !== instance_epoch || watermark < last_seq ||
           (last_seq > 0 && (!last_prefix_hash || (checkpointPrefixHash && checkpointPrefixHash !== last_prefix_hash))) ||
           (last_seq > 0 && last_event_key && checkpointEventKey !== undefined && checkpointEventKey !== last_event_key)) {
@@ -105,7 +108,7 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
         const customerId = weComCustomerId(corpId, externalId);
         if (Object.hasOwn(raw, 'customerId') && raw.customerId !== customerId) throw new Error('Invalid intake event customerId');
         const expected = prefixHash(cursorHash, seq, eventKey);
-        if (strictContinuity && (seq !== cursor + 1 || (raw.prefixHash && raw.prefixHash !== expected)))
+        if (strictContinuity && (seq !== cursor + 1 || raw.prefixHash !== expected))
           throw new Error('Intake sequence gap or invalid prefix');
         const nextHash = raw.prefixHash || expected;
         const event = strictContinuity ? { ...raw, customerId, instanceEpoch, prefixHash: nextHash } : { ...raw, customerId };

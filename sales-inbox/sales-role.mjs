@@ -115,5 +115,5 @@ export function createSalesRoleService({ storage, now, directory, accounts, offi
       if (directory.get(id)?.feishu_tenant === tenant) storage.transaction(() => transfer(id));
     }
   }
-  return { remove, retry };
+  return { remove, retry, activeRole };
 }

@@ -17,12 +17,12 @@ const healthOrder = ['healthy','warning','danger'];
 // 沿用所选期间按客户去重的口径，归给期间内第一条可见的有效沟通。
 function effectiveOwner(lead, recordings, contains, sales) {
   let first;
-  for (const { ownerId, at } of effectiveCommunications(lead, recordings, contains, sales)) {
+  for (const { ownerId, at, member } of effectiveCommunications(lead, recordings, contains, sales)) {
     if (!sales.has(ownerId)) continue;
     const time = new Date(at).getTime();
-    if (!first || time < first.time) first = { time, ownerId };
+    if (!first || time < first.time) first = { time, ownerId, member };
   }
-  return first?.ownerId;
+  return first;
 }
 
 function visibleAccounts(directory, sales, includeUnclaimed) {
@@ -55,7 +55,7 @@ function deletionCounts(db, tenant, dates, ids, verified) {
 
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
   accounts, reviewAllowed, canReviewOwner, customerFactsCompact, profile, fullDirectory = allowedPersonIds == null,
-  configuredCorps = [], mobileAccess }) {
+  configuredCorps = [], mobileAccess, companyRollup = false }) {
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
   return storage.read(db => {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
@@ -113,7 +113,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const batch = groups.find(b => b.corpId === wecom?.corpId);
       if (batch?.doneThisWeek) add(key,owner,'uploadWeekDone');
       const contactedBy = effectiveOwner(lead, recordings, contains, sales);
-      if (contactedBy) add(key, contactedBy, 'effectiveComm');
+      if (contactedBy) add(accountKey(wecom?.corpId,contactedBy.member), contactedBy.ownerId, 'effectiveComm');
 
       const crm = lead.crmV2;
       if (!crm) continue;
@@ -137,14 +137,14 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const customerPairs = [...accountCounts].filter(([key]) => key).map(([key,c]) => [...JSON.parse(key),c.customers]);
     const directory = tables.has('wecom_account_profiles') ? boardWecomDirectory(db,tenantKey,customerPairs,configuredCorps)
       : [...bindings, ...customerPairs.map(([corpId,userId,customerCount]) => ({ corpId,userId,customerCount,displayName: userId }))];
-    const includeUnclaimed = fullDirectory && roster.length === people.length && (!allowed || allowed.size > 0);
+    const includeUnclaimed = fullDirectory && roster.length === people.length && (!allowed || companyRollup);
     const visible = visibleAccounts(directory, sales, includeUnclaimed);
     const hasFacts = tables.has('intake_event_facts');
     if (sales.size && hasFacts) {
       for (const r of deletionCounts(db,tenantKey,dates,ids,verified))
         add(accountKey(r.corp_id,r.follow_userid),r.ownerId,'deletedByCustomer',r.n);
     }
-    if (sales.size && tables.has('customers')) {
+    if ((sales.size || includeUnclaimed) && tables.has('customers')) {
       const source = acquisitionSource(db, tenantKey);
       const candidates = new Map(cards.map(({body}) => [body.id, body]));
       // The current holder may differ from the original employee. Only load acquisition
@@ -152,6 +152,20 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       for (const row of db.prepare(`SELECT body->>'$.id' AS id,body FROM customers WHERE body->>'$.tenantKey'=?
         AND body->>'$.owner.id' NOT IN (SELECT value FROM json_each(?)) AND json_type(body,'$.wecom')='object'`).iterate(tenantKey,ids))
         candidates.set(row.id, JSON.parse(row.body));
+      // Aggregate only exact queue matches. Historical cards without tenant evidence
+      // remain inaccessible to individuals and never enter a restricted team view.
+      const queued = new Set();
+      if (includeUnclaimed && tables.has('unclaimed_wecom_accounts')) {
+        for (const {body} of db.prepare(`SELECT c.body FROM customers c JOIN unclaimed_wecom_accounts u
+          ON u.owner_key=c.body->>'$.owner.id' AND u.corp_id=c.body->>'$.wecom.corpId'
+          AND u.user_id=c.body->>'$.wecom.memberId' WHERE u.ignored=0 AND
+          (u.tenant_key=? OR (u.tenant_key IS NULL AND u.corp_id IN (SELECT value FROM json_each(?))))
+          AND (c.body->>'$.tenantKey' IS NULL OR c.body->>'$.tenantKey'=?)`).iterate(tenantKey,JSON.stringify(configuredCorps),tenantKey)) {
+          const lead = JSON.parse(body);
+          queued.add(lead.id);
+          candidates.set(lead.id,lead);
+        }
+      }
       // Older installations can have a receipt but no local card yet. Keep the
       // historical fallback only for pre-versioned facts with no recorded owner.
       const legacyOwners = new Map(verified.map(([corp,user,person]) => [accountKey(corp,user),person]));
@@ -160,12 +174,14 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         for (const fact of facts) if (!fact.kind && !fact.owner)
           fact.owner = legacyOwners.get(accountKey(fact.corp,fact.member));
       }
-      const visibleAdd = r => sales.has(r.owner) || (includeUnclaimed && !allowed &&
-        (!r.owner || r.owner.startsWith('unclaimed-')) && visible.has(accountKey(r.corp, r.member)));
+      const historic = r => includeUnclaimed && r.owner && !sales.has(r.owner) &&
+        source.ownerAt?.(r.corp,r.member,r.ms) === r.owner;
+      const visibleAdd = r => sales.has(r.owner) || historic(r) || (includeUnclaimed &&
+        (!r.owner || r.owner.startsWith('unclaimed-')) && (r.paused || visible.has(accountKey(r.corp, r.member))));
       for (const lead of candidates.values()) {
         if (!isMasterCustomer(lead) || lead.tenantKey && lead.tenantKey !== tenantKey) continue;
-        if (includeUnclaimed && !allowed && lead.owner?.id?.startsWith('unclaimed-') &&
-            visible.has(accountKey(lead.wecom?.corpId,lead.wecom?.memberId))) acquisitions.unclaimedHeld++;
+        if (includeUnclaimed && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
+            visible.has(accountKey(lead.wecom?.corpId,lead.wecom?.memberId)))) acquisitions.unclaimedHeld++;
         for (const [index, window] of windows.entries()) {
           const result = customerAcquisitions(lead, source, window, sortedDates[index]);
           countAcquisitions(acquisitions, result, visibleAdd);
@@ -173,6 +189,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
           const w = result.winner;
           if (w && visibleAdd(w)) {
             const account = accountKey(w.corp, w.member);
+            if (historic(w)) acquisitions.former++;
             add(account, w.owner, 'newCustomers');
             if (sales.has(w.owner)) (sales.get(w.owner).acquisitionRefs ??= []).push(w.ref);
           }

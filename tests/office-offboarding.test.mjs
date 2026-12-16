@@ -111,7 +111,7 @@ function fixture(t) {
   const pollResults = new Map(), takeoverTimes = new Map(), followers = new Map();
   let appTenant = tenant;
   let readableDepartment = true;
-  let simulateTimeout = false;
+  let simulateTimeout = false, rejectCode = 0;
   async function fetchImpl(raw, init) {
     const url = new URL(raw), path = url.pathname, body = init.body && JSON.parse(init.body);
     requests.push({ path, body });
@@ -145,7 +145,7 @@ function fixture(t) {
     if (path.endsWith('/transfer_customer')) {
       assert.equal(init.method, 'POST');
       if (simulateTimeout) { simulateTimeout = false; throw new Error('模拟丢失回执'); }
-      return response({ errcode: 0, customer: body.external_userid.map(id => ({ external_userid: id, errcode: 0 })) });
+      return response({ errcode: 0, customer: body.external_userid.map(id => ({ external_userid: id, errcode: rejectCode })) });
     }
     if (path.endsWith('/transfer_result')) return response({ errcode: 0,
       customer: body.cursor ? [{ external_userid: 'extRemote', status: pollResults.get('extRemote') ?? 2 }] :
@@ -163,7 +163,7 @@ function fixture(t) {
   const remove = (service, userId) => service.wecomDeleted({ corpId: corp, memberId: userId, occurred: now() / 1000, id: 'delete-' + userId });
   return { now, advance: ms => { time += ms; }, denyDepartment: () => { readableDepartment = false; },
     setAppTenant: value => { appTenant = value; }, storage, directory, accounts, service, event, requests, resigned,
-    remove, deleted, hidden, deletedWx, pollResults, takeoverTimes, followers, timeout: () => { simulateTimeout = true; }, admin, seller, manager };
+    remove, deleted, hidden, deletedWx, pollResults, takeoverTimes, followers, reject: code => {rejectCode=code;}, timeout: () => { simulateTimeout = true; }, admin, seller, manager };
 }
 
 test('离职事件原子撤权、默认给直属上级、七日内仅改原批次，重复事件不重复交接', async t => {
@@ -248,6 +248,23 @@ test('V4 在职按两个工作号只查回执，同名未注册账号、空记�
   assert.ok(f.requests.every(r=>!r.path.endsWith('transfer_customer')));
 });
 
+test('V4 逐客提交失败后立即清除本批等待标记，未匹配客户保持待核', async t => {
+  const f = fixture(t), s = f.service();
+  s.feishuEvent(f.event('deleted',{user_id:'seller',leader_user_id:'ou_manager'}));
+  f.remove(s,'wx-seller');
+  s.confirm(f.seller.id,f.admin.id);
+  f.reject(40001);
+  await s.tick();
+  const wx = f.storage.getCustomer(externalLead).body.wecom;
+  assert.equal(wx.pendingInheritance,undefined);
+  assert.equal(wx.transferReview.reason,'failed');
+  assert.equal(wx.memberId,'wx-seller');
+  assert.equal(s.details(f.seller.id).unmatched.length,1);
+  assert.equal(s.list().items[0].wecom.failed,1);
+  await s.tick();
+  assert.deepEqual(f.requests.filter(r=>r.path.endsWith('/transfer_customer')).map(r=>r.body.external_userid),[['ext1']]);
+});
+
 test('企微离职继承首发需确认；跨页扫描与逐客结果、重试、重启和回调重放', async t => {
   const f = fixture(t), s = f.service();
   const transfers = () => f.requests.filter(r => r.path.endsWith('/transfer_customer'));
@@ -265,19 +282,26 @@ test('企微离职继承首发需确认；跨页扫描与逐客结果、重试�
   f.timeout();
   await s.tick();
   assert.deepEqual(transfers()[0].body, { handover_userid: 'wx-seller', takeover_userid: 'wx-admin',
-    external_userid: ['ext1', 'extRemote'] });
+    external_userid: ['ext1'] });
+  const [remote] = s.details(f.seller.id).unmatched;
+  assert.equal(remote.suffix,'Remote');
+  assert.throws(()=>s.approveUnmatched(f.seller.id,{...remote,target:'stale'},f.admin.id),{status:409});
+  assert.equal(s.approveUnmatched(f.seller.id,remote,f.admin.id).ok,true);
   const restarted = f.service();
   f.remove(restarted, 'wx-seller2');
   f.pollResults.set('ext1', 1);
   f.pollResults.set('extRemote', 4);
   await restarted.tick();
-  assert.equal(transfers().length, 1);
+  assert.equal(transfers().length, 2);
   assert.deepEqual(restarted.list().items[0].wecom, { state: 'failed', done: 1, failed: 1 });
   restarted.retry(f.seller.id, f.admin.id);
   f.pollResults.set('extRemote', 1);
   await restarted.tick();
   await restarted.tick();
-  assert.deepEqual(transfers().map(r => r.body.external_userid), [['ext1', 'extRemote']]);
+  assert.deepEqual(transfers().map(r => r.body.external_userid), [['ext1'], ['extRemote']]);
+  const [received] = restarted.details(f.seller.id).unmatched;
+  assert.equal(received.state,'done');
+  assert.equal(received.reviewKey,undefined);
   assert.equal(restarted.list().items[0].state, 'wecom-done');
   assert.ok(f.storage.read(db => db.prepare("SELECT count(*) n FROM people_events WHERE type='offboarding-wecom-result'").get()).n >= 2);
 });
@@ -499,7 +523,7 @@ test('同一员工复职后再次离职启用独立批次，旧任期只轮询�
   const jobs = f.storage.doc('office-offboarding').entries().map(([, row]) => row);
   assert.equal(jobs.length, 2);
   assert.ok(jobs[0].archivedAt);
-  assert.deepEqual(jobs[0].groups[0].contacts.map(c => c.state), ['done', 'done']);
+  assert.deepEqual(jobs[0].groups[0].contacts.map(c => c.state), ['done', 'review']);
   assert.equal(jobs[1].groups[0].userId, 'wx-returned');
   assert.equal(jobs[1].confirmed, undefined);
   assert.equal(jobs[1].epoch, pulses[1].employmentEpoch);
@@ -527,7 +551,7 @@ test('复职复用原企微账号时按离职时间筛选待分配客户，同�
   f.takeoverTimes.set('ext1', date / 1000);
   await s.tick();
   assert.deepEqual(f.requests.filter(r => r.path.endsWith('/transfer_customer')).map(r => r.body.external_userid),
-    [['ext1', 'extRemote'], ['ext1']]);
+    [['ext1'], ['ext1']]);
   assert.equal(s.list().items[0].wecom.done, 0);
   f.takeoverTimes.set('ext1', f.now() / 1000);
   await s.tick();

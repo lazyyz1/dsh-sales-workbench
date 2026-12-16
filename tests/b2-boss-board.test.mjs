@@ -191,6 +191,32 @@ test('V4 看板和日报共用纯轮询首加，未绑号单列，转接不会�
   assert.equal(board.members.find(x => x.personId === seller.id).businessActivity.newCustomers, 1);
 });
 
+test('V4 企业汇总保留同日离岗前获客和已证实的历史队列，个人范围不借用汇总', async t => {
+  const f = fixture(t), {seller,manager,corp,directory} = f;
+  const at = new Date(f.now()).toISOString();
+  const queue = directory.leadOwner(corp,'legacy','历史号');
+  f.write(db=>db.prepare("UPDATE unclaimed_wecom_accounts SET tenant_key=? WHERE user_id='legacy'").run(tenant));
+  f.customer(weComCustomerId(corp,'former'),manager,{enteredAt:at,wecom:{corpId:corp,externalId:'former',
+    memberId:manager.name,addedMemberId:seller.name,addWay:16,relations:[{memberId:seller.name,enteredAt:at,addWay:16}]}});
+  for (const key of ['old','away']) f.customer(weComCustomerId(corp,key),queue,{
+    tenantKey:key==='old'?undefined:'other',enteredAt:'2026-11-01T00:00:00Z',
+    wecom:{corpId:corp,memberId:'legacy',externalId:key}});
+  f.advance(1000);
+  f.write(db=>{
+    db.prepare("UPDATE people SET status='disabled' WHERE id=?").run(seller.id);
+    db.prepare("UPDATE employee_wecom_accounts SET status='unbound',unbound_at=? WHERE employee_id=?")
+      .run(new Date(f.now()).toISOString(),seller.id);
+  });
+  const read = extra=>f.core.bossBoardHost.readSalesBoard({range:'today',asOf:new Date(f.now()).toISOString(),
+    timezone:'Asia/Shanghai',...extra},actorContext(f.boss.id,'boss',null,{tenantId:tenant}));
+  const board = await read({});
+  assert.deepEqual([board.v2Summary.newCustomers,board.acquisitions.former,board.acquisitions.unclaimedHeld],[1,1,1]);
+  assert.equal(board.bySales.some(p=>p.personId===seller.id),false);
+  assert.equal(board.bySales.find(p=>p.personId===manager.id).newCustomers,0);
+  const narrow = await read({personIds:[manager.id]});
+  assert.deepEqual([narrow.acquisitions.former,narrow.acquisitions.unclaimedHeld],[0,0]);
+});
+
 test('看板新增兼容纯轮询，恢复按客户和日期去重，同日接待事实优先', async t => {
   const f = fixture(t), { seller, manager, corp, storage } = f;
   const id = weComCustomerId(corp, 'returning');

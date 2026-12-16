@@ -140,7 +140,7 @@ test('removal needs two consecutive complete misses, restores, and keeps prior h
   assert.deepEqual(restored.events.at(-1), original);
 });
 
-test('owner change produces one handoff and notification, preserves chats and import still rejects another owner', async t => {
+test('an observed follower change survives replay without handoff or notification and preserves chats', async t => {
   const env = fixture(t);
   await env.create().tick();
   env.lists.set('a', ['customer']);
@@ -157,15 +157,16 @@ test('owner change produces one handoff and notification, preserves chats and im
   env.loseReply(body => body.kind === 'owner-changed');
   await env.create().tick();
   await env.create().tick();
-  assert.deepEqual(env.posts.map(row => row.kind), [undefined, 'owner-changed']);
+  assert.ok(env.posts.some(row=>row.kind==='owner-changed'));
+  assert.equal(new Set(env.posts.filter(row=>row.kind==='owner-changed').map(row=>row.operationId)).size,1);
   const lead = env.records.get('customer');
   assert.equal(lead.id, initial.id);
-  assert.equal(lead.wecom.memberId, 'b');
-  assert.equal(lead.initialOwnerId, initial.owner.id);
-  assert.equal(lead.events[0].type, 'handoff');
-  assert.deepEqual(lead.events[0].fromOwner, initial.owner);
+  assert.equal(lead.wecom.memberId, 'a');
+  assert.equal(lead.wecom.transferReview.to,'b');
+  assert.deepEqual(lead.owner,initial.owner);
+  assert.deepEqual(lead.events,initial.events);
   assert.equal(fixtureMessages(env.folder)(lead).length, 1);
-  assert.throws(() => prepareWeComImport(env.posts[0], day, lead, RequestError), { status: 409 });
+  assert.throws(() => prepareWeComImport({...env.posts[0],memberId:'b'}, day, lead, RequestError), { status: 409 });
   const sent = [];
   const notices = () => createNotifications({ folder: env.folder, readConfig: () => ({
     corpId, secret, notify: { enabled: true, channel: 'wecom', agentId: 100001 },
@@ -177,7 +178,7 @@ test('owner change produces one handoff and notification, preserves chats and im
   } });
   await notices().tick();
   await notices().tick();
-  assert.deepEqual(sent.filter(row => row.text.content.includes('客户转交')).map(row => row.touser), ['b']);
+  assert.deepEqual(sent.filter(row => row.text.content.includes('客户转交')).map(row => row.touser), []);
 });
 
 test('只轮询也保留多人接待，原号暂时不可见时不改主责、不判流失', async t => {

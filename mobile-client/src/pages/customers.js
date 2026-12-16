@@ -242,6 +242,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
       group.open = !!saved?.reminder;
       const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
       group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));
+      if (account.previousNames?.length) group.append(element('small','曾用名 · '+account.previousNames.join('、')));
+      if (account.lastSyncedAt) group.append(element('small','同步于 '+new Date(account.lastSyncedAt).toLocaleString('zh-CN')));
       const field = (type, label, value) => {
         const wrap = element('label',label), input = element('input');
         input.type = type;

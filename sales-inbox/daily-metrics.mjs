@@ -1,5 +1,5 @@
 import { businessTimezone, instantForDate, shiftBusinessDate } from './business-clock.mjs';
-import { businessOwnerAt } from './business-ownership.mjs';
+import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
 import { hasAcquisitionKind } from './modules/intake-master/acquisition.mjs';
 import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions } from './daily-acquisitions.mjs';
@@ -65,6 +65,7 @@ export function boardScreenshotStats(db, tenant, windows, weekStart, at) {
 export function windowRecordings(db, tenant, start, end) {
   if (!tenant || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='phone_recordings'").get()) return () => [];
   const recordings = db.prepare(`SELECT customer_id AS customerId,
+    body->>'$.workMemberId' AS workMemberId, body->>'$.occurredAt' AS occurredAt,
     body->>'$.businessOwner' AS businessOwner, body->>'$.uploadedBy' AS uploadedBy, body->>'$.uploadedAt' AS uploadedAt
     FROM phone_recordings WHERE tenant=? AND body->>'$.revokedAt' IS NULL
       AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<?`).all(tenant, start, end);
@@ -99,11 +100,13 @@ export function effectiveCommunications(lead, recordings, contains = () => true,
     if (!Array.isArray(event?.quickTags) || event.revokedAt ||
         !(event.quickTags.includes('挖出痛点') || event.quickTags.includes('已接通')) || !contains(event.at)) continue;
     const ownerId = people && !people.has(event.employeeId) ? businessOwnerAt(lead, event.at) : event.employeeId;
-    result.push({ ownerId, at: event.at });
+    result.push({ ownerId, at: event.at, member:event.workMemberId || communicationMember(lead,ownerId,event.at) });
   }
   for (const call of recordings?.(lead) ?? []) {
     if (!call.revokedAt && contains(call.uploadedAt)) {
-      result.push({ ownerId: call.businessOwner ?? call.uploadedBy, at: call.uploadedAt, recording: true });
+      const ownerId = call.businessOwner ?? call.uploadedBy;
+      result.push({ ownerId, at: call.uploadedAt, recording: true,
+        member:call.workMemberId || communicationMember(lead,ownerId,call.occurredAt || call.uploadedAt) });
     }
   }
   return result;

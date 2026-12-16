@@ -158,6 +158,29 @@ test('T05 原始发生时间跨 22 点，201、202、未知、重复批次不进
   assert.equal(facts().at(-1).state_code, 'channel');
 });
 
+test('T06 补录、次日换号和当日转接均不覆盖原工作号的获客与沟通', async t => {
+  const { dailyAccountPreview } = await import('../sales-inbox/daily-accounts.mjs');
+  const { dailyPreview } = await import('../sales-inbox/daily-metrics.mjs');
+  const people = [{id:'old',name:'甲'},{id:'next',name:'乙'}];
+  const date = '2026-12-15', window = dailyWindow(date), id = weComCustomerId(corpId,'entry');
+  const lead = {id,owner:people[1],initialOwnerId:'old',enteredAt:before,wecom:{corpId,memberId:'D',addedMemberId:'C'},
+    events:[{type:'follow',at:before,employeeId:'old',quickTags:['已接通']}]};
+  const input = {leads:[lead],date,window,people,rosterStart:window.start,directory:{accounts:new Map()},
+    recordings:()=>[{uploadedAt:before,businessOwner:'old'}]};
+  const calculated = ()=>dailyAccountPreview(input);
+  assert.equal(calculated().totals.wechatAdded,1);
+  lead.wecom.relations=[{memberId:'D',enteredAt:cutoff,addWay:16}];
+  assert.equal(calculated().totals.wechatAdded,1);
+  const c = calculated().rows.find(r=>r.id.endsWith('C')), byPerson = dailyPreview(input).rows.find(r=>r.id==='old');
+  assert.deepEqual([c.communicationConfirmed,c.phoneCalls,byPerson.communicationConfirmed,byPerson.phoneCalls],[1,1,1,1]);
+  lead.wecom.relations.push({memberId:'C',enteredAt:before,addWay:16});
+  const fact = {corp:corpId,member:'C',type:'added',at:before,enteredAt:before,epoch:1,kind:'pending',owner:'old'};
+  input.acquisition = {facts:new Map([[id,[fact]]])};
+  assert.equal(calculated().totals.wechatAdded,1);
+  fact.conflict=true;
+  assert.equal(calculated().totals.wechatAdded,0);
+});
+
 test('T05 同号换人按添加时间匹配已核验的绑定，区间重叠和断档保留账号但不分员工', async t => {
   const { core, host, add } = fixture(t);
   core.exec(`ALTER TABLE employee_wecom_accounts ADD COLUMN id INTEGER;
@@ -178,6 +201,20 @@ test('T05 同号换人按添加时间匹配已核验的绑定，区间重叠和�
     .map(r => [r.owner_id, r.binding_id]), [['employee',1],['successor',2],['',null],['',null]]);
 });
 
+test('T05 五次详情仍缺添加方式后进入人工核对，未发送通知也不再无限重试', t => {
+  const {store,m1,add} = fixture(t);
+  store.upsertCorp({corp_id:corpId,feishu_base:'fixture',feishu_table:'table',feishu_chat_id:'oc_test',cutoff_at:'2026-12-14T00:00:00Z'});
+  add('pending','memberC',{addWay:undefined,needsEnrichment:true});
+  const relation = ()=>store.getRelation(corpId,'pending','memberC');
+  for (let i=0;i<5;i++) {
+    assert.equal(relation().needs_enrichment,1);
+    store.applyEnrichment(relation(),{followNameSnapshot:'工作号',enteredAt:before});
+  }
+  assert.equal(relation().needs_enrichment,0);
+  const notice = m1.prepare("SELECT * FROM publish_receipts WHERE kind='group_notice' AND external_userid='pending'").get();
+  assert.deepEqual([notice.status,notice.last_error,notice.attempts],['needs-review','missing_add_method',0]);
+});
+
 test('T05 断档、摘要异常及更换实例均暂停，不跳过事件、不重复落卡', async t => {
   const { core, host, add, feed } = fixture(t);
   add('a');
@@ -187,11 +224,13 @@ test('T05 断档、摘要异常及更换实例均暂停，不跳过事件、不�
     if (mode === 'epoch') page.instanceEpoch = 'different';
     if (mode === 'gap') { page.events[0].seq++; page.watermark++; }
     if (mode === 'prefix') page.events[0].prefixHash = 'untrusted';
+    if (mode === 'missingHash') delete page.events[0].prefixHash;
+    if (mode.startsWith('checkpoint')) delete page[mode];
     return page;
   });
   await sync.syncOnce();
   add('b');
-  for (mode of ['gap','epoch','prefix']) {
+  for (mode of ['gap','epoch','prefix','missingHash','checkpointSeq','checkpointEventKey','checkpointPrefixHash']) {
     await assert.rejects(sync.syncOnce(), /Intake/);
     assert.equal(core.prepare('SELECT count(*) n FROM customers').get().n, 1);
     assert.equal(core.prepare('SELECT last_seq n FROM intake_consumer_state').get().n, 1);

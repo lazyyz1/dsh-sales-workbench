@@ -14,7 +14,8 @@ export function acquisitionSource(db, tenant) {
   const facts = !tenant || !fields.size ? [] : db.prepare(`SELECT customer_id AS customerId,
     ${column('corp_id')} AS corp, ${column('follow_userid')} AS member, ${column('owner_id')} AS owner,
     ${column('acquisition_kind')} AS kind, ${column('event_key')} AS eventKey, ${column('relation_epoch')} AS epoch,
-    ${column('business_date')} AS day, event_type AS type, occurred_at AS at
+    ${column('business_date')} AS day, ${column('add_way')} AS addWay, ${column('time_provisional')} AS provisional,
+    ${column('entered_at')} AS enteredAt, ${column('method_conflict')} AS conflict, event_type AS type, occurred_at AS at
     FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')
     ORDER BY occurred_at,eventKey`).all(tenant);
   const hasBindings = tenant && columns('employee_wecom_accounts').has('bound_at');
@@ -31,7 +32,7 @@ export function acquisitionSource(db, tenant) {
 }
 
 export function emptyAcquisitions() {
-  return { actual: 0, daily: 0, first: 0, held: 0, unclaimedHeld: 0, unclaimed: 0, pending: 0, unknownFirst: 0 };
+  return { actual: 0, daily: 0, first: 0, held: 0, unclaimedHeld: 0, unclaimed: 0, former: 0, pending: 0, unknownFirst: 0 };
 }
 
 // One company customer can establish several relationships. Choose the winner before
@@ -54,7 +55,15 @@ export function customerAcquisitions(lead, source, window, date) {
     const owner = f.owner || ownerAt(member, ms);
     const row = { ms, member, owner, corp: f.corp || corp, kind: f.kind || 'external',
       legacy: !f.kind, day: f.day, eventKey: f.eventKey, type: f.type, epoch: f.epoch };
-    entries.set(memberKey(member, ms), row);
+    const k = memberKey(member, ms);
+    const prior = entries.get(k);
+    if (prior && prior.epoch !== f.epoch) {
+      prior.kind = 'pending';
+      prior.conflict = true;
+      continue;
+    }
+    entries.set(k,{...row, addWay:f.addWay, conflict:f.conflict,
+      supplement: !f.provisional && !f.addWay && f.enteredAt && instant(f.enteredAt) === ms && !!f.epoch });
   }
   const observed = Array.isArray(wx.relations) ? wx.relations : [];
   for (const r of observed) {
@@ -63,13 +72,27 @@ export function customerAcquisitions(lead, source, window, date) {
     const existing = entries.get(id);
     const kind = acquisitionKind({ ...r, backfill: wx.backfill && ms <= initialAt });
     if (existing) {
-      if (kind === 'internal' && existing.kind === 'external' || r.conflict) existing.kind = 'pending';
+      if (r.conflict || existing.conflict || (r.addWay && existing.addWay && r.addWay !== existing.addWay) ||
+          kind === 'internal' && existing.kind === 'external') {
+        existing.kind = 'pending';
+        existing.conflict = true;
+      } else if (existing.kind === 'pending' && existing.supplement && kind !== 'pending') {
+        existing.kind = kind;
+        existing.addWay = r.addWay;
+        existing.supplement = false;
+      }
       continue;
     }
     entries.set(id, { ms, member: r.memberId, owner: ownerAt(r.memberId, ms), corp, kind,
       eventKey: key('poll', corp, lead.id, r.memberId, ms) });
   }
-  if (!raw.length && !observed.length && Number.isFinite(initialAt)) {
+  const legacyCard = !Object.hasOwn(wx, 'addWay');
+  const initialKey = memberKey(initialMember,initialAt);
+  // Preserve an earlier legacy observation when a later relationship is discovered.
+  // A corrected earlier M1 add still supersedes a later fallback card timestamp.
+  const authoritative = raw.some(f => f.type === 'added' && instant(f.at) <= initialAt);
+  if (Number.isFinite(initialAt) && !entries.has(initialKey) && ((!raw.length && !observed.length) ||
+      legacyCard && !authoritative && [...entries.values()].every(r => r.ms > initialAt))) {
     const legacy = !Object.hasOwn(wx, 'addWay');
     const kind = legacy ? 'external' : acquisitionKind({ ...wx, enteredAt: wx.addedAt || lead.enteredAt });
     entries.set(memberKey(initialMember, initialAt), { ms: initialAt, member: initialMember, corp, kind,
@@ -77,13 +100,17 @@ export function customerAcquisitions(lead, source, window, date) {
   }
   const today = r => r.legacy && r.day && date ? r.day === date : inWindow(r.ms, window);
   // Old pollers only emitted a restoration timestamp. Modern snapshots require a proven relation.
-  if (!observed.length && !Object.hasOwn(wx, 'addWay') && ![...entries.values()].some(today)) {
+  if (legacyCard && ![...entries.values()].some(today)) {
     for (const e of lead.events ?? []) {
       if (e.type !== 'wecom-restored' || e.revokedAt || !inWindow(instant(e.at), window)) continue;
       entries.set(memberKey(wx.memberId, instant(e.at)), { ms: instant(e.at), member: wx.memberId, corp,
         owner: businessOwnerAt(lead, e.at), kind: 'external', legacy: true, type: 're_added', eventKey: e.id });
     }
   }
+  // A verified link can remain in place while its employee has no sales access.
+  // Later assignment must not credit that employee or the recipient for the held add.
+  const held = wx.pausedBindingId && entries.get(initialKey);
+  if (held) { held.owner = null; held.paused = true; }
   const all = [...entries.values()].sort((a,b) => a.ms - b.ms);
   const external = all.filter(r => r.kind === 'external' && Number.isFinite(r.ms));
   const actual = external.filter(today);

@@ -1802,6 +1802,8 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
       group.open = !!saved?.reminder;
       const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
       group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));
+      if (account.previousNames?.length) group.append(element('small','曾用名 · '+account.previousNames.join('、')));
+      if (account.lastSyncedAt) group.append(element('small','同步于 '+new Date(account.lastSyncedAt).toLocaleString('zh-CN')));
       const field = (type, label, value) => {
         const wrap = element('label',label), input = element('input');
         input.type = type;
@@ -8815,7 +8817,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
         cell.append(element('small',name),element('strong',String(a[key])),element('small',unit));
         summary.append(cell);
       }
-      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
+      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 原销售新增 '+(a.former || 0)+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
       main.append(summary);
     }
     if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));

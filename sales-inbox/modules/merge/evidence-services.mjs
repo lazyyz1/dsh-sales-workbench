@@ -43,7 +43,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
       recordPainPoint: (id, event) => storage.runOn(db, () => {
         const follow = { ...event, id: randomUUID(), type: 'follow', occurredAt: event.at, recordedAt: event.at,
           channel: '截图', text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], nextAt: '' };
-        return storage.updateCustomer(id, lead => ({ ...lead, events: [follow, ...(lead.events ?? [])] }),
+        return storage.updateCustomer(id, lead => ({ ...lead, events: [{ ...follow, workMemberId:lead.wecom?.memberId }, ...(lead.events ?? [])] }),
           { crmV2Written: true });
       }),
       customerVersion: id => storage.runOn(db, () => storage.getCustomer(id)?.version),
