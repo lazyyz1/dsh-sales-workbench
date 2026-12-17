@@ -1,3 +1,4 @@
+import { setupCallPositions, decorateCalls } from './call-positions.mjs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
@@ -36,6 +37,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     if (storage.readOnly) throw storage.unavailable();
     if (byConnection.has(db)) return byConnection.get(db);
     const evidence = createEvidenceStore(db, { now });
+    setupCallPositions(db);
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
     const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
@@ -99,7 +101,8 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
         (storage.readOnly && !storage.sqlite)) return fallback;
     return storage.read(db => read(db, tenant, lead.wecom.corpId, lead.id));
   }
-  return { screenshotMessages: lead => forLead(lead, readChatMessages, []),
+  return { queueDossier, screenshotMessages: lead => forLead(lead, (db,...args) =>
+    decorateCalls(db,...args,readChatMessages(db,...args)), []),
     lastScreenshotAt: lead => forLead(lead, lastScreenshotCommit, null),
     services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
     start() {

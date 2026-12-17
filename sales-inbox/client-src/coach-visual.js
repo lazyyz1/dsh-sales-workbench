@@ -87,6 +87,8 @@
             : onNextStep && visButton('转为内部计划',() => onNextStep(next,setReceipt),'cx-next','calendar-plus')),
         diagnosis && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('list-check'),'判断依据'),
           h('p',{className:'sales-v2-text'},diagnosis)),
+        answer.meta?.missingCalls > 0 && h('small',{className:'cx-hint'},visIcon('info-circle'),
+          '有 '+answer.meta.missingCalls+' 次通话缺少完整转写，涉及约定请先核实。'),
         (status !== 'matched' || answer.meta?.evidenceCoverage === 'partial') &&
           h('small',{className:'cx-hint'},visIcon('info-circle'),
             [answer.meta?.evidenceCoverage === 'partial' && '沟通记录可能不完整',

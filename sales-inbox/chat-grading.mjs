@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { redactConversationText } from './sales-grading.mjs';
+import { callSequence } from './call-context.mjs';
 import { transcriptSources } from './customer-evidence.mjs';
 import { gradeReview, returnSignal, reviewDueText, settleGradeReview } from './modules/crm-v2/grade-review.mjs';
 import { mergeSuggestion } from './modules/crm-v2/suggestion.mjs';
@@ -35,14 +36,34 @@ const chatMessage = m => ['incoming', 'outgoing'].includes(m?.direction) &&
 export const customerMessages = messages => (Array.isArray(messages) ? messages : [])
   .filter(message => chatMessage(message) && message.direction === 'incoming' && text(message) && !automatic.test(message.text));
 export const onlySmallTalk = messages => customerMessages(messages).every(message => smallTalk.test(text(message)));
-function signatureOf(messages, calls) {
+function signatureOf(messages, calls, history = messages) {
   const rows = messages.filter(message => text(message)).map(message => [message.id || '', message.direction, message.at, text(message)]);
+  for (const message of history) for(const slot of message.positions || []) {
+    if (slot.recordingIds.length) rows.push([message.id,slot.side,slot.recordingIds]);
+  }
   for (const row of calls) rows.push([row.evidenceId, row.evidenceVersion, row.at, row.from, row.text]);
   return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 }
 export const chatSignature = (messages = [], recordings = []) => signatureOf(messages, transcriptSources(recordings));
 
-function conversationOf(messages, calls) {
+function conversationOf(messages, calls, history = messages) {
+  if (history.some(message=>message.positions)) {
+    const byRecording = Map.groupBy(calls,row=>row.recordingId);
+    const placed = new Set();
+    const refs = new Map(calls.map((row,i)=>[row,'R'+(i+1)]));
+    const ordered = callSequence(history,(message,i)=>chatMessage(message) && text(message) && !automatic.test(text(message))
+      ? [{ref:'M'+(i+1),from:message.direction==='incoming'?'客户':'销售',at:message.at,text:text(message)}] : [],
+      slot=>slot.recordingIds.flatMap(id=>byRecording.get(id)||[]).filter(row=>row.from!=='销售').map(row=>{
+        placed.add(row);
+        return {ref:refs.get(row),from:row.from,at:row.at,text:row.text};
+      }));
+    const unplaced = calls.filter(row=>row.from!=='销售' && !placed.has(row));
+    for (const row of unplaced) {
+      const i = ordered.findIndex(item=>ms(item.at)>ms(row.at));
+      ordered.splice(i<0?ordered.length:i,0,{ref:refs.get(row),from:row.from,at:row.at,text:row.text});
+    }
+    return ordered.slice(-120);
+  }
   const chats = messages.map((message, index) => ({ ref: 'M' + (index + 1),
     from: message.direction === 'incoming' ? '客户' : '销售', at: message.at, text: text(message) }))
     .filter(row => row.text && !automatic.test(row.text));
@@ -50,7 +71,7 @@ function conversationOf(messages, calls) {
     .filter(row => row.from !== '销售');
   return [...chats, ...lines].sort((a, b) => (ms(a.at) || 0) - (ms(b.at) || 0)).slice(-120);
 }
-export const gradeConversation = (messages = [], recordings = []) => conversationOf(messages.filter(chatMessage), transcriptSources(recordings));
+export const gradeConversation = (messages = [], recordings = []) => conversationOf(messages.filter(chatMessage), transcriptSources(recordings), messages);
 
 /** 校验模型结果：等级合法；S/A/B 至少一条依据真的是客户说的话 */
 export function validateChatGrade(raw, conversation) {
@@ -159,7 +180,8 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
   }
 
   function snapshot(lead) {
-    const messages = (readMessages(lead) || []).filter(chatMessage);
+    const history = readMessages(lead) || [];
+    const messages = history.filter(chatMessage);
     const recordings = readRecordings(lead) || [];
     const calls = transcriptSources(recordings);
     const said = customerMessages(messages);
@@ -173,11 +195,11 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
       if (!r.revokedAt && r.state !== 'revoked') updates.push({ key: 'audio:' + r.id, reviewOnly: true,
         observedAt: r.uploadedAt || r.occurredAt });
     }
-    const meta = { ownerId: lead.owner?.id || null, signature: signatureOf(messages, calls), evidenceKeys: updates.map(r => r.key).sort(),
+    const meta = { ownerId: lead.owner?.id || null, signature: signatureOf(messages, calls, history), evidenceKeys: updates.map(r => r.key).sort(),
       customerCount: said.length, recordingCount: new Set(calls.map(row => row.recordingId)).size,
       hasCustomerEvidence: Boolean(said.length || calls.some(row => row.from === '客户')),
       lastCustomerAt: latest([...said, ...calls].map(r => r.at)), evidenceAt: latest(updates.map(row => row.observedAt)) };
-    return { meta, turns, updates, conversation: conversationOf(messages, calls), trivial: !calls.length && onlySmallTalk(messages) };
+    return { meta, turns, updates, conversation: conversationOf(messages, calls, history), trivial: !calls.length && onlySmallTalk(messages) };
   }
 
   function changes(lead, old, evidence, receivedAt) {

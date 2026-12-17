@@ -1,3 +1,5 @@
+import { screenshotCall } from '../../../sales-inbox/customer-media.mjs';
+import { openCallEditor, callDraftSlot, finishDraftCalls, batchCalls } from '../call-timeline.js';
 import { screenshotSelectionError } from '../coach-logic.js';
 import { compressScreenshots } from '../image-compress.js';
 import { sliceScreenshots, screenshotDraftImages } from '../image-slice.js';
@@ -174,6 +176,15 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
   return new Promise(resolve => {
     if (signal.aborted) return resolve(null);
     let rows = draftRows(draft.messages);
+    const id = decodeURIComponent(path.split('/').at(-2));
+    const callBar = element('div',undefined,'call-line');
+    function stage(row,callDraft) {row.callDraft=callDraft;draw();}
+    function attach(row,files) {
+      if(busy)return;
+      if(files?.length>1)return batchCalls({rows,stage,signal,files});
+      const context=[rows[rows.indexOf(row)-1]?.content,rows[rows.indexOf(row)+1]?.content].filter(Boolean).map(t=>t.slice(0,80)).join(' / ');
+      openCallEditor({request,id,signal,slot:callDraftSlot(row),files,context,staged:row.callDraft,stage:value=>stage(row,value)});
+    }
     const dialog = element('dialog', undefined, 'customer-editor shot-review decision-sheet');
     dialog.dataset.tone = draft.mismatchWarning ? 'amber' : 'cyan';
     dialog.setAttribute('aria-label', '核对截图识别结果');
@@ -346,7 +357,7 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     painLabel.append(painCheckbox, element('span', '这批聊天里挖出了客户痛点'));
 
     const foot = element('div', undefined, 'shot-foot');
-    foot.append(alertNode, painLabel, actions);
+    foot.append(callBar, alertNode, painLabel, actions);
     dialog.append(head, confirmBox, legend, strip, list, foot, viewer);
 
     let receipt = null;
@@ -361,6 +372,7 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       discard.disabled = closeBtn.disabled = value;
       save.disabled = value || !rows.length || !matchConfirmed;
       matchCheckbox.disabled = painCheckbox.disabled = value;
+      for (const control of callBar.querySelectorAll('button'))control.disabled=value;
       for (const control of list.querySelectorAll('input, button')) control.disabled = value;
       for (const bubble of list.querySelectorAll('.shot-bubble')) setEditable(bubble, !value);
     }
@@ -465,9 +477,15 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       bubble.addEventListener('input', () => {
         const text = bubble.innerText.replace(/\n$/, '');
         row.content = text.slice(0, 2000);
+        row.callDraft = null;
+        const call=body.querySelector('.call-drop');
+        if(call)call.textContent='补录音 · 点击添加';
         if (text.length > 2000) bubble.textContent = row.content;
       });
 
+      bubble.addEventListener('blur',()=>{
+        if(!!body.querySelector('.call-drop')!==!!screenshotCall(row.content)) draw();
+      });
       const tools = element('div', undefined, 'shot-tools');
       if (side !== 'unknown') {
         const other = side === 'in' ? 'outgoing' : 'incoming';
@@ -486,7 +504,12 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
         draw();
       });
       remove.classList.add('is-danger');
-      tools.append(timeBtn, remove);
+      const insert=actionButton('插入通话',event=>{
+        event.stopPropagation();
+        openCallEditor({request,id,signal,anchor:{...row,occurredAt:callDraftSlot(row).at},staged:row.insertDraft,
+          context:row.content.slice(0,80),stage:value=>{row.insertDraft=value;draw();}});
+      });
+      tools.append(insert,timeBtn,remove);
 
       const time = element('input', undefined, 'shot-time-input');
       time.type = 'datetime-local';
@@ -495,6 +518,13 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       time.addEventListener('change', () => { row.time = time.value; row.estimated = false; draw(); });
 
       body.append(meta, bubble);
+      if(screenshotCall(row.content)){
+        const add=actionButton(row.callDraft?.label || '补录音 · 点击添加',e=>{e.stopPropagation();attach(row);});
+        add.className='call-drop';
+        add.ondragover=e=>e.preventDefault();
+        add.ondrop=e=>{e.preventDefault();e.stopPropagation();attach(row,[...e.dataTransfer.files]);};
+        body.append(add);
+      }
       if (side === 'unknown') {
         const pick = element('div', undefined, 'shot-pick');
         const toIn = actionButton('← 客户说的', () => setSide(row, 'incoming'));
@@ -503,6 +533,7 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
         pick.append(toIn, toOut);
         body.append(pick);
       }
+      if(row.insertDraft)body.append(element('small',(row.insertDraft.input.side==='before'?'之前':'之后')+'插入 · '+row.insertDraft.label));
       body.append(tools, time);
 
       if (side !== 'unknown') {
@@ -524,6 +555,14 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
       const top = list.scrollTop;
       status();
       nodes.clear();
+      const calls=rows.filter(row=>screenshotCall(row.content));
+      callBar.hidden=!calls.length;
+      callBar.replaceChildren();
+      if(calls.length)callBar.append(element('small','识别到 '+calls.length+' 次通话，可稍后补录'),
+        actionButton('下一条',()=>{
+          const row=calls[(calls.indexOf(selected)+1)%calls.length];
+          select(row,false);nodes.get(row)?.scrollIntoView({block:'center'});
+        }),actionButton('批量添加',()=>batchCalls({rows,stage,signal})));
       const children = [];
       let lastTime = null;
       for (const row of rows) {
@@ -551,10 +590,13 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
         const result = await request(path + '/confirm', {
           method: 'POST',
           json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
+            ...(rows.some(row=>row.insertDraft) && {includeAnchors:true}),
             messages: draftPayload(rows, draft.confirmationSchema), ...(painCheckbox.checked && { painPoint: true }) },
           signal,
         });
         if (signal.aborted) return;
+        await finishDraftCalls(rows,result,{request,id,signal});
+        if(signal.aborted)return;
         // painPointRecorded 只在本端使用，让侧栏回执也能说明已记痛点。
         receipt = painCheckbox.checked ? { ...result, painPointRecorded: true } : result;
         dialog.close();

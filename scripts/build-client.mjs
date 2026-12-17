@@ -10,6 +10,9 @@ export function buildClient() {
   const files = JSON.parse(readFileSync(new URL('files.json', sources), 'utf8'));
   return files.map(file => {
     const code = normalize(readFileSync(new URL(file, sources), 'utf8'));
+    if (/\/(?:recording-logic|call-timeline)\.js$/.test(file)) {
+      return code.replace(/^import \{ [\w, ]+ \} from '.+';\n/gm,'').replace(/^export /gm,'');
+    }
     // The shared media helpers already precede the player in the desktop bundle.
     if (file === '../../mobile-client/src/call-transcript.js') {
       return code.replace(/^import \{ [\w, ]+ \} from '\.\.\/\.\.\/sales-inbox\/customer-media\.mjs';\n/, '')

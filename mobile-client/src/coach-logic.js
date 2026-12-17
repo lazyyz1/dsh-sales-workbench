@@ -123,6 +123,7 @@ export function applyCoachEvent(state, { event, data }) {
         preset: payload.preset || null,
         knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
         evidenceCoverage: payload.evidenceCoverage,
+        ...(payload.missingCalls > 0 && {missingCalls:payload.missingCalls}),
         knowledgeStatus: payload.knowledgeStatus,
       };
       return state;

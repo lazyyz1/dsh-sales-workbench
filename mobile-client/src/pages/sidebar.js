@@ -1,3 +1,4 @@
+import { callPendingList, openPendingCall } from '../call-timeline.js';
 import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach } from '../coach-logic.js';
 import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
@@ -435,6 +436,9 @@ export function sidebarPage(options) {
       const feedBtns = element('div', undefined, 'sidebar-feed-actions');
       if (screenshotsAllowed) feedBtns.append(pickBtn, picker);
       if (actions?.uploadRecording !== false) feedBtns.append(audioBtn, audioPicker);
+      if (screenshotsAllowed && actions?.uploadRecording !== false) feedBtns.append(actionButton('待补录音',()=>
+        callPendingList({request,signal:viewSignal,customerId:customer.id,
+          onSelect:slot=>void openPendingCall(slot,request,viewSignal,()=>draw())})));
 
       const feedFoot = element('div', undefined, 'sidebar-feed-foot');
       feedFoot.append(element('small', '支持 Ctrl+V 直接贴图或拖入截图/录音'));
@@ -850,6 +854,8 @@ export function sidebarPage(options) {
           return;
         }
         const reasons = [];
+        if (state.meta?.missingCalls > 0) reasons.push(element('p','有 '+state.meta.missingCalls+
+          ' 次通话缺少完整转写，涉及约定请先核实。','coverage warn'));
         if (state.meta?.preset) {
           const label = coachPresets.find(([k]) => k === state.meta.preset)?.[1] || state.meta.preset;
           reasons.push(element('span', '场景 · ' + label, 'status-badge info'));

@@ -1,6 +1,7 @@
 
     // —— 电脑端：聊天记录（证据）、红线处置。接口与手机端相同，经 v2Request 调用 ——
     Object.assign(v2Messages, {
+      CALL_CHANGED: '通话已更新或录音已关联，请刷新后核对。',
       NOT_WON: '当前客户状态不支持此操作。',
       FORBIDDEN_SCOPE: '当前账号无权处理这条记录。',
       ALREADY_RESOLVED: '这条告警已被处置，已刷新列表。',
@@ -25,6 +26,7 @@
       const addedRecs = (page.recordings || []).filter(r => r?.recordingId && !seenRec.has(r.recordingId) && seenRec.add(r.recordingId));
       return {
         messages: [...older.reverse(), ...current.messages],
+        ...(page.positions && {positions:page.positions}),
         recordings: [...curRecs, ...addedRecs],
         nextCursor: page.nextCursor || null,
         coverage: current.loaded ? current.coverage : page.coverage || 'none',
@@ -229,7 +231,7 @@
       useEffect(() => {
         if (defaultOpen && !state.loaded) void load();
       }, [id, defaultOpen]);
-      if (visual) return h(VisualEvidence, { ...visual, state, loading, error, load, audioUrls, playRecording,
+      if (visual) return h(VisualEvidence, { ...visual, signal:scope.current?.signal, state, loading, error, load, audioUrls, playRecording,
         preview, openImage, closePreview });
       const recordings = state.recordings || [];
       const content = [

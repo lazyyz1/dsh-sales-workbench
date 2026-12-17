@@ -3,6 +3,11 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { callMatch, fileCallDate, positionRows, finishDraftCalls } from '../mobile-client/src/call-timeline.js';
+import { screenshotCall } from '../sales-inbox/customer-media.mjs';
+import { decorateCalls } from '../sales-inbox/modules/merge/call-positions.mjs';
+import { coachSequence } from '../sales-inbox/call-context.mjs';
+import { communicationSourcesByDate } from '../sales-inbox/customer-evidence.mjs';
 import { screenshotDaily, screenshotGrouped } from '../scripts/report-screenshot-vlm.mjs';
 import { screenshotMedia } from '../sales-inbox/modules/evidence-guard/screenshot-media.mjs';
 import { readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
@@ -57,6 +62,98 @@ function setup(t, screenshotFetch, { modelQuota, transcribe, ...screenshotConfig
   };
   return f;
 }
+
+test('通话识别区分语音消息、未接听与接通，文件名时间和时长只作推荐', () => {
+  for(const text of ['语音通话 对方未接听','已取消','语音通话 00:00','语音消息 16秒','方便语音通话吗？','电话 13800000000']) assert.equal(screenshotCall(text),null);
+  assert.equal(screenshotCall('通话时长 09：16').seconds,556);
+  assert.equal(screenshotCall('视频通话 01:02:03').seconds,3723);
+  assert.equal(fileCallDate('陈校长_20261210_095400.m4a'),'2026-12-10T09:54');
+  assert.equal(fileCallDate('陈校长_20260231_095400.m4a'),'');
+  assert.ok(callMatch({at:'2026-12-10T02:00Z',seconds:60},3600,'2026-12-11T02:00Z').warn);
+});
+
+test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来源、撤销及重复上传', async t => {
+  const f = setup(t,async () => compact([['i','先聊一下课程'],['o','语音通话 00:01'],['i','那就按刚才说的办']]),
+    {transcribe:async()=>({segments:[{startSec:0,endSec:1,speaker:'客户',text:'只预约演示，不是报名'}]})});
+  const id=f.lead('timeline-audio'), base='customers/'+id;
+  const lead=f.storage.getCustomer(id).body;
+  const upload = async () => {
+    const {pendingBatchId}=await f.upload(id,{query:'',status:200});
+    return f.http(path(id)+'/confirm',{body:{pendingBatchId}});
+  };
+  const first=await upload();
+  const archiveVersion=()=>f.core.followup.checkInput(id).inputVersion;
+  const before=archiveVersion();
+  const raw=()=>f.storage.read(db=>decorateCalls(db,'tenant',f.corp,id,readChatMessages(db,'tenant',f.corp,id)))
+    .map(m=>({...m,from:m.direction==='incoming'?'客户':m.direction==='outgoing'?'我':'系统'}));
+  const read=()=>f.core.recordings.rowsFor(lead,'tenant');
+  const texts=()=>coachSequence(raw(),read()).messages.map(m=>m.text);
+  assert.match(texts()[1],/原话未知/);
+  const {token}=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name});
+  const wav=Buffer.concat([Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000','hex'),Buffer.alloc(16000)]);
+  const route='/sales/m-api/'+base+'/recordings';
+  const {recording:{recordingId}}=await (await f.core.routes.get(routeFor(route).path)(new Request('https://offline.example'+route+'?extension=wav',
+    {method:'POST',headers:{'content-type':'audio/wav',authorization:'Bearer '+token},body:wav}))).json();
+  const request=(path,{json})=>f.http(path.slice(1),{body:json});
+  await finishDraftCalls([{}, {content:'语音通话 00:01',callDraft:{input:{action:'link',recordingId}}}],first,{request,id});
+  assert.match(texts()[1],/等待转写/);
+  const linked=archiveVersion();
+  assert.notEqual(before,linked);
+  await f.core.recordings.tick();
+  assert.match(texts()[1],/只预约演示/);
+  assert.notEqual(archiveVersion(),linked);
+  const page=await f.http(base+'/evidence');
+  const [slot]=page.positions;
+  assert.equal(slot.status,'ready');
+  assert.equal((await f.http('pending-calls')).items.length,0);
+  const feed=positionRows([...page.messages.reverse(),{recording:page.recordings[0]}],page.positions);
+  assert.deepEqual(feed.map(r=>r.content||r.slot?.status||r.recording.recordingId),['先聊一下课程','ready',recordingId,'那就按刚才说的办']);
+  const sources=communicationSourcesByDate(lead,()=>1,raw,read).get(1);
+  assert.deepEqual(sources.map(r=>r.text),['先聊一下课程','只预约演示，不是报名','那就按刚才说的办']);
+  assert.equal(sources[1].recordingId,recordingId);
+  assert.ok(f.storage.read(db=>db.prepare('SELECT generation FROM customer_dossier_jobs WHERE lead=?').get(id).generation)>=3);
+  await upload();
+  assert.equal((await f.http(base+'/evidence')).positions.length,1);
+  await f.http(base+'/call-positions',{body:{action:'link',anchor:slot.anchor,channel:'手机通话',side:'after',recordingId,version:0},status:409});
+  const revision=(await f.http(base+'/followups')).mediaRevision;
+  const ready=archiveVersion();
+  await f.http(base+'/call-positions',{body:{action:'unlink',id:slot.id,version:1,recordingId}});
+  assert.match(texts()[1],/原话未知/);
+  assert.equal(read().length,1);
+  assert.notEqual(archiveVersion(),ready);
+  assert.notEqual((await f.http(base+'/followups')).mediaRevision,revision);
+  const otherId=f.lead('different-timeline');
+  const second=await f.upload(otherId,{query:'',status:200});
+  await f.http(path(otherId)+'/confirm',{body:{pendingBatchId:second.pendingBatchId}});
+  const other=(await f.http('customers/'+otherId+'/evidence')).positions[0];
+  await f.http('customers/'+otherId+'/call-positions',{body:{action:'link',id:other.id,version:0,recordingId},status:404});
+  await f.http(base+'/call-positions',{body:{action:'later',anchor:other.anchor,side:'before',channel:'手机通话',version:0},status:404});
+});
+
+test('通话占位跟随确认行，支持手动插入、凭版本纠错和负责人待补列表', async t => {
+  const f = setup(t,async () => compact([['i','方便吗'],['o','语音通话 08:32'],['i','按刚才说的办'],['o','语音通话 未接听']]));
+  const id = f.lead('timeline');
+  const base = 'customers/' + id;
+  const {pendingBatchId} = await f.upload(id,{query:'',status:200});
+  const receipt = await f.http(path(id)+'/confirm',{body:{pendingBatchId}});
+  assert.equal(receipt.callAnchors.length,1);
+  const {positions:[slot],messages} = await f.http(base+'/evidence');
+  assert.equal(slot.seconds,512);
+  assert.equal(slot.anchor,receipt.callAnchors[0].anchor);
+  const edit = (body,status=200,who=f.seller) => f.http(base+'/call-positions',{body,status,who});
+  assert.equal((await f.http('pending-calls')).items[0].id,slot.id);
+  await edit({id:slot.id,version:0,action:'none'},403,f.manager);
+  await edit({id:slot.id,version:0,action:'none'});
+  await edit({id:slot.id,version:0,action:'later'},409);
+  assert.equal((await f.http('pending-calls')).items.length,0);
+  const manual = await edit({anchor:messages[0].id,side:'before',channel:'手机通话',action:'later',version:0});
+  await edit({...manual,action:'move',anchor:messages[2].id,side:'after'});
+  await edit({...manual,version:2,action:'note',note:'客户说要等股东确认'});
+  await edit({...manual,version:3,action:'link',recordingId:'foreign'},404);
+  await edit({...manual,version:3,action:'remove'});
+  assert.equal((await f.http(base+'/evidence')).positions.length,1);
+  assert.equal(f.storage.read(db=>db.prepare('SELECT count(*) n FROM call_position_history').get().n),5);
+});
 
 test('待核对原图随会话恢复，只能由上传绑定在有效期内读取完整图，确认后链接失效', async t => {
   const f = setup(t, async () => success());

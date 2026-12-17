@@ -1,3 +1,4 @@
+import { callPendingList, openPendingCall } from '../call-timeline.js';
 import { customerPlanLabels, bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, readOnlyBanner } from '../ui.js';
@@ -291,7 +292,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   const sync = { account: filters.wecomAccount || '' };
   if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot, sync }));
   const tray = fromBoss ? null : shotTray({ navigate });
-  if (tray) main.append(tray.root);
+  if (tray) main.append(tray.root,actionButton('待补录音',()=>callPendingList({request,signal,
+    onSelect:slot=>void openPendingCall(slot,request,signal,()=>reset(false))})));
   main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];

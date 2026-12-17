@@ -1,3 +1,4 @@
+import { callBackground, callSequence } from './call-context.mjs';
 import { legacyArchiveActor } from './followup-events.mjs';
 import { factEvidence } from './business-facts.mjs';
 import { contextHash } from './customer-ai-context.mjs';
@@ -90,6 +91,30 @@ function groupSourcesByDate({ chats, manual, calls, recordingSources }, dateFor)
       from: message.from === '我' ? '销售' : '客户', source: '企微聊天' },
     message.source === 'legacy' || /^legacy-\d+$/.test(message.id || '') ? null : message.id, message.text));
   }
+  const placed = new Set();
+  if (chats.some(chat => chat.positions)) {
+    const byRecording = Map.groupBy(recordingSources, source => source.recordingId);
+    const refs = new Map(recordingSources.map((s,i) => [s,'R' + (i+1)]));
+    const messages = new Map([...days.values()].flat().map(row => [row.ref,row]));
+    days.clear();
+    const ordered = callSequence(chats, (_,i) => [messages.get('M'+(i+1))].filter(Boolean), slot => {
+      const sources = slot.recordingIds.flatMap(id => byRecording.get(id) || []);
+      const rows = sources.map(source => {
+        placed.add(source);
+        return { ...source, ref:refs.get(source), positionId:slot.id, positionVersion:slot.version };
+      });
+      if (slot.note || slot.status !== 'ready' || !sources.length) {
+        const text = callBackground(slot);
+        rows.unshift(factEvidence({ ref:'P'+slot.id, at:slot.at, from:'人工记录', source:'通话背景', text },
+          'position:'+slot.id, [slot.version,text]));
+      }
+      return rows;
+    });
+    for (const [i,item] of ordered.entries()) {
+      item.timelineOrder = i;
+      add(item);
+    }
+  }
   const noteNumbers = new Map();
   const callForNote = new Map(calls.filter(call => call.recordings.length).flatMap(call => call.notes.map(note => [note, call.callId])));
   for (const event of manual) {
@@ -105,7 +130,12 @@ function groupSourcesByDate({ chats, manual, calls, recordingSources }, dateFor)
       ...(callForNote.has(event) && { callId: callForNote.get(event) }),
       recorder: event.recordedBy || event.employeeId || event.actor });
   }
-  for (const [index, source] of recordingSources.entries()) add({ ...source, ref: 'R' + (index + 1) });
-  for (const records of days.values()) records.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  for (const [index, source] of recordingSources.entries()) if (!placed.has(source)) add({ ...source, ref: 'R' + (index + 1) });
+  for (const records of days.values()) {
+    records.sort((a,b) => Date.parse(a.at) - Date.parse(b.at));
+    const ordered = records.filter(item => item.timelineOrder != null).sort((a,b) => a.timelineOrder - b.timelineOrder);
+    let index = 0;
+    for (const [i,row] of records.entries()) if (row.timelineOrder != null) records[i] = ordered[index++];
+  }
   return days;
 }

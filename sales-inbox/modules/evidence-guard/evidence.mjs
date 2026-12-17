@@ -1,3 +1,4 @@
+import { screenshotCall } from '../../customer-media.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { RequestError } from '../../core/request-error.mjs';
 import { projectionValue } from '../../store/projection.mjs';
@@ -206,7 +207,8 @@ function screenshotMatches(rows, history, sameImage) {
     const group = JSON.stringify([...scope, row.batchId ?? null]);
     if (!groups.has(group)) groups.set(group, { scope, items: [] });
     const { fingerprint, long } = screenshotText(row.content);
-    const item = { row, newId: row.id ?? randomUUID(), fingerprint, long, key: fingerprint && (row.direction ?? 'unknown') + fingerprint };
+    // A common duration alone cannot establish that two calls are the same.
+    const item = { row, newId: row.id ?? randomUUID(), fingerprint, long:long && !screenshotCall(row.content), key: fingerprint && (row.direction ?? 'unknown') + fingerprint };
     groups.get(group).items.push(item);
     matches.set(index, item);
   }

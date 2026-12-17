@@ -217,6 +217,7 @@
             knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
             knowledgeStatus: payload.knowledgeStatus,
             evidenceCoverage: payload.evidenceCoverage,
+            ...(payload.missingCalls > 0 && {missingCalls:payload.missingCalls}),
             preset: payload.preset || null,
           },
         };

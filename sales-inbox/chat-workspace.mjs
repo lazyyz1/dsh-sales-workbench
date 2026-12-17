@@ -1,3 +1,4 @@
+import { coachSequence } from './call-context.mjs';
 import { legacyArchiveActor } from './followup-events.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -51,7 +52,7 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
-  screenshotMessages, evidenceMessages = screenshotMessages ?? (() => []), dossierFor, gradeOf, gradeView, unifiedAnalysis,
+  readRecordings, screenshotMessages, evidenceMessages = screenshotMessages ?? (() => []), dossierFor, gradeOf, gradeView, unifiedAnalysis,
   generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
 }) {
   mkdirSync(folder, { recursive: true });
@@ -105,7 +106,7 @@ export function createChatWorkspace({
   function readMessages(lead, _data, forContext = true, through) {
     const rows = combinedMessages(lead, through);
     return projectionValue([readMessages, rows, forContext], () => rows.map(message => ({
-      ...(forContext ? withSpeaker(message) : message), from: message.direction === 'outgoing' ? '我' : '客户',
+      ...(forContext ? withSpeaker(message) : message), from: message.kind === 'call' ? '系统' : message.direction === 'outgoing' ? '我' : '客户',
     })));
   }
 
@@ -120,6 +121,7 @@ export function createChatWorkspace({
   }
 
   function summarizeMessages(messages, compact = false) {
+    if (messages.some(row => row.kind === 'call')) messages = messages.filter(row => row.kind !== 'call');
     const outgoingCount = messages.filter(message => message.direction === 'outgoing').length;
     const dated = messages.filter(message => message.timeEstimated !== true);
     const outgoing = dated.filter(message => message.direction === 'outgoing');
@@ -286,8 +288,9 @@ export function createChatWorkspace({
       : null;
     let result;
     try {
-      const promptMessages = relevant.map(item => withRedactedLink(withSpeaker(item)));
-      result = await generate({ kind, messages: promptMessages, target: target ? promptMessages[relevant.indexOf(target)] : null,
+      const ordered = relevant.some(item => item.positions) ? coachSequence(relevant,readRecordings?.(lead) || []).messages : relevant;
+      const promptMessages = ordered.map(item => withRedactedLink(withSpeaker(item)));
+      result = await generate({ kind, messages: promptMessages, target: target ? promptMessages[ordered.indexOf(target)] : null,
         followups: notes, cases, knowledge,
         feishuKnowledge: feishu?.candidates, salesPrinciples: feishu?.principles, stage: lead.stage,
         customerContext: { ...current.customerContext, ...(purchase && { purchase: {

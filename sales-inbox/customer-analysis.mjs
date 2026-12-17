@@ -211,7 +211,10 @@ function evidenceWindow(sources, dateFor, requestedDate) {
   }
   const reference = item => ({ ...item, ref: manualRefs.get(item.evidenceId) || item.ref });
   const byEvidence = new Map([...sources.values()].flat().map(item => [item.evidenceId, reference(item)]));
-  const grades = [...byEvidence.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-120);
+  const position = new Map([...sources.keys()].sort().flatMap(day => sources.get(day)).map((item,i) => [item.evidenceId,i]));
+  const compare = [...byEvidence.values()].some(row => row.timelineOrder != null)
+    ? (a,b) => position.get(a.evidenceId) - position.get(b.evidenceId) : (a,b) => Date.parse(a.at) - Date.parse(b.at);
+  const grades = [...byEvidence.values()].sort(compare).slice(-120);
   const days = [];
   const input = new Map(grades.map(item => [item.ref, item]));
   for (const date of dates) {
@@ -222,7 +225,7 @@ function evidenceWindow(sources, dateFor, requestedDate) {
     for (const item of [...records, ...appointment]) input.set(item.ref, item);
     days.push({ date, records, appointment });
   }
-  const ordered = [...input.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const ordered = [...input.values()].sort(compare);
   const messages = ordered.map(({ ref, at, from, source, text }) => ({ ref, at, date: dateFor(at), from, source, text }));
   return { dates, days, messages, evidence: ordered };
 }
@@ -489,6 +492,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
         dayEvidence.some(row => row.recordingId) &&
         (snapshot.sources.get(qualityDate) || []).every(row => !currentOwner(row) || included.has(row.evidenceId)));
       const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + portraitCardInstructions +
+        (window.evidence.some(item=>item.timelineOrder != null) ?
+          '\n通话与聊天已按核对位置排列，按先后理解上下文。通话背景、销售转述、身份不明的内容不能当客户原话，缺少转写时不得推断约定。' : '') +
         (qualityContext ? '\n\n' + qualityInstructions : '') +
         (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,identity,scale,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
       answer = await generate({ instructions, messages: window.messages,

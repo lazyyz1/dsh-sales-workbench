@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { screenshotCall } from '../sales-inbox/customer-media.mjs';
+import { finishDraftCalls, positionRows, callLabel, callDuration, callDraftSlot, openCallEditor } from '../mobile-client/src/call-timeline.js';
 import { runInNewContext } from 'node:vm';
 
 // Execute the real handlers, including retained callbacks across rerenders. No browser or network.
@@ -26,6 +28,7 @@ function componentHarness(request) {
   let index = 0;
   const api = runInNewContext(code + '\nv2Request = request;\n' +
     '({ CrmAudioUploader, ScreenshotImport, pcAudioExtension, shotDraftRows, shotMappingProblem, shotPayload, evidenceSources, evidenceCoverageNote })', {
+    screenshotCall, finishDraftCalls, positionRows, callLabel, callDuration, callDraftSlot, openCallEditor,
     h, Fragment: 'fragment', caption: value => value, button, quietButton: button,
     FormData, URLSearchParams, AbortController, request,
     useRef(current) { return hooks[index++] ??= { current }; },

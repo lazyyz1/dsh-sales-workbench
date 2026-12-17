@@ -469,7 +469,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     reviewOwnerForCard: configuredDelivery && redlineCustomerOwner,
     onRedlineResolve: config.redlineOnResolve ?? configuredDelivery?.onResolve });
   const chatWorkspace = createChatWorkspace({
-    evidenceMessages: mobileEvidence.screenshotMessages,
+    readRecordings, evidenceMessages: mobileEvidence.screenshotMessages,
     folder,
     loadLeads: load,
     getLead: id => {

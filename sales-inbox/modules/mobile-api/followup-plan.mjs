@@ -194,7 +194,7 @@ function detail(storage, identity, id, body, at, dossiers, planModel) {
   // The details poll doubles as a change notification. Refresh a conversation
   // only when its evidence or version actually changes, including revocations.
   const mediaRevision = fingerprint([input.messages.map(m => [m.id,m.version,m.occurredAt]),
-    input.audioStates || []]);
+    input.audioStates || [], ...(input.positionVersions ? [input.positionVersions] : [])]);
   const model = Boolean(canEdit && self && planModel?.available?.());
   const guidance = model ? currentPlanHint(input,projection,planModel,at) : null;
   return reply(200, { items, restriction, restrictionSource, canEdit, wecomAccountName: access.access.wecomAccountName, serverNow: stamp(at),
