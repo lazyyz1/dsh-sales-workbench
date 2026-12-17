@@ -1,4 +1,5 @@
 // Shared by the PC workbench, H5 and WeCom. No markdown is rendered as HTML.
+// The layout follows the screenshot review: notice, legend, chat bubbles on a grey well, actions at the foot.
 export function isTranscriptFile(file) { return /\.md$/i.test(file?.name || ''); }
 
 export function packSpeakers(lines) {
@@ -15,79 +16,64 @@ export function packSpeakers(lines) {
 export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,stage,listen,initialIndex,staged}) {
   if(signal?.aborted)return;
   const path='/customers/'+encodeURIComponent(id)+'/speaker-review';
+  const sides=['我方','客户方','第三方','待确认'];
+  const scenes=['客户沟通','内部复盘','无关内容'];
+  const sideKey={'我方':'out','客户方':'in','第三方':'third','待确认':'unknown'};
+  const sceneKey={'客户沟通':'talk','内部复盘':'review','无关内容':'other'};
+  const rawLabel=name=>/^(?:发言人|说话人|speaker)\s*\d+$/i.test(String(name||'').trim());
+  const initial=name=>rawLabel(name) ? String(name).trim().match(/\d+$/)[0] : String(name||'?').trim().slice(0,1) || '?';
   function el(tag,text,cls) {
     const node=document.createElement(tag);
     if(text!=null)node.textContent=text;
     if(cls)node.className=cls;
     return node;
   }
-  function button(label,run,cls) {
+  function button(label,run,cls='sp-btn') {
     const node=el('button',label,cls);
     node.type='button';
-    node.onclick=run;
+    node.onclick=e=>{e?.stopPropagation?.();run(e);};
     return node;
   }
-  function select(values,label,value) {
-    const node=el('select');
-    node.setAttribute('aria-label',label);
-    for(const v of values)node.add(new Option(v,v));
-    node.value=value;
+  function field(label,control) {
+    const node=el('label',null,'sp-field');
+    node.append(el('span',label),control);
     return node;
   }
   const dialog=el('dialog',null,'sp-review');
   dialog.setAttribute('aria-label','核对发言人');
-  const head=el('div',null,'sp-line');
-  const title=el('strong','核对发言人');
-  const close=button('关闭',closeReview);
+  const head=el('div',null,'sp-head');
+  const title=el('strong','核对发言人','sp-title');
+  const close=button('✕',closeReview,'sp-close');
+  close.setAttribute('aria-label','关闭');
   head.append(title,close);
-  const main=el('div',null,'sp-main');
-  const foot=el('div',null,'sp-line sp-foot');
+  const scroll=el('div',null,'sp-scroll');
+  // The editor stays docked above the foot, so reading or paging the conversation never discards it.
+  const panel=el('section',null,'sp-panel');
+  panel.setAttribute('aria-label','修改发言人或场景');
+  panel.hidden=true;
+  const pickBar=el('div',null,'sp-pickbar');
+  pickBar.hidden=true;
+  const foot=el('div',null,'sp-foot');
   const status=el('div',null,'sp-status');
   const error=el('small',null,'sp-alert');
   error.setAttribute('role','alert');
-  // Saving waits for the open editor; say so instead of leaving a dead button.
-  const pending=button('先点「应用修改」或「取消」，才能保存 · 回到编辑处',()=>{
-    const form=main.querySelector('.sp-edit');
-    form?.scrollIntoView({block:'center'});
-    form?.querySelector('input,select')?.focus();
-  },'sp-hint');
+  const pending=button('先点修改面板里的「应用」或「取消」，才能保存 · 回到修改处',()=>{
+    panel.scrollIntoView?.({block:'nearest'});
+    panel.querySelector('input,select,button')?.focus();
+  },'sp-link');
   pending.hidden=true;
-  const resolve=button('载入最新版本并保留我的修改',()=>void reload(),'sp-hint');
+  const resolve=button('载入最新版本并保留我的修改',()=>void reload(),'sp-link');
   resolve.hidden=true;
   status.append(error,pending,resolve);
-  const save = button(stage?'确认并随截图提交':recordingId?'保存核对结果':'确认并入档',submit,'sp-primary');
+  const actions=el('div',null,'sp-actions');
+  const summary=el('small',null,'sp-summary');
+  const undo=button('撤销',()=>undoLast(),'sp-btn');
+  undo.hidden=true;
+  const save=button(stage?'确认并随截图提交 →':recordingId?'保存核对结果 →':'确认并入档 →',()=>void submit(),'sp-btn sp-primary');
   save.disabled=true;
-  foot.append(status,save);
-  dialog.append(el('style',`
-    dialog.sp-review { width:min(560px,96vw); max-width:96vw; max-height:90dvh; padding:0; margin:auto;
-      overflow:hidden; border-radius:14px; color:var(--ink,#182031); background:var(--bg,#fff);
-      border:1px solid var(--line,#dce1e9); font:14px/1.55 system-ui,sans-serif; }
-    dialog.sp-review[open] {display:flex;flex-direction:column}
-    dialog.sp-review::backdrop {background:#13223752}
-    .sp-review * {box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
-    .sp-review .sp-main {display:flex;flex-direction:column;gap:10px;overflow:auto;padding:0 17px 14px;overscroll-behavior:contain}
-    .sp-review .sp-main>* {flex:none}
-    .sp-review .sp-group,.sp-review .sp-line,.sp-review .sp-chips {display:flex;align-items:center;gap:6px;justify-content:space-between}
-    .sp-review .sp-group {padding:5px 0;border-bottom:1px solid var(--line,#e1e6ee)}
-    .sp-review>.sp-line {padding:12px 16px;flex:none}
-    .sp-review .sp-foot {border-top:1px solid var(--line,#e1e6ee)}
-    .sp-review .sp-chips {flex-wrap:wrap;justify-content:flex-start}
-    .sp-review :is(input:not([type=checkbox]),select,button) {font:inherit;font-size:13px;max-width:100%;background:var(--bg,#fff);color:inherit;border:1px solid var(--line,#dce1e9);border-radius:8px;padding:7px 9px;}
-    .sp-review button {color:var(--blue,#2262c9);cursor:pointer;white-space:normal}
-    .sp-review button:disabled {opacity:.5;cursor:default}
-    dialog.sp-review button.sp-primary {background:var(--blue,#2262c9);color:white;flex:none}
-    dialog.sp-review button.sp-person {border:0;color:inherit;font-size:14px;font-weight:600;text-align:left;flex:1;padding:2px}
-    .sp-review small {font-size:12px;color:var(--muted,#606978);font-weight:400;display:block}
-    .sp-review .sp-alert,.sp-review .sp-warning,.sp-review .sp-person[data-side="待确认"] {color:var(--amber,#985319)}
-    .sp-review .sp-turn,.sp-review .sp-edit {background:var(--surface,#f5f7fb);border-radius:10px;padding:11px}
-    .sp-review .sp-turn[data-side="我方"] {background:var(--blue-soft,#edf5ff)}
-    .sp-review .sp-turn p {margin:8px 0;color:inherit;font-size:14px;white-space:pre-wrap}
-    .sp-review .sp-edit {display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
-    .sp-review .sp-edit [hidden],.sp-review .sp-foot [hidden] {display:none}
-    .sp-review .sp-status {flex:1;display:grid;gap:2px;justify-items:start}
-    dialog.sp-review button.sp-hint {border:0;background:none;padding:2px 0;text-align:left;font-size:12px;color:var(--amber,#985319);text-decoration:underline}
-    .sp-review input[aria-invalid="true"] {border-color:var(--amber,#985319);box-shadow:0 0 0 2px #98531933}    @media(pointer:coarse){.sp-review button{min-height:40px}.sp-review :is(input:not([type=checkbox]),select){font-size:16px}}
-  `),head,main,foot);
+  actions.append(summary,undo,save);
+  foot.append(status,actions);
+  dialog.append(el('style',spReviewStyles()),head,scroll,panel,pickBar,foot);
   (document.querySelector('.sales-native')||document.body).append(dialog);
   const controller=new AbortController();
   const leave=()=>dialog.close();
@@ -101,32 +87,38 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
   dialog.addEventListener('cancel',e=>{e.preventDefault();closeReview();});
   dialog.showModal();
   const api=(json)=>request(path,{method:'POST',json,signal:controller.signal,timeoutMs:75000});
-  const selected=new Set();
-  const sides=['我方','客户方','第三方','待确认'];
-  const scenes=['客户沟通','内部复盘','无关内容'];
-  let preview,lines,source,when,focus=null,filter='',page=0,show=initialIndex!=null;
-  let edited=false,draft=null;
-  const size=32;
+  const picked=new Set();
+  const history=[];
+  const size=60;
+  let preview,lines,source,when,oddCursor=0,filter='',page=0,selectedRow=null,target=null,edit=null,draft=null,timeEdited=false;
   const atValue=iso=>new Date(Date.parse(iso)+28800000).toISOString().slice(0,16);
-  const labelFor=line=>[line.name,line.side,line.primary?'客户本人':line.job].filter(Boolean).join(' · ');
-  const unsaved=()=>edited||!!draft?.dirty();
+  const fields=({name,side,job,primary,scene,suspect,reason})=>({name,side,job,primary,scene,suspect,reason});
+  const unsaved=()=>history.length>0||timeEdited||!!draft?.dirty();
   function closeReview(){
     if(close.disabled)return;
     if(unsaved() && !window.confirm('本次核对还没有提交，关闭后所有修改都会丢失。确定关闭吗？'))return;
     dialog.close();
   }
-  // Anything that rebuilds the list drops the open editor. Ask before losing typed changes.
   function leaveEditor(){
-    return !draft?.dirty() || window.confirm('正在编辑的发言人还没有应用，继续会丢掉这次修改。确定继续吗？');
+    return !draft?.dirty() || window.confirm('下方的修改还没有应用，继续会丢掉这次修改。确定继续吗？');
+  }
+  function remember(){history.push(lines.map(fields));}
+  function undoLast(){
+    const last=history.pop();
+    if(!last)return;
+    lines.forEach((row,i)=>Object.assign(row,last[i]));
+    renderList();
   }
   function waiting(){
     const started=Date.now();
-    const text=el('p');
+    const text=el('p',null,'sp-state-title');
     const tick=()=>{text.textContent='正在分析发言人和谈单分界… 已等待 '+Math.round((Date.now()-started)/1000)+' 秒';};
     tick();
     const timer=setInterval(tick,1000);
     controller.signal.addEventListener('abort',()=>clearInterval(timer),{once:true});
-    main.replaceChildren(text,el('small','材料越长越慢，通常不超过 1 分钟。'),button('取消',()=>dialog.close()));
+    const box=el('div',null,'sp-state');
+    box.append(text,el('small','材料越长越慢，通常不超过 1 分钟。'),button('取消',()=>dialog.close()));
+    scroll.replaceChildren(box);
     return ()=>clearInterval(timer);
   }
   async function load(){
@@ -143,162 +135,377 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       when.type='datetime-local';
       when.setAttribute('aria-label','沟通开始时间（北京时间）');
       when.value=staged?.when || (preview.occurredAt?atValue(preview.occurredAt):'');
-      when.oninput=()=>{edited=true;if(when.hasAttribute('aria-invalid')){when.removeAttribute('aria-invalid');error.textContent='';}};
-      if (initialIndex!=null && lines[initialIndex]){focus=initialIndex;page=Math.floor(initialIndex/size);}
+      when.oninput=()=>{
+        timeEdited=true;
+        if(when.hasAttribute('aria-invalid')){when.removeAttribute('aria-invalid');error.textContent='';}
+      };
+      if (initialIndex!=null && lines[initialIndex]){
+        page=Math.floor(initialIndex/size);selectedRow=target=initialIndex;edit={kind:'person',index:initialIndex};
+      }
       render();
+      if(target!=null)reveal(target);
     }catch(e){
       if(controller.signal.aborted)return;
       // A bad file stays bad; network, timeout and server hiccups can be retried in place.
-      const retry=e.code!=='TRANSCRIPT_FORMAT';
-      main.replaceChildren(el('p',e.message || '读取转写失败，请重试','sp-alert'),
-        ...(retry?[button('重试',()=>void load(),'sp-primary')]:[]),button('关闭',()=>dialog.close()));
+      const box=el('div',null,'sp-state');
+      box.append(el('p',e.message || '读取转写失败，请重试','sp-state-title sp-alert'));
+      if(e.code!=='TRANSCRIPT_FORMAT')box.append(button('重试',()=>void load(),'sp-btn sp-primary'));
+      box.append(button('关闭',()=>dialog.close()));
+      scroll.replaceChildren(box);
     }finally{stop();}
   }
-  function go(n,mode='') {
-    if(!leaveEditor())return;
-    focus=null;show=true;filter=mode;page=Math.floor(n/size);
-    render();
-    const target=main.querySelector('[data-index="'+n+'"]')||main.querySelector('.sp-turn');
-    target?.scrollIntoView({block:'center'});
+  // Consecutive turns with one scene form a section; a customer-talk section without any customer voice is suspicious.
+  function sections(){
+    const out=[];
+    lines.forEach((row,i)=>{
+      const last=out.at(-1);
+      if(last && last.scene===row.scene){last.end=i;last.customer||=row.side==='客户方';}
+      else out.push({start:i,end:i,scene:row.scene,customer:row.side==='客户方'});
+    });
+    for(const part of out)part.warn=out.length>1 && part.scene==='客户沟通' && !part.customer;
+    return out;
   }
-  function editor(i,all=false) {
-    const line=lines[i];
-    const form=el('form',null,'sp-edit');
-    const name=el('input');name.value=line.name;name.maxLength=80;name.required=true;name.placeholder='姓名';
-    name.setAttribute('aria-label','人员姓名');
-    const side=select(sides,'所属方',line.side);
-    const job=el('input');job.value=line.job || '';job.maxLength=30;job.placeholder='身份或职务（选填）';
-    job.setAttribute('aria-label','身份或职务');
-    const primary=el('input');primary.type='checkbox';primary.checked=!!line.primary;
-    const primaryLabel=el('label');primaryLabel.append(primary,' 已确认是客户本人');
-    function adjust(){primaryLabel.hidden=side.value!=='客户方';if(primaryLabel.hidden)primary.checked=false;}
-    side.onchange=adjust;adjust();
-    const shortcuts=el('div',null,'sp-chips');
-    const known=new Map();
-    for(const p of [...lines,...(preview.contacts || [])])if(p.name && p.side!=='待确认' && !known.has(p.name))known.set(p.name,p);
-    for(const [key,p] of known)shortcuts.append(button(key,()=>{
-      name.value=key;job.value=p.job||'';side.value=p.side;primary.checked=!!p.primary;adjust();
-    }));
-    const ranges=['仅这一段','该标签全部发言','从这里开始的同标签发言'];
-    if(selected.size)ranges.push('已勾选的 '+selected.size+' 段');
-    const range=select(ranges,'修改范围',all?ranges[1]:selected.has(i)?ranges[3]:ranges[0]);
-    form.append(el('strong','原标签 · '+line.label),el('small',line.reason||'核对真实发言人'),shortcuts,name,side,job,primaryLabel,range);
-    const actions=el('div',null,'sp-line');
-    const apply=el('button','应用修改','sp-primary');apply.type='submit';
-    actions.append(button('取消',()=>{draft=null;focus=null;render();}),apply);
-    form.append(actions);
-    const snapshot=()=>JSON.stringify([name.value.trim(),side.value,job.value.trim(),primary.checked]);
-    const initial=snapshot();
-    draft={
-      dirty:()=>snapshot()!==initial,
-      // Ticking turns while editing only refreshes the "selected" range, keeping what was typed.
-      sync(){
-        const option=range.options[3];
-        if(selected.size){
-          if(option)option.text='已勾选的 '+selected.size+' 段';
-          else range.add(new Option('已勾选的 '+selected.size+' 段'));
-        }else if(option){
-          if(range.selectedIndex===3)range.selectedIndex=0;
-          option.remove();
-        }
+  const sectionOf=i=>sections().find(part=>i>=part.start&&i<=part.end);
+  const span=part=>part.start===part.end?'第 '+(part.start+1)+' 段':'第 '+(part.start+1)+'–'+(part.end+1)+' 段';
+  function groups(){
+    const byLabel=new Map();
+    lines.forEach((row,i)=>{
+      const group=byLabel.get(row.label) || byLabel.set(row.label,{label:row.label,first:i,rows:[]}).get(row.label);
+      group.rows.push(row);
+    });
+    const order=['客户方','我方','第三方','待确认'];
+    return [...byLabel.values()].map(group=>{
+      const names=[...new Set(group.rows.map(row=>row.name))];
+      const lead=group.rows[0];
+      return {...group,lead,names,side:group.rows.every(row=>row.side===lead.side)?lead.side:'待确认'};
+    }).sort((a,b)=>order.indexOf(a.side)-order.indexOf(b.side) || b.rows.length-a.rows.length);
+  }
+  function reveal(n){
+    target=n;
+    const node=scroll.querySelector('[data-index="'+n+'"]');
+    node?.scrollIntoView?.({block:'center'});
+    setTimeout(()=>{if(target===n){target=null;node?.removeAttribute?.('data-target');}},1600);
+  }
+  function go(n,mode=''){
+    filter=mode;selectedRow=null;
+    const keys=visible();
+    page=Math.max(0,Math.floor(Math.max(0,keys.indexOf(n))/size));
+    target=n;renderList();reveal(n);
+  }
+  function visible(){
+    return lines.flatMap((row,i)=>!filter||(filter==='?'?row.suspect:row.label===filter)?[i]:[]);
+  }
+  function render(){renderList();renderPanel();}
+  function renderList(){
+    const top=scroll.scrollTop;
+    const parts=sections();
+    title.textContent='核对发言人 · '+lines.length+' 段 · '+groups().length+' 位发言人';
+    scroll.replaceChildren(...[noticeNode(parts),peopleNode(),legendNode(),rowsNode()].filter(Boolean));
+    pickBar.hidden=!picked.size;
+    pickBar.replaceChildren();
+    if(picked.size){
+      const first=Math.min(...picked);
+      pickBar.append(el('b','已选 '+picked.size+' 段'),button('改发言人',()=>openPerson(first)),
+        button('改场景',()=>openScene(first)),button('清空',()=>{picked.clear();renderList();draft?.sync();}));
+    }
+    const counted=lines.filter(row=>row.scene==='客户沟通').length;
+    summary.textContent='进入客户分析 '+counted+' 段 · 不进入 '+(lines.length-counted)+' 段';
+    undo.hidden=!history.length;
+    save.disabled=!!edit;
+    pending.hidden=!edit;
+    scroll.scrollTop=top;
+  }
+  // Only what needs action: which document, when it happened, and what still looks wrong.
+  function noticeNode(parts){
+    const box=el('div',null,'sp-notice');
+    const flagged=lines.flatMap((row,i)=>row.suspect?[i]:[]);
+    const odd=parts.filter(part=>part.warn);
+    if(preview.document){
+      const doc=el('div',null,'sp-doc');
+      doc.append(el('b',preview.title||file?.name||'MD 转写'),el('small','仅作背景','sp-tag'));
+      box.append(doc);
+      if(!source.recordingId){
+        const row=el('label',null,'sp-when');
+        row.append(el('span','沟通时间'),when);
+        box.append(row);
       }
+    }
+    if(preview.mode==='rules')box.append(el('small','未获得 AI 结果，已按原始标签分组','sp-alert'));
+    else if(preview.mode==='confirmed')box.append(el('small',preview.duplicate?'该文档已入档，可继续修正':'已载入上次的核对结果','sp-muted'));
+    if(flagged.length||odd.length){
+      const warns=el('div',null,'sp-warns');
+      if(flagged.length)warns.append(button(flagged.length+' 段归属存疑',()=>go(flagged[0],'?'),'sp-warn-pill'));
+      if(odd.length){
+        // Each click moves to the next customer-talk section that has no customer voice in it.
+        const pill=button(odd.length+' 处客户沟通无客户发言',()=>go(odd[oddCursor++%odd.length].start),'sp-warn-pill');
+        pill.title='可能是复盘里的引用，点击依次查看';
+        warns.append(pill);
+      }
+      box.append(warns);
+    }
+    return box.children.length?box:null;
+  }
+  function avatarOf(side,name,cls){
+    const node=el('span',initial(name),cls);
+    node.dataset.side=sideKey[side];
+    return node;
+  }
+  function peopleNode(){
+    const box=el('div',null,'sp-block');
+    box.append(el('span','发言人','sp-caption'));
+    const chips=el('div',null,'sp-chips');
+    for(const group of groups()){
+      const chip=button('',()=>openPerson(group.first,true),'sp-chip');
+      chip.dataset.side=sideKey[group.side];
+      if(edit?.group && lines[edit.index]?.label===group.label)chip.dataset.on='1';
+      const name=group.names.length===1?group.names[0]:group.names[0]+' 等 '+group.names.length+' 人';
+      const text=el('span',null,'sp-chip-text');
+      text.append(el('b',name),el('small',[group.side,group.lead.job,group.rows.length+' 段'].filter(Boolean).join(' · ')));
+      chip.append(avatarOf(group.side,name,'sp-dot'),text);
+      chip.setAttribute('aria-label','修改 '+name+' 的全部发言');
+      chips.append(chip);
+    }
+    box.append(chips);
+    return box;
+  }
+  function legendNode(){
+    const box=el('div',null,'sp-legend');
+    const keys=el('span');
+    for(const side of ['客户方','我方','第三方']){
+      const key=el('i',null,'sp-key');key.dataset.side=sideKey[side];
+      keys.append(key,side);
+    }
+    box.append(keys,el('span','点头像改发言人 · 点气泡看操作'));
+    return box;
+  }
+  function rowsNode(){
+    const list=el('ol',null,'sp-rows');
+    const keys=visible();
+    const pages=Math.max(1,Math.ceil(keys.length/size));
+    page=Math.min(page,pages-1);
+    const nav=()=>{
+      const bar=el('li',null,'sp-nav');
+      if(filter)bar.append(el('b',filter==='?'?'只看存疑':'只看「'+filter+'」'),button('查看全部',()=>go(keys[page*size]??0),'sp-small'));
+      if(page>0)bar.append(button('上一页',()=>{page--;selectedRow=null;renderList();scroll.querySelector('.sp-rows')?.scrollIntoView?.({block:'start'});},'sp-small'));
+      bar.append(el('small','第 '+(page+1)+' / '+pages+' 页 · 共 '+keys.length+' 段'));
+      if(page<pages-1)bar.append(button('下一页',()=>{page++;selectedRow=null;renderList();scroll.querySelector('.sp-rows')?.scrollIntoView?.({block:'start'});},'sp-small'));
+      return bar;
     };
+    const shown=keys.slice(page*size,(page+1)*size);
+    if(pages>1||filter)list.append(nav());
+    let scene=null;
+    for(const i of shown){
+      if(lines[i].scene!==scene){list.append(separator(i));scene=lines[i].scene;}
+      list.append(rowNode(i));
+    }
+    if(!shown.length)list.append(el('li','没有符合条件的发言','sp-empty'));
+    if(pages>1)list.append(nav());
+    return list;
+  }
+  function separator(i){
+    const part=sectionOf(i);
+    const item=el('li',null,'sp-sep');
+    item.dataset.scene=sceneKey[part.scene];
+    if(part.warn)item.dataset.warn='1';
+    const label=span(part)+' · '+part.scene+(part.scene==='客户沟通'?' · 进入客户分析':' · 不进入客户分析')+(part.warn?' · 没有客户发言':'');
+    const node=button(label,()=>openScene(i),'sp-sep-btn');
+    node.setAttribute('aria-label',label+'，点击调整场景');
+    item.append(node);
+    return item;
+  }
+  function rowNode(i){
+    const row=lines[i];
+    const side=sideKey[row.side] || 'unknown';
+    const item=el('li',null,'sp-row');
+    item.dataset.index=String(i);
+    item.dataset.side=side;
+    if(row.scene!=='客户沟通')item.dataset.excluded='1';
+    if(selectedRow===i)item.dataset.selected='1';
+    if(picked.has(i))item.dataset.picked='1';
+    if(target===i)item.dataset.target='1';
+    item.onclick=()=>{
+      if(picked.size){toggle(i);return;}
+      selectedRow=selectedRow===i?null:i;renderList();
+    };
+    const body=el('div',null,'sp-body');
+    const meta=el('div',null,'sp-meta');
+    meta.append(el('b',row.name));
+    if(row.job)meta.append(el('span',row.job));
+    meta.append(el('span','#'+(i+1)));
+    if(Number.isFinite(row.startSec))meta.append(el('span',clock(row.startSec)));
+    if(row.primary)meta.append(el('small','客户本人','sp-tag sp-ok'));
+    if(row.suspect)meta.append(el('small','归属存疑','sp-tag sp-warn'));
+    if(side==='unknown')meta.append(el('small','没认出是谁说的','sp-tag sp-warn'));
+    if(picked.has(i))meta.append(el('small','已选','sp-tag sp-on'));
+    const bubble=el('div',row.text,'sp-bubble');
+    body.append(meta,bubble);
+    if(side==='unknown'){
+      const pick=el('div',null,'sp-pick');
+      const quick=(value)=>()=>{remember();Object.assign(row,{side:value,suspect:false,reason:'已人工调整'});renderList();};
+      pick.append(button('← 客户方',quick('客户方'),'sp-pill'),button('我方 →',quick('我方'),'sp-pill sp-pill-out'),
+        button('其他…',()=>openPerson(i),'sp-pill'));
+      body.append(pick);
+    }
+    if(selectedRow===i && !picked.size){
+      const tools=el('div',null,'sp-tools');
+      tools.append(button('改发言人',()=>openPerson(i),'sp-small'),button('从这里改场景',()=>openScene(i),'sp-small'),
+        button('多选',()=>toggle(i),'sp-small'));
+      if(listen && Number.isFinite(row.startSec))tools.append(button('回听',()=>listen(row.startSec),'sp-small'));
+      body.append(tools);
+    }
+    if(side!=='unknown'){
+      const avatar=button(initial(row.name),()=>openPerson(i),'sp-avatar');
+      avatar.dataset.side=side;
+      avatar.setAttribute('aria-label','修改第 '+(i+1)+' 段的发言人');
+      item.append(avatar);
+    }
+    item.append(body);
+    return item;
+  }
+  const clock=sec=>Math.floor(sec/60)+':'+String(Math.floor(sec%60)).padStart(2,'0');
+  function toggle(i){
+    if(picked.has(i))picked.delete(i);else picked.add(i);
+    selectedRow=null;renderList();draft?.sync();
+  }
+  // Reopening the form that is already docked keeps what was typed; switching to another one asks first.
+  function openPerson(i,group=false){
+    if(edit?.kind==='person'&&edit.index===i&&!!edit.group===group)return void panel.querySelector('input')?.focus();
+    if(edit && !leaveEditor())return;
+    edit={kind:'person',index:i,group};selectedRow=group?null:i;render();
+    if(!group)scroll.querySelector('[data-index="'+i+'"]')?.scrollIntoView?.({block:'nearest'});
+    panel.querySelector('input')?.focus();
+  }
+  function openScene(i){
+    if(edit?.kind==='scene'&&edit.index===i)return void panel.querySelector('button')?.focus();
+    if(edit && !leaveEditor())return;
+    edit={kind:'scene',index:i};selectedRow=i;render();
+    scroll.querySelector('[data-index="'+i+'"]')?.scrollIntoView?.({block:'nearest'});
+  }
+  function closePanel(){edit=null;draft=null;render();}
+  function applyButton(){
+    const node=el('button','应用','sp-btn sp-primary');
+    node.type='submit';
+    return node;
+  }
+  function segmented(values,value,onPick,label){
+    const box=el('div',null,'sp-seg');
+    box.setAttribute('role','radiogroup');
+    box.setAttribute('aria-label',label);
+    const nodes=values.map(v=>{
+      const node=button(v,()=>{for(const n of nodes)n.removeAttribute('data-on');node.dataset.on='1';onPick(v);},'sp-seg-btn');
+      node.setAttribute('role','radio');
+      if(v===value)node.dataset.on='1';
+      return node;
+    });
+    box.append(...nodes);
+    return box;
+  }
+  function rangeSelect(options,initialIndex){
+    const node=el('select');
+    node.setAttribute('aria-label','应用到');
+    for(const text of options)node.add(new Option(text,text));
+    node.selectedIndex=Math.min(initialIndex,options.length-1);
+    return node;
+  }
+  function syncPicked(range,base){
+    const option=range.options[base];
+    if(picked.size){
+      if(option)option.text='已选的 '+picked.size+' 段';
+      else range.add(new Option('已选的 '+picked.size+' 段'));
+    }else if(option){
+      if(range.selectedIndex===base)range.selectedIndex=0;
+      option.remove();
+    }
+  }
+  function renderPanel(){
+    draft=null;
+    panel.replaceChildren();
+    panel.hidden=!edit;
+    if(edit)panel.append(edit.kind==='scene'?sceneForm():personForm());
+  }
+  function personForm(){
+    const i=edit.index,line=lines[i];
+    const count=lines.filter(row=>row.label===line.label).length;
+    const form=el('form',null,'sp-form');
+    const top=el('div',null,'sp-form-head');
+    top.append(el('b',edit.group?'修改「'+line.name+'」的全部发言':'修改第 '+(i+1)+' 段的发言人'),button('取消',closePanel,'sp-btn'),applyButton());
+    form.append(top,el('small',(line.reason==='已人工调整'?'已人工调整':'AI 判断：'+(line.reason||'无'))+' · 原标签「'+line.label+'」共 '+count+' 段','sp-muted'));
+    let side=line.side;
+    const name=el('input');name.value=line.name;name.maxLength=80;name.required=true;name.placeholder='例如：王老师';
+    const job=el('input');job.value=line.job || '';job.maxLength=30;job.placeholder='选填，例如：机构负责人';
+    const primary=el('input');primary.type='checkbox';primary.checked=!!line.primary;
+    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,' 已确认是客户本人（可作评级原话）');
+    // Documents never count as customer quotes, so the switch only exists for recordings.
+    const adjust=()=>{primaryLabel.hidden=preview.document||side!=='客户方';if(primaryLabel.hidden)primary.checked=false;};
+    const sideBox=segmented(sides,side,value=>{side=value;adjust();},'所属方');
+    const quick=el('div',null,'sp-chips sp-quick');
+    const known=new Map();
+    for(const p of [...lines,...(preview.contacts || [])])
+      if(p.name && p.side!=='待确认' && !rawLabel(p.name) && !known.has(p.name))known.set(p.name,p);
+    for(const [key,p] of known){
+      const chip=button('',()=>{
+        name.value=key;job.value=p.job||'';side=p.side;
+        for(const n of sideBox.children){if(n.textContent===side)n.dataset.on='1';else n.removeAttribute('data-on');}
+        primary.checked=!!p.primary;adjust();
+      },'sp-chip sp-chip-sm');
+      chip.dataset.side=sideKey[p.side];
+      if(key===line.name)chip.dataset.on='1';
+      chip.append(avatarOf(p.side,key,'sp-dot'),el('b',key),el('small',p.side));
+      quick.append(chip);
+    }
+    adjust();
+    const options=['仅这一段','原标签「'+line.label+'」的全部 '+count+' 段','从这段往后的「'+line.label+'」'];
+    const range=rangeSelect(options,edit.group?1:picked.size?3:0);
+    syncPicked(range,3);
+    if(picked.size&&!edit.group)range.selectedIndex=3;
+    if(known.size)form.append(field('选已有人员',quick));
+    const pair=el('div',null,'sp-pair');
+    pair.append(field('姓名',name),field('身份或职务',job));
+    form.append(pair,field('所属方',sideBox),primaryLabel,field('应用到',range));
+    if(edit.group)form.append(button('只看「'+line.label+'」的发言',()=>{if(!leaveEditor())return;edit=null;draft=null;renderPanel();go(i,line.label);},'sp-link sp-link-blue'));
+    const snapshot=()=>JSON.stringify([name.value.trim(),side,job.value.trim(),primary.checked]);
+    const start=snapshot();
+    draft={dirty:()=>snapshot()!==start,sync:()=>syncPicked(range,3)};
     form.onsubmit=e=>{
       e.preventDefault();
       if(!name.value.trim()){name.focus();return;}
       const mode=range.selectedIndex;
+      remember();
       for(const [j,row] of lines.entries()){
-        const update=mode===0?j===i:mode===3?selected.has(j):line.label===row.label&&(mode===1||j>=i);
-        if(update)Object.assign(row,{name:name.value.trim(),side:side.value,job:job.value.trim(),primary:primary.checked,
+        const update=mode===0?j===i:mode===3?picked.has(j):line.label===row.label&&(mode===1||j>=i);
+        if(update)Object.assign(row,{name:name.value.trim(),side,job:job.value.trim(),primary:primary.checked,
           suspect:false,reason:'已人工调整'});
       }
-      edited=true;draft=null;
-      selected.clear();focus=null;render();
+      if(mode===3)picked.clear();
+      closePanel();
     };
     return form;
   }
-  function render(){
-    const top=main.scrollTop;
-    draft=null;
-    main.replaceChildren();
-    const labels=[...new Set(lines.map(row=>row.label))];
-    title.textContent='核对发言人 · '+labels.length+' 个标签 · '+lines.length+' 段';
-    const confirmed=preview.mode==='confirmed';
-    main.append(el('small',confirmed?(preview.duplicate?'该文档已入档，复用现有记录。':'已保留人工核对结果。'):
-      preview.mode==='model'?'AI 初判，点击有误的人名即可修改。':'未获得 AI 结果，已按原始标签预分组，请核对。','sp-muted'));
-    if(preview.document) {
-      main.append(el('strong',preview.title||file?.name||'MD 转写'));
-      if(!source.recordingId)main.append(el('small','沟通开始时间 · 北京时间'),when);
-      main.append(el('small','MD 仅作背景，不计通话业绩或评级原话。'));
-    }
-    for(const label of labels){
-      const same=lines.filter(row=>row.label===label);
-      const i=lines.indexOf(same[0]);
-      const names=[...new Set(same.map(labelFor))];
-      const group=el('div',null,'sp-group');
-      const summary=button(names.length===1?names[0]:'已区分 '+names.length+' 个身份',()=>{
-        if(!leaveEditor())return;
-        focus=focus==='g'+i?null:'g'+i;render();
-        main.querySelector('form')?.scrollIntoView({block:'nearest'});
-      },'sp-person');
-      summary.dataset.side=same[0].side;
-      summary.append(el('small',(same[0].name===label?'':'原标签 '+label+' · ')+same.length+' 段 · 修改'));
-      group.append(summary,button('查看发言',()=>go(0,label)));
-      main.append(group);
-      if(focus==='g'+i)main.append(editor(i,true));
-    }
-    const boundaries=lines.flatMap((line,i)=>i===0||line.scene!==lines[i-1].scene?[i]:[]);
-    const sections=el('div',null,'sp-chips');
-    for(const [j,i] of boundaries.entries()) sections.append(button((i+1)+'–'+(boundaries[j+1]||lines.length)+' '+lines[i].scene,()=>go(i)));
-    main.append(sections,el('small','内部复盘和无关内容保留原文，不进入客户分析。'));
-    const flagged=lines.filter(row=>row.suspect).length;
-    if(flagged)main.append(button('有 '+flagged+' 段归属存疑 · 集中核对',()=>go(0,'?'),'sp-warning'));
-    main.append(button(show?'收起对话':'预览全部发言与调整分界',()=>{
-      if(!leaveEditor())return;
-      show=!show;filter='';focus=null;page=0;render();
-    }));
-    save.disabled=focus!=null;
-    pending.hidden=focus==null;
-    if(!show)return;
-    if(filter==='?' && !flagged)filter='';
-    const keys=lines.flatMap((row,i)=>!filter||(filter==='?'?row.suspect:row.label===filter)?[i]:[]);
-    page=Math.min(page,Math.max(0,Math.ceil(keys.length/size)-1));
-    const nav=el('div',null,'sp-line');
-    if(filter)nav.append(button('查看全部',()=>go(0)));
-    if(page>0)nav.append(button('上一页',()=>{if(leaveEditor()){page--;focus=null;render();}}));
-    nav.append(el('small',(filter==='?'?'待核实':filter||'全部')+' · '+keys.length+' 段'));
-    if((page+1)*size<keys.length)nav.append(button('下一页',()=>{if(leaveEditor()){page++;focus=null;render();}}));
-    main.append(nav);
-    for(const i of keys.slice(page*size,(page+1)*size)){
-      const row=lines[i];
-      const block=el('div',null,'sp-turn');block.dataset.index=String(i);block.dataset.side=row.side;
-      const meta=el('div',null,'sp-chips');
-      const tick=el('input');tick.type='checkbox';tick.checked=selected.has(i);tick.setAttribute('aria-label','选择第'+(i+1)+'段');
-      tick.onchange=()=>{if(tick.checked)selected.add(i);else selected.delete(i);draft?.sync();};
-      meta.append(tick,button('第'+(i+1)+'段 · '+labelFor(row),()=>{
-        if(focus===i || !leaveEditor())return;
-        focus=i;render();main.querySelector('form')?.scrollIntoView({block:'nearest'});
-      }));
-      if(listen && Number.isFinite(row.startSec))meta.append(button('回听',()=>listen(row.startSec)));
-      if(filter)meta.append(button('看上下文',()=>go(i)));
-      const scene = select(scenes,'从第'+(i+1)+'段开始的场景',row.scene);
-      scene.onchange=()=>{
-        if(!leaveEditor()){scene.value=row.scene;return;}
-        edited=true;
-        const previous=row.scene;
-        for(let k=i;k<lines.length && lines[k].scene===previous;k++)lines[k].scene=scene.value;
-        render();
-      };
-      const divider=button(row.scene+' · 调整分界',()=>{
-        divider.replaceWith(el('small','从本段起，到下一分界'),scene);
-        scene.focus();
-      });
-      block.append(meta,el('p',row.text),divider);
-      if(focus===i)block.append(editor(i));
-      main.append(block);
-    }
-    main.scrollTop=top;
-    if(focus!=null)main.querySelector('.sp-edit')?.scrollIntoView({block:'nearest'});
+  function sceneForm(){
+    const i=edit.index,row=lines[i],part=sectionOf(i);
+    const form=el('form',null,'sp-form');
+    const top=el('div',null,'sp-form-head');
+    top.append(el('b','从第 '+(i+1)+' 段起调整场景'),button('取消',closePanel,'sp-btn'),applyButton());
+    form.append(top,el('small','当前：'+span(part)+'是「'+part.scene+'」。只有客户沟通会进入客户分析。','sp-muted'));
+    let scene=row.scene;
+    const options=['从这段到本节结束（到第 '+(part.end+1)+' 段）','只改这一段'];
+    const range=rangeSelect(options,picked.size?2:0);
+    syncPicked(range,2);
+    if(picked.size)range.selectedIndex=2;
+    form.append(field('改为',segmented(scenes,scene,value=>{scene=value;},'场景')),field('应用到',range));
+    draft={dirty:()=>scene!==row.scene,sync:()=>syncPicked(range,2)};
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const mode=range.selectedIndex;
+      remember();
+      for(const [j,line] of lines.entries()){
+        const update=mode===0?j>=i&&j<=part.end:mode===1?j===i:picked.has(j);
+        if(update)line.scene=scene;
+      }
+      if(mode===2)picked.clear();
+      closePanel();
+    };
+    return form;
   }
   // The time field sits at the top of a long list: bring it into view when it blocks saving.
   function timeIssue(){
@@ -314,14 +521,14 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     if(issue){
       error.textContent=issue;
       when.setAttribute('aria-invalid','true');
-      when.scrollIntoView({block:'center'});
+      when.scrollIntoView?.({block:'center'});
       when.focus();
       return;
     }
     const input={...source,action:'confirm',version:preview.version,token:preview.token,...packSpeakers(lines),
       ...(!source.recordingId && {occurredAt:new Date(when.value+':00+08:00').toISOString()}),
       ...(position && {position})};
-    save.disabled=close.disabled=true;main.inert=true;
+    save.disabled=close.disabled=true;scroll.inert=true;
     try{
       if(stage)stage({source,preview,lines,when:when.value,input});
       else {
@@ -334,12 +541,12 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
         error.textContent='材料刚被更新，这次没有保存。你的修改还在，可以载入最新版本后继续提交。';
         resolve.hidden=false;
       }else error.textContent=e.message || '保存失败';
-    }finally{save.disabled=close.disabled=false;main.inert=false;}
+    }finally{save.disabled=!!edit;close.disabled=false;scroll.inert=false;}
   }
   // Re-read the material after a 409. When the turns are unchanged, carry every manual decision over.
   async function reload(){
     const mine=lines;
-    resolve.disabled=save.disabled=true;main.inert=true;
+    resolve.disabled=save.disabled=true;scroll.inert=true;
     error.textContent='正在载入最新版本…';
     try{
       const next=await api({action:'preview',...source});
@@ -351,18 +558,159 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       }
       preview=next;
       if(next.recordingId)source={recordingId:next.recordingId};
-      lines=next.lines.map((row,i)=>same?{...row,...pick(mine[i])}:{...row});
-      if(!same){edited=false;selected.clear();}
-      resolve.hidden=true;focus=null;
+      lines=next.lines.map((row,i)=>same?{...row,...fields(mine[i])}:{...row});
+      if(!same){history.length=0;timeEdited=false;picked.clear();}
+      resolve.hidden=true;edit=null;
       render();
       error.textContent=same?'已载入最新版本并保留你的修改，请核对后再提交。':'已载入最新内容，请重新核对。';
     }catch(e){
       if(!controller.signal.aborted)error.textContent=e.message || '载入失败，请重试';
     }finally{
-      resolve.disabled=false;main.inert=false;
-      if(preview && focus==null)save.disabled=false;
+      resolve.disabled=false;scroll.inert=false;
+      if(preview && !edit)save.disabled=false;
     }
   }
-  const pick=({name,side,job,primary,scene,suspect,reason})=>({name,side,job,primary,scene,suspect,reason});
   void load();
+}
+
+function spReviewStyles(){
+  return `
+dialog.sp-review{--sp-out:#e3edfd;--sp-amber:var(--amber,var(--orange,#d97706));--sp-amber-soft:var(--amber-soft,var(--orange-soft,rgba(217,119,6,.1)));
+  --sp-purple:var(--purple,#7c5cff);--sp-purple-soft:var(--purple-soft,rgba(124,92,255,.09));
+  width:min(620px,96vw);max-width:96vw;height:min(90dvh,900px);max-height:94dvh;padding:0;margin:auto;overflow:hidden;
+  border-radius:12px;border:1px solid var(--line-strong,#d5dae3);background:var(--bg,#fff);color:var(--ink,#111318);
+  box-shadow:0 20px 56px rgba(17,19,24,.18);font:13px/1.55 var(--font,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif)}
+[data-theme="dark"] dialog.sp-review{--sp-out:#19294a}
+dialog.sp-review[open]{display:flex;flex-direction:column}
+dialog.sp-review::backdrop{background:rgba(17,19,24,.32)}
+.sp-review *{box-sizing:border-box;min-width:0}
+.sp-review [hidden]{display:none!important}
+.sp-review button{font:inherit;cursor:pointer;color:inherit}
+.sp-review button:disabled{opacity:.45;cursor:not-allowed}
+.sp-review p{margin:0}
+.sp-review .sp-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px 10px}
+.sp-review .sp-title{font-size:15.5px;font-weight:600;color:var(--heading,var(--ink))}
+.sp-review .sp-close{width:28px;height:28px;flex:none;padding:0;border-radius:7px;border:1px solid var(--line,#e6e9ef);background:transparent;color:var(--muted,#5c6370);font-size:12px}
+.sp-review .sp-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:32px;padding:0 12px;border-radius:7px;
+  border:1px solid var(--line-strong,#d5dae3);background:var(--bg,#fff);color:var(--heading,var(--ink));font-size:12.5px;font-weight:500;white-space:nowrap}
+.sp-review .sp-btn:hover:not(:disabled){background:var(--surface-hover,#f0f2f6)}
+.sp-review .sp-btn.sp-primary{background:var(--cta-bg,#111318);border-color:var(--cta-bg,#111318);color:var(--cta-fg,#fff)}
+.sp-review .sp-btn.sp-primary:hover:not(:disabled){opacity:.88;background:var(--cta-bg,#111318)}
+.sp-review .sp-small{display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--line,#e6e9ef);
+  background:var(--bg,#fff);color:var(--muted,#5c6370);font-size:11.5px;white-space:nowrap}
+.sp-review .sp-link{border:0;background:none;padding:1px 0;text-align:left;font-size:12px;color:var(--sp-amber);text-decoration:underline;text-underline-offset:2px}
+.sp-review .sp-alert{color:var(--sp-amber)}
+.sp-review .sp-muted{color:var(--muted,#5c6370);font-size:11.5px}
+.sp-review .sp-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column}
+.sp-review .sp-scroll>*{flex:none}
+.sp-review .sp-state{margin:auto;padding:32px 20px;display:grid;gap:10px;justify-items:center;text-align:center;color:var(--muted,#5c6370)}
+.sp-review .sp-state-title{font-size:13.5px;color:var(--ink,#111318)}
+.sp-review .sp-notice{margin:0 16px 12px;padding:9px 11px;border-radius:9px;border:1px solid var(--line,#e6e9ef);display:grid;gap:5px;
+  justify-items:start;font-size:12px;color:var(--muted,#5c6370)}
+.sp-review .sp-doc{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.sp-review .sp-doc b{font-size:13px;color:var(--ink,#111318);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-review .sp-doc .sp-tag{flex:none;color:var(--muted,#5c6370)}
+.sp-review .sp-when{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted,#5c6370)}
+.sp-review .sp-when input{height:30px}
+.sp-review .sp-warns{display:flex;flex-wrap:wrap;gap:6px}
+.sp-review .sp-warn-pill{height:24px;padding:0 9px;border-radius:12px;border:1px solid var(--amber-stroke,rgba(217,119,6,.24));
+  background:var(--sp-amber-soft);color:var(--sp-amber);font-size:11.5px}
+.sp-review input:not([type=checkbox]),.sp-review select{height:32px;padding:0 9px;font:inherit;font-size:13px;color:var(--ink,#111318);
+  background:var(--bg,#fff);border:1px solid var(--line-strong,#d5dae3);border-radius:7px;max-width:100%}
+.sp-review input[aria-invalid="true"]{border-color:var(--sp-amber);box-shadow:0 0 0 2px var(--amber-stroke,rgba(217,119,6,.24))}
+.sp-review .sp-block{padding:0 16px 12px}
+.sp-review .sp-caption{display:block;margin:0 0 6px;font-size:11.5px;color:var(--subtle,#8b93a2)}
+.sp-review .sp-chips{display:flex;flex-wrap:wrap;gap:6px}
+.sp-review .sp-block>.sp-chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:2px;margin:-2px}
+.sp-review .sp-block>.sp-chips::-webkit-scrollbar{display:none}
+.sp-review .sp-chip{flex:none}
+.sp-review .sp-chip{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:3px 11px 3px 3px;border-radius:999px;
+  border:1px solid var(--line-strong,#d5dae3);background:var(--card,#fff);text-align:left}
+.sp-review .sp-chip:hover{background:var(--surface-hover,#f0f2f6)}
+.sp-review .sp-chip[data-on]{border-color:var(--blue,#266df0);box-shadow:0 0 0 2px var(--blue-stroke,rgba(38,109,240,.22))}
+.sp-review .sp-chip[data-side=unknown]{border-style:dashed;border-color:var(--sp-amber)}
+.sp-review .sp-chip-text{display:grid;line-height:1.3}
+.sp-review .sp-chip b{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-review .sp-chip small{font-size:10.5px;color:var(--subtle,#8b93a2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-review .sp-chip-sm{padding:2px 9px 2px 2px;gap:5px}
+.sp-review .sp-chip-sm b{font-size:12px}
+.sp-review .sp-dot,.sp-review .sp-avatar{display:grid;place-items:center;flex:none;font-weight:600;border:1px solid var(--line,#e6e9ef);
+  background:var(--card,#fff);color:var(--muted,#5c6370)}
+.sp-review .sp-dot{width:24px;height:24px;border-radius:50%;font-size:11px}
+.sp-review .sp-avatar{width:34px;height:34px;padding:0;border-radius:7px;font-size:13px}
+.sp-review [data-side=out]>.sp-dot,.sp-review .sp-avatar[data-side=out],.sp-review .sp-dot[data-side=out]{background:var(--blue,#266df0);border-color:var(--blue,#266df0);color:#fff}
+.sp-review .sp-dot[data-side=third],.sp-review .sp-avatar[data-side=third]{background:var(--sp-purple-soft);border-color:var(--purple-stroke,rgba(124,92,255,.22));color:var(--sp-purple)}
+.sp-review .sp-dot[data-side=unknown]{border-style:dashed;border-color:var(--sp-amber);color:var(--sp-amber)}
+.sp-review .sp-legend{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;padding:0 16px 8px;font-size:11.5px;color:var(--muted,#5c6370)}
+.sp-review .sp-legend>span:first-child{display:inline-flex;align-items:center;gap:4px}
+.sp-review .sp-key{width:10px;height:10px;border-radius:3px;border:1px solid var(--line-strong,#d5dae3);background:var(--card,#fff)}
+.sp-review .sp-key+.sp-key,.sp-review .sp-key:not(:first-child){margin-left:8px}
+.sp-review .sp-key[data-side=out]{background:var(--sp-out);border-color:var(--blue-stroke,rgba(38,109,240,.22))}
+.sp-review .sp-key[data-side=third]{background:var(--sp-purple-soft);border-color:var(--purple-stroke,rgba(124,92,255,.22))}
+.sp-review .sp-rows{flex:1 0 auto;min-height:160px;margin:0;padding:4px 10px 12px;list-style:none;background:var(--surface,#f8f9fb);border-top:1px solid var(--line,#e6e9ef)}
+.sp-review .sp-nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px 8px;margin:8px 0;font-size:11.5px;color:var(--subtle,#8b93a2)}
+.sp-review .sp-nav b{font-size:11.5px;color:var(--blue,#266df0);font-weight:500}
+.sp-review .sp-empty{padding:24px;text-align:center;color:var(--subtle,#8b93a2)}
+.sp-review .sp-sep{text-align:center;margin:14px 0 10px}
+.sp-review .sp-sep-btn{border:0;padding:2px 9px;border-radius:5px;font-size:11px;color:var(--subtle,#8b93a2);background:transparent}
+.sp-review .sp-sep-btn:hover{background:var(--surface-hover,#f0f2f6)}
+.sp-review .sp-sep:not([data-scene=talk]) .sp-sep-btn{background:var(--line-soft,#f0f2f6);color:var(--muted,#5c6370)}
+.sp-review .sp-sep[data-warn] .sp-sep-btn{background:var(--sp-amber-soft);color:var(--sp-amber)}
+.sp-review .sp-row{display:flex;gap:8px;align-items:flex-start;margin:0 0 12px;cursor:pointer}
+.sp-review .sp-row[data-side=out]{flex-direction:row-reverse}
+.sp-review .sp-row[data-side=unknown]{justify-content:center}
+.sp-review .sp-body{max-width:74%;display:flex;flex-direction:column;align-items:flex-start}
+.sp-review .sp-row[data-side=out] .sp-body{align-items:flex-end}
+.sp-review .sp-row[data-side=unknown] .sp-body{max-width:86%;align-items:center}
+.sp-review .sp-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;margin:0 2px 3px;font-size:11px;color:var(--subtle,#8b93a2)}
+.sp-review .sp-row[data-side=out] .sp-meta{justify-content:flex-end}
+.sp-review .sp-meta b{font-size:11.5px;font-weight:600;color:var(--muted,#5c6370)}
+.sp-review .sp-tag{padding:0 5px;border-radius:4px;font-size:10.5px;background:var(--line-soft,#f0f2f6)}
+.sp-review .sp-warn{color:var(--sp-amber);background:var(--sp-amber-soft)}
+.sp-review .sp-ok{color:var(--green,#18a058);background:var(--green-soft,rgba(24,160,88,.09))}
+.sp-review .sp-on{color:var(--blue,#266df0);background:var(--blue-soft,rgba(38,109,240,.09))}
+.sp-review .sp-bubble{position:relative;min-width:40px;padding:8px 11px;border-radius:6px;font-size:14px;line-height:1.6;white-space:pre-wrap;
+  overflow-wrap:anywhere;color:var(--ink,#111318);background:var(--card,#fff);border:1px solid var(--line,#e6e9ef)}
+.sp-review .sp-bubble::before{content:"";position:absolute;top:11px;border:6px solid transparent}
+.sp-review .sp-row:is([data-side=in],[data-side=third]) .sp-bubble::before{left:-12px;border-right-color:var(--card,#fff)}
+.sp-review .sp-row[data-side=out] .sp-bubble{background:var(--sp-out);border-color:var(--blue-stroke,rgba(38,109,240,.22))}
+.sp-review .sp-row[data-side=out] .sp-bubble::before{right:-12px;border-left-color:var(--sp-out)}
+.sp-review .sp-row[data-side=third] .sp-bubble{border-color:var(--purple-stroke,rgba(124,92,255,.22))}
+.sp-review .sp-row[data-side=unknown] .sp-bubble{border:1.5px dashed var(--sp-amber)}
+.sp-review .sp-row[data-excluded] .sp-bubble{opacity:.6}
+.sp-review .sp-row[data-selected] .sp-bubble{box-shadow:0 0 0 2px var(--blue-stroke,rgba(38,109,240,.22))}
+.sp-review .sp-row[data-picked] .sp-bubble{box-shadow:0 0 0 2px var(--blue,#266df0)}
+.sp-review .sp-row[data-target] .sp-bubble{box-shadow:0 0 0 3px var(--amber-stroke,rgba(217,119,6,.35))}
+.sp-review .sp-tools{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.sp-review .sp-pick{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:6px}
+.sp-review .sp-pill{height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--line-strong,#d5dae3);background:var(--bg,#fff);color:var(--muted,#5c6370);font-size:12px}
+.sp-review .sp-pill-out{color:var(--blue,#266df0);border-color:var(--blue-stroke,rgba(38,109,240,.22))}
+.sp-review .sp-panel{flex:none;max-height:56%;overflow:auto;padding:12px 16px;border-top:1px solid var(--line-strong,#d5dae3);
+  background:var(--bg,#fff);box-shadow:0 -8px 20px rgba(17,19,24,.06)}
+.sp-review .sp-form{display:grid;gap:9px}
+.sp-review .sp-form-head{position:sticky;top:-12px;z-index:1;display:flex;align-items:center;gap:8px;margin:-12px -16px 0;padding:12px 16px 6px;background:var(--bg,#fff)}
+.sp-review .sp-form-head b{flex:1;font-size:13.5px}
+.sp-review .sp-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px}
+.sp-review .sp-quick{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:2px;margin:-2px}
+.sp-review .sp-quick>*{flex:none}
+.sp-review .sp-link-blue{color:var(--blue,#266df0)}
+.sp-review .sp-field{display:grid;gap:4px}
+.sp-review .sp-field>span{font-size:11.5px;color:var(--muted,#5c6370)}
+.sp-review .sp-field>input,.sp-review .sp-field>select{width:100%}
+.sp-review .sp-check{display:flex;align-items:center;gap:6px;font-size:12.5px}
+.sp-review .sp-seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));gap:4px}
+.sp-review .sp-seg-btn{height:30px;border-radius:7px;border:1px solid var(--line,#e6e9ef);background:var(--bg,#fff);color:var(--muted,#5c6370);font-size:12.5px}
+.sp-review .sp-seg-btn[data-on]{border-color:var(--blue,#266df0);background:var(--blue-soft,rgba(38,109,240,.09));color:var(--blue,#266df0);font-weight:600}
+.sp-review .sp-pickbar{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 16px;border-top:1px solid var(--blue-stroke,rgba(38,109,240,.22));
+  background:var(--blue-soft,rgba(38,109,240,.09));font-size:12.5px}
+.sp-review .sp-pickbar b{margin-right:auto;color:var(--blue,#266df0)}
+.sp-review .sp-foot{flex:none;display:grid;gap:8px;padding:10px 16px 14px;border-top:1px solid var(--line,#e6e9ef)}
+.sp-review .sp-status{display:grid;gap:2px;justify-items:start;font-size:12px}
+.sp-review .sp-status:not(:has(:not([hidden]):not(:empty))){display:none}
+.sp-review .sp-actions{display:flex;align-items:center;gap:8px}
+.sp-review .sp-summary{flex:1;font-size:11.5px;color:var(--subtle,#8b93a2)}
+@media(pointer:coarse){.sp-review .sp-btn{height:38px}.sp-review .sp-small{height:30px}
+  .sp-review input:not([type=checkbox]),.sp-review select{height:38px;font-size:16px}}
+@media(max-width:480px){dialog.sp-review{width:100vw;max-width:100vw;height:94dvh;margin:auto 0 0;border-radius:14px 14px 0 0}}
+`;
 }
