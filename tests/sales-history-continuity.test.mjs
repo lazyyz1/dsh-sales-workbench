@@ -6,6 +6,7 @@ import { dailyInputs, dailyWindow, dailyPreview } from '../sales-inbox/daily-met
 import { dailyAccountDirectory, dailyAccountPreview, dailyAccountId } from '../sales-inbox/daily-accounts.mjs';
 import { weComCustomerId } from '../sales-inbox/customer-keys.mjs';
 import { createOffboarding } from '../sales-inbox/core/offboarding.mjs';
+import { insertPerson } from '../sales-inbox/people.mjs';
 
 const tenant='tenant', date='2026-12-10';
 function setup(t){
@@ -184,4 +185,42 @@ test('已核验的历史工作号保留原记录，调出员工不回到在岗�
   assert(!(b.focus??[]).some(c=>c.id===id));
   const restricted=await f.read([f.manager.id]);
   assert(!restricted.byWecomAccount.some(x=>x.userId===f.seller.name));
+});
+
+test('旧导入及待认领队列以公司来源保留，调出原经办人不抹去已记的公司数',async t=>{
+  const f=setup(t),{seller,manager,corp}=f;
+  const enteredAt=new Date(f.now()-86400000).toISOString();
+  const queue=f.directory.leadOwner(corp,'historic','历史队列');
+  f.write(db=>db.prepare("UPDATE unclaimed_wecom_accounts SET tenant_key=? WHERE user_id='historic'").run(tenant));
+  for(const [externalId,owner,user] of [['attached',seller,seller.name],['transferred',manager,manager.name],['unassigned',queue,'historic']]){
+    f.customer(externalId,{enteredAt,initialOwnerId:seller.id,wecom:{corpId:corp,memberId:user,externalId,backfill:true}},owner);
+  }
+  const before=await f.read(undefined,'week');
+  assert.equal(before.v2Summary.newCustomers,3);
+  f.observe('od_other');
+  const board=await f.read(undefined,'week');
+  assert.equal(board.v2Summary.newCustomers,3);
+  assert.equal(board.acquisitions.former,0);
+  assert.equal(board.bySales.reduce((s,p)=>s+p.newCustomers,0),0);
+  assert.equal((await f.read([manager.id],'week')).v2Summary.newCustomers,0);
+});
+
+test('旧占位身份和队列负责人冲突只保留已证实企业的匿名历史数，禁止下钻、计入个人或跨租户',async t=>{
+  const f=setup(t), {corp,directory,at}=f;
+  const id=f.write(db=>{
+    const key=insertPerson(db,{name:'历史占位',status:'pending-login'},at);
+    db.prepare('UPDATE people SET placeholder=1 WHERE id=?').run(key);
+    return key;
+  });
+  directory.leadOwner(corp,'queue','历史号');
+  for(const [externalId,tenantKey,memberId] of [['same',undefined,'queue'],['foreign','other','queue'],['absent',undefined,'absent']])
+    f.customer(externalId,{tenantKey,wecom:{corpId:corp,memberId,externalId,backfill:true}},{id});
+  const b=await f.read();
+  assert.equal(b.acquisitions.conflictHeld,1);
+  assert.equal(b.v2Summary.newCustomers,1);
+  assert.equal(b.bySales.reduce((s,p)=>s+p.newCustomers,0),0);
+  assert.equal(b.byWecomAccount.find(r=>r.userId==='queue')?.newCustomers,0);
+  assert.equal(b.byWecomAccount.find(r=>r.userId===null)?.newCustomers,1);
+  assert.equal((await f.read([f.seller.id])).v2Summary.newCustomers,0);
+  assert(!b.focus?.some(r=>r.id===weComCustomerId(corp,'same')));
 });

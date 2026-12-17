@@ -57,7 +57,7 @@ export function emptyAcquisitions() {
 
 // Count the same confirmed queue mismatches as the read-only intake audit.
 // Missing tenant evidence alone never makes a customer visible or a conflict.
-export function ownershipConflicts(db, tables, tenant, configuredCorps, waiting) {
+export function ownershipConflicts(db, tables, tenant, configuredCorps, waiting, verifiedQueue) {
   const conflicts = new Set();
   if (!tenant || !['customers','people','employee_wecom_accounts','unclaimed_wecom_accounts','wecom_account_profiles']
     .every(table => tables.has(table))) return conflicts;
@@ -69,8 +69,9 @@ export function ownershipConflicts(db, tables, tenant, configuredCorps, waiting)
       AND body->>'$.wecom.corpId' IS NOT NULL`).iterate()) {
     if (waiting.has(row.id) || row.cardId !== row.id) continue;
     const { id, owner, corpId, memberId, externalId } = row;
-    if (companyProof({ id, owner: { id: owner }, wecom: { corpId, memberId, externalId } }).reason === 'owner_conflict')
-      conflicts.add(id);
+    const proof = companyProof({ id, owner: { id: owner }, wecom: { corpId, memberId, externalId } });
+    if (proof.reason === 'owner_conflict') conflicts.add(id);
+    if (proof.reason === 'verified_queue') verifiedQueue?.add(id);
   }
   return conflicts;
 }

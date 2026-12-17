@@ -183,8 +183,19 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       // Aggregate only exact queue matches. Historical cards without tenant evidence
       // remain inaccessible to individuals and never enter a restricted team view.
       const waiting = includeUnclaimed ? waitingCustomers(db,tenantKey) : new Map();
-      const conflicts = includeUnclaimed ? ownershipConflicts(db, tables, tenantKey, configuredCorps, waiting) : new Set();
+      const verifiedQueue = new Set();
+      const conflicts = includeUnclaimed ? ownershipConflicts(db, tables, tenantKey, configuredCorps, waiting, verifiedQueue) : new Set();
       acquisitions.conflictHeld = conflicts.size;
+      // A queue mismatch can still have a proven corporate source. Retain only
+      // its historical imported company count, never the card or individual credit.
+      if (conflicts.size) {
+        for (const { body } of db.prepare(`SELECT body FROM customers
+            WHERE id IN (SELECT value FROM json_each(?)) AND body->>'$.wecom.backfill'=1`)
+          .iterate(JSON.stringify([...conflicts]))) {
+          const lead = JSON.parse(body);
+          if (canonicalContact(lead)) candidates.set(lead.id,lead);
+        }
+      }
       for (const [id,lead] of waiting) candidates.set(id,lead);
       const queued = new Set();
       if (includeUnclaimed && tables.has('unclaimed_wecom_accounts')) {
@@ -209,8 +220,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const historic = r => includeUnclaimed && r.owner && !sales.has(r.owner) &&
         source.ownerAt?.(r.corp,r.member,r.ms) === r.owner;
       // A known actor outside the current roster must not fall back to the new holder.
-      const known = tables.has('people')
-        ? new Set(db.prepare('SELECT id FROM people').all().map(p=>p.id)) : sales;
+      const known = tables.has('people') ? new Map(db.prepare(
+        'SELECT id,feishu_tenant,placeholder FROM people').all().map(p=>[p.id,p])) : sales;
       const deals = includeUnclaimed && tables.has('documents') ? Map.groupBy(
         storage.doc('customer-deals').entries().map(([,deal])=>deal)
           .filter(deal=>deal.status==='confirmed' && contains(dealRegistrationTime(deal))), d=>d.customerId) : null;
@@ -219,9 +230,23 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       for (const lead of candidates.values()) {
         if (!isMasterCustomer(lead) || lead.tenantKey && lead.tenantKey !== tenantKey) continue;
         const corp = lead.wecom?.corpId;
-        const visibleAdd = r => sales.has(r.owner) || historic(r) || (includeUnclaimed &&
-          (!r.owner || r.owner.startsWith('unclaimed-')) && (r.paused || visible.has(accountKey(r.corp, r.member)) ||
-            (canonicalContact(lead) && source.companyAccount(r.corp,r.member))));
+        const conflict = conflicts.has(lead.id);
+        const legacy = includeUnclaimed && canonicalContact(lead) && (lead.initialOwnerId || lead.wecom.backfill);
+        const companyOnly = r => {
+          if (!legacy || !r.legacy || r.member !== lead.wecom.memberId || r.corp !== corp) return false;
+          const original = known.get(r.owner);
+          if (!original || (original.feishu_tenant !== tenantKey &&
+              !(original.placeholder && !original.feishu_tenant))) return false;
+          return source.companyAccount(corp,r.member) || verifiedQueue.has(lead.id) ||
+            (conflict && original.placeholder && lead.wecom.backfill);
+        };
+        const visibleAdd = r => {
+          if (conflict) return companyOnly(r);
+          if (sales.has(r.owner) || historic(r) || companyOnly(r)) return true;
+          if (!includeUnclaimed || (r.owner && !r.owner.startsWith('unclaimed-'))) return false;
+          return r.paused || visible.has(accountKey(r.corp, r.member)) ||
+            (canonicalContact(lead) && source.companyAccount(r.corp,r.member));
+        };
         if (currentCards.has(lead.id) || (includeUnclaimed && (historical.has(lead.id) ||
             waiting.has(lead.id) || lead.tenantKey === tenantKey))) {
           const eligible = (owner,member,at) => sales.has(owner) ||
@@ -251,9 +276,10 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
           const w = result.winner;
           if (w && visibleAdd(w)) {
             const account = accountKey(w.corp, w.member);
-            if (historic(w)) acquisitions.former++;
-            add(account, w.owner, 'newCustomers');
-            if (sales.has(w.owner)) (sales.get(w.owner).acquisitionRefs ??= []).push(w.ref);
+            if (!conflict && historic(w)) acquisitions.former++;
+            const owner = conflict ? null : w.owner;
+            add(conflict ? null : account, owner, 'newCustomers');
+            if (sales.has(owner)) (sales.get(owner).acquisitionRefs ??= []).push(w.ref);
           }
         }
       }
