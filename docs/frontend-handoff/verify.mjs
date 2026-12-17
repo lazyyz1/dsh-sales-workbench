@@ -9,7 +9,8 @@ const mode = process.argv[2] || '--target';
 if (!['--target', '--full', '--list', '--checks'].includes(mode)) throw Error('Expected --target, --full, --list or --checks');
 const suites = readdirSync(join(root, 'tests')).filter(name => name.endsWith('.test.mjs')).sort()
   .map(name => 'tests/' + name);
-const selected = suites.filter(file => /frontend-shell|pc-|followup-plan|mobile-|plan-suggestions|sales-v2-contracts|perf-optimizations|non-text-messages|standalone-workbench|b1-mobile|b1-readonly|b1-quick-note|crm-v2-|recordings-m4b|daily-(backfill|handoff-review)|customer-dossier|dossier-queue|office-|boss-board|daily-(deals|rebuild)|sales-feishu-login|sales-team|customer-followup|linux-cloud-readiness|infosec|sales-accounts|mobile|customer-archive|boss-onboarding|sales-standalone|customer-master|sales-daily|mobile-moment-card|front-ux|office-admin|harness-admin-gate|m3-platform|workspace|feishu-team|customer-media|sales-team|business-profile|wp-ui/.test(file));
+const v4 = /recording-compress|linux-cloud-runtime|sales-governance|sales-history-continuity|sales-m1-replay|sales-v4-|p0-claims|employee-wecom-accounts|followup-folders/;
+const selected = suites.filter(file => v4.test(file) || /frontend-shell|pc-|followup-plan|mobile-|plan-suggestions|sales-v2-contracts|perf-optimizations|non-text-messages|standalone-workbench|b1-mobile|b1-readonly|b1-quick-note|crm-v2-|recordings-m4b|daily-(backfill|handoff-review)|customer-dossier|dossier-queue|office-|boss-board|daily-(deals|rebuild)|sales-feishu-login|sales-team|customer-followup|linux-cloud-readiness|infosec|sales-accounts|mobile|customer-archive|boss-onboarding|sales-standalone|customer-master|sales-daily|mobile-moment-card|front-ux|office-admin|harness-admin-gate|m3-platform|workspace|feishu-team|customer-media|sales-team|business-profile|wp-ui/.test(file));
 if (!selected.length) throw Error('No matching tests');
 if (mode === '--list') {
   console.log(selected.join('\n'));

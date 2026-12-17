@@ -1,5 +1,8 @@
 # 03　接口、业务决定和交叉验收
 
+> 2026-12-13 交接时的历史对照。原分支、职责、差异和待办均按当时记录保留。当前需求见[文档目录](../README.md)，上线范围见[线上现状](../CURRENT-STATUS.md)。
+
+
 依据为 B 的《销售工作台功能链路审计与分工》《给 A 的前端联调清单》《回复 A 分工与接口对齐确认稿》及 v2 权限与 H1 样本，结合 A 审查、后续产品决定和两条分支实际代码重写。旧稿中的计划字段不自动算作已实现。文中 `:id` 为客户 ID，移动客户根路径为 `/sales/m-api/customers`。所有写操作以服务端重新鉴权为准。
 
 ## 先固定四件事
@@ -67,7 +70,7 @@
 | H3 | `edd0e53` 的 `customer-access.mjs`、`tests/safety1-access.test.mjs`。另测指定、未指定、撤销三类管理员。关闭的代管不作授权依据 |
 | H4、H5 | `64512ec` 的速记、`39034a2` 的核价与 `e3e52a4` 的看板。看 `tests/b1-quick-note.test.mjs`、`tests/b2-boss-board.test.mjs` |
 | H6 | B 原报告中的缺目录、转接权限待查和按号日报回执都是历史样本，须重新只读清点。先查缺目录再查转接，客户、操作、绑定档案分开计。人员与目标目录清单留在受控环境 |
-| H7、H8、H12 | [分支及 SHA](integration.md)、[复验步骤和失败记录](verification.md)、[验证脚本](verify.mjs)。原始 TAP 可能含个人路径和请求体，只在本地留存 |
+| H7、H8、H12 | [历史集成快照](https://github.com/lazyyz1/dsh-sales-workbench/tree/a97b933b0f32f1ec6ac44baa315e74ca4b631724/docs/frontend-handoff)、[复验步骤](verification.md)、[验证脚本](verify.mjs)。原始 TAP 可能含个人路径和请求体，只在本地留存 |
 | H10 | 家长 S、同行 A、目标机构负责人 S，均活跃。只有机构负责人计入重点。再测零分母、多号和仅一人逾期 |
 | H11 | 见上方下钻表，网页与手机会话各自验证 |
 | H13 | 本次检查 `sales-inbox/client-src` 和 `mobile-client/src`，现行朋友圈页面依据 `column` 调用。手机 `draft-logic.js` 仍有旧 `momentsFields(scene, …)` 辅助函数。保留旧服务脱敏，旧部署包是否还有流量须查真实调用 |
