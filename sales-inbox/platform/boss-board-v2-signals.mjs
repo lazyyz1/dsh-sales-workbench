@@ -1,7 +1,10 @@
 import { waitingCustomers } from '../wecom-takeovers.mjs';
 import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
-import { boardScreenshotStats, dailyWindow, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
+import { boardScreenshotStats, dailyWindow, dealRegistrationTime, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
+import { businessOwnerAt, communicationMember } from '../business-ownership.mjs';
+import { validWeComId, weComCustomerId } from '../customer-keys.mjs';
+import { summarizeConfirmedDeals } from '../customer-deals.mjs';
 import { sabcGradeView } from '../modules/crm-v2/legacy-mapping.mjs';
 import { actionBucket, isPipelineProspect, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 import { boardWecomDirectory } from '../modules/mobile-api/wecom-accounts-routes.mjs';
@@ -16,14 +19,37 @@ const byName = (a,b) => a.localeCompare(b, 'zh-CN');
 const healthOrder = ['healthy','warning','danger'];
 
 // 沿用所选期间按客户去重的口径，归给期间内第一条可见的有效沟通。
-function effectiveOwner(lead, recordings, contains, sales) {
+function effectiveOwner(lead, recordings, contains, known, eligible, windows) {
   let first;
-  for (const { ownerId, at, member } of effectiveCommunications(lead, recordings, contains, sales)) {
-    if (!sales.has(ownerId)) continue;
+  const days = new Set();
+  for (const { ownerId, at, member } of effectiveCommunications(lead, recordings, contains, known)) {
+    if (!eligible(ownerId, member, at)) continue;
     const time = new Date(at).getTime();
+    days.add(windows.findIndex(window => time >= window.start && time < window.end));
     if (!first || time < first.time) first = { time, ownerId, member };
   }
-  return first;
+  return first && { ...first, days:days.size };
+}
+
+function canonicalContact(lead) {
+  const { corpId, memberId, externalId } = lead.wecom ?? {};
+  return [corpId, memberId, externalId].every(validWeComId) && lead.id === weComCustomerId(corpId, externalId);
+}
+
+// Only the company aggregate may recover a missing tenant from the local employee
+// and verified account. No recovered card is placed in the roster or drilldown.
+function historicalCards(db, tenant, ids, source) {
+  const cards = new Map();
+  for (const { body } of db.prepare(`SELECT c.body FROM customers c JOIN people p ON p.id=c.owner_id
+    WHERE p.feishu_tenant=? AND c.owner_id NOT IN (SELECT value FROM json_each(?))
+      AND c.id=c.body->>'$.id' AND c.owner_id=c.body->>'$.owner.id'
+      AND c.body->>'$.tenantKey' IS NULL AND json_type(c.body,'$.wecom')='object'
+      AND NOT coalesce(c.body->>'$.feishuPilot',0)`).iterate(tenant,ids)) {
+    const lead = JSON.parse(body);
+    if (canonicalContact(lead) && source.companyAccount(lead.wecom.corpId,lead.wecom.memberId))
+      cards.set(lead.id,lead);
+  }
+  return cards;
 }
 
 function visibleAccounts(directory, sales, includeUnclaimed) {
@@ -65,6 +91,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       p.feishu_tenant === tenantKey && p.status === 'active' && !p.sales_removed);
     const canSeePerson = id => (!allowed || allowed.has(id)) && scoped(id);
     const people = roster.filter(p => canSeePerson(p.id));
+    const includeUnclaimed = fullDirectory && roster.length === people.length && (!allowed || companyRollup);
     const sales = new Map(people.map(p => [p.id, { personId: p.id, personName: p.name, accounts: [], health: null, ...counters() }]));
     const authorizedIds = new Set(sales.keys());
     const ids = JSON.stringify([...authorizedIds]);
@@ -93,7 +120,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const monday = shiftBusinessDate(today, -(new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7);
     const sortedDates = [...selectedDates].sort();
     const windows = sortedDates.map(date => dailyWindow(date, profile));
-    const recordings = windows.length && sales.size ? windowRecordings(db, tenantKey, windows[0].start, windows.at(-1).end) : null;
+    const recordings = windows.length && (sales.size || includeUnclaimed) ? windowRecordings(db, tenantKey, windows[0].start, windows.at(-1).end) : null;
     const contains = value => {
       const time = new Date(value).getTime();
       return windows.some(w => time >= w.start && time < w.end);
@@ -113,15 +140,12 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const groups = batches.get(lead.id) ?? [];
       const batch = groups.find(b => b.corpId === wecom?.corpId);
       if (batch?.doneThisWeek) add(key,owner,'uploadWeekDone');
-      const contactedBy = effectiveOwner(lead, recordings, contains, sales);
-      if (contactedBy) add(accountKey(wecom?.corpId,contactedBy.member), contactedBy.ownerId, 'effectiveComm');
 
       const crm = lead.crmV2;
       if (!crm) continue;
       legacyMetricsEnabled = true;
       const deleted = wecom?.removed && (!wecom.removedBy || wecom.removedBy === 'customer');
       if (!deleted && stageCounts.has(crm.stage)) stageCounts.set(crm.stage,stageCounts.get(crm.stage) + 1);
-      if (selectedDates.has(crmBusinessDate(crm.firstContactAt))) add(key,owner,'firstContacted');
       const facts = crm.stage === 'new' && !crm.firstContactAt ? customerFactsCompact?.(lead) : null;
       const grade = sabcGradeView(crm,at);
       const { bucket } = actionBucket(crm,facts,{ now: at, grade });
@@ -138,8 +162,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const customerPairs = [...accountCounts].filter(([key]) => key).map(([key,c]) => [...JSON.parse(key),c.customers]);
     const directory = tables.has('wecom_account_profiles') ? boardWecomDirectory(db,tenantKey,customerPairs,configuredCorps)
       : [...bindings, ...customerPairs.map(([corpId,userId,customerCount]) => ({ corpId,userId,customerCount,displayName: userId }))];
-    const includeUnclaimed = fullDirectory && roster.length === people.length && (!allowed || companyRollup);
     const visible = visibleAccounts(directory, sales, includeUnclaimed);
+    let companyTotals;
     const hasFacts = tables.has('intake_event_facts');
     if (sales.size && hasFacts) {
       for (const r of deletionCounts(db,tenantKey,dates,ids,verified))
@@ -148,8 +172,11 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     if ((sales.size || includeUnclaimed) && tables.has('customers')) {
       const source = acquisitionSource(db, tenantKey, { includeReplay });
       const candidates = new Map(cards.map(({body}) => [body.id, body]));
-      // The current holder may differ from the original employee. Only load acquisition
-      // data here, and apply the employee scope to the winning event, never to a runner-up.
+      const currentCards = new Set(candidates.keys());
+      const historical = includeUnclaimed && tables.has('people') ? historicalCards(db,tenantKey,ids,source) : new Map();
+      for (const [id,lead] of historical) candidates.set(id,lead);
+      // The current holder may differ from the original employee. Apply the
+      // employee scope to the winning event, never to a runner-up.
       for (const row of db.prepare(`SELECT body->>'$.id' AS id,body FROM customers WHERE body->>'$.tenantKey'=?
         AND body->>'$.owner.id' NOT IN (SELECT value FROM json_each(?)) AND json_type(body,'$.wecom')='object'`).iterate(tenantKey,ids))
         candidates.set(row.id, JSON.parse(row.body));
@@ -181,10 +208,39 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       }
       const historic = r => includeUnclaimed && r.owner && !sales.has(r.owner) &&
         source.ownerAt?.(r.corp,r.member,r.ms) === r.owner;
-      const visibleAdd = r => sales.has(r.owner) || historic(r) || (includeUnclaimed &&
-        (!r.owner || r.owner.startsWith('unclaimed-')) && (r.paused || visible.has(accountKey(r.corp, r.member))));
+      // A known actor outside the current roster must not fall back to the new holder.
+      const known = tables.has('people')
+        ? new Set(db.prepare('SELECT id FROM people').all().map(p=>p.id)) : sales;
+      const deals = includeUnclaimed && tables.has('documents') ? Map.groupBy(
+        storage.doc('customer-deals').entries().map(([,deal])=>deal)
+          .filter(deal=>deal.status==='confirmed' && contains(dealRegistrationTime(deal))), d=>d.customerId) : null;
+      const confirmed = [];
+      let dailyCommunications = 0;
       for (const lead of candidates.values()) {
         if (!isMasterCustomer(lead) || lead.tenantKey && lead.tenantKey !== tenantKey) continue;
+        const corp = lead.wecom?.corpId;
+        const visibleAdd = r => sales.has(r.owner) || historic(r) || (includeUnclaimed &&
+          (!r.owner || r.owner.startsWith('unclaimed-')) && (r.paused || visible.has(accountKey(r.corp, r.member)) ||
+            (canonicalContact(lead) && source.companyAccount(r.corp,r.member))));
+        if (currentCards.has(lead.id) || (includeUnclaimed && (historical.has(lead.id) ||
+            waiting.has(lead.id) || lead.tenantKey === tenantKey))) {
+          const eligible = (owner,member,at) => sales.has(owner) ||
+            historic({owner,corp,member,ms:Date.parse(at)});
+          const contact = effectiveOwner(lead, recordings, contains, known, eligible, windows);
+          if (contact) {
+            add(accountKey(corp,contact.member), contact.ownerId, 'effectiveComm');
+            dailyCommunications += contact.days;
+          }
+          const at = lead.crmV2?.firstContactAt;
+          if (selectedDates.has(crmBusinessDate(at))) {
+            const owner = businessOwnerAt(lead,at), member = communicationMember(lead,owner,at);
+            if (eligible(owner,member,at)) add(accountKey(corp,member),owner,'firstContacted');
+          }
+          for (const deal of deals?.get(lead.id) ?? []) {
+            const time = dealRegistrationTime(deal);
+            if (eligible(deal.ownerId,communicationMember(lead,deal.ownerId,time),time)) confirmed.push(deal);
+          }
+        }
         if (waiting.has(lead.id)) acquisitions.takeoverHeld++;
         else if (includeUnclaimed && !conflicts.has(lead.id) && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
             visible.has(accountKey(lead.wecom?.corpId,lead.wecom?.memberId)))) acquisitions.unclaimedHeld++;
@@ -202,6 +258,11 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         }
       }
       acquisitions.held = totals.customers;
+      if (deals) {
+        const money = summarizeConfirmedDeals(confirmed);
+        companyTotals = { wechatAdded:totals.newCustomers, communicationConfirmed:dailyCommunications,
+          sales:money.count, payments:money.payments };
+      }
     }
     const redlineAlerts = [];
     if (reviewAllowed && tables.has('redline_alerts') && sales.size) {
@@ -230,6 +291,18 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
           corpId: a.corpId, userid: a.userId, personId: a.personId, status: h.status });
       }
     }
+    // Retain a proven work account in the company history, without reintroducing
+    // the former employee, active workload, health records or customer drilldown.
+    if (includeUnclaimed) {
+      for (const item of directory) {
+        const key = accountKey(item.corpId,item.userId);
+        const counts = accountCounts.get(key);
+        if (!key || visible.has(key) || item.bindingStatus !== 'verified' ||
+            !(counts?.newCustomers || counts?.effectiveComm || counts?.firstContacted)) continue;
+        visible.set(key, { corpId:item.corpId, userId:item.userId, displayName:item.displayName,
+          personId:null, personName:null, deputyId:null, deputyName:null, health:null });
+      }
+    }
     // Fold missing and out-of-scope account keys into one anonymous row, preserving the authorized totals.
     const unlinked = accountCounts.get(null);
     for (const [key,counts] of accountCounts) {
@@ -250,7 +323,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       legacyMetricsEnabled = Boolean(db.prepare(`SELECT 1 FROM customers WHERE json_type(body,'$.crmV2')='object'
         AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?) LIMIT 1`).get(tenantKey));
     }
-    return { ...totals, acquisitions, saPipelineIds, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
+    return { ...totals, acquisitions, companyTotals, saPipelineIds, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
       allowedAccounts: [...visible.values()].map(a => ({ corpId: a.corpId, userid: a.userId })),
       accountHealthEnabled, riskyAccounts, redlineAlerts, byWecomAccount, bySales,
       stages: CRM_STAGES.filter(k => !['sleeping','lost'].includes(k)).map(key => ({

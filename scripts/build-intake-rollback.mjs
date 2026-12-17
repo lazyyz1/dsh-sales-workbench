@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const candidate = fileURLToPath(new URL('../sales-inbox/', import.meta.url));
 const projections = ['daily-acquisitions', 'daily-accounts', 'daily-metrics', 'business-ownership',
   'modules/intake-master/acquisition', 'modules/mobile-api/customer-company', 'customer-keys',
-  'wecom-takeovers', 'platform/boss-board-v2-signals'];
+  'wecom-takeovers', 'platform/boss-board', 'platform/boss-board-v2-signals'];
 function release(root) {
   const files = new Map(), hash = createHash('sha256');
   function collect(dir) {
@@ -52,6 +52,8 @@ export function buildRollback(old, output) {
   }
   guard('employee-wecom-accounts', 'function assignUnclaimed(corpId, userId, id, actorId) {',
     "throw new RequestError(409, '回退期间暂不开放存量认领');");
+  guard('core/index', 'profile: readProfile(), fullDirectory, configuredCorps: configuredCorps(), mobileAccess,',
+    "  companyRollup: query.companyRollup === true && query.scope === 'ALL',");
   guard('store/index', 'export function initializeWorkbench(folder, { log = console.error, requirePeople = false } = {}) {',
     'const checkpoint = connect(join(folder, databaseName), true); try { verifyPause(checkpoint); } finally { checkpoint.close(); }');
   const index = 'sales-inbox/store/index.mjs';

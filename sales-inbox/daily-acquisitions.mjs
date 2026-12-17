@@ -36,12 +36,18 @@ export function acquisitionSource(db, tenant, { includeReplay = false } = {}) {
     p.feishu_tenant FROM employee_wecom_accounts a JOIN people p ON p.id=a.employee_id
     WHERE a.binding_status='verified' AND (a.status='active' OR a.unbound_at IS NOT NULL)`).all();
   const byAccount = Map.groupBy(intervals, r => key(r.corp_id, r.user_id));
+  // A former binding may prove the company of an old queue entry without
+  // proving who handled it. Never turn that weaker evidence into personal credit.
+  const companyAccount = (corp, member) => {
+    const rows = byAccount.get(key(corp, member));
+    return Boolean(rows?.length && rows.every(row => row.feishu_tenant === tenant));
+  };
   const ownerAt = (corp, member, at) => {
     const matches = (byAccount.get(key(corp, member)) ?? []).filter(row =>
       instant(row.bound_at) <= at && (!row.unbound_at || at < instant(row.unbound_at)));
     return matches.length === 1 && matches[0].feishu_tenant === tenant ? matches[0].employee_id : null;
   };
-  return { tenant, facts: Map.groupBy(facts, r => r.customerId), ownerAt: hasBindings ? ownerAt : null };
+  return { tenant, facts: Map.groupBy(facts, r => r.customerId), ownerAt: hasBindings ? ownerAt : null, companyAccount };
 }
 
 export function emptyAcquisitions() {

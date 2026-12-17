@@ -114,7 +114,10 @@ const funnel = [
 export function salesBoardProjection({ daily, radar, handledRadar, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
   allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
   const { reports, people, focus: dailyFocus } = daily.aggregate(dates, scoped, false, at);
-  const focus = v2Signals?.saPipelineIds ? dailyFocus.filter(row => v2Signals.saPipelineIds.has(row.id)) : dailyFocus;
+  const roster = v2Signals?.scopedToActor && v2Signals.bySales
+    ? new Set(v2Signals.bySales.map(row => row.personId)) : null;
+  const focus = dailyFocus.filter(row => (!roster || roster.has(row.personId)) &&
+    (!v2Signals?.saPipelineIds || v2Signals.saPipelineIds.has(row.id)));
   const todayKey = dateInTimezone(at, profile.timezone);
   const keyHash = text => createHash('sha256').update(String(text || '')).digest('hex').slice(0, 12);
   const handledMap = (typeof handledRadar === 'function' ? handledRadar() : handledRadar) || {};
@@ -123,7 +126,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     ({ metricId, label, value, unit, sampleSize, definition, note, tone });
   const latest = reports.at(-1);
   // 已离职的人不再出现在看板的人员和提醒里
-  const current = people.filter(person => person.status !== 'disabled');
+  const current = people.filter(person => person.status !== 'disabled' && (!roster || roster.has(person.id)));
   // 老板关注雷达，按轻重分三类：客户（跟钱有关，红）→ 人（橙）→ 系统和数据（灰）
   const alerts = [];
   let extra = { customers: [], pendingLogin: [], denied: [] };
@@ -172,7 +175,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
   const definition = '按当时负责的销售来算，和日报一致';
   const factSources = { newLeads: 'lead', sales: 'sale', payments: 'payment' };
   const funnelMetric = (key, label, metricId = 'sales.funnel.' + key) => {
-    const value = sum(row => row.preview.totals[key]);
+    const value = v2Signals?.companyTotals?.[key] ?? sum(row => row.preview.totals[key]);
     const coverage = latest?.preview.coverage?.[factSources[key]];
     const missing = factSources[key] && coverage?.missing !== false;
     const note = missing ? '部分日期没有数据' : coverage?.start ? '数据从 ' + coverage.start : '';
@@ -193,7 +196,8 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
       v2Signals.byWecomAccount.every(a => (a.corpId == null || !accounts || accounts.has(a.corpId + '\0' + a.userId)) &&
         (!a.deputyId || (scoped(a.deputyId) && (!persons || persons.has(a.deputyId)))))) {
     const salesIds = new Set(v2Signals.bySales.map(p => p.personId));
-    const won = sum(r => (r.preview.rows ?? []).reduce((n,p) => n + (salesIds.has(p.id) ? count(p.sales) : 0),0));
+    const won = v2Signals.companyTotals?.sales ??
+      sum(r => (r.preview.rows ?? []).reduce((n,p) => n + (salesIds.has(p.id) ? count(p.sales) : 0),0));
     const flow = [
       ['added','新加好友',v2Signals.newCustomers,'同一客户每个业务日只计首次有效外部加微，按实际添加时的工作号归属。'],
       ['firstContacted','已首联',v2Signals.firstContacted,'按 CRM 首次联系时间的业务日期，每位客户计一次。'],
