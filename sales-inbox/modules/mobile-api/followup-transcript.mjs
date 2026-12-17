@@ -1,3 +1,4 @@
+import { materialRows, reviewVersion } from '../merge/speaker-store.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { redactFollowupText } from '../../sales-grading.mjs';
@@ -45,18 +46,24 @@ export function createFollowupTranscript({ storage, now, recordings }) {
       const permission = access(lead);
       const raw = storage.read(db=>db.prepare('SELECT body FROM phone_recordings WHERE tenant=? AND customer_id=? AND recording_id=?')
         .get(tenant,customerId,recordingId));
-      const row = raw && JSON.parse(raw.body);
+      const scope={tenantId:tenant,corpId:lead.wecom?.corpId,customerId};
+      const row = raw ? JSON.parse(raw.body) : recordingId.startsWith('md-') &&
+        storage.read(db=>materialRows(db,scope,true).find(doc=>doc.id===recordingId));
       if (!row || row.id !== recordingId || row.customerId !== customerId || row.revokedAt || (row.tenant && row.tenant !== tenant)) throw missing();
       const current = row.transcriptVersion ?? 0;
       if (version !== undefined && +version !== current) {
         throw new RequestError(409,'转写已更新，请重新打开。',{code:'TRANSCRIPT_CHANGED'});
       }
-      const rawLines = row.state === 'ready' ? (row.transcript?.segments?.length ? row.transcript.segments :
+      const review=row.state==='ready' && storage.read(db=>reviewVersion(db,scope,recordingId,current));
+      const rawLines = review ? review.lines : row.state === 'ready' ? (row.transcript?.segments?.length ? row.transcript.segments :
         row.transcript?.text ? [{text:row.transcript.text}] : []) : [];
       const lines = rawLines.slice(+offset,+offset+PAGE).map((segment,i)=>{
-        const text = redactFollowupText(segment.text,900);
+        const text = redactFollowupText(segment.text,review ? 12000 : 900);
         return {index:i+(+offset), text, truncated:String(segment.text || '').length>900,
-          speaker:['客户','销售'].includes(segment.speaker) ? segment.speaker : '说话人待核对',
+          ...(row.speakerReviewPending && {name:'发言人'+(segment.speakerId??'待确认'),side:'待确认'}),
+          ...(review && {name:segment.name,side:segment.side,job:segment.job,scene:segment.scene,label:segment.label,primary:segment.primary}),
+          speaker:row.speakerReviewPending?'说话人待核对':review ? (segment.side==='我方'?'销售':segment.side==='客户方'?'客户':'说话人待核对') :
+            ['客户','销售'].includes(segment.speaker) ? segment.speaker : '说话人待核对',
           startSec:Number.isFinite(segment.startSec) ? segment.startSec : null,
           endSec:Number.isFinite(segment.endSec) ? segment.endSec : null};
       });
@@ -66,7 +73,10 @@ export function createFollowupTranscript({ storage, now, recordings }) {
       for (let i=0; i<rawLines.length; i+=PAGE) pageStarts.push(rawLines[i].startSec ?? null);
       const next = +offset + lines.length;
       recordView(storage,identity,customerId,permission,'recording',recordingId,now());
-      return reply(200,{ recordingId, state:row.state, version:current, occurredAt:row.occurredAt, lines, total:rawLines.length,
+      return reply(200,{ recordingId, state:row.state, version:current,
+        ...(row.speakerReviewPending && {speakerReviewPending:true}),
+        ...(row.state==='ready' && writable(lead,permission) && {canReview:true}),
+        ...(review && {reviewed:true,kind:row.kind || 'audio',title:review.title}), occurredAt:row.occurredAt, lines, total:rawLines.length,
         pageStarts, pageSize:PAGE, duration:Number.isFinite(row.duration) ? row.duration : null,
         nextOffset:next<rawLines.length ? next : null, asrConfigured:Boolean(recordings.asrConfigured),
         canRetry:row.state === 'failed' && Boolean(recordings.asrConfigured) && writable(lead,permission) });

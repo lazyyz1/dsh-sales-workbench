@@ -1,3 +1,4 @@
+import { isTranscriptFile, openSpeakerReview } from '../speaker-review.js';
 import { callPendingList, openPendingCall } from '../call-timeline.js';
 import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach } from '../coach-logic.js';
 import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
@@ -416,7 +417,7 @@ export function sidebarPage(options) {
     const picker = element('input');
     Object.assign(picker, { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true });
     const audioPicker = element('input');
-    Object.assign(audioPicker, { type: 'file', accept: mobileAudioAccept, hidden: true });
+    Object.assign(audioPicker, { type: 'file', accept: mobileAudioAccept+',.md', hidden: true });
 
     const pickBtn = actionButton('', () => picker.click());
     pickBtn.classList.add('sidebar-feed-btn');
@@ -545,6 +546,8 @@ export function sidebarPage(options) {
     async function handleAudioFile(file) {
       if (!file || isReadOnly || actions?.uploadRecording === false || uploading) return;
       let ext;
+      if(isTranscriptFile(file))return openSpeakerReview({id:customer.id,request,signal:viewSignal,file,
+        onSaved:()=>{void plans.refresh();draw();}});
       try { ext = mobileAudioExtension(file); } catch (error) { return toast(error.message); }
       uploading = true;
       audioBtn.disabled = true;
@@ -609,7 +612,7 @@ export function sidebarPage(options) {
         if (!dropped.length) return;
         event.preventDefault();
         const imgs = dropped.filter(f => /^image\/(jpeg|png|webp)$/i.test(f.type));
-        const audio = dropped.find(f => /^audio\//i.test(f.type) || /\.(m4a|mp3|wav|aac|amr|ogg)$/i.test(f.name || ''));
+        const audio = dropped.find(f => /^audio\//i.test(f.type) || /\.(m4a|mp3|wav|aac|amr|ogg|md)$/i.test(f.name || ''));
         if (imgs.length) void handleScreenshots(imgs);
         else if (audio) void handleAudioFile(audio);
         else toast('请拖入 JPG/PNG/WebP 聊天截图或通话录音文件');

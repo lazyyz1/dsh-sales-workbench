@@ -1,6 +1,7 @@
 
     // —— 电脑端：聊天记录（证据）、红线处置。接口与手机端相同，经 v2Request 调用 ——
     Object.assign(v2Messages, {
+      TRANSCRIPT_FORMAT: '未识别出有效的多人转写，请检查 UTF-8 编码、发言人标签和正文。',
       CALL_CHANGED: '通话已更新或录音已关联，请刷新后核对。',
       NOT_WON: '当前客户状态不支持此操作。',
       FORBIDDEN_SCOPE: '当前账号无权处理这条记录。',

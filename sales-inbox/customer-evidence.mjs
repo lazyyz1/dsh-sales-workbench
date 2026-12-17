@@ -29,7 +29,7 @@ function projectEvidence(lead, chats, recordings) {
   const byManualId = new Map(manualCalls.filter(row => row.id).map(row => [row.id, row]));
   const originals = manualCalls.filter(row => !row.sourceEventId || !byManualId.has(row.sourceEventId));
   const manualByMinute = Map.groupBy(originals, row => minute(occurredAt(row)));
-  const active = recordings.filter(row => !row.revokedAt);
+  const active = recordings.filter(row => !row.revokedAt && row.kind!=='markdown');
   const calls = [];
   const recordingsByCall = Map.groupBy(active, row => row.callId);
   const byMinute = Map.groupBy([...recordingsByCall.values()], rows => minute(rows[0].occurredAt));
@@ -52,11 +52,11 @@ function projectEvidence(lead, chats, recordings) {
       recordings: [], notes: manualCalls.filter(item => item === row || row.id && item.sourceEventId === row.id) });
   }
   const recordingSources = transcriptSources(recordings);
-  return { chats, manual, calls, recordings, recordingSources };
+  return { chats, manual, calls, recordings:recordings.filter(row=>row.kind!=='markdown'), recordingSources };
 }
 
 export function transcriptSources(recordings = []) {
-  return recordings.filter(row => row.state === 'ready' && !row.revokedAt).flatMap(recording => {
+  return recordings.filter(row => row.state === 'ready' && !row.revokedAt && !row.speakerReviewPending).flatMap(recording => {
     const segments = recording.transcript?.segments;
     const lines = Array.isArray(segments) && segments.some(part => part?.text?.trim()) ? segments :
       recording.transcript?.text?.trim() ? [{ text: recording.transcript.text }] : [];
@@ -65,7 +65,11 @@ export function transcriptSources(recordings = []) {
       evidenceVersion: contextHash([recording.transcriptVersion, part]),
       recordingId: recording.id, callId: recording.callId, transcriptVersion: recording.transcriptVersion,
       at: recording.occurredAt, startSec: part.startSec, endSec: part.endSec, speaker: part.speaker,
-      from: speakerRole(part.speaker), source: '电话转写', text: redactConversationText(part.text),
+      from: recording.kind==='markdown'?'人工记录':speakerRole(part.speaker),
+      source: (recording.kind==='markdown'?'MD 转写（仅背景）':'电话转写')+
+        (part.name ? ' · '+redactConversationText([part.name,part.side,part.job,part.primary?'客户本人':''].filter(Boolean).join(' · ')) : ''),
+      ...(part.name && {speakerName:part.name,side:part.side,job:part.job}),
+      ...(recording.kind==='markdown' && {document:true,turnIndex:index}), text: redactConversationText(part.text),
       recorder: recording.uploadedBy, recordedAt: recording.uploadedAt, businessOwner: recording.businessOwner,
     }] : []);
   });
@@ -91,10 +95,12 @@ function groupSourcesByDate({ chats, manual, calls, recordingSources }, dateFor)
       from: message.from === '我' ? '销售' : '客户', source: '企微聊天' },
     message.source === 'legacy' || /^legacy-\d+$/.test(message.id || '') ? null : message.id, message.text));
   }
+  // Keep the M/R numbering used by the independent grade validator stable.
+  let audioCount=0,docCount=0;
+  const refs = new Map(recordingSources.map(s=>[s,s.document?'D'+(++docCount):'R'+(++audioCount)]));
   const placed = new Set();
   if (chats.some(chat => chat.positions)) {
     const byRecording = Map.groupBy(recordingSources, source => source.recordingId);
-    const refs = new Map(recordingSources.map((s,i) => [s,'R' + (i+1)]));
     const messages = new Map([...days.values()].flat().map(row => [row.ref,row]));
     days.clear();
     const ordered = callSequence(chats, (_,i) => [messages.get('M'+(i+1))].filter(Boolean), slot => {
@@ -130,7 +136,7 @@ function groupSourcesByDate({ chats, manual, calls, recordingSources }, dateFor)
       ...(callForNote.has(event) && { callId: callForNote.get(event) }),
       recorder: event.recordedBy || event.employeeId || event.actor });
   }
-  for (const [index, source] of recordingSources.entries()) if (!placed.has(source)) add({ ...source, ref: 'R' + (index + 1) });
+  for (const source of recordingSources) if (!placed.has(source)) add({ ...source, ref:refs.get(source) });
   for (const records of days.values()) {
     records.sort((a,b) => Date.parse(a.at) - Date.parse(b.at));
     const ordered = records.filter(item => item.timelineOrder != null).sort((a,b) => a.timelineOrder - b.timelineOrder);

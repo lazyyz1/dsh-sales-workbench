@@ -29,6 +29,12 @@ function callEntry(row, options) {
   const rec = row.recording || row;
   const card = element('li', undefined, 'chat-call');
   const title = element('div', undefined, 'chat-call-heading');
+  if(rec.kind==='markdown'){
+    title.append(iconSvg('call',15),element('strong','MD 转写文档'),
+      actionButton('查看转写',()=>options.onTranscript(rec)));
+    card.append(title);
+    return card;
+  }
   const url = rec.mediaUrl || rec.audioUrl || rec.signedAudioUrl;
   const timeline = element('span', undefined, 'chat-audio-rule');
   timeline.setAttribute('aria-hidden', 'true');
@@ -64,7 +70,7 @@ function callEntry(row, options) {
   const transcript = row.lines?.map(line => evidenceText(line)).join('\n') || rec.transcript || (!row.recording && evidenceText(rec));
   const notes = element('div', transcript || '未读取到转写，请稍后在录音中查看。', 'chat-transcript');
   notes.hidden = true;
-  const details = actionButton(rec.state ? (!rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state)) : '转写摘录', () => {
+  const details = actionButton(rec.speakerReviewPending ? '核对发言人' : rec.state ? (!rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state)) : '转写摘录', () => {
     if (rec.state && options.onTranscript) { options.onTranscript(rec); return; }
     notes.hidden = !notes.hidden;
     details.setAttribute('aria-expanded', String(!notes.hidden));

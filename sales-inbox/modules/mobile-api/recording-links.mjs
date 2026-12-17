@@ -50,6 +50,7 @@ export function createRecordingLinks({ storage, recordings, signingKey, now }) {
     const url = links.forCustomer(lead, identity);
     return recordings.rowsFor(lead, identity.actor.tenantId).filter(row => !row.revokedAt).map(row => ({
       recordingId: row.id, occurredAt: row.occurredAt, duration: row.duration, mediaUrl: url(row.id),
+      ...(row.speakerReviewPending && {speakerReviewPending:true}),
       state: row.state, transcriptVersion: row.transcriptVersion, asrConfigured: recordings.asrConfigured,
     }));
   } };

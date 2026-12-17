@@ -29,7 +29,7 @@ export function evidenceRows(customerId, messages, recordings) {
     if (!Array.isArray(lines)) continue;
     const corrected = typeof r.editor === 'string' && r.editor.trim() && r.editor !== 'system';
     for (const [index, line] of lines.entries()) {
-      if (typeof line?.text !== 'string') continue;
+      if (line?.excluded || typeof line?.text !== 'string') continue;
       const role = corrected ? line.speaker : null;
       const at = iso(r.occurredAt);
       const offset = Number.isFinite(line.startSec) && line.startSec >= 0 && line.startSec <= (r.duration ?? 86400)

@@ -113,7 +113,7 @@
     `;
 
     const visualImageAccept = '.jpg,.jpeg,.png,.webp';
-    const visualAudioAccept = pcAudioTypes.map(type => '.' + type).join(',');
+    const visualAudioAccept = pcAudioTypes.map(type => '.' + type).join(',')+',.md';
     const visualTime = stamp => Number.isFinite(Date.parse(stamp)) ? crmClock.format(new Date(stamp)) : '时间待核';
     function visualDuration(seconds) {
       if (!Number.isFinite(seconds) || seconds < 0) return '';
@@ -299,6 +299,10 @@
           content.push(h('div', { ...props, className: 'internal' },
             h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
+        } else if (rec?.kind==='markdown') {
+          content.push(h('div',{...props,className:'internal call-position'},
+            h('div',{className:'call-line'},visIcon('file'),h('b',null,'MD 转写文档'),visualTime(rec.occurredAt),
+              h('button',{type:'button',className:'txt',onClick:()=>onTranscript(rec)},'查看转写'))));
         } else if (rec) {
           const audio = audioUrls[rec.recordingId];
           content.push(h('details', { ...props, className: 'callout' + (match ? ' v-match' : ''), open: match || undefined,
@@ -313,7 +317,7 @@
               rec.state && onTranscript
                 ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
                     onClick: e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.closest('details')?.querySelector('audio')?.pause(); onTranscript(rec); } },
-                  !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
+                  rec.speakerReviewPending ? '核对发言人' : !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
                 : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
             match && h('div', { className: 'minor' }, target.hint),
             h('div', { className: 'trans fine' },
@@ -504,6 +508,11 @@
         if (!editable || scope.current?.aborted || !files.length) return;
         if (submitting.current || sending(current.current.files)) return setReport('本批正在保存，请完成后再添加附件。');
         if (!canRecord && Array.from(files).some(file => !/^image\//.test(file.type))) return setReport('当前不可上传录音。');
+        const docs=Array.from(files).filter(file=>/\.md$/i.test(file.name));
+        if(docs.length) {
+          if(files.length!==1)return setReport('请逐份核对 MD 文档，音频和图片请分开添加。');
+          return openSpeakerReview({id,request:v2Request,signal:scope.current,file:docs[0],onSaved:()=>onSaved('audio')});
+        }
         const next = visualFiles(current.current.files, files, canShot);
         patch({ files: next.files });
         setReport(next.warning);
@@ -665,7 +674,7 @@
                 h('input', { type: 'file', hidden: true, multiple: true, ref: audioPicker, accept: visualAudioAccept, onChange: onPick }),
                 canRecord && canShot && choose(allPicker, 'plus', '添加截图和录音'),
                 canShot && choose(imagePicker, 'photo', '选择截图'),
-                canRecord && choose(audioPicker, 'microphone', '选择通话录音'),
+                canRecord && choose(audioPicker, 'microphone', '选择通话录音或 MD 转写文档'),
                 h('small', { className: 'row' }, visIcon('lock'), '只存内部',
                   h('span', { className: 'wide cut' }, ' · ' + name + ' · 不发客户')),
                 draft.text.trim() && onDraftPlan

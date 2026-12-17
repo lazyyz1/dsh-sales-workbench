@@ -1,3 +1,5 @@
+import { materialRows } from '../modules/merge/speaker-store.mjs';
+import { speakerPrompt, speakerInstructions } from '../modules/merge/speaker-analysis.mjs';
 import { dailyAccountDirectory } from '../daily-accounts.mjs';
 import { eligibleForDailyReport } from '../sales-role.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -314,7 +316,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const dossierQueue = createDossierQueue(folder, { storage, now });
   const analysisMessages = lead => chatWorkspace.readMessages(lead, undefined, true);
   const readMessages = lead => chatWorkspace.readMessages(lead);
-  const readRecordings = lead => projectionValue([readRecordings, lead], () => recordings.rowsFor(lead));
+  const readRecordings = lead => projectionValue([readRecordings, lead], () => recordings.rowsFor(lead)
+    .map(row=>row.speakerReviewPending ? {...row,transcript:null} : row));
+  const readMaterials = lead => projectionValue([readMaterials,lead],()=>{
+    const calls=readRecordings(lead);
+    if(!lead.wecom?.corpId || (storage.readOnly && !storage.sqlite))return calls;
+    const tenantId=companyIdentity()?.tenantKey;
+    if(!tenantId || (lead.tenantKey && lead.tenantKey!==tenantId))return calls;
+    const docs=storage.read(db=>materialRows(db,{tenantId,corpId:lead.wecom.corpId,customerId:lead.id}));
+    return docs.length ? [...calls,...docs].sort((a,b)=>Date.parse(b.occurredAt)-Date.parse(a.occurredAt)) : calls;
+  });
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
@@ -469,7 +480,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     reviewOwnerForCard: configuredDelivery && redlineCustomerOwner,
     onRedlineResolve: config.redlineOnResolve ?? configuredDelivery?.onResolve });
   const chatWorkspace = createChatWorkspace({
-    readRecordings, evidenceMessages: mobileEvidence.screenshotMessages,
+    readRecordings:readMaterials, evidenceMessages: mobileEvidence.screenshotMessages,
     folder,
     loadLeads: load,
     getLead: id => {
@@ -483,7 +494,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
   });
   const quality = createBehaviorQuality({ storage, profile: readProfile, now, getLead,
-    currentEvidence: lead => [...communicationSourcesByDate(lead, dateFor, readMessages, readRecordings).values()].flat(),
+    currentEvidence: lead => [...communicationSourcesByDate(lead, dateFor, readMessages, readMaterials).values()].flat(),
     send: (row, card) => feishu.send(row, card), nameFor: id => accounts.directory?.get(id)?.name,
     onSendError: error => logger.warn('[sales-inbox] 行为质检预警待重试', error.code || error.name),
     workbenchUrl: () => workbenchOrigin() || readSyncConfig().notify?.workbenchUrl });
@@ -491,7 +502,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
     storage, deals, logger,
-    folder, readMessages: analysisMessages, readRecordings, chatWorkspace, getLead, dossierQueue, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
+    folder, readMessages: analysisMessages, readRecordings:readMaterials, chatWorkspace, getLead, dossierQueue, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     dossiers, originalCustomers, customerMaster, now, ai, chatGrading: portraitAcceptance ? undefined : chatGrading, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
   });
   // crmV2 存量迁移：只由脚本或管理员显式触发，核心启动时不自动跑
@@ -691,7 +702,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   };
   const r4 = createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, storage, logger, profile, quality,
     connectionStatus: () => connections.status(), connect: ensureSyncDaemon, teamLogin });
-  followup = createFollowupServices({ lastScreenshotAt: mobileEvidence.lastScreenshotAt, storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings, dossiers, gradeSuggestions,
+  followup = createFollowupServices({ lastScreenshotAt: mobileEvidence.lastScreenshotAt, storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings:readMaterials, dossiers, gradeSuggestions,
     feishuAppId: feishu.appId,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
@@ -897,9 +908,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...mobileLogin.handlers,
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
     ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant,
-      customerAccess, recordingLinks, screenshotLinks, ratingFor: gradeSuggestions.rating, now }),
+      customerAccess, recordingLinks, screenshotLinks, ratingFor: gradeSuggestions.rating, now,recordings,
+      async analyzeSpeakers(actor,source,lead,contacts,signal) {
+        if(pauseAi || !hasModel() || sandbox.settings().enabled)return;
+        return mobileAiBudget.run(actor,async deadline=>{
+          const {result}=await generateFollowupNotes({instructions:speakerInstructions,
+            context:{...speakerPrompt(source,lead),contacts},signal:AbortSignal.any([signal,deadline])},modelOptions());
+          return result;
+        },{timeoutMs:55000});
+      } }),
     [coachRouteSpec.path, createCoachRoute({ storage, customerAccess, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
-      dossiers, readRecordings, readProfile, ratingFor: gradeSuggestions.rating,
+      dossiers, readRecordings:readMaterials, readProfile, ratingFor: gradeSuggestions.rating,
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],

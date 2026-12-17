@@ -62,6 +62,14 @@ export function planInputs(db, tenant, leads, interactionSince = null) {
       data.messages.push(row);
     }
   }
+  if (interactionSince !== null && tables.has('transcript_materials') && tables.has('speaker_reviews')) {
+    for(const row of db.prepare(`SELECT m.customer,m.id,max(r.version) AS revision FROM json_each(?) auth
+        CROSS JOIN transcript_materials m JOIN speaker_reviews r ON r.id=m.id AND r.tenant=m.tenant
+        AND r.corp=m.corp AND r.customer=m.customer WHERE m.tenant=? AND m.corp=auth.value->>1
+        AND m.customer=auth.value->>2 GROUP BY m.customer,m.id ORDER BY m.id`).iterate(keys,tenant)){
+      (inputs.get(row.customer).positionVersions ??= []).push([row.id,row.revision]);
+    }
+  }
   if (interactionSince !== null && tables.has('call_positions')) {
     for (const row of db.prepare(`SELECT p.customer,p.id,p.body->>'$.version' AS revision
         FROM json_each(?) AS auth CROSS JOIN call_positions p
@@ -91,6 +99,7 @@ export function planInputs(db, tenant, leads, interactionSince = null) {
     for (const row of rows) {
       const data = inputs.get(row.customerId);
       const recording = { ...JSON.parse(row.body), editor: row.editor };
+      if (recording.speakerReviewPending)continue;
       if (data.week && Date.parse(recording.occurredAt) + (recording.duration ?? 86400) * 1000 >= interactionSince) {
         data.week.recordings.push(recording);
       }

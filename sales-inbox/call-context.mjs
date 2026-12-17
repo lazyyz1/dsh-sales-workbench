@@ -21,18 +21,29 @@ export function callSequence(chats, message, call) {
 
 export function coachSequence(chats, recordings) {
   const linked = new Set(chats.flatMap(m => (m.positions || []).flatMap(s => s.recordingIds)));
-  const available = new Map(recordings.filter(r => r.state === 'ready' && !r.revokedAt).map(r => [r.id,r]));
-  const messages = callSequence(chats, row => [row], slot => {
+  const available = new Map(recordings.filter(r => r.state === 'ready' && !r.revokedAt && !r.speakerReviewPending).map(r => [r.id,r]));
+  const timeline=chats.slice();
+  for(const rec of [...available.values()].reverse()) {
+    if(!rec.transcript?.reviewed || linked.has(rec.id))continue;
+    linked.add(rec.id);
+    const i=timeline.findIndex(m=>Date.parse(m.at)>Date.parse(rec.occurredAt));
+    timeline.splice(i<0?timeline.length:i,0,{kind:'call',at:rec.occurredAt,positions:[{
+      side:'at',id:rec.id,at:rec.occurredAt,channel:rec.kind==='markdown'?'转写文档':'通话录音',status:'ready',recordingIds:[rec.id]}]});
+  }
+  const messages = callSequence(timeline, row => [row], slot => {
     const excerpts = slot.recordingIds.flatMap(id => {
       const rec = available.get(id);
       if (!rec) return [];
       const transcript = rec.transcript || {};
       const turns = (transcript.segments || []).filter(t => t?.text?.trim()).map(t => {
         const speaker = /^(客户|customer)$/i.test(t.speaker) ? '客户' : /^(销售|sales|agent)$/i.test(t.speaker) ? '销售' : '身份未知';
-        return speaker + '：' + t.text;
+        const person=t.name?[t.name,t.side,t.job,t.primary?'客户本人':''].filter(Boolean).join(' · '):speaker;
+        return person + '：' + t.text;
       });
       const text = turns.join(' / ') || '身份未知：' + (transcript.text || transcript.summary || '');
-      return [redactConversationText(text.length > 1500 ? text.slice(0,650) + '…节选…' + text.slice(-800) : text)];
+      if(transcript.reviewed && !turns.length)return [];
+      const provenance=rec.kind==='markdown'?'MD 导入，仅作背景，不能作为客户评级依据。':'';
+      return [provenance+redactConversationText(text.length > 1500 ? text.slice(0,650) + '…节选…' + text.slice(-800) : text)];
     });
     return [{ at:slot.at, direction:'system', id:slot.id, text:'【' + callBackground(slot) + '】' +
       (excerpts.join(' / ').slice(0,2500) || (slot.status === 'ready' ? '未取得转写，不推断内容' : '')) }];
