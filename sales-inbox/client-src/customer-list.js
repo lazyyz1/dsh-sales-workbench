@@ -1,8 +1,4 @@
-    const timestamp = value => typeof value === 'number' ? value : Date.parse(value);
     const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const dateKey = at => Number.isFinite(timestamp(at)) ? new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date(timestamp(at))) : '';
 
     function customerState(item) {
       const due = typeof item.nextAt === 'string' ? item.nextAt.slice(0, 10) : '';
@@ -81,7 +77,7 @@
       return h(SalesWorkbench, props);
     }
 
-    function SalesWorkbench({ view, navigate, initialData, onLogout }) {
+    function SalesWorkbench({ initialData, onLogout }) {
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer') || '';
       const [data, setData] = useState(initialData || null);
@@ -92,7 +88,7 @@
       const temporarySalesView = data?.viewMode === 'sales';
       const salesAccess = data?.salesAccess !== false;
       const boardAccess = teamMode ? data?.bossBoard === true : manager;
-      const [qualityId, setQualityId] = useState(link.get('quality'));
+      const [qualityId] = useState(link.get('quality'));
       const companySetup = data?.settingsAdmin ?? admin;
       const readOnlyCompany = manager && !companySetup;
       const peopleAdmin = data?.peopleAdmin ?? admin;
@@ -150,15 +146,22 @@
       const [wecomAccounts, setWecomAccounts] = useState([]);
       const [selectedCustomerId, setSelectedCustomerId] = useState(linkedId);
       const [momentsOpen, setMomentsOpen] = useState(false);
-      const [quickShotOpen, setQuickShotOpen] = useState(false);
-      const [quickShotCustomerId, setQuickShotCustomerId] = useState('');
+      const quickShotPicker = useRef(null);
+      // Persist in the current panel only. Switching accounts or sales views
+      // must discard all drafts, including in-memory attachments.
+      const panelDrafts = useRef(null);
+      const draftOwner = teamMode && data?.person && salesAccess && !data.boardOnly
+        ? JSON.stringify([data.person.id,data.person.tenantId,data.role,data.viewMode]) : null;
+      if (!draftOwner) panelDrafts.current = null;
+      else if (draftOwner !== panelDrafts.current?.owner) panelDrafts.current = {
+        owner:draftOwner, notes:new Map(), shots:new Map(), media:new Map(),
+      };
       const [cmdkOpen, setCmdkOpen] = useState(false);
       const [cmdkQuery, setCmdkQuery] = useState('');
       const [cmdkIdx, setCmdkIdx] = useState(0);
       const [crmRevision, setCrmRevision] = useState(0);
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
-      const [masterReceipts, setMasterReceipts] = useState({});
 
       const showSelfOnboarding = teamMode && tab === 'onboarding';
       const [enteredFor, setEnteredFor] = useState(null);
@@ -245,6 +248,7 @@
       useEffect(() => {
         const onKeyDown = event => {
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+            if (!event.shiftKey && document.querySelector('.sales-visual .search input')) return;
             event.preventDefault();
             setCmdkQuery('');
             setCmdkIdx(0);
@@ -298,19 +302,7 @@
         setFeedback({ text: '正在刷新…' });
         try {
           await refresh();
-          setFeedback({ text: '已刷新。' });
-        } catch (error) {
-          setFeedback({ text: error.message, error: true });
-        } finally { setBusy(false); }
-      }
-
-      async function triggerMasterUpload(customerId) {
-        if (!teamMode || !customerId || busy) return;
-        setBusy(true);
-        try {
-          const { receipt } = await dailyRequest(role, { action: 'master-upload', id: customerId });
-          setMasterReceipts(current => ({ ...current, [customerId]: receipt }));
-          setFeedback({ text: '已同步该客户记录到飞书客户总表。' });
+          setFeedback(null);
         } catch (error) {
           setFeedback({ text: error.message, error: true });
         } finally { setBusy(false); }
@@ -344,7 +336,6 @@
         const readOnly = content => companySetup ? content : h('fieldset', { className: 'sales-readonly', disabled: true },
           h('p', { className: 'sales-readonly-note' }, '这里只有超级管理员能改，你只能看。'), content);
         const renderSection = section => {
-          const back = () => selectSection(admin ? '' : 'accounts');
           return section === 'status' ? (companySetup ? h(StatusBlock) : null)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
@@ -355,7 +346,7 @@
               companySetup && h(WecomAccountsManager),
               peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync }),
               companySetup && h(ViewAuditPanel),
-              !teamAccounts && h(OwnSalesAccount, { data }))
+              !companySetup && salesAccess && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel)
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : null;
@@ -374,7 +365,7 @@
       const cmdkActions = [
         { key: 'act:wb', label: '切到客户工作台', tag: '页面', run: () => go('workbench') },
         { key: 'act:rep', label: '切到日报与飞书总表', tag: '页面', run: () => go('reports') },
-        useV2Workbench && { key: 'act:shot', label: '快速上传聊天截图', tag: '动作', run: () => { setQuickShotCustomerId(selectedCustomerId || ''); setQuickShotOpen(true); } },
+        useV2Workbench && quickShotPicker?.current && { key: 'act:shot', label: '给当前客户上传聊天截图', tag: '动作', run: () => quickShotPicker.current?.click() },
         useV2Workbench && { key: 'act:mom', label: '打开朋友圈文案生成器', tag: 'AI', run: () => setMomentsOpen(true) },
         data?.qualityReview && { key: 'act:red', label: '打开红线风险处置', tag: '合规', run: () => showSettings('redline') },
         { key: 'act:set', label: '打开系统设置中心', tag: '设置', run: () => showSettings('') },
@@ -405,14 +396,24 @@
         }
         if (useV2Workbench) {
           return h(CrmTodoBoard, {
+            key: draftOwner, drafts:panelDrafts.current,
             revision: crmRevision,
             wecomAccount,
             externalSelectedId: selectedCustomerId,
             onSelectCustomer: setSelectedCustomerId,
             onSyncAccounts: setWecomAccounts,
-            onMasterUpload: id => void triggerMasterUpload(id),
-            masterReceipts,
-            onOpen: id => setSelectedCustomerId(id),
+            onArchiveSettings: () => showSettings('my-followup-location'),
+            quickShotPicker,
+            tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
+              temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
+              onAccount: setWecomAccount, onTheme: cycleTheme, onSocial: () => setMomentsOpen(true),
+              onSettings: () => showSettings(''), onAccounts: () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
+              onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
+              onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
+              onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,
+              switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
+              onDaily: () => go('reports'),
+            },
           });
         }
         return h('section', { className: 'sales-soft-card' },
@@ -421,14 +422,11 @@
             : h('p', { className: 'sales-empty' }, data ? '暂无客户记录。' : '正在读取客户…'));
       })();
 
-      const wecomLeadsForShot = leads.filter(l => wecomCustomerId(l.id));
-      const activeShotTarget = quickShotCustomerId || selectedCustomerId || wecomLeadsForShot[0]?.id || '';
-      const activeShotName = leads.find(l => l.id === activeShotTarget)?.name || '当前客户';
 
-      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles),
-        h('div', { className: 'sales-page' },
+      return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles + coachStyles + progressStyles),
+        h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
           // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
-          h('header', { className: 'sales-cmdbar' },
+          !(useV2Workbench && tab === 'workbench') && h('header', { className: 'sales-cmdbar' },
             h('div', { className: 'sales-cmdbar-left' },
               h('span', { className: 'sales-brand-pill' },
                 h('span', { className: 'sales-brand-dot', 'aria-hidden': true }),
@@ -456,10 +454,6 @@
                 const key = acc.corpId + ':' + acc.userId;
                 return h('option', { key, value: key }, (acc.displayName || acc.name || acc.userId) + (acc.customerCount != null ? ' · ' + acc.customerCount : ''));
               })),
-              useV2Workbench && h('button', {
-                type: 'button', className: 'sales-cmd-btn',
-                onClick: () => { setQuickShotCustomerId(selectedCustomerId || ''); setQuickShotOpen(true); },
-              }, glyph('camera', 13), '快传截图'),
               useV2Workbench && h('button', {
                 type: 'button', className: 'sales-cmd-btn',
                 onClick: () => setMomentsOpen(true),
@@ -506,29 +500,13 @@
         renderSettingsModal(),
 
         // Overlay 2: Batch 3 Moments v2 Copy & Rhythm Manager
-        momentsOpen && h(Modal, { title: '朋友圈管家 v2', onClose: () => setMomentsOpen(false) },
+        momentsOpen && h(Modal, { title: '朋友圈管家', onClose: () => setMomentsOpen(false) },
           h('div', { className: 'sales-moments-top' },
             h('div', { style: { display: 'grid', gap: '2px' } },
-              h('h2', null, '朋友圈管家 v2'),
-              h('span', { className: 'sales-label' }, '4 大教培栏目 · 今日 4 档节拍打卡 · 4:4:2 配比 · 14 天养号')),
+              h('h2', null, '朋友圈管家'),
+              h('span', { className: 'sales-label' }, '写文案、制作配图，发布后再打卡。')),
             h(CloseButton, { onClose: () => setMomentsOpen(false) })),
           h(MomentsPanel)),
-
-        // Overlay 3: Quick Screenshot Upload Modal
-        quickShotOpen && h(Modal, { title: '快传聊天截图', onClose: () => setQuickShotOpen(false) },
-          h('div', { className: 'sales-toolbar', style: { marginBottom: '12px' } },
-            h('strong', { style: { fontSize: '15px' } }, '快传聊天截图'),
-            h(CloseButton, { onClose: () => setQuickShotOpen(false) })),
-          wecomLeadsForShot.length > 0 && h('div', { className: 'sales-form', style: { marginBottom: '12px' } },
-            h('label', null, '目标企微客户',
-              h('select', { value: activeShotTarget, onChange: event => setQuickShotCustomerId(event.target.value) },
-                ...wecomLeadsForShot.map(l => h('option', { key: l.id, value: l.id }, l.name))))),
-          wecomCustomerId(activeShotTarget)
-            ? h(ScreenshotImport, {
-              lead: { id: activeShotTarget, name: activeShotName },
-              onSaved: () => { setCrmRevision(v => v + 1); },
-            })
-            : caption('请先在左侧选择一位企微客户，再上传聊天截图。')),
 
         // Overlay 4: Ctrl+K Quick Command Palette
         cmdkOpen && (() => {

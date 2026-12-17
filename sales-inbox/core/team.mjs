@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './request-error.mjs';
+import { disabledCollectorPaths, disabledCollectorReply } from './disabled-collector.mjs';
 import { isR4Endpoint } from './r4-routes.mjs';
 import { readBody, reply, staticAsset } from './http.mjs';
 import { publicHttpsOrigin, requestPeer, sanitizedHeaders, withRequestPeer, wecomReturnCsp, workbenchCsp } from './trusted-web.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from '../recording-media.mjs';
-import { disabledCollector } from '../collector/protocol.mjs';
 
 const recordingRoutes = new Map([
   [recordingPath, ['GET', 'POST']], [recordingUploadPath, ['POST']], [recordingMediaPath, ['GET', 'HEAD']],
@@ -31,6 +31,8 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, harnessEnt
   const teamAssets = new Map([
     ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
     ['/sales/team-static/sales-team.js', ['sales-team.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/recording-worker.js', ['wwwroot/recording-worker.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/mediabunny-1.66.8.js', ['wwwroot/mediabunny-1.66.8.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/workbench.js', ['client.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/sales-team-renderer.js', ['wwwroot/sales-team-renderer.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/workspace.js', ['workspace.js', 'text/javascript; charset=utf-8']],
@@ -40,6 +42,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, harnessEnt
     .map(([path, [file, type]]) => [path, staticAsset(join(HERE, file), type)]));
   async function handleSalesTeam(request) {
     const url = new URL(request.url);
+    if (disabledCollectorPaths.team.includes(url.pathname)) return disabledCollectorReply(request);
     const recordingMethods = recordingRoutes.get(url.pathname);
     if (recordingMethods) {
       if (!recordingMethods.includes(request.method)) throw new RequestError(405, '操作方式不支持');
@@ -61,7 +64,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, harnessEnt
     if (isR4 || url.pathname === '/sales/team-api/pc-mobile-session') {
       return salesTeam(withRequestPeer(new Request(request, { headers: sanitizedHeaders(request.headers) }), requestPeer(request)));
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|view-mode|customers|knowledge|daily|chat|followup|followup-settings|followup-location|local-wecom|local-wecom-onboarding|notification-status|notify-settings|collection-status|people|collector|collector-device|boss-board|boss-board-sales)$/.test(url.pathname)) {
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|view-mode|customers|knowledge|daily|chat|followup|followup-settings|followup-location|notification-status|notify-settings|people|boss-board|boss-board-sales)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
@@ -69,17 +72,13 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, harnessEnt
     const forwarded = withRequestPeer(new Request(url, {
       method: request.method, headers,
       ...(request.method === 'POST' ? { body: JSON.stringify(await readBody(request,
-        /\/(chat|collector-device|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 64000 : 8192)) } : {}),
+        url.pathname.endsWith('/chat') ? 64000 : 8192)) } : {}),
     }), requestPeer(request));
     const result = await salesTeam(forwarded);
     result.headers.set('X-Content-Type-Options', 'nosniff');
     result.headers.set('Referrer-Policy', 'no-referrer');
     result.headers.set('Content-Security-Policy', "frame-ancestors 'self'");
     return result;
-  }
-
-  function handleHostWeComOnboarding() {
-    return reply(409, disabledCollector);
   }
 
   async function receiveWecomLogin(request) {
@@ -107,5 +106,5 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, harnessEnt
       { status: check || accepted ? 200 : 400, headers });
   }
 
-  return { handleSalesTeam, receiveWecomLogin, handleHostWeComOnboarding };
+  return { handleSalesTeam, receiveWecomLogin, handleHostWeComOnboarding: request => disabledCollectorReply(request, 64000) };
 }

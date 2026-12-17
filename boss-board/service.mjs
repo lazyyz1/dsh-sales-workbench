@@ -7,7 +7,7 @@ import {
   createStandaloneBossBoard,
 } from './board.mjs';
 import { createHttpDepartmentProvider } from './http-provider.mjs';
-import { createBossBoardRegistry } from './registry.mjs';
+import { canActor, createBossBoardRegistry } from './registry.mjs';
 
 const HERE = fileURLToPath(new URL('./', import.meta.url));
 
@@ -74,7 +74,7 @@ export function loadConfiguredHttpDepartments(env = process.env, logger = consol
   return list;
 }
 
-export function createBossBoardPluginService({ getHost = () => null, httpProviders = [], now = Date.now, env = process.env } = {}) {
+export function createBossBoardPluginService({ getHost = () => null, httpProviders = [], now = Date.now } = {}) {
   const registry = createBossBoardRegistry({
     providers: [
       {
@@ -131,10 +131,24 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     return board(request, actor).catch(apiError);
   }
 
-  async function handleWeb(request, { isHarnessManager = false, remoteAddress } = {}) {
+  async function handleWeb(request, { isHarnessManager = false } = {}) {
     const url = new URL(request.url);
+    if (staticFiles.has(url.pathname)) {
+      if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
+      return staticFiles.get(url.pathname)(request);
+    }
+    if (url.pathname !== '/boss-board' && !bossBoardApiPaths.includes(url.pathname)) return jsonResponse(404, { error: '找不到此操作' });
+    const host = getHost();
+    if (!host || (isHarnessManager && !host.resolveTeamActor)) return jsonResponse(503, { status: 'unconfigured', error: '老板看板服务尚未连接' });
+    // All transports, including Harness, must resolve the current employee before accessing the board.
+    let actor;
+    try { actor = await host.resolveTeamActor?.(request); }
+    catch (error) { return apiError(error); }
+    if (actor instanceof Response) return actor;
+    if (!actor) return handleApi(request, null);
     if (url.pathname === '/boss-board') {
       if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
+      if (!canActor(actor, 'boss:board')) return jsonResponse(403, { error: '没有老板看板权限' });
       const html = readFileSync(join(HERE, 'web.html'), 'utf8');
       const headers = {
         'content-type': 'text/html; charset=utf-8',
@@ -145,34 +159,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
       };
       return new Response(request.method === 'HEAD' ? null : html, { status: 200, headers });
     }
-    if (staticFiles.has(url.pathname)) {
-      if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
-      return staticFiles.get(url.pathname)(request);
-    }
-    if (bossBoardApiPaths.includes(url.pathname)) {
-      const host = getHost();
-      if (!host) return jsonResponse(503, { status: 'unconfigured', error: '老板看板服务尚未连接' });
-      const devOpen = env?.DSH_BOSS_BOARD_DEV_OPEN === '1' &&
-        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress) &&
-        !request.headers.has('x-forwarded-for') && !request.headers.has('x-sales-proxy-auth') &&
-        !env?.DSH_SALES_CORE_CONFIG &&
-        env?.DSH_SALES_CLOUD !== '1';
-      let actor = null;
-      // Harness 令牌不再直接等于老板身份：不是销售超级管理员登录时，按浏览器里的飞书身份和权限看
-      const manager = isHarnessManager && !(await host.harnessAdminRejection?.(request));
-      if (manager || devOpen) {
-        actor = host.harnessBossActor?.();
-        if (!actor) return jsonResponse(503, { status: 'unconfigured', error: '老板看板身份服务尚未连接' });
-      } else if (host?.resolveTeamActor) {
-        let resolved;
-        try { resolved = await host.resolveTeamActor(request); }
-        catch (error) { return apiError(error); }
-        if (resolved instanceof Response) return resolved;
-        actor = resolved;
-      }
-      return await handleApi(request, actor);
-    }
-    return jsonResponse(404, { error: '找不到此操作' });
+    return handleApi(request, actor);
   }
 
   return { registry, board, handleApi, handleWeb };

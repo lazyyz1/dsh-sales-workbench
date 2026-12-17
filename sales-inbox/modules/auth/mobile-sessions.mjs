@@ -88,13 +88,15 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     const pcOnly = identity.origin === 'pc' && identity.sessionKind === 'sales_pc';
     if (!boss && !pcOnly && identity.sessionKind !== 'sales_wecom') invalid();
     const roles = identity.salesView ? ['sales'] : boss ? accounts.boardRolesFor(person) : accounts.rolesFor(person);
-    const actor = actorContext(personId, roles, assertCurrent, {
+    const baseActor = actorContext(personId, roles, assertCurrent, {
       tenantId: person.feishu_tenant, teamIds: accounts.directory.access(personId).teamIds,
       teamsFor: id => accounts.directory.access(id).teamIds,
     });
+    const actor = boss ? Object.freeze({ ...baseActor, sessionKind: identity.sessionKind,
+      permissions: Object.freeze(baseActor.permissions.filter(p => p !== 'customers:write')) }) : baseActor;
     let binding;
     if (boss) {
-      if (!can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
+      if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
     } else {
       requireSalesRole(person);
       if (!pcOnly) binding = verifiedBinding(personId, identity, issuing);
@@ -118,6 +120,14 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
   function checkEpochs(saved, current) {
     if (saved.salesEpoch !== current.salesEpoch) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位授权已变化');
     if (saved.credentialEpoch !== current.credentialEpoch) deny(403, 'MOBILE_CREDENTIAL_REVOKED', '登录凭据已撤销');
+  }
+
+  // 后台任务不保存登录令牌，也不延长会话。每次执行重新读取人员、岗位、绑定和撤权版本。
+  function authorizeSalesTask(personId, grant) {
+    const session = { ...grant, sessionKind: 'sales_wecom' };
+    const current = authorize(personId, session);
+    checkEpochs(session, current);
+    return { actor: current.actor, person: current.person, session };
   }
 
   function issue(personId, options, expected) {
@@ -220,5 +230,5 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       abortAfterCommit(storage, { personId, tokenHash }, 'MOBILE_LOGOUT');
     });
   }
-  return { requireSalesRole, issuanceGrant, issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
+  return { requireSalesRole, issuanceGrant, authorizeSalesTask, issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
 }

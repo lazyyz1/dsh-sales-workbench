@@ -267,6 +267,7 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
   });
   const recordingSigningKey = () => createHmac('sha256', keyFor(false)).update('sales-mobile-recording-url-v1').digest();
   const screenshotSigningKey = () => createHmac('sha256', keyFor(false)).update('sales-mobile-screenshot-url-v1').digest();
-  return { get, stored, setMany, recordingSigningKey, screenshotSigningKey, env: effectiveEnv, clear() { cache.clear(); key?.fill(0); key = undefined; } };
+  return { get, stored, setMany, deploymentManaged: section => Object.hasOwn(deployment, section),
+    recordingSigningKey, screenshotSigningKey, env: effectiveEnv, clear() { cache.clear(); key?.fill(0); key = undefined; } };
 }
 import { assertBrowserWrite } from './core/authorization.mjs';

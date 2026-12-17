@@ -7,6 +7,16 @@ const bundle = {
     const panelId = 'boss-board';
 
     const boardStyles = `
+      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
+        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
+      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }
+      .bb-acq div:first-child { border:0; }
+      .bb-acq strong { color:var(--bb-heading); font-size:23px; margin-right:4px; font-weight:600; font-variant-numeric:tabular-nums; }
+      .bb-acq div:nth-child(2) strong { color:var(--bb-blue); }
+      .bb-acq small:first-child { display:block; margin-bottom:5px; }
+      .bb-acq small,.bb-acq p { color:var(--bb-muted); font-size:12px; }
+      .bb-acq p { grid-column:1/-1; margin:14px 18px 0; padding-block:10px; border-top:1px solid var(--bb-line); line-height:1.6; }
+      @media(max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
       /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
         --bb-bg: #ffffff;
@@ -136,6 +146,10 @@ const bundle = {
         min-width: 0;
         flex-wrap: wrap;
       }
+      .bb-brand-bars { display: inline-flex; align-items: flex-end; justify-content: center; gap: 2px; width: 24px; height: 24px; padding-bottom: 6px; margin-right: 8px; vertical-align: middle; border-radius: 6px; background: var(--bb-text); }
+      .bb-brand-bars i { width: 2px; height: 10px; background: var(--bb-bg); border-radius: 2px; }
+      .bb-brand-bars i:nth-child(2) { height: 14px; }
+      .bb-brand-bars i:nth-child(3) { height: 7px; }
       .bb-brand-title {
         display: inline-flex;
         align-items: center;
@@ -368,6 +382,8 @@ const bundle = {
         transition: background 120ms ease;
       }
       .bb-kpi-cell:first-child { border-left: 0; }
+      .bb-root button.bb-kpi-cell { font: inherit; text-align: left; cursor: pointer; color: inherit; background: transparent; border-top: none; border-right: none; border-bottom: none; }
+      .bb-root .bb-kpi-cell:focus-visible, .bb-root .bb-row-clickable:focus-visible { outline: 2px solid var(--bb-blue); outline-offset: -2px; }
       .bb-kpi-cell:hover { background: var(--bb-surface); }
       .bb-kpi-main { display: grid; gap: 5px; min-width: 0; flex: 1; }
       .bb-kpi-eyebrow {
@@ -394,7 +410,6 @@ const bundle = {
       .bb-kpi-val[data-tone="orange"] { color: var(--bb-orange); }
       .bb-kpi-val[data-tone="green"] { color: var(--bb-green); }
       .bb-kpi-val small { font-size: 12.5px; font-weight: 500; color: var(--bb-subtle); letter-spacing: 0; }
-      .bb-kpi-arrow { font-size: 16px; color: var(--bb-subtle); font-weight: 400; margin: 0 1px; }
       .bb-kpi-sub {
         font-size: 11.5px;
         color: var(--bb-subtle);
@@ -405,18 +420,7 @@ const bundle = {
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .bb-kpi-bar-wrap {
-        margin-top: 2px;
-        width: 100%;
-        max-width: 128px;
-        height: 4px;
-        border-radius: 999px;
-        background: var(--bb-track);
-        overflow: hidden;
-      }
-      .bb-kpi-bar-fill { height: 100%; border-radius: 999px; background: var(--bb-green); transition: width 320ms ease; }
-      .bb-kpi-bar-fill[data-tone="orange"] { background: var(--bb-orange); }
-      .bb-kpi-bar-fill[data-tone="red"] { background: var(--bb-red); }
+      .bb-root button.bb-kpi-cell:hover { background: var(--bb-surface); }
       .bb-mini-ring {
         flex: none;
         width: 46px;
@@ -483,7 +487,7 @@ const bundle = {
       .bb-funnel { display: grid; gap: 8px; }
       .bb-funnel-row {
         display: grid;
-        grid-template-columns: 64px minmax(0, 1fr) 54px 58px;
+        grid-template-columns: 82px minmax(0, 1fr) 58px;
         align-items: center;
         gap: 10px;
       }
@@ -513,16 +517,6 @@ const bundle = {
         white-space: nowrap;
       }
       .bb-funnel-val small { font-size: 11px; font-weight: 400; color: var(--bb-subtle); margin-left: 2px; }
-      .bb-funnel-conv {
-        text-align: right;
-        font-size: 11px;
-        color: var(--bb-subtle);
-        white-space: nowrap;
-      }
-      .bb-funnel-conv[data-bottleneck="true"] {
-        color: var(--bb-orange);
-        font-weight: 600;
-      }
 
       /* Chart 2: Attio 10px Flat Stage Bar + Crisp 5-Col Legend (Overflow-Safe) */
       .bb-prop-bar {
@@ -758,12 +752,6 @@ const bundle = {
         border: 1px solid var(--bb-line);
       }
 
-      .bb-micro-bar { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--bb-muted); }
-      .bb-micro-track { display: block; width: 44px; height: 4px; border-radius: 999px; background: var(--bb-track); overflow: hidden; flex: none; }
-      .bb-micro-fill { display: block; height: 100%; border-radius: 999px; background: var(--bb-blue); }
-      .bb-micro-fill[data-tone="green"] { background: var(--bb-green); }
-      .bb-micro-fill[data-tone="orange"] { background: var(--bb-orange); }
-      .bb-micro-fill[data-tone="red"] { background: var(--bb-red); }
 
       /* Right Action Rail: Tabbed [待决雷达 | S/A 重点] */
       .bb-rail-tabs {
@@ -1024,16 +1012,9 @@ const bundle = {
       .bb-drawer-bubble small { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--bb-subtle); }
 
       /* V5 Interactive Matrix Scope Sync + Inline Communication Conversion Bar */
-      .bb-pill-btn { cursor: pointer; font-family: inherit; transition: opacity 120ms ease; }
-      .bb-pill-btn:hover { opacity: 0.82; }
       .bb-row-clickable { cursor: pointer; transition: background 110ms ease; }
       .bb-row-clickable.is-selected td { background: var(--bb-blue-fill); }
       .bb-row-clickable.is-selected td:first-child { box-shadow: inset 2.5px 0 0 var(--bb-blue); }
-      .bb-comm-cell { display: grid; gap: 3px; min-width: 60px; }
-      .bb-comm-track { display: block; height: 3px; border-radius: 99px; background: var(--bb-track); overflow: hidden; }
-      .bb-comm-fill { display: block; height: 100%; border-radius: 99px; background: var(--bb-blue); }
-      .bb-comm-fill[data-tone="green"] { background: var(--bb-green); }
-      .bb-comm-fill[data-tone="orange"] { background: var(--bb-orange); }
       .bb-person-scope-bar {
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
         padding: 6px 10px; border-radius: 7px; font-size: 12px; color: var(--bb-blue);
@@ -1099,12 +1080,6 @@ const bundle = {
 
     const SidebarIcon = props => h(Icon, { name: 'dashboard', size: props?.size || 16 });
 
-    const avatarTone = name => {
-      let hash = 0;
-      for (const ch of String(name || '')) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-      return hash % 5;
-    };
-
     const formatTime = (value, timezone = 'Asia/Shanghai') => {
       if (!value) return '—';
       const ms = Date.parse(value);
@@ -1139,8 +1114,6 @@ const bundle = {
       'off-duty': { label: '休息', tone: '' },
       unknown: { label: '未知', tone: '' },
     };
-
-    const deptIconName = id => ({ sales: 'sales', hr: 'hr', am: 'am', production: 'production' })[id] || 'overview';
 
     // Pluggable per-department frontend view registry:
     // Any department plugin (HR, AM, Production, etc.) can register its own React renderer
@@ -1261,9 +1234,9 @@ const bundle = {
     };
 
     function classifyFocusDate(nextAt, todayStr) {
-      if (!nextAt) return { text: '待安排', tone: '' };
+      if (!nextAt) return { text: '时间待核对', tone: '' };
       const day = String(nextAt).slice(0, 10);
-      if (day < todayStr) return { text: '逾期 · ' + day.slice(5), tone: 'red' };
+      if (day < todayStr) return { text: '待核对 · ' + day.slice(5), tone: 'red' };
       if (day === todayStr) return { text: '今日待跟', tone: 'orange' };
       return { text: day.slice(5), tone: 'blue' };
     }
@@ -1314,8 +1287,10 @@ const bundle = {
       return data;
     }
     async function bbMobileBlob(url, signal) {
+      const resource = new URL(url, window.location.href);
+      if (resource.origin !== window.location.origin || !resource.pathname.startsWith('/sales/m-api/')) throw new Error('请从客户工作台核对原件');
       const token = await bbGetMobileToken();
-      const res = await fetch(url, { headers: { authorization: 'Bearer ' + token }, signal });
+      const res = await fetch(resource, { headers: { authorization: 'Bearer ' + token }, signal, redirect: 'error' });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
         throw Object.assign(new Error(res.status === 410 ? '原图已过 30 天留存期' : data?.error || '媒体加载失败'), { status: res.status, code: data?.code });
@@ -1341,18 +1316,23 @@ const bundle = {
       const [imgPreview, setImgPreview] = useState(null);
       const [audioMap, setAudioMap] = useState({});
       const blobs = useRef([]);
+      const mediaController = useRef(null);
+      const [plans, setPlans] = useState(null);
 
       useEffect(() => {
         const controller = new AbortController();
         setLoading(true); setError(''); setDetail(null); setPortrait(null); setEvidence(null); setImgPreview(null); setAudioMap({});
+        mediaController.current = controller;
+        setPlans(null);
         const cid = encodeURIComponent(target.id);
         Promise.all([
           bbMobileJson('/customers/' + cid, controller.signal),
           bbMobileJson('/customers/' + cid + '/portrait', controller.signal).catch(() => null),
           bbMobileJson('/customers/' + cid + '/evidence?limit=30', controller.signal).catch(() => null),
-        ]).then(([d, p, ev]) => {
+          bbMobileJson('/customers/' + cid + '/followups', controller.signal).catch(() => null),
+        ]).then(([d, p, ev, tasks]) => {
           if (controller.signal.aborted) return;
-          setDetail(d); setPortrait(p); setEvidence(ev); setLoading(false);
+          setDetail(d); setPortrait(p); setEvidence(ev); setPlans(tasks); setLoading(false);
         }, err => {
           if (!controller.signal.aborted) { setError(err?.message || '暂无法读取客户详情'); setLoading(false); }
         });
@@ -1366,7 +1346,9 @@ const bundle = {
       async function openImage(url) {
         setImgPreview({ loading: true, url: '', error: '' });
         try {
-          const blob = await bbMobileBlob(url);
+          const signal = mediaController.current.signal;
+          const blob = await bbMobileBlob(url, signal);
+          if (signal.aborted) return;
           const obj = URL.createObjectURL(blob);
           blobs.current.push(obj);
           setImgPreview({ loading: false, url: obj, error: '' });
@@ -1378,7 +1360,9 @@ const bundle = {
         if (!rec?.mediaUrl || audioMap[rec.recordingId]?.url) return;
         setAudioMap(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
         try {
-          const blob = await bbMobileBlob(rec.mediaUrl);
+          const signal = mediaController.current.signal;
+          const blob = await bbMobileBlob(rec.mediaUrl, signal);
+          if (signal.aborted) return;
           const obj = URL.createObjectURL(blob);
           blobs.current.push(obj);
           setAudioMap(cur => ({ ...cur, [rec.recordingId]: { url: obj } }));
@@ -1388,6 +1372,9 @@ const bundle = {
       }
 
       const cust = detail?.customer;
+      const mediaLink = label => target.drilldown?.webHref
+        ? h('button', { type: 'button', className: 'bb-btn-link', onClick: () => onNavigate?.(target.drilldown) }, '在工作台' + label)
+        : h('span', { className: 'bb-meta-line' }, '请到客户工作台' + label);
       const stageMap = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', sleeping: '休眠', lost: '已流失', won: '已成交' };
       const messages = evidence?.messages || [];
       const recordings = evidence?.recordings || [];
@@ -1400,7 +1387,7 @@ const bundle = {
               h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
                 target.grade && h('span', { className: 'bb-pill', 'data-grade': target.grade }, target.grade + ' 级'),
                 h('h3', null, cust?.name || target.name),
-                h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '只读穿透')),
+                h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '只读')),
               h('span', { className: 'bb-meta-line' }, [
                 cust?.wecomAccountName,
                 cust?.ownerName && '负责：' + cust.ownerName,
@@ -1415,6 +1402,14 @@ const bundle = {
             h('span', { className: 'bb-meta-line' }, error),
             target.drilldown && h('button', { type: 'button', className: 'bb-btn', onClick: () => onNavigate?.(target.drilldown) }, '直接跳往工作台查看', h(Icon, { name: 'arrowUpRight', size: 13 }))),
           cust && h(Fragment, null,
+            h('div', { className: 'bb-drawer-section' },
+              h('h4', null, '跟进计划 · 只读'),
+              cust.contactRestricted && h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '勿扰 · 暂停主动联系'),
+              !Array.isArray(plans?.items) ? h('span', { className: 'bb-meta-line' }, '没有取得计划明细，请在工作台核实。')
+                : !plans.items.length ? h('span', { className: 'bb-meta-line' }, '暂无计划记录')
+                  : plans.items.slice(0, 5).map(task => h('div', { key: task.id },
+                    h('span', { className: 'bb-pill' }, ({ open: '待跟进', done: '已完成', retry: '待重排', cancelled: '已取消' })[task.state] || '待核对'),
+                    ' ', task.title || '跟进', ' ', task.day || '', ' ', task.start || ''))),
             pFields && h('div', { className: 'bb-drawer-section' },
               h('h4', null, '6 维客户画像'),
               h('div', { className: 'bb-portrait-grid' },
@@ -1427,8 +1422,7 @@ const bundle = {
                     f?.quote && h('span', { className: 'bb-portrait-quote' }, '“' + f.quote + '”'));
                 }))),
             h('div', { className: 'bb-drawer-section' },
-              h('h4', null, '推进计划与三层标签'),
-              h('div', { style: { fontSize: '12.5px', fontWeight: 500 } }, '下一步：' + (cust.nextStep?.trim() || '未安排') + (cust.nextFollowAt ? '（' + cust.nextFollowAt + '）' : '')),
+              h('h4', null, '客户标签'),
               h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '5px' } },
                 ...(cust.systemTags || []).map(t => h('span', { key: 's:' + t, className: 'bb-pill', 'data-tone': 'orange' }, t)),
                 ...(cust.productTags || []).map(t => h('span', { key: 'p:' + t, className: 'bb-pill', 'data-tone': 'blue' }, t)),
@@ -1438,8 +1432,8 @@ const bundle = {
               ...recordings.map(rec => {
                 const slot = audioMap[rec.recordingId];
                 return h('div', { key: rec.recordingId, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
-                  h('span', { className: 'bb-meta-line bb-num' }, String(rec.occurredAt || '').slice(0, 16).replace('T', ' ') + (Number.isFinite(rec.duration) ? ' · ' + Math.round(rec.duration) + '秒' : '')),
-                  slot?.url ? h('audio', { controls: true, autoPlay: true, src: slot.url, style: { height: '30px', width: '100%' } })
+                  h('span', { className: 'bb-meta-line bb-num' }, formatTime(rec.occurredAt) + (Number.isFinite(rec.duration) ? ' · ' + Math.round(rec.duration) + '秒' : '')),
+                  standaloneMode ? mediaLink('播放录音') : slot?.url ? h('audio', { controls: true, autoPlay: true, src: slot.url, style: { height: '30px', width: '100%' } })
                     : slot?.error ? h('span', { className: 'bb-meta-line' }, slot.error)
                       : h('button', { type: 'button', className: 'bb-btn', disabled: Boolean(slot?.loading), onClick: () => void loadAudio(rec) }, slot?.loading ? '加载中…' : '播放录音'));
               })),
@@ -1451,14 +1445,14 @@ const bundle = {
               imgPreview.error && h('span', { className: 'bb-meta-line' }, imgPreview.error),
               imgPreview.url && h('img', { src: imgPreview.url, alt: '截图原图', className: 'bb-drawer-img' })),
             h('div', { className: 'bb-drawer-section' },
-              h('h4', null, '最近聊天证据（' + messages.length + ' 条）'),
+              h('h4', null, '最近聊天证据（' + Math.min(messages.length, 15) + ' 条）'),
               messages.length > 0
-                ? h('ul', { className: 'bb-drawer-bubbles' }, ...messages.slice(-15).map(m => h('li', { key: m.id, className: 'bb-drawer-bubble', 'data-side': m.direction === 'outgoing' ? 'outgoing' : 'incoming' },
+                ? h('ul', { className: 'bb-drawer-bubbles' }, ...messages.slice(0, 15).map(m => h('li', { key: m.id, className: 'bb-drawer-bubble', 'data-side': m.direction === 'outgoing' ? 'outgoing' : 'incoming' },
                   h('span', null, m.content || '[非文本消息]'),
                   h('small', null,
-                    h('span', null, (m.direction === 'outgoing' ? '销售' : '客户') + ' · ' + String(m.occurredAt || '').slice(5, 16).replace('T', ' ')),
-                    m.imageUrl && h('button', { type: 'button', className: 'bb-btn-link', onClick: () => void openImage(m.imageUrl) }, '查看原图')))))
-                : h('span', { className: 'bb-meta-line' }, '暂无已入档聊天证据')),
+                    h('span', null, (m.direction === 'outgoing' ? '销售' : m.direction === 'incoming' ? '客户' : '方向待核对') + ' · ' + formatTime(m.occurredAt)),
+                    m.imageUrl && (standaloneMode ? mediaLink('查看原图') : h('button', { type: 'button', className: 'bb-btn-link', onClick: () => void openImage(m.imageUrl) }, '查看原图'))))))
+                : h('span', { className: 'bb-meta-line' }, evidence ? '暂无已入档聊天证据' : '没有取得聊天证据，请稍后重试。')),
             (cust.events || []).length > 0 && h('div', { className: 'bb-drawer-section' },
               h('h4', null, '最近跟进动态'),
               ...cust.events.slice(0, 6).map((ev, i) => h('div', { key: i, style: { fontSize: '12.5px', display: 'grid', gap: '2px', borderTop: i ? '1px solid var(--bb-line-soft)' : 'none', paddingTop: i ? '6px' : 0 } },
@@ -1474,8 +1468,29 @@ const bundle = {
       const [showDiverge, setShowDiverge] = useState(true);
       const [handledOverrides, setHandledOverrides] = useState({});
       const [radarBusy, setRadarBusy] = useState(false);
+      const [radarNote,setRadarNote] = useState(null);
+      const radarWrite = useRef(null);
+      useEffect(() => {
+        setHandledOverrides({});
+        setRadarNote(null);
+        setRadarBusy(false);
+        return () => { radarWrite.current?.abort(); radarWrite.current=null; };
+      },[dept]);
       const [drawerCustomer, setDrawerCustomer] = useState(null);
       const [selectedPersonId, setSelectedPersonId] = useState('');
+      const [account, setAccount] = useState('');
+      const accountKey = row => row.corpId && row.userId ? row.corpId + ':' + row.userId : '';
+      const matchesScope = row => account ? (accountKey(row) || row.wecomAccount) === account
+        : !selectedPersonId || row.personId === selectedPersonId;
+      function clearScope() { setAccount(''); setSelectedPersonId(''); }
+      function selectMode(mode) { clearScope(); setTeamViewMode(mode); }
+      function rowEvents(key, setter) {
+        if (!key) return {};
+        const toggle = () => { setter(cur => cur === key ? '' : key); setAlertFilter('all'); setFocusGrade('all'); };
+        return { tabIndex: 0, onClick: toggle, onKeyDown(event) {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); }
+        } };
+      }
 
       const byWecomAccount = Array.isArray(dept.byWecomAccount) ? dept.byWecomAccount : [];
       const bySales = Array.isArray(dept.bySales) ? dept.bySales : [];
@@ -1498,33 +1513,19 @@ const bundle = {
           return dept.v2Funnel.flow;
         }
         return [
-          { key: 'added', label: '新加好友', count: v2Summary.newCustomers ?? getMetric('sales.funnel.wechatAdded')?.value ?? 0, definition: '所选周期内新增或回流好友' },
-          { key: 'firstContacted', label: '已首联', count: getMetric('sales.funnel.wechatAdded')?.value ?? 0, definition: '周期内完成首次触达的客户' },
-          { key: 'effectiveComm', label: '有效沟通', count: getMetric('sales.funnel.communicationConfirmed')?.value ?? 0, definition: '周期内确认入档且含客户发言' },
-          { key: 'won', label: '成交', count: getMetric('sales.funnel.sales')?.value ?? 0, definition: '周期内已确认成交单数' },
+          { key: 'added', label: '新加好友', count: v2Summary.newCustomers ?? getMetric('sales.funnel.wechatAdded')?.value },
+          { key: 'firstContacted', label: '已首联', count: getMetric('sales.funnel.firstContacted')?.value },
+          { key: 'effectiveComm', label: '有效沟通', count: getMetric('sales.funnel.communicationConfirmed')?.value },
+          { key: 'won', label: '已登记成交', count: getMetric('sales.funnel.sales')?.value },
         ];
       }, [dept.v2Funnel, v2Summary, metricsById]);
       const flowMax = Math.max(1, ...flowRows.map(s => s.count || 0));
-
-      const bottleneck = useMemo(() => {
-        let worst = null;
-        for (let i = 1; i < flowRows.length; i++) {
-          const prev = flowRows[i - 1]?.count || 0;
-          const cur = flowRows[i]?.count || 0;
-          if (prev <= 0) continue;
-          const rate = Math.round((cur / prev) * 100);
-          if (!worst || rate < worst.rate) {
-            worst = { index: i, fromLabel: flowRows[i - 1].label, toLabel: flowRows[i].label, rate };
-          }
-        }
-        return worst;
-      }, [flowRows]);
 
       const stageSnapshot = useMemo(() => (
         Array.isArray(dept.v2Funnel?.stages) && dept.v2Funnel.stages.length > 0 ? dept.v2Funnel.stages : []
       ), [dept.v2Funnel]);
       const stageTotal = stageSnapshot.reduce((sum, s) => sum + (s.count || 0), 0);
-      const closedCounts = dept.v2Funnel?.closed || { sleeping: 0, lost: 0 };
+      const closedCounts = dept.v2Funnel?.closed;
 
       // Alerts & Radar
       const rawAlerts = dept.alerts || [];
@@ -1533,45 +1534,52 @@ const bundle = {
         const key = alertKeyOf(row, idx);
         return Object.hasOwn(handledOverrides, key) ? handledOverrides[key] : Boolean(row.handled);
       };
-      async function postRadarHandled(payload) {
+      async function postRadarHandled(payload,patch) {
+        if (radarBusy || radarWrite.current) return;
+        const request = radarWrite.current = new AbortController();
         setRadarBusy(true);
+        setRadarNote(null);
         const init = {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify(payload),
+          method:'POST',signal:AbortSignal.any([request.signal,AbortSignal.timeout(18000)]),
+          headers:{'content-type':'application/json',accept:'application/json'},
+          body:JSON.stringify(payload),
         };
         try {
-          const response = await fetch('/sales/team-api/boss-radar', init);
-          if (!response.ok && !standaloneMode && [401, 404].includes(response.status)) {
-            await fetch('/api/sales/boss-radar', init);
+          let response = await fetch('/sales/team-api/boss-radar',init);
+          if (!standaloneMode && [401,404].includes(response.status)) response = await fetch('/api/sales/boss-radar',init);
+          const data = await response.json().catch(()=>null);
+          if (request.signal.aborted) return;
+          if (!response.ok || data?.ok !== true || !data.handled || typeof data.handled !== 'object' ||
+              Array.isArray(data.handled) || !Object.entries(patch).every(([id,marked]) =>
+                marked ? Object.hasOwn(data.handled,id) && Boolean(data.handled[id]?.at) : !Object.hasOwn(data.handled,id))) {
+            return setRadarNote({error:true,text:response.status===403 ? '当前账号无权处理提醒。' : '没有取得处理回执，请刷新核对后重试。'});
           }
-        } catch {}
-        finally { setRadarBusy(false); }
+          setHandledOverrides(prev=>({...prev,...patch}));
+          setRadarNote({text:payload.action==='unmark' ? '已恢复这条提醒' : '已处理 ' + Object.keys(patch).length + ' 条提醒'});
+        } catch {
+          if (!request.signal.aborted) setRadarNote({error:true,text:'处理结果未确认，请刷新核对。'});
+        } finally {
+          if (radarWrite.current===request) { radarWrite.current=null; setRadarBusy(false); }
+        }
       }
-      function toggleAlertHandled(row, idx) {
-        const key = alertKeyOf(row, idx);
-        const next = !isAlertHandled(row, idx);
-        setHandledOverrides(prev => ({ ...prev, [key]: next }));
-        void postRadarHandled(next ? { action: 'mark', id: key, label: formatAlertText(row) } : { action: 'unmark', id: key });
+      function toggleAlertHandled(row,idx) {
+        if (!row.id) return;
+        const next = !isAlertHandled(row,idx);
+        void postRadarHandled(next ? { action:'mark', id:row.id, label:formatAlertText(row) } :
+          { action:'unmark', id:row.id },{[row.id]:next});
       }
       function markShownHandled() {
-        const targets = shownAlerts.filter((row, idx) => !isAlertHandled(row, idx));
-        if (!targets.length) return;
-        const patch = {};
-        const items = [];
-        for (const row of targets) {
-          const key = alertKeyOf(row, 0);
-          patch[key] = true;
-          items.push({ id: key, label: formatAlertText(row) });
-        }
-        setHandledOverrides(prev => ({ ...prev, ...patch }));
-        void postRadarHandled({ action: 'mark-many', items });
+        const targets = shownAlerts.filter((row,idx)=>row.id && !isAlertHandled(row,idx));
+        if (!targets.length || radarBusy || !window.confirm('确认将当前筛选的 ' + targets.length + ' 条提醒标记为已处理？')) return;
+        const items=targets.map(row=>({id:row.id,label:formatAlertText(row)}));
+        void postRadarHandled({action:'mark-many',items},Object.fromEntries(items.map(item=>[item.id,true])));
       }
       const alertGroup = cat => ({ customer: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
       const alertRank = row => (row.category === 'system' && row.severity === 'danger') ? -1 : (alertOrder[alertGroup(row.category)] ?? 9);
-      const alerts = useMemo(() => rawAlerts.filter((row, idx) => !isAlertHandled(row, idx)), [rawAlerts, handledOverrides]);
-      const handledAlerts = useMemo(() => rawAlerts.filter((row, idx) => isAlertHandled(row, idx)), [rawAlerts, handledOverrides]);
+      const teamAlerts = rawAlerts.filter((row, idx) => !isAlertHandled(row, idx));
+      const alerts = teamAlerts.filter(matchesScope);
+      const handledAlerts = rawAlerts.filter((row, idx) => isAlertHandled(row, idx) && matchesScope(row));
       const sortedAlerts = useMemo(() => [...alerts].sort((a, b) => alertRank(a) - alertRank(b)), [alerts]);
       const alertCounts = useMemo(() => ({
         all: alerts.length,
@@ -1582,8 +1590,7 @@ const bundle = {
       }), [alerts, handledAlerts]);
       const shownAlerts = (alertFilter === 'handled'
         ? handledAlerts
-        : sortedAlerts.filter(a => alertFilter === 'all' || alertGroup(a.category) === alertFilter))
-        .filter(a => !selectedPersonId || !a.personId || a.personId === selectedPersonId);
+        : sortedAlerts.filter(a => alertFilter === 'all' || alertGroup(a.category) === alertFilter));
 
       function formatAlertText(row) {
         const who = memberById.get(row.personId)?.name || '销售成员';
@@ -1599,14 +1606,13 @@ const bundle = {
       const alertAction = cat => ({ customer: '打开客户', quality: '核对', system: '去处理' })[cat] || '查看';
 
       // Focus S/A Wall
-      const focusRows = dept.focus || [];
-      const todayStr = period?.to || new Date().toISOString().slice(0, 10);
+      const focusRows = (dept.focus || []).filter(matchesScope);
+      const todayStr = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone || 'Asia/Shanghai' }).format(new Date());
       const sCount = focusRows.filter(r => r.grade === 'S').length;
       const aCount = focusRows.filter(r => r.grade === 'A').length;
-      const overdueFocus = focusRows.filter(r => r.nextAt && String(r.nextAt).slice(0, 10) < todayStr).length;
-      const filteredFocus = focusRows.filter(r =>
-        (focusGrade === 'all' || r.grade === focusGrade) && (!selectedPersonId || r.personId === selectedPersonId)
-      );
+      const filteredFocus = focusRows.filter(r => focusGrade === 'all' || r.grade === focusGrade);
+      const accountLabel = byWecomAccount.find(row => accountKey(row) === account)?.displayName;
+
       const selectedPersonName = selectedPersonId ? (memberById.get(selectedPersonId)?.name || bySales.find(s => s.personId === selectedPersonId)?.personName || '指定销售') : '';
       const accHealthCounts = byWecomAccount.reduce((acc, r) => {
         if (r.health === 'healthy') acc.healthy += 1;
@@ -1614,61 +1620,46 @@ const bundle = {
         else if (r.health === 'danger') acc.danger += 1;
         return acc;
       }, { healthy: 0, warning: 0, danger: 0 });
-      const endToEndRate = flowRows.length >= 2 && (flowRows[0]?.count || 0) > 0
-        ? Math.round(((flowRows[flowRows.length - 1]?.count || 0) / flowRows[0].count) * 1000) / 10
-        : null;
       function renderCommCell(first, eff) {
-        const f = Number(first) || 0;
-        const e = Number(eff) || 0;
-        const pct = f > 0 ? Math.min(100, Math.round((e / f) * 100)) : 0;
-        const tone = pct >= 70 ? 'green' : pct >= 45 ? 'blue' : 'orange';
-        return h('div', { className: 'bb-comm-cell bb-num', title: f > 0 ? '首联→有效转化 ' + pct + '%' : undefined },
-          h('span', null, f + ' / ' + e),
-          f > 0 && h('span', { className: 'bb-comm-track' }, h('span', { className: 'bb-comm-fill', 'data-tone': tone, style: { width: pct + '%' } })));
+        return h('span', { className: 'bb-num' }, first ?? '—', ' / ', eff ?? '—');
       }
 
       // Right Action Rail Tab: defaults to 'radar' when active alerts exist, otherwise 'focus'
       const [railTab, setRailTab] = useState(() => (rawAlerts.some(a => !a.handled) ? 'radar' : 'focus'));
+      const unknownAccount = account && (railTab === 'radar' ? rawAlerts : dept.focus || [])
+        .some(row => !accountKey(row) && !row.wecomAccount);
 
-      // Row 1 KPI Metrics (Deduplicated, 4 Executive Dimensions)
-      const wonDeals = flowRows.find(f => f.key === 'won')?.count ?? getMetric('sales.funnel.sales')?.value ?? 0;
-      const payCount = getMetric('sales.funnel.payments')?.value ?? 0;
-      const payPct = wonDeals > 0 ? Math.min(100, Math.round((payCount / wonDeals) * 100)) : 0;
-      const newAdded = flowRows.find(f => f.key === 'added')?.count ?? v2Summary.newCustomers ?? getMetric('sales.funnel.wechatAdded')?.value ?? 0;
-      const firstContacted = flowRows.find(f => f.key === 'firstContacted')?.count ?? 0;
-      const effectiveComm = flowRows.find(f => f.key === 'effectiveComm')?.count ?? getMetric('sales.funnel.communicationConfirmed')?.value ?? 0;
-      const commRate = newAdded > 0 ? Math.min(100, Math.round((effectiveComm / newAdded) * 100)) : (effectiveComm > 0 ? 100 : 0);
-
-      const uploadDone = v2Summary.uploadWeekDone ?? getMetric('v2_upload_week_done')?.value ?? 0;
-      const uploadSug = v2Summary.uploadSuggested ?? getMetric('v2_upload_suggested')?.value ?? 0;
-      const uploadDenom = uploadDone + uploadSug;
-      const uploadPct = uploadDenom > 0 ? Math.round((uploadDone / uploadDenom) * 100) : 100;
-
-      const riskyAccCount = v2Summary.riskyAccounts ?? getMetric('v2_risky_accounts')?.value ?? 0;
-      const deletedCount = v2Summary.deletedByCustomer ?? getMetric('v2_deleted_by_customer')?.value ?? 0;
-      const delRate = typeof v2Summary.singleDeleteRate === 'number'
-        ? v2Summary.singleDeleteRate
-        : (typeof getMetric('v2_single_delete_rate')?.value === 'number' ? getMetric('v2_single_delete_rate').value : null);
-      const retentionPct = delRate !== null ? Math.max(0, Math.round((1 - delRate) * 100))
-        : (byWecomAccount.length > 0 ? Math.round(((byWecomAccount.length - riskyAccCount) / byWecomAccount.length) * 100) : 100);
-
-      const saPipeline = v2Summary.saPipeline ?? focusRows.length;
-      const p0Urgent = v2Summary.p0Urgent ?? getMetric('v2_p0_urgent')?.value ?? 0;
-      const p1Overdue = v2Summary.p1Overdue ?? getMetric('v2_p1_overdue')?.value ?? 0;
+      const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+      const sa = count(v2Summary.saPipeline ?? getMetric('v2_sa_pipeline')?.value);
+      const late = count(v2Summary.saOverdue);
+      const health = sa > 0 && late != null && late <= sa ? Math.round(100 * (sa - late) / sa) : null;
+      const due = count(v2Summary.todayFollowup?.dueCustomers);
+      const done = count(v2Summary.todayFollowup?.completedCustomers);
+      const progress = due > 0 && done != null && done <= due ? Math.round(100 * done / due) : null;
+      const urgent = count(v2Summary.p0Urgent ?? getMetric('v2_p0_urgent')?.value);
+      const overdue = count(v2Summary.p1Overdue ?? getMetric('v2_p1_overdue')?.value);
+      const uploadDone = count(v2Summary.uploadWeekDone ?? getMetric('v2_upload_week_done')?.value);
+      const uploadSug = count(v2Summary.uploadSuggested ?? getMetric('v2_upload_suggested')?.value);
+      const risk = count(v2Summary.riskyAccounts ?? getMetric('v2_risky_accounts')?.value);
+      function metricCell(title, value, unit, hint, pct, tone, activate) {
+        return h(activate ? 'button' : 'div', { className: 'bb-kpi-cell',
+          ...(activate && { type: 'button', onClick: activate }) },
+          h('div', { className: 'bb-kpi-main' },
+            h('div', { className: 'bb-kpi-eyebrow' }, title),
+            h('div', { className: 'bb-kpi-val bb-num', 'data-tone': tone }, value ?? '—', h('small', null, unit)),
+            h('div', { className: 'bb-kpi-sub bb-num' }, hint)),
+          pct != null && h(MiniVectorRing, { pct, tone: tone || 'blue', label: pct + '%' }));
+      }
       const canViewRedline = hasV2Matrix
         ? [...byWecomAccount, ...bySales].some(r => r.redlineOpen !== null && r.redlineOpen !== undefined)
         : Boolean(getMetric('v2_redline_open'));
-      const redlineTotal = canViewRedline
-        ? (bySales.length ? bySales.reduce((s, r) => s + (r.redlineOpen || 0), 0) : (v2Summary.redlineOpen ?? getMetric('v2_redline_open')?.value ?? 0))
-        : null;
-      const urgentRiskTotal = p0Urgent + p1Overdue + (redlineTotal || 0);
 
       // Matrix filtering & Chart 3 (Symmetric Output vs Backlog Diverging Bars)
       const activeMode = hasV2Matrix ? teamViewMode : 'legacy';
       const queryLower = matrixQuery.trim().toLowerCase();
       const hasRowIssue = row => (row.p0Urgent || 0) > 0 || (row.p1Overdue || 0) > 0 || (row.redlineOpen || 0) > 0 || ['warning', 'danger'].includes(row.health) || (row.uploadSuggested || 0) > 0;
       const filteredAccounts = byWecomAccount.filter(row => {
-        if (queryLower && ![row.displayName, row.personName, row.deputyName].some(v => String(v || '').toLowerCase().includes(queryLower))) return false;
+        if (queryLower && ![row.displayName, row.personName].some(v => String(v || '').toLowerCase().includes(queryLower))) return false;
         if (onlyIssues && !hasRowIssue(row)) return false;
         return true;
       });
@@ -1684,35 +1675,13 @@ const bundle = {
       });
 
       const divergeRows = useMemo(() => {
-        const raw = activeMode === 'accounts'
-          ? filteredAccounts.slice(0, 8).map(r => ({
-            key: (r.corpId || 'x') + ':' + (r.userId || r.displayName),
-            label: r.displayName || '未关联',
-            output: (r.effectiveComm || 0) + (r.uploadWeekDone || 0),
-            outputTip: '有效沟通 ' + (r.effectiveComm || 0) + ' + 传图 ' + (r.uploadWeekDone || 0),
-            risk: (r.p0Urgent || 0) + (r.p1Overdue || 0) + (r.deletedByCustomer || 0),
-            riskTip: 'P0 ' + (r.p0Urgent || 0) + ' · P1 ' + (r.p1Overdue || 0) + ' · 单删 ' + (r.deletedByCustomer || 0),
-            danger: (r.p0Urgent || 0) > 0 || r.health === 'danger',
-          }))
-          : activeMode === 'sales'
-            ? filteredSales.slice(0, 8).map(r => ({
-              key: r.personId,
-              label: r.personName,
-              output: (r.effectiveComm || 0) + (r.uploadWeekDone || 0),
-              outputTip: '有效沟通 ' + (r.effectiveComm || 0) + ' + 传图 ' + (r.uploadWeekDone || 0),
-              risk: (r.p0Urgent || 0) + (r.p1Overdue || 0) + (r.deletedByCustomer || 0),
-              riskTip: 'P0 ' + (r.p0Urgent || 0) + ' · P1 ' + (r.p1Overdue || 0) + ' · 单删 ' + (r.deletedByCustomer || 0),
-              danger: (r.p0Urgent || 0) > 0 || r.health === 'danger',
-            }))
-            : filteredLegacyMembers.slice(0, 8).map(m => ({
-              key: m.personId,
-              label: m.name,
-              output: (m.businessActivity?.followed || 0) + (m.screenshotUpload?.weekDone || 0),
-              outputTip: '跟进 ' + (m.businessActivity?.followed || 0) + ' + 传图 ' + (m.screenshotUpload?.weekDone || 0),
-              risk: m.screenshotUpload?.suggested || 0,
-              riskTip: '建议补传 ' + (m.screenshotUpload?.suggested || 0),
-              danger: false,
-            }));
+        const rows = activeMode === 'accounts' ? filteredAccounts : activeMode === 'sales' ? filteredSales : [];
+        const raw = rows.slice(0, 8).map(row => ({
+          key: activeMode === 'accounts' ? accountKey(row) || row.displayName : row.personId,
+          label: activeMode === 'accounts' ? row.displayName || '未关联' : row.personName,
+          output: count(row.effectiveComm), outputTip: '所选期间有效沟通',
+          risk: count(row.p1Overdue), riskTip: '当前逾期', danger: row.p1Overdue > 0,
+        }));
         const maxOut = Math.max(1, ...raw.map(i => i.output));
         const maxRisk = Math.max(1, ...raw.map(i => i.risk));
         return raw.map(i => ({
@@ -1723,131 +1692,39 @@ const bundle = {
       }, [activeMode, filteredAccounts, filteredSales, filteredLegacyMembers]);
 
       function renderUploadProgress(done, suggested) {
-        const total = (done || 0) + (suggested || 0);
-        if (total === 0) {
-          return h('span', { className: 'bb-meta-line bb-num', title: '本周暂无建议补传任务' }, '无需补传');
-        }
-        const pct = Math.round(((done || 0) / total) * 100);
-        const tone = pct >= 75 ? 'green' : pct >= 45 ? 'orange' : 'red';
-        return h('span', { className: 'bb-micro-bar bb-num', title: '本周已传 ' + (done || 0) + ' 户 / 待补传 ' + (suggested || 0) + ' 户' },
-          h('span', { className: 'bb-micro-track' }, h('span', { className: 'bb-micro-fill', 'data-tone': tone, style: { width: pct + '%' } })),
-          h('span', null, (done || 0) + '/' + total));
+        return h('span', { className: 'bb-num', title: '本周已传 / 当前建议补传，时间窗口不同' },
+          done ?? '—', ' / ', suggested ?? '—');
       }
 
       return h(Fragment, null,
         // ROW 1: Full-Bleed 4-Col Hairline KPI Strip with Embedded Micro-Visuals
         h('section', { className: 'bb-kpi-band', 'aria-label': '核心经营指标' },
-          // Col 1: Confirmed Deals
-          h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-main' },
-              h('div', { className: 'bb-kpi-eyebrow' },
-                h('span', null, '确认成交'),
-                h('span', { className: 'bb-pill', 'data-tone': 'green' }, '已核实')),
-              h('div', { className: 'bb-kpi-val bb-num' }, wonDeals, h('small', null, '单')),
-              h('div', { className: 'bb-kpi-sub bb-num' }, '确认付款 ' + payCount + ' 笔'),
-              h('div', { className: 'bb-kpi-bar-wrap', title: '付款核实率 ' + payPct + '%' },
-                h('div', { className: 'bb-kpi-bar-fill', style: { width: payPct + '%' } })))),
+          progress != null
+            ? metricCell('今日跟进进度', done, '/ ' + due + ' 位', '剩余 ' + (due - done) + ' 位', progress)
+            : metricCell('当前逾期跟进', overdue, '位', '需立即处理 ' + (urgent ?? '—') + ' 位', null, overdue ? 'orange' : ''),
+          metricCell('S/A 重点客户', sa, '位', sa === 0 ? '暂无重点客户' : health == null ? '重点逾期数待核对' : '逾期 ' + late + ' 位 · 未逾期 ' + health + '%',
+            health, 'green', () => { clearScope(); setRailTab('focus'); setFocusGrade('all'); }),
+          metricCell('本周传图与企微健康', uploadDone, '位已传', '建议补充 ' + (uploadSug ?? '—') + ' 位 · 风险号 ' + (risk ?? '—') + ' 个'),
+          metricCell('待决雷达', teamAlerts.length, '条', '客户 ' + teamAlerts.filter(a => a.category === 'customer').length + ' 条 · 仅统计待处理提醒',
+            null, teamAlerts.length ? 'red' : '', () => { clearScope(); setRailTab('radar'); setAlertFilter('all'); })),
 
-          // Col 2: New Added & Effective Communication
-          h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-main' },
-              h('div', { className: 'bb-kpi-eyebrow' }, h('span', null, '新增与有效沟通')),
-              h('div', { className: 'bb-kpi-val bb-num' },
-                newAdded,
-                h('span', { className: 'bb-kpi-arrow' }, '→'),
-                effectiveComm,
-                h('small', null, '位')),
-              h('div', { className: 'bb-kpi-sub bb-num' }, '已首联 ' + firstContacted + ' 位 · 沟通率 ' + commRate + '%')),
-            h(MiniVectorRing, { pct: commRate, tone: commRate >= 60 ? 'blue' : 'orange', label: commRate + '%' })),
-
-          // Col 3: Upload Coverage & WeCom Health
-          h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-main' },
-              h('div', { className: 'bb-kpi-eyebrow' },
-                h('span', null, '传图与企微健康'),
-                riskyAccCount > 0
-                  ? h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '风险号 ' + riskyAccCount)
-                  : uploadSug > 0
-                    ? h('span', { className: 'bb-pill' }, '待补 ' + uploadSug)
-                    : h('span', { className: 'bb-pill', 'data-tone': 'green' }, '健康')),
-              h('div', { className: 'bb-kpi-val bb-num' }, uploadPct + '%', h('small', null, '覆盖')),
-              h('div', { className: 'bb-kpi-sub bb-num' },
-                '已传 ' + uploadDone + ' / 待补 ' + uploadSug + ' · 留存 ' + retentionPct + '%' + (deletedCount > 0 ? ' (-' + deletedCount + ')' : ''))),
-            h(MiniVectorRing, {
-              pct: uploadPct,
-              innerPct: retentionPct,
-              tone: uploadPct >= 70 ? 'green' : uploadPct >= 45 ? 'orange' : 'red',
-              innerTone: riskyAccCount > 0 ? 'orange' : 'blue',
-            })),
-
-          // Col 4: Urgent & Risk Governance + S/A Count
-          h('div', { className: 'bb-kpi-cell' },
-            h('div', { className: 'bb-kpi-main' },
-              h('div', { className: 'bb-kpi-eyebrow' },
-                h('span', null, '急跟与风控'),
-                h('button', {
-                  type: 'button',
-                  className: 'bb-pill bb-pill-btn bb-num',
-                  'data-tone': overdueFocus > 0 ? 'orange' : undefined,
-                  title: '点击查看右侧 S/A 重点客户',
-                  onClick: () => setRailTab('focus'),
-                }, 'S/A ' + saPipeline + (overdueFocus > 0 ? ' · 逾期 ' + overdueFocus : ' 位'))),
-              h('div', {
-                className: 'bb-kpi-val bb-num',
-                'data-tone': p0Urgent > 0 || (redlineTotal || 0) > 0 ? 'red' : p1Overdue > 0 ? 'orange' : 'green',
-                style: { cursor: 'pointer' },
-                title: '点击切到右侧待决雷达',
-                onClick: () => setRailTab('radar'),
-              }, urgentRiskTotal, h('small', null, '项')),
-              h('div', { className: 'bb-kpi-sub bb-num' },
-                'P0 ' + p0Urgent + ' · P1 ' + p1Overdue + (redlineTotal !== null ? ' · 红线 ' + redlineTotal : ' · 重点跟进正常')),
-              h('div', { className: 'bb-kpi-bar-wrap', title: urgentRiskTotal > 0 ? '待处理急跟与风险占比' : '风险清零' },
-                h('div', {
-                  className: 'bb-kpi-bar-fill',
-                  'data-tone': p0Urgent > 0 || (redlineTotal || 0) > 0 ? 'red' : p1Overdue > 0 ? 'orange' : 'green',
-                  style: { width: urgentRiskTotal > 0 ? Math.min(100, Math.max(12, urgentRiskTotal * 14)) + '%' : '100%' },
-                }))))),
-
-        // ROW 2: 56% / 44% Hairline Analytics Band
         h('div', { className: 'bb-grid-row bb-row-analytics' },
-          // Left: Chart 1 — Stepped Precision Funnel + Auto Bottleneck Callout
-          h('section', { className: 'bb-pane', 'aria-label': '期间转化效率' },
-            h('div', { className: 'bb-pane-head' },
-              h('div', { className: 'bb-pane-title' },
-                h('h2', null, '期间转化效率'),
-                endToEndRate !== null
-                  ? h('span', { className: 'bb-pill bb-num', 'data-tone': endToEndRate >= 8 ? 'green' : 'blue' }, '全链成交 ' + endToEndRate + '%')
-                  : h('span', { className: 'bb-meta-line' }, '期间流量口径')),
-              bottleneck
-                ? h('span', { className: 'bb-pill bb-num', 'data-tone': bottleneck.rate < 30 ? 'orange' : undefined },
-                  '最大卡点：' + bottleneck.fromLabel + '→' + bottleneck.toLabel + ' ' + bottleneck.rate + '%')
-                : h('span', { className: 'bb-meta-line' }, '悬停行可查看指标定义')),
+          h('section', { className: 'bb-pane', 'aria-label': '本期业务量' },
+            h('div', { className: 'bb-pane-head' }, h('div', { className: 'bb-pane-title' }, h('h2', null, '本期业务量')),
+              h('span', { className: 'bb-meta-line' }, '各项独立统计，含老客户')),
             h('div', { className: 'bb-funnel' },
-              ...flowRows.map((stage, i) => {
-                const prev = i > 0 ? flowRows[i - 1].count : null;
-                const rate = prev && prev > 0 ? Math.min(999, Math.round(((stage.count || 0) / prev) * 100)) : null;
-                const pct = (stage.count || 0) > 0 ? Math.max(4, Math.round(((stage.count || 0) / flowMax) * 100)) : 0;
-                const isWorst = Boolean(bottleneck && bottleneck.index === i && bottleneck.rate < 50);
-                return h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition || undefined },
-                  h('span', { className: 'bb-funnel-name' }, stage.label),
-                  h('div', { className: 'bb-funnel-track' },
-                    pct > 0 && h('div', {
-                      className: 'bb-funnel-bar',
-                      'data-stage': String(i),
-                      'data-bottleneck': isWorst ? 'true' : undefined,
-                      style: { width: pct + '%' },
-                    })),
-                  h('span', { className: 'bb-funnel-val bb-num' }, stage.count ?? 0, h('small', null, stage.key === 'won' ? '单' : '位')),
-                  h('span', { className: 'bb-funnel-conv bb-num', 'data-bottleneck': isWorst ? 'true' : undefined },
-                    i === 0 ? '基线' : (rate !== null ? ('→ ' + rate + '%') : '—')));
-              }))),
-
+              ...flowRows.map((stage, i) => h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition },
+                h('span', { className: 'bb-funnel-name' }, stage.label),
+                h('div', { className: 'bb-funnel-track' },
+                  h('div', { className: 'bb-funnel-bar', 'data-stage': String(i),
+                    style: { width: (100 * (count(stage.count) ?? 0) / flowMax) + '%' } })),
+                h('span', { className: 'bb-funnel-val bb-num' }, count(stage.count) ?? '—', h('small', null, stage.key === 'won' ? '单' : '位')))))),
           // Right: Chart 2 — Attio 10px Flat Stage Segmented Bar + 5-Stage Legend
-          h('section', { className: 'bb-pane', 'aria-label': '当前在池阶段分布' },
+          h('section', { className: 'bb-pane', 'aria-label': '当前客户阶段分布' },
             h('div', { className: 'bb-pane-head' },
               h('div', { className: 'bb-pane-title' },
-                h('h2', null, '当前在池阶段分布')),
-              h('span', { className: 'bb-pill bb-num' }, '活跃 ' + stageTotal + ' 位')),
+                h('h2', null, '当前客户阶段分布')),
+              h('span', { className: 'bb-pill bb-num' }, stageSnapshot.length ? '共 ' + stageTotal + ' 位' : '暂无快照')),
             stageTotal > 0
               ? h('div', { className: 'bb-prop-bar', 'aria-label': '在池阶段比例条' },
                 ...stageSnapshot.filter(s => (s.count || 0) > 0).map(s => {
@@ -1873,8 +1750,8 @@ const bundle = {
                     s.count ?? 0,
                     stageTotal > 0 && h('small', null, pct + '%')));
               })),
-            h('div', { className: 'bb-closed-strip bb-num' },
-              h('span', null, '已结案归档'),
+            closedCounts && h('div', { className: 'bb-closed-strip bb-num' },
+              h('span', null, '休眠与流失'),
               h('span', null, '休眠 ' + (closedCounts.sleeping ?? 0) + ' 位 · 流失 ' + (closedCounts.lost ?? 0) + ' 位')))),
 
         // ROW 3: 62% Team Execution Matrix + Diverging Chart | 38% Tabbed Attention Rail
@@ -1884,8 +1761,8 @@ const bundle = {
               h('div', { className: 'bb-pane-title' },
                 h('h2', null, '团队执行矩阵'),
                 hasV2Matrix && h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换企微号或销售矩阵' },
-                  h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => setTeamViewMode('accounts') }, '按企微号 (' + byWecomAccount.length + ')'),
-                  h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => setTeamViewMode('sales') }, '按销售 (' + bySales.length + ')')),
+                  h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => selectMode('accounts') }, '按企微号 (' + byWecomAccount.length + ')'),
+                  h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => selectMode('sales') }, '按销售 (' + bySales.length + ')')),
                 (accHealthCounts.healthy + accHealthCounts.warning + accHealthCounts.danger) > 0 && h('span', { className: 'bb-meta-line bb-num' },
                   '健康 ' + accHealthCounts.healthy + (accHealthCounts.warning ? ' · 注意 ' + accHealthCounts.warning : '') + (accHealthCounts.danger ? ' · 风险 ' + accHealthCounts.danger : ''))),
               h('div', { className: 'bb-toolbar' },
@@ -1894,7 +1771,7 @@ const bundle = {
                   className: 'bb-chip',
                   'aria-pressed': showDiverge,
                   onClick: () => setShowDiverge(v => !v),
-                }, '产出/积压图'),
+                }, '执行图'),
                 h('label', { className: 'bb-search' },
                   h(Icon, { name: 'search', size: 12 }),
                   h('input', {
@@ -1912,16 +1789,16 @@ const bundle = {
                 }, '仅看异常'))),
 
             // Chart 3: Symmetric "Output vs Backlog" Diverging Bar Chart
-            showDiverge && divergeRows.length > 0 && h('div', { className: 'bb-diverge', 'aria-label': '产出与风险积压双向对比图' },
+            showDiverge && divergeRows.length > 0 && h('div', { className: 'bb-diverge', 'aria-label': '期间有效沟通与当前逾期' },
               h('div', { className: 'bb-diverge-head' },
                 h('span', null, activeMode === 'accounts' ? '接待企微号' : '销售成员'),
-                h('span', { style: { textAlign: 'right', paddingRight: '4px' } }, '正向产出（有效沟通 + 传图）'),
+                h('span', { style: { textAlign: 'right', paddingRight: '4px' } }, '本期有效沟通'),
                 h('span', null),
-                h('span', { style: { paddingLeft: '4px' } }, '风险积压（P0 + P1 + 单删）')),
+                h('span', { style: { paddingLeft: '4px' } }, '当前逾期')),
               ...divergeRows.map(item => h('div', { key: item.key, className: 'bb-diverge-row' },
                 h('span', { className: 'bb-diverge-name', title: item.label }, item.label),
                 h('div', { className: 'bb-diverge-left', title: item.outputTip },
-                  h('span', { className: 'bb-dbar-num bb-num' }, item.output),
+                  h('span', { className: 'bb-dbar-num bb-num' }, item.output ?? '—'),
                   item.outPct > 0 && h('span', { className: 'bb-dbar-out', style: { width: Math.round(item.outPct * 0.78) + '%' } })),
                 h('span', { className: 'bb-diverge-axis', 'aria-hidden': true }),
                 h('div', { className: 'bb-diverge-right', title: item.riskTip },
@@ -1929,8 +1806,14 @@ const bundle = {
                   h('span', {
                     className: 'bb-dbar-num bb-num',
                     style: { color: item.danger ? 'var(--bb-red)' : item.risk > 0 ? 'var(--bb-orange)' : undefined },
-                  }, item.risk))))),
+                  }, item.risk ?? '—'))))),
 
+            dept.acquisitions && h('section',{className:'bb-acq','aria-label':'获客口径'},
+              ...[['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']].map(([title,key,unit])=>
+                h('div',{key},h('small',null,title),h('strong',null,dept.acquisitions[key]),h('small',null,unit))),
+              h('p',null,'新增待认领 ',dept.acquisitions.unclaimed,' 位 · 存量待认领 ',dept.acquisitions.unclaimedHeld,
+                ' 位 · 归属冲突 ',dept.acquisitions.conflictHeld || 0,
+                ' 位 · 原号待接管 ',dept.acquisitions.takeoverHeld || 0,' 位 · 原销售新增 ',dept.acquisitions.former || 0,' 位 · 归属待核 ',dept.acquisitions.pending,' 条 · 首获历史待核 ',dept.acquisitions.unknownFirst,' 位')),
             // Matrix Table
             activeMode === 'accounts'
               ? (filteredAccounts.length > 0
@@ -1938,21 +1821,22 @@ const bundle = {
                   h('table', { className: 'bb-table' },
                     h('thead', null, h('tr', null,
                       h('th', null, '接待企微号'),
-                      h('th', null, '负责 / 代管'),
+                      h('th', null, '负责人'),
                       h('th', null, '在池 / 新 / 删'),
                       h('th', null, '首联 / 有效'),
-                      h('th', null, 'P0 / P1 / S·A'),
-                      h('th', null, '本周传图'),
+                      h('th', null, '急跟 / 逾期 / S·A'),
+                      h('th', null, '已传 / 建议'),
                       canViewRedline && h('th', null, '红线'))),
                     h('tbody', null, ...filteredAccounts.map(row => {
                       const hm = healthMeta(row.health);
                       const rKey = (row.corpId || 'unlinked') + ':' + (row.userId || row.displayName);
-                      const isPicked = Boolean(row.personId && selectedPersonId === row.personId);
+                      const key = accountKey(row);
+                      const isPicked = key && account === key;
                       return h('tr', {
                         key: rKey,
-                        className: row.personId ? ('bb-row-clickable' + (isPicked ? ' is-selected' : '')) : undefined,
-                        title: row.personId ? '点击联动筛选右侧该成员的预警与 S/A 重点客户' : undefined,
-                        onClick: () => { if (row.personId) setSelectedPersonId(cur => cur === row.personId ? '' : row.personId); },
+                        className: key ? ('bb-row-clickable' + (isPicked ? ' is-selected' : '')) : undefined,
+                        title: key ? '查看此工作号的提醒和重点客户' : '未关联工作号，无法下钻',
+                        ...rowEvents(key, setAccount),
                       },
                         h('td', null,
                           h('div', { style: { display: 'grid', gap: '2px' } },
@@ -1961,8 +1845,7 @@ const bundle = {
                               row.displayName || '未关联企微号'),
                             h('span', { className: 'bb-meta-line' }, hm.label))),
                         h('td', null,
-                          row.personName ? h('span', null, row.personName) : h('span', { className: 'bb-meta-line' }, '待认领'),
-                          row.deputyName && h('span', { className: 'bb-pill', 'data-tone': 'orange', style: { marginLeft: '6px' } }, row.deputyName + ' 代管')),
+                          row.personName ? h('span', null, row.personName) : h('span', { className: 'bb-meta-line' }, '待认领')),
                         h('td', { className: 'bb-num' }, (row.customers ?? 0) + ' / +' + (row.newCustomers ?? 0) + (row.deletedByCustomer ? ' / -' + row.deletedByCustomer : '')),
                         h('td', null, renderCommCell(row.firstContacted, row.effectiveComm)),
                         h('td', { className: 'bb-num' },
@@ -1973,7 +1856,7 @@ const bundle = {
                           row.saPipeline ?? 0),
                         h('td', null, renderUploadProgress(row.uploadWeekDone, row.uploadSuggested)),
                         canViewRedline && h('td', { className: 'bb-num' },
-                          row.redlineOpen === null ? '—'
+                          row.redlineOpen == null ? '—'
                             : row.redlineOpen > 0 ? h('span', { className: 'bb-pill', 'data-tone': 'red' }, row.redlineOpen) : '0'));
                     }))))
                 : h('div', { className: 'bb-empty-muted' }, '没有符合筛选条件的接待企微号'))
@@ -1985,8 +1868,8 @@ const bundle = {
                         h('th', null, '销售成员'),
                         h('th', null, '在池 / 新 / 删'),
                         h('th', null, '首联 / 有效'),
-                        h('th', null, 'P0 / P1 / S·A'),
-                        h('th', null, '本周传图'),
+                        h('th', null, '急跟 / 逾期 / S·A'),
+                        h('th', null, '已传 / 建议'),
                         canViewRedline && h('th', null, '红线'),
                         h('th', null, '日报'))),
                       h('tbody', null, ...filteredSales.map(row => {
@@ -1997,7 +1880,7 @@ const bundle = {
                           key: row.personId,
                           className: 'bb-row-clickable' + (isPicked ? ' is-selected' : ''),
                           title: '点击联动筛选右侧该成员的预警与 S/A 重点客户',
-                          onClick: () => setSelectedPersonId(cur => cur === row.personId ? '' : row.personId),
+                          ...rowEvents(row.personId, setSelectedPersonId),
                         },
                           h('td', null,
                             h('div', { style: { display: 'grid', gap: '2px' } },
@@ -2017,7 +1900,7 @@ const bundle = {
                             row.saPipeline ?? 0),
                           h('td', null, renderUploadProgress(row.uploadWeekDone, row.uploadSuggested)),
                           canViewRedline && h('td', { className: 'bb-num' },
-                            row.redlineOpen === null ? '—'
+                            row.redlineOpen == null ? '—'
                               : row.redlineOpen > 0 ? h('span', { className: 'bb-pill', 'data-tone': 'red' }, row.redlineOpen) : '0'),
                           h('td', null, h('span', { className: 'bb-pill', 'data-tone': dailyTone(daily) }, daily)));
                       }))))
@@ -2027,7 +1910,7 @@ const bundle = {
                     h('table', { className: 'bb-table' },
                       h('thead', null, h('tr', null,
                         h('th', null, '销售'),
-                        h('th', null, '本周传图'),
+                        h('th', null, '已传 / 建议'),
                         h('th', null, '跟进 / 电话 / 新客'),
                         h('th', null, '日报状态'))),
                       h('tbody', null, ...filteredLegacyMembers.map(row => h('tr', { key: row.personId },
@@ -2061,14 +1944,21 @@ const bundle = {
                   onClick: () => setRailTab('focus'),
                 },
                   'S/A 重点',
-                  h('span', { className: 'bb-rail-badge bb-num', 'data-tone': overdueFocus > 0 ? 'red' : undefined }, focusRows.length))),
-              railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && h('button', {
+                  h('span', { className: 'bb-rail-badge bb-num', 'data-tone': late > 0 ? 'red' : undefined }, focusRows.length))),
+              railTab === 'radar' && alertFilter !== 'handled' && shownAlerts.length > 1 && shownAlerts.length <= 200 && shownAlerts.every(row=>row.id) && h('button', {
                 type: 'button', className: 'bb-btn-link', disabled: radarBusy, onClick: markShownHandled,
-              }, '全标已处理')),
+              }, '标记本组已处理')),
 
-            selectedPersonId && h('div', { className: 'bb-person-scope-bar' },
-              h('span', null, '已按成员联动：', h('strong', null, selectedPersonName)),
-              h('button', { type: 'button', className: 'bb-btn-link', onClick: () => setSelectedPersonId('') }, '查看全团队 ×')),
+            railTab === 'radar' && (radarBusy || radarNote) && h('p',{
+              role:radarNote?.error ? 'alert' : 'status',className:'bb-meta-line',
+              style:radarNote?.error ? {color:'var(--red)'} : undefined
+            },radarBusy ? '正在提交处理结果…' : radarNote.text),
+            (account || selectedPersonId) && h('div', { className: 'bb-person-scope-bar' },
+              h('span', null, account ? '工作号 · ' : '销售 · ', h('strong', null, account ? accountLabel || '已选工作号' : selectedPersonName)),
+              h('button', { type: 'button', className: 'bb-btn-link', onClick: clearScope }, '查看全团队 ×')),
+            railTab === 'focus' && !account && !selectedPersonId && sa !== null && sa !== focusRows.length &&
+              h('p', { className: 'bb-meta-line' }, '已返回 ' + focusRows.length + ' 位客户明细，汇总 ' + sa + ' 位，请核对范围。'),
+            unknownAccount && h('p', { className: 'bb-meta-line' }, '缺少工作号归属的明细未列入，请切换到按销售核对。'),
 
             railTab === 'radar'
               ? h(Fragment, null,
@@ -2094,25 +1984,29 @@ const bundle = {
                           type: 'button', role: 'checkbox',
                           'aria-checked': String(done),
                           'aria-label': done ? '恢复这条提醒' : '标记为已处理',
-                          className: 'bb-check-btn', disabled: radarBusy,
+                          className: 'bb-check-btn', disabled: !row.id || radarBusy,
                           onClick: () => toggleAlertHandled(row, idx),
                         }, h(Icon, { name: 'check', size: 10 })),
                         h('span', { className: 'bb-dot', 'data-tone': done ? 'green' : alertDotTone(row) }),
                         h('div', { className: 'bb-list-main' },
                           h('span', { className: 'bb-list-title bb-alert-text', title: formatAlertText(row) }, formatAlertText(row)),
-                          row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
+                          h('span', { className: 'bb-list-sub bb-num' }, [memberById.get(row.personId)?.name,
+                            byWecomAccount.find(a => accountKey(a) && accountKey(a) === (accountKey(row) || row.wecomAccount))?.displayName,
+                            row.at && formatTime(row.at, timezone)].filter(Boolean).join(' · '))),
                         !done && row.drilldown && h('button', {
                           type: 'button', className: 'bb-btn-link',
-                          onClick: () => onNavigate?.(row.drilldown),
+                          onClick: () => row.drilldown.target === 'sales.customer' && row.drilldown.ref
+                            ? setDrawerCustomer({ id: row.drilldown.ref, name: row.customerName, drilldown: row.drilldown })
+                            : onNavigate?.(row.drilldown),
                         }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 12 })),
-                        done && h('button', {
+                        done && row.id && h('button', {
                           type: 'button', className: 'bb-btn-link', disabled: radarBusy,
                           onClick: () => toggleAlertHandled(row, idx),
                         }, '恢复'));
                     }))
                   : h('div', { className: 'bb-empty-ok' },
                     h(Icon, { name: 'check', size: 14 }),
-                    h('span', null, alertFilter === 'handled' ? '暂无已处理项' : '当前没有需要你操心的风险项')))
+                    h('span', null, alertFilter === 'handled' ? '暂无已处理项' : '当前筛选下没有匹配的提醒')))
 
               : h(Fragment, null,
                 h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按客户等级筛选' },
@@ -2148,7 +2042,7 @@ const bundle = {
                   : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')))),
 
         drawerCustomer && h(ReadOnlyCustomerDrawer, {
-          target: drawerCustomer,
+          key: drawerCustomer.id, target: drawerCustomer,
           onClose: () => setDrawerCustomer(null),
           onNavigate,
         }));
@@ -2389,7 +2283,8 @@ const bundle = {
     }
 
     async function fetchBoardJson(url, signal) {
-      const response = await fetch(url, { signal, headers: { accept: 'application/json' } });
+      const timeout = AbortSignal.timeout(20000);
+      const response = await fetch(url, { signal:signal ? AbortSignal.any([signal,timeout]) : timeout, cache:'no-store', headers: { accept: 'application/json' } });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data) {
         const error = new Error(data?.error || '老板看板暂时无法读取');
@@ -2410,6 +2305,8 @@ const bundle = {
       const [accessDenied, setAccessDenied] = useState(null);
       const [tick, setTick] = useState(0);
       const [healthOpen, setHealthOpen] = useState(false);
+      const [receivedAt,setReceivedAt] = useState('');
+      const [healthError,setHealthError] = useState('');
       const [viewTick, setViewTick] = useState(0);
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
       const [theme, setTheme] = useState(() => {
@@ -2437,17 +2334,26 @@ const bundle = {
         setLoading(true);
         setError('');
         Promise.all([
-          fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal),
-          fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(() => null),
+          fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(data=>{
+            if (!Array.isArray(data?.departments) || !data?.period) throw new Error('看板数据不完整，请重试。');
+            return data;
+          }),
+          fetchBoardJson('/api/boss-board/v1/departments',controller.signal).catch(error=>{
+            if ([401,403].includes(error.status)) throw error;
+            return null;
+          }),
         ]).then(([boardData, healthData]) => {
           if (controller.signal.aborted) return;
           setAccessDenied(null);
           setBoard(boardData);
-          if (healthData?.departments) setHealthList(healthData.departments);
+          setHealthList(Array.isArray(healthData?.departments) ? healthData.departments : []);
+          setHealthError(Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
+          setReceivedAt(new Date().toLocaleTimeString('zh-CN',{hour12:false}));
           setSelectedTab(current => {
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
             if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
             const active = visible.filter(d => d.status !== 'unconfigured');
+            if (active.some(d => d.department === 'sales')) return 'sales';
             if (active.length === 1) return active[0].department;
             if (active.length > 1) return 'overview';
             return visible[0]?.department || 'overview';
@@ -2457,33 +2363,42 @@ const bundle = {
           if (controller.signal.aborted) return;
           setLoading(false);
           if (failure.status === 401 || failure.status === 403) {
+            bbMobileToken = null;
             setBoard(null);
             setHealthList([]);
+            setHealthOpen(false); setReceivedAt(''); setHealthError('');
             setAccessDenied({
               status: failure.status,
               code: failure.payload?.code || (failure.status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
-              error: failure.payload?.error || (failure.status === 401 ? '请先使用公司飞书账号登录' : '仅管理层可查看老板看板'),
-              hint: failure.payload?.hint || (failure.status === 401
+              error: failure.status === 401 ? failure.payload?.error || '请先使用公司飞书账号登录' : '仅已授权的管理员可查看老板看板',
+              hint: (failure.status === 401
                 ? '登录后系统将按你的工作台角色自动匹配可查看的看板内容。'
-                : '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。'),
+                : '当前账号没有老板看板权限。'),
               fallbackHref: failure.payload?.fallbackHref || null,
               fallbackHash: failure.payload?.fallbackHash || null,
               fallbackLabel: failure.payload?.fallbackLabel || '前往销售工作台',
-              loginHref: failure.payload?.loginHref || '/sales/team',
+              loginHref: /^\/(?![\/\\])/.test(failure.payload?.loginHref) ? failure.payload.loginHref : '/office-login?next=%2Fboss-board',
             });
             if (failure.status === 401 && onSessionExpired) onSessionExpired();
             return;
           }
           setAccessDenied(null);
-          setError(failure.message);
+          setError(/[一-鿿]/.test(failure.message) ? failure.message : '看板连接中断，请重试。');
         });
         return () => controller.abort();
       }, [range, tick]);
 
       const refreshHealthOnly = () => {
         fetchBoardJson('/api/boss-board/v1/departments').then(res => {
-          if (res?.departments) setHealthList(res.departments);
-        }).catch(() => {});
+          if (!Array.isArray(res?.departments)) throw new Error('状态读取失败');
+          setHealthError('');
+          setHealthList(res.departments);
+        }).catch(error => {
+          setHealthError('部门状态未更新，请刷新核对。');
+          if ([401,403].includes(error.status)) {
+            setHealthOpen(false);setBoard(null);setHealthList([]);setTick(v=>v+1);
+          }
+        });
       };
 
       const visibleDepts = useMemo(() => {
@@ -2510,9 +2425,9 @@ const bundle = {
       function handleNavigate(drilldown) {
         if (!drilldown) return;
         if (onNavigate) return onNavigate(drilldown);
-        if (!standaloneMode && drilldown.harnessHash) {
+        if (!standaloneMode && drilldown.harnessHash?.startsWith('#')) {
           window.location.hash = drilldown.harnessHash;
-        } else if (drilldown.webHref) {
+        } else if (/^\/(?![\/\\])/.test(drilldown.webHref)) {
           window.location.assign(drilldown.webHref);
         }
       }
@@ -2531,7 +2446,7 @@ const bundle = {
               h('p', { className: 'bb-access-desc' }, accessDenied.hint),
               !isLogin && h('ul', { className: 'bb-access-tips' },
                 h('li', null, '销售同事可在销售工作台直接跟进与查看自己名下的客户'),
-                h('li', null, '如需开通管理层视角，请联系公司管理员在「成员管理」调整角色后点击下方重新检测')),
+                h('li', null, '如需查看，请联系公司管理员核对授权后重新检测。')),
               h('div', { className: 'bb-access-actions' },
                 isLogin
                   ? h('a', { className: 'bb-btn bb-btn-primary', href: accessDenied.loginHref }, '去飞书登录')
@@ -2558,7 +2473,7 @@ const bundle = {
         h('div', { className: 'bb-shell' },
           h('header', { className: 'bb-topbar' },
             h('div', { className: 'bb-top-left' },
-              h('span', { className: 'bb-brand-title' }, '老板看板'),
+              h('span', { className: 'bb-brand-title' }, h('span', { className: 'bb-brand-bars', 'aria-hidden': true }, h('i'), h('i'), h('i')), '老板看板'),
               visibleDepts.length > 0 && h('span', { className: 'bb-vdiv', 'aria-hidden': true }),
               visibleDepts.length > 0 && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
                 ...visibleDepts.map(dept => h('button', {
@@ -2581,6 +2496,7 @@ const bundle = {
                 }, h('span', null, '全公司总览')))),
 
             h('div', { className: 'bb-controls' },
+              receivedAt && h('span',{className:'bb-meta-line bb-num',role:'status'},loading ? '更新中…' : '读取于 ' + receivedAt),
               periodLabel && h('span', { className: 'bb-meta-line bb-num', title: (board?.period?.from || '') + ' 至 ' + (board?.period?.to || '') + ' (' + timezone + ')' }, periodLabel),
               h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
                 ...[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([val, label]) =>
@@ -2588,14 +2504,15 @@ const bundle = {
                     key: val,
                     type: 'button',
                     'aria-pressed': range === val,
-                    onClick: () => setRange(val),
+                    disabled:loading,
+                    onClick: () => {if (range!==val) {setBoard(null);setReceivedAt('');setLoading(true);setRange(val);}},
                   }, label))),
               h('button', {
                 type: 'button',
                 className: 'bb-btn bb-num',
                 onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
                 title: '查看各部门数据接入状态',
-              }, h(Icon, { name: 'plug', size: 13 }), '接入 ' + configuredCount + '/' + (totalCount || 4)),
+              }, h(Icon, { name: 'plug', size: 13 }), totalCount ? '接入 ' + configuredCount + '/' + totalCount : '接入状态'),
               h('button', {
                 type: 'button',
                 className: 'bb-btn bb-btn-icon',
@@ -2619,6 +2536,7 @@ const bundle = {
 
           h('div', { className: 'bb-progress', 'data-loading': loading ? 'true' : 'false' }),
 
+          healthError && board && !loading && h('div',{className:'bb-container-pad bb-meta-line',role:'status'},healthError),
           error && h('div', { className: 'bb-container-pad' },
             h('section', { className: 'bb-card', role: 'alert' },
               h('div', { className: 'bb-card-head' },

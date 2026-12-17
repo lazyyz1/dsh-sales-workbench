@@ -8,11 +8,15 @@ import { Readable, Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { uploadStream } from './node-http.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
+import { asrSourcePath } from './doubao-asr.mjs';
 import { mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { acceptsGzip } from './core/http.mjs';
+import { disabledCollectorPaths, exceedsCollectorLimit } from './core/disabled-collector.mjs';
+import { disabledCollector } from './collector/protocol.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
+import { wecomAccountPath, wecomAccountsRouteSpec } from './modules/mobile-api/wecom-accounts-routes.mjs';
 import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN } from './modules/shared/contracts.mjs';
 
 const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_BASE_PATH + '/');
@@ -21,6 +25,9 @@ const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
   .map(({ method, path }) => ({
     method, path, matcher: new RegExp('^' + path.replace(':id', String.raw`(?=[A-Za-z0-9_.-]{1,128}(?:/|$))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`) + '$'),
   }));
+const accountsPath = wecomAccountsRouteSpec.path;
+mobileApi.push({ method: 'GET', path: accountsPath, matcher: new RegExp('^' + accountsPath + '$') },
+  ...['POST', 'PATCH'].map(method => ({ method, path: accountsPath, matcher: wecomAccountPath })));
 const coachPath = MOBILE_API_PREFIX + '/sidebar/coach';
 const screenshotRoute = MOBILE_API_PREFIX + '/customers/:id/screenshots';
 const oauthRoute = /^\/sales\/m-api\/auth\/(wecom|feishu)\/(?:start|callback)$/;
@@ -79,6 +86,7 @@ async function forwardScreenshot(req, controller, signal, forward) {
 }
 
 const salesPaths = new Map([
+  ...disabledCollectorPaths.team.map(path => [path, ['GET', 'POST']]),
   ['/boss-board', ['GET', 'HEAD']],
   ['/boss-board-static/boss-board.js', ['GET', 'HEAD']],
   ['/boss-board-static/web-entry.js', ['GET', 'HEAD']],
@@ -93,6 +101,8 @@ const salesPaths = new Map([
   ['/sales/team-api/business-profile', ['GET', 'POST']],
   ['/sales/team', ['GET', 'HEAD']],
   ['/sales/team-static/sales-team.js', ['GET', 'HEAD']],
+  ['/sales/team-static/recording-worker.js', ['GET', 'HEAD']],
+  ['/sales/team-static/mediabunny-1.66.8.js', ['GET', 'HEAD']],
   ['/sales/team-static/workbench.js', ['GET', 'HEAD']],
   ['/sales/team-static/sales-team-renderer.js', ['GET', 'HEAD']],
   ['/sales/team-static/workspace.js', ['GET', 'HEAD']],
@@ -125,13 +135,8 @@ const salesPaths = new Map([
   ['/sales/team-api/followup', ['GET', 'POST']],
   ['/sales/team-api/followup-settings', ['GET', 'POST']],
   ['/sales/team-api/followup-location', ['GET', 'POST']],
-  ['/sales/team-api/local-wecom', ['POST']],
-  ['/sales/team-api/local-wecom-onboarding', ['GET', 'POST']],
   ['/sales/team-api/notification-status', ['GET']],
   ['/sales/team-api/notify-settings', ['GET', 'POST']],
-  ['/sales/team-api/collection-status', ['POST']],
-  ['/sales/team-api/collector', ['GET', 'POST']],
-  ['/sales/team-api/collector-device', ['GET', 'POST']],
   ['/sales/team-api/people', ['GET', 'POST']],
 ]);
 const responseHeaders = {
@@ -226,28 +231,24 @@ export function readSalesGateway(file) {
     const reverseProxy = config.reverseProxy === undefined ? undefined : proxyConfig(config.reverseProxy);
     if (reverseProxy && config.lan) return null;
     if (!config.lan) return { origin, port: config.port, host: '127.0.0.1', ...trustedCf, reverseProxy };
-    const { host, subnet, prefix, certificate, rootCertificate } = config.lan;
-    const installerPort = config.lan.installerPort ?? (config.port === 3444 ? 3445 : 3444);
+    const { host, subnet, prefix, certificate } = config.lan;
     if (isIP(host) !== 4 || origin.hostname !== host || Number(origin.port || 443) !== config.port ||
         isIP(subnet) !== 4 || !Number.isInteger(prefix) || prefix < 1 || prefix > 32 ||
         typeof certificate !== 'string' || !certificate) return null;
     const peers = new BlockList();
     peers.addSubnet(subnet, prefix, 'ipv4');
     if (!peers.check(host, 'ipv4')) return null;
-    const install = Number.isInteger(installerPort) && installerPort >= 1024 && installerPort <= 65535 &&
-      ![3083, config.port].includes(installerPort) && (!rootCertificate || typeof rootCertificate === 'string');
-    return { origin, port: config.port, host, peers, certificate, ...trustedCf,
-      ...(install && { installerPort }) };
+    return { origin, port: config.port, host, peers, certificate, ...trustedCf };
   } catch {
     return null;
   }
 }
 
 export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083',
-  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, officeOrigins = [], now = Date.now }) {
+  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, asrSource, officeOrigins = [], now = Date.now }) {
   const loginAllowed = rateLimit(now, { limit: 12, capacity: 2048, duration: 60000 });
   const gzipAssets = new Map();
-  const options = { requestTimeout: 150000, headersTimeout: 8000, keepAliveTimeout: 5000 };
+  const options = { requestTimeout: 600000, headersTimeout: 8000, keepAliveTimeout: 5000 };
   const handle = async (req, res) => {
     try {
       const config = readConfig();
@@ -272,7 +273,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (isWecomReturn && callbackOrigin && url.origin !== callbackOrigin) return reply(res, 404, '找不到此地址');
       const ip = clientIp(req, config);
       if (config.reverseProxy && !ip) return reply(res, 403, '反向代理身份或客户端地址无效');
-      const webhook = signedCallback(url.pathname);
+      const retired = disabledCollectorPaths.team.includes(url.pathname);
+      const webhook = !retired && url.pathname !== disabledCollectorPaths.host && signedCallback(url.pathname);
       if (webhook) {
         if (!webhook.methods.includes(req.method)) return reply(res, 405, '操作方式不支持');
         if (req.headers.origin || req.headers['sec-fetch-site']) return reply(res, 403, '只接受平台回调');
@@ -298,22 +300,43 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (config.peers && !config.peers.check(req.socket.remoteAddress || '', 'ipv4')) {
         return reply(res, 403, '此地址仅供办公内网访问');
       }
+      if (asrSource && url.pathname === asrSourcePath) {
+        if (!['GET', 'HEAD'].includes(req.method) || req.headers.origin || req.headers.cookie ||
+            req.headers.authorization || req.headers['sec-fetch-site']) return reply(res, 404, '找不到此操作');
+        const headers = req.headers.range ? { range: req.headers.range } : {};
+        const audio = asrSource(new Request(url, { method: req.method, headers }));
+        if (!audio) return reply(res, 404, '找不到此操作');
+        res.writeHead(audio.status, { ...responseHeaders, ...Object.fromEntries(audio.headers) });
+        return audio.body ? await pipeline(Readable.fromWeb(audio.body), res) : res.end();
+      }
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(302, { ...responseHeaders, location: '/sales/team' });
         return res.end();
       }
-      const callbackEnabled = typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback;
+      const callbackEnabled = url.pathname === feishuCallbackPath &&
+        (typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback);
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
       const mobileRoute = url.pathname.startsWith(MOBILE_API_PREFIX + '/') &&
         mobileApi.find(route => route.method === req.method && route.matcher.test(url.pathname));
       const oauthProvider = oauthRoute.exec(url.pathname)?.[1];
-      if (!(callbackEnabled && url.pathname === feishuCallbackPath && req.method === 'GET') &&
+      if (!(callbackEnabled && req.method === 'GET') &&
           !salesPaths.get(url.pathname)?.includes(req.method) && !spa && !mobileRoute) return reply(res, 404, '找不到此操作');
-      if (req.headers['sec-fetch-site'] === 'cross-site' && req.method === 'POST') return reply(res, 403, '请在销售工作台内操作');
+      const writing = req.method === 'POST' || req.method === 'PATCH';
+      if (req.headers['sec-fetch-site'] === 'cross-site' && writing) return reply(res, 403, '请在销售工作台内操作');
       const origin = req.headers.origin;
-      if (req.method === 'POST' && origin !== config.origin.origin ||
+      // 旧桌面客户端可能不带 Origin，仍拒绝显式跨站请求。
+      if (writing && !retired && origin !== config.origin.origin ||
           origin && origin !== url.origin && !(isWecomReturn && origin === config.origin.origin)) {
         return reply(res, 403, '请在销售工作台内操作');
+      }
+
+      if (retired) {
+        if (Number(req.headers['content-length']) > 10000 ||
+            await exceedsCollectorLimit(req.iterator({ destroyOnReturn: false }), 10000)) {
+          res.shouldKeepAlive = false;
+          return reply(res, 413, '提交内容过长');
+        }
+        return reply(res, 409, disabledCollector.error, disabledCollector.code);
       }
 
       if (url.pathname === '/sales/team-api/feishu-start') {
@@ -365,19 +388,20 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         }
         requestHeaders.set('origin', upstream);
         body = uploadStream(req);
-      } else if (req.method === 'POST') {
+      } else if (writing) {
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', url.pathname === '/sales/team-api/pc-mobile-session'
           ? req.headers['content-type'] : 'application/json');
         requestHeaders.set('origin', upstream);
         const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes
+          : mobileRoute?.path === accountsPath ? wecomAccountsRouteSpec.bodyLimit
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/screenshots/confirm' ? DEFAULT_LIMITS.screenshotConfirmMaxBytes
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/handoffs' ? DEFAULT_LIMITS.handoffJsonMaxBytes
           : mobileRoute?.path?.startsWith(MOBILE_API_PREFIX + '/moments/') ? DEFAULT_LIMITS.momentsJsonMaxBytes
           : mobileRoute && (mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/customers/:id/') || mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/redline/'))
             ? DEFAULT_LIMITS.customerJsonMaxBytes
           : url.pathname === recordingPath ? 1024 * 1024
-          : /\/(chat|collector-device|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
+          : /\/(chat|business-profile)$/.test(url.pathname) ? 65536 : 10000;
         const tooLargeCode = mobileRoute ? 'BODY_TOO_LARGE' : undefined;
         if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
         const chunks = [];
@@ -394,7 +418,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const controller = new AbortController();
       res.on('close', () => { if (!res.writableEnded) controller.abort(); });
       if (res.destroyed) return;
-      const timeout = coach ? DEFAULT_LIMITS.sseTimeoutMs : upload || screenshot ? 150000 : 90000;
+      const timeout = coach ? DEFAULT_LIMITS.sseTimeoutMs : upload ? 600000 : screenshot ? 150000 : 90000;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
       const forward = requestBody => fetchImpl(upstream + path, {
         method: req.method === 'HEAD' && !media && !spa ? 'GET' : req.method, headers: requestHeaders, body: requestBody,
@@ -418,11 +442,20 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       let location;
       if (oauthProvider && [302, 303].includes(result.status)) {
         location = oauthLocation(result.headers.get('location'), oauthProvider, config.origin.origin);
+        if (!location && url.pathname === '/sales/m-api/auth/feishu/callback' && result.status === 303) {
+          const target = URL.parse(result.headers.get('location') || '');
+          if (target?.protocol === 'https:' && officeOrigins.includes(target.origin) && !target.username && !target.password &&
+              target.pathname === '/office-login' && target.search === '?step=feishu' && /^#[\w-]{32}$/.test(target.hash)) {
+            location = target.href;
+          }
+        }
       }
       if (!location && result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
         return reply(res, 502, '销售工作台暂不可用');
       }
       const headers = { ...responseHeaders };
+      if (url.pathname === '/sales/team-static/recording-worker.js')
+        headers['content-security-policy'] = "default-src 'none'; script-src 'self'";
       if (spa) headers['content-security-policy'] = mobileCsp;
       if (url.pathname === '/sales/team') headers['content-security-policy'] = workbenchCsp(callbackOrigin);
       if (url.pathname === '/boss-board') headers['content-security-policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";

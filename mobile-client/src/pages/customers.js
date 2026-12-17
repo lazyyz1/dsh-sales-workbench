@@ -1,14 +1,38 @@
-import { bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, gradeMarks, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
+import { customerPlanLabels, bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, readOnlyBanner } from '../ui.js';
+import { followupKinds } from '../followups.js';
+import { followupQueue } from './followup-queue.js';
 import { homePath } from '../router.js';
+import { shotJobs, shotProgressText } from '../shot-jobs.js';
+
+export function mobilePlanLine(card) {
+  const first = card.planSummary?.first;
+  const actions = card.planSummary?.actions || [];
+  const group = card.planBucket;
+  if (card.contactRestricted || group === 'stop') return { status:'勿扰',description:'暂停主动联系',tone:'' };
+  if (card.planRestriction === 'closed') return { status:'已结案',description:stageLabels[card.stage] || '已结案',tone:'' };
+  const known = first && ['review','retry','hold'].includes(first.state);
+  const status = known ? { review:'待确认',retry:'待重排',hold:'已暂停' }[first.state] :
+    group === 'done' ? '已完成' : group === 'late' ? '逾期' + (first?.start ? ' ' + first.start : '') :
+    group === 'today' ? first?.start || '未定时' : group === 'wait' ? compactDate(first?.day) || '等待' : '未安排';
+  const steps = actions.map(item => item.state === 'done' ? (item.kind === 'paper' ? '已发资料' : '已完成') :
+    item.state === 'retry' ? '待重排' : item.title || followupKinds[item.kind]);
+  const description = steps.join(' → ') || (group === 'done' ? '任务已完成' : card.nextStep || '暂无安排');
+  return { status,description,tone:group === 'late' ? 'danger' : known ? 'warn' : group === 'today' ? 'today' : group === 'done' ? 'done' : '' };
+}
 
 export function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
+  link.dataset.customerId = card.id;
   const { bucket, reason, dueDate } = card.actionBucket;
+  const plan = card.planSummary && mobilePlanLine(card);
   let dotTone = '';
-  if (bucket === 'P0_URGENT') {
+  if (plan) {
+    dotTone = plan.tone === 'danger' ? 'danger' : plan.tone === 'warn' ? 'amber' : plan.tone === 'today' ? 'cyan' : '';
+    if (dotTone === 'danger' || dotTone === 'amber') link.dataset.rim = dotTone;
+  } else if (bucket === 'P0_URGENT') {
     link.classList.add('awaiting-reply');
     link.dataset.rim = 'amber';
     dotTone = 'amber';
@@ -28,8 +52,10 @@ export function customerCard(card) {
 
   const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
+  const short = (card.name || '未命名客户').split(/\s+·\s+/u)[0];
+  const displayName = card.organization && !short.includes(card.organization) ? short + ' · ' + card.organization : card.name;
   heading.append(
-    element('strong', card.name || '未命名客户'),
+    element('strong', displayName || '未命名客户'),
     gradeBadge(card.grade?.grade),
     element('span', stageLabels[card.stage], 'stage-label')
   );
@@ -37,7 +63,7 @@ export function customerCard(card) {
   const line2 = element('div', undefined, 'row-line-2');
   const dot = element('i', undefined, 'status-dot');
   if (dotTone) dot.dataset.tone = dotTone;
-  const description = [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
+  const description = plan?.description || [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
   line2.append(dot, element('p', description, 'row-description'));
   body.append(heading, line2);
 
@@ -46,6 +72,7 @@ export function customerCard(card) {
   const pushMicro = (text, cls = '') => {
     if (badges.childElementCount < 3) badges.append(element('span', text, cls));
   };
+  if (card.readOnly || card.canEdit === false) pushMicro((card.ownerName || '同事') + ' · 只读', 'tag-mini');
   if (card.contactRestricted) pushMicro('限制联系', 'attention');
   if (card.grade?.reviewDue) pushMicro('待复核', 'attention');
   else if (card.gradeSuggestion || card.aiPendingSuggestion) pushMicro('AI 建议', 'attention');
@@ -57,7 +84,7 @@ export function customerCard(card) {
   if (badges.childElementCount) body.append(badges);
 
   const side = element('div', undefined, 'customer-aside');
-  const badge = statusBadge(bucket);
+  const badge = plan ? element('span',plan.status,'status-badge ' + plan.tone) : statusBadge(bucket);
   const inlineStatus = element('span', undefined, 'row-status-inline ' + (badge.className.replace('status-badge', '').trim()));
   const sideDot = element('i', undefined, 'status-dot');
   if (dotTone) sideDot.dataset.tone = dotTone;
@@ -66,14 +93,65 @@ export function customerCard(card) {
   const subParts = [];
   if (card.wecomAccountName) subParts.push(card.wecomAccountName);
   const date = compactDate(dueDate || card.nextFollowAt);
-  if (date) subParts.push('下次 ' + date);
+  if (date && !plan) subParts.push('下次 ' + date);
   if (subParts.length) side.append(element('small', subParts.join(' · ')));
 
   link.append(avatar, body, side);
   return link;
 }
 
-export function customersPage({ request, signal, show, logout, navigate, bossReturnHref = homePath + 'boss' }) {
+// 客户列表上方的截图识别入口：识别中、待核对的批次，点一条进到该客户，识别好的直接打开核对。
+export function shotTray({ navigate }) {
+  const root = element('section', undefined, 'shot-tray glass-card');
+  root.setAttribute('aria-label', '截图识别');
+  root.hidden = true;
+  function draw(items) {
+    root.replaceChildren();
+    if (!items.length) { root.hidden = true; return; }
+    const running = items.filter(item => item.status === 'recognizing').length;
+    const ready = items.length - running;
+    const head = element('div', undefined, 'shot-tray-head');
+    head.append(element('strong', '截图识别'),
+      element('small', [running && '识别中 ' + running, ready && '待核对 ' + ready].filter(Boolean).join(' · ')));
+    const list = element('div', undefined, 'shot-tray-list');
+    for (const item of items) {
+      const button = element('button', undefined, 'shot-tray-item');
+      button.type = 'button';
+      button.dataset.state = item.status === 'recognizing' ? 'busy' : 'ready';
+      button.append(element('span', item.customerName || '客户'),
+        element('small', item.status === 'recognizing' ? shotProgressText(item) : '待核对'));
+      if (item.sameBinding === false) {
+        button.disabled = true;
+        button.title = '这批截图是用另一个企微号上传的，请切换到该企微号后核对';
+      }
+      button.addEventListener('click', () => {
+        if (item.status === 'pending_confirmation') shotJobs.want(item.pendingBatchId);
+        const href = homePath + 'c/' + encodeURIComponent(item.customerId);
+        if (typeof navigate === 'function') navigate(href); else location.href = href;
+      });
+      list.append(button);
+    }
+    root.append(head, list);
+    root.hidden = false;
+  }
+  return { root, draw };
+}
+
+// 客户行右侧挂「截图识别中 / 截图待核对」，待核对优先。
+export function paintShotFlags(results, items) {
+  const states = new Map();
+  for (const item of items) if (states.get(item.customerId) !== 'pending_confirmation') states.set(item.customerId, item.status);
+  for (const card of results.querySelectorAll('.customer-card')) {
+    card.querySelector('.shot-flag')?.remove();
+    const state = states.get(card.dataset.customerId);
+    if (!state) continue;
+    const ready = state === 'pending_confirmation';
+    const flag = element('small', ready ? '截图待核对' : '截图识别中', 'shot-flag' + (ready ? ' ready' : ''));
+    (card.querySelector('.customer-aside') || card).append(flag);
+  }
+}
+
+export function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss' }) {
   const main = emptyState('客户列表');
   main.className = 'crm-page';
   const readonlySlot = element('div');
@@ -86,11 +164,36 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const tabs = element('nav', undefined, 'bucket-tabs');
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
-  const fromBoss = new URLSearchParams(location.search).get('from') === 'boss';
+  const fromBoss = bossViewer;
+  if (!fromBoss) delete filters.focus;
+  if (fromBoss || filters.ownerId) { delete filters.planBucket; if (filters.scope !== 'all') delete filters.scope; }
+  else if (!filters.bucket && !filters.planBucket) {
+    filters.planBucket = 'all'; filters.scope = 'mine';
+  }
+  const scopeBar = element('div',undefined,'fu-scope');
+  function drawScope() {
+    scopeBar.replaceChildren();
+    if (fromBoss || filters.ownerId) { scopeBar.hidden = true; return; }
+    if (filters.planBucket || list?.groupingUnavailable || filters.scope === 'all') {
+      for (const [scope,label] of [['mine','我的客户'],['all','全部客户']]) {
+        const button = actionButton(label, () => {
+          if ((filters.scope || (filters.planBucket ? 'all' : '')) === scope) return;
+          filters.scope = scope; filters.bucket = ''; filters.planBucket = 'all'; reset();
+        });
+        button.setAttribute('aria-pressed',String((filters.scope || (filters.planBucket ? 'all' : '')) === scope));
+        scopeBar.append(button);
+      }
+    }
+    if (list?.groupingUnavailable) {
+      scopeBar.append(element('small','计划分组暂不可用'),actionButton('重试分组',()=>{
+        filters.bucket=''; filters.planBucket='all'; filters.scope='mine'; reset();
+      }));
+    } else if (!filters.planBucket) scopeBar.append(element('small','按原客户状态分组'));
+  }
 
   const search = element('input');
   search.type = 'search';
-  search.placeholder = '搜索客户称呼、企微名称、标签或备注';
+  search.placeholder = '客户、机构或下一步';
   search.setAttribute('aria-label', '搜索客户');
   search.value = filters.q;
 
@@ -99,6 +202,19 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const stage = choiceSelect(stageLabels, filters.stage, '全部阶段');
   const grade = choiceSelect(gradeLabels, filters.grade, '全部评级');
   panel.append(summary);
+  const mode = choiceSelect({ plan:'跟进计划分组',crm:'原客户状态分组' }, filters.planBucket ? 'plan' : 'crm');
+  if (!fromBoss && !filters.ownerId) {
+    const switcher = element('label','分组方式');
+    switcher.append(mode);
+    mode.addEventListener('change', () => {
+      filters.planBucket = mode.value === 'plan' ? 'all' : '';
+      filters.scope = filters.planBucket ? 'mine' : '';
+      filters.bucket = '';
+      panel.open = false;
+      reset();
+    });
+    panel.append(switcher);
+  }
   for (const [text, select] of [['阶段', stage], ['评级', grade]]) {
     const label = element('label', text);
     label.append(select);
@@ -108,7 +224,57 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const moments = actionLink('朋友圈文案', homePath + 'moments');
   const drawerOps = element('div', undefined, 'inline-actions');
   drawerOps.append(refresh, logout);
+  const limitPanel = element('details',undefined,'mc-limits');
+  limitPanel.hidden = true;
+  if (!bossViewer) panel.append(limitPanel);
   panel.append(drawerOps);
+
+  function showLimits() {
+    const editable = accounts.filter(a => a.canEditRestriction);
+    if (bossViewer || !editable.length) return;
+    limitPanel.hidden = false;
+    const due = editable.filter(a => a.restriction?.reminder);
+    limitPanel.replaceChildren(element('summary','我的企微账号' + (due.length ? ' · ' + due.length + ' 条限加提醒' : '')),
+      element('p','限加只影响新增好友。按北京时间填写，日期与时刻可留空。','detail-meta'));
+    for (const account of editable) {
+      const saved = account.restriction;
+      const group = element('details',undefined,'mc-limit');
+      group.open = !!saved?.reminder;
+      const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
+      group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));
+      if (account.previousNames?.length) group.append(element('small','曾用名 · '+account.previousNames.join('、')));
+      if (account.lastSyncedAt) group.append(element('small','同步于 '+new Date(account.lastSyncedAt).toLocaleString('zh-CN')));
+      const field = (type, label, value) => {
+        const wrap = element('label',label), input = element('input');
+        input.type = type;
+        input.value = value || '';
+        wrap.append(input);
+        group.append(wrap);
+        return input;
+      };
+      const date = field('date','截止日期',saved?.until.slice(0,10));
+      const time = field('time','截止时间',saved?.until.slice(11));
+      const message = element('p','','detail-meta');
+      const save = async action => {
+        if (action === 'limit' && time.value && !date.value) { message.textContent = '请先选择日期'; return; }
+        if (group.hasAttribute('aria-busy')) return;
+        group.setAttribute('aria-busy','true');
+        try {
+          const data = await request('/wecom-accounts/' + encodeURIComponent(account.corpId) + '/' + encodeURIComponent(account.userId),
+            { method:'POST',signal,json:{restriction:{action,version:saved?.version || 0,until:date.value + (time.value ? 'T'+time.value : '')}} });
+          if (signal.aborted) return;
+          account.restriction = data.restriction;
+          showLimits();
+          drawAccounts();
+        } catch (error) { message.textContent = error.message || '保存失败，请刷新后重试'; }
+        finally { group.removeAttribute('aria-busy'); }
+      };
+      group.append(actionButton('保存限加期限',()=>save('limit')));
+      if (saved && saved.status !== 'normal') group.append(actionButton('确认已恢复',()=>save('restore')));
+      group.append(message);
+      limitPanel.append(group);
+    }
+  }
 
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
@@ -120,8 +286,12 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   const searchRow = element('div', undefined, 'search-row');
   searchRow.append(searchBox, moments);
   const tools = element('div', undefined, 'list-tools');
-  tools.append(panel);
-
+  tools.append(scopeBar,panel);
+  if (!fromBoss) main.classList.add('sales-list-page');
+  const sync = { account: filters.wecomAccount || '' };
+  if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot, sync }));
+  const tray = fromBoss ? null : shotTray({ navigate });
+  if (tray) main.append(tray.root);
   main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
 
   let accounts = [];
@@ -129,6 +299,25 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   let restoring = true;
   const saved = history.state?.customerList;
   history.scrollRestoration = 'manual';
+  let scheduleKey;
+  sync.update = page => {
+    const key = JSON.stringify([page.counts,page.today]);
+    const old = scheduleKey; scheduleKey = key;
+    if (!old || old === key || busy || !filters.planBucket || !list?.page || signal.aborted) return;
+    if (list.pageCount > 1) {
+      if (!tail.querySelector('[data-sync]')) {
+        const button = actionButton('计划有变化，刷新列表', () => reset());
+        button.dataset.sync = 'true'; tail.prepend(button);
+      }
+      return;
+    }
+    const current = cycle;
+    const latest = createCustomerList(request,filters,current.signal);
+    void latest.first().then(() => {
+      if (current.signal.aborted || busy || list.pageCount > 1 || !latest.page.planCounts) return;
+      list = latest; drawPage();
+    }).catch(() => { /* Continue displaying the last known page when offline. */ });
+  };
 
   function remember() {
     if (!restoring && !signal.aborted) {
@@ -137,7 +326,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
   }
   function syncUrl() {
     const url = new URL(location.href);
-    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) url.searchParams.delete(key);
+    for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag','scope','planBucket','focus']) url.searchParams.delete(key);
     for (const [key, value] of filterParams(filters)) url.searchParams.set(key, value);
     history.replaceState(history.state, '', url);
   }
@@ -179,6 +368,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
       btn.setAttribute('aria-pressed', String(filters.wecomAccount === key));
       const title = acc.displayName || acc.name || acc.userId;
       btn.append(element('span', title));
+      if (acc.restriction?.reminder && acc.canEditRestriction) btn.append(element('small',acc.restriction.label));
       if (Number.isFinite(acc.customerCount)) btn.append(element('small', String(acc.customerCount)));
       btn.addEventListener('click', () => {
         filters.wecomAccount = filters.wecomAccount === key ? '' : key;
@@ -190,18 +380,34 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
 
   function drawTabs(counts) {
     tabs.replaceChildren();
-    for (const [key, label] of Object.entries(bucketLabels)) {
-      const button = actionButton(label, () => { filters.bucket = key; reset(); });
+    if (filters.focus) {
+      for (const [key,label] of [['','跟进中 S/A'],['P1_OVERDUE','S/A 逾期']]) {
+        const button = actionButton(label, () => { filters.bucket = key; reset(); });
+        button.classList.add('filter-pill');
+        button.setAttribute('aria-pressed', String(key === (filters.bucket || '')));
+        tabs.append(button);
+      }
+      return;
+    }
+    const group = filters.planBucket ? 'planBucket' : 'bucket';
+    for (const [key, label] of Object.entries(filters.planBucket ? customerPlanLabels : bucketLabels)) {
+      const button = actionButton(label, () => { filters[group] = key; reset(); });
       button.classList.add('filter-pill');
       button.append(element('span', counts?.[key] ?? '—'));
-      button.setAttribute('aria-pressed', String(key === filters.bucket));
+      button.setAttribute('aria-pressed', String(key === filters[group]));
       tabs.append(button);
     }
   }
 
   function drawFooterStrip(page) {
+    if (page.planCounts) {
+      footerStrip.hidden = false;
+      footerStrip.replaceChildren(element('span',page.items.length + ' / ' + page.planCounts[filters.planBucket] + ' 位客户'),
+        element('span','逾期 ' + page.planCounts.late + ' 人 · 今天 ' + page.planCounts.today + ' 人'));
+      return;
+    }
     const counts = page?.counts || {};
-    const total = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+    const total = Object.entries(counts).reduce((sum, [key, n]) => key === 'GRADE_UPDATE' ? sum : sum + (Number(n) || 0), 0);
     footerStrip.hidden = !page?.items?.length && !total;
     if (footerStrip.hidden) return;
     footerStrip.replaceChildren(
@@ -222,19 +428,17 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     const reviewCount = Number(counts.GRADE_UPDATE) || 0;
     const staleUploads = (page?.items || []).filter(item => lastUploadHint(item)?.stale).length;
     const dueNow = p0 + p1o + p1d;
-    const activePool = dueNow + p2;
-    const clearPct = activePool > 0 ? Math.max(0, Math.round(((activePool - dueNow) / activePool) * 100)) : 100;
     const card = element('section', undefined, 'mobile-pulse-card');
     card.setAttribute('aria-label', '今日跟进脉搏');
     const top = element('div', undefined, 'mobile-pulse-top');
     const left = element('div', undefined, 'mobile-pulse-left');
     const copy = element('div', undefined, 'mobile-pulse-copy');
     copy.append(
-      element('strong', '今日急跟清零 ' + clearPct + '%'),
-      element('small', dueNow > 0 ? '等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日到期 ' + p1d : '今日急跟已全部清零')
+      element('strong', '待跟进客户'),
+      element('small', dueNow > 0 ? '等我回 ' + p0 + ' · 逾期 ' + p1o + ' · 今日到期 ' + p1d : '当前分组暂无紧急客户')
     );
     left.append(copy);
-    const pill = element('span', dueNow > 0 ? '剩余 ' + dueNow + ' 位' : '已清零', 'status-badge ' + (dueNow === 0 ? 'ok' : p1o > 0 ? 'danger' : 'warn'));
+    const pill = element('span', dueNow > 0 ? '剩余 ' + dueNow + ' 位' : '暂无待办', 'status-badge ' + (dueNow === 0 ? 'ok' : p1o > 0 ? 'danger' : 'warn'));
     top.append(left, pill);
     card.append(top);
     const segs = [
@@ -281,7 +485,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
 
   function drawPage() {
     const { page } = list;
-    const isReadOnly = Boolean(fromBoss || page?.readOnly || page?.items?.some(item => item.readOnly === true));
+    const isReadOnly = fromBoss;
     readonlySlot.replaceChildren();
     if (isReadOnly) {
       const scopeName = filters.ownerId ? '指定销售视图' : filters.wecomAccount ? '企微号只读穿透' : '只读查看';
@@ -293,10 +497,14 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
         },
       }));
     }
-    drawPulse(page);
+    if (!filters.focus) drawPulse(page);
     drawAccounts();
-    drawTabs(page.counts);
+    drawScope();
+    mode.value = filters.planBucket ? 'plan' : 'crm';
+    tabs.setAttribute('aria-label',filters.planBucket ? '按计划分组的客户人数' : '原客户状态分组');
+    drawTabs(page.planCounts || page.counts);
     results.replaceChildren(...page.items.map(customerCard));
+    if (tray) paintShotFlags(results, shotJobs.items());
     if (!page.items.length) results.append(element('p', '当前分组没有符合条件的客户。', 'list-state'));
     drawFooterStrip(page);
     tail.replaceChildren();
@@ -317,7 +525,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     const current = cycle;
     busy = true;
     observer?.disconnect();
-    if (append) tail.replaceChildren(element('p', '加载中…'));
+    results.setAttribute('aria-busy','true');
+    if (append) tail.replaceChildren(element('p','加载中…','list-state'));
     try {
       await (append && list.page ? list.more() : list.first());
       if (current.signal.aborted) return;
@@ -335,9 +544,9 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     } catch (error) {
       if (current.signal.aborted) return;
       if (!append) results.replaceChildren();
-      tail.replaceChildren(element('p', error.message), actionButton('重试', () => load(append, restore)));
+      tail.replaceChildren(element('p', filters.focus && error.status === 400 ? '当前服务暂不支持重点名单，请返回看板。' : error.message), actionButton('重试', () => load(append, restore)));
     } finally {
-      if (!current.signal.aborted) busy = false;
+      if (!current.signal.aborted) { busy = false; results.setAttribute('aria-busy','false'); }
     }
   }
 
@@ -352,6 +561,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     filters.stage = stage.value;
     filters.grade = grade.value;
     summary.textContent = [stageLabels[filters.stage], gradeLabels[filters.grade]].filter(Boolean).join(' · ') || '筛选';
+    sync.setAccount?.(filters.wecomAccount || '');
     list = createCustomerList(request, filters, cycle.signal);
     restoring = true;
     if (!restore) {
@@ -360,6 +570,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     }
     syncUrl();
     drawAccounts();
+    drawScope();
     drawTabs();
     footerStrip.hidden = true;
     results.replaceChildren(element('div', '正在加载客户…', 'skeleton'));
@@ -369,6 +580,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
 
   function refilter() {
     filters.bucket = '';
+    if (filters.planBucket) filters.planBucket='all';
     reset();
   }
   function scheduleSearch(event) {
@@ -395,6 +607,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
       if (signal.aborted || !Array.isArray(data?.accounts)) return;
       accounts = data.accounts;
       drawAccounts();
+      showLimits();
     })
     .catch(() => undefined);
 
@@ -405,5 +618,10 @@ export function customersPage({ request, signal, show, logout, navigate, bossRet
     main.append(bossBottomDock('workbench', navigate));
   }
   show(main, redline);
+  if (tray) {
+    const stop = shotJobs.subscribe(items => { tray.draw(items); paintShotFlags(results, items); });
+    signal.addEventListener('abort', stop, { once: true });
+    shotJobs.start();
+  }
   reset(saved);
 }

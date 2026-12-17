@@ -21,20 +21,20 @@ function lead(f, externalId, owner = f.seller, corpId = f.corp, extra = {}) {
   return id;
 }
 
-test('灰度按 personId 生效，关闭时保留原入口，星号仍校验权限', async t => {
+test('名单为空、指定人或星号均不影响同租户查看与只读限制', async t => {
   const env = {}, f = fixture(t, { env }), id = lead(f, 'one');
-  await f.http('customers', { who: f.boss, status: 403 });
-  await f.http('customers/' + id + '/evidence', { who: f.boss, status: 403 });
+  assert.deepEqual((await f.http('customers', { who: f.boss })).items, []);
+  assert.equal((await f.http('customers/' + id + '/evidence', { who: f.boss })).readOnly, true);
   assert.equal((await f.http('customers/' + id)).customer.canEdit, true);
   env.DSH_SALES_READONLY_VIEWERS = 'unrelated';
-  await f.http('customers/' + id, { who: f.boss, status: 403 });
+  assert.equal((await f.http('customers/' + id, { who: f.boss })).readOnly, true);
   env.DSH_SALES_READONLY_VIEWERS = ' unrelated , ' + f.boss.id;
   assert.equal((await f.http('customers/' + id, { who: f.boss })).readOnly, true);
-  await f.http('customers/' + id, { who: f.manager, status: 404 });
+  assert.equal((await f.http('customers/' + id, { who: f.manager })).readOnly, true);
   env.DSH_SALES_READONLY_VIEWERS = '*';
   assert.equal((await f.http('customers/' + id, { who: f.manager })).readOnly, true);
   const other = lead(f, 'other', f.admin);
-  await f.http('customers/' + other, { status: 404 });
+  assert.equal((await f.http('customers/' + other)).readOnly, true);
 });
 
 test('两家已登记企业可筛选，同名工作号、外租户和未登记企业互相隔离', async t => {
@@ -47,12 +47,12 @@ test('两家已登记企业可筛选，同名工作号、外租户和未登记�
     lead(f, 'orphan', f.seller, 'unregistered')];
   const who = f.boss;
   const get = path => f.http(path, { who });
-  assert.deepEqual((await get('customers')).items.map(x => x.id).sort(), [one,two,three].sort());
-  assert.deepEqual((await get('customers?ownerId=' + f.seller.id)).items.map(x => x.id).sort(), [one,two].sort());
-  const { items: [item], nextCursor } = await get('customers?wecomAccount=wwSecond%3Aseller&ownerId=' + f.seller.id);
+  assert.deepEqual((await get('customers?scope=all')).items.map(x => x.id).sort(), [one,two,three].sort());
+  assert.deepEqual((await get('customers?scope=all&ownerId=' + f.seller.id)).items.map(x => x.id).sort(), [one,two].sort());
+  const { items: [item], nextCursor } = await get('customers?scope=all&wecomAccount=wwSecond%3Aseller&ownerId=' + f.seller.id);
   assert.deepEqual([item.id,item.ownerName,item.wecomAccountName,item.canEdit,item.readOnly,item.lastUploadedAt,
     item.customTags,item.productTags,nextCursor], [two,'seller','二号别名',false,true,null,[],[],null]);
-  await f.http('customers?ownerId=' + f.manager.id, { status: 403 });
+  assert.deepEqual((await f.http('customers?ownerId=' + f.manager.id)).items, []);
   await f.http('customers?wecomAccount=seller', { who, status: 400 });
   const evidence = createEvidenceStore(f.storage.open(), { now: f.now });
   for (const [id, corp] of [[one,f.corp],[two,'wwSecond']]) {
@@ -79,40 +79,73 @@ test('只读查看在客户写入口检查版本、请求内容和模型之前�
     }
   }
   await f.http('customers/' + id + '/evidence');
+  const store = createEvidenceStore(f.storage.open(), { now: f.now });
+  store.insertMessage({ id: 'ev', tenantKey: 'tenant', corpId: f.corp, customerId: id,
+    source: 'wecom_archive', direction: 'outgoing', content: '保证通过', occurredAt: f.now() });
   f.write(db => db.prepare(`INSERT INTO redline_alerts(id,tenant_key,corp_id,customer_id,owner_id,level,
     category,evidence_id,quote_redacted,reason,created_at) VALUES (?,?,?,?,?,'P0','test','ev','','','2026-12-10')`)
     .run('alert', 'tenant', f.corp, id, f.seller.id));
-  assert.equal((await f.http('redline/alerts/alert/resolve', { who: f.boss, body: {}, status: 403 })).code, 'READ_ONLY');
+  const body = { action: 'confirm', expectedVersion: 1, expectedEvidenceVersion: 1 };
+  assert.equal((await f.http('redline/alerts/alert/resolve', { body, status: 403 })).code, 'FORBIDDEN_SCOPE');
+  const resolved = await f.http('redline/alerts/alert/resolve', { who: f.boss, body });
+  assert.deepEqual([resolved.status, resolved.resolvedBy], ['confirmed', f.boss.id]);
   assert.equal(f.storage.getCustomer(id).version, 1);
 });
 
-test('SELF 托管按企业和成员匹配，跨企业写补记保留实际操作者，到期立即失效', async t => {
+test('红线列表、分级计数和处置均排除外租户、未登记企业与错绑客户', async t => {
+  const f = fixture(t), who = f.manager;
+  const local = lead(f, 'local'), foreign = lead(f, 'foreign', f.seller, f.corp, { tenantKey: 'foreign' });
+  const unknown = lead(f, 'unknown', f.seller, 'unregistered');
+  await f.http('redline/alerts', { who });
+  f.write(db => {
+    const add = db.prepare(`INSERT INTO redline_alerts(id,tenant_key,corp_id,customer_id,owner_id,level,
+      category,evidence_id,quote_redacted,reason,created_at) VALUES (?,?,?,?,?,'P0','test',?,'','','2026-12-10')`);
+    for (const [id, tenant, corp, customer] of [
+      ['ok', 'tenant', f.corp, local], ['foreign-alert', 'foreign', f.corp, local],
+      ['foreign-customer', 'tenant', f.corp, foreign], ['unknown', 'tenant', 'unregistered', unknown],
+      ['mismatch', 'tenant', 'other', local], ['missing', 'tenant', f.corp, 'missing'],
+    ]) add.run(id, tenant, corp, customer, f.seller.id, id);
+  });
+  const page = await f.http('redline/alerts?paged=1&limit=1&ownerId=' + f.seller.id, { who });
+  assert.deepEqual(page.items.map(row => row.id), ['ok']);
+  assert.deepEqual(page.counts, { P0: 1, P1: 0, P2: 0 });
+  assert.equal(page.nextCursor, null);
+  assert.deepEqual((await f.http('redline/alerts', { who })).map(row => row.id), ['ok']);
+  const body = { action: 'confirm', expectedVersion: 1, expectedEvidenceVersion: 1 };
+  for (const id of ['foreign-alert', 'foreign-customer', 'unknown', 'mismatch', 'missing']) {
+    const denied = await f.http('redline/alerts/' + id + '/resolve', { who, body, status: 404 });
+    assert.equal(denied.code, 'CUSTOMER_NOT_FOUND');
+  }
+  assert.equal(f.storage.read(db => db.prepare("SELECT count(*) AS n FROM redline_alerts WHERE status='open'").get().n), 6);
+});
+
+test('历史代管数据在有效期内和到期后都只可查看，跨企业同名工作号各自留痕', async t => {
   const env = {}, f = fixture(t, { env }), who = f.seller;
   f.directory.bind(f.manager.id, { corpId: 'wwSecond', userId: f.manager.name, name: '二号' });
   const id = lead(f, 'entrusted', f.manager, 'wwSecond'), unrelated = lead(f, 'sameUser', f.manager);
   const end = f.now() + 60_000;
-  await f.http('wecom-accounts/wwSecond/supervisor', { who: f.admin, body: {
-    deputy: { personId: who.id, until: new Date(end).toISOString() } } });
-  await f.http('customers/' + id, { status: 404 });
+  f.legacyDeputy('wwSecond', 'supervisor', who.id, new Date(end).toISOString());
+  assert.equal((await f.http('customers/' + id)).readOnly, true);
   env.DSH_SALES_READONLY_VIEWERS = who.id;
-  const { items } = await f.http('customers');
-  assert.deepEqual(items.map(x => [x.id,x.canEdit,x.readOnly]), [[id,true,false]]);
-  assert.equal((await f.http('customers/' + id)).customer.canEdit, true);
-  assert.equal((await f.http('customers/' + id + '/evidence')).canEdit, true);
-  await f.http('customers/' + unrelated, { status: 404 });
-  await f.http('customers?ownerId=' + f.manager.id, { status: 403 });
-  const note = await f.http('customers/' + id + '/quick-note', { body: { text: '托管跟进', version: 1 } });
-  assert.equal(note.customer.events[0].employeeId, who.id);
-  assert.equal(note.customer.ownerId, f.manager.id);
-  assert.equal((await f.http('view-audit', { who: f.admin })).items.length, 0);
+  assert.deepEqual((await f.http('customers')).items, []);
+  const { items } = await f.http('customers?scope=all&ownerId=' + f.manager.id);
+  assert.deepEqual(items.map(x => [x.id,x.canEdit,x.readOnly]), [id, unrelated].sort().map(key => [key,false,true]));
+  assert.equal((await f.http('customers/' + id)).customer.canEdit, false);
+  assert.equal((await f.http('customers/' + id + '/evidence')).canEdit, false);
+  assert.equal((await f.http('customers/' + unrelated)).readOnly, true);
+  assert.deepEqual((await f.http('customers?ownerId=' + f.manager.id)).items, []);
+  const note = () => f.http('customers/' + id + '/quick-note', { body: { text: '托管跟进', version: 1 }, status: 403 });
+  assert.equal((await note()).code, 'READ_ONLY');
+  assert.equal(f.storage.getCustomer(id).body.owner.id, f.manager.id);
+  assert.equal((await f.http('view-audit', { who: f.admin })).items.length, 3);
   f.advance(60_000);
   assert.deepEqual((await f.http('customers')).items, []);
-  for (const suffix of ['', '/evidence', '/handoffs']) await f.http('customers/' + id + suffix, { status: 404 });
-  await f.http('customers/' + id + '/quick-note', { body: { text: '过期', version: 2 }, status: 404 });
-  assert.equal(f.storage.getCustomer(id).version, 2);
+  for (const suffix of ['', '/evidence', '/handoffs']) assert.equal((await f.http('customers/' + id + suffix)).readOnly, true);
+  assert.equal((await note()).code, 'READ_ONLY');
+  assert.equal(f.storage.getCustomer(id).version, 1);
 });
 
-test('未绑企微主管通过实际 PC 换票查看客户，白名单移除后旧票立即失权', async t => {
+test('未绑企微主管通过实际 PC 换票查看客户，名单变动不影响旧票', async t => {
   const env = {}, f = fixture(t, { env }), id = lead(f, 'pc');
   const login = { tenantKey: 'tenant', appId: 'app', openId: 'ou_pc', name: 'pc', userId: 'pc' };
   const manager = f.directory.login(login);
@@ -122,25 +155,25 @@ test('未绑企微主管通过实际 PC 换票查看客户，白名单移除后�
   const issued = f.core.mobileLogin.issuePcSession(session, cookie.split('=')[1]);
   assert.equal(issued.sessionKind, 'sales_pc');
   const path = '/sales/m-api/customers/' + id;
-  assert.equal((await raw(f, path, issued.token)).status, 403);
+  assert.equal((await raw(f, path, issued.token)).status, 200);
   env.DSH_SALES_READONLY_VIEWERS = manager.id;
   const result = await raw(f, path, issued.token);
   assert.equal(result.status, 200);
   assert.equal((await result.json()).customer.canEdit, false);
   assert.equal((await raw(f, path + '/evidence', issued.token)).status, 200);
   env.DSH_SALES_READONLY_VIEWERS = '';
-  assert.equal((await raw(f, path, issued.token)).status, 403);
+  assert.equal((await raw(f, path, issued.token)).status, 200);
 });
 
-test('跨企业托管截图的确认按客户企业落库并记录托管人及其真实绑定', async t => {
+test('跨企业负责人截图按客户企业落库并记录本人真实绑定，拒绝历史代管人', async t => {
   const f = fixture(t, { env: { DSH_SALES_READONLY_VIEWERS: '*' }, screenshotFetch: () => Response.json({
     choices: [{ message: { content: JSON.stringify({ chatPartnerTitle: '客户',
       messages: [{ direction: 'incoming', content: '托管截图', imageIndex: 0 }] }) } }] }) });
   const corp = 'wwSecond', id = lead(f, 'photo', f.manager, corp, { name: '客户' });
   f.directory.bind(f.manager.id, { corpId: corp, userId: 'supervisor', name: '二号' });
-  await f.http('wecom-accounts/wwSecond/supervisor', { who: f.admin, body: {
-    deputy: { personId: f.seller.id, until: new Date(f.now() + 60000).toISOString() } } });
-  const { token } = f.sessions.issue(f.seller.id, { sessionKind: 'sales_wecom', corpId: f.corp, userId: 'seller' });
+  f.legacyDeputy(corp, 'supervisor', f.seller.id);
+  assert.equal((await f.http('customers/' + id + '/screenshots', { body: {}, status: 403 })).code, 'READ_ONLY');
+  const { token } = f.sessions.issue(f.manager.id, { sessionKind: 'sales_wecom', corpId: f.corp, userId: 'supervisor' });
   const form = new FormData();
   form.append('images', new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }), 'image.png');
   const path = '/sales/m-api/customers/' + id + '/screenshots';
@@ -148,11 +181,11 @@ test('跨企业托管截图的确认按客户企业落库并记录托管人及�
     { method: 'POST', headers: { authorization: 'Bearer ' + token }, body: form }));
   const pending = await response.json();
   assert.equal(response.status, 200, JSON.stringify(pending));
-  const receipt = await f.http('customers/' + id + '/screenshots/confirm', { body: { pendingBatchId: pending.pendingBatchId } });
+  const receipt = await f.http('customers/' + id + '/screenshots/confirm', { who: f.manager, body: { pendingBatchId: pending.pendingBatchId } });
   assert.equal(receipt.insertedCount, 1);
   const saved = f.storage.read(db => db.prepare('SELECT * FROM confirmed_screenshot_batches WHERE batch_id=?').get(receipt.batchId));
   assert.deepEqual([saved.corp_id,saved.customer_id,saved.person_id,saved.owner_id,String(saved.binding_id)],
-    [corp,id,f.seller.id,f.manager.id,String(f.sessions.verify(token).session.bindingId)]);
+    [corp,id,f.manager.id,f.manager.id,String(f.sessions.verify(token).session.bindingId)]);
 });
 
 test('审计按租户/人/客户/资源滚动五分钟去重，仅 settings:manage 可查询', async t => {

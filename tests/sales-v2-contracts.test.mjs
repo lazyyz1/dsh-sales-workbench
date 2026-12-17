@@ -25,7 +25,7 @@ test('WeCom IDs reuse the existing functions and the relation key preserves all 
   }
 });
 
-test('15 API groups expose the exact method/path pairs, owners, authentication and coach transport', () => {
+test('16 API groups expose the exact method/path pairs, owners, authentication and coach transport', () => {
   assert.equal(contracts.MOBILE_BASE_PATH, '/sales/m');
   assert.equal(contracts.MOBILE_API_PREFIX, '/sales/m-api');
   assert.equal(bossSalesPath, '/api/boss-board/v1/departments/sales');
@@ -40,6 +40,9 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
     ['mobileSession', 'B', ['POST /sales/m-api/auth/exchange exchange_code', 'POST /sales/m-api/auth/logout mobile_bearer']],
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
     ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
+    ['followupPlan', 'A', ['GET /sales/m-api/customers/followups mobile_bearer',
+      'GET /sales/m-api/customers/:id/followups mobile_bearer', 'POST /sales/m-api/customers/:id/followups sales_wecom',
+      'GET /sales/m-api/customers/:id/followups/transcript mobile_bearer', 'POST /sales/m-api/customers/:id/followups/transcript sales_wecom']],
     ['customerDetail', 'B', ['GET /sales/m-api/customers/:id mobile_bearer', 'GET /sales/m-api/customers/by-external mobile_bearer',
       'GET /sales/m-api/customers/:id/portrait mobile_bearer', 'POST /sales/m-api/customers/:id/portrait mobile_bearer']],
     ['crm', 'B', [
@@ -50,7 +53,9 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
     ]],
     ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence mobile_bearer', 'GET /sales/m-api/customers/:id/recording-media signed_mobile_bearer',
       'GET /sales/m-api/customers/:id/screenshot-media signed_mobile_bearer', 'POST /sales/m-api/customers/:id/recordings sales_wecom']],
-    ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/discard sales_wecom']],
+    ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom',
+      'GET /sales/m-api/customers/:id/screenshots/pending sales_wecom', 'GET /sales/m-api/screenshot-jobs sales_wecom',
+      'POST /sales/m-api/customers/:id/screenshots/discard sales_wecom']],
     ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer']],
     ['redline', 'A+B', ['GET /sales/m-api/redline/alerts mobile_bearer', 'POST /sales/m-api/redline/alerts/:id/resolve mobile_bearer']],
     ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom']],
@@ -61,7 +66,7 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/moments/checkin/:id/undo sales_wecom', 'POST /sales/m-api/moments/nurture sales_wecom',
     ]],
   ];
-  assert.equal(contracts.API_CONTRACTS.length, 15);
+  assert.equal(contracts.API_CONTRACTS.length, 16);
   const seen = new Set();
   for (const [id, owner, operations] of expected) {
     const group = contracts.API_CONTRACTS.find(item => item.id === id);
@@ -104,7 +109,8 @@ test('published vocabulary, limits and nested contract records are immutable', (
   Object.values(contracts).forEach(checkFrozen);
   assert.deepEqual(contracts.HARD_CONSTRAINTS, { feishuIdempotencyWindowMs: 3300000 });
   assert.deepEqual(contracts.DEFAULT_LIMITS, {
-    screenshotMaxBytes: 10485760, screenshotMaxCount: 9, screenshotRequestMaxBytes: 31457280,
+    screenshotMaxBytes: 10485760, screenshotMaxCount: 9, screenshotOriginalsMaxBytes: 31457280,
+    screenshotMaxParts: 8, screenshotRequestMaxBytes: 67108864,
     screenshotMimeTypes: ['image/jpeg', 'image/png', 'image/webp'], screenshotRetentionDays: 30,
     pasteMaxChars: 6000, screenshotConfirmMaxBytes: 5242880, customerJsonMaxBytes: 16384, handoffJsonMaxBytes: 32768, momentsJsonMaxBytes: 16384,
     coachJsonMaxBytes: 65536, mobileTokenTtlMs: 43200000,
@@ -117,7 +123,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
   const errors = [
     'UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
     'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'BODY_TOO_LARGE', 'VLM_UNCONFIGURED', 'VLM_CONFIG_INVALID',
-    'WECOM_AGENT_CHANGED', 'SCREENSHOT_MISMATCH', 'EVIDENCE_REVOKED',
+    'WECOM_AGENT_CHANGED', 'SCREENSHOT_MISMATCH', 'SCREENSHOT_QUEUE_FULL', 'INVALID_ROW_MAPPING', 'AMBIGUOUS_ROW_MAPPING', 'EVIDENCE_REVOKED',
     'ALREADY_RESOLVED', 'EXCHANGE_CODE_INVALID', 'BIND_IDENTITY_INVALID', 'BIND_TICKET_INVALID',
     'MOBILE_SESSION_ARGUMENT', 'MOBILE_SESSION_INVALID', 'MOBILE_SESSION_EXPIRED', 'MOBILE_SESSION_VIEW_CHANGED', 'IDEMPOTENCY_KEY_REUSED', 'WECOM_BINDING_REQUIRED', 'MOBILE_SESSION_KIND_FORBIDDEN',
     'MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
@@ -139,7 +145,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
     TERMINAL_TYPES: ['won', 'sleeping', 'lost'], TERMINAL_REASONS: ['明确拒绝', '预算不符', '同行广告', '客户单删', '销售删除', '其他'],
     SABC_GRADES: ['S', 'A', 'B', 'C', 'pending'], GRADE_SOURCES: ['ai', 'manual', 'rule'],
     ACTION_BUCKETS: ['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED'],
-    EVIDENCE_SOURCES: ['screenshot_vlm', 'phone_asr', 'wecom_archive'], EVIDENCE_COVERAGE: ['covered', 'partial', 'none'],
+    EVIDENCE_SOURCES: ['screenshot_vlm', 'phone_asr', 'wecom_archive', 'legacy_collector'], EVIDENCE_COVERAGE: ['covered', 'partial', 'none'],
     REDLINE_LEVELS: ['P0', 'P1', 'P2'], REDLINE_ACTIONS: ['confirm', 'dismiss', 'remediate'],
   };
   for (const [name, values] of Object.entries(vocabulary)) assert.deepEqual(contracts[name], values, name);

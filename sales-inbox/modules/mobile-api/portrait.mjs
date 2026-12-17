@@ -25,19 +25,18 @@ export function createPortraitRoute({ storage, dossiers, queueDossier, now }) {
     return dossiers;
   }
   return async (request, identity, id) => {
-    if (request.method === 'GET') return viewSnapshot(storage, identity, () => {
+    if (request.method === 'GET') return viewSnapshot(storage, () => {
       identity.actor.assertCurrent();
       const lead = storage.getCustomer(id)?.body;
       const access = identity.customerAccess.snapshot(identity).access(lead);
-      if (!access || !lead.crmV2) throw missing();
+      if (!access) throw missing();
       const portrait = projectPortrait(requireDossiers().view(lead));
       recordView(storage, identity, id, access, 'detail', '', now());
       return reply(200, portrait);
     });
     if (request.method !== 'POST') throw wrongMethod();
     const authorize = lead => {
-      authorizeWrite(lead, identity, '/portrait');
-      if (!lead?.crmV2) throw missing();
+      authorizeWrite(lead, identity);
     };
     storage.transaction(() => {
       authorize(storage.getCustomer(id)?.body);

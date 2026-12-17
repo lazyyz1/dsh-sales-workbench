@@ -144,18 +144,18 @@ test('browser permissions separate operations and HR from customer data while mu
   assert.equal(canReadOwner(actor, east.id), true);
   assert.equal(canReadOwner(actor, west.id), false);
   assert.equal(canWriteOwner(actor, supervisor.id), true);
-  assert.equal(canWriteOwner(actor, east.id), true);
+  assert.equal(canWriteOwner(actor, east.id), false);
   assert.equal(canWriteOwner(actor, west.id), false);
   assert.equal(canAccessOwner(actor, north.id, 'facts:confirm-for-owner'), true);
   assert.equal(canAccessOwner(actor, west.id, 'facts:confirm-for-owner'), false);
   const customers = await (await team('customers', supervisor)).json();
-  assert.deepEqual(new Set(customers.leads.map(row => row.id)), new Set([supervisor.customerId, north.customerId, east.customerId]));
+  assert.deepEqual(new Set(customers.leads.map(row => row.id)), new Set([supervisor.customerId, north.customerId, east.customerId, west.customerId]));
   assert.equal(customers.leads.find(row => row.id === supervisor.customerId).capabilities.edit, true);
   const changeQueue = id => ({ action: 'queue-status', id, queue: 'auto' });
   assert.equal((await team('daily', supervisor, changeQueue(supervisor.customerId))).status, 200);
-  assert.equal((await team('daily', supervisor, changeQueue(north.customerId))).status, 200);
+  assert.equal((await team('daily', supervisor, changeQueue(north.customerId))).status, 403);
   assert.equal((await team('daily', supervisor, changeQueue(west.customerId))).status, 403);
-  assert.equal((await team('chat?lead=' + west.customerId, supervisor)).status, 403);
+  assert.equal((await team('chat?lead=' + west.customerId, supervisor)).status, 200);
   assert.equal((await team('setup', operations)).status, 200);
   assert.equal((await team('daily', operations)).status, 403);
   assert.equal((await team('people', operations)).status, 403);
@@ -389,8 +389,8 @@ test('workbench proxy deadline covers response headers only, so slow large downl
     }), { headers: { 'content-type': 'application/octet-stream' } });
   };
   const proxy = createWorkbenchProxy('http://127.0.0.1:3093/', token, fetchImpl, { responseTimeout: 20 });
-  const spec = { path: '/sales/team-api/collector', methods: ['GET'] };
-  const result = await proxy(spec, new Request('https://harness.test/sales/team-api/collector?installer=x'));
+  const spec = { path: '/sales/team-api/customers', methods: ['GET'] };
+  const result = await proxy(spec, new Request('https://harness.test/sales/team-api/customers?id=x'));
   const body = Buffer.from(await result.arrayBuffer());
   assert.equal(body.length, 2048);
   assert.equal(signal.aborted, false);
@@ -398,5 +398,5 @@ test('workbench proxy deadline covers response headers only, so slow large downl
   const slowHeaders = createWorkbenchProxy('http://127.0.0.1:3093/', token, (_target, init) => new Promise((_resolve, reject) => {
     init.signal.addEventListener('abort', () => reject(init.signal.reason));
   }), { responseTimeout: 20 });
-  assert.equal((await slowHeaders(spec, new Request('https://harness.test/sales/team-api/collector'))).status, 503);
+  assert.equal((await slowHeaders(spec, new Request('https://harness.test/sales/team-api/customers'))).status, 503);
 });

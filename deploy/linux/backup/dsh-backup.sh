@@ -23,7 +23,22 @@ find "$root" -mindepth 1 -maxdepth 1 -name '.partial-*' -exec rm -rf -- {} +
 work="$root/.partial-$stamp"
 mkdir -- "$work"
 
-rsync -a --exclude='*-wal' --exclude='*-shm' --exclude='*-journal' --exclude='node_modules/' -- "$src/" "$work/data/"
+rsync -a --exclude='/data/recordings/' --exclude='*-wal' --exclude='*-shm' --exclude='*-journal' --exclude='node_modules/' -- "$src/" "$work/data/"
+# Recordings are content-addressed. Each snapshot has its own complete tree,
+# sharing unchanged audio only with a completed snapshot on the backup disk.
+# Never hard-link the live files or mutable databases.
+media="$src/data/recordings"
+if [[ -d "$media" ]]; then
+  [[ ! -L "$media" ]] || fail 'Recording storage must be a directory'
+  link=()
+  for prior in "$root"/20??????-??????; do
+    if [[ -f "$prior/SHA256SUMS" && -d "$prior/data/data/recordings" && ! -L "$prior" ]]; then
+      link=(--link-dest="$(realpath -- "$prior/data/data/recordings")")
+    fi
+  done
+  mkdir -p -- "$work/data/data/recordings"
+  rsync -a --checksum --exclude='.upload-*' "${link[@]}" -- "$media/" "$work/data/data/recordings/"
+fi
 count=0
 while IFS= read -r -d '' file; do
   [[ "$(head -c 15 -- "$file" | tr -d '\0')" == 'SQLite format 3' ]] || continue
@@ -33,7 +48,7 @@ while IFS= read -r -d '' file; do
   sqlite3 "$file" '.timeout 30000' ".backup '$target'"
   [[ "$(sqlite3 "$target" 'PRAGMA quick_check;')" == ok ]] || fail "Integrity check failed: ${file#"$src"/}"
   count=$((count + 1))
-done < <(find "$src" -path '*/node_modules' -prune -o -type f -size +0 -print0)
+done < <(find "$src" \( -path '*/node_modules' -o -path "$media" \) -prune -o -type f -size +0 -print0)
 [[ -d "$etc" ]] && cp -a -- "$etc" "$work/etc"
 (cd -- "$work" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum) > "$work/SHA256SUMS"
 mv -- "$work" "$root/$stamp"

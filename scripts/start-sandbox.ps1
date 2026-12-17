@@ -62,7 +62,6 @@ $env:DSH_SALES_SANDBOX_ALLOW_READS = if ($AllowReads) { '1' } else { '0' }
 $env:DSH_SALES_SANDBOX_ALLOW_MODEL = if ($BlockModel) { '0' } else { '1' }
 $env:DSH_SALES_PREPARE_HOST = '0'
 $env:DSH_SALES_WORKER_HOME = $destination
-$env:DSH_SALES_ARCHIVE_HOME = Join-Path $destination 'archive'
 $env:DSH_SALES_PUBLIC_ORIGIN = "http://127.0.0.1:$Port"
 Remove-Item Env:DSH_SALES_CORE_URL -ErrorAction SilentlyContinue
 Remove-Item Env:DSH_SALES_CORE_PROXY_TOKEN -ErrorAction SilentlyContinue

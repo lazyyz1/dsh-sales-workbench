@@ -30,13 +30,14 @@ function makeFixture(t) {
     memberWarnings: { blocked: { userId: 'denied1', code: 84061 } },
   });
   let accounts;
+  const office = { employeeRoles: {} };
   const logger = { error: assert.fail, warn() {}, log() {} };
   const core = createWorkbenchCore({
     dataDir: folder,
     fetch: () => assert.fail('Unexpected network fetch'),
     clock: { now: () => fixedNow },
     config: {
-      workerHome: folder,
+      office, workerHome: folder,
       prepareHost: false,
       syncDaemon: false,
       env: { DSH_SALES_CONFIG_KEY: '23'.repeat(32) },
@@ -49,10 +50,11 @@ function makeFixture(t) {
   });
   cores.push(core);
   const login = (id, { linked = false, role = 'sales', roles = null, name = id } = {}) => {
-    const identity = { appId, tenantKey, openId: 'ou_' + id, name };
+    const identity = { appId, tenantKey, userId: id, openId: 'ou_' + id, name };
     const res = accounts.loginCompanyFeishu(identity, { tenantKey }, true);
     const cookie = res.headers.get('set-cookie').split(';')[0];
     const session = accounts.teamSession(cookie, appId, tenantKey);
+    if (role === 'admin' || roles?.includes('boss')) office.employeeRoles[session.person.id] = { boss: 'boss', ...(role === 'admin' && { sales: 'admin' }) };
     if (linked) accounts.linkWeCom(session, { corpId, userId: id, name });
     const storage = workbenchFor(folder);
     if (role && role !== 'sales') {
@@ -178,6 +180,8 @@ test('salesBoardProjection ignores legacy collector inputs, skips brokenSync ale
   assert.equal(first.watermark, null);
   assert.equal(first.members[0].deviceOnline, null);
   assert.equal(first.members[0].lastSyncAt, null);
+  assert.equal(first.members[0].circuitOpen, false);
+  assert.equal(first.members[0].freshness, null);
   assert.equal(first.alerts.some(a => a.label.includes('同步助手') || a.label.includes('熔断')), false);
   const deniedAlert = first.alerts.find(a => a.id.startsWith('radar:system:denied:'));
   assert.equal(deniedAlert.drilldown.target, 'sales.team');

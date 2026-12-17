@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collectPurchaseEvidence, purchasePlanApplies, purchaseProjection, purchaseRepairPreview, storePurchases } from '../sales-inbox/purchase-grading.mjs';
+import { collectPurchaseEvidence, isContactRestricted, purchasePlanApplies, purchaseProjection, purchaseRepairPreview, storePurchases } from '../sales-inbox/purchase-grading.mjs';
 import { createCustomerDossiers, dossierContext } from '../sales-inbox/customer-dossier.mjs';
 import { contactPolicy } from '../sales-inbox/customer-ai-context.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -414,16 +414,69 @@ test('G32—G36 真实本地接口共享模型调用、保护人工值、拒绝�
   assert.match(view.portrait, /停止联系/);
   assert.equal(env.writes, 0);
 });
-test('G25 after a stop, only a specific new incoming question permits drafting a contextual answer', async t => {
-  const env = fixture(t);
+test('G25 勿扰后客户发“你好”和具体问题都返回 409，不调用回复模型', async t => {
+  let calls = 0;
+  const env = fixture(t, { generateChat: async () => { calls++; return { draft: '可以提供。' }; } });
   const hello = sampleChat(140, '你好');
   const question = sampleChat(141, '请问销售工作台能提供结构说明吗？');
   await ingest(env, [...inputRows(), ...samplePurchaseChats(stopped, 139), hello, question]);
   await env.analysis.analyze(env.lead);
-  assert.equal((await env.chat({ action: 'reply', messageId: hello.id })).status, 409);
-  const reply = await env.chat({ action: 'reply', messageId: question.id });
-  assert.equal(reply.status, 200, await reply.clone().text());
+  for (const messageId of [hello.id, question.id, undefined]) {
+    const reply = await env.chat({ action: 'reply', messageId });
+    assert.equal(reply.status, 409);
+    assert.deepEqual(await reply.json(), { code: 'CONTACT_RESTRICTED', error: '客户已设勿扰，不出回复草稿，请自己回复' });
+  }
+  assert.equal(calls, 0);
   assert.equal(env.analysis.rating(env.lead).canFollow, false);
+});
+test('G25 单独设置 CRM 勿扰也不生成回复', async t => {
+  const env = fixture(t, { lead: { crmV2: { contactRestricted: true } } });
+  await ingest(env, [sampleChat(1, '请问有什么资料？')]);
+  const reply = await env.chat({ action: 'reply' });
+  assert.equal(reply.status, 409);
+  assert.equal((await reply.json()).code, 'CONTACT_RESTRICTED');
+});
+test('G25 仅 C 级或暂停的客户仍可针对新来信生成回复', async t => {
+  for (const signal of [['low', '销售工作台今年不买明年再考虑'], ['pause', '销售工作台先暂停']]) {
+    const entries = [initialPurchaseMessages[0], signal];
+    const env = fixture(t, { purchaseItems: input => responsesFor(input, [{ name: workbenchProduct, entries }]) });
+    await ingest(env, [...samplePurchaseChats(entries), sampleChat(2, '能说明一下具体功能吗？')]);
+    await env.analysis.analyze(env.lead);
+    const rating = env.analysis.rating(env.lead);
+    assert.equal(rating.canProactiveOutreach, false);
+    assert.equal((await env.chat({ action: 'reply' })).status, 200);
+  }
+});
+test('G25 回复生成期间才设置勿扰，也不落库这次草稿', async t => {
+  const env = fixture(t, { generateChat: async () => {
+    env.overwriteLead({ crmV2: { contactRestricted: true } });
+    return { draft: '我可以先发您一份资料。' };
+  } });
+  await ingest(env, [sampleChat(1, '请问有什么资料？')]);
+  const reply = await env.chat({ action: 'reply' });
+  assert.equal(reply.status, 409);
+  assert.equal((await reply.json()).code, 'CONTACT_RESTRICTED');
+  env.overwriteLead({ crmV2: { contactRestricted: false } });
+  assert.deepEqual((await (await env.chat()).json()).active.replyHistory, []);
+});
+test('G25 勿扰保留主管复盘和画像事实，隐藏旧回复，不提供示范回复或主动话术', async t => {
+  const env = fixture(t, { nextAction: '我明天发您一份资料。' });
+  await ingest(env, inputRows());
+  assert.equal((await env.chat({ action: 'reply' })).status, 200);
+  env.overwriteLead({ crmV2: { contactRestricted: true } });
+  const portrait = await env.analysis.analyze(env.lead);
+  assert.deepEqual(portrait.talkingPoints, []);
+  assert.deepEqual(portrait.portrait.talkingPoints, []);
+  assert.doesNotMatch(portrait.nextAction, /致电|约好下一步/);
+  const response = await env.chat({ action: 'review' }, 'manager');
+  assert.equal(response.status, 200);
+  const { active } = await response.json();
+  assert.deepEqual(active.replyHistory, []);
+  const review = active.reviewHistory[0];
+  assert.equal(review.summary, '客户需要看资料');
+  assert.equal(review.draft, '');
+  assert.equal(review.approach, '');
+  assert.doesNotMatch(active.purchaseRating.active.candidate.nextAction, /约好下一步/);
 });
 test('G34 quote changes in the middle of a model call reject the older result', async t => {
   let hold, release;
@@ -447,4 +500,14 @@ test('G35 分析失败与无数据及待复核不同', async t => {
   assert.equal(env.analysis.rating(env.lead).status, 'undecided');
   await assert.rejects(env.analysis.analyze(env.lead), { status: 502 });
   assert.equal(env.analysis.rating(env.lead).status, 'failed');
+});
+test('勿扰判定：CRM 勿扰或停止联系即拦截，客户事后明确许可再联系则放开', () => {
+  const lead = { crmV2: {} };
+  const allowance = { channel: '电话', day: '2026-12-20' };
+  assert.equal(isContactRestricted({ crmV2: { contactRestricted: true } }, null), true);
+  assert.equal(isContactRestricted(lead, { globalStop: { kind: 'stop' }, active: null }), true);
+  assert.equal(isContactRestricted(lead, { active: { restriction: { status: 'stopped', allowance: null } } }), true);
+  assert.equal(isContactRestricted(lead, { globalStop: { kind: 'stop' }, active: { restriction: { status: 'stopped', allowance } } }), false);
+  assert.equal(isContactRestricted({ crmV2: { contactRestricted: true } }, { active: { restriction: { status: 'stopped', allowance } } }), true);
+  assert.equal(isContactRestricted(lead, { active: { restriction: { status: 'paused' } } }), false);
 });

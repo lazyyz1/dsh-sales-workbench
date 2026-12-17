@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { retiredResponseAction } from './notification-mutes.mjs';
-
 const leaseMs = 60000;
 const retiredActions = ['mute_timeout', 'resume_timeout', 'confirm_reply', 'confirm_token', 'get_alert_status'];
 const activeReply = `NOT EXISTS (SELECT 1 FROM feishu_bot_events e JOIN feishu_bot_audit a
@@ -76,20 +74,13 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
       const current = db.prepare('SELECT 1 FROM feishu_bot_events WHERE tenant_key = ? AND app_id = ? AND event_id = ? AND claim_id = ?')
         .get(event.tenant_key, event.app_id, event.event_id, event.claim_id);
       if (!current) return;
-      let result;
-      try { result = decide(); }
-      catch (error) {
-        if (error.code !== 'RESPONSE_RETIRED') throw error;
-        queueReply(event, 'result', error.message);
-        result = 'retired';
-      }
+      const result = decide();
       db.prepare(`UPDATE feishu_bot_events SET state = 'done', result = ?, input = NULL, claim_id = NULL, claim_until = NULL
         WHERE tenant_key = ? AND app_id = ? AND event_id = ?`).run(result, event.tenant_key, event.app_id, event.event_id);
     });
   }
 
   function audit(tenant, app, eventId, personId, action, outcome) {
-    if (retiredActions.includes(action)) retiredResponseAction();
     write(db => db.prepare('INSERT INTO feishu_bot_audit (tenant_key, app_id, event_id, person_id, action, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(tenant, app, eventId, personId, action, outcome, now()));
   }
@@ -134,8 +125,6 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
       WHERE tenant_key = ? AND app_id = ? AND message_id = ?`).get(reply.tenant_key, reply.app_id, reply.message_id));
   }
 
-  const confirmPreview = retiredResponseAction;
-  const consumeConfirmation = retiredResponseAction;
   function suppress(tenant, app) {
     write(db => {
       db.prepare(`UPDATE feishu_bot_events SET state = 'done', result = 'suppressed_sandbox', input = NULL, claim_id = NULL, claim_until = NULL
@@ -149,5 +138,5 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
     return storage.read(db => db.prepare(`SELECT count(*) count FROM feishu_bot_replies WHERE tenant_key = ? AND app_id = ?
       AND state IN ('pending','running') AND expires_at > ? AND ${activeReply}`).get(tenant, app, now(), ...retiredActions).count);
   }
-  return { ingest, claimEvent, finishEvent, audit, queueReply, claimReply, finishReply, replyOrigin, confirmPreview, consumeConfirmation, pendingReplies, suppress };
+  return { ingest, claimEvent, finishEvent, audit, queueReply, claimReply, finishReply, replyOrigin, pendingReplies, suppress };
 }

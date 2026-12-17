@@ -278,6 +278,43 @@ test('the recording queue enriches unknown speakers and preserves the raw transc
   }
 });
 
+test('stageRecording 统一带点和大写后缀，仍校验文件头及不支持的格式', async t => {
+  const { folder } = temporary(t);
+  const send = body => new Request('http://localhost', { method: 'POST', body, headers: { 'content-type': 'application/octet-stream' } });
+  const execute = async command => command === 'ffprobe'
+    ? { stdout: JSON.stringify({ streams: [{ codec_type: 'audio', codec_name: 'aac' }] }) }
+    : { stdout: 'total_size=32000\nout_time_us=768000\n' };
+  for (const [input, bytes, extension, type] of [
+    ['.wav', wav(1), 'wav', 'audio/wav'], ['WAV', wav(1), 'wav', 'audio/wav'],
+    ['.M4A', Buffer.from('\x00\x00\x00\x18ftypM4A '), 'm4a', 'audio/mp4'],
+  ]) {
+    const staged = await stageRecording(send(bytes), folder, input, maxRecordingBytes, { execute });
+    assert.deepEqual([staged.extension, staged.type, staged.duration], [extension, type, 1]);
+    await staged.cleanup();
+  }
+  await assert.rejects(stageRecording(send(wav(1)), folder, '.EXE'), { status: 415 });
+  await assert.rejects(stageRecording(send(wav(1)), folder, '.M4A'), { status: 415 });
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test('已核验的同一录音复用时长，仍核对完整哈希、文件大小、格式和文件头', async t => {
+  const { folder } = temporary(t);
+  const bytes = wav(1);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const send = body => new Request('https://local.invalid', { method:'POST', body, headers:{'content-type':'audio/wav'} });
+  let checks = 0;
+  const options = { execute: () => assert.fail('不应重复执行 ffmpeg'), knownDuration(sha, size, extension) {
+    checks++;
+    assert.deepEqual([sha, size, extension],[hash, bytes.length, 'wav']);
+    return 1;
+  } };
+  const staged = await stageRecording(send(bytes), folder, 'WAV', maxRecordingBytes, options);
+  assert.equal(staged.duration, 1);
+  await staged.cleanup();
+  await assert.rejects(stageRecording(send(bytes),folder,'mp3',maxRecordingBytes,options),{status:415});
+  assert.equal(checks,1);
+});
+
 test('validates audio magic, decodes supported formats and bounds chunked uploads before publication', async t => {
   const { folder } = temporary(t);
   const send = bytes => new Request('http://localhost', { method: 'POST', body: bytes,
@@ -359,7 +396,9 @@ test('in-process Harness queue persists, rejects arbitrary inputs, retries failu
   const movedAt = new Date(now - 1000).toISOString();
   storage.updateCustomer(seller.customerId, lead => ({ ...lead, owner: other,
     events: [{ type: 'handoff', fromOwner: seller, toOwner: other, at: movedAt }] }));
-  assert.equal((await endpoint(media, seller.cookie)).status, 403);
+  const former = await endpoint(media, seller.cookie);
+  assert.equal(former.status, 200);
+  assert.deepEqual(Buffer.from(await former.arrayBuffer()), bytes);
   assert.equal((await mutate(seller, { action: 'retry', version: 0 })).status, 403);
   assert.equal((await mutate(supervisor, { action: 'retry', version: 0 })).status, 403);
   assert.equal((await endpoint(media, null)).status, 401);
@@ -383,10 +422,11 @@ test('in-process Harness queue persists, rejects arbitrary inputs, retries failu
   storage.updateCustomer(seller.customerId, lead => ({ ...lead, owner: seller }));
   const correction = { action: 'correct', version: 1,
     segments: [{ startSec: 0, endSec: 8, speaker: '客户', text: '主管核对后的录音文字' }] };
-  const amended = await mutate(supervisor, correction);
+  assert.equal((await mutate(supervisor, correction)).status, 403);
+  const amended = await mutate(seller, correction);
   assert.equal(amended.status, 200, await amended.clone().text());
   assert.equal((await amended.json()).recording.transcriptVersion, 2);
-  assert.equal((await mutate(supervisor, correction)).status, 409);
+  assert.equal((await mutate(seller, correction)).status, 409);
   assert.equal((await mutate(other, { ...correction, version: 2 })).status, 403);
 });
 
@@ -445,13 +485,17 @@ function tlsRequest(origin, path, { cookie, body, headers = {} } = {}) {
 }
 
 test('standalone team gateway streams long audio and its separate authenticated loopback Bridge claims after restart', async t => {
-  const reserve = createServer();
-  await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve));
-  const port = reserve.address().port;
-  await new Promise(resolve => reserve.close(resolve));
+  // The gateway also starts an installer listener. Reserve both ports while
+  // selecting them so this suite does not collide with the standalone OAuth tests.
+  const listeners = [createServer(),createServer()];
+  const [port, installerPort] = await Promise.all(listeners.map(server => new Promise((resolve,reject) => {
+    server.once('error',reject);
+    server.listen(0,'127.0.0.1',()=>resolve(server.address().port));
+  }))).finally(() => Promise.all(listeners.filter(server=>server.listening)
+    .map(server=>new Promise(resolve=>server.close(resolve)))));
   const origin = 'https://127.0.0.1:' + port;
   const { folder, cleanups, people: { seller } } = await seed(t, { origin, port,
-    lan: { host: '127.0.0.1', subnet: '127.0.0.1', prefix: 32, certificate: tlsFile } });
+    lan: { host: '127.0.0.1', subnet: '127.0.0.1', prefix: 32, certificate: tlsFile, installerPort } });
   const start = () => startWorkbenchServer({ dataDir: folder, clock, logger, fetch: noNetwork, config: { port: 0,
     syncDaemon: false, env: { DSH_SALES_ASR_BRIDGE_TOKEN: token } } });
   let server = await start();
@@ -685,7 +729,28 @@ test('direct SiliconFlow ASR compresses audio, calls audio/transcriptions with B
   assert.equal(existsSync(dirname(seen[0].dst)), false);
 });
 
-test('scoped supervisor can upload recordings, cover art attached_pic is allowed, and minor clock skew is tolerated', async t => {
+test('direct SiliconFlow ASR re-encodes an MP3 recording to 16 kHz without overwriting the input', async () => {
+  const mp3 = execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+    'sine=frequency=440:sample_rate=44100:duration=1', '-c:a', 'libmp3lame', '-f', 'mp3', 'pipe:1'], { windowsHide: true });
+  const transcribe = createSiliconFlowTranscription({
+    apiKey: 'sf-test-key',
+    async fetchImpl(_url, { body }) {
+      const file = body.get('file');
+      assert.equal(file.name, 'recording.mp3');
+      assert.equal(file.type, 'audio/mpeg');
+      const rate = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0', '-show_entries',
+        'stream=sample_rate', '-of', 'csv=p=0', 'pipe:0'], { input: Buffer.from(await file.arrayBuffer()), windowsHide: true });
+      assert.equal(rate.toString().trim(), '16000');
+      return Response.json({ text: '转写完成' });
+    },
+  });
+  const result = await transcribe(async () => new Response(mp3, {
+    headers: { 'content-type': 'audio/mpeg', 'content-disposition': 'inline; filename="recording.mp3"' },
+  }));
+  assert.deepEqual(result, { text: '转写完成' });
+});
+
+test('scoped supervisor cannot upload others’ recordings, cover art attached_pic is allowed, and minor clock skew is tolerated', async t => {
   const { folder, cleanups, people: { seller, supervisor } } = await seed(t);
   const core = createWorkbenchCore({ dataDir: folder, clock, logger,
     config: { harnessEntry: true, secure: false, prepareHost: false, transcribe: async () => ({ text: 'ok' }) } });
@@ -697,11 +762,13 @@ test('scoped supervisor can upload recordings, cover art attached_pic is allowed
   }), '127.0.0.1'));
 
   const list = await (await endpoint(recordingPath + '?' + rowParams(seller.customerId), supervisor.cookie)).json();
-  assert.equal(list.canUpload, true);
+  assert.equal(list.canUpload, false);
+  assert.equal(list.canEdit, false);
   assert.equal(list.asrConfigured, true);
   const skewed = new Date(now + 45000).toISOString();
-  const uploaded = await endpoint(recordingUploadPath + '?' + formatParams(seller.customerId, 'wav', skewed),
-    supervisor.cookie, wav(2), { 'content-type': 'application/octet-stream' });
+  const path = recordingUploadPath + '?' + formatParams(seller.customerId, 'wav', skewed);
+  assert.equal((await endpoint(path, supervisor.cookie, wav(2), { 'content-type': 'application/octet-stream' })).status, 403);
+  const uploaded = await endpoint(path, seller.cookie, wav(2), { 'content-type': 'application/octet-stream' });
   assert.equal(uploaded.status, 202, await uploaded.clone().text());
 
   const mp3Header = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00\x00\x00'), Buffer.alloc(64)]);
@@ -713,7 +780,7 @@ test('scoped supervisor can upload recordings, cover art attached_pic is allowed
         { codec_type: 'audio', codec_name: 'mp3' },
         { codec_type: 'video', codec_name: 'mjpeg', disposition: { attached_pic: 1 } },
       ] }) };
-      return { stdout: 'out_time_us=12000000\n' };
+      return { stdout: 'total_size=384000\nout_time_us=11900000\n' };
     },
   });
   try {

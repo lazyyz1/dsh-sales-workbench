@@ -210,6 +210,8 @@ test('飞书手机看板使用当前销售看板权限，无绑定也可签发�
   assert.throws(() => actor.assertCurrent(), denied);
   delete office.employeeRoles[f.id];
   f.directory.manage(f.id, f.id, 'role', 'manager');
+  assert.throws(() => f.mobile.issue(f.id, boss), denied);
+  office.employeeRoles[f.id] = { boss: 'boss' };
   const manager = f.mobile.issue(f.id, boss);
   const active = f.stream(manager.token);
   f.directory.manage(f.id, f.id, 'role', 'sales');
@@ -231,7 +233,7 @@ test('显式团队角色沿用 PC 的 TEAM 范围；角色重设同时撤销 PC 
   const s = f.mobile.issue(f.id, b);
   const { actor } = f.mobile.verify(s.token);
   assert.equal(actor.dataScope, 'TEAM');
-  assert.ok(canWriteOwner(actor, teammate.id));
+  assert.equal(canWriteOwner(actor, teammate.id), false);
   assert.equal(canReadOwner(actor, 'outside'), false);
   const signal = f.stream(s.token);
   f.directory.manage(f.id, f.id, 'role', 'sales');

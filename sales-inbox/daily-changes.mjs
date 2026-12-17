@@ -40,6 +40,20 @@ export function createDailyChanges(storage) {
             BEGIN UPDATE daily_run_windows SET revision=revision+1 WHERE ${condition}; END`);
         }
       }
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customers'").get()) {
+        // An older card can receive a second relation long after its initial arrival.
+        // Dirty only windows touched by added, removed or corrected observations.
+        for (const event of ['INSERT','DELETE','UPDATE']) {
+          const changes = (row, other) => `EXISTS (SELECT 1 FROM json_each(${row}.body,'$.wecom.relations') r
+            WHERE start<=${stamp("r.value->>'$.enteredAt'")} AND end>${stamp("r.value->>'$.enteredAt'")}
+              ${other ? `AND NOT EXISTS (SELECT 1 FROM json_each(${other}.body,'$.wecom.relations') o WHERE o.value=r.value)` : ''})`;
+          const when = event === 'UPDATE' ? "WHEN OLD.body->'$.wecom.relations' IS NOT NEW.body->'$.wecom.relations'" : '';
+          const test = event === 'UPDATE' ? changes('NEW','OLD') + ' OR ' + changes('OLD','NEW') :
+            changes(event === 'INSERT' ? 'NEW' : 'OLD');
+          db.exec(`CREATE TRIGGER IF NOT EXISTS daily_window_relations_${event} AFTER ${event} ON customers ${when}
+            BEGIN UPDATE daily_run_windows SET revision=revision+1 WHERE ${test}; END`);
+        }
+      }
       if (db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('evidence_messages','confirmed_screenshot_batches')").get().n === 2) {
         db.exec(`CREATE TRIGGER IF NOT EXISTS daily_window_evidence_update
           AFTER UPDATE OF revoked_at,direction ON evidence_messages

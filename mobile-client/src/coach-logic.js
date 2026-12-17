@@ -4,13 +4,6 @@ import { errorMessages } from './errors.js';
 
 export const coachLimits = Object.freeze({ pastedText: 6000, question: 300, screenshots: 9,
   screenshotBytes: 10 * 1024 * 1024, screenshotTotalBytes: 30 * 1024 * 1024 });
-// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB。按浏览器实际格式估算：
-// 每张 = 分隔行（边界最长 70 字符）+ Content-Disposition（含文件名的 UTF-8 字节）+ Content-Type + 空行与换行；结尾再加一条结束边界。
-const screenshotBoundaryBytes = 76, screenshotHeaderBytes = 100;
-const utf8Bytes = value => new TextEncoder().encode(String(value || '')).length;
-function screenshotPartOverhead(file) {
-  return screenshotBoundaryBytes + screenshotHeaderBytes + utf8Bytes(file.name || 'screenshot') + utf8Bytes(file.type);
-}
 export const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
 export const coachPresets = Object.freeze([
   ['icebreak', '首联破冰'],
@@ -43,16 +36,11 @@ export function screenshotSelectionError(files) {
   // 部分安卓相册给出空 MIME：放行，由服务端按文件头识别；明确是其他类型（如 HEIC）的才拦下。
   if (list.some(file => file.type && !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
   if (list.some(file => file.size > coachLimits.screenshotBytes)) return '单张截图不能超过 10 MB';
-  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead(file), screenshotBoundaryBytes + 4);
+  // 原图按文件字节计；分段和 multipart 开销由切图阶段单独控制。
+  const total = list.reduce((sum, file) => sum + file.size, 0);
   if (total > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
   return null;
 }
-
-export const mismatchReasons = Object.freeze({
-  title_mismatch: '截图里的聊天对象和当前客户名字不一致',
-  missing_title: '截图里没有识别到聊天对象的名字',
-  ambiguous_name: '有同名客户，需要你确认是这一位',
-});
 
 /**
  * 逐块解析 SSE 文本。块与行、事件之间没有对应关系，跨块的 \r\n 也要正确拼接。
@@ -92,6 +80,24 @@ export function createSseParser(onEvent) {
   };
 }
 
+export function screenshotCoachEligible(receipt) {
+  return receipt?.coachEligible === true && !receipt.replayed &&
+    Number.isSafeInteger(receipt.insertedCount) && receipt.insertedCount > 0;
+}
+
+// 新服务逐条给出核价结论。旧服务或不完整字段下，明显的报价保留为内部核对稿。
+export function coachDraftNeedsPriceCheck(draft) {
+  const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
+  const verification = draft?.priceVerification;
+  if (verification?.priceUnverified === true || text.includes('待核价')) return true;
+  const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
+  if (!price.test(text)) return false;
+  return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
+    !verification.citations.some(source => typeof source === 'string' ? source.trim() :
+      source && typeof source === 'object' && !Array.isArray(source) &&
+      Object.values(source).some(value => typeof value === 'string' && value.trim()));
+}
+
 export function createCoachState() {
   return { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
 }
@@ -107,8 +113,11 @@ export function applyCoachEvent(state, { event, data }) {
   if (state.status !== 'streaming') return state;
   let payload;
   try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+  if (!payload || typeof payload !== 'object') return coachFail(state,'AI_OUTPUT_INVALID');
   switch (event) {
     case 'meta':
+      if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
+        return coachFail(state,'AI_OUTPUT_INVALID');
       state.meta = {
         customerId: payload.customerId,
         preset: payload.preset || null,
@@ -132,10 +141,13 @@ export function applyCoachEvent(state, { event, data }) {
           id: String(item.id),
           text: item.text,
           refs: Array.isArray(item.refs) ? item.refs : [],
+          ...(Object.hasOwn(item, 'priceVerification') && { priceVerification: item.priceVerification }),
           ...(Array.isArray(item.redline) && item.redline.length ? { redline: item.redline } : {}),
         }));
       return state;
     case 'done':
+      if (state.expectedCustomerId && !state.text.diagnosis.trim() && !state.text.approach.trim() &&
+          !state.drafts.some(d=>d.text.trim())) return coachFail(state,'AI_OUTPUT_INVALID');
       state.status = 'done';
       return state;
     case 'error': {

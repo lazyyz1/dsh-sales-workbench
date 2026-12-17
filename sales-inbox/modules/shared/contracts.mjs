@@ -34,6 +34,9 @@ export const MOBILE_ERROR_CODES = Object.freeze({
   VLM_CONFIG_INVALID: 'VLM_CONFIG_INVALID',
   WECOM_AGENT_CHANGED: 'WECOM_AGENT_CHANGED',
   SCREENSHOT_MISMATCH: 'SCREENSHOT_MISMATCH',
+  SCREENSHOT_QUEUE_FULL: 'SCREENSHOT_QUEUE_FULL',
+  INVALID_ROW_MAPPING: 'INVALID_ROW_MAPPING',
+  AMBIGUOUS_ROW_MAPPING: 'AMBIGUOUS_ROW_MAPPING',
   EVIDENCE_REVOKED: 'EVIDENCE_REVOKED',
   ALREADY_RESOLVED: 'ALREADY_RESOLVED',
   EXCHANGE_CODE_INVALID: 'EXCHANGE_CODE_INVALID',
@@ -87,7 +90,9 @@ export const HARD_CONSTRAINTS = Object.freeze({ feishuIdempotencyWindowMs: 55 * 
 export const DEFAULT_LIMITS = Object.freeze({
   screenshotMaxBytes: 10 * 1024 * 1024,
   screenshotMaxCount: 9,
-  screenshotRequestMaxBytes: 30 * 1024 * 1024,
+  screenshotOriginalsMaxBytes: 30 * 1024 * 1024,
+  screenshotMaxParts: 8,
+  screenshotRequestMaxBytes: 64 * 1024 * 1024,
   screenshotMimeTypes: Object.freeze(['image/jpeg', 'image/png', 'image/webp']),
   screenshotRetentionDays: 30,
   pasteMaxChars: 6000,
@@ -134,6 +139,10 @@ export const API_CONTRACTS = Object.freeze([
     route('POST', mobile('/auth/exchange'), 'exchange_code'), route('POST', mobile('/auth/logout'), 'mobile_bearer')),
   group('wecomJsSdk', 'A', route('GET', mobile('/wecom/jssdk-sign'), sales)),
   group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
+  // A 侧独立扩展，现有网关与宿主路由共用此声明。
+  group('followupPlan', 'A', route('GET', mobile('/customers/followups'), 'mobile_bearer'),
+    route('GET', customer + '/followups', 'mobile_bearer'), route('POST', customer + '/followups', sales),
+    route('GET', customer + '/followups/transcript', 'mobile_bearer'), route('POST', customer + '/followups/transcript', sales)),
   group('customerDetail', 'B', route('GET', mobile('/customers/by-external'), 'mobile_bearer'), route('GET', customer, 'mobile_bearer'),
     route('GET', customer + '/portrait', 'mobile_bearer'), route('POST', customer + '/portrait', 'mobile_bearer')),
   group('crm', 'B',
@@ -144,6 +153,7 @@ export const API_CONTRACTS = Object.freeze([
   group('evidence', 'A', route('GET', customer + '/evidence', 'mobile_bearer'), route('GET', customer + '/recording-media', 'signed_mobile_bearer'),
     route('GET', customer + '/screenshot-media', 'signed_mobile_bearer'), route('POST', customer + '/recordings', sales)),
   group('screenshots', 'A', route('POST', customer + '/screenshots', sales), route('POST', customer + '/screenshots/confirm', sales),
+    route('GET', customer + '/screenshots/pending', sales), route('GET', mobile('/screenshot-jobs'), sales),
     route('POST', customer + '/screenshots/discard', sales)),
   group('bossSales', 'A+B', route('GET', bossSalesPath, 'cookie_or_mobile_bearer')),
   group('redline', 'A+B', route('GET', mobile('/redline/alerts'), 'mobile_bearer'), route('POST', mobile('/redline/alerts/:id/resolve'), 'mobile_bearer')),
@@ -181,6 +191,15 @@ const intakeFields = ['seq', 'eventKey', 'corpId', 'externalId', 'followUserId',
 export function validateIntakeEvent(event, { allowUnknownMetadata = false } = {}) {
   if (!event || typeof event !== 'object' || Array.isArray(event) || !intakeFields.every(key => Object.hasOwn(event, key))) return false;
   const { seq, eventKey, corpId, externalId, followUserId, relationEpoch, type, occurredAt, source } = event;
+  if (event.eventVersion != null && ![1, 2].includes(event.eventVersion)) return false;
+  if (event.addWay != null && (!Number.isSafeInteger(event.addWay) || event.addWay < 0)) return false;
+  if (event.ledgerAddWay != null && (event.eventVersion !== 1 || !Number.isSafeInteger(event.ledgerAddWay) ||
+      event.ledgerAddWay <= 0 || !['added','re_added'].includes(type) || event.stateChanged !== true ||
+      event.timeProvisional || !event.enteredAt || !Number.isFinite(timestampMs(event.enteredAt)))) return false;
+  if (event.eventVersion === 2 && (!Object.hasOwn(event, 'addWay') ||
+      typeof event.timeProvisional !== 'boolean' || typeof event.stateChanged !== 'boolean' ||
+      !Number.isFinite(timestampMs(event.createdAt)) ||
+      (event.enteredAt != null && !Number.isFinite(timestampMs(event.enteredAt))))) return false;
   return positiveInteger(seq) && typeof eventKey === 'string' && eventKey.trim().length > 0 &&
     [corpId, externalId, followUserId].every(validWeComId) && positiveInteger(relationEpoch) &&
     (INTAKE_EVENT_TYPES.includes(type) || (allowUnknownMetadata && event.stateChanged === false &&
@@ -195,7 +214,7 @@ export const TERMINAL_REASONS = Object.freeze(['明确拒绝', '预算不符', '
 export const SABC_GRADES = Object.freeze(['S', 'A', 'B', 'C', 'pending']);
 export const GRADE_SOURCES = Object.freeze(['ai', 'manual', 'rule']);
 export const ACTION_BUCKETS = bucketOrder;
-export const EVIDENCE_SOURCES = Object.freeze(['screenshot_vlm', 'phone_asr', 'wecom_archive']);
+export const EVIDENCE_SOURCES = Object.freeze(['screenshot_vlm', 'phone_asr', 'wecom_archive', 'legacy_collector']);
 export const EVIDENCE_COVERAGE = Object.freeze(['covered', 'partial', 'none']);
 export const REDLINE_LEVELS = Object.freeze(['P0', 'P1', 'P2']);
 export const REDLINE_CATEGORIES = Object.freeze({

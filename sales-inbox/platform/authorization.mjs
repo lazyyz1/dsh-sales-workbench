@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const browserWrite = new AsyncLocalStorage();
 const staff = ['knowledge:read', 'customers:read'];
-const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
+const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'quality:review'];
 const boardReaders = ['sales:board:read', 'hr:board:read', 'am:board:read', 'production:board:read', 'work-pulse:board:read'];
 const botSelf = ['bot:summary:read', 'bot:reply:confirm-own'];
 const botAdmin = [...botSelf, 'bot:mute:global', 'bot:mute:scoped'];
@@ -19,9 +19,9 @@ export const roleBindings = Object.freeze({
 });
 
 const legacyBindings = {
-  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, ...botAdmin, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
-  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read'] },
-  manager: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read'] },
+  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, ...botAdmin, 'customers:write', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
+  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'notifications:read'] },
+  manager: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'notifications:read'] },
   sales: roleBindings.sales_rep,
 };
 
@@ -43,13 +43,14 @@ export function actorContext(realActorId, roles, assertCurrent, { teamIds = [], 
 // Trusted Harness and older in-process services retain their string adapter.
 export const actorId = actor => typeof actor === 'string' ? actor : actor?.realActorId;
 export const hasAllScope = actor => actor === 'manager' || actor?.dataScope === 'ALL';
-export const can = (actor, permission) => actor === 'manager' || actor?.permissions?.includes(permission) === true ||
-  Boolean(permission === 'sales:board:read' && !actor?.scopeOf && actor?.permissions?.includes('boss:board') &&
-    actor.roles?.some(role => ['boss', 'admin', 'owner', 'manager'].includes(role)));
+export const can = (actor, permission) => actor === 'manager'
+  ? permission !== 'boss:board' && !permission.endsWith(':board:read')
+  : actor?.permissions?.includes(permission) === true;
 export function canAccessOwner(actor, ownerId, permission) {
-  if (actor === 'manager') return true;
+  if (actor === 'manager') return can(actor, permission);
   if (typeof actor === 'string') return Boolean(ownerId && actor === ownerId);
   if (!can(actor, permission)) return false;
+  if (permission === 'customers:write') return Boolean(ownerId && actor.realActorId === ownerId && actor.sessionKind !== 'boss_feishu');
   const scope = actor.scopeOf?.(permission) ?? actor.dataScope;
   return scope === 'ALL' || Boolean(ownerId && (actorId(actor) === ownerId ||
     (scope === 'TEAM' && actor.teamsFor?.(ownerId).some(team => actor.teamIds.includes(team)))));

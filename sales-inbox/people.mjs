@@ -1,3 +1,4 @@
+import { endReservations } from './wecom-takeovers.mjs';
 import { createRevocationService } from './core/revocation.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { createEmployeeAccounts, ensureEmployeeAccounts, publicAccount } from './employee-wecom-accounts.mjs';
@@ -87,11 +88,12 @@ export function insertPerson(db, { id = newPersonId(), name, status = 'active', 
   return id;
 }
 
-export function createPeople(storage, now = Date.now, office, publish, tenantKey) {
+export function createPeople(storage, now = Date.now, office, publish, tenantKey, claimDatabase) {
   const revocation = createRevocationService(storage, now, auditPerson);
   const at = () => new Date(now()).toISOString();
   // 名单状态与任职状态独立。移出期间收到的企微离职事件，在恢复名单时仍然有效。
-  const accounts = createEmployeeAccounts({ storage, now, get, tenantKey, audit: auditPerson,
+  const accounts = createEmployeeAccounts({ storage, now, get, tenantKey, claimDatabase, audit: auditPerson,
+    canReceive: person => Boolean(salesRole.activeRole(person)),
     legacyOwner: (corpId, userId) => resolvePerson({ legacyOwnerId: weComOwnerId(corpId, userId) }) });
   function rosterPerson(row, groupedAccounts) {
     if (!row) return row;
@@ -201,7 +203,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
         if (!person.wecomAccounts.some(row => row.primary && row.bindingStatus === 'verified')) {
           accounts.primaryWecom(id, account.userId, account.corpId);
         }
-        accounts.finishClaim(db, person, account.corpId, account.userId, actorId);
+        accounts.clearEmptyQueue(db, account.corpId, account.userId);
       }
       auditPerson(db, id, actorId, 'wecom-' + status, time, { previous: account.bindingStatus, ...detail });
     }));
@@ -229,6 +231,8 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
         throw new RequestError(403, '公司离职需经飞书通讯录确认');
       }
       revocation.revoke(person, actorId, type, detail, (db, time) => {
+        storage.doc('office-sales-managers').delete(id);
+        storage.doc('office-sales-grants').delete(id);
         accounts.releaseAll(db, id, '员工离职');
         db.prepare("UPDATE people SET status = 'disabled', company_departure_source=?, updated_at = ? WHERE id = ?").run(detail.source, time, id);
       });
@@ -303,11 +307,15 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
     return storage.transaction(() => storage.read(db => {
       const person = get(id);
       if (person?.status !== 'disabled' || !person.company_departure_source) return;
+      endReservations(storage,id);
+      storage.doc('office-sales-grants').delete(id);
+      if (storage.doc('office-sales-exceptions').get(id)?.action === 'grant')
+        storage.doc('office-sales-exceptions').delete(id);
       db.prepare("UPDATE people SET status='active', company_departure_source=NULL, updated_at=? WHERE id=?").run(at(), id);
       auditPerson(db, id, null, 'enable', at(), { source });
     }));
   }
   return { get, list, access, resolvePerson, bindingOwner, feishuOpenIdFor, feishuUnionIdFor, leadOwner,
     forWeCom, login, bind, manage, offboard, restoreEmployment, retrySalesHandoffs: salesRole.retry, removeDirectoryAccount, setBindingStatus, releaseUnverifiedBinding, wecomAccounts,
-    primaryWecom, unbindWecom, unclaimed, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
+    primaryWecom, unbindWecom, unclaimed, pendingClaimChecks: accounts.pendingClaimChecks, previewClaim: accounts.previewClaim, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
 }

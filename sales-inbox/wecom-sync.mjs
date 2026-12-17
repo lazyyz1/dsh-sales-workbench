@@ -64,7 +64,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     } });
   const workbench = workbenchOrigin || 'http://127.0.0.1:' + (config.workbenchPort || 3083);
   const worker = !listLeads && { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
-  const names = new Map();
+  const names = new Map(), nameFetchedAt = new Map();
   const retryMemberNames = new Map();
 
   function load() {
@@ -133,11 +133,12 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       let budget = 20;
       for (const userId of members) {
         let name;
-        if (budget && !names.has(userId) && !(retryMemberNames.get(userId) > now())) {
+        if (budget && (!names.has(userId) || now() - nameFetchedAt.get(userId) >= 1800000) && !(retryMemberNames.get(userId) > now())) {
           budget--;
           try {
             name = await lookupName(userId);
             names.set(userId, name);
+            nameFetchedAt.set(userId, now());
             retryMemberNames.delete(userId);
           } catch {
             // 无权读取显示名时仍登记账号，通讯录变更也可补上名字。
@@ -191,6 +192,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     try {
       const name = await lookupName(member);
       names.set(member, name);
+      nameFetchedAt.set(member, now());
       return name;
     } catch (error) {
       warnMember(state, member, error, `取员工姓名失败 userid=${member}：`, dryRun);
@@ -215,7 +217,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       log(`已导入 ${contact.name} → ${ownerName}（${result.created ? '新建' : '更新'}）`);
     }
     return { at: new Date(now()).toISOString(), owner: first.userid, name: contact.name, ownerName,
-      matchingClues: true, clueSnapshot: clueVersion(matchingClues(contact, first)) };
+      matchingClues: true, followers: contact.follows.map(item => item.userid), clueSnapshot: clueVersion(matchingClues(contact, first)) };
   }
 
   async function lifecycle(state, id, kind, extra = {}) {
@@ -352,12 +354,17 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
           if (state.missing[id]?.removed || seen.operation?.signature === JSON.stringify(['removed', undefined])) {
             processed++;
             await lifecycle(state, id, 'restored');
+            seen.refreshRelations = true;
             delete state.missing[id];
             save(state);
             continue;
           }
           delete state.missing[id];
-          if (seen.matchingClues && seen.owner && owners.has(seen.owner)) continue;
+          if (seen.matchingClues && seen.owner && owners.has(seen.owner) && !seen.refreshRelations &&
+              [...owners].every(user => user === seen.owner || seen.followers?.includes(user))) {
+            seen.followers = [...owners];
+            continue;
+          }
           processed++;
           const contact = await detail(id);
           const current = contact.follows.find(item => item.userid === seen.owner);
@@ -368,15 +375,20 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
               seen.matchingClues = true;
             }
             seen.clueSnapshot = clueVersion(clues);
-          } else {
+          } else if (!denied(state, seen.owner) && state.members.includes(seen.owner)) {
             const next = contact.follows.find(item => state.members.includes(item.userid));
             if (next) {
-              await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
-                ownerName: await memberName(state, next.userid, false), matchingClues: matchingClues(contact, next) });
-              seen.owner = next.userid;
-              seen.clueSnapshot = clueVersion(matchingClues(contact, next));
+              const clues = matchingClues(contact, next);
+              const observed = clueVersion([seen.owner,next.userid,clues]);
+              if (seen.lastTransferObservation !== observed) {
+                await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
+                  ownerName: await memberName(state, next.userid, false), matchingClues: clues });
+                seen.lastTransferObservation = observed;
+              }
             }
           }
+          seen.followers = contact.follows.map(item => item.userid);
+          delete seen.refreshRelations;
           save(state);
         } catch (error) {
           if (!seen) state.pending[id] = { at: new Date(now()).toISOString(), error: error.message };
@@ -388,7 +400,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         if (seen.baseline || present.has(id)) continue;
         const missing = state.missing[id];
         if (missing?.removed) continue;
-        if (!removalComplete || (seen.owner && denied(state, seen.owner))) {
+        if (!removalComplete || (seen.owner && (denied(state, seen.owner) || !state.members.includes(seen.owner)))) {
           if (!seen.operation) delete state.missing[id];
           continue;
         }

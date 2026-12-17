@@ -25,7 +25,7 @@ export function isFeishuWrite(path, method = 'GET') {
     (method === 'PUT' && /\/records\/[^/]+$/.test(endpoint));
 }
 
-const way = n => ways[n] ?? '企微添加方式 ' + n;
+const way = n => ways[n ?? 0] ?? '企微添加方式 ' + n;
 const businessTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
   day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const plain = s => String(s ?? '').replace(/[<>\r\n]/g, ' ').trim().slice(0, 160);
@@ -318,9 +318,12 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
         const latest = store.latestCardUpdate(row);
         const { data } = await feishu(path + '/records/' + encodeURIComponent(id), { method: 'PUT', payload: { fields: {
           ...(owner && cols.wecomAccount && { [cols.wecomAccount]: ownerName }),
-          ...(owner && (!cols.wecomAccount || p.type === 'owner_changed') && { [cols.owner]: ownerName }),
-          ...(owner && p.profileUpdate && { [cols.customerName]: owner.customer_name || p.externalId,
-            [cols.addWay]: way(owner.add_way), [cols.stateCode]: owner.state_code || '', [cols.enteredAt]: Date.parse(owner.entered_at) }),
+          ...(owner && p.profileUpdate && owner.customer_name && { [cols.customerName]: owner.customer_name }),
+          ...(owner && p.profileUpdate && store.isOriginalRelation(owner) && {
+            ...(owner.add_way && { [cols.addWay]: way(owner.add_way) }),
+            ...(owner.state_code && { [cols.stateCode]: owner.state_code }),
+            ...(owner.entered_at && { [cols.enteredAt]: Date.parse(owner.entered_at) }),
+          }),
           [cols.friendStatus]: labels[latest.friendStatus], [cols.lostAt]: latest.friendStatus === 'active' ? null : Date.parse(latest.occurredAt),
         } } });
         if (recordId(data?.record?.record_id) !== id) throw new Error('飞书更新回执记录不匹配');

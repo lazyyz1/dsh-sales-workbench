@@ -9,7 +9,7 @@ import { legacyToCrmV2 } from '../../sales-inbox/modules/crm-v2/legacy-mapping.m
 import { createSalesAccounts } from '../../sales-inbox/sales-accounts.mjs';
 import { initializeWorkbench } from '../../sales-inbox/store/index.mjs';
 
-export function fixture(t, { env = {}, screenshotFetch } = {}) {
+export function fixture(t, { env = {}, screenshotFetch, screenshotConfig, transcribe, modelQuota } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-b1-'));
   const storage = initializeWorkbench(folder);
   let clock = Date.parse('2026-12-10T02:00:00Z');
@@ -28,9 +28,13 @@ export function fixture(t, { env = {}, screenshotFetch } = {}) {
   const seller = employee('seller', 'sales_rep'), manager = employee('supervisor', 'sales_manager');
   const admin = employee('admin', 'admin'), boss = employee('boss', 'boss');
   office.employeeRoles[boss.id] = { boss: 'boss' };
-  const core = createWorkbenchCore({ dataDir: folder, clock: { now }, config: { company: { tenantKey: tenant }, office,
-    workerHome: folder, syncDaemon: false, ...(screenshotFetch && { mobileAi: { enabled: true },
-      screenshotVlm: { apiBaseUrl: 'https://offline.example', apiKey: 'fixture', model: 'fixture' } }), platform: 'linux', env: Object.assign(env, { DSH_SALES_CONFIG_KEY: '54'.repeat(32) }) },
+  function legacyDeputy(corpId, userId, personId, until = new Date(now() + 60000).toISOString()) {
+    write(db => db.prepare(`INSERT INTO wecom_account_profiles(corp_id,user_id,deputy_id,deputy_until,updated_at,updated_by)
+      VALUES (?,?,?,?,?,?)`).run(corpId,userId,personId,until,new Date(now()).toISOString(),admin.id));
+  }
+  const core = createWorkbenchCore({ dataDir: folder, clock: { now, setInterval, clearInterval }, config: { company: { tenantKey: tenant }, office, createFeishuLogin: () => ({ teamAppId: () => 'app' }),
+    workerHome: folder, syncDaemon: false, transcribe, modelQuota, ...(screenshotFetch && { mobileAi: { enabled: true },
+      screenshotVlm: { apiBaseUrl: 'https://offline.example', apiKey: 'fixture', model: 'fixture', ...screenshotConfig } }), platform: 'linux', env: Object.assign(env, { DSH_SALES_CONFIG_KEY: '54'.repeat(32) }) },
     fetch: screenshotFetch ?? (() => { throw Error('offline test'); }) });
   t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
   function customer(id, owner = seller, extra = {}, tags = []) {
@@ -50,5 +54,5 @@ export function fixture(t, { env = {}, screenshotFetch } = {}) {
     assert.equal(res.status, status, JSON.stringify(data));
     return data;
   }
-  return { core, corp, folder, accounts, sessions, seller, admin, manager, boss, employee, directory, storage, customer, http, write, now, advance: ms => { clock += ms; } };
+  return { core, corp, folder, office, legacyDeputy, accounts, sessions, seller, admin, manager, boss, employee, directory, storage, customer, http, write, now, advance: ms => { clock += ms; } };
 }

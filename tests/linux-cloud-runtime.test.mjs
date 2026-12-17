@@ -35,7 +35,7 @@ const noChildren = t => {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 };
 
-test('cloud gates host archive, signed callbacks and collector release independently', () => {
+test('cloud gates local workers and signed callbacks independently', () => {
   for (const [platform, cloud] of [['linux', false], ['win32', true]]) {
     let worker = { corpId, intake: { callback: { enabled: true } }, notify: { cardCallback: { enabled: true } } };
     const caps = runtimeCapabilities({ platform, config: { cloud, syncDaemon: false }, readWorker: () => worker,
@@ -149,19 +149,17 @@ test('Linux core polls under the scheduler, releases SQLite before network, and 
   await heartbeat();
   assert.equal(get('new').wecom.removed, true);
   assert.ok(get('new').events.some(row => row.type === 'wecom-removed' && row.id));
-  const archives = await core.routes.get('/sales/api/archive')(request('/sales/api/archive'));
-  assert.equal((await archives.json()).reason, 'host-archive-disabled');
+  assert.equal(core.routes.has('/sales/api/archive'), false);
   assert.equal(core.routes.has('/sales/api/archive/summary'), false);
+  const desktop = await core.routes.get('/sales/desktop/wecom-onboarding')(request('/sales/desktop/wecom-onboarding'));
+  assert.equal(desktop.status, 409);
+  assert.equal((await desktop.json()).code, 'COLLECTOR_DISABLED');
   const workspace = await core.routes.get('/api/sales/chat-workspace')(request('/api/sales/chat-workspace?view=archive-status'));
   assert.equal(workspace.status, 200);
-  const desktop = await core.routes.get('/sales/desktop/wecom-onboarding')(request('/sales/desktop/wecom-onboarding'));
-  assert.equal((await desktop.json()).code, 'COLLECTOR_DISABLED');
-  for (const action of ['archive-collect', 'archive-export', 'chat-sync', 'repair']) {
-    const result = await core.routes.get('/sales/api/lead')(request('/sales/api/lead', { action }));
-    assert.equal(result.status, 409);
-    const body = await result.json();
-    assert.equal(action === 'repair' ? body.disabled : body.code, action === 'repair' ? true : 'COLLECTOR_DISABLED');
-  }
+  assert.deepEqual(await workspace.json(), { readable: false, linkedCustomers: 0, messageCount: 0 });
+  const repair = await core.routes.get('/sales/api/lead')(request('/sales/api/lead', { action: 'repair' }));
+  assert.equal(repair.status, 409);
+  assert.equal((await repair.json()).disabled, true);
   assert.equal(existsSync(join(dataDir, 'wecom-sync.pid')), false);
   await core.stop();
 });
@@ -332,4 +330,42 @@ test('AI runs honor the customer ID map and stop before writing a second batch a
   await service.basics();
   assert.equal(calls.length, 2);
   assert.ok(calls.every(path => path.includes('/tableA/')));
+});
+
+test('云端开启 M1 事件后不并行启动旧进线轮询，来源失联不自动回切，仅读库时不切换来源',async t=>{
+  for (const enabled of [false,true]) {
+    const dataDir=init(t,{corpId,secret});
+    const intakeMaster={claimDbFile:join(dataDir,'intake-master.sqlite')};
+    if(enabled)Object.assign(intakeMaster,{eventsUrl:'http://127.0.0.1:8091/internal/intake/events',internalToken:'local-test'});
+    const core=createWorkbenchCore({dataDir,logger:quiet,
+      config:{platform:'linux',cloud:true,prepareHost:false,intakeMaster,env:{DSH_SALES_CONFIG_KEY:'b'.repeat(64)}},
+      clock:{now:Date.now,setInterval:()=>({unref(){}}),clearInterval(){}},
+      fetch:async url=>{assert.equal(new URL(url).pathname,'/internal/intake/events');return new Response(null,{status:503})}});
+    try {
+      await core.start();
+      const timers=core.health().scheduler.timers;
+      assert.equal(timers.includes('intake-consumer'),enabled);
+      assert.equal(timers.includes('wecom-api-sync'),!enabled);
+      assert.equal(core.health().wecomSync.running,!enabled);
+      if(enabled){
+        await assert.rejects(core.syncIntakeOnce(),/503/);
+        assert.equal(core.health().wecomSync.running,false);
+      }
+    } finally { await core.stop(); }
+  }
+});
+
+test('M1 事件凭据可从指定环境读取，未就绪或非本机入口不得启动', async t=>{
+  const {readServiceConfig}=await import('../sales-inbox/service-config.mjs');
+  const config=join(init(t),'service.json');
+  const target='http://127.0.0.1:8091/internal/intake/events';
+  const env={DSH_SALES_INTAKE_EVENT_TOKEN:'local-fixture'};
+  const configure=eventsUrl=>writeFileSync(config,JSON.stringify({cloud:true,intakeMaster:{eventsUrl}}));
+  configure(target);
+  assert.throws(()=>readServiceConfig(config,{}),/M1/);
+  assert.equal(readServiceConfig(config,env).intakeMaster.internalToken,env.DSH_SALES_INTAKE_EVENT_TOKEN);
+  for(const invalid of ['https://example.invalid/internal/intake/events',target+'?corp=1',target+'/other']){
+    configure(invalid);
+    assert.throws(()=>readServiceConfig(config,env),/M1/);
+  }
 });

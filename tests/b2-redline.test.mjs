@@ -5,7 +5,9 @@ import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createRedlineService, scanTextRedlines } from '../sales-inbox/modules/evidence-guard/redline.mjs';
 import { createEvidenceRoutes } from '../sales-inbox/modules/merge/evidence-routes.mjs';
+import { createCustomerAccess } from '../sales-inbox/modules/mobile-api/customer-access.mjs';
 import { REDLINE_CATEGORIES, weComCustomerId } from '../sales-inbox/modules/shared/contracts.mjs';
+import { memoryStorage } from './fixtures/feishu-bot-offline.mjs';
 
 function checkRule(level, category, positive, negative) {
   for (const phrase of positive) {
@@ -51,12 +53,6 @@ const corpId = 'local-corp';
 const manager = actorContext('reviewer', 'sales_manager', null, { tenantId: tenantKey,
   teamIds: ['east'], teamsFor: id => ['seller-a', 'seller-b'].includes(id) ? ['east'] : ['west'] });
 
-function database(t) {
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  return db;
-}
-
 test('入档扫描只写销售发出的有效证据，保留脱敏片段，初始化不回扫历史', () => {
   const db = new DatabaseSync(':memory:');
   try {
@@ -81,7 +77,10 @@ test('入档扫描只写销售发出的有效证据，保留脱敏片段，初�
 });
 
 function fixture(t) {
-  const db = database(t);
+  const storage = memoryStorage(t);
+  const db = storage.read(db => db);
+  storage.getCustomer = id => ({ body: { id, tenantKey: id === 'foreign' ? 'other' : tenantKey, wecom: { corpId } } });
+  const customerAccess = createCustomerAccess({ storage, configuredCorps: () => [corpId] });
   const redline = createRedlineService(db, { evidenceStore: createEvidenceStore(db) });
   const insert = db.prepare(`INSERT INTO redline_alerts
     (id, tenant_key, corp_id, customer_id, owner_id, level, category, evidence_id, quote_redacted, reason, status, created_at)
@@ -92,8 +91,8 @@ function fixture(t) {
   }
   const path = '/sales/m-api/redline/alerts';
   async function query(params = {}, actor = manager) {
-    const routes = createEvidenceRoutes({ mobile: { services: () => ({ redline }), snapshot: read => read() },
-      tenantKey: () => tenantKey, mobileAuth: () => ({ actor, person: { id: actor.realActorId }, session: {} }) });
+    const routes = createEvidenceRoutes({ storage, customerAccess, mobile: { services: () => ({ redline }), snapshot: read => read() },
+      tenantKey: () => tenantKey, mobileAuth: () => ({ actor, person: { id: actor.realActorId }, session: {}, workspaceTenant: () => tenantKey }) });
     const response = await new Map(routes).get(path)(new Request('http://local.test' + path + '?' + new URLSearchParams(params)));
     return { status: response.status, body: await response.json() };
   }
@@ -102,10 +101,10 @@ function fixture(t) {
 
 test('混合权限按 P0、时间倒序、ID 升序连续翻四页，末页之后只有不可见行', async t => {
   const { add, query } = fixture(t);
-  for (let i = 0; i < 220; i++) add('hidden-' + i, 'P0', { owner: 'outside', day: 2 });
+  for (let i = 0; i < 220; i++) add('hidden-' + i, 'P0', { customer: 'foreign', day: 2 });
   add('b', 'P0', { day: 3 }); add('a', 'P0', { day: 3 }); add('c', 'P0');
   add('e', 'P1', { owner: 'seller-b' }); add('d', 'P1', { day: 10 }); add('f', 'P1');
-  add('g', 'P2', { day: 15 }); add('tail', 'P2', { owner: 'outside' });
+  add('g', 'P2', { owner: 'outside', day: 15 }); add('tail', 'P2', { customer: 'foreign' });
   add('other-tenant', 'P0', { tenant: 'foreign' }); add('closed', 'P0', { status: 'confirmed' });
   const expected = [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g']];
   let cursor;
@@ -128,13 +127,14 @@ test('混合权限按 P0、时间倒序、ID 升序连续翻四页，末页之�
   assert.equal(fullLastPage.body.nextCursor, null);
 });
 
-test('组合过滤同时作用于两种返回格式，计数忽略 level 和 cursor，越权负责人返回空', async t => {
+test('组合过滤同时作用于两种返回格式，计数忽略 level 和 cursor，ownerId 可筛选跨组负责人', async t => {
   const { add, query } = fixture(t);
   add('target', 'P0', { status: 'confirmed' }); add('p1', 'P1', { status: 'confirmed' });
   add('open', 'P0'); add('other-owner', 'P0', { status: 'confirmed', owner: 'seller-b' });
   add('other-customer', 'P0', { status: 'confirmed', customer: 'two' });
   add('other-category', 'P0', { status: 'confirmed', category: 'outcome_promise' });
-  add('hidden', 'P0', { owner: 'outside' });
+  add('outside-team', 'P0', { owner: 'outside' });
+  add('hidden', 'P0', { owner: 'outside', customer: 'foreign' });
   const filters = { level: 'P0', category: 'illegal_promise', ownerId: 'seller-a', customerId: 'one', status: 'confirmed' };
   const legacy = await query(filters);
   assert.deepEqual(legacy.body.map(row => row.id), ['target']);
@@ -144,10 +144,12 @@ test('组合过滤同时作用于两种返回格式，计数忽略 level 和 cur
   const { body } = await query({ paged: '1', level: 'P1', status: 'confirmed', ownerId: 'seller-a', customerId: 'one' });
   assert.deepEqual(body.items.map(row => row.id), ['p1']);
   assert.deepEqual(body.counts, { P0: 2, P1: 1, P2: 0 });
+  const outside = await query({ ownerId: 'outside' });
+  assert.deepEqual(outside.body.map(row => row.id), ['outside-team']);
   assert.deepEqual(await query({ ownerId: 'outside', paged: '1' }), {
-    status: 200, body: { items: [], nextCursor: null, counts: { P0: 0, P1: 0, P2: 0 } },
+    status: 200, body: { items: outside.body, nextCursor: null, counts: { P0: 1, P1: 0, P2: 0 } },
   });
-  assert.deepEqual((await query({ ownerId: 'outside' })).body, []);
+  assert.deepEqual((await query({ ownerId: 'missing' })).body, []);
   const rep = actorContext('seller-a', 'sales_rep', null, { tenantId: tenantKey });
   assert.equal((await query({ paged: '1' }, rep)).status, 403);
 });

@@ -40,7 +40,19 @@ sudo systemctl restart dsh-sales-core.service
 sudo systemctl is-active dsh-sales-core.service dsh-office-gateway.service
 ```
 
-升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
+### 独立 Core 录音转写
+
+在 Core 私有环境文件设置 `DSH_SALES_DOUBAO_ASR_KEY`，使用豆包语音的录音文件识别 2.0 标准版（`volc.seedasr.auc`）。办公网关共用 `core.env` 时，用 `dsh-sales-core.service.d/doubao-asr.conf` 单独加载 `EnvironmentFile=/etc/dsh-sales/doubao-asr.env`，密钥文件由 root 持有、权限 0600。保留 DeepSeek 配置，不配置 `DSH_SALES_ASR_BRIDGE_TOKEN`。启用豆包后不会再将录音交给其他转写服务。重启 Core 后核对本机 `/healthz` 的 `recordingAsr.provider` 和 `paused`。已有失败任务需负责人手动重试。
+
+豆包通过 `gateway.origin` 下的 `GET/HEAD /sales/asr-source` 拉取原音频。销售域的 HTTPS 反代须允许此路径和 Range，访问日志不得记录查询串。每个任务使用独立随机凭证，数据库只保留凭证摘要，最多 15 分钟有效，撤销、完成或失败即失效。不要将客户播放链接、会话信息或内部地址提供给转写服务。任务编号和查询进度保存在 `audio_doubao_tasks`，重启后接着查询，超过 3 小时 5 分钟标记超时。DeepSeek 按说话人编号判断角色，无法判断时保留原文并标记未知。
+
+办公域使用 hr.Caddyfile 时，新路径 /sales/m-api/customers/*/recordings 和旧路径 /sales/team-api/recordings-upload 必须同时命中录音规则，早于 11 MiB 通用规则。同步主 Caddyfile、办公域片段和新版工作台，核对两域实际生效的路由。确认 /sales/team-static/recording-worker.js 和 /sales/team-static/mediabunny-1.66.8.js 可按同源 JavaScript 加载，无须外部 CDN。录音入档后即可切换客户或关闭页面。上传中的文件要等到收到入档回执。多个客户可同时转写，Core 有 3 个独立的提交和查询任务，每 2 秒调度一次；等待豆包结果期间会让出位置。同一客户在多个窗口重复上传相同文件时沿用已有录音。
+
+正常查询间隔由前 5 分钟的 4 秒逐步延长至 10 秒，15 分钟后为 20 秒，网络错误另行退避。日志中的 `[sales-asr]` 使用匿名任务标识，记录提交、取音请求和结果处理耗时。识别等待包含服务商取音、排队与本机轮询。查看原音时电脑端使用登录会话访问现有的 `/sales/team-api/recording-media`，支持 Range；手机继续使用绑定会话的签名链接。
+
+Caddy 全局日志过滤器对 `token` 和 `sig` 查询参数脱敏。部署时将模板中的 `log default` 同步到实际 Caddyfile，验证后平滑重载。夜间备份将相同的录音文件硬链接到备份盘的上一份完整快照，数据库仍独立备份。不要原地改写备份内的媒体文件，恢复时复制到独立位置并验证 `SHA256SUMS`。不改变已有备份的保留期。
+
+**旧版 Harness 转写**。升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
 
 ### 人事工作台
 
@@ -72,7 +84,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 选用一套反代。公网只转发团队资源、老板看板与已启用的签名回调。先装 TLS 证书，使公开域名与 `gateway.origin` 完全一致。反代覆盖 `X-Sales-Client-IP` 与 `X-Sales-Proxy-Auth`。Core 验证回环 CIDR、密钥和单值客户端 IP，再对登录及配对限流。员工会话 Cookie 保留 `Secure; HttpOnly; SameSite=Strict`。
 
 - **Nginx** 使用 `sales.conf` 站点和 `/etc/nginx/dsh-sales/proxy-common.conf`。用 root 编辑 `0600` 的 `proxy-secret.conf`，内容为 `set $dsh_sales_proxy_auth "实际反代密钥";`。执行 `nginx -t` 后重载。
-- **Caddy** 使用 2.10 或更高版本。Ubuntu 24.04 自带源里是 2.6，不认识 `{client_ip}`，网关会拒绝所有请求（「反向代理身份或客户端地址无效」）；按 Caddy 官方文档添加 `dl.cloudsmith.io/public/caddy/stable` 软件源后再安装。给 Caddy 服务单独配置 `DSH_SALES_DOMAIN`、`DSH_OFFICE_DOMAIN`（如 `office.ipcontenthub.com`）和 `DSH_SALES_REVERSE_PROXY_SECRET`。销售域名的 `GET /` 跳到办公登录，`GET /sales`、`/sales/team`、`/boss-board`、`/office-login` 按原 URI 和查询参数跳到办公域。若现场使用精简配置，将示例 Caddyfile 的两组精确 matcher 和 handle 放在销售域通用反代之前。加载与 Caddy 服务相同的环境后执行 `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`，通过后重载。录音路径限制 50 MiB、上传超时 150 秒、平台回调体限制 64 KiB。 [Caddy 请求体限制](https://caddyserver.com/docs/caddyfile/directives/request_body)
+- **Caddy** 使用 2.10 或更高版本。Ubuntu 24.04 自带源里是 2.6，不认识 `{client_ip}`，网关会拒绝所有请求（「反向代理身份或客户端地址无效」）；按 Caddy 官方文档添加 `dl.cloudsmith.io/public/caddy/stable` 软件源后再安装。给 Caddy 服务单独配置 `DSH_SALES_DOMAIN`、`DSH_OFFICE_DOMAIN`（如 `office.ipcontenthub.com`）和 `DSH_SALES_REVERSE_PROXY_SECRET`。销售域名的 `GET /` 跳到办公登录，`GET /sales`、`/sales/team`、`/boss-board`、`/office-login` 按原 URI 和查询参数跳到办公域。若现场使用精简配置，将示例 Caddyfile 的两组精确 matcher 和 handle 放在销售域通用反代之前。加载与 Caddy 服务相同的环境后执行 `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`，通过后重载。办公域与销售域的录音路径均限制 100 MiB、上传超时 600 秒、平台回调体限制 64 KiB。 [Caddy 请求体限制](https://caddyserver.com/docs/caddyfile/directives/request_body)
 - 使用 **Cloudflare** 时，把示例文档 CIDR 换成 Cloudflare 的完整当前网段，限制源站流量来自这些网段，并检查直连来源无法伪造客户端 IP。Caddy 将真实 IP 配置导入全局 `servers` 块。 [Caddy 受信代理配置](https://caddyserver.com/docs/caddyfile/options#trusted_proxies)
 - 公网 `/sales/team` 和 `/boss-board` 应跳到办公域。用员工测试号核对销售面板、截图上传、录音 Range 及飞书与企微回调，老板接口应按未登录、普通销售、老板账号分别返回 401、403、200。办公域旧销售扫码 POST 返回 410，已发布员工本机 Harness 仍可使用销售域的同名接口。销售域的 `/api/hr/*`、`/internal/*`、`/healthz` 应为 404，公网 3083/3093/3443 应无法直连。
 
@@ -84,7 +96,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
    .\deploy\linux\migration\export-windows.ps1 -DataDir '<原数据目录>' -BackupDir '<新备份目录>' -KeyDir '<独立密钥目录>' -Node 'D:\kk\node.exe'
    ~~~
 
-2. 经受限通道传输备份目录下的 `db/`。密钥 `workbench-key.bin` 走独立通道。SQLite 主库与通知账本的快照均包含已提交的 WAL 数据。按清单单独复制录音媒体（`recordings/`）、签名采集包、仍由文件保存的业务状态。Windows Archive 和 DPAPI 文件留在原机归档。
+2. 经受限通道传输备份目录下的 `db/`。密钥 `workbench-key.bin` 走独立通道。SQLite 主库与通知账本的快照均包含已提交的 WAL 数据。按清单单独复制录音媒体（`recordings/`）和仍由文件保存的业务状态。Windows Archive 和 DPAPI 文件留在原机归档。
 3. 在 Linux 上用服务用户从权限受控的父目录恢复到**新目录**。工具校验 staging 中两库的 SHA-256、大小、行数、`quick_check` 和 `foreign_key_check`，再同盘一次发布目录。随后复制上一步的附件。
 
    ~~~bash

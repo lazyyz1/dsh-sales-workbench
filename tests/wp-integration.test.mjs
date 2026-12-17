@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createAppBaseCaller } from '../sales-inbox/feishu-app-base.mjs';
 import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
-import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
 import { createPulseDevices } from '../sales-inbox/work-pulse-bridge/devices.mjs';
 import { bridgePrefix, createSalesWorkPulseBridge } from '../sales-inbox/work-pulse-bridge/index.mjs';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
@@ -23,6 +22,8 @@ const date = '2026-12-03';
 const instant = date + 'T08:00:00Z';
 const rep = { id: 'P-rep', name: '销售甲' };
 const other = { id: 'P-other', name: '销售乙' };
+const firstAccount = { id: 'WA-corp-a', name: '甲号' };
+const secondAccount = { id: 'WA-corp-b', name: '乙号' };
 const tenantId = 'wp-fixture';
 const token = 'test-work-pulse-bridge'.padEnd(48, '0');
 const grant = { tenantId, personId: rep.id, permissions: ['work-pulse:self'] };
@@ -32,6 +33,14 @@ const values = { 工作详报: { text: fields.docTitle, link: fields.docUrl }, �
 function folder() { return mkdtempSync(join(tmpdir(), 'wp-w4-')); }
 
 function tableFixture(dir, optional, options = {}) {
+  const storage = initializeWorkbench(dir);
+  storage.transaction(() => storage.read(db => {
+    db.prepare(`INSERT OR IGNORE INTO people(id,name,role,status,feishu_tenant,feishu_app_id,feishu_open_id,created_at,updated_at)
+      VALUES(?,?,'sales','active',?,'fixture','ou_rep',?,?)`).run(rep.id, rep.name, tenantId, instant, instant);
+    for (const user of ['b', 'a']) db.prepare(`INSERT OR IGNORE INTO employee_wecom_accounts
+      (employee_id,corp_id,user_id,name,is_primary,method,status,binding_status,bound_at)
+      VALUES(?,'corp',?,?,?,'admin','active','verified',?)`).run(rep.id, user, user, Number(user === 'b'), instant);
+  }));
   const schema = { ...dailyUploadFields, ...optional };
   const kinds = { text: 1, number: 2, datetime: 5, url: 15 };
   const records = new Map(), writes = [];
@@ -50,7 +59,7 @@ function tableFixture(dir, optional, options = {}) {
     records.set(id, { ...records.get(id), ...payload.fields });
     return { data: { record: { record_id: id } } };
   } };
-  const setup = { file: join(dir, 'personnel-feishu-sync.json'), url: 'https://example.test/base?table=tbl1', table: 'tbl1',
+  const setup = { file: join(dir, 'personnel-feishu-sync.json'), url: 'https://example.test/base?table=tbl1', table: 'tbl1', attachmentTenant: tenantId,
     callFeishu: createAppBaseCaller({ app: () => transport, base: () => 'base' }), dateFor: dateInTimezone, ...options };
   return { setup, upload: createDailyUpload(setup), records, writes };
 }
@@ -60,7 +69,7 @@ for (const count of [0, 1, 2, 3]) test('existing Sales daily with ' + count + ' 
   try {
     const columns = Object.entries(SALES_DAILY_ATTACH_FIELDS).slice(0, count);
     const { upload, records, writes } = tableFixture(dir, Object.fromEntries(columns));
-    const base = await upload.upload(rep, date, report);
+    const base = await upload.upload(secondAccount, date, report);
     assert.equal(Object.keys(writes[0].fields).length, 10);
     const before = { ...records.get(base.recordId) };
     const result = await upload.attachExtensions(rep, date, fields);
@@ -69,30 +78,71 @@ for (const count of [0, 1, 2, 3]) test('existing Sales daily with ' + count + ' 
     assert.deepEqual(records.get(base.recordId), { ...before, ...extra });
     assert.equal(writes.length, count ? 2 : 1);
     if (count) assert.deepEqual(writes[1], { id: base.recordId, method: 'PUT', fields: extra });
-    assert.deepEqual(upload.receipt(rep.id, date), base);
+    assert.deepEqual(upload.receipt(secondAccount.id, date), base);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('queued fields drain after restart, skip wrong types, preserve omitted fields and honor alias locks', async () => {
+test('F17 两个号反序上传仍只挂在首号，重复 commandKey 不重写，旧人员行不接收详报', async () => {
+  const dir = folder();
+  try {
+    const { upload, records, writes, setup } = tableFixture(dir, SALES_DAILY_ATTACH_FIELDS);
+    const legacy = await upload.upload(rep, date, report);
+    const second = await upload.upload(secondAccount, date, report);
+    const first = await upload.upload(firstAccount, date, report);
+    const request = { commandKey: 'attachment-1' };
+    const attached = await upload.attachExtensions(rep, date, fields, request);
+    assert.deepEqual(attached, { status: 'attached', recordId: first.recordId });
+    assert.deepEqual(await createDailyUpload(setup).attachExtensions(rep, date, fields, request), attached);
+    assert.equal(writes.length, 4);
+    assert.deepEqual(records.get(first.recordId).工作详报, values.工作详报);
+    assert.equal(records.get(second.recordId).工作详报, undefined);
+    assert.equal(records.get(legacy.recordId).工作详报, undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('F17 补写任务重启后按当天回执选行，其他日期和旧人员行不触发补写', async () => {
+  const dir = folder();
+  try {
+    const { upload, setup, writes, records } = tableFixture(dir, SALES_DAILY_ATTACH_FIELDS);
+    await upload.upload(rep, date, report);
+    await upload.upload(firstAccount, '2026-12-02', report);
+    const command = { commandKey: 'job-2' };
+    assert.deepEqual(await upload.attachExtensions(rep, date, fields, command), { status: 'queued-awaiting-base-row' });
+    const next = createDailyUpload(setup);
+    await next.retryAttachments(() => false);
+    assert.equal(writes.length, 2);
+    // 模拟另一个进程先完成基础上传，随后由原队列的定时任务补写。
+    const base = await createDailyUpload({ ...setup, attachmentTenant: '' }).upload(secondAccount, date, report);
+    assert.equal(writes.length, 3);
+    await next.retryAttachments(() => false);
+    await next.retryAttachments(() => false);
+    assert.equal(writes.length, 4);
+    assert.deepEqual(records.get(base.recordId).工作详报, values.工作详报);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('queued fields drain after restart, skip wrong types, preserve omitted fields and honor account locks', async () => {
   const dir = folder();
   try {
     const { setup, upload, records, writes } = tableFixture(dir, { ...SALES_DAILY_ATTACH_FIELDS, 有效办公时长: 'text' },
-      { aliasesFor: id => id === other.id ? [rep.id] : [] });
-    assert.deepEqual(await upload.attachExtensions(rep, date, fields), { status: 'queued-awaiting-base-row' });
-    assert.equal(writes.length, 0);
+      { aliasesFor: id => id === rep.id ? [other.id] : [] });
+    const legacy = await upload.upload(rep, date, report);
+    assert.deepEqual(await upload.attachExtensions(other, date, fields), { status: 'queued-awaiting-base-row' });
+    assert.equal(writes.length, 1);
     const next = createDailyUpload(setup);
-    const receipt = await next.upload(rep, date, report);
-    assert.deepEqual(writes.map(w => Object.keys(w.fields).length), [10, 2]);
-    assert.deepEqual(writes[1].fields, { 工作详报: values.工作详报, 核心产出摘要: values.核心产出摘要 });
-    await next.attachExtensions(other, date, { headlineSummary: '补充结果' });
+    assert.deepEqual(await next.attachExtensions(rep, date, { headlineSummary: '补充结果' }), { status: 'queued-awaiting-base-row' });
+    assert.equal(records.get(legacy.recordId).工作详报, undefined);
+    const receipt = await next.upload(firstAccount, date, report);
+    assert.deepEqual(writes.map(w => Object.keys(w.fields).length), [10, 10, 2, 1]);
+    assert.deepEqual(writes[2].fields, { 工作详报: values.工作详报, 核心产出摘要: values.核心产出摘要 });
     assert.deepEqual(writes.at(-1).fields, { 核心产出摘要: '补充结果' });
     assert.deepEqual(records.get(receipt.recordId).工作详报, values.工作详报);
     for (const mode of ['manual', 'withdrawn']) {
-      await next.upload(rep, date, report, { mode });
+      await next.upload(firstAccount, date, report, { mode });
       const count = writes.length;
-      assert.equal((await next.attachExtensions(other, date, fields)).status, 'skipped-locked');
+      assert.equal((await next.attachExtensions(rep, date, fields)).status, 'skipped-locked');
       assert.equal(writes.length, count);
-      const override = await next.attachExtensions(other, date, { docUrl: fields.docUrl }, { allowLocked: true });
+      const override = await next.attachExtensions(rep, date, { docUrl: fields.docUrl }, { allowLocked: true });
       assert.equal(override.recordId, receipt.recordId);
       assert.deepEqual(records.get(receipt.recordId).工作详报, { text: '查看工作详报', link: fields.docUrl });
     }
@@ -121,7 +171,7 @@ test('attachment command replays a queued receipt after base creation and conver
       activeSeconds: 5400, headline: fields.headlineSummary, docUrl: fields.docUrl };
     const queued = await Promise.all([adapter.attachDaily(payload), adapter.attachDaily(payload)]);
     assert.deepEqual(queued.map(r => r.status), ['queued-awaiting-base-row', 'queued-awaiting-base-row']);
-    const base = await table.upload.upload(rep, date, report);
+    const base = await table.upload.upload(firstAccount, date, report);
     assert.deepEqual(await adapter.attachDaily(payload), { status: 'attached', recordId: base.recordId });
     assert.equal(table.writes.length, 2);
     assert.equal(table.records.get(base.recordId).有效办公时长, 1.5);
@@ -228,7 +278,8 @@ test('Boss Board merges scalar member attributes, enforces grants and prioritize
   const board = await (await service.handleApi(url, actorContext('boss', 'boss'))).json();
   assert.equal(board.members[0].attendance, 'late');
   assert.deepEqual(board.members[0].attributes, { ...attrs, 'hr.late_minutes': 8, 'sales.deals': 3, 'am.renewed': true });
-  for (const role of ['boss', 'admin', 'owner', 'manager']) assert.ok(can(actorContext('id', role), 'work-pulse:board:read'));
+  assert.ok(can(actorContext('id', 'boss'), 'work-pulse:board:read'));
+  for (const role of ['admin', 'owner', 'manager', 'super_admin']) assert.equal(can(actorContext('id', role), 'work-pulse:board:read'), false);
   for (const role of ['hr_admin', 'sales_rep', 'platform_admin']) assert.equal(can(actorContext('id', role), 'work-pulse:board:read'), false);
   const hr = await (await service.handleApi(url, actorContext('id', 'hr_admin'))).json();
   assert.equal(hr.departments.find(d => d.department === 'work-pulse').status, 'forbidden');
@@ -334,9 +385,7 @@ test('internal Sales HTTP bridge paginates objective facts, persists commands an
     await adapter().publishDeviceStatus({ tenantId, devices: devices.map(d => ({ ...d, token: 'private device secret' })) });
     assert.deepEqual(await adapter().readDeviceStatus({ tenantId }), { devices });
     const cache = createPulseDevices({ storage, now: clock.now });
-    const collection = createEmployeeCollectionStatus(dir, { now: clock.now, workPulseDevices: cache.devices });
-    const [row] = collection.list(tenantId, [{ employeeId: rep.id, ownerId: rep.id }]);
-    assert.deepEqual(row.workPulse.devices, devices);
+    assert.deepEqual(cache.devices(tenantId), devices);
     assert.deepEqual(cache.devices('other-tenant'), []);
   } finally { await server?.stop(); rmSync(dir, { recursive: true, force: true }); }
 });

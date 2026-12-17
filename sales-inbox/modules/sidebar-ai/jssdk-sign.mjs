@@ -45,4 +45,3 @@ export function createWeComJsSdkSigner({ getCorpConfig, allowedOrigins, verifyAc
   return { sign };
 }
 
-export { createWeComJsSdkSigner as createJssdkSigner };

@@ -15,7 +15,8 @@ import { authStart, homePath, loginPath, parseRoute, returnPath } from '../mobil
 import { createSession, exchangeCode, sessionKey } from '../mobile-client/src/session.js';
 import { createApi } from '../mobile-client/src/api.js';
 import { errorMessages } from '../mobile-client/src/errors.js';
-import { copyDraftText, createHandoffDraft, handoffFields, markedPromises, momentsError, momentsFields, redlineLabel, submitterLabel } from '../mobile-client/src/draft-logic.js';
+import { copyDraftText, momentsError, momentsFields, redlineLabel } from '../mobile-client/src/draft-logic.js';
+import { createHandoffDraft, handoffFields, markedPromises, submitterLabel } from '../mobile-client/src/legacy-handoff.js';
 import { bucketLabels, createCustomerDetail, createCustomerList, customerErrorAction, customerListLines, defaultBucket,
   detailFieldText, dueText, filterParams, nextBusinessDay, planRestriction, readFilters, shanghaiDay, sourceLabel, stagePatch, stageRequirement } from '../mobile-client/src/customer-logic.js';
 import { bucketOrder } from '../sales-inbox/modules/crm-v2/view.mjs';
@@ -80,6 +81,7 @@ function buildFixture(t) {
   cpSync(join(repo, 'mobile-client/src'), join(root, 'src'), { recursive: true });
   mkdirSync(join(dir, 'sales-inbox'));
   cpSync(join(repo, 'sales-inbox/business-clock.mjs'), join(dir, 'sales-inbox/business-clock.mjs'));
+  cpSync(join(repo, 'sales-inbox/customer-media.mjs'), join(dir, 'sales-inbox/customer-media.mjs'));
   buildMobileClient({ root });
   return { dir, root, dist: join(root, 'dist') };
 }

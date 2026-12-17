@@ -19,14 +19,10 @@
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
     }, h('path', { d: path }));
-    const inboxIcon = icon('M4 5h16l2 10v4H2v-4L4 5zm-2 10h6l2 2h4l2-2h6');
-    const archiveIcon = icon('M3 7h18v13H3zM3 4h18v3H3zM9 12h6');
     const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
-    const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
-    const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
-    const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
     // SF Symbols 风格线性图标（与 workspace.js 同一套路径）：aria-hidden、无文字节点。
     const glyphPaths = {
+      clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM12 7v5l3 2',
       overview: 'M4 4.5h7v7H4zM13 4.5h7v4h-7zM13 10.5h7v9h-7zM4 13.5h7v6H4z',
       chat: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z',
       reply: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5zM12.5 8.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z',
@@ -80,52 +76,6 @@
       return hash % 5;
     };
     const avatarTile = (name, className = 'sales-tile') => h('span', { className, 'data-tone': avatarTone(name), 'aria-hidden': true }, [...(name || '客')][0]);
-    const placeholderText = value => /^(?:待补充|待确认|待安排|未提及|待判断|还不知道|还没安排|还没定|有几个说法，待确认)$/.test(String(value ?? '').trim());
-    const quietValue = value => placeholderText(value) ? h('span', { className: 'is-placeholder' }, value) : value;
-
-    // 侧栏红点：链路异常才亮，正常时保持干净
-    let health = null;
-    const healthListeners = new Set();
-
-    function healthOk(value) {
-      if (!value || value.error) return false;
-      return Boolean(value.wecom?.token) && Boolean(value.wecom?.permission)
-        && Boolean(value.archive?.online) && Boolean(value.sync?.running);
-    }
-
-    async function refreshHealth() {
-      try {
-        const response = await fetch('/sales/api/status', { headers: { accept: 'application/json' } });
-        const result = await response.json();
-        health = response.ok ? result : { error: true };
-      } catch {
-        health = { error: true };
-      }
-      for (const listener of healthListeners) listener(health);
-    }
-
-    /** 「连接状态」的侧栏图标：异常时右上角挂一个红点。 */
-    function ConnGlyph(props) {
-      const [value, setValue] = useState(health);
-      useEffect(() => {
-        healthListeners.add(setValue);
-        void refreshHealth();
-        const timer = window.setInterval(() => { void refreshHealth(); }, 60000);
-        return () => {
-          healthListeners.delete(setValue);
-          window.clearInterval(timer);
-        };
-      }, []);
-      const bad = value !== null && !healthOk(value);
-      return h('span', { style: { position: 'relative', display: 'inline-flex' } },
-        connIcon(props),
-        bad && h('span', {
-          style: {
-            position: 'absolute', right: '-1px', top: '-1px', width: '6px', height: '6px',
-            borderRadius: '50%', background: 'var(--dsw-alias-state-danger-primary,#ff7875)',
-          },
-        }));
-    }
 
     let customerRead;
     function getLead(payload, signal) {
@@ -149,28 +99,14 @@
       return result;
     }
 
-    async function wecomFollow(payload) {
-      const response = await fetch('/api/sales/wecom-follow', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '企微客户操作失败');
-      return data;
-    }
-
     const button = (label, props = {}) => h('button', { className: 'sales-button', type: 'button', ...props }, label);
     const caption = (text, props = {}) => h('p', { className: 'sales-muted', ...props }, text);
     const status = stage => h('span', { className: 'sales-status', 'data-stage': stage }, stage);
-    const resolveAgentName = (id, agents = []) => Array.isArray(agents) && agents.find(agent => agent.id === id)?.name ||
-      (!id || /^P-/.test(id) ? '未知操作人' : id);
     const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
-    const stat = (label, value, note) => h('div', { className: 'sales-stat', key: label },
-      h('span', null, label), h('strong', null, value), note && h('small', null, note));
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '调整等级',
       'purchase-grade': '事项评级', 'purchase-fact': '修改事项资料', 'purchase-decision': '确认购买事项',
       'queue-status': '更新状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
     const queueLabels = { current: '全部在跟', first: '刚加上', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
-    const inCurrentQueue = item => !['reactivate', 'closed'].includes(item.queueStatus);
     const queueLabel = item => queueLabels[item.queueStatus] || item.stage;
     const fact = (label, value) => h('div', { key: label }, h('dt', null, label), h('dd', null, value));
     function evidenceList(items, label) {

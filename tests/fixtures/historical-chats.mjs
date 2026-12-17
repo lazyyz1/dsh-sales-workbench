@@ -1,19 +1,23 @@
-import { join } from 'node:path';
-import { openLocalWeComDatabase, messageFingerprint } from '../../sales-inbox/local-wecom-chats.mjs';
+import { workbenchFor } from '../../sales-inbox/store/index.mjs';
+import { ensureEvidenceSchema, readChatMessages } from '../../sales-inbox/modules/evidence-guard/evidence.mjs';
 
+export function fixtureMessages(folder) {
+  return lead => workbenchFor(folder).read(db => readChatMessages(db, 'fixture', 'wwFixture', lead.id));
+}
+
+// 测试可直接修改合成证据，模拟原文发生变化后画像与引用失效。
 export function seedHistoricalChats(folder, lead, messages, queue) {
-  const db = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
-  try {
-    db.exec('BEGIN IMMEDIATE');
-    const insert = db.prepare('INSERT OR REPLACE INTO local_chat_messages(owner,lead,id,sent_at,direction,body,kind,raw_type) VALUES(?,?,?,?,?,?,?,?)');
-    const prior = db.prepare('SELECT * FROM local_chat_messages WHERE owner=? AND lead=? AND id=?');
+  const storage = workbenchFor(folder);
+  storage.transaction(() => storage.read(db => {
+    ensureEvidenceSchema(db);
+    const put = db.prepare(`INSERT OR REPLACE INTO evidence_messages
+      (id,tenant_key,corp_id,customer_id,direction,content,source,native_id,occurred_at,observed_at,
+       msg_type,legacy_sender_id,legacy_raw_type)
+      VALUES (?,'fixture','wwFixture',?,?,?,'legacy_collector',?,?,?,?,?,?)`);
     for (const row of messages) {
-      const keys = [lead.owner.id, lead.id, row.id];
-      const old = prior.get(...keys);
-      if (old) db.prepare('INSERT OR IGNORE INTO local_chat_revisions VALUES(?,?,?,?)').run(...keys, messageFingerprint(old.sent_at, old.direction, old.body));
-      insert.run(...keys, row.at, row.direction, row.text, row.kind || 'text', row.raw_type ?? null);
+      put.run(row.id, lead.id, row.direction, row.text, row.id, row.at, row.at, row.kind || 'text',
+        lead.owner.id, row.raw_type ?? null);
     }
-    queue?.queueDossier(lead.id, db);
-    db.exec('COMMIT');
-  } finally { db.close(); }
+  }));
+  queue?.queueDossier(lead.id);
 }

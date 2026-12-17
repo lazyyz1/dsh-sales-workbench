@@ -1,3 +1,4 @@
+import { legacyArchiveActor } from './followup-events.mjs';
 import { factEvidence } from './business-facts.mjs';
 import { contextHash } from './customer-ai-context.mjs';
 import { redactConversationText } from './sales-grading.mjs';
@@ -7,7 +8,7 @@ const noRecordings = Object.freeze([]);
 const occurredAt = event => event.occurredAt || event.at;
 const minute = at => Math.floor(Date.parse(at) / 60000);
 const callKey = event => event.callId || event.id || contextHash([occurredAt(event), event.actor, event.text]);
-const isManual = event => event.type === 'follow' && !event.revokedAt && event.actor !== '企微归档';
+const isManual = event => event.type === 'follow' && !event.revokedAt && event.actor !== legacyArchiveActor;
 const speakerRole = speaker => {
   if (/^(?:客户|customer)$/i.test(speaker)) return '客户';
   if (/^(?:销售|sales|agent)$/i.test(speaker)) return '销售';

@@ -94,24 +94,27 @@ test('the Harness team prefix exchanges a real PC cookie and the mobile proxy re
   assert.deepEqual((await res.json()).items, []);
 });
 
-test('未绑企微的管理员可用电脑令牌处置红线，销售客户和待办仍受限', async t => {
+test('未绑企微的管理员换取销售电脑令牌，允许查看客户、待办和处理自己的红线', async t => {
   const f = fixture(t);
   f.accounts.directory.manage(f.id, f.id, 'role', 'admin');
   const cookie = f.login();
   const pc = f.accounts.teamSession(cookie, identity.appId, identity.tenantKey);
   const { token, sessionKind, expiresAt } = await f.issue({ headers: { cookie } });
   const { session } = f.mobile.verify(token);
-  assert.equal(sessionKind, 'boss_feishu');
+  assert.equal(sessionKind, 'sales_pc');
   assert.deepEqual([session.sessionKind, session.bindingId, session.corpId, session.userId, session.origin, session.pcSessionKey],
     [sessionKind, null, null, null, 'pc', pc.key]);
   assert.equal(expiresAt, f.now() + 2 * hour);
   const headers = { cookie: '', authorization: 'Bearer ' + token };
-  await reject(f.list(token), 403, 'MOBILE_SCOPE_FORBIDDEN');
-  await reject(f.request(customers + '?bucket=P1_DUE', { method: 'GET', headers }), 403, 'MOBILE_SCOPE_FORBIDDEN');
+  assert.equal((await f.list(token)).status, 200);
+  assert.equal((await f.request(customers + '?bucket=P1_DUE', { method: 'GET', headers })).status, 200);
 
   const db = f.storage.open();
   const evidenceStore = createEvidenceStore(db);
   const scope = { tenantKey: identity.tenantKey, corpId: 'corp', customerId: weComCustomerId('corp', 'customer'), ownerId: f.id };
+  f.bind();
+  f.storage.insertCustomer({ id: scope.customerId, tenantKey: scope.tenantKey, wecom: { corpId: scope.corpId },
+    owner: { id: f.id }, crmV2: { stage: 'contacting' }, events: [] });
   const evidence = { ...scope, id: 'e1', direction: 'outgoing', source: 'wecom_archive', content: '包过' };
   evidenceStore.insertMessage(evidence);
   const [alert] = createRedlineService(db, { evidenceStore }).scanAndCreate({ ...scope, evidence });
@@ -133,7 +136,7 @@ test('无销售岗位但有看板权限时，已核验的企微绑定也只签�
   f.bind();
   const { sessionKind, token } = await f.issue();
   assert.equal(sessionKind, 'boss_feishu');
-  await reject(f.list(token), 403, 'MOBILE_SCOPE_FORBIDDEN');
+  await reject(f.list(token), 403, 'MOBILE_SALES_REVOKED');
 });
 
 test('exchange enforces PC authentication, browser origin, POST and an empty JSON object', async t => {
@@ -330,6 +333,6 @@ test('未绑企微的质检主管可进入红线，企微身份仅在对应模�
   const headers = { authorization: 'Bearer ' + token, cookie: '' };
   const get = path => f.request(path, { method: 'GET', headers });
   assert.equal((await get('/sales/m-api/redline/alerts')).status, 200);
-  await reject(get(customers + '/by-external?corpId=wrong&externalId=x'), 409, 'WECOM_BINDING_REQUIRED');
+  await reject(get(customers + '/by-external?corpId=wrong&externalId=x'), 404, 'CUSTOMER_NOT_FOUND');
   await reject(get('/sales/m-api/wecom/jssdk-sign'), 409, 'WECOM_BINDING_REQUIRED');
 });

@@ -14,7 +14,7 @@ function isTimeout(error) {
   return error?.name === 'TimeoutError' || timeoutCodes.has(error?.code) || timeoutCodes.has(error?.cause?.code);
 }
 
-async function withinSignal(promise, signal) {
+export async function withinSignal(promise, signal) {
   let abort;
   const aborted = new Promise((_, reject) => {
     abort = () => reject(signal.reason);
@@ -139,7 +139,7 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
     return current.mode === 'auto' && Boolean(date) && date > dateFor(current.since);
   }
 
-  function admit(provider, id = randomUUID()) {
+  function admit(provider, id = randomUUID(), { screenshot } = {}) {
     if (storage.readOnly) throw storage.unavailable();
     if (paused()) throw Object.assign(new RequestError(503, '模型调用已暂停'), { code: 'MODEL_PAUSED' });
     const date = today();
@@ -149,20 +149,22 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
       const used = calls.get(date) || 0;
       if (capped && used >= limit) throw Object.assign(new RequestError(429, '已达到今日模型调用上限'), { code: 'MODEL_LIMIT' });
       calls.set(date, used + 1);
-      receipts.set(id, { provider, date, startedAt: now(), state: 'running' });
+      receipts.set(id, { provider, date, startedAt: now(), state: 'running', ...(screenshot && { screenshot }) });
     });
     return id;
   }
   function settle(id, { success, attempts = 1, usage, model, status, cancelled = false,
-    tripCircuit = true, failureKind, finishReason } = {}) {
+    tripCircuit = true, failureKind, finishReason, screenshot } = {}) {
     const trip = storage.transaction(() => {
       const receipt = receipts.get(id);
       if (receipt?.state !== 'running') return false;
       receipts.set(id, { ...receipt, state: success ? 'success' : cancelled ? 'cancelled' : 'failed', finishedAt: now(), attempts,
         ...(usage && { usage }), ...(typeof model === 'string' && { model: model.slice(0, 120) }),
         ...(Number.isInteger(status) && { status }), ...(failureKind && { failureKind }),
+        ...(receipt.screenshot && screenshot && { screenshot }),
         ...(finishReasons.has(finishReason) && { finishReason }) });
-      if (cancelled) return false;
+      // 截图仍受全局暂停和额度约束，独立结算，不增加也不清零其他功能的连续故障数。
+      if (cancelled || receipt.screenshot) return false;
       const current = quota();
       if (current.pausedUntil > now()) return false;
       // A completed upstream response with unusable output breaks a service-failure streak.

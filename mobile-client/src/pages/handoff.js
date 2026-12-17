@@ -1,5 +1,6 @@
 import { businessTimestamp, gradeLabels, tagCaption } from '../customer-logic.js';
-import { createHandoffDraft, draftLength, markedPromises, redlineLabel, submitterLabel } from '../draft-logic.js';
+import { draftLength, redlineLabel } from '../draft-logic.js';
+import { createHandoffDraft, markedPromises, submitterLabel } from '../legacy-handoff.js';
 import { actionButton, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { customerTimeline } from './customer.js';
 
@@ -202,7 +203,10 @@ export function handoffPage({ request, id, show, back, signal, personId }) {
       version = detail.version;
       packets = history.items;
       drawHistory();
-      if (detail.customer.terminalType === 'won') openForm();
+      if (detail.readOnly || detail.canEdit === false || detail.customer.readOnly || detail.customer.canEdit === false ||
+          history.readOnly || history.canEdit === false) {
+        editor.replaceChildren(element('p', '当前仅可查看交接记录'));
+      } else if (detail.customer.terminalType === 'won') openForm();
       else {
         const guide = element('p', '这位客户尚未登记成交，登记成交后即可在此生成合规交接包。');
         const goBack = actionButton('返回客户页登记成交', back);

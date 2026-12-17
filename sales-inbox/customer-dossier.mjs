@@ -1,3 +1,4 @@
+import { legacyArchiveActor } from './followup-events.mjs';
 import { createReviewData } from './communication-review.mjs';
 import { projectionValue } from './store/projection.mjs';
 import { contextHash } from './customer-ai-context.mjs';
@@ -240,8 +241,8 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
         ...(withdrawal && !value ? { withdrawn: withdrawal } : {}),
         ...(manual && value ? { automatic: value } : {}) };
     }
-    const activities = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt &&
-      item.actor !== '企微归档' && (trim(item.text) || item.quickTags?.length)).map(item => ({
+    const activities = (lead.events || []).filter(item => ['follow', 'attempt'].includes(item.type) && !item.revokedAt &&
+      item.actor !== legacyArchiveActor && (trim(item.text) || item.quickTags?.length)).map(item => ({
         id: item.id || contextHash([item.at, item.actor, item.text]), at: item.occurredAt || item.at,
         type: item.channel || '人工跟进', detail: item.text || item.quickTags.join('、'), author: item.actor,
       })).filter(item => Number.isFinite(Date.parse(item.at)));

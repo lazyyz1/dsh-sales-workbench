@@ -1,10 +1,11 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { isMasterCustomer } from '../../customer-master.mjs';
+import { isContactRestricted } from '../../purchase-grading.mjs';
+import { customerFlags } from '../mobile-api/customer-access.mjs';
 import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
-import { authorizeWrite, customerTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
-import { DEFAULT_LIMITS, REDLINE_CATEGORIES, REDLINE_LEVELS, SESSION_KINDS } from '../shared/contracts.mjs';
+import { assertSalesTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
+import { DEFAULT_LIMITS, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
 function operation(path, method, contentType, bodyLimit) {
@@ -15,11 +16,13 @@ function operation(path, method, contentType, bodyLimit) {
 }
 const evidence = operation('customers/:id/evidence', 'GET');
 const upload = operation('customers/:id/screenshots', 'POST', 'multipart/form-data', DEFAULT_LIMITS.screenshotRequestMaxBytes);
+const pendingShots = operation('customers/:id/screenshots/pending', 'GET');
+const shotJobs = operation('screenshot-jobs', 'GET');
 const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'application/json', DEFAULT_LIMITS.screenshotConfirmMaxBytes);
 const discard = operation('customers/:id/screenshots/discard', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const alerts = operation('redline/alerts', 'GET');
 const resolve = operation('redline/alerts/:id/resolve', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
-export const evidenceRouteSpecs = [evidence, upload, confirm, discard, alerts, resolve];
+export const evidenceRouteSpecs = [evidence, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
 
 function pageLimit(value) {
   if (value === undefined) return undefined;
@@ -27,60 +30,17 @@ function pageLimit(value) {
   return Number(value);
 }
 
-function customerTitles(customer) {
-  return [customer.name, customer.wecom?.name, customer.wecom?.remark ?? customer.remark]
-    .map(value => typeof value === 'string' ? value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '');
-}
-
-// -> 保留原始 JSON 字符串字面量，再由单字段 JSON.parse 解码，避免孤立 UTF-16 代理项在 SQLite ->> 中失真。
-function textField(path) {
-  return `CASE coalesce(json_type(body, '${path}'), 'null')
-    WHEN 'text' THEN body->'${path}' WHEN 'null' THEN NULL ELSE '""' END`;
-}
-
-function decodeJsonText(raw) {
-  return raw === null ? null : JSON.parse(raw);
-}
-
-const nameCandidates = `SELECT id, owner_id, ${textField('$.name')} AS name,
-    ${textField('$.wecom.name')} AS wecomName, ${textField('$.wecom.remark')} AS wecomRemark,
-    ${textField('$.remark')} AS remark, ${textField('$.tenantKey')} AS tenantKey,
-    (body->>'$.feishuPilot') NOT IN (0, '') AS feishuPilot, ${textField('$.owner.id')} AS ownerId
-  FROM customers WHERE body->>'$.wecom.corpId' = ? AND id <> ? AND json_type(body, '$.id') = 'text'`;
-
-function ambiguousName(db, customer, tenant, ownerTenantFor) {
-  const titles = new Set(customerTitles(customer).filter(Boolean));
-  if (!titles.size) return false;
-  for (const row of db.prepare(nameCandidates).iterate(customer.wecom.corpId, customer.id)) {
-    if (!isMasterCustomer(row)) continue;
-    const candidate = {
-      name: decodeJsonText(row.name),
-      remark: decodeJsonText(row.remark),
-      wecom: { name: decodeJsonText(row.wecomName), remark: decodeJsonText(row.wecomRemark) },
-      tenantKey: decodeJsonText(row.tenantKey),
-      owner: { id: decodeJsonText(row.ownerId) },
-    };
-    if (customerTitles(candidate).some(title => titles.has(title)) && customerTenant(candidate, ownerTenantFor) === tenant) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, now }) {
+export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now }) {
   async function handle(spec, request) {
     const url = new URL(request.url);
     const match = spec.matcher.exec(url.pathname);
     if (!match) throw missing();
     if (!spec.methods.includes(request.method)) throw wrongMethod();
     const review = spec === alerts || spec === resolve;
-    const identity = { ...mobileAuth(request), customerAccess };
-    if (!review && identity.session.sessionKind !== SESSION_KINDS.SALES_WECOM && !customerAccess.enabled(identity)) {
-      throw new RequestError(403, '当前登录方式没有该入口权限', { code: 'MOBILE_SESSION_KIND_FORBIDDEN' });
-    }
+    const identity = { ...mobileAuth(request, { customer: !review }), customerAccess };
     const actor = evidenceActor(identity);
     const tenant = tenantKey();
-    const { db, redline, screenshots, evidence: store } = mobile.services();
+    const { db, redline, screenshots, jobs, evidence: store } = mobile.services();
     if (review) {
       if (spec === alerts) {
         const { status, limit, level, category, ownerId, customerId, cursor, paged } = parameters(url.searchParams,
@@ -88,16 +48,25 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
         if (status !== undefined && !['open', 'confirmed', 'dismissed', 'remediated'].includes(status)) throw invalid();
         if (level !== undefined && !REDLINE_LEVELS.includes(level)) throw invalid();
         if (category !== undefined && !Object.hasOwn(REDLINE_CATEGORIES, category)) throw invalid();
-        return mobile.snapshot(() => redline.listAlerts({ actor, tenantKey: tenantKey(), status, limit: pageLimit(limit),
-          level, category, ownerId, customerId, cursor, paged: paged === '1' }));
+        return mobile.snapshot(() => {
+          const { access } = customerAccess.snapshot(identity);
+          const readableCorps = new Map();
+          function canReadCustomer(id, corpId) {
+            if (!readableCorps.has(id)) {
+              const lead = storage.getCustomer(id)?.body;
+              readableCorps.set(id, access(lead) ? lead.wecom.corpId : null);
+            }
+            return readableCorps.get(id) === corpId;
+          }
+          return redline.listAlerts({ actor, tenantKey: tenantKey(), status, limit: pageLimit(limit),
+            level, category, ownerId, customerId, cursor, paged: paged === '1', canReadCustomer });
+        });
       }
       parameters(url.searchParams, []);
       const authorizeAlert = () => {
-        if (!customerAccess.enabled(identity)) return;
         const alert = db.prepare('SELECT customer_id,corp_id FROM redline_alerts WHERE tenant_key=? AND id=?').get(tenant, match[1]);
         const lead = alert && storage.getCustomer(alert.customer_id)?.body;
-        if (!lead || lead.wecom?.corpId !== alert.corp_id) throw missing();
-        authorizeWrite(lead, identity);
+        if (!lead || lead.wecom?.corpId !== alert.corp_id || !customerAccess.snapshot(identity).access(lead)) throw missing();
       };
       authorizeAlert();
       const body = await jsonBody(request);
@@ -113,11 +82,11 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     if (spec === evidence) {
       const { cursor, limit } = parameters(url.searchParams, ['cursor', 'limit']);
       // 同一读快照内检查当前负责人和证据，避免客户转交时越权。
-      return viewSnapshot(storage, identity, () => {
+      return viewSnapshot(storage, () => {
         actor.assertCurrent();
         const lead = storage.getCustomer(customerId)?.body;
         const access = customerAccess.snapshot(identity).access(lead);
-        if (tenant !== tenantKey() || !lead?.crmV2 || !access) throw missing();
+        if (tenant !== tenantKey() || !access) throw missing();
         const page = store.listForCustomer({ tenantId: tenant, corpId: lead.wecom.corpId, customerId, cursor, limit: pageLimit(limit) });
         screenshotLinks.attach([...page.messages, page.latestActive], lead, identity);
         if (access.readOnly) {
@@ -126,45 +95,57 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
         }
         const recordings = recordingLinks.list(lead, identity);
         if (recordings.length) page.recordings = recordings;
-        if (access.readOnly || customerAccess.listed(actor)) {
-          page.readOnly = access.readOnly;
-          page.canEdit = access.canEdit;
-        }
+        Object.assign(page, customerFlags(access));
         recordView(storage, identity, customerId, access, 'evidence', '', now());
         return page;
       });
     }
-    parameters(url.searchParams, []);
+    const { async: asyncMode } = parameters(url.searchParams, spec === upload ? ['async'] : []);
+    if (asyncMode !== undefined && asyncMode !== '1') throw invalid();
+    if (spec === shotJobs || spec === pendingShots) {
+      return mobile.snapshot(() => {
+        actor.assertCurrent();
+        assertSalesTenant(identity);
+        if (spec === pendingShots) mobile.assertCanWrite(db, actor, {
+          tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId });
+        if (!actor.bindingId || actor.sessionKind !== 'sales_wecom') {
+          throw new RequestError(403, '请使用已绑定企微的销售会话', { code: 'MOBILE_SCOPE_FORBIDDEN' });
+        }
+        return jobs.list(identity, customerId, screenshotLinks?.pendingUrls);
+      });
+    }
     const scope = { tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId };
     mobile.assertCanWrite(db, actor, scope);
     // Screenshots use the customer's corporate account; bindingId still identifies the actual uploader.
     actor.corpId = scope.corpId;
     if (spec === confirm || spec === discard) {
       const body = await jsonBody(request, spec.bodyLimit);
-      fields(body, spec === confirm ? ['pendingBatchId', 'messages'] : ['pendingBatchId']);
+      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'confirmationSchema', 'painPoint'] : ['pendingBatchId']);
+      if (body.painPoint !== undefined && typeof body.painPoint !== 'boolean') throw invalid();
       mobile.assertCanWrite(db, actor, scope);
-      const resolveBatch = spec === confirm ? screenshots.confirm : screenshots.discard;
-      const receipt = await mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...body, customerId }));
-      return spec === confirm ? { ...receipt, dedupSkippedCount: receipt.dedupedCount } : receipt;
+      const input = { ...actor, ...body, customerId };
+      if (spec === discard) return mobile.screenshot(request, () => jobs.discard(input));
+      return mobile.screenshot(request, () => screenshots.confirm({ ...input,
+        coachEligible: incoming => incoming > 0 && storage.runOn(db, () => {
+          const lead = storage.getCustomer(customerId)?.body;
+          const access = customerAccess.snapshot(identity).access(lead);
+          return access?.access.actions.coach && !isContactRestricted(lead, ratingFor?.(lead));
+        }),
+      }));
     }
     mobile.requireVlm();
     const files = await parseMultipartImages(request);
-    return mobile.screenshot(request, actor, scope, () => {
-      const customer = mobile.assertCanWrite(db, actor, scope);
-      const originalTitles = customerTitles(customer);
-      return screenshots.upload({ ...actor, files, customer: { ...customer, remark: customer.wecom.remark ?? customer.remark },
-        reviewCustomer: () => storage.runOn(db, () => {
-          const latest = mobile.assertCanWrite(db, actor, scope);
-          const titles = customerTitles(latest);
-          return { name: latest.name, remark: latest.wecom.remark ?? latest.remark,
-            titlesChanged: titles.some((title, index) => title !== originalTitles[index]),
-            ambiguousName: ambiguousName(db, latest, tenant, identity.ownerTenantFor) };
-        }) });
-    });
+    const background = asyncMode === '1';
+    return mobile.screenshot(request, signal => jobs.submit({
+      actor, session: identity.session, files, customer: mobile.assertCanWrite(db, actor, scope),
+      background, signal,
+    }), { background });
   }
   return evidenceRouteSpecs.map(spec => [spec.path, async request => {
-    try { return reply(200, await handle(spec, request)); }
-    catch (error) {
+    try {
+      const result = await handle(spec, request);
+      return reply(spec === upload && result.status === 'recognizing' ? 202 : 200, result);
+    } catch (error) {
       if (!(error instanceof RequestError)) throw error;
       if (error.code === 'CURSOR_INVALID') return reply(400, { code: error.code });
       return reply(error.status, { error: error.message, code: error.status === 413 ? 'BODY_TOO_LARGE' : error.code ?? null, ...error.customerFlags });

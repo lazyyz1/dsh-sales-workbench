@@ -14,7 +14,7 @@ import { appointmentInstructions, appointmentSources, appointmentStatus, normali
 import { diagnosisInstructions, diagnosisStatus, normalizeDiagnosis } from './diagnosis-review.mjs';
 import { normalizeProfile } from './profile.mjs';
 import { projectSystemBusinessFact } from './business-facts.mjs';
-import { purchaseInput, purchaseInstructions, purchaseProjection, purchaseRulesVersion, storePurchases } from './purchase-grading.mjs';
+import { isContactRestricted, purchaseInput, purchaseInstructions, purchaseProjection, purchaseRulesVersion, storePurchases } from './purchase-grading.mjs';
 import { qualityInput, qualityInstructions, validateQuality } from './behavior-quality.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { withoutQuickNotes } from './customer-lifecycle.mjs';
@@ -27,7 +27,7 @@ const reviewFiles = {
 const workspaceFile = 'chat-workspace.json';
 const gradeFile = 'sales-grade-suggestions.json';
 const dossierFile = 'customer-dossiers.json';
-const emptyWorkspace = { bindings: [], analyses: [], cases: [] };
+const emptyWorkspace = { analyses: [], cases: [] };
 const confidenceLevels = ['high', 'medium', 'low'];
 const dossierKeys = Object.keys(allDossierFields);
 const gradeKeys = Object.keys(gradeSignalLabels);
@@ -332,7 +332,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     return contextHash([external, facts, dossier.history.rule, dossier.history.done, dossier.history.total]);
   }
 
-  function write(result, snapshot, window, prior, answer) {
+  function write(result, snapshot, window, prior, answer, qualityWindow) {
     const { lead, chats, sources, profile: businessProfile } = snapshot;
     const at = new Date(now()).toISOString();
     const dossier = read(dossierFile);
@@ -374,6 +374,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     if (ai && validGrade && purchase) for (const item of purchase.items.filter(row => row.candidate.grade)) {
       ai.judge('grade', lead.id + '|' + item.id, signature);
     }
+    const restricted = isContactRestricted(lead, purchase);
+    if (restricted) grade.nextAction = '客户已设勿扰，请勿主动联系。';
     const policy = contactPolicy(snapshot.customerContext.contactRestriction, currentFacts.contact, snapshot.longTermFacts);
     if (policy.blocks(grade.nextAction)) grade.nextAction = policy.nextAction;
     if (containsMoney(grade.nextAction)) grade.nextAction = quotesPrice(grade.nextAction) ? '先核实适用方案和最新报价。' :
@@ -426,10 +428,11 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     }
 
     const analysisDays = [...new Set([...(prior?.signature === signature ? prior.analysisDays : []), ...committedDays])];
+    const analysisMeta = { ...meta, analysisDays, ...(qualityWindow && { qualityWindow }) };
     if (!result.portrait || businessProfile && prior && result.portrait.evidence.length &&
       !window.evidence.some(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))) {
       commitFiles(changes);
-      return { analysis: { ...prior, ...meta, analysisDays, partial: true }, portraitCommitted: false };
+      return { analysis: { ...prior, ...analysisMeta, partial: true }, portraitCommitted: false };
     }
     const nextAction = grade.nextAction || result.nextAction.trim().slice(0, 120);
     const portraitText = text => containsMoney(text) ?
@@ -447,7 +450,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       profile.decisionMaker = fields?.decision.state === 'cleared' ? '已人工清空' : fields?.decision.value || '未明确';
       profile.needs = fields?.needs.value ? [fields.needs.value] : [];
     }
-    profile.talkingPoints = profile.talkingPoints.filter(value => !policy.blocks(value) && !quotesPrice(value) && portraitText(value) === value);
+    profile.talkingPoints = restricted ? [] : profile.talkingPoints.filter(value => !policy.blocks(value) && !quotesPrice(value) && portraitText(value) === value);
     profile.risks = profile.risks.filter(value => !containsMoney(value));
     const evidence = window.evidence.filter(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))
       .map(item => item.evidenceId).slice(0, 4);
@@ -459,9 +462,9 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const portrait = { ...profile, intent, ...(card && { card }),
       confidence: window.messages.length < 6 ? 'low' : profile.confidence };
     const analysis = { id: randomUUID(), kind: 'portrait', leadId: lead.id, owner: lead.owner?.id, chatKey: null,
-      ...meta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
+      ...analysisMeta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
       talkingPoints: profile.talkingPoints, risks: profile.risks, evidence, references: [],
-      analysisDays, ...(businessProfile && (!validDossier || !validGrade || committedDays.size !== window.dates.length) && { partial: true }),
+      ...(businessProfile && (!validDossier || !validGrade || committedDays.size !== window.dates.length) && { partial: true }),
       coverage: { count: window.messages.length, firstAt: window.messages[0]?.at, lastAt: window.messages.at(-1)?.at },
     };
     changes.set(workspaceFile, { ...old, analyses: retainAnalysisHistory([analysis, ...old.analyses]) });
@@ -469,7 +472,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     return { analysis, portraitCommitted: true };
   }
 
-  async function run(snapshot, window, prior) {
+  async function run(snapshot, window, prior, qualityDate) {
     const { lead, signature, requestedModel, customerContext, longTermFacts } = snapshot;
     const started = now();
     const callId = ledger.start(lead.id, signature, requestedModel, started);
@@ -480,10 +483,11 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       const qualityConfig = snapshot.profile?.quality;
       const currentOwner = item => (item.businessOwner || businessOwnerAt(lead, item.at)) === lead.owner?.id;
       const qualityEvidence = qualityConfig ? window.evidence.filter(currentOwner) : [];
-      const included = new Set(qualityEvidence.map(item => item.evidenceId));
-      const qualityContext = qualityConfig && qualityInput(lead, qualityEvidence, qualityConfig,
-        [...snapshot.sources.values()].every(rows => rows.every(row => !currentOwner(row) || included.has(row.evidenceId))) &&
-          !qualityEvidence.some(row => row.recordingId && row.from === '未知'));
+      const dayEvidence = qualityEvidence.filter(row => dateFor(row.at) === qualityDate);
+      const included = new Set(dayEvidence.map(item => item.evidenceId));
+      const qualityContext = qualityConfig && qualityInput(lead, dayEvidence, qualityConfig,
+        dayEvidence.some(row => row.recordingId) &&
+        (snapshot.sources.get(qualityDate) || []).every(row => !currentOwner(row) || included.has(row.evidenceId)));
       const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + portraitCardInstructions +
         (qualityContext ? '\n\n' + qualityInstructions : '') +
         (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,identity,scale,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
@@ -514,7 +518,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           chatGrading.adoptExternal(current, answer.result?.chatGrade, conversation, grading, answer.model);
         }
         if (risks) quality?.record(current, risks);
-        return write(result, { ...snapshot, lead: withoutQuickNotes(current) }, window, latest(current) || prior, answer);
+        return write(result, { ...snapshot, lead: withoutQuickNotes(current) }, window, latest(current) || prior, answer,
+          qualityContext && { date: qualityDate, complete: qualityContext.complete });
       });
       outcome = 'success';
       purchaseFailures.delete(lead.id);
@@ -538,14 +543,17 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       if (!current || current.owner?.id !== lead.owner?.id) throw new CustomerAnalysisError(409, '客户归属已变化，请刷新后重试', false);
       const snapshot = input(current, true);
       const prior = latest(current);
-      const cached = !force && prior?.signature === snapshot.signature && (!date || prior.analysisDays.includes(date));
+      // 日报可以一次覆盖多天，但漏问和敷衍只校验提交给模型的那一天。
+      const coversDate = result => !date || (result.analysisDays.includes(date) && (!snapshot.profile?.quality ||
+        (result.qualityWindow?.date === date && result.qualityWindow.complete === true)));
+      const cached = !force && prior?.signature === snapshot.signature && coversDate(prior);
       // A cached portrait can still have unprocessed history outside the recent evidence window.
       if (cached && (!organizeHistory || !dossiers.coverage?.(current)?.pending?.length)) return prior;
       const active = running.get(lead.id);
       if (active) {
         try {
           const result = await active.promise;
-          if (result.signature === input(refreshLead(lead.id) || current).signature && (!date || result.analysisDays.includes(date))) return result;
+          if (result.signature === input(refreshLead(lead.id) || current).signature && coversDate(result)) return result;
         } catch (error) {
           if (active.signature === snapshot.signature) throw error;
         }
@@ -580,7 +588,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
         }
         if (cached && prior.signature === refreshed.signature) return prior;
-        return run({ ...refreshed, sources: snapshot.sources }, window, prior);
+        return run({ ...refreshed, sources: snapshot.sources }, window, prior, date || today);
       }).finally(() => running.delete(lead.id));
       running.set(lead.id, { signature: snapshot.signature, promise });
       return promise;

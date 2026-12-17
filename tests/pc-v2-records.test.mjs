@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { buildClient } from '../scripts/build-client.mjs';
@@ -8,7 +9,10 @@ import { buildClient } from '../scripts/build-client.mjs';
 function load(exportsList, { fetch, states = [] } = {}) {
   let factory;
   let index = 0;
-  const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
+  // The old contract stays testable without shipping the legacy page.
+  const extra=exportsList.some(name=>/Handoff|handoffInput|markedPromises/.test(name)) ?
+    readFileSync(new URL('../sales-inbox/client-src/legacy-handoff.js',import.meta.url),'utf8') : '';
+  const client = buildClient().replace('    if (teamMode) return { SalesPanel };',extra + '\n' +
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };');
   runInNewContext(client, { URL, URLSearchParams, AbortController, AbortSignal, Headers, TextDecoder, setTimeout, clearTimeout, fetch, Event,
     crypto: webcrypto, Intl, window: { dispatchEvent() {}, location: new URL('http://localhost/'), setTimeout: callback => queueMicrotask(callback),
@@ -40,6 +44,13 @@ test('红线处置：P0 排前，提交带告警与证据版本，备注限 500 
   assert.throws(() => redlinePayload(alert('a', 'P0', { evidenceVersion: 0 }), 'confirm'), /证据版本/);
   assert.throws(() => redlinePayload(alert('a', 'P0'), 'delete'), /处置动作/);
   assert.throws(() => redlinePayload(alert('a', 'P0'), 'confirm', '字'.repeat(501)), /500/);
+});
+
+test('独立交接尚未开放，电脑和手机发布包都不携带旧草稿和交接读写端点',()=>{
+  const index=readFileSync(new URL('../mobile-client/dist/index.html',import.meta.url),'utf8');
+  const asset=index.match(/app-[0-9a-f]{8}\.js/)[0];
+  const mobile=readFileSync(new URL('../mobile-client/dist/assets/'+asset,import.meta.url),'utf8');
+  for (const body of [buildClient(),mobile]) assert.doesNotMatch(body,/交接草稿|成交交接|交接清单|\/handoffs\b|function (?:CrmHandoff|handoffPage)\b/);
 });
 
 test('红线处置页列出告警和三个处置动作，已处置的显示结果，无权限时给出说明', () => {
@@ -98,7 +109,7 @@ test('聊天记录按时间正序合并分页，同一条只保留一次，非�
   assert.ok(CrmEvidence);
 });
 
-test('客户状态卡 5-Tab 分流：概览无重复折叠，证据页给企微客户显示聊天记录，时间轴页附成交交接', () => {
+test('客户状态卡只给企微客户显示聊天证据，独立交接上线前已成交客户也不展示交接入口', () => {
   const card = { id: 'WECOM-0123456789abcdef01234567', name: '李老师', stage: 'won', terminalType: 'won', grade: { grade: 'A' }, tags: [],
     actionBucket: { bucket: 'P3_CLOSED' }, events: [] };
   const detailState = { version: 3, customer: card };
@@ -110,7 +121,8 @@ test('客户状态卡 5-Tab 分流：概览无重复折叠，证据页给企微�
   assert.match(wecomEv, /上传聊天截图|正在读取聊天记录/);
   const localEv = text(component(load(['CrmStatusPanel'], { states: [{ version: 3, customer: { ...card, id: 'lead-3' } }, '', false, null, false, null, 'evidence'] }).CrmStatusPanel, { id: 'lead-3', canEdit: true }));
   assert.match(localEv, /非企微客户暂不支持聊天原图证据流/);
-  // Tab 5 (timeline): 展示成交交接区
+  // 旧时间轴、更多操作和新侧栏均不能绕回交接草稿。
   const timeline = text(component(load(['CrmStatusPanel'], { states: [detailState, '', false, null, false, null, 'timeline'] }).CrmStatusPanel, { id: card.id, canEdit: true }));
-  assert.match(timeline, /成交交接/);
+  for (const view of [overview, wecomEv, localEv, timeline])
+    assert.doesNotMatch(view, /成交交接|成交与交接|交接单|交接草稿|交接清单/);
 });

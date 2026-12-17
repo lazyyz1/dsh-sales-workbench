@@ -26,10 +26,9 @@ export function verifyDpapi(file, execute = execFileSync) {
   }
 }
 
-export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'archive'), ensureSyncDaemon, port, logger = console, settings }) {
+export function createWeComEnvironment({ home: HERE, ensureSyncDaemon, port, logger = console, settings }) {
   async function repairEnvironment() {
     const steps = [];
-    // 4) 同步器
     try {
       const status = ensureSyncDaemon();
       steps.push({

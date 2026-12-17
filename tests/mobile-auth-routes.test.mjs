@@ -28,7 +28,8 @@ function fixture(t, settings = app) {
   t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
   let time = Date.UTC(2026, 11, 8);
   const now = () => time;
-  const accounts = createSalesAccounts({ storage, now });
+  const office = { employeeRoles: {} };
+  const accounts = createSalesAccounts({ storage, now, office });
   const { id } = accounts.directory.login(identity);
   const profile = { open_id: identity.openId, user_id: identity.userId, tenant_key: identity.tenantKey, name: identity.name };
   const calls = [];
@@ -65,7 +66,7 @@ function fixture(t, settings = app) {
   const ticket = (next = '/sales/m/') => routes.issueBindTicket({ ...wecom, next });
   const exchange = code => http('exchange', { body: { code } });
   const write = (sql, ...args) => storage.transaction(() => storage.read(db => db.prepare(sql).run(...args)));
-  return { folder, routes, storage, accounts, id, calls, profile, http, start, finish, issue, exchange, ticket, write,
+  return { folder, routes, storage, accounts, office, id, calls, profile, http, start, finish, issue, exchange, ticket, write,
     delayUserInfo: ms => { userInfoDelay = ms; }, bind: () => accounts.directory.bind(id, wecom), advance: ms => { time += ms; } };
 }
 
@@ -205,6 +206,7 @@ test('next 只跳站内手机路径，保留查询和片段并替换旧 code', (
 test('飞书校验 state 与流程 Cookie，PKCE 成功回跳后可换看板会话', async t => {
   const f = fixture(t);
   f.accounts.directory.manage(f.id, f.id, 'role', 'manager');
+  f.office.employeeRoles[f.id] = { boss: 'boss' };
   const next = '/sales/m/board?view=team#today';
   const flow = await f.start({ purpose: 'boss', next });
   const other = await f.start({ purpose: 'boss' });
@@ -338,6 +340,8 @@ test('飞书 workbench 按已核验销售、看板、无授权分流，安全回
   assert.match(await denied.text(), /href="\/sales\/m\/login\?logged_out=1"/);
   f.accounts.directory.manage(f.id, f.id, 'role', 'manager');
   f.accounts.directory.bind(f.id, wecom, { bindingStatus: 'pending-verify' });
+  assert.equal((await visit(next)).status, 403);
+  f.office.employeeRoles[f.id] = { boss: 'boss' };
   const redeem = async (destination, expected) => (await f.exchange(redirectCode(await visit(destination), expected))).json();
   assert.equal((await redeem(next, '/sales/m/?notice=boss-only')).sessionKind, 'boss_feishu');
   f.accounts.directory.setBindingStatus(f.id, f.id, 'verified');

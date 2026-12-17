@@ -1,11 +1,22 @@
 {
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace token REDACTED
+					replace sig REDACTED
+				}
+			}
+		}
+	}
 	servers {
 		# HTTP/3 runs over UDP, which stalls on some mainland links and leaves the Harness page blank.
 		protocols h1 h2
 		# Optional, only with a reviewed Cloudflare range file.
 		# import cloudflare.caddy
 		timeouts {
-			read_body 150s
+			read_body 600s
 		}
 	}
 }
@@ -20,14 +31,18 @@
 		header_up X-Sales-Proxy-Auth "{$DSH_SALES_REVERSE_PROXY_SECRET}"
 		transport http {
 			dial_timeout 5s
-			response_header_timeout 150s
-			write_timeout 150s
+			response_header_timeout {args[1]}
+			write_timeout {args[1]}
 		}
 	}
 }
 
 (sales_gateway) {
-	import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443}
+	import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443} 150s
+}
+
+(sales_recording_gateway) {
+	import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443} 600s
 }
 
 {$DSH_SALES_DOMAIN} {
@@ -60,19 +75,19 @@
 		}
 		handle /sales/team-api/recordings-upload {
 			request_body {
-				max_size 52428800
+				max_size 104857600
 			}
-			import sales_gateway
+			import sales_recording_gateway
 		}
 		handle /sales/m-api/customers/*/recordings {
 			request_body {
-				max_size 52428800
+				max_size 104857600
 			}
-			import sales_gateway
+			import sales_recording_gateway
 		}
 		handle /sales/m-api/customers/*/screenshots {
 			request_body {
-				max_size 31457280
+				max_size 67108864
 			}
 			import sales_gateway
 		}
@@ -87,7 +102,7 @@
 			request_body {
 				max_size 65536
 			}
-			import sales_proxy {$DSH_SALES_INTAKE_UPSTREAM:127.0.0.1:3443}
+			import sales_proxy {$DSH_SALES_INTAKE_UPSTREAM:127.0.0.1:3443} 150s
 		}
 		handle /sales/callback/* {
 			request_body {

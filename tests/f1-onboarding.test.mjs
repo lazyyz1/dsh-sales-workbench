@@ -1,35 +1,24 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { createServer as createHttp, get as httpGet } from 'node:http';
-import { createServer as createHttps } from 'node:https';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setImmediate as defer } from 'node:timers/promises';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
-import { staffQr } from '../sales-inbox/core/staff-qr.mjs';
 import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
-import { startWorkbenchServer } from '../sales-inbox/server.mjs';
-import { pinnedFetch, sha256 } from '../sales-inbox/collector/pinned-https.mjs';
 import { createWeComSync } from '../sales-inbox/wecom-sync.mjs';
 import { wecomRejectedIp } from '../sales-inbox/wecom-contact-api.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
-import { makeCollectorPackage } from '../scripts/build-collector.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
-import { createPeople, wecomMismatchMessage } from '../sales-inbox/people.mjs';
-import { fixtureAt, fixtureOwn, fixturePeer, fixtureSource, syntheticArchive } from './archive-fixture.mjs';
+import { wecomMismatchMessage } from '../sales-inbox/people.mjs';
 
+const fixtureAt = '2026-11-24T02:00:00.000Z';
 const tenantKey = 'tenant_f1_fixture';
 const appId = 'cli_f1Fixture';
 const corpId = 'wwFixtureF1';
 const secret = 'fixture-secret-for-onboarding';
-const proxyToken = 'f1-fixture-proxy-token'.repeat(2);
 const env = { DSH_SALES_CONFIG_KEY: '78'.repeat(32) };
-const version = '1.1.0';
-const nonce = () => randomBytes(32).toString('base64url');
 const jsonFile = (file, data) => writeFileSync(file, JSON.stringify(data));
 const ok = data => Response.json({ code: 0, data });
 const wecom = data => Response.json({ errcode: 0, ...data });
@@ -131,110 +120,6 @@ function platformFixture() {
     },
   };
 }
-
-function opensslCommand() {
-  if (spawnSync('openssl', ['version'], { windowsHide: true }).status === 0) return 'openssl';
-  const gitExec = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim();
-  return resolve(gitExec, '../../../usr/bin/openssl.exe');
-}
-
-function generateCertificates(folder) {
-  const openssl = opensslCommand();
-  const run = (...args) => execFileSync(openssl, args, { cwd: folder, stdio: 'pipe', windowsHide: true });
-  run('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=F1 temporary root',
-    '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
-    '-keyout', 'root.key', '-out', 'root.pem');
-  writeFileSync(join(folder, 'leaf.ext'), 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n');
-  for (const leaf of ['gateway', 'other']) {
-    run('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + leaf, '-keyout', leaf + '.key', '-out', leaf + '.csr');
-    run('x509', '-req', '-in', leaf + '.csr', '-CA', 'root.pem', '-CAkey', 'root.key', '-CAcreateserial',
-      '-days', '1', '-extfile', 'leaf.ext', '-out', leaf + '.pem');
-  }
-  run('pkcs12', '-export', '-inkey', 'gateway.key', '-in', 'gateway.pem', '-certfile', 'root.pem', '-out', 'gateway.pfx', '-passout', 'pass:fixture');
-  const pfx = join(folder, 'gateway.json');
-  jsonFile(pfx, { pfx: readFileSync(join(folder, 'gateway.pfx')).toString('base64'), passphrase: 'fixture' });
-  const root = new X509Certificate(readFileSync(join(folder, 'root.pem')));
-  const leaf = new X509Certificate(readFileSync(join(folder, 'gateway.pem')));
-  return { pfx, root, tls: { certificate: root.toString(), fingerprint: sha256(leaf.raw), rootSha256: sha256(root.raw) } };
-}
-
-const listen = (server, port = 0) => new Promise((resolve, reject) => {
-  server.once('error', reject);
-  server.listen(port, '127.0.0.1', () => resolve(server.address().port));
-});
-const close = server => new Promise(resolve => {
-  server.close(resolve);
-  server.closeAllConnections();
-});
-async function freePort() {
-  const server = createHttp();
-  const port = await listen(server);
-  await close(server);
-  return port;
-}
-
-function writeRelease(folder) {
-  const release = join(folder, 'collector-release');
-  mkdirSync(release);
-  const archive = Buffer.from('synthetic archive fixture');
-  const zip = makeCollectorPackage({ version, archive, archiveHash: sha256(archive),
-    node: Buffer.from('synthetic node fixture'), nodeLicense: Buffer.from('synthetic license fixture') });
-  writeFileSync(join(release, 'collector-' + version + '.zip'), zip);
-  jsonFile(join(release, 'release.json'), { version, sha256: sha256(zip), staffInstaller: 1 });
-  return release;
-}
-
-function inspectInstaller(folder, bytes) {
-  const source = bytes.toString('ascii');
-  const separator = '\r\n::SALES-WORKBENCH-ZIP::\r\n';
-  const [head, payload] = source.split(separator);
-  assert.match(head, /-WhatIf/);
-  assert.ok(payload);
-  const bootstrap = Buffer.from(/-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(head)[1], 'base64').toString('utf16le');
-  const zip = join(folder, 'decoded.zip');
-  const destination = join(folder, 'decoded');
-  writeFileSync(zip, Buffer.from(payload, 'base64'));
-  mkdirSync(destination);
-  const windows = process.platform === 'win32';
-  const extracted = windows
-    ? spawnSync(join(process.env.SystemRoot, 'System32/tar.exe'), ['-xf', zip, '-C', destination], { windowsHide: true, encoding: 'utf8' })
-    : spawnSync('unzip', ['-oq', zip, '-d', destination], { encoding: 'utf8' });
-  assert.equal(extracted.status, 0, extracted.stderr);
-  for (const file of ['node.exe', 'archive/WeComArchive.exe', 'tools/tray.ps1', 'app/pinned-https.mjs', 'tools/卸载采集助手.cmd']) {
-    assert.ok(existsSync(join(destination, file)), file);
-  }
-  assert.equal(existsSync(join(destination, '安装销售工作台.cmd')), false);
-  const config = JSON.parse(readFileSync(join(destination, 'collector.json'), 'utf8'));
-  assert.ok(!Object.hasOwn(config, 'pairingCode'));
-  assert.ok(!Object.hasOwn(config, 'token'));
-  if (windows) {
-    const bootstrapFile = join(destination, 'bootstrap.ps1');
-    writeFileSync(bootstrapFile, bootstrap);
-    const local = join(folder, 'whatif-local');
-    mkdirSync(local);
-    const installer = join(folder, '安装销售工作台.cmd');
-    writeFileSync(installer, bytes);
-    const code = [
-      '$ErrorActionPreference = "Stop"',
-      'foreach ($path in @($env:F1_INSTALL_SCRIPT, $env:F1_BOOTSTRAP)) {',
-      '  $tokens = $errors = $null',
-      '  [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)',
-      '  if ($errors.Count) { throw ($errors | Out-String) }',
-      '}',
-      '& $env:F1_INSTALLER -WhatIf',
-      'exit $LASTEXITCODE',
-    ].join('\n');
-    const preview = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-      Buffer.from(code, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 20000,
-      env: { ...process.env, LOCALAPPDATA: local, F1_INSTALLER: installer, F1_BOOTSTRAP: bootstrapFile,
-        F1_INSTALL_SCRIPT: join(destination, 'tools', 'install.ps1') } });
-    assert.equal(preview.status, 0, preview.stderr || preview.error?.message);
-    assert.match(preview.stdout, /What if|WhatIf/i);
-    assert.equal(existsSync(join(local, 'SalesCollector')), false);
-  }
-  return { config, certificate: readFileSync(join(destination, 'office-root.cer')) };
-}
-
 
 function directCore(t, network) {
   let core;

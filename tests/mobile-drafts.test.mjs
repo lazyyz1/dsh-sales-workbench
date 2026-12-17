@@ -73,7 +73,7 @@ function fixture(t, options = {}) {
     add, http, budget, restartMoments: () => routes.set(moments, momentsRoute()) };
 }
 
-test('交接写入先验归属、企微和成交，再校验客户版本；读接口按当前归属过滤', async t => {
+test('交接写入先验归属、企微和成交，再校验客户版本；转交后原负责人只读', async t => {
   const f = fixture(t);
   const manager = f.person('manager', 'sales_manager');
   const other = f.person('other', 'sales_rep', 'west');
@@ -83,7 +83,9 @@ test('交接写入先验归属、企微和成交，再校验客户版本；读�
   assert.equal((await f.http(handoffs('active'), input, 409)).code, 'NOT_WON');
   const conflict = await f.http(handoffs('mine'), { ...input, customerVersion: 3 }, 409);
   assert.deepEqual([conflict.code, conflict.version], ['VERSION_CONFLICT', 1]);
-  for (const path of [handoffs('mine'), handoffs('absent'), handoffs('foreign')]) {
+  assert.equal((await f.http(handoffs('mine'), input, 403, other.token)).code, 'READ_ONLY');
+  assert.equal((await f.http(handoffs('mine'), undefined, 200, other.token)).readOnly, true);
+  for (const path of [handoffs('absent'), handoffs('foreign')]) {
     assert.equal((await f.http(path, input, 404, other.token)).code, 'CUSTOMER_NOT_FOUND');
     assert.equal((await f.http(path, undefined, 404, other.token)).code, 'CUSTOMER_NOT_FOUND');
   }
@@ -92,8 +94,8 @@ test('交接写入先验归属、企微和成交，再校验客户版本；读�
   assert.deepEqual(saved.body.redlineHits, []);
   assert.deepEqual((await f.http(handoffs('mine'), undefined, 200, manager.token)).items, [saved]);
   f.storage.updateCustomer('mine', lead => ({ ...lead, owner: { id: other.id } }));
-  assert.equal((await f.http(handoffs('mine'), undefined, 404)).code, 'CUSTOMER_NOT_FOUND');
-  assert.equal((await f.http(handoffs('mine'), input, 404)).code, 'CUSTOMER_NOT_FOUND');
+  assert.deepEqual((await f.http(handoffs('mine'), undefined, 200)).items, [saved]);
+  assert.equal((await f.http(handoffs('mine'), input, 403)).code, 'READ_ONLY');
 });
 
 test('交接新建、幂等重试与列表按提交人读取当前目录姓名，缺失员工保留历史版本', async t => {
@@ -135,7 +137,7 @@ test('仅有客户读取权限时可以读历史，不能生成交接', async t 
     return { ...identity, actor: { ...identity.actor, permissions: ['customers:read'] } };
   } }));
   assert.deepEqual((await f.http(path, undefined, 200)).items, [saved]);
-  assert.equal((await f.http(path, input, 404)).code, 'CUSTOMER_NOT_FOUND');
+  assert.equal((await f.http(path, input, 403)).code, 'READ_ONLY');
 });
 
 test('交接快照保存红线、已确认成交与最近十条时间线，重试与新版本不改客户卡', async t => {
@@ -206,7 +208,7 @@ test('异步核对期间客户更新，事务内同键返回原包、未保存�
   assert.equal((await f.http(path, undefined, 200)).items.length, 1);
 });
 
-test('真实核心分发两组草稿路由，默认关闭 AI，老板会话禁止访问', async t => {
+test('真实核心分发两组草稿路由，默认关闭 AI，老板会话只能查交接', async t => {
   const f = fixture(t);
   f.add();
   const manager = f.person('manager', 'sales_manager');
@@ -221,8 +223,8 @@ test('真实核心分发两组草稿路由，默认关闭 AI，老板会话禁�
     await f.http(handoffs('mine'), input, 201);
     assert.equal((await f.http(handoffs('mine'), undefined, 200)).items.length, 1);
     assert.equal((await f.http(moments, scene, 403, boss)).code, 'MOBILE_SCOPE_FORBIDDEN');
-    assert.equal((await f.http(handoffs('mine'), input, 403, boss)).code, 'MOBILE_SCOPE_FORBIDDEN');
-    assert.equal((await f.http(handoffs('mine'), undefined, 403, boss)).code, 'MOBILE_SCOPE_FORBIDDEN');
+    assert.equal((await f.http(handoffs('mine'), input, 403, boss)).code, 'READ_ONLY');
+    assert.equal((await f.http(handoffs('mine'), undefined, 200, boss)).readOnly, true);
   } finally { await core.stop(); }
 });
 
@@ -230,6 +232,73 @@ const rhythm = '/sales/m-api/moments/';
 const today = rhythm + 'today', checkin = rhythm + 'checkin', nurture = rhythm + 'nurture';
 const undo = id => checkin + '/' + id + '/undo';
 const texts = (...items) => ({ drafts: items.map(text => ({ style: '自然', text, refs: [] })) });
+
+test('朋友圈系统提示要求口语短句和具体细节，避开套话、罗列和提问式结尾', async t => {
+  let system;
+  const f = fixture(t, { mobileAi: { enabled: true },
+    generate(ctx, _, prompt) { system = prompt; return drafts([]); } });
+  await f.http(moments, { column: 'daily' }, 200);
+  assert.match(system, /销售本人.*口语.*短句.*时间.*地点.*动作.*对方原话/);
+  assert.match(system, /不用.*说实话.*路径可以不一样/);
+  assert.match(system, /——.*不是……而是…….*第一、第二.*首先、其次/);
+  assert.match(system, /不堆感叹号和表情/);
+  assert.match(system, /结尾.*不升华.*不喊口号.*不向读者提问/);
+});
+
+test('真实工作日常不填素材也会检索，每次抽取不同切入点并逐条分配给模型', async t => {
+  const sequence = [0, 0, 0, 0.9, 0.99, 0.99, 0.99];
+  let query, context, system;
+  const f = fixture(t, { mobileAi: { enabled: true }, random: () => sequence.shift(),
+    loadKnowledge({ messages }) { query = messages[0].text; return { status: 'matched', candidates }; },
+    generate(ctx, _, prompt) { context = ctx; system = prompt; return drafts(['K1']); } });
+  for (const [count, first] of [[2, '备课时的小发现'], [3, '下班前的跟进复盘']]) {
+    await f.http(moments, { column: 'daily' }, 200);
+    const { angles } = context;
+    assert.equal(angles[0], first);
+    assert.equal(angles.length, count);
+    assert.equal(new Set(angles).size, count);
+    assert.equal(query, ['真实工作日常', ...angles].join(' '));
+    assert.equal(context.knowledge[0].excerpt, candidates[0].excerpt);
+    angles.forEach((angle, i) => assert.ok(system.includes(`第 ${i + 1} 条用「${angle}」`)));
+    assert.match(system, /开头、场景和主要观点都不能相同.*不能是同一件事换种说法/);
+  }
+});
+
+test('朋友圈近似草稿只保留前一条和原引用，内容差异大的两条都返回', async t => {
+  const first = '下午备课，把三页练习压成了一张表。';
+  const similar = '下午备课时把三页练习，压成了一张表！';
+  const other = '跑完校区才发现，笔记本还在前台。';
+  let output = texts(first, similar);
+  output.drafts[0].refs = ['K1'];
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: () => output });
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, [output.drafts[0]]);
+  output = texts(first, other);
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, output.drafts);
+  output = texts(first, other, similar);
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, output.drafts.slice(0, 2));
+  output = texts('中午，备课。', '下午备课。'); // 共有“午备”“备课”，并集四组，正好达到 0.5。
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, [output.drafts[0]]);
+  output = texts('早', '早', '好');
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, [output.drafts[0], output.drafts[2]]);
+});
+
+test('朋友圈去重只比较通过出站检查的文案，实名案例不挤掉脱敏版本', async t => {
+  const output = texts('张老师把家长会通知改成了三行。', '某老师把家长会通知改成了三行。');
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: () => output });
+  assert.deepEqual((await f.http(moments, { column: 'case' }, 200)).drafts, [output.drafts[1]]);
+});
+
+test('F10 旧 scene=customer_case 与新 column=case 共用案例脱敏和红线', async t => {
+  const calls = [];
+  const f = fixture(t, { mobileAi: { enabled: true }, generate(context) {
+    calls.push(context);
+    return texts('明德培训学校的张老师报名花了 3980 元。', '星河培训中心的李校长支付 2 万元。');
+  } });
+  for (const body of [{ scene: 'customer_case' }, { column: 'case' }]) {
+    assert.equal((await f.http(moments, body, 422)).code, 'DRAFTS_BLOCKED');
+  }
+  assert.deepEqual(calls.map(ctx => ctx.column), ['case', 'case']);
+});
 
 test('四栏目优先于旧场景，按公司周末生成四段社群动态', async t => {
   let system, context;
@@ -450,7 +519,7 @@ test('文案入口验证参数、模型结构、公开文字及引用', async t 
 
 test('假模型 HTTP 经过实际 JSON 调用，按产品和场景检索并只返回来源摘要', async t => {
   let query, prompt, calls = 0;
-  const f = fixture(t, { mobileAi: { enabled: true }, generate: undefined,
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: undefined, random: () => 0,
     async loadKnowledge({ messages }) { query = messages[0].text; return { status: 'matched', candidates }; },
     modelOptions: () => ({ apiKey: 'fixture', model: 'fixture-model', fetchImpl: async (_, init) => {
       calls++;
@@ -461,7 +530,8 @@ test('假模型 HTTP 经过实际 JSON 调用，按产品和场景检索并只�
       return Response.json({ choices: [{ message: { content: JSON.stringify(drafts(['K1'])) } }] });
     } }) });
   const result = await f.http(moments, { ...scene, styles: ['自然'], extra: '练习' }, 200);
-  assert.equal(query, '新版教材 新品介绍 练习');
+  assert.deepEqual(prompt.angles, ['一个容易忽略的细节', '日常遇到的小麻烦']);
+  assert.equal(query, ['新版教材 新品介绍 练习', ...prompt.angles].join(' '));
   assert.equal(prompt.knowledge[0].excerpt, candidates[0].excerpt);
   assert.deepEqual(result, { ...drafts(['K1']), knowledge: [{ ref: 'K1', title: '教材', url: candidates[0].url }], knowledgeStatus: 'matched', column: null, nurture: false });
   assert.equal(calls, 1);

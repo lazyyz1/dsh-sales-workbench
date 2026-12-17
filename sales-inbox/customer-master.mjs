@@ -1,3 +1,5 @@
+import { isMasterCustomer } from './customer-keys.mjs';
+import { legacyArchiveActor } from './followup-events.mjs';
 import { manualGradeLocked, redactConversationText } from './sales-grading.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { createVersionedUpload } from './versioned-upload.mjs';
@@ -30,8 +32,7 @@ export class CustomerMasterError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export const isMasterCustomer = lead => Boolean(lead && typeof lead.id === 'string' && !lead.feishuPilot &&
-  /^[A-Za-z0-9_.-]{1,128}$/.test(lead.id) && !/^(DEMO|TEST)(?:-|$)/i.test(lead.id));
+export { isMasterCustomer };
 
 function snapshot(lead, portrait, suggestion, messages, dossier, automatic, dateFor) {
   const events = (lead.events || []).filter(event => event.at &&
@@ -40,7 +41,7 @@ function snapshot(lead, portrait, suggestion, messages, dossier, automatic, date
   const lifecycle = customerLifecycle(lead, firstOutgoingAt);
   const chats = messages.filter(chat => chat.at && clean(chat.text))
     .map(chat => ({ at: chat.at, type: '企微聊天', detail: chat.text }));
-  const followups = events.filter(event => event.type === 'follow' && event.actor !== '企微归档' && clean(event.text))
+  const followups = events.filter(event => event.type === 'follow' && event.actor !== legacyArchiveActor && clean(event.text))
     .map(event => ({ at: event.occurredAt || event.at, type: event.channel || '跟进', detail: event.text }));
   const gradeHistory = events.filter(event => event.type === 'grade').map(event => ({
     at: event.at, type: '分级确认', detail: [event.actor, (event.fromGrade || '待分级') + ' → ' + (event.toGrade || '待分级')]

@@ -28,6 +28,16 @@ test('成交、流失和休眠优先于客户来信和跟进计划', () => {
   }
 });
 
+test('F13 勿扰优先于休眠唤醒日期，成交和流失仍归已结束', () => {
+  for (const wakeAt of ['2026-12-07', today, '2026-12-09', null]) {
+    const bucket = group({ terminalType: 'sleeping', contactRestricted: true, wakeAt }, reply);
+    assert.deepEqual([bucket.bucket, bucket.reason, bucket.dueDate], ['P2_WAITING', 'contact_restricted', null]);
+  }
+  for (const terminalType of ['won', 'lost']) {
+    assert.equal(group({ terminalType, contactRestricted: true }).bucket, 'P3_CLOSED');
+  }
+});
+
 test('未首联优先于计划；勿扰客户和只有来信的已首联客户等待', () => {
   assert.deepEqual(group({ stage: 'new' }), {
     bucket: 'P0_URGENT', reason: 'never_contacted', dueDate: null, touchedToday: false, evidenceCoverage: 'none',

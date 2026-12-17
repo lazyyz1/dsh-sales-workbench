@@ -78,6 +78,7 @@ test('截图选择校验与服务端上限一致', () => {
   assert.match(screenshotSelectionError(Array.from({ length: 10 }, () => file(1))), /9 张/);
   assert.match(screenshotSelectionError([file(1, 'image/gif')]), /JPG/);
   assert.match(screenshotSelectionError([file(10 * 1024 * 1024 + 1)]), /10 MB/);
+  assert.equal(screenshotSelectionError(Array.from({ length:3 }, () => file(10 * 1024 * 1024))), null);
   assert.match(screenshotSelectionError(Array.from({ length: 4 }, () => file(8 * 1024 * 1024))), /30 MB/);
 });
 

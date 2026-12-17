@@ -1,6 +1,6 @@
 import { transferCustomerBatch } from './core/customer-handoff.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
-import { pluginRolesFor } from './plugins-registry.mjs';
+import { createSalesPolicy } from './sales-access-policy.mjs';
 import { RequestError } from './core/request-error.mjs';
 
 export const salesRosterStatus = person => person?.status === 'active' && person.sales_removed ? 'disabled' : person?.status;
@@ -62,8 +62,9 @@ function migrateLegacyRows(db) {
 
 export function createSalesRoleService({ storage, now, directory, accounts, office, audit, publish }) {
   const handoffs = storage.doc('sales-role-handoffs');
+  const access = createSalesPolicy({ storage, now, directory, office });
   const activeRole = row => row?.status === 'active' && !row.sales_removed &&
-    pluginRolesFor(row, directory.access(row.id).roles, office).sales;
+    access.decision(row).plugins.sales;
   function transfer(id) {
     const pending = handoffs.get(id);
     if (!pending) return;
@@ -114,5 +115,5 @@ export function createSalesRoleService({ storage, now, directory, accounts, offi
       if (directory.get(id)?.feishu_tenant === tenant) storage.transaction(() => transfer(id));
     }
   }
-  return { remove, retry };
+  return { remove, retry, activeRole };
 }

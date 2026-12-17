@@ -8,16 +8,18 @@
 
 		@vpn remote_ip {$DSH_HR_ALLOWED_CIDR:192.0.2.0/24}
 		handle @vpn {
-			handle /sales/team-api/recordings-upload {
+			@recordings path /sales/team-api/recordings-upload /sales/m-api/customers/*/recordings
+			handle @recordings {
 				request_body {
-					max_size 52428800
+					max_size 104857600
 				}
 				reverse_proxy 127.0.0.1:3083 {
 					header_up -Forwarded
 					header_down Set-Cookie "^(dsh-auth-[^=;]+=.*)$" "$1; Secure"
 					transport http {
 						dial_timeout 5s
-						response_header_timeout 150s
+						response_header_timeout 600s
+						write_timeout 600s
 					}
 				}
 			}

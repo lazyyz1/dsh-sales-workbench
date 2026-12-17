@@ -79,6 +79,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   let token;
   let busy = false;
   let lastDailyPlanMinute;
+  const includeDueLead = lead => includeDailyLead(lead) && !['won', 'lost'].includes(lead.crmV2?.terminalType);
   const leadRecipient = (lead, cfg, known) => cfg.channel === 'feishu' ? lead?.owner?.id ?? ''
     : directory ? directory.forLead(lead, cfg.corpId) : resolveNoticeRecipient(lead, cfg.corpId, known);
   const managers = cfg => cfg.channel === 'feishu' ? directory?.admins() ?? [] :
@@ -270,7 +271,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       planDailyNotices(db, at, cfg, leads, recipients, known);
     }
     if (at < businessDayStart(at) + cfg.digestAt) return;
-    const dailyLeads = leads.filter(includeDailyLead);
+    const dailyLeads = leads.filter(includeDueLead);
     const report = makeDailyReport(dailyLeads, peopleFor(dailyLeads), new Date(at).toISOString(), undefined, undefined, readRating, undefined, undefined, gradeOf);
     const leadById = new Map(dailyLeads.map(lead => [lead.id, lead]));
     const groups = Map.groupBy(report.pending, row => leadById.get(row.id)?.owner?.id);
@@ -358,7 +359,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           else row.body = dailyOverdueNotice(rows);
         }
         if (!reason && readRating && ['due', 'overdue'].includes(row.type)) {
-          const current = loadLeads().filter(includeDailyLead);
+          const current = loadLeads().filter(includeDueLead);
           const scoped = row.type === 'due' ? current.filter(item => 'owner:' + item.owner?.id === row.lead) : current;
           const pending = makeDailyReport(scoped, peopleFor(scoped), new Date(time).toISOString(), undefined, undefined, readRating, undefined, undefined, gradeOf).pending;
           const reminders = row.type === 'overdue' ? pending.filter(item => item.overdue) : pending;

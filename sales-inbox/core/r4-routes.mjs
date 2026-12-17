@@ -18,7 +18,7 @@ export function createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, stora
     const binding = session ? wecomLogin.status(session) : { bindingStatus: wecomBindingStatus(person) };
     const status = binding.bindingStatus;
     const bindAction = { type: 'choose-wecom', url: '/sales/team' };
-    const canEnterWorkbench = Boolean(person && (!session || can(session.actor, 'customers:read') || can(session.actor, 'boss:board')));
+    const canEnterWorkbench = Boolean(person && (!session || can(session.actor, 'customers:read') || session.configuredBoardRole));
     return { canEnterWorkbench, steps: [
       { id: 'feishu', status: person ? 'done' : 'todo', message: '', action: person ? null : { type: 'login', url: '/sales/team' } },
       { id: 'wecom', status, message: binding.message || (status === 'todo' ? '建议绑定你的企业微信账号' :
@@ -39,7 +39,7 @@ export function createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, stora
     const role = trustedHarness ? 'manager' : session.role === 'owner' ? 'admin' : session.role;
     try {
       if (endpoint === 'boss-radar') {
-        if (!trustedHarness && !can(session?.actor, 'boss:board')) return errorReply(403, '需要老板看板权限', 'BOSS_BOARD_REQUIRED');
+        if (!can(session?.actor, 'boss:board') || !can(session.actor, 'sales:board:read')) return errorReply(403, '需要老板看板权限', 'BOSS_BOARD_REQUIRED');
         const tenant = session?.actor?.tenantId || (session?.person && accounts.directory.get(session.person.id)?.feishu_tenant) ||
           accounts.members().find(row => row.feishu_tenant)?.feishu_tenant || 'default';
         const doc = storage.doc('boss-radar-handled');

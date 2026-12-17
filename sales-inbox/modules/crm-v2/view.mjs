@@ -4,6 +4,12 @@ import { sabcGradeView, terminalTypes } from './legacy-mapping.mjs';
 
 export const bucketOrder = Object.freeze(['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED']);
 
+export function isPipelineProspect(lead, grade) {
+  const crm = lead.crmV2;
+  return !terminalTypes.includes(crm?.terminalType) && !terminalTypes.includes(crm?.stage) &&
+    !lead.wecom?.removed && isTopProspect(grade);
+}
+
 export function actionBucket(crmV2, facts, { now, grade } = {}) {
   if (!crmV2) return null;
   const today = dateInTimezone(now);
@@ -16,6 +22,7 @@ export function actionBucket(crmV2, facts, { now, grade } = {}) {
   });
 
   if (crmV2.terminalType === 'won' || crmV2.terminalType === 'lost') return result('P3_CLOSED', 'terminal_closed');
+  if (crmV2.contactRestricted) return result('P2_WAITING', 'contact_restricted');
   if (crmV2.terminalType === 'sleeping') {
     const wake = crmBusinessDate(crmV2.wakeAt);
     if (wake && wake > today) return result('P3_CLOSED', 'sleeping_waiting', wake);
@@ -23,7 +30,6 @@ export function actionBucket(crmV2, facts, { now, grade } = {}) {
     return result('P1_DUE', 'sleeping_due', wake);
   }
 
-  if (crmV2.contactRestricted) return result('P2_WAITING', 'contact_restricted');
   if (crmV2.stage === 'new' && !crmV2.firstContactAt && !chat?.firstOutgoingAt) return result('P0_URGENT', 'never_contacted');
   if ((grade ?? sabcGradeView(crmV2, now)).returning) return result('P0_URGENT', 'returning');
   if (touchedToday) return result('P2_WAITING', 'touched_today');

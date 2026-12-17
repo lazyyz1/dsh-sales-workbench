@@ -38,7 +38,6 @@ export function apply(ctx) {
       workerHome: process.env.DSH_SALES_WORKER_HOME || cloudConfig.workerHome,
       workerPort: process.env.DSH_SALES_WORKER_PORT ? () => Number(process.env.DSH_SALES_WORKER_PORT) : undefined,
       publicOrigin: process.env.DSH_SALES_PUBLIC_ORIGIN || cloudConfig.publicOrigin,
-      archiveHome: process.env.DSH_SALES_ARCHIVE_HOME || cloudConfig.archiveHome,
       transcribe,
       createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx }),
     },
@@ -132,7 +131,6 @@ export function apply(ctx) {
       return;
     }
     listener.on('error', error => console.error('[sales-inbox] 团队访问入口启动失败：' + error.code));
-    listener.once('listening', () => void core.retiredInstaller.start().catch(error => console.warn('安装地址已停用', error.code)));
     listener.listen(access.port, access.host);
     return () => { listener.close(); listener.closeAllConnections(); };
   });

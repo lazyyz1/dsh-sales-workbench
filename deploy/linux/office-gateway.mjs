@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
 import { prepareOfficePanels } from './office-panels.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
-import { isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
+import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createHrSigner, hrIdentityHeader } from '../../plugins/dsh-hr-workbench/office-proof.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
@@ -572,7 +572,7 @@ export function createOfficeGateway({
         feishuIdentity: { tenant: session.tenantId, user: session.feishuUserId, employeeId: session.personId, publicKey: hrSigner.publicKey } };
     }
     const plugins = ['sales', 'boss', 'work-journal'].filter(id => session.pluginRoles?.[id]);
-    return plugins.length ? { personId: session.personId, isAdmin: isOfficeAdmin(session.pluginRoles), plugins,
+    return plugins.length ? { personId: session.personId, isAdmin: isHarnessAdmin(session.pluginRoles), plugins,
       ...(plugins.includes('boss') && session.tenantId && { boardTenant: session.tenantId }) } : null;
   }
 
@@ -840,6 +840,7 @@ export function createOfficeGateway({
     }
   });
 
+  server.requestTimeout = 600000;
   return server;
 }
 

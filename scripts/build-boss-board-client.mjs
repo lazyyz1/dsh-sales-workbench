@@ -11,15 +11,20 @@ export function buildBossBoardClient() {
   return files.map(file => normalize(readFileSync(new URL(file, sources), 'utf8'))).join('\n');
 }
 
+export function buildBossWebEntry() {
+  const vendor = '../plugins/dsh-work-pulse/client-src/vendor/';
+  const files = ['react.production.min.js', 'react-dom.production.min.js'].map(file => vendor + file);
+  return [...files, 'web-src/mount.js'].map(file => normalize(readFileSync(new URL(file, root), 'utf8'))).join('\n;\n');
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const output = new URL('client.js', root);
-  const generated = buildBossBoardClient();
-  if (process.argv.includes('--check')) {
-    if (normalize(readFileSync(output, 'utf8')) !== generated) {
-      console.error('boss-board/client.js is out of date. Run node scripts/build-boss-board-client.mjs.');
-      process.exitCode = 1;
-    }
-  } else {
-    writeFileSync(output, generated);
+  for (const [file, generated] of [['client.js', buildBossBoardClient()], ['web-entry.js', buildBossWebEntry()]]) {
+    const output = new URL(file, root);
+    if (process.argv.includes('--check')) {
+      if (normalize(readFileSync(output, 'utf8')) !== generated) {
+        console.error('boss-board/' + file + ' is out of date. Run node scripts/build-boss-board-client.mjs.');
+        process.exitCode = 1;
+      }
+    } else writeFileSync(output, generated);
   }
 }

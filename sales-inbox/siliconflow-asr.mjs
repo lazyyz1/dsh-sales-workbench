@@ -42,7 +42,7 @@ export function createSiliconFlowTranscription({ apiKey, baseUrl = defaultBaseUr
       let uploadType = media.headers?.get?.('content-type') || 'application/octet-stream';
       let uploadName = 'recording.' + ext;
       if (compress) {
-        uploadPath = join(folder, 'input.mp3');
+        uploadPath = join(folder, 'output.mp3');
         await transcode(sourcePath, uploadPath, { signal: requestSignal });
         uploadType = 'audio/mpeg';
         uploadName = 'recording.mp3';

@@ -1,4 +1,4 @@
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -428,16 +428,62 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
     // 逾期客户今天刚确认截图入档 → 今日已跟进，不再计入逾期。
-    p0Urgent: 1, p1Overdue: 0, saPipeline: 2, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
+    p0Urgent: 1, p1Overdue: 0, saPipeline: 2, saOverdue: 0, saHealth: 1, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
 });
 
-test('证据分页使用主库；客户转交、跨租户或跨主体均返回同一 404', async t => {
+test('手机与 PC 证据分页保留历史来源，详情时间线和画像不透出证据枚举，聊天沿用原来源', async t => {
+  const f = fixture(t);
+  f.bind();
+  const { id, path } = evidenceCustomer(f);
+  const login = { appId, tenantKey, openId: 'ou_merge', userId: 'employee', name: '测试销售' };
+  const cookie = f.accounts.loginCompanyFeishu(login, login).headers.get('set-cookie').split(';')[0];
+  const session = f.accounts.teamSession(cookie, appId, tenantKey);
+  const pc = f.core.mobileLogin.issuePcSession(session, cookie.split('=')[1]);
+  const store = createEvidenceStore(f.storage.open());
+  store.appendMessages([1, 2].map(i => ({ tenantKey, corpId, customerId: id, nativeId: 'old' + i,
+    source: 'legacy_collector', direction: 'incoming', content: '我想先了解儿童编程' + i, occurredAt: Date.UTC(2026, 11, i) })));
+  for (const token of [await f.token(), pc.token]) {
+    const get = async url => {
+      const response = await f.http(url, { token });
+      assert.equal(response.status, 200, url);
+      return response.json();
+    };
+    const first = await get(path + '/evidence?limit=1');
+    const last = await get(path + '/evidence?limit=1&cursor=' + first.nextCursor);
+    for (const page of [first, last]) {
+      assert.equal(page.messages[0].source, 'legacy_collector');
+      assert.equal(page.latestActive.source, 'legacy_collector');
+      assert.equal(page.latestActive.nativeId, 'old2');
+      assert.equal(Object.hasOwn(page.messages[0], 'legacy_sent_at'), false);
+    }
+    assert.equal(last.messages[0].nativeId, 'old1');
+    for (const url of [api + '/customers', path, path + '/portrait',
+      api + '/customers/by-external?corpId=' + corpId + '&externalId=partner']) {
+      assert.doesNotMatch(JSON.stringify(await get(url)), /legacy_collector/);
+    }
+  }
+  const response = await f.core.routes.get('/api/sales/chat-workspace')(
+    new Request(origin + '/api/sales/chat-workspace?mode=single&lead=' + id));
+  const chat = await response.json();
+  assert.deepEqual(chat.active.messages.map(row => row.source), ['employee-local', 'employee-local']);
+  assert.doesNotMatch(JSON.stringify(chat), /legacy_collector/);
+  for (const [route, query] of [['daily', '?view=customer-dossier&id=' + id], ['followup', '?lead=' + id]]) {
+    const url = '/api/sales/' + route;
+    const result = await f.core.routes.get(url)(new Request(origin + url + query));
+    assert.equal(result.status, 200, url);
+    assert.doesNotMatch(JSON.stringify(await result.json()), /legacy_collector/);
+  }
+});
+
+test('证据分页使用主库；转交后只读，跨租户和未登记主体返回同一 404', async t => {
   const f = fixture(t);
   f.bind();
   const token = await f.token();
   const { id, path } = evidenceCustomer(f);
   const list = query => f.http(path + '/evidence' + query, { token });
-  assert.deepEqual(await (await list('')).json(), { messages: [], nextCursor: null, coverage: 'none', latestActive: null });
+  const { canEdit, readOnly, access, ...empty } = await (await list('')).json();
+  assert.deepEqual(empty, { messages: [], nextCursor: null, coverage: 'none', latestActive: null });
+  assert.deepEqual([canEdit,readOnly,access.relation], [true,false,'owner']);
   const db = f.storage.open();
   const store = createEvidenceStore(db);
   f.storage.transaction(() => {
@@ -451,7 +497,11 @@ test('证据分页使用主库；客户转交、跨租户或跨主体均返回�
   const last = await (await list('?limit=1&cursor=' + first.nextCursor)).json();
   assert.deepEqual(last.messages.map(row => row.id), ['ev1']);
   assert.equal(last.nextCursor, null);
-  for (const change of [{ wecom: { corpId: 'other' } }, { tenantKey: 'other' }, { owner: { id: 'other' } }]) {
+  f.storage.updateCustomer(id, row => ({ ...row, owner: { id: 'other' } }));
+  const transferred = await (await list('')).json();
+  assert.equal(transferred.readOnly, true);
+  assert.deepEqual(transferred.messages.map(row => row.id), ['ev2', 'ev1']);
+  for (const change of [{ wecom: { corpId: 'other' } }, { tenantKey: 'other' }]) {
     f.storage.updateCustomer(id, row => ({ ...row, wecom: { corpId }, tenantKey, owner: { id: f.person.id }, ...change }));
     const denied = await list('');
     assert.equal(denied.status, 404);
@@ -663,7 +713,9 @@ test('截图确认后可被 coach 读取，红线按销售、团队主管及老�
   assert.equal(alert.customerId, id);
   const act = (token, changes) => f.http(alerts + '/' + alert.id + '/resolve', { token, body: {
     expectedVersion: alert.version, expectedEvidenceVersion: alert.evidenceVersion, action: 'confirm', ...changes } });
-  assert.equal((await act(token)).status, 403);
+  const denied = await act(token);
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, 'FORBIDDEN_SCOPE');
   assert.equal((await (await act(boss, { expectedVersion: 7 })).json()).code, 'VERSION_CONFLICT');
   assert.equal((await (await act(boss, { expectedEvidenceVersion: 7 })).json()).code, 'EVIDENCE_REVOKED');
   const supervisor = f.accounts.directory.login({ appId, tenantKey, openId: 'ou_sup', userId: 'sup', name: '主管' });
@@ -674,11 +726,11 @@ test('截图确认后可被 coach 读取，红线按销售、团队主管及老�
   access(supervisor.id, 'sales_manager', 'west');
   const manager = (await f.exchange(f.core.mobileLogin.issueExchangeCode({ personId: supervisor.id, sessionKind: 'sales_wecom',
     corpId, userId: 'sup' }))).token;
-  assert.deepEqual(await (await f.http(alerts, { token: manager })).json(), []);
-  assert.equal((await act(manager)).status, 403);
-  access(supervisor.id, 'sales_manager', 'east');
   assert.equal((await (await f.http(alerts, { token: manager })).json())[0].id, alert.id);
-  assert.equal((await (await act(manager)).json()).status, 'confirmed');
+  const reviewed = await act(manager);
+  assert.equal(reviewed.status, 200);
+  const reviewedAlert = await reviewed.json();
+  assert.deepEqual([reviewedAlert.status, reviewedAlert.resolvedBy], ['confirmed', supervisor.id]);
   assert.equal((await act(boss)).status, 409);
   const [remaining] = await (await f.http(alerts, { token: boss })).json();
   const resolved = await f.http(alerts + '/' + remaining.id + '/resolve', { token: boss, body: {
@@ -778,7 +830,8 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
     assert.deepEqual(await workspace(), []);
     const result = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
     assert.deepEqual(await result.json(), { status: 'committed', batchId: pendingBatchId,
-      insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version });
+      insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version,
+      coachEligible: true });
     assert.deepEqual(await workspace(), [{ id: 'shot-' + pendingBatchId + '-00000000', at: '2026-12-08T02:21:00.000Z',
       direction: 'incoming', text: '想了解课程', source: '截图', type: 'text', timeEstimated: false, observedAt: new Date(f.now()).toISOString() }]);
   });
@@ -801,7 +854,7 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
 test('识图未配置、上游错误、超时、非 JSON、空消息均清除原图且无草稿证据', async t => {
   for (const [code, status, mode] of [
     ['VLM_UNCONFIGURED',503,'missing'], ['VLM_UPSTREAM_ERROR',502,'upstream'], ['VLM_TIMEOUT',504,'timeout'],
-    ['EMPTY_EXTRACTION',422,'malformed'], ['EMPTY_EXTRACTION',422,'empty'],
+    ['AI_OUTPUT_INVALID',422,'malformed'], ['EMPTY_EXTRACTION',422,'empty'],
   ]) {
     const f = fixture(t, { screenshotVlm: mode === 'missing' ? undefined : screenshotVlm, mobileAi: { enabled: true } });
     f.bind();
@@ -869,7 +922,7 @@ test('五分钟扫描与投递重试从主库恢复，处置回调只在成功�
   assert.deepEqual(resolved, [['confirmed', false]]);
 });
 
-test('确认路由接收超过旧上限的预览修改，与本地同指纹消息只合并一次', async t => {
+test('确认路由接收超过旧上限的预览修改，忽略本地同指纹消息', async t => {
   const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
   f.bind();
   const token = await f.token();
@@ -891,5 +944,5 @@ test('确认路由接收超过旧上限的预览修改，与本地同指纹消�
   const view = await (await f.core.routes.get('/api/sales/chat-workspace')(request)).json();
   assert.equal(view.active.messages.length, messages.length);
   assert.equal(view.active.messages.filter(m => m.text === '已有记录').length, 1);
-  assert.equal(view.active.messages.filter(m => m.source === '截图').length, 9);
+  assert.equal(view.active.messages.filter(m => m.source === '截图').length, 10);
 });

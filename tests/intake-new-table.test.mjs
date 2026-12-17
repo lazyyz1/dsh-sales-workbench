@@ -1,3 +1,4 @@
+import { scanFixture } from './fixtures/claim-m1.mjs';
 import assert from 'node:assert/strict';
 import { createCipheriv, createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -119,10 +120,14 @@ test('cloud intake retries until the new table row exists, then sends its link t
   // 原表已有这条客资。账号未认领时没有可通知的销售，认领后才发送一次。
   await tick('wecom-new-friend');
   assert.equal(messages.length, 0);
-  const directory = createPeople(storage, clock.now);
+  const directory = createPeople(storage, clock.now, undefined, undefined, undefined,
+    () => scanFixture(folder, corpId, { seller:[externalId] }, clock.now));
   const employee = directory.login({ tenantKey, appId: 'cli_fixture', openId: 'ou_seller', userId: 'fs-seller', name: '销售' });
   assert.equal(directory.unclaimed(corpId)[0].customerCount, 1);
-  directory.assignUnclaimed(corpId, 'seller', employee.id, employee.id);
+  assert.throws(()=>directory.previewClaim(corpId,'seller',employee.id,employee.id),{status:409});
+  directory.bind(employee.id,{corpId,userId:'seller'});
+  const claim = directory.previewClaim(corpId, 'seller', employee.id, employee.id);
+  directory.assignUnclaimed(corpId, 'seller', employee.id, employee.id, claim.preview);
   assert.equal(storage.getCustomer(id).body.owner.id, employee.id);
   await tick('wecom-new-friend');
   await tick('wecom-new-friend');

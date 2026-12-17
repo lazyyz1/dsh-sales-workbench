@@ -28,7 +28,7 @@ function elements(node) {
   return typeof node === 'string' ? [] : [node, ...node.children.flatMap(elements)];
 }
 
-async function openPage(path, reply, storage = new Map()) {
+async function openPage(path, reply, storage = new Map(), userAgent = '') {
   const url = new URL(path, origin);
   const html = renderLoginPage(url.searchParams.get('next') || '/');
   const attributes = /data-next="([^"]*)" data-next-plugin="([^"]*)"/.exec(html);
@@ -36,12 +36,14 @@ async function openPage(path, reply, storage = new Map()) {
   const title = element('title');
   const location = new URL(url);
   const navigations = [];
+  const replacements = [];
   const timers = [];
   location.replace = target => navigations.push(new URL(target, origin).href);
   location.assign = location.replace;
   runInNewContext(/<script>([\s\S]+)<\/script>/.exec(html)[1], {
     location, URL, URLSearchParams, AbortController,
-    history: { replaceState() {} },
+    navigator: { userAgent },
+    history: { replaceState(_state, _title, path) { replacements.push(path); } },
     sessionStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
@@ -59,7 +61,7 @@ async function openPage(path, reply, storage = new Map()) {
   await setImmediate();
   function button(name) { return elements(view).find(node => node.tag === 'button' && allText(node) === name); }
   return {
-    navigations, button,
+    navigations, replacements, button,
     async click(name) {
       const node = button(name);
       assert.ok(node, name);
@@ -69,6 +71,55 @@ async function openPage(path, reply, storage = new Map()) {
     async poll() { await timers.shift()(); await setImmediate(); },
   };
 }
+
+test('安卓微信同页飞书授权，原窗口被销毁后也能回到原岗位和客户书签', async () => {
+  const ua = 'Mozilla/5.0 (Linux; Android 13; wv) Mobile MicroMessenger/8.0.56';
+  const auth = 'https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=example';
+  const storage = new Map();
+  const page = await openPage('/office-login?next=' + encodeURIComponent('/sales/team?customer=c') + '#sales-reports', (path, body) => {
+    if (path === '/office-api/me') return Response.json({}, { status: 401 });
+    assert.equal(path, '/office-api/login/start');
+    assert.deepEqual(body, { plugin: 'sales', mobile: true });
+    return Response.json({ mode: 'redirect', url: auth });
+  }, storage, ua);
+  await page.click('用飞书登录');
+  assert.deepEqual(page.navigations, [auth]);
+  const ticket = 'a'.repeat(32);
+  const returned = await openPage('/office-login?step=feishu#' + ticket, (path, body) => {
+    assert.equal(path, '/office-api/login/poll');
+    assert.deepEqual(body, { flow: ticket });
+    return Response.json({ state: 'ok', employee, plugin: 'sales', next: { entry: sales.entry } });
+  }, storage, ua);
+  assert.deepEqual(returned.replacements, ['/office-login']);
+  assert.deepEqual(returned.navigations, [origin + '/?sales-entry=workbench&customer=c#sales-reports']);
+  assert.equal(storage.size, 0);
+});
+
+test('手机授权被取消或流程已失效时给出重试入口，不自动反复发起授权', async () => {
+  for (const state of ['denied', 'expired']) {
+    const page = await openPage('/office-login?step=feishu#' + 'b'.repeat(32), endpoint => {
+      assert.equal(endpoint, '/office-api/login/poll');
+      return Response.json({ state, error: '请重新登录' });
+    });
+    assert.deepEqual(page.navigations, []);
+    assert.ok(page.button('返回登录'));
+  }
+});
+
+test('手机保留扫码入口，主动选扫码时不触发同页授权', async () => {
+  const page = await openPage('/office-login', (path, data) => {
+    if (path === '/office-api/me') return Response.json({}, { status: 401 });
+    if (path === '/office-api/login/start') {
+      assert.deepEqual(data, { plugin: 'sales' });
+      return Response.json({ flow: 'test', interval: 5 });
+    }
+    assert.equal(path, '/office-api/login/poll');
+    return Response.json({ state: 'ok', employee, next: { entry: sales.entry } });
+  }, new Map(), 'iPhone Mobile Safari');
+  await page.click('飞书扫码登录');
+  await page.poll();
+  assert.deepEqual(page.navigations, [origin + sales.entry]);
+});
 
 test('匿名深链接扫码后进入销售工作台，并保留浏览器继承的书签片段', async () => {
   const landing = '/office-login?next=' + encodeURIComponent('/sales/team?firstResponse=confirm&customer=c') + '#sales-reports';
@@ -86,6 +137,30 @@ test('匿名深链接扫码后进入销售工作台，并保留浏览器继承�
   await page.click('飞书扫码登录');
   await page.poll();
   assert.equal(page.navigations[0], origin + '/?sales-entry=workbench&customer=c#sales-reports');
+});
+
+test('登录后不提供未获授权的老板入口，原书签不能代替岗位授权', async () => {
+  const page = await openPage('/office-login?next=%2Fboss-board', (endpoint, data) => {
+    if (endpoint === '/office-api/me') return Response.json({employee,plugins:[sales]});
+    assert.equal(endpoint,'/office-api/enter');
+    assert.equal(data.plugin,'sales');
+    return Response.json({ next:{entry:sales.entry} });
+  });
+  assert.equal(page.button('老板看板'),undefined);
+  await page.click('进入工作台');
+  assert.deepEqual(page.navigations,[origin+sales.entry]);
+});
+
+test('身份服务故障不按未登录降级，保留只读状态重试',async()=>{
+  let hit=0;
+  const page=await openPage('/office-login',endpoint=>{
+    assert.equal(endpoint,'/office-api/me');
+    return ++hit===1 ? Response.json({error:'模拟服务异常'},{status:503}) : Response.json({},{status:401});
+  });
+  assert.equal(page.button('飞书扫码登录'),undefined);
+  await page.click('重试');
+  assert.ok(page.button('飞书扫码登录'));
+  assert.equal(hit,2);
 });
 
 test('已登录员工改选老板时，销售深链接不会覆盖岗位入口', async () => {

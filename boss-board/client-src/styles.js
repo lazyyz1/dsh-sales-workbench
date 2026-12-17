@@ -1,4 +1,14 @@
     const boardStyles = `
+      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
+        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
+      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }
+      .bb-acq div:first-child { border:0; }
+      .bb-acq strong { color:var(--bb-heading); font-size:23px; margin-right:4px; font-weight:600; font-variant-numeric:tabular-nums; }
+      .bb-acq div:nth-child(2) strong { color:var(--bb-blue); }
+      .bb-acq small:first-child { display:block; margin-bottom:5px; }
+      .bb-acq small,.bb-acq p { color:var(--bb-muted); font-size:12px; }
+      .bb-acq p { grid-column:1/-1; margin:14px 18px 0; padding-block:10px; border-top:1px solid var(--bb-line); line-height:1.6; }
+      @media(max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
       /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
         --bb-bg: #ffffff;
@@ -128,6 +138,10 @@
         min-width: 0;
         flex-wrap: wrap;
       }
+      .bb-brand-bars { display: inline-flex; align-items: flex-end; justify-content: center; gap: 2px; width: 24px; height: 24px; padding-bottom: 6px; margin-right: 8px; vertical-align: middle; border-radius: 6px; background: var(--bb-text); }
+      .bb-brand-bars i { width: 2px; height: 10px; background: var(--bb-bg); border-radius: 2px; }
+      .bb-brand-bars i:nth-child(2) { height: 14px; }
+      .bb-brand-bars i:nth-child(3) { height: 7px; }
       .bb-brand-title {
         display: inline-flex;
         align-items: center;
@@ -360,6 +374,8 @@
         transition: background 120ms ease;
       }
       .bb-kpi-cell:first-child { border-left: 0; }
+      .bb-root button.bb-kpi-cell { font: inherit; text-align: left; cursor: pointer; color: inherit; background: transparent; border-top: none; border-right: none; border-bottom: none; }
+      .bb-root .bb-kpi-cell:focus-visible, .bb-root .bb-row-clickable:focus-visible { outline: 2px solid var(--bb-blue); outline-offset: -2px; }
       .bb-kpi-cell:hover { background: var(--bb-surface); }
       .bb-kpi-main { display: grid; gap: 5px; min-width: 0; flex: 1; }
       .bb-kpi-eyebrow {
@@ -386,7 +402,6 @@
       .bb-kpi-val[data-tone="orange"] { color: var(--bb-orange); }
       .bb-kpi-val[data-tone="green"] { color: var(--bb-green); }
       .bb-kpi-val small { font-size: 12.5px; font-weight: 500; color: var(--bb-subtle); letter-spacing: 0; }
-      .bb-kpi-arrow { font-size: 16px; color: var(--bb-subtle); font-weight: 400; margin: 0 1px; }
       .bb-kpi-sub {
         font-size: 11.5px;
         color: var(--bb-subtle);
@@ -397,18 +412,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .bb-kpi-bar-wrap {
-        margin-top: 2px;
-        width: 100%;
-        max-width: 128px;
-        height: 4px;
-        border-radius: 999px;
-        background: var(--bb-track);
-        overflow: hidden;
-      }
-      .bb-kpi-bar-fill { height: 100%; border-radius: 999px; background: var(--bb-green); transition: width 320ms ease; }
-      .bb-kpi-bar-fill[data-tone="orange"] { background: var(--bb-orange); }
-      .bb-kpi-bar-fill[data-tone="red"] { background: var(--bb-red); }
+      .bb-root button.bb-kpi-cell:hover { background: var(--bb-surface); }
       .bb-mini-ring {
         flex: none;
         width: 46px;
@@ -475,7 +479,7 @@
       .bb-funnel { display: grid; gap: 8px; }
       .bb-funnel-row {
         display: grid;
-        grid-template-columns: 64px minmax(0, 1fr) 54px 58px;
+        grid-template-columns: 82px minmax(0, 1fr) 58px;
         align-items: center;
         gap: 10px;
       }
@@ -505,16 +509,6 @@
         white-space: nowrap;
       }
       .bb-funnel-val small { font-size: 11px; font-weight: 400; color: var(--bb-subtle); margin-left: 2px; }
-      .bb-funnel-conv {
-        text-align: right;
-        font-size: 11px;
-        color: var(--bb-subtle);
-        white-space: nowrap;
-      }
-      .bb-funnel-conv[data-bottleneck="true"] {
-        color: var(--bb-orange);
-        font-weight: 600;
-      }
 
       /* Chart 2: Attio 10px Flat Stage Bar + Crisp 5-Col Legend (Overflow-Safe) */
       .bb-prop-bar {
@@ -750,12 +744,6 @@
         border: 1px solid var(--bb-line);
       }
 
-      .bb-micro-bar { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--bb-muted); }
-      .bb-micro-track { display: block; width: 44px; height: 4px; border-radius: 999px; background: var(--bb-track); overflow: hidden; flex: none; }
-      .bb-micro-fill { display: block; height: 100%; border-radius: 999px; background: var(--bb-blue); }
-      .bb-micro-fill[data-tone="green"] { background: var(--bb-green); }
-      .bb-micro-fill[data-tone="orange"] { background: var(--bb-orange); }
-      .bb-micro-fill[data-tone="red"] { background: var(--bb-red); }
 
       /* Right Action Rail: Tabbed [待决雷达 | S/A 重点] */
       .bb-rail-tabs {
@@ -1016,16 +1004,9 @@
       .bb-drawer-bubble small { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--bb-subtle); }
 
       /* V5 Interactive Matrix Scope Sync + Inline Communication Conversion Bar */
-      .bb-pill-btn { cursor: pointer; font-family: inherit; transition: opacity 120ms ease; }
-      .bb-pill-btn:hover { opacity: 0.82; }
       .bb-row-clickable { cursor: pointer; transition: background 110ms ease; }
       .bb-row-clickable.is-selected td { background: var(--bb-blue-fill); }
       .bb-row-clickable.is-selected td:first-child { box-shadow: inset 2.5px 0 0 var(--bb-blue); }
-      .bb-comm-cell { display: grid; gap: 3px; min-width: 60px; }
-      .bb-comm-track { display: block; height: 3px; border-radius: 99px; background: var(--bb-track); overflow: hidden; }
-      .bb-comm-fill { display: block; height: 100%; border-radius: 99px; background: var(--bb-blue); }
-      .bb-comm-fill[data-tone="green"] { background: var(--bb-green); }
-      .bb-comm-fill[data-tone="orange"] { background: var(--bb-orange); }
       .bb-person-scope-bar {
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
         padding: 6px 10px; border-radius: 7px; font-size: 12px; color: var(--bb-blue);

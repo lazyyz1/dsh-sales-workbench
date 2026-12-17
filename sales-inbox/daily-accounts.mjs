@@ -1,9 +1,10 @@
-import { dailyMetrics, dealRegistrationTime } from './daily-metrics.mjs';
+import { waitingCustomers } from './wecom-takeovers.mjs';
+import { dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
+import { dailyAccountId, otherDailyAccountId } from './business-ownership.mjs';
+import { customerAcquisitions, countAcquisitions, emptyAcquisitions, ownershipConflicts } from './daily-acquisitions.mjs';
 
-export const otherDailyAccountId = 'WA-other';
-const component = value => encodeURIComponent(value).replaceAll('-', '%2D');
-export const dailyAccountId = (corp, user) => corp && user ? 'WA-' + component(corp) + '-' + component(user) : otherDailyAccountId;
+export { dailyAccountId, otherDailyAccountId };
 
 // The latest binding, queue state and alias are independent. A profile can outlive a binding.
 export function dailyAccountDirectory(db, tenant, configuredCorp) {
@@ -19,8 +20,12 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
     corpTenants.get(corp).add(key);
   };
   remember(configuredCorp, tenant);
-  for (const p of readRows('people', 'SELECT id,feishu_tenant FROM people WHERE feishu_tenant IS NOT NULL'))
+  const holders = new Set();
+  for (const p of readRows('people', 'SELECT * FROM people WHERE feishu_tenant IS NOT NULL')) {
     ownerTenants.set(p.id, p.feishu_tenant);
+    if (p.feishu_tenant === tenant && !p.placeholder && !p.sales_removed && !p.roster_dismissed &&
+        (!p.status || p.status === 'active')) holders.add(p.id);
+  }
   for (const key of ownerTenants.values()) knownTenants.add(key);
   const bindings = readRows('employee_wecom_accounts', `SELECT corp_id,user_id,name,status,employee_id FROM employee_wecom_accounts
     ORDER BY (status='active'), id`);
@@ -46,7 +51,9 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
     for (const row of db.prepare(`SELECT DISTINCT body->>'$.wecom.corpId' AS corp, body->>'$.tenantKey' AS tenant
       FROM customers WHERE body->>'$.tenantKey' IS NOT NULL`).all()) remember(row.corp, row.tenant);
   }
-  return { accounts, includes(lead) {
+  const waiting = new Set(waitingCustomers(db,tenant).keys());
+  const conflicts = ownershipConflicts(db, tables, tenant, [configuredCorp], waiting);
+  return { accounts, waiting, conflicts, held: id => holders.has(id), includes(lead) {
     const account = accounts.get(dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId));
     const ownerTenant = ownerTenants.get(lead.owner?.id);
     const key = lead.tenantKey ?? ownerTenant ?? account?.tenant;
@@ -56,50 +63,105 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
   } };
 }
 
-export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible = () => true,
-  additions = new Map(), recordings, screenshots = [], deals = [] }) {
-  const screenshotsByCustomer = Map.groupBy(screenshots, b => b.customerId);
+export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible, companyRollup = !visible,
+  acquisition, recordings, tenant, deals = [], receiptIds, receipt }) {
+  const acquisitions = emptyAcquisitions();
+  const operators = new Map();
   const inDay = value => {
     const at = new Date(value).getTime();
     return at >= window.start && at < window.end;
   };
-  const byCustomer = Map.groupBy(deals.filter(d => d.status === 'confirmed' && inDay(dealRegistrationTime(d))), d => d.customerId);
+  const byCustomer = Map.groupBy(deals.filter(d => inDay(dealRegistrationTime(d))), d => d.customerId);
   const groups = new Map();
+  const candidates = new Set(receiptIds ?? [...directory.accounts.keys(), otherDailyAccountId]);
+  function inScope(id) {
+    const account = directory.accounts.get(id);
+    return (!tenant || !account?.tenant || account.tenant === tenant) && (!visible || visible(id, account));
+  }
+  function rowFor(id, fallback) {
+    const account = directory.accounts.get(id);
+    if (!groups.has(id)) groups.set(id, { id, name: id === otherDailyAccountId ? '其他来源' :
+      account?.alias || account?.name || fallback || id,
+      wechatAdded: 0, communicationConfirmed: 0, phoneCalls: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0,
+      newLeads: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 });
+    return groups.get(id);
+  }
   for (const lead of new Map(leads.map(lead => [lead.id, lead])).values()) {
     const rawId = dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId);
     const account = directory.accounts.get(rawId);
+    if (tenant && lead.tenantKey && lead.tenantKey !== tenant) continue;
     if (directory.includes && !directory.includes(lead)) continue;
     const id = account?.ignored ? otherDailyAccountId : rawId;
-    if (!visible(id, id === otherDailyAccountId ? undefined : account)) continue;
-    const at = new Date(lead.wecom?.addedAt || lead.enteredAt).getTime();
-    const fact = additions.get(lead.id);
-    const added = fact ? fact.today : at >= window.start && at < window.end;
-    const recent = fact ? fact.recent : at >= rosterStart && at < window.end;
-    const communicated = screenshotsByCustomer.get(lead.id)?.some(b => b.corpId && b.corpId === lead.wecom?.corpId);
-    const phoneCalls = (recordings?.(lead) || []).filter(r => !r.revokedAt && inDay(r.uploadedAt)).length;
-    const sales = byCustomer.get(lead.id) || [];
-    if (!(recent && id !== otherDailyAccountId || added || communicated || phoneCalls || sales.length)) continue;
-    if (!groups.has(id)) groups.set(id, { id, name: id === otherDailyAccountId ? '其他来源' :
-      account?.alias || account?.name || lead.owner?.name || lead.wecom.memberId,
-      wechatAdded: 0, communicationConfirmed: 0, phoneCalls: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0,
-      newLeads: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 });
-    const row = groups.get(id);
-    row.wechatAdded += Number(Boolean(added));
-    row.communicationConfirmed += Number(Boolean(communicated));
-    row.phoneCalls += phoneCalls;
-    const money = summarizeConfirmedDeals(sales);
-    row.sales += money.count;
-    row.payments += money.payments;
-    row.saleAmount += Math.round(money.amount * 100);
-    row.paymentAmount += Math.round(money.paid * 100);
+    const name = lead.owner?.name || lead.wecom?.memberId;
+    // 成交按确认时的号单独验权和归账，不能先按客户当前号过滤。
+    for (const deal of byCustomer.get(lead.id) || []) {
+      const saleId = deal.wecomAccountId || id;
+      if (!receiptIds) candidates.add(saleId);
+      if (deal.status !== 'confirmed' || !inScope(saleId)) continue;
+      const row = rowFor(saleId, saleId === id ? name : deal.ownerName);
+      const money = summarizeConfirmedDeals([deal]);
+      row.sales += money.count;
+      row.payments += money.payments;
+      row.saleAmount += Math.round(money.amount * 100);
+      row.paymentAmount += Math.round(money.paid * 100);
+    }
+    const result = customerAcquisitions(lead, acquisition, window, date);
+    const originalId = r => {
+      const key = dailyAccountId(r.corp, r.member);
+      return directory.accounts.get(key)?.ignored ? otherDailyAccountId : key;
+    };
+    countAcquisitions(acquisitions, result, r => inScope(originalId(r)));
+    if (result.winner) {
+      const first = originalId(result.winner);
+      if (inScope(first)) {
+        const row = rowFor(first, first === id ? name : result.winner.member);
+        row.wechatAdded++;
+        (row.acquisitionRefs ??= []).push(result.winner.ref);
+        if (!operators.has(first)) operators.set(first, new Set());
+        operators.get(first).add(result.winner.owner || null);
+        if (operators.get(first).size > 1) row.mixedOperators = true;
+      }
+    }
+    for (const r of result.external) {
+      if (r.ms < rosterStart || r.ms >= window.end) continue;
+      const recent = originalId(r);
+      if (recent !== otherDailyAccountId && inScope(recent)) rowFor(recent, recent === id ? name : r.member);
+    }
+    const communications = effectiveCommunications(lead, recordings, inDay).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+    for (const [index,event] of communications.entries()) {
+      const workId = originalId({corp:lead.wecom?.corpId,member:event.member});
+      if (!inScope(workId)) continue;
+      if (index === 0 || event.recording) {
+        const row = rowFor(workId,workId === id ? name : event.member);
+        if (!index) row.communicationConfirmed++;
+        if (event.recording) row.phoneCalls++;
+      }
+    }
+    if (!inScope(id)) continue;
+    if (directory.waiting?.has(lead.id)) acquisitions.takeoverHeld++;
+    else if (directory.conflicts?.has(lead.id)) {
+      if (companyRollup) acquisitions.conflictHeld++;
+    }
+    else if (directory.held ? directory.held(lead.owner?.id) : lead.owner?.id && !lead.owner.id.startsWith('unclaimed-'))
+      acquisitions.held++;
+    else acquisitions.unclaimedHeld++;
+    acquisitions.pending += result.pending;
+    if (!receiptIds) candidates.add(id);
+  }
+  // 最后一笔业务撤销后仍要用原同步键把已上传行清零。
+  if (receipt) for (const id of candidates) {
+    if (groups.has(id) || !inScope(id)) continue;
+    const prior = receipt(id, date);
+    if (prior) rowFor(id, prior.confirmedFields?.销售);
   }
   const rows = [...groups.values()].sort((a,b) => a.id.localeCompare(b.id));
+  for (const row of rows) row.acquisitionRefs?.sort();
   const totals = Object.fromEntries([...dailyMetrics.map(m => m.id), 'payments', 'newLeads', 'appointmentConfirmed',
     'diagnosisConfirmed'].map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]));
   for (const row of [...rows, totals]) {
     row.saleAmount /= 100;
     row.paymentAmount /= 100;
   }
-  return { date, today, window, metrics: dailyMetrics, rows, totals, reviews: [], appointments: [], diagnoses: [],
+  return { date, today, window, acquisitions, metrics: dailyMetrics, rows, totals, reviews: [], appointments: [], diagnoses: [],
     coverage: { sale: { missing: false }, payment: { missing: false } }, availableDates: [date] };
 }

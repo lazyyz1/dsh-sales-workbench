@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, unlink } from 'node:fs/promises';
+import { devNull } from 'node:os';
 import { join } from 'node:path';
-import { Transform } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { RequestError } from './core/request-error.mjs';
@@ -11,7 +12,7 @@ import { RequestError } from './core/request-error.mjs';
 export const recordingUploadPath = '/sales/team-api/recordings-upload';
 export const recordingPath = '/sales/team-api/recordings';
 export const recordingMediaPath = '/sales/team-api/recording-media';
-export const maxRecordingBytes = 50 * 1024 * 1024;
+export const maxRecordingBytes = 100 * 1024 * 1024;
 const maxSeconds = 4 * 60 * 60;
 const exec = promisify(execFile);
 const formats = {
@@ -55,10 +56,13 @@ async function decodeDuration(file, extension, signal, execute) {
     const audio = streams.filter(stream => stream.codec_type === 'audio');
     if (audio.length !== 1 || streams.some(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1) ||
         codecs && !codecs.includes(audio[0].codec_name)) throw new Error('format');
+    // FFmpeg 6 can report the start of the final packet in out_time_us.
+    // Count decoded 16-bit mono samples so the final utterance is not clipped.
     const decoded = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', ...input, '-map', '0:a:0',
-      '-vn', '-sn', '-dn', '-t', String(maxSeconds + 1), '-stats_period', '5', '-progress', 'pipe:1', '-f', 'null', '-'],
-    { signal, timeout: 90000, windowsHide: true, maxBuffer: 32768 });
-    const seconds = Number([...decoded.stdout.matchAll(/^out_time_us=(\d+)\r?$/gm)].at(-1)?.[1]) / 1e6;
+      '-vn', '-sn', '-dn', '-t', String(maxSeconds + 1), '-stats_period', '5', '-progress', 'pipe:1',
+      '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', '-y', '-f', 's16le', devNull],
+    { signal, timeout: 180000, windowsHide: true, maxBuffer: 32768 });
+    const seconds = Number([...decoded.stdout.matchAll(/^total_size=(\d+)\r?$/gm)].at(-1)?.[1]) / 32000;
     if (seconds > 0 && seconds <= maxSeconds) return seconds;
   } catch (error) {
     if (error.code === 'ENOENT') throw new RequestError(503, '录音校验服务未安装 FFmpeg / ffprobe', { code: 'MEDIA_TOOLS_MISSING' });
@@ -67,7 +71,8 @@ async function decodeDuration(file, extension, signal, execute) {
   throw new RequestError(422, '音频无法解码或时长超出四小时');
 }
 
-export async function stageRecording(request, directory, extension, maxBytes = maxRecordingBytes, { execute = exec } = {}) {
+export async function stageRecording(request, directory, extension, maxBytes = maxRecordingBytes, { execute = exec, knownDuration } = {}) {
+  if (typeof extension === 'string') extension = extension.replace(/^\./, '').toLowerCase();
   if (!Object.hasOwn(formats, extension) || !request.body) throw new RequestError(415, '请选择支持的音频文件');
   const type = request.headers.get('content-type')?.split(';')[0].trim();
   if (!type || !/^(audio\/[\w.+-]+|application\/(octet-stream|ogg))$/.test(type) || request.headers.has('content-encoding')) {
@@ -95,8 +100,11 @@ export async function stageRecording(request, directory, extension, maxBytes = m
   try {
     await pipeline(request.body, meter, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal: request.signal });
     if (!matchesMagic(extension, header)) throw new RequestError(415, '音频内容与文件格式不符');
-    const duration = await decodeDuration(file, extension, request.signal, execute);
-    return { file, cleanup, sha256: hash.digest('hex'), size, extension, type: formats[extension][0], duration };
+    const sha256 = hash.digest('hex');
+    const previous = knownDuration?.(sha256, size, extension);
+    const duration = Number.isFinite(previous) && previous > 0 && previous <= maxSeconds
+      ? previous : await decodeDuration(file, extension, request.signal, execute);
+    return { file, cleanup, sha256, size, extension, type: formats[extension][0], duration };
   } catch (error) {
     await cleanup();
     throw error;
@@ -125,5 +133,9 @@ export function recordingMedia(file, row, request, { internal = false } = {}) {
     headers.set('content-range', 'bytes ' + start + '-' + end + '/' + size);
   }
   headers.set('content-length', String(end - start + 1));
-  return new Response(request.method === 'HEAD' ? null : createReadStream(file, { start, end, signal: request.signal }), { status, headers });
+  // Node 24.18's implicit async-iterator conversion can close a stream twice
+  // when the peer disconnects after receiving Content-Length bytes.
+  const body = request.method === 'HEAD' ? null : Readable.toWeb(
+    createReadStream(file, { start, end, signal: request.signal }), { strategy: { highWaterMark: 1 } });
+  return new Response(body, { status, headers });
 }

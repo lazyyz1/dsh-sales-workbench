@@ -14,6 +14,7 @@ import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
 import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
 import { createSiliconFlowTranscription } from './siliconflow-asr.mjs';
+import { createDoubaoAsr } from './doubao-asr.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
 import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath } from '../boss-board/board.mjs';
@@ -27,7 +28,7 @@ export { readServiceConfig } from './service-config.mjs';
 
 const bossWeb = path => path === '/boss-board' || path.startsWith('/boss-board-static/') ||
   bossBoardApiPaths.includes(path);
-const bossHarness = new Map(bossBoardApiPaths.map(path =>
+const bossHarness = new Map([...bossBoardApiPaths, '/boss-board'].map(path =>
   ['/internal/boss-board/harness' + path.slice('/api/boss-board'.length), path]));
 
 function listen(server, port, host) {
@@ -76,7 +77,11 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     throw new Error('Work Pulse bridge requires a dedicated token');
   }
   const isPulse = authorizer(pulseToken);
-  const directTranscribe = salesEnabled && !audioToken && env.DSH_SALES_ASR_API_KEY
+  const doubaoAsr = salesEnabled && createDoubaoAsr({
+    apiKey: env.DSH_SALES_DOUBAO_ASR_KEY, origin: options.gateway?.origin, fetchImpl: fetchImpl || fetch,
+  });
+  if (doubaoAsr && audioToken) throw new Error('启用豆包录音识别前请停用录音任务桥');
+  const directTranscribe = salesEnabled && !doubaoAsr && !audioToken && env.DSH_SALES_ASR_API_KEY
     ? createSiliconFlowTranscription({
       apiKey: env.DSH_SALES_ASR_API_KEY,
       baseUrl: env.DSH_SALES_ASR_BASE_URL,
@@ -93,7 +98,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       : (await import('../integrations/work-journal/company-core.mjs')).createCompanyCore;
     core = createCore({
       dataDir, clock, fetch: fetchImpl, logger,
-      config: { ...options, createHrRoles, createWorkJournal: assembleWorkJournal, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe,
+      config: { ...options, createHrRoles, createWorkJournal: assembleWorkJournal, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe, doubaoAsr,
         followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken), workPulseBridge: Boolean(pulseToken),
         prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
     });
@@ -138,10 +143,10 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (!salesEnabled && path !== '/healthz') return reply(404, { error: '找不到此操作' });
     if (!trustedTeam && bossHarness.has(path)) {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
-      if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
+      if (request.method !== 'GET' && !(request.method === 'HEAD' && bossHarness.get(path) === '/boss-board')) return reply(405, { error: '只允许读取' });
       const target = new URL(request.url);
       target.pathname = bossHarness.get(path);
-      return bossBoard.handleWeb(new Request(target, { headers: { cookie: request.headers.get('cookie') || '' } }),
+      return bossBoard.handleWeb(new Request(target, { method: request.method, headers: { cookie: request.headers.get('cookie') || '' } }),
         { isHarnessManager: true });
     }
     if (path === audioBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : audioBridge(request);
@@ -165,7 +170,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   }
 
   const trustedOrigins = trustedHarnessOrigins(options.env || process.env);
-  const server = createServer({ headersTimeout: 8000, requestTimeout: 155000 }, async (req, res) => {
+  const server = createServer({ headersTimeout: 8000, requestTimeout: 605000 }, async (req, res) => {
     try {
       const request = localRequest(req, 'http:', trustedOrigins, res);
       await writeResponse(res, await dispatch(request), req.method);
@@ -186,7 +191,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (access) {
       gateway = createSalesGateway({
         readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: core.allowFeishuCallback,
-        signedCallback: core.signedCallback, officeOrigins: trustedOrigins.map(url => url.origin),
+        signedCallback: core.signedCallback, asrSource: core.recordings?.asrSource, officeOrigins: trustedOrigins.map(url => url.origin),
         upstream: access.origin.origin,
         fetchImpl: (_url, init, { peer, publicUrl }) =>
           dispatch(withRequestPeer(new Request(publicUrl, init), peer), true),
@@ -196,7 +201,6 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         },
       });
       await listen(gateway, access.port, access.host);
-      await core.retiredInstaller.start();
     }
     await core.start();
   } catch (error) {

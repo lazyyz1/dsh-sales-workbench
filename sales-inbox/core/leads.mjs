@@ -14,8 +14,10 @@ import { screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 import { customerTransfers } from '../customer-transfers.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
+import { INTERNAL_TRANSFER_ADD_WAYS } from '../modules/intake-master/acquisition.mjs';
+import { createCustomerAccess } from '../modules/mobile-api/customer-access.mjs';
 
-export function createLeadServices({ storage, dossierConfig, dossierQueue, localWeCom, accounts, wecomLoginConfig, chatGrading,
+export function createLeadServices({ storage, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, lastScreenshotAt = () => null, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, companyIdentity,
   aiTableOnly = () => false, ensureAiRow, uploadNewCustomer = id => customerMaster.upload(id),
@@ -25,7 +27,8 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
     const person = accounts.directory.leadOwner(corpId, memberId, name || '企微成员');
-    return { id: person.id, name: person.name };
+    return { id: person.id, name: person.name, ...(person.pausedBindingId && {pausedBindingId:person.pausedBindingId}),
+      ...(person.takeoverId && {takeoverId:person.takeoverId}) };
   };
   let refreshingLeadData = false;
 
@@ -56,10 +59,9 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
     }).filter(person => !person.id.startsWith('unclaimed-') && !['dismissed','placeholder'].includes(person.status) && (includeDisabled || person.status !== 'disabled'));
   }
 
-  function projectLead(lead, events = []) {
+  function projectLead(lead) {
     if (lead.wecom === true && dossierConfig?.sourceIds?.[lead.id]) lead = { ...lead, wecom: dossierConfig.sourceIds[lead.id] };
-    return events.length ? { ...lead, events: [...events.filter(event => !(lead.events || []).some(row => row.id === event.id)),
-      ...(lead.events || [])].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)) } : lead;
+    return lead;
   }
 
   function load(ownerId) {
@@ -73,11 +75,8 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
   }
 
   function readLeads(ownerId) {
-    const claims = Map.groupBy(localWeCom.claimEvents(), ([id]) => id);
-    const contacts = storage.listCustomers({ ownerId }).map(row => row.body);
-    if (storage.readOnly && !storage.sqlite) contacts.push(...localWeCom.importedLeads().filter(lead => !ownerId || lead.owner?.id === ownerId));
-    return contacts.filter(lead => supported(lead.id)).map(lead =>
-      projectLead(withOwnerName(lead), claims.get(lead.id)?.map(([, event]) => event)));
+    return storage.listCustomers({ ownerId }).map(row => row.body).filter(lead => supported(lead.id))
+      .map(lead => projectLead(withOwnerName(lead)));
   }
 
   function getLead(id, { direct = false } = {}) {
@@ -85,7 +84,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
     return projectionValue([getLead, id, direct], () => {
       if (storage.readOnly && (!direct || !storage.sqlite)) return load().find(lead => lead.id === id);
       const row = storage.getCustomer(id);
-      if (row) return projectLead(row.body, localWeCom.claimEvents(id).map(([, event]) => event));
+      if (row) return projectLead(row.body);
     });
   }
 
@@ -132,7 +131,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
   }
 
   function projectCustomerById(lead, actor) {
-    if (!isMasterCustomer(lead) || !canReadOwner(actor, lead.owner?.id)) return null;
+    if (!isMasterCustomer(lead) || !(actor.customers ? actor.customers.access(lead) : canReadOwner(actor, lead.owner?.id))) return null;
     const named = withOwnerName(lead);
     return projectCustomer(named, actor);
   }
@@ -371,6 +370,18 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
     const created = storage.transaction(() => {
       if (storage.getCustomer(id)) return false;
       const lead = prepareWeComImport(body, at, null, RequestError, resolveOwner);
+      const tenant = companyIdentity?.()?.tenantKey;
+      if (tenant) {
+        const config = readSyncConfig();
+        const corps = [config.corpId, ...(config.intakeMaster?.ownedCorpIds ?? [])];
+        if (corps.includes(body.corpId)) {
+          const scope = createCustomerAccess({ storage, configuredCorps: () => corps }).snapshot({
+            actor: { tenantId: tenant }, workspaceTenant: () => tenant,
+            ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant,
+          });
+          if (scope.companyProof(lead).decision !== 'review') lead.tenantKey = tenant;
+        }
+      }
       if (observedByCallback) lead.wecom.observedAt = now();
       storage.insertCustomer({ ...lead, feishuSync: '同步中' });
       intakeUploads.set(id, { attempts: 0, issue: '', next: now() });
@@ -378,7 +389,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
     });
     if (created) {
       await uploadIntake(id);
-      if (!body.backfill) await onIntake(id);
+      if (!body.backfill && !INTERNAL_TRANSFER_ADD_WAYS.has(body.addWay)) await onIntake(id);
     }
     return { lead: getLead(id), created };
   }
@@ -400,7 +411,9 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
           staleObservation = true;
           return;
         }
-        const next = applyWeComLifecycle(previous, body, at, RequestError, resolveOwner);
+        // Existing contact metadata does not require (or create) a new customer assignment.
+        const next = applyWeComLifecycle(previous, body, at, RequestError, (corp,member,name) =>
+          accounts.directory.bindingOwner(corp,member) ?? resolveOwner(corp,member,name));
         changed = next !== previous;
         if (observedByCallback) return { ...next, wecom: { ...next.wecom, observedAt: now() } };
         return changed ? next : undefined;
@@ -491,7 +504,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, local
 
 export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle, wecomRows, discoverMembers,
   withLeadRefresh, analyzeLeads, readMessages, hasModel, customerAnalysis,
-  repairEnvironment, connections, archive, logger, now, portraitAcceptance = false, intakeAllowed = () => true }) {
+  repairEnvironment, connections, logger, now, portraitAcceptance = false, intakeAllowed = () => true }) {
   return async request => {
     const worker = wecomWorker(request);
     if (request.method === 'GET') {
@@ -531,7 +544,6 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
       return reply(200, { ...payload(load()), repair: { steps } });
     });
     if (['save-config', 'test-config', 'sync-now', 'save-notify', 'check-notify', 'test-notify'].includes(body.action)) return connections.handleAction(body);
-    if (['archive-collect', 'archive-export', 'chat-sync'].includes(body.action)) return archive.handleAction(body);
     throw new RequestError(400, '未知操作');
   };
 }

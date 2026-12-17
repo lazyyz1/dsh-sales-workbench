@@ -13,6 +13,7 @@ import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createFeishuTargets } from '../sales-inbox/core/feishu-targets.mjs';
 import { reconcileSetupTables } from '../sales-inbox/core/setup-tables.mjs';
 import { dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
+import { fixture as mobileFixture } from './fixtures/b1-mobile.mjs';
 
 const fixtureLead = () => ({ id: 'C-1', name: '客户', owner: { id: 'P-1', name: '甲' } });
 const matchesSearch = path => path.includes('/records/search?');
@@ -362,6 +363,7 @@ test('with rowsByIntake, WeCom intake customers only get rows from M1: the workb
   const known = { ...fixtureLead(), id: 'WECOM-bbbbbbbbbbbbbbbbbbbbbbbb' };
   const manual = { ...fixtureLead(), id: 'C-manual' };
   const { service, requests, rows } = makeFixture(t, { leads: [fresh, known, manual], existing: [known.id], rowsByIntake: true });
+  Object.assign(rows.get(known.id).fields,{负责销售:'人工指定',从哪来:'首次进线',渠道活码:'原始渠道'});
   await service.basics(() => false);
   await service.run({ reason: 'manual' });
   const created = requests.filter(row => row.path.includes('batch_create')).flatMap(row => row.payload.records.map(r => r.fields.客户编号));
@@ -371,12 +373,67 @@ test('with rowsByIntake, WeCom intake customers only get rows from M1: the workb
   assert.equal(rows.has(fresh.id), false);
   assert.ok(requests.some(row => row.path.includes('batch_update') &&
     row.payload.records.some(record => record.record_id === 'rec_' + known.id)));
-  assert.equal(rows.get(known.id).fields.负责销售, '甲');
+  assert.equal(rows.get(known.id).fields.负责销售, '人工指定');
+  assert.equal(rows.get(known.id).fields.从哪来, '首次进线');
+  assert.equal(rows.get(known.id).fields.渠道活码, '原始渠道');
 });
 
 const fixedChat = () => [{ direction: 'incoming', text: '课程多少钱？', at: '2026-11-27T01:00:00Z' }];
 const customers = count => Array.from({ length: count }, (_, index) => ({ ...fixtureLead(), id: 'C-' + index }));
 const updatesOf = fixture => fixture.requests.filter(request => request.path.endsWith('/batch_update'));
+
+test('总表时间跳过截图估时，保留消息内容和条数，来源清空后增量更新写 null', async t => {
+  const lead = { ...fixtureLead(), nextAt: '2026-12-01', enteredAt: '2026-11-20T02:00:00Z' };
+  const messages = [
+    { direction: 'incoming', text: '确认需求', at: '2026-11-24T10:00:00Z' },
+    { direction: 'outgoing', text: '介绍方案', at: '2026-11-25T10:00:00Z' },
+    { direction: 'incoming', text: '截图里的回复', at: '2026-11-27T09:00:00Z', timeEstimated: true },
+    { direction: 'outgoing', text: '截图里的回答', at: '2026-11-27T10:00:00Z', timeEstimated: true },
+  ];
+  const f = makeFixture(t, { leads: [lead], existing: [lead.id], messages: () => messages });
+  await f.service.sync();
+  const first = f.rows.get(lead.id).fields;
+  assert.deepEqual([first.客户最后回复, first.几天没回, first.我们最后发消息, first.下次跟进日期],
+    [Date.parse(messages[0].at), 3, Date.parse(messages[1].at), Date.parse(lead.nextAt)]);
+  assert.deepEqual([first.聊天条数, first.客户说了几句, first.客户最近说的话], [4, 2, '截图里的回复']);
+  messages.splice(0, 2);
+  lead.nextAt = '';
+  lead.enteredAt = null;
+  assert.equal((await f.service.sync()).written, 1);
+  const fields = updatesOf(f).at(-1).payload.records[0].fields;
+  for (const name of ['下次跟进日期', '客户最后回复', '几天没回', '我们最后发消息', '加好友时间']) assert.equal(fields[name], null, name);
+  assert.equal(fields.热度, '温', '时间字段清空不改变原有热度判定');
+  assert.equal((await f.service.sync()).written, 0);
+});
+
+test('F11 总表识别手机速记单独写入的跟进日，CRM 清空后不回填旧日期', async t => {
+  const mobile = mobileFixture(t);
+  const { version } = mobile.customer('lead', mobile.seller, { nextAt: '2026-12-20' });
+  await mobile.http('customers/lead/quick-note', { body: { version, text: '约好回电', nextFollowAt: '2026-12-14' } });
+  const lead = mobile.storage.getCustomer('lead').body;
+  const f = makeFixture(t, { leads: [lead], existing: [lead.id] });
+  await f.service.sync();
+  assert.equal(f.rows.get(lead.id).fields.下次跟进日期, Date.parse('2026-12-14'));
+  lead.crmV2.nextFollowAt = null;
+  await f.service.sync();
+  assert.equal(f.rows.get(lead.id).fields.下次跟进日期, null);
+});
+
+test('手动刷新无消息的旧行清空日期，读取失败保留已知时间，新建行省略空字段', async t => {
+  const leads = customers(3);
+  const f = makeFixture(t, { leads, existing: ['C-0', 'C-1'], messages: lead => {
+    if (lead.id === 'C-1') throw Error('聊天不可读');
+    return lead.id === 'C-2' ? [{ ...fixedChat()[0], timeEstimated: true }] : [];
+  } });
+  const names = ['下次跟进日期', '客户最后回复', '几天没回', '我们最后发消息'];
+  for (const row of f.rows.values()) for (const name of names) row.fields[name] = 123;
+  await f.service.run({ reason: 'manual' });
+  for (const name of names) {
+    assert.equal(f.rows.get('C-0').fields[name], null, name);
+    assert.equal(Object.hasOwn(f.rows.get('C-2').fields, name), false, name);
+  }
+  assert.equal(f.rows.get('C-1').fields.客户最后回复, 123);
+});
 
 test('sync persists only confirmed hashes, skips unchanged rows across restart and notices changed fields and dates', async t => {
   const leads = customers(2), logs = [];

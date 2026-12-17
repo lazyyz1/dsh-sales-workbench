@@ -1,5 +1,5 @@
 import { otherDailyAccountId } from '../daily-accounts.mjs';
-import { dailyInputs, dailyWindow } from '../daily-metrics.mjs';
+import { dailyInputs, dailyWindow, effectiveCommunications } from '../daily-metrics.mjs';
 import { createDailyChanges } from '../daily-changes.mjs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -106,7 +106,7 @@ export function dailyGroupCard(date, { rows, totals, window }, target) {
       active.push(Object.fromEntries(columns.map(([key]) => [key, key === 'amount' ? money(row.saleAmount) : String(row[key])])));
     } else idle.push(row.name);
   }
-  return { config: { wide_screen_mode: true }, header: { template: 'blue', title: plain('销售日报 · ' + month + '月' + day + '日'),
+  return { config: { wide_screen_mode: true }, header: { template: 'purple', title: plain('销售日报 · ' + month + '月' + day + '日'),
     subtitle: plain(window.label + ' · ' + rows.filter(row => row.id !== otherDailyAccountId).length + ' 个号') },
     elements: [
       { tag: 'div', text: plain('团队合计\n新加好友 ' + totals.wechatAdded + ' · 有效沟通 ' + totals.communicationConfirmed +
@@ -195,7 +195,7 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     storage.transaction(() => { runState.set('table-only-through', through); runState.delete('paused'); });
   }
   return createSalesDaily({
-    gradeOf, gradeView,
+    gradeOf, gradeView, tenantForDaily,
     deals,
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, dailyPeople, includeLead: includeDailyLead,
@@ -209,11 +209,25 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     readProfile, dateFor, uploadTargetVersion,
     uploadConfigured, ai, notifyDaily,
     paused, runState, changes: createDailyChanges(storage),
+    recordAcquisitionReceipt: entry => {
+      const tenant = tenantForDaily?.();
+      if (!tenant || storage.readOnly) return;
+      const id = JSON.stringify([tenant, entry.date, entry.accountId, entry.recordId, entry.recordedAt]);
+      storage.doc('daily-acquisition-receipts').set(id, entry);
+    },
     readInputs: (start, end, rosterStart) => storage.readOnly && !storage.sqlite ? {} :
       storage.read(db => dailyInputs(db, tenantForDaily?.(), start, end, rosterStart)),
     sourceTimes: () => storage.readOnly && !storage.sqlite ? [] : storage.read(db => {
       const tenant = tenantForDaily?.() || '';
       const times = [];
+      // 补传先发现有业务的日期，历史客户可能当天只有速记。录音由补传入口单独枚举。
+      const directory = dailyPeople?.();
+      for (const lead of load()) {
+        if ((includeDailyLead && !includeDailyLead(lead)) || (lead.tenantKey && lead.tenantKey !== tenant) ||
+            (directory?.includes && !directory.includes(lead))) continue;
+        times.push(...effectiveCommunications(lead));
+        for (const relation of lead.wecom?.relations ?? []) times.push({ at: relation.enteredAt });
+      }
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get())
         times.push(...db.prepare('SELECT DISTINCT committed_at AS at FROM confirmed_screenshot_batches WHERE tenant_id=?').all(tenant));
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='intake_event_facts'").get())

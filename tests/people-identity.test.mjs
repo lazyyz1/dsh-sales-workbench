@@ -1,4 +1,5 @@
-﻿import { test } from 'node:test';
+﻿import { scanFixture } from './fixtures/claim-m1.mjs';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { migrateJsonToSqlite } from '../sales-inbox/store/migrate.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { ensurePeopleSchema, insertPerson } from '../sales-inbox/people.mjs';
-import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { migratePeople } from '../scripts/migrate-people.mjs';
@@ -133,6 +134,10 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.equal(sales.session().person.id, sales.person.id);
   assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: sales.person.id }).id, sales.person.id);
   assert.equal(accounts.directory.get(sales.person.id).id, sales.person.id);
+  assert.equal(accounts.directory.unclaimed(corpId)[0].customerCount, 1);
+  scanFixture(folder, corpId, { 'fixture-user':['external'] });
+  const claim = accounts.directory.previewClaim(corpId, 'fixture-user', sales.person.id, sales.person.id);
+  accounts.directory.assignUnclaimed(corpId, 'fixture-user', sales.person.id, sales.person.id, claim.preview);
   assert.deepEqual((await (await team('customers', sales.cookie)).json()).leads.map(lead => lead.owner.id), [sales.person.id]);
   const collision = await login(accounts, 'other');
   const rejected = await scan(collision, 'fixture-user');
@@ -425,7 +430,9 @@ test('startup interlock keeps manager pages readable and stops all tasks with le
     assert.equal(core.health().storage.status, 'read-only');
     const view = await (await route('/api/sales/lead', request('/api/sales/lead'))).json();
     assert.match(view.upgradeMessage, /migrate-people\.mjs/);
-    assert.equal(view.leads.length, 4);
+    // 未合库的只读模式只呈现 leads.json。合库后导入客户已在 customers 中。
+    assert.equal(view.leads.length, sqliteFirst ? 4 : 3);
+    assert.equal(view.leads.some(item => item.id === local), sqliteFirst);
     const write = await route('/sales/api/lead', request('/sales/api/lead', undefined, { action: 'wecom-import' }));
     assert.equal(write.status, 503);
     assert.match((await write.json()).error, /migrate-people\.mjs/);
@@ -450,12 +457,15 @@ test('verified binding uses the migrated alias when the historical record had no
   assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user' }).id, seller.person.id);
   const pending = accounts.directory.resolvePerson({ legacyOwnerId: oldPending });
   const firstLogin = await login(accounts, 'first-login');
-  assert.throws(() => accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' }), /管理员认领/);
+  accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' });
   accounts.directory.forWeCom(corpId, 'fixture-pending', '企微人员');
-  accounts.directory.assignUnclaimed(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id);
+  scanFixture(folder, corpId, { 'fixture-pending':['pending-customer'] });
+  const preview = accounts.directory.previewClaim(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id);
+  assert.equal(preview.excluded, 1);
+  assert.throws(() => accounts.directory.assignUnclaimed(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id, preview.preview), /冲突/);
   assert.equal(firstLogin.session().person.id, firstLogin.person.id);
   assert.equal(accounts.directory.get(pending.id).status, 'placeholder');
-  assert.equal(initializeWorkbench(folder).getCustomer(weComCustomerId(corpId,'second')).owner_id, firstLogin.person.id);
+  assert.equal(initializeWorkbench(folder).getCustomer(weComCustomerId(corpId,'second')).owner_id, pending.id);
   assert.throws(() => accounts.directory.bind(firstLogin.person.id, {corpId,userId:'fixture-user'}), {status:409});
 });
 

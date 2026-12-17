@@ -1,18 +1,33 @@
-import { createHash } from 'node:crypto';
+import { validWeComId, weComCustomerId } from './customer-keys.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
+import { INTERNAL_TRANSFER_ADD_WAYS } from './modules/intake-master/acquisition.mjs';
 
-export const weComCustomerId = (corpId, externalId) =>
-  'WECOM-' + createHash('sha256').update(corpId + ':' + externalId).digest('hex').slice(0, 24);
+export { validWeComId, weComCustomerId };
 export const isWeComCustomerId = value => typeof value === 'string' && /^WECOM-[a-f0-9]{24}$/.test(value);
 export const isLocalWeComCustomerId = value => typeof value === 'string' && value.startsWith('local-wecom-');
-export const validWeComId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 export const validWeComName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
 
-function matchingClues(body) {
+// A workbench poll has no M1 epoch. Use the exact WeCom member + creation time,
+// within this customer's card, to match another observation without inventing an epoch.
+function matchingClues(body, existing, at) {
   if (!body.matchingClues || typeof body.matchingClues !== 'object') return {};
   const input = body.matchingClues;
+  const relations = new Map((existing?.relations ?? []).map(row => [JSON.stringify([row.memberId, row.enteredAt]), row]));
+  for (const item of Array.isArray(input.relations) ? input.relations : []) {
+    if (!validWeComId(item?.memberId) || !Number.isSafeInteger(item.createtime) || item.createtime <= 0 ||
+        !Number.isFinite(+new Date(item.createtime * 1000))) continue;
+    const enteredAt = new Date(item.createtime * 1000).toISOString();
+    const key = JSON.stringify([item.memberId, enteredAt]);
+    const prev = relations.get(key);
+    const way = Number.isSafeInteger(item.addWay) && item.addWay >= 0 ? item.addWay : null;
+    const state = typeof item.state === 'string' ? item.state.trim().slice(0, 500) : '';
+    relations.set(key, { memberId: item.memberId, enteredAt, observedAt: prev?.observedAt ?? at,
+      addWay: prev?.addWay || way, state: prev?.state || state,
+      ...(prev?.conflict || prev?.addWay && way && prev.addWay !== way ? { conflict: true } : {}) });
+  }
   const strings = ['name', 'corpName', 'remark', 'description', 'remark_corp_name'];
   return {
+    ...(relations.size && { relations: [...relations.values()] }),
     ...Object.fromEntries(strings.map(key => [key, typeof input[key] === 'string' ? input[key].trim().slice(0, 500) : ''])),
     remark_mobiles: Array.isArray(input.remark_mobiles) ? input.remark_mobiles
       .filter(value => typeof value === 'string').slice(0, 30).map(value => value.slice(0, 80)) : [],
@@ -38,15 +53,20 @@ export function prepareWeComImport(body, at, existing, RequestError, resolveOwne
     note: backfill === true ? '从企微同步的存量客户。' : '企微新增客户，等待接待人记录首联。', enteredAt, nextAt: '',
     events: [{ type: 'import', id: 'wecom-import:' + id, at, actor: '企业微信',
       text: (backfill === true ? '存量客户直接归属 ' : '新增客户直接归属 ') + owner.name,
-      ...(backfill === true ? {} : { wecomNotice: { type: 'assigned', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } }) }],
+      ...(backfill === true || owner.pausedBindingId || owner.takeoverId || INTERNAL_TRANSFER_ADD_WAYS.has(addWay) ? {} :
+        { wecomNotice: { type: 'assigned', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } }) }],
   };
   if (!lead.owner) {
-    lead.owner = owner;
+    lead.owner = {id:owner.id,name:owner.name};
     lead.stage = '待首联';
   }
   // memberName：企微里的接待员工显示名。飞书原客户表的「接待员工」和表上的自动化依赖它，不能用人员姓名代替。
   lead.wecom = { ...(typeof lead.wecom === 'object' ? lead.wecom : {}), corpId, externalId, memberId, memberName: ownerName.trim(),
-    ...matchingClues(body),
+    ...matchingClues(body, lead.wecom, at),
+    ...(!existing && { addedMemberId: memberId, addWay: Number.isSafeInteger(addWay) ? addWay : null,
+      state: typeof body.state === 'string' ? body.state.trim().slice(0, 500) : '' }),
+    ...(!existing && owner.takeoverId && {takeoverId:owner.takeoverId}),
+    ...(!existing && owner.pausedBindingId && {pausedBindingId:owner.pausedBindingId}),
     ...(!existing && backfill === true ? { backfill: true } : {}) };
   return lead;
 }
@@ -64,12 +84,14 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
     throw new RequestError(404, '找不到该企微客户。');
   }
   if (kind === 'matching-clues') {
+    if (lead.wecom.memberId && lead.wecom.memberId !== memberId)
+      throw new RequestError(409,'接待工作号已变化，请重新获取匹配资料。');
     const handingOff = lead.wecom.memberId === memberId && lead.events?.some(e => e.reason === '员工离职自动交接');
     if (!handingOff) {
       const ownerId = resolveOwner ? resolveOwner(corpId, memberId, lead.owner?.name).id : weComOwnerId(corpId, memberId);
       if ((lead.wecomOwnerId ?? lead.owner?.id) !== ownerId) throw new RequestError(409, '客户负责人已变化，请重新获取匹配资料。');
     }
-    const wecom = { ...lead.wecom, memberId, ...matchingClues(body) };
+    const wecom = { ...lead.wecom, memberId, ...matchingClues(body, lead.wecom, at) };
     return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
   }
   const event = { id: operationId, at, actor: '企业微信' };
@@ -81,36 +103,16 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
   }
   let next;
   if (kind === 'owner-changed') {
-    const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
-      { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
-    const receipt = lead.wecom.pendingInheritance;
-    if (receipt && receipt.from === lead.wecom.memberId && receipt.to === memberId) {
-      // 企微回调可能晚于销售管理员的第二次交接，只确认平台侧的接替结果。
-      const { pendingInheritance, ...source } = lead.wecom;
-      return { ...lead, wecomOwnerId: owner.id, wecom: { ...source, memberId, memberName: ownerName.trim(), ...matchingClues(body) },
-        events: [{ ...event, type: 'wecom-inherited', text: '企微已确认离职客户接替', memberId }, ...events] };
-    }
-    if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) {
-      const wecom = { ...lead.wecom, memberId, memberName: ownerName.trim(), ...matchingClues(body) };
-      return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
-    }
-    next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
-      wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId, memberName: ownerName.trim(),
-        ...matchingClues({ matchingClues: body.matchingClues || {} }) } };
-    const takeover = next.wecom.createtime * 1000;
-    const previous = Math.max(Date.parse(lead.enteredAt), ...events.filter(row => row.type === 'handoff')
-      .map(row => Date.parse(row.handoffAt || row.at)).filter(Number.isFinite));
-    const handoffAt = takeover > previous && takeover <= Date.parse(at) ? new Date(takeover).toISOString() : at;
-    // 接手的人不用自己安排：自动排一条今天的下一步，原来的计划也带上
-    if (lead.queueOverride !== 'closed' && lead.stage !== '已结束') {
-      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(at));
-      const before = String(lead.nextStep || '').trim();
-      Object.assign(next, { nextAt: today, nextStep: ('刚从 ' + (lead.owner?.name || '同事') + ' 接手：先看看以前聊到哪，再跟客户打个招呼' +
-        (before ? '。原来的计划：' + before : '')).slice(0, 200) });
-    }
-    Object.assign(event, { type: 'handoff', handoffAt, fromOwner: lead.owner, toOwner: owner,
-      text: '企微客户转交至 ' + owner.name,
-      wecomNotice: { type: 'handoff', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } });
+    const observations = Array.isArray(body.matchingClues?.relations) ? body.matchingClues.relations : [];
+    const previousAssignment = events.find(e => e.type === 'handoff');
+    const multiple = new Set(observations.map(r => r?.memberId).filter(validWeComId)).size > 1;
+    const reason = multiple ? 'multiple' : previousAssignment && previousAssignment.actor !== '企业微信' ? 'manual' : 'unverified';
+    // A new follower can be a share, second contact, transfer, or visibility change.
+    // Keep the original owner's metadata and schedule until the transfer is verified.
+    const { relations } = matchingClues(body,lead.wecom,at);
+    const wecom = { ...lead.wecom, ...(relations && {relations}),
+      transferReview:{from:lead.wecom.memberId,to:memberId,reason} };
+    return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
   } else {
     const removed = kind === 'removed';
     if (Boolean(lead.wecom.removed) === removed) return lead;

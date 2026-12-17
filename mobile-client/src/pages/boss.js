@@ -7,9 +7,9 @@ import { actionButton, actionLink, bossBottomDock, element, emptyState, iconSvg,
 // 老板手机端驾驶舱（F7 + Phase 2 穿透）：时间范围 → 环形健康度 → 关键数字（可下钻）→ 动态企微号矩阵 → 待关注提醒 → 团队穿透。
 
 const bossTileDrillTargets = Object.freeze({
-  v2_p0_urgent: homePath + '?from=boss&bucket=P0_URGENT',
-  v2_p1_overdue: homePath + '?from=boss&bucket=P1_OVERDUE',
-  v2_sa_pipeline: homePath + '?from=boss&view=workbench',
+  v2_p0_urgent: homePath + '?from=boss&scope=all&bucket=P0_URGENT',
+  v2_p1_overdue: homePath + '?from=boss&scope=all&bucket=P1_OVERDUE',
+  v2_sa_pipeline: homePath + '?from=boss&focus=saPipeline',
   v2_redline_open: homePath + 'redline',
 });
 
@@ -38,7 +38,7 @@ function bossMemberRow(member, navigate) {
   body.append(element('p', parts.join(' · ') || '暂无业务动作', 'row-description'));
   row.append(avatar, body);
   if (member.personId && typeof navigate === 'function') {
-    const drill = actionButton('', () => navigate(homePath + '?from=boss&ownerId=' + encodeURIComponent(member.personId)));
+    const drill = actionButton('', () => navigate(homePath + '?from=boss&scope=all&ownerId=' + encodeURIComponent(member.personId)));
     drill.classList.add('boss-member-drill');
     drill.append(element('span', '客户'), iconSvg('arrowRight', 12));
     row.append(drill);
@@ -70,6 +70,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
   show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
 
   let latestBoard = null;
+  let accountsFailed=false, received='';
   let wecomAccounts = [];
   let matrixMode = 'accounts';
 
@@ -94,22 +95,10 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
   }
 
   function buildRingRow(metricById) {
-    const done = metricById.get('v2_upload_week_done')?.value;
-    const suggested = metricById.get('v2_upload_suggested')?.value;
     const sa = metricById.get('v2_sa_pipeline')?.value;
-    const overdue = metricById.get('v2_p1_overdue')?.value;
+    const overdue = latestBoard?.v2Summary?.saOverdue;
     const rings = [];
-    if (Number.isFinite(done) && Number.isFinite(suggested) && (done + suggested) > 0) {
-      const pct = Math.round((done / (done + suggested)) * 100);
-      rings.push(ringGauge({
-        percent: pct,
-        label: '本周传图覆盖',
-        sublabel: '已传 ' + done + ' / 应传 ' + (done + suggested),
-        tone: pct >= 80 ? 'green' : pct >= 55 ? 'amber' : 'danger',
-        size: 48,
-      }));
-    }
-    if (Number.isFinite(sa) && Number.isFinite(overdue) && sa > 0) {
+    if (Number.isSafeInteger(sa) && Number.isSafeInteger(overdue) && sa > 0 && overdue >= 0 && overdue <= sa) {
       const health = Math.max(0, Math.round(((sa - Math.min(sa, overdue)) / sa) * 100));
       rings.push(ringGauge({
         percent: health,
@@ -130,29 +119,17 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     const flow = board.v2Funnel?.flow;
     if (!Array.isArray(flow) || !flow.length) return null;
     const maxVal = Math.max(1, ...flow.map(step => Number(step.count) || 0));
-    let worst = null;
-    for (let i = 1; i < flow.length; i += 1) {
-      const prev = Number(flow[i - 1]?.count) || 0;
-      const cur = Number(flow[i]?.count) || 0;
-      if (prev > 0) {
-        const rate = Math.round((cur / prev) * 100);
-        if (!worst || rate < worst.rate) worst = { from: flow[i - 1].label, to: flow[i].label, rate };
-      }
-    }
     const sec = element('section', undefined, 'detail-card boss-section');
     const head = element('div', undefined, 'card-heading');
-    head.append(element('h2', '周期转化漏斗'));
-    if (worst && worst.rate < 65) head.append(element('span', '卡点：' + worst.from + '→' + worst.to + ' ' + worst.rate + '%', 'status-badge warn'));
+    head.append(element('h2', '本期业务量'));
     sec.append(head);
     const list = element('div', undefined, 'boss-funnel-flow');
     const colors = ['#266df0', '#4f46e5', '#7c5cff', '#18a058'];
     flow.forEach((step, idx) => {
       const val = Number(step.count) || 0;
-      const prev = idx > 0 ? Number(flow[idx - 1]?.count) || 0 : 0;
-      const pct = idx === 0 ? '基准' : prev > 0 ? Math.round((val / prev) * 100) + '%' : '—';
       const row = element('div', undefined, 'boss-flow-row');
       const rHead = element('div', undefined, 'boss-flow-head');
-      rHead.append(element('span', step.label + ' · ' + pct), element('strong', String(val)));
+      rHead.append(element('span', step.label), element('strong', String(val)));
       const track = element('div', undefined, 'boss-flow-track');
       const fill = element('div', undefined, 'boss-flow-fill');
       const w = val > 0 ? Math.max(8, Math.round((val / maxVal) * 100)) : 0;
@@ -170,7 +147,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       ? board.byWecomAccount
       : wecomAccounts.map(acc => ({
         corpId: acc.corpId, userId: acc.userId, displayName: acc.displayName || acc.name || acc.userId,
-        personName: acc.ownerName, deputyName: acc.deputy?.name, customers: acc.customerCount,
+        personName: acc.ownerName, customers: acc.customerCount,
         newCustomers: null, effectiveComm: null, p0Urgent: 0, p1Overdue: 0, health: acc.healthStatus,
       }));
     const salesRows = Array.isArray(board?.bySales) ? board.bySales : [];
@@ -215,7 +192,6 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
 
       const subParts = [];
       if (matrixMode === 'accounts' && row.personName) subParts.push(row.personName);
-      if (matrixMode === 'accounts' && row.deputyName) subParts.push('代班 ' + row.deputyName);
       if (matrixMode === 'sales' && Array.isArray(row.accounts) && row.accounts.length) subParts.push(row.accounts.length + ' 个企微号');
       if (Number.isFinite(row.customers)) subParts.push('池内 ' + row.customers + ' 户');
       if (Number.isFinite(row.saPipeline) && row.saPipeline > 0) subParts.push('S/A ' + row.saPipeline);
@@ -243,9 +219,9 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
 
       card.addEventListener('click', () => {
         if (matrixMode === 'accounts' && row.corpId && row.userId) {
-          navigate(homePath + '?from=boss&wecomAccount=' + encodeURIComponent(row.corpId + ':' + row.userId));
-        } else if (row.personId) {
-          navigate(homePath + '?from=boss&ownerId=' + encodeURIComponent(row.personId));
+          navigate(homePath + '?from=boss&scope=all&wecomAccount=' + encodeURIComponent(row.corpId + ':' + row.userId));
+        } else if (matrixMode === 'sales' && row.personId) {
+          navigate(homePath + '?from=boss&scope=all&ownerId=' + encodeURIComponent(row.personId));
         }
       });
       list.append(card);
@@ -270,7 +246,22 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
     head.append(openWorkbench);
 
-    main.append(head, tabs());
+    main.append(head,tabs());
+    const syncLine=element('div',undefined,'mc-line');
+    syncLine.append(element('small','读取于 '+received,'detail-meta'),actionButton('刷新',load));
+    main.append(syncLine);
+    if (board.acquisitions) {
+      const a = board.acquisitions;
+      const summary = element('section',undefined,'mc-acq');
+      for (const [name,key,unit] of [['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']]) {
+        const cell = element('div');
+        cell.append(element('small',name),element('strong',String(a[key])),element('small',unit));
+        summary.append(cell);
+      }
+      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 归属冲突 '+(a.conflictHeld || 0)+' 位 · 原号待接管 '+(a.takeoverHeld || 0)+' 位 · 原销售新增 '+(a.former || 0)+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
+      main.append(summary);
+    }
+    if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
     if (note) main.append(element('p', note.text, 'coverage warn'));
 
     const tiles = [...bossTiles(board)];
@@ -295,7 +286,10 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     }
 
     const ringRow = buildRingRow(metricById);
-    if (ringRow) main.append(ringRow);
+    if (ringRow) {
+      main.append(ringRow);
+      main.append(actionLink('查看 S/A 逾期名单', homePath + '?from=boss&focus=saPipeline&bucket=P1_OVERDUE'));
+    }
 
     if (tiles.length) {
       const makeTile = tile => {
@@ -305,11 +299,13 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
         if (tile.unit && tile.value !== '—') value.append(element('small', tile.unit));
         card.append(element('span', tile.label), value);
         if (tile.note) card.append(element('small', tile.note, 'boss-stat-note'));
-        const drillTarget = bossTileDrillTargets[tile.id];
+        const drillTarget = tile.id === 'v2_sa_pipeline' && !Number.isSafeInteger(board.v2Summary?.saOverdue)
+          ? null : bossTileDrillTargets[tile.id];
         if (drillTarget && typeof navigate === 'function') {
           card.setAttribute('role', 'button');
           card.setAttribute('tabindex', '0');
           card.addEventListener('click', () => navigate(drillTarget));
+          card.addEventListener('keydown', e => { if (['Enter',' '].includes(e.key)) { e.preventDefault(); navigate(drillTarget); } });
         }
         return card;
       };
@@ -389,10 +385,14 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
   }
 
   async function load() {
+    latestBoard=null;
+    readAccounts();
     show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
-      if (!signal.aborted) draw(board);
+      if (signal.aborted) return;
+      received=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      draw(board);
     } catch (error) {
       if (signal.aborted || error.code === 'PAGE_LEFT') return;
       if (error.status === 401) return;
@@ -401,14 +401,17 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     }
   }
 
-  if (typeof request === 'function') {
+  function readAccounts() {
+    if (typeof request !== 'function') return;
     request('/wecom-accounts', { signal })
       .then(data => {
-        if (signal.aborted || !Array.isArray(data?.accounts)) return;
-        wecomAccounts = data.accounts;
+        if (signal.aborted) return;
+        if (!Array.isArray(data?.accounts)) throw new Error();
+        accountsFailed=false;
+        wecomAccounts=data.accounts;
         if (latestBoard) draw(latestBoard);
       })
-      .catch(() => undefined);
+      .catch(() => {if (!signal.aborted) {accountsFailed=true;wecomAccounts=[];if (latestBoard) draw(latestBoard);}});
   }
 
   load();

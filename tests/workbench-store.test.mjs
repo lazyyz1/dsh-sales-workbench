@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { apply } from '../sales-inbox/index.js';
-import { createLocalWeComChats, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { openLocalWeComDatabase } from '../scripts/legacy-chat-db.mjs';
 import { initializeWorkbench, storeLead } from '../sales-inbox/store/index.mjs';
 import { files } from '../sales-inbox/store/layout.mjs';
 import { migrateJsonToSqlite } from '../sales-inbox/store/migrate.mjs';

@@ -1,0 +1,787 @@
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { screenshotDaily, screenshotGrouped } from '../scripts/report-screenshot-vlm.mjs';
+import { screenshotMedia } from '../sales-inbox/modules/evidence-guard/screenshot-media.mjs';
+import { readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { routeFor } from '../sales-inbox/core/routes.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { fixture } from './fixtures/b1-mobile.mjs';
+
+const path = id => 'customers/' + id + '/screenshots';
+const compact = (m, title = '客户') => Response.json({ choices: [{ message: { content: JSON.stringify({ t: title, m }) } }] });
+const png = byte => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from([byte])]);
+const split = (bytes, index = 0) => bytes.map((byte, i) => [['segment', index, i, bytes.length, 1800 * i, 2000].join('.'), byte]);
+function readByte(body) {
+  const { content } = JSON.parse(body).messages[0];
+  assert.equal(content.length, 2);
+  assert.match(content[0].text, /"m":\[\["i"/);
+  return Buffer.from(content[1].image_url.url.split(',')[1], 'base64').at(-1);
+}
+const success = (messages = [{ direction: 'incoming', content: '测试内容', imageIndex: 0 }]) =>
+  Response.json({ choices: [{ message: { content: JSON.stringify({ chatPartnerTitle: '客户', messages }) } }] });
+const dir = (f, id) => join(f.folder, 'sales-screenshots', 'screenshot-' + id);
+const job = (f, id) => f.storage.read(db => db.prepare('SELECT * FROM screenshot_jobs WHERE batch_id=?').get(id));
+const drafts = f => f.storage.read(db => db.prepare('SELECT * FROM pending_screenshot_batches').all());
+const receipts = f => f.storage.doc('model-task-receipts').entries().map(([, value]) => value).filter(row => row.screenshot);
+async function until(condition) {
+  const end = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() >= end) assert.fail('等待后台任务超时 ' + condition);
+    await delay(10);
+  }
+}
+
+function setup(t, screenshotFetch, { modelQuota, transcribe, ...screenshotConfig } = {}) {
+  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota, transcribe });
+  f.lead = (key, owner = f.seller, extra) => {
+    const id = weComCustomerId(f.corp, key);
+    f.customer(id, owner, { name: '客户', wecom: { externalId: key, corpId: f.corp, memberId: owner.name }, ...extra });
+    return id;
+  };
+  f.upload = async (id, { who = f.seller, signal, files = [1], segments = [], query = '?async=1', status = 202 } = {}) => {
+    const { token } = f.sessions.issue(who.id, { sessionKind: 'sales_wecom', corpId: f.corp, userId: who.name });
+    const url = new URL('/sales/m-api/' + path(id) + query, 'https://offline.example');
+    const form = new FormData();
+    for (const [name, byte] of segments) form.append(name, new Blob([png(byte)]), 'part.png');
+    for (const byte of files) form.append('images', new Blob([png(byte)]), 'test.png');
+    const res = await f.core.routes.get(routeFor(url.pathname).path)(new Request(url, {
+      method: 'POST', headers: { authorization: 'Bearer ' + token }, body: form, signal,
+    }));
+    const result = await res.json();
+    assert.equal(res.status, status, JSON.stringify(result));
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    return result;
+  };
+  return f;
+}
+
+test('待核对原图随会话恢复，只能由上传绑定在有效期内读取完整图，确认后链接失效', async t => {
+  const f = setup(t, async () => success());
+  const id = f.lead('draft-preview');
+  const receipt = await f.upload(id, { files:[1,1,3], segments:split([11,12,13]) });
+  await until(() => drafts(f).length === 1);
+  const login = (person=f.seller) => f.sessions.issue(person.id, {sessionKind:'sales_wecom',corpId:f.corp,userId:person.name}).token;
+  const get = (url, token) => {
+    const target = new URL(url,'https://offline.example');
+    return f.core.routes.get(routeFor(target.pathname).path)(new Request(target,{headers:{authorization:'Bearer '+token}}));
+  };
+  const draft = async token => (await (await get('/sales/m-api/'+path(id)+'/pending',token)).json()).items[0];
+  const first = login(), firstDraft = await draft(first);
+  assert.equal(firstDraft.originalCount,3);
+  assert.equal(firstDraft.progress.total,4);
+  assert.equal(firstDraft.originalUrls.length,3);
+  assert.equal(firstDraft.originalUrls[0], firstDraft.originalUrls[1]);
+  assert.doesNotMatch(JSON.stringify(firstDraft.originalUrls),/sales-screenshots|segment-|\.png/);
+  assert.equal('originalUrls' in (await f.http('screenshot-jobs')).items[0], false);
+  const renewed = login(), restored = await draft(renewed);
+  assert.equal((await get(firstDraft.originalUrls[0],renewed)).status,403);
+  for (const [i,b] of [1,1,3].entries()) {
+    const result = await get(restored.originalUrls[i],renewed);
+    assert.equal(result.status,200);
+    assert.match(result.headers.get('cache-control'),/no-store/);
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()),png(b));
+  }
+  const url = restored.originalUrls[0];
+  assert.equal((await get(url,login(f.manager))).status,403);
+  f.advance(300001);
+  assert.equal((await get(url,renewed)).status,403);
+  const fresh = (await draft(renewed)).originalUrls[0];
+  assert.equal((await get(fresh,renewed)).status,200);
+  await f.http(path(id)+'/confirm',{body:{pendingBatchId:receipt.pendingBatchId}});
+  assert.equal((await get(fresh,renewed)).status,404);
+});
+
+test('单张长图按一张显示，转交、放弃或过期后旧签名不再返回原图', async t => {
+  for (const reason of ['handoff','discard','expired']) await t.test(reason,async t=>{
+    const f=setup(t,async()=>success());
+    const id=f.lead('single-'+reason);
+    const data=await f.upload(id,{segments:split([21,22,23,24,25])});
+    await until(()=>drafts(f).length===1);
+    const {token}=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name});
+    const get=async value=>{
+      const url=new URL(value,'https://offline.example');
+      return f.core.routes.get(routeFor(url.pathname).path)(new Request(url,{headers:{authorization:'Bearer '+token}}));
+    };
+    const item=(await (await get('/sales/m-api/'+path(id)+'/pending')).json()).items[0];
+    assert.deepEqual([item.originalCount,item.originalUrls.length,item.progress.total],[1,1,5]);
+    const original=item.originalUrls[0];
+    if(reason==='discard') await f.http(path(id)+'/discard',{body:{pendingBatchId:data.pendingBatchId}});
+    if(reason==='handoff') f.storage.updateCustomer(id,row=>({...row,owner:{id:f.manager.id,name:f.manager.name}}));
+    if(reason==='expired') f.write(db=>db.prepare('UPDATE pending_screenshot_batches SET expires_at=?').run(f.now()-1));
+    assert.ok([403,404].includes((await get(original)).status));
+  });
+});
+
+test('旧版草稿跳过重复图后保留原编号，文件被替换时不发出错误的图', async t=>{
+  const f=setup(t,async()=>success());
+  const id=f.lead('legacy-sparse');
+  const {pendingBatchId}=await f.upload(id,{files:[1,1,2]});
+  await until(()=>drafts(f).length===1);
+  f.write(db=>db.exec("UPDATE pending_screenshot_batches SET upload_json=json_remove(upload_json,'$.originalSlots')"));
+  const {token}=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name});
+  const get=value=>{
+    const url=new URL(value,'https://offline.example');
+    return f.core.routes.get(routeFor(url.pathname).path)(new Request(url,{headers:{authorization:'Bearer '+token}}));
+  };
+  const {items:[draft]}=await (await get('/sales/m-api/'+path(id)+'/pending')).json();
+  assert.equal(draft.originalCount,3);
+  assert.equal(draft.originalUrls[1],null);
+  assert.deepEqual(Buffer.from(await (await get(draft.originalUrls[2])).arrayBuffer()),png(2));
+  // 线上旧版没有 upload_json，只在消息里保存了上传序号和实际文件序号。
+  f.write(db=>db.exec('UPDATE pending_screenshot_batches SET upload_json=NULL'));
+  const previous=(await (await get('/sales/m-api/'+path(id)+'/pending')).json()).items[0];
+  assert.equal(previous.originalCount,3);
+  assert.equal(previous.originalUrls[1],null);
+  assert.deepEqual(Buffer.from(await (await get(previous.originalUrls[2])).arrayBuffer()),png(2));
+  writeFileSync(join(dir(f,pendingBatchId),'2.png'),png(3));
+  assert.equal((await get(draft.originalUrls[2])).status,404);
+});
+
+test('截图等待模型时其他客户的通话可完成转写，迟到的截图仍需手动核对', async t=>{
+  const gate=Promise.withResolvers();
+  const f=setup(t,()=>gate.promise,{transcribe:async()=>({segments:[{startSec:0,endSec:1,speaker:'客户',text:'只来自电话'}]})});
+  const shot=f.lead('shot-in-flight'),call=f.lead('call-other');
+  const {pendingBatchId}=await f.upload(shot);
+  try {
+    await until(()=>job(f,pendingBatchId)?.state==='running');
+    const {token}=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name});
+    const wav=Buffer.concat([Buffer.from('52494646a43e000057415645666d74201000000001000100401f0000803e00000200100064617461803e0000','hex'), Buffer.alloc(16000)]);
+    const route='/sales/m-api/customers/'+call+'/recordings';
+    const res=await f.core.routes.get(routeFor(route).path)(new Request('https://offline.example'+route+'?extension=wav',
+      {method:'POST',headers:{'content-type':'audio/wav',authorization:'Bearer '+token},body:wav}));
+    assert.equal(res.status,202);
+    const {recording:{recordingId}}=await res.json();
+    await f.core.recordings.tick();
+    const target='/followups/transcript?recordingId='+recordingId;
+    assert.equal((await f.http('customers/'+call+target)).lines[0].text,'只来自电话');
+    await f.http('customers/'+shot+target,{status:404});
+    assert.equal(job(f,pendingBatchId).state,'running');
+  } finally { gate.resolve(success()); }
+  await until(()=>drafts(f).length===1);
+  assert.equal((await f.http(path(shot)+'/pending')).items[0].status,'pending_confirmation');
+  assert.deepEqual((await f.http('customers/'+shot+'/evidence')).messages,[]);
+  assert.deepEqual((await f.http(path(call)+'/pending')).items,[]);
+});
+
+test('后台截图 202 与页面断开互不影响，换会话恢复原始行号和图序，确认后只入档一次', async t => {
+  const gate = Promise.withResolvers();
+  let modelSignal;
+  const f = setup(t, async (_, { signal, body }) => {
+    modelSignal = signal;
+    const data = JSON.parse(body).messages[0].content[1].image_url.url.split(',')[1];
+    await gate.promise;
+    return success([Buffer.from(data, 'base64').at(-1) === 1
+      ? { direction: 'incoming', content: '第一张', imageIndex: 0 }
+      : { direction: 'outgoing', content: '第三张', imageIndex: 0 }]);
+  });
+  const id = f.lead('reload'), client = new AbortController();
+  const result = await f.upload(id, { signal: client.signal, files: [1, 1, 2] });
+  const { pendingBatchId } = result;
+  assert.deepEqual(result, { status: 'recognizing', pendingBatchId, phase: 'queued', originalCount: 3,
+    progress: { completed: 0, total: 2 }, duplicateImages: [1] });
+  client.abort();
+  await until(() => modelSignal);
+  assert.equal(modelSignal.aborted, false);
+  assert.deepEqual(drafts(f), []);
+  const tray = () => f.http('screenshot-jobs').then(r => r.items);
+  const [running] = await tray();
+  assert.equal(running.phase, 'running');
+  assert.equal(running.customerId, id);
+  assert.equal(running.customerName, '客户');
+  assert.equal(running.sameBinding, true);
+  assert.equal((await f.http(path(id) + '/pending')).items[0].phase, 'running');
+  await f.http(path(id) + '/confirm', { body: { pendingBatchId }, status: 404 });
+  f.storage.updateCustomer(id, row => ({ ...row, name: '新姓名' }));
+  gate.resolve();
+  await until(() => drafts(f).length === 1);
+  const [summary] = await tray();
+  assert.equal(summary.status, 'pending_confirmation');
+  assert.deepEqual(summary.progress, { total: 2, completed: 2 });
+  assert.equal('messages' in summary, false);
+  const { items: [draft] } = await f.http(path(id) + '/pending');
+  assert.equal(draft.pendingBatchId, pendingBatchId);
+  assert.equal(draft.mismatchReason, 'title_mismatch');
+  assert.equal(draft.customerName, '新姓名');
+  assert.equal(draft.confirmationSchema, 2);
+  assert.deepEqual(draft.duplicateImages, [1]);
+  assert.deepEqual(draft.messages.map(m => [m.index, m.imageIndex, m.content]), [[0, 0, '第一张'], [1, 2, '第三张']]);
+  assert.doesNotMatch(JSON.stringify(draft), /mediaRef|imageSlot|sales-screenshots|tenantKey/);
+  assert.deepEqual((await f.http('customers/' + id + '/evidence')).messages, []);
+  const body = { pendingBatchId, confirmationSchema: 2, messages: [{ sourceIndex: 1, direction: 'outgoing',
+    content: '调整后', occurredAt: draft.messages[1].occurredAt }] };
+  const saved = await f.http(path(id) + '/confirm', { body });
+  assert.equal(saved.insertedCount, 1);
+  assert.equal((await f.http(path(id) + '/confirm', { body })).replayed, true);
+  assert.match(f.storage.read(db => db.prepare('SELECT media_ref FROM evidence_messages').get().media_ref), /\/2.png$/);
+  assert.deepEqual(await tray(), []);
+  assert.deepEqual((await f.http(path(id) + '/pending')).items, []);
+  assert.deepEqual(receipts(f).map(r => r.screenshot.imageIndex).sort(), [0, 2]);
+  const [receipt] = receipts(f);
+  assert.equal(receipt.state, 'success');
+  const metric = receipt.screenshot;
+  assert.deepEqual([metric.attempt, metric.imageCount, metric.imageBytes, metric.originalCount, metric.originalBytes], [1, 1, 9, 2, 18]);
+  assert.ok(metric.outputChars > 0 && metric.headersMs >= 0 && metric.durationMs >= metric.headersMs);
+  assert.doesNotMatch(JSON.stringify(receipt), /第一张|第三张|base64|Bearer/);
+});
+
+test('跨销售公平调度、全局与个人上限，排队和运行中可放弃，迟到结果不写回', async t => {
+  const calls = [];
+  const f = setup(t, (_, { signal, body }) => {
+    const bytes = JSON.parse(body).messages[0].content[1].image_url.url.split(',')[1];
+    const gate = Promise.withResolvers();
+    calls.push({ signal, gate, byte: Buffer.from(bytes, 'base64').at(-1) });
+    return gate.promise;
+  }, { concurrency: 2, perPersonConcurrency: 1, queueLimit: 4, perPersonQueueLimit: 3 });
+  const a = f.lead('a'), b = f.lead('b'), c = f.lead('c'), other = f.lead('other', f.manager);
+  const first = await f.upload(a);
+  const second = await f.upload(b, { files: [2] });
+  const third = await f.upload(c, { files: [3] });
+  assert.equal((await f.upload(c, { status: 429 })).code, 'SCREENSHOT_QUEUE_FULL');
+  await f.upload(other, { who: f.manager, files: [4] });
+  await until(() => calls.length === 2);
+  assert.deepEqual(calls.map(c => c.byte), [1, 4]);
+  assert.equal((await f.upload(other, { who: f.manager, status: 429 })).code, 'SCREENSHOT_QUEUE_FULL');
+  assert.equal((await f.http('screenshot-jobs')).items.length, 3);
+  assert.equal((await f.http('screenshot-jobs', { who: f.manager })).items.length, 1);
+  assert.equal((await f.http(path(a) + '/pending', { who: f.manager, status: 403 })).code, 'READ_ONLY');
+  const discard = (id, batch, status = 200) => f.http(path(id) + '/discard', { status, body: { pendingBatchId: batch.pendingBatchId } });
+  await discard(a, third, 403);
+  await discard(c, third);
+  await discard(a, first);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(existsSync(dir(f, first.pendingBatchId)), false);
+  assert.equal(existsSync(dir(f, third.pendingBatchId)), false);
+  calls[0].gate.resolve(success());
+  await until(() => calls.length === 3);
+  assert.equal(calls[2].byte, 2);
+  calls[1].gate.resolve(success());
+  calls[2].gate.resolve(success());
+  await until(() => drafts(f).length === 2);
+  assert.equal(drafts(f).some(d => d.batch_id === first.pendingBatchId), false);
+  await discard(b, second);
+  assert.equal(existsSync(dir(f, second.pendingBatchId)), false);
+  assert.equal(calls.length, 3);
+});
+
+test('停服中断的运行批次和未开始的排队批次在 Core 再启动后自动恢复', async t => {
+  let calls = 0;
+  const f = setup(t, () => ++calls === 1 ? new Promise(() => {}) : success(), { concurrency: 1 });
+  const id = f.lead('restart');
+  const a = await f.upload(id), b = await f.upload(id);
+  await until(() => calls === 1);
+  await f.core.stop();
+  assert.equal(job(f, a.pendingBatchId).state, 'running');
+  assert.equal(job(f, b.pendingBatchId).state, 'queued');
+  assert.doesNotMatch(job(f, b.pendingBatchId).input_json, /dsh_m_|tokenHash|apiKey|base64|assertCurrent/);
+  await f.core.start();
+  await until(() => drafts(f).length === 2);
+  assert.deepEqual(drafts(f).map(d => d.batch_id).sort(), [a.pendingBatchId, b.pendingBatchId].sort());
+  assert.equal(calls, 3);
+  assert.equal(receipts(f).filter(r => r.state === 'cancelled').length, 1);
+});
+
+test('排队客户易主、执行中客户跨租户、销售撤权、解绑均作废任务，禁止外发或写回', async t => {
+  for (const action of ['transfer', 'tenant', 'sales', 'unbind']) {
+    const gate = Promise.withResolvers();
+    let calls = 0;
+    const f = setup(t, () => { calls++; return gate.promise; }, { concurrency: 1 });
+    const a = f.lead('first'), b = f.lead('next');
+    const first = await f.upload(a), second = await f.upload(b);
+    await until(() => calls === 1);
+    if (action === 'transfer') {
+      for (const id of [a, b]) f.storage.updateCustomer(id, row => ({ ...row, owner: { id: f.manager.id } }));
+      assert.deepEqual((await f.http('screenshot-jobs')).items, []);
+      assert.deepEqual((await f.http(path(a) + '/pending', { who: f.manager })).items, []);
+    } else if (action === 'tenant') {
+      for (const id of [a, b]) f.storage.updateCustomer(id, row => ({ ...row, tenantKey: 'foreign' }));
+      await f.http(path(a) + '/pending', { status: 404 });
+    } else if (action === 'sales') {
+      f.write(db => db.prepare('UPDATE people SET sales_removed=1 WHERE id=?').run(f.seller.id));
+    } else {
+      f.write(db => db.prepare("UPDATE employee_wecom_accounts SET status='unbound' WHERE employee_id=?").run(f.seller.id));
+    }
+    gate.resolve(success());
+    await until(() => !job(f, second.pendingBatchId) && !existsSync(dir(f, second.pendingBatchId)));
+    assert.equal(existsSync(dir(f, first.pendingBatchId)), false, action);
+    assert.equal(calls, 1, action);
+    assert.deepEqual(drafts(f), [], action);
+  }
+});
+
+test('429 和 5xx 分次退避并可恢复，重试不占并发，每次尝试计费且不清零已有熔断计数', async t => {
+  const f = setup(t, () => {
+    const n = receipts(f).length;
+    if (n === 1) return new Response('', { status: 429, headers: { 'retry-after': '3' } });
+    if (n === 3) return new Response('', { status: 503 });
+    return success();
+  }, { concurrency: 1 });
+  f.storage.doc('model-usage').set('circuit', { failures: 4 });
+  const id = f.lead('retry');
+  const { pendingBatchId: key } = await f.upload(id);
+  const retry = n => job(f, key)?.state === 'queued' && job(f, key).attempts === n;
+  await until(() => retry(1));
+  assert.equal(job(f, key).available_at - f.now(), 3000);
+  const [item] = (await f.http(path(id) + '/pending')).items;
+  assert.equal(item.phase, 'retrying');
+  assert.equal(Date.parse(item.retryAt), f.now() + 3000);
+  await f.upload(f.lead('free'));
+  await until(() => drafts(f).length === 1);
+  assert.ok(retry(1));
+  f.advance(3000);
+  await until(() => retry(2));
+  assert.equal(job(f, key).available_at - f.now(), 2000);
+  f.advance(2000);
+  await until(() => drafts(f).length === 2);
+  const all = receipts(f);
+  assert.deepEqual(all.map(r => r.screenshot.attempt).sort(), [1, 1, 2, 3]);
+  assert.deepEqual(all.map(r => r.status).sort(), [200, 200, 429, 503]);
+  assert.equal(f.storage.doc('model-usage').get(all[0].date), 4);
+  assert.deepEqual(f.storage.doc('model-usage').get('circuit'), { failures: 4 });
+  const [day] = f.storage.read(screenshotDaily);
+  assert.deepEqual([day.calls, day.retries, day.images, day.bytes, day.success, day.failed], [4, 2, 4, 36, 2, 2]);
+  assert.deepEqual(day.failures, { 'HTTP 429': 1, 'HTTP 503': 1 });
+  assert.ok(day.successP50Ms >= 0 && day.successP90Ms >= day.successP50Ms);
+});
+
+test('后台超时最多三次，失败仅客户页可见，失败后能放弃', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 60_000 ? 10 : ms));
+  const f = setup(t, () => new Promise(() => {}));
+  const id = f.lead('timeout');
+  const { pendingBatchId } = await f.upload(id);
+  const state = () => job(f, pendingBatchId);
+  for (const n of [1, 2]) {
+    await until(() => state()?.state === 'queued' && state().attempts === n);
+    f.advance(3000);
+  }
+  await until(() => state()?.state === 'failed' && !existsSync(dir(f, pendingBatchId)));
+  const [failed] = (await f.http(path(id) + '/pending')).items;
+  assert.deepEqual([failed.status, failed.code, failed.attempts], ['failed', 'VLM_TIMEOUT', 3]);
+  assert.deepEqual((await f.http('screenshot-jobs')).items, []);
+  assert.deepEqual(receipts(f).map(r => r.failureKind), ['timeout', 'timeout', 'timeout']);
+  assert.equal(f.storage.read(screenshotDaily)[0].successP50Ms, null);
+  await f.http(path(id) + '/discard', { body: { pendingBatchId } });
+  assert.deepEqual((await f.http(path(id) + '/pending')).items, []);
+});
+
+test('上游响应体无法解析和永久 HTTP 错误不重试，连续失败也不熔断其他模型', async t => {
+  const responses = [
+    new Response('invalid'),
+    ...Array.from({ length: 5 }, () => new Response('private', { status: 402 })),
+  ];
+  const f = setup(t, () => responses.shift(), { concurrency: 1 });
+  const id = f.lead('bad');
+  for (let i = 0; i < 6; i++) await f.upload(id);
+  const failures = () => f.storage.read(db => db.prepare("SELECT * FROM screenshot_jobs WHERE state='failed'").all());
+  await until(() => failures().length === 6);
+  assert.ok(failures().every(row => row.attempts === 1 && row.error_code === 'VLM_UPSTREAM_ERROR'));
+  assert.equal(receipts(f).length, 6);
+  assert.ok(receipts(f).every(r => r.state === 'failed'));
+  assert.ok(!f.storage.doc('model-usage').get('circuit')?.pausedUntil);
+  assert.deepEqual(drafts(f), []);
+  f.advance(86_400_001);
+  assert.deepEqual((await f.http(path(id) + '/pending')).items, []);
+});
+
+test('原会话过期仍能完成，同一销售的其他有效绑定只见摘要，勿扰客户确认不触发军师', async t => {
+  const gate = Promise.withResolvers();
+  const f = setup(t, () => gate.promise);
+  const id = f.lead('second-binding');
+  f.storage.updateCustomer(id, row => ({ ...row, crmV2: { ...row.crmV2, contactRestricted: true } }));
+  f.directory.bind(f.seller.id, { corpId: f.corp, userId: 'second', name: '二号' });
+  const { pendingBatchId } = await f.upload(id);
+  await until(() => job(f, pendingBatchId).state === 'running');
+  f.advance(13 * 3600_000);
+  gate.resolve(success());
+  await until(() => drafts(f).length === 1);
+  const { token } = f.sessions.issue(f.seller.id, { sessionKind: 'sales_wecom', corpId: f.corp, userId: 'second' });
+  async function otherBinding(route, post = false) {
+    const url = new URL('/sales/m-api/' + route, 'https://offline.example');
+    return f.core.routes.get(routeFor(url.pathname).path)(new Request(url, {
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      ...(post && { method: 'POST', body: JSON.stringify({ pendingBatchId }) }),
+    }));
+  }
+  const { items: [summary] } = await (await otherBinding('screenshot-jobs')).json();
+  assert.equal(summary.sameBinding, false);
+  assert.equal(summary.pendingBatchId, pendingBatchId);
+  assert.deepEqual((await (await otherBinding(path(id) + '/pending')).json()).items, []);
+  for (const suffix of ['/discard', '/confirm']) assert.equal((await otherBinding(path(id) + suffix, true)).status, 403);
+  const result = await f.http(path(id) + '/confirm', { body: { pendingBatchId } });
+  assert.equal(result.coachEligible, false);
+});
+
+test('旧同步上传与新页面共用并发，旧草稿可回读并按 24 小时过期，不允许越权查询', async t => {
+  let calls = 0;
+  const gate = Promise.withResolvers();
+  const f = setup(t, () => ++calls === 1 ? gate.promise : success(), { concurrency: 1 });
+  const id = f.lead('old');
+  await f.upload(id);
+  await until(() => calls === 1);
+  const legacy = f.upload(id, { query: '', status: 200 });
+  await until(() => f.storage.read(db => db.prepare('SELECT count(*) AS n FROM screenshot_jobs').get().n) === 2);
+  assert.equal(calls, 1);
+  gate.resolve(success());
+  const old = await legacy;
+  assert.equal(old.status, 'pending_confirmation');
+  f.write(db => db.prepare('UPDATE pending_screenshot_batches SET upload_json=NULL WHERE batch_id=?').run(old.pendingBatchId));
+  const list = await f.http(path(id) + '/pending');
+  assert.equal(list.items.length, 2);
+  assert.deepEqual(list.items.find(item => item.pendingBatchId === old.pendingBatchId).messages, old.messages);
+  await f.http('screenshot-jobs', { who: f.boss, status: 403 });
+  await f.http('screenshot-jobs?owner=any', { status: 400 });
+  await f.upload(id, { query: '?async=0', status: 400 });
+  await f.upload(id, { query: '?async=1&async=1', status: 400 });
+  f.advance(86_400_000);
+  assert.deepEqual((await f.http('screenshot-jobs')).items, []);
+  assert.deepEqual((await f.http(path(id) + '/pending')).items, []);
+});
+
+test('混传切段和原图，乱序并发、部分进度、原图配额与确认后的原图映射', async t => {
+  const gates = new Map();
+  const f = setup(t, (_, { body }) => {
+    const byte = readByte(body), gate = Promise.withResolvers();
+    gates.set(byte, gate);
+    return gate.promise;
+  });
+  const id = f.lead('parallel');
+  const { pendingBatchId: key, progress, duplicateImages } = await f.upload(id, {
+    files: [1, 1, 3], segments: [...split([11, 12, 13]).reverse(), ...split([21, 22], 1)],
+  });
+  assert.deepEqual(progress, { total: 4, completed: 0 });
+  assert.deepEqual(duplicateImages, [1]);
+  await until(() => gates.size === 4);
+  assert.deepEqual([...gates.keys()].sort((a,b) => a - b), [3, 11, 12, 13]);
+  assert.equal(f.storage.read(db => db.prepare("SELECT count FROM screenshot_rate_usage WHERE bucket_kind='day'").get().count), 3);
+  const lead = f.storage.getCustomer(id).body, directory = join(f.folder, 'sales-screenshots');
+  const media = ref => screenshotMedia(f.storage.open(), directory, 'tenant', lead, 'screenshot-' + key + '/' + ref);
+  assert.throws(() => media('segment-0.tmp'), { code: 'MEDIA_NOT_FOUND' });
+  f.advance(500);
+  gates.get(3).resolve(compact([['o', '我会把明天的安排发给你'], ['i', '最后一条']], ''));
+  gates.get(13).resolve(compact([['i', '后段没有时间'], ['o', '我会把明天的安排发给你']], ''));
+  gates.get(12).resolve(compact([['i', '这是一条被切开的完整气泡'], ['o', '中段']], ''));
+  await until(() => receipts(f).filter(r => r.state === 'success').length === 3);
+  const pending = async () => (await f.http(path(id) + '/pending')).items[0];
+  for (const item of [await pending(), (await f.http('screenshot-jobs')).items[0]]) {
+    assert.deepEqual(item.progress, { completed: 3, total: 4 });
+    assert.equal(item.phase, 'running');
+    assert.ok(!('messages' in item));
+  }
+  f.advance(700);
+  gates.get(11).resolve(compact([['i', '第一条', '昨天 10:21'], ['i', '这是一条被切', null, 'b']]));
+  await until(() => drafts(f).length === 1);
+  const draft = await pending();
+  assert.deepEqual(draft.progress, { completed: 4, total: 4 });
+  assert.equal(draft.partnerTitle, '客户');
+  assert.equal(draft.mismatchWarning, false);
+  assert.deepEqual(draft.messages.map(m => [m.index, m.imageIndex, m.content]), [
+    [0, 0, '第一条'], [1, 0, '这是一条被切开的完整气泡'], [2, 0, '中段'], [3, 0, '后段没有时间'],
+    [4, 0, '我会把明天的安排发给你'], [5, 2, '最后一条'],
+  ]);
+  assert.ok(draft.messages.every(m => m.occurredAt === '2026-12-09T02:21:00.000Z'));
+  assert.deepEqual(readdirSync(dir(f, key)), ['1.png', '2.png']);
+  assert.equal(f.storage.read(db => db.prepare('SELECT count(*) AS n FROM screenshot_job_segments').get().n), 0);
+  const [batch] = f.storage.read(db => screenshotGrouped(db, 'batch'));
+  const [segments] = f.storage.read(db => screenshotGrouped(db, 'segment'));
+  assert.deepEqual([batch.units, batch.calls, batch.success, batch.bytes, batch.successP50Ms], [1, 4, 1, 18, 1200]);
+  assert.deepEqual([segments.units, segments.bytes, segments.successP50Ms, segments.successMaxMs], [4, 36, 500, 1200]);
+  assert.ok(batch.outputChars > 0 && batch.outputChars === segments.outputChars);
+  assert.doesNotMatch(JSON.stringify(receipts(f)), /完整气泡|第一条|客户|base64/);
+  await f.http(path(id) + '/confirm', { body: { pendingBatchId: key } });
+  assert.deepEqual(Buffer.from(await media('1.png').arrayBuffer()), png(1));
+  assert.deepEqual(Buffer.from(await media('2.png').arrayBuffer()), png(3));
+  assert.throws(() => media('segment-0.tmp'), { code: 'MEDIA_NOT_FOUND' });
+  const second = f.upload(id, { files: [1, 4], segments: split([51, 52]), query: '', status: 200 });
+  await until(() => gates.size === 7);
+  for (const n of [51, 52, 4]) gates.get(n).resolve(compact([['i', '新结果' + n]], n === 4 ? '不同客户' : '客 户'));
+  const result = await second;
+  assert.equal(result.mismatchReason, 'title_mismatch');
+  assert.equal(result.partnerTitle, '客 户');
+  assert.equal(result.alreadyUploaded, true);
+  assert.deepEqual(result.messages.map(m => !!m.alreadyUploaded), [true, true, false]);
+});
+
+test('仅失败段按 Retry-After 重试，重启保留成功段及进度，调用按段计费', async t => {
+  const counts = new Map();
+  const f = setup(t, (_, { body }) => {
+    const byte = readByte(body);
+    counts.set(byte, (counts.get(byte) ?? 0) + 1);
+    if (byte === 12 && counts.get(12) === 1) return new Response('', { status: 429, headers: { 'retry-after': '3' } });
+    return compact([['i', String(byte)]]);
+  });
+  const id = f.lead('retry-parts');
+  const { pendingBatchId: key } = await f.upload(id, { segments: split([11, 12, 13]) });
+  await until(() => receipts(f).length === 3 && job(f, key)?.state === 'queued');
+  const pending = async () => (await f.http(path(id) + '/pending')).items[0];
+  assert.deepEqual((await pending()).progress, { completed: 2, total: 3 });
+  assert.equal((await pending()).phase, 'retrying');
+  await f.core.stop();
+  f.advance(3100);
+  await f.core.start();
+  await until(() => drafts(f).length === 1);
+  assert.deepEqual([counts.get(11), counts.get(12), counts.get(13)], [1, 2, 1]);
+  assert.deepEqual((await pending()).messages.map(m => m.content), ['11', '12', '13']);
+  const all = receipts(f);
+  assert.equal(f.storage.doc('model-usage').get(all[0].date), 4);
+  assert.equal(f.storage.read(db => db.prepare("SELECT sum(count) AS n FROM screenshot_rate_usage WHERE bucket_kind='day'").get().n), 1);
+  assert.deepEqual(all.filter(r => r.screenshot.attempt > 1).map(r => r.screenshot.part), [1]);
+  const [batch] = f.storage.read(db => screenshotGrouped(db, 'batch'));
+  assert.deepEqual([batch.units, batch.success, batch.retries, batch.calls, batch.successP90Ms], [1, 1, 1, 4, 3100]);
+  assert.deepEqual(readdirSync(dir(f, key)), ['1.png']);
+});
+
+test('分段并发同时受全局、个人限制，放弃中断本批所有调用且不占用其他人的名额', async t => {
+  const calls = [];
+  const f = setup(t, (_, { body, signal }) => {
+    const gate = Promise.withResolvers();
+    calls.push({ byte: readByte(body), gate, signal });
+    return gate.promise;
+  }, { segmentConcurrency: 3, perPersonSegmentConcurrency: 2 });
+  const a = f.lead('large'), b = f.lead('small', f.manager);
+  const { pendingBatchId } = await f.upload(a, { segments: split([10, 11, 12, 13, 14]) });
+  await until(() => calls.length === 2);
+  await f.upload(b, { who: f.manager, files: [20, 21] });
+  await until(() => calls.length === 3);
+  assert.equal(calls[2].byte, 20);
+  calls[0].gate.resolve(compact([['i', '已完成一段']]));
+  await until(() => calls.length === 4);
+  assert.equal(calls[3].byte, 12);
+  await f.http(path(a) + '/discard', { body: { pendingBatchId } });
+  assert.ok(calls[1].signal.aborted && calls[3].signal.aborted);
+  assert.equal(calls[2].signal.aborted, false);
+  assert.ok(!existsSync(dir(f, pendingBatchId)));
+  await until(() => calls.length === 5);
+  assert.equal(calls[4].byte, 21);
+  for (const c of calls) c.gate.resolve(compact([['i', String(c.byte)]]));
+  await until(() => drafts(f).length === 1);
+  assert.equal(drafts(f)[0].customer_id, b);
+  assert.equal(calls.length, 5);
+});
+
+test('切段后原图被替换或失效不出草稿，失败保留计数且清理所有图片和临时文本', async t => {
+  const gate = Promise.withResolvers();
+  const f = setup(t, async () => { await gate.promise; return compact([['o', '临时文本']]); });
+  const id = f.lead('lost-original');
+  const { pendingBatchId: key } = await f.upload(id, { segments: split([11, 12]) });
+  await until(() => receipts(f).length === 2);
+  writeFileSync(join(dir(f, key), '1.png'), png(2));
+  gate.resolve();
+  await until(() => job(f, key)?.state === 'failed' && !existsSync(dir(f, key)));
+  const [failed] = (await f.http(path(id) + '/pending')).items;
+  assert.equal(failed.code, 'MEDIA_NOT_FOUND');
+  assert.deepEqual(failed.progress, { total: 2, completed: 2 });
+  assert.equal(f.storage.read(db => db.prepare('SELECT count(result_json) AS n FROM screenshot_job_segments').get().n), 0);
+  assert.deepEqual(drafts(f), []);
+});
+
+test('一期未结算批次恢复为每张原图一段，全部段落库后再中断只恢复合并', async t => {
+  const calls = [];
+  let block = true;
+  const f = setup(t, (_, { body }) => {
+    const byte = readByte(body);
+    calls.push(byte);
+    return block ? new Promise(() => {}) : compact([['i', '旧图' + byte]]);
+  }, { segmentConcurrency: 1 });
+  const id = f.lead('upgrade');
+  const { pendingBatchId: old } = await f.upload(id, { files: [1, 2] });
+  const { pendingBatchId: done } = await f.upload(id, { files: [3], segments: split([31, 32]) });
+  await until(() => calls.length === 1);
+  await f.core.stop();
+  f.write(db => {
+    // 模拟审计补充前已创建的分段表。
+    db.exec('ALTER TABLE screenshot_job_segments DROP COLUMN format_retried');
+    db.prepare("UPDATE screenshot_jobs SET input_json=json_remove(input_json,'$.batch.segments','$.batch.originalBytes') WHERE batch_id=?")
+      .run(old);
+    db.prepare('DELETE FROM screenshot_job_segments WHERE batch_id=?').run(old);
+    db.prepare("UPDATE screenshot_jobs SET state='running',attempts=1 WHERE batch_id=?").run(done);
+    for (const i of [0, 1]) {
+      db.prepare("UPDATE screenshot_job_segments SET state='done',attempts=1,result_json=? WHERE batch_id=? AND ordinal=?")
+        .run(JSON.stringify({ title: '客户', messages: [{ direction: 'incoming', content: '已识别' + i }] }), done, i);
+    }
+  });
+  block = false;
+  await f.core.start();
+  await until(() => drafts(f).length === 2);
+  assert.deepEqual(calls, [1, 1, 2]);
+  const byId = new Map((await f.http(path(id) + '/pending')).items.map(d => [d.pendingBatchId, d]));
+  assert.deepEqual(byId.get(done).messages.map(m => m.content), ['已识别0','已识别1']);
+  assert.deepEqual(byId.get(old).messages.map(m => m.imageIndex), [0,1]);
+  assert.ok(receipts(f).every(r => r.screenshot.attempt === 1));
+  assert.deepEqual(readdirSync(dir(f, done)), ['1.png']);
+});
+
+test('新草稿保留的相邻两句短回复，人工修改后入档不再触发旧的批内去重', async t => {
+  const f = setup(t, () => compact([['i', '好的', '09:40'], ['o', '收到']]));
+  const id = f.lead('short-rows');
+  const { pendingBatchId, messages } = await f.upload(id, { files: [1, 2], query: '', status: 200 });
+  assert.deepEqual(messages.map(m => m.content), ['好的', '收到', '好的', '收到']);
+  assert.ok(messages.every(m => m.timeText === '09:40' && !m.timeEstimated));
+  const saved = await f.http(path(id) + '/confirm', { body: { pendingBatchId, confirmationSchema: 2,
+    messages: messages.map(m => ({ sourceIndex: m.index, content: m.content, direction: m.direction, occurredAt: m.occurredAt })) } });
+  assert.equal(saved.insertedCount, 4);
+});
+
+test('长图超过两百行，按已识别的真实原始行号核对和修改后完整保存', async t => {
+  const f = setup(t, (_, { body }) => {
+    const byte = readByte(body);
+    return compact(Array.from({ length: 101 }, (_, i) => ['i', '对话-' + byte + '-' + i]));
+  });
+  const id = f.lead('long-rows');
+  const { pendingBatchId, messages } = await f.upload(id, { segments: split([1, 2]), query: '', status: 200 });
+  assert.equal(messages.length, 202);
+  const saved = await f.http(path(id) + '/confirm', { body: { pendingBatchId, confirmationSchema: 2,
+    messages: messages.map(m => ({ sourceIndex: m.index, content: m.content + '。', direction: m.direction, occurredAt: m.occurredAt })) } });
+  assert.equal(saved.insertedCount, 202);
+});
+
+test('空段计入完成进度和标题投票，空段两侧不跨段去重且时间延续', async t => {
+  const last = Promise.withResolvers();
+  const text = '这是销售需要核对的同一句话';
+  const f = setup(t, (_, { body }) => {
+    switch (readByte(body)) {
+      case 1: return compact([], '客户');
+      case 2: return compact([['i', text, '昨天 09:30']], '');
+      case 3: return compact([['u', '  ']], '');
+      case 4: return last.promise;
+    }
+  });
+  const id = f.lead('empty-parts');
+  const { pendingBatchId } = await f.upload(id, { segments: split([1, 2, 3, 4]) });
+  await until(() => receipts(f).filter(r => r.state === 'success').length === 3);
+  for (const route of ['screenshot-jobs', path(id) + '/pending']) {
+    assert.deepEqual((await f.http(route)).items[0].progress, { completed: 3, total: 4 });
+  }
+  last.resolve(compact([['i', text]], ''));
+  await until(() => drafts(f).length === 1);
+  const [draft] = (await f.http(path(id) + '/pending')).items;
+  assert.equal(draft.partnerTitle, '客户');
+  assert.equal(draft.mismatchWarning, false);
+  assert.deepEqual(draft.progress, { completed: 4, total: 4 });
+  assert.deepEqual(draft.messages.map(m => [m.index, m.content, m.imageIndex, m.occurredAt, m.timeEstimated]), [
+    [0, text, 0, '2026-12-09T01:30:00.000Z', false], [1, text, 0, '2026-12-09T01:30:00.000Z', true],
+  ]);
+  assert.deepEqual(readdirSync(dir(f, pendingBatchId)), ['1.png']);
+  const [batch] = f.storage.read(db => screenshotGrouped(db, 'batch'));
+  assert.deepEqual([batch.success, batch.emptySegments, batch.emptyBatches, batch.retries], [1, 2, 0, 0]);
+});
+
+test('整批全空才报 EMPTY_EXTRACTION，同步和后台均不重试，不留草稿或文件', async t => {
+  const f = setup(t, (_, { body }) => readByte(body) === 1 ? compact([]) : success([]));
+  const id = f.lead('all-empty');
+  const { pendingBatchId } = await f.upload(id, { segments: split([1, 2]) });
+  await until(() => job(f, pendingBatchId)?.state === 'failed' && !existsSync(dir(f, pendingBatchId)));
+  const [failed] = (await f.http(path(id) + '/pending')).items;
+  assert.deepEqual([failed.code, failed.attempts, failed.progress], ['EMPTY_EXTRACTION', 1, { completed: 2, total: 2 }]);
+  const error = await f.upload(id, { query: '', status: 422, files: [1, 2] });
+  assert.equal(error.code, 'EMPTY_EXTRACTION');
+  assert.equal(receipts(f).length, 4);
+  assert.ok(receipts(f).every(r => r.state === 'success' && r.screenshot.messageCount === 0));
+  const [batch] = f.storage.read(db => screenshotGrouped(db, 'batch'));
+  const [segments] = f.storage.read(db => screenshotGrouped(db, 'segment'));
+  assert.deepEqual([batch.success, batch.emptyBatches, batch.incomplete, batch.successP50Ms], [0, 2, 0, null]);
+  assert.deepEqual([segments.success, segments.emptySegments, segments.retries], [4, 4, 0]);
+  assert.deepEqual(drafts(f), []);
+  assert.deepEqual(readdirSync(join(f.folder, 'sales-screenshots')), []);
+});
+
+test('相接段的同文长句全部入档，硬切重叠 240 像素才去重，跨段时间连续', async t => {
+  const text = '请把刚才说的资料发给我', overlap = '资料和详细安排我都发给您';
+  const f = setup(t, (_, { body }) => {
+    switch (readByte(body)) {
+      case 1: return compact([['i', text, '09:15']]);
+      case 2: return compact([['i', text], ['o', overlap]]);
+      case 3: return compact([['o', overlap], ['i', '谢谢', '09:18']]);
+    }
+  });
+  const id = f.lead('touching-seams');
+  const { pendingBatchId, messages } = await f.upload(id, { query: '', status: 200, segments: [
+    ['segment.0.0.3.0.2000', 1], ['segment.0.1.3.2000.2000', 2], ['segment.0.2.3.3760.2240', 3],
+  ] });
+  const at = '2026-12-10T01:15:00.000Z', later = '2026-12-10T01:18:00.000Z';
+  const expected = [[text, at, false], [text, at, true], [overlap, at, true], ['谢谢', later, false]];
+  assert.deepEqual(messages.map(m => [m.content, m.occurredAt, m.timeEstimated]), expected);
+  const saved = await f.http(path(id) + '/confirm', { body: { pendingBatchId, confirmationSchema: 2,
+    messages: messages.map(m => ({ sourceIndex: m.index, content: m.content, direction: m.direction, occurredAt: m.occurredAt })) } });
+  assert.deepEqual([saved.insertedCount, saved.dedupedCount], [4, 0]);
+  const chat = f.storage.read(db => readChatMessages(db, 'tenant', f.corp, id));
+  assert.deepEqual(chat.map(m => [m.text, m.at, m.timeEstimated]), expected);
+  assert.equal((await f.http('customers/' + id + '/evidence')).messages.length, 4);
+});
+
+test('模型输出坏 JSON 只重试对应段一次，成功段和空段复用，重试正常准入计费', async t => {
+  const counts = new Map();
+  const f = setup(t, (_, { body }) => {
+    const byte = readByte(body);
+    counts.set(byte, (counts.get(byte) ?? 0) + 1);
+    if (byte === 2 && counts.get(byte) === 1) return Response.json({ choices: [{ message: { content: '{bad' } }] });
+    return compact(byte === 3 ? [] : [['i', String(byte)]]);
+  });
+  f.storage.doc('model-usage').set('circuit', { failures: 4 });
+  const id = f.lead('bad-json');
+  const { pendingBatchId: key } = await f.upload(id, { segments: split([1, 2, 3]) });
+  await until(() => job(f, key)?.state === 'queued' && job(f, key).attempts === 1 && receipts(f).length === 3);
+  const [item] = (await f.http(path(id) + '/pending')).items;
+  assert.equal(item.phase, 'retrying');
+  assert.equal(Date.parse(item.retryAt), f.now() + 1000);
+  assert.deepEqual(item.progress, { completed: 2, total: 3 });
+  f.advance(1000);
+  await until(() => drafts(f).length === 1);
+  assert.deepEqual([counts.get(1), counts.get(2), counts.get(3)], [1, 2, 1]);
+  const [draft] = (await f.http(path(id) + '/pending')).items;
+  assert.deepEqual(draft.messages.map(m => m.content), ['1', '2']);
+  const all = receipts(f);
+  assert.equal(all.filter(r => r.failureKind === 'invalid_output').length, 1);
+  assert.deepEqual(all.filter(r => r.screenshot.attempt === 2).map(r => r.screenshot.part), [1]);
+  assert.equal(f.storage.doc('model-usage').get(all[0].date), 4);
+  assert.deepEqual(f.storage.doc('model-usage').get('circuit'), { failures: 4 });
+  assert.deepEqual(f.storage.doc('mobile-ai-daily-usage').entries(), []);
+  assert.equal(f.storage.read(db => db.prepare("SELECT sum(count) AS n FROM screenshot_rate_usage WHERE bucket_kind='day'").get().n), 1);
+});
+
+test('格式重试次数跨重启保留，二次坏结果终止，不把损坏的段当空段', async t => {
+  const f = setup(t, (_, { body }) => readByte(body) === 1 ? success() : success([{ content: 4 }]));
+  const id = f.lead('bad-again');
+  const { pendingBatchId: key } = await f.upload(id, { segments: split([1, 2]) });
+  await until(() => job(f, key)?.state === 'queued' && job(f, key).attempts === 1 && receipts(f).length === 2);
+  await f.core.stop();
+  f.advance(1000);
+  await f.core.start();
+  await until(() => job(f, key)?.state === 'failed' && !existsSync(dir(f, key)));
+  const [failed] = (await f.http(path(id) + '/pending')).items;
+  assert.deepEqual([failed.code, failed.attempts, failed.progress], ['AI_OUTPUT_INVALID', 2, { completed: 1, total: 2 }]);
+  assert.deepEqual(receipts(f).map(r => r.screenshot.part).sort(), [0, 1, 1]);
+  assert.deepEqual(drafts(f), []);
+});
+
+test('格式重试重新核对全局额度，额度不足不外发、不多扣', async t => {
+  let calls = 0;
+  const f = setup(t, () => { calls++; return compact([['x', '无效方向']]); }, { modelQuota: 1 });
+  const id = f.lead('format-limit');
+  const { pendingBatchId: key } = await f.upload(id);
+  await until(() => job(f, key)?.state === 'queued' && job(f, key).attempts === 1);
+  f.advance(1000);
+  await until(() => job(f, key)?.state === 'failed');
+  assert.equal(job(f, key).error_code, 'MODEL_LIMIT');
+  assert.equal(calls, 1);
+  assert.equal(receipts(f).length, 1);
+  assert.equal(f.storage.doc('model-usage').get(receipts(f)[0].date), 1);
+});
+
+test('网络错误后仍可重试一次格式错误，单段总尝试不超过三次', async t => {
+  const responses = [new Response('', { status: 503 }), compact(false), new Response('', { status: 429 })];
+  const f = setup(t, () => responses.shift());
+  const id = f.lead('mixed-errors');
+  const { pendingBatchId: key } = await f.upload(id);
+  for (const n of [1, 2]) {
+    await until(() => job(f, key)?.state === 'queued' && job(f, key).attempts === n);
+    assert.equal(job(f, key).available_at - f.now(), 1000 * n);
+    f.advance(1000 * n);
+  }
+  await until(() => job(f, key)?.state === 'failed');
+  assert.equal(job(f, key).attempts, 3);
+  assert.equal(receipts(f).length, 3);
+  assert.equal(responses.length, 0);
+});

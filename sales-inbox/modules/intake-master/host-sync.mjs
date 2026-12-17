@@ -1,40 +1,43 @@
-import { dateInTimezone } from '../../business-clock.mjs';
+import { requireIntakeRunning } from './rollback.mjs';
+import { ensureIntakeFacts, recordIntakeFact } from './facts.mjs';
 import { createIntakeConsumer } from './consumer.mjs';
 
 const losses = new Set(['deleted_by_customer', 'deleted_by_staff', 'transfer_deleted']);
 
-export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals, accountHealth, tenantKey,
-  now = Date.now, limit = 200, onError = error => process.emitWarning(error) }) {
+export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals, accountHealth, tenantKey, configuredCorps,
+  now = Date.now, limit = 200, replayOnly = false, onError = error => process.emitWarning(error) }) {
   const runTransaction = work => storage.transaction(() => storage.read(work));
-  runTransaction(db => db.exec(`CREATE TABLE IF NOT EXISTS intake_event_facts (
-    event_key TEXT PRIMARY KEY, tenant_key TEXT NOT NULL, corp_id TEXT NOT NULL, customer_id TEXT NOT NULL,
-    follow_userid TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT '', event_type TEXT NOT NULL,
-    occurred_at TEXT NOT NULL, business_date TEXT NOT NULL, state_changed INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS idx_ief_tenant_date ON intake_event_facts(tenant_key,business_date,event_type);
-  CREATE INDEX IF NOT EXISTS idx_ief_corp_user_date ON intake_event_facts(corp_id,follow_userid,business_date)`));
-  const consumer = createIntakeConsumer({ readDb: work => storage.read(work), runTransaction, fetchEvents, limit, now });
+  runTransaction(db => { requireIntakeRunning(db); ensureIntakeFacts(db); });
+  const consumer = createIntakeConsumer({ readDb: work => storage.read(work), runTransaction, fetchEvents, limit, now,
+    strictContinuity: true, replayOnly });
   function applyEvent(event, db) {
     const { corpId, customerId, externalId, followUserId, followNameSnapshot, type } = event;
     const tenant = typeof tenantKey === 'function' ? tenantKey() :
-      tenantKey ?? storage.readFile?.('sales-feishu-company.json', null)?.tenantKey ?? event.tenantKey;
+      tenantKey ?? storage.readFile?.('sales-feishu-company.json', null)?.tenantKey;
     if (!tenant || (event.tenantKey && event.tenantKey !== tenant)) throw new Error('Invalid intake tenant');
-    const userId = event.ownerUserid || followUserId;
+    if (configuredCorps && !configuredCorps().includes(corpId)) throw new Error('Invalid intake enterprise');
+    if (event.ownerUserid && event.ownerUserid !== followUserId) throw new Error('Invalid intake member');
+    if (!replayOnly && event.eventVersion == null)
+      throw new Error('Unversioned M1 feed: upgrade the source before advancing the live cursor');
+    const lead = storage.getCustomer(customerId)?.body;
+    if (lead && ((lead.tenantKey && lead.tenantKey !== tenant) || (lead.wecom?.corpId && lead.wecom.corpId !== corpId) ||
+        (lead.wecom?.externalId && lead.wecom.externalId !== externalId))) throw new Error('Intake customer tenant mismatch');
+    if (replayOnly || event.eventVersion !== 2) {
+      // Pre-upgrade events describe history, not actions to apply to today's CRM.
+      // Do not resolve a live queue slot, edit a card or trigger account alerts.
+      recordIntakeFact(db, tenant, event, '', new Date(now()).toISOString(), true);
+      return;
+    }
+    const userId = followUserId;
     const owner = resolveOwner(corpId, userId, followNameSnapshot || userId);
     if (!owner?.id) throw new Error('Unresolved intake owner');
     const changed = event.stateChanged === true;
-    db.prepare(`INSERT OR IGNORE INTO intake_event_facts(event_key,tenant_key,corp_id,customer_id,follow_userid,
-      owner_id,event_type,occurred_at,business_date,state_changed,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(event.eventKey, tenant, corpId, customerId, followUserId, owner.id, type, event.occurredAt,
-        dateInTimezone(event.occurredAt), Number(changed), new Date(now()).toISOString());
+    if (!recordIntakeFact(db, tenant, event, owner.id, new Date(now()).toISOString())) return;
     const health = accountHealth?.recordEvent(event, { db });
     if (typeof health?.then === 'function') {
       Promise.resolve(health).catch(onError);
       throw new TypeError('Account health event writes must be synchronous');
     }
-    const lead = storage.getCustomer(customerId)?.body;
-    if (lead?.tenantKey && lead.tenantKey !== tenant) throw new Error('Intake customer tenant mismatch');
     const added = type === 'added' || type === 're_added';
     const otherPrimary = event.primaryOwnerUserid && event.primaryOwnerUserid !== userId;
     if (!lead) {
@@ -43,10 +46,16 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
       storage.insertCustomer({ id: customerId, tenantKey: tenant, owner: { id: primary.id, name: primary.name },
         name: event.customerName || externalId, source: '企微客户联系', enteredAt: event.enteredAt || event.occurredAt,
         stage: '待首联', events: [], wecom: { corpId, externalId, memberId: event.primaryOwnerUserid || userId,
-          memberName: otherPrimary ? primary.name : followNameSnapshot || owner.name, state: event.stateCode, removed: false } });
+          ...(primary.takeoverId && {takeoverId:primary.takeoverId}),
+          ...(primary.pausedBindingId && {pausedBindingId:primary.pausedBindingId}),
+          memberName: otherPrimary ? primary.name : followNameSnapshot || owner.name, state: event.stateCode,
+          addedMemberId: followUserId, addWay: event.timeProvisional ? null : event.addWay ?? null, removed: false } });
       return;
     }
     const wecom = { ...lead.wecom, corpId, externalId };
+    const latest = Math.max(Date.parse(lead.enteredAt) || 0, Date.parse(wecom.intakeChangedAt) || 0,
+      ...(lead.events ?? []).filter(e => e.type === 'handoff').map(e => Date.parse(e.at) || 0));
+    if (changed && Date.parse(added ? event.enteredAt || event.occurredAt : event.occurredAt) < latest) return;
     let name = lead.name, nextOwner = lead.owner;
     const protectedWon = () => lead.crmV2?.terminalType === 'won' || Boolean(deals?.latestConfirmed?.(lead.id));
     const metadataOnly = !changed || type === 'profile_updated';
@@ -54,17 +63,19 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
       if (metadataOnly && (!name || name === externalId) && event.customerName) name = event.customerName;
       if ((!wecom.memberId || wecom.memberId === userId) && (!wecom.memberName || wecom.memberName === userId))
         wecom.memberName = followNameSnapshot || wecom.memberName;
-      wecom.state ||= event.stateCode;
+      if (wecom.addedMemberId === userId && event.relationEpoch === 1) wecom.state ||= event.stateCode;
     } else if (type === 'owner_changed') {
-      nextOwner = { id: owner.id, name: owner.name };
-      Object.assign(wecom, { memberId: userId, memberName: followNameSnapshot || owner.name });
+      // M1 chooses a primary follower, not a CRM owner. Only an independent
+      // transfer receipt can authorize a handoff.
+      if (!event.previousOwnerUserid || event.previousOwnerUserid !== wecom.memberId || userId === wecom.memberId) return;
+      wecom.transferReview = { from:wecom.memberId, to:userId,
+        reason:event.otherActiveFollowers > 0 ? 'multiple' : 'unverified' };
     } else if (added) {
-      name = event.customerName || name;
-      if (!otherPrimary && (event.primaryOwnerUserid || !nextOwner?.id || wecom.memberId === userId)) {
+      if (!name || name === externalId) name = event.customerName || name;
+      if (!otherPrimary && !nextOwner?.id) {
         nextOwner = { id: owner.id, name: owner.name };
         Object.assign(wecom, { memberId: userId, memberName: followNameSnapshot || owner.name });
       }
-      wecom.state = event.stateCode || wecom.state;
       if (type === 're_added') {
         wecom.removed = false;
         delete wecom.removedAt;
@@ -74,12 +85,14 @@ export function createIntakeHostSync({ storage, fetchEvents, resolveOwner, deals
       Object.assign(wecom, { removed: true, removedAt: event.occurredAt,
         removedBy: type === 'deleted_by_customer' ? 'customer' : type === 'deleted_by_staff' ? 'staff' : 'transfer' });
     } else return;
+    if (!metadataOnly && !added) wecom.intakeChangedAt = event.occurredAt;
     const next = { ...lead, name, owner: nextOwner, wecom };
     if (JSON.stringify(next) !== JSON.stringify(lead)) storage.updateCustomer(customerId, () => next);
   }
   async function syncOnce() {
     const state = await consumer.pollOnce({ applyEvent });
-    await Promise.resolve().then(() => accountHealth?.retryPendingAlerts?.()).catch(onError);
+    storage.read(requireIntakeRunning);
+    if (!replayOnly) await Promise.resolve().then(() => accountHealth?.retryPendingAlerts?.()).catch(onError);
     return state;
   }
   return { syncOnce };

@@ -1,3 +1,5 @@
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,8 +42,11 @@ test('投影采用最近依据、保留人工清空和候选，需求回退并�
 });
 
 test('修改、恢复、冲突和非法输入；详情摘要与队列共享档案提交', async t => {
-  const f = fixture(t), id = 'portrait-edit', path = 'customers/' + id, url = path + '/portrait';
-  f.customer(id, f.seller, { profile: { chats: [{ from: '客户', at: '2026-12-10T12:00:00Z', text: '我想先了解儿童编程' }] } });
+  const f = fixture(t), id = weComCustomerId(f.corp, 'portrait-edit'), path = 'customers/' + id, url = path + '/portrait';
+  f.customer(id, f.seller, { wecom: { corpId: f.corp, externalId: 'portrait-edit', memberId: f.seller.name } });
+  f.write(db => createEvidenceStore(db).insertMessage({ tenantKey: f.storage.getCustomer(id).body.tenantKey,
+    corpId: f.corp, customerId: id, source: 'screenshot_vlm', direction: 'incoming',
+    occurredAt: '2026-12-10T12:00:00Z', content: '我想先了解儿童编程' }));
   const initial = await f.http(url);
   assert.equal(initial.summary, '');
   assert.equal(initial.fields.needDirection.quote, '我想先了解儿童编程');
@@ -96,26 +101,28 @@ test('企微本人、只读老板和 PC 查看权限，详情和画像共用滚�
   const get = () => f.core.routes.get(routeFor(full.pathname).path)(new Request(full, { headers: { authorization: 'Bearer ' + token } }));
   assert.deepEqual(await (await get()).json(), portrait);
   env.DSH_SALES_READONLY_VIEWERS = '';
-  assert.equal((await get()).status, 403);
-  await f.http(url, { who: f.manager, status: 404 });
+  assert.deepEqual(await (await get()).json(), portrait);
+  assert.deepEqual(await f.http(url, { who: f.manager }), portrait);
   f.customer('foreign', f.seller, { tenantKey: 'elsewhere' });
   await f.http('customers/foreign/portrait', { status: 404 });
 });
 
-test('有效托管、ALL 写权限及到期复核，档案记真实操作人', async t => {
+test('历史代管与 ALL 均不能改他人画像，档案只记负责人', async t => {
   const env = {}, f = fixture(t, { env });
   env.DSH_SALES_READONLY_VIEWERS = f.seller.id;
   const id = 'portrait-deputy', url = 'customers/' + id + '/portrait';
   f.customer(id, f.manager);
   const initial = await f.http(url, { who: f.admin });
-  const admin = await f.http(url, { who: f.admin, body: { version: initial.version, changes: { city: { value: '杭州' } } } });
-  await f.http('wecom-accounts/' + f.corp + '/supervisor', { who: f.admin, body: {
-    deputy: { personId: f.seller.id, until: new Date(f.now() + 60000).toISOString() } } });
-  const deputy = await f.http(url, { body: { version: admin.version, changes: { subject: { value: '美术' } } } });
+  const body = { version: initial.version, changes: { city: { value: '杭州' } } };
+  assert.equal((await f.http(url, { who: f.admin, body, status: 403 })).code, 'READ_ONLY');
+  f.legacyDeputy(f.corp, 'supervisor', f.seller.id);
+  assert.equal((await f.http(url, { body, status: 403 })).code, 'READ_ONLY');
+  const first = await f.http(url, { who: f.manager, body });
+  const second = await f.http(url, { who: f.manager, body: { version: first.version, changes: { subject: { value: '美术' } } } });
   const record = f.storage.doc('customer-dossiers').get(id);
-  assert.deepEqual(record.corrections.map(row => row.actor), [f.admin.id, f.seller.id]);
+  assert.deepEqual(record.corrections.map(row => row.actor), [f.manager.id, f.manager.id]);
   f.advance(60000);
-  await f.http(url, { body: { version: deputy.version, changes: { city: { restore: true } } }, status: 404 });
+  assert.equal((await f.http(url, { body: { version: second.version, changes: { city: { restore: true } } }, status: 403 })).code, 'READ_ONLY');
 });
 
 test('按人跨客户限流，30 次用尽后在窗口边界恢复', async t => {

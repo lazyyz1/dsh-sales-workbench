@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
 
@@ -9,15 +10,53 @@ export const confirmedImages = `FROM confirmed_screenshot_batches b JOIN pending
   ON p.batch_id=b.batch_id AND p.tenant_key=b.tenant_id AND p.corp_id=b.corp_id AND p.customer_id=b.customer_id
   WHERE b.tenant_id=? AND b.corp_id=? AND b.customer_id=? AND b.revoked_at IS NULL AND p.confirmed_at IS NOT NULL`;
 
+// 旧库在升级前也支持只读投影。消息的首张原图保留在 evidence_messages。
+export function screenshotMediaRefSql(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='screenshot_evidence_media'").get()) return 'media_ref';
+  return `coalesce((SELECT m.media_ref FROM screenshot_evidence_media m
+    JOIN confirmed_screenshot_batches b ON b.batch_id=m.batch_id
+    WHERE m.evidence_id=evidence_messages.id AND b.revoked_at IS NULL
+      AND b.tenant_id=evidence_messages.tenant_key AND b.corp_id=evidence_messages.corp_id
+      AND b.customer_id=evidence_messages.customer_id
+    ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1), media_ref)`;
+}
+
 export function screenshotMedia(db, directory, tenant, lead, ref) {
   const batch = screenshotBatchForRef(ref);
   const stored = batch && db.prepare(`SELECT value AS ref FROM json_each((
     SELECT p.media_refs_json ${confirmedImages} AND b.batch_id=?)) WHERE value=?`)
     .get(tenant, lead.wecom.corpId, lead.id, batch, ref);
   if (!stored) throw new RequestError(404, '找不到该截图', { code: 'MEDIA_NOT_FOUND' });
-  const type = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[stored.ref.split('.').at(-1)];
+  return imageResponse(directory, stored.ref);
+}
+
+// Only reached after the normal session signature and customer-access checks.
+// Pending images are private to the original sales binding, even for a reader
+// who would be allowed to see the confirmed evidence.
+export function pendingScreenshotMedia(db, directory, lead, key, identity, access, at) {
+  const missing = () => new RequestError(404, '找不到待核对原图', { code: 'MEDIA_NOT_FOUND' });
+  const match = /^pending:([a-f0-9-]{36}):([0-8])$/.exec(key);
+  const { actor, session } = identity;
+  if (!match || session.sessionKind !== 'sales_wecom' || !session.bindingId ||
+      !access.canEdit || !access.access.actions.uploadScreenshot || lead.owner?.id !== actor.realActorId) throw missing();
+  const [, batchId, slot] = match;
+  const row = db.prepare(`SELECT media_refs_json, image_hashes_json FROM pending_screenshot_batches
+    WHERE batch_id=? AND tenant_key=? AND corp_id=? AND customer_id=? AND person_id=? AND binding_id=?
+      AND confirmed_at IS NULL AND discarding_at IS NULL AND expires_at>?`)
+    .get(batchId, actor.tenantId, lead.wecom.corpId, lead.id, actor.realActorId, String(session.bindingId), at);
+  if (!row) throw missing();
+  const ref = JSON.parse(row.media_refs_json)[slot];
+  if (screenshotBatchForRef(ref) !== batchId) throw missing();
+  return imageResponse(directory, ref, JSON.parse(row.image_hashes_json || '[]')[slot]);
+}
+
+function imageResponse(directory, ref, expectedHash) {
+  const type = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[ref.split('.').at(-1)];
   try {
-    const bytes = readFileSync(join(directory, stored.ref));
+    const bytes = readFileSync(join(directory, ref));
+    if (expectedHash && createHash('sha256').update(bytes).digest('hex') !== expectedHash) {
+      throw new RequestError(404, '原图校验失败', { code: 'MEDIA_NOT_FOUND' });
+    }
     return new Response(bytes, { headers: { 'content-type': type, 'content-length': String(bytes.length),
       'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
   } catch (error) {

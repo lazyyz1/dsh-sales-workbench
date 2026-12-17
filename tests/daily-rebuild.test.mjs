@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { dailyInputs, dailyWindow, screenshotCustomers } from '../sales-inbox/daily-metrics.mjs';
+import { dailyInputs, dailyPreview, dailyWindow, screenshotCustomers } from '../sales-inbox/daily-metrics.mjs';
+import { applyWeComLifecycle, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { callViewApi, createDailyViews } from '../sales-inbox/daily-views.mjs';
 import { createDailyChanges } from '../sales-inbox/daily-changes.mjs';
@@ -25,6 +26,84 @@ const accountLead = (id, owner, enteredAt = instant(day,'10:00')) => ({
 });
 const preview = (inputs = {}) => dailyAccountPreview({ date: day, today: day, window,
   rosterStart: window.end - 30 * 86400000, directory: { accounts: new Map() }, leads: [], ...inputs });
+
+test('V4 多号实加、首获、日报和当前持有独立，转接保留初始获客号及发生时员工', () => {
+  const enteredAt = instant(day,'09:00');
+  const lead = { ...accountLead('c', people[1], enteredAt), initialOwnerId: 'p0', handoffAt: instant(day,'12:00'),
+    wecom: { corpId: 'corp', memberId: 'D', addedMemberId: 'C', addWay: 16, relations: [
+      { memberId: 'C', enteredAt, addWay: 16 }, { memberId: 'C', enteredAt, addWay: 16 },
+      { memberId: 'D', enteredAt: instant(day,'11:00'), addWay: 16 },
+      { memberId: 'E', enteredAt: instant(day,'11:30'), addWay: 202 },
+    ] } };
+  const input = { leads: [lead], people, date: day, window };
+  const account = preview(input), person = dailyPreview(input);
+  assert.equal(account.rows.find(r => r.id === 'WA-corp-C')?.wechatAdded, 1);
+  assert.equal(account.totals.wechatAdded, 1);
+  assert.equal(person.rows[0].wechatAdded, 1);
+  assert.equal(person.rows[1].wechatAdded, 0);
+  assert.equal(account.acquisitions.actual, 2);
+  assert.equal(account.acquisitions.first, 1);
+  assert.equal(account.acquisitions.held, 1);
+  assert.deepEqual(person.acquisitions, account.acquisitions);
+});
+
+test('V4 未绑定进线归号，按有效绑定时段补归一次，同日换人保持一行可追溯', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE people(id,feishu_tenant);
+    INSERT INTO people VALUES('p0','t'),('p1','t');
+    CREATE TABLE employee_wecom_accounts(corp_id,user_id,employee_id,bound_at,unbound_at,status,binding_status)`);
+  const leads = ['09:00','11:00'].map((time,i) => {
+    const enteredAt = instant(day,time);
+    return { id:'c'+i,owner:{id:'unclaimed-slot'},tenantKey:'t',enteredAt,
+      wecom:{corpId:'corp',memberId:'C',addedMemberId:'C',addWay:16,relations:[{memberId:'C',enteredAt,addWay:16}]} };
+  });
+  function read() {
+    const input = {leads,people,date:day,window,...dailyInputs(db,'t',window.start,window.end)};
+    return [preview(input),dailyPreview(input)];
+  }
+  const [start, unclaimed] = read();
+  assert.equal(start.acquisitions.unclaimed,2);
+  assert.equal(start.acquisitions.held,0);
+  assert.equal(unclaimed.totals.wechatAdded,0);
+  const bind = db.prepare("INSERT INTO employee_wecom_accounts VALUES('corp','C',?,?,?,?,'verified')");
+  bind.run('p0',instant(day,'08:00'),instant(day,'10:00'),'unbound');
+  bind.run('p1',instant(day,'10:00'),null,'active');
+  for (let i=0;i<2;i++) {
+    const [account,person] = read();
+    assert.equal(account.rows.length,1);
+    assert.equal(account.rows[0].mixedOperators,true);
+    assert.equal(account.totals.wechatAdded,2);
+    assert.equal(account.acquisitions.unclaimed,0);
+    assert.deepEqual(person.rows.map(r=>r.wechatAdded),[1,1,0,0]);
+    assert.deepEqual(person.rows.flatMap(r=>r.acquisitionRefs || []).sort(),account.rows[0].acquisitionRefs);
+  }
+});
+
+test('V4 同刻多号待核，跨日重加按真实时间计数，补齐只刷新相应业务日', t => {
+  const folder = mkdtempSync(join(tmpdir(),'v4-relations-'));
+  const storage = initializeWorkbench(folder);
+  t.after(() => { storage.close(); rmSync(folder,{recursive:true,force:true}); });
+  const enteredAt = instant('2026-12-01','10:00');
+  const lead = { ...accountLead('repeat',people[0],enteredAt), events:[], wecom:{corpId:'corp',memberId:'A',
+    addedMemberId:'A',addWay:16,relations:[{memberId:'A',enteredAt,addWay:16}]} };
+  storage.insertCustomer(lead);
+  const changes = createDailyChanges(storage);
+  changes.ack(day,changes.watch(day,window));
+  const later = {memberId:'B',enteredAt:instant('2026-12-09','22:00'),addWay:16};
+  storage.updateCustomer(lead.id,c=>({...c,wecom:{...c.wecom,relations:[...c.wecom.relations,later]}}));
+  assert.deepEqual(changes.dirty(),[day]);
+  const updated = storage.getCustomer(lead.id).body;
+  const report = preview({leads:[updated]});
+  assert.equal(report.totals.wechatAdded,1);
+  assert.equal(report.acquisitions.first,0);
+  assert.equal(report.rows.find(a=>a.id==='WA-corp-B').wechatAdded,1);
+  updated.wecom.relations.push({...later,memberId:'C'});
+  const tie = preview({leads:[updated]});
+  assert.equal(tie.acquisitions.actual,2);
+  assert.equal(tie.acquisitions.pending,1);
+  assert.equal(tie.totals.wechatAdded,0);
+});
 
 test('22:00 starts the next report for friends, recording uploads and deal registration', () => {
   const times = ['21:59','22:00','22:01'].map(t => instant(day, t));
@@ -66,7 +145,7 @@ test('confirmed screenshots count by confirm time, allow drafts spanning the cut
   batch('h','seven',start-7*3600000,start,'incoming');
   const screenshots = screenshotCustomers(db, 't', start, end);
   assert.deepEqual(screenshots.map(r => [r.customerId,r.ownerId]), [['one','p0'],['one','p0'],['three','p0']]);
-  assert.equal(preview({ screenshots, leads: [accountLead('one',people[0])] }).totals.communicationConfirmed, 1);
+  assert.equal(preview({ screenshots, leads: [accountLead('one',people[0])] }).totals.communicationConfirmed, 0);
 });
 
 function ledger() {
@@ -82,8 +161,10 @@ test('one team card, ordered detail, grouped idle people, retry backoff and immu
   let at = window.end;
   const cfg = { storage, now: () => at, logger: {}, readSyncConfig: () => ({ notify:{ feishu:{ dailyChatId:'oc_team' } } }),
     sendCard: async args => { sent.push(args); if (sent.length === 1) throw Error('lost response'); } };
-  const data = preview({ leads: [0,1,1,2,3].map((p,i) => accountLead(String(i), people[p], instant('2026-12-08','10:00'))),
-    screenshots: ['0','1','2'].map(customerId => ({ customerId, corpId:'corp' })) });
+  const data = preview({ leads: [0,1,1,2,3].map((p,i) => ({
+    ...accountLead(String(i), people[p], instant('2026-12-08','10:00')),
+    events: i < 3 ? [{ at: instant(day,'10:00'), quickTags: ['已接通'] }] : [],
+  })) });
   await createDailyGroupNotice(cfg)(day, data, target);
   const resumed = createDailyGroupNotice(cfg);
   await resumed.retry(() => false);
@@ -94,7 +175,7 @@ test('one team card, ordered detail, grouped idle people, retry backoff and immu
   assert.equal(sent.length, 2);
   assert.deepEqual(sent[1], sent[0]);
   const card = sent[0].card;
-  assert.equal(card.header.template,'blue');
+  assert.equal(card.header.template,'purple');
   assert.equal(card.header.title.content,'销售日报 · 12月10日');
   assert.match(card.header.subtitle.content,/22:00.*22:00.*4 个号/);
   assert.deepEqual(card.elements.find(el => el.tag === 'table').rows.map(r => r.name), ['乙','甲']);
@@ -137,6 +218,21 @@ test('pause stops stats, manual writes, backfill, scheduled work and views', asy
       method:'POST', headers:{'content-type':'application/json'},body:JSON.stringify({action,date:day}) }:{}),'manager');
     assert.equal(response.status,503);
   }
+});
+
+test('历史补传范围包含只有速记的业务日，未接通不产生有效沟通', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'daily-note-')), storage = initializeWorkbench(dir);
+  t.after(() => { storage.close(); rmSync(dir, { recursive: true, force: true }); });
+  storage.insertCustomer({ ...accountLead('old', people[0], instant('2026-10-01','10:00')), tenantKey: 't', events: [
+    { at: instant('2026-12-08', '21:59'), quickTags: ['未接通'] },
+    { at: instant('2026-12-08', '22:01'), quickTags: ['已接通'], employeeId: people[0].id },
+  ] });
+  const service = createDailyService({ storage, now: () => window.end, tenantForDaily: () => 't',
+    load: () => storage.listCustomers().map(row => row.body), peopleFor: () => people, readSyncConfig: () => ({}), dossierQueue: {} });
+  const get = async query => (await service(new Request('https://fixture.test/daily?view=' + query), 'manager')).json();
+  assert.equal((await get('personnel-preview&date=2026-12-09')).totals.communicationConfirmed, 1);
+  assert.equal(service.aggregate(['2026-12-09']).reports[0].preview.totals.communicationConfirmed, 1);
+  assert.deepEqual((await get('backfill-preview&from=2026-12-08&to=2026-12-10')).activeDates, ['2026-12-09']);
 });
 
 test('one scheduled run survives restart, late changes only update the affected table row', async t => {
@@ -248,6 +344,80 @@ test('catch up the last armed cutoff on a morning restart without broadcasting p
   assert.deepEqual(sent, [day]);
 });
 
+test('轮询恢复按业务日计入按号和按人新增，保留首次日期，同日恢复或接待事实只算一次', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE intake_event_facts(tenant_key, customer_id, owner_id, state_changed, event_type, occurred_at)');
+  const first = '2026-12-01', enteredAt = instant(first, '10:00');
+  const id = weComCustomerId('corp', 'returning');
+  let lead = accountLead(id, people[0], enteredAt);
+  Object.assign(lead.wecom, { externalId: 'returning', addedAt: enteredAt });
+  const change = (kind, at, operationId) => {
+    lead = applyWeComLifecycle(lead, { corpId: 'corp', externalId: 'returning', kind, operationId }, at, Error);
+  };
+  const fact = db.prepare("INSERT INTO intake_event_facts VALUES ('t',?,'p0',1,?,?)");
+  function check(date, expected) {
+    const window = dailyWindow(date), rosterStart = window.end - 30 * 86400000;
+    const input = { date, today: day, window, leads: [lead] };
+    const account = preview({ ...input, rosterStart, ...dailyInputs(db, 't', window.start, window.end, rosterStart) });
+    const person = dailyPreview({ ...input, people, ...dailyInputs(db, 't', window.start, window.end) });
+    assert.deepEqual([account.totals.wechatAdded, person.totals.wechatAdded, person.rows[0].wechatAdded],
+      [expected, expected, expected], date);
+  }
+  change('removed', instant('2026-12-05', '10:00'), 'remove1');
+  change('restored', instant(day, '09:00'), 'restore1');
+  check(day, 1);
+  check(first, 1);
+  check('2026-12-05', 0);
+  fact.run(id, 'added', enteredAt);
+  check(day, 1);
+  change('removed', instant(day, '10:00'), 'remove2');
+  change('restored', instant(day, '11:00'), 'restore2');
+  check(day, 1);
+  fact.run(id, 're_added', instant(day, '11:00'));
+  check(day, 1);
+  check(first, 1);
+  assert.deepEqual([lead.wecom.addedAt, lead.enteredAt], [enteredAt, enteredAt]);
+});
+
+test('同日首次添加、跨人重加和轮询恢复只归给一次，人员明细相加与按号合计一致', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE intake_event_facts(tenant_key, customer_id, owner_id, state_changed, event_type, occurred_at)');
+  const lead = { ...accountLead('one', people[1]), initialOwnerId: people[0].id, handoffAt: instant(day, '11:00'),
+    events: [{ type: 'wecom-restored', at: instant(day, '12:00') }] };
+  const rosterStart = window.end - 30 * 86400000;
+  const input = { date: day, window, today: day, people, leads: [lead] };
+  function check() {
+    const account = preview({ ...input, rosterStart, ...dailyInputs(db, 't', window.start, window.end, rosterStart) });
+    const person = dailyPreview({ ...input, ...dailyInputs(db, 't', window.start, window.end) });
+    assert.equal(account.totals.wechatAdded, 1);
+    assert.equal(person.totals.wechatAdded, 1);
+    assert.deepEqual(person.rows.map(row => row.wechatAdded), [1, 0, 0, 0]);
+  }
+  check();
+  const fact = db.prepare("INSERT INTO intake_event_facts VALUES ('t','one',?,1,?,?)");
+  fact.run('p1', 're_added', instant(day, '12:00'));
+  fact.run('p0', 'added', instant(day, '10:00'));
+  check();
+});
+
+test('已撤销的恢复不算新增，22 点恢复计入次日并归给恢复时的负责人', () => {
+  const lead = { ...accountLead('returning', people[1], instant('2026-12-01', '10:00')),
+    initialOwnerId: people[0].id, handoffAt: instant(day, '15:00'), events: [
+      { type: 'wecom-restored', at: instant(day, '22:00') },
+      { type: 'wecom-restored', at: instant(day, '21:59'), revokedAt: instant(day, '22:00') },
+    ] };
+  const input = { date: day, window, today: day, people, leads: [lead] };
+  assert.equal(preview(input).totals.wechatAdded, 0);
+  assert.equal(dailyPreview(input).totals.wechatAdded, 0);
+  const next = { ...input, date: '2026-12-11', window: dailyWindow('2026-12-11') };
+  assert.equal(preview(next).totals.wechatAdded, 1);
+  assert.deepEqual(dailyPreview(next).rows.map(r => r.wechatAdded), [0, 1, 0, 0]);
+  const friends = [{ ownerId: people[0].id, customerId: lead.id }];
+  assert.deepEqual(dailyPreview({ ...next, friends }).rows.map(r => r.wechatAdded), [1, 0, 0, 0]);
+});
+
 test('intake re-adds are deduplicated, metadata events are excluded, and multiple recordings count separately', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
@@ -263,9 +433,20 @@ test('intake re-adds are deduplicated, metadata events are excluded, and multipl
   const {totals} = preview({ ...inputs, leads:[{id:'c1', wecom:true, owner:people[0], enteredAt:at}] });
   assert.equal(totals.wechatAdded,1);
   assert.equal(totals.phoneCalls,2);
+  assert.equal(totals.communicationConfirmed,1);
 });
 
-test('30 report windows, authoritative addition facts, same-corp screenshots and customer-level attribution', t => {
+test('没有截图消息表时仍可统计本租户速记，外租户记录不进入按号日报', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,committed_at)');
+  const leads = ['t', 'other'].map(tenantKey => ({ ...accountLead(tenantKey, people[0]), tenantKey,
+    events: [{ quickTags: ['已接通'], at: instant(day,'14:00') }] }));
+  const inputs = dailyInputs(db, 't', window.start, window.end, window.start - 29 * 86400000);
+  assert.equal(preview({ ...inputs, leads }).totals.communicationConfirmed, 1);
+});
+
+test('30 report windows, authoritative addition facts, ignored screenshots and customer-level attribution', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec('CREATE TABLE intake_event_facts(tenant_key, customer_id, state_changed, event_type, occurred_at)');

@@ -1,22 +1,22 @@
 # 旧状态 → crmV2 映射表（方案 B · T3/T4 依据）
 
-基线 `origin/main@88c0cd9`。实现见 `sales-inbox/modules/crm-v2/legacy-mapping.mjs`，用例见 `tests/crm-v2-legacy-mapping.test.mjs`（19 条）。映射是纯函数，迁移脚本和统一业务命令共用。
+最初按 `origin/main@88c0cd9`（采集器时代）的代码整理，2026-12-15 按 `4fc26c1` 重新核对了文件和行号引用。实现见 `sales-inbox/modules/crm-v2/legacy-mapping.mjs`，用例见 `tests/crm-v2-legacy-mapping.test.mjs`（21 条）。映射是纯函数，迁移脚本和统一业务命令共用。
 
 ## 一、旧系统里现有的状态来源
 
 | 来源 | 字段 / 函数 | 取值 | 谁写 |
 |---|---|---|---|
-| 队列状态 A | `customer-lifecycle.mjs` `customerLifecycle()` | `first 待首响 / following 跟进中 / reactivate 待二次激活 / closed 已结束` | 由 `queueOverride`、`stage`、联系痕迹推出来 |
-| 人工覆盖 | `lead.queueOverride` | `following / reactivate / closed` | 日报 `queue-status`（`sales-daily.mjs:271`）、企微删除/恢复（`wecom-leads.mjs:117`） |
-| 队列状态 B | `follow-status.mjs` `followStatus()` | 同上四种，看聊天时间、成交、AI outcome 自动算 | 读侧 `core/leads.mjs:167` 覆盖到卡片上 |
-| 旧阶段 | `lead.stage` | `待首联 / 已首联 / 已跟进 / 已结束 / 待分派` | `leads.mjs:435`、`chat-sync.mjs:353`、`archive.mjs:20`、日报 |
-| 计划 | `lead.nextAt / nextStep` | `YYYY-MM-DD` / 文本 | 日报 `plan`、换负责人（`wecom-leads.mjs:105`）、Work Pulse（`customer-followup.mjs`） |
+| 队列状态 A | `customer-lifecycle.mjs` `customerLifecycle()` | `first 待首联 / following 跟进中 / reactivate 待二次激活 / closed 已结束` | 由 `queueOverride`、`stage`、联系痕迹推出来 |
+| 人工覆盖 | `lead.queueOverride` | `following / reactivate / closed` | 日报 `queue-status`（`sales-daily.mjs:283`）、企微删除/恢复（`wecom-leads.mjs:117`） |
+| 队列状态 B | `follow-status.mjs` `followStatus()` | 同上四种，看聊天时间、成交、AI outcome 自动算 | 读侧 `core/leads.mjs:163` 覆盖到卡片上 |
+| 旧阶段 | `lead.stage` | `待首联 / 已首联 / 已跟进 / 已结束 / 待分派` | M1 建卡（`modules/intake-master/host-sync.mjs:45`）、`core/leads.mjs:421`、日报。原采集器写入（`chat-sync.mjs`、`archive.mjs`）已随采集下线删除 |
+| 计划 | `lead.nextAt / nextStep` | `YYYY-MM-DD` / 文本 | 日报 `plan`、换负责人（`wecom-leads.mjs:108`）、Work Pulse（`customer-followup.mjs`） |
 | 评级 1 代 | `lead.grade` + `sales-grading.mjs` | `S/A/B/C/D` | 人工；`D` = 历史拒联 |
 | 评级 2 代 | `purchase-grading.mjs` 购买事项 | 每个产品 `S/A/B/C` + `restriction.status: open/paused/stopped/closed/won` | AI + 人工采用 |
 | 评级 3 代（当前生效） | `chat-grading.mjs` `view()` | `S/A/B/C/待回复/待评估`，来源 `AI/人工/规则`，S/A/B 超 7 天降一级 | AI；人工改写 `events[type=grade]` |
-| 热度 | `ai-table-fill.mjs:66` | `热/温/冷` | 只写飞书表 |
+| 热度 | `ai-table-fill.mjs:98` | `热/温/冷` | 只写飞书表 |
 | AI outcome | 画像 `portrait.card.outcome` | `open/closed/later(until)/won` | AI；旧逻辑 `closed` 直接判结束 |
-| 成交 | `customer-deals`（独立文档） | `status: confirmed/...` | 日报 `deal-*`（`sales-daily.mjs:1021`） |
+| 成交 | `customer-deals`（独立文档） | `status: confirmed/...` | 日报 `deal-*`（`sales-daily.mjs:920`） |
 | 联系限制 | `lead.contactRestriction` 文本 | 自由文本，匹配「不要再联系」即停联 | 日报 `plan` |
 
 ## 二、旧 → crmV2（迁移和读取用）
@@ -60,12 +60,12 @@
 
 1. **成交后客户又开口**：保持 `won`，不自动回流。新增 `terminalAt`（成交确认时间 / 删好友事件时间 / 最后一次人工结束时间，查不到为 `null`），读侧用 `newMessageAfterTerminal(crmV2, lastIncomingAt)` 在列表上提示「结案后有新消息」，由销售决定是否重开。
 2. **`proposal / appointed` 不从旧数据推断**：迁移后一律 `contacting`，由销售手动推进，避免按 S/A 误判。
-3. **评级衰减**：`gradeSource=ai` 时 `sabcGrade` 存 **降级前** 的 AI 原始等级（聊天评级 `view()` 新增只读字段 `aiGrade`），同时存 `gradeLastCustomerAt`；读侧统一用 `sabcGradeView(crmV2, now)`。**已被第 5 批 chat-sabc-v2 取代**：不再按沉默天数降级，改为按工作日复核（见 [long-task/sales-batch-5-sabc-v2.md](long-task/sales-batch-5-sabc-v2.md)）。
+3. **评级衰减**：`gradeSource=ai` 时 `sabcGrade` 存 **降级前** 的 AI 原始等级（聊天评级 `view()` 新增只读字段 `aiGrade`），同时存 `gradeLastCustomerAt`；读侧统一用 `sabcGradeView(crmV2, now)`。**已被第 5 批 chat-sabc-v2 取代**：不再按沉默天数降级，改为按工作日复核（见 [sales-sop-rules.md](sales-sop-rules.md) 第二节）。
 4. **`legacy_closed`**：历史结束客户统一记「旧系统已结束（原因未记录）」，不追溯。
 
 相对 V3 总纲 crmV2 字段表**新增**的字段（请同步进 `contracts.mjs`）：`schema`、`terminalAt`、`gradeLastCustomerAt`、`contactRestrictionReason`。原有字段的含义和取值不变。
 
-## 五、现有测试基线（`origin/main@88c0cd9`，与本次改动无关）
+## 五、当时的测试基线（`origin/main@88c0cd9`，历史记录）
 
 跑相关测试时有 6 个失败，撤掉本次改动后结果相同：
 - `purchase-grading` G02、G38、G23：断言里的文案已过时（实现已改成「依据很充分」等），属于测试没跟上；
@@ -176,4 +176,4 @@ node scripts/migrate-crm-v2.mjs --data-dir <数据目录> --apply --force       
 ## 十、下一步
 
 1. **AI 建议写入与采纳 / 忽略命令（本地实现已完成）**，见第八节。
-2. **读侧统一**：`core/leads.mjs:167/219`、`core/index.mjs` 的 `gradeOf / followStatusOf`、日报和雷达改为从 `crmV2` 读（评级显示用 `sabcGradeView`）。这一步会改变旧 PC 的显示，要和同事对齐后再做。
+2. **读侧统一**：`core/leads.mjs` 的卡片投影、`core/index.mjs` 的 `gradeOf / followStatusOf`、日报和雷达改为从 `crmV2` 读（评级显示用 `sabcGradeView`）。这一步会改变旧 PC 的显示，要和同事对齐后再做。

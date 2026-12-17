@@ -1,4 +1,5 @@
 import { bossBoardPath, bossSalesPath } from '../platform/boss-board.mjs';
+import { disabledCollectorPaths } from './disabled-collector.mjs';
 import { mobileAuthRouteSpecs } from '../modules/auth/mobile-auth-routes.mjs';
 import { mobileCustomersRouteSpec, mobileRecordingUploadSpec } from '../modules/mobile-api/customers-routes.mjs';
 import { viewAuditRouteSpec } from '../modules/mobile-api/view-audit.mjs';
@@ -34,7 +35,6 @@ export const routeSpecs = [
   manager('lead', 'GET'),
   manager('wecom-follow', 'POST'),
   manager('transcribe', 'POST'),
-  local('/api/archive', 'manager'),
   local('/api/config', 'manager'),
   local('/api/status', 'manager'),
   local('/api/lead', 'worker'),
@@ -57,7 +57,7 @@ export const routeSpecs = [
   ...[bossBoardPath, bossSalesPath].map(path => ({ path, methods: ['GET'], transport: 'web', access: 'team', kind: 'exact' })),
   local('/wecom-return', 'team'),
   local('/feishu-return', 'team', { transport: 'gateway' }),
-  local('/desktop/wecom-onboarding', 'host', { bodyLimit: 64000 }),
+  { path: disabledCollectorPaths.host, transport: 'web', access: 'host', kind: 'exact', bodyLimit: 64000 },
   local('', 'team'),
 ];
 

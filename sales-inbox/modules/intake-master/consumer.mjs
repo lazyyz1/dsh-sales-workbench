@@ -1,3 +1,4 @@
+import { requireIntakeRunning } from './rollback.mjs';
 import { types } from 'node:util';
 import { INTAKE_EVENT_TYPES, validateIntakeEvent, weComCustomerId } from '../shared/contracts.mjs';
 import { immediate, prefixHash } from './schema.mjs';
@@ -48,15 +49,24 @@ export function createIntakeEventConsumer(options) {
   }) };
 }
 
-export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now,
+export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now, strictContinuity = false, replayOnly = false,
   readDb = work => work(db), runTransaction = work => immediate(db, () => work(db)) }) {
   const stamp = () => new Date(now()).toISOString();
+  const receipts = replayOnly ? 'intake_replay_receipts' : 'intake_consumed_events';
+  if (replayOnly) sourceKey = 'replay:' + sourceKey;
   runTransaction(tx => {
+    requireIntakeRunning(tx);
     ensureConsumerSchema(tx);
+    if (replayOnly) tx.exec(`CREATE TABLE IF NOT EXISTS intake_replay_receipts (
+      event_key TEXT PRIMARY KEY, seq INTEGER NOT NULL, corp_id TEXT NOT NULL,
+      customer_id TEXT NOT NULL, consumed_at TEXT NOT NULL)`);
     tx.prepare(`INSERT INTO intake_consumer_state(source_key,instance_epoch,updated_at) VALUES (?,'',?)
       ON CONFLICT(source_key) DO NOTHING`).run(sourceKey, stamp());
   });
-  const readState = tx => tx.prepare('SELECT * FROM intake_consumer_state WHERE source_key=?').get(sourceKey);
+  const readState = tx => {
+    requireIntakeRunning(tx);
+    return tx.prepare('SELECT * FROM intake_consumer_state WHERE source_key=?').get(sourceKey);
+  };
   const state = () => readDb(readState);
   const update = (tx, epoch, seq, key, hash) => tx.prepare(`UPDATE intake_consumer_state SET instance_epoch=?,
     last_seq=?, last_event_key=?, last_prefix_hash=?, updated_at=? WHERE source_key=?`)
@@ -79,16 +89,20 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
     requireSync(applyEvent);
     for (;;) {
       const { instance_epoch, last_seq, last_event_key, last_prefix_hash } = state();
-      const { instanceEpoch, watermark, checkpointEventKey, checkpointPrefixHash, events } = await fetchEvents({
+      const { instanceEpoch, watermark, checkpointSeq, checkpointEventKey, checkpointPrefixHash, events } = await fetchEvents({
         afterSeq: last_seq, checkpointSeq: last_seq, limit, includeProfileUpdates: true,
       });
       if (typeof instanceEpoch !== 'string' || !instanceEpoch.trim() ||
           !Number.isSafeInteger(watermark) || watermark < 0 || !Array.isArray(events)) {
         throw new Error('Invalid intake event page');
       }
+      if (strictContinuity && last_seq > 0 && (checkpointSeq !== last_seq ||
+          checkpointEventKey !== last_event_key || checkpointPrefixHash !== last_prefix_hash || !last_prefix_hash))
+        throw new Error('Intake checkpoint missing or changed');
       if (instanceEpoch !== instance_epoch || watermark < last_seq ||
           (last_seq > 0 && (!last_prefix_hash || (checkpointPrefixHash && checkpointPrefixHash !== last_prefix_hash))) ||
           (last_seq > 0 && last_event_key && checkpointEventKey !== undefined && checkpointEventKey !== last_event_key)) {
+        if (strictContinuity && instance_epoch) throw new Error('Intake source or checkpoint changed');
         const reset = runTransaction(tx => {
           if (!matches(instance_epoch, last_seq, last_event_key, last_prefix_hash, tx)) return false;
           update(tx, instanceEpoch, 0, '', '');
@@ -103,17 +117,23 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
         const { seq, eventKey, corpId, externalId } = raw;
         const customerId = weComCustomerId(corpId, externalId);
         if (Object.hasOwn(raw, 'customerId') && raw.customerId !== customerId) throw new Error('Invalid intake event customerId');
-        const event = { ...raw, customerId };
-        const nextHash = raw.prefixHash || prefixHash(cursorHash, seq, eventKey);
+        const expected = prefixHash(cursorHash, seq, eventKey);
+        if (strictContinuity && (seq !== cursor + 1 || raw.prefixHash !== expected))
+          throw new Error('Intake sequence gap or invalid prefix');
+        const nextHash = raw.prefixHash || expected;
+        const event = strictContinuity ? { ...raw, customerId, instanceEpoch, prefixHash: nextHash } : { ...raw, customerId };
         const advanced = runTransaction(tx => {
           if (!matches(instanceEpoch, cursor, cursorKey, cursorHash, tx)) return false;
           const at = stamp();
-          if (!tx.prepare('SELECT 1 FROM intake_consumed_events WHERE event_key=?').get(eventKey)) {
+          const receipt = tx.prepare(`SELECT corp_id,customer_id,seq FROM ${receipts} WHERE event_key=?`).get(eventKey);
+          if (strictContinuity && receipt && (receipt.corp_id !== corpId || receipt.customer_id !== customerId || receipt.seq !== seq))
+            throw new Error('Intake receipt conflicts with source');
+          if (!receipt) {
             if (INTAKE_EVENT_TYPES.includes(event.type)) {
               const result = applyEvent(event, tx);
               if (typeof result?.then === 'function') throw new TypeError('applyEvent returned a Promise');
             }
-            tx.prepare(`INSERT INTO intake_consumed_events(event_key,seq,corp_id,customer_id,consumed_at)
+            tx.prepare(`INSERT INTO ${receipts}(event_key,seq,corp_id,customer_id,consumed_at)
               VALUES (?,?,?,?,?)`).run(eventKey, seq, corpId, customerId, at);
           }
           update(tx, instanceEpoch, seq, eventKey, nextHash);

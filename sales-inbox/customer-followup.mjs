@@ -1,9 +1,10 @@
-import { actorId, assertActorCurrent, can, canAccessOwner, canReadOwner, canWriteOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
+import { legacyArchiveActor } from './followup-events.mjs';
+import { actorId, assertActorCurrent, canReadOwner, canWriteOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { validBusinessDate } from './business-clock.mjs';
-import { outreachPlanMatches, purchasePlanApplies } from './purchase-grading.mjs';
+import { isContactRestricted, outreachPlanMatches, purchasePlanApplies } from './purchase-grading.mjs';
 import { crmCardView } from './modules/crm-v2/view.mjs';
 import { projectPortrait } from './modules/crm-v2/portrait.mjs';
 import { redactFollowupText } from './sales-grading.mjs';
@@ -48,12 +49,13 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   const useActive = rating?.active;
   const legacy = rating?.legacy || (lead.grade === 'D' ? { grade: 'D', reason: lead.cReason || '' } : null);
   const scope = rating?.items || [];
-  const stop = Boolean(rating?.globalStop || legacy?.grade === 'D' || /(?:不要|别|请勿)(?:再|主动)?联系/.test(lead.contactRestriction || ''));
-  const canProactiveOutreach = !lead.crmV2?.contactRestricted && (rating?.canProactiveOutreach ?? !stop);
+  const restricted = isContactRestricted(lead, rating);
+  const stop = restricted || legacy?.grade === 'D' || /(?:不要|别|请勿)(?:再|主动)?联系/.test(lead.contactRestriction || '');
+  const canProactiveOutreach = !restricted && (rating?.canProactiveOutreach ?? !stop);
   const canFollow = canProactiveOutreach;
   const contact = { stopped: stop && !canProactiveOutreach, canFollow,
     canProactiveOutreach, canReply: true, canRecordInternalWork: true,
-    outreachPermission: rating?.canProactiveOutreach && useActive?.restriction?.allowance ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
+    outreachPermission: canProactiveOutreach && useActive?.restriction?.allowance ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
     description: clean(dossier?.fields?.contact?.value || lead.contactRestriction) };
   const lifecycle = customerLifecycle(lead);
   const owner = currentName(lead.owner);
@@ -124,7 +126,7 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
     const sourceEvent = followEvents.get(event.sourceEventId);
     const groupId = sourceEvent?.channel === event.channel && !sourceEvent.sourceEventId ? sourceEvent.id : id;
     const callId = callForNote.get(event);
-    if (text && event.actor !== '企微归档') add(callId ? 'call:' + callId : 'follow:' + groupId,
+    if (text && event.actor !== legacyArchiveActor) add(callId ? 'call:' + callId : 'follow:' + groupId,
       { ...root, ref: 'follow-' + contextHash(id).slice(0, 28), originalId: id, from: '补录',
         source: '销售补录', channel: clean(event.channel, 40) || '补录' });
   }
@@ -398,8 +400,9 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   const stamp = () => new Date(now()).toISOString();
   function scope(id, actor) {
     const lead = typeof id === 'string' && getLead(id);
+    actor.customers?.requireCustomer(lead);
     guard(lead, 404, '找不到此客户');
-    guard(canReadOwner(actor, lead.owner?.id), 403, '无权访问当前客户的跟进档案');
+    guard(actor.customers || canReadOwner(actor, lead.owner?.id), 403, '无权访问当前客户的跟进档案');
     return lead;
   }
   function current(lead, row = currentFile(lead.id)) {
@@ -455,7 +458,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   function organizerFor(lead, actor, managerId) {
     if (!lead.owner?.id) return null;
     if (canWriteOwner(actor, lead.owner.id)) return actor === 'manager' && managerId ? managerId : actorId(actor);
-    return canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner') ? managerId || null : null;
+    return null;
   }
   const taskIsCurrent = task => task.credentialEpoch == null ||
     credentialEpoch?.(task.requestedBy) === task.credentialEpoch;
@@ -463,7 +466,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     return storage.transaction(() => {
       const lead = scope(id, actor);
       const requestedBy = organizerFor(lead, actor, managerId);
-      guard(requestedBy, 403, '请由负责人或管理员发起整理');
+      guard(requestedBy, 403, '请由负责人发起整理');
       const epoch = inherited?.credentialEpoch ?? (typeof actor === 'object' ? credentialEpoch?.(requestedBy) : undefined);
       const authorization = { requestedBy, credentialEpoch: epoch, onBehalfOf: requestedBy === lead.owner.id ? null : lead.owner.id };
       const row = currentFile(id), input = current(lead, row);
@@ -499,7 +502,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   function requestConversation(id, actor, managerId) {
     return storage.transaction(() => {
       const lead = scope(id, actor);
-      guard(organizerFor(lead, actor, managerId), 403, '请由负责人或管理员整理会话');
+      guard(organizerFor(lead, actor, managerId), 403, '请由负责人整理会话');
       const row = currentFile(id), input = current(lead, row);
       guard(!input.identityPending, 409, '客户身份待核对');
       const previous = row.latestTask && tasks.get(row.latestTask);
@@ -724,7 +727,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const recordings = (readRecordings?.(lead) || []).filter(row => !row.revokedAt);
     const uploads = [screenshot, ...recordings.map(row => Date.parse(row.uploadedAt))].filter(Number.isFinite);
     const note = (lead.events || []).some(event => event.type === 'follow' && !event.revokedAt &&
-      event.actor !== '企微归档' && (event.text?.trim() || event.quickTags?.length));
+      event.actor !== legacyArchiveActor && (event.text?.trim() || event.quickTags?.length));
     const grade = card?.grade || gradeOf(lead);
     const eligible = qualifiesForAutoDossier({ nonTarget: grade.nonTarget ?? lead.nonTarget,
       grade: grade.grade, won: card ? card.terminalType === 'won' || card.stage === 'won' : lead.stage === '已成交',
@@ -821,7 +824,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const canEdit = canWriteOwner(actor, lead.owner?.id);
     const ownerLocation = lead.owner?.id ? ownerLocationFor(lead.owner.id) : null;
     return { id, name: input.name, canEdit, canOrganize: Boolean(organizer),
-      canCancel: canEdit || Boolean(organizer && task?.requestedBy === organizer), inputVersion: input.inputVersion, picture: input.picture,
+      canCancel: canEdit, inputVersion: input.inputVersion, picture: input.picture,
       progress: input.progress, recommendation: input.recommendation, ...(row.minutes && { minutes: row.minutes }),
       notes: timeline.slice(offset, offset + 18), total: timeline.length,
       ...(offset + 18 < timeline.length && { next: offset + 18 }),
@@ -872,13 +875,18 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     });
   }
   async function handle(request, actor, { managerId } = {}) {
-    if (typeof actor !== 'string' && can(actor, 'followup:organize-for-owner')) managerId = actorId(actor);
     const url = new URL(request.url);
     const id = url.searchParams.get('lead');
-    if (request.method === 'GET') return reply(200, view(id, actor, url.searchParams, managerId));
+    if (request.method === 'GET') {
+      const data = view(id, actor, url.searchParams, managerId);
+      if (actor.customers) actor.customers.audit(getLead(id));
+      return reply(200, data);
+    }
     const body = await readBody(request);
     assertActorCurrent(actor);
     const lead = scope(body.id, actor);
+    actor.customers?.requireCustomer(lead, true);
+    guard(canWriteOwner(actor, lead.owner?.id), 403, '请由负责销售维护档案');
     const currentView = () => view(lead.id, actor, undefined, managerId);
     if (['organize', 'organize-conversation', 'review-followup'].includes(body.action)) {
       const reviewGroup = body.action === 'review-followup' ? body.group : undefined;
@@ -886,7 +894,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       const task = body.action === 'organize-conversation' ? requestConversation(lead.id, actor, managerId) :
         requestTask(lead.id, actor, true, managerId, { manual: true, refresh: body.refresh === true, reviewGroup });
       if (!task && body.action === 'organize-conversation') return reply(200, { ...currentView(), organizeResult: 'no-new-sources' });
-      guard(task, 422, '请先同步有内容的企微聊天，或补录一条跟进');
+      guard(task, 422, '请先上传聊天截图，或补记一次沟通');
       if (task.state === 'queued') {
         manualQueue.add(task.id);
         drainManualQueue();
@@ -930,8 +938,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     if (body.action === 'cancel') {
       storage.transaction(() => {
         const task = tasks.get(currentFile(lead.id).latestTask);
-        guard(canWriteOwner(actor, lead.owner?.id) || (managerId && task?.requestedBy === managerId),
-          403, '请由负责人或发起整理的管理员取消');
+        guard(canWriteOwner(actor, scope(lead.id, actor).owner?.id), 403, '请由负责人取消');
         if (task && ['queued', 'running'].includes(task.state)) {
           manualQueue.delete(task.id);
           tasks.set(task.id, { ...task, state: 'cancelled', finishedAt: stamp(), issue: '本次整理已取消' });
@@ -944,6 +951,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     return reply(200, currentView());
   }
   return { handle, tick, claim, service, finish, view, requestTask, workPulsePlans, workPulsePlanOwner, applyWorkPulsePlanUpdate,
+    autoArchiveEligible: lead => !deferred(lead) && dossierFacts(lead).eligible,
     pause() { paused = true; return manualWork; }, resume() { paused = false; drainManualQueue(); },
     checkInput(id) {
     const lead = getLead(id);

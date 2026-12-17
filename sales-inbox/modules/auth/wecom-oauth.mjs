@@ -127,4 +127,3 @@ export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, looku
   return { buildAuthorizeUrl, handleCallback };
 }
 
-export { createWeComMobileOAuth as createWeComOAuthService };

@@ -10,6 +10,9 @@ import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { maxRecordingBytes } from '../sales-inbox/recording-media.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { dailyInputs, dailyPreview, dailyWindow } from '../sales-inbox/daily-metrics.mjs';
+import { dailyAccountDirectory, dailyAccountPreview } from '../sales-inbox/daily-accounts.mjs';
+import { collectSalesBoardV2Signals } from '../sales-inbox/platform/boss-board-v2-signals.mjs';
 
 const root = '/sales/m-api/customers/';
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -71,6 +74,7 @@ test('手机录音按原始字节落盘，跨通话时间重传返回原记录�
   assert.deepEqual(copy, first);
   const rows = f.core.recordings.rowsFor(f.storage.getCustomer(id).body);
   assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].uploadedBy, rows[0].businessOwner], [f.seller.id, f.seller.id]);
   const directory = join(f.folder, 'recordings', readdirSync(join(f.folder, 'recordings'))[0]);
   assert.deepEqual(readdirSync(directory), [rows[0].sha256]);
   assert.deepEqual(readFileSync(join(directory, rows[0].sha256)), wav);
@@ -85,23 +89,24 @@ test('手机录音按原始字节落盘，跨通话时间重传返回原记录�
   assert.deepEqual(page.recordings.map(item => item.recordingId), [recordingId]);
 });
 
-test('录音先判只读和越界，有效托管人上传，过期立即收回', async t => {
+test('录音先判只读和越界，历史代管人到期前后均不能上传', async t => {
   const f = fixture(t, { env: { DSH_SALES_READONLY_VIEWERS: '*' } }), id = customer(f, 'delegated', f.manager);
   const bearer = token(f);
-  assert.equal((await result(recording(f, id, bearer), 404)).code, 'CUSTOMER_NOT_FOUND');
+  assert.equal((await result(recording(f, 'absent', bearer), 404)).code, 'CUSTOMER_NOT_FOUND');
   assert.equal((await result(recording(f, id, token(f, f.boss)), 403)).code, 'READ_ONLY');
-  await f.http('wecom-accounts/' + f.corp + '/supervisor', { who: f.admin, body: {
-    deputy: { personId: f.seller.id, until: new Date(f.now() + 60000).toISOString() },
-  } });
-  await result(recording(f, id, bearer), 202);
-  const [saved] = f.core.recordings.rowsFor(f.storage.getCustomer(id).body);
-  assert.deepEqual([saved.uploadedBy, saved.businessOwner], [f.seller.id, f.manager.id]);
-  f.advance(60000);
-  await result(recording(f, id, bearer), 404);
+  assert.equal((await result(recording(f, id, bearer), 403)).code, 'READ_ONLY');
+  f.legacyDeputy(f.corp, 'supervisor', f.seller.id);
+  for (const ms of [0, 60000]) {
+    f.advance(ms);
+    const denied = await result(recording(f, id, bearer), 403);
+    assert.deepEqual([denied.code, denied.access.actions.uploadRecording], ['READ_ONLY', false]);
+    assert.deepEqual(f.core.recordings.rowsFor(f.storage.getCustomer(id).body), []);
+  }
 });
 
-test('50 MiB 上限；滑动一分钟 6 次按人合计，切换会话和客户仍限流', async t => {
+test('100 MiB 上限；滑动一分钟 6 次按人合计，切换会话和客户仍限流', async t => {
   const f = fixture(t), id = customer(f, 'limit'), other = customer(f, 'limit2');
+  assert.equal(maxRecordingBytes, 100 * 1024 * 1024);
   const oversized = (id, bearer) => recording(f, id, bearer, { headers: { 'content-length': String(maxRecordingBytes + 1) } });
   for (let index = 0; index < 6; index++) {
     await result(oversized(index % 2 ? id : other, token(f)), 413);
@@ -132,17 +137,183 @@ test('接收音频期间转交客户，提交前重新验权并清理暂存文�
   f.storage.updateCustomer(id, lead => ({ ...lead, owner: { id: f.manager.id } }));
   start.enqueue(wav);
   start.close();
-  await result(pending, 404);
+  assert.equal((await result(pending, 403)).code, 'READ_ONLY');
   assert.equal(f.core.recordings.claim(), null);
   assert.deepEqual(f.core.recordings.rowsFor(f.storage.getCustomer(id).body), []);
   const base = join(f.folder, 'recordings');
   for (const dir of readdirSync(base)) assert.deepEqual(readdirSync(join(base, dir)), []);
 });
 
+test('有效沟通按人、企微号和看板一致，22 点切日，期间按客户去重', async t => {
+  const { f } = screenshotFixture(t), { seller, storage, accounts } = f;
+  const today = '2026-12-10', tomorrow = '2026-12-11', tenant = 'tenant';
+  const board = dates => collectSalesBoardV2Signals({ storage, accounts, tenantKey: tenant, at: f.now(), dates,
+    allowedPersonIds: [seller.id], scoped: () => true, reviewAllowed: false });
+  function check(date, count, calls = 0) {
+    const leads = storage.listCustomers().map(row => row.body), window = dailyWindow(date);
+    const data = storage.read(db => ({ date, today, window, leads, people: [seller], rosterStart: window.start - 29 * 86400000,
+      directory: dailyAccountDirectory(db, tenant, f.corp), ...dailyInputs(db, tenant, window.start, window.end) }));
+    for (const report of [dailyPreview(data), dailyAccountPreview(data)]) {
+      assert.equal(report.totals.communicationConfirmed, count);
+      assert.equal(report.rows[0]?.communicationConfirmed ?? 0, count);
+      assert.equal(report.totals.phoneCalls, calls);
+    }
+    const signals = board([date]);
+    assert.deepEqual([signals.effectiveComm, signals.bySales[0].effectiveComm, signals.byWecomAccount[0].effectiveComm],
+      [count, count, count]);
+    return signals;
+  }
+  const photo = customer(f, 'photo'), bearer = token(f);
+  await confirm(f, photo, await screenshot(f, photo, bearer, [png]));
+  assert.equal(check(today, 0).uploadWeekDone, 1);
+  const note = (id, body) => f.http('customers/' + id + '/quick-note', {
+    body: { text: '', version: storage.getCustomer(id).version, ...body } });
+  await note(photo, { text: '已发消息' });
+  await note(photo, { quickTags: ['未接通'] });
+  check(today, 0);
+  const { pendingBatchId } = await screenshot(f, photo, bearer, [second]);
+  await f.http('customers/' + photo + '/screenshots/confirm', { body: { pendingBatchId, painPoint: true } });
+  check(today, 1);
+  const pain = customer(f, 'pain'), phone = customer(f, 'phone'), call = customer(f, 'call');
+  await note(pain, { quickTags: ['挖出痛点'] });
+  check(today, 2);
+  await note(phone, { action: 'connected' });
+  await note(phone, { quickTags: ['已接通', '挖出痛点'] });
+  check(today, 3);
+  const occurredAt = '2026-12-09T02:00:00Z', uploadedAt = new Date(f.now()).toISOString();
+  for (const id of [call, phone]) {
+    f.write(db => db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, tenant, 'fixture', occurredAt, JSON.stringify({ occurredAt, uploadedAt, uploadedBy: seller.id })));
+  }
+  check(today, 4, 2);
+  f.write(db => db.prepare("UPDATE phone_recordings SET body=json_set(body,'$.revokedAt',?) WHERE customer_id=?")
+    .run(new Date(f.now()).toISOString(), call));
+  check(today, 3, 1);
+  f.advance(Date.parse('2026-12-10T21:59:00+08:00') - f.now());
+  await note(call, { action: 'connected' });
+  check(tomorrow, 0);
+  f.advance(120000);
+  await note(call, { quickTags: ['挖出痛点'] });
+  check(today, 4, 1);
+  check(tomorrow, 1);
+  assert.equal(board([today, tomorrow]).effectiveComm, 4);
+});
+
+test('C03 确认回执只按新增客户发言、当前军师权限和勿扰状态给出资格，纯重复仍有版本', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'receipt'), bearer = token(f);
+  const first = await screenshot(f, id, bearer, [png]);
+  assert.equal(first.confirmationSchema, 2);
+  assert.deepEqual(first.messages.map(row => row.index), first.messages.map((_, i) => i));
+  const saved = await confirm(f, id, first);
+  assert.deepEqual(saved, { status: 'committed', batchId: first.pendingBatchId, customerId: id,
+    insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerVersion: f.storage.getCustomer(id).version,
+    coachEligible: true });
+  const repeat = await confirm(f, id, await screenshot(f, id, bearer, [png]));
+  assert.deepEqual(repeat, { ...saved, batchId: repeat.batchId, insertedCount: 0, dedupedCount: 2, dedupSkippedCount: 2,
+    customerVersion: f.storage.getCustomer(id).version, coachEligible: false });
+  const edit = await screenshot(f, id, bearer, [png]);
+  const mixed = await f.http('customers/' + id + '/screenshots/confirm', { body: {
+    pendingBatchId: edit.pendingBatchId, confirmationSchema: 2,
+    messages: edit.messages.map((row, sourceIndex) => ({ ...row, sourceIndex, direction: sourceIndex ? 'outgoing' : 'incoming' })),
+  } });
+  assert.deepEqual([mixed.insertedCount, mixed.dedupedCount, mixed.coachEligible], [1, 1, false]);
+  for (const key of ['restricted', 'removed']) {
+    const other = customer(f, key);
+    const pending = await screenshot(f, other, bearer, [png]);
+    f.storage.updateCustomer(other, lead => ({ ...lead,
+      crmV2: { ...lead.crmV2, contactRestricted: key === 'restricted' },
+      wecom: { ...lead.wecom, removed: key === 'removed' },
+    }), { crmV2Written: true });
+    const result = await confirm(f, other, pending);
+    assert.deepEqual([result.insertedCount, result.coachEligible], [2, false]);
+  }
+});
+
+test('C03 本批来信明确拒联时，CRM 勿扰标记尚未更新也不建议军师', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'stop'), bearer = token(f);
+  const draft = await screenshot(f, id, bearer, [png]);
+  const body = { pendingBatchId: draft.pendingBatchId, confirmationSchema: 2,
+    messages: [{ ...draft.messages[0], sourceIndex: 0, content: '以后不要再联系我' }] };
+  const saved = await f.http('customers/' + id + '/screenshots/confirm', { body });
+  assert.equal(f.storage.getCustomer(id).body.crmV2.contactRestricted, false);
+  assert.equal(saved.coachEligible, false);
+});
+
+test('C03 回读比较规范化行、行号、协议和痛点，客户后来变化不改第一次回执', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'replay'), bearer = token(f);
+  const path = 'customers/' + id + '/screenshots/confirm';
+  const { pendingBatchId } = await screenshot(f, id, bearer, [png, second]);
+  const row = { sourceIndex: 2, direction: 'incoming', content: ' 报价 ', occurredAt: '2026-12-10T10:00:00+08:00' };
+  const body = { pendingBatchId, confirmationSchema: 2, messages: [row] };
+  const saved = await f.http(path, { body });
+  assert.equal(saved.coachEligible, true);
+  f.storage.updateCustomer(id, lead => ({ ...lead, crmV2: { ...lead.crmV2, contactRestricted: true } }), { crmV2Written: true });
+  const version = f.storage.getCustomer(id).version;
+  assert.notEqual(version, saved.customerVersion);
+  const replay = await f.http(path, { body: { ...body, painPoint: false, messages: [
+    { occurredAt: '2026-12-10T02:00:00.000Z', content: '报价', direction: 'incoming', sourceIndex: 2 },
+  ] } });
+  assert.deepEqual(replay, { ...saved, replayed: true });
+  for (const change of [{ painPoint: true }, { confirmationSchema: undefined },
+    { messages: [{ ...row, content: '新报价' }] }, { messages: [{ ...row, sourceIndex: 0 }] }]) {
+    const error = await f.http(path, { body: { ...body, ...change }, status: 409 });
+    assert.equal(error.code, 'ALREADY_RESOLVED');
+  }
+  assert.equal(f.storage.getCustomer(id).version, version);
+});
+
+test('截图确认只接受布尔痛点标记，同批只记一次，回执包含追加事件后的版本', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'pain'), bearer = token(f);
+  const path = 'customers/' + id + '/screenshots/confirm';
+  const { pendingBatchId } = await screenshot(f, id, bearer, [png]);
+  await f.http(path, { body: { pendingBatchId, painPoint: 'true' }, status: 400 });
+  f.advance(60000);
+  const body = { pendingBatchId, painPoint: true };
+  const result = await f.http(path, { body });
+  const at = new Date(f.now()).toISOString();
+  assert.deepEqual(await f.http(path, { body }), { ...result, replayed: true });
+  const row = f.storage.getCustomer(id);
+  assert.equal(result.customerVersion, row.version);
+  const notes = row.body.events.filter(e => e.quickTags?.includes('挖出痛点'));
+  assert.equal(notes.length, 1);
+  const { id: eventId, ...event } = notes[0];
+  assert.ok(eventId);
+  assert.deepEqual(event, { type: 'follow', source: 'screenshot', sourceId: pendingBatchId, channel: '截图', workMemberId: 'seller',
+    text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], actor: f.seller.name, employeeId: f.seller.id,
+    at, occurredAt: at, recordedAt: at, nextAt: '' });
+  const plain = await screenshot(f, id, bearer, [second]);
+  await f.http(path, { body: { pendingBatchId: plain.pendingBatchId, painPoint: false } });
+  assert.equal(f.storage.getCustomer(id).body.events.filter(e => e.quickTags?.length).length, 1);
+});
+
+test('痛点事件写入失败回滚整批，原草稿可以重试，全部去重时仍能标记痛点', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'rollback'), bearer = token(f);
+  const path = 'customers/' + id + '/screenshots/confirm';
+  const { pendingBatchId } = await screenshot(f, id, bearer, [png]);
+  const body = { pendingBatchId, painPoint: true };
+  const before = f.storage.getCustomer(id);
+  f.write(db => db.exec(`CREATE TRIGGER reject_pain AFTER UPDATE ON customers
+    WHEN NEW.body->>'$.events[0].text'='截图确认：挖出痛点'
+    BEGIN SELECT RAISE(ABORT, 'pain failed'); END`));
+  await f.http(path, { body, status: 500 });
+  assert.deepEqual(f.storage.getCustomer(id), before);
+  assert.deepEqual((await f.http('customers/' + id + '/evidence')).messages, []);
+  f.write(db => db.exec('DROP TRIGGER reject_pain'));
+  const saved = await f.http(path, { body });
+  assert.equal(saved.insertedCount, 2);
+  const duplicate = await screenshot(f, id, bearer, [png]);
+  const again = await f.http(path, { body: { pendingBatchId: duplicate.pendingBatchId, painPoint: true } });
+  const row = f.storage.getCustomer(id);
+  assert.deepEqual([again.insertedCount, again.customerVersion], [0, row.version]);
+  assert.deepEqual(row.body.events.filter(e => e.quickTags?.includes('挖出痛点')).map(e => e.sourceId),
+    [duplicate.pendingBatchId, pendingBatchId]);
+  assert.equal(row.body.events.filter(e => e.type === 'touch').length, 1);
+});
+
 test('批内按字节去重、保留原序号；已确认批次才提示跨批重复，客户和撤销隔离', async t => {
   const { f, counts } = screenshotFixture(t), id = customer(f, 'photos'), other = customer(f, 'other'), bearer = token(f);
   const first = await screenshot(f, id, bearer, [png, png, second, png, second]);
-  assert.deepEqual(counts, [2]);
+  assert.deepEqual(counts, [1, 1]);
   assert.deepEqual(first.duplicateImages, [1, 3, 4]);
   assert.deepEqual(first.messages.map(m => m.imageIndex), [0, 0, 2, 2]);
   assert.equal(first.alreadyUploaded, false);
@@ -162,6 +333,23 @@ test('批内按字节去重、保留原序号；已确认批次才提示跨批�
   assert.deepEqual([duplicate.insertedCount, duplicate.dedupedCount, duplicate.dedupSkippedCount], [0, 2, 2]);
   f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=? WHERE customer_id=?').run(f.now(), id));
   assert.equal((await screenshot(f, id, bearer, [png])).alreadyUploaded, false);
+});
+
+test('R2 复用旧消息时，手机详情与证据列表的签名链接都能读取新图', async t => {
+  const { f } = screenshotFixture(t), id = customer(f, 'replacement'), seller = token(f);
+  const first = await confirm(f, id, await screenshot(f, id, seller, [png]));
+  unlinkSync(join(f.folder, 'sales-screenshots', 'screenshot-' + first.batchId, '1.png'));
+  const latest = await confirm(f, id, await screenshot(f, id, seller, [second]));
+  assert.equal(latest.insertedCount, 0);
+  const viewer = token(f, f.boss), path = root + id;
+  const page = await result(request(f, path + '/evidence', viewer), 200);
+  const detail = await result(request(f, path, viewer), 200);
+  const link = page.messages[0].imageUrl;
+  assert.equal(page.messages[0].mediaRef, null);
+  assert.deepEqual(detail.customer.events.filter(e => e.type === '截图').map(e => e.imageUrl), [link, link]);
+  const response = await request(f, link, viewer);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), second);
 });
 
 test('详情和证据原图绑定当前票据与客户，打开时复查授权和批次，审计去重，清理后 410', async t => {
@@ -210,7 +398,10 @@ test('详情和证据原图绑定当前票据与客户，打开时复查授权�
   const fresh = (await result(request(f, path + '/evidence', viewer), 200)).messages[0].imageUrl;
   const sellerUrl = (await result(request(f, path + '/evidence', seller), 200)).messages[0].imageUrl;
   f.storage.updateCustomer(id, lead => ({ ...lead, owner: { id: f.manager.id } }));
-  await result(request(f, sellerUrl, seller), 404);
+  const transferred = await request(f, sellerUrl, seller);
+  assert.equal(transferred.status, 200);
+  assert.equal(transferred.headers.get('x-customer-read-only'), 'true');
+  assert.deepEqual(Buffer.from(await transferred.arrayBuffer()), png);
   f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=? WHERE batch_id=?').run(f.now(), batch.pendingBatchId));
   await result(request(f, fresh, viewer), 404);
   f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=NULL WHERE batch_id=?').run(batch.pendingBatchId));

@@ -1,12 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createCipheriv, createHash } from 'node:crypto';
 import { createWeComCallback } from '../sales-inbox/wecom-callback.mjs';
 import { contactImport } from '../sales-inbox/wecom-contact-api.mjs';
-import { createCollectorRoutes } from '../sales-inbox/core/collector-routes.mjs';
 
 const corpId = 'wx123';
 const occurred = 1700000000;
@@ -65,27 +61,4 @@ test('contact import and matching clues only add a nonblank string state', () =>
   }
   assert.deepEqual(contactImport(corpId, 'external', contact, { ...first, state: '  campaign  ' }, '销售', true),
     { ...expected, backfill: true, state: 'campaign', matchingClues: { ...expected.matchingClues, state: 'campaign' } });
-});
-
-
-test('installed devices always get the company circuit and retired downloads return 410', async () => {
-  const routes = createCollectorRoutes();
-  const url = 'https://fixture.test/sales/team-api/collector-device';
-  const post = body => new Request(url, { method: 'POST', body: JSON.stringify(body) });
-  for (const version of [undefined, 2, 4, 5]) {
-    const policy = await routes.deviceRoute(post({ action: 'policy', collectorProtocolVersion: version, circuitOpen: true }));
-    assert.equal(policy.status, 200);
-    const body = await policy.json();
-    assert.equal(body.circuitScope, 'company');
-    assert.equal(body.circuitAcknowledged, true);
-    assert.equal(body.circuitOpen, true);
-    assert.equal(body.enabled, false);
-  }
-  for (const action of ['begin', 'claim', 'report', 'onboard', 'verify', 'heartbeat']) {
-    const res = await routes.deviceRoute(post({ action }));
-    assert.equal(res.status, 409);
-    assert.equal((await res.json()).code, 'COLLECTOR_DISABLED');
-  }
-  assert.equal((await routes.deviceRoute(new Request(url))).status, 410);
-  assert.equal((await routes.browserRoute(new Request(url + '?download=1'))).status, 410);
 });

@@ -180,7 +180,7 @@ test('M5 quality evidence binds exact speaker and time, contact limits and disco
     salesText('M1', '最近要改善经营', 0, '客户'),
     salesText('M2', '哦', 1),
     salesText('M3', '请别再联系我', 2, '客户'),
-    salesText('R1', '我给你保证盈利', 3, '销售', '电话转写'),
+    { ...salesText('R1', '我给你保证盈利', 3, '销售', '电话转写'), recordingId: 'call' },
   ];
   const context = qualityInput(lead, evidence, config, true);
   const exact = (row, quote = row.text) => ({ ref: row.ref, quote, at: row.at, from: row.from });
@@ -200,6 +200,60 @@ test('M5 quality evidence binds exact speaker and time, contact limits and disco
     { ...issues[3], missing: ['模型自编事项'] },
   ], evidence, context, config), []);
   assert.deepEqual(validateQuality([issues[3]], evidence, { ...context, complete: false }, config), []);
+});
+
+test('补录询问和撤销客户首句后，看板与质检门槛逐项排除失效判定', t => {
+  const { storage } = fixture(t);
+  const profile = defaultBusinessProfile();
+  const rows = [salesText('M1', '您好', 0, '客户'), salesText('M2', '哦', 1),
+    { ...salesText('R1', '再聊聊', 60, '客户', '电话转写'), recordingId: 'call' }];
+  const context = qualityInput(lead, rows, profile.quality, true);
+  const field = context.checklist[0];
+  const items = [
+    { category: 'missing_discovery', from: context.from, to: context.to, stage: context.stage, missing: [field] },
+    { category: 'perfunctory_reply', evidence: [{ ...rows[1], quote: '哦' }] },
+  ];
+  let reads = 0;
+  const quality = createBehaviorQuality({ storage, profile: () => profile, now: () => now,
+    getLead: () => lead, currentEvidence: () => { reads++; return rows; } });
+  quality.record(lead, validateQuality(items, rows, context, profile.quality));
+  const actor = actorContext('P-boss', 'boss');
+  for (const { id } of quality.summaries()) quality.review(actor, { id, action: 'review', verdict: 'confirmed' });
+  const snapshot = () => {
+    const before = reads;
+    const categories = quality.summaries().map(row => row.category).sort();
+    const evidenceReads = reads - before;
+    const gates = quality.gates();
+    return { categories, evidenceReads, reviewed: [gates.missing_discovery.reviewed, gates.perfunctory_reply.reviewed] };
+  };
+  const initial = snapshot();
+  rows.splice(2, 0, salesText('M3', '请说说您的' + field + '可以吗', 5));
+  const added = snapshot();
+  rows.shift();
+  assert.deepEqual([initial, added, snapshot()], [
+    { categories: ['missing_discovery', 'perfunctory_reply'], evidenceReads: 1, reviewed: [1, 1] },
+    { categories: ['perfunctory_reply'], evidenceReads: 1, reviewed: [0, 1] },
+    { categories: [], evidenceReads: 1, reviewed: [0, 0] },
+  ]);
+});
+
+test('敷衍复核按证据 ID 跟随编号变化，只看当天同负责人，旧判定保留原窗口规则', t => {
+  const { storage } = fixture(t);
+  const profile = defaultBusinessProfile();
+  const rows = [salesText('M1', '您好', 0, '客户'), salesText('M2', '哦', 1),
+    { ...salesText('R1', '再聊聊', 5, '客户', '电话转写'), recordingId: 'call' }];
+  const quality = createBehaviorQuality({ storage, profile: () => profile, now: () => now,
+    getLead: () => lead, currentEvidence: () => rows });
+  quality.record(lead, validateQuality([{ category: 'perfunctory_reply', evidence: [{ ...rows[1], quote: '哦' }] }],
+    rows, qualityInput(lead, rows, profile.quality, true), profile.quality));
+  const [initial] = quality.summaries();
+  rows.unshift(salesText('old', '昨天有个问题', -1440, '客户'));
+  rows.forEach((item, index) => { if (!item.recordingId) item.ref = 'M' + (index + 1); });
+  assert.deepEqual(quality.summaries(), [initial]);
+  rows[1].businessOwner = 'another';
+  assert.deepEqual(quality.summaries(), []);
+  storage.doc('behavior-quality').update(initial.id, ({ original, ...old }) => old);
+  assert.deepEqual(quality.summaries(), [initial]);
 });
 
 test('M5 category rollout requires volume and source mix, pauses for false positives and sends summary only', async t => {
@@ -329,4 +383,37 @@ test('M5 sales aggregation shares daily facts and leaves retired board samples e
   assert.equal(board.members[0].deviceOnline, null);
   assert.equal(board.members[0].lastSyncAt, null);
   assert.equal(board.focus[0].grade, 'S');
+});
+
+test('当天无录音时不报漏问或敷衍，截图承诺仍可质检，历史风险在汇总时复核录音', t => {
+  const { storage } = fixture(t);
+  const profile = defaultBusinessProfile(), config = profile.quality;
+  const shots = [salesText('M1', '想了解一下', 0, '客户'), salesText('M2', '哦', 1),
+    salesText('M3', '保证盈利', 2)];
+  const note = { ...salesText('F1', '电话沟通', 3, '人工记录', '电话跟进'), callId: 'manual' };
+  const call = { ...salesText('R1', '再聊聊', 1, '客户', '电话转写'), recordingId: 'recording' };
+  const full = [...shots, call];
+  const context = qualityInput(lead, full, config, true);
+  assert.equal(context.complete, true);
+  const issues = [
+    { category: 'missing_discovery', from: context.from, to: context.to, stage: context.stage, missing: [context.checklist[0]] },
+    { category: 'perfunctory_reply', evidence: [{ ...shots[1], quote: '哦' }] },
+    { category: 'over_promise', evidence: [{ ...shots[2], quote: '保证盈利' }] },
+  ];
+  const accepted = validateQuality(issues, full, context, config);
+  assert.equal(accepted.length, 3);
+  for (const partial of [shots, [...shots, note], [...shots, { ...call, from: '未知' }]]) {
+    const incomplete = qualityInput(lead, partial, config, true);
+    assert.equal(incomplete.complete, false);
+    assert.deepEqual(validateQuality(issues, partial, incomplete, config).map(row => row.category), ['over_promise']);
+  }
+  let current = full;
+  const quality = createBehaviorQuality({ storage, profile: () => profile, now: () => now,
+    getLead: () => lead, currentEvidence: () => current });
+  quality.record(lead, accepted);
+  assert.equal(quality.summaries().length, 3);
+  current = [...shots, { ...call, at: at(-1440) }];
+  assert.deepEqual(quality.summaries().map(row => row.category), ['over_promise']);
+  current = shots;
+  assert.deepEqual(quality.summaries().map(row => row.category), ['over_promise']);
 });

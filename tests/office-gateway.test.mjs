@@ -442,7 +442,7 @@ test('岗位卡按既有角色或显式人员授权，空岗位、停用和即�
   assert.equal(pluginRolesFor(person, ['hr_admin'], config).hr, undefined);
   const roles = pluginRolesFor(person, ['hr_admin'], config, 'reviewer');
   assert.equal(roles.hr, 'reviewer');
-  assert.deepEqual(allowedPlugins(roles).map(p => p.id), ['hr', 'boss', 'work-pulse', 'company']);
+  assert.deepEqual(allowedPlugins(roles).map(p => p.id), ['hr', 'work-pulse', 'company']);
   assert.ok(isOfficeAdmin(roles));
   assert.deepEqual(allowedPlugins(pluginRolesFor(person, ['platform_admin'])).map(p => p.entry), ['/office-admin']);
   assert.equal(pluginRolesFor(person, ['admin']).company, 'sales_admin');

@@ -57,7 +57,3 @@ export function resolveDrilldown(drilldown, expectedDepartment) {
   if (!built.webHref.startsWith('/') || built.webHref.startsWith('//') || built.webHref.includes('\\')) return null;
   return { target: drilldown.target, ...(drilldown.ref && { ref: drilldown.ref }), ...built };
 }
-
-export function listDrilldownTargets() {
-  return [...targets.keys()];
-}

@@ -1,4 +1,7 @@
+import { basename, dirname } from 'node:path';
 import { createDailyViews } from './daily-views.mjs';
+import { workbenchFor } from './store/index.mjs';
+import { files } from './store/layout.mjs';
 import { createVersionedUpload, uploadVersion } from './versioned-upload.mjs';
 import { attachWorkPulseFields } from './work-pulse-bridge/daily-attachments.mjs';
 export { attachWorkPulseFields };
@@ -95,7 +98,8 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
     return Number.isFinite(instant(expected)) && Number.isFinite(instant(actual)) &&
       dateFor(actual) === dateFor(expected) && Boolean(dateFor(expected));
   });
-  const transfer = createVersionedUpload({ file, target: ['daily', table, url], url, ErrorType: DailyUploadError, lookup, prepare, preflight,
+  const target = ['daily', table, url];
+  const transfer = createVersionedUpload({ file, target, url, ErrorType: DailyUploadError, lookup, prepare, preflight,
     send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(encode(filterActive(fields)))], table),
     matches,
     recoverMatches: (row, fields) => matches({ ...row, fields: { ...row.fields, 同步键: fields.同步键 } }, fields),
@@ -118,6 +122,17 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
         } }).then(visibleReceipt);
     },
     recover: (person, date) => transfer.recover(keyFor(person.id, date)).then(visibleReceipt),
+    // 只取当前目标当天的按号键，兼容旧的无前缀键。是否确有回执仍交给 receipt 判断。
+    accountIds(date) {
+      const storage = workbenchFor(dirname(file));
+      if (storage.readOnly && !storage.sqlite) return;
+      const namespace = files[basename(file)] || basename(file);
+      const pattern = keyFor('WA-*', date);
+      return storage.read(db => {
+        const keys = db.prepare(`SELECT substr(key, instr(key, '|') + 1) AS id FROM documents WHERE namespace=? AND key GLOB ?`);
+        return [...keys.all(namespace, uploadVersion(target) + ':' + pattern), ...keys.all(namespace, pattern)].map(row => row.id);
+      });
+    },
     receipt: (personId, date) => visibleReceipt(transfer.state(keyFor(personId, date)).receipt),
     status(person, date, report) {
       const fields = reportFields(person, date, report);

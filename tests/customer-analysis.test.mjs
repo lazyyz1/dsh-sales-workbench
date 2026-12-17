@@ -1,6 +1,7 @@
 import { makePersonnelPreview } from '../sales-inbox/personnel-preview.mjs';
-import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
+import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import assert from 'node:assert/strict';
@@ -17,7 +18,6 @@ import { analysisInstructions, createCustomerAnalysis, createCustomerAnalysisQue
 import { allDossierFields, createCustomerDossiers } from '../sales-inbox/customer-dossier.mjs';
 import { dossierInstructions } from '../sales-inbox/customer-dossier-extraction.mjs';
 import { createDiagnosisReviews, diagnosisInstructions } from '../sales-inbox/diagnosis-review.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { analyzeLead, generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis } from '../sales-inbox/profile.mjs';
 import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
@@ -79,13 +79,13 @@ function fixture(t, options = {}) {
   const submissions = [];
   const advice = [];
   const caseCalls = [];
-  const local = { ...createLocalWeComChats(folder), ...createDossierQueue(folder, { now: () => now }) };
+  const local = createDossierQueue(folder, { now: () => now });
   const storage = workbenchFor(folder);
   const ai = options.r4 ? createAiShadow({ storage, now: () => now }) : undefined;
   const file = name => join(folder, name + '.json');
   const read = name => workbenchFor(folder).readFile(name + '.json');
   const hasModel = () => options.hasModel !== false;
-  const workspace = createChatWorkspace({ folder, archivePath: file('missing'), loadLeads: () => [current], localWeCom: local,
+  const workspace = createChatWorkspace({ folder, evidenceMessages: fixtureMessages(folder), loadLeads: () => [current],
     gradeOf: options.shareGrade ? item => chatGrading.view(item).grade : undefined,
     unifiedAnalysis: () => analysis, async generate(input) {
       advice.push(input);
@@ -105,7 +105,7 @@ function fixture(t, options = {}) {
     refreshLead: () => current, commitFiles: local.commitCustomerAnalysis, dateFor: businessDate, hasModel,
     now: () => now, autoGrade: true, model: () => requestedModel, fieldVersion: 'fixture-fields',
     enablePurchases: options.enablePurchases === true,
-    readProfile: options.readProfile,
+    readProfile: options.readProfile, readRecordings: options.readRecordings,
     async generate(input) {
       submissions.push(input);
       now += 25;
@@ -419,6 +419,20 @@ test('reply generation targets the latest customer message and stores that targe
   const outgoing = await env.chat('reply', owner.id, { messageId: messages[3].id });
   assert.equal(outgoing.status, 422);
   assert.equal(env.advice.length, 1);
+});
+
+test('G25 勿扰复盘接受空话术，不要求模型重试示范回复', async () => {
+  const prompts = [];
+  const result = await generateChatWorkspaceAnalysis({ kind: 'review', restricted: true, messages, followups: [], cases: [] },
+    { apiKey: 'fixture', model: 'fixture', fetchImpl: async (_url, init) => {
+      prompts.push(JSON.parse(init.body).messages[0].content);
+      return Response.json({ choices: [{ finish_reason: 'stop', message: {
+        content: JSON.stringify({ summary: '只核对事实', approach: '', draft: '' }),
+      } }] });
+    } });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /勿扰/);
+  assert.equal(result.draft, '');
 });
 
 test('reply-only model generation retries a truncated draft once without reasoning', async () => {
@@ -802,4 +816,63 @@ test('combined grade with a seller ref is rejected and standalone fallback still
   await env.chatGrading.tick();
   assert.equal(env.chatGrading.view(env.lead()).grade, 'B');
   assert.equal(env.fallback.length, 1);
+});
+
+test('统一分析只用当日转写打开漏问判断，其他日期的录音不能补齐截图', async t => {
+  for (const sameDay of [false, true]) {
+    const env = fixture(t, { readProfile: defaultBusinessProfile,
+      readRecordings: () => [{ state: 'ready', id: 'call', callId: 'call', businessOwner: owner.id,
+        occurredAt: sameDay ? time('09:06') : '2026-11-22T09:06:00+08:00', transcriptVersion: 1,
+        transcript: { segments: [{ speaker: '客户', text: '我想再了解一下' }, { speaker: '销售', text: '好的' }] } }] });
+    await env.ingest();
+    await env.analysis.analyze(env.lead());
+    assert.equal(env.submissions[0].customerContext.qualityContext.complete, sameDay);
+  }
+});
+
+test('指定昨日质检不能复用今日仅有截图的画像，昨日完整质检可以复用', async t => {
+  const yesterday = '2026-11-22';
+  const env = fixture(t, { readProfile: defaultBusinessProfile,
+    readRecordings: () => [{ state: 'ready', id: 'yesterday', callId: 'old', businessOwner: owner.id,
+      occurredAt: yesterday + 'T09:06:00+08:00', transcriptVersion: 1,
+      transcript: { segments: [{ speaker: '客户', text: '我想再了解一下' }, { speaker: '销售', text: '哦' }] } }] });
+  const storage = workbenchFor(env.folder);
+  storage.transaction(() => storage.read(db => createEvidenceStore(db).appendMessages(messages.map(row => ({
+    tenantKey: 'fixture', corpId: 'wwFixture', customerId: env.lead().id, source: 'screenshot_vlm',
+    direction: row.direction, occurredAt: row.at, content: row.text,
+  })))));
+  const analyze = day => env.analysis.analyze(env.lead(), day);
+  const first = await analyze();
+  assert.deepEqual(first.analysisDays, [yesterday, date]);
+  assert.equal(env.submissions[0].customerContext.qualityContext.complete, false);
+  assert.equal((await analyze()).id, first.id);
+  assert.equal(env.submissions.length, 1);
+  const second = await analyze(yesterday);
+  assert.equal(env.submissions.length, 2);
+  assert.notEqual(second.id, first.id);
+  assert.equal(env.submissions[1].customerContext.qualityContext.complete, true);
+  assert.equal((await analyze(yesterday)).id, second.id);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('同日质检不完整时，显式指定该日仍需重新分析', async t => {
+  const env = fixture(t, { readProfile: defaultBusinessProfile });
+  await env.ingest();
+  const first = await env.analysis.analyze(env.lead(), date);
+  assert.deepEqual(first.analysisDays, [date]);
+  await env.analysis.analyze(env.lead(), date);
+  assert.deepEqual(env.submissions.map(row => row.customerContext.qualityContext.complete), [false, false]);
+});
+
+test('两天均有录音时，并发的不同日期请求各自完成质检', async t => {
+  const yesterday = '2026-11-22';
+  const env = fixture(t, { readProfile: defaultBusinessProfile,
+    readRecordings: () => [yesterday, date].map(day => ({ state: 'ready', id: day, callId: day,
+      businessOwner: owner.id, occurredAt: day + 'T09:06:00+08:00', transcriptVersion: 1,
+      transcript: { segments: [{ speaker: '客户', text: '请发一份方案' }, { speaker: '销售', text: '好的' }] } })) });
+  await env.ingest();
+  const [today, prior] = await Promise.all([date, yesterday].map(day => env.analysis.analyze(env.lead(), day)));
+  assert.notEqual(today.id, prior.id);
+  assert.deepEqual(env.submissions.map(({ customerContext: { qualityContext } }) =>
+    [businessDate(qualityContext.from), qualityContext.complete]), [[date, true], [yesterday, true]]);
 });

@@ -1,4 +1,4 @@
-import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
+import { fixtureMessages, seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSalesDaily, salesCustomerCard, businessDate, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
 import { createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createCustomerMaster } from '../sales-inbox/customer-master.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -35,8 +34,7 @@ function fixture({ configured = true, initialLeads } = {}) {
       at: activityAt, occurredAt: activityAt, recordedAt: activityAt, recordedBy: sales.id, text: '已电话沟通' }],
   }, { id: 'other-customer', name: '乙负责的客户', owner: other, events: [] }];
   const owned = actor => leads.filter(lead => canReadOwner(actor, lead.owner?.id));
-  const localWeCom = createLocalWeComChats(folder);
-  const chatWorkspace = createChatWorkspace({ folder, archivePath: join(folder, 'empty.db'), loadLeads: () => leads, localWeCom });
+  const chatWorkspace = createChatWorkspace({ folder, evidenceMessages: fixtureMessages(folder), loadLeads: () => leads });
   const projectCustomer = (lead, actor) => salesCustomerCard(lead, chatWorkspace.customerFacts(lead), actor);
   let row = null;
   let remoteCalls = 0;
@@ -75,7 +73,7 @@ function fixture({ configured = true, initialLeads } = {}) {
     salesPerson: session => session.person,
   };
   const team = createSalesTeam({ accounts, leadsFor: actor => owned(actor).map(lead => projectCustomer(lead, actor)),
-    ownedLeadsFor: owned, daily, chatWorkspace, localWeCom, masterConfigured: configured });
+    ownedLeadsFor: owned, daily, chatWorkspace, masterConfigured: configured });
   return { folder, team, leads: () => leads, row: () => row, updates: () => updates, remoteCalls: () => remoteCalls, peopleFor };
 }
 
@@ -138,7 +136,7 @@ test('owner capability, scoped access, empty lists and unconfigured master remai
   assert.equal(owner.person.capabilities.viewTeam, true);
   assert.equal(owner.person.capabilities.uploadDaily, true);
   assert.equal(owner.leads.length, 2);
-  assert.ok(owner.leads.every(lead => lead.capabilities.edit === true));
+  assert.ok(owner.leads.every(lead => lead.capabilities.edit === false));
   const employee = await customers('a');
   assert.deepEqual(employee.leads.map(lead => lead.id), [customerId]);
   assert.equal(employee.leads[0].capabilities.edit, true);
@@ -147,8 +145,8 @@ test('owner capability, scoped access, empty lists and unconfigured master remai
   assert.equal((await env.team(req(viewRoute, 'b'))).status, 403);
   assert.deepEqual((await (await env.team(req(viewRoute, 'boss'))).json()).syncState, 'unconfigured');
   assert.equal((await env.team(req('daily', 'boss', { action: 'daily-upload', id: customerId }))).status, 403);
-  assert.equal((await env.team(req('daily', 'boss', { action: 'master-upload', id: customerId }))).status, 503);
-  assert.equal((await env.team(req('daily', 'boss', { action: 'queue-status', id: customerId, queue: 'following' }))).status, 200);
+  assert.equal((await env.team(req('daily', 'boss', { action: 'master-upload', id: customerId }))).status, 403);
+  assert.equal((await env.team(req('daily', 'boss', { action: 'queue-status', id: customerId, queue: 'following' }))).status, 403);
   assert.equal((await env.team(req('daily', 'b', { action: 'queue-status', id: customerId, queue: 'closed' }))).status, 403);
   assert.equal((await env.team(req('daily', 'a', { action: 'master-upload', id: customerId }))).status, 503);
   assert.equal(env.remoteCalls(), 0);

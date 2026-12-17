@@ -13,6 +13,16 @@ const request = (body, query = '?lead=' + customer) => new Request('http://127.0
   body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: customer, ...body }) } : {});
 const syncError = (message, status, definitelyNotSent = false) => Object.assign(new Error(message), { status, definitelyNotSent });
 
+test('G25 勿扰客户新提问时跟进档案只提示停止联系', t => {
+  const env = fixture(t);
+  env.setLead({ crmV2: { stage: 'contacting', contactRestricted: true } });
+  env.setMessages([msg('question', '请问价格是多少？')]);
+  const { picture, recommendation } = env.view();
+  assert.equal(recommendation.state, 'pass');
+  assert.equal(picture.contact.canFollow, false);
+  assert.equal(picture.purchases[0].next, '');
+});
+
 test('an admin can organize each visible customer without changing ownership or allowing edits', { timeout: 5000 }, async t => {
   const env = fixture(t);
   const other = { ...env.lead, id: 'other-customer', owner: secondOwner };
@@ -367,6 +377,7 @@ test('F26 F27 F30 F31: table retry uses the saved document receipt even if its o
 
 test('F27 F34 F36, H08 H13: stale ownership cannot publish, known old document stays fixed on handoff', async t => {
   const env = fixture(t);
+  env.api.permissions.set('seller-node-2',[{member_type:'userid',member_id:secondOwner.id,perm:'edit',perm_type:'container'}]);
   const older = await env.api.create('100', 'seller-node-1', '已核对的手写档案');
   await env.publisher.bind(customer, owner.id, older.node_token);
   await saveFixture(env);
@@ -384,6 +395,33 @@ test('F27 F34 F36, H08 H13: stale ownership cannot publish, known old document s
   assert.equal(env.api.nodes.get(older.node_token).parent_node_token, 'seller-node-2');
   assert.equal(env.api.calls.filter(call => call.op === 'create').length, 1);
   assert.ok(env.view().notes.some(item => item.type === 'handoff'));
+});
+
+test('同一客户由甲转乙后，乙的新沟通继续更新原档，保留甲的纪要和人工批注', async t => {
+  const env = fixture(t);
+  env.api.permissions.set('seller-node-2', [{member_type:'userid',member_id:secondOwner.id,perm:'edit',perm_type:'container'}]);
+  const first = await saveFixture(env);
+  assert.equal(first.saved.publish.synced, true);
+  const binding = () => env.storage.doc('customer-followup-bindings').get(customer + '|' + env.target.id);
+  const { documentId, nodeToken } = binding();
+  const at = '2026-11-25T16:00:00+08:00';
+  env.advance(35 * 60000);
+  env.setLead({ owner: secondOwner, events: [{ id:'transfer-ab', type:'handoff', fromOwner:owner,
+    toOwner:secondOwner, at, actor:owner.name, text:'由乙继续服务' }] });
+  env.add(msg('customer-2','周五到校看演示','incoming','2026-11-25T16:05:00+08:00'));
+  const second = await saveFixture(env);
+  assert.equal(second.saved.publish.synced, true);
+  env.restart();
+  assert.equal(binding().documentId,documentId);
+  assert.equal(binding().nodeToken,nodeToken);
+  assert.equal(env.api.documents.size,1);
+  const doc = env.api.documents.get(documentId);
+  const content = doc.blocks.map(b => b.text).join('\n');
+  assert.match(content,/我们老师会漏跟进/);
+  assert.match(content,/周五到校看演示/);
+  assert.match(content,/老板人工补充/);
+  assert.deepEqual(doc.comments,['保留评论']);
+  assert.ok(env.view().notes.some(note => note.type === 'handoff'));
 });
 
 test('F37: identity reconciliation preserves two document receipts and canonically retains one binding', async t => {

@@ -19,6 +19,10 @@ export function matchingClues(contact, follow) {
   const state = typeof follow.state === 'string' && follow.state.trim();
   const channelsNickname = typeof follow.wechat_channels?.nickname === 'string' && follow.wechat_channels.nickname.trim();
   return {
+    ...(Array.isArray(contact.follows) && { relations: contact.follows
+      .filter(row => Number.isSafeInteger(Number(row.createtime)) && Number(row.createtime) > 0)
+      .map(row => ({ memberId: row.userid, createtime: Number(row.createtime), addWay: row.add_way ?? null,
+        state: typeof row.state === 'string' ? row.state.trim() : '' })) }),
     name: contact.name, corpName: contact.corpName, remark: follow.remark, description: follow.description,
     remark_corp_name: follow.remark_corp_name, remark_mobiles: follow.remark_mobiles, createtime: Number(follow.createtime) || null,
     ...(state && { state }),
@@ -31,7 +35,7 @@ export function contactImport(corpId, externalId, contact, first, ownerName, bac
   const { state } = clues;
   return { action: 'wecom-import', corpId, externalId, name: contact.name, memberId: first.userid, ownerName,
     enteredAt: new Date(Number(first.createtime) * 1000).toISOString(),
-    addWay: Number(first.add_way) || 0, backfill, matchingClues: clues, ...(state && { state }) };
+    addWay: first.add_way == null ? null : Number(first.add_way), backfill, matchingClues: clues, ...(state && { state }) };
 }
 
 export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fetchImpl = fetch, sleep = wait, now = Date.now,

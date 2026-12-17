@@ -437,11 +437,15 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
       projected.candidate.nextAction = globalStop ? projected.candidate.nextAction : '先核对旧 D 的原因及联系许可。';
     }
     projected.review ||= stale;
-    projected.version = contextHash([saved.evidenceVersion, item.id, projected.candidate, projected.quotation,
-      projected.effective, projected.fields, projected.restriction, projected.history]);
     return projected;
   });
   const active = items.find(item => item.id === lead.activePurchaseId) || (items.length === 1 ? items[0] : null);
+  const restricted = isContactRestricted(lead, { globalStop, active });
+  for (const item of items) {
+    if (restricted) item.candidate.nextAction = '客户已设勿扰，请勿主动联系。';
+    item.version = contextHash([saved.evidenceVersion, item.id, item.candidate, item.quotation,
+      item.effective, item.fields, item.restriction, item.history]);
+  }
   const permission = active?.restriction.recontactProof?.evidence;
   const currentPermission = permission && evidence.find(item => {
     const source = evidenceFor(item);
@@ -465,6 +469,13 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
     canFollow: (!globalStop || Boolean(active?.restriction.allowance)) && legacy?.grade !== 'D' &&
       (active ? active.permittedOutreach : !items.length),
     status: failed ? 'failed' : stale ? 'review' : active ? active.candidate.status : items.length ? 'choose' : 'undecided' };
+}
+
+export function isContactRestricted(lead, rating) {
+  const restriction = rating?.active?.restriction;
+  // 客户事后明确给了再联系许可（allowance）时，不再按勿扰处理，与 canFollow 一致。
+  return lead.crmV2?.contactRestricted === true ||
+    ((Boolean(rating?.globalStop) || restriction?.status === 'stopped') && !restriction?.allowance);
 }
 
 export function purchasePlanApplies(lead, rating) {

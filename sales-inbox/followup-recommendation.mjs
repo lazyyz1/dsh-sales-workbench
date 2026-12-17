@@ -1,3 +1,4 @@
+import { legacyArchiveActor } from './followup-events.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 
 const dayMs = 86400000;
@@ -120,7 +121,7 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
   const manual = (lead.events || []).flatMap(item => {
     const at = stamp(item.occurredAt || item.at);
     const text = compact(item.text);
-    return item.type === 'follow' && !item.revokedAt && item.actor !== '企微归档' && at && Date.parse(at) <= now &&
+    return item.type === 'follow' && !item.revokedAt && item.actor !== legacyArchiveActor && at && Date.parse(at) <= now &&
       text && !/^(?:【测试】|\[测试\]|（测试）|测试[:：])/.test(text) ? [{ id: item.id, at, text }] : [];
   }).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
   if (manual && (!events.length || manual.at >= events.at(-1).at)) {
@@ -133,7 +134,7 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
   }
   if (!rows.length) {
     return recommendation('unknown', '聊天记录还不够', '目前还没有能看的文字聊天。',
-      '先同步企微聊天，或补记一次沟通，再来看怎么跟。', { blocker: '没有聊天记录', basis: [] });
+      '先上传聊天截图，或补记一次沟通，再来看怎么跟。', { blocker: '没有聊天记录', basis: [] });
   }
   if (!finalSend) {
     if (latest && received?.id === latest.id && /[？?]|请问|怎么|如何|多少|能否|想了解/.test(latest.text)) {

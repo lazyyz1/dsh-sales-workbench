@@ -1,6 +1,8 @@
 import { businessTimezone, instantForDate, shiftBusinessDate } from './business-clock.mjs';
-import { businessOwnerAt } from './business-ownership.mjs';
+import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
+import { hasAcquisitionKind } from './modules/intake-master/acquisition.mjs';
+import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions, intakeFactSource } from './daily-acquisitions.mjs';
 
 export const dailyMetrics = [
   ['wechatAdded', '新加好友'], ['communicationConfirmed', '有效沟通'], ['phoneCalls', '打电话'],
@@ -60,35 +62,60 @@ export function boardScreenshotStats(db, tenant, windows, weekStart, at) {
     .all(JSON.stringify(windows.map(w => [w.start,w.end])),weekStart,at,tenant);
 }
 
-export function screenshotOwner(lead, batch) {
-  if (!lead || (lead.wecom?.corpId && lead.wecom.corpId !== batch.corpId)) return null;
-  return batch.ownerId || businessOwnerAt(lead, new Date(batch.confirmedAt).toISOString());
-}
-
-export function dailyInputs(db, tenant, start, end, rosterStart) {
-  const exists = name => db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name);
-  const hasIntake = tenant && exists('intake_event_facts');
-  const friends = rosterStart == null && hasIntake ? db.prepare(`SELECT DISTINCT customer_id AS customerId, owner_id AS ownerId
-    FROM intake_event_facts WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added')
-      AND unixepoch(occurred_at,'subsec')*1000>=? AND unixepoch(occurred_at,'subsec')*1000<?`).all(tenant,start,end) : [];
-  const recordings = tenant && exists('phone_recordings') ? db.prepare(`SELECT customer_id AS customerId,
+export function windowRecordings(db, tenant, start, end) {
+  if (!tenant || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='phone_recordings'").get()) return () => [];
+  const recordings = db.prepare(`SELECT customer_id AS customerId,
+    body->>'$.workMemberId' AS workMemberId, body->>'$.occurredAt' AS occurredAt,
     body->>'$.businessOwner' AS businessOwner, body->>'$.uploadedBy' AS uploadedBy, body->>'$.uploadedAt' AS uploadedAt
     FROM phone_recordings WHERE tenant=? AND body->>'$.revokedAt' IS NULL
-      AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<?`).all(tenant, start, end) : [];
+      AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<?`).all(tenant, start, end);
   const byCustomer = Map.groupBy(recordings, r => r.customerId);
+  return lead => byCustomer.get(lead.id);
+}
+
+export function dailyInputs(db, tenant, start, end, rosterStart, options) {
+  const exists = name => db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(name);
+  const hasIntake = tenant && exists('intake_event_facts');
+  const facts = intakeFactSource(db, options?.includeReplay);
+  const classified = hasIntake && hasAcquisitionKind(db);
+  const eligible = classified ? "(acquisition_kind IS NULL OR acquisition_kind='external')" : '1';
+  const friends = rosterStart == null && hasIntake ? db.prepare(`SELECT customer_id AS customerId, owner_id AS ownerId
+    FROM ${facts} WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added') AND ${eligible}
+      AND unixepoch(occurred_at,'subsec')*1000>=? AND unixepoch(occurred_at,'subsec')*1000<?
+    ORDER BY unixepoch(occurred_at,'subsec'),owner_id`).all(tenant,start,end) : [];
   // Keep customers with older facts too, so a fallback timestamp cannot count them a second time.
   const additions = rosterStart != null && hasIntake ? db.prepare(`WITH added AS (
-    SELECT customer_id, round(unixepoch(occurred_at,'subsec')*1000) AS at FROM intake_event_facts
+    SELECT customer_id, CASE WHEN ${eligible} THEN round(unixepoch(occurred_at,'subsec')*1000) ELSE -1 END AS at FROM ${facts}
     WHERE tenant_key=? AND state_changed=1 AND event_type IN ('added','re_added'))
     SELECT customer_id, max(at>=? AND at<?) AS today, max(at>=? AND at<?) AS recent
     FROM added GROUP BY customer_id`).all(tenant,start,end,rosterStart,end) : [];
-  return { friends, additions: new Map(additions.map(row => [row.customer_id,row])),
-    screenshots: screenshotCustomers(db, tenant, start, end), recordings: lead => byCustomer.get(lead.id) };
+  return { tenant, friends, acquisition: acquisitionSource(db, tenant, options), additions: new Map(additions.map(row => [row.customer_id,row])),
+    screenshots: exists('evidence_messages') ? screenshotCustomers(db, tenant, start, end) : [],
+    recordings: windowRecordings(db, tenant, start, end) };
+}
+
+// 同一份客户事件和录音供按人、按号及看板统计。录音按上传时间，不能用通话时间或入档 touch。
+export function effectiveCommunications(lead, recordings, contains = () => true, people) {
+  const result = [];
+  for (const event of lead.events ?? []) {
+    if (!Array.isArray(event?.quickTags) || event.revokedAt ||
+        !(event.quickTags.includes('挖出痛点') || event.quickTags.includes('已接通')) || !contains(event.at)) continue;
+    const ownerId = people && !people.has(event.employeeId) ? businessOwnerAt(lead, event.at) : event.employeeId;
+    result.push({ ownerId, at: event.at, member:event.workMemberId || communicationMember(lead,ownerId,event.at) });
+  }
+  for (const call of recordings?.(lead) ?? []) {
+    if (!call.revokedAt && contains(call.uploadedAt)) {
+      const ownerId = call.businessOwner ?? call.uploadedBy;
+      result.push({ ownerId, at: call.uploadedAt, recording: true,
+        member:call.workMemberId || communicationMember(lead,ownerId,call.occurredAt || call.uploadedAt) });
+    }
+  }
+  return result;
 }
 
 export const dealRegistrationTime = row => row.confirmedAt || (row.source === 'manual' && row.createdAt);
 
-export function dailyPreview({ date, today, window, people, leads, recordings, screenshots, friends = [], deals }) {
+export function dailyPreview({ date, today, window, people, leads, recordings, tenant, friends = [], deals, acquisition }) {
   const contains = value => {
     if (!value) return false;
     const at = new Date(value).getTime();
@@ -99,44 +126,45 @@ export function dailyPreview({ date, today, window, people, leads, recordings, s
     appointmentConfirmed: 0, diagnosisConfirmed: 0, newLeads: 0 }));
   const byId = new Map(rows.map(row => [row.id, row]));
   const included = new Map(leads.map(lead => [lead.id, lead]));
-  const friendIds = new Map(people.map(p => [p.id, new Set()]));
-  const intakeCustomers = new Set(friends.map(r => r.customerId));
+  const customers = new Map(people.map(p => [p.id, new Set()]));
+  // 同日跨人重加只归首条可见接待事实。即便事实不在人员范围内，也不能回退到首次添加重复归账。
+  const intakeOwners = new Map();
+  const acquisitions = emptyAcquisitions();
   for (const { ownerId, customerId } of friends) {
-    if (included.has(customerId)) friendIds.get(ownerId)?.add(customerId);
+    if (!intakeOwners.get(customerId)) intakeOwners.set(customerId, byId.get(ownerId));
   }
   for (const lead of included.values()) {
-    const added = lead.wecom?.addedAt || lead.enteredAt;
-    if (lead.wecom && !intakeCustomers.has(lead.id) && contains(added)) {
-      const owner = byId.get(lead.initialOwnerId ?? businessOwnerAt(lead, added));
-      if (owner) friendIds.get(owner.id).add(lead.id);
+    if (tenant && lead.tenantKey && lead.tenantKey !== tenant) continue;
+    const result = customerAcquisitions(lead, acquisition, window, date);
+    const owner = !acquisition && intakeOwners.has(lead.id) ? intakeOwners.get(lead.id) : byId.get(result.winner?.owner);
+    countAcquisitions(acquisitions, result, r => byId.has(r.owner));
+    if (byId.has(lead.owner?.id)) {
+      acquisitions.held++;
+      acquisitions.pending += result.pending;
     }
-    for (const call of recordings?.(lead) || []) {
-      const owner = byId.get(call.businessOwner ?? call.uploadedBy);
-      if (owner && !call.revokedAt && contains(call.uploadedAt)) owner.phoneCalls++;
+    if (owner) {
+      owner.wechatAdded++;
+      if (result.winner) (owner.acquisitionRefs ??= []).push(result.winner.ref);
     }
-  }
-  const customers = new Map();
-  for (const batch of screenshots) {
-    const { customerId } = batch;
-    const ownerId = screenshotOwner(included.get(customerId), batch);
-    if (!byId.has(ownerId)) continue;
-    if (!customers.has(ownerId)) customers.set(ownerId, new Set());
-    customers.get(ownerId).add(customerId);
+    for (const { ownerId, recording } of effectiveCommunications(lead, recordings, contains, byId)) {
+      if (!byId.has(ownerId)) continue;
+      customers.get(ownerId).add(lead.id);
+      if (recording) byId.get(ownerId).phoneCalls++;
+    }
   }
   const dayDeals = (deals || []).filter(row => byId.has(row.ownerId) && row.status === 'confirmed' &&
     contains(dealRegistrationTime(row)));
   const groups = Map.groupBy(dayDeals, row => row.ownerId);
   for (const row of rows) {
     const { count, amount, paid, payments } = summarizeConfirmedDeals(groups.get(row.id) || []);
-    Object.assign(row, { wechatAdded: friendIds.get(row.id).size, communicationConfirmed: customers.get(row.id)?.size || 0, sales: count,
+    Object.assign(row, { communicationConfirmed: customers.get(row.id).size, sales: count,
       saleAmount: amount, paymentAmount: paid, payments });
   }
   const totals = Object.fromEntries([...dailyMetrics.map(m => m.id), 'payments', 'newLeads', 'appointmentConfirmed',
     'diagnosisConfirmed'].map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]));
-  totals.wechatAdded = new Set([...friendIds.values()].flatMap(ids => [...ids])).size;
   totals.communicationConfirmed = new Set([...customers.values()].flatMap(ids => [...ids])).size;
   const money = summarizeConfirmedDeals(dayDeals);
   Object.assign(totals, { saleAmount: money.amount, paymentAmount: money.paid });
-  return { date, today, window, metrics: dailyMetrics, rows, totals, reviews: [], appointments: [], diagnoses: [],
+  return { date, today, window, acquisitions, metrics: dailyMetrics, rows, totals, reviews: [], appointments: [], diagnoses: [],
     coverage: { sale: { missing: false }, payment: { missing: false } }, availableDates: [date] };
 }

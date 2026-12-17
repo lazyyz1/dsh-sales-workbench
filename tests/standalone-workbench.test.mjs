@@ -90,8 +90,9 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
     makeManifest('am', { schemaVersion: 1, permission: 'am:access', read: () => assert.fail('无部门权限') }, ['am:access']),
   ];
   const atFixture = new Date(clock.now()).toISOString();
+  const office = { employeeRoles: {} };
   service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch,
-    config: { port: 0, proxyToken, syncDaemon: false, departmentManifests: departments,
+    config: { port: 0, proxyToken, syncDaemon: false, office, departmentManifests: departments,
       env: { DSH_SALES_CONFIG_KEY: 'a'.repeat(64) }, createFeishuLogin: () => ({ teamAppId: () => appId }) } });
   const storage = initializeWorkbench(folder);
   const accounts = createSalesAccounts({ storage, now: clock.now });
@@ -102,6 +103,9 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
     const authorize = () => accounts.loginCompanyFeishu(identity, tenant, true);
     const { person } = await authorize().json();
     fixtureRole(person.id, role, 'sales');
+    if (role === 'boss') office.employeeRoles[person.id] = { boss: 'boss' };
+    if ([role].flat().includes('hr_admin')) office.employeeRoles[person.id] = { boss: 'hr' };
+    if (role === 'platform_admin') office.employeeRoles[person.id] = { sales: 'sales' };
     const response = authorize();
     assert.match(response.headers.get('set-cookie'), /Path=\/;/);
     return { ...person, cookie: sessionCookie(response.headers.get('set-cookie')) };
@@ -155,9 +159,16 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   assert.ok(sales.focus.some(row => row.id === id));
   const fullPaths = [bossBoardPath, bossBoardPath + '/board', '/sales/team-api/boss-board'];
   const salesPaths = [bossSalesPath, '/sales/team-api/boss-board-sales'];
+  for (const path of [...fullPaths, ...salesPaths]) assert.equal((await get(path, salesAdmin)).status, 403);
+  office.employeeRoles[salesAdmin.id] = { boss: 'boss' };
   for (const person of [hr, hrAndSales, boss, salesAdmin]) {
     for (const path of [...fullPaths, ...salesPaths]) {
       const response = await get(path, person);
+      if (salesPaths.includes(path) && (person === hr || person === hrAndSales)) {
+        assert.equal(response.status, 403);
+        assert.doesNotMatch(response.text, /涉密客资名|sales\.funnel|riskCategory|proof|\bquote\b/);
+        continue;
+      }
       assert.equal(response.status, 200, response.text);
       const body = JSON.parse(response.text);
       const department = fullPaths.includes(path) ? body.departments.find(row => row.department === 'sales') : body;
@@ -442,7 +453,11 @@ test('standalone gateway preserves TLS, allowed employee routes, origin policy, 
     assert.match(page.text, /sales-login-template/);
     assert.match(page.headers['content-security-policy'], /default-src 'self'.*frame-ancestors 'none'/);
     const assets = ['/sales/team-static/sales-team.js', '/sales/team-static/workbench.js',
-      '/sales/team-static/sales-team-renderer.js', '/sales/team-static/workspace.js', '/sales/team-static/workspace.css'];
+      '/sales/team-static/sales-team-renderer.js', '/sales/team-static/workspace.js', '/sales/team-static/workspace.css',
+      '/sales/team-static/recording-worker.js', '/sales/team-static/mediabunny-1.66.8.js'];
+    const worker = await request(gateway.origin, '/sales/team-static/recording-worker.js');
+    assert.match(worker.headers['content-security-policy'], /script-src 'self'/);
+    assert.match(worker.text, /\.\/mediabunny-1\.66\.8\.js/);
     for (const path of assets) assert.equal((await request(gateway.origin, path, { method: 'HEAD' })).status, 200);
     for (const path of ['customers', 'daily', 'chat', 'notification-status', 'wecom-status', 'wecom-connection']) {
       assert.equal((await request(gateway.origin, '/sales/team-api/' + path)).status, 401);
@@ -555,8 +570,8 @@ test('plugin defaults to an in-process core and rejects caller-selected audio to
     }, { bossBoard: true });
     for (const path of [bossBoardPath, bossBoardPath + '/board', bossBoardPath + '/departments', bossSalesPath]) {
       const result = await registered.get(path)(routeRequest(path));
-      assert.equal(result.status, 200);
-      assert.equal((await request(origin, path, { headers: { cookie: 'harness_session=fixture' } })).status, 200);
+      assert.equal(result.status, 401);
+      assert.equal((await request(origin, path, { headers: { cookie: 'harness_session=fixture' } })).status, 401);
       assert.doesNotMatch(JSON.stringify(await result.json()), /"(?:department|id)":"sales"[^}]*"status":"forbidden"/);
     }
     await assertHarnessTeamLink(origin);
@@ -862,8 +877,9 @@ test('standalone gateway serves Boss Board with scoped team cookies while Harnes
   const tenant = { tenantKey: 'boss-gateway-fixture' };
   const appId = 'cli_boss_gateway';
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify(tenant));
+  const office = { employeeRoles: {} };
   service = await startWorkbenchServer({ dataDir: folder, fetch: isolatedFetch, clock: clockFixture(), config: {
-    port: 0, cloud: true, proxyToken, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey },
+    port: 0, cloud: true, proxyToken, office, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey },
     createFeishuLogin: () => ({ teamAppId: () => appId }),
   } });
   const storage = initializeWorkbench(folder);
@@ -871,16 +887,19 @@ test('standalone gateway serves Boss Board with scoped team cookies while Harnes
   async function cookie(role) {
     const login = () => accounts.loginCompanyFeishu({ appId, tenantKey: tenant.tenantKey, openId: 'ou_' + role, name: role }, tenant, true);
     const { person } = await login().json();
+    if (role === 'boss' || role === 'hr_admin') office.employeeRoles[person.id] = { boss: role === 'boss' ? 'boss' : 'hr' };
     storage.transaction(() => storage.read(db => db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)')
       .run(person.id, JSON.stringify([role]), '["sales"]')));
     return sessionCookie(login().headers.get('set-cookie'));
   }
   const paths = [bossBoardPath, bossBoardPath + '/board', bossBoardPath + '/departments', bossSalesPath];
-  assert.equal((await request(gateway.origin, '/boss-board')).status, 200);
+  assert.equal((await request(gateway.origin, '/boss-board')).status, 401);
   assert.equal((await request(gateway.origin, '/boss-board-static/web-entry.js')).status, 200);
   const bossCookie = await cookie('boss');
   const sellerCookie = await cookie('sales_rep');
   const hrCookie = await cookie('hr_admin');
+  assert.equal((await request(gateway.origin, '/boss-board', { headers: { cookie: sellerCookie } })).status, 403);
+  assert.equal((await request(gateway.origin, '/boss-board', { headers: { cookie: bossCookie } })).status, 200);
   for (const path of paths) {
     assert.equal((await request(gateway.origin, path)).status, 401);
     assert.equal((await request(gateway.origin, path, { headers: { cookie: sellerCookie } })).status, 403);
@@ -901,8 +920,8 @@ test('standalone gateway serves Boss Board with scoped team cookies while Harnes
   assert.equal((await request(proxy.origin, paths[0], { headers: { cookie: 'harness_session=fixture' } })).status, 401);
   assert.equal((await request(proxy.origin, paths[0], { headers: { cookie: 'harness_session=fixture; ' + bossCookie } })).status, 200);
   const addressed = await request(proxy.origin, bossSalesPath, { headers: { cookie: hrCookie } });
-  assert.equal(addressed.status, 200);
-  assert.equal(JSON.parse(addressed.text).status, 'forbidden');
+  assert.equal(addressed.status, 403);
+  assert.equal(JSON.parse(addressed.text).code, 'PLUGIN_DENIED');
   for (const path of paths) {
     assert.equal((await proxy.registered.get(path)(routeRequest(path + '?range=week'))).status, 401);
     assert.equal((await proxy.registered.get(path)(routeRequest(path + '?range=week', { headers: { cookie: bossCookie } }))).status, 200);

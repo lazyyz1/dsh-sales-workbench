@@ -8,6 +8,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
 let releaseWorkbench;
 let pollTimer;
 let busy = false;
+let scanSerial = 0;
 
 function notify(message = '', error = false) {
   feedback.textContent = message;
@@ -16,12 +17,13 @@ function notify(message = '', error = false) {
 }
 
 async function request(path, body) {
-  const response = await fetch(endpoint + path, body ? {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-  } : {});
+  const response = await fetch(endpoint + path, {
+    cache:'no-store', signal:AbortSignal.timeout(30000),
+    ...(body ? { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) } : {}),
+  });
   const result = await response.json();
   if (!response.ok) {
-    if (response.status === 410 && result?.code === 'LOGIN_RETIRED' && typeof result?.loginHref === 'string' && result.loginHref.startsWith('/')) {
+    if (response.status === 410 && result?.code === 'LOGIN_RETIRED' && typeof result?.loginHref === 'string' && result.loginHref.startsWith('/') && new URL(result.loginHref,location.href).origin === location.origin) {
       (window.top || window).location.assign(result.loginHref);
     }
     const error = new Error(result.error || '操作暂不可用');
@@ -32,6 +34,7 @@ async function request(path, body) {
 }
 
 function showLogin() {
+  scanSerial++;
   clearTimeout(pollTimer);
   releaseWorkbench?.();
   releaseWorkbench = undefined;
@@ -204,37 +207,69 @@ async function beginWeCom() {
       }
       pollTimer = setTimeout(poll, 1600);
     } catch (error) {
-      if (app.contains(box)) box.textContent = error.message;
+      if (app.contains(box)) box.textContent = error.message || '状态检查未完成，请重试。';
     }
   }
   pollTimer = setTimeout(poll, 1600);
 }
 
-async function updateScan(result) {
+function scanStep(step,label,disabled = false) {
+  const button = app.querySelector('[data-action="feishu-start"]');
+  if (!button) return;
+  button.textContent = label;
+  button.disabled = disabled;
+  app.querySelectorAll('.login-track li').forEach((node,index) => {
+    node.classList.toggle('done',index < step);
+    node.setAttribute('aria-current',index === step ? 'step' : 'false');
+  });
+}
+
+function scanFailure(scan,error) {
+  if (!app.contains(scan)) return;
+  scanStep(0,'重新获取二维码');
+  scan.dataset.error = 'true';
+  scan.textContent = /[一-鿿]/.test(error.message) ? error.message : '连接中断，请重新获取二维码。';
+}
+
+async function startScan() {
+  clearTimeout(pollTimer);
+  const scan = app.querySelector('#feishu-scan');
+  if (!scan) return;
+  const current = ++scanSerial;
+  scanStep(0,'正在获取二维码…',true);
+  scan.dataset.error = 'false';
+  scan.replaceChildren();
+  try { await updateScan(await request('feishu-start', {}), current); }
+  catch (error) {
+    if (current !== scanSerial) return;
+    scanFailure(scan,error);
+    if (error.status === 503) throw error;
+  }
+}
+
+async function updateScan(result, current) {
+  const scan = app.querySelector('#feishu-scan');
+  if (current !== scanSerial || !scan) return;
   clearTimeout(pollTimer);
   if (result.person) {
+    scanStep(2,'正在进入工作台…',true);
+    scan.textContent = '已确认登录，正在读取客户资料。';
     await enterWorkbench();
     return;
   }
-  const scan = app.querySelector('#feishu-scan');
-  if (!scan) return;
-  if (result.phase === 'oauth' && result.url && !scan.querySelector('a')) {
+  scanStep(1,'重新获取二维码');
+  if (result.url && (result.phase === 'oauth' || result.qr)) {
     const link = new URL(result.url);
     if (link.origin !== 'https://accounts.feishu.cn') throw new Error('飞书授权地址无效。');
-    scan.innerHTML = '<p>请在飞书授权页确认后返回此窗口。</p><a href="' + escape(link.href) +
-      '" target="_blank" rel="noopener noreferrer">打开飞书授权页</a>';
+    const text = result.qr ? '用手机飞书扫一扫，再点确认。' : '请在飞书授权页确认后返回此窗口。';
+    scan.innerHTML = (result.qr ? '<img width="248" height="248" alt="飞书登录二维码" src="' + escape(result.qr) + '">' : '') +
+      '<p>' + text + '</p><a href="' + escape(link.href) + '" target="_blank" rel="noopener noreferrer">打开飞书授权页</a>' +
+      '<p class="waiting" role="status">等待飞书确认登录…</p>';
   }
-  if (result.qr) {
-    scan.innerHTML = '<img width="248" height="248" alt="飞书登录二维码" src="' + escape(result.qr) + '">' +
-      '<p>用手机飞书扫一扫，再点确认。</p>' +
-      '<a href="' + escape(result.url) + '" target="_blank" rel="noreferrer">打开飞书授权页</a>';
-  }
+  if (!scan.childElementCount) throw new Error('未获取到授权信息，请重试。');
   pollTimer = setTimeout(async () => {
-    try {
-      await updateScan(await request('feishu-poll', {}));
-    } catch (error) {
-      if (app.contains(scan)) scan.textContent = error.message;
-    }
+    try { await updateScan(await request('feishu-poll', {}),current); }
+    catch (error) { if (current === scanSerial) scanFailure(scan,error); }
   }, (result.interval || 5) * 1000);
 }
 
@@ -242,9 +277,9 @@ async function run(operation) {
   if (busy) return;
   busy = true;
   app.setAttribute('aria-busy', 'true');
-  notify();
   try {
     await operation();
+    if (/^正在(获取企微二维码|核对登录状态)/.test(feedback.textContent)) notify();
   } catch (error) {
     if (error.status === 401) showLogin();
     notify(error.message, true);
@@ -256,8 +291,12 @@ async function run(operation) {
 }
 
 app.addEventListener('click', event => {
-  const action = event.target.closest('button[data-action]')?.dataset.action;
-  if (action === 'feishu-start') void run(async () => updateScan(await request('feishu-start', {})));
+  const control = event.target.closest('button[data-action]');
+  const action = control?.dataset.action;
+  if (!action || busy) return;
+  if (action.startsWith('wecom-') || ['enter-workbench','switch-feishu'].includes(action))
+    notify(action === 'wecom-start' ? '正在获取企微二维码…' : '正在核对登录状态…');
+  if (action === 'feishu-start') return void run(startScan);
   if (action === 'wecom-start') void run(beginWeCom);
   if (action === 'wecom-reload') void run(async () => showWeCom(await request('wecom-status')));
   if (action === 'wecom-select') void run(async () => {

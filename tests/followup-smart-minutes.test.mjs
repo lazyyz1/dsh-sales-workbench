@@ -373,7 +373,9 @@ test('Sales self-service wiki location enforces scope ancestor chain, prevents d
       if (u.pathname.includes('/permissions/')) return { data: { items: [] } };
       return { data: {} };
     },
-    followupPermissions: () => ({ grant: (r, m) => api.grant(r, m), members: () => [], revoke: () => {}, linkSharing: () => 'closed', probeAccess: () => 'denied' }),
+    followupPermissions: () => ({ grant: (r, m) => api.grant(r, m),
+      members: r => api.grants.filter(g => g.resource.token === r.token).map(g=>({...g.member,perm:'edit',perm_type:'container'})),
+      revoke: () => {}, linkSharing: () => 'closed', probeAccess: () => 'denied' }),
   };
   const live = createFollowupServices({
     storage, settings, accounts, getLead: id => id === customer ? lead : null,
@@ -387,6 +389,14 @@ test('Sales self-service wiki location enforces scope ancestor chain, prevents d
     companyIdentity: () => ({ tenantKey: 't1' }), autoPublish: () => true,
   });
   assert.ok(services && locService);
+  const saveConfig = () => live.configuration(new Request('https://local.example/api/sales/followup-config',{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({action:'save',config:settingsData.get('followup')}),
+  }));
+  settings.deploymentManaged = () => true;
+  await assert.rejects(saveConfig(),{status:409});
+  settings.deploymentManaged = () => false;
+  assert.equal((await saveConfig()).status,200);
 
   // 1. Salesperson A selects nested folder-a via pasted Feishu wiki URL
   const selectA = await live.location(new Request('http://127.0.0.1/sales/team-api/followup-location', {
@@ -415,6 +425,12 @@ test('Sales self-service wiki location enforces scope ancestor chain, prevents d
   assert.equal(createB.created, true);
   assert.deepEqual(createB.current.pathTitles, ['客户跟进总目录', '华东一组', '测试销售乙专属客户库']);
   assert.equal(api.grants.length, 1);
+  const repeated = await live.location(new Request('http://127.0.0.1/sales/team-api/followup-location', {
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({action:'create',parentToken:'team-east',title:'测试销售乙专属客户库'}),
+  }),secondOwner.id);
+  assert.equal((await repeated.json()).current.nodeToken,createB.current.nodeToken);
+  assert.equal(api.grants.length,1);
 
   // 4. Salesperson B cannot select a node outside root-sales
   await assert.rejects(live.location(new Request('http://127.0.0.1/sales/team-api/followup-location', {

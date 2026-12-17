@@ -3,10 +3,11 @@ import { bossSalesPath } from './platform/boss-board.mjs';
 import { gzipSync } from 'node:zlib';
 import { feishuMobileFlow } from './node-http.mjs';
 import { acceptsGzip, reply } from './core/http.mjs';
+import { disabledCollectorPaths, disabledCollectorReply } from './core/disabled-collector.mjs';
 import { mobileRecordingPath, mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
-export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 145000 } = {}) {
+export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 600000 } = {}) {
   const base = new URL(address);
   const port = Number(base.port);
   if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(base.hostname) ||
@@ -19,6 +20,11 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
 
   return async (spec, request, manager = false) => {
     const incoming = new URL(request?.url || spec.path, base);
+    if (disabledCollectorPaths.team.includes(incoming.pathname)) return disabledCollectorReply(request);
+    if (incoming.pathname === disabledCollectorPaths.host) {
+      if (spec.access !== 'host' || !manager) return reply(401, { error: '请从本机 Harness 打开销售工作台' });
+      return disabledCollectorReply(request, spec.bodyLimit);
+    }
     const target = new URL(base);
     target.pathname = incoming.pathname;
     target.search = incoming.search;
@@ -68,7 +74,7 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
     // stream for minutes on slow links and must not be cut mid-body.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException('上游响应超时', 'TimeoutError')),
-      upload || screenshot ? uploadTimeout : responseTimeout);
+      upload ? uploadTimeout : screenshot ? Math.min(uploadTimeout, 145000) : responseTimeout);
     try {
       const method = request?.method || spec.methods[0];
       let result;

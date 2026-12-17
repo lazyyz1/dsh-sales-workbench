@@ -117,7 +117,11 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
         throw new Error('未确认跟进成员部门');
       }
     } catch (error) {
-      if (!allowPendingProfile) throw error;
+      if (!allowPendingProfile) {
+        // A failed directory lookup can still have a verified customer relationship.
+        error.observation = { enteredAt, addWay: follow.add_way };
+        throw error;
+      }
       profile = { needsEnrichment: true, hasDepartmentRouting: usesDepartmentRouting(corp) };
     }
     const channelsNickname = typeof follow?.wechat_channels?.nickname === 'string' ? follow.wechat_channels.nickname.trim() : '';
@@ -161,6 +165,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
   async function scan(corpId) {
     const corp = store.getCorp(corpId);
     if (corp?.status !== 'active') throw new Error('未找到启用的主体');
+    const startedAt = now();
     const start = store.watermark();
     const api = await apiFor(corp);
     const directory = await api.get('/externalcontact/get_follow_user_list');
@@ -193,7 +198,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
           type: 'added', corpId, externalId, followUserId: user, occurredAt: prev ? now() : details.enteredAt });
       }
     }
-    store.finishScan(corpId, start, seen, additions, skippedUsers);
+    store.finishScan(corpId, start, seen, additions, skippedUsers, new Set(directory.follow_user), startedAt);
     return { observed: seen.size, skippedUsers: [...skippedUsers] };
   }
   async function enrich(corpId) {
@@ -207,7 +212,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
       try {
         const details = await addedDetails(api, corp, row.external_userid, row.follow_userid, false, row.relation_epoch > 1);
         store.applyEnrichment(row, details);
-      } catch (error) { store.failedEnrichment(row); failure = error; }
+      } catch (error) { store.failedEnrichment(row, error.observation); failure = error; }
     }
     if (failure) throw failure;
   }

@@ -29,6 +29,7 @@
       const [busy, setBusy] = useState(false);
       const [candidates, setCandidates] = useState([]);
       const loadStatus = () => salesApi('followup-settings').then(next => {
+        if (!next?.config || typeof next.targetReady !== 'boolean') throw new Error('未取得飞书归档配置，请重新读取。');
         setStatus(next);
         const cfg = next?.config || {};
         setSpaceId(cfg.space || '');
@@ -36,7 +37,12 @@
         setRootNode(cfg.rootNode || '');
         setLinkField(cfg.linkField || '跟进纪要');
       });
-      useEffect(() => { loadStatus().catch(error => setMessage(error.message)); }, []);
+      const [loadError,setLoadError] = useState('');
+      const retryStatus = () => {
+        setLoadError('');
+        void loadStatus().catch(error => setLoadError(error.message || '飞书设置读取失败。'));
+      };
+      useEffect(retryStatus, []);
       async function run(body, reload = true) {
         setBusy(true);
         setMessage('');
@@ -62,6 +68,7 @@
             allowMove: Boolean(input.allowMove),
             allowSalesSelfSelect: Boolean(input.allowSalesSelfSelect),
             allowSalesCreateFolder: Boolean(input.allowSalesCreateFolder),
+            autoPrepareFolders: Boolean(input.autoPrepareFolders),
             bitableEnabled: Boolean(input.bitableEnabled),
             enableGraphics: Boolean(input.enableGraphics),
             renderMode: input.renderMode || 'rich-minutes',
@@ -84,6 +91,8 @@
         h('span', { className: 'sales-switch-copy' }, h('span', null, label), note && h('small', null, note)),
         h('input', { name, type: 'checkbox', className: 'sales-switch-input', defaultChecked: checked, disabled: busy }));
       return h('div', { className: 'sales-set-stack', 'aria-label': '客户跟进档案设置' },
+        !status && h(ReadStatus,{text:'正在读取客户档案设置…',error:loadError,retry:retryStatus}),
+        busy && h(ReadStatus,{text:'正在处理飞书档案设置…',compact:true}),
         status?.permissionDeniedCount > 0 && h('div', { className: 'sales-redline-warn', role: 'status', style: { marginBottom: '10px' } },
           glyph('shield', 13),
           h('span', null, '当前有 ' + status.permissionDeniedCount + ' 份飞书档案缺少编辑权限，已自动 30 分钟退避冷却，不影响其他档案正常写入。')),
@@ -133,7 +142,8 @@
             h('div', { className: 'sales-nset-heading' }, h('h3', null, '销售个人目录权限')),
             toggle('allowSalesSelfSelect', '允许销售自选存放目录', '在上方总目录范围内自主选择归档位置。', defaultSelf),
             toggle('allowSalesCreateFolder', '允许销售新建个人目录', '首次绑定时可在知识库内一键创建目录。', defaultCreate),
-            toggle('allowMove', '客户转交或换目录时自动迁移旧档案', '', config.allowMove === true),
+            toggle('autoPrepareFolders', '自动准备销售个人目录', '开启飞书自动发布后，按在职销售资格检查。已有同名目录须核实编辑人，不自动迁移档案。', config.autoPrepareFolders === true),
+            toggle('allowMove', '允许迁移原档案', '客户转交后仍须管理员逐份核验，开启此项不会批量迁档。', config.allowMove === true),
             status.locations?.length > 0 && h('div', { className: 'sales-nset-section' },
               h('div', { className: 'sales-nset-heading' }, h('h3', null, '当前各成员归档目录')),
               ...status.locations.map(item => h('div', { key: item.id, className: 'sales-nset-row' },
@@ -188,7 +198,15 @@
       const [migrate, setMigrate] = useState(false);
       const [busy, setBusy] = useState(false);
       const [message, setMessage] = useState('');
-      const loadInfo = () => salesApi('followup-location').then(setInfo);
+      const [readError,setReadError] = useState('');
+      const loadInfo = () => {
+        setReadError('');
+        return salesApi('followup-location').then(data=>{
+          if (typeof data?.configured !== 'boolean' || (data.configured && !data.space?.id)) throw new Error('未能确认知识库设置，请重试。');
+          setInfo(data);
+        });
+      };
+      const retryInfo = () => { void loadInfo().catch(error=>setReadError(error.message)); };
       const loadTree = async (parent = '', nextStack = []) => {
         setBusy(true);
         setMessage('');
@@ -200,9 +218,7 @@
         } catch (error) { setMessage(error.message); }
         finally { setBusy(false); }
       };
-      useEffect(() => {
-        loadInfo().catch(error => setMessage(error.message));
-      }, []);
+      useEffect(retryInfo,[]);
       async function commit(body) {
         setBusy(true);
         setMessage('');
@@ -217,8 +233,12 @@
         finally { setBusy(false); }
       }
       return h('div', { className: 'sales-nset-section', 'aria-label': '我的飞书档案位置' },
-        !info && !message && h('p', { className: 'sales-nset-hint' }, '正在读取飞书知识库设置…'),
-        info && !info.configured && h('p', { className: 'sales-nset-hint' }, '管理员尚未配置公司的飞书客户跟进知识库，请联系管理员先完成配置。'),
+        !info && h(ReadStatus,{text:'正在读取飞书知识库设置…',error:readError,retry:retryInfo}),
+        busy && h(ReadStatus,{text:'正在处理飞书目录…',compact:true}),
+        info && !info.configured && h('div',{className:'ds-setup-hint'},
+          h('strong',null,'飞书归档目录尚未配置'),
+          caption('请联系管理员配置客户知识库。配置后可在这里核对归档位置，客户页会在收到回执后显示档案链接。'),
+          quietButton('重新检查',{onClick:()=>{setInfo(null);retryInfo();}})),
         info && info.configured && h(Fragment, null,
           h('div', { className: 'sales-nset-row' },
             h('div', { className: 'sales-nset-meta' },
@@ -426,7 +446,7 @@
         h('div', { className: 'sales-nset-ctrl' }, control));
     }
 
-    function SetupStep({ step, onStep, onConnect, requestSetup = body => salesApi('setup', body) }) {
+    function SetupStep({ step, onStep, requestSetup = body => salesApi('setup', body) }) {
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
@@ -477,6 +497,7 @@
       }
       const actions = step.actions || [];
       return h('div', { className: 'sales-nset-section', 'aria-busy': Boolean(busy) },
+        busy && h(ReadStatus,{text:'正在处理设置…',compact:true}),
         note && h('p', { className: 'sales-feedback', 'data-error': note.error, role: note.error ? 'alert' : 'status', style: { marginBottom: '8px' } }, note.text),
         fields.length > 0 && h('form', { id: 'sales-setup-form', className: 'sales-nset-section', onSubmit: event => void saveAndCheck(event) },
           ...fields.map(field => h(Fragment, { key: field.key },
@@ -565,6 +586,7 @@
             isFine ? '正常' : '去处理'),
           h('span', { className: 'sales-nset-chev', 'aria-hidden': true }, '›')));
       return h('div', { className: 'sales-set-stack' },
+        h(ReadCount,{title:'已通过配置检测',value:fine.length,total:steps.length}),
         pending.length > 0 && h('section', { className: 'sales-nset-section' },
           h('div', { className: 'sales-nset-heading' }, h('h3', null, '待处理（' + pending.length + ' 项）')),
           ...pending.map(step => serviceRow(step, false))),
@@ -575,15 +597,18 @@
 
     // 设置页：整页显示（不再是弹窗）。左边菜单分「我的 / 公司 / 团队」，右边统一「标题 + 说明 + 卡片」。
     function SetupWizard({ initial = null, admin = true, section = '', sections = [], onSelect, renderSection,
-      onClose, onLogout, onSetupChanged, onConnect }) {
+      onClose, onLogout, onSetupChanged }) {
       const [setup, setSetup] = useState(initial);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
       useEffect(() => {
         if (initial || !admin) return;
         const controller = new AbortController();
+        setError('');
         salesApi('setup', null, controller.signal).then(result => {
-          if (!controller.signal.aborted) { setError(''); setSetup(result); }
+          if (controller.signal.aborted) return;
+          if (!Array.isArray(result?.steps)) return setError('未取得外部服务清单。');
+          setError(''); setSetup(result);
         }, failure => {
           if (!controller.signal.aborted) setError(failure.message);
         });
@@ -624,21 +649,21 @@
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
             step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ ' + (current[1] || '连接')),
             h('div', { className: 'sales-set-title' }, h('h1', null, heading),
-              selected === 'connect' && !step && steps.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
+              selected === 'connect' && !step && connections.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
                 pendingCount ? pendingCount + ' 项要处理' : '全部正常'),
               step && h('span', { className: 'sales-pill', 'data-tone': toneOf(step.status) }, stateText[step.status] || '还没检测')),
             blurb && h('p', null, blurb)),
           selected === 'connect' || selected === 'notify'
-            ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
+            ? (step ? h(SetupStep, { key: step.id, step, onStep: replace })
               : selected === 'connect'
                 ? h('div', { className: 'sales-set-stack' },
                   connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
                     : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
-                    : setup ? null : caption('正在读取外部服务连接…', { role: 'status' }),
+                    : setup ? caption('暂无可配置的外部服务。') : h(ReadStatus,{text:'正在读取外部服务连接…'}),
                   renderSection?.('status'))
                 : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
                 : setup ? caption('尚未配置通知设置项。', { role: 'status' })
-                : caption('正在读取通知设置…', { role: 'status' }))
+                : h(ReadStatus,{text:'正在读取通知设置…'}))
             : renderSection?.(selected)));
     }
 
@@ -646,13 +671,20 @@
       const [state, setState] = useState(null);
       const [error, setError] = useState('');
       const [busy, setBusy] = useState(false);
-      useEffect(() => { salesApi('ai-shadow').then(setState, failure => setError(failure.message)); }, []);
+      const retry = () => {
+        setError('');
+        void salesApi('ai-shadow').then(data=>{
+          if (!data?.mode) return setError('未取得 AI 设置，请重试。');
+          setState(data);
+        },failure=>setError(failure.message));
+      };
+      useEffect(retry,[]);
       async function save(body) {
         setBusy(true);
         setError('');
         try { setState(await salesApi('ai-shadow', body)); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
       }
-      if (!state) return error ? caption(error, { role: 'alert' }) : caption('正在读取…');
+      if (!state) return h(ReadStatus,{error,text:'正在读取 AI 设置…',retry});
       const labels = { communication: '有效沟通', appointment: '约了时间', diagnosis: '做完诊断', grade: '客户等级' };
       const choose = async mode => {
         if (mode === state.mode) return;

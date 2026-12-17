@@ -21,7 +21,7 @@ function decode(raw, key) {
   return JSON.parse(Buffer.concat([cipher.update(encrypted.subarray(16)), cipher.final()]).toString('utf8'));
 }
 
-export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, confirmFollowup, onRedlineResolve, cardFor, processEvent, requireEventId = Boolean(processEvent), now = Date.now }) {
+export function createFeishuCardCallback({ readConfig, appId, companyIdentity, onRedlineResolve, processEvent, requireEventId = Boolean(processEvent), now = Date.now }) {
   function executeAction(data, { skipToken = false } = {}) {
     const { header, event, schema } = data || {};
     const tenant = companyIdentity()?.tenantKey;

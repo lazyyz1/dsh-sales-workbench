@@ -16,6 +16,8 @@ import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
 import { routeFor, routeSpecs } from '../sales-inbox/core/routes.mjs';
+import { createTeamRoutes } from '../sales-inbox/core/team.mjs';
+import { disabledCollector } from '../sales-inbox/collector/protocol.mjs';
 import { createWeComMobileOAuth } from '../sales-inbox/modules/auth/wecom-oauth.mjs';
 import { API_CONTRACTS, DEFAULT_LIMITS } from '../sales-inbox/modules/shared/contracts.mjs';
 import { createWeComJsSdkSigner } from '../sales-inbox/modules/sidebar-ai/jssdk-sign.mjs';
@@ -29,8 +31,8 @@ const coach = api + '/sidebar/coach';
 const octets = DEFAULT_LIMITS.screenshotRequestMaxBytes;
 const bearer = 'Bearer dsh_m_' + 'a'.repeat(43);
 
-async function gateway(t, fetchImpl, upstream = origin.origin) {
-  const server = createSalesGateway({ readConfig: () => ({ origin }), upstream, fetchImpl });
+async function gateway(t, fetchImpl, upstream = origin.origin, options = {}) {
+  const server = createSalesGateway({ readConfig: () => ({ origin }), upstream, fetchImpl, ...options });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => {
@@ -57,7 +59,7 @@ test('routeFor resolves mobile prefixes and preserves all registered legacy rout
     assert.equal(spec.access, 'team');
     if (prefix === api) assert.equal(spec.bodyLimit, 65536);
   }
-  assert.equal(routeFor(screenshot).bodyLimit, 31457280);
+  assert.equal(routeFor(screenshot).bodyLimit, 67108864);
   assert.equal(routeFor(screenshot).contentType, 'multipart/form-data');
   assert.equal(routeFor(screenshot + '/confirm').bodyLimit, DEFAULT_LIMITS.screenshotConfirmMaxBytes);
   for (const spec of routeSpecs) {
@@ -118,12 +120,84 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
       if (path !== bossSalesPath) assert.equal(calls.at(-1).headers.get('authorization'), null);
     }
   }
-  for (const path of ['/sales/team', '/sales/team-api/customers', '/sales/team-api/collector-device']) {
+  for (const path of ['/sales/team', '/sales/team-api/customers']) {
     await check(path, 'GET', 200);
     assert.equal(calls.at(-1).headers.get('authorization'), null);
   }
-  await check('/sales/team-api/collector-device', 'GET', 200, 'Bearer device-test');
-  assert.equal(calls.at(-1).headers.get('authorization'), null);
+});
+
+test('旧采集器 GET/POST 在登录前返回 COLLECTOR_DISABLED，网关与 Harness 均不转发到 Core', async t => {
+  const unexpected = t.mock.fn(() => assert.fail('旧路径不应访问 Core、登录或业务服务'));
+  const send = await gateway(t, unexpected, origin.origin, {
+    // 回调域名每个请求都会读取（团队页 CSP 需要），这里只断言业务与回调处理不被调用。
+    signedCallback: unexpected, allowFeishuCallback: unexpected, wecomCallbackOrigin: () => null,
+  });
+  const proxy = createWorkbenchProxy('http://127.0.0.1:3093', 'p'.repeat(32), unexpected);
+  const team = createTeamRoutes({ home: 'sales-inbox', salesTeam: unexpected });
+  const host = '/sales/desktop/wecom-onboarding';
+  assert.equal(routeFor(host).access, 'host');
+  assert.equal(disabledCollector.code, 'COLLECTOR_DISABLED');
+  async function check(res) {
+    assert.equal(res.status, 409);
+    assert.deepEqual(await res.json(), disabledCollector);
+  }
+  for (const path of ['/sales/team-api/local-wecom', '/sales/team-api/local-wecom-onboarding',
+    '/sales/team-api/collection-status', '/sales/team-api/collector', '/sales/team-api/collector-device', host]) {
+    for (const method of ['GET', 'POST']) {
+      const init = { method, body: method === 'POST' ? 'unparsed' : undefined };
+      const req = () => new Request(origin.origin + path + '?legacy=1', init);
+      await check(await proxy(routeFor(path), req(), path === host));
+      if (path === host) {
+        await check(await team.handleHostWeComOnboarding(req()));
+        continue;
+      }
+      await check(await team.handleSalesTeam(req()));
+      const res = await send(path + '?legacy=1', init);
+      assert.equal(res.statusCode, 409, method + ' ' + path);
+      assert.deepEqual(JSON.parse(Buffer.concat(await Array.fromAsync(res))), disabledCollector);
+    }
+  }
+  const publicHost = await send(host);
+  assert.equal(publicHost.statusCode, 404);
+  publicHost.resume();
+  assert.equal((await proxy(routeFor(host), new Request(origin.origin + host))).status, 401);
+  const path = '/sales/team-api/collector-device';
+  const native = await send(path, { method: 'POST', write: async req => {
+    req.removeHeader('origin');
+    req.end('{}');
+  } });
+  assert.equal(native.statusCode, 409);
+  native.resume();
+  const crossSite = await send(path, { method: 'POST', headers: { origin: 'https://other.test' } });
+  assert.equal(crossSite.statusCode, 403);
+  crossSite.resume();
+  const oversized = await send(path, { method: 'POST', write: async req => {
+    req.write(Buffer.alloc(10000));
+    req.end('x');
+  } });
+  assert.equal(oversized.statusCode, 413);
+  oversized.resume();
+  assert.equal((await team.handleSalesTeam(new Request(origin.origin + path,
+    { method: 'POST', body: 'x'.repeat(8193) }))).status, 413);
+  assert.equal(unexpected.mock.callCount(), 0);
+});
+
+test('工作号 PATCH 仅转发同源 JSON，保留请求体和手机凭据', async t => {
+  const calls = [];
+  const send = await gateway(t, (url, init) => {
+    calls.push([new URL(url).pathname, init.method, init.headers.get('authorization'), JSON.parse(init.body)]);
+    return Response.json({ code: 'INVALID_ARGUMENT' }, { status: 400 });
+  });
+  const path = '/sales/m-api/wecom-accounts/wwCorp/user%40test';
+  const patch = site => send(path, { method: 'PATCH', headers: { origin: site, 'content-type': 'application/json', authorization: bearer },
+    body: JSON.stringify({ deputy: {} }) });
+  const denied = await patch('https://other.example');
+  assert.equal(denied.statusCode, 403);
+  denied.resume();
+  const result = await patch(origin.origin);
+  assert.equal(result.statusCode, 400);
+  assert.equal(JSON.parse(Buffer.concat(await Array.fromAsync(result))).code, 'INVALID_ARGUMENT');
+  assert.deepEqual(calls, [[path, 'PATCH', bearer, { deputy: {} }]]);
 });
 
 test('only OAuth endpoints forward approved redirects and flow cookies', async t => {
@@ -162,6 +236,33 @@ test('only OAuth endpoints forward approved redirects and flow cookies', async t
   await check(api + '/auth/feishu/start', 'https://open.weixin.qq.com', 302, 502);
   await check(api + '/customers', '/sales/m', 302, 502);
   assert.equal(observed, null);
+});
+
+test('手机办公回跳只允许飞书 callback 以 303 返回指定办公域的固定地址', async t => {
+  const office = 'https://office.example.test';
+  const path = api + '/auth/feishu/callback';
+  const good = office + '/office-login?step=feishu#' + 't'.repeat(32);
+  let location = good, status = 303;
+  const send = await gateway(t, () => new Response(null, { status, headers: { location } }),
+    origin.origin, { officeOrigins: [office] });
+  const ok = await send(path);
+  ok.resume();
+  assert.equal(ok.statusCode, 303);
+  assert.equal(ok.headers.location, good);
+  assert.equal(ok.headers['referrer-policy'], 'no-referrer');
+  for (const [route, target, code = 303] of [
+    [api + '/auth/feishu/start', good], [api + '/auth/wecom/callback', good], [path, good, 302],
+    [path, good.replace(office, 'https://other.example.test')], [path, good.replace('https://', 'https://a@')],
+    [path, good.replace('/office-login', '/office-admin')], [path, good.replace('feishu#', 'feishu&next=other#')],
+    [path, good.slice(0, -1)], [path, good + '?code=leak'],
+  ]) {
+    location = target;
+    status = code;
+    const blocked = await send(route);
+    blocked.resume();
+    assert.equal(blocked.statusCode, 502);
+    assert.equal(blocked.headers.location, undefined);
+  }
 });
 
 test('企微流程 Cookie 双向透传且与飞书流程隔离', async t => {
@@ -468,7 +569,7 @@ test('Caddy preserves streaming, separates screenshot limits and sends WeCom cal
   assert.ok(caddy.includes('import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443}'));
   assert.match(caddy, /@compressible not path \/sales\/m-api\/sidebar\/coach\s+encode @compressible zstd gzip/);
   assert.doesNotMatch(caddy, /flush_interval\s+-1/);
-  assert.match(caddy, /handle \/sales\/m-api\/customers\/\*\/screenshots \{\s+request_body \{\s+max_size 31457280\s+\}\s+import sales_gateway/);
+  assert.match(caddy, /handle \/sales\/m-api\/customers\/\*\/screenshots \{\s+request_body \{\s+max_size 67108864\s+\}\s+import sales_gateway/);
   assert.ok(caddy.indexOf('/screenshots {') < caddy.indexOf('@sales path'));
   assert.match(caddy, /@wecom_callback path \/sales\/callback\/wecom \/sales\/callback\/wecom\/\*\s+handle @wecom_callback \{\s+request_body \{\s+max_size 65536\s+\}\s+import sales_proxy \{\$DSH_SALES_INTAKE_UPSTREAM:127\.0\.0\.1:3443\}/);
   assert.ok(caddy.indexOf('handle @wecom_callback') < caddy.indexOf('handle /sales/callback/*'));
@@ -477,13 +578,14 @@ test('Caddy preserves streaming, separates screenshot limits and sends WeCom cal
 test('gateway and standalone host give explicit board credentials priority over a live boss cookie', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'sales-gateway-'));
   const tenantKey = 'fixture-tenant', appId = 'cli_test';
+  const office = { employeeRoles: {} };
   let accounts;
   const host = await startWorkbenchServer({ dataDir: folder, config: { port: 0, syncDaemon: false, prepareHost: false,
-    company: { tenantKey }, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
+    company: { tenantKey }, office, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
     createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; } } });
   const storage = initializeWorkbench(folder);
   t.after(async () => { await host.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
-  const identity = { tenantKey, appId, openId: 'ou_boss', name: '老板' };
+  const identity = { tenantKey, appId, userId: 'boss', openId: 'ou_boss', name: '老板' };
   const login = () => accounts.loginCompanyFeishu(identity, { tenantKey }, true);
   const { person } = await login().json();
   storage.transaction(() => storage.read(db => db.prepare('INSERT OR REPLACE INTO people_access VALUES (?,?,?)')
@@ -496,6 +598,8 @@ test('gateway and standalone host give explicit board credentials priority over 
     const body = Buffer.concat(await Array.fromAsync(res));
     return { status: res.statusCode, json: JSON.parse(body.toString()) };
   };
+  assert.equal((await fetch(host.origin + bossSalesPath, { headers: { cookie } })).status, 403);
+  office.employeeRoles[person.id] = { boss: 'boss' };
   assert.equal((await read({})).status, 200);
   const invalid = { code: 'INVALID_BEARER', error: '移动端登录凭证无效' };
   for (const authorization of ['Bearer broken', 'Basic anything', '']) {
@@ -511,6 +615,28 @@ test('gateway and standalone host give explicit board credentials priority over 
   // 手机页面已由 B 的前端产物提供；未实现的手机接口仍落到 501 兜底。
   assert.equal((await fetch(host.origin + '/sales/m/workbench')).status, 200);
   assert.equal((await fetch(host.origin + api + '/session')).status, 501);
+});
+
+test('截图后台识别通过本机网关保留 async 查询、202 和任务查询的身份', async t => {
+  const seen = [];
+  const send = await gateway(t, async (url, init) => {
+    if (init.body) for await (const chunk of init.body) void chunk;
+    seen.push([new URL(url).pathname + new URL(url).search, init.headers.get('authorization')]);
+    return Response.json({}, { status: init.method === 'POST' ? 202 : 200 });
+  });
+  const upload = screenshot + '?async=1';
+  const response = await send(upload, { method: 'POST', body: '--a--', headers: {
+    authorization: bearer, 'content-type': 'multipart/form-data; boundary=a',
+  } });
+  response.resume();
+  assert.equal(response.statusCode, 202);
+  const paths = [screenshot + '/pending', api + '/screenshot-jobs'];
+  for (const path of paths) {
+    const result = await send(path, { headers: { authorization: bearer } });
+    result.resume();
+    assert.equal(result.statusCode, 200);
+  }
+  assert.deepEqual(seen, [upload, ...paths].map(path => [path, bearer]));
 });
 
 test('plugin proxy scopes bearer forwarding and uses the upload deadline for screenshots', async t => {
