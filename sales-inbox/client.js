@@ -344,18 +344,23 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     const box=el('div',null,'sp-notice');
     const flagged=lines.flatMap((row,i)=>row.suspect?[i]:[]);
     const odd=parts.filter(part=>part.warn);
+    // The warning pills sit at the right end of the last header row instead of taking a row of their own.
+    let host=null;
     if(preview.document){
       const doc=el('div',null,'sp-doc');
       doc.append(el('b',preview.title||file?.name||'MD 转写'),el('small','仅作背景','sp-tag'));
-      box.append(doc);
+      box.append(doc);host=doc;
       if(!source.recordingId){
-        const row=el('label',null,'sp-when');
-        row.append(el('span','沟通时间'),when);
-        box.append(row);
+        const row=el('div',null,'sp-when');
+        const label=el('label');
+        label.append(el('span','沟通时间'),when);
+        row.append(label);
+        box.append(row);host=row;
       }
     }
-    if(preview.mode==='rules')box.append(el('small','未获得 AI 结果，已按原始标签分组','sp-alert'));
-    else if(preview.mode==='confirmed')box.append(el('small',preview.duplicate?'该文档已入档，可继续修正':'已载入上次的核对结果','sp-muted'));
+    const notes=[];
+    if(preview.mode==='rules')notes.push(el('small','未获得 AI 结果，已按原始标签分组','sp-alert'));
+    else if(preview.mode==='confirmed')notes.push(el('small',preview.duplicate?'该文档已入档，可继续修正':'已载入上次的核对结果','sp-muted'));
     if(flagged.length||odd.length){
       const warns=el('div',null,'sp-warns');
       if(flagged.length)warns.append(button(flagged.length+' 段归属存疑',()=>go(flagged[0],'?'),'sp-warn-pill'));
@@ -365,8 +370,10 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
         pill.title='可能是复盘里的引用，点击依次查看';
         warns.append(pill);
       }
-      box.append(warns);
+      if(host){host.className+=' sp-row';host.append(warns);}
+      else box.append(warns);
     }
+    box.append(...notes);
     return box.children.length?box:null;
   }
   function avatarOf(side,name,cls){
@@ -734,8 +741,11 @@ dialog.sp-review::backdrop{background:rgba(17,19,24,.32)}
 .sp-review .sp-doc b{font-size:13px;color:var(--ink,#111318);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sp-review .sp-doc .sp-tag{flex:none;color:var(--muted,#5c6370)}
 .sp-review .sp-when{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted,#5c6370)}
+.sp-review .sp-when>label{display:flex;align-items:center;gap:8px;min-width:0}
 .sp-review .sp-when input{height:30px}
 .sp-review .sp-warns{display:flex;flex-wrap:wrap;gap:6px}
+.sp-review .sp-row{justify-self:stretch;flex-wrap:wrap;row-gap:6px}
+.sp-review .sp-row>.sp-warns{flex:1 1 150px;min-width:0;justify-content:flex-end}
 .sp-review .sp-warn-pill{height:24px;padding:0 9px;border-radius:12px;border:1px solid var(--amber-stroke,rgba(217,119,6,.24));
   background:var(--sp-amber-soft);color:var(--sp-amber);font-size:11.5px}
 .sp-review input:not([type=checkbox]),.sp-review select{height:32px;padding:0 9px;font:inherit;font-size:13px;color:var(--ink,#111318);
