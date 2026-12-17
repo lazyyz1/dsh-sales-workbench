@@ -1,3 +1,4 @@
+import { callPositions, editCallPosition } from './call-positions.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isContactRestricted } from '../../purchase-grading.mjs';
@@ -15,6 +16,8 @@ function operation(path, method, contentType, bodyLimit) {
     ...(contentType && { contentType, bodyLimit }) };
 }
 const evidence = operation('customers/:id/evidence', 'GET');
+const changeCall = operation('customers/:id/call-positions', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
+const pendingCalls = operation('pending-calls', 'GET');
 const upload = operation('customers/:id/screenshots', 'POST', 'multipart/form-data', DEFAULT_LIMITS.screenshotRequestMaxBytes);
 const pendingShots = operation('customers/:id/screenshots/pending', 'GET');
 const shotJobs = operation('screenshot-jobs', 'GET');
@@ -22,7 +25,7 @@ const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'applicat
 const discard = operation('customers/:id/screenshots/discard', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const alerts = operation('redline/alerts', 'GET');
 const resolve = operation('redline/alerts/:id/resolve', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
-export const evidenceRouteSpecs = [evidence, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
+export const evidenceRouteSpecs = [evidence, changeCall, pendingCalls, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
 
 function pageLimit(value) {
   if (value === undefined) return undefined;
@@ -79,6 +82,28 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
       });
     }
     const customerId = match[1];
+    if (spec === pendingCalls) {
+      parameters(url.searchParams, []);
+      return mobile.snapshot(() => {
+        actor.assertCurrent();
+        assertSalesTenant(identity);
+        const { access } = customerAccess.snapshot(identity);
+        const items = [];
+        const candidates = db.prepare(`SELECT id FROM customers WHERE owner_id=? AND id IN (
+          SELECT customer_id FROM evidence_messages
+          WHERE tenant_key=? AND source='screenshot_vlm' AND revoked_at IS NULL AND content LIKE '%通话%'
+          UNION SELECT customer FROM call_positions WHERE tenant=?)`).all(actor.realActorId,tenant,tenant);
+        for (const { id } of candidates) {
+          const lead = storage.getCustomer(id)?.body;
+          if (!lead || lead.owner?.id !== actor.realActorId || !access(lead)?.canEdit) continue;
+          const slots = callPositions(db, { tenantId:tenant,corpId:lead.wecom.corpId,customerId:id });
+          for (const slot of slots) if (['pending','later','failed'].includes(slot.status)) {
+            items.push({ customerId:id, name:lead.name, ...slot });
+          }
+        }
+        return { items:items.sort((a,b) => b.at.localeCompare(a.at)) };
+      });
+    }
     if (spec === evidence) {
       const { cursor, limit } = parameters(url.searchParams, ['cursor', 'limit']);
       // 同一读快照内检查当前负责人和证据，避免客户转交时越权。
@@ -95,6 +120,8 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
         }
         const recordings = recordingLinks.list(lead, identity);
         if (recordings.length) page.recordings = recordings;
+        const positions = callPositions(db, { tenantId:tenant, corpId:lead.wecom.corpId, customerId }, recordings);
+        if (positions.length) page.positions = positions;
         Object.assign(page, customerFlags(access));
         recordView(storage, identity, customerId, access, 'evidence', '', now());
         return page;
@@ -116,11 +143,23 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     }
     const scope = { tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId };
     mobile.assertCanWrite(db, actor, scope);
+    if (spec === changeCall) {
+      const input = await jsonBody(request, spec.bodyLimit);
+      fields(input, ['action','id','version','anchor','side','channel','recordingId','note']);
+      return storage.transaction(() => {
+        assertSalesTenant(identity);
+        mobile.assertCanWrite(db, actor, scope);
+        const result = editCallPosition(db, scope, input, actor.realActorId, now());
+        mobile.queueDossier(customerId,db);
+        return result;
+      });
+    }
     // Screenshots use the customer's corporate account; bindingId still identifies the actual uploader.
     actor.corpId = scope.corpId;
     if (spec === confirm || spec === discard) {
       const body = await jsonBody(request, spec.bodyLimit);
-      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'confirmationSchema', 'painPoint'] : ['pendingBatchId']);
+      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'confirmationSchema', 'painPoint', 'includeAnchors'] : ['pendingBatchId']);
+      if (body.includeAnchors !== undefined && typeof body.includeAnchors !== 'boolean') throw invalid();
       if (body.painPoint !== undefined && typeof body.painPoint !== 'boolean') throw invalid();
       mobile.assertCanWrite(db, actor, scope);
       const input = { ...actor, ...body, customerId };

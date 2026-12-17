@@ -49,6 +49,24 @@ function coach({ stage = 'contacting', restricted = false, messages = [],
   return { post, requests };
 }
 
+test('长截图前段通话原位提供给军师，未补录时有提示，补录后不重复引用', async () => {
+  const slot={id:'slot',side:'at',channel:'语音通话',at:'2026-12-10T01:00:00Z',status:'pending',recordingIds:[]};
+  const messages=[{direction:'incoming',text:'先了解下课程'},{kind:'call',direction:'system',positions:[slot]},
+    {direction:'incoming',text:'链接发我'},...Array.from({length:35},(_,i)=>({direction:'outgoing',text:'其他消息'+i}))];
+  const recording={id:'r1',state:'ready',transcript:{text:'只约演示',segments:[{speaker:'客户',text:'只约演示'}]}};
+  const demo=coach({messages,readRecordings:()=>slot.recordingIds.length?[recording]:[]});
+  const missing=await demo.post();
+  assert.equal(missing.events[0].data.missingCalls,1);
+  assert.match(missing.context.messages[1].text,/原话未知/);
+  slot.recordingIds.push('r1');slot.status='ready';
+  const ready=await demo.post();
+  assert.equal(ready.events[0].data.missingCalls,undefined);
+  assert.equal(ready.context.latestCall,undefined);
+  assert.match(ready.context.messages[1].text,/客户：只约演示/);
+  assert.equal(ready.context.messages[2].text,'链接发我');
+  assert.match(ready.system,/缺失内容不得推测/);
+});
+
 test('军师只取六项画像值和状态、最近有效转写及在售产品名', async () => {
   const fields = {};
   for (const key of ['region', 'business', 'scale', 'focus', 'needs', 'concerns', 'decision']) {

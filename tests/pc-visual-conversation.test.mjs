@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { screenshotCall } from '../sales-inbox/customer-media.mjs';
+import { finishDraftCalls, positionRows, callLabel, callDuration, callDraftSlot, openCallEditor } from '../mobile-client/src/call-timeline.js';
 import { runInNewContext } from 'node:vm';
 
 const source = ['progress', 'v2-ai', 'v2-records', 'v2-screenshots', 'visual-workbench', 'visual-conversation'].map(name =>
@@ -27,6 +29,7 @@ function mount(request = () => assert.fail('unexpected network call')) {
   let slot, index;
   const api = runInNewContext(source + '\nv2Request = request;\n' +
     '({ VisualConversation, VisualEvidence, VisualAttachment, CrmAudioUploader, ScreenshotImport, visualChronology, visualSource, visualFiles })', {
+    screenshotCall, finishDraftCalls, positionRows, callLabel, callDuration, callDraftSlot, openCallEditor,
     h, button, quietButton: button, caption: value => value, Modal: 'dialog', CloseButton: 'close', Fragment: 'fragment',
     visIcon: name => h('svg', { name }), URLSearchParams, FormData, AbortController, request,
     crmToday: input => new Date((input ?? Date.parse(now)) + 28800000).toISOString().slice(0, 10),

@@ -1,5 +1,26 @@
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      /* 通话补录 */
+      dialog.call-edit { box-sizing:border-box; width:min(430px,94vw); max-height:85dvh; margin:auto; padding:18px; overflow:auto; border:1px solid var(--line,#dce1e9); border-radius:14px; color:var(--ink,#243040); background:var(--bg,#fff); font:14px/1.55 system-ui,sans-serif; overflow-wrap:anywhere; }
+      dialog.call-edit::backdrop { background:#13223752; }
+      .call-form:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
+      .call-edit>.call-line { margin-bottom:12px; justify-content:space-between; }
+      .call-line:not([hidden]) { display:flex; gap:7px; align-items:center; flex-wrap:wrap; }
+      .call-edit :is(select,input,textarea,audio) { box-sizing:border-box; width:100%; min-width:0; }
+      .call-edit :is(select,input,textarea,button),.call-line button,.call-drop { color:inherit; font:inherit; border:1px solid var(--line,#d9dfe8); border-radius:8px; padding:7px 9px; background:var(--bg,#fff); }
+      .call-edit button,.call-line button,.call-drop { font-size:13px; color:var(--blue,#2165ca); cursor:pointer; white-space:normal; overflow-wrap:anywhere; }
+      .call-edit button.primary { background:var(--blue,#2165ca); color:white; }
+      .call-edit :is([role=alert],[data-warn=true]) { color:var(--red,#b84731); }
+      .call-edit button:disabled { opacity:.6; }
+      .call-drop { box-sizing:border-box; display:block; border-style:dashed; margin-block:4px; width:100%; max-width:100%; background:var(--blue-soft,#eef5ff); text-align:center; }
+      .call-line .call-drop { width:auto; }
+      @media(pointer:coarse){ .call-edit button,.call-line button,.call-drop { min-height:40px; } .call-edit :is(input,select,textarea) { font-size:16px; } }
+      .sales-visual .call-gap { min-height:16px; flex:none; align-self:center; padding:0 12px; margin-block:-8px; font-size:11px; opacity:0; color:var(--blue); border:0; background:var(--bg); z-index:1; border-radius:6px; }
+      .sales-visual .call-gap:is(:hover,:focus-visible,[data-drag]),.sales-visual .call-drop[data-drag] { opacity:1; background:var(--blue-soft); }
+      .sales-visual .call-position { align-self:stretch; overflow-wrap:anywhere; }
+      .sales-visual .call-position .call-line { justify-content:center; }
+      @media(pointer:coarse){.sales-visual .call-gap { opacity:1; min-height:32px; margin-block:-4px; }}
+
       .sales-visual {
         --quiet: #606978; --focus: #195fcd; --warn: #ab5a03; --ok: #107946; --err: #ce313e;
         font-size: 13px; line-height: 1.54; background: var(--bg); color: var(--ink);

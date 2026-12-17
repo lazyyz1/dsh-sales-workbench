@@ -109,6 +109,16 @@ async function readSessionMedia(value, { customerId, request, load, signal, orig
   }
 }
 
+// 只匹配独立的系统通话气泡，聊天中提到打电话不算。
+function screenshotCall(text) {
+  const value = String(text ?? '').replace(/[\s\u200b]/gu, '').replaceAll('：', ':');
+  const match = /^(?:\[?(?:微信|企微)?(语音通话|视频通话|通话时长|通话)\]?)(?:通话时长|时长)?[:，,]?((?:\d{1,2}:)?\d{1,3}:[0-5]\d|\d+分\d{1,2}秒|\d+秒)?$/.exec(value);
+  if (!match || (!match[2] && !['语音通话', '视频通话'].includes(match[1]))) return null;
+  const seconds = match[2]?.match(/\d+/g).reduce((sum, part) => sum * 60 + Number(part), 0);
+  if (seconds === 0 || (seconds != null && (!Number.isSafeInteger(seconds) || seconds > 86400))) return null;
+  return { channel: match[1] === '视频通话' ? '视频通话' : '语音通话', seconds: seconds ?? null };
+}
+
 function transcriptionLabel(state) {
   return ({ queued:'等待转写', running:'转写中', failed:'转写失败', ready:'查看转写' })[state] || '录音详情';
 }
@@ -2244,6 +2254,27 @@ function screenshotDraftImages(item, localFiles) {
     `;
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      /* 通话补录 */
+      dialog.call-edit { box-sizing:border-box; width:min(430px,94vw); max-height:85dvh; margin:auto; padding:18px; overflow:auto; border:1px solid var(--line,#dce1e9); border-radius:14px; color:var(--ink,#243040); background:var(--bg,#fff); font:14px/1.55 system-ui,sans-serif; overflow-wrap:anywhere; }
+      dialog.call-edit::backdrop { background:#13223752; }
+      .call-form:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
+      .call-edit>.call-line { margin-bottom:12px; justify-content:space-between; }
+      .call-line:not([hidden]) { display:flex; gap:7px; align-items:center; flex-wrap:wrap; }
+      .call-edit :is(select,input,textarea,audio) { box-sizing:border-box; width:100%; min-width:0; }
+      .call-edit :is(select,input,textarea,button),.call-line button,.call-drop { color:inherit; font:inherit; border:1px solid var(--line,#d9dfe8); border-radius:8px; padding:7px 9px; background:var(--bg,#fff); }
+      .call-edit button,.call-line button,.call-drop { font-size:13px; color:var(--blue,#2165ca); cursor:pointer; white-space:normal; overflow-wrap:anywhere; }
+      .call-edit button.primary { background:var(--blue,#2165ca); color:white; }
+      .call-edit :is([role=alert],[data-warn=true]) { color:var(--red,#b84731); }
+      .call-edit button:disabled { opacity:.6; }
+      .call-drop { box-sizing:border-box; display:block; border-style:dashed; margin-block:4px; width:100%; max-width:100%; background:var(--blue-soft,#eef5ff); text-align:center; }
+      .call-line .call-drop { width:auto; }
+      @media(pointer:coarse){ .call-edit button,.call-line button,.call-drop { min-height:40px; } .call-edit :is(input,select,textarea) { font-size:16px; } }
+      .sales-visual .call-gap { min-height:16px; flex:none; align-self:center; padding:0 12px; margin-block:-8px; font-size:11px; opacity:0; color:var(--blue); border:0; background:var(--bg); z-index:1; border-radius:6px; }
+      .sales-visual .call-gap:is(:hover,:focus-visible,[data-drag]),.sales-visual .call-drop[data-drag] { opacity:1; background:var(--blue-soft); }
+      .sales-visual .call-position { align-self:stretch; overflow-wrap:anywhere; }
+      .sales-visual .call-position .call-line { justify-content:center; }
+      @media(pointer:coarse){.sales-visual .call-gap { opacity:1; min-height:32px; margin-block:-4px; }}
+
       .sales-visual {
         --quiet: #606978; --focus: #195fcd; --warn: #ab5a03; --ok: #107946; --err: #ce313e;
         font-size: 13px; line-height: 1.54; background: var(--bg); color: var(--ink);
@@ -4041,6 +4072,8 @@ function screenshotDraftImages(item, localFiles) {
             : onNextStep && visButton('转为内部计划',() => onNextStep(next,setReceipt),'cx-next','calendar-plus')),
         diagnosis && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('list-check'),'判断依据'),
           h('p',{className:'sales-v2-text'},diagnosis)),
+        answer.meta?.missingCalls > 0 && h('small',{className:'cx-hint'},visIcon('info-circle'),
+          '有 '+answer.meta.missingCalls+' 次通话缺少完整转写，涉及约定请先核实。'),
         (status !== 'matched' || answer.meta?.evidenceCoverage === 'partial') &&
           h('small',{className:'cx-hint'},visIcon('info-circle'),
             [answer.meta?.evidenceCoverage === 'partial' && '沟通记录可能不完整',
@@ -4319,6 +4352,7 @@ function screenshotDraftImages(item, localFiles) {
             knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
             knowledgeStatus: payload.knowledgeStatus,
             evidenceCoverage: payload.evidenceCoverage,
+            ...(payload.missingCalls > 0 && {missingCalls:payload.missingCalls}),
             preset: payload.preset || null,
           },
         };
@@ -5158,8 +5192,11 @@ function screenshotDraftImages(item, localFiles) {
         try {
           const result = await v2Request(path + '/confirm', { method: 'POST', signal,
             json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
+              ...(rows.some(row=>row.insertDraft) && {includeAnchors:true}),
               messages: shotPayload(rows, draft.confirmationSchema), ...(draft.painPoint && { painPoint: true }) } });
           if (signal.aborted) return;
+          await finishDraftCalls(rows,result,{request:v2Request,id:lead.id,signal});
+          if(signal.aborted)return;
           pending.current = false;
           setDraft(null); setRows([]);
           shotDrafts?.current?.delete(lead.id);
@@ -5222,6 +5259,15 @@ function screenshotDraftImages(item, localFiles) {
 
       const unknown = rows.filter(row => !row.direction).length;
       const locked = busy === 'saving';
+      const calls = rows.filter(row => screenshotCall(row.content));
+      const batch = files => batchCalls({rows,files,signal:scope.current.signal,stage:(row,callDraft)=>change(row.key,{callDraft})});
+      function attach(row,files) {
+        if (locked) return;
+        if (files?.length > 1) return batch(files);
+        openCallEditor({request:v2Request,id:lead.id,signal:scope.current.signal,slot:callDraftSlot(row),files,
+          context:[rows[rows.indexOf(row)-1]?.content,rows[rows.indexOf(row)+1]?.content].filter(Boolean).map(t=>t.slice(0,80)).join(' / '),
+          staged:row.callDraft,stage:callDraft=>change(row.key,{callDraft})});
+      }
       const originals = embedded && Array.isArray(draft.originals) ? draft.originals : [];
       const viewing = Number.isInteger(original) && original >= 0 && original < originals.length ? original : null;
       // 点别的消息时收起上一条的改时间框。
@@ -5258,11 +5304,22 @@ function screenshotDraftImages(item, localFiles) {
                     } }, '图 ' + (row.imageIndex + 1))
                   : h('small', null, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'))),
               h(ShotBubble, { value: row.content, disabled: locked, onFocus: () => select(row.key),
-                onChange: content => change(row.key, { content }) }),
+                onChange: content => change(row.key, { content,callDraft:null }) }),
+              screenshotCall(row.content) && h('button',{type:'button',disabled:locked,className:'call-drop',
+                onClick:()=>attach(row),onDragOver:e=>{e.preventDefault();e.stopPropagation();},
+                onDrop:e=>{e.preventDefault();e.stopPropagation();attach(row,[...e.dataTransfer.files]);}},
+                row.callDraft?.label || '补录音 · 拖到这里或点击添加'),
               side === 'unknown' && h('div', { className: 'sales-shot-pick' },
                 button('← 客户说的', { disabled: locked, onClick: () => change(row.key, { direction: 'incoming' }) }),
                 button('我方说的 →', { disabled: locked, 'data-side': 'out', onClick: () => change(row.key, { direction: 'outgoing' }) })),
+              row.insertDraft && h('small',null,(row.insertDraft.input.side==='before'?'之前':'之后')+'插入 · '+row.insertDraft.label),
               selected === row.key && h('div', { className: 'sales-shot-tools' },
+                button('插入通话',{disabled:locked,onClick:event=>{
+                  event.stopPropagation();
+                  openCallEditor({request:v2Request,id:lead.id,signal:scope.current.signal,
+                    anchor:{...row,occurredAt:callDraftSlot(row).at},staged:row.insertDraft,context:row.content.slice(0,80),
+                    stage:insertDraft=>change(row.key,{insertDraft})});
+                }}),
                 side !== 'unknown' && button('⇄ 换到' + (side === 'in' ? '我方' : '客户'), { disabled: locked, onClick: swap }),
                 button('改时间', { disabled: locked, onClick: event => { event.stopPropagation(); setTiming(timing === row.key ? '' : row.key); } }),
                 button('删除', { disabled: locked, 'data-danger': true, onClick: event => { event.stopPropagation(); remove(row.key); } })),
@@ -5291,6 +5348,15 @@ function screenshotDraftImages(item, localFiles) {
         h('div', { className: 'sales-shot-legend' },
           h('span', null, h('i', { className: 'sales-shot-key' }), '客户', h('i', { className: 'sales-shot-key out' }), '我方'),
           h('span', null, '点气泡改文字 · 点头像换边')),
+        calls.length > 0 && h('div',{className:'sales-actions'},
+          h('small',null,'识别到 '+calls.length+' 次通话 · 可先入档，稍后补录'),
+          quietButton('定位下一条',{disabled:locked,onClick:e=>{
+            const index = calls.findIndex(r=>r.key===selected);
+            const next = (index+1)%calls.length;
+            select(calls[next].key);
+            e.currentTarget.closest('.sales-shot-main')?.querySelectorAll('.call-drop')[next]?.scrollIntoView({block:'center'});
+          }}),
+          quietButton('批量添加录音',{disabled:locked,onClick:()=>batch()})),
         h('ol', { className: 'sales-shot-rows' }, ...shotBubbleRows()),
         unknown > 0 && caption('有 ' + unknown + ' 条没认出是谁说的，请点「客户说的」或「我方说的」。', { className: 'sales-warning' }),
         // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通；只传截图不计。
@@ -5984,6 +6050,12 @@ function screenshotDraftImages(item, localFiles) {
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDaily, onSocial,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
+      const callScope = useRef(null);
+      useEffect(()=>{
+        const scope=new AbortController();
+        callScope.current=scope;
+        return ()=>scope.abort();
+      },[]);
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
       const reminders = accounts.filter(a => a.canEditRestriction && a.restriction?.reminder);
@@ -6000,6 +6072,10 @@ function screenshotDraftImages(item, localFiles) {
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
           h(ShotJobsTray, { onOpen: onShotJob }),
+          visButton('待补录音',()=>callPendingList({request:v2Request,signal:callScope.current.signal,onSelect:slot=>{
+            const signal=callScope.current.signal;
+            void openPendingCall(slot,v2Request,signal,()=>onShotJob({customerId:slot.customerId,call:true}));
+          }}),'plain desk','phone-incoming'),
           onAccounts && reminders.length > 0 && visButton('限加提醒 ' + reminders.length, onAccounts, 'plain', null,
             { title: reminders.map(a => accountName(a) + ' · ' + a.restriction.label).join('，') }),
           activity && h(DeskSync,{activity,onRefresh}),
@@ -7026,7 +7102,7 @@ function screenshotDraftImages(item, localFiles) {
           loading:tools.busy ? '正在刷新' : loading ? '读取客户中' : activity.reading ? '同步计划中' : '',
           failed:error || activity.error?.message, stamp:activity.receivedAt,
         }, onList: () => setDrawer('showL'), onQueue: schedule,
-          onShotJob: job => { shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
+          onShotJob: job => { if(!job.call)shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
           activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
@@ -7831,8 +7907,481 @@ function recordingUploadError(error) {
   return error.message || '录音上传未确认，请先核对附件。';
 }
 
+const mobileAudioTypes = ['m4a', 'mp3', 'wav', 'aac', 'amr', 'ogg'];
+const mobileAudioAccept = mobileAudioTypes.map(type => '.' + type).join(',') + ',audio/*';
+function mobileAudioExtension(file) {
+  const type = /\.([a-z0-9]+)$/i.exec(file?.name)?.[1]?.toLowerCase();
+  if (!file?.size) throw new Error('录音文件为空，请重新选择');
+  if (file.size > 300 * 1024 * 1024) throw new Error('录音文件不能超过 300 MB');
+  if (!mobileAudioTypes.includes(type)) throw new Error('请选择 ' + mobileAudioTypes.join(' / ') + ' 格式的录音');
+  return type;
+}
+async function uploadRecordingFile({ file, extension, id, signal, request, progress, occurredAt }) {
+  const ready = needsRecordingCompression(file)
+    ? await prepareRecording(file, extension, signal, progress) : { file, extension };
+  if (signal.aborted) throw signal.reason || new Error('已停止上传。');
+  if (needsRecordingCompression(file)) progress?.(ready.fallback ? '压缩不可用，上传原件' : '上传中');
+  const params = new URLSearchParams({ extension: ready.extension, ...(occurredAt && { occurredAt }) });
+  const receipt = await request('/customers/' + encodeURIComponent(id) + '/recordings?' + params, {
+    method: 'POST', body: recordingBody(ready.file), signal, timeoutMs: 600000,
+  });
+  if (!receipt?.recording?.recordingId) throw new Error('录音回执不完整，请先核对附件');
+  return receipt;
+}
+// Keep the product's per-person six uploads/minute limit. The server performs
+// content deduplication; do not assume equal filenames mean equal recordings.
+async function uploadMobileClips({ files, id, request, signal, progress }) {
+  const failed = [], saved = [];
+  if (!files.length || signal.aborted) return { failed,saved };
+  if (files.length > 6) throw new Error('每分钟最多上传 6 段录音，请分批选择');
+  for (const [index,file] of files.entries()) {
+    if (signal.aborted) break;
+    progress?.(index + 1,files.length);
+    let extension;
+    try { extension = mobileAudioExtension(file); }
+    catch (error) { failed.push({name:file.name,message:error.message}); continue; }
+    try {
+      const result = await uploadRecordingFile({ file, extension, id, request, signal,
+        progress: stage => progress?.(index + 1, files.length, stage) });
+      if (signal.aborted) break;
+      saved.push(result);
+    } catch (error) {
+      if (signal.aborted) break;
+      if ([401,403,404].includes(error.status)) throw error;
+      failed.push({ file, name:file.name, message:recordingUploadError(error) });
+      if (error.status === 429) {
+        for (const pending of files.slice(index+1)) failed.push({file:pending,name:pending.name,message:'达到上传频率上限，请稍后再试'});
+        break;
+      }
+    }
+  }
+  return { failed,saved };
+}
+
+function callLabel(slot) {
+  return ({ pending:'待补录', later:'稍后补录', none:'无录音', noted:'已速记', ready:'已补全',
+    processing:'转写中', failed:'转写失败' })[slot?.status] || '待补录';
+}
+function callTime(iso) {
+  return new Date(Date.parse(iso) + 8*3600000).toISOString().slice(0,16).replace('T',' ');
+}
+function callDuration(seconds) {
+  const total = Math.round(seconds);
+  return total > 0 ? (total >= 60 ? Math.floor(total/60)+'分' : '')+(total%60)+'秒' : '时长未知';
+}
+
+// Timeline-only placement. Preserve the independent attachment list and the original rows.
+function positionRows(rows, slots = []) {
+  if (!slots.length) return rows;
+  const groups = new Map(), audio = new Map(), bound = new Set();
+  for (const slot of slots) {
+    if (!groups.has(slot.anchor)) groups.set(slot.anchor,[]);
+    groups.get(slot.anchor).push(slot);
+    slot.recordingIds.forEach(id => bound.add(id));
+  }
+  for (const row of rows) {
+    const rec = row.rec || row.recording;
+    if (rec) audio.set(rec.recordingId,row);
+  }
+  const result = [];
+  for (const row of rows) {
+    if (bound.has((row.rec || row.recording)?.recordingId)) continue;
+    const message = row.message || row;
+    const items = groups.get(message.id) || [];
+    function append(slot) {
+      result.push({ key:'slot:'+slot.id, slot, original:message, at:slot.at, occurredAt:slot.at });
+      for (const id of slot.recordingIds) if (audio.has(id)) {
+        result.push({ ...audio.get(id), at:slot.at, occurredAt:slot.at, positioned:true });
+      }
+    }
+    items.filter(s => s.side === 'before').forEach(append);
+    if (!items.some(s => s.side === 'at')) result.push(row);
+    items.filter(s => s.side !== 'before').forEach(append);
+  }
+  return result;
+}
+
+function fileCallDate(name) {
+  const m = /(?:^|\D)(20\d\d)[_.年-]?(\d\d)[_.月-]?(\d\d)[日_T .-]*(\d\d)[:._-]?(\d\d)(?:[:._-]?(\d\d))?(?!\d)/.exec(name || '');
+  if (!m) return '';
+  const local = m[1]+'-'+m[2]+'-'+m[3]+'T'+m[4]+':'+m[5];
+  const stamp = Date.parse(local+':'+(m[6]||'00')+'+08:00');
+  return Number.isFinite(stamp) && callTime(new Date(stamp).toISOString()).replace(' ','T') === local ? local : '';
+}
+
+function callMatch(slot, seconds, iso) {
+  const delta = seconds && slot.seconds ? Math.abs(seconds-slot.seconds) : null;
+  const dayMismatch = iso && callTime(iso).slice(0,10) !== callTime(slot.at).slice(0,10);
+  const gap = iso && !slot.estimated ? Math.abs(Date.parse(iso)-Date.parse(slot.at))/60000 : null;
+  const warnings = [];
+  if (dayMismatch) warnings.push('日期不同');
+  if (gap > 30 && !dayMismatch) warnings.push('时间相差超过半小时');
+  if (delta > 10) warnings.push('时长相差约 '+Math.round(delta)+' 秒');
+  return { score:(dayMismatch ? 100000 : 0) + (delta ?? 1000) + Math.min(gap ?? 10,240),
+    hint:warnings.join('，') || (delta != null ? '时长相差约 '+Math.round(delta)+' 秒' : '请核实时间和内容'), warn:!!warnings.length };
+}
+
+function callElement(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function callButton(label, run, cls) {
+  const button = callElement('button',label,cls);
+  button.type = 'button';
+  button.addEventListener('click',e => { e.stopPropagation(); run(e); });
+  return button;
+}
+function callDialog(title,signal) {
+  const dialog = callElement('dialog',null,'call-edit');
+  const head = callElement('div',null,'call-line');
+  const close = callButton('关闭',()=>dialog.close());
+  const body = callElement('div',null,'call-form');
+  const error = callElement('small');
+  error.setAttribute('role','alert');
+  head.append(callElement('strong',title),close);
+  dialog.append(head,body,error);
+  (document.querySelector('.sales-native') || document.body).append(dialog);
+  const leave = () => dialog.close();
+  signal?.addEventListener('abort',leave,{once:true});
+  dialog.addEventListener('close',()=>{
+    signal?.removeEventListener('abort',leave);
+    dialog.remove();
+  },{once:true});
+  dialog.addEventListener('cancel',event=>{if(close.disabled)event.preventDefault();});
+  dialog.showModal();
+  async function busy(work) {
+    if (close.disabled || signal?.aborted) return;
+    const controls = [...dialog.querySelectorAll('input,select,button,textarea')].filter(item=>!item.disabled);
+    controls.forEach(item=>{item.disabled=true;});
+    error.textContent = '';
+    try { await work(); }
+    catch (failure) { error.textContent = failure.message || '保存失败，请重试'; }
+    finally { controls.forEach(item=>{item.disabled=false;}); }
+  }
+  return {dialog,body,error,busy};
+}
+
+async function saveCall({request,id,signal}, input, file, occurredAt, progress) {
+  const base = '/customers/'+encodeURIComponent(id);
+  if (file) {
+    const result = await uploadRecordingFile({request,id,signal,file,extension:mobileAudioExtension(file),occurredAt,progress});
+    input = {...input, recordingId:result.recording.recordingId};
+  }
+  try {
+    return await request(base+'/call-positions',{method:'POST',json:input,signal});
+  } catch (error) {
+    if (file) throw new Error('录音已入档，位置未保存。请刷新后从已有录音关联。'+error.message);
+    throw error;
+  }
+}
+
+async function finishDraftCalls(rows,receipt,options) {
+  const failures = [];
+  for (const {index,anchor} of receipt.callAnchors || []) {
+    const row = rows[index], staged = row?.callDraft;
+    if (!staged || !screenshotCall(row.content) || options.signal?.aborted) continue;
+    try {
+      await saveCall(options,{ ...staged.input,id:'shot:'+anchor,version:0 },staged.file,staged.occurredAt);
+    } catch (error) { failures.push(error.message); }
+  }
+  for (const [index,row] of rows.entries()) {
+    if (!row.insertDraft || options.signal?.aborted) continue;
+    const {input,file,occurredAt}=row.insertDraft;
+    const anchor=receipt.messageAnchors?.[index];
+    if(!anchor){failures.push('请在已入档的聊天记录中手动插入通话。');continue;}
+    try { await saveCall(options,{...input,anchor},file,occurredAt); }
+    catch(error){failures.push(error.message);}
+  }
+  if (failures.length && !options.signal?.aborted) {
+    window.alert('截图已入档。'+failures.length+' 条通话未补全，可从聊天记录继续添加。'+failures[0]);
+  }
+}
+
+function openCallEditor(options) {
+  const { request,id,signal,slot,anchor,side,files,stage,onDone,staged } = options;
+  if (signal?.aborted) return;
+  const {dialog,body,busy,error} = callDialog(slot ? slot.channel+' · '+callLabel(slot) : '插入沟通记录',signal);
+  const channel = callElement('select');
+  for (const name of ['手机通话','座机通话','线下沟通','其他录音']) channel.add(new Option(name,name));
+  channel.setAttribute('aria-label','沟通方式');
+  if(staged?.input?.channel)channel.value=staged.input.channel;
+  if (!slot) body.append(channel);
+  const stamp = slot?.at || anchor?.occurredAt || anchor?.originalTime;
+  if(!stamp || !Number.isFinite(Date.parse(stamp))) {
+    error.textContent='请先核对聊天记录时间';
+    return;
+  }
+  const location=callElement('select');
+  if(!slot && stage) {
+    location.setAttribute('aria-label','插入位置');
+    location.add(new Option('在这条消息之后','after'));
+    location.add(new Option('在这条消息之前','before'));
+    location.value=staged?.input?.side || 'after';
+    body.append(location);
+  }
+  dialog.setAttribute('aria-label',slot ? '补充'+slot.channel : '插入沟通记录');
+  const where = callElement('small',(slot?.seconds ? '截图时长 '+callDuration(slot.seconds)+' · ' : '')+
+    '对话位置 '+callTime(stamp)+(slot?.estimated || !slot ? '（约）':''));
+  body.append(where);
+  if (options.context) body.append(callElement('small',options.context));
+  const preview = callElement('audio');
+  preview.controls = true;
+  preview.hidden = true;
+  let url, file, seconds;
+  const release = () => { preview.pause(); if (url) URL.revokeObjectURL(url); url=null; };
+  dialog.addEventListener('close',release,{once:true});
+  const when = callElement('input');
+  when.type = 'datetime-local';
+  when.setAttribute('aria-label','实际通话时间（北京时间）');
+  const hint = callElement('small');
+  const attach = callButton(stage ? '确认选用，随截图提交' : '确认上传并关联',()=>submit('link',{file}),'primary');
+  const choose = callElement('input');
+  choose.type = 'file'; choose.accept = mobileAudioAccept;
+  choose.setAttribute('aria-label','选择录音');
+  const filename = callButton('点击选择或拖入录音',()=>choose.click(),'call-drop');
+  const info = callElement('div',null,'call-form');
+  info.hidden = true;
+  const localIso = () => when.value && new Date(when.value+':00+08:00').toISOString();
+  function check() {
+    const match = callMatch(slot || {at:stamp,estimated:true},seconds,localIso());
+    hint.textContent = (seconds ? '录音 '+callDuration(seconds)+' · ':'')+match.hint;
+    hint.dataset.warn = String(match.warn);
+  }
+  function pick(fileList) {
+    if (!fileList?.length) return;
+    if (fileList.length !== 1) { error.textContent='请为此位置选择一个文件，多段录音可依次追加。'; return; }
+    try { mobileAudioExtension(fileList[0]); } catch (e) { error.textContent=e.message; return; }
+    release();
+    file=fileList[0]; seconds=null;
+    filename.textContent=file.name;
+    error.textContent='';
+    when.value=fileCallDate(file.name) || callTime(stamp).replace(' ','T');
+    preview.onloadedmetadata=()=>{ if(Number.isFinite(preview.duration)) { seconds=preview.duration; check(); } };
+    url=URL.createObjectURL(file); preview.src=url; preview.hidden=false;
+    info.hidden=false; check();
+  }
+  choose.onchange=()=>pick(choose.files);
+  dialog.ondragover=e=>{e.preventDefault();e.stopPropagation();};
+  dialog.ondrop=e=>{e.preventDefault();e.stopPropagation();if(!choose.disabled)pick(e.dataTransfer.files);};
+  when.onchange=check;
+  info.append(preview,callElement('small','核实实际通话时间（北京时间），可修改文件名或聊天位置提供的参考时间'),when,hint,attach);
+  body.append(filename,choose,info);
+  if (files?.length) pick(files);
+  else if (staged?.file) {pick([staged.file]);when.value=callTime(staged.occurredAt).replace(' ','T');check();}
+  function submit(action, extra={}) {
+    void busy(async()=>{
+      const input = {action, version:slot?.version || 0,...(slot?.id ? {id:slot.id} :
+        anchor ? {anchor:anchor.id,side:stage?location.value:side,channel:channel.value} : {}),...extra};
+      delete input.file;
+      if (action==='link' && note.value.trim()) input.note=note.value.trim();
+      const occurredAt = extra.file ? localIso() : null;
+      if (extra.file && !occurredAt) throw new Error('请核实通话时间');
+      if (extra.file && !window.confirm('确认关联 '+extra.file.name+'？\n'+callTime(occurredAt)+' · '+hint.textContent)) return;
+      if (stage) stage({input,file:extra.file,occurredAt,label:extra.file?.name || (extra.recordingId ? '已选已有录音' : '') ||
+        ({none:'无录音',later:'稍后补录',note:'已填速记',pending:'待补录'})[action]});
+      else {
+        delete input.label;
+        error.textContent='正在保存，请勿离开…';
+        await saveCall(options,input,extra.file,occurredAt,text=>{error.textContent=text;});
+        onDone?.();
+      }
+      dialog.close();
+    });
+  }
+  const existing = callElement('div',null,'call-form');
+  body.append(existing);
+  const current = slot?.recordingIds || [];
+  if(slot?.status==='failed')existing.append(callButton('重试失败的转写',()=>void busy(async()=>{
+    const base='/customers/'+encodeURIComponent(id)+'/followups/transcript';
+    for(const recordingId of current) {
+      const row=await request(base+'?recordingId='+encodeURIComponent(recordingId),{signal});
+      if(row.state!=='failed')continue;
+      if(!row.canRetry)throw new Error('当前转写不可重试，请核实配置');
+      await request(base,{method:'POST',json:{recordingId,version:row.version,action:'retry'},signal});
+    }
+    dialog.close();onDone?.();
+  })));
+  for (const [i,recordingId] of current.entries()) existing.append(callButton('解除第 '+(i+1)+' 段关联',()=>{
+    if (window.confirm('仅解除关联，原录音仍保留在客户附件中。')) submit('unlink',{recordingId});
+  }));
+  const lookup=callButton('关联已有录音',()=>void busy(async()=>{
+    const data = await request('/customers/'+encodeURIComponent(id)+'/evidence?limit=1',{signal});
+    const used=new Set((data.positions||[]).flatMap(p=>p.recordingIds));
+    const matches=(data.recordings||[]).filter(r=>!used.has(r.recordingId)).map(rec=>({
+      rec,...callMatch(slot||{at:stamp,estimated:true},rec.duration,rec.occurredAt)
+    })).sort((a,b)=>a.score-b.score);
+    // Use only this customer's authorized transcript excerpts. Topic overlap is a hint, never proof.
+    const topics = ['招生','获客','预算','报名','演示','试听','课程','价格','定金','付款','合伙人','校区','老师','时间','短视频','培训','合同'];
+    const relevant=topics.filter(word=>options.context?.includes(word));
+    if (relevant.length) {
+      await Promise.all(matches.slice(0,5).map(async item=>{
+        if(item.rec.state!=='ready')return;
+        try {
+          const excerpt=await request('/customers/'+encodeURIComponent(id)+'/followups/transcript?recordingId='+
+            encodeURIComponent(item.rec.recordingId),{signal});
+          const shared=relevant.filter(word=>excerpt.lines.some(line=>line.text.includes(word)));
+          if(shared.length){item.hint+=' · 话题相符：'+shared.join('、');item.score-=Math.min(20,shared.length*5);}
+        }catch { /* keep time and duration matching when a transcript cannot be read */ }
+      }));
+      matches.sort((a,b)=>a.score-b.score);
+    }
+    const list=callElement('div',null,'call-form');
+    for (const {rec,hint} of matches) {
+      const label=callTime(rec.occurredAt)+' · '+callDuration(rec.duration);
+      list.append(callButton(label+' · '+hint,()=>{
+        if(window.confirm('确认关联此录音？\n'+label+'\n'+hint)) submit('link',{recordingId:rec.recordingId});
+      }));
+    }
+    if (!matches.length) list.append(callElement('small','暂无未关联录音'));
+    lookup.replaceWith(list);
+  }));
+  body.append(lookup);
+  const note=callElement('textarea');
+  note.maxLength=1000; note.rows=2; note.placeholder='销售速记（仅作背景，不能作为客户原话）';
+  note.value=staged?.input?.note ?? slot?.note ?? '';
+  body.append(note,callButton('保存速记',()=>submit('note',{note:note.value})));
+  const buttons=callElement('div',null,'call-line');
+  if (!current.length) buttons.append(callButton('稍后补录',()=>submit('later')),callButton('无录音',()=>submit('none')));
+  if (slot?.id && slot.side !== 'at') {
+    buttons.append(callButton('调整位置',()=>void busy(async()=>{
+      const list=callElement('div',null,'call-form');
+      body.append(list);
+      let cursor='';
+      const more=callButton('更早的记录',()=>void busy(load));
+      async function load() {
+        const data=await request('/customers/'+encodeURIComponent(id)+'/evidence?limit=30'+(cursor ? '&cursor='+encodeURIComponent(cursor) : ''),{signal});
+        for(const msg of data.messages) {
+          const row=callElement('div',null,'call-line');
+          row.append(callElement('small',callTime(msg.occurredAt)+' '+msg.content.slice(0,40)));
+          for (const side of ['before','after']) row.append(callButton(side==='before'?'之前':'之后',()=>submit('move',{anchor:msg.id,side})));
+          list.append(row);
+        }
+        cursor=data.nextCursor;
+        if (cursor) list.append(more); else more.remove();
+      }
+      await load();
+    })));
+    if (!current.length) buttons.append(callButton('移除此占位',()=>{if(window.confirm('确认移除这条手动记录及其速记？'))submit('remove');}));
+  }
+  if(stage && staged)buttons.append(callButton('清除选择',()=>{stage(null);dialog.close();}));
+  body.append(buttons);
+}
+
+function callDraftSlot(row) {
+  return {...screenshotCall(row.content),at:row.time && Number.isFinite(Date.parse(row.time)) ?
+    new Date(row.time).toISOString() : row.originalTime, estimated:row.estimated,recordingIds:[]};
+}
+
+function callRowContext(messages,slot) {
+  const i=messages.findIndex(row=>row.id===slot.anchor);
+  if(i<0) return '';
+  const before=messages[i-(slot.side==='after'?0:1)], after=messages[i+(slot.side==='before'?0:1)];
+  return [before && '前一句 · '+before.content.slice(0,80),after && '后一句 · '+after.content.slice(0,80)].filter(Boolean).join('  /  ');
+}
+
+function batchCalls({rows,stage,signal,files}) {
+  const {body,busy,dialog,error}=callDialog('批量添加录音 · 核对后随截图提交',signal);
+  const options=rows.filter(r=>screenshotCall(r.content)&&!r.callDraft);
+  if(!options.length){body.append(callElement('small','本批通话均已选择，请在对应气泡修改。'));return;}
+  const picker=callElement('input');
+  picker.type='file';picker.multiple=true;picker.accept=mobileAudioAccept;
+  const list=callElement('div',null,'call-form');
+  const confirm=callButton('确认选用',()=>{
+    const used=new Set(), chosen=[];
+    for(const {select,file,when} of pairs) {
+      if (!select.value) continue;
+      if (used.has(select.value)) {error.textContent='同一次通话选了多个文件，请核对后逐段追加。';return;}
+      if (!when.value) {error.textContent='请核对实际通话时间';return;}
+      used.add(select.value);
+      chosen.push([options[Number(select.value)],{input:{action:'link'},file,label:file.name,
+        occurredAt:new Date(when.value+':00+08:00').toISOString()}]);
+    }
+    if(!chosen.length){error.textContent='请先选择对应的通话';return;}
+    for(const [row,value] of chosen)stage(row,value);
+    dialog.close();
+  },'primary');
+  body.append(callElement('small','选择或拖入录音。按时长和文件名时间推荐，核对北京时间和上下文后确认。'),picker,list,confirm);
+  let pairs=[];
+  function pair(input) {
+    void busy(async()=>{
+      list.replaceChildren();pairs=[];
+      for (const file of input) {
+        mobileAudioExtension(file);
+        const player=callElement('audio');
+        player.controls=true;
+        const url=URL.createObjectURL(file);
+        dialog.addEventListener('close',()=>{player.pause();URL.revokeObjectURL(url);},{once:true});
+        const ready=new Promise(resolve=>{
+          player.onloadedmetadata=player.onerror=()=>resolve();
+          setTimeout(resolve,2500);
+        });
+        player.src=url;
+        await ready;
+        if(!dialog.open)return;
+        const time=fileCallDate(file.name);
+        const seconds=Number.isFinite(player.duration)?player.duration:null;
+        const ranked=options.map((row,i)=>({row,i,...callMatch(callDraftSlot(row),seconds,time&&time+':00+08:00')}))
+          .sort((a,b)=>a.score-b.score);
+        const select=callElement('select'),when=callElement('input');
+        when.type='datetime-local';
+        select.add(new Option('跳过，稍后补录',''));
+        for(const {row,i,hint} of ranked) {
+          const prev=rows[rows.indexOf(row)-1]?.content || '首条';
+          select.add(new Option(callTime(callDraftSlot(row).at)+' · '+row.content+' · '+prev.slice(0,18)+' · '+hint,String(i)));
+        }
+        if (ranked.length && seconds && ranked[0].row && screenshotCall(ranked[0].row.content).seconds &&
+            !ranked[0].warn && (!ranked[1] || ranked[1].score-ranked[0].score>5)) select.value=String(ranked[0].i);
+        select.onchange=()=>{when.value=time || (select.value ? callTime(callDraftSlot(options[+select.value]).at).replace(' ','T'):'');};
+        select.onchange();
+        pairs.push({select,file,when});
+        list.append(callElement('strong',file.name+' · '+callDuration(seconds)),player,select,when);
+      }
+    });
+  }
+  picker.onchange=()=>pair([...picker.files]);
+  dialog.ondragover=e=>e.preventDefault();
+  dialog.ondrop=e=>{e.preventDefault();pair([...e.dataTransfer.files]);};
+  if(files?.length)pair(files);
+}
+
+async function openPendingCall(slot,request,signal,onDone) {
+  try {
+    const id=slot.customerId;
+    const messages=[];
+    let cursor, current;
+    do {
+      const data=await request('/customers/'+encodeURIComponent(id)+'/evidence?limit=100'+
+        (cursor?'&cursor='+encodeURIComponent(cursor):''),{signal});
+      current=data.positions?.find(s=>s.id===slot.id);
+      if(!current) throw new Error('通话记录已变化，请刷新');
+      messages.unshift(...data.messages.reverse());
+      cursor=data.nextCursor;
+    } while(cursor && messages.findIndex(m=>m.id===slot.anchor)<1 && !signal?.aborted);
+    if(signal?.aborted)return;
+    openCallEditor({request,signal,id,slot:current,context:slot.name+' · '+callRowContext(messages,current),onDone});
+  } catch(e) { if(!signal?.aborted)window.alert(e.message); }
+}
+
+function callPendingList({request,signal,onSelect,customerId}) {
+  const {dialog,body,busy} = callDialog('待补录音',signal);
+  void busy(async()=>{
+    const data = await request(customerId ? '/customers/'+encodeURIComponent(customerId)+'/evidence?limit=1':'/pending-calls',{signal});
+    const items = customerId ? (data.positions || []).filter(s=>['pending','later','failed'].includes(s.status))
+      .map(s=>({...s,customerId,name:'当前客户'})) : data.items;
+    if(!items.length) body.append(callElement('small','没有待补录音'));
+    for(const slot of items) body.append(callButton(slot.name+' · '+callTime(slot.at)+' · '+slot.channel+' · '+
+      (slot.seconds ? callDuration(slot.seconds)+' · ':'')+callLabel(slot),()=>{
+        dialog.close();
+        onSelect(slot);
+      }));
+  });
+}
+
     // —— 电脑端：聊天记录（证据）、红线处置。接口与手机端相同，经 v2Request 调用 ——
     Object.assign(v2Messages, {
+      CALL_CHANGED: '通话已更新或录音已关联，请刷新后核对。',
       NOT_WON: '当前客户状态不支持此操作。',
       FORBIDDEN_SCOPE: '当前账号无权处理这条记录。',
       ALREADY_RESOLVED: '这条告警已被处置，已刷新列表。',
@@ -7857,6 +8406,7 @@ function recordingUploadError(error) {
       const addedRecs = (page.recordings || []).filter(r => r?.recordingId && !seenRec.has(r.recordingId) && seenRec.add(r.recordingId));
       return {
         messages: [...older.reverse(), ...current.messages],
+        ...(page.positions && {positions:page.positions}),
         recordings: [...curRecs, ...addedRecs],
         nextCursor: page.nextCursor || null,
         coverage: current.loaded ? current.coverage : page.coverage || 'none',
@@ -8061,7 +8611,7 @@ function recordingUploadError(error) {
       useEffect(() => {
         if (defaultOpen && !state.loaded) void load();
       }, [id, defaultOpen]);
-      if (visual) return h(VisualEvidence, { ...visual, state, loading, error, load, audioUrls, playRecording,
+      if (visual) return h(VisualEvidence, { ...visual, signal:scope.current?.signal, state, loading, error, load, audioUrls, playRecording,
         preview, openImage, closePreview });
       const recordings = state.recordings || [];
       const content = [
@@ -8410,7 +8960,8 @@ function recordingUploadError(error) {
         rows.push({ key: 'note:' + (event.id || event.at + ':' + index), at: event.at, note: event });
       }
       const time = row => Number.isFinite(Date.parse(row.at)) ? Date.parse(row.at) : -Infinity;
-      return rows.sort((a, b) => time(a) - time(b));
+      rows.sort((a, b) => time(a) - time(b));
+      return filesOnly ? rows : positionRows(rows,state.positions);
     }
 
     function visualSource(rows, jump) {
@@ -8422,6 +8973,8 @@ function recordingUploadError(error) {
         if (row) return { key: row.key, hint: '已定位原录音，请播放核对。' };
         if (rec) return { hint: '对应录音已不可用，请核对最新材料。' };
       }
+      const position = rows.find(item=>item.slot?.side==='at' && item.slot.anchor===id);
+      if(position)return {key:position.key};
       const row = rows.find(item => item.message && String(item.message.id) === String(id));
       if (!row) return { missing: true };
       const version = jump.sourceVersion ?? jump.version;
@@ -8441,9 +8994,19 @@ function recordingUploadError(error) {
       return fragments.map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
     }
 
-    function VisualEvidence({ card, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
+    function VisualEvidence({ card, id, signal, onCallSaved, canPosition, clearDrag, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
       preview, openImage, closePreview, onTranscript }) {
       const rows = visualChronology(state, state.denied ? [] : card.events, filesOnly);
+      const writable = canPosition && !filesOnly && !state.denied;
+      const edit = (slot,anchor,side,files) => openCallEditor({request:v2Request,id,signal,slot,anchor,side,files,
+        context:slot ? callRowContext(state.messages,slot) : anchor.content.slice(0,100),onDone:onCallSaved});
+      const place = (slot,anchor,side) => ({
+        onClick:()=>edit(slot,anchor,side),
+        onDragOver:e=>{e.preventDefault();e.stopPropagation();clearDrag();e.currentTarget.dataset.drag='true';},
+        onDragLeave:e=>{delete e.currentTarget.dataset.drag;},
+        onDrop:e=>{e.preventDefault();e.stopPropagation();clearDrag();delete e.currentTarget.dataset.drag;
+          edit(slot,anchor,side,[...e.dataTransfer.files]);}
+      });
       const target = visualSource(rows, filesOnly ? null : jump);
       const anchor = useRef(null);
       const previous = useRef(null);
@@ -8498,6 +9061,10 @@ function recordingUploadError(error) {
         void load();
       };
       const content = [];
+      const pending = state.positions?.filter(p=>['pending','later','failed'].includes(p.status)) || [];
+      if(writable && pending.length) content.push(h('button',{type:'button',key:'pending-calls',className:'txt',
+        onClick:()=>callPendingList({request:v2Request,signal,customerId:id,onSelect:slot=>void openPendingCall(slot,v2Request,signal,onCallSaved)})},
+        '通话 '+state.positions.length+' 次 · 待处理 '+pending.length+' 次'));
       if (!filesOnly && (state.coverage === 'partial' || state.messages.some(msg => msg.source === 'legacy_collector'))) {
         content.push(h('div', { key: 'coverage', className: 'v-note' }, '仅显示已入档的沟通，记录可能不完整。'));
       }
@@ -8508,7 +9075,7 @@ function recordingUploadError(error) {
           target.hint || (state.nextCursor ? '当前记录中未找到原话，可继续查看更早的记录。' : '未找到对应原话，材料可能已更新或撤回。')));
       }
       let day = '', startOfDay = 0;
-      for (const row of rows) {
+      for (const [rowIndex,row] of rows.entries()) {
         const at = Date.parse(row.at);
         const stamp = Number.isFinite(at) ? crmToday(at) : null;
         if (day !== stamp) {
@@ -8523,8 +9090,21 @@ function recordingUploadError(error) {
         const { rec, message, note } = row;
         const match = row.key === target?.key;
         const props = { key: row.key, ref: match ? anchor : undefined, 'data-source-id': rec?.recordingId || message?.id };
-        const time = visualTime(row.at);
-        if (note) {
+        const time = visualTime(rec?.occurredAt || row.at);
+        if (row.slot) {
+          const slot=row.slot;
+          if(writable && slot.side==='at' && row.original===state.messages[0]) content.push(h('button',{
+            type:'button',key:'before:'+row.key,className:'call-gap',...place(null,row.original,'before')},'＋ 在此之前插入通话'));
+          content.push(h('div',{...props,className:'internal call-position','data-source-id':slot.side==='at'?slot.anchor:slot.id},
+            h('div',{className:'call-line'},visIcon('phone-incoming'),
+              h('strong',null,slot.channel),slot.seconds ? callDuration(slot.seconds)+' · ' : '',callLabel(slot),
+              slot.side==='at' && row.original.imageUrl && h('button',{type:'button',className:'txt',onClick:()=>openImage(row.original.imageUrl)},'原图'),
+              writable && h('button',{type:'button',className:'call-drop',...place(slot)},
+                slot.recordingIds.length ? '管理录音' : '补录音 · 可拖入')),
+            slot.note && h('small',null,'销售速记 · '+slot.note)));
+          if(writable && slot.side==='at' && row.original===state.messages.at(-1)) content.push(h('button',{
+            type:'button',key:'after:'+row.key,className:'call-gap',...place(null,row.original,'after')},'＋ 在此之后插入通话'));
+        } else if (note) {
           content.push(h('div', { ...props, className: 'internal' },
             h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
@@ -8561,6 +9141,8 @@ function recordingUploadError(error) {
           const source = evidenceSources[message.source] || '其他来源';
           const image = message.imageUrl && h('button', { type: 'button', className: 'txt', title: '查看原图',
             'aria-label': '查看原图 · ' + time, onClick: () => void openImage(message.imageUrl) }, visIcon('photo'), filesOnly ? '查看原图' : source);
+          if(writable && (message===state.messages[0] || rows[rowIndex-1]?.slot || rows[rowIndex-1]?.positioned)) content.push(h('button',{type:'button',key:'before:'+row.key,
+            className:'call-gap',...place(null,message,'before')},'＋ 在此之前插入通话'));
           content.push(filesOnly
             ? h('div', { ...props, className: 'card line v-archive-file' },
               h('span', { className: 'grow' }, source + ' · ' + time), image || '没有可查看的原件')
@@ -8572,11 +9154,13 @@ function recordingUploadError(error) {
                     (message.source === 'screenshot_vlm' ? h('span', { className: 'txt v-origin', title: '来源为截图识别，当前没有可供预览的原图' },
                       visIcon('photo'), source) : h('span', null, source))),
                 h('div', { className: 'bubble' }, visualBubble(evidenceText(message), match && jump?.quote, message.direction === 'incoming')))));
+          if(writable) content.push(h('button',{type:'button',key:'after:'+row.key,className:'call-gap',
+            ...place(null,message,'after')},'＋ 插入通话或拖入录音'));
         }
       }
       // Keep a full conversation from the latest day together. A short
       // exchange still shares the viewport with yesterday's context.
-      if (!filesOnly && startOfDay > 0 && content.length - startOfDay >= 5) {
+      if (!filesOnly && startOfDay > 0 && content.slice(startOfDay).filter(item=>item?.props?.className!=='call-gap').length >= 5) {
         const latest = content.splice(startOfDay);
         content.push(h('div', { key: 'latest:' + day, className: 'v-latest-day' }, ...latest));
       }
@@ -8836,7 +9420,8 @@ function recordingUploadError(error) {
         onDragOver: event => {
           if (!event.dataTransfer?.types?.includes('Files')) return;
           event.preventDefault();
-          if (!readOnly && !inDialog(event)) setDragging(true);
+          if (!readOnly && !inDialog(event)) setDragging(!event.target.closest?.('.v-flow') ||
+            !Array.from(event.dataTransfer?.items || []).some(item=>item.type.startsWith('audio/')));
         },
         onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); },
         onDrop: event => {
@@ -8855,7 +9440,7 @@ function recordingUploadError(error) {
               h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
           feed !== 'activity' && (wecom
             ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
-              visual: { card, filesOnly, flow, jump, onTranscript } })
+              visual: { card, id, canPosition:!readOnly && canRecord, clearDrag:()=>setDragging(false), onCallSaved:()=>onSaved('audio'), filesOnly, flow, jump, onTranscript } })
             : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
         readOnly ? h('div', { className: 'ropad row' }, visIcon('lock'),
           '只读视角 · ' + (card.ownerName ? '由' + card.ownerName + '负责，' : '') + '可查看资料和记录') :

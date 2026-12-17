@@ -1,3 +1,4 @@
+import { callPendingList, openPendingCall } from '../call-timeline.js';
 import { mountCallTranscript } from '../call-transcript.js';
 import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, extractTagGroups, gradeLabels, lastUploadHint, planRestriction, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
@@ -276,10 +277,16 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       return;
     }
     const parts = [];
+    const pending=(state.positions||[]).filter(slot=>['pending','later','failed'].includes(slot.status));
+    if(activeTab==='evidence' && pending.length && canWriteCustomer() && may('uploadRecording')) {
+      parts.push(actionButton('通话 '+state.positions.length+' 次 · 待处理 '+pending.length+' 次',()=>
+        callPendingList({request,customerId:id,signal,onSelect:slot=>void openPendingCall(slot,request,signal,()=>afterMedia({}))})));
+    }
     if (state.nextCursor && !error) parts.push(actionButton('更早的记录', () => loadEvidence()));
     const list = renderChatTimeline(state, {
       files: activeTab === 'recordings', request, signal, image: openImageLightbox, urls: activeBlobUrls,
       serverNow: planData?.serverNow, onTranscript:showTranscript,
+      canPosition:canWriteCustomer() && may('uploadRecording'),onCallSaved:()=>afterMedia({}),
       customer: model.detail.customer, error,
     });
     parts.push(list);

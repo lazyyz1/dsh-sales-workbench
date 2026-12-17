@@ -1,3 +1,4 @@
+import { screenshotCall } from '../../customer-media.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 
 export function checkPromisesFromRedlines(promises, context) {
@@ -16,7 +17,7 @@ export function confirmedBatchFromEvidence(evidenceStore, { tenantKey, getCustom
       const messages = evidenceStore.getConfirmedBatch({ tenantKey, corpId, customerId, batchId, personId, bindingId });
       if (!messages?.length) return null;
       const directions = { incoming: '客户', outgoing: '我方', unknown: '方向未知' };
-      return { text: messages.flatMap(({ direction, content }) =>
+      return { text: messages.flatMap(({ direction, content }) => screenshotCall(content) ? ['系统：' + content + '（内容以关联录音为准）'] :
         content.split(/\r?\n/).map(line => (directions[direction] ?? '方向未知') + '：' + line)).join('\n') };
     } catch (error) {
       if ([400, 403].includes(error.status)) return null;

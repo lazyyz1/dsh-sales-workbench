@@ -276,6 +276,15 @@ for (const { file, image, part, parts, top, height } of slices) {
 
 证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。临时段以服务端生成的 `segment-序号.tmp` 放在批次私有目录内，不签发媒体链接。写入待核对草稿前删除段，放弃或终止时清理本批文件。每小时清理过期原图、待确认批次以及无活动任务且超过 1 小时的孤立段，核心停止时释放清理计时器。
 
+## 通话补录与对话位置
+
+- `GET /sales/m-api/customers/:id/evidence` 有通话时附带客户范围的 `positions`。每项有 `id, version, anchor, side, at, estimated, channel, recordingIds, disposition, status, note`，截图项另有可为空的秒数 `seconds`。按证据 ID 定位，`at` 是聊天位置参考时间。录音本身保留实际通话时间和入档时间。关联的录音只在该位置展开一次，附件仍保留。
+- 截图确认若识别到通话，回执含 `callAnchors:[{index,anchor}]`，下标按本次实际提交的行序计算，去重时沿用原证据编号。请求可加 `includeAnchors:true`，回执附加同顺序的 `messageAnchors`，供核对时手动插入电话。原图确认成功之后才上传暂选音频并保存关联。两步独立，录音关联失败可从附件重新关联。
+- `GET /sales/m-api/pending-calls` 只返回本人可编辑客户的待补、稍后补和转写失败项 `{items:[{customerId,name,...position}]}`。没有音频地址。
+- `POST /sales/m-api/customers/:id/call-positions` 使用销售会话。只允许当前负责人写，提交前重新核验客户、租户、消息、录音和版本。请求体包含 `action, version`，更新时带 `id`。新建手动占位省略 id，版本 0，传 `anchor`（同客户有效消息 ID）、`side`（before 或 after）、`channel`（手机通话、座机通话、线下沟通、其他录音）。截图通话使用服务端返回的 id 和 side=at，不能移动。成功返回 `{id,version}`。
+- 操作支持 `pending/later/none`、`note`（note 最多 1000 字，空串清除）、`link/unlink`（recordingId，关联时可一并填写 note）、`move`（anchor、side）、`remove`（无录音的手动项）。一通可依次关联多段，一段只能归属一个有效位置。解绑保留原录音。过期版本或已关联返回 409 `CALL_CHANGED`。历史变更仅在服务端保留，原始证据撤销后对应位置失效。
+- 状态为 pending、later、none、noted、processing、ready、failed。转写、撤销和关联变化会刷新跟进详情的 mediaRevision，按现有授权和调度更新客户分析与一户一档。通话标记和位置速记仅作背景，不增加有效沟通，不修改日报切日、实际业绩归属和已确认的等级。
+
 ## 速记、画像、录音与媒体
 
 以下路径以 `/sales/m-api/customers/:id` 开头，都不接受查询参数（媒体链接除外）。写操作只给负责人本人的销售会话，同事的客户返回 403 `READ_ONLY`，读取他人客户会写查看记录（5 分钟内同一资源只记一次）。

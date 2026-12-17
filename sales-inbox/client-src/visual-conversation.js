@@ -151,7 +151,8 @@
         rows.push({ key: 'note:' + (event.id || event.at + ':' + index), at: event.at, note: event });
       }
       const time = row => Number.isFinite(Date.parse(row.at)) ? Date.parse(row.at) : -Infinity;
-      return rows.sort((a, b) => time(a) - time(b));
+      rows.sort((a, b) => time(a) - time(b));
+      return filesOnly ? rows : positionRows(rows,state.positions);
     }
 
     function visualSource(rows, jump) {
@@ -163,6 +164,8 @@
         if (row) return { key: row.key, hint: '已定位原录音，请播放核对。' };
         if (rec) return { hint: '对应录音已不可用，请核对最新材料。' };
       }
+      const position = rows.find(item=>item.slot?.side==='at' && item.slot.anchor===id);
+      if(position)return {key:position.key};
       const row = rows.find(item => item.message && String(item.message.id) === String(id));
       if (!row) return { missing: true };
       const version = jump.sourceVersion ?? jump.version;
@@ -182,9 +185,19 @@
       return fragments.map((part, i) => i % 2 ? h('mark', { key: i }, part) : part);
     }
 
-    function VisualEvidence({ card, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
+    function VisualEvidence({ card, id, signal, onCallSaved, canPosition, clearDrag, filesOnly, flow, jump, state, loading, error, load, audioUrls, playRecording,
       preview, openImage, closePreview, onTranscript }) {
       const rows = visualChronology(state, state.denied ? [] : card.events, filesOnly);
+      const writable = canPosition && !filesOnly && !state.denied;
+      const edit = (slot,anchor,side,files) => openCallEditor({request:v2Request,id,signal,slot,anchor,side,files,
+        context:slot ? callRowContext(state.messages,slot) : anchor.content.slice(0,100),onDone:onCallSaved});
+      const place = (slot,anchor,side) => ({
+        onClick:()=>edit(slot,anchor,side),
+        onDragOver:e=>{e.preventDefault();e.stopPropagation();clearDrag();e.currentTarget.dataset.drag='true';},
+        onDragLeave:e=>{delete e.currentTarget.dataset.drag;},
+        onDrop:e=>{e.preventDefault();e.stopPropagation();clearDrag();delete e.currentTarget.dataset.drag;
+          edit(slot,anchor,side,[...e.dataTransfer.files]);}
+      });
       const target = visualSource(rows, filesOnly ? null : jump);
       const anchor = useRef(null);
       const previous = useRef(null);
@@ -239,6 +252,10 @@
         void load();
       };
       const content = [];
+      const pending = state.positions?.filter(p=>['pending','later','failed'].includes(p.status)) || [];
+      if(writable && pending.length) content.push(h('button',{type:'button',key:'pending-calls',className:'txt',
+        onClick:()=>callPendingList({request:v2Request,signal,customerId:id,onSelect:slot=>void openPendingCall(slot,v2Request,signal,onCallSaved)})},
+        '通话 '+state.positions.length+' 次 · 待处理 '+pending.length+' 次'));
       if (!filesOnly && (state.coverage === 'partial' || state.messages.some(msg => msg.source === 'legacy_collector'))) {
         content.push(h('div', { key: 'coverage', className: 'v-note' }, '仅显示已入档的沟通，记录可能不完整。'));
       }
@@ -249,7 +266,7 @@
           target.hint || (state.nextCursor ? '当前记录中未找到原话，可继续查看更早的记录。' : '未找到对应原话，材料可能已更新或撤回。')));
       }
       let day = '', startOfDay = 0;
-      for (const row of rows) {
+      for (const [rowIndex,row] of rows.entries()) {
         const at = Date.parse(row.at);
         const stamp = Number.isFinite(at) ? crmToday(at) : null;
         if (day !== stamp) {
@@ -264,8 +281,21 @@
         const { rec, message, note } = row;
         const match = row.key === target?.key;
         const props = { key: row.key, ref: match ? anchor : undefined, 'data-source-id': rec?.recordingId || message?.id };
-        const time = visualTime(row.at);
-        if (note) {
+        const time = visualTime(rec?.occurredAt || row.at);
+        if (row.slot) {
+          const slot=row.slot;
+          if(writable && slot.side==='at' && row.original===state.messages[0]) content.push(h('button',{
+            type:'button',key:'before:'+row.key,className:'call-gap',...place(null,row.original,'before')},'＋ 在此之前插入通话'));
+          content.push(h('div',{...props,className:'internal call-position','data-source-id':slot.side==='at'?slot.anchor:slot.id},
+            h('div',{className:'call-line'},visIcon('phone-incoming'),
+              h('strong',null,slot.channel),slot.seconds ? callDuration(slot.seconds)+' · ' : '',callLabel(slot),
+              slot.side==='at' && row.original.imageUrl && h('button',{type:'button',className:'txt',onClick:()=>openImage(row.original.imageUrl)},'原图'),
+              writable && h('button',{type:'button',className:'call-drop',...place(slot)},
+                slot.recordingIds.length ? '管理录音' : '补录音 · 可拖入')),
+            slot.note && h('small',null,'销售速记 · '+slot.note)));
+          if(writable && slot.side==='at' && row.original===state.messages.at(-1)) content.push(h('button',{
+            type:'button',key:'after:'+row.key,className:'call-gap',...place(null,row.original,'after')},'＋ 在此之后插入通话'));
+        } else if (note) {
           content.push(h('div', { ...props, className: 'internal' },
             h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
@@ -302,6 +332,8 @@
           const source = evidenceSources[message.source] || '其他来源';
           const image = message.imageUrl && h('button', { type: 'button', className: 'txt', title: '查看原图',
             'aria-label': '查看原图 · ' + time, onClick: () => void openImage(message.imageUrl) }, visIcon('photo'), filesOnly ? '查看原图' : source);
+          if(writable && (message===state.messages[0] || rows[rowIndex-1]?.slot || rows[rowIndex-1]?.positioned)) content.push(h('button',{type:'button',key:'before:'+row.key,
+            className:'call-gap',...place(null,message,'before')},'＋ 在此之前插入通话'));
           content.push(filesOnly
             ? h('div', { ...props, className: 'card line v-archive-file' },
               h('span', { className: 'grow' }, source + ' · ' + time), image || '没有可查看的原件')
@@ -313,11 +345,13 @@
                     (message.source === 'screenshot_vlm' ? h('span', { className: 'txt v-origin', title: '来源为截图识别，当前没有可供预览的原图' },
                       visIcon('photo'), source) : h('span', null, source))),
                 h('div', { className: 'bubble' }, visualBubble(evidenceText(message), match && jump?.quote, message.direction === 'incoming')))));
+          if(writable) content.push(h('button',{type:'button',key:'after:'+row.key,className:'call-gap',
+            ...place(null,message,'after')},'＋ 插入通话或拖入录音'));
         }
       }
       // Keep a full conversation from the latest day together. A short
       // exchange still shares the viewport with yesterday's context.
-      if (!filesOnly && startOfDay > 0 && content.length - startOfDay >= 5) {
+      if (!filesOnly && startOfDay > 0 && content.slice(startOfDay).filter(item=>item?.props?.className!=='call-gap').length >= 5) {
         const latest = content.splice(startOfDay);
         content.push(h('div', { key: 'latest:' + day, className: 'v-latest-day' }, ...latest));
       }
@@ -577,7 +611,8 @@
         onDragOver: event => {
           if (!event.dataTransfer?.types?.includes('Files')) return;
           event.preventDefault();
-          if (!readOnly && !inDialog(event)) setDragging(true);
+          if (!readOnly && !inDialog(event)) setDragging(!event.target.closest?.('.v-flow') ||
+            !Array.from(event.dataTransfer?.items || []).some(item=>item.type.startsWith('audio/')));
         },
         onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); },
         onDrop: event => {
@@ -596,7 +631,7 @@
               h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
           feed !== 'activity' && (wecom
             ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
-              visual: { card, filesOnly, flow, jump, onTranscript } })
+              visual: { card, id, canPosition:!readOnly && canRecord, clearDrag:()=>setDragging(false), onCallSaved:()=>onSaved('audio'), filesOnly, flow, jump, onTranscript } })
             : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
         readOnly ? h('div', { className: 'ropad row' }, visIcon('lock'),
           '只读视角 · ' + (card.ownerName ? '由' + card.ownerName + '负责，' : '') + '可查看资料和记录') :

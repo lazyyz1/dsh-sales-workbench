@@ -62,6 +62,13 @@ export function planInputs(db, tenant, leads, interactionSince = null) {
       data.messages.push(row);
     }
   }
+  if (interactionSince !== null && tables.has('call_positions')) {
+    for (const row of db.prepare(`SELECT p.customer,p.id,p.body->>'$.version' AS revision
+        FROM json_each(?) AS auth CROSS JOIN call_positions p
+        WHERE p.tenant=? AND p.corp=auth.value->>1 AND p.customer=auth.value->>2 ORDER BY p.id`).iterate(keys,tenant)) {
+      (inputs.get(row.customer).positionVersions ??= []).push([row.id,row.revision]);
+    }
+  }
   if (tables.has('phone_recordings')) {
     if (interactionSince !== null) {
       const states = db.prepare(`SELECT recording_id, customer_id, body->>'$.state' AS state,

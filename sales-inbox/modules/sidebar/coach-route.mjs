@@ -1,3 +1,4 @@
+import { coachSequence } from '../../call-context.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
@@ -151,7 +152,16 @@ export function createCoachRoute({ storage, mobileAuth, customerAccess = createC
       const lead = currentLead();
       const facts = chatWorkspace.customerFactsCompact(lead);
       const history = chatWorkspace.readMessages(lead);
-      const messages = history.slice(-30).map(({ at, direction, text }) => ({ at, direction, text }));
+      let recordings = [];
+      try { recordings = readRecordings?.(lead) ?? []; } catch { /* 录音暂不可读时保留缺口 */ }
+      const sequence = coachSequence(history,recordings);
+      // Long images can put the relevant call outside the usual 30-message window.
+      const recent = sequence.messages.slice(-30);
+      const earlier = sequence.messages.slice(0,-30);
+      const centres = earlier.flatMap((m,i) => m.direction === 'system' ? [i] : []).slice(-3);
+      const nearby = earlier.filter((_,i) => centres.some(n => Math.abs(i-n)<=2));
+      const messages = [...nearby,...recent].map(({ at, direction, text }) => ({ at,direction,text }));
+      const missingCalls = messages.filter(m => m.direction === 'system' && /原话未知|未取得转写/.test(m.text)).length;
       const { knowledge, knowledgeStatus } = await whileActive(signal,
         () => sidebarKnowledge(loadKnowledge, { messages, pastedText, question: promptQuestion }));
       const current = currentLead();
@@ -159,13 +169,13 @@ export function createCoachRoute({ storage, mobileAuth, customerAccess = createC
       // 画像、录音读取失败只少一块上下文，不影响出话术。
       const optional = read => { try { return read(); } catch { return undefined; } };
       const portrait = optional(() => coachPortrait(dossiers?.view(current)));
-      const latestCall = optional(() => latestTranscript(readRecordings?.(current)));
+      const latestCall = optional(() => latestTranscript(recordings.filter(row => !sequence.linked.has(row.id))));
       const products = readProfile?.()?.products?.map(product => product?.name).filter(name => typeof name === 'string' && name.trim());
       const context = { customer, messages, pastedText, screenshots, question: promptQuestion, knowledge,
         hasIncomingChat: facts?.incomingCount > 0 || history.some(row => row.direction === 'incoming' && row.text?.trim()),
         ...(customer.stage && { stage: customer.stage }), grade: customer.grade.grade, systemTags: customer.systemTags,
         ...(portrait && { portrait }), ...(latestCall && { latestCall }), ...(products?.length && { products }) };
-      const meta = { customerId, knowledge: knowledge.map(({ ref, title, url }) => ({ ref, title, url })),
+      const meta = { customerId, ...(missingCalls && {missingCalls}), knowledge: knowledge.map(({ ref, title, url }) => ({ ref, title, url })),
         evidenceCoverage: customer.actionBucket.evidenceCoverage, knowledgeStatus, ...(preset && { preset }) };
       let sentence = '';
       function flush() {

@@ -1,4 +1,5 @@
 export const errorMessages = Object.freeze({
+  CALL_CHANGED: '通话已更新或录音已关联，请刷新后核对。',
   UNAUTHORIZED: '请登录后再操作。',
   SESSION_REVOKED: '登录授权已撤销，请重新登录。',
   BINDING_REQUIRED: '请先绑定企业微信。',

@@ -1,3 +1,4 @@
+import { screenshotCall } from '../../customer-media.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -390,7 +391,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     let incoming = 0;
     for (const row of rows) {
       if (!inserted.has(row.id)) continue;
-      if (row.direction === 'incoming') incoming++;
+      if (row.direction === 'incoming' && !screenshotCall(row.content)) incoming++;
       if (!enqueue || row.direction !== 'outgoing') continue;
       const pending = enqueue({ tenantKey, corpId, customerId, ownerId, evidenceId: row.id, evidenceVersion: row.version ?? 1 }, db);
       if (typeof pending?.then === 'function') {
@@ -606,7 +607,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return { batch, authorized, at };
   }
 
-  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, coachEligible, ...identity }) {
+  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, includeAnchors, coachEligible, ...identity }) {
     const input = batchContext(customerId, pendingBatchId, identity);
     const { context, personId, bindingId } = input;
     const requestHash = confirmationHash(messages, confirmationSchema, painPoint);
@@ -630,6 +631,11 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const receipt = { status: 'committed', batchId: pendingBatchId, customerId,
         insertedCount: result.inserted, dedupedCount: result.deduped, dedupSkippedCount: result.deduped,
         customerVersion: customerVersion?.(customerId) ?? null, coachEligible: Boolean(coachEligible?.(result.incoming)) };
+      if (includeAnchors === true) receipt.messageAnchors = result.evidenceIds;
+      if (rows.some(row => screenshotCall(row.content))) {
+        receipt.callAnchors = rows.flatMap((row,index) => screenshotCall(row.content)
+          ? [{ index, anchor:result.evidenceIds[index] }] : []);
+      }
       const payload = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at,
         ...(hashes.length > 1 || imageSlots.includes(null) ? { imageSlots } : {}), requestHash, receipt };
       db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')

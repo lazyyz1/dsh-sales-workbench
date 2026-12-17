@@ -1,3 +1,4 @@
+import { callBackground } from './call-context.mjs';
 import { legacyArchiveActor } from './followup-events.mjs';
 import { actorId, assertActorCurrent, canReadOwner, canWriteOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
 import { randomUUID } from 'node:crypto';
@@ -130,8 +131,24 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
       { ...root, ref: 'follow-' + contextHash(id).slice(0, 28), originalId: id, from: '补录',
         source: '销售补录', channel: clean(event.channel, 40) || '补录' });
   }
+  const placement = new Map(), contexts = new Map();
+  for (const [i,message] of chats.entries()) for (const slot of message.positions || []) {
+    const neighbour = offset => {
+      const item = chats[offset];
+      return item && item.kind !== 'call' ? (item.direction === 'incoming' ? '客户' : '销售') + '：' + clean(item.text,240) : '';
+    };
+    const context = { position:slot.id, revision:slot.version, channel:slot.channel,
+      before:neighbour(i - (slot.side === 'after' ? 0 : 1)), after:neighbour(i + (slot.side === 'before' ? 0 : 1)) };
+    contexts.set('call:' + slot.id,context);
+    slot.recordingIds.forEach((id,part)=>placement.set(id,{position:slot.id,part}));
+    if (slot.note || slot.status !== 'ready') add('call:' + slot.id, {
+      ref:'position-' + contextHash(slot.id), originalId:slot.id, at:slot.at, channel:slot.channel, from:'补录',
+      source:'通话背景', text:callBackground(slot) });
+  }
   for (const item of recordingSources) {
-    add('call:' + item.callId, {
+    const position = placement.get(item.recordingId);
+    add('call:' + (position?.position || item.callId), {
+      ...(position && { part:position.part }),
       ref: item.evidenceId, originalId: item.evidenceId, at: item.at, channel: '电话', source: item.source,
       from: item.from, actor: clean(item.speaker, 80), text: clean(item.text, 1600), recordedAt: item.recordedAt,
       recordingId: item.recordingId, transcriptVersion: item.transcriptVersion, evidenceVersion: item.evidenceVersion,
@@ -140,12 +157,16 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
   }
   const units = [...groups].flatMap(([group, items]) => {
     const unique = [...new Map(items.map(item => [item.ref, item])).values()]
-      .sort((a, b) => (a.at || '').localeCompare(b.at || '') || (a.startSec ?? 0) - (b.startSec ?? 0) || a.ref.localeCompare(b.ref));
+      .sort((a, b) => (a.part ?? -1)-(b.part ?? -1) || (a.at || '').localeCompare(b.at || '') ||
+        (a.startSec ?? 0) - (b.startSec ?? 0) || a.ref.localeCompare(b.ref));
     if (group.startsWith('wecom:') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
     const result = [];
     for (let offset = 0; offset < unique.length; offset += batchMessages) {
       const rows = unique.slice(offset, offset + batchMessages);
-      result.push({ id: group + ':' + offset / batchMessages, group, version: contextHash(rows), sources: rows,
+      // Each chunk carries its neighbours once, outside the quotable transcript lines.
+      const context = contexts.get(group);
+      result.push({ id: group + ':' + offset / batchMessages, group, ...(context && {context}),
+        version: contextHash(context ? [context,rows] : rows), sources: rows,
         at: rows.at(-1).at, firstAt: rows[0].at, channel: rows[0].channel });
     }
     return result;

@@ -70,6 +70,7 @@ export function createEvidenceList(request, customerId, signal) {
         for (const rec of added) seenRec.add(rec.recordingId);
         state.recordings = [...state.recordings, ...added];
       }
+      if (page.positions || state.positions) state.positions = page.positions || [];
       state.nextCursor = page.nextCursor || null;
       if (!state.loaded) state.coverage = page.coverage || 'none';
       state.loaded = true;
@@ -87,6 +88,7 @@ export function createEvidenceList(request, customerId, signal) {
     inflight = null;
     seen.clear();
     seenRec.clear();
+    delete state.positions;
     Object.assign(state, { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false });
   }
   return { state, load, reset };

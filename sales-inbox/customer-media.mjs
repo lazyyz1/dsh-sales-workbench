@@ -95,6 +95,16 @@ export async function readSessionMedia(value, { customerId, request, load, signa
   }
 }
 
+// 只匹配独立的系统通话气泡，聊天中提到打电话不算。
+export function screenshotCall(text) {
+  const value = String(text ?? '').replace(/[\s\u200b]/gu, '').replaceAll('：', ':');
+  const match = /^(?:\[?(?:微信|企微)?(语音通话|视频通话|通话时长|通话)\]?)(?:通话时长|时长)?[:，,]?((?:\d{1,2}:)?\d{1,3}:[0-5]\d|\d+分\d{1,2}秒|\d+秒)?$/.exec(value);
+  if (!match || (!match[2] && !['语音通话', '视频通话'].includes(match[1]))) return null;
+  const seconds = match[2]?.match(/\d+/g).reduce((sum, part) => sum * 60 + Number(part), 0);
+  if (seconds === 0 || (seconds != null && (!Number.isSafeInteger(seconds) || seconds > 86400))) return null;
+  return { channel: match[1] === '视频通话' ? '视频通话' : '语音通话', seconds: seconds ?? null };
+}
+
 export function transcriptionLabel(state) {
   return ({ queued:'等待转写', running:'转写中', failed:'转写失败', ready:'查看转写' })[state] || '录音详情';
 }

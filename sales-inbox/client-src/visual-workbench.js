@@ -104,6 +104,12 @@
     function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDaily, onSocial,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
+      const callScope = useRef(null);
+      useEffect(()=>{
+        const scope=new AbortController();
+        callScope.current=scope;
+        return ()=>scope.abort();
+      },[]);
       const doThenClose = fn => () => { setMenu(''); fn(); };
       const current = accounts.find(a => a.corpId + ':' + a.userId === account);
       const reminders = accounts.filter(a => a.canEditRestriction && a.restriction?.reminder);
@@ -120,6 +126,10 @@
           visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
           h(ShotJobsTray, { onOpen: onShotJob }),
+          visButton('待补录音',()=>callPendingList({request:v2Request,signal:callScope.current.signal,onSelect:slot=>{
+            const signal=callScope.current.signal;
+            void openPendingCall(slot,v2Request,signal,()=>onShotJob({customerId:slot.customerId,call:true}));
+          }}),'plain desk','phone-incoming'),
           onAccounts && reminders.length > 0 && visButton('限加提醒 ' + reminders.length, onAccounts, 'plain', null,
             { title: reminders.map(a => accountName(a) + ' · ' + a.restriction.label).join('，') }),
           activity && h(DeskSync,{activity,onRefresh}),

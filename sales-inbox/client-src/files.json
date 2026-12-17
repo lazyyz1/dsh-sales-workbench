@@ -21,6 +21,8 @@
   "customer-archive.js",
   "v2-crm.js",
   "../../mobile-client/src/recording-compress.js",
+  "../../mobile-client/src/recording-logic.js",
+  "../../mobile-client/src/call-timeline.js",
   "v2-records.js",
   "visual-conversation.js",
   "connection-panel.js",

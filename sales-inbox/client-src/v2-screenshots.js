@@ -322,8 +322,11 @@
         try {
           const result = await v2Request(path + '/confirm', { method: 'POST', signal,
             json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
+              ...(rows.some(row=>row.insertDraft) && {includeAnchors:true}),
               messages: shotPayload(rows, draft.confirmationSchema), ...(draft.painPoint && { painPoint: true }) } });
           if (signal.aborted) return;
+          await finishDraftCalls(rows,result,{request:v2Request,id:lead.id,signal});
+          if(signal.aborted)return;
           pending.current = false;
           setDraft(null); setRows([]);
           shotDrafts?.current?.delete(lead.id);
@@ -386,6 +389,15 @@
 
       const unknown = rows.filter(row => !row.direction).length;
       const locked = busy === 'saving';
+      const calls = rows.filter(row => screenshotCall(row.content));
+      const batch = files => batchCalls({rows,files,signal:scope.current.signal,stage:(row,callDraft)=>change(row.key,{callDraft})});
+      function attach(row,files) {
+        if (locked) return;
+        if (files?.length > 1) return batch(files);
+        openCallEditor({request:v2Request,id:lead.id,signal:scope.current.signal,slot:callDraftSlot(row),files,
+          context:[rows[rows.indexOf(row)-1]?.content,rows[rows.indexOf(row)+1]?.content].filter(Boolean).map(t=>t.slice(0,80)).join(' / '),
+          staged:row.callDraft,stage:callDraft=>change(row.key,{callDraft})});
+      }
       const originals = embedded && Array.isArray(draft.originals) ? draft.originals : [];
       const viewing = Number.isInteger(original) && original >= 0 && original < originals.length ? original : null;
       // 点别的消息时收起上一条的改时间框。
@@ -422,11 +434,22 @@
                     } }, '图 ' + (row.imageIndex + 1))
                   : h('small', null, Number.isInteger(row.imageIndex) ? '图 ' + (row.imageIndex + 1) : '原图待核对'))),
               h(ShotBubble, { value: row.content, disabled: locked, onFocus: () => select(row.key),
-                onChange: content => change(row.key, { content }) }),
+                onChange: content => change(row.key, { content,callDraft:null }) }),
+              screenshotCall(row.content) && h('button',{type:'button',disabled:locked,className:'call-drop',
+                onClick:()=>attach(row),onDragOver:e=>{e.preventDefault();e.stopPropagation();},
+                onDrop:e=>{e.preventDefault();e.stopPropagation();attach(row,[...e.dataTransfer.files]);}},
+                row.callDraft?.label || '补录音 · 拖到这里或点击添加'),
               side === 'unknown' && h('div', { className: 'sales-shot-pick' },
                 button('← 客户说的', { disabled: locked, onClick: () => change(row.key, { direction: 'incoming' }) }),
                 button('我方说的 →', { disabled: locked, 'data-side': 'out', onClick: () => change(row.key, { direction: 'outgoing' }) })),
+              row.insertDraft && h('small',null,(row.insertDraft.input.side==='before'?'之前':'之后')+'插入 · '+row.insertDraft.label),
               selected === row.key && h('div', { className: 'sales-shot-tools' },
+                button('插入通话',{disabled:locked,onClick:event=>{
+                  event.stopPropagation();
+                  openCallEditor({request:v2Request,id:lead.id,signal:scope.current.signal,
+                    anchor:{...row,occurredAt:callDraftSlot(row).at},staged:row.insertDraft,context:row.content.slice(0,80),
+                    stage:insertDraft=>change(row.key,{insertDraft})});
+                }}),
                 side !== 'unknown' && button('⇄ 换到' + (side === 'in' ? '我方' : '客户'), { disabled: locked, onClick: swap }),
                 button('改时间', { disabled: locked, onClick: event => { event.stopPropagation(); setTiming(timing === row.key ? '' : row.key); } }),
                 button('删除', { disabled: locked, 'data-danger': true, onClick: event => { event.stopPropagation(); remove(row.key); } })),
@@ -455,6 +478,15 @@
         h('div', { className: 'sales-shot-legend' },
           h('span', null, h('i', { className: 'sales-shot-key' }), '客户', h('i', { className: 'sales-shot-key out' }), '我方'),
           h('span', null, '点气泡改文字 · 点头像换边')),
+        calls.length > 0 && h('div',{className:'sales-actions'},
+          h('small',null,'识别到 '+calls.length+' 次通话 · 可先入档，稍后补录'),
+          quietButton('定位下一条',{disabled:locked,onClick:e=>{
+            const index = calls.findIndex(r=>r.key===selected);
+            const next = (index+1)%calls.length;
+            select(calls[next].key);
+            e.currentTarget.closest('.sales-shot-main')?.querySelectorAll('.call-drop')[next]?.scrollIntoView({block:'center'});
+          }}),
+          quietButton('批量添加录音',{disabled:locked,onClick:()=>batch()})),
         h('ol', { className: 'sales-shot-rows' }, ...shotBubbleRows()),
         unknown > 0 && caption('有 ' + unknown + ' 条没认出是谁说的，请点「客户说的」或「我方说的」。', { className: 'sales-warning' }),
         // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通；只传截图不计。

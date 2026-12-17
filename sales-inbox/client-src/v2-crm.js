@@ -525,7 +525,7 @@
           loading:tools.busy ? '正在刷新' : loading ? '读取客户中' : activity.reading ? '同步计划中' : '',
           failed:error || activity.error?.message, stamp:activity.receivedAt,
         }, onList: () => setDrawer('showL'), onQueue: schedule,
-          onShotJob: job => { shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
+          onShotJob: job => { if(!job.call)shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
           activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,

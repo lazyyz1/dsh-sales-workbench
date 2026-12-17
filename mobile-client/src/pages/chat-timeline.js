@@ -1,3 +1,4 @@
+import { callLabel, callDuration, callRowContext, openCallEditor, positionRows } from '../call-timeline.js';
 import { transcriptionLabel } from '../../../sales-inbox/customer-media.mjs';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { businessTimestamp, shanghaiDay } from '../customer-logic.js';
@@ -54,7 +55,7 @@ function callEntry(row, options) {
       if (!options.signal.aborted) toast(error.code === 'MEDIA_LINK_INVALID' ? '录音链接已过期，请刷新后重试' : error.message);
     }
   });
-  const stamp = businessTimestamp(row.occurredAt);
+  const stamp = businessTimestamp(rec.occurredAt || row.occurredAt);
   play.setAttribute('aria-label', '加载播放录音 ' + stamp);
   play.append(iconSvg('call', 15), element('strong', '通话录音'), element('span', stamp.slice(11)));
   play.disabled = !url;
@@ -117,7 +118,10 @@ function chatEntry(row, options) {
 }
 
 export function renderChatTimeline(state, options) {
-  const rows = options.files ? chatFiles(state) : chatRows(state,options.customer?.events);
+  const rows = options.files ? chatFiles(state) : positionRows(chatRows(state,options.customer?.events),state.positions);
+  const edit = (slot,anchor,side,files) => openCallEditor({request:options.request,id:options.customer.id,
+    signal:options.signal,slot,anchor,side,files,onDone:options.onCallSaved,
+    context:slot ? callRowContext(state.messages,slot) : anchor.content.slice(0,100)});
   const list = element('ol', undefined, 'chat-list');
   const notice = !options.files && evidenceNotice(state);
   if (notice) list.append(element('li',notice,'coverage warn'));
@@ -131,7 +135,34 @@ export function renderChatTimeline(state, options) {
       lastDay = day;
     }
     let item;
-    if (row.note) {
+    if(row.slot) {
+      const slot=row.slot;
+      item=element('li',undefined,'chat-call');
+      const head=element('div',undefined,'call-line');
+      head.append(iconSvg('call',15),element('strong',slot.channel),
+        element('small',(slot.seconds ? callDuration(slot.seconds)+' · ':'')+callLabel(slot)));
+      if(slot.side==='at' && row.original.imageUrl)head.append(actionButton('原图',()=>options.image(row.original.imageUrl)));
+      if(options.canPosition){
+        const button=actionButton(slot.recordingIds.length?'管理录音':'补录音',()=>edit(slot));
+        button.className='call-drop';head.append(button);
+        if(slot.side==='at'){
+          const more=actionButton('＋',()=>{
+            const actions=item.querySelector('.call-insert');
+            actions.hidden=!actions.hidden;
+          });
+          more.setAttribute('aria-label','在这次通话前后插入');
+          const actions=element('div',undefined,'call-line call-insert');
+          actions.hidden=true;
+          actions.append(actionButton('之前插入',()=>edit(null,row.original,'before')),
+            actionButton('之后插入',()=>edit(null,row.original,'after')));
+          head.append(more,actions);
+        }
+        item.ondragover=e=>e.preventDefault();
+        item.ondrop=e=>{e.preventDefault();e.stopPropagation();edit(slot,null,null,[...e.dataTransfer.files]);};
+      }
+      item.append(head);
+      if(slot.note)item.append(element('small','销售速记 · '+slot.note));
+    } else if (row.note) {
       item = element('li',undefined,'chat-private-note');
       const head = element('small', '内部记录 · ' + businessTimestamp(row.occurredAt).slice(11));
       head.prepend(iconSvg('lock',12));
@@ -143,8 +174,29 @@ export function renderChatTimeline(state, options) {
       const button = actionButton('聊天截图 · ' + businessTimestamp(row.occurredAt), () => options.image(row.imageUrl));
       button.prepend(iconSvg('picture', 14));
       item.append(button);
-    } else item = chatEntry(row, options);
-    item.dataset.evidenceId = String(row.id ?? row.recording?.recordingId ?? '');
+    } else {
+      item = chatEntry(row, options);
+      if(options.canPosition) {
+        const add=actionButton('＋',()=>{
+          const actions=item.querySelector('.call-insert');
+          actions.hidden=!actions.hidden;
+        });
+        add.setAttribute('aria-label','在此处插入通话');
+        add.className='chat-image';
+        item.querySelector('.chat-sender').append(add);
+        const actions=element('div',undefined,'call-line call-insert');
+        actions.hidden=true;
+        actions.append(actionButton('之前插入',()=>edit(null,row,'before')),actionButton('之后插入',()=>edit(null,row,'after')));
+        item.querySelector('.chat-copy').append(actions);
+        let held;
+        item.addEventListener('pointerdown',e=>{
+          if(e.target.closest('button'))return;
+          held=setTimeout(()=>{actions.hidden=false;},550);
+        });
+        for(const type of ['pointercancel','pointermove','pointerup','pointerleave'])item.addEventListener(type,()=>clearTimeout(held));
+      }
+    }
+    item.dataset.evidenceId = String(row.id ?? row.recording?.recordingId ?? row.slot?.anchor ?? '');
     list.append(item);
   }
   if (!rows.length && !options.error) list.append(element('li', state.loaded ?
