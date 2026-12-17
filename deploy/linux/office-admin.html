@@ -528,7 +528,8 @@
       'wecom-waiting': ['等待企微处理', 'a'], 'wecom-done': ['企微已处理', 'g'], 'wecom-failed': ['企微待核对', 'r'],
     };
     const sourceLabels = { 'feishu-event': '飞书离职事件', 'feishu-reconcile': '飞书每晚对账', 'wecom-event': '企微删除成员', manual: '管理员操作' };
-    const roleLabels = { admin: '超级管理员', manager: '旧管理角色', sales: '销售' };
+    const roleLabels = { admin: '超级管理员', manager: '主管', sales: '普通销售' };
+    const salesLabel = row => row.salesDelegate ? '管理员' : roleLabels[row.roles.sales] || '销售';
     const hrRoleLabels = { admin: '人事管理员', reviewer: '审核员', staff: '人事员工' };
     const pluginNames = { sales: '销售', hr: '人事', boss: '老板看板', 'work-pulse': '工作脉搏', company: '公司管理' };
 
@@ -590,10 +591,10 @@
     const staffSelect = (current, exclude) => el('select', { 'aria-label': '选择员工', disabled:!!failed.employees, 'data-initial': current || '' },
       el('option', { value: '' }, failed.employees ? '员工资料不可用' : '选择接手员工…'),
       activeStaff().filter(row => row.id !== exclude).map(row => el('option', { value: row.id, selected: row.id === current },
-        row.name + (row.roles?.sales ? ' · ' + (roleLabels[row.roles.sales] || '销售') : ''))));
+        row.name + (row.roles?.sales ? ' · ' + salesLabel(row) : ''))));
 
     function openPolicyDialog() {
-      if (loading || writing || failed.offboarding) return;
+      if (loading || writing || failed.offboarding || !state.rights?.manageSettings) return;
       const { settings } = state.offboarding;
       const mode = settings.wecomInherit || 'confirm';
       const time = el('input', { type: 'time', 'aria-label': '飞书每日对账时间', value: settings.reconcileAt || '02:30' });
@@ -976,8 +977,17 @@ const reviewLabels = {
     const sources = { configuration:'个人配置', assigned:'独立岗位', department:'飞书主部门', denied:'人工停用',
       manual:'人工开通', inactive:'已停用', none:'未开通' };
     function salesControls(row) {
-      const edit = state.canAssignHr && row.id !== state.actor && row.status === 'active' &&
+      const edit = state.rights?.manageSales && row.id !== state.actor && row.status === 'active' &&
         row.pluginStates?.sales?.status !== 'removed' && !['admin','manager'].includes(row.roles?.sales);
+      const manager = state.rights?.manageManagers && row.managerEligible && row.id !== state.actor;
+      const title = row.salesDelegate ? '免去销售管理员' : '任命销售管理员';
+      const changeManager = async () => {
+        if (await confirmBox(title + ' · ' + row.name + '？', row.salesDelegate ?
+          '保留普通销售资格、客户和工作号。原销售会话失效，需重新登录。' :
+          '可管理普通销售、团队日报、企微交接与档案审批。无权更改部门、系统和人事权限。需重新登录，调出主部门后自动免任。', title))
+          act('/office-api/admin/sales-manager',{employeeId:row.id,action:row.salesDelegate?'remove':'appoint',
+            version:row.salesAccessVersion},'已更新管理资格，请通知该员工重新登录。');
+      };
       const action = (kind, text) => el('button',{class:'btn quiet',onclick:async () => {
         if (await confirmBox(text + ' · ' + row.name + '？', kind === 'grant' ?
           '此员工将能查看同公司的全部客户，仅能修改本人负责的客户。不会认领历史客户。' :
@@ -985,6 +995,7 @@ const reviewLabels = {
           act('/office-api/admin/sales-access',{ employeeId:row.id, action:kind, version:row.salesAccessVersion },'已更新销售权限。');
       }},text);
       return el('div',{class:'ops'},el('small',{class:'muted'},'销售 · ' + (sources[row.salesSource] || '待核对')),
+        manager && el('button',{class:'btn quiet',onclick:changeManager},title),
         edit && (row.roles.sales ? action('deny','停用销售') : action('grant','开通销售')),
         edit && ['denied','manual'].includes(row.salesSource) && action('inherit','恢复按规则'));
     }
@@ -1089,7 +1100,8 @@ const reviewLabels = {
       const rows = visibleEmployees();
       const setup=state.salesSetup;
       const hints=setup && [
-        !setup.companyAdmins && '尚无公司管理员，请先指定公司管理员后再开通岗位。',
+        state.rights?.governed ? !setup.salesSuperAdmins && '尚未指定销售超级管理员。' :
+          !setup.companyAdmins && '尚无公司管理员，请先指定公司管理员后再开通岗位。',
         !state.salesPolicy?.departments?.length && '销售部门自动授权未启用，现有独立授权保留。',
         !setup.binding.enabled && '企微网页扫码待配置，请核对'+setup.binding.missing.join('、')+'。',
       ].filter(Boolean);
@@ -1104,9 +1116,10 @@ const reviewLabels = {
               el('span', { class: 'avatar', 'aria-hidden': 'true' }, [...(row.name || '?')][0]),
               el('div', {}, el('div', { class: 'person-name' }, row.name), el('div', { class: 'muted' }, row.department || '未分部门')))),
           el('td', { 'data-l': '公司状态' }, statusDot(row.status)),
-          el('td', { 'data-l': '跨插件岗位' }, el('div', { class: 'chips' }, Object.entries(row.roles || {}).map(([plugin, role]) =>
+          el('td', { 'data-l': '跨插件岗位' }, el('div', { class: 'chips' }, Object.entries(row.roles || {}).filter(
+            ([plugin, role]) => plugin !== 'company' || role === 'admin').map(([plugin, role]) =>
             el('span', { class: 'chip' }, plugin === 'hr' ? hrRoleLabels[role] :
-              (pluginNames[plugin] || plugin) + (plugin === 'sales' ? ' · ' + (roleLabels[role] || role) : ''))),
+              (pluginNames[plugin] || plugin) + (plugin === 'sales' ? ' · ' + salesLabel(row) : ''))),
             row.pluginStates?.sales?.status === 'removed' ? el('span', { class: 'chip' }, '已移出销售') : null,
             !Object.keys(row.roles || {}).length && row.pluginStates?.sales?.status !== 'removed' ? el('span', { class: 'muted' }, '无有效岗位') : null,
             state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null),
@@ -1155,7 +1168,7 @@ const reviewLabels = {
       if (!failed.offboarding) policyStrip.append(
         el('span',{},'跨号继承 ',el('b',{},settings.wecomInherit === 'auto' ? '全自动' : '管理员确认')),
         el('span',{},'·'),el('span',{},'每日对账 ',el('b',{},settings.reconcileAt)),
-        el('button',{type:'button',class:'policy-link',onclick:openPolicyDialog},'修改'));
+        ...(state.rights?.manageSettings ? [el('button',{type:'button',class:'policy-link',onclick:openPolicyDialog},'修改')] : []));
       const ring = (n,total,name) => {
         if (!total) return null;
         const pct = Math.round(100*n/total);
@@ -1194,7 +1207,7 @@ const reviewLabels = {
             onchange:event => { state.showIgnored=event.target.checked; render(); }}),'显示已忽略'));
       } else if (state.tab === 'employees') {
         if (state.salesAccess) tabTools.append(el('button',{class:'btn',onclick:archiveOverview},'销售档案与客资'));
-        if (state.canAssignHr && state.salesPolicy) tabTools.append(el('button',{class:'btn',onclick:editDepartments},'销售部门授权'));
+        if (state.rights?.manageDepartments && state.salesPolicy) tabTools.append(el('button',{class:'btn',onclick:editDepartments},'销售部门授权'));
         const updateSearch = event => { state.query=event.target.value; render(true); };
         tabTools.append(
           el('input',{type:'search',id:'emp-search','aria-label':'搜索姓名、部门或企微号',placeholder:'姓名、部门、企微号或曾用名…',value:state.query,
@@ -1210,7 +1223,8 @@ const reviewLabels = {
     }
     const resources = [
       ['me','身份','/office-api/me', data => data?.employee && data?.roles && data.isAdmin !== false &&
-        (data.isAdmin === true || data.roles.company === 'admin' || data.roles.sales === 'admin')],
+        (data.isAdmin === true || data.roles.company === 'admin' || data.roles.sales === 'admin' ||
+          data.roles.company === 'sales_delegate' && data.roles.sales === 'manager')],
       ['employees','员工与权限','/office-api/admin/employees', data => Array.isArray(data?.employees)],
       ['unclaimed','企微号','/office-api/admin/unclaimed?includeIgnored=1', data => Array.isArray(data?.accounts)],
       ['offboarding','离职交接','/office-api/admin/offboarding', data => Array.isArray(data?.items) &&
@@ -1224,7 +1238,8 @@ const reviewLabels = {
     let failed = {};
     function syncStatus() {
       const busy = loading || writing;
-      policyBtn.disabled = busy || !ready || !!failed.offboarding;
+      policyBtn.hidden = !state.rights?.manageSettings;
+      policyBtn.disabled = policyBtn.hidden || busy || !ready || !!failed.offboarding;
       refresh.disabled = busy;
       view.setAttribute('aria-busy',String(busy));
       view.inert = busy;
@@ -1264,6 +1279,8 @@ const reviewLabels = {
       }
       document.getElementById('me').textContent = current.me?.employee?.name || '身份待核对';
       state.canAssignHr = current.me?.roles?.company === 'admin';
+      state.rights = current.me?.salesManagement || { manageSettings:!!current.me,
+        manageSales:state.canAssignHr, manageDepartments:state.canAssignHr };
       state.salesAccess = Boolean(current.me?.roles?.sales);
       state.actor = current.me?.employee?.id;
       state.salesPolicy = current.employees?.salesPolicy;

@@ -4,7 +4,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { addRestriction, setAddRestriction } from '../wecom-add-restrictions.mjs';
 import { actorContext } from './authorization.mjs';
 import { auditPerson } from '../people.mjs';
-import { publicPlugins, allowedPlugins, officePlugins, isOfficeAdmin } from '../plugins-registry.mjs';
+import { publicPlugins, allowedPlugins, officePlugins, isHarnessAdmin, isOfficeAdmin, isSalesDelegate } from '../plugins-registry.mjs';
+import { governedSales } from '../sales-access-policy.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 import { staffQrPng } from './staff-qr.mjs';
@@ -16,7 +17,7 @@ const methods = new Map([
     'admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
-    'admin/sales-policy', 'admin/sales-access', 'wecom/restriction', 'admin/wecom-restriction',
+    'admin/sales-policy', 'admin/sales-access', 'admin/sales-manager', 'wecom/restriction', 'admin/wecom-restriction',
     'admin/offboarding/account','wecom/accept','admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry',
     'wecom/transfers','admin/transfer/check','admin/transfer/confirm','admin/archive/retry','admin/archive/folder','admin/offboarding/approve-unmatched'].map(path => [path, 'POST']),
 ]);
@@ -47,7 +48,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const roles = accounts.officeRolesFor(person, workJournalAvailable ? { ...officeConfig, workJournalAvailable } : officeConfig, hrRole);
     if (!salesEnabled) {
       delete roles.sales;
-      if (roles.company === 'sales_admin') delete roles.company;
+      if (['sales_admin','sales_delegate'].includes(roles.company)) delete roles.company;
     }
     return roles;
   }
@@ -55,9 +56,19 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const person = typeof id === 'string' && directory?.get(id);
     return person && person.feishu_tenant === tenant() ? person : null;
   };
+  function salesManagement(roles, session) {
+    const governed = governedSales(officeConfig, tenant());
+    const available = salesEnabled && !session.salesView && !session.salesRevoked;
+    const superAdmin = available && roles.sales === 'admin';
+    const policy = governed ? superAdmin : salesEnabled && roles.company === 'admin';
+    return { governed, manageDepartments:policy, manageManagers:governed && superAdmin,
+      manageSales:policy || governed && available && isSalesDelegate(roles),
+      manageSettings:governed ? superAdmin : isHarnessAdmin(roles) };
+  }
   const transfers = corp => salesHandover({ storage,rolesFor,localPerson,now,tenant:tenant(),corp,offboarding,publish });
   const accessVersion = person => createHash('sha256').update(JSON.stringify([tenant(),person.id,person.status,
     person.sales_epoch,person.sales_removed,rolesFor(person).sales,accounts.salesPolicy.decision(person,officeConfig).source,
+    storage.doc('office-sales-grants').get(person.id)?.departmentId,
     accounts.salesPolicy.policy(tenant()).version])).digest('hex');
   function bindingSetup() {
     const cfg=wecomLoginConfig?.() || {};
@@ -102,7 +113,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const plugins = allowedPlugins(roles).filter(pluginAvailable);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => plugin.steps);
-    return { employee: profile(person), roles, plugins, pendingSteps,
+    return { employee: profile(person), roles, plugins, pendingSteps, salesManagement:salesManagement(roles,session),
       wecomAccounts: directory.wecomAccounts(person.id).map(row => ({ ...accountView(row),
         ...(roles.sales && includeImpact && unbindImpact(person.id,row)),
       })) };
@@ -113,7 +124,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const data = context(session);
     const employmentEpoch = storage.read(db => db.prepare("SELECT coalesce(max(id), 0) AS epoch FROM people_events WHERE person_id = ? AND type = 'enable'")
       .get(data.employee.id).epoch);
-    return reply(200, { ...data, personId: data.employee.id, isAdmin: isOfficeAdmin(data.roles),
+    return reply(200, { ...data, personId: data.employee.id, isAdmin: isHarnessAdmin(data.roles),
       pluginRoles: data.roles, roles: session.roles ?? [session.role], tenantId: tenant(), employmentEpoch,
       feishuUserId: localPerson(data.employee.id).feishu_user_id });
   }
@@ -290,7 +301,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       const actor = accounts.currentSession(session);
       if (path === 'wecom/restriction' || path === 'admin/wecom-restriction') {
         const admin = path.startsWith('admin/');
-        if (!salesEnabled || (admin ? !isOfficeAdmin(data.roles) : !data.roles.sales))
+        if (!salesEnabled || (admin ? !isOfficeAdmin(data.roles) ||
+            (data.salesManagement.governed && !data.salesManagement.manageSales) : !data.roles.sales))
           return errorReply(403, '没有此工作号的管理权限');
         return reply(200, { restriction: setAddRestriction({ storage, tenant: tenant(), corp: body.corpId,
           member: body.userId, actorId: actor, admin, change: body.restriction, now }) });
@@ -346,7 +358,11 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         });
         return ok();
       }
-      if (!isOfficeAdmin(data.roles)) return errorReply(403, '此操作需要公司管理员或销售超级管理员权限');
+      if (!isOfficeAdmin(data.roles) || (data.salesManagement.governed && session.salesView))
+        return errorReply(403, '此操作需要有效的管理会话');
+      if (data.salesManagement.governed && !data.salesManagement.manageSales &&
+          !['admin/employees','admin/roles'].includes(path))
+        return errorReply(403,'此操作需要销售管理权限');
       if (['admin/offboarding/details','admin/transfer/check','admin/transfer/confirm','admin/archive','admin/archive/overview',
         'admin/archive/folder','admin/archive/retry','admin/offboarding/approve-unmatched'].includes(path)) {
         if (!data.roles.sales || session.salesRevoked || !customerAccess) return errorReply(403,'请先核实销售工作台资格');
@@ -486,15 +502,23 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         authorized();
         return reply(200,{archive:archive(storage.getCustomer(card.id).body)});
       }
-      if (path === 'admin/sales-policy' || path === 'admin/sales-access') {
-        if (!salesEnabled || data.roles.company !== 'admin') return errorReply(403, '销售授权需要公司管理员身份');
-        if (path === 'admin/sales-policy') return reply(200, accounts.salesPolicy.setPolicy(tenant(), actor, body, officeConfig));
-        const target = localPerson(body.employeeId);
-        if (!target) return errorReply(404, '找不到本公司的员工');
-        if (body.version!==undefined && body.version!==accessVersion(target))
-          throw new RequestError(409,'员工岗位或部门授权已变化，请刷新后重新核对');
-        accounts.salesPolicy.override(target, actor, body.action, officeConfig);
-        return ok();
+      if (path === 'admin/sales-policy' || path === 'admin/sales-access' || path === 'admin/sales-manager') {
+        return storage.transaction(() => {
+          accounts.currentSession(session);
+          const rights = salesManagement(rolesFor(localPerson(actor)),session);
+          const manager = path === 'admin/sales-manager';
+          const allowed = manager ? rights.manageManagers : path === 'admin/sales-policy' ? rights.manageDepartments : rights.manageSales;
+          if (!allowed) return errorReply(403, '没有此项销售授权权限');
+          if (rights.governed) accounts.currentSalesSession(session);
+          if (path === 'admin/sales-policy') return reply(200, accounts.salesPolicy.setPolicy(tenant(), actor, body, officeConfig));
+          const target = localPerson(body.employeeId);
+          if (!target) return errorReply(404, '找不到本公司的员工');
+          if ((manager || body.version!==undefined) && body.version!==accessVersion(target))
+            throw new RequestError(409,'员工岗位或部门授权已变化，请刷新后重新核对');
+          if (manager) accounts.salesPolicy.changeManager(target, actor, body.action, officeConfig);
+          else accounts.salesPolicy.override(target, actor, body.action, officeConfig);
+          return ok();
+        });
       }
       if (path === 'admin/roles') {
         if (data.roles.company !== 'admin') return errorReply(403, '分配人事权限需要公司管理员身份');
@@ -517,13 +541,15 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
             pluginStates[plugin.id] = { status, role };
           }
           const cached = storage.doc('office-directory-state').get('profile:' + person.id);
+          const decision = accounts.salesPolicy.decision(person, officeConfig);
           return { ...profile(person), status: person.status, roles, pluginStates, salesAccessVersion:accessVersion(person),
-            salesSource: accounts.salesPolicy.decision(person, officeConfig).source,
+            salesSource: decision.source, managerEligible:decision.eligible, salesDelegate:isSalesDelegate(roles),
             primaryDepartmentId: cached?.primaryDepartmentId || null, departmentNames: cached?.departmentNames || {},
             wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(accountView) };
         });
         return reply(200, { employees, wecomCorpId:wecomLoginConfig?.()?.corpId, salesPolicy: accounts.salesPolicy.policy(tenant()),
-          salesSetup:{binding:bindingSetup(),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length},
+          salesSetup:{binding:bindingSetup(),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
+            salesSuperAdmins:employees.filter(p=>p.status==='active' && p.roles.sales==='admin').length},
           unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }
       if (path.startsWith('admin/unclaimed')) {
@@ -557,7 +583,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         return ok();
       }
       if (path === 'admin/offboarding') return reply(200, offboarding.list());
-      if (path === 'admin/settings') return reply(200, await offboarding.setSettings(body, actor));
+      if (path === 'admin/settings') {
+        if (!data.salesManagement.manageSettings) return errorReply(403,'无权修改销售系统设置');
+        return reply(200, await offboarding.setSettings(body, actor));
+      }
       if (!localPerson(body.employeeId)) return errorReply(404, '找不到本公司的员工');
       if (path === 'admin/offboarding/account') {
         if (!rolesFor(localPerson(body.successorId)).sales) return errorReply(400,'请选择本公司在职销售员工');

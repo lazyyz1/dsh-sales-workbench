@@ -11,6 +11,15 @@ export function readServiceConfig(file, processEnv = process.env) {
   try { config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
   catch (error) { throw new Error('无法读取独立服务 JSON 配置', { cause: error }); }
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('独立服务配置须为 JSON 对象');
+  if (config.office?.salesGovernance !== undefined) {
+    const tenant = config.office.salesGovernance?.tenantKey;
+    if (typeof tenant !== 'string' || !tenant.trim() || tenant !== tenant.trim() ||
+        (config.company?.tenantKey && config.company.tenantKey !== tenant))
+      throw new Error('销售分级管理须指定本公司的飞书租户');
+    const roles = Object.values(config.office.employeeRoles ?? {});
+    if (!roles.some(row => row?.sales === 'admin') || roles.some(row => row?.company === 'sales_delegate'))
+      throw new Error('请明确配置销售超级管理员，普通管理员须由超级管理员任命');
+  }
   if (config.offboarding?.wecomInherit !== undefined && !['confirm', 'auto'].includes(config.offboarding.wecomInherit)) {
     throw new Error('offboarding.wecomInherit 须为 confirm 或 auto');
   }

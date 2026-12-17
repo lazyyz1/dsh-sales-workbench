@@ -8,7 +8,7 @@ import { reply } from './core/http.mjs';
 import { actorContext, can, canReadOwner, canWriteOwner, withBrowserWrite } from './core/authorization.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { customerTransfers } from './customer-transfers.mjs';
-import { createSalesPolicy } from './sales-access-policy.mjs';
+import { createSalesPolicy, governedSales } from './sales-access-policy.mjs';
 import { salesRosterStatus } from './sales-role.mjs';
 import { revokeMobilePerson, revokePcMobileSessions } from './modules/auth/mobile-sessions.mjs';
 import { customerFlags } from './modules/mobile-api/customer-access.mjs';
@@ -158,10 +158,13 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       }
       const salesRevoked = Boolean(person.sales_removed || (session.salesEpoch ?? 0) !== person.sales_epoch);
       const pluginRoles = office && officeRolesFor(person);
-      if (pluginRoles && salesRevoked) delete pluginRoles.sales;
+      if (pluginRoles && salesRevoked) {
+        delete pluginRoles.sales;
+        if (['sales_admin','sales_delegate'].includes(pluginRoles.company)) delete pluginRoles.company;
+      }
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
         salesEpoch: session.salesEpoch ?? 0, salesRevoked,
-        ...accessFor(person), ...(office && { pluginRoles,
+        ...accessFor(salesRevoked && governedSales(office,tenantKey) ? { ...person, sales_removed:1 } : person), ...(office && { pluginRoles,
           configuredBoardRole: pluginRoles.boss }),
         ...(session.salesView === true && { salesView: true }),
         account: { ...account, wecom: person.wecom_user_id ? {
@@ -276,6 +279,12 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return transaction(() => {
       const actor = requirePermission(session, ['access', 'role', 'dismiss', 'restore'].includes(action) ? 'roles:manage' : 'people:manage');
       const target = directory.get(id);
+      if (governedSales(office, directory.get(actor).feishu_tenant)) {
+        if (!target || target.feishu_tenant !== office.salesGovernance.tenantKey)
+          throw new RequestError(404, '找不到本公司员工');
+        if (['access','role'].includes(action))
+          throw new RequestError(403, '请在员工与权限中管理销售资格，不能从销售入口修改跨岗位权限');
+      }
       const elevated = rolesFor(target).some(role =>
         ['boss', 'platform_admin', 'hr_admin', 'admin'].includes(role));
       if (elevated) requirePermission(session, 'roles:manage');
@@ -315,7 +324,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
   return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
-    salesPolicy, salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
+    salesPolicy, governed: tenant => governedSales(office, tenant), salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
@@ -451,7 +460,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       const linesEditable = Boolean(businessLines) && can(actor, 'settings:manage');
       const peopleView = () => ({ people: accounts.list({ includeCustomers, includeDismissed: can(actor, 'roles:manage') })
         .map(person => businessLines ? { ...person, businessLine: businessLines.lineOf(person.id) } : person),
-      rolesEditable: can(actor, 'roles:manage'), linesEditable });
+      rolesEditable: can(actor, 'roles:manage') && !accounts.governed?.(actor.tenantId), linesEditable });
       if (request.method === 'GET') return json(peopleView());
       const rejected = readOnlyResponse?.(request);
       if (rejected) return rejected;

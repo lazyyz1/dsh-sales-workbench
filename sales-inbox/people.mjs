@@ -231,6 +231,8 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
         throw new RequestError(403, '公司离职需经飞书通讯录确认');
       }
       revocation.revoke(person, actorId, type, detail, (db, time) => {
+        storage.doc('office-sales-managers').delete(id);
+        storage.doc('office-sales-grants').delete(id);
         accounts.releaseAll(db, id, '员工离职');
         db.prepare("UPDATE people SET status = 'disabled', company_departure_source=?, updated_at = ? WHERE id = ?").run(detail.source, time, id);
       });

@@ -1,10 +1,11 @@
-import { configuredOfficeRoles, pluginRolesFor } from './plugins-registry.mjs';
+import { configuredOfficeRoles, isSalesDelegate, pluginRolesFor } from './plugins-registry.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { auditPerson } from './people.mjs';
 
 const validDepartment = id => typeof id === 'string' && /^od[-_][\w-]{1,128}$/.test(id);
 const salesRoles = new Set(['super_admin','admin','owner','manager','sales','sales_manager','sales_rep']);
+export const governedSales = (office, tenant) => Boolean(tenant && office?.salesGovernance?.tenantKey === tenant);
 
 // Only a fresh, positively identified primary department can change an automatic grant.
 export function verifiedDepartment(user) {
@@ -21,6 +22,7 @@ export function createSalesPolicy({ storage, directory, office, now }) {
   const rules = storage.doc('office-sales-departments');
   const exceptions = storage.doc('office-sales-exceptions');
   const grants = storage.doc('office-sales-grants');
+  const managers = storage.doc('office-sales-managers');
   const policy = tenant => rules.get(tenant) ?? { departments: [], version: 0 };
   const time = () => new Date(now()).toISOString();
   const write = fn => storage.transaction(() => storage.read(fn));
@@ -28,6 +30,15 @@ export function createSalesPolicy({ storage, directory, office, now }) {
   function resolve(person, assigned, config = office, hrRole) {
     const plugins = pluginRolesFor(person, assigned, config, hrRole);
     const configured = configuredOfficeRoles(person, config);
+    const governed = governedSales(config, person.feishu_tenant);
+    const direct = governed && Object.hasOwn(config.employeeRoles ?? {}, person.id) && config.employeeRoles[person.id];
+    const departmentOnly = direct?.sales === 'department';
+    // A legacy role or a display name cannot appoint a super administrator.
+    const unlistedAdmin = governed && plugins.sales === 'admin' && direct?.sales !== 'admin';
+    if (unlistedAdmin) {
+      delete plugins.sales;
+      if (plugins.company === 'sales_admin') delete plugins.company;
+    }
     const explicit = Object.hasOwn(configured, 'sales');
     const hasRole = plugins.sales;
     const blocked = person.status !== 'active' || person.sales_removed || person.placeholder || person.roster_dismissed;
@@ -39,20 +50,31 @@ export function createSalesPolicy({ storage, directory, office, now }) {
     if (blocked) source = 'inactive';
     else if (!hasRole || hasRole === 'sales') {
       if (manual === 'deny') { delete plugins.sales; source = 'denied'; }
-      else if (manual === 'grant') { plugins.sales = 'sales'; source = 'manual'; }
-      else if (!explicit && !hasRole && automatic) { plugins.sales = 'sales'; source = 'department'; }
+      else if (manual === 'grant' && !departmentOnly) { plugins.sales = 'sales'; source = 'manual'; }
+      else if ((!explicit || departmentOnly) && !hasRole && automatic) { plugins.sales = 'sales'; source = 'department'; }
+      else if (departmentOnly) source = 'none';
+    }
+    const eligible = governed && source === 'department' && !plugins.company && !plugins.boss &&
+      !assigned?.some(role => ['boss','hr_admin','platform_admin'].includes(role)) &&
+      Boolean(person.feishu_user_id && grant.departmentId);
+    const appointment = eligible && managers.get(person.id);
+    if (appointment && appointment.tenant === person.feishu_tenant && appointment.user === person.feishu_user_id &&
+        appointment.department === grant.departmentId && appointment.epoch === person.sales_epoch) {
+      plugins.sales = 'manager';
+      plugins.company = 'sales_delegate';
     }
     let roles = assigned;
-    if (explicit || blocked || ['denied','manual','department'].includes(source)) {
+    if (explicit || blocked || unlistedAdmin || ['denied','manual','department'].includes(source)) {
       roles = (assigned ?? [person.role]).filter(r => !salesRoles.has(r));
-      if (plugins.sales) roles.push(['department','manual'].includes(source) ? 'sales_rep' : plugins.sales);
+      if (plugins.sales) roles.push(plugins.sales === 'sales' && ['department','manual'].includes(source) ? 'sales_rep' : plugins.sales);
     }
-    return { plugins, roles, source };
+    return { plugins, roles, source, eligible };
   }
   const decision = (person, config) => resolve(person, directory.access(person.id).roles, config);
   function recordChange(db, person, actor, before, config, detail) {
     const after = decision(person, config);
-    if (before.plugins.sales && !after.plugins.sales) {
+    if ((before.plugins.sales && !after.plugins.sales) || (isSalesDelegate(before.plugins) && !isSalesDelegate(after.plugins))) {
+      managers.delete(person.id);
       db.prepare('UPDATE people SET sales_epoch=sales_epoch+1 WHERE id=?').run(person.id);
       revokeMobilePerson(storage, person.id, {}, 'MOBILE_SALES_REVOKED');
     }
@@ -103,12 +125,35 @@ export function createSalesPolicy({ storage, directory, office, now }) {
       if (!person || person.status !== 'active' || person.sales_removed || !person.feishu_tenant)
         throw new RequestError(409, '员工已停用或已移出销售岗位');
       const before = decision(person, config);
-      if (['admin', 'manager'].includes(before.plugins.sales) || actor === person.id)
+      if (['admin', 'manager'].includes(before.plugins.sales) || actor === person.id ||
+          (governedSales(config, person.feishu_tenant) && (before.plugins.company || before.plugins.boss)))
         throw new RequestError(403, '此处仅管理其他员工的普通销售资格');
-      if (action === 'inherit') exceptions.delete(person.id);
+      const departmentOnly = governedSales(config, person.feishu_tenant) && config.employeeRoles?.[person.id]?.sales === 'department';
+      if (departmentOnly && action === 'grant' && !grants.get(person.id)?.enabled)
+        throw new RequestError(409, '请先核实该员工的飞书主部门');
+      if (action === 'inherit' || (action === 'grant' && (departmentOnly || before.source === 'department'))) exceptions.delete(person.id);
       else exceptions.set(person.id, { tenant: person.feishu_tenant, action, actor, at: time() });
       recordChange(db, person, actor, before, config, { action });
     });
   }
-  return { policy, setPolicy, observe, override, resolve, decision };
+  function changeManager(person, actor, action, config) {
+    if (!['appoint','remove'].includes(action)) throw new RequestError(400, '请选择任命或免去销售管理员');
+    return write(db => {
+      const operator = directory.get(actor), current = directory.get(person.id);
+      if (!current || !operator || current.id === actor || current.feishu_tenant !== operator.feishu_tenant ||
+          !governedSales(config, current.feishu_tenant) || decision(operator,config).plugins.sales !== 'admin')
+        throw new RequestError(403, '只有本公司销售超级管理员可任免其他员工');
+      const before = decision(current,config);
+      if (!before.eligible || isSalesDelegate(before.plugins) !== (action === 'remove'))
+        throw new RequestError(409, '请核对当前管理员身份和主部门授权');
+      const epoch = current.sales_epoch + 1;
+      db.prepare('UPDATE people SET sales_epoch=? WHERE id=?').run(epoch,current.id);
+      revokeMobilePerson(storage, current.id, {}, 'MOBILE_SALES_REVOKED');
+      if (action === 'remove') managers.delete(current.id);
+      else managers.set(current.id, {tenant:current.feishu_tenant, user:current.feishu_user_id,
+        department:grants.get(current.id).departmentId, epoch, actor, at:time()});
+      auditPerson(db, current.id, actor, 'sales-manager', time(), {action, epoch});
+    });
+  }
+  return { policy, setPolicy, observe, override, resolve, decision, changeManager };
 }

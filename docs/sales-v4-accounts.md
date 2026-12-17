@@ -4,6 +4,22 @@
 
 ## 公司管理
 
+### 销售分级管理（本地候选）
+
+独立配置 `office.salesGovernance.tenantKey` 指明适用的公司。未配置的环境沿用旧的公司管理员授权规则。分级模式通过 `office.employeeRoles` 的工作台员工稳定键配置销售超级管理员 `sales: "admin"`，老板看板需另配 `boss: "boss"`。不能按姓名、简称或历史默认岗位推断超管和看板权限。保留至少一位显式销售超管。原有公司管理员的人事授权独立核验，销售管理身份不能用旧岗位接口改派人事或其他跨插件岗位。
+
+对已经有显式销售权限或旧默认销售岗位、需要切到主部门管理的人员设置 `sales: "department"`。先核对部门授权和在职身份，再启用对应覆盖。该标志只替换销售来源，保留工作脉搏等原岗位。人工停用优先。没有有效主部门凭据时，不允许通过手工开通绕过该标志。对新员工，已核实的授权主部门可以按原规则授予普通销售。
+
+| 接口 | 分级模式行为 |
+| --- | --- |
+| GET `/office-api/me` | `salesManagement` 提供 `governed`、`manageDepartments`、`manageManagers`、`manageSales` 和 `manageSettings`。管理员的销售岗位为 `manager`，公司管理入口为派生的 `sales_delegate`，不拥有 Harness 系统管理权。旧主管不会自动取得派生入口。 |
+| GET `/office-api/admin/employees` | 返回 `managerEligible`、`salesDelegate`、`salesAccessVersion`，以及 `salesSetup.salesSuperAdmins`。 |
+| POST `/office-api/admin/sales-manager` | 仅销售超管可提交 `employeeId`、`action`（`appoint` 或 `remove`）、`version`（员工的 `salesAccessVersion`）。只对同租户、在职、有真实主部门授权的普通销售执行，不能自任。旧版本或不符合条件返回 409，无权返回 403。任免留痕，销售会话失效，其他岗位不变。 |
+| POST `/office-api/admin/sales-policy`、`/office-api/admin/settings` | 销售超管可修改，销售管理员不可修改。 |
+| POST `/office-api/admin/sales-access` | 两级销售管理人员均可管理其他普通销售的资格。管理员不能在此调整自己、其他管理员或主管。 |
+
+任命与租户、飞书员工身份、主部门及销售授权任期绑定。调出、冻结、离职和主部门变更使原任命失效，调回后需重新任命。分级模式的销售授权接口遵循上表，下面的公司管理员限制描述兼容模式。
+
 同一员工有多次重叠的飞书查询时只接受最后一次发起的结果。新增部门授权需确认已激活、未离职，且主部门、任期与策略版本仍有效。通信失败或必要状态缺失不新增销售权限。
 
 工作号按租户、企微企业与成员编号保留曾用名 `previousNames` 和最近一次取得有效显示名的时间 `lastSyncedAt`。昵称或本地别名不参与认领。GET `/office-api/me` 向本人销售返回每个工作号的 `ownedCustomers` 及 `unbindImpact`，后者包括未完成待办数 `tasks`、档案绑定数 `files` 与范围版本 `version`。POST `/office-api/wecom/unbind` 提交企业、成员和版本。有客户时必须携带当前版本，范围变化返回 409。解绑不改派现有客户。
