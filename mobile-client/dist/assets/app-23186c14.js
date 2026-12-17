@@ -1009,7 +1009,6 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
   }
   function peopleNode(){
     const box=el('div',null,'sp-block');
-    box.append(el('span','发言人','sp-caption'));
     const chips=el('div',null,'sp-chips');
     for(const group of groups()){
       const chip=button('',()=>openPerson(group.first,true),'sp-chip');
@@ -1378,9 +1377,10 @@ dialog.sp-review::backdrop{background:rgba(17,19,24,.32)}
 .sp-review .sp-block{padding:0 16px 12px}
 .sp-review .sp-caption{display:block;margin:0 0 6px;font-size:11.5px;color:var(--subtle,#8b93a2)}
 .sp-review .sp-chips{display:flex;flex-wrap:wrap;gap:6px}
-.sp-review .sp-block>.sp-chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:2px;margin:-2px}
-.sp-review .sp-block>.sp-chips::-webkit-scrollbar{display:none}
+.sp-review .sp-block>.sp-chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
+.sp-review .sp-block>.sp-chips>.sp-chip{min-width:0}
 .sp-review .sp-chip{flex:none}
+.sp-review .sp-chip-text{min-width:0}
 .sp-review .sp-chip{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:3px 11px 3px 3px;border-radius:999px;
   border:1px solid var(--line-strong,#d5dae3);background:var(--card,#fff);text-align:left}
 .sp-review .sp-chip:hover{background:var(--surface-hover,#f0f2f6)}
