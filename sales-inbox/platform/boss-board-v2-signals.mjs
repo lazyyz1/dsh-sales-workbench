@@ -324,6 +324,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?) LIMIT 1`).get(tenantKey));
     }
     return { ...totals, acquisitions, companyTotals, saPipelineIds, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
+      departmentRoster: accounts.governed?.(tenantKey) === true,
       allowedAccounts: [...visible.values()].map(a => ({ corpId: a.corpId, userid: a.userId })),
       accountHealthEnabled, riskyAccounts, redlineAlerts, byWecomAccount, bySales,
       stages: CRM_STAGES.filter(k => !['sleeping','lost'].includes(k)).map(key => ({

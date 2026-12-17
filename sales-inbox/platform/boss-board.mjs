@@ -114,7 +114,9 @@ const funnel = [
 export function salesBoardProjection({ daily, radar, handledRadar, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
   allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
   const { reports, people, focus: dailyFocus } = daily.aggregate(dates, scoped, false, at);
-  const roster = v2Signals?.scopedToActor && v2Signals.bySales
+  // The legacy member feed also carries scoped historical activity for people
+  // mapped outside sales. Only a department-managed roster replaces that list.
+  const roster = v2Signals?.departmentRoster && v2Signals.scopedToActor && v2Signals.bySales
     ? new Set(v2Signals.bySales.map(row => row.personId)) : null;
   const focus = dailyFocus.filter(row => (!roster || roster.has(row.personId)) &&
     (!v2Signals?.saPipelineIds || v2Signals.saPipelineIds.has(row.id)));
