@@ -2,6 +2,8 @@
 
 ## 运行模式
 
+工作台和独立进线分开发布。部署前先核对[线上版本和开关](CURRENT-STATUS.md)。[销售分级管理](sales-v4-accounts.md)与[M1 分步接入](sales-v4-intake.md)需要独立配置。仅设置 `intakeMaster.claimDbFile` 只读核验接待关系，配齐事件地址与内部凭据后才会切换工作台消费来源。含新版正式增量的库必须走兼容回退流程。
+
 | 模式 | 私有监听 | 公网入口 | 数据目录写入者 |
 | --- | --- | --- | --- |
 | 独立 Core | `127.0.0.1:3093` | TLS 443 → `127.0.0.1:3443` | Core |
@@ -93,7 +95,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 1. 在批准的维护窗口冻结源业务写入，停掉源工作台和旧企微 worker。用加密该库的 Windows 用户运行导出脚本，分别选择新的数据库备份目录和密钥目录，源目录留作回滚。
 
    ~~~powershell
-   .\deploy\linux\migration\export-windows.ps1 -DataDir '<原数据目录>' -BackupDir '<新备份目录>' -KeyDir '<独立密钥目录>' -Node 'D:\kk\node.exe'
+   .\deploy\linux\migration\export-windows.ps1 -DataDir '<原数据目录>' -BackupDir '<新备份目录>' -KeyDir '<独立密钥目录>' -Node '<Node.js 可执行文件绝对路径>'
    ~~~
 
 2. 经受限通道传输备份目录下的 `db/`。密钥 `workbench-key.bin` 走独立通道。SQLite 主库与通知账本的快照均包含已提交的 WAL 数据。按清单单独复制录音媒体（`recordings/`）和仍由文件保存的业务状态。Windows Archive 和 DPAPI 文件留在原机归档。
