@@ -108,21 +108,24 @@
       ].filter(Boolean);
       const sectionAlias = { followup: 'ai', people: 'accounts', status: 'connect' };
 
+      const tabHash = { workbench: '#sales-mine', deals: '#sales-deals', master: '#sales-feishu-master', reports: '#sales-reports' };
+      function linkedTab(hash) {
+        if (hash === tabHash.master) return 'master';
+        if (hash === tabHash.deals) return 'deals';
+        // 老板看板沿用团队下钻链接。销售的旧书签只打开成交管理。
+        if (['#sales-daily', tabHash.reports, '#sales-team'].includes(hash)) return manager ? 'reports' : 'deals';
+        if (hash === tabHash.workbench) return 'workbench';
+      }
       const initialState = () => {
         const linked = linkedSettingsSection();
-        if (linked !== null) return { tab: 'workbench', sub: '', settingsOpen: true, section: linked };
-        if (qualityId && data?.qualityReview) return { tab: 'workbench', sub: '', settingsOpen: true, section: 'quality' };
-        if (!salesAccess) return { tab: 'workbench', sub: '', settingsOpen: true, section: '' };
-        if (companySetup && link.get('setup') === '1') return { tab: 'workbench', sub: '', settingsOpen: true, section: '' };
-        if (window.location.hash === '#sales-feishu-master') return { tab: 'reports', sub: 'master', settingsOpen: false, section: '' };
-        if (['#sales-daily', '#sales-reports', '#sales-team'].includes(window.location.hash)) {
-          return { tab: 'reports', sub: window.location.hash === '#sales-team' && manager ? 'team' : '', settingsOpen: false, section: '' };
-        }
-        if (linkedSettingsSection() !== null) return { tab: 'workbench', sub: '', settingsOpen: true, section: linkedSettingsSection() };
-        return { tab: 'workbench', sub: '', settingsOpen: false, section: '' };
+        if (linked !== null) return { tab: 'workbench', settingsOpen: true, section: linked };
+        if (qualityId && data?.qualityReview) return { tab: 'workbench', settingsOpen: true, section: 'quality' };
+        if (!salesAccess || (companySetup && link.get('setup') === '1')) return { tab: 'workbench', settingsOpen: true, section: '' };
+        return { tab: linkedTab(window.location.hash) || 'workbench', settingsOpen: false, section: '' };
       };
       const init = initialState();
-      const [[tab, subView], setRoute] = useState([init.tab, init.sub]);
+      const [route, setRoute] = useState(init.tab);
+      const tab = route === 'reports' && !manager ? 'deals' : route;
       const [settingsOpen, setSettingsOpen] = useState(init.settingsOpen);
       const [settingsSection, setSettingsSection] = useState(init.section);
       const [setupError, setSetupError] = useState('');
@@ -172,13 +175,11 @@
         !(entered && onboarding.canEnterWorkbench) &&
         data?.wecomBindingStatus !== 'verified' && !onboarding.steps?.some(step => step.id === 'wecom' && step.status === 'verified');
 
-      const go = (next, sub = '') => {
-        setRoute([next, sub]);
+      const go = next => {
+        setRoute(next);
         setSettingsOpen(false);
         setFeedback(null);
-        const hash = sub === 'master' ? '#sales-feishu-master'
-          : next === 'reports' ? (sub === 'team' ? '#sales-team' : '#sales-reports')
-            : '#sales-mine';
+        const hash = tabHash[next] || tabHash.workbench;
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
       const selectSection = section => {
@@ -192,7 +193,7 @@
       };
       const closeSettings = () => {
         setSettingsOpen(false);
-        const hash = subView === 'master' ? '#sales-feishu-master' : tab === 'reports' ? '#sales-reports' : '#sales-mine';
+        const hash = tabHash[tab] || tabHash.workbench;
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
 
@@ -226,9 +227,8 @@
 
       useEffect(() => {
         const onHash = () => {
-          if (window.location.hash === '#sales-feishu-master') { setSettingsOpen(false); setRoute(['reports', 'master']); }
-          else if (['#sales-daily', '#sales-reports'].includes(window.location.hash)) { setSettingsOpen(false); setRoute(['reports', '']); }
-          else if (window.location.hash === '#sales-team' && manager) { setSettingsOpen(false); setRoute(['reports', 'team']); }
+          const next = linkedTab(window.location.hash);
+          if (next) { setSettingsOpen(false); setRoute(next); }
           else if (linkedSettingsSection() !== null) { setSettingsSection(linkedSettingsSection()); setSettingsOpen(true); }
           else if (window.location.hash === '#sales-boss-board' && boardAccess) { openStandaloneBoard(); }
         };
@@ -286,7 +286,7 @@
         } catch (failure) { setSetupError(failure.message); }
       }
 
-      const needsCustomers = tab === 'reports' || (settingsOpen && ['accounts', 'people'].includes(settingsSection) && admin) || !teamMode;
+      const needsCustomers = tab === 'reports' || tab === 'master' || (settingsOpen && ['accounts', 'people'].includes(settingsSection) && admin) || !teamMode;
       useEffect(() => {
         if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
         let active = true;
@@ -328,7 +328,9 @@
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
       const masterName = data?.customerMaster?.aiTableOnly ? '客户跟进总表' : '飞书客户主表';
       const masterConfigured = data?.customerMaster?.configured ?? Boolean(data?.masterCustomers);
-      const canViewDaily = manager || data?.dailyAgents?.some(person => person.id === role);
+      const onMaster = salesAccess && masterCustomers ? () => go('master') : null;
+      const onReports = salesAccess && manager ? () => go('reports') : null;
+      const onCustomer = id => { setSelectedCustomerId(id); go('workbench'); };
       const useV2Workbench = Boolean(salesAccess && teamMode && data?.person && !data?.boardOnly);
 
       const renderSettingsModal = () => {
@@ -364,7 +366,9 @@
       // 命令面板候选列表
       const cmdkActions = [
         { key: 'act:wb', label: '切到客户工作台', tag: '页面', run: () => go('workbench') },
-        { key: 'act:rep', label: '切到日报与飞书总表', tag: '页面', run: () => go('reports') },
+        salesAccess && { key: 'act:deals', label: '切到成交管理', tag: '页面', run: () => go('deals') },
+        onMaster && { key: 'act:master', label: '切到' + masterName, tag: '页面', run: onMaster },
+        onReports && { key: 'act:rep', label: '切到团队日报', tag: '页面', run: onReports },
         useV2Workbench && quickShotPicker?.current && { key: 'act:shot', label: '给当前客户上传聊天截图', tag: '动作', run: () => quickShotPicker.current?.click() },
         useV2Workbench && { key: 'act:mom', label: '打开朋友圈文案生成器', tag: 'AI', run: () => setMomentsOpen(true) },
         data?.qualityReview && { key: 'act:red', label: '打开红线风险处置', tag: '合规', run: () => showSettings('redline') },
@@ -381,18 +385,17 @@
             h('strong', null, '当前账号为管理/只读视角'),
             caption('点击右上角「设置」或前往「老板看板」查看全公司数据。'));
         }
-        if (tab === 'reports') {
-          return canViewDaily
-            ? h(DailyDashboard, {
-              role, leads, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master',
-              selectedId: selectedCustomerId,
-              canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
-              onBack: () => go('reports', ''),
-              onMaster: masterCustomers ? () => go('reports', 'master') : null,
-              onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
-              onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
-            })
-            : caption('当前身份没有人员日报。');
+        if (tab === 'deals') return h(DealsPanel, { role, onCustomer });
+        if (tab === 'master') {
+          if (data?.bootstrap) return h(ReadStatus, { text: '正在读取客户列表…', error: feedback?.error && feedback.text, retry: chatSync });
+          return h(CustomerMaster, { role, customers: masterCustomers || [], initialId: selectedCustomerId,
+            configured: masterConfigured, masterName, onCustomer, onBack: () => go('workbench') });
+        }
+        if (tab === 'reports' && manager) {
+          return h(DailyDashboard, { role, leads, masterName, onMaster, onCustomer,
+            canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
+            onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
+          });
         }
         if (useV2Workbench) {
           return h(CrmTodoBoard, {
@@ -412,7 +415,7 @@
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,
               switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
-              onDaily: () => go('reports'),
+              onDeals: () => go('deals'), onReports, onMaster, masterName,
             },
           });
         }
@@ -438,12 +441,16 @@
                   onClick: () => go('workbench'),
                 }, '客户工作台'),
                 h('button', {
+                  type: 'button', className: 'sales-tab', 'aria-current': tab === 'deals' ? 'page' : undefined,
+                  onClick: () => go('deals'),
+                }, '成交管理'),
+                onReports && h('button', {
                   type: 'button', className: 'sales-tab', 'aria-current': tab === 'reports' ? 'page' : undefined,
-                  onClick: () => go('reports'),
-                }, '日报与成交'))),
+                  onClick: onReports,
+                }, '团队日报'))),
 
             h('div', { className: 'sales-cmdbar-right' },
-              useV2Workbench && wecomAccounts.length > 0 && h('select', {
+              useV2Workbench && tab !== 'deals' && wecomAccounts.length > 0 && h('select', {
                 className: 'sales-acct-select',
                 'aria-label': '按接待企微号筛选',
                 value: wecomAccount,
@@ -485,7 +492,7 @@
                 title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
                 onClick: cycleTheme,
               }, glyph(theme === 'light' ? 'moon' : 'sun', 13)),
-              h('button', {
+              tab !== 'deals' && h('button', {
                 type: 'button', className: 'sales-cmd-btn', 'data-icon-only': 'true', disabled: busy || !data,
                 'aria-label': '刷新数据', title: '刷新数据',
                 onClick: () => void chatSync(),

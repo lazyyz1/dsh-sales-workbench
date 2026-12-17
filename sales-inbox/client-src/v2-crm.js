@@ -535,7 +535,7 @@
           onShotJob: job => { if(!job.call)shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
-          activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
+          activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue,
           visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(id => id && /^[A-Za-z0-9_.-]{1,128}$/.test(id)))].join(','),
           onSummary: setScheduleData, onActivity:setActivity, onPick: task => open(task.customerId, task),
         }),

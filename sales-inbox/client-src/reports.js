@@ -54,7 +54,7 @@
       return h('section', { className: 'sales-daily', 'aria-label': masterName },
         h('div', { className: 'sales-sync-head' },
           h('h2', null, masterName),
-          button(role === 'manager' ? '返回团队日报' : '返回我的日报', { disabled: busy, onClick: onBack })),
+          button('返回客户工作台', { disabled: busy, onClick: onBack })),
         !configured && caption('飞书客户主表尚未配置，可以先查看本地客户资料。'),
         customers.length ? h('div', { className: 'sales-actions sales-master-actions' },
           h('label', null, '客户 ', h('select', { value: id, disabled: busy, onChange: event => {
@@ -111,7 +111,7 @@
     }
 
     // 成交：AI 从聊天里发现的「可能成交」等销售确认；下面列最近 30 天确认过的成交
-    function DealsPanel({ role, today, onCustomer, onChanged }) {
+    function DealsPanel({ role, onCustomer }) {
       const [state, setState] = useState(null);
       const [error, setError] = useState('');
       const [busy, setBusy] = useState('');
@@ -139,10 +139,9 @@
         setBusy(body.dealId);
         setError('');
         try {
-          const result = await dailyRequest(role, body, signal);
+          await dailyRequest(role, body, signal);
           if (signal?.aborted) return;
           refresh();
-          await onChanged?.(result);
         } catch (failure) {
           if (!signal?.aborted) setError(failure.message);
         } finally {
@@ -154,14 +153,14 @@
       const recent = scoped?.recent || [];
       const edit = (id, key, value) => setEdits(current => ({ ...current, [id]: { ...current[id], [key]: value } }));
       const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
-      return h('section', { className: 'sales-deals', 'aria-label': '成交' },
+      return h('section', { className: 'sales-daily sales-deals', 'aria-label': '成交管理' },
         h('div', { className: 'sales-section-title' },
           h('h3', null, '成交确认与近 30 天记录'),
           quietButton('刷新成交', { disabled: Boolean(busy), onClick: refresh })),
         !scoped && !error && h(ReadStatus,{text:'正在读取历史记录…',compact:true}),
-        scoped && !pending.length && !recent.length && caption('近期暂无成交'),
+        scoped && !pending.length && !recent.length && caption('近期暂无成交。新成交请在客户卡中登记。'),
         pending.length > 0 && h(Fragment, null,
-          h('h2', null, '可能成交了', h('small', null, 'AI 从聊天里看到的，确认后算进日报')),
+          h('h2', null, '可能成交了', h('small', null, 'AI 从聊天中识别，确认后计入业绩')),
           ...pending.map(row => {
             const draft = { amount: row.amount ?? '', paid: '', product: row.product || '', date: row.date, ...edits[row.id] };
             return h('article', { key: row.id, className: 'sales-deal-card' },
@@ -173,7 +172,7 @@
                 h('label', null, '产品', h('input', { value: draft.product, onChange: event => edit(row.id, 'product', event.target.value) })),
                 h('label', null, '成交金额', h('input', { inputMode: 'decimal', value: draft.amount, placeholder: '元', onChange: event => edit(row.id, 'amount', event.target.value) })),
                 h('label', null, '已收款', h('input', { inputMode: 'decimal', value: draft.paid, placeholder: '没收写 0', onChange: event => edit(row.id, 'paid', event.target.value) })),
-                h('label', null, '成交日期', h('input', { type: 'date', max: today, value: draft.date, onChange: event => edit(row.id, 'date', event.target.value) }))),
+                h('label', null, '成交日期', h('input', { type: 'date', max: crmToday(), value: draft.date, onChange: event => edit(row.id, 'date', event.target.value) }))),
               row.canConfirm && h('div', { className: 'sales-actions' },
                 button(busy === row.id ? '保存中…' : '确认成交', { className: 'sales-button sales-primary', disabled: Boolean(busy),
                   onClick: () => void act({ action: 'deal-confirm', dealId: row.id, ...draft }) }),
@@ -353,7 +352,7 @@
       }
       return report;
     }
-    function DailyDashboard({ role, leads = [], masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, onMaster, onSettings, timezone }) {
+    function DailyDashboard({ role, leads = [], masterName, onCustomer, canUploadDaily, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -368,9 +367,7 @@
       const today = report?.today || businessTimeInput(timezone).slice(0,10);
       const date = requestedDate || report?.date || today;
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
-      const showMaster = masterOpen && masterCustomers;
       useEffect(() => {
-        if (showMaster) return;
         const request = new AbortController();
         setReport(null);
         setError('');
@@ -391,7 +388,7 @@
           }, () => { if (!request.signal.aborted) setAlertsError('团队提醒暂时未能更新。'); });
         }
         return () => request.abort();
-      }, [role, revision, requestedDate, showMaster]);
+      }, [role, revision, requestedDate]);
       function chooseDate(day) {
         setUploadFeedback(null);
         setDate(day === today ? '' : day);
@@ -414,10 +411,6 @@
         } finally {
           setUploading(false);
         }
-      }
-      if (showMaster) {
-        return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured, masterName,
-          onBack: onBack || (() => { window.location.hash = '#sales-daily'; }) });
       }
       if (!report) return h('section', { className: 'sales-daily' },
         h(ReadStatus,{text:'正在读取' + (requestedDate || '今天') + '的人员日报…',error,retry:()=>setRevision(n=>n+1)}),
@@ -447,7 +440,7 @@
         ? (leads || []).flatMap(lead => (lead.transfers || []).map(row => ({ ...row, lead }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
         : [];
       const mdShort = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : ''; };
-      return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
+      return h('section', { className: 'sales-daily', 'aria-label': '团队日报' },
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
             ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天']]
@@ -478,7 +471,7 @@
           mgrAlerts.some(a => a.key.startsWith('permission:')) && quietButton('查看企微权限', { onClick: () => onSettings?.('wecom') })),
 
         alertsError && h(ReadStatus,{error:alertsError,compact:true,retry:()=>setRevision(n=>n+1)}),
-        h(ReportMetrics,{totals,title:role === 'manager' ? '团队日报' : '我的日报',uploaded:uploadedCount,total:report.rows.length}),
+        h(ReportMetrics,{totals,title:'团队日报',uploaded:uploadedCount,total:report.rows.length}),
 
         canUploadDaily && h('div', { className: 'sales-daily-upload' },
           h('div', { className: 'sales-actions' },
@@ -506,7 +499,6 @@
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals, false), h('td'))))),
 
-        h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
         role === 'manager' && h('details', { className: 'sales-disclosure' },
           h('summary', null, '客户移交记录（' + transfers.length + ' 条）'),
           transfers.length

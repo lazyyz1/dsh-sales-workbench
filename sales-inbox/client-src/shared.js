@@ -1,8 +1,11 @@
 
 
     const httpsLink = value => {
-      const url = typeof value === 'string' && URL.parse(value);
-      return url?.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+      if (typeof value !== 'string') return null;
+      try {
+        const url = new URL(value);
+        return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+      } catch { return null; }
     };
     const timeFormat = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric',
@@ -210,4 +213,4 @@
       const hash = salesSettingsHash(window.location.hash);
       return hash ? new URLSearchParams(hash.split('?')[1]).get('section') || '' : null;
     }
-    const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];
+    const reportHashes = ['#sales-deals', '#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];

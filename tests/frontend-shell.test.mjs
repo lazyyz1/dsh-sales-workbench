@@ -5,12 +5,12 @@ import { buildClient } from '../scripts/build-client.mjs';
 import { latestPortraitCustomerMessage, portraitEvidence, workspaceTabs } from '../sales-inbox/workspace.js';
 
 // 用最小的假 React 渲染组件树，只检查结构和文案，不依赖浏览器。
-function loadTeamFactory(exportsList, { href = 'http://localhost/', onboarding, fetch, document, embedded = false, onState = () => {}, stateValues = [] } = {}) {
+function loadTeamFactory(exportsList, { href = 'http://localhost/', urlClass = URL, onboarding, fetch, document, embedded = false, onState = () => {}, stateValues = [] } = {}) {
   let factory;
   let stateIndex = 0;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };');
-  runInNewContext(client, { URL, URLSearchParams, AbortSignal, fetch, document, window: { ...(embedded && { top: {} }), location: new URL(href), setTimeout: callback => queueMicrotask(callback),
+  runInNewContext(client, { URL: urlClass, URLSearchParams, AbortSignal, fetch, document, window: { ...(embedded && { top: {} }), location: new URL(href), setTimeout: callback => queueMicrotask(callback),
     [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
   const react = {
     Fragment: 'fragment',
@@ -268,7 +268,67 @@ test('人员管理按状态折叠人员，仅管理员可移出、恢复并选�
   }
 });
 
-test('日报展示新指标并支持手动上传和锁定', async () => {
+test('销售新旧链接都进入独立成交管理，团队日报只对管理视角保留', () => {
+  const draw = (hash, role) => {
+    const { SalesPanel } = loadTeamFactory([], { href: 'http://localhost/sales/team' + hash });
+    const person = { id: 'p1', role, name: '销售甲', capabilities: { uploadDaily: true } };
+    return component(SalesPanel, { initialData: { person, role, dailyAgents: [person], bootstrap: true,
+      wecomBindingStatus: 'verified', customerMaster: { aiTableOnly: true } } });
+  };
+  for (const hash of ['#sales-daily', '#sales-reports', '#sales-team', '#sales-deals']) {
+    const page = draw(hash, 'sales');
+    assert.match(text(page), /成交管理.*成交确认与近 30 天记录/);
+    assert.doesNotMatch(text(page), /我的日报|团队日报|人员日报|锁定日报|上传日报到飞书/);
+    assert.equal(findAll(page, n => n.props['aria-current'] === 'page' && text(n) === '成交管理').length, 1);
+  }
+  assert.match(text(draw('#sales-reports', 'manager')), /正在读取今天的人员日报/);
+  assert.match(text(draw('#sales-team', 'manager')), /正在读取今天的人员日报/);
+  assert.match(text(draw('#sales-deals', 'manager')), /成交确认与近 30 天记录/);
+  const { TeamSalesPanel } = loadTeamFactory(['TeamSalesPanel'], { href: 'http://localhost/#sales-deals' });
+  assert.match(TeamSalesPanel().props.src, /#sales-deals$/);
+});
+
+test('工作台销售入口、工具菜单和跟进进度不再打开个人日报', () => {
+  const { VisualTop, VisualTimeline } = loadTeamFactory(['VisualTop', 'VisualTimeline'], { stateValues: ['tools'] });
+  const onDeals = () => {};
+  const top = component(VisualTop, { accounts: [], onDeals, onMaster: () => {}, masterName: '客户跟进总表' });
+  const buttons = findAll(top, n => n.tag === 'button');
+  assert.equal(buttons.filter(n => text(n) === '成交管理').length, 2);
+  assert.ok(buttons.some(n => text(n) === '客户跟进总表'));
+  assert.doesNotMatch(text(top), /日报/);
+  const opened = [];
+  const timeline = component(VisualTimeline, { queue: value => opened.push(value.bucket) });
+  findAll(timeline, n => n.props.className === 'dprogress')[0].props.onClick();
+  assert.deepEqual(opened, ['active']);
+});
+
+test('成交管理只给可操作的记录显示确认、驳回和撤销', () => {
+  const row = { id: 'd1', customerName: '客户甲', date: '2026-12-01', amount: 100, paid: 20 };
+  for (const editable of [false, true]) {
+    const { DealsPanel } = loadTeamFactory(['DealsPanel'], { stateValues: [{ role: 'p1',
+      pending: [{ ...row, canConfirm: editable }], recent: [{ ...row, id: 'd2', canRevoke: editable }] }] });
+    const page = component(DealsPanel, { role: 'p1' });
+    assert.match(text(page), /最近 30 天成交 1 单.*已收 ¥20/);
+    for (const label of ['确认成交', '不是成交', '撤销']) {
+      assert.equal(findAll(page, n => n.tag === 'button' && text(n) === label).length, Number(editable));
+    }
+  }
+});
+
+test('总表直达不加载个人日报，回执链接兼容缺少 URL.parse 的浏览器', () => {
+  const { SalesPanel, httpsLink } = loadTeamFactory(['httpsLink'], { href: 'http://localhost/sales/team#sales-feishu-master',
+    urlClass: class extends URL { static parse = undefined; } });
+  const page = component(SalesPanel, { initialData: { person: { id: 'p1', role: 'sales' },
+    wecomBindingStatus: 'verified', leads: [], customerMaster: { aiTableOnly: true } } });
+  assert.match(text(page), /客户跟进总表.*返回客户工作台/);
+  assert.doesNotMatch(text(page), /人员日报|我的日报/);
+  assert.equal(httpsLink('https://fixture.test/record'), 'https://fixture.test/record');
+  for (const value of [null, 'invalid', 'javascript:void(0)', 'http://fixture.test', 'https://user@fixture.test']) {
+    assert.equal(httpsLink(value), null);
+  }
+});
+
+test('管理员团队日报展示新指标并保留手动上传和锁定', async () => {
   const requests = [];
   const date = '2026-12-03';
   const report = { today: date, rows: [], availableDates: [], activity: [], window: { label: '前日 22:00 至当日 22:00', timezone: 'Asia/Shanghai' }, metrics: [{ id: 'communicationConfirmed', label: '有效沟通' }], pending: [],
@@ -282,7 +342,8 @@ test('日报展示新指标并支持手动上传和锁定', async () => {
       requests.push(JSON.parse(options.body));
       return Response.json({ receipt: { created: true } });
     } });
-  const page = component(DailyDashboard, { role: 'sales', timezone: 'Asia/Shanghai', canUploadDaily: true });
+  const page = component(DailyDashboard, { role: 'manager', timezone: 'Asia/Shanghai', canUploadDaily: true });
+  assert.doesNotMatch(text(page), /成交确认与近 30 天记录/);
   assert.match(text(page), /有效沟通/);
   assert.match(text(page), /22:00/);
   assert.doesNotMatch(text(page), /跟进客户|AI 识别|预约|完成诊断/);

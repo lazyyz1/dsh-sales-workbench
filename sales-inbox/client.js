@@ -3233,8 +3233,11 @@ function screenshotDraftImages(item, localFiles) {
 
 
     const httpsLink = value => {
-      const url = typeof value === 'string' && URL.parse(value);
-      return url?.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+      if (typeof value !== 'string') return null;
+      try {
+        const url = new URL(value);
+        return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+      } catch { return null; }
     };
     const timeFormat = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric',
@@ -3442,7 +3445,7 @@ function screenshotDraftImages(item, localFiles) {
       const hash = salesSettingsHash(window.location.hash);
       return hash ? new URLSearchParams(hash.split('?')[1]).get('section') || '' : null;
     }
-    const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];
+    const reportHashes = ['#sales-deals', '#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];
 
     const conversationLabels = { effective: '聊到了具体业务', insufficient: '提了一句，不确定算不算', none: '没聊业务' };
     const confidenceLabel = confidence => ({ high: '比较确定', medium: '不太确定', low: '拿不准' })[confidence] || '';
@@ -3616,7 +3619,7 @@ function screenshotDraftImages(item, localFiles) {
       return h('section', { className: 'sales-daily', 'aria-label': masterName },
         h('div', { className: 'sales-sync-head' },
           h('h2', null, masterName),
-          button(role === 'manager' ? '返回团队日报' : '返回我的日报', { disabled: busy, onClick: onBack })),
+          button('返回客户工作台', { disabled: busy, onClick: onBack })),
         !configured && caption('飞书客户主表尚未配置，可以先查看本地客户资料。'),
         customers.length ? h('div', { className: 'sales-actions sales-master-actions' },
           h('label', null, '客户 ', h('select', { value: id, disabled: busy, onChange: event => {
@@ -3673,7 +3676,7 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     // 成交：AI 从聊天里发现的「可能成交」等销售确认；下面列最近 30 天确认过的成交
-    function DealsPanel({ role, today, onCustomer, onChanged }) {
+    function DealsPanel({ role, onCustomer }) {
       const [state, setState] = useState(null);
       const [error, setError] = useState('');
       const [busy, setBusy] = useState('');
@@ -3701,10 +3704,9 @@ function screenshotDraftImages(item, localFiles) {
         setBusy(body.dealId);
         setError('');
         try {
-          const result = await dailyRequest(role, body, signal);
+          await dailyRequest(role, body, signal);
           if (signal?.aborted) return;
           refresh();
-          await onChanged?.(result);
         } catch (failure) {
           if (!signal?.aborted) setError(failure.message);
         } finally {
@@ -3716,14 +3718,14 @@ function screenshotDraftImages(item, localFiles) {
       const recent = scoped?.recent || [];
       const edit = (id, key, value) => setEdits(current => ({ ...current, [id]: { ...current[id], [key]: value } }));
       const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
-      return h('section', { className: 'sales-deals', 'aria-label': '成交' },
+      return h('section', { className: 'sales-daily sales-deals', 'aria-label': '成交管理' },
         h('div', { className: 'sales-section-title' },
           h('h3', null, '成交确认与近 30 天记录'),
           quietButton('刷新成交', { disabled: Boolean(busy), onClick: refresh })),
         !scoped && !error && h(ReadStatus,{text:'正在读取历史记录…',compact:true}),
-        scoped && !pending.length && !recent.length && caption('近期暂无成交'),
+        scoped && !pending.length && !recent.length && caption('近期暂无成交。新成交请在客户卡中登记。'),
         pending.length > 0 && h(Fragment, null,
-          h('h2', null, '可能成交了', h('small', null, 'AI 从聊天里看到的，确认后算进日报')),
+          h('h2', null, '可能成交了', h('small', null, 'AI 从聊天中识别，确认后计入业绩')),
           ...pending.map(row => {
             const draft = { amount: row.amount ?? '', paid: '', product: row.product || '', date: row.date, ...edits[row.id] };
             return h('article', { key: row.id, className: 'sales-deal-card' },
@@ -3735,7 +3737,7 @@ function screenshotDraftImages(item, localFiles) {
                 h('label', null, '产品', h('input', { value: draft.product, onChange: event => edit(row.id, 'product', event.target.value) })),
                 h('label', null, '成交金额', h('input', { inputMode: 'decimal', value: draft.amount, placeholder: '元', onChange: event => edit(row.id, 'amount', event.target.value) })),
                 h('label', null, '已收款', h('input', { inputMode: 'decimal', value: draft.paid, placeholder: '没收写 0', onChange: event => edit(row.id, 'paid', event.target.value) })),
-                h('label', null, '成交日期', h('input', { type: 'date', max: today, value: draft.date, onChange: event => edit(row.id, 'date', event.target.value) }))),
+                h('label', null, '成交日期', h('input', { type: 'date', max: crmToday(), value: draft.date, onChange: event => edit(row.id, 'date', event.target.value) }))),
               row.canConfirm && h('div', { className: 'sales-actions' },
                 button(busy === row.id ? '保存中…' : '确认成交', { className: 'sales-button sales-primary', disabled: Boolean(busy),
                   onClick: () => void act({ action: 'deal-confirm', dealId: row.id, ...draft }) }),
@@ -3915,7 +3917,7 @@ function screenshotDraftImages(item, localFiles) {
       }
       return report;
     }
-    function DailyDashboard({ role, leads = [], masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, onMaster, onSettings, timezone }) {
+    function DailyDashboard({ role, leads = [], masterName, onCustomer, canUploadDaily, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -3930,9 +3932,7 @@ function screenshotDraftImages(item, localFiles) {
       const today = report?.today || businessTimeInput(timezone).slice(0,10);
       const date = requestedDate || report?.date || today;
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
-      const showMaster = masterOpen && masterCustomers;
       useEffect(() => {
-        if (showMaster) return;
         const request = new AbortController();
         setReport(null);
         setError('');
@@ -3953,7 +3953,7 @@ function screenshotDraftImages(item, localFiles) {
           }, () => { if (!request.signal.aborted) setAlertsError('团队提醒暂时未能更新。'); });
         }
         return () => request.abort();
-      }, [role, revision, requestedDate, showMaster]);
+      }, [role, revision, requestedDate]);
       function chooseDate(day) {
         setUploadFeedback(null);
         setDate(day === today ? '' : day);
@@ -3976,10 +3976,6 @@ function screenshotDraftImages(item, localFiles) {
         } finally {
           setUploading(false);
         }
-      }
-      if (showMaster) {
-        return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured, masterName,
-          onBack: onBack || (() => { window.location.hash = '#sales-daily'; }) });
       }
       if (!report) return h('section', { className: 'sales-daily' },
         h(ReadStatus,{text:'正在读取' + (requestedDate || '今天') + '的人员日报…',error,retry:()=>setRevision(n=>n+1)}),
@@ -4009,7 +4005,7 @@ function screenshotDraftImages(item, localFiles) {
         ? (leads || []).flatMap(lead => (lead.transfers || []).map(row => ({ ...row, lead }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
         : [];
       const mdShort = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : ''; };
-      return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
+      return h('section', { className: 'sales-daily', 'aria-label': '团队日报' },
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
             ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天']]
@@ -4040,7 +4036,7 @@ function screenshotDraftImages(item, localFiles) {
           mgrAlerts.some(a => a.key.startsWith('permission:')) && quietButton('查看企微权限', { onClick: () => onSettings?.('wecom') })),
 
         alertsError && h(ReadStatus,{error:alertsError,compact:true,retry:()=>setRevision(n=>n+1)}),
-        h(ReportMetrics,{totals,title:role === 'manager' ? '团队日报' : '我的日报',uploaded:uploadedCount,total:report.rows.length}),
+        h(ReportMetrics,{totals,title:'团队日报',uploaded:uploadedCount,total:report.rows.length}),
 
         canUploadDaily && h('div', { className: 'sales-daily-upload' },
           h('div', { className: 'sales-actions' },
@@ -4068,7 +4064,6 @@ function screenshotDraftImages(item, localFiles) {
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals, false), h('td'))))),
 
-        h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
         role === 'manager' && h('details', { className: 'sales-disclosure' },
           h('summary', null, '客户移交记录（' + transfers.length + ' 条）'),
           transfers.length
@@ -6329,7 +6324,7 @@ function screenshotDraftImages(item, localFiles) {
             h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
     }
 
-    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDaily, onSocial,
+    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDeals, onReports, onMaster, masterName, onSocial,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const callScope = useRef(null);
@@ -6351,7 +6346,7 @@ function screenshotDraftImages(item, localFiles) {
         h('div', { className: 'brand row' }, h('i', { className: 'dot' }), temporary || '销售工作台'),
         h('i', { className: 'sep desk' }),
         h('div', { className: 'tabs' }, visButton('客户工作台', onHome, 'on', null, { 'aria-current': 'page' }),
-          visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
+          visButton('成交管理', onDeals), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
           h(ShotJobsTray, { onOpen: onShotJob }),
           visButton('待补录音',()=>callPendingList({request:v2Request,signal:callScope.current.signal,onSelect:slot=>{
@@ -6380,7 +6375,10 @@ function screenshotDraftImages(item, localFiles) {
               }))
             : h(Fragment, null, choice('我的计划', onQueue, 'calendar-event'),
               onAccounts && choice('我的企微账号', onAccounts, 'brand-wechat'),
-              choice('我的日报与历史成交', onDaily, 'history'), choice('朋友圈', onSocial, 'sparkles'),
+              choice('成交管理', onDeals, 'history'),
+              onMaster && choice(masterName, onMaster, 'file-description'),
+              onReports && choice('团队日报', onReports, 'calendar-event'),
+              choice('朋友圈', onSocial, 'sparkles'),
               visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
               choice('快捷命令', onCommand, 'search'), choice('刷新数据', onRefresh, 'refresh', busy),
               onQuality && choice('红线复核', onQuality, 'shield-check'),
@@ -6417,7 +6415,7 @@ function screenshotDraftImages(item, localFiles) {
       return [...chosen, { time: now, now: true }].sort((a,b) => compare(a,b) || Number(!!b.now) - Number(!!a.now));
     }
 
-    function VisualTimeline({ data, error, onPick, queue, activeId, slim, setSlim, onDaily, refresh }) {
+    function VisualTimeline({ data, error, onPick, queue, activeId, slim, setSlim, refresh }) {
       const { today, counts, due, serverNow } = data || {};
       const time = serverNow ? clock(serverNow) : '--:--';
       const slots = today?.slots || [];
@@ -6429,7 +6427,7 @@ function screenshotDraftImages(item, localFiles) {
           h('span', null, '今日跟进 · 客户'), h('strong', null, today?.donePeople ?? '—',
             h('em', null, ' / ' + (today?.totalPeople ?? '—') + ' 人')))
           : h('b', null, (today?.donePeople ?? '—') + ' / ' + (today?.totalPeople ?? '—') + ' 人')),
-        onDaily, mode === 'pc' ? 'dprogress' : 'plain', null, { title: '按客户去重，所有当日任务完成才计一人' });
+        open('active'), mode === 'pc' ? 'dprogress' : 'plain', null, { title: '按客户去重，所有当日任务完成才计一人。打开我的跟进计划' });
       const late = visButton(h(Fragment, null, '逾期 ', h('b', null, counts?.late ?? '—')), open('late'), 'plain red', 'clock-exclamation');
       const list = visButton('待办 ' + active + ' 件', open('active'), 'dayBtn', 'calendar-event',
         { title: '含往日逾期。共 ' + (counts?.people ?? '—') + ' 人，打开完整日程' });
@@ -6470,7 +6468,7 @@ function screenshotDraftImages(item, localFiles) {
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
 
-    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, onDaily, request }) {
+    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, request }) {
       const [queue, setQueue] = useState(null);
       const [slim, setSlim] = useState(false);
       const params = new URLSearchParams({ bucket: 'active', limit: '1' });
@@ -6484,7 +6482,7 @@ function screenshotDraftImages(item, localFiles) {
       }, [request]);
       if (error?.status === 404 || error?.status === 405) return caption('当前版本暂不支持任务日程');
       return h(Fragment, null,
-        h(VisualTimeline, { data, error, refresh, queue: setQueue, onPick, activeId, onDaily, slim, setSlim }),
+        h(VisualTimeline, { data, error, refresh, queue: setQueue, onPick, activeId, slim, setSlim }),
         queue && h(PlanQueue, {
           key: [queue.bucket, queue.time, account].join('/'), initial: { ...queue, wecomAccount: account },
           revision, onClose: () => setQueue(null), onPick: item => { setQueue(null); onPick(item); },
@@ -7401,7 +7399,7 @@ function screenshotDraftImages(item, localFiles) {
           onShotJob: job => { if(!job.call)shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); },
           onHome: () => { setDrawer(''); setSopFilter(''); setSearch(''); refilter({ planBucket: 'all', bucket: 'ALL', scope: 'mine', q: '', grade: '', stage: '' }); } }),
         h(VisualSchedule, {
-          activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue, onDaily: tools.onDaily,
+          activeId, account: wecomAccount, revision: revision + ':' + planRevision, request: queue,
           visible: [...new Set([activeId, ...items.slice(-49).map(c => c.id)].filter(id => id && /^[A-Za-z0-9_.-]{1,128}$/.test(id)))].join(','),
           onSummary: setScheduleData, onActivity:setActivity, onPick: task => open(task.customerId, task),
         }),
@@ -11503,21 +11501,24 @@ function callPendingList({request,signal,onSelect,customerId}) {
       ].filter(Boolean);
       const sectionAlias = { followup: 'ai', people: 'accounts', status: 'connect' };
 
+      const tabHash = { workbench: '#sales-mine', deals: '#sales-deals', master: '#sales-feishu-master', reports: '#sales-reports' };
+      function linkedTab(hash) {
+        if (hash === tabHash.master) return 'master';
+        if (hash === tabHash.deals) return 'deals';
+        // 老板看板沿用团队下钻链接。销售的旧书签只打开成交管理。
+        if (['#sales-daily', tabHash.reports, '#sales-team'].includes(hash)) return manager ? 'reports' : 'deals';
+        if (hash === tabHash.workbench) return 'workbench';
+      }
       const initialState = () => {
         const linked = linkedSettingsSection();
-        if (linked !== null) return { tab: 'workbench', sub: '', settingsOpen: true, section: linked };
-        if (qualityId && data?.qualityReview) return { tab: 'workbench', sub: '', settingsOpen: true, section: 'quality' };
-        if (!salesAccess) return { tab: 'workbench', sub: '', settingsOpen: true, section: '' };
-        if (companySetup && link.get('setup') === '1') return { tab: 'workbench', sub: '', settingsOpen: true, section: '' };
-        if (window.location.hash === '#sales-feishu-master') return { tab: 'reports', sub: 'master', settingsOpen: false, section: '' };
-        if (['#sales-daily', '#sales-reports', '#sales-team'].includes(window.location.hash)) {
-          return { tab: 'reports', sub: window.location.hash === '#sales-team' && manager ? 'team' : '', settingsOpen: false, section: '' };
-        }
-        if (linkedSettingsSection() !== null) return { tab: 'workbench', sub: '', settingsOpen: true, section: linkedSettingsSection() };
-        return { tab: 'workbench', sub: '', settingsOpen: false, section: '' };
+        if (linked !== null) return { tab: 'workbench', settingsOpen: true, section: linked };
+        if (qualityId && data?.qualityReview) return { tab: 'workbench', settingsOpen: true, section: 'quality' };
+        if (!salesAccess || (companySetup && link.get('setup') === '1')) return { tab: 'workbench', settingsOpen: true, section: '' };
+        return { tab: linkedTab(window.location.hash) || 'workbench', settingsOpen: false, section: '' };
       };
       const init = initialState();
-      const [[tab, subView], setRoute] = useState([init.tab, init.sub]);
+      const [route, setRoute] = useState(init.tab);
+      const tab = route === 'reports' && !manager ? 'deals' : route;
       const [settingsOpen, setSettingsOpen] = useState(init.settingsOpen);
       const [settingsSection, setSettingsSection] = useState(init.section);
       const [setupError, setSetupError] = useState('');
@@ -11567,13 +11568,11 @@ function callPendingList({request,signal,onSelect,customerId}) {
         !(entered && onboarding.canEnterWorkbench) &&
         data?.wecomBindingStatus !== 'verified' && !onboarding.steps?.some(step => step.id === 'wecom' && step.status === 'verified');
 
-      const go = (next, sub = '') => {
-        setRoute([next, sub]);
+      const go = next => {
+        setRoute(next);
         setSettingsOpen(false);
         setFeedback(null);
-        const hash = sub === 'master' ? '#sales-feishu-master'
-          : next === 'reports' ? (sub === 'team' ? '#sales-team' : '#sales-reports')
-            : '#sales-mine';
+        const hash = tabHash[next] || tabHash.workbench;
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
       const selectSection = section => {
@@ -11587,7 +11586,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
       };
       const closeSettings = () => {
         setSettingsOpen(false);
-        const hash = subView === 'master' ? '#sales-feishu-master' : tab === 'reports' ? '#sales-reports' : '#sales-mine';
+        const hash = tabHash[tab] || tabHash.workbench;
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
 
@@ -11621,9 +11620,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
       useEffect(() => {
         const onHash = () => {
-          if (window.location.hash === '#sales-feishu-master') { setSettingsOpen(false); setRoute(['reports', 'master']); }
-          else if (['#sales-daily', '#sales-reports'].includes(window.location.hash)) { setSettingsOpen(false); setRoute(['reports', '']); }
-          else if (window.location.hash === '#sales-team' && manager) { setSettingsOpen(false); setRoute(['reports', 'team']); }
+          const next = linkedTab(window.location.hash);
+          if (next) { setSettingsOpen(false); setRoute(next); }
           else if (linkedSettingsSection() !== null) { setSettingsSection(linkedSettingsSection()); setSettingsOpen(true); }
           else if (window.location.hash === '#sales-boss-board' && boardAccess) { openStandaloneBoard(); }
         };
@@ -11681,7 +11679,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         } catch (failure) { setSetupError(failure.message); }
       }
 
-      const needsCustomers = tab === 'reports' || (settingsOpen && ['accounts', 'people'].includes(settingsSection) && admin) || !teamMode;
+      const needsCustomers = tab === 'reports' || tab === 'master' || (settingsOpen && ['accounts', 'people'].includes(settingsSection) && admin) || !teamMode;
       useEffect(() => {
         if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
         let active = true;
@@ -11723,7 +11721,9 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
       const masterName = data?.customerMaster?.aiTableOnly ? '客户跟进总表' : '飞书客户主表';
       const masterConfigured = data?.customerMaster?.configured ?? Boolean(data?.masterCustomers);
-      const canViewDaily = manager || data?.dailyAgents?.some(person => person.id === role);
+      const onMaster = salesAccess && masterCustomers ? () => go('master') : null;
+      const onReports = salesAccess && manager ? () => go('reports') : null;
+      const onCustomer = id => { setSelectedCustomerId(id); go('workbench'); };
       const useV2Workbench = Boolean(salesAccess && teamMode && data?.person && !data?.boardOnly);
 
       const renderSettingsModal = () => {
@@ -11759,7 +11759,9 @@ function callPendingList({request,signal,onSelect,customerId}) {
       // 命令面板候选列表
       const cmdkActions = [
         { key: 'act:wb', label: '切到客户工作台', tag: '页面', run: () => go('workbench') },
-        { key: 'act:rep', label: '切到日报与飞书总表', tag: '页面', run: () => go('reports') },
+        salesAccess && { key: 'act:deals', label: '切到成交管理', tag: '页面', run: () => go('deals') },
+        onMaster && { key: 'act:master', label: '切到' + masterName, tag: '页面', run: onMaster },
+        onReports && { key: 'act:rep', label: '切到团队日报', tag: '页面', run: onReports },
         useV2Workbench && quickShotPicker?.current && { key: 'act:shot', label: '给当前客户上传聊天截图', tag: '动作', run: () => quickShotPicker.current?.click() },
         useV2Workbench && { key: 'act:mom', label: '打开朋友圈文案生成器', tag: 'AI', run: () => setMomentsOpen(true) },
         data?.qualityReview && { key: 'act:red', label: '打开红线风险处置', tag: '合规', run: () => showSettings('redline') },
@@ -11776,18 +11778,17 @@ function callPendingList({request,signal,onSelect,customerId}) {
             h('strong', null, '当前账号为管理/只读视角'),
             caption('点击右上角「设置」或前往「老板看板」查看全公司数据。'));
         }
-        if (tab === 'reports') {
-          return canViewDaily
-            ? h(DailyDashboard, {
-              role, leads, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master',
-              selectedId: selectedCustomerId,
-              canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
-              onBack: () => go('reports', ''),
-              onMaster: masterCustomers ? () => go('reports', 'master') : null,
-              onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
-              onCustomer: id => { setSelectedCustomerId(id); go('workbench'); },
-            })
-            : caption('当前身份没有人员日报。');
+        if (tab === 'deals') return h(DealsPanel, { role, onCustomer });
+        if (tab === 'master') {
+          if (data?.bootstrap) return h(ReadStatus, { text: '正在读取客户列表…', error: feedback?.error && feedback.text, retry: chatSync });
+          return h(CustomerMaster, { role, customers: masterCustomers || [], initialId: selectedCustomerId,
+            configured: masterConfigured, masterName, onCustomer, onBack: () => go('workbench') });
+        }
+        if (tab === 'reports' && manager) {
+          return h(DailyDashboard, { role, leads, masterName, onMaster, onCustomer,
+            canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone,
+            onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'accounts' : section),
+          });
         }
         if (useV2Workbench) {
           return h(CrmTodoBoard, {
@@ -11807,7 +11808,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,
               switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
-              onDaily: () => go('reports'),
+              onDeals: () => go('deals'), onReports, onMaster, masterName,
             },
           });
         }
@@ -11833,12 +11834,16 @@ function callPendingList({request,signal,onSelect,customerId}) {
                   onClick: () => go('workbench'),
                 }, '客户工作台'),
                 h('button', {
+                  type: 'button', className: 'sales-tab', 'aria-current': tab === 'deals' ? 'page' : undefined,
+                  onClick: () => go('deals'),
+                }, '成交管理'),
+                onReports && h('button', {
                   type: 'button', className: 'sales-tab', 'aria-current': tab === 'reports' ? 'page' : undefined,
-                  onClick: () => go('reports'),
-                }, '日报与成交'))),
+                  onClick: onReports,
+                }, '团队日报'))),
 
             h('div', { className: 'sales-cmdbar-right' },
-              useV2Workbench && wecomAccounts.length > 0 && h('select', {
+              useV2Workbench && tab !== 'deals' && wecomAccounts.length > 0 && h('select', {
                 className: 'sales-acct-select',
                 'aria-label': '按接待企微号筛选',
                 value: wecomAccount,
@@ -11880,7 +11885,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
                 title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
                 onClick: cycleTheme,
               }, glyph(theme === 'light' ? 'moon' : 'sun', 13)),
-              h('button', {
+              tab !== 'deals' && h('button', {
                 type: 'button', className: 'sales-cmd-btn', 'data-icon-only': 'true', disabled: busy || !data,
                 'aria-label': '刷新数据', title: '刷新数据',
                 onClick: () => void chatSync(),

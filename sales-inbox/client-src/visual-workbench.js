@@ -101,7 +101,7 @@
             h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
     }
 
-    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDaily, onSocial,
+    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDeals, onReports, onMaster, masterName, onSocial,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const callScope = useRef(null);
@@ -123,7 +123,7 @@
         h('div', { className: 'brand row' }, h('i', { className: 'dot' }), temporary || '销售工作台'),
         h('i', { className: 'sep desk' }),
         h('div', { className: 'tabs' }, visButton('客户工作台', onHome, 'on', null, { 'aria-current': 'page' }),
-          visButton('我的日报', onDaily), visButton('朋友圈', onSocial)),
+          visButton('成交管理', onDeals), visButton('朋友圈', onSocial)),
         h('div', { className: 'controls push' },
           h(ShotJobsTray, { onOpen: onShotJob }),
           visButton('待补录音',()=>callPendingList({request:v2Request,signal:callScope.current.signal,onSelect:slot=>{
@@ -152,7 +152,10 @@
               }))
             : h(Fragment, null, choice('我的计划', onQueue, 'calendar-event'),
               onAccounts && choice('我的企微账号', onAccounts, 'brand-wechat'),
-              choice('我的日报与历史成交', onDaily, 'history'), choice('朋友圈', onSocial, 'sparkles'),
+              choice('成交管理', onDeals, 'history'),
+              onMaster && choice(masterName, onMaster, 'file-description'),
+              onReports && choice('团队日报', onReports, 'calendar-event'),
+              choice('朋友圈', onSocial, 'sparkles'),
               visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
               choice('快捷命令', onCommand, 'search'), choice('刷新数据', onRefresh, 'refresh', busy),
               onQuality && choice('红线复核', onQuality, 'shield-check'),
@@ -189,7 +192,7 @@
       return [...chosen, { time: now, now: true }].sort((a,b) => compare(a,b) || Number(!!b.now) - Number(!!a.now));
     }
 
-    function VisualTimeline({ data, error, onPick, queue, activeId, slim, setSlim, onDaily, refresh }) {
+    function VisualTimeline({ data, error, onPick, queue, activeId, slim, setSlim, refresh }) {
       const { today, counts, due, serverNow } = data || {};
       const time = serverNow ? clock(serverNow) : '--:--';
       const slots = today?.slots || [];
@@ -201,7 +204,7 @@
           h('span', null, '今日跟进 · 客户'), h('strong', null, today?.donePeople ?? '—',
             h('em', null, ' / ' + (today?.totalPeople ?? '—') + ' 人')))
           : h('b', null, (today?.donePeople ?? '—') + ' / ' + (today?.totalPeople ?? '—') + ' 人')),
-        onDaily, mode === 'pc' ? 'dprogress' : 'plain', null, { title: '按客户去重，所有当日任务完成才计一人' });
+        open('active'), mode === 'pc' ? 'dprogress' : 'plain', null, { title: '按客户去重，所有当日任务完成才计一人。打开我的跟进计划' });
       const late = visButton(h(Fragment, null, '逾期 ', h('b', null, counts?.late ?? '—')), open('late'), 'plain red', 'clock-exclamation');
       const list = visButton('待办 ' + active + ' 件', open('active'), 'dayBtn', 'calendar-event',
         { title: '含往日逾期。共 ' + (counts?.people ?? '—') + ' 人，打开完整日程' });
@@ -242,7 +245,7 @@
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
 
-    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, onDaily, request }) {
+    function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, request }) {
       const [queue, setQueue] = useState(null);
       const [slim, setSlim] = useState(false);
       const params = new URLSearchParams({ bucket: 'active', limit: '1' });
@@ -256,7 +259,7 @@
       }, [request]);
       if (error?.status === 404 || error?.status === 405) return caption('当前版本暂不支持任务日程');
       return h(Fragment, null,
-        h(VisualTimeline, { data, error, refresh, queue: setQueue, onPick, activeId, onDaily, slim, setSlim }),
+        h(VisualTimeline, { data, error, refresh, queue: setQueue, onPick, activeId, slim, setSlim }),
         queue && h(PlanQueue, {
           key: [queue.bucket, queue.time, account].join('/'), initial: { ...queue, wecomAccount: account },
           revision, onClose: () => setQueue(null), onPick: item => { setQueue(null); onPick(item); },
