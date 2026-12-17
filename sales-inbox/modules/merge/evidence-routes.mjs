@@ -1,3 +1,4 @@
+import { materialRows, speakerReview } from './speaker-store.mjs';
 import { callPositions, editCallPosition } from './call-positions.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -16,6 +17,7 @@ function operation(path, method, contentType, bodyLimit) {
     ...(contentType && { contentType, bodyLimit }) };
 }
 const evidence = operation('customers/:id/evidence', 'GET');
+const speakers = operation('customers/:id/speaker-review','POST','application/json',DEFAULT_LIMITS.speakerReviewMaxBytes);
 const changeCall = operation('customers/:id/call-positions', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const pendingCalls = operation('pending-calls', 'GET');
 const upload = operation('customers/:id/screenshots', 'POST', 'multipart/form-data', DEFAULT_LIMITS.screenshotRequestMaxBytes);
@@ -25,7 +27,7 @@ const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'applicat
 const discard = operation('customers/:id/screenshots/discard', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const alerts = operation('redline/alerts', 'GET');
 const resolve = operation('redline/alerts/:id/resolve', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
-export const evidenceRouteSpecs = [evidence, changeCall, pendingCalls, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
+export const evidenceRouteSpecs = [evidence, speakers, changeCall, pendingCalls, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
 
 function pageLimit(value) {
   if (value === undefined) return undefined;
@@ -33,7 +35,7 @@ function pageLimit(value) {
   return Number(value);
 }
 
-export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now }) {
+export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now }) {
   async function handle(spec, request) {
     const url = new URL(request.url);
     const match = spec.matcher.exec(url.pathname);
@@ -119,6 +121,9 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
           for (const message of [...page.messages, page.latestActive]) if (message) message.mediaRef = null;
         }
         const recordings = recordingLinks.list(lead, identity);
+        const docs=materialRows(db,{tenantId:tenant,corpId:lead.wecom.corpId,customerId},true);
+        for (const {recordingId,kind,occurredAt,state,transcriptVersion} of docs)
+          recordings.push({recordingId,kind,occurredAt,state,transcriptVersion});
         if (recordings.length) page.recordings = recordings;
         const positions = callPositions(db, { tenantId:tenant, corpId:lead.wecom.corpId, customerId }, recordings);
         if (positions.length) page.positions = positions;
@@ -143,6 +148,20 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
     }
     const scope = { tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId };
     mobile.assertCanWrite(db, actor, scope);
+    if (spec === speakers) {
+      const input=await jsonBody(request,spec.bodyLimit);
+      fields(input,['action','recordingId','markdown','version','token','choices','indices','occurredAt','position']);
+      if(!['preview','confirm'].includes(input.action))throw invalid();
+      if(input.position) fields(input.position,['id','version','anchor','side','channel']);
+      return speakerReview({db,scope,input,actor:actor.realActorId,storage,now,
+        authorize(){
+          assertSalesTenant(identity);
+          return mobile.assertCanWrite(db,actor,scope);
+        },
+        analyze:(source,lead,contacts)=>analyzeSpeakers(actor,source,lead,contacts,request.signal),
+        commitAudio:audio?.commitSpeakers,queue:mobile.queueDossier,
+        link:(position,recordingId)=>editCallPosition(db,scope,{...position,action:'link',recordingId},actor.realActorId,now())});
+    }
     if (spec === changeCall) {
       const input = await jsonBody(request, spec.bodyLimit);
       fields(input, ['action','id','version','anchor','side','channel','recordingId','note']);

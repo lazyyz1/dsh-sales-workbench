@@ -1,3 +1,4 @@
+import { setupSpeakerStore } from './speaker-store.mjs';
 import { setupCallPositions, decorateCalls } from './call-positions.mjs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -38,6 +39,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     if (byConnection.has(db)) return byConnection.get(db);
     const evidence = createEvidenceStore(db, { now });
     setupCallPositions(db);
+    setupSpeakerStore(db);
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
     const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,

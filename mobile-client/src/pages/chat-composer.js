@@ -1,3 +1,4 @@
+import { isTranscriptFile, openSpeakerReview } from '../speaker-review.js';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { followupActions } from '../followups.js';
 import { mobileAudioAccept, uploadMobileClips } from '../recording-logic.js';
@@ -37,14 +38,14 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
   const status = element('span', undefined, 'chat-private');
   status.setAttribute('role', 'status');
   const audioInput = element('input');
-  Object.assign(audioInput, { type: 'file', accept: mobileAudioAccept, multiple:true, hidden:true });
+  Object.assign(audioInput, { type: 'file', accept: mobileAudioAccept+',.md', multiple:true, hidden:true });
   const pending = element('div',undefined,'chat-upload-errors');
   pending.setAttribute('aria-live','polite');
   const failures = [];
   let busy = false;
   const upload = { busy: value => sync(value ? '识别中…' : '') };
   const extras = chatIcon('plus', '速记标签与客户操作', menu);
-  const mic = chatIcon('mic', '上传通话录音（≤300 MB）', () => audioInput.click());
+  const mic = chatIcon('mic', '上传通话录音或 MD 转写文档', () => audioInput.click());
   const photo = chatIcon('picture', '上传聊天截图', () => upload.pick?.());
   const sheet = wecom ? screenshotImport({ request, customerId: id, customerName, signal, controls: upload, onSaved: afterMedia }) : null;
   if (sheet) {
@@ -121,6 +122,10 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
   async function sendAudio(files) {
     if (!canRecord) return toast('当前不可上传录音');
     if (busy || !files.length || signal.aborted) return;
+    if(files.some(isTranscriptFile)){
+      if(files.length!==1)return toast('请逐份核对 MD 文档，音频和图片请分开添加。');
+      return openSpeakerReview({id,request,signal,file:files[0],onSaved:()=>afterMedia({})});
+    }
     if (files.length + failures.length > 6) return toast('单批最多 6 段，请先处理未完成的录音');
     if (files.length > 1 && !window.confirm('将这 ' + files.length + ' 段录音上传到「' + customerName + '」的内部档案？')) return;
     sync('上传中…');

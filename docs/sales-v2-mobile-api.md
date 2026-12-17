@@ -285,7 +285,17 @@ for (const { file, image, part, parts, top, height } of slices) {
 - `GET /sales/m-api/pending-calls` 只返回本人可编辑客户的待补、稍后补和转写失败项 `{items:[{customerId,name,...position}]}`。没有音频地址。
 - `POST /sales/m-api/customers/:id/call-positions` 使用销售会话。只允许当前负责人写，提交前重新核验客户、租户、消息、录音和版本。请求体包含 `action, version`，更新时带 `id`。新建手动占位省略 id，版本 0，传 `anchor`（同客户有效消息 ID）、`side`（before 或 after）、`channel`（手机通话、座机通话、线下沟通、其他录音）。截图通话使用服务端返回的 id 和 side=at，不能移动。成功返回 `{id,version}`。
 - 操作支持 `pending/later/none`、`note`（note 最多 1000 字，空串清除）、`link/unlink`（recordingId，关联时可一并填写 note）、`move`（anchor、side）、`remove`（无录音的手动项）。一通可依次关联多段，一段只能归属一个有效位置。解绑保留原录音。过期版本或已关联返回 409 `CALL_CHANGED`。历史变更仅在服务端保留，原始证据撤销后对应位置失效。
-- 状态为 pending、later、none、noted、processing、ready、failed。转写、撤销和关联变化会刷新跟进详情的 mediaRevision，按现有授权和调度更新客户分析与一户一档。通话标记和位置速记仅作背景，不增加有效沟通，不修改日报切日、实际业绩归属和已确认的等级。
+- 状态为 pending、later、none、noted、processing、review（多人身份待核对）、ready、failed。转写、撤销和关联变化会刷新跟进详情的 mediaRevision，按现有授权和调度更新客户分析与一户一档。通话标记和位置速记仅作背景，不增加有效沟通，不修改日报切日、实际业绩归属和已确认的等级。
+
+## 多人转写与发言人核对
+
+电脑、手机和企微侧栏共用 `POST /sales/m-api/customers/:id/speaker-review`。仅当前负责人在销售会话中可预览和提交。请求为 JSON，整个请求最多 3 MiB。复用现有身份校验、AI 配额和客户查看审计。
+
+- `action=preview` 传 `markdown` 原文或已有的 `recordingId`，二选一。支持 UTF-8 MD，文件最多 1 MiB，最多 20,000 段、150 个原始标签，每段最多 12,000 字。支持标题、日期及加粗人名分段或逐行「姓名：正文」。无有效发言或编码错误返回 422 `TRANSCRIPT_FORMAT`。只抽取文本，保留原文和原标签，不执行嵌入指令或加载外部链接。
+- 预览返回 `token,version,recordingId?,document,title,occurredAt,mode,lines,contacts,duplicate`。mode 为 model、rules 或 confirmed。新材料优先按上下文初判，模型不可用时按原标签预分组并提示核实。核对过的材料复用人工版本。每段包含 label、text、name、side、job、primary、scene，以及可用的时间、判断理由或疑点。用户可以选用本次或同客户已有的身份，手填姓名和职务也可。未能确认的人允许保留待确认。
+- `action=confirm` 带上原预览的 token、version、原材料（新文档的 markdown 或已有材料的 recordingId）、`choices` 和 `indices`。choices 每项依次为姓名、所属方、场景、是否客户本人、职务。所属方只认我方、客户方、第三方、待确认。场景为客户沟通、内部复盘、无关内容。indices 按原文次序逐段引用 choices 的零起始下标。服务端重新解析原文，禁止把客户端编辑内容当原话。新文档须明确带时区的 occurredAt，时间不明时由销售核对。
+- 新文档可附加 `position`，指定已有通话的 id、version，或手动位置的 anchor、side、channel 和 version=0。关联与入档在同一事务内完成。冲突时整体回滚。跨客户拒绝，过期版本返回 409 `TRANSCRIPT_CHANGED`。回执含 recordingId、version、document 和 turns。
+- MD 直接进入确认流程，不新建录音文件或 ASR 任务，不计打电话或有效沟通，不充当 S/A/B 评级原话。同一客户同文档复用材料编号。证据列表用 `kind=markdown` 表示文档，不返回音频地址。新录音识别到三个以上独立说话人编号时，返回 `speakerReviewPending`，核对前暂不将该段转写作为客户分析依据。已有录音可从转写窗口发起核对，原音和时间轴保留。核对历史及人工修正按版本保存。
 
 ## 速记、画像、录音与媒体
 
@@ -343,7 +353,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 - **写入**：`action` 取 `create / edit / accept / ignore / cancel / result / retry / pause / resume`，`requestId` 为 1–128 个字母、数字、下划线或短横线。除 `create` 外都要带计划的 `id` 和 `version`。`create / edit / accept / retry` 可带 `kind, title, day, start, end, leadMinutes`：`title` 最多 120 个码点，`day` 不能早于今天，`leadMinutes` 为 0–1440。`result` 带 `result`，可选值随 `kind` 变化：`call` 取 `talked / miss / partial`，`paper` 和 `message` 取 `sent / partial`，`check` 取 `checked / partial`。可选 `reason` 最多 240 个码点。同一个 `requestId` 内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。
 - **识别**：`sentence` 识别一句话（最多 2000 个码点），`recent` 识别最近 14 天的沟通。客户暂停主动跟进时返回 409 `CONTACT_RESTRICTED`。识别期间沟通材料或计划有变化、或者跨了日，返回 409，前端要提示重新识别。识别结果只是候选，要销售核对后再用 `create` 或 `accept` 写入。
 - **时段冲突**：只给负责人本人。`day` 是业务日，`start`、`end` 是 `HH:MM`，`end` 要晚于 `start`。`exclude` 是改期时要排除的计划 ID。
-- **转写**：每页 24 行，`offset` 最大 20000，翻页时要带 `version`。转写版本变化返回 409 `TRANSCRIPT_CHANGED`。每行含 `index, text, truncated, speaker, startSec, endSec`，起止秒数缺失时为 null。`pageStarts` 按页提供第一行的起始秒数，拖动音频时可按页序号乘 `pageSize` 直接请求对应页。跨页仍复验客户权限。`speaker` 只有「客户」「销售」两种，分不清时显示「说话人待核对」。只有失败的录音可以重试。读取会写查看记录。
+- **转写**：每页 24 行，`offset` 最大 20000，翻页时要带 `version`。转写版本变化返回 409 `TRANSCRIPT_CHANGED`。每行含 `index, text, truncated, speaker, startSec, endSec`，起止秒数缺失时为 null。`pageStarts` 按页提供第一行的起始秒数，拖动音频时可按页序号乘 `pageSize` 直接请求对应页。跨页仍复验客户权限。`speaker` 兼容原有客户、销售及待核对展示。已核对的转写额外返回 name、side、job、primary、scene 和 label。canReview 标记负责人可核对。文档没有音频播放器，不推算逐句时间。只有失败的录音可以重试。读取会写查看记录。
 
 ## 朋友圈排期
 

@@ -1,3 +1,4 @@
+import { openSpeakerReview } from './speaker-review.js';
 import { transcriptPath, transcriptPlans, transcriptNotice, transcriptPosition } from '../../sales-inbox/customer-media.mjs';
 
 // The desktop and H5 dialogs share the same timeline. The caller supplies
@@ -149,7 +150,15 @@ export function mountCallTranscript(host, options) {
   const next = button('下一句',()=>step(1));
   next.append(icon('down'));
   const position = node('span','ct-pages ct-push');
-  foot.append(hint,position,prev,node('i','ct-divider'),next);
+  function review(index) {
+    audio.pause();
+    openSpeakerReview({id,recordingId,signal,request,initialIndex:index,
+      listen:page?.kind==='markdown'?null:t=>void listen(t),
+      onSaved:()=>{refresh();selectedIndex=null;active=null;void readPage();}});
+  }
+  const editSpeakers=button('核对发言人',()=>review());
+  editSpeakers.hidden=true;
+  foot.append(editSpeakers,hint,position,prev,node('i','ct-divider'),next);
   foot.hidden = true;
   root.append(bar,search,player,note,panel,foot);
   const css = node('style','',callTranscriptStyles());
@@ -401,23 +410,29 @@ export function mountCallTranscript(host, options) {
   };
   function rowView(line, previous) {
     const side = line.speaker==='客户' ? 'customer' : line.speaker==='销售' ? 'sales' : 'unknown';
-    const same = side!=='unknown' && previous?.speaker===line.speaker;
+    const same = side!=='unknown' && previous?.speaker===line.speaker && previous?.name===line.name &&
+      previous?.scene===line.scene && previous?.job===line.job;
     const row = node('div','ct-row'+(same?' ct-same':''));
     row.setAttribute('role','listitem');
     row.dataset.side = side;
     row.dataset.index = String(line.index);
     if (line.index === selectedIndex) row.classList.add('ct-selected');
     const meta = node('div','ct-meta');
-    if (!same) meta.append(node('b','',side==='unknown' ? '说话人待核对' : line.speaker));
+    if (line.scene && previous?.scene!==line.scene) row.append(node('small','ct-scene',line.scene));
+    const person=line.name?[line.name,line.side,line.primary?'客户本人':line.job].filter(Boolean).join(' · '):
+      side==='unknown' ? '说话人待核对' : line.speaker;
+    if (!same) meta.append(node('b','',person));
+    if(page.canReview && plan()?.canEdit)meta.append(button('修改归属',()=>review(line.index),'ct-edit-person'));
     const bars = node('i','ct-bars');
     for (let j=0;j<5;j++) bars.append(node('i'));
     const state = node('span','ct-state');
     state.append(bars,node('span','','当前句'));
-    meta.append(node('time','',stamp(line.startSec)),state);
+    meta.append(node('time','',page.kind==='markdown'?'第'+(line.index+1)+'段':stamp(line.startSec)),state);
     const bubble = node('button','ct-bubble');
     bubble.type = 'button';
     textFor(bubble,line);
-    bubble.disabled = !Number.isFinite(line.startSec);
+    bubble.disabled = page.kind==='markdown' || !Number.isFinite(line.startSec);
+    if(page.kind==='markdown')bubble.classList.add('ct-document');
     bubble.setAttribute('aria-label', (bubble.disabled?'':'回听 '+stamp(line.startSec)+' ')+line.speaker+' '+line.text);
     bubble.onclick = ()=>choose(line);
     row.append(meta,bubble);
@@ -446,7 +461,13 @@ export function mountCallTranscript(host, options) {
     duration = Number.isFinite(audio.duration) ? audio.duration : page.duration || recording.duration || 0;
     date.textContent = formatTime(page.occurredAt);
     count.textContent = '·  '+(ready ? page.total+' 段' : page.state==='failed'?'转写失败':page.state==='running'?'转写中':'等待转写');
-    player.hidden = false; foot.hidden = !ready; find.disabled = !ready;
+    if(page.speakerReviewPending)notice('识别到多位发言人，请先核对身份和复盘分界，再用于客户分析。');
+    const documentOnly=page.kind==='markdown';
+    if(documentOnly)heading.textContent='转写文档';
+    editSpeakers.hidden=!ready||!page.canReview||!plan()?.canEdit;
+    hint.hidden=documentOnly || !editSpeakers.hidden;
+    prev.hidden=next.hidden=documentOnly;
+    player.hidden=documentOnly; foot.hidden = !ready; find.disabled = !ready;
     resizeRuler(); paintTime(seconds);
     if (!ready) {
       const blank = node('div','ct-blank');
@@ -481,6 +502,7 @@ export function mountCallTranscript(host, options) {
       if (signal.aborted) return;
       if (result.recordingId!==recordingId) throw Error('请重新打开当前录音。');
       page = result;
+      if(old?.speakerReviewPending && !page.speakerReviewPending)notice('');
       if (old && old.state!==page.state && ['failed','ready'].includes(page.state)) refresh();
       renderPage();
       if (page.asrConfigured && ['queued','running'].includes(page.state)) {
@@ -636,6 +658,10 @@ dialog.chat-sheet.ct-dialog {width:min(100%,700px); border-radius:16px 16px 0 0;
 .ct-view .ct-blank {display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;min-height:100%;padding:12px;color:var(--ct-sub);text-align:center;}
 .ct-view button.ct-page,.ct-view .ct-blank button {display:flex;margin:3px auto 12px;color:var(--ct-brand);}
 .ct-view .ct-foot {flex:none;min-height:52px;padding:7px 20px calc(7px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--ct-line);}
+.ct-view .ct-bubble.ct-document:disabled{opacity:1;cursor:text;user-select:text;}
+.ct-view .ct-meta{flex-wrap:wrap;overflow-wrap:anywhere;}
+.ct-view .ct-edit-person{font-size:11px;color:var(--ct-time);}
+.ct-view .ct-scene{align-self:center;font-size:12px;color:var(--ct-time);margin:6px;}
 .ct-view .ct-foot svg {height:15px;width:15px;}
 .ct-view .ct-footer-note {font-size:12px;display:flex;align-items:center;gap:6px;}
 .ct-view .ct-foot .ct-pages {color:var(--ct-time);font-size:12px;}

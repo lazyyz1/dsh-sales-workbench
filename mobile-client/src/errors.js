@@ -1,4 +1,5 @@
 export const errorMessages = Object.freeze({
+  TRANSCRIPT_FORMAT: '未识别出有效的多人转写，请检查 UTF-8 编码、发言人标签和正文。',
   CALL_CHANGED: '通话已更新或录音已关联，请刷新后核对。',
   UNAUTHORIZED: '请登录后再操作。',
   SESSION_REVOKED: '登录授权已撤销，请重新登录。',

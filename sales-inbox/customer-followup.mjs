@@ -149,8 +149,9 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
     const position = placement.get(item.recordingId);
     add('call:' + (position?.position || item.callId), {
       ...(position && { part:position.part }),
-      ref: item.evidenceId, originalId: item.evidenceId, at: item.at, channel: '电话', source: item.source,
-      from: item.from, actor: clean(item.speaker, 80), text: clean(item.text, 1600), recordedAt: item.recordedAt,
+      ...(item.document && {turnIndex:item.turnIndex}),
+      ref: item.evidenceId, originalId: item.evidenceId, at: item.at, channel: item.document?'转写文档':'电话', source: item.source,
+      from: item.document?'补录':item.from, actor: clean(item.speakerName || item.speaker, 80), text: clean(item.text, 1600), recordedAt: item.recordedAt,
       recordingId: item.recordingId, transcriptVersion: item.transcriptVersion, evidenceVersion: item.evidenceVersion,
       startSec: item.startSec, endSec: item.endSec,
     });
@@ -158,7 +159,7 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
   const units = [...groups].flatMap(([group, items]) => {
     const unique = [...new Map(items.map(item => [item.ref, item])).values()]
       .sort((a, b) => (a.part ?? -1)-(b.part ?? -1) || (a.at || '').localeCompare(b.at || '') ||
-        (a.startSec ?? 0) - (b.startSec ?? 0) || a.ref.localeCompare(b.ref));
+        (a.turnIndex??0)-(b.turnIndex??0) || (a.startSec ?? 0) - (b.startSec ?? 0) || a.ref.localeCompare(b.ref));
     if (group.startsWith('wecom:') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
     const result = [];
     for (let offset = 0; offset < unique.length; offset += batchMessages) {

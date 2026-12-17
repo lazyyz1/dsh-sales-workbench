@@ -1,3 +1,4 @@
+import { materialRows } from './speaker-store.mjs';
 import { randomUUID } from 'node:crypto';
 import { RequestError } from '../../core/request-error.mjs';
 import { screenshotCall } from '../../customer-media.mjs';
@@ -22,10 +23,12 @@ const anchorSql = `SELECT id,source,content,occurred_at AS at,time_estimated AS 
   FROM evidence_messages WHERE tenant_key=? AND corp_id=? AND customer_id=?
   AND revoked_at IS NULL AND source IN ('screenshot_vlm','legacy_collector')`;
 
-function audioMetadata(db,{tenantId,customerId}) {
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='phone_recordings'").get()) return [];
-  return db.prepare(`SELECT recording_id AS recordingId,body->>'$.state' AS state
-    FROM phone_recordings WHERE tenant=? AND customer_id=? AND body->>'$.revokedAt' IS NULL`).all(tenantId,customerId);
+function audioMetadata(db,scope) {
+  const {tenantId,customerId}=scope;
+  const documents=materialRows(db,scope,true);
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='phone_recordings'").get()) return documents;
+  return db.prepare(`SELECT recording_id AS recordingId,body->>'$.state' AS state,body->>'$.speakerReviewPending' AS speakerReviewPending
+    FROM phone_recordings WHERE tenant=? AND customer_id=? AND body->>'$.revokedAt' IS NULL`).all(tenantId,customerId).concat(documents);
 }
 
 export function callPositions(db, scope, recordings = audioMetadata(db,scope)) {
@@ -54,7 +57,8 @@ export function callPositions(db, scope, recordings = audioMetadata(db,scope)) {
   for (const slot of slots.values()) {
     slot.recordingIds = slot.recordingIds.filter(id => active.has(id));
     const states = slot.recordingIds.map(id => active.get(id).state);
-    slot.status = states.includes('failed') ? 'failed' : states.some(s => s !== 'ready') ? 'processing' :
+    slot.status = states.includes('failed') ? 'failed' : slot.recordingIds.some(id=>active.get(id).speakerReviewPending) ?
+      'review' : states.some(s => s !== 'ready') ? 'processing' :
       states.length ? 'ready' : slot.note ? 'noted' : slot.disposition;
   }
   return [...slots.values()];

@@ -395,6 +395,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         requestHeaders.set('origin', upstream);
         const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes
           : mobileRoute?.path === accountsPath ? wecomAccountsRouteSpec.bodyLimit
+          : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/speaker-review' ? DEFAULT_LIMITS.speakerReviewMaxBytes
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/screenshots/confirm' ? DEFAULT_LIMITS.screenshotConfirmMaxBytes
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/handoffs' ? DEFAULT_LIMITS.handoffJsonMaxBytes
           : mobileRoute?.path?.startsWith(MOBILE_API_PREFIX + '/moments/') ? DEFAULT_LIMITS.momentsJsonMaxBytes

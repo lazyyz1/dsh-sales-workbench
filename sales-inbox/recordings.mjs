@@ -105,7 +105,11 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
   function saveTranscript(db, row, version, transcript, editor) {
     db.prepare('INSERT INTO audio_transcript_versions VALUES (?, ?, ?)').run(row.id, version,
       JSON.stringify({ ...transcript, at: stamp(), editor }));
+    // More than two diarized voices need a human check before attribution to a customer.
+    const multi = editor==='system' && new Set(transcript.segments?.map(s=>s.speakerId).filter(Boolean)).size>2;
     const next = { ...row, transcript, transcriptVersion: version, state: 'ready', issue: null };
+    if (multi) next.speakerReviewPending=true;
+    else delete next.speakerReviewPending;
     save(db, next);
     onEvidence(next, db);
     return next;
@@ -292,6 +296,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       if (current.revokedAt || current.transcriptVersion !== body.version) fail(409, '录音状态已更新，请刷新');
       if (body.action === 'correct') {
         if (current.state !== 'ready') fail(409, '请等待转写完成后再纠错');
+        if (current.transcript?.reviewed) fail(409,'已核对多人身份，请在多人核对中修正。');
         const transcript = normalizeTranscript({ segments: body.segments }, current.duration, { strict: true });
         return saveTranscript(db, current, body.version + 1, transcript, actorId(actor));
       }
@@ -500,7 +505,11 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     }));
     return { purgedFiles, markedRows };
   }
-  return { handle, rowsFor, customerMedia, retryForCustomer, asrConfigured, asrSource: doubao?.source, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
+  function commitSpeakers(db,row,version,transcript,editor) {
+    if (!canWrite() || storage.readOnly) fail(503,'当前工作台处于录音只读模式');
+    return saveTranscript(db,row,version,transcript,editor);
+  }
+  return { handle, rowsFor, commitSpeakers, customerMedia, retryForCustomer, asrConfigured, asrSource: doubao?.source, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
     workerCount,
     resume() { active = new AbortController(); },
     async pause() { active?.abort(); await Promise.allSettled(pending); } };

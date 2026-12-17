@@ -1,9 +1,10 @@
+import { isTranscriptFile, openSpeakerReview } from './speaker-review.js';
 import { screenshotCall } from '../../sales-inbox/customer-media.mjs';
 import { mobileAudioAccept, mobileAudioExtension, uploadRecordingFile } from './recording-logic.js';
 
 export function callLabel(slot) {
   return ({ pending:'待补录', later:'稍后补录', none:'无录音', noted:'已速记', ready:'已补全',
-    processing:'转写中', failed:'转写失败' })[slot?.status] || '待补录';
+    processing:'转写中', review:'待核对发言人', failed:'转写失败' })[slot?.status] || '待补录';
 }
 export function callTime(iso) {
   return new Date(Date.parse(iso) + 8*3600000).toISOString().slice(0,16).replace('T',' ');
@@ -108,6 +109,10 @@ function callDialog(title,signal) {
 
 async function saveCall({request,id,signal}, input, file, occurredAt, progress) {
   const base = '/customers/'+encodeURIComponent(id);
+  if(input.speakerReview){
+    const {speakerReview,...position}=input;
+    return request(base+'/speaker-review',{method:'POST',json:{...speakerReview,position},signal,timeoutMs:75000});
+  }
   if (file) {
     const result = await uploadRecordingFile({request,id,signal,file,extension:mobileAudioExtension(file),occurredAt,progress});
     input = {...input, recordingId:result.recording.recordingId};
@@ -181,9 +186,9 @@ export function openCallEditor(options) {
   const hint = callElement('small');
   const attach = callButton(stage ? '确认选用，随截图提交' : '确认上传并关联',()=>submit('link',{file}),'primary');
   const choose = callElement('input');
-  choose.type = 'file'; choose.accept = mobileAudioAccept;
+  choose.type = 'file'; choose.accept = mobileAudioAccept+',.md';
   choose.setAttribute('aria-label','选择录音');
-  const filename = callButton('点击选择或拖入录音',()=>choose.click(),'call-drop');
+  const filename = callButton('点击选择或拖入录音 / MD 转写文档',()=>choose.click(),'call-drop');
   const info = callElement('div',null,'call-form');
   info.hidden = true;
   const localIso = () => when.value && new Date(when.value+':00+08:00').toISOString();
@@ -195,6 +200,16 @@ export function openCallEditor(options) {
   function pick(fileList) {
     if (!fileList?.length) return;
     if (fileList.length !== 1) { error.textContent='请为此位置选择一个文件，多段录音可依次追加。'; return; }
+    if(isTranscriptFile(fileList[0])) {
+      const position=slot?.id?{id:slot.id,version:slot.version}:anchor?
+        {version:0,anchor:anchor.id,side:stage?location.value:side,channel:channel.value}:{version:0};
+      openSpeakerReview({id,request,signal,file:fileList[0],position:stage?null:position,
+        stage:stage?review=>{
+          stage({label:fileList[0].name,review,input:{...position,speakerReview:review.input}});
+          dialog.close();
+        }:null,onSaved:()=>{dialog.close();onDone?.();}});
+      return;
+    }
     try { mobileAudioExtension(fileList[0]); } catch (e) { error.textContent=e.message; return; }
     release();
     file=fileList[0]; seconds=null;
@@ -211,6 +226,10 @@ export function openCallEditor(options) {
   when.onchange=check;
   info.append(preview,callElement('small','核实实际通话时间（北京时间），可修改文件名或聊天位置提供的参考时间'),when,hint,attach);
   body.append(filename,choose,info);
+  if(staged?.review && stage)body.append(callButton('继续核对 MD 发言人',()=>openSpeakerReview({
+    id,request,signal,staged:staged.review,stage:review=>{
+      stage({...staged,review,input:{...staged.input,speakerReview:review.input}});dialog.close();
+    }})));
   if (files?.length) pick(files);
   else if (staged?.file) {pick([staged.file]);when.value=callTime(staged.occurredAt).replace(' ','T');check();}
   function submit(action, extra={}) {
@@ -272,7 +291,7 @@ export function openCallEditor(options) {
     }
     const list=callElement('div',null,'call-form');
     for (const {rec,hint} of matches) {
-      const label=callTime(rec.occurredAt)+' · '+callDuration(rec.duration);
+      const label=callTime(rec.occurredAt)+' · '+(rec.kind==='markdown'?'MD 转写':callDuration(rec.duration));
       list.append(callButton(label+' · '+hint,()=>{
         if(window.confirm('确认关联此录音？\n'+label+'\n'+hint)) submit('link',{recordingId:rec.recordingId});
       }));
