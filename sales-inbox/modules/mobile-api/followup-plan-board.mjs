@@ -1,4 +1,5 @@
 import { dateInTimezone } from '../../business-clock.mjs';
+import { timestampMs } from '../shared/contracts.mjs';
 import { addConflicts, comparePlans, projectPlans } from './followup-plan-logic.mjs';
 import { fingerprint, planInputs } from './followup-plan-store.mjs';
 import { organization } from './followup-plan-profile.mjs';
@@ -103,7 +104,9 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket) {
     planCounts.all++;
     if (group) planCounts[group]++;
     if (planBucket !== 'all' && planBucket !== group) continue;
+    const entered = timestampMs(lead.enteredAt);
     selected.push({ ...row, items, extra: {
+      enteredAt: Number.isFinite(entered) ? lead.enteredAt : null,
       organization: org, wecomAccount: work, planBucket: group, planRestriction: restriction,
     } });
   }
@@ -112,15 +115,27 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket) {
   return { rows: selected, planCounts };
 }
 
-// 跟单视图不依赖老 CRM 分桶。先按逾期、今日时间、客户编号稳定翻页，只为当前页补全客户卡。
+// 排序在整组内完成，同一时刻按客户编号稳定翻页。默认保留旧客户端的计划顺序。
 const rank = new Map(['late','today','wait','done',null,'stop'].map((key,index) => [key,index]));
-export function planPage(rows, cursor, limit) {
+export function planPage(rows, cursor, limit, sort = 'plan') {
   for (const row of rows) {
-    const { planBucket, planSummary } = row.extra;
+    const { planBucket, planSummary, planRestriction, enteredAt } = row.extra;
+    const priority = sort === 'uncontacted' && row.actionBucket?.reason === 'never_contacted' &&
+      !['closed', 'stop', 'wait'].includes(planRestriction);
+    if (priority || sort === 'newest' || sort === 'oldest') {
+      const ms = timestampMs(enteredAt);
+      row.order = [0, Number.isFinite(ms) ? (sort === 'oldest' ? ms : -ms) : Number.MAX_SAFE_INTEGER, row.lead.id];
+      continue;
+    }
     const { day, start } = planSummary.first ?? {};
-    row.order = [rank.get(planBucket), day ?? '9999-12-31', start ?? '24:00', row.lead.id].join('|');
+    row.order = [1, rank.get(planBucket), day ?? '9999-12-31', start ?? '24:00', row.lead.id];
   }
-  rows.sort((a,b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0);
+  rows.sort((a,b) => {
+    for (let i = 0; i < a.order.length; i++) {
+      if (a.order[i] !== b.order[i]) return a.order[i] < b.order[i] ? -1 : 1;
+    }
+    return 0;
+  });
   const revision = fingerprint(rows.map(row => row.order));
   if (cursor && cursor.revision !== revision) return { stale: true };
   const offset = cursor?.offset ?? 0;

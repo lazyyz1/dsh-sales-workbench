@@ -292,6 +292,13 @@
           ...['all', 'late', 'today', 'wait', 'done'].map(k =>
             visButton(visGroups[k] + ' ' + (totals?.[k] ?? '—'), () => filter(k),
               group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
+        !legacy && filters.sort && h('label', { className: 'line v-customer-sort' }, '排序',
+          h('select', { 'aria-label': '客户排序', value: filters.sort, disabled: loading,
+            onChange: e => onChange({ sort: e.target.value }) },
+            h('option', { value: 'uncontacted' }, '最新未联系优先'),
+            h('option', { value: 'newest' }, '添加时间从新到旧'),
+            h('option', { value: 'oldest' }, '添加时间从旧到新'),
+            h('option', { value: 'plan' }, '跟进计划优先'))),
         h('div', { className: 'scroll v-people','aria-busy':loading },
           error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
           !error && !items.length && (loading || !page ? h(ReadStatus,{text:'正在读取客户列表…'}) : h('div',{className:'empty'},'没有匹配的客户')),

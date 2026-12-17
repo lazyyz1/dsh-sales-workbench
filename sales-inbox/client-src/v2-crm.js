@@ -106,7 +106,7 @@
 
     function crmListQuery(filters, page) {
       const query = new URLSearchParams();
-      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket']) {
+      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket', 'sort']) {
         if (filters[key] && filters[key] !== 'ALL') query.set(key, filters[key]);
       }
       if (page) { query.set('asOf', page.asOf); query.set('cursor', page.nextCursor); }
@@ -123,6 +123,10 @@
         // A legacy host may reject the plan filters. Preserve the account,
         // search and CRM filters. Never retry an access or unrelated error.
         if (signal.aborted || !query.planBucket || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+        if (query.sort) {
+          delete query.sort;
+          return crmReadFirst(query, request, signal);
+        }
         const all = query.scope === 'all';
         delete query.scope;
         if (!all) delete query.planBucket;
@@ -164,9 +168,12 @@
       const readonly = card.readOnly || card.canEdit === false;
       const stopped = card.contactRestricted || card.planBucket === 'stop';
       const closed = card.planRestriction === 'closed' || ['won','lost'].includes(card.terminalType);
+      const uncontacted = reason === 'never_contacted' && !stopped && !closed && card.planRestriction !== 'wait';
+      const entered = crmStamp(card.enteredAt);
+      const added = entered === '未记录' ? '添加时间未记录' : '添加 ' + entered;
       const stage = crmStages[card.stage] || '';
-      const meta = [crmReasons[reason] || reason, card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
-      const oldTime = bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认';
+      const meta = [!uncontacted && (crmReasons[reason] || reason), card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
+      const oldTime = uncontacted ? '未联系' : bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认';
       const state = next?.bucket || card.planBucket;
       const time = readonly ? '只读' : stopped ? '勿扰' : closed ? '已结案' : crmTaskTime(next, state, now) || oldTime;
       const reminders = [stage, (card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认',
@@ -174,8 +181,8 @@
       ].filter(Boolean);
       const captionText = [organization, !plan && reminders.join(' · ')].filter(Boolean).join(' · ') || stage;
       const tone = readonly || stopped || closed ? 'quiet' : state === 'late' ? 'red' :
-        state === 'done' ? 'good' : ['soon', 'later', 'today'].includes(state) ? 'blue' : 'quiet';
-      const title = [visTitle(card), meta, ...reminders, next?.title].filter(Boolean).join(' · ');
+        state === 'done' ? 'good' : uncontacted || ['soon', 'later', 'today'].includes(state) ? 'blue' : 'quiet';
+      const title = [visTitle(card), card.enteredAt && added, meta, ...reminders, next?.title].filter(Boolean).join(' · ');
       return h('button', { type: 'button', className: 'person' + (selected ? ' on' : ''),
         title, 'aria-pressed': selected, onClick: () => onOpen(card.id) },
         h('span', { className: 'avatar' }, [...name][0]),
@@ -183,14 +190,14 @@
           h('div', { className: 'name' }, h('b', { className: 'cut' }, name), visGrade(card),
             h('span', { className: 'push rowTime ' + tone },
               readonly ? visIcon('lock') : state === 'done' ? visIcon('circle-check') : null, time)),
-          h('div', { className: 'detail cut jobRow' },
+          (!uncontacted || readonly || draft || shot || meta || actions.length > 0) && h('div', { className: 'detail cut jobRow' },
             draft && h('span', { className: 'orange' }, '草稿'),
             shot && h('span', { className: shot === 'pending_confirmation' ? 'orange' : 'muted' },
               shot === 'pending_confirmation' ? '截图待核对' : '截图识别中'),
             readonly || stopped || closed
               ? h('span', { className: 'row muted' }, visIcon(stopped ? 'bell-off' : 'lock'),
                   stopped ? '暂停主动联系' : closed ? stage || '已结案' : (card.ownerName || '同事') + '负责')
-              : !actions.length ? h('span', { className: 'cut' }, meta || '暂未安排')
+              : !actions.length ? h('span', { className: 'cut' }, meta || (uncontacted ? '' : '暂未安排'))
               : actions.map((a, i) => {
                   const [label, icon] = visActions[a.kind] || visActions.check;
                   const done = a.state === 'done';
@@ -200,7 +207,9 @@
                     actions.length === 1 && a.title !== label && h('span', { className: 'cut quiet' }, a.title));
                 })),
           h('div', { className: 'line' }, h('small', { className: 'cut' }, captionText),
-            h('small', { className: 'cut' }, card.wecomAccountName || card.ownerName || ''))));
+            h('small', { className: 'cut' }, card.wecomAccountName || card.ownerName || '')),
+          card.enteredAt !== undefined && h('div', { className: 'line v-entered' },
+            h('small', null, added), uncontacted && time !== '未联系' && h('small', { className: 'blue' }, '未联系'))));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
@@ -329,7 +338,7 @@
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
-      const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', stage: '', grade: '', q: '', wecomAccount });
+      const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', sort: 'uncontacted', stage: '', grade: '', q: '', wecomAccount });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
@@ -343,7 +352,6 @@
       const [draftIds, setDraftIds] = useState(() => new Set(drafts ?
         [...drafts.notes.keys(), ...drafts.shots.keys(), ...drafts.media.keys()] : []));
       const [scheduleData, setScheduleData] = useState(null);
-      const initialLink = useRef(externalSelectedId);
       const lastSchedule = useRef('');
       const [currentLabel, setCurrentLabel] = useState(null);
       const [sopFilter, setSopFilter] = useState('');
@@ -434,10 +442,8 @@
         return () => clearTimeout(timer);
       }, [search, filters, legacy, wecomAccount]);
 
-      // Keep a deep-linked customer at the head of their page. Row clicks must not reshuffle the list.
-      const rows = page?.items || [];
-      const linked = initialLink.current && rows.find(c => c.id === initialLink.current);
-      const rawItems = linked ? [linked, ...rows.filter(c => c !== linked)] : rows;
+      // 链接只决定打开哪位客户，列表始终沿用服务端的跨页顺序。
+      const rawItems = page?.items || [];
       useEffect(() => {
         if (!scheduleData || legacy) return;
         const signature = JSON.stringify([scheduleData.counts, scheduleData.today, scheduleData.summaryByCustomer]);
@@ -495,6 +501,7 @@
         const next = { ...filters, ...change };
         if (legacy) {
           delete next.planBucket;
+          delete next.sort;
           if (!next.scope) delete next.scope;
         }
         void first(next);
@@ -537,7 +544,7 @@
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
-            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all' }),
+            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', sort:'uncontacted' }),
             showAgenda: schedule, legacy, currentLabel }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,

@@ -5,7 +5,7 @@ import { buildClient } from '../scripts/build-client.mjs';
 
 function workbench() {
   let factory;
-  const names = ['visiblePlanSlots', 'VisualTimeline', 'VisualProfile', 'VisualStages', 'VisualMatrix', 'VisualTasks', 'VisualList', 'crmReadFirst',
+  const names = ['visiblePlanSlots', 'VisualTimeline', 'VisualProfile', 'VisualStages', 'VisualMatrix', 'VisualTasks', 'VisualList', 'CrmRow', 'crmReadFirst',
     'planDuplicate','planReminderPreview','planQuickDays','planInitial','checkedDailyPreview', 'visualTaskPair', 'crmTaskTime', 'crmListQuery', 'planEndpoint', 'PlanEntry'];
   const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + names.join(', ') + ' };');
@@ -52,6 +52,42 @@ const flat = node => !node || typeof node !== 'object' ? [] : [node, ...node.chi
 const words = node => typeof node === 'string' ? node : (node?.children ?? []).map(words).join('');
 const buttons = node => flat(node).filter(it => it.type === 'button');
 const find = (node, label) => buttons(node).find(it => words(it) === label);
+
+test('PC · 排序切换只改顺序，加载更多沿用筛选；旧服务保留原分组和可见范围', async () => {
+  const filters = {scope:'all', planBucket:'late', sort:'uncontacted', q:'校区', wecomAccount:'ww:alpha'};
+  let change;
+  const view = ui.VisualList({page:{planCounts:{late:0}},items:[],filters,drafts:new Set(),onChange:value=>{change=value;}});
+  const menu = flat(view).find(n=>n.props?.['aria-label']==='客户排序');
+  assert.equal(menu.props.value,'uncontacted');
+  assert.deepEqual(menu.children.map(n=>n.props.value),['uncontacted','newest','oldest','plan']);
+  menu.props.onChange({target:{value:'oldest'}});
+  assert.deepEqual({...change},{sort:'oldest'});
+  const query = ui.crmListQuery({...filters,...change},{asOf:serverNow,nextCursor:'more'});
+  assert.deepEqual(Object.fromEntries(query),{...filters,sort:'oldest',asOf:serverNow,cursor:'more'});
+  const result = await ui.crmReadFirst(filters,async path=>{
+    const params = new URL(path,'http://localhost').searchParams;
+    if (params.has('sort')) throw Object.assign(Error(),{status:400,code:'INVALID_ARGUMENT'});
+    assert.equal(params.get('scope'),'all');
+    assert.equal(params.get('planBucket'),'late');
+    return {items:[],planCounts:{late:0}};
+  },new AbortController().signal);
+  assert.equal(result.legacy,false);
+  assert.equal(result.query.sort,undefined);
+});
+
+test('PC · 北京时间标记添加日期，未联系不与等我回重复，有计划仍显示逾期', () => {
+  const card = {name:'李老师',stage:'new',enteredAt:'2026-12-09T16:05:00Z',
+    actionBucket:{bucket:'P0_URGENT',reason:'never_contacted'}};
+  const label = words(ui.CrmRow({card}));
+  assert.match(label,/添加 2026-12-10 00:05/);
+  assert.equal(label.match(/未联系/g)?.length,1);
+  assert.doesNotMatch(label,/等我回|尚未首联/);
+  const scheduled = words(ui.CrmRow({card,plan:{first:{...call,bucket:'late'},actions:[call]},now:serverNow}));
+  assert.match(scheduled,/逾期.*未联系/);
+  const stopped = words(ui.CrmRow({card:{...card,enteredAt:null,planBucket:'stop'}}));
+  assert.match(stopped,/勿扰.*添加时间未记录/);
+  assert.doesNotMatch(stopped,/未联系/);
+});
 
 test('PC · 只对明确的不支持参数重试旧查询，保留工作号、评级和检索条件', async () => {
   const signal = new AbortController().signal;

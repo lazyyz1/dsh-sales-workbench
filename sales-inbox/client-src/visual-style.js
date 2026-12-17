@@ -234,6 +234,9 @@
       .sales-visual .overlayDrop b { background: var(--bg); font-size: 15px; padding: 16px 22px; border-radius: 12px; }
       .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 0; }
       .sales-visual .v-groups button { font-size: 12px; padding: 0 3px; }
+      .sales-visual .v-customer-sort { flex: none; padding: 2px 13px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
+      .sales-visual .v-customer-sort select { color: var(--ink); background: var(--bg); height: 28px; text-align: right; }
+      .sales-visual .person .v-entered { margin-top: 2px; font-variant-numeric: tabular-nums; }
       .sales-visual .ctaNext { display: none; }
       .sales-visual .person .name b { font-size: 13.5px; }
       .sales-visual .alert { color: var(--err); }

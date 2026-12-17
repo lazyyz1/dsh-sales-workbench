@@ -8,7 +8,7 @@ import { withReadProjectionSync } from '../../store/projection.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { createCrmCommand } from '../crm-v2/command.mjs';
 import { crmStages, legacyToCrmV2, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
-import { bucketCounts, bucketOrder, crmCardView, isPipelineProspect } from '../crm-v2/view.mjs';
+import { actionBucket, bucketCounts, bucketOrder, crmCardView, isPipelineProspect } from '../crm-v2/view.mjs';
 import { authorizeWrite, invalid, jsonBody, missing, parameters, readSnapshot, mobileTenantRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
 import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
@@ -31,8 +31,9 @@ const badCursor = () => new RequestError(400, '分页已失效，请刷新列表
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 function listQuery(params) {
-  const { scope = 'mine', focus, planBucket, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
-    parameters(params, ['scope', 'focus', 'planBucket', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  const { scope = 'mine', focus, planBucket, sort, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
+    parameters(params, ['scope', 'focus', 'planBucket', 'sort', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  if (sort !== undefined && (!planBucket || !['uncontacted', 'newest', 'oldest', 'plan'].includes(sort))) throw invalid();
   if (focus !== undefined && focus !== 'saPipeline' || planBucket !== undefined && (!planBuckets.includes(planBucket) || focus)) throw invalid();
   if (!['mine', 'all'].includes(scope) || (bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
       (grade && !sabcGrades.includes(grade)) || Array.from(q).length > 40 ||
@@ -41,7 +42,7 @@ function listQuery(params) {
       (wecomAccount.split(':').length !== 2 || !wecomAccount.split(':').every(validWeComId)) ||
       tag !== undefined && (!tag.trim() || [...tag].length > 20) ||
       targetOnly !== undefined && !['true','false','1','0'].includes(targetOnly)) throw invalid();
-  return { scope: focus ? 'all' : scope, focus, planBucket, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly,
+  return { scope: focus ? 'all' : scope, focus, planBucket, sort, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly,
     q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
 }
 
@@ -104,7 +105,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     identity.actor.assertCurrent();
     const tenant = identity.workspaceTenant?.();
     if (!tenant || tenant !== identity.actor.tenantId) throw missing();
-    const { scope, focus, planBucket, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
+    const { scope, focus, planBucket, sort, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
     // 只有看板会话在验票和 assertCurrent 时按显式看板岗位复核，销售会话可能带旧版 boss 角色。
@@ -117,6 +118,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       bucket, stage, grade, q, limit, ownerId, wecomAccount, tag, targetOnly];
     if (focus) keys.push(focus);
     if (planBucket) keys.push('followup-cards-v1', planBucket);
+    if (sort) keys.push(sort);
     const query = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
@@ -145,29 +147,50 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       if (planBucket || matchesFilters) eligible.push({ lead, version, access, matchesFilters });
     }
     const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket) : null;
-    const window = filtered && !bucket ? planPage(filtered.rows, saved?.last, limit) : null;
-    if (window?.stale) throw badCursor();
-    const cards = [];
-    for (const { lead, version, access, extra } of window?.rows ?? filtered?.rows ?? eligible) {
-      const facts = customerFactsCompact(lead);
+    // 只为可能未首联的新客核实历史外发消息。复用客户卡的首联判断，未接通仍可优先。
+    if (sort === 'uncontacted' && !bucket) {
+      for (const row of filtered.rows) {
+        const crm = row.lead.crmV2;
+        if (crm.stage !== 'new' || crm.firstContactAt || crm.terminalType || crm.contactRestricted) continue;
+        row.facts = customerFactsCompact(row.lead);
+        row.actionBucket = actionBucket(crm, row.facts, { now: instant });
+      }
+    }
+    function listCard(row) {
+      const { lead, version, access, extra } = row;
+      const facts = row.facts ?? customerFactsCompact(lead);
       const customer = { ...card(lead, instant, facts), ...extra, version, ...customerFlags(access),
         ownerName: access.access.ownerName, wecomAccountName: access.access.wecomAccountName };
       customer.lastUploadedAt = customer.screenshotUpload.lastUploadedAt;
       const touched = Date.parse(lead.crmV2.lastTouchAt);
-      cards.push({ customer, access, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
+      return { customer, access, lead, extra, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
         sabcGrades.indexOf(customer.grade.grade), customer.grade.scale === 'chain' ? 0 : 1,
-        customer.actionBucket.dueDate, Number.isFinite(touched) ? touched : null, customer.id] });
+        customer.actionBucket.dueDate, Number.isFinite(touched) ? touched : null, customer.id] };
     }
-    const counts = window ? undefined : bucketCounts(cards);
-    const needsGradeReview = ({ customer }) => customer.grade.reviewDue && !customer.contactRestricted;
-    if (counts) counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
-    const matches = window ? cards : cards.filter(row => (!bucket || (bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket)) &&
-      (!saved || compareKeys(row.key, saved.last) > 0)).sort((a, b) => compareKeys(a.key, b.key));
-    const page = matches.slice(0, limit);
+    let matches = filtered?.rows ?? eligible;
+    let counts, page, last;
+    // 原 CRM 分组依赖完整卡片。纯计划列表只为当前页补全客户卡。
+    if (!filtered || bucket) {
+      const cards = matches.map(listCard);
+      const needsGradeReview = ({ customer }) => customer.grade.reviewDue && !customer.contactRestricted;
+      counts = bucketCounts(cards);
+      counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
+      matches = bucket ? cards.filter(row => bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket) : cards;
+    }
+    if (filtered && (!bucket || sort)) {
+      const window = planPage(matches, saved?.last, limit, sort);
+      if (window.stale) throw badCursor();
+      page = bucket ? window.rows : window.rows.map(listCard);
+      last = window.last;
+    } else {
+      const ordered = matches.filter(row => !saved || compareKeys(row.key, saved.last) > 0)
+        .sort((a, b) => compareKeys(a.key, b.key));
+      page = ordered.slice(0, limit);
+      last = ordered.length > limit ? page.at(-1).key : null;
+    }
     // 跨人查看计划要留痕；普通列表只是名单，打开详情时再记。
     if (filtered && !mine) for (const { customer, access } of page) recordView(storage, identity, customer.id, access, 'detail', 'followups', time);
-    return { asOf, counts, planCounts: filtered?.planCounts, items: page.map(row => row.customer), query,
-      last: window ? window.last : matches.length > limit ? page.at(-1).key : null };
+    return { asOf, counts, planCounts: filtered?.planCounts, items: page.map(row => row.customer), query, last };
   }
 
   function detail(id, identity, externalId, corpId) {

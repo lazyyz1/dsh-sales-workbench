@@ -9,6 +9,42 @@ const queue = 'customers/followups';
 const detail = id => 'customers/' + id + '/followups';
 const list = 'customers?scope=mine&planBucket=';
 const day = '2026-12-10';
+test('客户添加时间跨页排序，首联、未接通、勿扰和历史消息按客户卡口径判断', async t => {
+  const f = fixture(t);
+  const path = list + 'all&sort=';
+  const add = (id, enteredAt, extra = {}) => f.customer(id, f.seller, { stage:'待首联', enteredAt, ...extra });
+  add('old', '2026-12-07T23:00:00Z');
+  add('b', '2026-12-09T17:00:00Z');
+  const a = add('a', '2026-12-10T01:00:00+08:00');
+  add('late', '2026-12-09T18:00:00Z', { stage:'已跟进', nextAt:'2026-12-08', nextStep:'回电' });
+  add('stop', '2026-12-09T19:00:00Z', { grade:'D' });
+  add('missing', '2026-02-31T00:00:00Z');
+  add('closed', '2026-12-09T20:00:00Z', { wecom:{corpId:f.corp, memberId:'seller', removed:true} });
+  const history = weComCustomerId(f.corp,'history');
+  add(history, '2026-12-09T21:00:00Z', { wecom:{corpId:f.corp, memberId:'seller', externalId:'history'} });
+  createEvidenceStore(f.storage.open(), {now:f.now}).appendMessages([{id:'out',tenantKey:'tenant',corpId:f.corp,
+    customerId:history,source:'screenshot_vlm',direction:'outgoing',content:'您好',occurredAt:f.now(),timeEstimated:false}]);
+  const attempt = await f.http('customers/a/quick-note', {body:{version:a.version, text:'', action:'attempt'}});
+  const ids = async sort => (await f.http(path + sort)).items.map(c=>c.id);
+  const first = await f.http(path + 'uncontacted&limit=2');
+  assert.deepEqual(first.items.map(c=>c.id), ['a','b']);
+  assert.equal(first.items[0].enteredAt, '2026-12-10T01:00:00+08:00');
+  const next = await f.http(path + 'uncontacted&limit=2&cursor=' + first.nextCursor);
+  assert.deepEqual(next.items.map(c=>c.id), ['old','missing']);
+  assert.equal(next.items[1].enteredAt, null);
+  assert.equal((await ids('uncontacted'))[4], 'late');
+  assert.deepEqual(await ids('newest'), [history,'closed','stop','late','a','b','old','missing']);
+  assert.deepEqual(await ids('oldest'), ['old','a','b','late','stop','closed',history,'missing']);
+  assert.deepEqual(await ids('plan'), (await f.http(list+'all')).items.map(c=>c.id));
+  assert.deepEqual(await ids('newest&bucket=P0_URGENT'), ['a','b','old','missing']);
+  assert.equal((await f.http(path+'oldest&limit=2&cursor='+first.nextCursor,{status:400})).code,'CURSOR_INVALID');
+  for (const query of [path+'unknown', 'customers?sort=newest', path+'newest&sort=oldest'])
+    await f.http(query,{status:400});
+  await f.http('customers/a/quick-note', {body:{version:attempt.version,text:'',action:'connected'}});
+  assert.deepEqual((await ids('uncontacted')).slice(0,4), ['b','old','missing','late']);
+  assert.equal((await f.http(path+'uncontacted&limit=2&cursor='+first.nextCursor,{status:400})).code,'CURSOR_INVALID');
+});
+
 async function create(f, id, requestId, patch = {}) {
   const body = { action:'create', requestId, day, kind:'call', title:'约定回电', start:'10:20', ...patch };
   const { items, changedId } = await f.http(detail(id), { body });
