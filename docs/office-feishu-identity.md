@@ -32,6 +32,7 @@ V4 分级管理按企业和员工稳定身份授权。调出部门只撤销部�
 | 飞书开放平台 · 通讯录 | 按已开通的应用身份通讯录和企业信息权限读取。按姓名迁移需要通讯录数据范围覆盖全部成员，包括对根部门的读取；只授权部分部门时可由公司管理员手工选择历史账号。 |
 | 飞书开放平台 · 事件 | 保持长连接模式，在公司应用的同一订阅中勾选并发布 `contact.user.deleted_v3`、`contact.user.updated_v3`，保留 `im.message.receive_v1`。销售核心的 `sales-inbox/feishu-ws.mjs` 发现并连接飞书 WSS，`core/feishu-bot.mjs` 将两类事件分发给 `offboarding.feishuEvent`。独立签名 HTTP 入口保留兼容；此次部署的通讯录事件使用长连接。 |
 | 企业微信后台 · 网页登录 | 自建应用配置网页授权和可信域名、AgentId、成员可见范围。既有网页扫码回调为 `https://<企微可信回调域>/sales/wecom-return`。办公域和回调域可不同，Core 和网关需要配置同一个办公 HTTPS 源。 |
+| 企业微信后台 · 企业微信授权登录 | Web 网页的授权回调域须与销售网关主机名一致。单独核对该设置和网页授权及 JS-SDK 可信域。扫码页可能以 HTTP 200 返回错误，需核实应用和二维码实际可用。 |
 | 企业微信后台 · 通讯录和客户联系 | 配置成员读取、接收通讯录变更 `change_contact`（含 `delete_user`），消息接收地址 `https://<销售公开域>/sales/callback/wecom`，复用既有 Token 和 EncodingAESKey。客户联系中将自建应用加入可调用应用、配置可信 IP 和可见范围；接手人须具备客户联系资格并有已验证的主企微号。 |
 | 核心、办公网关、Work Pulse | 保持现有员工会话代理和服务桥配置。可在 `core.json` 配 `{"offboarding":{"wecomInherit":"confirm"}}`，管理页已保存的设置优先。独立 Work Pulse 网关在其 `gateway.env` 配置 `DSH_OFFICE_PUBLIC_ORIGIN=https://<办公域>`，办公网关配置已有 Work Pulse 会话交换，销售核心配置 `WORK_PULSE_CORE_URL` 和现有销售服务桥令牌。 |
 
@@ -40,6 +41,8 @@ V4 分级管理按企业和员工稳定身份授权。调出部门只撤销部�
 企微只有在原成员已离职时才受理离职继承；接手人资格和可见范围会影响每个客户的接替结果。[分配离职成员的客户](https://developer.work.weixin.qq.com/document/path/94081) · [查询客户接替状态](https://developer.work.weixin.qq.com/document/path/94082)
 
 ## 前端接口
+
+电脑扫码可复用同企业的侧栏自建应用。在独立 Core 的 `wecom` 中显式设置 `useSidebarForWebLogin: true`，并指定与客户联系配置一致的 `corpId`。沿用现有的 `sidebarAgentId`、`sidebarAgentSecret`，回调按已校验的 HTTPS 网关生成。仅在没有独立 `login` 配置时生效，已有独立配置（含未配完整的配置）保留优先级。复用不要求所有员工绑定，不变更飞书登录、企微主号、客户归属或通知通道。关闭开关并重启 Core 可停用复用。
 
 ### 手机浏览器和微信内的办公登录
 

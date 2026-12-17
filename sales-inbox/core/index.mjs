@@ -385,7 +385,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const officeConfig = config.office || ((config.cloud || sourceEnv.DSH_OFFICE_DOMAIN || sourceEnv.DSH_HARNESS_PUBLIC_ORIGIN ||
     sourceEnv.DSH_OFFICE_PUBLIC_ORIGIN || sourceEnv.DSH_OFFICE_PUBLIC_HOST || sourceEnv.HR_WORKBENCH_PUBLIC_ORIGIN) ? {} : undefined);
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, gatewayConfig } =
-    createAccountServices({ folder, storage, readSyncConfig, settings,
+    createAccountServices({ folder, storage, readSyncConfig, settings, wecom: config.wecom,
       claimDatabase: () => masterConfig?.claimDbFile ?? (readSyncConfig().intakeMaster ?? masterConfig)?.dbFile ?? intakeFile,
       office: officeConfig, publish: (...args) => platform.context('sales').publish(...args),
       disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });

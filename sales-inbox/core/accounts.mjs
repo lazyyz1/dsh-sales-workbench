@@ -4,14 +4,26 @@ import { createSalesAccounts } from '../sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig } from '../sales-wecom-login.mjs';
 import { readSalesGateway } from '../sales-team-gateway.mjs';
 
-export function createAccountServices({ folder, storage, claimDatabase, readSyncConfig, settings, disableGateway, office, publish, fetchImpl = fetch, now = Date.now }) {
+export function createAccountServices({ folder, storage, claimDatabase, readSyncConfig, settings, disableGateway, office, wecom, publish, fetchImpl = fetch, now = Date.now }) {
   const accounts = createSalesAccounts({
     file: join(folder, 'sales-accounts.json'),
     storage, now, office, publish, claimDatabase, tenantKey: () => companyIdentity()?.tenantKey,
   });
+  const gatewayFile = join(folder, 'sales-team-access.json');
+  const gatewayConfig = () => disableGateway ? null : readSalesGateway(settings ? settings.get('gateway') : gatewayFile);
   function wecomLoginConfig() {
     const login = settings ? settings.get('login') : storage.readFile('sales-wecom-login.json', null);
-    return readWeComLoginConfig(login, readSyncConfig());
+    const worker = readSyncConfig();
+    // Never mix a partially configured login application with the sidebar credentials.
+    if (login == null && wecom?.useSidebarForWebLogin === true && wecom.corpId && wecom.corpId === worker?.corpId &&
+        typeof wecom.sidebarAgentSecret === 'string' && wecom.sidebarAgentSecret.trim().length >= 20) {
+      const origin = gatewayConfig()?.origin;
+      if (origin) return readWeComLoginConfig({
+        agentId: wecom.sidebarAgentId, agentSecret: wecom.sidebarAgentSecret,
+        redirectUrl: new URL('/sales/wecom-return', origin).href,
+      }, worker);
+    }
+    return readWeComLoginConfig(login, worker);
   }
   const wecomLogin = accounts && createWeComLogin({ accounts, getConfig: wecomLoginConfig, fetchImpl, now });
   function companyIdentity() {
@@ -26,8 +38,6 @@ export function createAccountServices({ folder, storage, claimDatabase, readSync
       return null;
     }
   }
-  const gatewayFile = join(folder, 'sales-team-access.json');
-  const gatewayConfig = () => disableGateway ? null : readSalesGateway(settings ? settings.get('gateway') : gatewayFile);
   return { accounts, wecomLogin, wecomLoginConfig, companyIdentity, gatewayConfig };
 }
 

@@ -35,6 +35,32 @@ const noChildren = t => {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 };
 
+test('企微网页扫码须显式复用同企业侧栏应用，保留独立登录配置和客户联系凭据', async t => {
+  const sidebar = { corpId, sidebarAgentId: '1000004', sidebarAgentSecret: 'test-only-sidebar-credential', useSidebarForWebLogin: true };
+  const gateway = { origin:'https://sales.example.com', port:3443 };
+  const own = { agentId:'1000008',agentSecret:'test-only-office-credential',redirectUrl:'https://office.example.com/sales/wecom-return' };
+  const setup = async (wecom, login, origin=gateway) => {
+    const dataDir = init(t,{corpId,secret});
+    if (login) writeFileSync(join(dataDir,'sales-wecom-login.json'),JSON.stringify(login));
+    const core = createWorkbenchCore({dataDir, logger:quiet, fetch:async()=>assert.fail('unexpected network'),
+      config:{platform:'linux',cloud:true,workerHome:dataDir,prepareHost:false,wecom,gateway:origin,
+        env:{DSH_SALES_CONFIG_KEY:'a'.repeat(64)}}});
+    try { return core.wecomLoginConfig(); } finally { await core.stop(); }
+  };
+  const active = await setup(sidebar);
+  assert.equal(active.enabled,true);
+  assert.equal(active.required,false);
+  assert.equal(active.agentId,sidebar.sidebarAgentId);
+  assert.equal(active.agentSecret,sidebar.sidebarAgentSecret);
+  assert.equal(active.secret,secret);
+  assert.equal(active.redirectUrl,gateway.origin+'/sales/wecom-return');
+  for (const patch of [{useSidebarForWebLogin:false},{corpId:'wwOther'},{corpId:undefined},{sidebarAgentSecret:''},{sidebarAgentId:''}])
+    assert.equal((await setup({...sidebar,...patch})).enabled,false);
+  assert.equal((await setup(sidebar,null,null)).enabled,false);
+  assert.equal((await setup(sidebar,own)).redirectUrl,own.redirectUrl);
+  assert.equal((await setup(sidebar,{agentId:own.agentId})).enabled,false);
+});
+
 test('cloud gates local workers and signed callbacks independently', () => {
   for (const [platform, cloud] of [['linux', false], ['win32', true]]) {
     let worker = { corpId, intake: { callback: { enabled: true } }, notify: { cardCallback: { enabled: true } } };
