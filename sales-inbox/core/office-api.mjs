@@ -17,7 +17,7 @@ const methods = new Map([
     'admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
-    'admin/sales-policy', 'admin/sales-access', 'admin/sales-manager', 'wecom/restriction', 'admin/wecom-restriction',
+    'admin/sales-policy', 'admin/sales-policy/preview', 'admin/sales-access', 'admin/sales-manager', 'wecom/restriction', 'admin/wecom-restriction',
     'admin/offboarding/account','wecom/accept','admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry',
     'wecom/transfers','admin/transfer/check','admin/transfer/confirm','admin/archive/retry','admin/archive/folder','admin/offboarding/approve-unmatched'].map(path => [path, 'POST']),
 ]);
@@ -80,9 +80,16 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     if (!cfg.enabled && !missing.length) missing.push('应用配置有效性');
     return { enabled:!!cfg.enabled, missing };
   }
+  // Display and coverage only. This never grants a role or bypasses work-account verification.
+  const wecomExempt = (person, roles) => roles.sales === 'admin' && roles.boss === 'boss' &&
+    officeConfig.employeeRoles?.[person.id]?.salesReception !== true && !person.wecomAccounts?.length;
   const profile = person => {
     const cached = storage.doc('office-directory-state').get('profile:' + person.id);
-    return { id: person.id, name: person.name, department: cached?.department || person.department || '' };
+    const primary = cached?.primaryDepartmentId ??
+      (cached?.departmentIds?.length === 1 ? cached.departmentIds[0] : null);
+    const department = primary === '0' ? '公司直属' : cached?.departmentNames?.[primary] ||
+      (primary && cached?.departmentIds?.length > 1 ? '主部门名称待核实' : cached?.department || person.department || '');
+    return { id: person.id, name: person.name, department };
   };
   const resolveSession = async cookie => accounts.teamSession(cookie, await feishuLogin.teamAppId(), tenant());
   function unbindImpact(employee, row) {
@@ -113,7 +120,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const plugins = allowedPlugins(roles).filter(pluginAvailable);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => plugin.steps);
-    return { employee: profile(person), roles, plugins, pendingSteps, salesManagement:salesManagement(roles,session),
+    return { employee: profile(person), roles, plugins, pendingSteps, wecomExempt:wecomExempt(person,roles),
+      salesManagement:salesManagement(roles,session),
       wecomAccounts: directory.wecomAccounts(person.id).map(row => ({ ...accountView(row),
         ...(roles.sales && includeImpact && unbindImpact(person.id,row)),
       })) };
@@ -257,6 +265,53 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       response.headers.append('set-cookie', flowCookie('', 0, secure));
       return response;
     } finally { flow.busy = false; }
+  }
+
+  async function departmentPolicy(session, actor, body, preview) {
+    const company = tenant(), policy = accounts.salesPolicy;
+    function check() {
+      accounts.currentSession(session);
+      const rights = salesManagement(rolesFor(localPerson(actor)), session);
+      if (tenant() !== company || !rights.manageDepartments || session.salesView)
+        throw new RequestError(403, '没有销售部门授权权限');
+      if (rights.governed) accounts.currentSalesSession(session);
+      return policy.validatePolicy(company, body);
+    }
+    const departments = check();
+    if (!offboarding?.inspectDepartments) {
+      if (preview || body.previewVersion !== undefined) throw new RequestError(503, '无法连接飞书通讯录，请稍后重试');
+      return reply(200, policy.setPolicy(company, actor, body, officeConfig));
+    }
+    const scan = await offboarding.inspectDepartments();
+    return storage.transaction(() => {
+      check();
+      scan.assertCurrent();
+      if (departments.length && scan.rows.length && scan.rows.every(r=>r.pending) &&
+          (preview || body.previewVersion !== undefined))
+        throw new RequestError(503, '未能核实任何员工的飞书主部门，请检查通讯录权限后重试');
+      const matched = [], added = [], removed = [], pending = [], managersRemoved = [], changes = [];
+      for (const {person, primary, pending: unknown} of scan.rows) {
+        const before = policy.decision(person, officeConfig);
+        const match = departments.includes(primary);
+        const previous = storage.doc('office-sales-grants').get(person.id);
+        const keep = unknown && departments.includes(previous?.departmentId);
+        const after = keep ? before : policy.projection(person, officeConfig, primary, match && !!person.feishu_user_id);
+        const row = { id: person.id, name: person.name, source: before.source };
+        if (match) matched.push(row);
+        if (unknown || (match && !person.feishu_user_id)) pending.push(row);
+        if (!before.plugins.sales && after.plugins.sales) added.push(row);
+        if (before.plugins.sales && !after.plugins.sales) removed.push(row);
+        if (isSalesDelegate(before.plugins) && !isSalesDelegate(after.plugins)) managersRemoved.push(row);
+        changes.push([person.id, person.name, person.feishu_user_id, accessVersion(person), primary, unknown, after.source, after.plugins.sales]);
+      }
+      const previewVersion = createHash('sha256').update(JSON.stringify([company, actor, body.version, departments, changes])).digest('hex');
+      if (preview) return reply(200, { matched, added, removed, pending, managersRemoved, previewVersion });
+      if (body.previewVersion !== undefined && body.previewVersion !== previewVersion)
+        throw new RequestError(409, '飞书主部门或员工权限已变化，请重新核对范围');
+      const next = policy.setPolicy(company, actor, body, officeConfig);
+      scan.apply();
+      return reply(200, { ...next, pending: pending.length });
+    });
   }
 
   async function handle(request) {
@@ -502,15 +557,35 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         authorized();
         return reply(200,{archive:archive(storage.getCustomer(card.id).body)});
       }
-      if (path === 'admin/sales-policy' || path === 'admin/sales-access' || path === 'admin/sales-manager') {
+      if (path === 'admin/sales-policy' || path === 'admin/sales-policy/preview')
+        return await departmentPolicy(session, actor, body, path.endsWith('/preview'));
+      if (path === 'admin/sales-access' && body.action === 'department') {
+        const check = () => {
+          accounts.currentSalesSession(session);
+          if (!salesManagement(rolesFor(localPerson(actor)),session).manageManagers)
+            throw new RequestError(403, '仅销售超级管理员可切换销售资格来源');
+          const person = localPerson(body.employeeId);
+          if (!person || body.version !== accessVersion(person) || !accounts.salesPolicy.decision(person,officeConfig).canUseDepartment)
+            throw new RequestError(409, '请先核对该员工的主部门授权及销售岗位');
+          return person;
+        };
+        const scan = await offboarding.inspectDepartments(check().id);
+        return storage.transaction(() => {
+          const person = check();
+          scan.assertCurrent();
+          accounts.salesPolicy.useDepartment(person, actor, scan.rows[0]?.primary, officeConfig);
+          scan.apply();
+          return ok();
+        });
+      }
+      if (path === 'admin/sales-access' || path === 'admin/sales-manager') {
         return storage.transaction(() => {
           accounts.currentSession(session);
           const rights = salesManagement(rolesFor(localPerson(actor)),session);
           const manager = path === 'admin/sales-manager';
-          const allowed = manager ? rights.manageManagers : path === 'admin/sales-policy' ? rights.manageDepartments : rights.manageSales;
+          const allowed = manager ? rights.manageManagers : rights.manageSales;
           if (!allowed) return errorReply(403, '没有此项销售授权权限');
           if (rights.governed) accounts.currentSalesSession(session);
-          if (path === 'admin/sales-policy') return reply(200, accounts.salesPolicy.setPolicy(tenant(), actor, body, officeConfig));
           const target = localPerson(body.employeeId);
           if (!target) return errorReply(404, '找不到本公司的员工');
           if ((manager || body.version!==undefined) && body.version!==accessVersion(target))
@@ -542,8 +617,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           }
           const cached = storage.doc('office-directory-state').get('profile:' + person.id);
           const decision = accounts.salesPolicy.decision(person, officeConfig);
-          return { ...profile(person), status: person.status, roles, pluginStates, salesAccessVersion:accessVersion(person),
+          return { ...profile(person), status: person.status, roles, pluginStates, wecomExempt:wecomExempt(person,roles),
+            salesAccessVersion:accessVersion(person),
             salesSource: decision.source, managerEligible:decision.eligible, salesDelegate:isSalesDelegate(roles),
+            canUseDepartment:data.salesManagement.manageManagers && decision.canUseDepartment,
             primaryDepartmentId: cached?.primaryDepartmentId || null, departmentNames: cached?.departmentNames || {},
             wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(accountView) };
         });

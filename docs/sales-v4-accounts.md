@@ -8,12 +8,14 @@
 
 独立配置 `office.salesGovernance.tenantKey` 指明适用的公司。未配置的环境沿用旧的公司管理员授权规则。分级模式通过 `office.employeeRoles` 的工作台员工稳定键配置销售超级管理员 `sales: "admin"`，老板看板需另配 `boss: "boss"`。不能按姓名、简称或历史默认岗位推断超管和看板权限。保留至少一位显式销售超管。原有公司管理员的人事授权独立核验，销售管理身份不能用旧岗位接口改派人事或其他跨插件岗位。
 
-对已经有显式销售权限或旧默认销售岗位、需要切到主部门管理的人员设置 `sales: "department"`。先核对部门授权和在职身份，再启用对应覆盖。该标志只替换销售来源，保留工作脉搏等原岗位。人工停用优先。没有有效主部门凭据时，不允许通过手工开通绕过该标志。对新员工，已核实的授权主部门可以按原规则授予普通销售。
+对已有普通销售岗位的员工，先保存主部门规则并核实在职状态。超管可逐人确认「改按主部门」，也可由运维按原配置方式设置 `sales: "department"`。两种方式都只替换销售来源，保留工作脉搏等其他岗位。人工停用优先，不能手工开通绕过主部门核验。改按主部门后，调出不回落到原独立岗位。调回只恢复普通销售资格，管理资格需重新任命。
+
+办公身份和员工列表中的 `wecomExempt` 只用于提示及覆盖率统计。兼具销售超管和老板看板、没有在用工作号、未标明需要接待的员工，可用飞书直接查看，免计入企微绑定分母。实际承担接待的超管可按员工稳定键配置 `office.employeeRoles[id].salesReception=true`。有在用工作号的超管计入分母，仅已核验的在用绑定计入分子，每人最多计一次。企微核验、客户访问与看板授权仍按原接口独立复核。
 
 | 接口 | 分级模式行为 |
 | --- | --- |
 | GET `/office-api/me` | `salesManagement` 提供 `governed`、`manageDepartments`、`manageManagers`、`manageSales` 和 `manageSettings`。管理员的销售岗位为 `manager`，公司管理入口为派生的 `sales_delegate`，不拥有 Harness 系统管理权。旧主管不会自动取得派生入口。 |
-| GET `/office-api/admin/employees` | 返回 `managerEligible`、`salesDelegate`、`salesAccessVersion`，以及 `salesSetup.salesSuperAdmins`。 |
+| GET `/office-api/admin/employees` | 返回 `managerEligible`、`salesDelegate`、`salesAccessVersion`、`canUseDepartment`、`wecomExempt`，以及 `salesSetup.salesSuperAdmins`。主部门为根部门时显示「公司直属」，主部门不明时不从兼职部门推断授权。 |
 | POST `/office-api/admin/sales-manager` | 仅销售超管可提交 `employeeId`、`action`（`appoint` 或 `remove`）、`version`（员工的 `salesAccessVersion`）。只对同租户、在职、有真实主部门授权的普通销售执行，不能自任。旧版本或不符合条件返回 409，无权返回 403。任免留痕，销售会话失效，其他岗位不变。 |
 | POST `/office-api/admin/sales-policy`、`/office-api/admin/settings` | 销售超管可修改，销售管理员不可修改。 |
 | POST `/office-api/admin/sales-access` | 两级销售管理人员均可管理其他普通销售的资格。管理员不能在此调整自己、其他管理员或主管。 |
@@ -27,8 +29,9 @@
 | 接口 | 操作与核验 |
 |---|---|
 | GET `/office-api/admin/employees` | 返回员工有效岗位、`salesSource`、主部门编号、已知部门名、工作号和 `salesPolicy`。员工来源可为配置、独立岗位、部门、人工开通、人工停用、已停用或未开通。 |
-| POST `/office-api/admin/sales-policy` | 分级模式由销售超级管理员、兼容模式由公司管理员提交 `departments` 编号数组和当前 `version`。空数组关闭部门自动授权，重复或过期的规则版本返回 409。 |
-| POST `/office-api/admin/sales-access` | 分级模式由销售超级管理员或受任命的销售管理员、兼容模式由公司管理员指定本租户在职员工 `employeeId`，`action` 为 grant、deny 或 inherit。禁止修改自己的资格、主管、超级管理员和已移出销售名单的员工。 |
+| POST `/office-api/admin/sales-policy/preview` | 按保存规则的管理权限提交 `departments` 与当前 `version`。只读核实已登记在职员工，返回主部门匹配 `matched`、新增 `added`、撤销 `removed`、待核实 `pending`、免任 `managersRemoved` 和 `previewVersion`。不写岗位和档案。选有部门但所有查询均待核实时返回 503。 |
+| POST `/office-api/admin/sales-policy` | 分级模式由销售超管、兼容模式由公司管理员提交 `departments` 编号数组和当前 `version`。新版页面带回 `previewVersion`，重新读取飞书并复核操作者、员工、任期与规则。范围变化返回 409。保存时同步已核实的主部门资格，返回新规则和待核人数，未核实人员不新增资格。空数组关闭自动授权。保存规则不批量替换独立岗位。 |
+| POST `/office-api/admin/sales-access` | 普通授权支持 grant、deny、inherit。另有 `action: "department"`，仅分级模式销售超管可提交其他普通销售的 `employeeId` 和 `version`（员工的 `salesAccessVersion`）。须保有有效部门授权，现场重查仍匹配后以租户、员工键及飞书身份保存来源并留痕。查询失败、主部门变化或版本过期返回 409。不修改主管、超管、已停用人员或其他插件权限。 |
 | GET `/office-api/admin/unclaimed` | 可见队列中保留已核验使用人但有待处理存量的工作号。普通认领只允许已核验的本人。未绑定时不允许预览和提交，也不会自动创建绑定。 |
 | POST `/office-api/admin/unclaimed/preview` | 传入 `userId` 与 `employeeId`，接待企业取自工作台配置。若 M1 跳过部分成员，服务端只对本次候选逐户补查企微完整接待详情。工作号或添加时间不匹配、详情不完整的客户继续待核。返回工作号、候选员工、拟认领、排除、保留已分配人数、任务数、档案任务数及五分钟有效的 `preview`。 |
 | POST `/office-api/admin/unclaimed/assign` | 提交相同参数及 `preview`。有跳过成员时重新查详情，不接受客户端提供的核验结果。网络查询后复核管理员会话、双方资格与企业，无法核验时返回 409。复核在职资格、公司、队列、成员、绑定、客户版本和任务范围。过期或变更需重新预览。提交和回执在本地同一事务中完成，重复提交相同确认返回原回执。 |

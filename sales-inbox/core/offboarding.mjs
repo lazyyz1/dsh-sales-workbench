@@ -657,6 +657,59 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     } finally { busy.delete(id); }
   }
 
+  // A preview must not run the offboarding workflow or update an employee's grants.
+  async function inspectDepartments(employeeId) {
+    const company = tenant(), app = appId();
+    if (!company || !app || companyOnly) throw new RequestError(503, '请先核对公司飞书通讯录配置');
+    const roster = () => accounts.members().filter(p => p.status === 'active' && p.feishu_tenant === company &&
+      (!employeeId || p.id === employeeId));
+    const people = roster();
+    const stamp = p => JSON.stringify([p.id, p.sales_epoch, directoryKey(p), employment(p.id)?.id, metadata.get(readRevision(p.id))]);
+    const initial = people.map(stamp);
+    const names = new Map();
+    const nameFor = id => {
+      if (id === '0') return '公司直属';
+      if (!names.has(id)) names.set(id, Promise.resolve().then(() => departments[id] || platforms.department(id)).catch(() => null));
+      return names.get(id);
+    };
+    async function inspect(person) {
+      const [type, id] = directoryKey(person);
+      if (!id) return { person, pending: true };
+      let user;
+      try { user = await platforms.employee(id, type, company); }
+      catch { return { person, pending: true }; }
+      if (!user || user.deleted || user.status?.is_resigned) return { person, pending: true };
+      const inactive = user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true;
+      const primary = verifiedDepartment(user);
+      if (!primary) return { person, pending: !inactive, inactive };
+      const label = await nameFor(primary);
+      return { person, primary, label, departmentIds: user.department_ids, pending: false };
+    }
+    const rows = [];
+    for (let i = 0; i < people.length; i += 4) {
+      rows.push(...await Promise.all(people.slice(i,i+4).map(inspect)));
+    }
+    function assertCurrent() {
+      if (tenant() !== company || appId() !== app || JSON.stringify(initial) !== JSON.stringify(roster().map(stamp)))
+        throw new RequestError(409, '员工身份或通讯录状态已变化，请重新核对范围');
+    }
+    function apply() {
+      for (const { person, primary, pending, inactive, departmentIds, label } of rows) {
+        if (pending) continue;
+        const key = 'profile:' + person.id;
+        const previous = metadata.get(key) || {};
+        const departmentNames = { ...previous.departmentNames };
+        if (label) departmentNames[primary] = label;
+        // Only department data was checked. Do not advance the full profile's freshness clock.
+        metadata.set(readRevision(person.id), randomUUID());
+        metadata.set(key, { ...previous, primaryDepartmentId: primary ?? null, departmentNames,
+          ...(primary && { departmentIds, department: departmentNames[primary] || '部门名称待核实' }) });
+        accounts.salesPolicy.observe(directory.get(person.id), primary, inactive);
+      }
+    }
+    return { rows, assertCurrent, apply };
+  }
+
   async function readProfile(person, { force = false } = {}) {
     if (!person || person.status !== 'active' || person.feishu_tenant !== tenant()) return;
     const key = 'profile:' + person.id;
@@ -684,7 +737,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     for (const dept of departmentIds) {
       const cacheKey = 'department:' + JSON.stringify([tenant(), dept]);
       const cached = metadata.get(cacheKey);
-      let name = departments[dept] || (cached && now() - cached.at < 86400000 && cached.name);
+      let name = dept === '0' ? '公司直属' : departments[dept] || (cached && now() - cached.at < 86400000 && cached.name);
       if (!name) {
         try {
           name = await platforms.department(dept);
@@ -853,7 +906,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   const takeovers = createAccountTakeover({storage,directory,now,publish,eligible,jobFor,currentJobs,currentKey,
     currentTerm,update,busy,responsibility,assignment,changeState,audit,transfer});
   const {assignAccount,takeoversFor,verifyAccount,acceptAccount} = takeovers;
-  return { assignAccount,takeoversFor,verifyAccount,acceptAccount, feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair, activeFollowers, approveUnmatched,
+  return { assignAccount,takeoversFor,verifyAccount,acceptAccount, feishuEvent, wecomDeleted, reconcile, refreshProfile, inspectDepartments, tick, changeSuccessor, confirm, retry, setSettings, details, reviewPair, activeFollowers, approveUnmatched,
     list() {
       const last = metadata.get('reconciled:' + tenant()) || {};
       return { settings: { wecomInherit: policy(), reconcileAt: reconcileAt(), timezone: timezone() },

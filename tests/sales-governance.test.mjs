@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { createOfficeApi } from '../sales-inbox/core/office-api.mjs';
+import { createOffboarding } from '../sales-inbox/core/offboarding.mjs';
 import { createMobileSessions } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
 import { actorContext, can, canWriteOwner } from '../sales-inbox/platform/authorization.mjs';
 import { createHarnessAdminGate } from '../sales-inbox/core/harness-admin.mjs';
 
 const tenant = 'tenant-lab', appId = 'cli_local', corpId = 'wwFixture', dept = 'od_sales';
-function setup(t) {
+function setup(t,employee) {
   const folder = mkdtempSync(join(tmpdir(),'sales-governance-'));
   const storage = initializeWorkbench(folder);
   t.after(()=>{ storage.close(); rmSync(folder,{recursive:true,force:true}); });
@@ -33,7 +34,9 @@ function setup(t) {
   const companyIdentity=()=>({tenantKey:tenant});
   const api=createOfficeApi({accounts,storage,companyIdentity,officeConfig:office,workPulseAvailable:true,
     feishuLogin:{teamAppId:()=>appId},wecomLoginConfig:()=>({corpId}),
-    offboarding:{setSettings:()=>({ok:true}),list:()=>({items:[]})}});
+    offboarding:employee ? createOffboarding({storage,accounts,tenant:()=>tenant,appId:()=>appId,
+      settings:{get:()=>null},rolesFor:p=>accounts.officeRolesFor(p),platforms:{employee,department:async id=>id===dept?'销售部':'其他部门'}})
+      : {setSettings:()=>({ok:true}),list:()=>({items:[]})}});
   const request=(cookie,path,body)=>api.handle(new Request('https://lab.invalid/office-api/'+path,{
     method:body?'POST':'GET',headers:{cookie,origin:'https://lab.invalid','content-type':'application/json'},
     ...(body&&{body:JSON.stringify(body)})}));
@@ -49,6 +52,102 @@ function setup(t) {
   };
   return {ids,office,accounts,directory,get,roles,login,session,request,root,row,manage,policy,enable,storage,gate};
 }
+
+test('主部门预览直接读取飞书，兼职和人工停用不新增，保存后立即生效且保留独立岗位',async t=>{
+  const f=setup(t,async id=>({
+    status:{is_resigned:false,is_activated:true},department_ids:[dept,'od_other'],
+    orders:[{department_id:['mock4','mock5','mock6'].includes(id)?dept:'od_other',is_primary_dept:true}]
+  }));
+  f.office.employeeRoles[f.ids[5]]={sales:'sales'};
+  await f.request(f.root,'admin/sales-access',{employeeId:f.ids[6],action:'deny'});
+  const body={departments:[dept],version:0};
+  const preview=await f.request(f.root,'admin/sales-policy/preview',body);
+  assert.equal(preview.status,200);
+  const plan=await preview.json();
+  assert.deepEqual(plan.matched.map(r=>r.name).sort(),['员工4','员工5','员工6']);
+  assert.deepEqual(plan.added.map(r=>r.name),['员工4']);
+  assert.equal(f.roles(4).sales,undefined);
+  assert.equal((await f.row(4)).primaryDepartmentId,null);
+  const saved=await f.request(f.root,'admin/sales-policy',{...body,previewVersion:plan.previewVersion});
+  assert.equal(saved.status,200);
+  assert.equal((await f.row(4)).salesSource,'department');
+  assert.equal((await f.row(4)).managerEligible,true);
+  assert.equal((await f.row(5)).salesSource,'configuration');
+  assert.equal((await f.row(6)).salesSource,'denied');
+  assert.equal(f.roles(8).sales,undefined);
+  assert.equal((await f.row(8)).department,'其他部门');
+});
+
+test('部门范围在保存前重新核验，查询失败单列，全部失败不得将未知当作零人授权',async t=>{
+  let moved=false,offline=false;
+  const f=setup(t,async id=>{
+    if(offline || id==='mock8')throw Error('unavailable');
+    return {status:{is_resigned:false,is_activated:true},department_ids:[id==='mock4'&&!moved?dept:'od_other']};
+  });
+  const path='admin/sales-policy',body={departments:[dept],version:0};
+  assert.equal((await f.request(f.login(7),path+'/preview',body)).status,403);
+  const plan=await (await f.request(f.root,path+'/preview',body)).json();
+  assert.deepEqual(plan.pending.map(p=>p.name),['员工8']);
+  moved=true;
+  assert.equal((await f.request(f.root,path,{...body,previewVersion:plan.previewVersion})).status,409);
+  assert.equal(f.policy.policy(tenant).version,0);
+  offline=true;
+  assert.equal((await f.request(f.root,path+'/preview',body)).status,503);
+  assert.equal(f.roles(4).sales,undefined);
+});
+
+test('公司直属和多部门员工显示主部门，老板免绑不影响有接待任务的超管和普通销售',async t=>{
+  const f=setup(t,async id=>({status:{is_resigned:false,is_activated:true},
+    department_ids:id==='mock0'?['0']:[dept,'od_media'],
+    orders:id==='mock0'?[]:[{department_id:'od_media',is_primary_dept:true}]}));
+  f.office.employeeRoles[f.ids[2]].salesReception=true;
+  f.directory.bind(f.ids[3],{corpId,userId:'on-duty'});
+  f.office.employeeRoles[f.ids[5]]={sales:'sales',boss:'boss'};
+  const path='admin/sales-policy',body={departments:[dept],version:0};
+  const plan=await (await f.request(f.root,path+'/preview',body)).json();
+  assert.equal(plan.matched.length,0);
+  assert.equal((await f.request(f.root,path,{...body,previewVersion:plan.previewVersion})).status,200);
+  assert.equal((await f.row(0)).department,'公司直属');
+  assert.equal((await f.row(1)).department,'其他部门');
+  for (const i of [0,1]) {
+    assert.equal((await f.row(i)).wecomExempt,true);
+    assert.equal((await (await f.request(f.login(i),'me')).json()).wecomExempt,true);
+    assert.equal(f.roles(i).sales,'admin');
+  }
+  for(const i of [2,3,5])assert.equal((await f.row(i)).wecomExempt,false);
+});
+
+test('超管逐人切换原销售来源，必须现场重查主部门，调出不回落旧岗位，调回不恢复任命',async t=>{
+  let primary=dept;
+  const f=setup(t,async id=>({status:{is_resigned:false,is_activated:true},
+    department_ids:[id==='mock5'?primary:dept]}));
+  f.office.employeeRoles[f.ids[5]]={sales:'sales','work-pulse':'employee'};
+  delete f.office.employeeRoles[f.ids[4]];
+  const change=async(i,cookie=f.root)=>f.request(cookie,'admin/sales-access',{
+    employeeId:f.ids[i],action:'department',version:(await f.row(i)).salesAccessVersion});
+  assert.equal((await change(5)).status,409);
+  await f.request(f.root,'admin/sales-policy',{departments:[dept],version:0});
+  assert.equal((await f.row(5)).canUseDepartment,true);
+  assert.equal((await change(4)).status,200);
+  assert.equal((await f.manage(4,'appoint')).status,200);
+  assert.equal((await change(5,f.login(4))).status,403);
+  assert.equal((await change(0)).status,409);
+  primary='od_other';
+  assert.equal((await change(5)).status,409);
+  assert.equal((await f.row(5)).salesSource,'configuration');
+  primary=dept;
+  assert.equal((await change(5)).status,200);
+  assert.equal((await f.row(5)).salesSource,'department');
+  assert.equal((await f.manage(5,'appoint')).status,200);
+  const session=f.login(5);
+  f.policy.observe(f.get(5),'od_other');
+  assert.equal(f.roles(5).sales,undefined);
+  assert.equal(f.roles(5)['work-pulse'],'employee');
+  assert.equal((await f.request(session,'admin/employees')).status,403);
+  f.policy.observe(f.get(5),dept);
+  assert.equal(f.roles(5).sales,'sales');
+  assert.equal((await change(5)).status,409);
+});
 
 test('四名显式销售超管可管理销售部门和系统且拥有看板，不能由此分配人事权限或改他人客户',async t=>{
   const f=setup(t);

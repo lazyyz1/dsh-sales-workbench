@@ -447,6 +447,43 @@
     .takeover-card .muted { line-height:1.65; }
     .takeover-card .takeover-count { font-size:13px; padding:10px 12px; background:var(--blue-soft); border-radius:9px; overflow-wrap:anywhere; }
     @media(max-width:440px) { .takeover-card { padding:13px; } .takeover-card .journey { font-size:11px; gap:4px; } }
+    .policy-dialog { width:min(550px,calc(100% - 24px)); }
+    .policy-dialog .nset-meta { min-width:0; overflow-wrap:anywhere; }
+    .policy-dialog .nset-row input { flex:none; }
+    .policy-dialog details { margin:14px 0; font-size:13px; color:var(--mute); }
+    .policy-dialog summary { cursor:pointer; margin-bottom:8px; }
+    .policy-dialog .audit-totals div { min-width:0; padding-inline:10px; }
+    .policy-dialog .audit-totals { margin-top:16px; }
+    @media(max-width:480px) {
+      .policy-dialog .audit-totals div { padding-inline:5px; font-size:11px; text-align:center; }
+      .policy-dialog .audit-totals b { font-size:17px; }
+      .staff-table .ops small { flex-basis:100%; }
+    }
+    .dept-result { display:flex; justify-content:space-between; align-items:center; gap:12px;
+      padding:11px 0; font-size:13px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+    .dept-result:last-child { border:0; }
+    .dept-result small { color:var(--mute); font-size:12px; display:block; margin-top:3px; }
+    .dept-result .state-note { flex-shrink:0; }
+    .dept-help { font-size:12px; line-height:1.7; color:var(--mute); margin:10px 0 0; overflow-wrap:anywhere; }
+    .dept-help[role=alert] { color:var(--red); }
+    .staff-table .chip { background:var(--surface); color:var(--mute); border:1px solid var(--line); }
+    .staff-table .chip[data-plugin=sales] { background:var(--blue-soft); color:var(--blue); border-color:transparent; }
+    .staff-table .chip[data-plugin=boss] { color:var(--ink); font-weight:550; }
+    .staff-table .person-name { font-weight:600; margin-bottom:3px; }
+    .staff-table .muted { line-height:1.55; }
+    .staff-table .ops { gap:8px; margin-top:5px; }
+    .staff-table .ops .btn { padding:2px 5px; }
+    .staff-table .btn[data-action=deny] { color:var(--mute); }
+    .staff-table .btn[data-action=deny]:hover { color:var(--red); background:var(--red-soft); }
+    .binding-exempt { display:flex; flex-wrap:wrap; gap:6px; align-items:center; color:var(--mute); font-size:12px; }
+    .binding-exempt b { color:var(--ink); font-weight:500; }
+    @media(min-width:981px) {
+      .staff-table { table-layout:fixed; width:100%; }
+      .staff-table th:first-child { width:19%; }
+      .staff-table th:nth-child(2) { width:10%; }
+      .staff-table th:nth-child(3) { width:36%; }
+      .staff-table td { overflow-wrap:anywhere; }
+    }
     @media (prefers-reduced-motion:reduce) { button { transition:none; } }
 
   </style>
@@ -531,7 +568,7 @@
     const roleLabels = { admin: '超级管理员', manager: '主管', sales: '普通销售' };
     const salesLabel = row => row.salesDelegate ? '管理员' : roleLabels[row.roles.sales] || '销售';
     const hrRoleLabels = { admin: '人事管理员', reviewer: '审核员', staff: '人事员工' };
-    const pluginNames = { sales: '销售', hr: '人事', boss: '老板看板', 'work-pulse': '工作脉搏', company: '公司管理' };
+    const pluginNames = { sales: '销售', hr: '人事', boss: '老板看板', 'work-pulse': '工作脉搏', 'work-journal':'工作记录', company: '公司管理' };
 
     const el = (tag, props = {}, ...kids) => {
       const node = document.createElement(tag);
@@ -956,22 +993,71 @@ const reviewLabels = {
       const ids = [...new Set([...policy.departments, ...Object.keys(names)])].filter(id => id !== '0');
       const options = ids.map(id => el('input', { type:'checkbox', value:id, checked:policy.departments.includes(id) }));
       const extra = el('input', { type:'text', placeholder:'其他部门 ID，多个用逗号分隔', 'aria-label':'其他飞书部门编号' });
-      const dialog = el('dialog', {}, el('h2', {}, '按飞书主部门开通销售'),
-        el('p', { class:'dlg-sub' }, '仅开通普通销售。子部门需单独勾选，部门改名无需调整。人工停用优先。'),
-        el('div', { style:'max-height:42vh;overflow:auto' }, options.map(input => el('label', { class:'nset-row' },
-          el('span', {class:'nset-meta'}, el('b',{},names[input.value] || '部门名称待核实'),
-            el('small',{},input.value + ' · 已登记 ' + state.employees.filter(p => p.primaryDepartmentId === input.value).length + ' 人')),input))),
-        el('label',{class:'nset-meta'},el('small',{},'未列出的部门可填写飞书部门编号'),extra),
-        el('div',{class:'ops'}, el('button',{class:'btn',onclick:()=>dialog.close()},'取消'),
-          el('button',{class:'btn primary',onclick:async () => {
-            const departments = [...new Set([...options.filter(x=>x.checked).map(x=>x.value),...extra.value.split(/[，,\s]+/).filter(Boolean)])];
-            const matches = state.employees.filter(p => p.status === 'active' && departments.includes(p.primaryDepartmentId));
-            const remove = state.employees.filter(p => p.salesSource === 'department' && !departments.includes(p.primaryDepartmentId));
-            if (!await confirmBox('确认部门授权范围？','已登记主部门匹配 ' + matches.length + ' 人。预计撤销 ' + remove.length +
-              ' 人的部门授权。新增资格在下次飞书登录或通讯录对账核实后生效，独立岗位保留。','保存规则')) return;
-            dialog.close();
-            act('/office-api/admin/sales-policy',{departments,version:policy.version},'部门授权规则已保存。');
-          }},'核对范围')));
+      const dialog = el('dialog',{class:'policy-dialog','aria-labelledby':'dept-title'});
+      const title = text => el('h2',{id:'dept-title'},text);
+      const status = el('p',{class:'dept-help',role:'status'});
+      const button = (text,onclick,primary=false) => el('button',{class:'btn'+(primary?' primary':''),onclick},text);
+      const cancel = () => dialog.close();
+      const describe = id => names[id] || id;
+      const select = () => {
+        const review = button('核对范围',async () => {
+          const departments = [...new Set([...options.filter(x=>x.checked).map(x=>x.value),...extra.value.split(/[，,\s]+/).filter(Boolean)])];
+          const payload = { departments, version:policy.version };
+          review.disabled = true;
+          for (const field of [...options,extra]) field.disabled = true;
+          status.setAttribute('role','status');
+          status.textContent = '正在从飞书核实主部门和在职状态…';
+          try {
+            const result = await api('/office-api/admin/sales-policy/preview',payload);
+            if (dialog.open) showPlan(payload,result);
+          } catch (e) {
+            status.setAttribute('role','alert');
+            status.textContent = e.message;
+          } finally {
+            review.disabled = false;
+            for (const field of [...options,extra]) field.disabled = false;
+          }
+        },true);
+        status.textContent = '';
+        dialog.replaceChildren(title('按飞书主部门开通销售'),
+          el('p',{class:'dlg-sub'},'仅按主部门开通普通销售。兼职部门不计入，子部门需单独勾选。'),
+          el('div',{class:'audit-list'},options.map(input=>el('label',{class:'nset-row'},
+            el('span',{class:'nset-meta'},el('b',{},describe(input.value)),
+              el('small',{},policy.departments.includes(input.value)?'已启用':'可选部门')),input))),
+          el('details',{open:!ids.length || !!extra.value},el('summary',{},'添加未列出的飞书部门'),extra),
+          status,el('div',{class:'ops'},button('取消',cancel),review));
+      };
+      const showPlan = (payload,plan) => {
+        const {matched,added,removed,pending,managersRemoved,previewVersion} = plan;
+        const total = (label,items,warn=false) => el('div',{class:warn && items.length?'warn':''},label,el('b',{},items.length+' 人'));
+        const has = (list,row) => list.some(item=>item.id===row.id);
+        const outcome = row => has(removed,row) ? ['撤销销售','r'] : has(pending,row) ? ['待核实','a'] :
+          has(added,row) ? ['新增普通销售','g'] : row.source==='denied'||row.source==='inactive' ? ['保持停用',''] :
+          row.source==='department' ? ['保留部门授权','g'] : ['保留原岗位',''];
+        const rows = [...new Map([...matched,...removed,...pending].map(p=>[p.id,p])).values()];
+        const summary = payload.departments.length ? payload.departments.map(describe).join('、') : '关闭全部部门自动授权';
+        const save = button('保存规则',()=>{
+          if (!dialog.open || !previewVersion) return;
+          dialog.close();
+          act('/office-api/admin/sales-policy',{...payload,previewVersion},
+            pending.length ? '规则已保存，仍有 '+pending.length+' 人待核实。' : '已保存规则并同步主部门资格。');
+        },true);
+        dialog.replaceChildren(title('确认部门授权范围'),el('p',{class:'dept-help'},summary),
+          el('div',{class:'audit-totals'},total('主部门匹配',matched),total('新增销售',added),total('撤销销售',removed,true),total('待核实',pending,true)),
+          el('div',{class:'audit-list'},rows.length?rows.map(row=>{
+            const [text,tone]=outcome(row);
+            return el('div',{class:'dept-result'},
+              el('div',{},el('b',{},row.name),el('small',{},'当前 · '+(sources[row.source]||'待核实'))),
+              el('span',{class:'state-note','data-tone':tone},text));
+          }):el('p',{class:'dept-help'},'已核实的员工中没有匹配人员或需要撤销的销售资格。')),
+          ...managersRemoved.length ? [el('p',{class:'dept-help',role:'alert'},'同时免去销售管理员资格的有 '+managersRemoved.map(p=>p.name).join('、'))] : [],
+          ...pending.length ? [el('p',{class:'dept-help'},'待核实人员不会新增权限。移除部门会撤销该部门原有的自动授权。')] : [],
+          el('p',{class:'dept-help'},'保存时会再次核对飞书。独立岗位和个人配置保留，人工停用优先。'),
+          el('div',{class:'ops'},button('返回修改',select),save));
+        dialog.scrollTop=0;
+        dialog.querySelector('button').focus();
+      };
+      select();
       presentDialog(dialog);
     }
     const sources = { configuration:'个人配置', assigned:'独立岗位', department:'飞书主部门', denied:'人工停用',
@@ -980,6 +1066,12 @@ const reviewLabels = {
       const edit = state.rights?.manageSales && row.id !== state.actor && row.status === 'active' &&
         row.pluginStates?.sales?.status !== 'removed' && !['admin','manager'].includes(row.roles?.sales);
       const manager = state.rights?.manageManagers && row.managerEligible && row.id !== state.actor;
+      const switchSource = async () => {
+        if (await confirmBox('改按主部门授权 · '+row.name+'？',
+          '将重新核实飞书主部门。调出授权部门后，原销售岗位不再生效，调回只恢复普通销售。其他岗位、客户和企微绑定保留。','确认切换'))
+          act('/office-api/admin/sales-access',{employeeId:row.id,action:'department',version:row.salesAccessVersion},
+            '已改按飞书主部门授权。需要兼任管理员时，请另行任命。');
+      };
       const title = row.salesDelegate ? '免去销售管理员' : '任命销售管理员';
       const changeManager = async () => {
         if (await confirmBox(title + ' · ' + row.name + '？', row.salesDelegate ?
@@ -988,13 +1080,14 @@ const reviewLabels = {
           act('/office-api/admin/sales-manager',{employeeId:row.id,action:row.salesDelegate?'remove':'appoint',
             version:row.salesAccessVersion},'已更新管理资格，请通知该员工重新登录。');
       };
-      const action = (kind, text) => el('button',{class:'btn quiet',onclick:async () => {
+      const action = (kind, text) => el('button',{class:'btn quiet','data-action':kind,onclick:async () => {
         if (await confirmBox(text + ' · ' + row.name + '？', kind === 'grant' ?
           '此员工将能查看同公司的全部客户，仅能修改本人负责的客户。不会认领历史客户。' :
           '授权变化立即生效，保留账号绑定和客户归属。恢复按规则时将重新使用部门或独立岗位。',text))
           act('/office-api/admin/sales-access',{ employeeId:row.id, action:kind, version:row.salesAccessVersion },'已更新销售权限。');
       }},text);
       return el('div',{class:'ops'},el('small',{class:'muted'},'销售 · ' + (sources[row.salesSource] || '待核对')),
+        edit && row.canUseDepartment && el('button',{class:'btn quiet',onclick:switchSource},'改按主部门'),
         manager && el('button',{class:'btn quiet',onclick:changeManager},title),
         edit && (row.roles.sales ? action('deny','停用销售') : action('grant','开通销售')),
         edit && ['denied','manual'].includes(row.salesSource) && action('inherit','恢复按规则'));
@@ -1103,28 +1196,28 @@ const reviewLabels = {
         state.rights?.governed ? !setup.salesSuperAdmins && '尚未指定销售超级管理员。' :
           !setup.companyAdmins && '尚无公司管理员，请先指定公司管理员后再开通岗位。',
         !state.salesPolicy?.departments?.length && '销售部门自动授权未启用，现有独立授权保留。',
-        !setup.binding.enabled && '企微网页扫码待配置，请核对'+setup.binding.missing.join('、')+'。',
+        !setup.binding.enabled && '企微网页扫码待配置，请核对'+setup.binding.missing.join('、')+'。已绑定工作号和飞书登录可继续使用。',
       ].filter(Boolean);
       const statusDot = status => status === 'active' ? dotStatus('在职', 'g') : status === 'disabled' ? dotStatus('已离职', '') : dotStatus(status || '未知', 'a');
       return [...(hints?.length ? [el('div',{class:'check-tools'},el('div',{class:'copy'},
         el('b',{},'销售入职检查'),hints.map(text=>el('div',{class:'muted'},text))))] : []),
-        el('div', { class: 'scroll' }, rows.length ? el('table', { class: 'stack' },
-        el('thead', {}, el('tr', {}, ['员工', '公司状态', '跨插件岗位', '已绑企微工作号'].map(text => el('th', {}, text)))),
+        el('div', { class: 'scroll' }, rows.length ? el('table', { class: 'stack staff-table' },
+        el('thead', {}, el('tr', {}, ['员工与主部门', '公司状态', '岗位与权限', '企微工作号'].map(text => el('th', {}, text)))),
         el('tbody', {}, rows.map(row => el('tr', {},
           el('td', { 'data-l': '员工' },
             el('div', { class: 'person-cell' },
               el('span', { class: 'avatar', 'aria-hidden': 'true' }, [...(row.name || '?')][0]),
-              el('div', {}, el('div', { class: 'person-name' }, row.name), el('div', { class: 'muted' }, row.department || '未分部门')))),
+              el('div', {}, el('div', { class: 'person-name' }, row.name), el('div', { class: 'muted' }, row.department || '部门待核实')))),
           el('td', { 'data-l': '公司状态' }, statusDot(row.status)),
-          el('td', { 'data-l': '跨插件岗位' }, el('div', { class: 'chips' }, Object.entries(row.roles || {}).filter(
+          el('td', { 'data-l': '岗位与权限' }, el('div', { class: 'chips' }, Object.entries(row.roles || {}).filter(
             ([plugin, role]) => plugin !== 'company' || role === 'admin').map(([plugin, role]) =>
-            el('span', { class: 'chip' }, plugin === 'hr' ? hrRoleLabels[role] :
+            el('span', { class: 'chip', 'data-plugin':plugin }, plugin === 'hr' ? hrRoleLabels[role] :
               (pluginNames[plugin] || plugin) + (plugin === 'sales' ? ' · ' + salesLabel(row) : ''))),
             row.pluginStates?.sales?.status === 'removed' ? el('span', { class: 'chip' }, '已移出销售') : null,
             !Object.keys(row.roles || {}).length && row.pluginStates?.sales?.status !== 'removed' ? el('span', { class: 'muted' }, '无有效岗位') : null,
             state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null),
             state.salesPolicy && salesControls(row)),
-          el('td', { 'data-l': '已绑企微工作号' }, el('div', { class: 'chips' }, (row.wecomAccounts || []).filter(a => a.status !== 'unbound').length
+          el('td', { 'data-l': '企微工作号' }, el('div', { class: 'chips' }, (row.wecomAccounts || []).filter(a => a.status !== 'unbound').length
             ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('button', { class: 'account-edit',
               title: a.userId, disabled:a.bindingStatus !== 'verified', onclick:()=>editLimit(a) },
               el('b',{},(a.name || a.userId) + (a.primary ? ' · 主号' : '')),
@@ -1132,7 +1225,8 @@ const reviewLabels = {
                 (a.restriction?.label || (a.bindingStatus === 'verified' ? '登记限加' : '待核验'))),
               a.previousNames?.length ? el('small',{},'曾用名 · '+a.previousNames.join('、')) : null,
               a.lastSyncedAt && el('small',{},'同步于 '+when(a.lastSyncedAt))))
-            : el('span', { class: 'muted' }, row.roles?.sales ? '待绑定' : '—'))))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
+            : row.wecomExempt ? el('span',{class:'binding-exempt'},el('b',{},'无需绑定企微'),'飞书直接登录')
+              : el('span', { class: 'muted' }, row.roles?.sales ? '待绑定' : '—'))))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
     }
 
     const offGroup = item => item.reviewCount ? 'failed' : item.state === 'wecom-done' ? 'done' :
@@ -1155,8 +1249,9 @@ const reviewLabels = {
       const open = off.filter(r => offGroup(r) !== 'done').length;
       const alerts = off.filter(r => offGroup(r) === 'failed').length;
       const unclaimed = state.unclaimed.filter(r => !r.ignored);
-      const team = activeStaff();
-      const bound = team.filter(row => row.wecomAccounts?.some(a => a.status !== 'unbound')).length;
+      const staff = activeStaff();
+      const team = staff.filter(row => !row.wecomExempt);
+      const bound = team.filter(row => row.wecomAccounts?.some(a => a.status === 'active' && a.bindingStatus === 'verified')).length;
       const pendingAccounts=off.reduce((n,item)=>n+(item.pendingAccounts || 0),0);
       for (const [id,value] of [['c-take',pendingAccounts],['c-off',failed.offboarding ? null : open],['c-unc',failed.unclaimed ? null : unclaimed.length]]) {
         const badge = document.getElementById(id);
@@ -1194,8 +1289,9 @@ const reviewLabels = {
           !unclaimed.length ? '暂无待指派账号' : customerCount == null ? '客户数量待核对' : '涉及 ' + customerCount + ' 位客户',
           accounts.length && customerCount ? el('span',{class:'admin-bars','aria-hidden':'true'},
             accounts.slice(0,7).map(n => el('i',{style:'height:'+Math.max(3,Math.round(38*n/Math.max(1,...accounts.slice(0,7))))+'px'}))) : null),
-        metric('employees','销售企微绑定',bound < team.length ? 'a' : 'g',bound + ' / ' + team.length + ' 位',
-          team.length ? '待绑定 ' + (team.length-bound) + ' 位' : '暂无在职销售',ring(bound,team.length,'覆盖率')));
+        metric('employees','接待企微绑定',bound < team.length ? 'a' : 'g',bound + ' / ' + team.length + ' 位',
+          (team.length ? (bound===team.length?'已全部核验':'待核验 '+(team.length-bound)+' 位') : '暂无接待人员') +
+          (staff.length>team.length?' · 免绑 '+(staff.length-team.length)+' 位':''),ring(bound,team.length,'覆盖率')));
       tabTools.replaceChildren();
       if (failed[state.tab]) {
         view.replaceChildren(el('div',{class:'empty'},'此页暂不可用，请重新加载后再查看。'));
