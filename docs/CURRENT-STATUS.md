@@ -1,21 +1,21 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-17 核对。下表记录生产版本，集成分支进度单独列出。
+> 2026-12-18 核对。下表记录生产版本，集成分支进度单独列出。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`075fe21`**（2026-12-17） | 三端核对发言人弹窗改为对话气泡样式，发言人卡片全部展示。电脑销售端成交管理独立，保留团队日报、飞书自动日报、老板看板、多人转写和客户排序 |
-| 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-17，第三阶段第二步） | 负责企微客户联系轮询、接待核验和进线事件供给。原飞书总表及新客卡片发布分工不变 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`（另有 `harness`、`office-gateway`） | **`6108bd3`**（2026-12-18） | 切换至飞书新纪元一户一档、客户总表与人员日报容器，支持方式甲老客激活补行、中文口语金额核价、朋友圈按引用核价及工作号日报状态汇总 |
+| 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2` | 员工工作脉搏与日报 |
 
-部署步骤见 [linux-cloud-deploy.md](linux-cloud-deploy.md)。生产配置在 `/etc/dsh-sales/core.json` 和 `core.env`，数据在 `/var/lib/dsh-sales/data`。
+部署步骤见 [linux-cloud-deploy.md](linux-cloud-deploy.md)。生产配置在 `/etc/dsh-sales/core.json` 和 `core.env`，数据在 `/var/lib/dsh-sales/data`（环境密钥权限已收紧为 `root:root 0600`，`core.json` 与 `boss-board-departments.json` 为 `root:dsh-sales 0640`）。
 
 ### 集成版本与分阶段启用范围
 
-[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 已合入 `integration/sales-rebuild`（`a97b933`）。主工作台已部署到 `075fe21`，独立 M1 保持 `92f417f`，事件消费开关独立管理。
+[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 已合入 `integration/sales-rebuild`（`a97b933`）。主工作台已部署到 `6108bd3`，独立 M1 保持 `92f417f`（已切新总表与发布权），事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -25,6 +25,14 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-18 15:33 · 飞书新纪元干净启账切换与军师核价日报修复
+
+- 北京时间 15:31:12 停止办公网关、Core 和 M1（确认在途发布回执 `sending=0`），15:32 完成全量快照校验、代码切换至 `6108bd349bcfa7e7f2c4a4da1031db57b5a28927`、`cutover-clean-epoch.mjs --apply`（切点 `2026-12-18T07:32:20.000Z`）及 `/etc/dsh-sales/core.json` 原子更新，15:33:41 五项服务（Core、办公网关、独立 M1、Work Pulse、Caddy）恢复 active 且健康检查全部通过，远端 `main` 已同步至 `6108bd3`。
+- 飞书三套活数据容器正式切换至 `销售中心知识库`（`7714254110987406625`）新纪元容器：一户一档根目录切至 `EgOMwkMfPilOSqkkszDcCjA3nGd`（清空旧个人目录映射并开启 `autoPrepareFolders`、`allowSalesCreateFolder`、`allowMove`），客户总表切至 `XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`（Core 与 M1 同步切换并迁移显式表级 `publisher_authority`），人员日报切至 `IBq2b6uQqaa3sas72IPcz1W7n1e` / `tbl94AP4VoNqimVY`；旧客户总表与旧人员日报已登记入 `retiredTables` 禁止回写并移入 `99_历史归档与旧语料仓` 冷封存。
+- 前后只读快照核对：452 户客户（其中 6 户满 30 天无互动历史僵尸客转休眠、180 天后唤醒）、12 名人员、10 条企微绑定、3,747 条证据、1 条录音、1 份 MD 材料、1 条发言人核对、1 笔成交、227 份画像及 M1 `intake_ledger` 611 条接待基线完整保留；Core 与 M1 进线水位保持 `767/767`（`pendingPublishes=0`）；历史一户一档 8 个脏命名空间共 62,963 条阻塞记录与旧日报窗口缓存已清零，`ai-table-fill.json` 归档为 `ai-table-fill.pre-cutover-2026-12-18T07-32-20-000Z.json`。
+- Windows 合并版专项 173 项全部通过、全量 1,722 项除既有基线失败外 0 回归；Linux 服务账号预检构建路由与 71 项切换及核价测试全部通过。公网电脑脚本 `workbench.js` 与手机脚本 `app-34c973df.js` 哈希一致，旧 `app-4d3c7a2f.js` 返回 404，两域未登录客户接口返回 401，公网 `/healthz` 返回 404，切换后日志无告警或报错。另已完成服务器 `/etc/dsh-sales` 与 `/var/lib/dsh-sales` 历史 `.bak*`/调试散落文件归档及权限收口（`core.env`、`intake.env` 均 `0600`）。
+- 备份与回滚目录在 `/backup/sales-kb-epoch-1218-6108bd3/`（`0700`），含 `prior-075fe21.tar.gz`、`etc-before/`、`before-data/`、`before-intake-master.sqlite`、`before-ai-table-fill.json`、`cutover-dry-run.json`、`cutover-apply.json`、`core.json.after` 及 `after/` 双库快照。回滚须先停办公网关、Core 与 M1 并评估切点后的新进线、新档案和日报增量，严禁用切换前快照直接覆盖切换后产生的新业务数据。
 
 ### 2026-12-17 20:08 · 核对发言人弹窗发言人卡片与存疑提醒
 
@@ -194,7 +202,7 @@
 - **进线与总表**：
   - M1 独立进线已上线，新客卡片和老客重加卡片突出显示接待企微号；
   - 总表不覆盖手工「负责销售」列；
-  - `WECOM-` 客户只由 M1 建行，工作台只更新；
+  - `WECOM-` 新客（10 分钟保护期内）只由 M1 建行；保留在工作台的老 `WECOM-` 客资激活当前一户一档后支持自动幂等补行，工作台保护身份与归属列不被后续增量覆盖；
   - 总表每 2 分钟增量同步。
 - **截图与录音**：截图收到入队回执后可切换客户，识别完成后由上传人核对整图并确认入档。待核对批次与原企微绑定关联。录音自动转写，支持点句回放，撤销录音后媒体文件按保留期清理。
 - **评级与画像**：SABC v2（按内容定级，按工作日复核）、6 字段画像、AI 军师 v2、朋友圈 v2、飞书一户一档 5 段式。
