@@ -9,6 +9,9 @@ import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { dateInTimezone, instantForDate } from '../sales-inbox/business-clock.mjs';
 import { createFeishuApi } from '../sales-inbox/feishu-api.mjs';
 import { createPeople } from '../sales-inbox/people.mjs';
+import { dailyAccountDirectory } from '../sales-inbox/daily-accounts.mjs';
+import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
+import { offlineDailyUpload } from './fixtures/daily-upload-offline.mjs';
 import { actorContext, can } from '../sales-inbox/platform/authorization.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { botEvent, discovered, fakeClock, fakeSockets, memoryStorage, signedEventRequest } from './fixtures/feishu-bot-offline.mjs';
@@ -16,15 +19,15 @@ import { botEvent, discovered, fakeClock, fakeSockets, memoryStorage, signedEven
 const timezone = () => 'Asia/Shanghai';
 const dateFor = Object.assign(dateInTimezone, { instant: instantForDate });
 
-function fixture(t, gradeOf, { daily = null, collection = null } = {}) {
+function fixture(t, gradeOf, { createDaily, storage = memoryStorage(t), collection = null } = {}) {
   const clock = fakeClock();
   const now = clock.now;
-  const storage = memoryStorage(t);
   const directory = createPeople(storage, now);
   const people = {};
   function addPerson(key, role, team, { appId = 'cli_bot', tenantKey = 'tenant', name = key } = {}) {
     const person = directory.login({ appId, tenantKey, openId: 'ou_' + key, name });
-    storage.read(db => db.prepare('INSERT INTO people_access VALUES (?, ?, ?)').run(person.id, JSON.stringify([role]), JSON.stringify([team])));
+    storage.transaction(() => storage.read(db => db.prepare('INSERT INTO people_access VALUES (?, ?, ?)')
+      .run(person.id, JSON.stringify([role]), JSON.stringify([team]))));
     directory.bind(person.id, { corpId: 'ww_fixture', userId: key });
     people[key] = directory.get(person.id);
   }
@@ -70,7 +73,8 @@ function fixture(t, gradeOf, { daily = null, collection = null } = {}) {
   const ai = createAiShadow({ storage, now });
   const bot = createFeishuBot({ gradeOf, storage, accounts: { directory, members: directory.list, rolesFor: person => directory.access(person.id).roles },
     load: () => leads, getLead: id => leads.find(lead => lead.id === id), readConfig: () => cfg, now, clock, timezone, dateFor,
-    daily, collection, isSandbox: () => sandbox, editable: () => !sandbox, ai, apiKey: () => 'mock-model-key',
+    daily: createDaily?.({ people, directory, leads, now }), collection,
+    isSandbox: () => sandbox, editable: () => !sandbox, ai, apiKey: () => 'mock-model-key',
     modelFetch: (...args) => model(...args), fetchImpl: () => { throw new Error('Unexpected WS discovery'); },
     replyMessage: noticeApi.replyMessage, firstResponse: { confirm: (...args) => confirmations.push(args) },
     followupResponse: { confirm: (...args) => confirmations.push(args) },
@@ -262,42 +266,43 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
 });
 
 test('multi-turn thread memory resolves follow-ups and qaFacts reads real preview.totals funnel, activePlan overdue, and dailyReports', async t => {
-  const daily = {
-    aggregate(dates) {
-      return {
-        reports: [
-          { date: dates[0], activity: [{ id: 'placeholder', syncState: 'synced' }] },
-          {
-            date: dates[1],
-            preview: { totals: { wechatAdded: 5, communicationConfirmed: 4, appointmentConfirmed: 2, diagnosisConfirmed: 1, sales: 1 } },
-            activity: [{ id: 'placeholder', hasBusiness: true }],
-          },
-        ],
-      };
-    },
-  };
+  const folder = mkdtempSync(join(tmpdir(), 'bot-daily-'));
+  const storage = workbenchFor(folder);
+  t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  const dailyUpload = offlineDailyUpload(folder);
+  const corpId = 'ww_fixture';
   let collectionCalls = 0;
   const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A', {
-    daily,
+    storage,
+    createDaily({ people, directory, leads, now }) {
+      directory.bind(people.rep.id, { corpId, userId: 'second', name: '二号' });
+      for (const [i, memberId] of ['rep', 'second'].entries()) {
+        leads[i].owner = people.rep;
+        leads[i].wecom.memberId = memberId;
+        leads[i].events = [{ at: leads[i].enteredAt, employeeId: people.rep.id, quickTags: ['已接通'] }];
+      }
+      return createSalesDaily({ now, loadLeads: () => leads, peopleFor: () => [people.rep, people.other],
+        dailyPeople: () => storage.read(db => dailyAccountDirectory(db, 'tenant', corpId)), dailyUpload,
+        deals: { all: () => [{ customerId: leads[0].id, ownerId: people.rep.id, status: 'confirmed',
+          confirmedAt: leads[0].enteredAt, amount: 100 }] } });
+    },
     collection() {
       collectionCalls++;
       return [{ ownerId: f.people.rep.id, name: '周销售', freshness: 'stale', paired: false }];
     },
   });
-  // Patch daily fixture owner IDs to real people.rep.id
-  const origAggregate = daily.aggregate;
-  daily.aggregate = dates => {
-    const res = origAggregate(dates);
-    res.reports[0].activity[0].id = f.people.rep.id;
-    res.reports[1].activity[0].id = f.people.rep.id;
-    return res;
-  };
+  const submit = (member, name, day, metrics) => dailyUpload.upload({ id: 'WA-' + corpId + '-' + member, name },
+    day, () => ({ metrics, activity: {} }), { mode: 'automatic' });
+  const metrics = { wechatAdded: 1, communicationConfirmed: 1 };
+  await submit('rep', 'rep', '2026-11-27', {});
+  await submit('rep', 'rep', '2026-11-28', { ...metrics, sales: 1, saleAmount: 100 });
   const timeout = t.mock.method(AbortSignal, 'timeout');
   f.leads[0].grade = 'C';
   f.leads[0].nextAt = '2026-11-27'; // overdue (< 2026-11-28)
   f.leads[1].grade = '';
   f.leads[1].nextAt = '2026-11-29'; // future, not overdue
   const modelCalls = [];
+  const reports = [];
   f.setModel(async (_url, init) => {
     const body = JSON.parse(init.body);
     modelCalls.push(body.messages);
@@ -311,11 +316,11 @@ test('multi-turn thread memory resolves follow-ups and qaFacts reads real previe
       assert.equal(userPayload.facts.focus.overdueSA, 1);
       assert.equal(userPayload.facts.today.enteredLeads, 2);
       assert.deepEqual(userPayload.facts.today.funnel, {
-        wechatAdded: 5, communicationConfirmed: 4, appointmentConfirmed: 2, diagnosisConfirmed: 1, sales: 1,
+        wechatAdded: 2, communicationConfirmed: 2, appointmentConfirmed: 0, diagnosisConfirmed: 0, sales: 1,
       });
       assert.equal(userPayload.facts.activeMutes, undefined);
       assert.equal(userPayload.facts.today.timeoutCount, undefined);
-      assert.deepEqual(userPayload.facts.dailyReports, [{ name: '周销售', today: '待上传', yesterday: '已上传' }]);
+      reports.push(userPayload.facts.dailyReports);
       return Response.json({ choices: [{ message: { content: '今日新增 2 位客户，成交 1 单，周销售的重点客户已逾期 1 位。' } }] });
     }
     return Response.json({ choices: [{ message: { content: JSON.stringify({
@@ -324,8 +329,13 @@ test('multi-turn thread memory resolves follow-ups and qaFacts reads real previe
   });
   const first = await f.send('今天重点客户和成交情况怎么样');
   assert.match(first.reply.text, /成交 1 单/u);
+  await submit('second', '二号', '2026-11-28', metrics);
   const followup = await f.send('她今天日报交了吗', { parentId: first.reply.id });
   assert.match(followup.reply.text, /周销售/u);
+  assert.deepEqual(reports, ['待上传', '已上传'].map(today => [
+    { name: '周销售', today, yesterday: '已上传' },
+    { name: '王销售', today: '今天没业务', yesterday: '今天没业务' },
+  ]));
   // 4 calls = 2x classifyBotIntent + 2x requestBotReply, verifying recentThread carried across turns
   assert.equal(modelCalls.length, 4);
   const thirdPayload = JSON.parse(modelCalls[2].at(-1).content);

@@ -1,4 +1,4 @@
-import { dailyAccountPreview } from './daily-accounts.mjs';
+import { dailyAccountPreview, dailyStatuses } from './daily-accounts.mjs';
 import { dailyMetrics, dailyPreview, dailyWindow, dealRegistrationTime } from './daily-metrics.mjs';
 import { latestDealState } from './modules/crm-v2/sync.mjs';
 import { sabcGradeView } from './modules/crm-v2/legacy-mapping.mjs';
@@ -421,10 +421,30 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   }
 
   function reportFor(leads, people, date, today, input = {}) {
-    const window = dailyWindow(date, readProfile?.());
-    const preview = dailyPreview({ date, today, window, people, leads, recordings: input.recordings || readRecordings,
-      screenshots: readScreenshots(window.start, window.end), ...readInputs?.(window.start, window.end), deals: input.deals ?? deals?.all() });
-    return reportWithStatus(preview);
+    const profile = readProfile?.();
+    const window = dailyWindow(date, profile);
+    const recordings = input.recordings ?? readRecordings;
+    const screenshots = readScreenshots(window.start, window.end);
+    const inputs = readInputs?.(window.start, window.end);
+    const allDeals = input.deals ?? deals?.all();
+    const preview = dailyPreview({ date, today, window, people, leads, recordings, screenshots, ...inputs, deals: allDeals });
+    const report = reportWithStatus(preview);
+    const receiptIds = dailyUpload?.accountIds?.(date);
+    if (!receiptIds?.length) return report;
+
+    // Only the upload status comes from work accounts. Keep person metrics and snapshots intact.
+    const directory = input.directory ??= dailyPeople();
+    const allowed = new Set(people.map(person => person.id));
+    const visible = (_id, account) => account?.employeeId && allowed.has(account.employeeId);
+    const rosterStart = dailyWindow(shiftBusinessDate(date, -29), profile).start;
+    const accountPreview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible, companyRollup: false,
+      receiptIds, receipt: dailyUpload.receipt, leads, deals: allDeals, recordings, screenshots,
+      ...readInputs?.(window.start, window.end, rosterStart) });
+    const accountActivity = reportWithStatus(accountPreview).activity.map(row =>
+      ({ ...row, employeeId: directory.accounts.get(row.id)?.employeeId }));
+    const statuses = dailyStatuses(report.activity, accountActivity);
+    for (const row of report.activity) row.dailyStatus = statuses.get(row.id);
+    return report;
   }
 
   function accountReport(date, today, visible, directory = dailyPeople(), companyRollup = !visible) {

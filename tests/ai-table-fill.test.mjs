@@ -32,7 +32,7 @@ test('AI output mapping is normalized and rejects collisions with any default ou
 });
 
 function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false,
-  gradeView, rowsByIntake, settings, isManagedByIntakeMaster, deferred, logger = {}, folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-')) } = {}) {
+  gradeView, rowsByIntake, followupUrls, settings, isManagedByIntakeMaster, deferred, logger = {}, folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-')) } = {}) {
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const requests = [];
   const rows = new Map(existing.map(id => [id, { record_id: 'rec_' + id, fields: { 客户编号: [{ text: id }], 成交金额: 500, 第一次回复: '历史值' } }]));
@@ -58,7 +58,7 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals,
   const service = createAiTableFill({ folder, load: () => leads, analysis: analysis ?? { latest: () => null }, feishu: () => app,
     readMessages: messages || (() => [{ direction: 'incoming', text: '课程多少钱？', at: new Date(at).toISOString() }]),
     readRecordings, hasModel, now: () => at, dateFor: () => '2026-11-27', timezoneClock: () => '18:30',
-    deals, gradeView, rowsByIntake, isManagedByIntakeMaster, deferred, logger,
+    deals, gradeView, rowsByIntake, followupUrls, isManagedByIntakeMaster, deferred, logger,
     settings: settings || (() => ({ base: 'mockBase', table: 'tblMock', at: '18:30' })) });
   return { service, requests, rows, folder, state: () => JSON.parse(readFileSync(join(folder, 'ai-table-fill.json'), 'utf8')),
     advance: minutes => { at += minutes * 60000; } };
@@ -358,7 +358,7 @@ test('a failed daily analysis waits 30 minutes before the scheduled tick tries a
   assert.equal(service.status().lastRunDate, undefined);
 });
 
-test('with rowsByIntake, WeCom intake customers only get rows from M1: the workbench updates existing rows and never creates them', async t => {
+test('with rowsByIntake, unactivated WeCom customers only get rows from M1', async t => {
   const fresh = { ...fixtureLead(), id: 'WECOM-aaaaaaaaaaaaaaaaaaaaaaaa' };
   const known = { ...fixtureLead(), id: 'WECOM-bbbbbbbbbbbbbbbbbbbbbbbb' };
   const manual = { ...fixtureLead(), id: 'C-manual' };
@@ -563,12 +563,12 @@ test('a scheduled run with no model records completion without reading chats or 
   assert.equal(f.requests.length, 0);
 });
 
-test('sync excludes deferred and M1-managed customers before reading chats', async t => {
+test('sync excludes deferred customers but updates existing M1 rows', async t => {
   const leads = customers(3), scanned = [];
   const f = makeFixture(t, { leads, existing: leads.map(lead => lead.id), deferred: lead => lead.id === 'C-1',
     isManagedByIntakeMaster: lead => lead.id === 'C-2', messages: lead => { scanned.push(lead.id); return fixedChat(); } });
   const report = await f.service.sync();
-  assert.deepEqual([scanned, report.scanned, report.written], [['C-0'], 1, 1]);
+  assert.deepEqual([scanned, report.scanned, report.written], [['C-0', 'C-2'], 2, 2]);
 });
 
 test('400 customers yield at least every 20 reads and drain the 300-row write budget over two rounds', async t => {
@@ -594,4 +594,67 @@ test('400 customers yield at least every 20 reads and drain the 300-row write bu
   const second = await f.service.sync();
   assert.deepEqual([second.scanned, second.written, second.pending], [400, 100, 0]);
   assert.deepEqual(updatesOf(f).map(r => r.payload.records.length), [100, 100, 100, 100]);
+});
+
+test('M1 keeps new leads, activated older contacts get one row and protected updates', async t => {
+  const old = '2026-11-01T00:00:00Z', recent = '2026-11-27T10:29:00Z';
+  const leads = [old, old, recent, old, recent].map((enteredAt, index) =>
+    ({ ...fixtureLead(), id: 'WECOM-' + String(index).repeat(24), enteredAt, wecom: { addedAt: index === 3 ? recent : enteredAt } }));
+  const docs = new Map([0, 2, 3].map(i => [leads[i].id, 'https://example.org/doc']));
+  const { service, requests, rows } = makeFixture(t, { leads, rowsByIntake: true, isManagedByIntakeMaster: () => true,
+    followupUrls: () => docs, handle: path => path.includes('/fields') ? { data: { has_more: false,
+      items: ['客户编号', '客户', '负责销售', '跟进档案', '等级'].map(field_name => ({ field_name })) } } : undefined });
+  await service.basics();
+  await service.basics();
+  assert.equal((await service.sync()).written, 1);
+  await service.run({ reason: 'manual' });
+  assert.deepEqual([...rows.keys()], [leads[0].id]);
+  assert.equal(requests.filter(r => r.path.endsWith('batch_create')).length, 1);
+  const updates = requests.filter(r => r.path.endsWith('batch_update'));
+  assert.equal(updates.length, 2);
+  for (const { payload } of updates) {
+    const fields = payload.records[0].fields;
+    assert.equal(fields.跟进档案.link, docs.get(leads[0].id));
+    for (const key of ['负责销售', '接待企微账号', '客户编号', '加好友时间', '聊天条数']) assert.ok(!(key in fields));
+  }
+});
+
+test('run 首次为已激活企微老客建行时补齐受保护字段和档案', async t => {
+  const addedAt = '2026-11-01T00:00:00Z';
+  const leads = ['a', 'b'].map((key, i) => ({ ...fixtureLead(), id: 'WECOM-' + key.repeat(24),
+    source: '线下活动', wecom: { addedAt }, enteredAt: i ? '2026-11-02T00:00:00Z' : undefined }));
+  const docs = new Map(leads.map(lead => [lead.id, 'https://example.test/' + lead.id]));
+  const f = makeFixture(t, { leads, rowsByIntake: true, followupUrls: () => docs,
+    messages: lead => lead.id === leads[0].id ? [] : [{ direction: 'incoming', text: '有线下课吗？' }] });
+  await f.service.run({ reason: 'manual' });
+  const records = f.requests.find(r => r.path.endsWith('batch_create')).payload.records;
+  assert.equal(records.length, 2);
+  for (const lead of leads) {
+    const { fields } = records.find(r => r.fields.客户编号 === lead.id);
+    assert.equal(fields.加好友时间, Date.parse(lead.enteredAt || addedAt));
+    assert.equal(fields.从哪来, lead.source);
+    assert.equal(fields.负责销售, lead.owner.name);
+    assert.deepEqual(fields.跟进档案, { link: docs.get(lead.id), text: '打开跟进档案' });
+  }
+});
+
+test('activation rechecks missing rows after cached misses and binding changes', async t => {
+  const id = 'WECOM-aaaaaaaaaaaaaaaaaaaaaaaa', docs = new Map();
+  const lead = { ...fixtureLead(), id, enteredAt: '2026-11-27T10:21:00Z', source: '转介绍' };
+  const f = makeFixture(t, { leads: [lead], rowsByIntake: true, followupUrls: () => docs, messages: () => [] });
+  await f.service.basics();
+  docs.set(id, 'https://example.test/dossier');
+  await f.service.basics();
+  assert.equal(f.rows.size, 0);
+  f.advance(1);
+  f.rows.set(id, { record_id: 'm1', fields: { 客户编号: id } });
+  await f.service.basics();
+  assert.ok(!f.requests.some(r => r.path.endsWith('batch_create')));
+  f.rows.clear();
+  await f.service.run({ reason: 'manual' });
+  const { fields } = f.rows.get(id);
+  assert.equal(fields.加好友时间, Date.parse(lead.enteredAt));
+  assert.equal(fields.从哪来, lead.source);
+  assert.equal(fields.负责销售, lead.owner.name);
+  assert.deepEqual(fields.跟进档案, { link: docs.get(id), text: '打开跟进档案' });
 });

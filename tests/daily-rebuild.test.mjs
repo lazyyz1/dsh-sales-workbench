@@ -11,7 +11,7 @@ import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-uploa
 import { callViewApi, createDailyViews } from '../sales-inbox/daily-views.mjs';
 import { createDailyChanges } from '../sales-inbox/daily-changes.mjs';
 import { createFeishuServices } from '../sales-inbox/core/feishu.mjs';
-import { createDailyGroupNotice, createDailyService } from '../sales-inbox/core/reports.mjs';
+import { dailyGroupCard, createDailyGroupNotice, createDailyService } from '../sales-inbox/core/reports.mjs';
 import { createSalesDaily, businessDate } from '../sales-inbox/sales-daily.mjs';
 import { ensureEvidenceSchema } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
@@ -26,6 +26,33 @@ const accountLead = (id, owner, enteredAt = instant(day,'10:00')) => ({
 });
 const preview = (inputs = {}) => dailyAccountPreview({ date: day, today: day, window,
   rosterStart: window.end - 30 * 86400000, directory: { accounts: new Map() }, leads: [], ...inputs });
+
+test('按人汇总仅在有工作号回执时读取目录，多日共用目录、客户、成交和录音', () => {
+  const reads = { directory: 0, leads: 0, deals: 0, recordings: 0, screenshots: 0 };
+  const accounts = new Map(people.map(p => ['WA-corp-' + p.id, { employeeId: p.id }]));
+  const daily = createSalesDaily({
+    peopleFor: () => people,
+    loadLeads() { reads.leads++; return [accountLead('one', people[0])]; },
+    deals: { all() { reads.deals++; return []; } },
+    readRecordings() { reads.recordings++; return []; },
+    readScreenshots() { reads.screenshots++; return []; },
+    dailyPeople() { reads.directory++; return { accounts }; },
+    dailyUpload: {
+      accountIds: date => date === '2026-12-08' ? [] : [...accounts.keys()],
+      receipt(id) {
+        if (!accounts.has(id)) return null;
+        assert.equal(id, 'WA-corp-p0');
+        return { mode: 'automatic' };
+      },
+    },
+  });
+  const scoped = id => id === 'p0';
+  daily.aggregate(['2026-12-08'], scoped);
+  assert.equal(reads.directory, 0);
+  const { reports } = daily.aggregate(['2026-12-09', day], scoped);
+  assert.deepEqual(reports.map(r => r.activity.map(row => row.dailyStatus)), [['已上传'], ['已上传']]);
+  assert.deepEqual(reads, { directory: 1, leads: 2, deals: 2, recordings: 2, screenshots: 3 });
+});
 
 test('V4 多号实加、首获、日报和当前持有独立，转接保留初始获客号及发生时员工', () => {
   const enteredAt = instant(day,'09:00');
@@ -528,4 +555,40 @@ test('missing sort permission warns once and still keeps filter and hidden colum
   assert.match(warns[0], /排序权限/);
   assert.deepEqual(views.get('vewP1').property.hidden_fields, ['fldFr']);
   assert.equal(views.get('vewP2').property.filter_info.conditions[0].value, '["乙"]');
+});
+
+test('22 点紫卡按痛点、接通或通话录音去重，成交按确认时间', () => {
+  const card = dailyGroupCard(day, preview(), target);
+  assert.equal(card.header.template, 'purple');
+  assert.equal(card.elements.at(-1).elements[0].content,
+    '有效沟通按时段内标了「挖出痛点」、速记「已接通」或上传通话录音去重计客户（只传截图不算），电话按上传录音计，成交按确认时间计。');
+});
+
+test('速记和截图痛点事件的新增、跨日更正和撤销在原事务内刷新对应窗口', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'daily-events-'));
+  const storage = initializeWorkbench(folder);
+  t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  storage.insertCustomer({ ...accountLead('old', people[0], instant('2026-11-01','10:00')), events: [] });
+  const changes = createDailyChanges(storage), tomorrow = '2026-12-11';
+  const ack = () => {
+    for (const date of [day, tomorrow]) changes.ack(date, changes.watch(date, dailyWindow(date)));
+  };
+  const set = events => storage.updateCustomer('old', lead => ({ ...lead, events }));
+  const note = { at: instant(day, '21:59'), type: 'follow', quickTags: ['已接通'] };
+  ack();
+  assert.throws(() => storage.transaction(() => {
+    set([note]);
+    assert.deepEqual(changes.dirty(), [day]);
+    throw Error('rollback');
+  }), /rollback/);
+  assert.deepEqual(changes.dirty(), []);
+  set([note]);
+  assert.deepEqual(changes.dirty(), [day]);
+  ack();
+  const pain = { at: instant(day, '22:00'), source: 'screenshot', quickTags: ['挖出痛点'] };
+  set([pain]);
+  assert.deepEqual(changes.dirty(), [day, tomorrow]);
+  ack();
+  set([{ ...pain, revokedAt: instant(tomorrow, '11:00') }]);
+  assert.deepEqual(changes.dirty(), [tomorrow]);
 });

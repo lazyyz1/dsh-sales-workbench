@@ -8285,7 +8285,9 @@ function momentResult(result, signal, column) {
       if (!signal.aborted && content.isConnected) toast(status === 'copied' ? '已复制文案' : '已选中文案，请长按复制');
     });
     const ops = element('div', undefined, 'inline-actions');
-    ops.append(copy,actionButton('制作配图',() => openMomentCard({
+    if (draft.priceVerification?.priceUnverified || draft.text.includes('待核价')) {
+      ops.append(element('span', '待核价 · 暂停复制', 'coverage'));
+    } else ops.append(copy,actionButton('制作配图',() => openMomentCard({
       title:momentColumns.find(row=>row.key===column)?.label || '工作日常',text:draft.text,signal
     })));
     card.append(content, ops);

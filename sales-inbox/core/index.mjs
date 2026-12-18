@@ -592,10 +592,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   // 每日补做客户分析，增量同步单独调度。
   const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
-    // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），工作台只更新
+    // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），已绑定档案的老客可补行
     rowsByIntake: sourceEnv.DSH_SALES_TABLE_ROWS_BY_INTAKE === '1',
     followStatusOf, deals,
-    followupUrls: () => new Map(storage.doc('customer-followup-bindings').entries().filter(([, value]) => value?.url).map(([key, value]) => [key.split('|')[0], value.url])),
+    followupUrls: () => {
+      const [target] = followup.folderScope();
+      return new Map(target ? storage.doc('customer-followup-bindings').entries()
+        .filter(([key, value]) => key.endsWith('|' + target) && value?.url)
+        .map(([key, value]) => [key.split('|')[0], value.url]) : []);
+    },
     timezoneClock: at => new Intl.DateTimeFormat('en-GB', { timeZone: profile.timezone(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at) });
   function aiCustomerView(master, lead, url = aiTable.recordUrl(lead.id)) {
     return { ...master.view(lead), configured: true, tableName: '客户跟进总表', url, syncState: url ? 'synced' : 'not-uploaded',

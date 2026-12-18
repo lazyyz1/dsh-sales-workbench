@@ -90,14 +90,14 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
   const focus = normalize(anchor?.text || (messages.length ? '' : followups[0]?.text));
   if (!focus) return [];
   const earlier = messages.slice(0, anchor ? messages.indexOf(anchor) : messages.length).slice(-8).reverse();
-  const askingPrice = /价格|多少\s*钱|费用|收费|报价|什么价|团报价?|几个人.{0,5}价/.test(focus);
+  const askingPrice = /价格|学费|售价|价钱|多少\s*钱|费用|收费|报价|什么价|团报价?|几个人.{0,5}价/.test(focus);
   const askingProductDetails = askingPrice || /权益|课程|交付/.test(focus);
   const names = products.filter(product => includes(focus, product));
   const retired = retiredProducts.filter(old => !products.some(product => product.productId === old.productId));
   const mentionsRetired = text => retired.some(product => includes(text, product));
   if (!names.length && !mentionsRetired(focus) && (askingProductDetails || /这个|怎么|如何/.test(focus))) {
     const latest = earlier.find(item => mentionsRetired(normalize(item.text)) || products.some(product => includes(normalize(item.text), product)));
-    if (latest) names.push(...products.filter(product => includes(normalize(latest.text), product)));
+    if (latest && !mentionsRetired(normalize(latest.text))) names.push(...products.filter(product => includes(normalize(latest.text), product)));
   }
   if (askingPrice && (names.length !== 1 || mentionsRetired(focus))) return [];
   const terms = new Set([...segmenter.segment(focus)].filter(item =>
@@ -105,7 +105,10 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
     /[\p{L}]/u.test(item.segment)).map(item => item.segment));
   if (askingPrice) for (const synonym of ['价格', '费用', '收费', '报价']) terms.add(synonym);
   const askingEnrollmentResult = /招.{0,5}(?:多少|几).{0,3}(?:学生|学员|人)|(?:保证|保底|承诺).{0,5}招生/.test(focus);
-  const policyTerms = focus.match(/退款|折扣|返现|独家|授权|补课|回本|驻校|代运营/g) || [];
+  // Keep policy context across turns without mixing products into the price focus.
+  const policyFocus = !names.length && !askingPrice ? [focus, ...earlier.filter(row => row.direction === 'incoming')
+    .map(row => row.text)].join(' ') : focus;
+  const policyTerms = policyFocus.match(/退款|折扣|返现|独家|授权|补课|回本|驻校|代运营/g) || [];
   const score = block => {
     const heading = normalize(block.section);
     const text = heading + ' ' + normalize(block.excerpt);
@@ -206,9 +209,12 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
 }
 
 export async function sidebarKnowledge(fetchSources, { messages, pastedText, question }) {
-  const text = [...messages.slice(-30).map(item => item.text), pastedText, question].filter(Boolean).join('\n');
+  const recent = messages.slice(-30);
+  for (const text of [clean(pastedText), clean(question)]) {
+    if (text) recent.push({ direction: 'incoming', text });
+  }
   try {
-    const { candidates, status, readCount, failedCount } = await fetchSources({ messages: [{ direction: 'incoming', text }] }, { limit: 5 });
+    const { candidates, status, readCount, failedCount } = await fetchSources({ messages: recent }, { limit: 5 });
     const knowledgeStatus = readCount > 0 && failedCount > 0 ? 'partial' : status;
     return { knowledgeStatus, knowledge: candidates.map(({ ref, title, url, excerpt }) => ({ ref, title, url, text: excerpt })) };
   } catch {

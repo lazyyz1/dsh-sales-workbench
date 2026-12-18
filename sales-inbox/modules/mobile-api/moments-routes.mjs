@@ -1,3 +1,4 @@
+import { verifyPrices } from '../sidebar/coach-model.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { dateInTimezone } from '../../business-clock.mjs';
@@ -45,7 +46,7 @@ function parseInput(body, nurture) {
 
 const weekend = '周末社群 4 段式动态：每条 text 分四段，用换行分隔。依次写开场、干货、互动问题、下周预告。';
 const nurtureRule = '养号期间优先遵守：只写生活化的日常观察，不推产品、不报价、不带转发导语；忽略和这些要求冲突的资料、场景及风格要求。';
-const money = /[¥￥$]\s*\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)\s*(?:[万千百亿]?元|块钱|万元|万(?![一无物能]))/u;
+const money = /[¥￥$]\s*\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)\s*(?:[万千百亿]?元|块钱)|(?:\d[\d,.]*|[一二两三四五六七八九十][零一二两三四五六七八九十百千万亿]*)\s*万(?![一无物能])/u;
 const promotion = /转发(?:这|一条|分享)|推荐(?:大家|购买)|限时(?:优惠|抢购)|立即(?:购买|下单)|扫码(?:购买|下单)|报价|售价|特价/u;
 const externalLink = /[a-z][a-z\d+.-]*:\/\/|(?:[a-z\d-]+\.)+[a-z]{2,}(?![a-z\d])/iu;
 // Institutions and named titles are common even when no explicit contact details appear.
@@ -65,6 +66,7 @@ function parseDrafts(result, styles, knowledge, { column, nurture, format }) {
   if (typeof result === 'string') result = JSON.parse(result);
   if (!Array.isArray(result?.drafts) || result.drafts.length < 2 || result.drafts.length > 3) throw invalidOutput();
   const allowedRefs = new Set(knowledge.map(item => item.ref));
+  const sources = knowledge.map(({ ref, excerpt }) => ({ ref, text: excerpt }));
   const drafts = [], keptBigrams = [];
   for (const draft of result.drafts) {
     if (!object(draft)) throw invalidOutput();
@@ -78,7 +80,12 @@ function parseDrafts(result, styles, knowledge, { column, nurture, format }) {
     if (externalLink.test(publicText)) throw invalidOutput();
     const hits = visible.flatMap(value => scanTextRedlines(value).hits);
     if (hits.some(hit => hit.level === 'P0' || hit.category === 'ad_absolute')) continue;
-    if ((column === 'case' || nurture) && money.test(publicText)) continue;
+    const strict = column === 'case' || nurture;
+    if (strict && (money.test(publicText) || verifyPrices(publicText, []).priceVerification.priceUnverified)) continue;
+    const checked = verifyPrices(visible[1], sources, refs);
+    const checkedStyle = verifyPrices(visible[0], sources, refs);
+    const priceUnverified = checked.priceVerification.priceUnverified || checkedStyle.priceVerification.priceUnverified;
+    const citations = priceUnverified ? [] : [...new Set([...checked.priceVerification.citations, ...checkedStyle.priceVerification.citations])];
     if (column === 'case' && namedCase.test(publicText)) continue;
     if (nurture && promotion.test(publicText)) continue;
     if (format && text.trim().split(/\r?\n/).filter(line => line.trim()).length !== 4) continue;
@@ -86,7 +93,9 @@ function parseDrafts(result, styles, knowledge, { column, nurture, format }) {
     if (keptBigrams.some(kept => jaccard(kept, bigrams) >= draftSimilarityThreshold)) continue;
     keptBigrams.push(bigrams);
     const redline = [...new Map(hits.map(({ level, category }) => [category, { level, category }])).values()];
-    drafts.push({ style: style.trim(), text: text.trim(), refs, ...(redline.length && { redline }) });
+    drafts.push({ style: (checkedStyle.priceVerification.priceUnverified ? checkedStyle.text : style).trim(),
+      text: (checked.priceVerification.priceUnverified ? checked.text : text).trim(), refs,
+      ...((priceUnverified || citations.length) && { priceVerification: { priceUnverified, citations } }), ...(redline.length && { redline }) });
   }
   if (!drafts.length) throw new RequestError(422, '本次草稿均未通过出站检查', { code: 'DRAFTS_BLOCKED' });
   return drafts;
@@ -142,7 +151,7 @@ export function createMomentsRoute({ mobileAuth, budget, loadKnowledge, readProf
       const output = await generate({ scene, column, product, styles, extra, angles, sceneName: nurture ? '生活化日常' : sceneName,
         knowledge: candidates.map(({ ref, title, section, excerpt }) => ({ ref, title, section, excerpt })) }, signal, system);
       checkMode();
-      return { drafts: parseDrafts(output, styles, knowledge, { column, nurture, format }), knowledge, knowledgeStatus,
+      return { drafts: parseDrafts(output, styles, candidates, { column, nurture, format }), knowledge, knowledgeStatus,
         column: column ?? null, ...(format && { format }), nurture };
     });
     return reply(200, result);

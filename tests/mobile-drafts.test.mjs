@@ -612,3 +612,48 @@ test('并发交接同键不同内容仅一个提交，另一请求在事务内�
   assert.equal((await pending).code, 'IDEMPOTENCY_KEY_REUSED');
   assert.deepEqual((await f.http(path, undefined, 200)).items, [saved]);
 });
+
+test('案例和养号保留“千万别踩坑”，仍拦截千万级金额', async t => {
+  const output = texts('千万别踩坑，开课前记得试一下话筒。', '预算一千万元。');
+  const f = fixture(t, { mobileAi: { enabled: true }, generate: () => output });
+  assert.deepEqual((await f.http(moments, { column: 'case' }, 200)).drafts, [output.drafts[0]]);
+  await f.http(nurture, { active: true }, 200);
+  assert.deepEqual((await f.http(moments, { column: 'daily' }, 200)).drafts, [output.drafts[0]]);
+});
+
+test('朋友圈风格和正文共用本条引用，任一未核价就清空核价依据', async t => {
+  const f = fixture(t, { mobileAi: { enabled: true },
+    loadKnowledge: async () => ({ status: 'matched', candidates: [
+      { ...candidates[0], excerpt: '学费15000元' }, { ...candidates[0], ref: 'K2', excerpt: '教材100元' },
+    ] }),
+    generate: () => ({ drafts: [
+      { style: '100元', text: '今天分享一本新教材。', refs: ['K1'] },
+      { style: '1万5和100元', text: '教材100元，附练习题。', refs: ['K1', 'K2'] },
+      { style: '200元', text: '练习册100元。', refs: ['K2'] },
+    ] }),
+  });
+  const { drafts } = await f.http(moments, scene, 200);
+  assert.deepEqual(drafts.map(row => row.style), ['［待核价］', '1万5和100元', '［待核价］']);
+  assert.deepEqual(drafts.map(row => row.priceVerification), [
+    { priceUnverified: true, citations: [] }, { priceUnverified: false, citations: ['K2', 'K1'] },
+    { priceUnverified: true, citations: [] },
+  ]);
+});
+
+test('朋友圈只按本条引用中的金额核价，案例和养号仍拒绝报价', async t => {
+  const f = fixture(t, { mobileAi: { enabled: true },
+    loadKnowledge: async () => ({ status: 'matched', candidates: [{ ...candidates[0], excerpt: '100人，价格1.58万' }] }),
+    generate: async ({ knowledge }) => ({ drafts: [
+      { style: '自然', text: '课程学费一万五千八。', refs: knowledge.map(row => row.ref) },
+      { style: '分享', text: '新教材只要100元。', refs: knowledge.map(row => row.ref) },
+      { style: '轻松', text: '本次活动收费15800元。', refs: [] },
+    ] }),
+  });
+  const result = await f.http(moments, scene, 200);
+  assert.deepEqual(result.drafts.map(row => row.text), ['课程学费一万五千八。','新教材只要［待核价］。','本次活动收费［待核价］。']);
+  assert.deepEqual(result.drafts.map(row => row.priceVerification.priceUnverified), [false,true,true]);
+  assert.ok(!JSON.stringify(result.knowledge).includes('1.58万'));
+  await f.http(moments, { column: 'case' }, 422);
+  await f.http('/sales/m-api/moments/nurture', { active: true }, 200);
+  await f.http(moments, { column: 'daily' }, 422);
+});

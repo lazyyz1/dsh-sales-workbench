@@ -41,22 +41,93 @@ const instructions = [
   `最后一行放 2–3 条草稿，每条不超过 ${draftLimit} 字，无电话、微信、邮箱、网址等联系方式。refs 仅列实际引用的知识编号。`,
 ].join('\n');
 
-const number = /\d+(?:,\d{3})*(?:\.\d+)?/g;
-const amount = new RegExp('((?:价格|报价|费用|学费|收费)[\\s:：为是约￥¥]*)?(' + number.source + ')(\\s*(?:元|块钱?|万元?|k))?', 'gi');
+const amount = new RegExp([
+  /((?:价格|报价|费用|学费|收费|售价|单价|总价|定金|优惠价|到手价|预付|另收)[\s:：为是约]*)?/,
+  /((?:人民币|CNY|RMB|￥|¥)\s*)?/,
+  /(\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)/,
+  /(\s*(?:万(?:\d+(?:千(?:\d+百?)?)?)?|千(?:\d+百?)?|k(?![a-z])))?/,
+  /(\s*(?:元|块钱?|圆))?/,
+].map(part => part.source).join(''), 'gi');
+const scales = { 十: 10, 百: 100, 千: 1000, 万: 10000, k: 1000 };
+
+function chineseAmount(raw) {
+  const parts = raw.split('万');
+  if (parts.length > 2) return NaN;
+  if (parts.length === 2) {
+    const [high, low] = parts;
+    if (!high) return NaN;
+    return chineseAmount(high) * 10000 + chineseAmount(low) * (low.length === 1 ? 1000 : 1);
+  }
+  const digits = raw.replaceAll('两', '二').replaceAll('〇', '零');
+  // 三五千、一两万是约数，不能拼成精确金额。
+  if (/[一二三四五六七八九]{2}/.test(digits)) return NaN;
+  let total = 0, previous = Infinity, pending = '';
+  for (const char of digits) {
+    const scale = scales[char];
+    if (!scale) {
+      pending += '零一二三四五六七八九'.indexOf(char);
+      continue;
+    }
+    if (scale >= previous || (!pending && char !== '十')) return NaN;
+    total += Number(pending || 1) * scale;
+    pending = '';
+    previous = scale;
+  }
+  // 一万五千八 = 15800，一万五千零八 = 15008。
+  return total + Number(pending) * (pending.length === 1 && previous >= 100 && previous < Infinity ? previous / 10 : 1);
+}
+
+function scaledAmount(raw, unit) {
+  // 1万5千8、1万5、7千8百中紧接量级的数字依次降低一位。位数不明确时整段待核。
+  if (/\d\d/.test(unit)) return NaN;
+  let place = scales[unit[0]] || 1;
+  let total = (/^\d/.test(raw) ? Number(raw.replaceAll(',', '')) : chineseAmount(raw)) * place;
+  for (const digit of unit.match(/\d/g) ?? []) {
+    place /= 10;
+    total += Number(digit) * place;
+  }
+  return total;
+}
+
+function prices(text, source = false) {
+  const found = [];
+  // Width conversion here is one-to-one so offsets still refer to the original text.
+  const normalized = text.replace(/[０-９．，Ｋｋ]/g, char => char.normalize('NFKC'));
+  for (const match of normalized.matchAll(amount)) {
+    const [full, label = '', currency, raw, suffix = '', yuan] = match;
+    const unit = suffix.trim().toLowerCase();
+    const explicit = currency || yuan;
+    if (!explicit) {
+      if (/^\s*(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|%|％)/.test(text.slice(match.index + full.length))) continue;
+      // Bare colloquial thousands are risky in drafts. Require a price context in sources.
+      if (!label && !unit && !/^[一二两三四五六七八九十][零〇一二两三四五六七八九十百千]*万/.test(raw) &&
+          (source || !/^[一二两三四五六七八九]+千/.test(raw))) continue;
+    }
+    const cents = scaledAmount(raw, unit) * 100;
+    const key = Number.isSafeInteger(Math.round(cents)) && Math.abs(cents - Math.round(cents)) < 1e-6
+      ? Math.round(cents) : null;
+    found.push({ start: match.index + label.length, end: match.index + full.length, key });
+  }
+  return found;
+}
 
 export function verifyPrices(text, knowledge, refs) {
-  const sources = refs ? knowledge.filter(item => refs.includes(item.ref)) : knowledge;
-  const citations = new Set();
-  const missing = new Set();
-  for (const [, label, value, unit] of text.matchAll(amount)) {
-    if (!label && !unit) continue;
-    const matched = sources.filter(item => item.text?.match(number)?.includes(value));
-    if (!matched.length) missing.add(value);
-    for (const item of matched) citations.add(item.ref);
+  const amounts = prices(text);
+  const citations = new Set(), missing = new Set();
+  if (amounts.length) {
+    const sources = knowledge.filter(item => !refs || refs.includes(item.ref)).map(item => ({
+      ref: item.ref, keys: new Set(prices(item.text || '', true).map(price => price.key).filter(key => key !== null)),
+    }));
+    for (const { key } of amounts) {
+      const matched = sources.filter(item => key !== null && item.keys.has(key));
+      if (!matched.length) missing.add(key);
+      for (const item of matched) citations.add(item.ref);
+    }
   }
   // 草稿按整条核准。诊断和做法没有 refs，只遮住本句无依据的金额。
-  if (missing.size) text = text.replace(amount, (match, label, value, unit) =>
-    (label || unit) && (refs || missing.has(value)) ? (label ?? '') + '［待核价］' : match);
+  if (missing.size) for (const { start, end, key } of amounts.reverse()) {
+    if (refs || missing.has(key)) text = text.slice(0, start) + '［待核价］' + text.slice(end);
+  }
   return { text, priceVerification: { priceUnverified: missing.size > 0, citations: missing.size ? [] : [...citations] } };
 }
 

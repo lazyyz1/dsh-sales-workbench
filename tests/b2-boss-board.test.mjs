@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './fixtures/b1-mobile.mjs';
 import { createBossBoardPluginService } from '../boss-board/service.mjs';
+import { dailyStatuses } from '../sales-inbox/daily-accounts.mjs';
+import { offlineDailyUpload } from './fixtures/daily-upload-offline.mjs';
 import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 import { collectSalesBoardV2Signals } from '../sales-inbox/platform/boss-board-v2-signals.mjs';
 import { dailyInputs, dailyPreview, dailyWindow } from '../sales-inbox/daily-metrics.mjs';
@@ -482,4 +484,51 @@ test('sales department HTTP response includes zero-activity accounts and both ma
   assert.equal(body.v2Summary.newCustomers,0);
   assert.deepEqual([body.v2Summary.saPipeline, body.v2Summary.saOverdue, body.v2Summary.saHealth], [0, 0, null]);
   assert.ok([...body.v2Funnel.flow,...body.v2Funnel.stages].every(s => s.count === 0));
+});
+
+test('成员日报读取绑定工作号回执，部分上传仍待上传，兼容旧人员回执', async t => {
+  const f = setup(t), receipts = f.storage.doc('personnel-feishu-sync');
+  const status = async () => (await f.board()).members.find(row => row.personId === f.seller.id).daily;
+  for (const corpId of [f.corp, 'wwSecond']) {
+    const externalId = 'today' + corpId;
+    f.customer(weComCustomerId(corpId, externalId), f.seller, { enteredAt: date + 'T10:00:00+08:00',
+      wecom: { corpId, memberId: f.seller.name, externalId } });
+  }
+  const submit = id => receipts.set(date + '|' + id, { receipt: { date, mode: 'manual', recordId: 'rec' + id } });
+  assert.equal(await status(), '待上传');
+  submit(f.seller.id);
+  assert.equal(await status(), '已手动锁定');
+  submit('WA-' + f.corp + '-seller');
+  assert.equal(await status(), '待上传');
+  submit('WA-wwSecond-seller');
+  assert.equal(await status(), '已手动锁定');
+});
+
+test('自动上传按号汇总为成员状态，已撤回不能当已上传', async t => {
+  const f = setup(t), upload = offlineDailyUpload(f.folder);
+  const rep = f.employee('auto', 'sales_rep');
+  f.directory.bind(rep.id, { corpId: 'wwSecond', userId: rep.name, name: rep.name });
+  const status = async () => (await f.board(f.boss)).members.find(row => row.personId === rep.id).daily;
+  const submit = (corp, mode) => upload.upload({ id: 'WA-' + corp + '-auto', name: rep.name }, date,
+    () => ({ metrics: { communicationConfirmed: 1 }, activity: {} }), { mode });
+  for (const corpId of [f.corp, 'wwSecond']) {
+    const externalId = 'auto' + corpId;
+    f.customer(weComCustomerId(corpId, externalId), rep, { wecom: { corpId, memberId: rep.name, externalId },
+      events: [{ type: 'follow', at: new Date(f.now()).toISOString(), employeeId: rep.id, quickTags: ['已接通'] }] });
+    await submit(corpId, 'automatic');
+  }
+  assert.equal(await status(), '已上传');
+  await submit(f.corp, 'withdrawn');
+  assert.equal(await status(), '已撤回');
+});
+
+test('成员状态保留旧回执，工作号有回执后只要求有业务的号上传', () => {
+  const activity = [{ id: 'rep', dailyStatus: '已手动锁定' }];
+  const busy = { employeeId: 'rep', hasBusiness: true };
+  const uploaded = { ...busy, receipt: { mode: 'automatic' } };
+  const status = (...rows) => dailyStatuses(activity, rows).get('rep');
+  assert.equal(status(busy), '已手动锁定');
+  assert.equal(status(uploaded, busy), '待上传');
+  assert.equal(status(uploaded, { employeeId: 'rep', hasBusiness: false }), '已上传');
+  assert.equal(status(uploaded, { ...busy, receipt: { mode: 'withdrawn' } }), '已撤回');
 });

@@ -728,6 +728,7 @@
             title: draft.style || '文案 ' + (index + 1),
             badge: result.format === 'weekend_4part' ? '周末 4 段式' : null,
             text: draft.text,
+            priceBlocked: coachDraftNeedsPriceCheck(draft),
             refs: draft.refs,
             knowledge,
             redline: draft.redline,

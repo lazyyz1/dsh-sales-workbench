@@ -137,3 +137,15 @@ test('可选知识槽位校验、去重、跨租户隔离和单篇读取失败',
   assert.ok(result.knowledge.some(row => row.url === wiki + 'test-faq#answer'));
   assert.deepEqual(urls.sort(), [...Object.keys(docs), ...slots.map(slot => slot.token)].map(token => wiki + token).sort());
 });
+
+test('侧栏按最新客户消息、粘贴或问题定位报价，同句多产品及下架产品仍锁定', async () => {
+  const earlier = incoming('招生获客坊多少钱'), recent = incoming('增长营多少钱');
+  for (const input of [
+    { messages: [earlier, recent, { direction: 'outgoing', text: '经营坊' }] },
+    { messages: [earlier], pastedText: recent.text },
+    { messages: [earlier], pastedText: '经营坊', question: recent.text },
+    { messages: [earlier, incoming('增长营')], question: '价格呢' },
+  ]) assert.match((await sidebarKnowledge(read, input)).knowledge[0].text, /14800 元/);
+  for (const question of ['增长营和经营坊多少钱', '私董会多少钱', '私董会和增长营多少钱'])
+    assert.deepEqual((await sidebarKnowledge(read, { messages: [earlier], question })).knowledge, []);
+});

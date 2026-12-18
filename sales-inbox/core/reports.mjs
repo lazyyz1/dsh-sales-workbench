@@ -115,7 +115,7 @@ export function dailyGroupCard(date, { rows, totals, window }, target) {
         ({ name, display_name, data_type: 'text', width: 'auto' })), rows: active }] : []),
       ...(idle.length ? [{ tag: 'note', elements: [plain('今日无数据：' + idle.join('、'))] }] : []),
       { tag: 'action', actions: [{ tag: 'button', type: 'primary', text: plain('打开人员日报表'), url: target }] },
-      { tag: 'note', elements: [plain('有效沟通按时段内上传并确认、有客户发言的截图去重计客户，电话按上传录音计，成交按登记时间计。')] },
+      { tag: 'note', elements: [plain('有效沟通按时段内标了「挖出痛点」、速记「已接通」或上传通话录音去重计客户（只传截图不算），电话按上传录音计，成交按确认时间计。')] },
     ] };
 }
 

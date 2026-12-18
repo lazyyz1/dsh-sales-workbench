@@ -6,6 +6,21 @@ import { customerAcquisitions, countAcquisitions, emptyAcquisitions, ownershipCo
 
 export { dailyAccountId, otherDailyAccountId };
 
+// Person metrics and account uploads use different keys. Keep legacy person
+// status until the first account receipt, then require all busy accounts.
+export function dailyStatuses(activity, accounts = []) {
+  const status = row => row.dailyStatus || (row.receipt?.mode === 'withdrawn' ? '已撤回'
+    : row.syncState === 'synced' || row.receipt ? '已上传' : row.hasBusiness ? '待上传' : '无业务');
+  const result = new Map(activity.map(row => [row.id, status(row)]));
+  for (const [id, rows] of Map.groupBy(accounts, row => row.employeeId)) {
+    if (!id || !rows.some(row => row.receipt || row.syncState === 'synced')) continue;
+    const states = rows.filter(row => row.hasBusiness || row.receipt || row.syncState === 'synced').map(status);
+    const pending = states.find(value => !['已上传', '已手动锁定'].includes(value));
+    result.set(id, pending || (states.every(value => value === '已手动锁定') ? '已手动锁定' : '已上传'));
+  }
+  return result;
+}
+
 // The latest binding, queue state and alias are independent. A profile can outlive a binding.
 export function dailyAccountDirectory(db, tenant, configuredCorp) {
   const accounts = new Map(), ownerTenants = new Map(), corpTenants = new Map();
