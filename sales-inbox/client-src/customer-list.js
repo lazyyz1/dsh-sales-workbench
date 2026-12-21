@@ -202,14 +202,14 @@
       ].filter(Boolean);
       const sectionAlias = { followup: 'ai', people: 'accounts', status: 'connect' };
 
-      const tabHash = { workbench: '#sales-mine', coach: '#sales-coach', deals: '#sales-deals', master: '#sales-feishu-master', reports: '#sales-reports', redline: '#sales-redline' };
+      const tabHash = { workbench: '#sales-mine', coach: '#sales-coach', master: '#sales-feishu-master', reports: '#sales-reports', redline: '#sales-redline' };
       function linkedTab(hash) {
         if (hash === tabHash.coach) return 'coach';
         if (hash === tabHash.redline) return canViewRedline ? 'redline' : 'workbench';
         if (hash === tabHash.master) return 'master';
-        if (hash === tabHash.deals) return 'deals';
-        // 老板看板沿用团队下钻链接。销售的旧书签只打开成交管理（FE-1B 切换至客户卡单点成交）。
-        if (['#sales-daily', tabHash.reports, '#sales-team'].includes(hash)) return canViewReports ? 'reports' : 'deals';
+        // 独立成交管理页已退役：旧 #sales-deals 与无权日报链接统一落到客户档案（成交在客户卡内单点登记）
+        if (hash === '#sales-deals') return 'workbench';
+        if (['#sales-daily', tabHash.reports, '#sales-team'].includes(hash)) return canViewReports ? 'reports' : 'workbench';
         if (hash === tabHash.workbench || hash === '#sales-archive' || hash === '#sales-workspace') return 'workbench';
       }
       const initialState = () => {
@@ -221,7 +221,7 @@
       };
       const init = initialState();
       const [route, setRoute] = useState(init.tab);
-      const tab = route === 'reports' && !canViewReports ? 'deals' : route === 'redline' && !canViewRedline ? 'workbench' : route;
+      const tab = route === 'reports' && !canViewReports ? 'workbench' : route === 'redline' && !canViewRedline ? 'workbench' : route;
       const [settingsOpen, setSettingsOpen] = useState(init.settingsOpen);
       const [settingsSection, setSettingsSection] = useState(init.section);
       const [hostSubmenuActive, setHostSubmenuActive] = useState(false);
@@ -595,14 +595,13 @@
 
       // 命令面板候选列表
       const cmdkActions = [
-        { key: 'act:wb', label: '切到客户工作台', tag: '页面', run: () => go('workbench') },
-        salesAccess && { key: 'act:deals', label: '切到成交管理', tag: '页面', run: () => go('deals') },
+        salesAccess && useV2Workbench && { key: 'act:coach', label: '切到 AI 军师', tag: '页面', run: () => go('coach') },
+        { key: 'act:wb', label: '切到客户档案', tag: '页面', run: () => go('workbench') },
         onMaster && { key: 'act:master', label: '切到' + masterName, tag: '页面', run: onMaster },
         onReports && { key: 'act:rep', label: '切到团队日报', tag: '页面', run: onReports },
         useV2Workbench && quickShotPicker?.current && { key: 'act:shot', label: '给当前客户上传聊天截图', tag: '动作', run: () => quickShotPicker.current?.click() },
-        useV2Workbench && { key: 'act:mom', label: '打开朋友圈文案生成器', tag: 'AI', run: () => setMomentsOpen(true) },
-        data?.qualityReview && { key: 'act:red', label: '打开红线风险处置', tag: '合规', run: () => showSettings('redline') },
-        { key: 'act:set', label: '打开系统设置中心', tag: '设置', run: () => showSettings('') },
+        canViewRedline && { key: 'act:red', label: '打开红线风险处置', tag: '合规', run: () => go('redline') },
+        { key: 'act:set', label: '打开账号与设置', tag: '设置', run: () => showSettings('') },
         { key: 'act:thm', label: '切换主题（当前：' + themeLabel + '）', tag: '外观', run: cycleTheme },
       ].filter(Boolean);
       const qLower = cmdkQuery.trim().toLowerCase();
@@ -621,7 +620,6 @@
         if (tab === 'redline' && canViewRedline) {
           return h(RedlineModulePage, { qualityId, leads, onCustomer });
         }
-        if (tab === 'deals') return h(DealsPanel, { role, onCustomer });
         if (tab === 'master') {
           if (data?.bootstrap) return h(ReadStatus, { text: '正在读取客户列表…', error: feedback?.error && feedback.text, retry: chatSync });
           return h(CustomerMaster, { role, customers: masterCustomers || [], initialId: selectedCustomerId,
@@ -652,9 +650,10 @@
               onSettings: () => showSettings(''), onAccounts: () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
               onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
-              onQuality: teamMode && data?.qualityReview && data?.person ? () => showSettings('redline') : null,
+              onQuality: teamMode && canViewRedline && data?.person ? () => go('redline') : null,
               switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
-              onDeals: () => go('deals'), onReports, onMaster, masterName,
+              onOpenCoach: cid => { if (cid) setSelectedCustomerId(cid); go('coach'); },
+              onReports, onMaster, masterName,
             },
           });
         }
@@ -675,8 +674,8 @@
 
       return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles + coachStyles + progressStyles),
         h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
-          // 轻量 5 模块兜底栏（仅在未接入 Harness 路线 1 侧栏或握手超时，且处于新增独立模块时显示；其余页面保持原有顶栏直至 FE-1B 收口）
-          !hostSubmenuActive && ['coach', 'redline'].includes(tab) && h('header', { className: 'sales-fallback-bar', 'aria-label': '销售功能导航' },
+          // V3.1 轻量 5 模块兜底栏：仅在未接入 Harness 路线 1 侧栏或握手超时时显示；接入后右侧零冗余顶栏
+          !hostSubmenuActive && h('header', { className: 'sales-fallback-bar', 'aria-label': '销售功能导航' },
             h('nav', { className: 'sales-fallback-nav', 'aria-label': '销售工作台模块' },
               ...fallbackModules.map(([modId, modLabel, modIcon]) => h('button', {
                 key: modId, type: 'button', className: 'sales-fallback-item',
@@ -684,56 +683,7 @@
                 onClick: () => navigateModule(modId),
               }, glyph(modIcon, 13), modLabel))),
             h('div', { className: 'sales-fallback-tools' },
-              data?.viewMode && h('button', {
-                type: 'button', className: 'sales-cmd-btn', disabled: busy,
-                onClick: () => void switchViewMode(),
-              }, data.viewMode === 'sales' ? '返回管理员' : '销售视角'),
-              h('button', {
-                type: 'button', className: 'sales-cmd-btn', 'data-icon-only': 'true',
-                'aria-label': theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
-                onClick: cycleTheme,
-              }, glyph(theme === 'light' ? 'moon' : 'sun', 13)))),
-          // Harness-Native Single-Row 48px Attio Command Topbar (Exact Boss Board Twin)
-          !(useV2Workbench && tab === 'workbench') && !['coach', 'redline'].includes(tab) && !hostSubmenuActive && h('header', { className: 'sales-cmdbar' },
-            h('div', { className: 'sales-cmdbar-left' },
-              h('span', { className: 'sales-brand-pill' },
-                h('span', { className: 'sales-brand-dot', 'aria-hidden': true }),
-                temporarySalesView ? data.person.name + ' · 销售视角' : '销售工作台'),
-              salesAccess && h('span', { className: 'sales-vdiv', 'aria-hidden': true }),
-              salesAccess && h('nav', { className: 'sales-tabs', 'aria-label': '销售主视图' },
-                h('button', {
-                  type: 'button', className: 'sales-tab', 'aria-current': tab === 'workbench' ? 'page' : undefined,
-                  onClick: () => go('workbench'),
-                }, '客户工作台'),
-                h('button', {
-                  type: 'button', className: 'sales-tab', 'aria-current': tab === 'deals' ? 'page' : undefined,
-                  onClick: () => go('deals'),
-                }, '成交管理'),
-                onReports && h('button', {
-                  type: 'button', className: 'sales-tab', 'aria-current': tab === 'reports' ? 'page' : undefined,
-                  onClick: onReports,
-                }, '团队日报'))),
-
-            h('div', { className: 'sales-cmdbar-right' },
-              useV2Workbench && tab !== 'deals' && wecomAccounts.length > 0 && h('select', {
-                className: 'sales-acct-select',
-                'aria-label': '按接待企微号筛选',
-                value: wecomAccount,
-                onChange: event => setWecomAccount(event.target.value),
-              },
-              h('option', { value: '' }, '全部企微号 (' + wecomAccounts.length + ')'),
-              ...wecomAccounts.map(acc => {
-                const key = acc.corpId + ':' + acc.userId;
-                return h('option', { key, value: key }, (acc.displayName || acc.name || acc.userId) + (acc.customerCount != null ? ' · ' + acc.customerCount : ''));
-              })),
-              useV2Workbench && h('button', {
-                type: 'button', className: 'sales-cmd-btn',
-                onClick: () => setMomentsOpen(true),
-              }, glyph('sparkle', 13), '朋友圈'),
-              teamMode && data?.qualityReview && data?.person && h('button', {
-                type: 'button', className: 'sales-cmd-btn', 'data-tone': 'danger',
-                onClick: () => showSettings('redline'),
-              }, glyph('shield', 13), '红线'),
+              temporarySalesView && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, data.person.name + ' · 销售视角'),
               h('button', {
                 type: 'button', className: 'sales-cmd-btn',
                 title: '快捷命令面板 (Ctrl+K)',
@@ -748,16 +698,12 @@
                 onClick: () => void switchViewMode(),
               }, data.viewMode === 'sales' ? '返回管理员' : '销售视角'),
               h('button', {
-                type: 'button', className: 'sales-cmd-btn',
-                onClick: () => showSettings(''),
-              }, glyph('sliders', 13), '设置'),
-              h('button', {
                 type: 'button', className: 'sales-cmd-btn', 'data-icon-only': 'true',
                 'aria-label': theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
                 title: theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
                 onClick: cycleTheme,
               }, glyph(theme === 'light' ? 'moon' : 'sun', 13)),
-              tab !== 'deals' && h('button', {
+              h('button', {
                 type: 'button', className: 'sales-cmd-btn', 'data-icon-only': 'true', disabled: busy || !data,
                 'aria-label': '刷新数据', title: '刷新数据',
                 onClick: () => void chatSync(),

@@ -146,9 +146,28 @@
       .sales-visual .tabs button.on { color: var(--ink); font-weight: 600; }
       .sales-visual .tabs button.on:after { position: absolute; content: ""; height: 2px; bottom: -1px; left: 3px; right: 3px; background: var(--ink); border-radius: 2px; }
       .sales-visual .tabs button:not(.on):hover { color: var(--ink); }
-      .sales-visual .container { display: grid; min-height: 0; flex: 1; grid-template-columns: var(--left,286px) minmax(0,1fr) var(--right,332px); position: relative; }
-      .sales-visual .container.hideR { grid-template-columns: var(--left,286px) minmax(0,1fr); }
+      .sales-visual .container { display: grid; min-height: 0; flex: 1; grid-template-columns: var(--left,296px) minmax(0,1fr); position: relative; }
+      .sales-visual .container.hideR { grid-template-columns: var(--left,296px) minmax(0,1fr); }
       .sales-visual .hideR aside { display: none; }
+      .sales-visual .v-list-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+      .sales-visual .v-list-tools select { flex: 1; height: 28px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); font-size: 12px; color: var(--ink); }
+      .sales-visual .v-exposed-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+      .sales-visual .v-exposed-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--surface); font-size: 12px; color: var(--heading); }
+      .sales-visual .v-exposed-chip:hover { background: var(--surface-hover); border-color: var(--blue-stroke); }
+      .sales-visual .v-exposed-chip strong { font-weight: 600; }
+      .sales-visual .v-quick-bar { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+      .sales-visual .v-quick-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+      .sales-visual .v-deals-stack { display: flex; flex-direction: column; gap: 12px; padding: 16px 22px; }
+      .sales-visual .v-deals-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+      .sales-visual .v-deals-summary div { display: flex; flex-direction: column; gap: 2px; }
+      .sales-visual .v-deals-summary small { font-size: 11.5px; color: var(--muted); }
+      .sales-visual .v-deals-summary strong { font-size: 15px; color: var(--heading); }
+      .sales-visual .v-deal-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+      .sales-visual .v-deal-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .sales-visual .v-deal-side { display: flex; align-items: center; gap: 10px; flex: none; }
+      .sales-visual .v-profile-tab { padding: 16px 22px; display: flex; flex-direction: column; gap: 14px; }
+      .sales-visual .v-transfer-list { display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .v-transfer-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); display: flex; flex-direction: column; gap: 6px; }
       .sales-visual .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); position: relative; }
       .sales-visual .scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; flex: 1; }
       .sales-visual .customers { border-right: 1px solid var(--line); }

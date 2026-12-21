@@ -352,7 +352,61 @@
       }
       return report;
     }
-    function DailyDashboard({ role, leads = [], masterName, onCustomer, canUploadDaily, onMaster, onSettings, timezone }) {
+    function DailyDealDetails({ date, accountId = '', accountName = '', onCustomer, onClose }) {
+      const [data, setData] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [error, setError] = useState('');
+      useEffect(() => {
+        const controller = new AbortController();
+        setLoading(true);
+        setError('');
+        const query = new URLSearchParams({ view: 'deal-details', date });
+        if (accountId) query.set('accountId', accountId);
+        fetch((teamMode ? teamApi + 'daily' : '/api/sales/daily') + '?' + query, { signal: controller.signal })
+          .then(async response => {
+            checkSession(response);
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || '成交明细暂不可用');
+            return result;
+          })
+          .then(result => { if (!controller.signal.aborted) setData(result); })
+          .catch(failure => { if (!controller.signal.aborted) setError(failure.message || '读取成交明细失败'); })
+          .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+        return () => controller.abort();
+      }, [date, accountId]);
+      const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
+      const items = Array.isArray(data?.dealDetails) ? data.dealDetails : [];
+      const summary = data?.summary || {};
+      return h('section', { className: 'sales-soft-card', 'aria-label': '当日成交明细' },
+        h('div', { className: 'sales-toolbar' },
+          h('strong', { style: { fontSize: '13.5px', color: 'var(--heading)' } },
+            date + ' 成交明细' + (accountName ? ' · ' + accountName : '（团队合计）')),
+          quietButton('收起明细', { onClick: onClose })),
+        loading && h(ReadStatus, { text: '正在读取当日成交明细…', compact: true }),
+        error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+        data && h(Fragment, null,
+          caption('成交 ' + (summary.sales ?? items.length) + ' 单 · 金额 ' + money(summary.saleAmount) +
+            ' · 收款 ' + (summary.payments ?? 0) + ' 笔 · 已收 ' + money(summary.paymentAmount)),
+          items.length > 0
+            ? h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '团队当日成交明细' },
+              h('thead', null, h('tr', null, ...['客户', '产品', '成交金额', '已收款', '成交日期', '登记销售', '当前负责人'].map(label =>
+                h('th', { key: label, scope: 'col' }, label)))),
+              h('tbody', null, ...items.map(row => h('tr', { key: row.dealId },
+                h('th', { scope: 'row' },
+                  onCustomer
+                    ? h('button', { type: 'button', className: 'sales-link-button', onClick: () => onCustomer(row.customerId) }, row.customerName || row.customerId)
+                    : (row.customerName || row.customerId),
+                  row.readOnly && h('span', { className: 'sales-pill', style: { marginLeft: '6px' } }, '只读')),
+                h('td', null, row.product || '—'),
+                h('td', null, money(row.amount)),
+                h('td', null, money(row.paid)),
+                h('td', null, row.date || '—'),
+                h('td', null, row.confirmedOwnerName || '—'),
+                h('td', null, row.currentOwnerName || '—'))))))
+            : caption('该统计窗口内暂无确认成交记录。')));
+    }
+
+    function DailyDashboard({ role, leads = [], masterName, onCustomer, canUploadDaily, canBackfillAllDaily, canViewDealDetails, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -360,9 +414,12 @@
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [showBackfill, setShowBackfill] = useState(false);
+      const [dealDetailScope, setDealDetailScope] = useState(null);
       const [ledger, setLedger] = useState(null);
       const [receivedAt,setReceivedAt] = useState(null);
       const [alertsError,setAlertsError] = useState('');
+      const allowBackfill = canBackfillAllDaily != null ? Boolean(canBackfillAllDaily) : role === 'manager';
+      const allowDealDetails = canViewDealDetails != null ? Boolean(canViewDealDetails) : role === 'manager';
       // Let the server choose today's business date, including the reporting cut-off.
       const today = report?.today || businessTimeInput(timezone).slice(0,10);
       const date = requestedDate || report?.date || today;
@@ -455,7 +512,10 @@
             h('span', { className: 'sales-label' }, report.window.label),
             receivedAt && h('span',{className:'sales-label',role:'status'},'更新于 ' + syncClock(receivedAt)),
             onMaster && quietButton(masterName, { onClick: onMaster }),
-            role === 'manager' && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
+            allowDealDetails && quietButton(dealDetailScope && !dealDetailScope.accountId ? '收起成交明细' : '当日成交明细', {
+              onClick: () => setDealDetailScope(cur => cur && !cur.accountId ? null : { accountId: '', accountName: '' }),
+            }),
+            allowBackfill && quietButton(showBackfill ? '收起历史补传' : '补传历史日报', { onClick: () => setShowBackfill(v => !v) }),
             quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
 
         report.acquisitions && h('div',{className:'sales-acq', 'aria-label':'获客口径核对'},
@@ -495,9 +555,22 @@
             const stTone = dailyStatus && dailyStatus.includes('已上传') ? 'green' : dailyStatus && dailyStatus !== '今天没业务' ? 'orange' : '';
             return h('tr', { key: row.id }, h('th', { scope: 'row' }, row.name), ...cells(row, true),
               h('td', null, h('span', { className: 'sales-pill', 'data-tone': stTone || undefined }, dailyStatus || '—'),
+                allowDealDetails && Number(row.sales || 0) > 0 && quietButton('成交明细', {
+                  style: { marginLeft: '6px' },
+                  onClick: () => setDealDetailScope(cur => cur?.accountId === row.id ? null : { accountId: row.id, accountName: row.name }),
+                }),
                 href && h('a', { href, target: '_blank', rel: 'noreferrer', style: { marginLeft: '6px', color: 'var(--blue)', textDecoration: 'none' } }, '查看 ↗')));
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(totals, false), h('td'))))),
+
+        allowDealDetails && dealDetailScope && h(DailyDealDetails, {
+          key: date + ':' + (dealDetailScope.accountId || 'all'),
+          date,
+          accountId: dealDetailScope.accountId,
+          accountName: dealDetailScope.accountName,
+          onCustomer,
+          onClose: () => setDealDetailScope(null),
+        }),
 
         role === 'manager' && h('details', { className: 'sales-disclosure' },
           h('summary', null, '客户移交记录（' + transfers.length + ' 条）'),
@@ -510,7 +583,7 @@
                 h('td', null, row.from?.name || '?'), h('td', null, row.to?.name || '?'),
                 h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
             : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
-        role === 'manager' && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
+        allowBackfill && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         caption('有效沟通取日报服务按客户去重的结果。截图已保存只表示材料入档。电话按录音计，成交与收款按登记时间计。'));
     }
 

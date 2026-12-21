@@ -146,32 +146,27 @@ test('缺时间的旧记录（如企微存量导入）不会让页面渲染中�
   assert.doesNotThrow(() => text(component(CrmStatusPanel, { id: 'WECOM-6a1f2b4e157bfa1a1d2db6fd', canEdit: true })));
 });
 
-// 采纳 AI「已成交」建议：先登记成交（服务端升版本），再采纳时必须带登记回执里的新版本；
-// 建议已被登记顺带清掉时不再补采纳；成交入账后采纳失败也不能报错，免得销售重复登记。
-function dealAdoptHarness({ receiptSuggestion, suggestionStatus = 200, suggestionResolved }) {
+// V3.1 成交登记（Contract 4）：AI 疑似成交建议已退役，新客户卡单点成交入口不传建议签名、不自动采纳 won 建议。
+function dealSaveHarness() {
   const calls = [];
   const fetch = async (url, init = {}) => {
     const path = String(url);
     if (path.endsWith('pc-mobile-session')) return new Response(JSON.stringify({ token: 't', expiresAt: Date.now() + 3600000 }), { status: 200 });
     const body = init.body ? JSON.parse(init.body) : null;
     calls.push({ path: path.replace(/^.*\/customers\/[^/]+/, ''), method: init.method || 'GET', body });
-    if (path.endsWith('/deals')) return new Response(JSON.stringify({ deal: { id: 'deal-1' }, version: 8, suggestionResolved,
-      customer: { aiPendingSuggestion: receiptSuggestion } }), { status: 201 });
-    if (path.endsWith('/crm/suggestion')) return suggestionStatus === 200
-      ? new Response(JSON.stringify({ version: 9, customer: {} }), { status: 200 })
-      : new Response(JSON.stringify({ code: 'VERSION_CONFLICT', error: '客户已被别人更新' }), { status: 409 });
-    return new Response(JSON.stringify({ version: 9, customer: { ...card, aiPendingSuggestion: null } }), { status: 200 });
+    if (path.endsWith('/deals')) return new Response(JSON.stringify({ deal: { id: 'deal-1' }, version: 8,
+      customer: { aiPendingSuggestion: null } }), { status: 200 });
+    return new Response(JSON.stringify({ version: 8, customer: { ...card, aiPendingSuggestion: null } }), { status: 200 });
   };
   const suggestion = { type: 'won', signature: 'w', amount: 100 };
   const refs = [];
   let refIndex = 0;
   let stateIndex = 0;
-  const states = [{ version: 7, customer: { ...card, aiPendingSuggestion: suggestion } }, '', false, { type: 'deal', suggestion }, false, null];
+  const states = [{ version: 7, customer: { ...card, aiPendingSuggestion: suggestion } }, '', false, { type: 'deal' }, false, null];
   const react = {
     Fragment: 'fragment',
     useState: value => [stateIndex < states.length ? states[stateIndex++] : value, () => {}],
     useEffect() {},
-    // 第一个 ref 是本次打开的取消信号，其余按需保存（版本号、已登记成交）
     useRef: () => refs[refIndex] ??= { current: refIndex++ === 0 ? new AbortController() : null },
     createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
   };
@@ -185,34 +180,16 @@ function dealAdoptHarness({ receiptSuggestion, suggestionStatus = 200, suggestio
   const tree = CrmStatusPanel({ id: card.id, canEdit: true, onChanged: () => { changed++; } });
   const find = node => !node || typeof node !== 'object' ? null : node.props?.onSave ? node.props.onSave
     : node.children?.reduce((hit, child) => hit || find(child), null);
-  return { onSave: find(tree), calls, changed: () => changed };
+  return { tree, onSave: find(tree), calls, changed: () => changed };
 }
 
-test('采纳已成交建议：采纳带登记后的新版本，建议已清掉时不补采纳，采纳失败不影响成交已登记', async () => {
-  const still = dealAdoptHarness({ receiptSuggestion: { type: 'won', signature: 'w' } });
-  await still.onSave('deal', { body: { amount: 100, dealDate: '2026-12-09' } });
-  const adopt = still.calls.find(call => call.path === '/crm/suggestion');
-  assert.equal(still.calls.find(call => call.path === '/deals').body.version, 7);
-  assert.equal(adopt.body.version, 8, '采纳必须用登记回执里的新版本');
-  assert.equal(adopt.body.dealId, 'deal-1');
-  assert.equal(still.changed(), 1);
-
-  const cleared = dealAdoptHarness({ receiptSuggestion: null });
-  await cleared.onSave('deal', { body: { amount: 100, dealDate: '2026-12-09' } });
-  assert.equal(cleared.calls.some(call => call.path === '/crm/suggestion'), false);
-  assert.equal(cleared.changed(), 1);
-
-  const conflict = dealAdoptHarness({ receiptSuggestion: { type: 'won', signature: 'w' }, suggestionStatus: 409 });
-  await conflict.onSave('deal', { body: { amount: 100, dealDate: '2026-12-09' } });
-  assert.equal(conflict.changed(), 1, '成交已入账，按保存成功处理');
-});
-
-test('成交登记带上建议签名，新服务端一次完成采纳时不再补调采纳', async () => {
-  for (const suggestionResolved of [true, false]) {
-    const single = dealAdoptHarness({ receiptSuggestion: { type: 'won', signature: 'w' }, suggestionResolved });
-    await single.onSave('deal', { body: { amount: 100, dealDate: '2026-12-09' } });
-    assert.equal(single.calls.find(call => call.path === '/deals').body.suggestionSignature, 'w');
-    assert.equal(single.calls.some(call => call.path === '/crm/suggestion'), false, '服务端已给出采纳结果，不补调');
-    assert.equal(single.changed(), 1);
-  }
+test('V3.1 单点成交登记：不传历史 AI 成交建议签名，也不渲染历史 won 建议采纳卡', async () => {
+  const run = dealSaveHarness();
+  assert.doesNotMatch(text(run.tree), /AI 建议.*已成交/);
+  await run.onSave('deal', { body: { requestId: 'req-deal-1', amount: 100, paid: 50, date: '2026-12-09', product: '年卡' } });
+  const dealCall = run.calls.find(call => call.path === '/deals');
+  assert.equal(dealCall.body.version, 7);
+  assert.equal(dealCall.body.suggestionSignature, undefined);
+  assert.equal(run.calls.some(call => call.path === '/crm/suggestion'), false);
+  assert.equal(run.changed(), 1);
 });

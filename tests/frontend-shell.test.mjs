@@ -268,22 +268,21 @@ test('人员管理按状态折叠人员，仅管理员可移出、恢复并选�
   }
 });
 
-test('销售新旧链接都进入独立成交管理，团队日报只对管理视角保留', () => {
-  const draw = (hash, role) => {
+test('V3.1 独立成交管理页已退役：旧链接落回客户档案，团队日报按能力位保留', () => {
+  const draw = (hash, role, caps) => {
     const { SalesPanel } = loadTeamFactory([], { href: 'http://localhost/sales/team' + hash });
     const person = { id: 'p1', role, name: '销售甲', capabilities: { uploadDaily: true } };
     return component(SalesPanel, { initialData: { person, role, dailyAgents: [person], bootstrap: true,
-      wecomBindingStatus: 'verified', customerMaster: { aiTableOnly: true } } });
+      wecomBindingStatus: 'verified', customerMaster: { aiTableOnly: true }, ...(caps && { capabilities: caps }) } });
   };
   for (const hash of ['#sales-daily', '#sales-reports', '#sales-team', '#sales-deals']) {
     const page = draw(hash, 'sales');
-    assert.match(text(page), /成交管理.*成交确认与近 30 天记录/);
-    assert.doesNotMatch(text(page), /我的日报|团队日报|人员日报|锁定日报|上传日报到飞书/);
-    assert.equal(findAll(page, n => n.props['aria-current'] === 'page' && text(n) === '成交管理').length, 1);
+    assert.doesNotMatch(text(page), /成交管理|成交确认与近 30 天记录|我的日报|人员日报|锁定日报|上传日报到飞书/);
+    assert.equal(findAll(page, n => n.props['aria-current'] === 'page' && text(n) === '客户档案').length, 1);
   }
   assert.match(text(draw('#sales-reports', 'manager')), /正在读取今天的人员日报/);
   assert.match(text(draw('#sales-team', 'manager')), /正在读取今天的人员日报/);
-  assert.match(text(draw('#sales-deals', 'manager')), /成交确认与近 30 天记录/);
+  assert.doesNotMatch(text(draw('#sales-deals', 'manager')), /成交确认与近 30 天记录/);
   const { TeamSalesPanel } = loadTeamFactory(['TeamSalesPanel'], { href: 'http://localhost/#sales-deals' });
   assert.match(TeamSalesPanel().props.src, /#sales-deals$/);
 });

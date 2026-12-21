@@ -244,6 +244,7 @@
     }
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
+    const visPrimaryGroupOrder = ['all', 'late', 'today', 'wait'];
 
     function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, request }) {
       const [queue, setQueue] = useState(null);
@@ -267,7 +268,8 @@
     }
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
-      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now }) {
+      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now,
+      account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null }) {
       const totals = !legacy && page?.planCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
@@ -277,11 +279,26 @@
       const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
       const pressed = ok => ({ 'aria-pressed': ok, disabled: loading });
       const outside = selected && selected === currentLabel?.id && !items.some(c => c.id === selected);
+      const accountName = v => v.displayName || v.name || v.userId;
       return h('nav', { className: 'customers col', 'aria-label': '客户列表' },
         h('div', { className: 'leftTop', style: { border: 0 } },
           h('div', { className: 'seg' },
             visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
             visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
+          (accounts.length > 0 || onShotJob || onPendingCall) && h('div', { className: 'v-list-tools' },
+            accounts.length > 0 && onAccount && h('select', {
+              'aria-label': '按接待企微号筛选',
+              value: account,
+              disabled: loading,
+              onChange: e => onAccount(e.target.value),
+            },
+            h('option', { value: '' }, '全部工作号'),
+            ...accounts.map(a => {
+              const key = a.corpId + ':' + a.userId;
+              return h('option', { key, value: key }, accountName(a));
+            })),
+            onShotJob && h(ShotJobsTray, { onOpen: onShotJob }),
+            onPendingCall && visTool('phone-incoming', '待补录音', onPendingCall)),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
               h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',
@@ -292,7 +309,7 @@
           h('small',null,'计划分组暂不可用'),
           visButton('重试分组',onRetryGrouping,'txt','refresh',{disabled:loading,title:'重新读取我的客户与计划分组'}))
         : h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
-          ...['all', 'late', 'today', 'wait', 'done'].map(k =>
+          ...visPrimaryGroupOrder.map(k =>
             visButton(visGroups[k] + ' ' + (totals?.[k] ?? '—'), () => filter(k),
               group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
         !legacy && filters.sort && h('label', { className: 'line v-customer-sort' }, '排序',

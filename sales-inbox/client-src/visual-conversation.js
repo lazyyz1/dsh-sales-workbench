@@ -638,7 +638,7 @@
             ...draft.files.map(item => h('div', { key: item.key, className: 'card line v-archive-file' },
               h('span', { className: 'grow cut' }, item.name), h('small', null, item.text || '未上传'),
               h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
-          feed !== 'activity' && (wecom
+          ['chat', 'files'].includes(feed) && (wecom
             ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
               visual: { card, id, canPosition:!readOnly && canRecord, clearDrag:()=>setDragging(false), onCallSaved:()=>onSaved('audio'), filesOnly, flow, jump, onTranscript } })
             : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
