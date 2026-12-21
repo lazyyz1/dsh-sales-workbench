@@ -47,8 +47,11 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       'GET /sales/m-api/customers/:id/portrait mobile_bearer', 'POST /sales/m-api/customers/:id/portrait mobile_bearer']],
     ['crm', 'B', [
       'POST /sales/m-api/customers/:id/crm sales_wecom',
+      'POST /sales/m-api/customers/:id/crm/confirm-grade sales_wecom',
       'POST /sales/m-api/customers/:id/crm/suggestion sales_wecom',
+      'GET /sales/m-api/customers/:id/deals mobile_bearer',
       'POST /sales/m-api/customers/:id/deals sales_wecom',
+      'POST /sales/m-api/customers/:id/deals/revoke sales_wecom',
       'POST /sales/m-api/customers/:id/quick-note sales_wecom',
     ]],
     ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence mobile_bearer', 'GET /sales/m-api/customers/:id/recording-media signed_mobile_bearer',
@@ -57,9 +60,9 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
     ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom',
       'GET /sales/m-api/customers/:id/screenshots/pending sales_wecom', 'GET /sales/m-api/screenshot-jobs sales_wecom',
       'POST /sales/m-api/customers/:id/screenshots/discard sales_wecom']],
-    ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer']],
+    ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer', 'POST /sales/m-api/boss/radar boss_feishu']],
     ['redline', 'A+B', ['GET /sales/m-api/redline/alerts mobile_bearer', 'POST /sales/m-api/redline/alerts/:id/resolve mobile_bearer']],
-    ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom']],
+    ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom', 'POST /sales/m-api/coach/general sales_wecom']],
     ['handoffsAndMoments', 'B', [
       'GET /sales/m-api/customers/:id/handoffs mobile_bearer', 'POST /sales/m-api/customers/:id/handoffs sales_wecom',
       'POST /sales/m-api/moments/draft sales_wecom',
@@ -77,7 +80,7 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       const key = method + ' ' + path;
       assert.ok(!seen.has(key), 'duplicate ' + key);
       seen.add(key);
-      if (!['intakeEvents', 'wecomCallback', 'bossSales'].includes(id)) {
+      if (!['intakeEvents', 'wecomCallback'].includes(id) && path !== bossSalesPath) {
         assert.ok(path.startsWith(contracts.MOBILE_API_PREFIX + '/'), path);
       }
       assert.equal(responseType, id === 'sidebarCoach' ? 'text/event-stream' : undefined);
@@ -123,17 +126,21 @@ test('published vocabulary, limits and nested contract records are immutable', (
   assert.deepEqual(contracts.SESSION_KINDS, { SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu', SALES_PC: 'sales_pc' });
   const errors = [
     'UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
+    'READ_ONLY', 'RATE_LIMITED',
     'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'BODY_TOO_LARGE', 'VLM_UNCONFIGURED', 'VLM_CONFIG_INVALID',
     'WECOM_AGENT_CHANGED', 'SCREENSHOT_MISMATCH', 'SCREENSHOT_QUEUE_FULL', 'INVALID_ROW_MAPPING', 'AMBIGUOUS_ROW_MAPPING', 'EVIDENCE_REVOKED',
+    'DIRECTION_REQUIRED', 'HIGH_RISK_REVIEW_REQUIRED',
     'ALREADY_RESOLVED', 'EXCHANGE_CODE_INVALID', 'BIND_IDENTITY_INVALID', 'BIND_TICKET_INVALID',
     'MOBILE_SESSION_ARGUMENT', 'MOBILE_SESSION_INVALID', 'MOBILE_SESSION_EXPIRED', 'MOBILE_SESSION_VIEW_CHANGED', 'IDEMPOTENCY_KEY_REUSED', 'WECOM_BINDING_REQUIRED', 'MOBILE_SESSION_KIND_FORBIDDEN',
     'MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
     'MOBILE_BOARD_FORBIDDEN', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SCOPE_FORBIDDEN', 'INVALID_ARGUMENT',
     'CURSOR_INVALID', 'CUSTOMER_NOT_FOUND', 'METHOD_NOT_ALLOWED', 'CRM_NOT_MIGRATED', 'DEAL_REQUIRED',
+    'DEAL_NOT_FOUND', 'DEAL_REQUEST_CONFLICT', 'CUSTOMER_CLOSED',
     'CONTACT_RESTRICTED', 'NO_SUGGESTION', 'SUGGESTION_CHANGED', 'NOT_WON', 'BATCH_NOT_CONFIRMED',
     'SANDBOX_BLOCKED', 'AI_DISABLED', 'AI_QUOTA_EXCEEDED', 'AI_TIMEOUT', 'AI_OUTPUT_INVALID',
     'AI_UPSTREAM_ERROR', 'MODEL_LIMIT', 'MODEL_PAUSED', 'CLIENT_DISCONNECTED', 'CUSTOMER_ACCESS_REVOKED',
     'DRAFTS_BLOCKED', 'NURTURE_MODE', 'DUPLICATE_CHECKIN', 'CHECKIN_NOT_FOUND',
+    'MOMENTS_RETIRED', 'COACH_REQUEST_IN_PROGRESS',
   ];
   assert.deepEqual(contracts.MOBILE_ERROR_CODES, Object.fromEntries(errors.map(code => [code, code])));
   assert.deepEqual(contracts.CRM_V2_EXTRA_FIELDS, ['schema', 'terminalAt', 'gradeLastCustomerAt', 'contactRestrictionReason']);

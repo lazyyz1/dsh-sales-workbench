@@ -1,6 +1,8 @@
 # 手机端客户与草稿接口（M4 / M5）
 
-网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。客户、截图与签名接口使用 `sales_wecom` 会话，企业身份取自已核验的绑定。红线接口也接受 `boss_feishu`。
+> V3.1 Wave 0 冻结的是接口约定。新增能力、校验和退役行为分批实现，部署进度见[线上现状](CURRENT-STATUS.md)。客户军师和通用问答见[军师协议](sales-v2-sidebar-coach.md)。
+
+网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。企微销售使用 `sales_wecom` 会话，截图与签名的企业身份取自已核验的绑定。客户读写权限逐次核验。红线接口也接受 `boss_feishu`，手机老板雷达仅接受该会话。
 
 工作台当前租户须有效且与员工 `actor.tenantId` 一致。客户卡显式设置的 `tenantKey` 须与工作台一致。历史卡缺少此字段或值为 null 时，服务端按当前负责人 ID 查询人员目录的飞书租户；全范围销售也适用。列表在分组计数和分页前剔除越界及无法证明归属的卡。跨公司、跨租户或无法证明归属的客户，按 ID 或企微号读取、写入、成交、交接和侧边栏军师都返回 404 `CUSTOMER_NOT_FOUND`。同公司同事的客户可以读，写入返回 403 `READ_ONLY`。会话与当前工作台租户不符时，客户入口（含列表、军师）同样返回 404；朋友圈草稿和签名入口返回 403 `MOBILE_SCOPE_FORBIDDEN`。
 
@@ -15,16 +17,47 @@
 | `POST /sales/m-api/customers/:id/crm/suggestion` | `{version, decision, signature, wakeAt?, dealId?}` | `{version, customer: Card}` | 同上，另有 409 `NO_SUGGESTION / SUGGESTION_CHANGED` |
 | `POST /sales/m-api/customers/:id/crm/confirm-grade` | `{version}` | `{version, customer: Card}` | 销售「确认等级不变」，S/A/B/C 重新计时。已结案或没有在跟进等级时 409，版本不符 409 `VERSION_CONFLICT` |
 | `POST /sales/m-api/customers/:id/crm/regrade` | `{apply: boolean}` | `{id, status}` | 仅 `admin / platform_admin` 角色，且要对该客户有写权限，否则 403。`apply: false` 只预览，`true` 才加入重评队列 |
-| `POST /sales/m-api/customers/:id/deals` | `{version, requestId, amount, paid?, date?, product?}` | `{deal: {id, amount, paid, date, product}, version, customer: Card}` | 400 参数错误，404 客户不可见或不可写，409 版本、幂等键冲突或未迁移，413 正文超限 |
-| `GET /sales/m-api/wecom/jssdk-sign` | `url`，当前企微页面的完整 HTTPS URL，去除片段后作为一个查询参数编码 | `{corpId, agentId, timestamp, nonceStr, signature, agentSignature}` | 400 URL 无效，401/403 会话或绑定无效，409 `SANDBOX_BLOCKED` 沙箱拦截企微读取，502 企微请求失败，503 公开地址未配置 |
+| `GET /sales/m-api/customers/:id/deals` | 路径中的客户 ID | `{version, canEdit, readOnly, summary, items}` | 404 `CUSTOMER_NOT_FOUND` |
+| `POST /sales/m-api/customers/:id/deals` | `{version, requestId, amount, paid?, date?, product?}` | `{deal: {id, amount, paid, date, product}, version, customer: Card, suggestionResolved?}` | 400 参数错误，403 只读，404 客户不可见，409 版本、幂等键冲突或未迁移，413 正文超限 |
+| `POST /sales/m-api/customers/:id/deals/revoke` | `{version, requestId, dealId, reason}` | `{deal: {id, status: "revoked", revokedAt}, version, customer, summary}` | 逐笔撤销，错误见下文 |
+| `POST /sales/m-api/boss/radar` | `{action, id}` | `{ok: true, count, handled}` | 仅允许显式授权的老板会话处理可见告警 |
+| `GET /sales/m-api/wecom/jssdk-sign` | `url`，当前企微页面的完整 HTTPS URL，去除片段后作为一个查询参数编码 | `{corpId, agentId, timestamp, nonceStr, signature, agentSignature}` | 400 URL 无效，401/403 会话或绑定无效，409 `WECOM_BINDING_REQUIRED` 需先绑定工作号或 `SANDBOX_BLOCKED` 沙箱拦截企微读取，502 企微请求失败，503 公开地址未配置 |
 
-### 手机成交登记
+### 客户成交查询、登记与撤销（V3.1）
 
-先向 `/deals` 登记成交。服务端在同一事务内确认成交、把 crmV2 更新为 `won` 并保存回执。成功即可进入交接草稿，无需再向 `/crm` 传 `dealId`。
+每次请求（含重试）先复核当前身份、租户和客户权限，再检查版本或读取回执。查询接受手机 Bearer，服务端在 `viewSnapshot()` 中复用 `customer-access.mjs` 判权。查看同事客户只读，通过 `recordView()` 留痕，同一资源 5 分钟内只记一次。只有当前负责人本人的销售会话可登记或撤销。
+
+**查询**只返回 `confirmed` 记录。顶层 `version` 供撤销防冲突，`summary` 为 `{count, amount, paid, latest}`，无成交时 `latest` 为 `null`、`items` 为空数组。每笔包含 `{id, product, amount, paid, date, confirmedAt, ownerName, wecomAccountName, canRevoke}`。客户端按每笔的 `canRevoke` 展示撤销操作。
+
+**登记**仍返回 HTTP 200。服务端在同一事务内确认成交、把 crmV2 更新为 `won` 并保存回执，无需再向 `/crm` 传 `dealId`。
 
 - `version` 取客户详情版本。`requestId` 必填，限 1–128 个 ASCII 字母、数字、下划线或短横线。新键遇到旧版本返回 409 `VERSION_CONFLICT`，顶层含当前 `version`。
 - `amount` 为正数，单位元。金额与收款均沿用 PC 的小数校验（最多两位），收款不得超过成交金额。`paid` 默认为 0。`date` 省略时取上海当天，显式日期为有效的 `YYYY-MM-DD` 且不得晚于当天。`product` 默认空串，按 PC 规则整理空白并截至 40 个字符。
 - 在仍有读写权限的前提下，同一客户、同一键和相同成交字段重试返回首次的成交、客户卡和版本，跨日重试沿用首次成交日期。同键提交不同的有效成交字段返回 409 `DEAL_REQUEST_CONFLICT`。
+- 过渡期保留旧请求的 `suggestionSignature` 和旧回执的 `suggestionResolved` 解析。新入口不传签名，新请求不得采纳历史 `won` 建议。旧日报成交入口与客户卡共用同一业务命令，关闭 `deal-confirm` 和 `deal-dismiss` 建议路径。
+
+**撤销**使用查询返回的 `version` 和所选记录的 `id`（提交为 `dealId`）。每次撤销带独立的 `requestId`，重试沿用原键。`reason` 必填，最多 200 字。成功时返回已撤销记录、更新后的版本、客户卡和同查询结构的汇总。
+
+| HTTP 状态 | 撤销错误码 |
+|---|---|
+| 400 | `INVALID_ARGUMENT` |
+| 403 | `READ_ONLY` |
+| 404 | `CUSTOMER_NOT_FOUND`、`DEAL_NOT_FOUND` |
+| 409 | `VERSION_CONFLICT`、`IDEMPOTENCY_KEY_REUSED`、`ALREADY_RESOLVED`、`CRM_NOT_MIGRATED` |
+
+### 团队日报成交明细（V3.1）
+
+`GET /sales/team-api/session-info`、`GET /sales/team-api/customers?view=bootstrap` 和完整客户数据响应保留原字段，统一由服务端计算顶层 `capabilities`。四个布尔字段为 `viewTeamDaily`、`viewTeamDealDetails`、`backfillAllDaily`、`qualityReview`。切换到销售视角后立即重新计算。旧会话收到 `MOBILE_SESSION_VIEW_CHANGED` 时，刷新会话并重新获取当前视角的权限。
+
+唯一明细入口为 `GET /sales/team-api/daily?view=deal-details&date=YYYY-MM-DD&accountId=xxx`。服务端每次复核 `viewTeamDealDetails` 和团队成员范围，在授权范围内按工作号筛选后再计算明细与汇总。
+
+- 响应为 `{date, accountId, summary, dealDetails}`。`summary` 含 `{sales, payments, saleAmount, paymentAmount}`，依次为成交单数、收款笔数、成交金额和收款金额。
+- `dealDetails` 每笔含 `{dealId, customerId, customerName, product, amount, paid, date, confirmedAt, confirmedOwnerName, currentOwnerName, wecomAccountId, readOnly}`。按确认时的业绩归属对账，区分确认时和当前负责人。
+- 只统计已确认成交。按 `dailyWindow()` 取北京时间前一日 22:00（含）至当日 22:00（不含），用 `dealRegistrationTime` 归日，优先 `confirmedAt`，缺失时手工记录沿用 `createdAt`。金额以整数分汇总对账。
+
+### 手机老板雷达（V3.1）
+
+`POST /sales/m-api/boss/radar` 由网关转发 Bearer，仅接受显式授予 `boss` 角色的 `boss_feishu` 会话。`action` 取 `mark`（标记已处理）或 `unmark`（取消标记）。服务端先核验告警 `id` 属于当前老板可见的雷达集合，拒绝伪造或越权编号。复用既有处理状态持久化逻辑，成功返回 `{ok: true, count, handled}`。
 
 ### 企微 JS-SDK 签名
 
@@ -70,8 +103,9 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 ## 写入与错误处理
 
 - 写入使用 `Content-Type: application/json`。请求体上限为 16 KiB（16,384 字节）。`version` 使用详情或最近成功写入返回的整数版本。
-- `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。人工定级只允许 S/A/B/C。设为 `won` 或采纳成交建议时，`dealId` 必须属于当前客户且状态为 `confirmed`。编号缺失、不存在、属于其他客户或已失效均返回 409 `DEAL_REQUIRED`，客户版本和建议保留。
-- `decision` 为 `accept` 或 `dismiss`，`signature` 取当前卡片的 `aiPendingSuggestion.signature`。采纳休眠建议可传 `wakeAt`，采纳成交建议需传 `dealId`。忽略建议保留原阶段及计划。
+- `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, gradeEvidence, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。设为 `won` 时，`dealId` 必须属于当前客户且状态为 `confirmed`。编号缺失、不存在、属于其他客户或已失效均返回 409 `DEAL_REQUIRED`，客户版本和建议保留。
+- V3.1 手动定级只允许 S/A/B/C。`POST /sales/m-api/customers/:id/crm` 增加可选的 `patch.gradeEvidence`，结构为 `{source, evidenceId, quote, recordingId?, transcriptVersion?, segmentId?}`，`source` 取 `screenshot` 或 `recording`。定为 S/A/B 必须有客户本人原话，服务端按编号回查本客户未撤销的证据，核实原文与发言人。仅提交 `quote`、销售补记或身份不明的录音均不能作为依据。保级继续向 `POST /sales/m-api/customers/:id/crm/confirm-grade` 提交 `{version}`。
+- `decision` 为 `accept` 或 `dismiss`，`signature` 取当前卡片的 `aiPendingSuggestion.signature`。采纳休眠建议可传 `wakeAt`。忽略建议保留原阶段及计划。历史 `won` 建议冻结，成交走独立登记。
 - 通用错误体为 `{error, code?}`。命令有业务码时保留原码；命令只有中文错误说明时读取 `error`。
 
 | HTTP 状态 | 错误码 | 客户端处理 |
@@ -108,7 +142,20 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 - 核心默认逐条调用 A 的 `scanTextRedlines`。命中时将 `{index, rule: category, level}` 写入该版草稿的 `redlineHits`，`index` 从 0 开始，P0 映射为 `block`，P1 映射为 `warn`。无命中时为空数组。显式注入的 `config.checkPromises(promises, context)` 优先，可同步或异步返回同样的数组。上下文含 `customerId, customerVersion, ownerId, corpId, actorId`。
 - GET 按当前客户读权限和企微主体授权，客户阶段变化后仍可查历史。这是为二期 AM 接收预留的读取口，本期调用仍需销售企微会话。
 
-## M5 朋友圈文案草稿
+## 朋友圈接口退役（V3.1）
+
+以下五条路径保留在契约和网关白名单中，先执行原有鉴权。未绑定企微的 `sales_pc` 会话仍返回 403。鉴权通过后一律返回 **410 MOMENTS_RETIRED**（HTTP 410 Gone），响应体为 `{"code":"MOMENTS_RETIRED","error":"朋友圈功能已下线。"}`。
+
+- `POST /sales/m-api/moments/draft`
+- `GET /sales/m-api/moments/today`
+- `POST /sales/m-api/moments/checkin`
+- `POST /sales/m-api/moments/checkin/:id/undo`
+- `POST /sales/m-api/moments/nurture`
+
+这五个接口不调用模型、不扣额度、不写库，保留 `moments_checkins` 和 `moments_nurture` 历史表。成交交接接口保持原约定。
+
+<details>
+<summary>退役前的 M5 朋友圈草稿与额度协议，仅供旧版本核对</summary>
 
 `POST /sales/m-api/moments/draft` 接受 JSON 对象 `{column?, scene?, styles?, productId?, extra?}`，上限 16 KiB。三个 M5 接口均不接受查询参数，POST 仅接受表中约定的 JSON 字段。
 
@@ -139,16 +186,18 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 - 独立服务 JSON 配置项 `mobileAi.enabled` 默认为 `false`，`mobileAi.dailyLimit` 默认为 `30`，接受非负整数，设为 0 表示无人可调用。启用后使用工作台已有模型、密钥和请求通道。
 - 同一工作台按员工 ID、上海业务日共用 SQLite 计数，跨日重新计数。取得名额即计一次，超时或输出无效也计数。扣减事务同时删除早于当前上海业务日减 7 天的计数，保留边界日。
 
-### 任务 07 流式调用
+</details>
+
+## 军师流式调用
 
 `createMobileAiBudget({storage, mobileAi, now})` 返回 `budget`。调用 `budget.run(actor, call, {timeoutMs})` 时，预算模块先检查开关和会话，再提交扣减事务，最后调用 `call(signal)`。因此调用方可以在 `call` 内发送首段输出，此时名额已经扣减。
 
-- 朋友圈沿用默认 30 秒，总时限包含知识检索和模型生成。任务 07 使用 `budget.run(actor, async signal => …, {timeoutMs: 60_000})`，总时限覆盖整个流式调用。
+- 军师使用 `budget.run(actor, async signal => …, {timeoutMs: 60_000})`，总时限覆盖整个流式调用。
 - `call` 负责写出流、将 `AbortSignal` 传给上游并在取消时停止输出。异步回调须等待整个流结束后再返回，`run` 将回调的返回值交给调用方。超时时 `run` 中止信号并抛出 `AI_TIMEOUT`，已发出首段时由调用方按流协议结束响应。
 
-### M5 错误处理
+## M5 错误处理
 
-沿用 `{error, code}` 与 `Cache-Control: no-store`，包括重试和错误响应。
+沿用 `{error, code}` 与 `Cache-Control: no-store`，包括重试和错误响应。下表的模型调用错误仅适用于仍使用模型的接口，已退役的朋友圈请求通过鉴权后直接返回 410。
 
 | HTTP 状态 | 错误码 | 调用方处理 |
 |---|---|---|
@@ -165,16 +214,16 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 ## 证据、截图与红线
 
-以下路径以 `/sales/m-api` 开头，异步上传成功为 HTTP 202，其余成功为 HTTP 200。证据与截图使用企微客户卡的规范 `WECOM-…` ID。销售会话的租户和企微绑定、客户卡的企微主体以及当前负责人权限均由服务端核对。
+以下路径以 `/sales/m-api` 开头，异步上传按识别状态返回 HTTP 200 或 202，其余成功为 HTTP 200。证据与截图使用企微客户卡的规范 `WECOM-…` ID。销售会话的租户和企微绑定、客户卡的企微主体以及当前负责人权限均由服务端核对。
 
 | 方法与路径 | 参数 | 成功响应 |
 |---|---|---|
 | `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
-| `POST /customers/:id/screenshots` | `multipart/form-data`，原图最多 9 张，每图可另附 1–8 段。JPEG、PNG、WebP 按文件内容识别。每文件 10 MiB，原图合计 30 MiB，含段和 multipart 边界的整包最多 64 MiB | 新页面在 URL 带 `?async=1`，202 返回识别批次。旧页面不传参数，同步等待 200 的 `pending_confirmation`。两种模式均需人工确认 |
+| `POST /customers/:id/screenshots` | `multipart/form-data`，原图最多 9 张，每图可另附 1–8 段。JPEG、PNG、WebP 按文件内容识别。每文件 10 MiB，原图合计 30 MiB，含段和 multipart 边界的整包最多 64 MiB | 新页面带 `?async=1`，按下表处理复用和识别批次。旧页面不传参数，同步等待 200 的 `pending_confirmation`。新识别内容均需人工确认 |
 | `GET /customers/:id/screenshots/pending` | 无 | `{items}`，本客户当前员工和绑定的识别中、待核对和失败批次。待核对项含消息和按上传顺序排列的 `originalUrls` |
 | `GET /screenshot-jobs` | 无 | `{items}`，本人仍可写的客户中所有进行中和待核对批次，只返回摘要 |
 | `POST /customers/:id/screenshots/discard` | JSON `{pendingBatchId}`，最多 16 KiB | `{status:"discarded"}`，可放弃排队、运行、退避、失败、待核对批次。已确认的批次不可放弃 |
-| `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId, messages?, confirmationSchema?, painPoint?}`，最多 5 MiB。使用发起上传的员工和绑定，在识别完成后 24 小时内确认。改过行的新客户端传 `confirmationSchema: 2`，每行带原始 `sourceIndex`；`painPoint: true` 记一次「挖出痛点」 | `{status:"committed", batchId, insertedCount, dedupedCount, dedupSkippedCount, customerVersion, coachEligible}`。超时后用相同请求体重试，返回首次结果并带 `replayed: true`；`coachEligible` 为真时才自动触发军师。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
+| `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId, messages?, confirmationSchema?, painPoint?, highRiskConfirmed?, riskVersion?}`，最多 5 MiB。由上传员工使用原绑定在识别完成后 24 小时内确认。编辑消息或确认高风险批次须传 `confirmationSchema: 2`，每行带原始 `sourceIndex`。`painPoint: true` 记一次「挖出痛点」 | `{status:"committed", batchId, insertedCount, dedupedCount, dedupSkippedCount, customerVersion, coachEligible}`。仅 `coachEligible` 为真时自动触发军师，传 `batchId` 到 `batchIds`。超时后以相同请求体重试，有效回执返回首次结果并带 `replayed: true` |
 | `GET /redline/alerts` | 可选 `status, limit, level, category, ownerId, customerId, cursor, paged` | 默认返回告警数组。传 `paged=1` 返回 `{items, nextCursor, counts}`。两种模式的告警行字段一致 |
 | `POST /redline/alerts/:id/resolve` | JSON `{expectedVersion, expectedEvidenceVersion, action, note?}`，最多 16 KiB。两个版本取告警行，action 为 `confirm / dismiss / remediate` | 更新后的告警行，含递增的 version、处置人、动作、备注和时间 |
 
@@ -198,21 +247,53 @@ for (const { file, image, part, parts, top, height } of slices) {
 - 同图分段要传齐 `0..parts-1`，总数一致，首段从 0 开始，上下边界逐段递增，相邻段可重叠或正好相接，不能留空隙。缺段、重复段号、越界原图序号或错误坐标返回 400 `INVALID_ARGUMENT`。超量或超大返回 413 `BODY_TOO_LARGE`。不传段的原图独立识别一次，可与切段原图混传。旧页面的原图字段名仍可用，保留 `segment` 和 `segment.` 前缀给分段协议。
 - 原图按文件字节去重，保留第一次出现的原图和它的分段方案，忽略重复原图的段。分段只用于识别，原图序号、查看原图、`duplicateImages`、`alreadyUploaded` 和确认入档均以原图为准。
 
-图片落盘且任务写入主库后即返回，例如
+#### 逐图前置查重（V3.1）
+
+同一 multipart 请求可增加两个文本字段。`rawHashes` 为 JSON 数组，长度和顺序与上传原图一致，每项为小写十六进制 SHA-256 或 `null`。仅用于提示，不能凭它跳过识别或跨客户查重。`forceRecognize` 仅允许字符串 `"1"`，强制识别仍计入频控并执行高风险核对。
+
+服务端依次验权、检查格式与大小、按原图频控（滚动 1 分钟 10 批、24 小时 200 张，重复图照计），再用服务端强哈希逐图查重并原子预占，防止并发重复识别。只对仍需识别的图检查 VLM 和队列容量。落盘和识别在事务外执行，`stage()` 写入待核对批次时复核归属和风险，最后由销售确认。
+
+| HTTP | `status` | 条件 |
+|---|---|---|
+| 200 | `all_reused` | 全部为仍有效的已确认图，队列已满也能返回 |
+| 202 | `recognizing` | 有新图需识别，或命中识别中任务 |
+| 200 | `pending_confirmation` | 没有识别中任务，仍有批次待核对 |
+
+保留单值 `pendingBatchId` 兼容旧客户端。新客户端读取 `pendingBatchIds: string[]` 和按原图逐项返回的 `items[]`。每项含 `{originalIndex, dedupeState, crossCustomerWarning, confirmedBatchId?, pendingBatchId?, sameBinding}`，`originalIndex` 从 0 开始。顶层 `coachReuseEligible` 只表示历史复用资格，与确认回执的 `coachEligible` 独立。可供军师复核的 `coachContextBatchIds[]` 传入 `contextBatchIds`。
+
+- `confirmed_duplicate` 表示已确认。须通过 `evidence_ids_json` 和 `imageSlots` 核实该图仍有有效消息，不能只凭旧回执复用。`inflight_duplicate`、`pending_duplicate` 分别关联识别中和待核对批次，`new` 表示新图。
+- 同一员工使用不同绑定时，返回 `sameBinding: false` 和只读提示，引导切回原绑定，不返回正文或原图，不自动复用。跨客户检索仅限同租户、当前会话可读的已确认图，默认只给 `crossCustomerWarning` 风险提示，不泄露其他客户信息。
+- 混合批次 `[A, B, C]` 跳过 B 时，`mergeSegments()` 必须在 B 处断开，禁止把 A 和 C 当作相邻原图做接缝去重。
+
+例如，第一张已确认，第二张刚入队，返回 HTTP 202。
 
 ```json
-{"status":"recognizing","phase":"queued","pendingBatchId":"批次ID","originalCount":3,"progress":{"total":2,"completed":0},"duplicateImages":[1]}
+{
+  "status":"recognizing","phase":"queued","pendingBatchId":"b2","pendingBatchIds":["b2"],
+  "originalCount":2,"progress":{"total":1,"completed":0},"duplicateImages":[],
+  "items":[
+    {"originalIndex":0,"dedupeState":"confirmed_duplicate","crossCustomerWarning":false,"confirmedBatchId":"b1","sameBinding":true},
+    {"originalIndex":1,"dedupeState":"new","crossCustomerWarning":false,"pendingBatchId":"b2","sameBinding":true}
+  ],
+  "coachReuseEligible":true,"coachContextBatchIds":["b1"]
+}
 ```
+
+#### 异步恢复与高风险确认（V3.1）
+
+服务端随批次持久化 `highRisk`、`riskVersion` 和 `riskReasons[]`。`GET /sales/m-api/customers/:id/screenshots/pending` 与 `GET /sales/m-api/screenshot-jobs` 均按批次返回这三个字段，刷新或重连后仍按最新风险版本核对。
+
+`POST /sales/m-api/customers/:id/screenshots/confirm` 由服务端判定风险。`highRisk === true` 时须提交 `highRiskConfirmed: true`、匹配的 `riskVersion`、`confirmationSchema: 2` 和核对后的完整 `messages`，禁止省略消息快捷确认。缺少确认、版本过期或未按要求提交消息时返回 409 `HIGH_RISK_REVIEW_REQUIRED`，重新拉取批次核对。消息方向未明确时返回 422 `DIRECTION_REQUIRED`。重放已撤销批次的旧回执返回 409 `EVIDENCE_REVOKED`。
 
 - 同一批次始终使用同一个 `pendingBatchId`。收到 202 后可以切走、刷新、关页。连接在收到响应前中断时先查客户批次，避免重复上传。图片还没有传完整时无法保证入队。除 `async=1` 外不接受任何查询参数。
 - 回执、摘要和待核对详情中的 `originalCount` 按提交的整图计数，含重复图。每张图的分段数不影响原图号。客户端保留 multipart 开销余量，超出整包或单段预算时该图只上传完整图，不提交残缺的分段组。
 - 客户待核对详情的 `originalUrls` 仅指向上传后留存的完整图，使用同一会话的 Bearer 访问现有 `GET /customers/:id/screenshot-media`。重复图复用首次出现的链接，旧批次无法确定原图时该位置为 null，其他图序号不移动。摘要不下发原图地址。每次要求本人、原企微绑定、同租户、同客户和仍有写入资格，确认、放弃、过期和转交后不得用旧链接查看。签名时效最长 5 分钟，过期时仅从同一客户的待核对列表续取同一资源一次。已确认原图继续使用原证据权限。
 - 两个列表均按上传时间倒序，空列表为 `{"items":[]}`。每项含 `pendingBatchId, customerId, customerName, uploadedAt, sameBinding, status, progress`。时间均为 ISO 8601。202 和两个列表的 `progress:{completed,total}` 均按去重后实际识别的段计数，未切原图算 1 段。每成功一段加 1，含有效空段，重试不重复计数。可直接显示「已识别 3/7 段」。是否可核对以 `status=pending_confirmation` 为准，整批全空时进度也会到达总数。旧草稿回退到原图数。
 - 入口可每 3 秒刷新摘要，有任务消失时按需查客户批次以区分失败、放弃和已确认。摘要跨本人仍有效的企微绑定，`sameBinding:false` 需切回上传绑定才能查看内容、确认或放弃。接口只给有权限的销售会话，客户易主、绑定失效或撤权后不可继续查原批次。不会返回内部路径或模型原始响应。
-- `recognizing` 有 `phase`（`queued` 排队、`running` 至少一段在运行或正在合并、`retrying` 余段均在退避）、`attempts`（本批单段已开始尝试次数的最大值）。退避时还有最早的 `retryAt`。202 接收回执只含上例字段。
+- `recognizing` 有 `phase`（`queued` 排队、`running` 至少一段在运行或正在合并、`retrying` 余段均在退避）、`attempts`（本批单段已开始尝试次数的最大值）。退避时还有最早的 `retryAt`。
 - `pending_confirmation` 有 `expiresAt`。客户接口附带原同步协议的 `confirmationSchema:2, partnerTitle, customerName, mismatchWarning, mismatchReason, duplicateImages, alreadyUploaded, messages`，有名称风险时带 `code:"SCREENSHOT_MISMATCH"`。客户核对名为识别完成时的姓名。每条消息含 `index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence`，已传过的图可有 `alreadyUploaded:true`。图片与重复图下标从 0 开始，按上传原顺序。修改或删除部分消息后仍用原始 `index` 提交 `sourceIndex`。部署前的旧草稿无法还原批内重复图清单时返回空数组。
 - `failed` 仅在客户接口显示，带 `code, attempts, expiresAt` 和最后的进度，保留 24 小时供查看。永久错误或单段重试耗尽后整批终止，不生成缺段的草稿，销售可重新上传。模型输出格式错误为 `AI_OUTPUT_INVALID`，仅整批合并后仍无有效文字消息才返回 `EMPTY_EXTRACTION`。原图或段不可用为 `MEDIA_NOT_FOUND`，模型错误码见下表。放弃、确认或过期后不再列出。仅上传及识别均不入证据、不触发军师、不计有效沟通。
-- 排队或执行的批次数达到上限返回 429 `SCREENSHOT_QUEUE_FULL`。原有上传频控仍返回 429 `RATE_LIMITED`。参数错误为 400 `INVALID_ARGUMENT`。他人客户的未确认批次不可读写，返回 403 `READ_ONLY`。未进入待核对阶段时确认返回 404。
+- 需要新任务且队列已满时返回 429 `SCREENSHOT_QUEUE_FULL`。原有上传频控仍返回 429 `RATE_LIMITED`。参数错误为 400 `INVALID_ARGUMENT`。他人客户的未确认批次不可读写，返回 403 `READ_ONLY`。未进入待核对阶段时确认返回 404。
 
 ### 红线列表与原因
 
@@ -265,7 +346,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 
 | 状态与错误码 | 上传端含义 |
 |---|---|
-| 503 `AI_DISABLED` | 手机 AI 外发开关关闭，即使已配齐覆盖项也会拒绝上传 |
+| 503 `AI_DISABLED` | 手机 AI 外发开关关闭，即使已配齐覆盖项也会拒绝新的识别任务 |
 | 503 `VLM_UNCONFIGURED` | 开关已开启，工作台缺少 DeepSeek 密钥，且没有完整覆盖项 |
 | 503 `VLM_CONFIG_INVALID` | 填写了地址或密钥但三项未配齐，或覆盖地址不是有效的 HTTPS 根地址 |
 | 409 `SANDBOX_BLOCKED` | 沙箱禁止模型调用 |
@@ -310,12 +391,13 @@ for (const { file, image, part, parts, top, height } of slices) {
 | `GET …/recording-media` | `recordingId, expires, sig` | 录音文件，支持 HTTP Range |
 | `GET …/screenshot-media` | `ref, expires, sig` | 截图原图 |
 
-**速记**
+**速记（V3.1）**
 
 - `text` 去掉首尾空白后最多 2000 个码点，可以为空，但这时至少要带一个标签。`quickTags` 只能取 `已核规模 / 挖出痛点 / 已约时间 / 未接通 / 已接通 / 嫌贵 / 需商量`。`source` 取 `note`（默认）或 `paste`。
-- `action` 取 `note / attempt / connected`。省略时，带「未接通」标签按 `attempt` 处理，其余按 `note`。`attempt` 自动补「未接通」，`connected` 自动补「已接通」，两个标签不能同时出现。
-- `attempt` 只记一次联系尝试（`crmV2.lastAttemptAt`）：不算首次联系，不推进阶段，也不改最近跟进时间。`note` 和 `connected` 按跟进记录处理。
-- `nextFollowAt` 是今天或以后的业务日。已结案客户返回 409 `CUSTOMER_CLOSED`，勿扰客户返回 409 `CONTACT_RESTRICTED`；这两种情况下速记本身仍可以写，只是不能排期。
+- `POST /sales/m-api/customers/:id/quick-note` 省略 `action` 时，带「未接通」推为 `attempt`，其余推为 `note`。服务端按推定或显式动作先校验组合，非法组合统一返回 400 `INVALID_ARGUMENT`。
+- `attempt` 自动补「未接通」，禁止携带「挖出痛点」「已接通」或任何 `nextFollowAt`（含 `null`）。只记一次联系尝试（`crmV2.lastAttemptAt`），不算首联、不推进阶段、不改最近跟进时间。日报的 `effectiveCommunications()` 也排除 `event.type === 'attempt'`，不重算历史日报。
+- `note` 和 `connected` 均禁止带「未接通」。`connected` 自动补「已接通」，`note` 兼容显式「已接通」。两者按跟进记录处理。
+- 仅合法跟进动作可带 `nextFollowAt`，取今天或以后的业务日。排期时已结案客户返回 409 `CUSTOMER_CLOSED`，勿扰客户返回 409 `CONTACT_RESTRICTED`。不排期时仍可写速记。
 - `idempotencyKey` 最长 128 个码点，回执保留 24 小时。同一个键、内容相同时返回首次结果；内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。版本不符返回 409 `VERSION_CONFLICT`，客户未迁移返回 409 `CRM_NOT_MIGRATED`。每人每分钟最多 20 条，超出返回 429 `RATE_LIMITED`。
 
 **画像**
@@ -355,7 +437,8 @@ for (const { file, image, part, parts, top, height } of slices) {
 - **时段冲突**：只给负责人本人。`day` 是业务日，`start`、`end` 是 `HH:MM`，`end` 要晚于 `start`。`exclude` 是改期时要排除的计划 ID。
 - **转写**：每页 24 行，`offset` 最大 20000，翻页时要带 `version`。转写版本变化返回 409 `TRANSCRIPT_CHANGED`。每行含 `index, text, truncated, speaker, startSec, endSec`，起止秒数缺失时为 null。`pageStarts` 按页提供第一行的起始秒数，拖动音频时可按页序号乘 `pageSize` 直接请求对应页。跨页仍复验客户权限。`speaker` 兼容原有客户、销售及待核对展示。已核对的转写额外返回 name、side、job、primary、scene 和 label。canReview 标记负责人可核对。文档没有音频播放器，不推算逐句时间。只有失败的录音可以重试。读取会写查看记录。
 
-## 朋友圈排期
+<details>
+<summary>退役前的朋友圈排期，仅供旧版本核对。V3.1 鉴权通过后统一返回 410 MOMENTS_RETIRED</summary>
 
 都只接受销售会话，不接受查询参数，成功返回 200。
 
@@ -370,6 +453,8 @@ for (const { file, image, part, parts, top, height } of slices) {
 - 只能撤销本人今天的有效打卡，找不到时返回 404 `CHECKIN_NOT_FOUND`。
 - `warnings[]` 每项含 `code` 和中文 `message`，只作提醒，不拦截：今天除「日常」以外的栏目（含案例）合计超过 2 条，或者距上次发圈不足 2 小时。`ratio` 统计最近 10 条的栏目配比，目标是推广 4、日常 4、案例 2。
 - 开启养号期持续 14 天，期间不出视频号转发导语，见上面的朋友圈草稿。关闭后立即结束。
+
+</details>
 
 ## 工作号、标签与查看记录
 

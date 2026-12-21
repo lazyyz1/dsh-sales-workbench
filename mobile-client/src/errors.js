@@ -12,7 +12,9 @@ export const errorMessages = Object.freeze({
   MOBILE_SESSION_ARGUMENT: '登录参数有误，请重新登录。',
   MOBILE_SESSION_INVALID: '登录已失效，请重新登录。',
   MOBILE_SESSION_EXPIRED: '登录已到期，请重新登录。',
+  MOBILE_SESSION_VIEW_CHANGED: '查看视角已切换，请刷新页面。',
   IDEMPOTENCY_KEY_REUSED: '此操作已提交过不同内容，请刷新后再试。',
+  WECOM_BINDING_REQUIRED: '此功能需要先绑定企业微信工作账号，请联系管理员绑定后再用。',
   MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
   MOBILE_SALES_REVOKED: '销售岗位授权已变更，请重新登录。',
   MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',
@@ -75,6 +77,11 @@ export const errorMessages = Object.freeze({
   DUPLICATE_CHECKIN: '刚打卡过这条记录，请勿重复提交。',
   CHECKIN_NOT_FOUND: '找不到对应的打卡记录。',
   DOSSIER_DISABLED: '当前暂未开通 6 维画像编辑功能。',
+  DIRECTION_REQUIRED: '请先选择每条消息的发送方（客户或销售）。',
+  HIGH_RISK_REVIEW_REQUIRED: '这批截图存在风险提示，请展开逐条核对后再确认入档。',
+  COACH_REQUEST_IN_PROGRESS: 'AI 军师正在处理相同请求，请稍候。',
+  DEAL_NOT_FOUND: '找不到对应的成交记录，请刷新核对。',
+  MOMENTS_RETIRED: '朋友圈功能已下线。',
 });
 
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',

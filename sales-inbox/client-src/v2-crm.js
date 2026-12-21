@@ -41,6 +41,16 @@
       MEDIA_LINK_INVALID: '查看链接已过期，请刷新后重试。',
       MEDIA_NOT_FOUND: '找不到对应的原图或录音文件。',
       DOSSIER_DISABLED: '当前租户尚未启用 6 维画像档案。',
+      EVIDENCE_REVOKED: '该批证据已撤回，请刷新核对。',
+      ALREADY_RESOLVED: '记录已处理，请刷新查看。',
+      FORBIDDEN_SCOPE: '当前账号无权处理此记录。',
+      INVALID_ROW_MAPPING: '截图行号与原图对不上，请重新核对后确认。',
+      AMBIGUOUS_ROW_MAPPING: '请刷新到最新版本后再确认这批截图。',
+      DIRECTION_REQUIRED: '请先选择每条消息的发送方（客户或销售）。',
+      HIGH_RISK_REVIEW_REQUIRED: '这批截图存在风险提示，请展开逐条核对后再确认入档。',
+      COACH_REQUEST_IN_PROGRESS: 'AI 军师正在处理相同请求，请稍候。',
+      DEAL_NOT_FOUND: '找不到对应的成交记录，请刷新核对。',
+      MOMENTS_RETIRED: '朋友圈功能已下线。',
     });
 
     const crmDateOk = value => {
