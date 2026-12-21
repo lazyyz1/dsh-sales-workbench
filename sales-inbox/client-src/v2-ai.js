@@ -57,22 +57,35 @@
 
     let v2Token = null;
     let v2TokenRead = null;
+    let v2SessionGeneration = 0;
+    function v2ResetSession() {
+      v2SessionGeneration += 1;
+      v2Token = null;
+      v2TokenRead = null;
+    }
     function v2Session(force = false) {
       if (!force && v2Token && v2Token.expiresAt - Date.now() > 120000) return Promise.resolve(v2Token.token);
       if (force) v2Token = null;
-      v2TokenRead ??= (async () => {
+      if (v2TokenRead) return v2TokenRead;
+      const generation = v2SessionGeneration;
+      const pending = (async () => {
         const response = await fetch(teamApi + 'pc-mobile-session', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
         });
+        if (generation !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (response.status === 401) checkSession(response);
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
+        if (generation !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (!response.ok || typeof data.token !== 'string') throw v2Error(data.code, response.status, data.error);
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000 };
         return data.token;
-      })().finally(() => { v2TokenRead = null; });
-      return v2TokenRead;
+      })().finally(() => {
+        if (v2TokenRead === pending) v2TokenRead = null;
+      });
+      v2TokenRead = pending;
+      return pending;
     }
 
     async function v2Fetch(path, init, signal, timeoutMs) {

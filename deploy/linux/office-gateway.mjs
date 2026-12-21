@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
 import { prepareOfficePanels } from './office-panels.mjs';
+import { prepareOfficeSidebar } from './office-sidebar.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
 import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
@@ -85,7 +86,8 @@ export function sanitizeNextPath(raw) {
   const plugin = workbenchForNext(target);
   if (!plugin) return '/';
   if (plugin === 'sales') {
-    const hash = target.pathname === '/' && target.searchParams.get('panel') === 'sales-archive' ? '#sales-archive' : target.hash;
+    const hash = target.pathname === '/' && target.searchParams.get('panel') === 'sales-archive'
+      ? '' : target.hash === '#sales-archive' ? '' : target.hash;
     return salesWorkbenchPath(target.searchParams) + hash;
   }
   return target.pathname + target.search + target.hash;
@@ -245,6 +247,18 @@ export async function prepareUserProfile({
       console.warn('[office-gateway] 员工标准预设适配失败，本次启动保留 Harness 原生预设。');
     }
   }
+  let sidebarPatchDigest = '';
+  if (!plugins || plugins.includes('sales')) {
+    try {
+      const sidebar = prepareOfficeSidebar(profile, runtimePackage, { env });
+      if (sidebar.enabled) {
+        patchContent += sidebar.patchBlock;
+        sidebarPatchDigest = sidebar.outputSha256;
+      }
+    } catch {
+      console.warn('[office-gateway] 销售侧栏二级目录适配失败，本次启动使用 Harness 原生侧栏。');
+    }
+  }
   writeFileSync(join(profile, 'cordis.patch.yml'), patchContent, { mode: 0o600 });
 
   const bundles = [
@@ -261,8 +275,10 @@ export async function prepareUserProfile({
   if (prepareScriptStat) {
     const linuxDir = dirname(prepareScript);
     const harnessPkgStat = fileStamp(join(linuxDir, 'harness/package.json'));
+    const sidebarScriptStat = fileStamp(join(linuxDir, 'office-sidebar.mjs'));
     const stamp = JSON.stringify({ isAdmin: Boolean(isAdmin), repoRoot: resolve(repoRoot),
-      patchHash: createHash('sha256').update(patchContent).digest('hex'), prepareScriptStat, harnessPkgStat });
+      patchHash: createHash('sha256').update(patchContent).digest('hex'), sidebarPatchDigest,
+      prepareScriptStat, sidebarScriptStat, harnessPkgStat });
     const stampFile = join(profile, '.profile-stamp');
     const current = existsSync(join(profile, 'package.json')) && existsSync(stampFile) &&
       readFileSync(stampFile, 'utf8') === stamp && (!harnessPkgStat || profileIsCurrent(profile, linuxDir, env));

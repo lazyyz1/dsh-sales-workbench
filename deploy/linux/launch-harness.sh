@@ -44,6 +44,10 @@ for bundle in "$root/sales-inbox" "$root/boss-board" "$audio_package"; do
 done
 
 hr_authority=$("$node" "$here/prepare-profile.mjs" "$profile")
+if [[ -r "$here/office-sidebar.mjs" ]]; then
+  "$node" "$here/office-sidebar.mjs" --apply-patch "$profile" "$root/runtime/package.json" >/dev/null ||
+    printf '%s\n' '[launch-harness] 销售侧栏二级目录适配失败，本次启动使用 Harness 原生侧栏' >&2
+fi
 web_args=()
 if [[ -n "$hr_authority" ]]; then web_args+=(--trusted-host "$hr_authority"); fi
 exec "$node" "$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" --profile web --host 127.0.0.1 --port 3083 --no-open "${web_args[@]}"

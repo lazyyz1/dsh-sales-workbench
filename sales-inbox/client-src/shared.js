@@ -213,4 +213,48 @@
       const hash = salesSettingsHash(window.location.hash);
       return hash ? new URLSearchParams(hash.split('?')[1]).get('section') || '' : null;
     }
-    const reportHashes = ['#sales-deals', '#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];
+    const reportHashes = ['#sales-deals', '#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings', '#sales-coach', '#sales-redline'];
+
+    const SALES_NAV_VERSION = 1;
+    const SALES_NAV_MODULES = ['coach', 'customers', 'reports', 'redline', 'settings'];
+    const SALES_NAV_PLAN_BUCKETS = new Set(['all', 'late', 'today', 'wait']);
+    const SALES_NAV_SCOPES = new Set(['mine', 'all']);
+    const SALES_NAV_SECTIONS = new Set(['', 'my-followup-location', 'accounts', 'connect', 'business', 'ai', 'knowledge', 'notify', 'quality', 'redline', 'feishu', 'wecom', 'status', 'people', 'followup']);
+    const safeNavScalar = (value, maxLen = 128) => typeof value === 'string' && value.length > 0 && value.length <= maxLen && !/[\x00-\x1f\x7f<>]/.test(value) ? value : null;
+    function sanitizeSalesNavParams(module, rawParams) {
+      if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) return {};
+      const out = {};
+      if (module === 'coach') {
+        const customerId = safeNavScalar(rawParams.customerId, 128);
+        if (customerId && /^[A-Za-z0-9_.-]{1,128}$/.test(customerId)) out.customerId = customerId;
+      } else if (module === 'customers') {
+        const customerId = safeNavScalar(rawParams.customerId, 128);
+        if (customerId && /^[A-Za-z0-9_.-]{1,128}$/.test(customerId)) out.customerId = customerId;
+        if (SALES_NAV_PLAN_BUCKETS.has(rawParams.planBucket)) out.planBucket = rawParams.planBucket;
+        if (SALES_NAV_SCOPES.has(rawParams.scope)) out.scope = rawParams.scope;
+      } else if (module === 'reports') {
+        if (typeof rawParams.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawParams.date)) out.date = rawParams.date;
+      } else if (module === 'redline') {
+        const qualityId = safeNavScalar(rawParams.qualityId, 128);
+        if (qualityId) out.qualityId = qualityId;
+      } else if (module === 'settings') {
+        if (typeof rawParams.section === 'string' && SALES_NAV_SECTIONS.has(rawParams.section)) out.section = rawParams.section;
+      }
+      return out;
+    }
+    function normalizeSalesCapabilities(data, { salesAccess = true, manager = false } = {}) {
+      const caps = data?.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
+      return {
+        viewTeamDaily: caps?.viewTeamDaily != null ? Boolean(caps.viewTeamDaily) : Boolean(salesAccess && manager),
+        viewTeamDealDetails: caps?.viewTeamDealDetails != null ? Boolean(caps.viewTeamDealDetails) : Boolean(salesAccess && manager),
+        backfillAllDaily: caps?.backfillAllDaily != null ? Boolean(caps.backfillAllDaily) : Boolean(salesAccess && manager),
+        qualityReview: caps?.qualityReview != null ? Boolean(caps.qualityReview) : Boolean(data?.qualityReview),
+      };
+    }
+    function canAccessSalesModule(module, { salesAccess = true, boardOnly = false, capabilities = {} } = {}) {
+      if (!SALES_NAV_MODULES.includes(module)) return false;
+      if (module === 'coach' || module === 'customers') return Boolean(salesAccess && !boardOnly);
+      if (module === 'reports') return Boolean(salesAccess && capabilities.viewTeamDaily);
+      if (module === 'redline') return Boolean(capabilities.qualityReview);
+      return true;
+    }
