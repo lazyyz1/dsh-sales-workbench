@@ -557,6 +557,22 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         const version = archive(card).claimVersion;
         if (version && (body.approveMigration !== true || body.claimVersion !== version))
           return errorReply(409,'存量档案需要独立确认，或接手人及目录发生了变化，请刷新');
+        if (version && followup.automatic?.()) {
+          // Persist consent before slow Feishu calls. The scheduler rechecks the
+          // exact version, current administrator and recipient before using it.
+          const result=storage.transaction(()=>{
+            authorized();
+            const latest=storage.getCustomer(card.id).body;
+            const state=archive(latest);
+            if (state.claimVersion!==version) throw new RequestError(409,'原件或目标已变化，请刷新后再授权');
+            if (!state.authorized) storage.read(db=>auditPerson(db,holder.id,actor,'archive-claim-approval',
+              new Date(now()).toISOString(),{customerId:card.id,version,status:'queued'}));
+            const accepted=archive(latest);
+            if (!accepted.authorized) throw new RequestError(409,'授权未生效，请重新核对管理资格和目标目录');
+            return accepted;
+          });
+          return reply(200,{archive:result});
+        }
         await followup.retryAcl(card.id,authorized,version);
         if (version) storage.transaction(() => storage.read(db=>auditPerson(db,holder.id,actor,'archive-claim-approval',
           new Date(now()).toISOString(),{ customerId:card.id, version, status:archive(card).status })));

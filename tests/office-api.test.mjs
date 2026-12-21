@@ -821,3 +821,20 @@ test('在途的旧部门响应不能越过后到的调岗通知，员工主部�
   assert.equal(calls,1);
   assert.equal(f.accounts.officeRolesFor(f.person('joiner')).sales,undefined);
 });
+
+test('迁档按原件和负责人版本一次授权，重复请求只返回进度，失效版本不能登记',async t=>{
+  let f;
+  const count=()=>f.storage.read(db=>db.prepare("SELECT count(*) n FROM people_events WHERE type='archive-claim-approval'").get().n);
+  const service={automatic:()=>true,archiveState:()=>({status:'acl-review-needed',claimVersion:'v1',authorized:count()>0}),
+    retryAcl:()=>assert.fail('自动模式由调度器处理')};
+  f=fixture(t,true,false,null,service);
+  const admin=(await f.signIn('admin','company')).session;
+  await f.signIn('seller','sales');
+  const owner=f.person('seller');
+  f.storage.insertCustomer({id:'recover',name:'测试',tenantKey,owner:{id:owner.id},wecom:{corpId,memberId:'wx-seller'},events:[]});
+  const approve=v=>f.request('admin/archive/retry',{customerId:'recover',approveMigration:true,claimVersion:v},admin);
+  assert.equal((await approve('old')).status,409);
+  assert.equal(count(),0);
+  for(let i=0;i<2;i++)assert.equal((await (await approve('v1')).json()).archive.authorized,true);
+  assert.equal(count(),1);
+});

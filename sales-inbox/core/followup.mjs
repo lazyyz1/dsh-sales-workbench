@@ -1,3 +1,5 @@
+import { isSalesDelegate } from '../plugins-registry.mjs';
+import { checkDepartmentException, readDepartmentException } from './archive-exception.mjs';
 import { archivePolicy } from './archive-policy.mjs';
 import { createCustomerFollowup } from '../customer-followup.mjs';
 import { createFollowupPublisher, createFollowupFeishuTransport, parseWikiNodeToken, validateFollowupTarget, verifyWikiNodeInScope } from '../followup-feishu.mjs';
@@ -39,6 +41,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   };
   const policy = archivePolicy({env,cloud,now:now || Date.now,tenant:()=>companyIdentity()?.tenantKey,target:readTarget,
     requireHistory:followupConfig()?.autoPrepareFolders===true});
+  const exception=readDepartmentException(env.DSH_SALES_ARCHIVE_EXCEPTION_FILE);
   const configurationIssue = () => {
     const target=readTarget();
     return targetIssue || policy.issue(target);
@@ -274,6 +277,35 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   publisher = createFollowupPublisher({
     storage, source: followup.source, dateFor, readTarget, transport, ownerLocationFor, requireOwnerApproval:true,
     historyFor:policy.historyFor, publishAllowed:policy.allowed,
+    departmentException(scope) {
+      const tenant=companyIdentity()?.tenantKey;
+      const isActive=id=>{
+        const person=accounts.directory.get(id);
+        return person?.status==='active' && !person.placeholder && !person.sales_removed && person.feishu_tenant===tenant;
+      };
+      return checkDepartmentException(exception,{...scope,tenant,isActive,api:feishuTransport.application(),
+        openId:id=>membersFor(id).find(m=>m.member_type==='openid')?.member_id});
+    },
+    isPlaceholder(id) {
+      const p=accounts.directory.get(id);
+      if (!p?.placeholder || p.status!=='pending-login' || p.feishu_tenant || p.feishu_open_id ||
+          p.feishu_user_id || p.feishu_union_id) return false;
+      return !storage.read(db=>db.prepare(`SELECT 1 FROM people_feishu WHERE person_id=?
+        UNION ALL SELECT 1 FROM people_feishu_union WHERE person_id=?
+        UNION ALL SELECT 1 FROM people_feishu_user WHERE person_id=? LIMIT 1`).get(id,id,id));
+    },
+    recordedApproval(id,owner,version) {
+      if (!storage.sqlite || !owner || !version || !accounts.officeRolesFor) return null;
+      const event=storage.read(db=>db.prepare(`SELECT id,actor_id FROM people_events
+        WHERE person_id=? AND type='archive-claim-approval'
+          AND detail->>'$.customerId'=? AND detail->>'$.version'=? ORDER BY id DESC LIMIT 1`).get(owner,id,version));
+      if (!event) return null;
+      const admin=accounts.directory.get(event.actor_id);
+      if (!admin || admin.status!=='active' || admin.placeholder || admin.sales_removed ||
+          !admin.feishu_tenant || admin.feishu_tenant!==companyIdentity()?.tenantKey) return null;
+      const roles=accounts.officeRolesFor(admin);
+      return roles.sales==='admin' || isSalesDelegate(roles) ? String(event.id) : null;
+    },
     customerScope:id=>({tenant:companyIdentity()?.tenantKey,corp:getLead(id)?.wecom?.corpId}),
     isCurrentMember(id) {
       const person = accounts.directory.get(id);
@@ -552,7 +584,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
         progress.state='review';
         delete progress.url;
       }
-      return { progress, status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
+      return { progress, departmentException:state?.departmentException, authorized:state?.authorized, status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
           checks:state?.checks, organizationReadable:state?.organizationReadable, at:state?.at, issues:state?.issues ?? [] };
     },
     syncLinkBackfill: customerId => publisher.syncLinkBackfill(customerId),

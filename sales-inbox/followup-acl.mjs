@@ -17,7 +17,7 @@ export async function confirmEditor(api, resource, identities, active, allowGran
 }
 
 export async function reconcileFollowupAcl({ api, binding, target, owner, parent, verified, membersFor, active, now, formerOwners,
-  isCurrentMember = () => false }) {
+  isCurrentMember = () => false, retainedDepartmentEditor = null }) {
   const former = [...new Set([...(binding.acl?.former || []), binding.owner, ...formerOwners])]
     .filter(id => id && id !== owner && !id.startsWith('unclaimed-'));
   const issues = new Set();
@@ -131,6 +131,13 @@ export async function reconcileFollowupAcl({ api, binding, target, owner, parent
     for (const id of former) {
       if (listed?.some(member => isMember(member, identities.get(id)))) issues.add('原负责人仍在档案协作者列表');
       const action = shared === 'tenant_readable' && isCurrentMember(id) ? 'edit' : 'view';
+      if (id===retainedDepartmentEditor && action==='edit' &&
+          listed?.some(m=>m.member_type==='wikispaceid' && m.member_id===target.space && m.perm==='edit')) {
+        formerActions[id]='edit';
+        formerAccess[id]='retained-department-editor';
+        record.departmentException=true;
+        continue;
+      }
       formerActions[id] = action;
       const access = await attempt('原负责人旧链接访问待验证', () => api.probeAccess(resource, id, action));
       formerAccess[id] = access || 'unverified';
@@ -142,6 +149,6 @@ export async function reconcileFollowupAcl({ api, binding, target, owner, parent
   }
 
   record.organizationReadable = organizationReadable;
-  record.formerVerified = !issues.size;
+  record.formerVerified = !issues.size && !record.departmentException;
   return finish();
 }

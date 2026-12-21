@@ -339,6 +339,7 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
   ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, claimFor = () => null, isCurrentMember,
+  recordedApproval = () => null, isPlaceholder = () => false, departmentException = async () => null,
   historyFor = () => null, customerScope = () => null, publishAllowed = () => true,
   workbenchUrlFor = () => '', canWrite = () => true, requireOwnerApproval = false,
   now = Date.now, safeCapacity, dateFor, autoPublish = () => true, generateGraphics }) {
@@ -442,8 +443,8 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     return verified;
   }
   function recordAcl(key, next) {
-    const signature = ({ status, owner, former, moved, granted, issues }) =>
-      contextHash({ status, owner, former, moved, granted, issues });
+    const signature = ({ status, owner, former, moved, granted, issues, departmentException, approvalReceipt }) =>
+      contextHash({ status, owner, former, moved, granted, issues, departmentException, approvalReceipt });
     storage.transaction(() => {
       const hash = signature(next.acl);
       let previous = bindings.get(key)?.lastAclAuditHash;
@@ -458,7 +459,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       bindings.set(key, { ...next, lastAclAuditHash: hash });
     });
   }
-  async function reconcile(key, binding, owner, parent, target, api, checked, force = false) {
+  async function reconcile(key, binding, owner, parent, target, api, checked, force = false, receipt = null) {
     if (!force && approvalFor(key.split('|')[0],owner,binding,target)) throw error(409,'存量档案需管理员单独确认迁移');
     if (!force && aclCooling(binding, owner)) return binding;
     const verified = await verifyBinding(binding, target, api);
@@ -469,7 +470,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     checked();
     const previous = binding.recovered || binding.acl?.owner === owner ? binding.acl : null;
     const knownFormer = [...new Set([...(previous?.former || []), binding.owner, ...formerOwnersFor(key.split('|')[0])])]
-      .filter(id => id && id !== owner);
+      .filter(id => id && id !== owner && !isPlaceholder(id));
     const pending = { status: 'acl-review-needed', owner, at: date(), former: knownFormer,
       fromDirectory: previous?.fromDirectory || binding.parent, issues: ['客户转接后正在核对原档案权限'] };
     const cooling = storage.transaction(() => {
@@ -479,9 +480,15 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       return null;
     });
     if (cooling) return cooling;
-    const acl = await reconcileFollowupAcl({ api, binding: { ...binding, acl: pending }, target, owner, parent, verified,
+    const approval=approvalFor(key.split('|')[0],owner,binding,target);
+    const retainedDepartmentEditor=receipt && approval && binding.recovered ?
+      await departmentException({customer:key.split('|')[0],owner,former:knownFormer,space:target.space,
+        node:binding.nodeToken,doc:binding.documentId,destination:parent,approval}) : null;
+    checked();
+    const acl = await reconcileFollowupAcl({ api, retainedDepartmentEditor, binding: { ...binding, acl: pending }, target, owner, parent, verified,
       membersFor, active: checked, now, formerOwners: knownFormer, isCurrentMember });
     checked();
+    if (receipt) acl.approvalReceipt = receipt;
     if (acl.status === 'verified' && force) {
       const version = approvalFor(key.split('|')[0],owner,binding,target);
       if (version || binding.acl?.approvedClaim) acl.approvedClaim = version || binding.acl.approvedClaim;
@@ -766,13 +773,19 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const binding = key && bindings.get(key);
     if (!binding) return null;
     const claimVersion = approvalFor(customer,owner,binding,target);
-    if (claimVersion) return {status:'acl-review-needed',claimVersion,issues:['存量认领未授权迁档，请管理员独立核验接手人与目录']};
+    if (claimVersion) {
+      const authorized=Boolean(recordedApproval(customer,owner,claimVersion));
+      const issues=authorized && binding.acl?.issues?.length ? binding.acl.issues :
+        [authorized?'已收到授权，后台将自动续办原件迁移':'请管理员授权将原件迁至现负责人目录'];
+      return {status:'acl-review-needed',claimVersion,authorized,at:binding.acl?.at,issues};
+    }
     if (binding.acl?.owner !== owner && binding.owner !== owner) {
       return { status: 'acl-review-needed', issues: ['客户已转接，飞书档案权限待核对'] };
     }
     if (denied.get(key)) return { status: 'permission-denied', issues: ['飞书档案缺少编辑权限'] };
     const acl = binding.acl;
     return acl ? { status:acl.status, issues:acl.issues, at:acl.at, organizationReadable:acl.organizationReadable,
+      ...(acl.departmentException && {departmentException:true}),
       checks:{ directory:!!acl.directoryVerified, document:!!acl.documentVerified, moved:!!acl.moved,
         incoming:!!acl.granted, former:!!acl.formerVerified } } : null;
   }
@@ -789,14 +802,18 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       if (targetId !== target.id || !publishAllowed(customer) || running.has(customer) || only && customer !== only) continue;
       const owner = ownerFor(customer);
       const approval = approvalFor(customer,owner,binding,target);
-      if (approval && (!only || confirmation !== approval)) continue;
+      const receipt=approval && recordedApproval(customer,owner,approval);
+      if (approval && (only ? confirmation!==approval : !receipt)) continue;
       if (only && confirmation && approval !== confirmation) continue;
-      if (!owner || !only && (binding.owner === owner && binding.acl?.status !== 'acl-review-needed' ||
+      const resume=receipt && receipt!==binding.acl?.approvalReceipt;
+      if (!owner || !only && !resume && (binding.owner === owner && binding.acl?.status !== 'acl-review-needed' ||
           aclCooling(binding, owner))) continue;
       running.add(customer);
       let expectedParent = resolveParentToken(owner, target);
       const checked = () => {
         authorized();
+        if (receipt) guard(recordedApproval(customer,owner,approval)===receipt &&
+          approvalFor(customer,owner,binding,target)===approval,409,'迁档授权或目标目录已变化');
         guard(!checkInput(customer)?.identityPending && claimFor(customer) === expectedClaim,
           409,'客户身份或认领批次待核对');
         guard(canWrite() && eligibleOwner(owner,customer) && readTarget()?.id === target.id && readTarget().allowMove === target.allowMove &&
@@ -815,7 +832,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
         let parent;
         try { parent = await parentFor({ owner }, target, api); }
         catch { checked(); }
-        const updated = await reconcile(key, binding, owner, parent, target, api, checked, Boolean(only));
+        const updated = await reconcile(key, binding, owner, parent, target, api, checked, Boolean(only || receipt),receipt);
         if (updated.acl?.status === 'verified') {
           if (only && denied.get(key)) {
             guard(await api.probeWrite?.(binding.documentId) === true,409,'飞书正文编辑权限尚未确认');
@@ -834,7 +851,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
         try {
           checked();
           const acl = { ...bindings.get(key)?.acl, status: 'acl-review-needed', owner, at: date(),
-            issues: ['原档案或新负责人目录无法核验'] };
+            issues: ['原档案或新负责人目录无法核验'], ...(receipt && {approvalReceipt:receipt}) };
           recordAcl(key, { ...bindings.get(key), acl });
         } catch { /* A newer handoff will be reconciled on the next pass. */ }
       } finally {

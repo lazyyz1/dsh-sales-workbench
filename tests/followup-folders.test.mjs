@@ -184,3 +184,77 @@ test('切换根目录清空映射后，后台独立准备销售目录，不开�
   config.autoPrepareFolders = false;
   assert.equal(service.configured(), false);
 });
+
+test('同一份已审原件在重启后自动续办，忽略无登录身份的历史占位行，不复用其他人的授权',async t=>{
+  const {storage}=fixture(t);
+  const api=fakeFeishu();
+  const target={id:'fixed',space:'100',rootNode:'root-node',parents:{new:'seller-node-2'},allowMove:true};
+  const node=await api.create('100','seller-node-1','唯一原件');
+  api.permissions.set('seller-node-2',[{member_id:'new',member_type:'userid',perm:'edit',perm_type:'container'}]);
+  const key='one|fixed', docs=storage.doc('customer-followup-bindings');
+  docs.set(key,{owner:'old',nodeToken:node.node_token,documentId:node.obj_token,parent:'seller-node-1',space:'100',recovered:true,
+    acl:{status:'acl-review-needed',former:['old','placeholder'],owner:'new',at:new Date().toISOString(),issues:['负责人飞书身份待核对']}});
+  const source={files:storage.doc('files'),versions:storage.doc('versions'),outbox:storage.doc('outbox')};
+  source.files.set('one',{operationId:'op'});
+  source.outbox.set('op',{owner:'new',id:'op',phase:'needs-review',issue:'转接后的飞书访问权限待核对'});
+  let approval, valid=true, handoff='first';
+  const start=()=>createFollowupPublisher({storage,readTarget:()=>target,transport:()=>api,source,
+    checkInput:()=>({owner:'new'}),membersFor:id=>id==='placeholder'?[]:[{member_id:id,member_type:'userid'}],
+    isPlaceholder:id=>id==='placeholder',claimFor:()=>handoff,isCurrentMember:()=>true,
+    recordedApproval:(id,owner,v)=>valid&&id==='one'&&owner==='new'&&v===approval?'approved-1':null});
+  const publisher=start();
+  approval=publisher.aclStatus('one','new').claimVersion;
+  assert.equal(publisher.aclStatus('one','new').authorized,true);
+  assert.match(publisher.aclStatus('one','new').issues.join(''),/身份/);
+  handoff='different';
+  await start().tickAcl();
+  handoff='first';valid=false;
+  await start().tickAcl();
+  assert.equal(api.calls.filter(c=>c.op==='move').length,0);
+  valid=true;
+  await start().tickAcl();
+  await start().tickAcl();
+  assert.equal(docs.get(key).acl.status,'verified');
+  assert.equal(docs.get(key).documentId,node.obj_token);
+  assert.equal(api.calls.filter(c=>c.op==='move').length,1);
+  assert.equal(source.outbox.get('op').phase,'queued');
+  assert.equal(api.documents.size,1);
+});
+
+test('单户部门例外只匹配同一原件、交接授权和在职双方，不能复用于其他客户、目录或离职人员',async()=>{
+  const {checkDepartmentException}=await import('../sales-inbox/core/archive-exception.mjs');
+  const consent={customer:'one',owner:'new',former:'old',tenant:'t',space:'100',node:'n',doc:'d',
+    destination:'dir',approval:'v',department:'od-existing'};
+  const context={customer:'one',owner:'new',tenant:'t',space:'100',node:'n',doc:'d',destination:'dir',approval:'v',
+    former:['old'],isActive:()=>true,openId:i=>i,api:{async authorized(path){
+      if(path.includes('/members?')) return {data:{has_more:false,members:[{member_type:'department',member_id:'od-existing',member_perm:'edit'}]}};
+      const id=path.split('?')[0].split('/').at(-1);
+      return {data:{user:{open_id:id,status:{is_activated:true},department_ids:['od-existing']}}};
+    }}};
+  assert.equal(await checkDepartmentException(consent,context),'old');
+  for(const patch of [{customer:'two'},{former:['other']},{destination:'dir2'},{approval:'changed'},{doc:'changed'},
+    {isActive:()=>false},{tenant:'other'},{owner:'new2'},{api:{authorized:async()=>({data:{members:[],has_more:false}})}}]){
+    assert.equal(await checkDepartmentException(consent,{...context,...patch}),null);
+  }
+});
+
+test('仅已允许的在职原负责人保留既有部门权限，仍移除个人显式授权并保留审计',async()=>{
+  const {reconcileFollowupAcl}=await import('../sales-inbox/followup-acl.mjs');
+  const api=fakeFeishu(), n=await api.create('100','seller-node-1','历史原件');
+  const member=id=>({member_type:'userid',member_id:id,perm:'edit',perm_type:'container'});
+  api.permissions.set('seller-node-2',[member('new')]);
+  for(const token of [n.node_token,n.obj_token]){
+    api.links.set(token,'tenant_readable');
+    api.permissions.set(token,[member('old'),{member_id:'100',member_type:'wikispaceid',perm:'edit'}]);
+    api.probes.set(token+'|old','allowed');
+  }
+  const checked=await reconcileFollowupAcl({api,binding:{nodeToken:n.node_token,documentId:n.obj_token,owner:'old',parent:'seller-node-1'},
+    target:{rootNode:'root-node',space:'100',allowMove:true},owner:'new',parent:'seller-node-2',
+    verified:n,membersFor:id=>[member(id)],active(){},now:Date.now,formerOwners:['old'],isCurrentMember:()=>true,
+    retainedDepartmentEditor:'old'});
+  assert.equal(checked.status,'verified');
+  assert.equal(checked.formerVerified,false);
+  assert.equal(checked.departmentException,true);
+  assert.equal(api.calls.filter(x=>x.op==='revoke').length,2);
+  assert.equal(api.documents.size,1);
+});
