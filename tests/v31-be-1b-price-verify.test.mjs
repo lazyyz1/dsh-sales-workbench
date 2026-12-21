@@ -7,6 +7,8 @@ import { createFeishuReplyKnowledge, sidebarKnowledge } from '../sales-inbox/fei
 import { fixture } from './fixtures/b1-mobile.mjs';
 
 const kb = text => [{ ref: 'K1', text }];
+const both = [{ ref: 'K1', product: '甲课', version: '2', text: '学费14800元，定金1000元' },
+  { ref: 'K2', product: '乙课', version: '2', text: '学费8800元' }];
 const blocked = (text, knowledge, refs, expected) => {
   const result = verifyPrices(text, knowledge, refs);
   assert.deepEqual(result.priceVerification, { priceUnverified: true, citations: [] }, text);
@@ -34,9 +36,41 @@ test('知识中的统计量不为报价背书，输出中的普通数量保持�
   blocked('学费1万', kb('累计粉丝达1万'), ['K1'], '学费［待核价］');
 });
 
+test('前置统计量词不触发核价，价格词和显式币种仍须核价', () => {
+  for (const text of ['您目前累计粉丝1万', '累计粉丝达1万']) {
+    assert.deepEqual(verifyPrices(text, []), { text, priceVerification: { priceUnverified: false, citations: [] } });
+  }
+  blocked('学费1万', [], undefined, '学费［待核价］');
+  blocked('学费累计1万', [], undefined, '学费累计［待核价］');
+  blocked('粉丝价1万', [], undefined, '粉丝价［待核价］');
+  blocked('¥10000', [], undefined, '［待核价］');
+  blocked('累计粉丝达¥10000', [], undefined, '累计粉丝达［待核价］');
+  blocked('累计粉丝1万元', [], undefined, '累计粉丝［待核价］');
+});
+
+test('同句单产品可省略后续产品名，学费、定金和团报价仍逐项核对', () => {
+  const camp = [{ ref: 'K1', product: '增长营', text: '单人16800元，两人同报每人14800元' }];
+  for (const [text, knowledge] of [['甲课学费14800元，定金1000元', both], ['增长营单人16800元，两人同报每人14800元', camp]]) {
+    assert.deepEqual(verifyPrices(text, knowledge, ['K1']), {
+      text, priceVerification: { priceUnverified: false, citations: ['K1'] } });
+  }
+  blocked('甲课学费14800元，定金14800元', both, ['K1'], '甲课学费［待核价］，定金［待核价］');
+  blocked('增长营单人16800元，两人同报每人16800元', camp, ['K1'], '增长营单人［待核价］，两人同报每人［待核价］');
+});
+
+test('同句不能串价，产品有歧义或跨句时不能沿用上笔归属', () => {
+  blocked('甲课14800元，8800元', both, ['K1','K2'], '甲课［待核价］，［待核价］');
+  blocked('甲课14800元，8800', both, ['K1','K2'], '甲课［待核价］，［待核价］');
+  blocked('甲课学费14800元，定金\n1000元', both, ['K1'], '甲课学费［待核价］，定金\n［待核价］');
+  blocked('甲课和乙课分别是14800元和8800元', both, undefined, '甲课和乙课分别是［待核价］和［待核价］');
+  for (const end of '。！？；\n') {
+    const text = '甲课学费14800元' + end + '定金1000元';
+    blocked(text, both, undefined, '甲课学费14800元' + end + '定金［待核价］');
+    blocked(text, both, ['K1'], '甲课学费［待核价］' + end + '定金［待核价］');
+  }
+});
+
 test('逐项绑定产品、金额和引用，拒绝同段串价、缺产品、跨项目和错误引用', () => {
-  const both = [{ ref: 'K1', product: '甲课', version: '2', text: '学费14800元，定金1000元' },
-    { ref: 'K2', product: '乙课', version: '2', text: '学费8800元' }];
   for (const sources of [both, kb('甲课14800元'), kb('甲课14800，乙课8800'), [{ ref: 'K1', sectionTitle: '甲课', text: '14800元' }]]) {
     blocked('乙课14800元', sources, undefined, '乙课［待核价］');
     blocked('乙课14800', sources, ['K1'], '乙课［待核价］');

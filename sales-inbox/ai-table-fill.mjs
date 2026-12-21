@@ -378,9 +378,9 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       if (markFields) marks[id] = fingerprint(record.record_id || returned[index].record_id, record.fields);
       else delete marks[id]; // basics 只写了部分字段，下轮重新核对整行。
     }
-    const pending = saved.pendingWrites[pendingKey(config)].filter(id => !customerIds.includes(id));
+    const pending = (saved.pendingWrites?.[pendingKey(config)] || []).filter(id => !customerIds.includes(id));
     if (pending.length) saved.pendingWrites[pendingKey(config)] = pending;
-    else delete saved.pendingWrites[pendingKey(config)];
+    else if (saved.pendingWrites) delete saved.pendingWrites[pendingKey(config)];
     writeState({ ...saved, fingerprintTarget: key, fingerprints: marks, lastWriteTarget: targetKey(config), lastWrite: new Date(now()).toISOString() });
     return returned.length;
   }

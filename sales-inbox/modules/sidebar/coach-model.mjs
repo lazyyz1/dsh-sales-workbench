@@ -133,23 +133,31 @@ function prices(text, lookup, source) {
   if (source && !owners.size) {
     for (const id of lookup([source.title, source.sectionTitle, source.section].join(' '))) owners.add(id);
   }
-  let previous = 0;
+  const sentenceEnd = /[。！？；\n]/;
+  let previous = 0, previousProducts;
   // Width conversion here is one-to-one so offsets still refer to the original text.
   const normalized = text.replace(/[０-９．，Ｋｋ]/g, char => char.normalize('NFKC'));
   for (const match of normalized.matchAll(amount)) {
     const [full, label = '', currency, raw, suffix = '', yuan] = match;
     const unit = suffix.trim().toLowerCase();
     const explicit = currency || yuan;
-    const context = text.slice(Math.max(previous, match.index - 100), match.index).split(/[。！？；\n]/).at(-1);
-    const named = lookup(context);
+    const context = text.slice(Math.max(previous, match.index - 100), match.index).split(sentenceEnd).at(-1);
     if (!explicit) {
       if (/^\s*(?:多|余|[+＋])?\s*(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/.test(text.slice(match.index + full.length))) continue;
-      if (source && !label && /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:\s达共约超]*$/.test(context)) continue;
-      // Bare colloquial thousands are risky in drafts. Require a price context in sources.
-      if (!label && !unit && !(named.size && /^\d{3,}/.test(raw)) &&
-          !/^[一二两三四五六七八九十][零〇一二两三四五六七八九十百千]*万/.test(raw) &&
-          (source || !/^[一二两三四五六七八九]+千/.test(raw))) continue;
+      const stat = !label && context.match(/(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:\s达共约超]*$/);
+      if (stat && (source || !/(?:价格?|费用?|定金|预付|另收|金额)[：:\s为是约]*$/.test(context.slice(0, stat.index)))) continue;
     }
+    // 只沿用同句上一笔的唯一产品。句界和新产品名可能在 100 字窗口之外。
+    const mentioned = lookup(context);
+    let named = mentioned;
+    if (!mentioned.size && previousProducts && !full.includes('\n')) {
+      const gap = text.slice(previous, match.index);
+      if (!sentenceEnd.test(gap) && (gap.length === context.length || !lookup(gap).size)) named = previousProducts;
+    }
+    // 输出中省略产品名的裸数字也要核价，知识原文中的裸数字仍须有直接依据。
+    if (!explicit && !label && !unit && !((source ? mentioned : named).size && /^\d{3,}/.test(raw)) &&
+        !/^[一二两三四五六七八九十][零〇一二两三四五六七八九十百千]*万/.test(raw) &&
+        (source || !/^[一二两三四五六七八九]+千/.test(raw))) continue;
     const cents = scaledAmount(raw, unit) * 100;
     const key = Number.isSafeInteger(Math.round(cents)) && Math.abs(cents - Math.round(cents)) < 1e-6
       ? Math.round(cents) : null;
@@ -157,6 +165,7 @@ function prices(text, lookup, source) {
     const products = named.size ? named : owners;
     const ambiguous = named.size > 1 || (!named.size && owners.size > 1 && !source?.productRow) ||
       (owners.size && [...named].some(id => !owners.has(id)));
+    previousProducts = !ambiguous && products.size === 1 ? products : null;
     const kind = label.match(/定金|预付|学费|总价|单价/)?.[0];
     const tier = context.match(/(单|一|二|两|三|\d+)\s*人(及以上)?(?:同报|团报)?(?:[（(]?每人[）)]?)?[：:\s]*$/);
     const count = tier && ({ 单: 1, 一: 1, 二: 2, 两: 2, 三: 3 }[tier[1]] ?? Number(tier[1]));
