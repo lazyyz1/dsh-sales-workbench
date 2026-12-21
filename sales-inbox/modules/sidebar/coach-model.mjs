@@ -43,10 +43,10 @@ const instructions = [
 ].join('\n');
 
 const amount = new RegExp([
-  /((?:价格|报价|费用|学费|收费|售价|单价|总价|定金|优惠价|到手价|预付|另收)[\s:：为是约]*)?/,
+  /((?:价格|报价|费用|学费|收费|售价|单价|总价|定金|优惠价|到手价|预付|另收)[\s:：为是约]*|(?:只要|只收|仅需|仅售)[\s:：为是约]*(?=\d{3,6}(?!\d)|\d{1,3},\d{3}|[一二两三四五六七八九][百千]))?/,
   /((?:人民币|CNY|RMB|￥|¥)\s*)?/,
   /(\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)/,
-  /(\s*(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|k(?![a-z])))?/,
+  /(\s*(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z])))?/,
   /(\s*(?:元|块钱?|圆))?/,
 ].map(part => part.source).join(''), 'gi');
 const scales = { 十: 10, 百: 100, 千: 1000, 万: 10000, k: 1000 };
@@ -135,15 +135,18 @@ function prices(text, lookup, source) {
   }
   const sentenceEnd = /[。！？；\n]/;
   let previous = 0, previousProducts;
-  // Width conversion here is one-to-one so offsets still refer to the original text.
-  const normalized = text.replace(/[０-９．，Ｋｋ]/g, char => char.normalize('NFKC'));
+  // 等长替换保留原文下标。“两千一位”的“一”属于计价单位，不能并入金额算成 2100。
+  const normalized = text.replace(/[０-９．，Ｋｋ]/g, char => char.normalize('NFKC'))
+    .replace(/(?<=[万千百][\d零〇一二两三四五六七八九]?)一(?=\s*[位人个套期节天年月次名科门])/g, ' ');
   for (const match of normalized.matchAll(amount)) {
     const [full, label = '', currency, raw, suffix = '', yuan] = match;
     const unit = suffix.trim().toLowerCase();
     const explicit = currency || yuan;
+    const tail = text.slice(match.index + full.length);
     const context = text.slice(Math.max(previous, match.index - 100), match.index).split(sentenceEnd).at(-1);
     if (!explicit) {
-      if (/^\s*(?:多|余|[+＋])?\s*(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/.test(text.slice(match.index + full.length))) continue;
+      if (/^\s*(?:多|余|[+＋])?\s*(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/.test(tail)) continue;
+      if (/(?:一共|共计|总计)\s*$/.test(context) && /^\s*一[位名](?:学员|学生|客户)/.test(tail)) continue;
       const stat = !label && context.match(/(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:\s达共约超]*$/);
       if (stat && (source || !/(?:价格?|费用?|定金|预付|另收|金额)[：:\s为是约]*$/.test(context.slice(0, stat.index)))) continue;
     }
@@ -155,7 +158,8 @@ function prices(text, lookup, source) {
       if (!sentenceEnd.test(gap) && (gap.length === context.length || !lookup(gap).size)) named = previousProducts;
     }
     // 输出中省略产品名的裸数字也要核价，知识原文中的裸数字仍须有直接依据。
-    if (!explicit && !label && !unit && !((source ? mentioned : named).size && /^\d{3,}/.test(raw)) &&
+    if (!explicit && !label && !unit && !/^\s*[一每]\s*[位人个套期节天年月次名科门]/.test(tail) &&
+        !((source ? mentioned : named).size && /^\d{3,}/.test(raw)) &&
         !/^[一二两三四五六七八九十][零〇一二两三四五六七八九十百千]*万/.test(raw) &&
         (source || !/^[一二两三四五六七八九]+千/.test(raw))) continue;
     const cents = scaledAmount(raw, unit) * 100;
