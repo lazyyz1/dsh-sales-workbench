@@ -34,6 +34,13 @@ const eventColumns = `seq,prefix_hash AS prefixHash,event_key AS eventKey,corp_i
   relation_epoch AS relationEpoch,customer_name AS customerName,follow_name_snapshot AS followNameSnapshot,
   primary_owner_userid AS primaryOwnerUserid,other_active_followers AS otherActiveFollowers,
   state_changed AS stateChanged,dept_name AS deptName,entered_at AS enteredAt,type,source,state_code AS stateCode,occurred_at AS occurredAt,created_at AS createdAt`;
+// 恢复校验只能读取静态快照。沿用事件流的字段与类型，不启动写事务或迁移旧表。
+export function* snapshotEvents(db) {
+  for (const row of db.prepare('SELECT ' + eventColumns + ' FROM intake_events ORDER BY seq').iterate()) {
+    yield streamEvent(row);
+  }
+}
+
 const losses = new Map([
   ['deleted_by_customer', ['deleted_by_customer', 'customer']],
   ['deleted_by_staff', ['deleted_by_staff', 'staff']],

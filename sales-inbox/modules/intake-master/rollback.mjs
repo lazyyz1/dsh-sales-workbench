@@ -25,7 +25,7 @@ function fingerprint(db) {
 }
 
 // Validate the complete consumed prefix, allowing new events to accumulate upstream.
-function checkPrefix(db, source) {
+export function checkPrefix(db, source) {
   const state = db.prepare("SELECT * FROM intake_consumer_state WHERE source_key='default'").get();
   const epoch = source.prepare("SELECT value FROM master_meta WHERE key='instance_epoch'").get()?.value;
   if (!epoch || state?.instance_epoch !== epoch) throw Error('M1 source epoch mismatch');
