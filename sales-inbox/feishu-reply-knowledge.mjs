@@ -86,6 +86,12 @@ function matchIndustry(blocks, sources) {
 
 function matchParagraphs(blocks, messages, target, followups, products, portrait, dossier, limit = 3) {
   const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
+  // 合并价目行会把“招生获客坊”简写为“招生获客”，只在行首产品栏识别这种写法。
+  const rowProducts = block => {
+    const first = normalize(block.firstCell);
+    return products.filter(product => includes(first, product) || product.aliases.some(alias =>
+      alias.length >= 5 && alias.endsWith('坊') && first.includes(normalize(alias.slice(0, -1)))));
+  };
   const anchor = target?.direction === 'incoming' ? target : messages.findLast(item => item.direction === 'incoming' && clean(item.text));
   const focus = normalize(anchor?.text || (messages.length ? '' : followups[0]?.text));
   if (!focus) return [];
@@ -122,10 +128,9 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
     if (askingProductDetails && names.length !== 1) return 0;
     const dedicated = names.length === 1 && block.products.length === 1 && block.products.includes(names[0].productId);
     const namedSection = names.some(product => includes(heading, product));
-    // 合并价目行会把“招生获客坊”简写为“招生获客”，只在行首产品栏识别这种写法。
-    const firstCell = normalize(block.firstCell);
-    const productRow = names.some(product => includes(firstCell, product) || product.aliases.some(alias =>
-      alias.length >= 5 && alias.endsWith('坊') && firstCell.includes(normalize(alias.slice(0, -1)))));
+    const row = rowProducts(block);
+    const productRow = row.some(product => names.includes(product));
+    if (names.length && row.length && !productRow) return 0;
     const named = dedicated || namedSection || productRow || names.some(product => includes(text, product));
     if (names.length && (!named || products.some(product => !names.includes(product) && includes(heading, product)))) return 0;
     if (!named && matches.length < 2 && !matches.some(term => term.length >= 4)) return 0;
@@ -139,7 +144,17 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
     ...earlier.filter(row => row.direction === 'incoming').map(row => row.text),
     dossier?.business?.value, portrait?.card?.subject, portrait?.card?.role, dossier?.role?.value]);
   const selected = industry ? [...primary.slice(0, limit - 1), industry] : primary.slice(0, limit);
-  return selected.map(({ firstCell, ...item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
+  return selected.map((block, index) => {
+    const { firstCell, ...item } = block;
+    // 不能把共享文档的所有产品编号当成每一行的归属，也不能用用户问题替代原文。
+    const row = rowProducts(block);
+    const mentioned = products.filter(p => includes(normalize(item.section + ' ' + item.excerpt), p));
+    const owners = row.length ? row : mentioned.length ? mentioned :
+      products.filter(p => item.products.length === 1 && item.products.includes(p.productId));
+    const pricingProducts = owners.map(({ productId, name, aliases }) => ({ productId, name, aliases }));
+    return { ...item, ref: 'K' + (index + 1), pricingProducts, ...(row.length && { productRow: true }),
+      ...(owners.length === 1 && { product: owners[0].name, productId: owners[0].productId }) };
+  });
 }
 
 export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now, targets) {
@@ -216,7 +231,12 @@ export async function sidebarKnowledge(fetchSources, { messages, pastedText, que
   try {
     const { candidates, status, readCount, failedCount } = await fetchSources({ messages: recent }, { limit: 5 });
     const knowledgeStatus = readCount > 0 && failedCount > 0 ? 'partial' : status;
-    return { knowledgeStatus, knowledge: candidates.map(({ ref, title, url, excerpt }) => ({ ref, title, url, text: excerpt })) };
+    const knowledge = candidates.map(({ ref, title, url, excerpt, section, sectionTitle, version, product, productId, pricingProducts, productRow }) => ({
+      ref, title, url, text: excerpt, ...((sectionTitle || section) && { sectionTitle: sectionTitle || section }),
+      ...(version != null && { version }), ...(product && { product }), ...(productId && { productId }),
+      ...(pricingProducts?.length && { pricingProducts }), ...(productRow && { productRow }),
+    }));
+    return { knowledgeStatus, knowledge };
   } catch {
     return { knowledgeStatus: 'failed', knowledge: [] };
   }
