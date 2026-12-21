@@ -5,7 +5,7 @@ import { mobileCustomersRouteSpec, mobileRecordingUploadSpec } from '../modules/
 import { viewAuditRouteSpec } from '../modules/mobile-api/view-audit.mjs';
 import { wecomAccountsRouteSpec } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { tagSuggestionsRouteSpec } from '../modules/mobile-api/tags.mjs';
-import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
+import { dealsRouteSpec, revokeDealRouteSpec } from '../modules/mobile-api/deals-route.mjs';
 import { wecomRouteSpecs } from '../modules/merge/wecom-routes.mjs';
 import { evidenceRouteSpecs } from '../modules/merge/evidence-routes.mjs';
 import { momentsRouteSpecs } from '../modules/mobile-api/moments-routes.mjs';
@@ -42,7 +42,7 @@ export const routeSpecs = [
   ...mobileAuthRouteSpecs,
   ...wecomRouteSpecs,
   ...evidenceRouteSpecs,
-  dealsRouteSpec,
+  dealsRouteSpec, revokeDealRouteSpec,
   mobileRecordingUploadSpec,
   mobileCustomersRouteSpec,
   wecomAccountsRouteSpec,

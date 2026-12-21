@@ -80,7 +80,7 @@ export function crmCardView(lead, facts, { now, lastScreenshotAt } = {}) {
     terminalType: crm.terminalType ?? null, terminalReason: crm.terminalReason ?? '',
     wakeAt: crmBusinessDate(crm.wakeAt), nextFollowAt: crmBusinessDate(crm.nextFollowAt), nextStep: crm.nextStep ?? '',
     grade, ...(crm.gradeSuggestion && { gradeSuggestion: crm.gradeSuggestion }), tags: crm.tags ?? [],
-    contactRestricted: Boolean(crm.contactRestricted), aiPendingSuggestion: crm.aiPendingSuggestion ?? null,
+    contactRestricted: Boolean(crm.contactRestricted), aiPendingSuggestion: crm.aiPendingSuggestion?.type === 'won' ? null : crm.aiPendingSuggestion ?? null,
     ...(lastScreenshotAt !== undefined && { screenshotUpload: screenshotUploadStatus(lead, lastScreenshotAt, now) }),
     actionBucket: bucket, systemTags: systemTags(lead, crm, grade, bucket),
   };

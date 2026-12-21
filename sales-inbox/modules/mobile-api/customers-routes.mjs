@@ -99,7 +99,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     return { ...view, customTags: view.tags.filter(tag => tag.kind === 'custom').map(tag => tag.value),
       productTags: view.tags.filter(tag => tag.kind === 'product').map(tag => tag.value) };
   }
-  const registerDeal = createDealRegistration({ storage, command, card, now });
+  const registerDeal = createDealRegistration({ storage, card, now });
   const portrait = createPortraitRoute({ storage, dossiers, queueDossier, now });
 
   function listPage(params, identity) {
@@ -229,23 +229,6 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       evidenceCoverage: customer.actionBucket.evidenceCoverage };
   }
 
-  // A legacy two-request client may submit either the version it read or the deal receipt's version.
-  // Require the receipt for this exact revision, including for receipts written before dealId was audited.
-  function registeredSuggestion(row, body) {
-    const crm = row.body.crmV2;
-    const entry = crm?.audit?.[0];
-    const cleared = entry?.changes?.aiPendingSuggestion?.[0];
-    if (entry?.source !== 'deal' || crm.aiPendingSuggestion || crm.terminalType !== 'won' ||
-        cleared?.type !== 'won' || cleared.signature !== body.signature) return;
-    const dealId = body.dealId ?? entry.dealId;
-    if (typeof dealId !== 'string' || entry.dealId && dealId !== entry.dealId) return;
-    const deal = deals.get(dealId);
-    if (deal?.customerId !== row.id || deal.status !== 'confirmed' || !deal.requestId) return;
-    const receipt = storage.doc('mobile-deal-receipts').get(JSON.stringify([row.id, deal.requestId]));
-    if (receipt?.version === row.version && receipt.deal.id === dealId &&
-        (entry.dealId || receipt.suggestionResolved === undefined)) return { dealId, clearedSuggestion: cleared };
-  }
-
   function write(id, identity, body, mutation) {
     const suggestion = mutation === '/crm/suggestion';
     const { actor, person } = identity;
@@ -260,13 +243,12 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
           row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&
             entry.signature === body.signature && entry.dealId && (!body.dealId || entry.dealId === body.dealId))) return row;
-      const registered = suggestion && body.decision === 'accept' && registeredSuggestion(row, body);
-      if (body.version !== row.version && !(registered && body.version === row.version - 1)) return { conflict: row.version };
+      if (body.version !== row.version) return { conflict: row.version };
       const input = { id, expectedVersion: row.version, actor: { id: actor.realActorId, name: person.name }, authorize };
       if (mutation === '/crm/confirm-grade') command.confirmGrade(input);
       else if (suggestion) {
-        const { decision, signature, wakeAt, dealId } = body;
-        command.resolveSuggestion({ ...input, decision, signature, wakeAt, dealId, ...registered });
+        const { decision, signature, wakeAt } = body;
+        command.resolveSuggestion({ ...input, decision, signature, wakeAt });
       } else {
         const { patch, tagGroups } = crmTagPatch(body, readProfile);
         if (typeof patch.dealId === 'string' && !patch.dealId.trim()) patch.dealId = null;
@@ -296,7 +278,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     // A 侧独立跟单接口。沿用宿主鉴权和前缀路由，保留 B 侧 CRM 原处理器。
     const planRoute = /^\/(?:([A-Za-z0-9_.-]{1,128})\/)?followups(?:\/(recognize|profile|availability))?$/.exec(suffix);
     if (planRoute && (planRoute[1] || !planRoute[2])) return followups(request, identity, searchParams, planRoute[1], planRoute[2]);
-    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals(?:\/revoke)?|\/quick-note|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
     if (mutation === '/portrait') {
@@ -318,9 +300,9 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (mutation && request.method === 'POST') {
       authorizeWrite(storage.getCustomer(route[1])?.body, identity);
     }
-    if (mutation === '/deals') {
+    if (mutation === '/deals' || mutation === '/deals/revoke') {
       parameters(searchParams, []);
-      return registerDeal(request, route[1], identity);
+      return registerDeal(request, route[1], identity, mutation === '/deals/revoke');
     }
     if (mutation === '/handoffs') {
       parameters(searchParams, []);

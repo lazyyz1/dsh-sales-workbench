@@ -131,8 +131,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
   const current = people.filter(person => person.status !== 'disabled' && (!roster || roster.has(person.id)));
   // 老板关注雷达，按轻重分三类：客户（跟钱有关，红）→ 人（橙）→ 系统和数据（灰）
   const alerts = [];
-  let extra = { customers: [], pendingLogin: [], denied: [] };
-  try { extra = radar ? radar(scoped) : extra; } catch { /* 算不出来就只显示按人的提醒 */ }
+  const extra = radar ? radar(scoped) : { customers: [], pendingLogin: [], denied: [] };
   const clip = text => String(text).slice(0, 160);
   for (const row of extra.customers) {
     alerts.push({ id: 'radar:customer:' + (row.kind || 'item') + ':' + row.customerId + ':' + (row.watermark || todayKey),

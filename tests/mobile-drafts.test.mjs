@@ -162,7 +162,7 @@ test('交接快照保存红线、已确认成交与最近十条时间线，重�
   assert.equal((await f.http(path, { ...input, notes: '重试' }, 409)).code, 'IDEMPOTENCY_KEY_REUSED');
   assert.equal(calls, 1);
   const deal = f.deals.add('销售', lead, { date: dateInTimezone(f.now()), amount: 38.5, product: '教材' });
-  f.deals.suggest(lead, { state: 'won', quote: '待核实', product: '其他' });
+  f.storage.doc('customer-deals').set('ai-old', { customerId: lead.id, status: 'suggested', product: '其他' });
   const second = await f.http(path, { ...input, idempotencyKey: 'second', notes: '先寄样书' }, 201);
   assert.deepEqual(second.body.deals, [{ id: deal.id, product: '教材', amount: 38.5 }]);
   assert.deepEqual([second.version, second.body.dealMissing, second.body.notes, second.body.customerName,

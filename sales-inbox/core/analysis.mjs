@@ -37,7 +37,7 @@ export function createAnalysisProjections({ folder, readMessages, readRecordings
   return { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews };
 }
 
-export function createAnalysisServices({ folder, storage, deals, logger = console, readMessages, readRecordings, chatWorkspace, getLead, dossierQueue,
+export function createAnalysisServices({ folder, storage, logger = console, readMessages, readRecordings, chatWorkspace, getLead, dossierQueue,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
   dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false,
   readProfile, quality, chatGrading, dateFor = businessDate, autoPublish = () => true }) {
@@ -53,8 +53,8 @@ export function createAnalysisServices({ folder, storage, deals, logger = consol
           if (!lead?.crmV2 || ['won', 'lost'].includes(lead.crmV2.terminalType) || customerAnalysis.latest(lead)?.id !== analysis.id) return;
           const { at, signature } = analysis;
           const outcome = analysis.portrait.card?.outcome;
+          if (outcome?.state === 'won') return;
           const suggestion = suggestionFromAnalysis({ outcome, at, signature, analysisId: analysis.id,
-            outcomeStatus: outcome?.state === 'won' ? deals.evidenceMatch(lead.id, outcome)?.status : undefined,
             lastIncomingAt: chatWorkspace.customerFacts(lead).lastIncomingAt });
           const crmV2 = mergeSuggestion(lead.crmV2, suggestion, { at, signature });
           if (crmV2) return { ...lead, crmV2 };

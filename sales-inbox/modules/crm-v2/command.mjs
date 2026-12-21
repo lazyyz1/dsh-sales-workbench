@@ -192,16 +192,16 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
     });
   }
   function resolveSuggestion(input) {
-    const { decision, signature, wakeAt, dealId, actor, clearedSuggestion } = input;
+    const { decision, signature, wakeAt, actor } = input;
     return write(input, (crm, context) => {
       if (!['accept', 'dismiss'].includes(decision)) fail(400, '请选择采纳或忽略');
-      if (clearedSuggestion && !crm.aiPendingSuggestion) crm = { ...crm, aiPendingSuggestion: clearedSuggestion };
       const grade = crm.gradeSuggestion && crm.gradeSuggestion.signature === signature;
       const slot = grade ? 'gradeSuggestion' : 'aiPendingSuggestion';
       const suggestion = crm[slot];
       if (!suggestion) fail(409, '没有待确认的建议', 'NO_SUGGESTION');
       if (!signature || suggestion.signature !== signature) fail(409, '建议已变化，请刷新后重试', 'SUGGESTION_CHANGED');
       const { type } = suggestion;
+      if (type === 'won') fail(409, '疑似成交建议已下线，请直接登记成交', 'NO_SUGGESTION');
       if (decision === 'dismiss') {
         const suggestionDismissed = { type, signature, at: context.at, actorId: actor.id };
         return { next: { ...crm, [slot]: null, [grade ? 'gradeSuggestionDismissed' : 'suggestionDismissed']: suggestionDismissed }, decision, signature };
@@ -216,10 +216,7 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
       }
       if (type === 'lost') patch = { stage: type, terminalReason: suggestion.reason };
       else if (type === 'sleeping') patch = { stage: type, wakeAt: wakeAt ?? suggestion.wakeAt };
-      else if (type === 'won') {
-        if (typeof dealId !== 'string' || !dealId.trim()) fail(409, '成交请先登记成交记录', 'DEAL_REQUIRED');
-        patch = { stage: type, dealId };
-      } else fail(400, '无法采纳此类建议');
+      else fail(400, '无法采纳此类建议');
       if (crm.terminalType === 'sleeping' && type !== 'sleeping') patch.wakeAt = null;
       const next = nextCrmState(crm, patch, context);
       next.aiPendingSuggestion = null;

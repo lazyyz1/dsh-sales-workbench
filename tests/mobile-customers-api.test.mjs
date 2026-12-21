@@ -404,7 +404,7 @@ test('真实 core 分发手机认证与客户详情', async t => {
   } finally { await core.stop(); }
 });
 
-test('成交登记按当前签名采纳并只写一次审计，旧客户端两次调用也可重试', async t => {
+test('登记独立幂等，当前、过期或缺失的 won 签名均不能再采纳', async t => {
   const f = fixture(t);
   for (const mode of ['match', 'different', 'absent', 'legacy']) {
     const suggestion = { type: 'won', signature: 'win-' + mode };
@@ -413,23 +413,20 @@ test('成交登记按当前签名采纳并只写一次审计，旧客户端两�
     const body = { version, requestId: 'registration', amount: 25,
       ...(mode !== 'legacy' && { suggestionSignature: mode === 'different' ? 'other' : suggestion.signature }) };
     const receipt = await f.http(path + '/deals', { body });
-    assert.equal(receipt.suggestionResolved, mode === 'match');
+    assert.equal(receipt.suggestionResolved, false);
     assert.equal(receipt.customer.stage, 'won');
     assert.deepEqual(await f.http(path + '/deals', { body }), receipt);
     const audits = () => f.storage.getCustomer(mode).body.crmV2.audit.filter(e => e.decision === 'accept');
-    assert.equal(audits().length, Number(mode === 'match'));
-    if (mode === 'different' || mode === 'absent') continue;
-    const follow = { version: mode === 'legacy' ? version : receipt.version, ...(mode !== 'legacy' && { dealId: receipt.deal.id }), decision: 'accept', signature: suggestion.signature };
-    const reply = await f.http(path + '/crm/suggestion', { body: follow });
-    assert.deepEqual(await f.http(path + '/crm/suggestion', { body: { ...follow, version } }), reply);
-    assert.equal(audits().length, 1);
-    const [entry] = audits();
-    assert.deepEqual([entry.actorId, entry.source, entry.signature, entry.dealId, entry.changes.aiPendingSuggestion],
-      [f.seller.id, 'command', suggestion.signature, receipt.deal.id, [suggestion, null]]);
+    assert.equal(audits().length, 0);
+    const follow = { version: receipt.version, dealId: receipt.deal.id, decision: 'accept', signature: suggestion.signature };
+    assert.equal((await f.http(path + '/crm/suggestion', { body: follow, status: 409 })).code, 'NO_SUGGESTION');
+    assert.equal((await f.http(path + '/crm/suggestion', { body: { ...follow, version }, status: 409 })).code, 'VERSION_CONFLICT');
+    assert.equal(audits().length, 0);
+    assert.equal(f.storage.getCustomer(mode).version, version + 1);
   }
 });
 
-test('成交回执落库失败时，成交、客户推进和采纳审计一起回滚', async t => {
+test('成交回执落库失败时，成交、客户推进和成交审计一起回滚', async t => {
   const f = fixture(t);
   const suggestion = { type: 'won', signature: 'atomic' };
   const row = f.add('mine', { aiPendingSuggestion: suggestion });
@@ -440,7 +437,7 @@ test('成交回执落库失败时，成交、客户推进和采纳审计一起�
   assert.deepEqual(f.storage.getCustomer('mine'), row);
   assert.deepEqual(f.storage.doc('customer-deals').entries(), []);
   f.storage.open().exec('DROP TRIGGER fail_receipt');
-  assert.equal((await f.http('/mine/deals', { body })).suggestionResolved, true);
+  assert.equal((await f.http('/mine/deals', { body })).suggestionResolved, false);
 });
 
 test('待更新的同级连锁在前，只有负责人可以确认，非目标不进入 S/A 筛选', async t => {

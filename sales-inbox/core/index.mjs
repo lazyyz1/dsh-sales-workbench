@@ -55,7 +55,7 @@ import { createScreenshotLinks } from '../modules/mobile-api/screenshot-links.mj
 import { createViewAuditRoute, pruneViewAudit, viewAuditRouteSpec } from '../modules/mobile-api/view-audit.mjs';
 import { createWecomAccountsRoute, wecomAccountsRouteSpec } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { createTagSuggestionsRoute, tagSuggestionsRouteSpec } from '../modules/mobile-api/tags.mjs';
-import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
+import { dealsRouteSpec, revokeDealRouteSpec } from '../modules/mobile-api/deals-route.mjs';
 import { checkPromisesFromRedlines } from '../modules/merge/callbacks.mjs';
 import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
@@ -498,10 +498,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     send: (row, card) => feishu.send(row, card), nameFor: id => accounts.directory?.get(id)?.name,
     onSendError: error => logger.warn('[sales-inbox] 行为质检预警待重试', error.code || error.name),
     workbenchUrl: () => workbenchOrigin() || readSyncConfig().notify?.workbenchUrl });
-  // 成交记录：AI 发现「可能成交」、销售确认或直接登记；算进日报、客户状态、飞书总表
+  // 成交记录：由销售登记和逐笔撤销；算进日报、客户状态、飞书总表
   const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
-    storage, deals, logger,
+    storage, logger,
     folder, readMessages: analysisMessages, readRecordings:readMaterials, chatWorkspace, getLead, dossierQueue, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     dossiers, originalCustomers, customerMaster, now, ai, chatGrading: portraitAcceptance ? undefined : chatGrading, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
   });
@@ -513,7 +513,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     try { facts = chatWorkspace.customerFacts(lead); } catch { facts = null; }
     try { outcome = unifiedAnalysis()?.latest(lead)?.portrait?.card?.outcome || null; } catch { outcome = null; }
     return { lead, chatGrade: chatGrading.view(lead), confirmedDeal: deals.latestConfirmed(id), outcome,
-      outcomeStatus: outcome?.state === 'won' ? deals.evidenceMatch(id, outcome)?.status : undefined,
       purchase: gradeSuggestions?.rating?.(lead) || undefined,
       firstOutgoingAt: facts?.firstOutgoingAt || undefined, lastIncomingAt: facts?.lastIncomingAt || undefined };
   } });
@@ -535,7 +534,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     let outcome = null;
     try { outcome = unifiedAnalysis()?.latest(lead)?.portrait?.card?.outcome || null; } catch { outcome = null; }
     return followStatus({ lead, facts, lastActivityAt: activityAt, outcome, deal: deals.latestConfirmed(lead.id),
-      outcomeStatus: outcome?.state === 'won' ? deals.evidenceMatch(lead.id, outcome)?.status : undefined,
       rules: followRules(readProfile()), now: now() });
   }
   // 老板关注雷达：跟钱和客户有关的事、没登录的人、企微权限（看板另外再加按人统计的提醒）
@@ -544,10 +542,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const at = now();
     const days = ms => Math.max(1, Math.floor(ms / DAY));
     const customers = [];
-    for (const row of deals.pending(scoped)) {
-      customers.push({ kind: 'deal', personId: row.ownerId, customerId: row.customerId, watermark: row.evidenceId || row.at || '', order: 0,
-        label: '可能成交了：' + row.customerName + (row.quote ? '，客户说「' + row.quote.slice(0, 24) + '」' : '') + '，' + (row.ownerName || '负责人') + ' 还没确认' });
-    }
     for (const lead of load()) {
       if (!scoped(lead.owner?.id) || lead.wecom?.removed) continue;
       let last;
@@ -556,7 +550,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         const facts = chatWorkspace.customerFacts(lead);
         last = lastActivityAt(lead, facts);
         follow = followStatusOf(lead, facts, last);
-      } catch { continue; }
+      } catch (error) { logger.warn('[sales-inbox] 雷达读取客户跟进失败', error.message); continue; }
       if (!follow || follow.queueStatus === 'closed') continue;
       const owner = lead.owner?.name || '负责人';
       const rating = chatGrading.view(lead);
@@ -585,7 +579,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         unknown += 1;
         return [];
       });
-    } catch { denied = []; }
+    } catch (error) { logger.warn('[sales-inbox] 雷达读取企微权限告警失败', error.message); }
     if (unknown) denied.push('另外 ' + unknown + ' 个企微账号');
     return { customers: customers.slice(0, 40), pendingLogin, denied };
   }
@@ -741,7 +735,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const excluded = new Set(dismissedMembers().map(person => person.id));
     const allowed = Array.isArray(query.personIds) ? new Set(query.personIds) : null;
     const dates = boardWindow(at, query.range, query.timezone).dates;
-    const scoped = id => (!allowed || allowed.has(id)) && !id?.startsWith('unclaimed-') && !excluded.has(id) &&
+    const scoped = id => typeof id === 'string' && (!allowed || allowed.has(id)) && !id.startsWith('unclaimed-') && !excluded.has(id) &&
       canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board');
     const reviewAllowed = can(actor, 'quality:review');
     const fullDirectory = ['boss:board','sales:board:read'].every(permission =>
@@ -926,7 +920,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       dossiers, readRecordings:readMaterials, readProfile, ratingFor: gradeSuggestions.rating,
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
-    [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],
+    [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [revokeDealRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],
     [viewAuditRouteSpec.path, createViewAuditRoute({ storage, mobileAuth: mobileLogin.mobileAuth })],
     [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, now,
       configuredCorps })],
@@ -1094,13 +1088,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       ['ai-table-basics', 120000, stopped => !sandbox.settings().enabled && aiTable.basics(stopped), '客户跟进总表新客户建行失败'],
       // 整轮扫描共用一次读缓存：跟进状态、成交评级里的全局查询每轮只算一次（不加时 361 位客户约 50 秒，加了约 1 秒）
       ['ai-table-sync', 120000, stopped => !sandbox.settings().enabled && withReadProjection(() => aiTable.sync(stopped)), '客户跟进总表增量同步失败'],
-      ['deal-suggest', 300000, () => withReadProjectionSync(() => {
-        for (const lead of load()) {
-          let outcome = null;
-          try { outcome = unifiedAnalysis()?.latest(lead)?.portrait?.card?.outcome; } catch { outcome = null; }
-          if (outcome?.state === 'won') deals.suggest(lead, outcome);
-        }
-      }), '可能成交识别失败'],
     ] : []),
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     // Each slot has its own timer so a slow request or speaker model cannot block the others.
