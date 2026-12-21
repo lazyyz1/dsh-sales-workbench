@@ -201,17 +201,27 @@ test('authenticated daily routes credit receiving accounts, enforce tenant and a
   ].entries()) f.storage.insertCustomer(customer(owner,i,{ enteredAt:stamp(at), tenantKey: tenantKey || tenant.tenantKey,
     wecom: memberId ? {corpId,memberId} : undefined }));
   const path = teamPath + '/daily';
-  for (const actor of [boss, manager]) {
-    const result = await (await f.request(path + '?view=personnel-preview',actor)).json();
-    assert.deepEqual(result.rows.map(r => [r.name,r.wechatAdded]).sort(), [['x',1],['副号',1],['其他来源',2],['管理员别名',2]].sort());
-    assert.equal(result.totals.wechatAdded,6);
-  }
+  const full = await (await f.request(path + '?view=personnel-preview', boss)).json();
+  assert.deepEqual(full.rows.map(r => [r.name,r.wechatAdded]).sort(), [['x',1],['副号',1],['其他来源',2],['管理员别名',2]].sort());
+  assert.equal(full.totals.wechatAdded, 6);
+  const checkTeam = async expected => {
+    for (const view of ['', '?view=personnel-preview']) {
+      const response = await f.request(path + view, manager);
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).rows.map(r => [r.name, r.wechatAdded]).sort(), expected);
+    }
+  };
+  await checkTeam([]);
+  f.storage.transaction(() => f.storage.read(db =>
+    db.prepare('UPDATE people_access SET teams=? WHERE person_id IN (?,?)').run('["east"]', rep.id, manager.id)));
+  await checkTeam([['x',1],['副号',1]].sort());
   for (const view of ['', '?view=personnel-preview']) {
     const result = await (await f.request(path + view,rep)).json();
     assert.deepEqual(result.rows.map(r => [r.id,r.wechatAdded]), [['WA-' + corpId + '-second',1],['WA-' + corpId + '-x',1]]);
   }
   f.storage.transaction(() => f.storage.read(db =>
     db.prepare("UPDATE employee_wecom_accounts SET status='unbound' WHERE employee_id=?").run(rep.id)));
+  await checkTeam([]);
   for (const options of [{}, {post:{action:'daily-upload',date:today}}]) {
     const res = await f.request(path,rep,options);
     assert.equal(res.status,200);

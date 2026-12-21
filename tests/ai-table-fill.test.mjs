@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { connectionStatus } from '../sales-inbox/status.mjs';
-import { createAiTableFill } from '../sales-inbox/ai-table-fill.mjs';
+import { aiTableOutputColumns, createAiTableFill } from '../sales-inbox/ai-table-fill.mjs';
 import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
 import { createScheduler } from '../sales-inbox/core/scheduler.mjs';
 import { resolveDailyTarget } from '../sales-inbox/core/feishu.mjs';
@@ -31,7 +31,7 @@ test('AI output mapping is normalized and rejects collisions with any default ou
   assert.deepEqual(targets.aiTable().fieldMap, { 移交记录: '客户编号', 客户编号: '唯一 ID' });
 });
 
-function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false,
+function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals = { latestConfirmed: () => null }, messages, readRecordings, analysis, hasModel = () => false,
   gradeView, rowsByIntake, followupUrls, settings, isManagedByIntakeMaster, deferred, logger = {}, folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-')) } = {}) {
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const requests = [];
@@ -40,6 +40,7 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals,
     requests.push({ path, ...options });
     const response = await handle?.(path, options);
     if (response !== undefined) return response;
+    if (path.includes('/fields?')) return { data: { items: aiTableOutputColumns.map(field_name => ({ field_name })), has_more: false } };
     if (matchesSearch(path)) {
       assert.equal(options.method, 'POST');
       assert.deepEqual(options.payload, { field_names: ['客户编号'] });
@@ -184,7 +185,7 @@ test('basics backs off after failed reads, resets after success, and retries a f
   let rejectRead = true, rejectWrite = false;
   const { service, requests, rows, advance } = makeFixture(t, { leads: [lead], existing: [lead.id], handle(path) {
     if (matchesSearch(path) && rejectRead) throw new Error('mock read failure');
-    if (path.endsWith('batch_update') && rejectWrite) throw new Error('mock write failure');
+    if (path.endsWith('batch_update') && rejectWrite) throw Object.assign(new Error('mock write failure'), { definitelyNotSent: true });
   } });
   await assert.rejects(service.basics(), /mock read failure/);
   advance(1);
@@ -221,7 +222,7 @@ test('a stopped run and a failed or unconfirmed batch never mark the schedule co
   let reject = true;
   const failure = makeFixture(t, { existing: ['C-1'], handle(path) {
     if (!path.endsWith('batch_update')) return;
-    if (reject) throw new Error('mock write failed');
+    if (reject) throw Object.assign(new Error('mock write failed'), { definitelyNotSent: true });
     return { data: { records: [] } };
   } });
   await assert.rejects(failure.service.run({ reason: 'manual' }), /mock write failed/);
@@ -421,6 +422,7 @@ test('F11 总表识别手机速记单独写入的跟进日，CRM 清空后不回
 
 test('手动刷新无消息的旧行清空日期，读取失败保留已知时间，新建行省略空字段', async t => {
   const leads = customers(3);
+  leads[0].nextAt = null;
   const f = makeFixture(t, { leads, existing: ['C-0', 'C-1'], messages: lead => {
     if (lead.id === 'C-1') throw Error('聊天不可读');
     return lead.id === 'C-2' ? [{ ...fixedChat()[0], timeEstimated: true }] : [];
@@ -478,7 +480,7 @@ test('M1 missing rows share a negative index cache with basics, and newly seen I
   assert.ok(f.requests.every(r => !r.path.endsWith('/batch_create')));
 });
 
-test('an unconfirmed second batch keeps only the first 100 hashes and retries with backoff', async t => {
+test('unconfirmed batch keeps the first 100 hashes and requires targeted manual reconciliation', async t => {
   const leads = customers(105), warnings = [];
   let reject = true;
   const f = makeFixture(t, { leads, existing: leads.map(lead => lead.id), messages: fixedChat,
@@ -491,18 +493,17 @@ test('an unconfirmed second batch keeps only the first 100 hashes and retries wi
   assert.equal(first.pending, 5);
   assert.match(first.lastError, /未获完整确认/);
   assert.equal(Object.keys(f.state().fingerprints).length, 100);
-  // 第一批失败后的下一轮可以立即重试，连续失败才进入退避。
   assert.match((await f.service.sync()).lastError, /未获完整确认/);
-  f.advance(2);
+  f.advance(12);
   reject = false;
-  await f.service.sync();
-  assert.equal(updatesOf(f).length, 3);
-  f.advance(2);
-  const recovered = await f.service.sync();
-  assert.deepEqual([recovered.written, recovered.pending, recovered.lastError], [5, 0, null]);
-  assert.deepEqual(updatesOf(f).map(r => r.payload.records.length), [100, 5, 5, 5]);
+  const held = await f.service.sync();
+  assert.deepEqual([held.written, held.pending], [0, 5]);
+  assert.deepEqual(updatesOf(f).map(r => r.payload.records.length), [100, 5]);
+  const recovered = await f.service.run({ reason: 'manual', onlyIds: leads.slice(100).map(lead => lead.id) });
+  assert.equal(recovered.written, 5);
+  assert.deepEqual(updatesOf(f).map(r => r.payload.records.length), [100, 5, 5]);
   assert.equal(Object.keys(f.state().fingerprints).length, 105);
-  assert.equal(warnings.length, 2);
+  assert.equal(warnings.length, 3);
 });
 
 test('changing base or table starts an independent set of fingerprints', async t => {

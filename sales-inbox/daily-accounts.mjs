@@ -79,7 +79,7 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
 }
 
 export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible, companyRollup = !visible,
-  acquisition, recordings, tenant, deals = [], receiptIds, receipt }) {
+  acquisition, recordings, tenant, deals = [], receiptIds, receipt, dealAccess, onDeal }) {
   const acquisitions = emptyAcquisitions();
   const operators = new Map();
   const inDay = value => {
@@ -113,6 +113,8 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       const saleId = deal.wecomAccountId || id;
       if (!receiptIds) candidates.add(saleId);
       if (deal.status !== 'confirmed' || !inScope(saleId)) continue;
+      if (dealAccess && !dealAccess(lead)) continue;
+      onDeal?.(lead, deal, saleId);
       const row = rowFor(saleId, saleId === id ? name : deal.ownerName);
       const money = summarizeConfirmedDeals([deal]);
       row.sales += money.count;
@@ -120,6 +122,8 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       row.saleAmount += Math.round(money.amount * 100);
       row.paymentAmount += Math.round(money.paid * 100);
     }
+    // 明细请求复用上述分组与分币累加，不需要读取录音、获客或其他日报来源。
+    if (onDeal) continue;
     const result = customerAcquisitions(lead, acquisition, window, date);
     const originalId = r => {
       const key = dailyAccountId(r.corp, r.member);

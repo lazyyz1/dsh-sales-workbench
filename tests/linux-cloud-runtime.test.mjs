@@ -340,8 +340,9 @@ test('AI runs honor the customer ID map and stop before writing a second batch a
   const folder = init(t);
   let settings = { base: 'baseA', table: 'tableA', at: '18:30', fieldMap: { 客户编号: 'Customer ID' } };
   const calls = [];
-  const app = { async authorized(path, { payload }) {
+  const app = { async authorized(path, { payload } = {}) {
     calls.push(path);
+    if (path.includes('/fields?')) return { data: { items: [{ field_name: 'Customer ID' }], has_more: false } };
     if (path.includes('/search?')) {
       assert.deepEqual(payload.field_names, ['Customer ID']);
       return { data: { items: [], has_more: false } };
@@ -354,7 +355,7 @@ test('AI runs honor the customer ID map and stop before writing a second batch a
   const service = createAiTableFill({ folder, settings: () => settings, feishu: () => app, logger: quiet,
     load: () => Array.from({ length: 101 }, (_, i) => ({ id: 'C-' + i, name: 'Contact' })) });
   await service.basics();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.ok(calls.every(path => path.includes('/tableA/')));
 });
 
