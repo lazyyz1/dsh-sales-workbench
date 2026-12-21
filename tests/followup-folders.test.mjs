@@ -258,3 +258,19 @@ test('仅已允许的在职原负责人保留既有部门权限，仍移除个�
   assert.equal(api.calls.filter(x=>x.op==='revoke').length,2);
   assert.equal(api.documents.size,1);
 });
+
+test('真实花名册把 pending-login 投影成 placeholder，仍按底层状态及三种身份映射判定',async t=>{
+  const {storage}=fixture(t);
+  const {createPeople,insertPerson}=await import('../sales-inbox/people.mjs');
+  const {isUnlinkedPlaceholder}=await import('../sales-inbox/core/archive-exception.mjs');
+  const roster=createPeople(storage);
+  storage.transaction(()=>storage.read(db=>{
+    insertPerson(db,{id:'P-placeholder',name:'历史工作号',status:'pending-login'},new Date().toISOString());
+    db.prepare("UPDATE people SET placeholder=1 WHERE id='P-placeholder'").run();
+  }));
+  assert.equal(roster.get('P-placeholder').status,'placeholder');
+  assert.equal(isUnlinkedPlaceholder(storage,'P-placeholder'),true);
+  assert.equal(isUnlinkedPlaceholder(storage,'unknown'),false);
+  storage.transaction(()=>storage.read(db=>db.prepare("UPDATE people SET feishu_user_id='actual' WHERE id='P-placeholder'").run()));
+  assert.equal(isUnlinkedPlaceholder(storage,'P-placeholder'),false);
+});

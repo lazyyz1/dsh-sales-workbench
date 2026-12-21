@@ -37,3 +37,16 @@ export async function checkDepartmentException(consent, context) {
     return former;
   } catch { return null; }
 }
+
+// The employee directory exposes a display status ('placeholder'), so check
+// the original login status and all identity tables on the same DB snapshot.
+export function isUnlinkedPlaceholder(storage,id) {
+  if (!storage.sqlite || !id?.startsWith('P-')) return false;
+  return storage.read(db=>!!db.prepare(`SELECT 1 FROM people p
+    WHERE p.id=? AND p.placeholder=1 AND p.status='pending-login'
+      AND coalesce(p.feishu_tenant,'')='' AND coalesce(p.feishu_open_id,'')=''
+      AND coalesce(p.feishu_user_id,'')='' AND coalesce(p.feishu_union_id,'')=''
+      AND NOT EXISTS(SELECT 1 FROM people_feishu WHERE person_id=p.id)
+      AND NOT EXISTS(SELECT 1 FROM people_feishu_union WHERE person_id=p.id)
+      AND NOT EXISTS(SELECT 1 FROM people_feishu_user WHERE person_id=p.id)`).get(id));
+}

@@ -485,7 +485,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       await departmentException({customer:key.split('|')[0],owner,former:knownFormer,space:target.space,
         node:binding.nodeToken,doc:binding.documentId,destination:parent,approval}) : null;
     checked();
-    const acl = await reconcileFollowupAcl({ api, retainedDepartmentEditor, binding: { ...binding, acl: pending }, target, owner, parent, verified,
+    const acl = await reconcileFollowupAcl({ api, retainedDepartmentEditor, isPlaceholder, binding: { ...binding, acl: pending }, target, owner, parent, verified,
       membersFor, active: checked, now, formerOwners: knownFormer, isCurrentMember });
     checked();
     if (receipt) acl.approvalReceipt = receipt;
@@ -805,7 +805,8 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       const receipt=approval && recordedApproval(customer,owner,approval);
       if (approval && (only ? confirmation!==approval : !receipt)) continue;
       if (only && confirmation && approval !== confirmation) continue;
-      const resume=receipt && receipt!==binding.acl?.approvalReceipt;
+      const resume=receipt && (receipt!==binding.acl?.approvalReceipt ||
+        binding.acl?.issues?.includes('负责人飞书身份待核对') && binding.acl.former?.some(isPlaceholder));
       if (!owner || !only && !resume && (binding.owner === owner && binding.acl?.status !== 'acl-review-needed' ||
           aclCooling(binding, owner))) continue;
       running.add(customer);

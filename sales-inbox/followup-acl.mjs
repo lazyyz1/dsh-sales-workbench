@@ -17,9 +17,9 @@ export async function confirmEditor(api, resource, identities, active, allowGran
 }
 
 export async function reconcileFollowupAcl({ api, binding, target, owner, parent, verified, membersFor, active, now, formerOwners,
-  isCurrentMember = () => false, retainedDepartmentEditor = null }) {
+  isCurrentMember = () => false, isPlaceholder = () => false, retainedDepartmentEditor = null }) {
   const former = [...new Set([...(binding.acl?.former || []), binding.owner, ...formerOwners])]
-    .filter(id => id && id !== owner && !id.startsWith('unclaimed-'));
+    .filter(id => id && id !== owner && !id.startsWith('unclaimed-') && !isPlaceholder(id));
   const issues = new Set();
   const record = { at: new Date(now()).toISOString(), former, owner, parent, resources: [],
     moved:false, granted:false, directoryVerified:false, documentVerified:false, formerVerified:false };

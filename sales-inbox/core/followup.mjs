@@ -1,5 +1,5 @@
 import { isSalesDelegate } from '../plugins-registry.mjs';
-import { checkDepartmentException, readDepartmentException } from './archive-exception.mjs';
+import { checkDepartmentException, readDepartmentException, isUnlinkedPlaceholder } from './archive-exception.mjs';
 import { archivePolicy } from './archive-policy.mjs';
 import { createCustomerFollowup } from '../customer-followup.mjs';
 import { createFollowupPublisher, createFollowupFeishuTransport, parseWikiNodeToken, validateFollowupTarget, verifyWikiNodeInScope } from '../followup-feishu.mjs';
@@ -286,14 +286,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       return checkDepartmentException(exception,{...scope,tenant,isActive,api:feishuTransport.application(),
         openId:id=>membersFor(id).find(m=>m.member_type==='openid')?.member_id});
     },
-    isPlaceholder(id) {
-      const p=accounts.directory.get(id);
-      if (!p?.placeholder || p.status!=='pending-login' || p.feishu_tenant || p.feishu_open_id ||
-          p.feishu_user_id || p.feishu_union_id) return false;
-      return !storage.read(db=>db.prepare(`SELECT 1 FROM people_feishu WHERE person_id=?
-        UNION ALL SELECT 1 FROM people_feishu_union WHERE person_id=?
-        UNION ALL SELECT 1 FROM people_feishu_user WHERE person_id=? LIMIT 1`).get(id,id,id));
-    },
+    isPlaceholder:id=>isUnlinkedPlaceholder(storage,id),
     recordedApproval(id,owner,version) {
       if (!storage.sqlite || !owner || !version || !accounts.officeRolesFor) return null;
       const event=storage.read(db=>db.prepare(`SELECT id,actor_id FROM people_events
