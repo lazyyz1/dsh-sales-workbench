@@ -110,6 +110,8 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
   }
   return { queueDossier, screenshotMessages: lead => forLead(lead, (db,...args) =>
     decorateCalls(db,...args,readChatMessages(db,...args)), []),
+    submittedMessages: (lead,since) => forLead(lead, (db,...args) =>
+      decorateCalls(db,...args,readChatMessages(db,...args,since)), []),
     lastScreenshotAt: lead => forLead(lead, lastScreenshotCommit, null),
     services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
     start() {

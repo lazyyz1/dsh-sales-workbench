@@ -14,7 +14,7 @@ import { confirmEditor } from '../followup-acl.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, lastScreenshotAt, dossiers, gradeSuggestions,
-  appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
+  submittedMessages, appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, workbenchOrigin, dateFor = businessDate,
   env = settings.env, cloud = false, logger, targets, listLeads, analysisFor, gradeFor, deferred, feishuAppId }) {
   const ownerLocations = storage.doc('followup-owner-locations');
@@ -266,6 +266,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
           source: item.source || '预约核验', evidence: (item.evidence || []).map(evidence => evidence.evidenceId).filter(Boolean) }];
       });
     },
+    submittedMessages:policy.activeOnly ? submittedMessages : undefined,
     readTarget, autoEnabled:automatic, autoSince:policy.since, harness, aiExecution, autoPublish, status: () => harness?.status() || proxyRunner.status(),
     publicationBlock: (ownerId,id) => !canWrite() ? '只读验收，档案留在工作台' : configurationIssue() ? configurationIssue() :
       !policy.allowed(id) ? '已在工作台保存，等待本批开放同步' : !readTarget() ? '飞书档案位置待配置' :
@@ -276,7 +277,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   });
   publisher = createFollowupPublisher({
     storage, source: followup.source, dateFor, readTarget, transport, ownerLocationFor, requireOwnerApproval:true,
-    historyFor:policy.historyFor, publishAllowed:policy.allowed,
+    activeOnly:policy.activeOnly, historyFor:policy.historyFor, publishAllowed:policy.allowed,
     departmentException(scope) {
       const tenant=companyIdentity()?.tenantKey;
       const isActive=id=>{

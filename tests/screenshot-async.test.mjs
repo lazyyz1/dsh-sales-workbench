@@ -39,8 +39,8 @@ async function until(condition) {
   }
 }
 
-function setup(t, screenshotFetch, { modelQuota, transcribe, ...screenshotConfig } = {}) {
-  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota, transcribe });
+function setup(t, screenshotFetch, { modelQuota, transcribe, archive, ...screenshotConfig } = {}) {
+  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota, transcribe, ...archive });
   f.lead = (key, owner = f.seller, extra) => {
     const id = weComCustomerId(f.corp, key);
     f.customer(id, owner, { name: '客户', wecom: { externalId: key, corpId: f.corp, memberId: owner.name }, ...extra });
@@ -887,4 +887,26 @@ test('网络错误后仍可重试一次格式错误，单段总尝试不超过�
   assert.equal(job(f, key).attempts, 3);
   assert.equal(receipts(f).length, 3);
   assert.equal(responses.length, 0);
+});
+
+test('06 独立模式从真实截图确认走到档案任务，不读取旧目录且重复确认不产生第二份档案',async t=>{
+  const f=setup(t,async()=>compact([['i','想学课程设计'],['o','好的，给您介绍']]),{archive:{
+    cloud:true, env:{DSH_SALES_ARCHIVE_ACTIVE_SCOPE:'tenant|100|current|2026-12-01T00:00:00+08:00'},
+    feishuTargets:{tenantKey:'tenant',followup:{enabled:true,auto:true,autoPrepareFolders:true,
+      space:'100',rootNode:'current',parents:{},bitableEnabled:false}}
+  }});
+  const id=f.lead('active-only');
+  const {pendingBatchId}=await f.upload(id,{query:'',status:200});
+  const confirm=()=>f.http(path(id)+'/confirm',{body:{pendingBatchId}});
+  await confirm();
+  const svc=f.core.followup;
+  assert.equal(svc.configured(),true);
+  await svc.tick();
+  const task=svc.source.tasks.entries()[0][1];
+  const handle=svc.claim(task.id);
+  const input=svc.service.context(handle,{});
+  assert.deepEqual(input.units.flatMap(u=>u.sources.map(s=>s.text)),['想学课程设计','好的，给您介绍']);
+  await confirm();
+  assert.equal(svc.source.files.entries().length,1);
+  assert.equal(svc.source.tasks.entries().length,1);
 });

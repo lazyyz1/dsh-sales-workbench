@@ -87,12 +87,12 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   };
 }
 
-function readTimeline(lead, messages, dateFor, readRecordings) {
+function readTimeline(lead, messages, dateFor, readRecordings, submittedOnly = false) {
   const evidence = customerEvidence(lead, () => messages, readRecordings);
-  return projectionValue([readTimeline, lead, evidence, dateFor], () => projectTimeline(lead, evidence, dateFor));
+  return projectionValue([readTimeline, lead, evidence, dateFor, submittedOnly], () => projectTimeline(lead, evidence, dateFor, submittedOnly));
 }
 
-function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
+function projectTimeline(lead, { chats, calls, recordingSources }, dateFor, submittedOnly) {
   const callForNote = new Map(calls.filter(call => call.recordings.some(recording => recording.transcript))
     .flatMap(call => call.notes.map(note => [note, call.callId])));
   const groups = new Map();
@@ -160,8 +160,9 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
   const units = [...groups].flatMap(([group, items]) => {
     const unique = [...new Map(items.map(item => [item.ref, item])).values()]
       .sort((a, b) => (a.part ?? -1)-(b.part ?? -1) || (a.at || '').localeCompare(b.at || '') ||
-        (a.turnIndex??0)-(b.turnIndex??0) || (a.startSec ?? 0) - (b.startSec ?? 0) || a.ref.localeCompare(b.ref));
-    if (group.startsWith('wecom:') && !unique.some(item => item.source === 'screenshot_vlm') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
+        (a.turnIndex??0)-(b.turnIndex??0) || (a.startSec ?? 0) - (b.startSec ?? 0) ||
+        (submittedOnly && group.startsWith('wecom:') ? 0 : a.ref.localeCompare(b.ref)));
+    if (!submittedOnly && group.startsWith('wecom:') && !unique.some(item => item.source === 'screenshot_vlm') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
     const result = [];
     for (let offset = 0; offset < unique.length; offset += batchMessages) {
       const rows = unique.slice(offset, offset + batchMessages);
@@ -333,7 +334,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
   listLeads = () => [], deferred = () => false, analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
-  autoSince = -Infinity, autoEnabled = () => readTarget()?.auto === true,
+  submittedMessages, autoSince = -Infinity, autoEnabled = () => readTarget()?.auto === true,
   autoRetryAfter = 30 * 60000, autoRetryLimit = 3, autoScanEvery = 60000,
   yieldToLoop = () => new Promise(resolve => setImmediate(resolve)) }) {
   const files = storage.doc('customer-followup');
@@ -430,11 +431,17 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     return lead;
   }
   function current(lead, row = currentFile(lead.id)) {
-    const messages = readMessages(lead);
+    // Keep the source window of every existing file. Changing publication mode
+    // must not remove old paragraphs or cause a mass rewrite of active files.
+    const since=row.submittedSince ?? (submittedMessages && !row.version ? autoSince : null);
+    const scoped=Number.isFinite(since) && !!submittedMessages;
+    const messages = scoped ? submittedMessages(lead,since) : readMessages(lead);
+    const materials=scoped ? item=>(readRecordings?.(item)||[]).filter(r=>Date.parse(r.uploadedAt)>=since) : readRecordings;
+    if (scoped) lead={...lead, events:(lead.events||[]).filter(e=>Date.parse(e.recordedAt||e.at)>=since)};
     const dossier = dossierFor(lead, messages);
     const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions, dateFor);
     // 档案里的等级和客户总表、日报用同一个聊天评级
-    const facts = dossierFacts(lead);
+    const facts = dossierFacts(lead,materials);
     if (gradeFor) picture.customerGrade = facts.grade || '待评估';
     const fields = projectPortrait(dossier || {}).fields;
     picture.portrait = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, {
@@ -451,7 +458,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       picture.crmStage = ({ new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间',
         won: '已成交', sleeping: '休眠', lost: '已流失' })[facts.card.stage];
     }
-    const chronology = readTimeline(lead, messages, dateFor, readRecordings);
+    const chronology = readTimeline(lead, messages, dateFor, materials, scoped);
     const sources = new Map(chronology.units.flatMap(unit => unit.sources.map(source => [source.ref, source])));
     const chosen = Object.values(row.selectedUnits || {}).flatMap(unit => {
       const currentSources = unit.sources.map(source => sources.get(source.ref)).filter(Boolean);
@@ -477,7 +484,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const pending = organizeUnits.filter(unit => row.notes[unit.id]?.sourceVersion !== unit.version);
     const progress = [...notes.flatMap(note => note.correction ? [{ at: note.at, text: note.correction.text }] :
       [...note.results, ...note.customer, ...note.sales].map(item => ({ ...item, text: item.from + ' · ' + item.text })))].find(item => item.text) || null;
-    return { inputVersion, autoEligible: facts.eligible, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, publicationNotes, progress,
+    return { inputVersion, ...(scoped && {submittedSince:since}), autoEligible: facts.eligible, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, publicationNotes, progress,
       recommendation: followupRecommendation({ lead, messages, picture, dateFor, now: now() }),
       identityPending: Boolean(dossier?.unresolvedIdentity), name: clean(lead.name, 100) };
   }
@@ -521,7 +528,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           createdAt: stamp(), manual, ...(reviewGroup && { reviewGroup }), ...(row.selectionMode && !reviewGroup && { conversation: true }), state: 'queued', trace: [],
         };
       if (next !== old) tasks.set(next.id, next);
-      files.set(id, { ...row, enrolled: true, transcribing:!!input.picture.transcribing, asrFailed:!!input.picture.asrFailed, latestTask: next.id });
+      files.set(id, { ...row, ...(input.submittedSince!=null && {submittedSince:input.submittedSince}), enrolled: true, transcribing:!!input.picture.transcribing, asrFailed:!!input.picture.asrFailed, latestTask: next.id });
       return next;
     });
   }
@@ -770,11 +777,11 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     return { grade: (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
       (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '' };
   }
-  function dossierFacts(lead) {
+  function dossierFacts(lead, materials=readRecordings) {
     const screenshot = lastScreenshotAt(lead);
     const card = crmCardView(lead, null, { now: now() });
     // rowsFor returns committed audio uploads. Transcription can still be queued.
-    const recordings = readRecordings?.(lead) || [];
+    const recordings = materials?.(lead) || [];
     const facts = submissionFacts(lead, screenshot, recordings, autoSince);
     return { card, eligible: qualifiesForAutoDossier(facts), grade: (card?.grade || gradeOf(lead)).grade,
       lastUploadedAt: facts.lastUploadedAt, transcribing: facts.transcribing, asrFailed:facts.asrFailed };

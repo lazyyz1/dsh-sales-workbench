@@ -724,7 +724,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return !scope.access(lead)?.writable;
   }
   followup = createFollowupServices({ deferred:archiveDeferred, logger, cloud:config.cloud, lastScreenshotAt: mobileEvidence.lastScreenshotAt, storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings:readMaterials, dossiers, gradeSuggestions,
-    feishuAppId: feishu.appId,
+    feishuAppId: feishu.appId, submittedMessages:mobileEvidence.submittedMessages,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
     harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel:()=>!pauseAi && hasModel(), model: () => profileModel(env),

@@ -106,8 +106,9 @@ export function possibleOriginal(node, id, name) {
 // Enumerate the designated archive roots and every parent with a historical
 // receipt. An incomplete traversal is never evidence that a file is absent.
 export async function inspectArchiveTree(api, target, history, check = () => {}) {
-  const parents = new Set(Object.values(history.records).map(row=>row.binding?.parent).filter(Boolean));
-  const queue = [target.rootNode, history.oldRoot, ...parents].filter(Boolean);
+  if (!history && !target.rootNode) throw Error('现行档案根目录未配置');
+  const parents = history ? new Set(Object.values(history.records).map(row=>row.binding?.parent).filter(Boolean)) : [];
+  const queue = [target.rootNode, history?.oldRoot, ...parents].filter(Boolean);
   const seen = new Set(), nodes = new Map();
   while (queue.length) {
     const parent = queue.shift();

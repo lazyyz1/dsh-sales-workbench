@@ -18,7 +18,7 @@ const old = '2026-12-12T01:30:00Z';
 const counts=[15,16,30,34,11];
 const ids=counts.map((_,i)=>'WECOM-00000'+i);
 
-function setup(t) {
+function setup(t,{activeOnly=false}={}) {
   const dir=mkdtempSync(join(tmpdir(),'recovery-'));
   const storage=initializeWorkbench(dir);
   t.after(()=>{storage.close();rmSync(dir,{recursive:true,force:true})});
@@ -50,7 +50,7 @@ function setup(t) {
       }}),
       publish:{isBound:id=>publisher.isBound(id),tick:()=>publisher.tick(),run:(...args)=>publisher.run(...args)}});
     publisher=createFollowupPublisher({storage,source:svc.source,readTarget,checkInput:svc.checkInput,now:()=>now,
-      transport:()=>api,historyFor:()=>history,customerScope:()=>({tenant:'sales',corp:'c'}),
+      transport:()=>api,activeOnly,historyFor:()=>activeOnly?null:history,customerScope:()=>({tenant:'sales',corp:'c'}),
       ownerFor:id=>byId(id).owner.id,membersFor:id=>[{member_id:id,member_type:'userid'}]});
     return {svc,publisher};
   }
@@ -221,4 +221,101 @@ test('只读预演按提交时间找回旧卡，跨公司、未提交、已撤�
     assert.deepEqual(run(),run());
     assert.equal(db.prepare('select total_changes() n').get().n,before);
   });
+});
+
+test('仅维护 06 时不再依赖删除的旧根，首建查同事目录，重启及追加仍只有一份',async t=>{
+  const {archivePolicy}=await import('../sales-inbox/core/archive-policy.mjs');
+  const f=setup(t,{activeOnly:true});
+  const {rows,api,start,storage,chats,target}=f;
+  rows.splice(1);
+  const env={DSH_SALES_ARCHIVE_ACTIVE_SCOPE:['sales','100','root-node',since].join('|')};
+  const policy=archivePolicy({env,cloud:true,requireHistory:true,target:()=>target,tenant:()=>'sales',now:Date.now});
+  assert.equal(policy.allowed(ids[0]),true);
+  assert.equal(policy.activeOnly,true);
+  assert.equal(policy.historyFor(target),null);
+  assert.equal(policy.since,Date.parse(since));
+  assert.ok(policy.issue({...target,rootNode:'different'}));
+  const calls=[],children=api.children;
+  api.nodes.set('root-node',{node_type:'origin',space_id:'100',node_token:'root-node'});
+  api.children=async(s,p)=>{calls.push(p);if(p==='old-root')throw Object.assign(Error('removed'),{status:502,code:131005});return children(s,p)};
+  await start().svc.tick();
+  assert.equal(api.documents.size,1);
+  assert.ok(calls.includes('seller-node-2'));
+  const original=[...api.documents.keys()][0];
+  chats[0].push(msg('shot-2','新一轮沟通','outgoing',at));
+  recordArchiveChange(storage,ids[0],'screenshot','second',at);
+  const {svc}=start();
+  await svc.tick();
+  assert.equal(svc.progressState(ids[0]).state,'synced');
+  assert.deepEqual([...api.documents.keys()],[original]);
+  assert.equal(api.calls.filter(c=>c.op==='create').length,1);
+  assert.equal(calls.includes('old-root'),false);
+});
+
+test('仅维护 06 仍在所有销售目录查重，遇到同户原件或目录不完整不能创建',async t=>{
+  for (const cause of ['existing','unavailable']) {
+    const {rows,api,start}=setup(t,{activeOnly:true});
+    rows.splice(1);
+    api.nodes.set('root-node',{node_type:'origin',space_id:'100',node_token:'root-node'});
+    if (cause==='existing') await api.create('100','seller-node-2','旧称呼｜跟进纪要（000000）');
+    else {
+      const children=api.children;
+      api.children=(space,parent)=>{if(parent==='seller-node-2')throw Error('无法读取');return children(space,parent)};
+    }
+    const count=api.documents.size;
+    const {svc}=start();
+    await svc.tick();
+    assert.equal(api.documents.size,count);
+    assert.equal(svc.progressState(ids[0]).state,'review');
+  }
+});
+
+test('旧模式下删除历史根会阻塞首次发布；已有原件可以继续更新',async t=>{
+  const f=setup(t);
+  const {rows,api,start,storage,chats}=f;
+  rows.splice(2);
+  const {svc}=start();
+  await svc.tick();
+  assert.equal(api.documents.size,1);
+  const children=api.children;
+  api.children=async(s,p)=>{if(p==='old-root')throw Object.assign(Error('removed'),{status:502,code:131005});return children(s,p)};
+  await svc.tick();
+  assert.equal(api.documents.size,1);
+  assert.equal(svc.source.outbox.entries().filter(([,o])=>o.phase==='retry').length,1);
+  chats[0].push(msg('new','新增沟通','incoming',at));
+  recordArchiveChange(storage,rows[0].id,'screenshot','new',at);
+  await svc.tick();
+  assert.equal(svc.progressState(rows[0].id).state,'synced');
+  assert.equal(api.documents.size,1);
+});
+
+test('06 空白客户只用本轮正式材料，重启后不重放旧聊天、录音或速记',async t=>{
+  const {storage,rows,chats,recording}=setup(t);
+  rows.splice(1);
+  const lead=rows[0];
+  lead.events=[{id:'a',type:'follow',at:old,recordedAt:at,channel:'速记',text:'新速记'},
+    {id:'b',type:'follow',at:old,recordedAt:old,channel:'速记',text:'历史速记'}];
+  recording.push(...[old,at].map((date,i)=>({id:'call-'+i,callId:'call-'+i,uploadedAt:date,occurredAt:old,
+    state:'ready',transcriptVersion:1,transcript:{segments:[{speaker:'客户',text:'音频-'+i,startSec:0,endSec:1}]}})));
+  const start=()=>createCustomerFollowup({storage,getLead:()=>lead,listLeads:()=>rows,autoSince:Date.parse(since),
+    readMessages:()=>[msg('legacy','旧导入')],readRecordings:()=>recording,submittedMessages:()=>[chats[0][0]],
+    dossierFor:()=>({fields:{}}),dateFor:businessDate,readTarget:()=>({auto:true})});
+  const svc=start();
+  await svc.tick();
+  const handle=svc.claim(),input=svc.service.context(handle,{});
+  assert.deepEqual(input.units.flatMap(x=>x.sources.map(s=>s.text)).sort(),['新速记','模拟沟通0','音频-1'].sort());
+  await svc.service.save(handle,{inputVersion:input.inputVersion,notes:notesFor(input)});
+  assert.equal(start().checkInput(lead.id).inputVersion,input.inputVersion);
+});
+
+test('06 和历史恢复模式不能同时生效，错误空间或空起点禁止写入',async t=>{
+  const {archivePolicy}=await import('../sales-inbox/core/archive-policy.mjs');
+  const {target}=setup(t);
+  const scope='sales|100|root-node|'+since;
+  const load=(v,extra={})=>archivePolicy({env:{DSH_SALES_ARCHIVE_ACTIVE_SCOPE:v,...extra},
+    cloud:true,requireHistory:true,target:()=>target,tenant:()=>'sales',now:Date.now});
+  assert.equal(load(scope).allowed('test'),true);
+  assert.equal(load(scope,{DSH_SALES_ARCHIVE_HISTORY_FILE:'legacy.json'}).allowed('test'),false);
+  for(const s of ['','sales|100|root-node|',scope.replace('sales','other'),scope.replace('100','200')])
+    assert.equal(load(s).allowed('test'),false);
 });

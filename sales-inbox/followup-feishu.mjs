@@ -340,7 +340,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
   ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, claimFor = () => null, isCurrentMember,
   recordedApproval = () => null, isPlaceholder = () => false, departmentException = async () => null,
-  historyFor = () => null, customerScope = () => null, publishAllowed = () => true,
+  activeOnly = false, historyFor = () => null, customerScope = () => null, publishAllowed = () => true,
   workbenchUrlFor = () => '', canWrite = () => true, requireOwnerApproval = false,
   now = Date.now, safeCapacity, dateFor, autoPublish = () => true, generateGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
@@ -497,8 +497,16 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     recordAcl(key, next);
     return next;
   }
-  async function checkHistory(op, snapshot, target, api, key) {
+  async function checkOriginal(op, snapshot, target, api, key) {
     const history = historyFor(target);
+    if (activeOnly) {
+      guard(!history && target.rootNode,409,'现行档案范围待核实');
+      await verifyWikiNodeInScope(api,target,target.rootNode);
+      const nodes=await inspectArchiveTree(api,target,null,()=>active(op,target));
+      guard(!nodes.some(node=>possibleOriginal(node,op.customerId,snapshot.name)),
+        409,'现行目录内可能已有该客户的原件，请先核对绑定');
+      return;
+    }
     if (!history) return;
     const id = op.customerId;
     const scope=customerScope(id);
@@ -614,7 +622,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       const key = boundKey(op.customerId, target);
       if (!bindings.get(key) && (op.manual || manual || current.autoEligible)) {
         guardNewDocument(customerId);
-        await checkHistory(op,content,target,api,key);
+        await checkOriginal(op,content,target,api,key);
         active(op,target);
       }
       const existing = bindings.get(key);
