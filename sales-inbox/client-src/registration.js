@@ -22,6 +22,7 @@
         return '/sales/team?' + params.toString() + hash;
       };
       const [src, setSrc] = useState(parseRoute);
+      const docSrc = src.split('#')[0];
       const [mode, setMode] = useState('team');
       const iframeRef = useRef(null);
       const generationRef = useRef(0);
@@ -39,7 +40,6 @@
 
       useEffect(() => {
         generationRef.current += 1;
-        const currentGeneration = generationRef.current;
         const origin = window.location.origin;
         iframeReadyRef.current = false;
         const clearNavTimer = () => {
@@ -49,6 +49,8 @@
           }
         };
         const resetSessionState = () => {
+          // 登出立即递增宿主代次，彻底作废旧代次迟到的 SALES_STATE_SYNC / SALES_NAVIGATED / SALES_READY
+          generationRef.current += 1;
           clearNavTimer();
           inFlightNavRef.current = null;
           pendingNavRef.current = null;
@@ -78,7 +80,7 @@
           if (!iframeReadyRef.current) return false;
           return postToIframe({
             type: 'SALES_HOST_ACK',
-            generation: currentGeneration,
+            generation: generationRef.current,
             submenuAvailable: Boolean(window[SALES_SIDEBAR_HOST_KEY]),
             activeModule: navStateRef.current.activeModule,
           });
@@ -93,11 +95,12 @@
             pendingNavRef.current = { module, params };
             return true;
           }
+          const gen = generationRef.current;
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('nav-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
-          const message = { type: 'SALES_NAVIGATE', requestId, generation: currentGeneration, module, params };
+          const message = { type: 'SALES_NAVIGATE', requestId, generation: gen, module, params };
           clearNavTimer();
-          inFlightNavRef.current = { requestId, generation: currentGeneration, module };
+          inFlightNavRef.current = { requestId, generation: gen, module };
           if (!postToIframe(message)) {
             inFlightNavRef.current = null;
             pendingNavRef.current = { module, params };
@@ -116,9 +119,10 @@
             ? crypto.randomUUID() : ('out-' + Date.now());
           seenLogoutRef.current.add(requestId);
           const wasReady = iframeReadyRef.current;
+          const prevGen = generationRef.current;
           resetSessionState();
           dispatchSync();
-          if (wasReady) postToIframe({ type: 'SALES_LOGOUT', requestId, generation: currentGeneration });
+          if (wasReady) postToIframe({ type: 'SALES_LOGOUT', requestId, generation: prevGen });
         };
 
         const bridge = {
@@ -141,8 +145,12 @@
           if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
           const msg = event.data;
           if (!validateSalesNavEnvelope(msg)) return;
-          if (msg.type === 'SALES_READY' || msg.type === 'SALES_STATE_SYNC') {
-            if (msg.type === 'SALES_STATE_SYNC' && msg.generation !== currentGeneration) return;
+          const liveGen = generationRef.current;
+          if (msg.type === 'SALES_READY') {
+            // 区分首次握手（generation 为 0 或省略，且当前未 READY）与已握手后的同代次 READY；绝不接受早于当前代次的旧 READY
+            const isInitial = msg.generation === undefined || msg.generation === 0;
+            if (!isInitial && msg.generation !== liveGen) return;
+            if (isInitial && iframeReadyRef.current) return;
             const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess === true });
             navStateRef.current = {
               activeModule: msg.module,
@@ -150,22 +158,30 @@
               capabilities: nextCaps,
               badges: isPlainObj(msg.badges) ? { ...msg.badges } : {},
             };
-            if (msg.type === 'SALES_READY') {
-              iframeReadyRef.current = true;
-              dispatchSync();
-              sendHostAck();
-              if (pendingNavRef.current) {
-                const queued = pendingNavRef.current;
-                pendingNavRef.current = null;
-                sendNavigate(queued.module, queued.params);
-              }
-            } else {
-              dispatchSync();
+            iframeReadyRef.current = true;
+            dispatchSync();
+            sendHostAck();
+            if (pendingNavRef.current) {
+              const queued = pendingNavRef.current;
+              pendingNavRef.current = null;
+              sendNavigate(queued.module, queued.params);
             }
             return;
           }
+          if (msg.type === 'SALES_STATE_SYNC') {
+            if (!iframeReadyRef.current || msg.generation !== liveGen) return;
+            const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess === true });
+            navStateRef.current = {
+              activeModule: msg.module,
+              salesAccess: msg.salesAccess === true,
+              capabilities: nextCaps,
+              badges: isPlainObj(msg.badges) ? { ...msg.badges } : {},
+            };
+            dispatchSync();
+            return;
+          }
           if (msg.type === 'SALES_NAVIGATED') {
-            if (msg.generation !== currentGeneration) return;
+            if (!iframeReadyRef.current || msg.generation !== liveGen) return;
             const inflight = inFlightNavRef.current;
             if (!inflight || inflight.requestId !== msg.requestId || inflight.generation !== msg.generation) return;
             if (msg.ok && msg.module !== inflight.module) return;
@@ -178,7 +194,7 @@
             return;
           }
           if (msg.type === 'SALES_LOGOUT') {
-            if (msg.generation !== currentGeneration) return;
+            if (!iframeReadyRef.current || msg.generation !== liveGen) return;
             if (seenLogoutRef.current.has(msg.requestId)) return;
             seenLogoutRef.current.add(msg.requestId);
             resetSessionState();
@@ -198,7 +214,7 @@
           window.removeEventListener('dsh-sales-sidebar-host-change', onHostChange);
           if (window[SALES_SIDEBAR_NAV_KEY] === bridge) delete window[SALES_SIDEBAR_NAV_KEY];
         };
-      }, [src]);
+      }, [docSrc]);
 
       useEffect(() => {
         const controller = new AbortController();
@@ -247,7 +263,7 @@
           }
           if (baseHash === '#sales-mine' || baseHash === '#sales-workspace' ||
               reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board' ||
-              params.has('sales-entry')) navigate(mine);
+              params.has('sales-entry') || params.has('quality') || params.has('customer')) navigate(mine);
         };
 
         ctx.slots.inject('main', () => {

@@ -67,16 +67,75 @@
         item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) : facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
 
-    // Wave 1 独立「AI 军师」过渡挂载容器（严格按当前客户详情复核权限，切客零串用，完整接回截图/画像/计划联动）
+    // R-01: 按客户 ID key 彻底隔离单个客户的军师上下文、计划草稿与截图上传器；切客立即卸载销毁，杜绝跨客计划串写
+    function CoachCustomerSession({ currentId, card, canShot, activeSeed, onConsumeSeed, onOpenCustomer }) {
+      const [batches, setBatches] = useState([]);
+      const [mediaRevision, setMediaRevision] = useState(0);
+      const [sessionRevoked, setSessionRevoked] = useState(false);
+      const shotPickerRef = useRef(null);
+      const allowWrite = !sessionRevoked;
+      const plan = useCustomerPlan({
+        id: currentId,
+        customerName: card.name || '',
+        editable: allowWrite,
+        revision: mediaRevision,
+        ready: true,
+        onChanged: () => setMediaRevision(n => n + 1),
+      });
+      return h('div', { className: 'sales-visual' },
+        canShot && allowWrite && h(ScreenshotImport, {
+          key: 'coach-shots:' + currentId,
+          lead: { id: currentId, name: card.name },
+          quickShotPicker: shotPickerRef,
+          compact: true,
+          onSaved: receipt => {
+            if (receipt?.batchId) {
+              setBatches(list => list.some(b => b.batchId === receipt.batchId)
+                ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
+            }
+            setMediaRevision(n => n + 1);
+            plan.refresh();
+          },
+        }),
+        h(CoachPanel, {
+          key: 'standalone-coach:' + currentId,
+          lead: { id: currentId, name: card.name },
+          card,
+          plan,
+          batches,
+          setBatches,
+          seedTrigger: activeSeed,
+          onSeedUsed: () => onConsumeSeed?.(),
+          onRevoked: () => setSessionRevoked(true),
+          onAttach: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
+          onNextStep: allowWrite && plan.canCreate && !plan.locked ? (text, onCreated) => {
+            const suggestion = {
+              kind: 'check',
+              title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
+              quote: text.slice(0, 240),
+              reason: '来自军师的建议，保存前可修改。默认仅内部核对。',
+            };
+            plan.edit({
+              action: 'create',
+              suggestion: true,
+              onCreated,
+              choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
+            });
+          } : null,
+          onProfile: () => onOpenCustomer?.(currentId),
+          onLocate: () => onOpenCustomer?.(currentId),
+          onViewPlan: () => onOpenCustomer?.(currentId),
+        }),
+        plan.editor);
+    }
+
+    // Wave 1 独立「AI 军师」过渡挂载容器（严格按当前客户详情复核权限与 actions.coach === true，切客卸载子会话防串写）
     function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null }) {
       const [customers, setCustomers] = useState([]);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
       const [currentId, setCurrentId] = useState(selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
-      const [batches, setBatches] = useState([]);
-      const [mediaRevision, setMediaRevision] = useState(0);
-      const shotTriggerRef = useRef(null);
       useEffect(() => { if (selectedId) setCurrentId(selectedId); }, [selectedId]);
       useEffect(() => {
         const controller = new AbortController();
@@ -121,7 +180,6 @@
       useEffect(() => {
         const controller = new AbortController();
         detailScopeRef.current = controller;
-        setBatches([]);
         loadCustomerDetail(currentId, controller.signal);
         return () => controller.abort();
       }, [currentId]);
@@ -130,19 +188,11 @@
       const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
       const actions = detail?.access?.actions;
       const restricted = Boolean(card?.contactRestricted);
-      const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit !== false &&
+      const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit === true &&
         !card.readOnly && card.canEdit !== false);
-      const canCoach = Boolean(canEdit && !restricted && actions?.coach !== false);
+      const canCoach = Boolean(canEdit && !restricted && actions?.coach === true);
       const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
-        actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false);
-      const plan = useCustomerPlan({
-        id: currentId,
-        customerName: card?.name || '',
-        editable: canCoach,
-        revision: mediaRevision,
-        ready: Boolean(detail && card),
-        onChanged: () => setMediaRevision(n => n + 1),
-      });
+        actions?.uploadScreenshot === true && actions?.confirmScreenshot === true);
       const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
       return h('section', { className: 'sales-module-shell', 'aria-label': 'AI 军师' },
         h('div', { className: 'sales-module-head' },
@@ -157,7 +207,6 @@
               onChange: event => {
                 const nextId = event.target.value;
                 setDetailState({ id: nextId, data: null, loading: Boolean(nextId), error: '' });
-                setBatches([]);
                 setCurrentId(nextId);
                 onSelectCustomer?.(nextId);
               },
@@ -179,50 +228,15 @@
         currentId && card && !restricted && !canCoach && h('section', { className: 'sales-soft-card', role: 'status' },
           h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
           caption(!canEdit ? '仅负责人本人可对该客户使用 AI 军师写操作。' : '当前会话或权限不支持对该客户生成军师建议。')),
-        currentId && card && canCoach && h('div', { className: 'sales-visual' },
-          canShot && h(ScreenshotImport, {
-            key: 'coach-shots:' + currentId,
-            lead: { id: currentId, name: card.name },
-            triggerUploadRef: shotTriggerRef,
-            compact: true,
-            onSaved: receipt => {
-              if (receipt?.batchId) {
-                setBatches(list => list.some(b => b.batchId === receipt.batchId)
-                  ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
-              }
-              setMediaRevision(n => n + 1);
-              plan.refresh();
-            },
-          }),
-          h(CoachPanel, {
-            key: 'standalone-coach:' + currentId,
-            lead: { id: currentId, name: card.name },
-            card,
-            plan,
-            batches,
-            setBatches,
-            seedTrigger: activeSeed,
-            onSeedUsed: () => onConsumeSeed?.(),
-            onAttach: canShot ? () => shotTriggerRef.current?.() : undefined,
-            onNextStep: plan.canCreate && !plan.locked ? (text, onCreated) => {
-              const suggestion = {
-                kind: 'check',
-                title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
-                quote: text.slice(0, 240),
-                reason: '来自军师的建议，保存前可修改。默认仅内部核对。',
-              };
-              plan.edit({
-                action: 'create',
-                suggestion: true,
-                onCreated,
-                choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
-              });
-            } : null,
-            onProfile: () => onOpenCustomer?.(currentId),
-            onLocate: () => onOpenCustomer?.(currentId),
-            onViewPlan: () => onOpenCustomer?.(currentId),
-          }),
-          plan.editor));
+        currentId && card && canCoach && h(CoachCustomerSession, {
+          key: 'coach-session:' + currentId,
+          currentId,
+          card,
+          canShot,
+          activeSeed,
+          onConsumeSeed,
+          onOpenCustomer,
+        }));
     }
 
     function RedlineModulePage({ qualityId, leads, onCustomer }) {
@@ -594,7 +608,12 @@
 
       async function refresh() {
         const result = await getLead();
-        setData(current => ({ ...current, ...result, bootstrap: false }));
+        setData(current => ({
+          ...current,
+          ...result,
+          capabilities: result.capabilities ?? (result.role !== current?.role || result.viewMode !== current?.viewMode ? undefined : current?.capabilities),
+          bootstrap: false,
+        }));
         setCrmRevision(v => v + 1);
       }
       async function switchViewMode() {
@@ -618,7 +637,8 @@
             ...current,
             setupComplete: session.setupComplete,
             ...(session.role !== undefined && { role: session.role }),
-            ...(session.capabilities !== undefined && { capabilities: session.capabilities }),
+            capabilities: session.capabilities !== undefined ? session.capabilities
+              : (session.role !== undefined && session.role !== current?.role ? undefined : current?.capabilities),
           }));
         } catch (failure) { setSetupError(failure.message); }
       }

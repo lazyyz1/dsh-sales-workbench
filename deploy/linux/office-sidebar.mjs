@@ -254,7 +254,15 @@ export function prepareOfficeSidebar(profile, runtimePackage, { env = process.en
   return { enabled: true, folder: target, sourceSha256, outputSha256, patchBlock: MANAGED_PATCH_BLOCK };
 }
 
-const MANAGED_PATCH_PATTERN = /^- id:[ \t]*ui-sidebar(?:[ \t]*#[^\n]*)?\n[ \t]+disabled:[ \t]*true(?:[ \t]*#[^\n]*)?\n- insert:(?:[ \t]*#[^\n]*)?\n[ \t]+- id:[ \t]*office-sidebar(?:[ \t]*#[^\n]*)?\n[ \t]+name:[ \t]*['"]?\.\/office-sidebar\/index\.mjs['"]?(?:[ \t]*#[^\n]*)?(?:\n|$)/gm;
+const MANAGED_PATCH_GAP = '(?:[ \\t]*(?:#[^\\n]*)?\\n)*';
+const MANAGED_PATCH_PATTERN = new RegExp(
+  '^- id:[ \\t]*ui-sidebar[ \\t]*(?:#[^\\n]*)?\\n' + MANAGED_PATCH_GAP +
+  '[ \\t]+disabled:[ \\t]*true[ \\t]*(?:#[^\\n]*)?\\n' + MANAGED_PATCH_GAP +
+  '- insert:[ \\t]*(?:#[^\\n]*)?\\n' + MANAGED_PATCH_GAP +
+  '[ \\t]+- id:[ \\t]*office-sidebar[ \\t]*(?:#[^\\n]*)?\\n' + MANAGED_PATCH_GAP +
+  '[ \\t]+name:[ \\t]*[\'"]?\\.\\/office-sidebar\\/index\\.mjs[\'"]?[ \\t]*(?:#[^\\n]*)?(?:\\n|$)',
+  'gm'
+);
 
 export function syncProfileCordisPatch(profile, patchBlock) {
   const patchFile = join(profile, 'cordis.patch.yml');

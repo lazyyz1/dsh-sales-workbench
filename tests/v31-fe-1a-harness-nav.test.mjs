@@ -65,10 +65,10 @@ test('FE-1A · office-sidebar 强制锁定 SHA-256、唯一锚点、版本与开
   assert.throws(() => applySidebarToProfile(profile, null, { upstreamDir: fakeUpstream }), /版本已变更/);
   assert.equal(readFileSync(join(profile, 'cordis.patch.yml'), 'utf8'), shipped);
 
-  // 2. 开关关闭时直接回退原生侧栏（含带注释的历史受管区块变体）且不修改上游目录（P2-02）
+  // 2. 开关关闭时直接回退原生侧栏（含带独立注释行与尾随空格的历史受管区块变体）且不修改上游目录（P2-02）
   writeFileSync(
     join(profile, 'cordis.patch.yml'),
-    shipped + '- id: ui-sidebar # legacy\n  disabled: true\n- insert:\n    - id: office-sidebar\n      name: ./office-sidebar/index.mjs # edited\n'
+    shipped + '- id: ui-sidebar # legacy  \n  disabled: true   \n  # standalone comment line\n- insert:\n    - id: office-sidebar\n      name: ./office-sidebar/index.mjs # edited  \n'
   );
   const disabled = applySidebarToProfile(profile, null, {
     upstreamDir: fakeUpstream,
@@ -329,10 +329,12 @@ test('FE-1A · postMessage V1 参数白名单、严格能力位、v2Fetch 防跨
   });
   assert.deepEqual(plain(exports.validateSalesNavParams('reports', { date: '2026-12-21' })), { ok: true, params: { date: '2026-12-21' } });
 
-  // 信封校验拒绝缺代次 SALES_STATE_SYNC、缺 requestId 的 SALES_NAVIGATE 与未知字段
+  // 信封校验拒绝缺代次 SALES_STATE_SYNC、缺 requestId 的 SALES_NAVIGATE、未知字段及原型属性 constructor（P0-05）
   assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_STATE_SYNC', module: 'customers', capabilities: {} }), false);
   assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_NAVIGATE', generation: 2, module: 'coach' }), false);
   assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_HOST_ACK', generation: 2, submenuAvailable: true, evil: 1 }), false);
+  assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'constructor', generation: 2 }), false);
+  assert.equal(exports.validateSalesNavParams('constructor', { a: 1 }).ok, false);
   assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_LOGOUT', generation: 2, requestId: 'out-1' }), true);
 
   // 2. 严格布尔能力位：字符串 "false" 绝不为真，显式 capabilities 不被 manager 覆盖（P1-03）
@@ -368,21 +370,50 @@ test('FE-1A · postMessage V1 参数白名单、严格能力位、v2Fetch 防跨
   await assert.rejects(postPromise, { code: 'MOBILE_LOGOUT' });
   assert.equal(fetchCalls.filter(c => c.url.includes('/customers/A/deals')).length, 1, '绝不跨会话二次重发 POST');
 
-  // 同代次下 MOBILE_SESSION_VIEW_CHANGED 也不得透明重发 POST
+  // R-02: 跨标签页切换视角服务端返回 MOBILE_SESSION_INVALID 时，业务 POST 绝不透明换票重发；且旧令牌被清理
   fetchHandlers.push(async () => Response.json({ token: 'dsh_m_' + 'c'.repeat(43), expiresAt: Date.now() + 600000 }));
-  fetchHandlers.push(async () => new Response(JSON.stringify({ code: 'MOBILE_SESSION_VIEW_CHANGED', error: '视角已切换' }), { status: 401 }));
+  fetchHandlers.push(async () => new Response(JSON.stringify({ code: 'MOBILE_SESSION_INVALID', error: '会话已失效' }), { status: 401 }));
   await assert.rejects(
     exports.v2Fetch('/customers/B/deals', { method: 'POST', headers: {}, body: '{}' }),
+    { code: 'MOBILE_SESSION_INVALID' }
+  );
+  assert.equal(fetchCalls.filter(c => c.url.includes('/customers/B/deals')).length, 1, 'MOBILE_SESSION_INVALID 绝不重发 POST');
+
+  // 收到 MOBILE_SESSION_VIEW_CHANGED 后同样清除旧缓存令牌，下次独立请求必须重新换票
+  fetchHandlers.push(async () => Response.json({ token: 'dsh_m_' + 'd'.repeat(43), expiresAt: Date.now() + 600000 }));
+  fetchHandlers.push(async () => new Response(JSON.stringify({ code: 'MOBILE_SESSION_VIEW_CHANGED', error: '视角已切换' }), { status: 401 }));
+  await assert.rejects(
+    exports.v2Fetch('/customers/C/deals', { method: 'POST', headers: {}, body: '{}' }),
     { code: 'MOBILE_SESSION_VIEW_CHANGED' }
   );
-  assert.equal(fetchCalls.filter(c => c.url.includes('/customers/B/deals')).length, 1);
+  const tokenCallsBefore = fetchCalls.filter(c => c.url.includes('pc-mobile-session')).length;
+  fetchHandlers.push(async () => Response.json({ token: 'dsh_m_' + 'e'.repeat(43), expiresAt: Date.now() + 600000 }));
+  fetchHandlers.push(async () => Response.json({ ok: true }));
+  await exports.v2Fetch('/customers/C', { method: 'GET', headers: {} });
+  assert.equal(fetchCalls.filter(c => c.url.includes('pc-mobile-session')).length, tokenCallsBefore + 1, 'VIEW_CHANGED 后必须重换令牌而非复用死令牌');
 
-  // 5. 客户端核价守卫补齐中阿混排口语金额，且放行非报价统计数量
-  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '本期［待核价］' }), true);
-  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '报名3980元' }), true);
-  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '这期只要1万五，您考虑一下' }), true);
-  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '报名费是1万五' }), true);
-  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '累计1万粉丝，3千人校区' }), false);
+  // 5. 客户端核价守卫补齐中阿混排与 R-05 全部 8 组正反例，且放行非报价统计数量
+  for (const blockedText of [
+    '本期［待核价］',
+    '报名3980元',
+    '这期只要1万五，您考虑一下',
+    '报名费是1万五',
+    '本期两千一位，包食宿',
+    '本期只要3980，今天报名',
+    '本期只要3980一位',
+    '本期只收3百五，含食宿',
+  ]) {
+    assert.equal(exports.coachDraftNeedsPriceCheck({ text: blockedText }), true, '应拦截未核价草稿: ' + blockedText);
+  }
+  for (const allowedText of [
+    '累计1万粉丝，3千人校区',
+    '每天只要10分钟就能落地',
+    '只要3天就能学会',
+    '3百人大会',
+    '两千人校区',
+  ]) {
+    assert.equal(exports.coachDraftNeedsPriceCheck({ text: allowedText }), false, '不得误拦非报价数量: ' + allowedText);
+  }
 
   // 6. PC v2Messages 100% 覆盖 MOBILE_ERROR_CODES 全部 68 项
   const missingCodes = Object.values(MOBILE_ERROR_CODES).filter(code => !Object.hasOwn(exports.v2Messages, code));
@@ -474,12 +505,17 @@ test('FE-1A · postMessage V1 双向握手：严验 origin/source/generation、�
   emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_NAVIGATED', requestId: navMsg.requestId, generation: navMsg.generation, ok: true, module: 'coach' } });
   assert.equal(bridge.getState().activeModule, 'coach');
 
-  // 旧代次 SALES_LOGOUT 不触发宿主登出；正确代次立即清空能力位并防重复
+  // 旧代次 SALES_LOGOUT 不触发宿主登出；正确代次立即清空能力位并递增宿主代次，阻断后续迟到旧代次消息恢复权限（P0-05）
   emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_LOGOUT', requestId: 'out-old', generation: navMsg.generation + 9 } });
   assert.equal(bridge.getState().salesAccess, true);
   emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_LOGOUT', requestId: 'out-ok', generation: navMsg.generation } });
   assert.equal(bridge.getState().salesAccess, false);
   assert.equal(bridge.getState().capabilities.viewTeamDaily, false);
+  // 登出后迟到的旧代次 SALES_STATE_SYNC 与旧代次 SALES_READY 均被拒绝，绝不恢复权限
+  emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_STATE_SYNC', generation: navMsg.generation, module: 'reports', salesAccess: true, capabilities: { viewTeamDaily: true } } });
+  emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_READY', generation: navMsg.generation, module: 'reports', salesAccess: true, capabilities: { viewTeamDaily: true } } });
+  assert.equal(bridge.getState().salesAccess, false, '登出后迟到旧代次消息不得恢复 salesAccess');
+  assert.equal(bridge.getState().capabilities.viewTeamDaily, false, '登出后迟到旧代次消息不得恢复 viewTeamDaily');
 
   // 4. 卸载清理监听器并移除桥
   for (const fn of cleanups) fn();
@@ -545,10 +581,10 @@ test('FE-1A · postMessage V1 双向握手：严验 origin/source/generation、�
   for (const fn of childCleanups) fn();
 });
 
-test('FE-1A · 独立军师快切客绝不串用旧客户详情与权限（P0-03）', () => {
+test('FE-1A · 独立军师快切客按客户 key 销毁计划草稿、校验 actions.coach === true 且上传截图按钮点击不抛错（R-01 / P0-03 / P1-06）', () => {
   const client = buildClient().replace(
     '    if (teamMode) return { SalesPanel };',
-    '    if (teamMode) return { SalesPanel, CoachModuleHost };'
+    '    if (teamMode) return { SalesPanel, CoachModuleHost, CoachCustomerSession };'
   );
   let factory;
   runInNewContext(client, {
@@ -561,37 +597,161 @@ test('FE-1A · 独立军师快切客绝不串用旧客户详情与权限（P0-03
       [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; },
     },
   });
-  // P0-03: currentId=B 但 detailState.id=A（刚切客 B 详情尚未返回）→ 严禁挂载 CoachPanel
-  const states = [
-    [{ id: 'WECOM-a', name: '客户A', canEdit: true }, { id: 'WECOM-b', name: '客户B', canEdit: false, readOnly: true, contactRestricted: true }],
-    false, '', 'WECOM-b',
-    { id: 'WECOM-a', data: { canEdit: true, readOnly: false, customer: { id: 'WECOM-a', name: '客户A', canEdit: true } }, loading: true, error: '' },
-    [], 0,
-  ];
-  let idx = 0;
-  const react = {
-    Fragment: 'fragment',
-    useState: init => {
-      const value = idx < states.length ? states[idx++] : (typeof init === 'function' ? init() : init);
-      return [value, () => {}];
-    },
-    useEffect() {},
-    useRef: v => ({ current: v }),
-    createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
+  const makeReact = initialStates => {
+    let idx = 0;
+    return {
+      Fragment: 'fragment',
+      useState: init => {
+        const value = idx < initialStates.length ? initialStates[idx++] : (typeof init === 'function' ? init() : init);
+        return [value, () => {}];
+      },
+      useEffect() {},
+      useRef: v => ({ current: v }),
+      createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
+    };
   };
-  const { CoachModuleHost } = factory(() => react, { team: true });
+  const findNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const n of node) findNodes(n, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) findNodes(c, pred, out);
+    return out;
+  };
   const collectText = node => {
     if (node == null || typeof node === 'boolean') return '';
     if (typeof node === 'string' || typeof node === 'number') return String(node);
     if (Array.isArray(node)) return node.map(collectText).join('');
     if (typeof node.tag === 'function') {
-      if (node.tag.name === 'CoachPanel') return '[[COACH_MOUNTED]]';
+      if (node.tag.name === 'CoachCustomerSession' || node.tag.name === 'CoachPanel') return '[[SESSION:' + (node.props?.key || '') + ']]';
       return collectText(node.tag(node.props));
     }
     return (node.children || []).map(collectText).join('');
   };
-  const tree = CoachModuleHost({ selectedId: 'WECOM-b' });
-  const rendered = collectText(tree);
-  assert.doesNotMatch(rendered, /COACH_MOUNTED/, '切客到 B 且 B 详情未就绪时严禁挂载旧客 A 的军师面板');
-  assert.match(rendered, /正在核验客户资料与军师权限/);
+
+  // 1. P0-03: currentId=B 但 detailState.id=A（刚切客 B 详情尚未返回）→ 严禁挂载会话
+  const { CoachModuleHost: Host1 } = factory(() => makeReact([
+    [{ id: 'WECOM-a', name: '客户A', canEdit: true }, { id: 'WECOM-b', name: '客户B', canEdit: false, readOnly: true }],
+    false, '', 'WECOM-b',
+    { id: 'WECOM-a', data: { canEdit: true, readOnly: false, access: { actions: { coach: true } }, customer: { id: 'WECOM-a', name: '客户A', canEdit: true } }, loading: true, error: '' },
+  ]), { team: true });
+  const text1 = collectText(Host1({ selectedId: 'WECOM-b' }));
+  assert.doesNotMatch(text1, /\[\[SESSION:/, '切客到 B 且 B 详情未就绪时严禁挂载旧客 A 的会话');
+  assert.match(text1, /正在核验客户资料与军师权限/);
+
+  // 2. P0-03: 详情缺少 access.actions.coach === true 时禁止挂载军师
+  const { CoachModuleHost: Host2 } = factory(() => makeReact([
+    [{ id: 'WECOM-a', name: '客户A' }], false, '', 'WECOM-a',
+    { id: 'WECOM-a', data: { canEdit: true, readOnly: false, access: { actions: {} }, customer: { id: 'WECOM-a', name: '客户A', canEdit: true } }, loading: false, error: '' },
+  ]), { team: true });
+  const text2 = collectText(Host2({ selectedId: 'WECOM-a' }));
+  assert.doesNotMatch(text2, /\[\[SESSION:/, '缺失 actions.coach === true 时不得挂载军师');
+  assert.match(text2, /当前客户暂不可使用 AI 军师/);
+
+  // 3. R-01 + P1-06: 权限满足时，按 key="coach-session:<id>" 挂载独立子组件（切客即卸载销毁计划草稿），且上传截图回调点击触发 picker.click() 不抛错
+  const { CoachModuleHost: Host3, CoachCustomerSession } = factory(() => makeReact([
+    [{ id: 'WECOM-0123456789abcdef01234567', name: '客户A' }], false, '', 'WECOM-0123456789abcdef01234567',
+    { id: 'WECOM-0123456789abcdef01234567', data: { canEdit: true, readOnly: false, access: { actions: { coach: true, uploadScreenshot: true, confirmScreenshot: true } }, customer: { id: 'WECOM-0123456789abcdef01234567', name: '客户A', canEdit: true } }, loading: false, error: '' },
+  ]), { team: true });
+  const hostTree = Host3({ selectedId: 'WECOM-0123456789abcdef01234567' });
+  const sessions = findNodes(hostTree, n => n.tag === CoachCustomerSession);
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].props.key, 'coach-session:WECOM-0123456789abcdef01234567', '必须按客户 ID 设 key 隔离计划与草稿生命周期');
+  // 渲染 CoachCustomerSession 验证 ScreenshotImport 收到 quickShotPicker 且 onAttach 调用不抛错
+  const sessionTree = CoachCustomerSession(sessions[0].props);
+  const shotNode = findNodes(sessionTree, n => typeof n.tag === 'function' && n.tag.name === 'ScreenshotImport')[0];
+  const coachNode = findNodes(sessionTree, n => typeof n.tag === 'function' && n.tag.name === 'CoachPanel')[0];
+  assert.ok(shotNode?.props?.quickShotPicker, 'ScreenshotImport 必须绑定 quickShotPicker ref');
+  let clicked = 0;
+  shotNode.props.quickShotPicker.current = { click() { clicked += 1; } };
+  coachNode.props.onAttach();
+  assert.equal(clicked, 1, '点击军师上传截图按钮必须安全触发文件选择器而非抛 TypeError');
+});
+
+test('FE-1A · TeamSalesPanel 仅 hash 变更不丢 iframeReady，query 文档变更才重设握手代次（P1-01）', () => {
+  const client = buildClient().replace(
+    '    if (teamMode) return { SalesPanel };',
+    '    if (teamMode) return { SalesPanel, TeamSalesPanel };'
+  );
+  const listeners = new Map();
+  const sent = [];
+  const iframeWindow = { postMessage: (msg, origin) => sent.push({ msg, origin }) };
+  const parentWindow = {
+    location: new URL('https://office.example/?sales-entry=workbench'),
+    addEventListener(type, fn) { (listeners.get(type) || listeners.set(type, new Set()).get(type)).add(fn); },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatchEvent() {},
+    [Symbol.for('dsh-sales-inbox.sidebar-host-active')]: true,
+  };
+  let hostFactory;
+  parentWindow[Symbol.for('dsh-sales-inbox.team-view')] = fn => { hostFactory = fn; };
+  runInNewContext(client, {
+    URL, URLSearchParams, AbortController, AbortSignal, CustomEvent, crypto, setTimeout, clearTimeout,
+    fetch: async () => Response.json({ mode: 'team' }),
+    window: parentWindow,
+  });
+  const states = [], refs = [], effectSlots = [];
+  let pendingEffects = [], sIdx = 0, rIdx = 0, eIdx = 0;
+  const react = {
+    Fragment: 'fragment',
+    useState: init => {
+      const i = sIdx++;
+      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+    },
+    useRef: init => {
+      const i = rIdx++;
+      if (!(i in refs)) refs[i] = { current: init };
+      return refs[i];
+    },
+    useEffect: (fn, deps) => {
+      const i = eIdx++;
+      const prev = effectSlots[i];
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, k) => !Object.is(d, prev.deps[k]));
+      if (changed) pendingEffects.push({ i, fn, deps });
+    },
+    createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
+  };
+  const { TeamSalesPanel } = hostFactory(() => react, { team: true });
+  const mount = () => {
+    sIdx = 0; rIdx = 0; eIdx = 0; pendingEffects = [];
+    const el = TeamSalesPanel();
+    if (el?.props?.ref) el.props.ref.current = { contentWindow: iframeWindow };
+    for (const eff of pendingEffects) {
+      if (typeof effectSlots[eff.i]?.cleanup === 'function') effectSlots[eff.i].cleanup();
+      effectSlots[eff.i] = { deps: eff.deps, cleanup: eff.fn() };
+    }
+    return el;
+  };
+  const emit = (type, ev) => { for (const fn of listeners.get(type) || []) fn(ev); };
+
+  mount();
+  // 首次 READY
+  emit('message', { origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_READY', module: 'customers', salesAccess: true, capabilities: { viewTeamDaily: true } } });
+  const ack1 = sent.find(e => e.msg.type === 'SALES_HOST_ACK');
+  assert.ok(ack1);
+
+  // 1. 仅 hash 变化（#sales-daily）不重载 iframe，保留 iframeReady，后续导航立刻下发 SALES_NAVIGATE
+  parentWindow.location = new URL('https://office.example/?sales-entry=workbench#sales-daily');
+  emit('hashchange', {});
+  mount();
+  const beforeNav = sent.length;
+  const bridge = parentWindow[Symbol.for('dsh-sales-inbox.sidebar-nav')];
+  assert.equal(bridge.navigate('reports'), true);
+  assert.equal(sent.length, beforeNav + 1, '仅 hash 变化后桥仍就绪，导航应立即下发');
+  assert.equal(sent[sent.length - 1].msg.type, 'SALES_NAVIGATE');
+  assert.equal(sent[sent.length - 1].msg.generation, ack1.msg.generation);
+
+  // 2. query 参数变化（#sales-mine?customer=WECOM-1）导致 iframe 文档重载，重置 ready 与代次，并能接住重载后的新 SALES_READY
+  parentWindow.location = new URL('https://office.example/?sales-entry=workbench#sales-mine?customer=WECOM-1');
+  emit('hashchange', {});
+  mount();
+  const bridgeAfterReload = parentWindow[Symbol.for('dsh-sales-inbox.sidebar-nav')];
+  const beforeQueue = sent.length;
+  assert.equal(bridgeAfterReload.navigate('coach'), true);
+  assert.equal(sent.length, beforeQueue, '文档重载后 READY 前导航应排队不提前下发');
+  emit('message', { origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_READY', module: 'customers', salesAccess: true, capabilities: {} } });
+  assert.equal(sent[beforeQueue].msg.type, 'SALES_HOST_ACK');
+  assert.ok(sent[beforeQueue].msg.generation > ack1.msg.generation, '文档重载必须递增宿主代次');
+  assert.equal(sent[beforeQueue + 1].msg.type, 'SALES_NAVIGATE');
+  assert.equal(sent[beforeQueue + 1].msg.module, 'coach');
 });

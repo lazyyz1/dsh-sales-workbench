@@ -238,7 +238,7 @@
     function validateSalesNavParams(module, rawParams) {
       if (rawParams === undefined) return { ok: true, params: {} };
       if (!isPlainObj(rawParams)) return { ok: false, params: {} };
-      const allowed = SALES_NAV_PARAM_KEYS[module];
+      const allowed = Object.hasOwn(SALES_NAV_PARAM_KEYS, module) ? SALES_NAV_PARAM_KEYS[module] : null;
       if (!allowed) return { ok: false, params: {} };
       const out = {};
       for (const [key, value] of Object.entries(rawParams)) {
@@ -278,7 +278,7 @@
     const SALES_CAPABILITY_KEYS = new Set(['viewTeamDaily', 'viewTeamDealDetails', 'backfillAllDaily', 'qualityReview']);
     function validateSalesNavEnvelope(msg) {
       if (!isPlainObj(msg) || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return false;
-      const keys = SALES_NAV_ENVELOPE_KEYS[msg.type];
+      const keys = Object.hasOwn(SALES_NAV_ENVELOPE_KEYS, msg.type) ? SALES_NAV_ENVELOPE_KEYS[msg.type] : null;
       if (!keys) return false;
       for (const k of Object.keys(msg)) {
         if (!keys.has(k)) return false;

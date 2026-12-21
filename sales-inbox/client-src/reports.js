@@ -368,11 +368,14 @@
             checkSession(response);
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || '成交明细暂不可用');
+            const summaryOk = Boolean(result?.summary && typeof result.summary === 'object' && !Array.isArray(result.summary));
+            const accountOk = accountId
+              ? result?.accountId === accountId
+              : (result?.accountId === null || result?.accountId === undefined || result?.accountId === '');
+            const rowsOk = Array.isArray(result?.dealDetails) &&
+              result.dealDetails.every(row => row && typeof row === 'object' && !Array.isArray(row));
             if (!result || typeof result !== 'object' || Array.isArray(result) ||
-                typeof result.date !== 'string' || result.date !== date ||
-                (accountId && result.accountId !== accountId) ||
-                !result.summary || typeof result.summary !== 'object' ||
-                !Array.isArray(result.dealDetails)) {
+                typeof result.date !== 'string' || result.date !== date || !accountOk || !summaryOk || !rowsOk) {
               throw new Error('成交明细响应不完整或与筛选条件不匹配，请重试。');
             }
             return result;
@@ -382,8 +385,9 @@
           .finally(() => { if (!controller.signal.aborted) setLoading(false); });
         return () => controller.abort();
       }, [date, accountId]);
-      const money = value => Number.isFinite(Number(value)) ? '¥' + Number(value).toLocaleString('zh-CN') : '—';
-      const countText = value => Number.isFinite(Number(value)) ? String(Number(value)) : '—';
+      const isNum = value => typeof value === 'number' && Number.isFinite(value);
+      const money = value => isNum(value) ? '¥' + value.toLocaleString('zh-CN') : '—';
+      const countText = value => isNum(value) ? String(value) : '—';
       const items = Array.isArray(data?.dealDetails) ? data.dealDetails : [];
       const summary = data?.summary || null;
       return h('section', { className: 'sales-soft-card', 'aria-label': '当日成交明细' },

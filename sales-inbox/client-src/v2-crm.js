@@ -524,8 +524,10 @@
       if (visiblePlanIds) scheduleQuery.set('visible', visiblePlanIds);
       const scheduleRead = usePlanRead('/customers/followups?' + scheduleQuery, revision + ':' + planRevision);
       useEffect(() => {
-        if (scheduleRead.data) setScheduleData(scheduleRead.data);
-      }, [scheduleRead.data]);
+        // R-06: 撤权或读取失败时立即清除旧提醒缓存，绝不残留上一会话的客户名与任务标题
+        if (scheduleRead.error) setScheduleData(null);
+        else setScheduleData(scheduleRead.data || null);
+      }, [scheduleRead.data, scheduleRead.error]);
       useEffect(() => {
         if (!scheduleData || legacy) return;
         const signature = JSON.stringify([scheduleData.counts, scheduleData.today, scheduleData.summaryByCustomer]);
@@ -640,7 +642,9 @@
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
             drawer, setDrawer, personId: tools.personId, personName:tools.personName, onArchiveSettings,
             onOpenCoach: tools.onOpenCoach,
-          }) : h('div', { className: 'empty v-empty' }, loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
+          }) : h('div', { className: 'empty v-empty' },
+            h('div', { style: { marginBottom: '10px' } }, visButton('客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'plain mob', 'users')),
+            loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
           h('div', { className: 'scrim', onClick: () => setDrawer('') })));
     }
 
@@ -652,11 +656,17 @@
       const [busyId, setBusyId] = useState('');
       const [notice, setNotice] = useState(null);
       const scope = useRef(null);
+      const mountedRef = useRef(true);
       const activeIdRef = useRef(id);
       activeIdRef.current = id;
       const revokeKeys = useRef(new Map());
       const canWriteRef = useRef(false);
       const path = '/customers/' + encodeURIComponent(id) + '/deals';
+
+      useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+      }, []);
 
       const items = Array.isArray(state?.items) ? state.items : [];
       const summary = state?.summary || { count: items.length, amount: 0, paid: 0, latest: null };
@@ -687,26 +697,31 @@
       useEffect(() => {
         revokeKeys.current.clear();
         setState(null);
+        setBusyId('');
       }, [id]);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
         setNotice(null);
+        setBusyId('');
         void load(controller.signal);
-        return () => controller.abort();
+        return () => {
+          controller.abort();
+          if (mountedRef.current) setBusyId('');
+        };
       }, [id, customerVersion, revision]);
 
       async function revokeDeal(item) {
         if (!canWriteRef.current || busyId) return;
+        const startSignal = scope.current?.signal;
         const reason = await askText('请填写撤销这笔成交的原因（如退款、登记有误，最多 200 字）：', '输入撤销原因（必填）');
         const cleaned = reason?.trim();
-        const signal = scope.current?.signal;
-        if (!cleaned || !canWriteRef.current || signal?.aborted || activeIdRef.current !== id) return;
+        if (!cleaned || !canWriteRef.current || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
         if (Array.from(cleaned).length > 200) {
           setNotice({ error: true, text: '撤销原因最多 200 字。' });
           return;
         }
-        // P0-08: 同一笔成交+相同原因在结果未确认时复用同一个 requestId，严格满足幂等契约
+        // P0-08 / R-04: 同一笔成交+相同原因在结果未确认（断网/超时/5xx/HTTP 200 响应截断）时复用同一个 requestId
         const attemptKey = item.id + '\0' + cleaned;
         const requestId = revokeKeys.current.get(attemptKey) || crypto.randomUUID();
         revokeKeys.current.set(attemptKey, requestId);
@@ -715,7 +730,7 @@
         try {
           await v2Request(path + '/revoke', {
             method: 'POST',
-            signal,
+            signal: startSignal,
             json: {
               version: state?.version ?? customerVersion,
               requestId,
@@ -724,17 +739,27 @@
             },
           });
           revokeKeys.current.delete(attemptKey);
-          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice({ text: '已撤销成交记录，相关日报与总表数据将按最新记录同步。' });
-          const ok = await load(signal);
-          if (!ok || signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const ok = await load(startSignal);
+          if (!ok || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           onChanged?.();
         } catch (failure) {
-          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
-          const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
+          const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
           if (!uncertain) revokeKeys.current.delete(attemptKey);
-          if (failure.status === 409 && failure.code === 'VERSION_CONFLICT') await load(signal);
-          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          // R-03: 撤销被 401/403/404 拒绝时立即降级或清空旧成交快照，绝不保留写按钮
+          if (failure.status === 401 || failure.status === 404 ||
+              ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            canWriteRef.current = false;
+            setState(null);
+          } else if (failure.status === 403 || failure.code === 'READ_ONLY') {
+            canWriteRef.current = false;
+            setState(prev => (prev ? { ...prev, canEdit: false, readOnly: true } : null));
+          } else if (failure.status === 409 && failure.code === 'VERSION_CONFLICT') {
+            await load(startSignal);
+          }
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice({
             error: true,
             text: uncertain
@@ -742,7 +767,7 @@
               : (failure.message || '撤销失败，请刷新核对。'),
           });
         } finally {
-          if (!signal?.aborted && activeIdRef.current === id) setBusyId('');
+          if (mountedRef.current && activeIdRef.current === id) setBusyId('');
         }
       }
 
@@ -791,15 +816,17 @@
       const scope = useRef(null);
       const activeIdRef = useRef(id);
       activeIdRef.current = id;
+      const canOfferRef = useRef(canOffer);
+      canOfferRef.current = canOffer;
 
-      async function callTransfer(action, body = {}) {
+      async function callTransfer(action, body = {}, signal = scope.current?.signal) {
         const response = await fetch('/office-api/wecom/transfers', {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ action, ...body }),
-          signal: scope.current?.signal,
+          signal,
         });
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
@@ -812,30 +839,30 @@
         return data;
       }
 
-      async function load() {
+      async function load(signal = scope.current?.signal) {
         setLoading(true);
         setError('');
         try {
-          const listData = await callTransfer('list', { search: customerName || '' });
-          if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+          const listData = await callTransfer('list', { search: customerName || '' }, signal);
+          if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
           const pendingRows = (listData.pending || []).filter(item => item.customerId === id);
           setPending(pendingRows);
           // 已有待确认交接或非当前负责人（如接手人）时不调 lookup，避免后端 409 覆盖待办列表
-          if (!canOffer || pendingRows.length > 0) {
+          if (!canOfferRef.current || pendingRows.length > 0) {
             setOptions([]);
             setLookupVersion(null);
             return true;
           }
           try {
-            const lookupData = await callTransfer('lookup', { customerId: id });
-            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            const lookupData = await callTransfer('lookup', { customerId: id }, signal);
+            if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
             setOptions(Array.isArray(lookupData.options) ? lookupData.options : []);
             setLookupVersion(lookupData.version ?? null);
           } catch (lookupFailure) {
-            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
             if (lookupFailure.status === 409) {
-              const latestList = await callTransfer('list', { search: customerName || '' });
-              if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+              const latestList = await callTransfer('list', { search: customerName || '' }, signal);
+              if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
               setPending((latestList.pending || []).filter(item => item.customerId === id));
               setOptions([]);
               setLookupVersion(null);
@@ -845,57 +872,60 @@
           }
           return true;
         } catch (failure) {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          if (!signal?.aborted && scope.current?.signal === signal && activeIdRef.current === id) setError(failure.message);
           return false;
         } finally {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setLoading(false);
+          if (!signal?.aborted && scope.current?.signal === signal && activeIdRef.current === id) setLoading(false);
         }
       }
 
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        void load();
+        void load(controller.signal);
         return () => controller.abort();
       }, [id, canOffer]);
 
       async function offerTo(target) {
-        if (busy || !canOffer) return;
+        if (busy || !canOfferRef.current) return;
+        // R-03: 绑定发起时的控制器与权限引用；若确认期间权限变化或控制器替换，立即终止绝不发出 offer
+        const startSignal = scope.current?.signal;
         const ok = await askConfirm('确认将「' + customerName + '」交给 ' + target.name + ' 继续服务？\n对方确认前仍由你负责，不会在企微重复转移好友。', '发起交接');
-        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+        if (!ok || !canOfferRef.current || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
-          await callTransfer('offer', { customerId: id, to: target.userId, receiverId: target.receiverId, version: lookupVersion });
-          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          await callTransfer('offer', { customerId: id, to: target.userId, receiverId: target.receiverId, version: lookupVersion }, startSignal);
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice('已发起交接，等待对方确认。');
-          const loaded = await load();
-          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const loaded = await load(startSignal);
+          if (!loaded || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setBusy(false);
         }
       }
 
       async function handlePending(item, action, label) {
         if (busy) return;
+        const startSignal = scope.current?.signal;
         const ok = await askConfirm('确认' + label + '「' + item.name + '」的交接申请？', label);
-        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+        if (!ok || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
-          await callTransfer(action, { customerId: item.customerId, id: item.id });
-          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          await callTransfer(action, { customerId: item.customerId, id: item.id }, startSignal);
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice(action === 'accept' ? '已确认接手该客户。' : '已处理该交接申请。');
-          const loaded = await load();
-          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const loaded = await load(startSignal);
+          if (!loaded || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setBusy(false);
         }
       }
 
@@ -969,35 +999,42 @@
               });
             }
           }
-          // 同步拉取已转写就绪且非 Markdown、未待核对的录音，仅纳入人工核验后的客户本人发言段
+          // 同步拉取已转写就绪且非 Markdown、未待核对的录音（最多扫描 10 条、每条最多翻 5 页），严格校对录音 ID 与转写版本
           const readyRecs = (Array.isArray(res?.recordings) ? res.recordings : [])
             .filter(rec => rec?.recordingId && rec.state === 'ready' && !rec.revokedAt &&
               rec.kind !== 'markdown' && !String(rec.recordingId).startsWith('md-') && !rec.speakerReviewPending)
-            .slice(0, 3);
-          const transcripts = await Promise.all(readyRecs.map(rec => {
-            const q = new URLSearchParams({ recordingId: rec.recordingId, offset: '0' });
-            if (Number.isSafeInteger(rec.transcriptVersion)) q.set('version', String(rec.transcriptVersion));
-            return v2Request('/customers/' + encodeURIComponent(card.id) + '/followups/transcript?' + q, { signal: controller.signal })
-              .then(tr => ({ rec, tr }))
-              .catch(() => null);
-          }));
-          if (controller.signal.aborted) return;
-          for (const entry of transcripts) {
-            if (!entry?.tr || entry.tr.speakerReviewPending || !entry.tr.reviewed || !Number.isSafeInteger(entry.tr.version)) continue;
-            for (const line of Array.isArray(entry.tr.lines) ? entry.tr.lines : []) {
-              const text = typeof line?.text === 'string' ? line.text.trim() : '';
-              if (!text || line.speaker !== '客户' || line.scene !== '客户沟通' || line.side !== '客户方' || line.primary !== true || !Number.isSafeInteger(line.index)) continue;
-              list.push({
-                key: 'rec:' + entry.rec.recordingId + ':' + line.index,
-                source: 'recording',
-                evidenceId: 'recording:' + entry.rec.recordingId + ':' + line.index,
-                recordingId: entry.rec.recordingId,
-                transcriptVersion: entry.tr.version,
-                segmentId: line.index,
-                quote: text.slice(0, 160),
-                at: entry.tr.occurredAt || entry.rec.occurredAt,
-                prefix: '[核验录音] ',
-              });
+            .slice(0, 10);
+          for (const rec of readyRecs) {
+            if (controller.signal.aborted || list.length >= 24) break;
+            let offset = 0;
+            for (let pageNo = 0; pageNo < 5 && !controller.signal.aborted && list.length < 24; pageNo += 1) {
+              const q = new URLSearchParams({ recordingId: rec.recordingId, offset: String(offset) });
+              if (Number.isSafeInteger(rec.transcriptVersion)) q.set('version', String(rec.transcriptVersion));
+              let tr = null;
+              try {
+                tr = await v2Request('/customers/' + encodeURIComponent(card.id) + '/followups/transcript?' + q, { signal: controller.signal });
+              } catch { break; }
+              if (!tr || controller.signal.aborted) break;
+              // 严格核验响应归属同一录音且版本一致，绝不把错位响应拼装为当前录音的定级依据
+              if (tr.recordingId !== rec.recordingId || !tr.reviewed || tr.speakerReviewPending || !Number.isSafeInteger(tr.version) ||
+                  (Number.isSafeInteger(rec.transcriptVersion) && tr.version !== rec.transcriptVersion)) break;
+              for (const line of Array.isArray(tr.lines) ? tr.lines : []) {
+                const text = typeof line?.text === 'string' ? line.text.trim() : '';
+                if (!text || line.speaker !== '客户' || line.scene !== '客户沟通' || line.side !== '客户方' || line.primary !== true || !Number.isSafeInteger(line.index)) continue;
+                list.push({
+                  key: 'rec:' + rec.recordingId + ':' + line.index,
+                  source: 'recording',
+                  evidenceId: 'recording:' + rec.recordingId + ':' + line.index,
+                  recordingId: rec.recordingId,
+                  transcriptVersion: tr.version,
+                  segmentId: line.index,
+                  quote: text.slice(0, 160),
+                  at: tr.occurredAt || rec.occurredAt,
+                  prefix: '[核验录音] ',
+                });
+              }
+              if (!Number.isSafeInteger(tr.nextOffset) || tr.nextOffset <= offset) break;
+              offset = tr.nextOffset;
             }
           }
           list.sort((a, b) => (Date.parse(b.at || 0) || 0) - (Date.parse(a.at || 0) || 0));
@@ -1163,6 +1200,7 @@
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [transferOpen, setTransferOpen] = useState(false);
       const [dealsRevision, setDealsRevision] = useState(0);
+      const [revokedWrite, setRevokedWrite] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
@@ -1188,6 +1226,7 @@
           if (signal?.aborted || ticket !== latestRead.current) return null;
           if (!data?.customer || data.customer.id !== id) throw new Error('客户资料不一致，请重新读取。');
           version.current = data.version;
+          setRevokedWrite(false);
           setDetail(data);
           onLabel?.({ id, name: data.customer?.name || '当前客户' });
           setError('');
@@ -1211,7 +1250,7 @@
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        setDetail(null); setGone(false); setEditor(null); setNotice(null); setError('');
+        setDetail(null); setGone(false); setRevokedWrite(false); setEditor(null); setNotice(null); setError('');
         setActiveTab('portrait'); setCenterFeed('chat');
         setPipelineReceipt(''); setTransferOpen(false);
         registered.current = null;
@@ -1227,16 +1266,17 @@
       useEffect(() => {
         if (!focusTask) return;
         setActiveTab('portrait');
+        setCenterFeed('profile');
         setFocusPanel(['done','cancel'].includes(focusTask.state));
       }, [focusTask]);
-      const mayWrite = Boolean(canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
+      const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
-      const liveEditable = Boolean(mayWrite && plan.data?.canEdit !== false);
+      const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
       const editableRef = useRef(liveEditable);
       editableRef.current = liveEditable;
-      // P0-07: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
+      // P0-07 / R-03: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
       useEffect(() => {
         if (!liveEditable) {
           setEditor(null);
@@ -1276,7 +1316,15 @@
           if (signal.aborted) throw failure;
           const action = crmErrorAction(failure);
           if (action === 'missing') { setDetail(null); setEditor(null); setTransferOpen(false); setGone(true); }
-          if (action === 'refresh') await load(signal);
+          // R-03: 写入收到 401/403（如 READ_ONLY/撤权/视角变化）时立即关闭编辑器、锁定当前写权限并回查最新授权状态
+          if ([401, 403].includes(failure.status) ||
+              ['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            editableRef.current = false;
+            setRevokedWrite(true);
+            setEditor(null);
+            setDetail(current => (current ? { ...current, canEdit: false, readOnly: true } : current));
+            void load(signal);
+          } else if (action === 'refresh') await load(signal);
           throw Object.assign(failure, { handled: action });
         }
       }
@@ -1321,8 +1369,10 @@
         .catch(failure => setNotice({ error: true, text: failure.message }));
 
       if (gone || [401,403].includes(plan.error?.status) || ['CUSTOMER_ACCESS_REVOKED','CUSTOMER_NOT_FOUND'].includes(plan.error?.code)) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
+        setDrawer && visButton('客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'plain mob', 'users'),
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
       if (!detail) return h('section', { className: 'ds-empty', 'aria-label': '客户状态' },
+        setDrawer && visButton('客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'plain mob', 'users'),
         error ? h(Fragment, null, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load() }))
           : h(ReadStatus,{text:'正在读取客户档案与跟进状态…'}));
@@ -1392,7 +1442,16 @@
           onChanged?.();
           if (!updated?.customer) await load(signal);
         } catch (failure) {
-          if (!signal?.aborted) throw failure;
+          if (signal?.aborted) return;
+          if ([401, 403].includes(failure.status) ||
+              ['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            editableRef.current = false;
+            setRevokedWrite(true);
+            setEditor(null);
+            setDetail(current => (current ? { ...current, canEdit: false, readOnly: true } : current));
+            void load(signal);
+          }
+          throw failure;
         } finally {
           if (!signal?.aborted) setNoteBusy(false);
         }

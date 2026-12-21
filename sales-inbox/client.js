@@ -4038,7 +4038,7 @@ function screenshotDraftImages(item, localFiles) {
     function validateSalesNavParams(module, rawParams) {
       if (rawParams === undefined) return { ok: true, params: {} };
       if (!isPlainObj(rawParams)) return { ok: false, params: {} };
-      const allowed = SALES_NAV_PARAM_KEYS[module];
+      const allowed = Object.hasOwn(SALES_NAV_PARAM_KEYS, module) ? SALES_NAV_PARAM_KEYS[module] : null;
       if (!allowed) return { ok: false, params: {} };
       const out = {};
       for (const [key, value] of Object.entries(rawParams)) {
@@ -4078,7 +4078,7 @@ function screenshotDraftImages(item, localFiles) {
     const SALES_CAPABILITY_KEYS = new Set(['viewTeamDaily', 'viewTeamDealDetails', 'backfillAllDaily', 'qualityReview']);
     function validateSalesNavEnvelope(msg) {
       if (!isPlainObj(msg) || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return false;
-      const keys = SALES_NAV_ENVELOPE_KEYS[msg.type];
+      const keys = Object.hasOwn(SALES_NAV_ENVELOPE_KEYS, msg.type) ? SALES_NAV_ENVELOPE_KEYS[msg.type] : null;
       if (!keys) return false;
       for (const k of Object.keys(msg)) {
         if (!keys.has(k)) return false;
@@ -4631,11 +4631,14 @@ function screenshotDraftImages(item, localFiles) {
             checkSession(response);
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || '成交明细暂不可用');
+            const summaryOk = Boolean(result?.summary && typeof result.summary === 'object' && !Array.isArray(result.summary));
+            const accountOk = accountId
+              ? result?.accountId === accountId
+              : (result?.accountId === null || result?.accountId === undefined || result?.accountId === '');
+            const rowsOk = Array.isArray(result?.dealDetails) &&
+              result.dealDetails.every(row => row && typeof row === 'object' && !Array.isArray(row));
             if (!result || typeof result !== 'object' || Array.isArray(result) ||
-                typeof result.date !== 'string' || result.date !== date ||
-                (accountId && result.accountId !== accountId) ||
-                !result.summary || typeof result.summary !== 'object' ||
-                !Array.isArray(result.dealDetails)) {
+                typeof result.date !== 'string' || result.date !== date || !accountOk || !summaryOk || !rowsOk) {
               throw new Error('成交明细响应不完整或与筛选条件不匹配，请重试。');
             }
             return result;
@@ -4645,8 +4648,9 @@ function screenshotDraftImages(item, localFiles) {
           .finally(() => { if (!controller.signal.aborted) setLoading(false); });
         return () => controller.abort();
       }, [date, accountId]);
-      const money = value => Number.isFinite(Number(value)) ? '¥' + Number(value).toLocaleString('zh-CN') : '—';
-      const countText = value => Number.isFinite(Number(value)) ? String(Number(value)) : '—';
+      const isNum = value => typeof value === 'number' && Number.isFinite(value);
+      const money = value => isNum(value) ? '¥' + value.toLocaleString('zh-CN') : '—';
+      const countText = value => isNum(value) ? String(value) : '—';
       const items = Array.isArray(data?.dealDetails) ? data.dealDetails : [];
       const summary = data?.summary || null;
       return h('section', { className: 'sales-soft-card', 'aria-label': '当日成交明细' },
@@ -5268,7 +5272,7 @@ function screenshotDraftImages(item, localFiles) {
       v2Token = null;
       v2TokenRead = null;
     }
-    const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_INVALID', 'MOBILE_SESSION_EXPIRED']);
+    const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_EXPIRED']);
     function v2Session(force = false, expectedGeneration = v2SessionGeneration) {
       if (expectedGeneration !== v2SessionGeneration) {
         return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
@@ -5320,10 +5324,14 @@ function screenshotDraftImages(item, localFiles) {
           let data = null;
           try { data = JSON.parse(await response.text()); } catch { data = null; }
           assertSameSession();
-          // 仅允许同一会话代次内因短期令牌过期/失效透明换票重发；登出、视角切换或撤权一律立即终止，绝不跨会话重发业务 POST
+          // R-02: 仅允许同一代次内明确的短期令牌到期（MOBILE_SESSION_EXPIRED）透明换票重发；
+          // 跨标签页视角切换（可能返回 MOBILE_SESSION_INVALID 或 MOBILE_SESSION_VIEW_CHANGED）、登出或撤权一律立即作废旧令牌并终止，绝不重发业务 POST
           if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
             if (v2Token?.token === token) v2Token = null;
             continue;
+          }
+          if (v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
+            if (v2Token?.token === token || reqGeneration === v2SessionGeneration) v2ResetSession();
           }
           throw v2Error(data?.code, response.status, data?.error);
         }
@@ -5534,21 +5542,37 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
+    const perUnitTail = /^(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/;
     const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
-    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|k(?![a-z]))/gi;
+    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百[\d零〇一二两三四五六七八九]*|k(?![a-z]))/gi;
+    const colloquialPricePattern = /(?:只要|只收|仅需|仅售)(?:约)?(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
       if (verification?.priceUnverified === true || text.includes('待核价')) return true;
-      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|优惠价|折后价|到手价|预付|另收)(?:是|为|约|只要|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
+      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|百|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|押金|全款|尾款|优惠价|折后价|到手价|特价|活动价|早鸟价|团报价|预付|另收|立减|直降|减免|满减|抵扣)(?:是|为|约|只要|只收|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
       let hasPrice = explicitPrice.test(text);
+      if (!hasPrice) {
+        colloquialPricePattern.lastIndex = 0;
+        let match;
+        while ((match = colloquialPricePattern.exec(text))) {
+          const after = text.slice(match.index + match[0].length);
+          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(match[0]) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
+          if (!perUnit && nonPriceUnitTail.test(after)) continue;
+          hasPrice = true;
+          break;
+        }
+      }
       if (!hasPrice) {
         scaledMoneyPattern.lastIndex = 0;
         let match;
         while ((match = scaledMoneyPattern.exec(text))) {
+          const raw = match[0];
           const before = text.slice(Math.max(0, match.index - 12), match.index);
-          const after = text.slice(match.index + match[0].length);
-          if (nonPriceUnitTail.test(after) || nonPricePrefixTail.test(before)) continue;
+          const after = text.slice(match.index + raw.length);
+          // 识别「两千一位」「3千一人」等按人/按套计价口语（避免把“一”并入千位后误将“位/人”当作非价格单位跳过）
+          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(raw) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
+          if (!perUnit && (nonPriceUnitTail.test(after) || nonPricePrefixTail.test(before))) continue;
           hasPrice = true;
           break;
         }
@@ -5584,7 +5608,7 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
+    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed, onRevoked }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -5653,15 +5677,29 @@ function screenshotDraftImages(item, localFiles) {
         if (!live()) return;
         setRunning(false);
         const code = state.error?.code;
-        if (v2Revocation(code) === 'customer') return setGone(true);
-        if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED', 'WECOM_BINDING_REQUIRED',
-          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) setLocked(state.error.message);
+        if (v2Revocation(code) === 'customer') { onRevoked?.(code); return setGone(true); }
+        if (['READ_ONLY', 'AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED',
+          'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
+          'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT', 'WECOM_BINDING_REQUIRED',
+          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) {
+          setLocked(state.error.message);
+          if (['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE',
+            'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(code)) {
+            onRevoked?.(code);
+          }
+        }
         if (code === 'BATCH_NOT_CONFIRMED') setBatches([]);
         setAnswer(state);
       }
 
+      const planReady = !plan || Boolean(plan.data || plan.error);
+      // 若发起生成时计划数据仍在加载，首个到达的 mediaRevision 补记为该答案基线，防止后续更新漏失效
       useEffect(() => {
-        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
+        if (plan?.data?.mediaRevision == null) return;
+        setAnswer(cur => (cur && cur.mediaRevision == null ? { ...cur, mediaRevision: plan.data.mediaRevision } : cur));
+      }, [plan?.data?.mediaRevision]);
+      useEffect(() => {
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady) return;
         if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
         onSeedUsed?.();
@@ -5669,7 +5707,7 @@ function screenshotDraftImages(item, localFiles) {
         setQuestion(nextQ);
         setPreset(seedTrigger.preset || '');
         void askCoach(seedTrigger.preset || '', nextQ);
-      }, [seedTrigger?.id]);
+      }, [seedTrigger?.id, planReady]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
@@ -8253,8 +8291,10 @@ function screenshotDraftImages(item, localFiles) {
       if (visiblePlanIds) scheduleQuery.set('visible', visiblePlanIds);
       const scheduleRead = usePlanRead('/customers/followups?' + scheduleQuery, revision + ':' + planRevision);
       useEffect(() => {
-        if (scheduleRead.data) setScheduleData(scheduleRead.data);
-      }, [scheduleRead.data]);
+        // R-06: 撤权或读取失败时立即清除旧提醒缓存，绝不残留上一会话的客户名与任务标题
+        if (scheduleRead.error) setScheduleData(null);
+        else setScheduleData(scheduleRead.data || null);
+      }, [scheduleRead.data, scheduleRead.error]);
       useEffect(() => {
         if (!scheduleData || legacy) return;
         const signature = JSON.stringify([scheduleData.counts, scheduleData.today, scheduleData.summaryByCustomer]);
@@ -8369,7 +8409,9 @@ function screenshotDraftImages(item, localFiles) {
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
             drawer, setDrawer, personId: tools.personId, personName:tools.personName, onArchiveSettings,
             onOpenCoach: tools.onOpenCoach,
-          }) : h('div', { className: 'empty v-empty' }, loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
+          }) : h('div', { className: 'empty v-empty' },
+            h('div', { style: { marginBottom: '10px' } }, visButton('客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'plain mob', 'users')),
+            loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
           h('div', { className: 'scrim', onClick: () => setDrawer('') })));
     }
 
@@ -8381,11 +8423,17 @@ function screenshotDraftImages(item, localFiles) {
       const [busyId, setBusyId] = useState('');
       const [notice, setNotice] = useState(null);
       const scope = useRef(null);
+      const mountedRef = useRef(true);
       const activeIdRef = useRef(id);
       activeIdRef.current = id;
       const revokeKeys = useRef(new Map());
       const canWriteRef = useRef(false);
       const path = '/customers/' + encodeURIComponent(id) + '/deals';
+
+      useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+      }, []);
 
       const items = Array.isArray(state?.items) ? state.items : [];
       const summary = state?.summary || { count: items.length, amount: 0, paid: 0, latest: null };
@@ -8416,26 +8464,31 @@ function screenshotDraftImages(item, localFiles) {
       useEffect(() => {
         revokeKeys.current.clear();
         setState(null);
+        setBusyId('');
       }, [id]);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
         setNotice(null);
+        setBusyId('');
         void load(controller.signal);
-        return () => controller.abort();
+        return () => {
+          controller.abort();
+          if (mountedRef.current) setBusyId('');
+        };
       }, [id, customerVersion, revision]);
 
       async function revokeDeal(item) {
         if (!canWriteRef.current || busyId) return;
+        const startSignal = scope.current?.signal;
         const reason = await askText('请填写撤销这笔成交的原因（如退款、登记有误，最多 200 字）：', '输入撤销原因（必填）');
         const cleaned = reason?.trim();
-        const signal = scope.current?.signal;
-        if (!cleaned || !canWriteRef.current || signal?.aborted || activeIdRef.current !== id) return;
+        if (!cleaned || !canWriteRef.current || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
         if (Array.from(cleaned).length > 200) {
           setNotice({ error: true, text: '撤销原因最多 200 字。' });
           return;
         }
-        // P0-08: 同一笔成交+相同原因在结果未确认时复用同一个 requestId，严格满足幂等契约
+        // P0-08 / R-04: 同一笔成交+相同原因在结果未确认（断网/超时/5xx/HTTP 200 响应截断）时复用同一个 requestId
         const attemptKey = item.id + '\0' + cleaned;
         const requestId = revokeKeys.current.get(attemptKey) || crypto.randomUUID();
         revokeKeys.current.set(attemptKey, requestId);
@@ -8444,7 +8497,7 @@ function screenshotDraftImages(item, localFiles) {
         try {
           await v2Request(path + '/revoke', {
             method: 'POST',
-            signal,
+            signal: startSignal,
             json: {
               version: state?.version ?? customerVersion,
               requestId,
@@ -8453,17 +8506,27 @@ function screenshotDraftImages(item, localFiles) {
             },
           });
           revokeKeys.current.delete(attemptKey);
-          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice({ text: '已撤销成交记录，相关日报与总表数据将按最新记录同步。' });
-          const ok = await load(signal);
-          if (!ok || signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const ok = await load(startSignal);
+          if (!ok || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           onChanged?.();
         } catch (failure) {
-          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
-          const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
+          const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
           if (!uncertain) revokeKeys.current.delete(attemptKey);
-          if (failure.status === 409 && failure.code === 'VERSION_CONFLICT') await load(signal);
-          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          // R-03: 撤销被 401/403/404 拒绝时立即降级或清空旧成交快照，绝不保留写按钮
+          if (failure.status === 401 || failure.status === 404 ||
+              ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            canWriteRef.current = false;
+            setState(null);
+          } else if (failure.status === 403 || failure.code === 'READ_ONLY') {
+            canWriteRef.current = false;
+            setState(prev => (prev ? { ...prev, canEdit: false, readOnly: true } : null));
+          } else if (failure.status === 409 && failure.code === 'VERSION_CONFLICT') {
+            await load(startSignal);
+          }
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice({
             error: true,
             text: uncertain
@@ -8471,7 +8534,7 @@ function screenshotDraftImages(item, localFiles) {
               : (failure.message || '撤销失败，请刷新核对。'),
           });
         } finally {
-          if (!signal?.aborted && activeIdRef.current === id) setBusyId('');
+          if (mountedRef.current && activeIdRef.current === id) setBusyId('');
         }
       }
 
@@ -8520,15 +8583,17 @@ function screenshotDraftImages(item, localFiles) {
       const scope = useRef(null);
       const activeIdRef = useRef(id);
       activeIdRef.current = id;
+      const canOfferRef = useRef(canOffer);
+      canOfferRef.current = canOffer;
 
-      async function callTransfer(action, body = {}) {
+      async function callTransfer(action, body = {}, signal = scope.current?.signal) {
         const response = await fetch('/office-api/wecom/transfers', {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ action, ...body }),
-          signal: scope.current?.signal,
+          signal,
         });
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
@@ -8541,30 +8606,30 @@ function screenshotDraftImages(item, localFiles) {
         return data;
       }
 
-      async function load() {
+      async function load(signal = scope.current?.signal) {
         setLoading(true);
         setError('');
         try {
-          const listData = await callTransfer('list', { search: customerName || '' });
-          if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+          const listData = await callTransfer('list', { search: customerName || '' }, signal);
+          if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
           const pendingRows = (listData.pending || []).filter(item => item.customerId === id);
           setPending(pendingRows);
           // 已有待确认交接或非当前负责人（如接手人）时不调 lookup，避免后端 409 覆盖待办列表
-          if (!canOffer || pendingRows.length > 0) {
+          if (!canOfferRef.current || pendingRows.length > 0) {
             setOptions([]);
             setLookupVersion(null);
             return true;
           }
           try {
-            const lookupData = await callTransfer('lookup', { customerId: id });
-            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            const lookupData = await callTransfer('lookup', { customerId: id }, signal);
+            if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
             setOptions(Array.isArray(lookupData.options) ? lookupData.options : []);
             setLookupVersion(lookupData.version ?? null);
           } catch (lookupFailure) {
-            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
             if (lookupFailure.status === 409) {
-              const latestList = await callTransfer('list', { search: customerName || '' });
-              if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+              const latestList = await callTransfer('list', { search: customerName || '' }, signal);
+              if (signal?.aborted || scope.current?.signal !== signal || activeIdRef.current !== id) return false;
               setPending((latestList.pending || []).filter(item => item.customerId === id));
               setOptions([]);
               setLookupVersion(null);
@@ -8574,57 +8639,60 @@ function screenshotDraftImages(item, localFiles) {
           }
           return true;
         } catch (failure) {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          if (!signal?.aborted && scope.current?.signal === signal && activeIdRef.current === id) setError(failure.message);
           return false;
         } finally {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setLoading(false);
+          if (!signal?.aborted && scope.current?.signal === signal && activeIdRef.current === id) setLoading(false);
         }
       }
 
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        void load();
+        void load(controller.signal);
         return () => controller.abort();
       }, [id, canOffer]);
 
       async function offerTo(target) {
-        if (busy || !canOffer) return;
+        if (busy || !canOfferRef.current) return;
+        // R-03: 绑定发起时的控制器与权限引用；若确认期间权限变化或控制器替换，立即终止绝不发出 offer
+        const startSignal = scope.current?.signal;
         const ok = await askConfirm('确认将「' + customerName + '」交给 ' + target.name + ' 继续服务？\n对方确认前仍由你负责，不会在企微重复转移好友。', '发起交接');
-        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+        if (!ok || !canOfferRef.current || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
-          await callTransfer('offer', { customerId: id, to: target.userId, receiverId: target.receiverId, version: lookupVersion });
-          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          await callTransfer('offer', { customerId: id, to: target.userId, receiverId: target.receiverId, version: lookupVersion }, startSignal);
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice('已发起交接，等待对方确认。');
-          const loaded = await load();
-          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const loaded = await load(startSignal);
+          if (!loaded || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setBusy(false);
         }
       }
 
       async function handlePending(item, action, label) {
         if (busy) return;
+        const startSignal = scope.current?.signal;
         const ok = await askConfirm('确认' + label + '「' + item.name + '」的交接申请？', label);
-        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+        if (!ok || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
-          await callTransfer(action, { customerId: item.customerId, id: item.id });
-          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          await callTransfer(action, { customerId: item.customerId, id: item.id }, startSignal);
+          if (startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           setNotice(action === 'accept' ? '已确认接手该客户。' : '已处理该交接申请。');
-          const loaded = await load();
-          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const loaded = await load(startSignal);
+          if (!loaded || startSignal?.aborted || scope.current?.signal !== startSignal || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
+          if (!startSignal?.aborted && scope.current?.signal === startSignal && activeIdRef.current === id) setBusy(false);
         }
       }
 
@@ -8698,35 +8766,42 @@ function screenshotDraftImages(item, localFiles) {
               });
             }
           }
-          // 同步拉取已转写就绪且非 Markdown、未待核对的录音，仅纳入人工核验后的客户本人发言段
+          // 同步拉取已转写就绪且非 Markdown、未待核对的录音（最多扫描 10 条、每条最多翻 5 页），严格校对录音 ID 与转写版本
           const readyRecs = (Array.isArray(res?.recordings) ? res.recordings : [])
             .filter(rec => rec?.recordingId && rec.state === 'ready' && !rec.revokedAt &&
               rec.kind !== 'markdown' && !String(rec.recordingId).startsWith('md-') && !rec.speakerReviewPending)
-            .slice(0, 3);
-          const transcripts = await Promise.all(readyRecs.map(rec => {
-            const q = new URLSearchParams({ recordingId: rec.recordingId, offset: '0' });
-            if (Number.isSafeInteger(rec.transcriptVersion)) q.set('version', String(rec.transcriptVersion));
-            return v2Request('/customers/' + encodeURIComponent(card.id) + '/followups/transcript?' + q, { signal: controller.signal })
-              .then(tr => ({ rec, tr }))
-              .catch(() => null);
-          }));
-          if (controller.signal.aborted) return;
-          for (const entry of transcripts) {
-            if (!entry?.tr || entry.tr.speakerReviewPending || !entry.tr.reviewed || !Number.isSafeInteger(entry.tr.version)) continue;
-            for (const line of Array.isArray(entry.tr.lines) ? entry.tr.lines : []) {
-              const text = typeof line?.text === 'string' ? line.text.trim() : '';
-              if (!text || line.speaker !== '客户' || line.scene !== '客户沟通' || line.side !== '客户方' || line.primary !== true || !Number.isSafeInteger(line.index)) continue;
-              list.push({
-                key: 'rec:' + entry.rec.recordingId + ':' + line.index,
-                source: 'recording',
-                evidenceId: 'recording:' + entry.rec.recordingId + ':' + line.index,
-                recordingId: entry.rec.recordingId,
-                transcriptVersion: entry.tr.version,
-                segmentId: line.index,
-                quote: text.slice(0, 160),
-                at: entry.tr.occurredAt || entry.rec.occurredAt,
-                prefix: '[核验录音] ',
-              });
+            .slice(0, 10);
+          for (const rec of readyRecs) {
+            if (controller.signal.aborted || list.length >= 24) break;
+            let offset = 0;
+            for (let pageNo = 0; pageNo < 5 && !controller.signal.aborted && list.length < 24; pageNo += 1) {
+              const q = new URLSearchParams({ recordingId: rec.recordingId, offset: String(offset) });
+              if (Number.isSafeInteger(rec.transcriptVersion)) q.set('version', String(rec.transcriptVersion));
+              let tr = null;
+              try {
+                tr = await v2Request('/customers/' + encodeURIComponent(card.id) + '/followups/transcript?' + q, { signal: controller.signal });
+              } catch { break; }
+              if (!tr || controller.signal.aborted) break;
+              // 严格核验响应归属同一录音且版本一致，绝不把错位响应拼装为当前录音的定级依据
+              if (tr.recordingId !== rec.recordingId || !tr.reviewed || tr.speakerReviewPending || !Number.isSafeInteger(tr.version) ||
+                  (Number.isSafeInteger(rec.transcriptVersion) && tr.version !== rec.transcriptVersion)) break;
+              for (const line of Array.isArray(tr.lines) ? tr.lines : []) {
+                const text = typeof line?.text === 'string' ? line.text.trim() : '';
+                if (!text || line.speaker !== '客户' || line.scene !== '客户沟通' || line.side !== '客户方' || line.primary !== true || !Number.isSafeInteger(line.index)) continue;
+                list.push({
+                  key: 'rec:' + rec.recordingId + ':' + line.index,
+                  source: 'recording',
+                  evidenceId: 'recording:' + rec.recordingId + ':' + line.index,
+                  recordingId: rec.recordingId,
+                  transcriptVersion: tr.version,
+                  segmentId: line.index,
+                  quote: text.slice(0, 160),
+                  at: tr.occurredAt || rec.occurredAt,
+                  prefix: '[核验录音] ',
+                });
+              }
+              if (!Number.isSafeInteger(tr.nextOffset) || tr.nextOffset <= offset) break;
+              offset = tr.nextOffset;
             }
           }
           list.sort((a, b) => (Date.parse(b.at || 0) || 0) - (Date.parse(a.at || 0) || 0));
@@ -8892,6 +8967,7 @@ function screenshotDraftImages(item, localFiles) {
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [transferOpen, setTransferOpen] = useState(false);
       const [dealsRevision, setDealsRevision] = useState(0);
+      const [revokedWrite, setRevokedWrite] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
@@ -8917,6 +8993,7 @@ function screenshotDraftImages(item, localFiles) {
           if (signal?.aborted || ticket !== latestRead.current) return null;
           if (!data?.customer || data.customer.id !== id) throw new Error('客户资料不一致，请重新读取。');
           version.current = data.version;
+          setRevokedWrite(false);
           setDetail(data);
           onLabel?.({ id, name: data.customer?.name || '当前客户' });
           setError('');
@@ -8940,7 +9017,7 @@ function screenshotDraftImages(item, localFiles) {
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        setDetail(null); setGone(false); setEditor(null); setNotice(null); setError('');
+        setDetail(null); setGone(false); setRevokedWrite(false); setEditor(null); setNotice(null); setError('');
         setActiveTab('portrait'); setCenterFeed('chat');
         setPipelineReceipt(''); setTransferOpen(false);
         registered.current = null;
@@ -8956,16 +9033,17 @@ function screenshotDraftImages(item, localFiles) {
       useEffect(() => {
         if (!focusTask) return;
         setActiveTab('portrait');
+        setCenterFeed('profile');
         setFocusPanel(['done','cancel'].includes(focusTask.state));
       }, [focusTask]);
-      const mayWrite = Boolean(canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
+      const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
-      const liveEditable = Boolean(mayWrite && plan.data?.canEdit !== false);
+      const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
       const editableRef = useRef(liveEditable);
       editableRef.current = liveEditable;
-      // P0-07: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
+      // P0-07 / R-03: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
       useEffect(() => {
         if (!liveEditable) {
           setEditor(null);
@@ -9005,7 +9083,15 @@ function screenshotDraftImages(item, localFiles) {
           if (signal.aborted) throw failure;
           const action = crmErrorAction(failure);
           if (action === 'missing') { setDetail(null); setEditor(null); setTransferOpen(false); setGone(true); }
-          if (action === 'refresh') await load(signal);
+          // R-03: 写入收到 401/403（如 READ_ONLY/撤权/视角变化）时立即关闭编辑器、锁定当前写权限并回查最新授权状态
+          if ([401, 403].includes(failure.status) ||
+              ['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            editableRef.current = false;
+            setRevokedWrite(true);
+            setEditor(null);
+            setDetail(current => (current ? { ...current, canEdit: false, readOnly: true } : current));
+            void load(signal);
+          } else if (action === 'refresh') await load(signal);
           throw Object.assign(failure, { handled: action });
         }
       }
@@ -9050,8 +9136,10 @@ function screenshotDraftImages(item, localFiles) {
         .catch(failure => setNotice({ error: true, text: failure.message }));
 
       if (gone || [401,403].includes(plan.error?.status) || ['CUSTOMER_ACCESS_REVOKED','CUSTOMER_NOT_FOUND'].includes(plan.error?.code)) return h('section', { className: 'sales-soft-card', 'aria-label': '客户状态' },
+        setDrawer && visButton('客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'plain mob', 'users'),
         caption('客户不存在或已不在你可查看的范围内。请刷新列表。', { role: 'alert' }));
       if (!detail) return h('section', { className: 'ds-empty', 'aria-label': '客户状态' },
+        setDrawer && visButton('客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'plain mob', 'users'),
         error ? h(Fragment, null, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load() }))
           : h(ReadStatus,{text:'正在读取客户档案与跟进状态…'}));
@@ -9121,7 +9209,16 @@ function screenshotDraftImages(item, localFiles) {
           onChanged?.();
           if (!updated?.customer) await load(signal);
         } catch (failure) {
-          if (!signal?.aborted) throw failure;
+          if (signal?.aborted) return;
+          if ([401, 403].includes(failure.status) ||
+              ['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            editableRef.current = false;
+            setRevokedWrite(true);
+            setEditor(null);
+            setDetail(current => (current ? { ...current, canEdit: false, readOnly: true } : current));
+            void load(signal);
+          }
+          throw failure;
         } finally {
           if (!signal?.aborted) setNoteBusy(false);
         }
@@ -12764,16 +12861,75 @@ function callPendingList({request,signal,onSelect,customerId}) {
         item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) : facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
 
-    // Wave 1 独立「AI 军师」过渡挂载容器（严格按当前客户详情复核权限，切客零串用，完整接回截图/画像/计划联动）
+    // R-01: 按客户 ID key 彻底隔离单个客户的军师上下文、计划草稿与截图上传器；切客立即卸载销毁，杜绝跨客计划串写
+    function CoachCustomerSession({ currentId, card, canShot, activeSeed, onConsumeSeed, onOpenCustomer }) {
+      const [batches, setBatches] = useState([]);
+      const [mediaRevision, setMediaRevision] = useState(0);
+      const [sessionRevoked, setSessionRevoked] = useState(false);
+      const shotPickerRef = useRef(null);
+      const allowWrite = !sessionRevoked;
+      const plan = useCustomerPlan({
+        id: currentId,
+        customerName: card.name || '',
+        editable: allowWrite,
+        revision: mediaRevision,
+        ready: true,
+        onChanged: () => setMediaRevision(n => n + 1),
+      });
+      return h('div', { className: 'sales-visual' },
+        canShot && allowWrite && h(ScreenshotImport, {
+          key: 'coach-shots:' + currentId,
+          lead: { id: currentId, name: card.name },
+          quickShotPicker: shotPickerRef,
+          compact: true,
+          onSaved: receipt => {
+            if (receipt?.batchId) {
+              setBatches(list => list.some(b => b.batchId === receipt.batchId)
+                ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
+            }
+            setMediaRevision(n => n + 1);
+            plan.refresh();
+          },
+        }),
+        h(CoachPanel, {
+          key: 'standalone-coach:' + currentId,
+          lead: { id: currentId, name: card.name },
+          card,
+          plan,
+          batches,
+          setBatches,
+          seedTrigger: activeSeed,
+          onSeedUsed: () => onConsumeSeed?.(),
+          onRevoked: () => setSessionRevoked(true),
+          onAttach: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
+          onNextStep: allowWrite && plan.canCreate && !plan.locked ? (text, onCreated) => {
+            const suggestion = {
+              kind: 'check',
+              title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
+              quote: text.slice(0, 240),
+              reason: '来自军师的建议，保存前可修改。默认仅内部核对。',
+            };
+            plan.edit({
+              action: 'create',
+              suggestion: true,
+              onCreated,
+              choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
+            });
+          } : null,
+          onProfile: () => onOpenCustomer?.(currentId),
+          onLocate: () => onOpenCustomer?.(currentId),
+          onViewPlan: () => onOpenCustomer?.(currentId),
+        }),
+        plan.editor);
+    }
+
+    // Wave 1 独立「AI 军师」过渡挂载容器（严格按当前客户详情复核权限与 actions.coach === true，切客卸载子会话防串写）
     function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null }) {
       const [customers, setCustomers] = useState([]);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
       const [currentId, setCurrentId] = useState(selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
-      const [batches, setBatches] = useState([]);
-      const [mediaRevision, setMediaRevision] = useState(0);
-      const shotTriggerRef = useRef(null);
       useEffect(() => { if (selectedId) setCurrentId(selectedId); }, [selectedId]);
       useEffect(() => {
         const controller = new AbortController();
@@ -12818,7 +12974,6 @@ function callPendingList({request,signal,onSelect,customerId}) {
       useEffect(() => {
         const controller = new AbortController();
         detailScopeRef.current = controller;
-        setBatches([]);
         loadCustomerDetail(currentId, controller.signal);
         return () => controller.abort();
       }, [currentId]);
@@ -12827,19 +12982,11 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
       const actions = detail?.access?.actions;
       const restricted = Boolean(card?.contactRestricted);
-      const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit !== false &&
+      const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit === true &&
         !card.readOnly && card.canEdit !== false);
-      const canCoach = Boolean(canEdit && !restricted && actions?.coach !== false);
+      const canCoach = Boolean(canEdit && !restricted && actions?.coach === true);
       const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
-        actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false);
-      const plan = useCustomerPlan({
-        id: currentId,
-        customerName: card?.name || '',
-        editable: canCoach,
-        revision: mediaRevision,
-        ready: Boolean(detail && card),
-        onChanged: () => setMediaRevision(n => n + 1),
-      });
+        actions?.uploadScreenshot === true && actions?.confirmScreenshot === true);
       const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
       return h('section', { className: 'sales-module-shell', 'aria-label': 'AI 军师' },
         h('div', { className: 'sales-module-head' },
@@ -12854,7 +13001,6 @@ function callPendingList({request,signal,onSelect,customerId}) {
               onChange: event => {
                 const nextId = event.target.value;
                 setDetailState({ id: nextId, data: null, loading: Boolean(nextId), error: '' });
-                setBatches([]);
                 setCurrentId(nextId);
                 onSelectCustomer?.(nextId);
               },
@@ -12876,50 +13022,15 @@ function callPendingList({request,signal,onSelect,customerId}) {
         currentId && card && !restricted && !canCoach && h('section', { className: 'sales-soft-card', role: 'status' },
           h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
           caption(!canEdit ? '仅负责人本人可对该客户使用 AI 军师写操作。' : '当前会话或权限不支持对该客户生成军师建议。')),
-        currentId && card && canCoach && h('div', { className: 'sales-visual' },
-          canShot && h(ScreenshotImport, {
-            key: 'coach-shots:' + currentId,
-            lead: { id: currentId, name: card.name },
-            triggerUploadRef: shotTriggerRef,
-            compact: true,
-            onSaved: receipt => {
-              if (receipt?.batchId) {
-                setBatches(list => list.some(b => b.batchId === receipt.batchId)
-                  ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
-              }
-              setMediaRevision(n => n + 1);
-              plan.refresh();
-            },
-          }),
-          h(CoachPanel, {
-            key: 'standalone-coach:' + currentId,
-            lead: { id: currentId, name: card.name },
-            card,
-            plan,
-            batches,
-            setBatches,
-            seedTrigger: activeSeed,
-            onSeedUsed: () => onConsumeSeed?.(),
-            onAttach: canShot ? () => shotTriggerRef.current?.() : undefined,
-            onNextStep: plan.canCreate && !plan.locked ? (text, onCreated) => {
-              const suggestion = {
-                kind: 'check',
-                title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
-                quote: text.slice(0, 240),
-                reason: '来自军师的建议，保存前可修改。默认仅内部核对。',
-              };
-              plan.edit({
-                action: 'create',
-                suggestion: true,
-                onCreated,
-                choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
-              });
-            } : null,
-            onProfile: () => onOpenCustomer?.(currentId),
-            onLocate: () => onOpenCustomer?.(currentId),
-            onViewPlan: () => onOpenCustomer?.(currentId),
-          }),
-          plan.editor));
+        currentId && card && canCoach && h(CoachCustomerSession, {
+          key: 'coach-session:' + currentId,
+          currentId,
+          card,
+          canShot,
+          activeSeed,
+          onConsumeSeed,
+          onOpenCustomer,
+        }));
     }
 
     function RedlineModulePage({ qualityId, leads, onCustomer }) {
@@ -13291,7 +13402,12 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
       async function refresh() {
         const result = await getLead();
-        setData(current => ({ ...current, ...result, bootstrap: false }));
+        setData(current => ({
+          ...current,
+          ...result,
+          capabilities: result.capabilities ?? (result.role !== current?.role || result.viewMode !== current?.viewMode ? undefined : current?.capabilities),
+          bootstrap: false,
+        }));
         setCrmRevision(v => v + 1);
       }
       async function switchViewMode() {
@@ -13315,7 +13431,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
             ...current,
             setupComplete: session.setupComplete,
             ...(session.role !== undefined && { role: session.role }),
-            ...(session.capabilities !== undefined && { capabilities: session.capabilities }),
+            capabilities: session.capabilities !== undefined ? session.capabilities
+              : (session.role !== undefined && session.role !== current?.role ? undefined : current?.capabilities),
           }));
         } catch (failure) { setSetupError(failure.message); }
       }
@@ -13693,6 +13810,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         return '/sales/team?' + params.toString() + hash;
       };
       const [src, setSrc] = useState(parseRoute);
+      const docSrc = src.split('#')[0];
       const [mode, setMode] = useState('team');
       const iframeRef = useRef(null);
       const generationRef = useRef(0);
@@ -13710,7 +13828,6 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
       useEffect(() => {
         generationRef.current += 1;
-        const currentGeneration = generationRef.current;
         const origin = window.location.origin;
         iframeReadyRef.current = false;
         const clearNavTimer = () => {
@@ -13720,6 +13837,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
           }
         };
         const resetSessionState = () => {
+          // 登出立即递增宿主代次，彻底作废旧代次迟到的 SALES_STATE_SYNC / SALES_NAVIGATED / SALES_READY
+          generationRef.current += 1;
           clearNavTimer();
           inFlightNavRef.current = null;
           pendingNavRef.current = null;
@@ -13749,7 +13868,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
           if (!iframeReadyRef.current) return false;
           return postToIframe({
             type: 'SALES_HOST_ACK',
-            generation: currentGeneration,
+            generation: generationRef.current,
             submenuAvailable: Boolean(window[SALES_SIDEBAR_HOST_KEY]),
             activeModule: navStateRef.current.activeModule,
           });
@@ -13764,11 +13883,12 @@ function callPendingList({request,signal,onSelect,customerId}) {
             pendingNavRef.current = { module, params };
             return true;
           }
+          const gen = generationRef.current;
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('nav-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
-          const message = { type: 'SALES_NAVIGATE', requestId, generation: currentGeneration, module, params };
+          const message = { type: 'SALES_NAVIGATE', requestId, generation: gen, module, params };
           clearNavTimer();
-          inFlightNavRef.current = { requestId, generation: currentGeneration, module };
+          inFlightNavRef.current = { requestId, generation: gen, module };
           if (!postToIframe(message)) {
             inFlightNavRef.current = null;
             pendingNavRef.current = { module, params };
@@ -13787,9 +13907,10 @@ function callPendingList({request,signal,onSelect,customerId}) {
             ? crypto.randomUUID() : ('out-' + Date.now());
           seenLogoutRef.current.add(requestId);
           const wasReady = iframeReadyRef.current;
+          const prevGen = generationRef.current;
           resetSessionState();
           dispatchSync();
-          if (wasReady) postToIframe({ type: 'SALES_LOGOUT', requestId, generation: currentGeneration });
+          if (wasReady) postToIframe({ type: 'SALES_LOGOUT', requestId, generation: prevGen });
         };
 
         const bridge = {
@@ -13812,8 +13933,12 @@ function callPendingList({request,signal,onSelect,customerId}) {
           if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
           const msg = event.data;
           if (!validateSalesNavEnvelope(msg)) return;
-          if (msg.type === 'SALES_READY' || msg.type === 'SALES_STATE_SYNC') {
-            if (msg.type === 'SALES_STATE_SYNC' && msg.generation !== currentGeneration) return;
+          const liveGen = generationRef.current;
+          if (msg.type === 'SALES_READY') {
+            // 区分首次握手（generation 为 0 或省略，且当前未 READY）与已握手后的同代次 READY；绝不接受早于当前代次的旧 READY
+            const isInitial = msg.generation === undefined || msg.generation === 0;
+            if (!isInitial && msg.generation !== liveGen) return;
+            if (isInitial && iframeReadyRef.current) return;
             const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess === true });
             navStateRef.current = {
               activeModule: msg.module,
@@ -13821,22 +13946,30 @@ function callPendingList({request,signal,onSelect,customerId}) {
               capabilities: nextCaps,
               badges: isPlainObj(msg.badges) ? { ...msg.badges } : {},
             };
-            if (msg.type === 'SALES_READY') {
-              iframeReadyRef.current = true;
-              dispatchSync();
-              sendHostAck();
-              if (pendingNavRef.current) {
-                const queued = pendingNavRef.current;
-                pendingNavRef.current = null;
-                sendNavigate(queued.module, queued.params);
-              }
-            } else {
-              dispatchSync();
+            iframeReadyRef.current = true;
+            dispatchSync();
+            sendHostAck();
+            if (pendingNavRef.current) {
+              const queued = pendingNavRef.current;
+              pendingNavRef.current = null;
+              sendNavigate(queued.module, queued.params);
             }
             return;
           }
+          if (msg.type === 'SALES_STATE_SYNC') {
+            if (!iframeReadyRef.current || msg.generation !== liveGen) return;
+            const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess === true });
+            navStateRef.current = {
+              activeModule: msg.module,
+              salesAccess: msg.salesAccess === true,
+              capabilities: nextCaps,
+              badges: isPlainObj(msg.badges) ? { ...msg.badges } : {},
+            };
+            dispatchSync();
+            return;
+          }
           if (msg.type === 'SALES_NAVIGATED') {
-            if (msg.generation !== currentGeneration) return;
+            if (!iframeReadyRef.current || msg.generation !== liveGen) return;
             const inflight = inFlightNavRef.current;
             if (!inflight || inflight.requestId !== msg.requestId || inflight.generation !== msg.generation) return;
             if (msg.ok && msg.module !== inflight.module) return;
@@ -13849,7 +13982,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             return;
           }
           if (msg.type === 'SALES_LOGOUT') {
-            if (msg.generation !== currentGeneration) return;
+            if (!iframeReadyRef.current || msg.generation !== liveGen) return;
             if (seenLogoutRef.current.has(msg.requestId)) return;
             seenLogoutRef.current.add(msg.requestId);
             resetSessionState();
@@ -13869,7 +14002,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
           window.removeEventListener('dsh-sales-sidebar-host-change', onHostChange);
           if (window[SALES_SIDEBAR_NAV_KEY] === bridge) delete window[SALES_SIDEBAR_NAV_KEY];
         };
-      }, [src]);
+      }, [docSrc]);
 
       useEffect(() => {
         const controller = new AbortController();
@@ -13918,7 +14051,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
           }
           if (baseHash === '#sales-mine' || baseHash === '#sales-workspace' ||
               reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board' ||
-              params.has('sales-entry')) navigate(mine);
+              params.has('sales-entry') || params.has('quality') || params.has('customer')) navigate(mine);
         };
 
         ctx.slots.inject('main', () => {

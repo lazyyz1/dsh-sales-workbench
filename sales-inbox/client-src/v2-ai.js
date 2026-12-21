@@ -75,7 +75,7 @@
       v2Token = null;
       v2TokenRead = null;
     }
-    const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_INVALID', 'MOBILE_SESSION_EXPIRED']);
+    const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_EXPIRED']);
     function v2Session(force = false, expectedGeneration = v2SessionGeneration) {
       if (expectedGeneration !== v2SessionGeneration) {
         return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
@@ -127,10 +127,14 @@
           let data = null;
           try { data = JSON.parse(await response.text()); } catch { data = null; }
           assertSameSession();
-          // 仅允许同一会话代次内因短期令牌过期/失效透明换票重发；登出、视角切换或撤权一律立即终止，绝不跨会话重发业务 POST
+          // R-02: 仅允许同一代次内明确的短期令牌到期（MOBILE_SESSION_EXPIRED）透明换票重发；
+          // 跨标签页视角切换（可能返回 MOBILE_SESSION_INVALID 或 MOBILE_SESSION_VIEW_CHANGED）、登出或撤权一律立即作废旧令牌并终止，绝不重发业务 POST
           if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
             if (v2Token?.token === token) v2Token = null;
             continue;
+          }
+          if (v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
+            if (v2Token?.token === token || reqGeneration === v2SessionGeneration) v2ResetSession();
           }
           throw v2Error(data?.code, response.status, data?.error);
         }
@@ -341,21 +345,37 @@
     }
 
     const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
+    const perUnitTail = /^(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/;
     const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
-    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|k(?![a-z]))/gi;
+    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百[\d零〇一二两三四五六七八九]*|k(?![a-z]))/gi;
+    const colloquialPricePattern = /(?:只要|只收|仅需|仅售)(?:约)?(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
       if (verification?.priceUnverified === true || text.includes('待核价')) return true;
-      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|优惠价|折后价|到手价|预付|另收)(?:是|为|约|只要|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
+      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|百|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|押金|全款|尾款|优惠价|折后价|到手价|特价|活动价|早鸟价|团报价|预付|另收|立减|直降|减免|满减|抵扣)(?:是|为|约|只要|只收|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
       let hasPrice = explicitPrice.test(text);
+      if (!hasPrice) {
+        colloquialPricePattern.lastIndex = 0;
+        let match;
+        while ((match = colloquialPricePattern.exec(text))) {
+          const after = text.slice(match.index + match[0].length);
+          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(match[0]) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
+          if (!perUnit && nonPriceUnitTail.test(after)) continue;
+          hasPrice = true;
+          break;
+        }
+      }
       if (!hasPrice) {
         scaledMoneyPattern.lastIndex = 0;
         let match;
         while ((match = scaledMoneyPattern.exec(text))) {
+          const raw = match[0];
           const before = text.slice(Math.max(0, match.index - 12), match.index);
-          const after = text.slice(match.index + match[0].length);
-          if (nonPriceUnitTail.test(after) || nonPricePrefixTail.test(before)) continue;
+          const after = text.slice(match.index + raw.length);
+          // 识别「两千一位」「3千一人」等按人/按套计价口语（避免把“一”并入千位后误将“位/人”当作非价格单位跳过）
+          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(raw) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
+          if (!perUnit && (nonPriceUnitTail.test(after) || nonPricePrefixTail.test(before))) continue;
           hasPrice = true;
           break;
         }
@@ -391,7 +411,7 @@
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
+    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed, onRevoked }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -460,15 +480,29 @@
         if (!live()) return;
         setRunning(false);
         const code = state.error?.code;
-        if (v2Revocation(code) === 'customer') return setGone(true);
-        if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED', 'WECOM_BINDING_REQUIRED',
-          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) setLocked(state.error.message);
+        if (v2Revocation(code) === 'customer') { onRevoked?.(code); return setGone(true); }
+        if (['READ_ONLY', 'AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED',
+          'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
+          'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT', 'WECOM_BINDING_REQUIRED',
+          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) {
+          setLocked(state.error.message);
+          if (['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE',
+            'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(code)) {
+            onRevoked?.(code);
+          }
+        }
         if (code === 'BATCH_NOT_CONFIRMED') setBatches([]);
         setAnswer(state);
       }
 
+      const planReady = !plan || Boolean(plan.data || plan.error);
+      // 若发起生成时计划数据仍在加载，首个到达的 mediaRevision 补记为该答案基线，防止后续更新漏失效
       useEffect(() => {
-        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
+        if (plan?.data?.mediaRevision == null) return;
+        setAnswer(cur => (cur && cur.mediaRevision == null ? { ...cur, mediaRevision: plan.data.mediaRevision } : cur));
+      }, [plan?.data?.mediaRevision]);
+      useEffect(() => {
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady) return;
         if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
         onSeedUsed?.();
@@ -476,7 +510,7 @@
         setQuestion(nextQ);
         setPreset(seedTrigger.preset || '');
         void askCoach(seedTrigger.preset || '', nextQ);
-      }, [seedTrigger?.id]);
+      }, [seedTrigger?.id, planReady]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
