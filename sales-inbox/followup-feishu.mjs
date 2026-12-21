@@ -1,3 +1,4 @@
+import { archiveDecision, historyMatches, inspectArchiveTree, possibleOriginal } from './followup-recovery.mjs';
 import { customerGradeText } from './chat-grading.mjs';
 import { FeishuApiError, isFeishuPermissionDenied } from './feishu-api.mjs';
 import { randomUUID } from 'node:crypto';
@@ -77,6 +78,7 @@ export function renderFollowupOverview(snapshot) {
   const advice = snapshot.recommendation;
   return [
     '客户跟进档案｜' + snapshot.name,
+    ...(picture.transcribing ? ['录音已保存，等待转写'] : picture.asrFailed ? ['录音已保存，转写失败待重试'] : []),
     '负责人 ' + snapshot.owner.name, '当前进展 ' + (snapshot.progress?.text || snapshot.picture.stage),
     ...(picture.customerGrade ? ['客户等级 ' + customerGradeText(picture.customerGrade)] : []),
     '当前事项 ' + (active?.name || (picture.purchases.length > 1 ? '多事项，见下文' : '待判断')),
@@ -153,7 +155,7 @@ function memoUnits(snapshot, previous = {}) {
   });
   const events = snapshot.events.map(item => {
     const label = time(item.at) + ' · ' + ({ handoff: '客户转交', grade: '评级变更', 'purchase-grade': '事项评级',
-      'queue-status': '跟进状态', follow: '撤销跟进' })[item.type];
+      'queue-status': '跟进状态', attempt: '联系尝试（未接通）', follow: '撤销跟进' })[item.type];
     const lines = splitFollowupField(item.text);
     return { id: 'event:' + item.id, label, richTitle: label, lines, extraBullets: lines, quotes: [],
       version: contextHash([label, lines, item.revoked]), at: item.at };
@@ -190,7 +192,8 @@ export function validateFollowupTarget(value, original) {
   guard(!value.rootNode || atom(rootNode), 400, '客户跟进根节点格式有误');
   guard(parentEntries.every(([id, node]) => atom(id) && atom(node)), 400, '销售目录映射格式有误');
   guard(new Set(parentEntries.map(([, node]) => node)).size === parentEntries.length, 400, '不同销售不能映射到同一个目录节点');
-  guard(allowSalesSelfSelect || parentEntries.length > 0, 400, '请配置销售目录节点映射，或开启销售自助选择目录');
+  guard(allowSalesSelfSelect || parentEntries.length > 0 || (value.autoPrepareFolders === true && atom(rootNode)),
+    400, '请配置销售目录映射或开启后台自动准备目录');
 
   if (!allowSalesSelfSelect && value.bitableEnabled !== false) {
     guard(hasOriginal && Boolean(linkField) && Boolean(progressField), 400, '请配置客户跟进空间、销售子节点、原表及字段映射');
@@ -336,6 +339,7 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
   ownerLocationFor = () => null, ensureParent, eligibleOwner = () => true, claimFor = () => null, isCurrentMember,
+  historyFor = () => null, customerScope = () => null, publishAllowed = () => true,
   workbenchUrlFor = () => '', canWrite = () => true, requireOwnerApproval = false,
   now = Date.now, safeCapacity, dateFor, autoPublish = () => true, generateGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
@@ -362,8 +366,8 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
   function approvalFor(customer, owner, binding, target) {
     if (!binding) return null;
     const claim = claimFor(customer);
-    if (!claim && !binding.owner?.startsWith('unclaimed-') && !(requireOwnerApproval && binding.owner!==owner)) return null;
-    if (claim && binding.createdForClaim === claim && binding.owner === owner && binding.parent === resolveParentToken(owner,target)) return null;
+    if (!binding.recovered && !claim && !binding.owner?.startsWith('unclaimed-') && !(requireOwnerApproval && binding.owner!==owner)) return null;
+    if (!binding.recovered && claim && binding.createdForClaim === claim && binding.owner === owner && binding.parent === resolveParentToken(owner,target)) return null;
     const version = contextHash([customer,owner,claim,target.id,binding.nodeToken,binding.documentId,
       resolveParentToken(owner,target),target.allowMove]);
     return binding.acl?.approvedClaim === version && binding.owner === owner ? null : version;
@@ -392,12 +396,20 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const current = checkInput(op.customerId);
     const targetNow = readTarget();
     const parentNow = targetNow && resolveParentToken(op.owner, targetNow);
-    guard(canWrite() && current && eligibleOwner(op.owner,op.customerId) && !current.identityPending && current.owner === op.owner &&
+    guard(canWrite() && publishAllowed(op.customerId) && current && eligibleOwner(op.owner,op.customerId) && !current.identityPending && current.owner === op.owner &&
       current.inputVersion === op.inputVersion && files.get(op.customerId)?.operationId === op.id &&
       targetNow?.id === target.id && (!expectedParent || parentNow === expectedParent) &&
       op.lease.until > now(), 409, '客户、负责人或配置已变化，旧发布待核对');
     if (op.lease.until - now() < 60000) hold(op, { lease: { ...op.lease, until: now() + leaseLength } });
     return current;
+  }
+  // A changed target must never clear an earlier create claim, even when the
+  // response was lost. The final check is inside the same transaction as reserve.
+  function guardNewDocument(customer) {
+    const prefix = customer + '|';
+    guard(!bindings.entries().some(([key]) => key.startsWith(prefix)), 409, '客户已有其他目录原件，须先核对原件');
+    guard(!creates.entries().some(([key]) => key.startsWith(prefix)), 409, '创建结果待核对，请绑定已找到的原文档');
+    guard(!files.get(customer)?.identityHistory?.some(row => row.documentLinks?.length),409,'客户合并前的档案待核对');
   }
   function saveBinding(key, op, target, node, parent, createdForClaim) {
     guard(node?.obj_type === 'docx' && atom(node.obj_token) && atom(node.node_token) &&
@@ -408,7 +420,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       base: target.base, table: target.table };
     return storage.transaction(() => {
       const sameDoc = bindings.entries().some(([id, item]) => id !== key && item.documentId === binding.documentId);
-      guard(!sameDoc && !bindings.get(key), 409, '此文档已绑定或客户档案已有主文档');
+      guard(!sameDoc && !bindings.entries().some(([k]) => k.startsWith(op.customerId + '|')), 409, '此文档已绑定或客户档案已有主文档');
       bindings.set(key, binding);
       return binding;
     });
@@ -455,7 +467,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       return binding;
     }
     checked();
-    const previous = binding.acl?.owner === owner ? binding.acl : null;
+    const previous = binding.recovered || binding.acl?.owner === owner ? binding.acl : null;
     const knownFormer = [...new Set([...(previous?.former || []), binding.owner, ...formerOwnersFor(key.split('|')[0])])]
       .filter(id => id && id !== owner);
     const pending = { status: 'acl-review-needed', owner, at: date(), former: knownFormer,
@@ -478,17 +490,40 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     recordAcl(key, next);
     return next;
   }
+  async function checkHistory(op, snapshot, target, api, key) {
+    const history = historyFor(target);
+    if (!history) return;
+    const id = op.customerId;
+    const scope=customerScope(id);
+    guard(scope && history.tenant===scope.tenant && history.space===target.space && history.rootNode===target.rootNode,
+      409,'历史核对范围与当前公司或目录不一致');
+    const nodes=await inspectArchiveTree(api,target,history,()=>active(op,target));
+    const matches=historyMatches(history,id,snapshot.name,nodes);
+    const decision=archiveDecision(history,{id,corp:scope.corp},{matches,complete:true});
+    guard(decision!=='review',409,'历史档案疑似重复或原件未核实，请管理员核对');
+    if (decision!=='recover') return;
+    const b=history.records[id].binding;
+    const node=await verifyBinding(b,target,api);
+    guard(node.parent_node_token===b.parent && node.node_type==='origin',409,'历史原件位置已变更，请先核对');
+    storage.transaction(()=>{
+      active(op,target);
+      guardNewDocument(id);
+      guard(!bindings.entries().some(([,entry])=>entry.documentId===b.documentId),409,'原件已关联其他客户');
+      // Only reserve. ACL verification and any move require a separate, versioned approval.
+      bindings.set(key,{...b, recovered:true, rootNode:target.rootNode, url:target.origin+'/wiki/'+b.nodeToken});
+    });
+  }
   async function locate(op, snapshot, target, api, key, parent) {
     let binding = bindings.get(key);
     if (!binding) {
-      guard(!creates.get(key), 409, '创建结果待核对，请绑定已找到的原文档');
+      guardNewDocument(op.customerId);
       const children = await api.children(target.space, parent);
       const docTitle = titleFor(snapshot, target);
-      guard(!children.some(node => node.title?.startsWith(snapshot.customerId + '｜') || node.title === docTitle),
+      guard(!children.some(node => possibleOriginal(node,snapshot.customerId,snapshot.name) || node.title === docTitle),
         409, '找到可能的旧档案，请先核对并绑定');
       active(op, target, parent);
       storage.transaction(() => {
-        guard(!creates.get(key), 409, '已有另一个文档创建操作待核对');
+        guardNewDocument(op.customerId);
         creates.set(key, { operation: op.id, at: date() });
         hold(op, { createRequested: true, phase: 'creating' });
       });
@@ -501,6 +536,12 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
         });
         throw failure;
       }
+      // Retain the returned identifiers even if verification fails or the service restarts.
+      storage.transaction(()=>{
+        const claim=creates.get(key);
+        guard(claim?.operation===op.id,409,'创建回执已变化，请先核对原件');
+        creates.set(key,{...claim,nodeToken:node.node_token,documentId:node.obj_token});
+      });
       const verified = await api.node(node.node_token);
       active(op,target,parent);
       guard(verified?.node_token === node.node_token && verified?.obj_token === node.obj_token,409,'新建文档读回不一致，保留建档回执');
@@ -533,7 +574,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
   async function run(id, { retry = false, manual = false, decision } = {}) {
     if (storage.readOnly) return;
     const customerId = outbox.get(id)?.customerId;
-    if (!customerId || running.has(customerId)) {
+    if (!customerId || !publishAllowed(customerId) || running.has(customerId)) {
       if (decision) throw error(409, '档案正在同步，请稍后刷新');
       return;
     }
@@ -564,9 +605,18 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       guard(content?.version === op.version, 409, '找不到本次已保存的档案版本');
       const current = active(op, target);
       const key = boundKey(op.customerId, target);
+      if (!bindings.get(key) && (op.manual || manual || current.autoEligible)) {
+        guardNewDocument(customerId);
+        await checkHistory(op,content,target,api,key);
+        active(op,target);
+      }
       const existing = bindings.get(key);
       if (approvalFor(customerId,op.owner,existing,target)) {
         hold(op, { phase:'needs-review',issue:'转接后的飞书访问权限待核对',due:null });
+        return;
+      }
+      if (op.basic && existing && existing.recovered) {
+        hold(op,{phase:'superseded',issue:'保留原件，等待最新完整纪要'});
         return;
       }
       if (manual && !op.manual) hold(op, { manual: true });
@@ -579,7 +629,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       const oldTask = !existing && op.manual == null && source.tasks?.get(files.get(customerId)?.latestTask);
       const manualCreation = op.manual ?? (oldTask && oldTask.operationId === op.id ? oldTask.manual : !target.auto);
       if (!existing && !manualCreation && !current.autoEligible) {
-        hold(op, { phase: 'ineligible', issue: '未达到自动建档条件' });
+        hold(op, { phase: 'ineligible', issue: '暂无已提交的沟通记录' });
         return;
       }
       let binding;
@@ -666,6 +716,8 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     guard(target && canWrite() && atom(nodeToken), 409, '当前未配置可用的飞书发布位置');
     const api = transport();
     guard(api, 409, '未配置飞书发布应用');
+    const history = historyFor(target);
+    guard(publishAllowed(id) && (!history || !Object.hasOwn(history.records,id)),409,'历史档案须先恢复原件并核验');
     const virtual = { customerId: id, owner };
     const parent = await parentFor(virtual, target, api);
     const node = await api.node(nodeToken);
@@ -680,7 +732,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const failed = [];
     for (const [key, binding] of bindings.entries()) {
       const [customerId, targetId] = key.split('|');
-      if (targetId !== target.id || binding.owner !== ownerId || ownerFor(customerId) !== ownerId) continue;
+      if (!publishAllowed(customerId) || targetId !== target.id || binding.owner !== ownerId || ownerFor(customerId) !== ownerId) continue;
       if (approvalFor(customerId,ownerId,binding,target)) { skipped++; continue; }
       if (binding.parent === newParentToken) { skipped++; continue; }
       try {
@@ -734,7 +786,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     if (storage.readOnly || !api) return;
     for (const [key, binding] of bindings.entries()) {
       const [customer, targetId] = key.split('|');
-      if (targetId !== target.id || running.has(customer) || only && customer !== only) continue;
+      if (targetId !== target.id || !publishAllowed(customer) || running.has(customer) || only && customer !== only) continue;
       const owner = ownerFor(customer);
       const approval = approvalFor(customer,owner,binding,target);
       if (approval && (!only || confirmation !== approval)) continue;
@@ -813,7 +865,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     if (!target || !canWrite() || storage.readOnly) return;
     if (!autoPublish()) return;
     await tickAcl();
-    const found = outbox.entries().find(([, row]) => ['queued', 'waiting-target', 'retry', 'permission-denied', 'partial', 'creating', 'writing-document'].includes(row.phase) &&
+    const found = outbox.entries().find(([, row]) => publishAllowed(row.customerId) && ['queued', 'waiting-target', 'retry', 'permission-denied', 'partial', 'creating', 'writing-document'].includes(row.phase) &&
       (!row.lease || row.lease.until <= now()) && (!row.due || row.due <= now()));
     if (found) await run(found[0]);
   } };

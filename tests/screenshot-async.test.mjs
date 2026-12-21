@@ -81,7 +81,10 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
     const {pendingBatchId}=await f.upload(id,{query:'',status:200});
     return f.http(path(id)+'/confirm',{body:{pendingBatchId}});
   };
+  assert.equal(f.core.followup.progressState(id),null);
   const first=await upload();
+  assert.equal((await f.http(base)).customer.archive.progress,'pending');
+  assert.equal(f.core.followup.checkInput(id).autoEligible,true);
   const archiveVersion=()=>f.core.followup.checkInput(id).inputVersion;
   const before=archiveVersion();
   const raw=()=>f.storage.read(db=>decorateCalls(db,'tenant',f.corp,id,readChatMessages(db,'tenant',f.corp,id)))
@@ -94,6 +97,7 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
   const route='/sales/m-api/'+base+'/recordings';
   const {recording:{recordingId}}=await (await f.core.routes.get(routeFor(route).path)(new Request('https://offline.example'+route+'?extension=wav',
     {method:'POST',headers:{'content-type':'audio/wav',authorization:'Bearer '+token},body:wav}))).json();
+  assert.equal(f.core.followup.source.files.get(id).submission.ref,recordingId);
   const request=(path,{json})=>f.http(path.slice(1),{body:json});
   await finishDraftCalls([{}, {content:'语音通话 00:01',callDraft:{input:{action:'link',recordingId}}}],first,{request,id});
   assert.match(texts()[1],/等待转写/);
@@ -101,6 +105,8 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
   assert.notEqual(before,linked);
   await f.core.recordings.tick();
   assert.match(texts()[1],/只预约演示/);
+  assert.equal(f.core.followup.source.files.get(id).submission.revision,1);
+  assert.equal(f.core.followup.source.files.entries().length,1);
   assert.notEqual(archiveVersion(),linked);
   const page=await f.http(base+'/evidence');
   const [slot]=page.positions;

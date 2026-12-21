@@ -169,3 +169,18 @@ test('两工作号 31 + 16 份原件，逐号演练一份，另 45 份保留，�
     if (!id.endsWith('-0')) assert.deepEqual(saved,binding);
   }
 });
+
+test('切换根目录清空映射后，后台独立准备销售目录，不开放销售自选', async t => {
+  const {start, config, state, person} = fixture(t);
+  config.parents = {};
+  const service = start();
+  assert.equal(service.configured(), true);
+  await service.prepareNextFolder();
+  assert.equal(service.employeeFolder(person.id).state, 'configured');
+  assert.equal(state.created, 1);
+  assert.equal(config.allowSalesSelfSelect, false);
+  config.rootNode = 'another-root';
+  assert.equal(service.employeeFolder(person.id).state, 'missing');
+  config.autoPrepareFolders = false;
+  assert.equal(service.configured(), false);
+});

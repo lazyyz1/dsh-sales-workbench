@@ -221,9 +221,14 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const transfer = lead.wecom?.transferReview ? 'review' : lead.wecom?.pendingInheritance ? 'waiting' :
       lead.events?.some(e => e.type === 'wecom-inherited') ? 'inherited' : lead.events?.some(e=>e.type==='handoff') ? 'assigned' : null;
     const archive = archiveState?.(lead.id,lead.owner?.id);
+    const progress = archive?.progress;
+    const verifiedUrl = progress?.state==='synced' && typeof progress.url==='string' &&
+      /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(progress.url);
     return { version: row.version, ...flags, capabilities: { quickNoteAction: 1 }, portraitSummary,
       customer: { ...customer, version: row.version, ...flags, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
-        ...(transfer && { transfer }), ...(archive && archive.status !== 'unbound' && { archive:{status:archive.status,checks:archive.checks} }),
+        ...(transfer && { transfer }), ...(archive && (archive.status !== 'unbound' || progress) && { archive:{status:archive.status,checks:archive.checks,
+          ...(progress && {progress:progress.state, at:progress.verifiedAt || progress.at}),
+          ...(verifiedUrl && {url:progress.url})} }),
         wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: events.slice(0, 20) },
       evidenceCoverage: customer.actionBucket.evidenceCoverage };
   }

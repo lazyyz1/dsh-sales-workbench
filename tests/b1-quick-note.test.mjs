@@ -17,6 +17,8 @@ const job = f => f.storage.read(db => db.prepare('SELECT generation, due FROM cu
 test('旧版未接通和显式尝试均不首联、不完成今日约定，接通才推进', async t => {
   const f = fixture(t), { version } = f.customer('lead', f.seller, { stage: '待首联' });
   const first = await f.http(path, { body: { version, text: '', quickTags: ['未接通'] } });
+  assert.equal(first.customer.archive.progress,'pending');
+  assert.equal(f.core.followup.autoArchiveEligible(f.storage.getCustomer('lead').body),true);
   assert.equal(first.customer.actionBucket.reason, 'never_contacted');
   assert.deepEqual(first.capabilities, { quickNoteAction: 1 });
   assert.deepEqual((await f.http('customers/lead')).capabilities, first.capabilities);
@@ -104,6 +106,7 @@ test('幂等重试不绕过排期类型校验，回执写入出错时回滚速�
     BEGIN SELECT RAISE(ABORT,'receipt failed'); END`));
   await f.http(path, { body, status: 500 });
   assert.equal(f.storage.getCustomer('lead').version, version);
+  assert.equal(f.core.followup.progressState('lead'),null);
   f.write(db => db.exec('DROP TRIGGER reject_note'));
   const first = await f.http(path, { body });
   assert.equal(job(f).generation, 1);
@@ -250,4 +253,26 @@ test('每人滚动一分钟共 20 次，跨客户和会话累计，429 不写入
   await f.http('customers/mine/quick-note', { who: f.manager, body: { ...body, version: separate.version } });
   f.advance(1);
   assert.equal((await f.http(path, { body })).version, left + 1);
+});
+
+test('正式速记走真实授权及调度入口，目录校验失败仍在本地建档，重复提交不重复入队',async t=>{
+  const f=fixture(t,{cloud:true,feishuTargets:{tenantKey:'tenant',followup:{enabled:true,auto:true,parents:{},space:'100',
+    rootNode:'root',allowSalesSelfSelect:false,bitableEnabled:false}}});
+  const id='WECOM-'+'f'.repeat(24);
+  const path='customers/'+id+'/quick-note';
+  const {version}=f.customer(id);
+  const body={version,text:'新上传的沟通记录',source:'paste',idempotencyKey:'abc'};
+  assert.equal(f.core.followup.configured(),false);
+  assert.equal(f.core.followup.automatic(),true);
+  const first=await f.http(path,{body});
+  assert.equal(first.customer.archive.progress,'pending');
+  assert.deepEqual(await f.http(path,{body}),first);
+  await f.core.followup.tick();
+  const svc=f.core.followup;
+  assert.equal(svc.source.files.entries().length,1);
+  assert.equal(svc.source.tasks.entries().length,1);
+  assert.equal(svc.source.versions.entries().length,1);
+  assert.equal(svc.source.outbox.entries()[0][1].phase,'queued');
+  await f.http(path,{who:f.manager,body,status:403});
+  assert.equal(svc.source.files.entries().length,1);
 });

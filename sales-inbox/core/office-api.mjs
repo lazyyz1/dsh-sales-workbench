@@ -444,14 +444,20 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
             if (p.feishu_tenant!==company || p.status!=='active' || !rolesFor(p).sales) continue;
             const person=localPerson(p.id);
             rows.set(p.id,{employeeId:p.id,name:p.name,version:folderVersion(person),
-              folder:followup.employeeFolder(p.id).state,customers:0,archived:0,review:0,eligible:0,
+              folder:followup.employeeFolder(p.id).state,customers:0,archived:0,review:0,eligible:0,pending:0,overdue:0,failed:0,
               accounts:directory.wecomAccounts(p.id).filter(b=>b.status==='active' && b.bindingStatus==='verified').length});
           }
           for (const {body:lead} of storage.listCustomers()) {
             const row=rows.get(lead.owner?.id);
             if (!row || !scope.access(lead)) continue;
             row.customers++;
-            const status=archive(lead).status;
+            const {status,progress}=archive(lead);
+            if (progress && progress.state!=='synced') {
+              row.pending++;
+              if (progress.overdue) row.overdue++;
+              if (['failed','review'].includes(progress.state)) row.failed++;
+              if (!row.oldest || progress.at<row.oldest) row.oldest=progress.at;
+            }
             if (status==='unbound') {
               if (followup.autoArchiveEligible(lead)) row.eligible++;
             } else {
@@ -531,7 +537,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
               continue;
             }
             const state = archive(lead);
-            if (state.status !== 'unbound' && scope.viewed(lead,'archive')) rows.push({customerId:lead.id, ownerName:localPerson(lead.owner?.id)?.name || '',
+            if ((state.status !== 'unbound' || state.progress) && scope.viewed(lead,'archive')) rows.push({customerId:lead.id, ownerName:localPerson(lead.owner?.id)?.name || '',
               archive:state, accountSuffix:lead.wecom?.memberId?.slice(-6),
               responsibility:lead.owner?.id?.startsWith('unclaimed-') ? 'waiting' : 'assigned'});
           }

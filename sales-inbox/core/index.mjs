@@ -707,11 +707,21 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   };
   const r4 = createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, storage, logger, profile, quality,
     connectionStatus: () => connections.status(), connect: ensureSyncDaemon, teamLogin });
-  followup = createFollowupServices({ lastScreenshotAt: mobileEvidence.lastScreenshotAt, storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings:readMaterials, dossiers, gradeSuggestions,
+  function archiveDeferred(lead) {
+    if (!config.cloud || !lead) return false;
+    const tenantId=companyIdentity()?.tenantKey;
+    const person=accounts.directory.get(lead.owner?.id);
+    if (!tenantId || person?.status!=='active' || person.feishu_tenant!==tenantId ||
+        person.placeholder || person.sales_removed || !accounts.officeRolesFor(person).sales) return true;
+    const actor=actorContext(person.id,accounts.rolesFor(person),null,{tenantId});
+    const scope=customerAccess.forTeam(actor,()=>tenantId,id=>accounts.directory.get(id)?.feishu_tenant);
+    return !scope.access(lead)?.writable;
+  }
+  followup = createFollowupServices({ deferred:archiveDeferred, logger, cloud:config.cloud, lastScreenshotAt: mobileEvidence.lastScreenshotAt, storage, settings, accounts, getLead, readMessages: analysisMessages, readRecordings:readMaterials, dossiers, gradeSuggestions,
     feishuAppId: feishu.appId,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
-    harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel, model: () => profileModel(env),
+    harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel:()=>!pauseAi && hasModel(), model: () => profileModel(env),
       generate: input => generateFollowupNotes(input, modelOptions()) }) : undefined), canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
     aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead),
@@ -1070,7 +1080,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onError: error => logger.warn('[sales-inbox] 新客群提醒发送待确认', error.status || error.code || error.name),
   });
   let nextRecordingCleanupAt = 0;
-  const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
+  const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.automatic();
   const intakeHostSync = eventFeed
     ? createIntakeHostSync({ storage, deals, now, tenantKey: () => companyIdentity()?.tenantKey,
       configuredCorps: () => [...configuredCorps(), readSyncConfig().corpId, ...(masterConfig.ownedCorpIds ?? [])],
@@ -1079,7 +1089,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       accountHealth: masterConfig.accountHealth ?? config.accountHealth,
       onError: error => logger.warn('[sales-inbox] 账号健康告警待重试', error.message) }) : null;
   async function runFollowup(stopped) {
+    if (sandbox.settings().enabled && !portraitAcceptance) return;
     await followup.tick({stopped,manualOnly:portraitAcceptance});
+    followup.checkHealth();
     if (!portraitAcceptance && !stopped()) await followup.prepareNextFolder(stopped);
   }
   const scheduler = createScheduler([
@@ -1129,7 +1141,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       }, '已撤销录音物理文件清理失败'],
       ['daily-upload', 60000, stopped => !pauseDaily && daily.tick(stopped), '日报自动上传任务失败'],
       ['customer-analysis', 10000, async stopped => {
-        if (!scheduledFollowup && followup.configured()) await runFollowup(stopped);
+        if (!scheduledFollowup && followup.automatic()) await runFollowup(stopped);
         if (!stopped()) await analysisTick(stopped);
       }, '客户档案任务暂时无法处理'],
     ] : []),

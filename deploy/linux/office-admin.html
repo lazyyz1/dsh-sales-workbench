@@ -700,7 +700,8 @@ const reviewLabels = {
       const platform = row => row.contacts || (row.state ? [row] : []);
       const problem = row => ['manual','unavailable','waiting','external'].includes(row.responsibility) ||
         platform(row).some(c => c.state!=='kept' && (c.state!=='done' || c.relation!=='matched')) ||
-        ['acl-review-needed','permission-denied','unverified','bound'].includes(row.archive?.status);
+        ['acl-review-needed','permission-denied','unverified','bound','unbound'].includes(row.archive?.status) ||
+        Boolean(row.archive?.progress && row.archive.progress.state!=='synced');
       const count = rows.filter(problem).length;
       const search = el('input',{type:'search',placeholder:'搜索客户编号尾号或接手人','aria-label':'筛选核对明细'});
       const list = el('div',{class:'audit-list',role:'list'});
@@ -759,6 +760,9 @@ const reviewLabels = {
               archive && el('small',{},archive.organizationReadable===true?'组织内持链接可读':
                 archive.organizationReadable===false?'未全部满足组织内只读':'分享范围待核验'),
               archive?.issues?.length ? el('small',{},archive.issues.join('，')) : null,
+              archive?.progress && el('small',{},({pending:'已保存，待整理',publishing:'待同步',synced:'已同步',review:'待核对',failed:'整理失败',transcribing:'转写中'})[archive.progress.state],
+                archive.progress.overdue?' · 已超时':'',archive.progress.at?' · '+when(archive.progress.at):''),
+              archive?.progress?.issue && el('small',{},archive.progress.issue),
               archive?.at && el('small',{},when(archive.at)),retryButton),checks);
         }));
         if (!shown.length) list.append(el('div',{class:'empty'},rows.length?'当前筛选没有匹配的客户。':
@@ -822,12 +826,13 @@ const reviewLabels = {
           list.append(el('div',{class:'audit-line'},
             el('div',{},el('b',{},row.name),el('small',{},row.accounts+' 个已核验工作号')),
             el('div',{},row.customers+' 位客户',el('small',{},row.archived+' 份已绑定档案')),
-            el('div',{},row.review+' 份待核',el('small',{},row.eligible+' 位符合自动建档条件')),
+            el('div',{},row.review+' 份待核',el('small',{},row.eligible+' 位已提交未绑定'),
+              row.pending>0 && el('small',{},row.pending+' 份待处理，'+row.overdue+' 份超时，'+row.failed+' 份异常',row.oldest?'，最早 '+when(row.oldest):'' )),
             el('div',{},label,['missing','review'].includes(row.folder) && prepare,
-              row.archived>0 && el('button',{class:'row-link',onclick:()=>showReview(null,row.employeeId)},'逐户查看'))));
+              (row.archived>0 || row.pending>0) && el('button',{class:'row-link',onclick:()=>showReview(null,row.employeeId)},'逐户查看'))));
         }
         content.replaceChildren(totals([['当前客户',total('customers')],['已绑档案',total('archived')],['权限待核',total('review'),total('review')>0]]),
-          list,message,el('small',{class:'muted'},'符合条件仅统计未绑定原档的客户，自动整理和发布仍按现有开关执行。'));
+          list,message,el('small',{class:'muted'},'提交沟通记录即可建档，评级不影响建档。已绑定的原件也可能有新版本待同步。'));
       } catch(error) { content.textContent=error.message; }
     }
     async function showReview(item,employeeId) {

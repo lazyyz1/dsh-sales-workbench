@@ -1,3 +1,4 @@
+import { recordArchiveChange } from '../../followup-submissions.mjs';
 import { randomUUID } from 'node:crypto';
 import { invalid, missing } from '../mobile-api/shared.mjs';
 import { applyDecisions, audioSource, changed, digest, externalTranscript, parseMarkdown, suggestPeople } from './speaker-analysis.mjs';
@@ -107,6 +108,7 @@ export async function speakerReview({db,scope,input,actor,authorize,storage,anal
     const body = {title:source.title,occurredAt:new Date(occurredAt).toISOString(),lines};
     db.prepare('INSERT INTO speaker_reviews VALUES(?,?,?,?,?,?,?,?)')
       .run(...keys(scope),recordingId,version+1,actor,stamp,JSON.stringify(body));
+    if(document) recordArchiveChange(storage, scope.customerId, 'markdown', recordingId, stamp, { revision:version+1 });
     if(!document)commitAudio(db,rec,version+1,externalTranscript(lines,false),actor);
     if(input.position)link(input.position,recordingId);
     if(document||input.position)queue(scope.customerId,db);

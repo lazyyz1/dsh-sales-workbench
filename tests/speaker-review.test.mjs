@@ -51,7 +51,10 @@ test('MD 先预览再入档，跨客户与只读禁止写，重复复用，旧�
   await review({...input,markdown:markdown+'不同内容'},409);
   await review({...input,position:{version:0,side:'after',channel:'手机通话',anchor:'wrong'}},404);
   assert.equal((await f.http(base+'/evidence')).recordings,undefined);
+  assert.equal(f.core.followup.progressState(id),null);
   const {recordingId}=await review(input);
+  assert.equal((await f.http(base)).customer.archive.progress,'pending');
+  assert.equal(f.core.followup.checkInput(id).autoEligible,true);
   assert.notEqual(f.core.followup.checkInput(id).inputVersion,before);
   assert.notEqual((await f.http(base+'/followups')).mediaRevision,revision);
   const page=await f.http(base+'/evidence');

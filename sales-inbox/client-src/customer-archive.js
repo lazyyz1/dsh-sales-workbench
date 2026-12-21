@@ -34,6 +34,10 @@
         retry:!!(editable && record.canEdit === true && record.targetConfigured && !review &&
           !active && !record.stale && record.version && record.version === sync?.version && sync?.id &&
           ['partial','retry'].includes(sync.phase)) };
+      if (record.picture?.asrFailed) return {state:'issue',label:'转写失败',message:'录音已保存，请在录音详情重试转写。'};
+      if (record.picture?.transcribing) return {state:'pending',label:'已保存，转写中'};
+      if (record.archiveProgress?.state==='pending') return {state:'pending',label:'已保存，待整理'};
+      if (record.archiveProgress?.state==='publishing') return {state:'pending',label:'已建档，待同步'};
       if (active || writing) return { state:'pending', label:active ? '整理档案中' : '正在归档' };
       if (verified && trusted && !record.stale) return { state:'ready', url, at:doc.verifiedAt };
       return null;

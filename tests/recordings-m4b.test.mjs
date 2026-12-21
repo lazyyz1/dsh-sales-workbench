@@ -789,3 +789,30 @@ test('scoped supervisor cannot upload others’ recordings, cover art attached_p
     await staged.cleanup();
   }
 });
+
+test('已登录销售经真实本地 HTTPS 上传 60 秒录音，重启重传后仍为一份基础档',async t=>{
+  const listeners=[createServer(),createServer()];
+  const [port,installerPort]=await Promise.all(listeners.map(s=>new Promise((resolve,reject)=>{
+    s.once('error',reject);
+    s.listen(0,'127.0.0.1',()=>resolve(s.address().port));
+  }))).finally(()=>Promise.all(listeners.filter(s=>s.listening).map(s=>new Promise(resolve=>s.close(resolve)))));
+  const origin='https://127.0.0.1:'+port;
+  const {folder,storage,cleanups,people:{seller}}=await seed(t,{origin,port,
+    lan:{host:'127.0.0.1',subnet:'127.0.0.1',prefix:32,certificate:tlsFile,installerPort}});
+  const start=()=>startWorkbenchServer({dataDir:folder,clock,logger,fetch:noNetwork,config:{port:0,syncDaemon:false,
+    env:{DSH_SALES_ASR_BRIDGE_TOKEN:token}}});
+  let server=await start();
+  cleanups.push(()=>server.stop());
+  const send=()=>tlsRequest(origin,recordingUploadPath+'?'+formatParams(seller.customerId),
+    {cookie:seller.cookie,body:wav(60),headers:{'content-type':'application/octet-stream'}});
+  const first=await send();
+  assert.equal(first.status,202,first.bytes.toString().slice(0,120));
+  const {recording}=JSON.parse(first.bytes);
+  assert.equal(storage.doc('customer-followup').get(seller.customerId).submission.ref,recording.id);
+  await server.stop();
+  server=await start();
+  const second=await send();
+  assert.equal(second.status,200);
+  assert.equal(JSON.parse(second.bytes).recording.id,recording.id);
+  assert.equal(storage.doc('customer-followup').entries().length,1);
+});

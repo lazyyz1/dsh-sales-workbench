@@ -1,3 +1,4 @@
+import { recordArchiveChange } from '../../followup-submissions.mjs';
 import { setupSpeakerStore } from './speaker-store.mjs';
 import { setupCallPositions, decorateCalls } from './call-positions.mjs';
 import { randomUUID } from 'node:crypto';
@@ -42,7 +43,11 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     setupSpeakerStore(db);
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
-    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
+    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
+      queueDossier(id, connection, event) {
+        if (event) storage.runOn(connection, () => recordArchiveChange(storage,id,'screenshot',event.sourceId,event.at));
+        queueDossier?.(id, connection);
+      },
       recordTouch: (id, event) => storage.runOn(db, () => recordMediaTouch(storage, id, event)),
       recordPainPoint: (id, event) => storage.runOn(db, () => {
         const follow = { ...event, id: randomUUID(), type: 'follow', occurredAt: event.at, recordedAt: event.at,
