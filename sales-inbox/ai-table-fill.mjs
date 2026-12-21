@@ -167,7 +167,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     return url.href;
   }
 
-  async function existingRows(app, config, stopped) {
+  async function existingRows(app, config, stopped, preserve) {
     const { base, table } = config;
     const idField = aiTableColumn(config.fieldMap, '客户编号');
     const rows = new Map();
@@ -177,7 +177,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       if (stopped()) return rows;
       const query = new URLSearchParams({ page_size: '500', ...(pageToken && { page_token: pageToken }) });
       const { data } = await app.authorized(`/bitable/v1/apps/${base}/tables/${table}/records/search?${query}`,
-        { method: 'POST', payload: { field_names: [idField] } }) ?? {};
+        { method: 'POST', payload: { field_names: [idField, ...(preserve?.columns || [])] } }) ?? {};
       const items = data?.items ?? (data?.total === 0 && data.has_more === false ? [] : undefined);
       if (!Array.isArray(items) || typeof data.has_more !== 'boolean') throw new Error('客户跟进总表索引响应缺少有效的 data/items');
       for (const item of items) {
@@ -189,6 +189,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         }
         if (rows.has(id)) throw new Error('客户跟进总表有重复客户编号 ' + id + '，请删掉多余的一行后重试');
         rows.set(id, item.record_id);
+        if (preserve) preserve.fields.set(id, item.fields);
       }
       pageToken = data.has_more ? data.page_token : '';
       if (data.has_more && (typeof pageToken !== 'string' || !pageToken.trim() || cursors.has(pageToken))) {
@@ -276,15 +277,27 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     const protectedIds = new Set(action === 'batch_update' ? records.filter(({ id }) =>
       isWeComCustomerId(id) && (rowsByIntake || isManagedByIntakeMaster(current.get(id), config))).map(r => r.id) : []);
     if (protectedIds.size) {
-      const fresh = recordIds.key === targetKey(config) && now() - recordIds.at < 1000 ?
-        recordIds.rows : await existingRows(app,config,stopped);
+      // Read the occupied cells and the ID from the same Feishu record. A
+      // cached ID alone cannot tell us whether a salesperson filled a cell.
+      const fillOnly = ['客户','跟进档案','销售定的下一步'].map(name => aiTableColumn(config.fieldMap,name));
+      const allowed = columns && fillOnly.filter(name=>columns.has(name));
+      const preserve = allowed?.length ? {columns:allowed, fields:new Map()} : null;
+      const fresh = !preserve && recordIds.key === targetKey(config) && now() - recordIds.at < 1000 ?
+        recordIds.rows : await existingRows(app,config,stopped,preserve);
       if (stopped()) return 0;
       const protectedFields = new Set(['客户编号','负责销售','接待企微账号','客户来源','从哪来','渠道活码','渠道来源','加微时间','加好友时间']);
       records = records.map(record => {
         if (!protectedIds.has(record.id)) return record;
         if (fresh.get(record.id) !== record.record_id) throw new Error('客户编号与总表记录已变化，请核对后重试');
-        const fields = Object.fromEntries(Object.entries(record.fields).filter(([name,value]) =>
-          !protectedFields.has(name) && !protectedFields.has(aiTableColumn(config.fieldMap,name)) && value != null && value !== ''));
+        const fields = Object.fromEntries(Object.entries(record.fields).filter(([name,value]) => {
+          const column=aiTableColumn(config.fieldMap,name);
+          if (protectedFields.has(name) || protectedFields.has(column) || value==null || value==='') return false;
+          if (!fillOnly.includes(column)) return true;
+          const existing=preserve?.fields.get(record.id);
+          if (!existing) return false;
+          const cell=existing[column];
+          return cell==null || cell==='' || (Array.isArray(cell) && !cell.length);
+        }));
         return { ...record, fields };
       }).filter(record => Object.keys(record.fields).length);
     }

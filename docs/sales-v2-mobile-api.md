@@ -385,6 +385,6 @@ for (const { file, image, part, parts, top, height } of slices) {
 - **标签建议**：`customHot` 是本公司近 90 天自定义标签的使用次数，取前 30 个；`productTags` 是业务档案里的产品名。
 - **查看记录**：只给有 `settings:manage` 权限的人，否则返回 403 `FORBIDDEN`。按时间倒序返回，`limit` 默认 50、最多 200。每条含 `id, tenantKey, viewerId, sessionKind, customerId, resourceType, resourceId, at`。记录保留 180 天。
 
-### 客户档案进度（待部署）
+### 客户档案进度（2026-12-21 已部署）
 
 客户详情沿用原有读取权限和留痕。在 customer.archive 中保留 status 作为绑定与权限状态。新增可选 progress 表示 pending（已保存待整理）、transcribing（录音转写中）、publishing（待发布）、synced（已同步）、failed（处理失败）、review（待核）。at 表示待处理起点或成功核验时间。仅当前版本发布回执已核验且权限无待核项时可返回飞书 url。不能凭绑定成功推断最新版已同步。重放同一提交复用回执，进度以刷新详情为准。

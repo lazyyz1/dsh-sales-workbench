@@ -598,8 +598,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     followupUrls: () => {
       const [target] = followup.folderScope();
       return new Map(target ? storage.doc('customer-followup-bindings').entries()
-        .filter(([key, value]) => key.endsWith('|' + target) && value?.url)
-        .map(([key, value]) => [key.split('|')[0], value.url]) : []);
+        .filter(([key, value]) => {
+          if (!key.endsWith('|' + target) || !value?.url) return false;
+          const id=key.split('|')[0];
+          const lead=getLead(id);
+          if (!lead?.owner?.id || lead.owner.id!==value.owner) return false;
+          const receipt=followup.archiveState(id,lead.owner.id).progress;
+          return receipt?.state==='synced' && receipt.url===value.url;
+        }).map(([key, value]) => [key.split('|')[0], value.url]) : []);
     },
     timezoneClock: at => new Intl.DateTimeFormat('en-GB', { timeZone: profile.timezone(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at) });
   function aiCustomerView(master, lead, url = aiTable.recordUrl(lead.id)) {
