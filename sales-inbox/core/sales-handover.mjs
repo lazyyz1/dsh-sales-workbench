@@ -95,7 +95,8 @@ export function salesHandover({ storage, rolesFor, localPerson, now, tenant, cor
         if (!row || row.body.wecom?.corpId !== corp || !scope.viewed(row.body,'sales-handover')) continue;
         pending.push({ id:item.id,customerId:item.customerId,name:row.body.name,side,
           sender:item.sender,receiver:item.receiver,from:item.from.slice(-6),to:item.to.slice(-6),
-          createdAt:item.createdAt,stale:row.version!==item.version, nextAt:row.body.crmV2?.nextFollowAt || row.body.nextAt });
+          createdAt:item.createdAt,stale:row.version!==item.version,
+          nextAt:row.body.crmV2?.nextFollowAt === undefined ? row.body.nextAt : row.body.crmV2.nextFollowAt });
       }
       const query = String(body.search || '').trim().toLowerCase().slice(0,100);
       const mine = [];

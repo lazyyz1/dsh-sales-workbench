@@ -11,6 +11,14 @@ const names = {
 const errorReply = (status, error, code) => reply(status, { error, code });
 export const isR4Endpoint = name => Object.hasOwn(names, name);
 
+// 只看本次请求切换视角后的 actor。团队可读与全员补传分别对齐日报的 TEAM / ALL 范围。
+export function salesCapabilities(actor, pluginRoles) {
+  const access = (!pluginRoles || Boolean(pluginRoles.sales)) && can(actor, 'customers:read');
+  const viewTeamDaily = access && ['TEAM', 'ALL'].includes(actor.dataScope);
+  return { viewTeamDaily, viewTeamDealDetails: viewTeamDaily,
+    backfillAllDaily: access && actor.dataScope === 'ALL', qualityReview: access && can(actor, 'quality:review') };
+}
+
 export function createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, storage, logger, profile, quality, connectionStatus, connect, teamLogin }) {
   const sessionInfo = role => ({ sandbox: sandbox.settings().enabled, role, setupComplete: setup.complete() });
   function onboarding(session) {
@@ -76,7 +84,8 @@ export function createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, stora
         }));
         return reply(200, { ok: true, count: Object.keys(next).length, handled: next });
       }
-      if (endpoint === 'session-info') return reply(200, sessionInfo(role));
+      if (endpoint === 'session-info') return reply(200, { ...sessionInfo(role),
+        ...(session && { capabilities: salesCapabilities(session.actor, session.pluginRoles) }) });
       if (endpoint === 'onboarding') return reply(200, onboarding(session));
       const actor = session?.actor || 'manager';
       if (request.method === 'GET' && endpoint === 'connection-status') return reply(200, await connectionStatus());

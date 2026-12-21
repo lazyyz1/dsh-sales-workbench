@@ -104,7 +104,8 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 - 写入使用 `Content-Type: application/json`。请求体上限为 16 KiB（16,384 字节）。`version` 使用详情或最近成功写入返回的整数版本。
 - `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, gradeEvidence, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。设为 `won` 时，`dealId` 必须属于当前客户且状态为 `confirmed`。编号缺失、不存在、属于其他客户或已失效均返回 409 `DEAL_REQUIRED`，客户版本和建议保留。
-- V3.1 手动定级只允许 S/A/B/C。`POST /sales/m-api/customers/:id/crm` 增加可选的 `patch.gradeEvidence`，结构为 `{source, evidenceId, quote, recordingId?, transcriptVersion?, segmentId?}`，`source` 取 `screenshot` 或 `recording`。定为 S/A/B 必须有客户本人原话，服务端按编号回查本客户未撤销的证据，核实原文与发言人。仅提交 `quote`、销售补记或身份不明的录音均不能作为依据。保级继续向 `POST /sales/m-api/customers/:id/crm/confirm-grade` 提交 `{version}`。
+- V3.1 手动定级只允许 S/A/B/C。`POST /sales/m-api/customers/:id/crm` 增加可选的 `patch.gradeEvidence`，结构为 `{source, evidenceId, quote, recordingId?, transcriptVersion?, segmentId?}`，`source` 取 `screenshot` 或 `recording`。截图用入档消息编号，录音用 `recording:<录音编号>:<从零开始的段序号>`，可附当前转写版本、录音编号及同一段序号。原话须为该条客户本人发言的非空子串。当前客户证据已撤销返回 409 `EVIDENCE_REVOKED`，归属、内容、说话人或版本不符返回 400 `INVALID_ARGUMENT`。
+- 定为 S/A/B 必须有客户本人原话。旧客户端省略引用时，服务端优先关联本客户最近的有效截图来信，其次查找人工核验的客户录音段，找不到则拒绝。销售补记、身份不明的录音和内部复盘均不能作为依据。保级继续向 `POST /sales/m-api/customers/:id/crm/confirm-grade` 提交 `{version}`。
 - `decision` 为 `accept` 或 `dismiss`，`signature` 取当前卡片的 `aiPendingSuggestion.signature`。采纳休眠建议可传 `wakeAt`。忽略建议保留原阶段及计划。历史 `won` 建议冻结，成交走独立登记。
 - 通用错误体为 `{error, code?}`。命令有业务码时保留原码；命令只有中文错误说明时读取 `error`。
 

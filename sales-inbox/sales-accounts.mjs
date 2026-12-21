@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { workbenchFor } from './store/index.mjs';
 import { auditPerson, createPeople, wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
-import { isR4Endpoint } from './core/r4-routes.mjs';
+import { isR4Endpoint, salesCapabilities } from './core/r4-routes.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { reply } from './core/http.mjs';
 import { actorContext, can, canReadOwner, canWriteOwner, withBrowserWrite } from './core/authorization.mjs';
@@ -508,7 +508,8 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       const uploadDaily = Boolean(salesAccess && canWriteOwner(actor, session.person.id));
       const settingsAdmin = can(actor, 'settings:manage');
       const role = salesAccess ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
-      return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomOptional: true, wecomSetup: setup,
+      return json({ ...r4?.sessionInfo(role), capabilities: salesCapabilities(actor, session.pluginRoles),
+        bootstrap: true, boardOnly, wecomOptional: true, wecomSetup: setup,
         wecomBindingStatus: setup?.bindingStatus, wecomMessage: setup?.message,
         person: { ...session.person, role, feishuBound: true, capabilities: { viewTeam: Boolean(salesAccess && manager), uploadDaily } },
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
@@ -523,7 +524,8 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
     if (endpoint === 'customers' && request.method === 'GET' && (boardOnly || session.roles && !can(actor, 'customers:read'))) {
       if (detailRequest) return missingCustomer();
       const role = can(actor, 'settings:manage') ? 'admin' : session.role;
-      return json({ ...r4?.sessionInfo(role), person: { ...session.person, role, feishuBound: true,
+      return json({ ...r4?.sessionInfo(role), capabilities: salesCapabilities(actor, session.pluginRoles),
+        person: { ...session.person, role, feishuBound: true,
         capabilities: { viewTeam: false, uploadDaily: false } }, peopleAdmin: can(actor, 'people:manage'),
         settingsAdmin: can(actor, 'settings:manage'), salesAccess: false, businessTimezone: timezone?.(),
         ...(hasBoard && { bossBoard: true }),
@@ -578,6 +580,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       const leads = url.searchParams.get('view') === 'list' ? leadsFor(businessActor, { compact: true }) : leadsFor(businessActor);
       const capabilities = { viewTeam: manager, uploadDaily: canWriteOwner(actor, person.id) };
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
+        capabilities: salesCapabilities(actor, session.pluginRoles),
         ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
         person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },

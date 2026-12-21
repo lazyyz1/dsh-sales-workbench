@@ -17,6 +17,7 @@ import { createFollowupPlans } from './followup-plan.mjs';
 import { createFollowupTranscript } from './followup-transcript.mjs';
 import { customerPlanList, planBuckets, planPage } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
+import { gradeAnchor } from './grade-evidence.mjs';
 import { createPortraitRoute } from './portrait.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { maxRecordingBytes } from '../../recording-media.mjs';
@@ -269,7 +270,11 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       } else {
         const { patch, tagGroups } = crmTagPatch(body, readProfile);
         if (typeof patch.dealId === 'string' && !patch.dealId.trim()) patch.dealId = null;
-        command.apply({ ...input, patch, tagGroups });
+        const { gradeEvidence, ...changes } = patch;
+        const evidence = storage.read(db => gradeAnchor(db, {
+          tenantId: actor.tenantId, corpId: row.body.wecom.corpId, customerId: id,
+        }, changes.sabcGrade, gradeEvidence));
+        command.apply({ ...input, patch: changes, tagGroups, gradeEvidence: evidence });
       }
       return storage.getCustomer(id);
     });

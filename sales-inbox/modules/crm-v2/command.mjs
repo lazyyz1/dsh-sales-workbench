@@ -126,7 +126,7 @@ function applyLegacyFields(lead, next, changes, patch, actor, at) {
  * @param {() => number} [deps.now]
  */
 export function createCrmCommand({ storage, deals, now = Date.now }) {
-  function write({ id, expectedVersion, actor, authorize }, prepare) {
+  function write({ id, expectedVersion, actor, authorize, gradeEvidence }, prepare) {
     if (typeof id !== 'string' || !id) fail(400, '缺少客户');
     if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
     if (!actor?.id) fail(401, '请先登录');
@@ -152,12 +152,13 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
         }
       }
       const changes = changed(previous, next);
-      if (!Object.keys(changes).length && !events.length) return lead;
+      if (!Object.keys(changes).length && !events.length && !gradeEvidence) return lead;
 
       // 忽略只处理建议；保留旧队列的人工覆盖和原计划。
       const updated = patch ? applyLegacyFields(lead, next, changes, patch, actor, at) : { ...lead };
       if (events.length) updated.events = [...events, ...(updated.events || [])];
       updated.crmV2 = { ...next, audit: appendAudit(next, { at, source: 'command', actorId: actor.id,
+        ...(gradeEvidence && { gradeEvidence }),
         ...(typeof patch?.dealId === 'string' && { dealId: patch.dealId }), ...(decision && { decision, signature }), changes }) };
       return updated;
     }, { expectedVersion, crmV2Written: true });

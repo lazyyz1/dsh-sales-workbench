@@ -98,7 +98,7 @@ export function dailyInputs(db, tenant, start, end, rosterStart, options) {
 export function effectiveCommunications(lead, recordings, contains = () => true, people) {
   const result = [];
   for (const event of lead.events ?? []) {
-    if (!Array.isArray(event?.quickTags) || event.revokedAt ||
+    if (!Array.isArray(event?.quickTags) || event.type === 'attempt' || event.revokedAt ||
         !(event.quickTags.includes('挖出痛点') || event.quickTags.includes('已接通')) || !contains(event.at)) continue;
     const ownerId = people && !people.has(event.employeeId) ? businessOwnerAt(lead, event.at) : event.employeeId;
     result.push({ ownerId, at: event.at, member:event.workMemberId || communicationMember(lead,ownerId,event.at) });
