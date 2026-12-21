@@ -1102,4 +1102,8 @@
         .sales-plan-row > span:nth-child(3) { grid-column: 2; color: var(--muted); }
         .sales-plan-row > svg { display: none; }
       }
+      .sales-view-switch-bar {
+        display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+        padding: 4px 14px; border-bottom: 1px solid var(--line); background: var(--surface);
+      }
     `;

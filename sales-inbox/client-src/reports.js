@@ -358,6 +358,7 @@
       const [error, setError] = useState('');
       useEffect(() => {
         const controller = new AbortController();
+        setData(null);
         setLoading(true);
         setError('');
         const query = new URLSearchParams({ view: 'deal-details', date });
@@ -367,6 +368,13 @@
             checkSession(response);
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || '成交明细暂不可用');
+            if (!result || typeof result !== 'object' || Array.isArray(result) ||
+                typeof result.date !== 'string' || result.date !== date ||
+                (accountId && result.accountId !== accountId) ||
+                !result.summary || typeof result.summary !== 'object' ||
+                !Array.isArray(result.dealDetails)) {
+              throw new Error('成交明细响应不完整或与筛选条件不匹配，请重试。');
+            }
             return result;
           })
           .then(result => { if (!controller.signal.aborted) setData(result); })
@@ -374,9 +382,10 @@
           .finally(() => { if (!controller.signal.aborted) setLoading(false); });
         return () => controller.abort();
       }, [date, accountId]);
-      const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
+      const money = value => Number.isFinite(Number(value)) ? '¥' + Number(value).toLocaleString('zh-CN') : '—';
+      const countText = value => Number.isFinite(Number(value)) ? String(Number(value)) : '—';
       const items = Array.isArray(data?.dealDetails) ? data.dealDetails : [];
-      const summary = data?.summary || {};
+      const summary = data?.summary || null;
       return h('section', { className: 'sales-soft-card', 'aria-label': '当日成交明细' },
         h('div', { className: 'sales-toolbar' },
           h('strong', { style: { fontSize: '13.5px', color: 'var(--heading)' } },
@@ -384,9 +393,9 @@
           quietButton('收起明细', { onClick: onClose })),
         loading && h(ReadStatus, { text: '正在读取当日成交明细…', compact: true }),
         error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        data && h(Fragment, null,
-          caption('成交 ' + (summary.sales ?? items.length) + ' 单 · 金额 ' + money(summary.saleAmount) +
-            ' · 收款 ' + (summary.payments ?? 0) + ' 笔 · 已收 ' + money(summary.paymentAmount)),
+        data && summary && h(Fragment, null,
+          caption('成交 ' + countText(summary.sales) + ' 单 · 金额 ' + money(summary.saleAmount) +
+            ' · 收款 ' + countText(summary.payments) + ' 笔 · 已收 ' + money(summary.paymentAmount)),
           items.length > 0
             ? h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '团队当日成交明细' },
               h('thead', null, h('tr', null, ...['客户', '产品', '成交金额', '已收款', '成交日期', '登记销售', '当前负责人'].map(label =>
@@ -406,11 +415,12 @@
             : caption('该统计窗口内暂无确认成交记录。')));
     }
 
-    function DailyDashboard({ role, leads = [], masterName, onCustomer, canUploadDaily, canBackfillAllDaily, canViewDealDetails, onMaster, onSettings, timezone }) {
+    function DailyDashboard({ role, leads = [], masterName, onCustomer, initialDate = '', canUploadDaily, canBackfillAllDaily, canViewDealDetails, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
-      const [requestedDate, setDate] = useState('');
+      const [requestedDate, setDate] = useState(initialDate || '');
+      useEffect(() => { if (initialDate) setDate(initialDate); }, [initialDate]);
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [showBackfill, setShowBackfill] = useState(false);

@@ -3075,6 +3075,10 @@ function screenshotDraftImages(item, localFiles) {
         .sales-plan-row > span:nth-child(3) { grid-column: 2; color: var(--muted); }
         .sales-plan-row > svg { display: none; }
       }
+      .sales-view-switch-bar {
+        display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+        padding: 4px 14px; border-bottom: 1px solid var(--line); background: var(--surface);
+      }
     `;
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
@@ -3357,7 +3361,7 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .mob, .sales-visual .narrow { display: none; }
       .sales-visual .scrim { display: none; }
       @media(max-width:1250px) {
-        .sales-visual .container { grid-template-columns: var(--left,256px) minmax(0,1fr) var(--right,302px); }
+        .sales-visual .container { grid-template-columns: var(--left,256px) minmax(0,1fr); }
         .sales-visual .top { padding: 0 11px; gap: 8px; }
         .sales-visual .top .tabs { gap: 11px; }
         .sales-visual .v-flow { padding: 11px 15px; gap: 12px; }
@@ -4016,42 +4020,128 @@ function screenshotDraftImages(item, localFiles) {
     const SALES_NAV_PLAN_BUCKETS = new Set(['all', 'late', 'today', 'wait']);
     const SALES_NAV_SCOPES = new Set(['mine', 'all']);
     const SALES_NAV_SECTIONS = new Set(['', 'my-followup-location', 'accounts', 'connect', 'business', 'ai', 'knowledge', 'notify', 'quality', 'redline', 'feishu', 'wecom', 'status', 'people', 'followup']);
-    const safeNavScalar = (value, maxLen = 128) => typeof value === 'string' && value.length > 0 && value.length <= maxLen && !/[\x00-\x1f\x7f<>]/.test(value) ? value : null;
-    function sanitizeSalesNavParams(module, rawParams) {
-      if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) return {};
+    const SALES_NAV_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+    const SALES_NAV_DATE_OK = value => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const at = new Date(value + 'T00:00:00Z');
+      return Number.isFinite(+at) && at.toISOString().slice(0, 10) === value;
+    };
+    const isPlainObj = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    const isNavRequestId = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 128 && !/[\x00-\x1f\x7f<>]/.test(value);
+    const SALES_NAV_PARAM_KEYS = {
+      coach: new Set(['customerId']),
+      customers: new Set(['customerId', 'planBucket', 'scope']),
+      reports: new Set(['date']),
+      redline: new Set(['qualityId']),
+      settings: new Set(['section']),
+    };
+    function validateSalesNavParams(module, rawParams) {
+      if (rawParams === undefined) return { ok: true, params: {} };
+      if (!isPlainObj(rawParams)) return { ok: false, params: {} };
+      const allowed = SALES_NAV_PARAM_KEYS[module];
+      if (!allowed) return { ok: false, params: {} };
       const out = {};
-      if (module === 'coach') {
-        const customerId = safeNavScalar(rawParams.customerId, 128);
-        if (customerId && /^[A-Za-z0-9_.-]{1,128}$/.test(customerId)) out.customerId = customerId;
-      } else if (module === 'customers') {
-        const customerId = safeNavScalar(rawParams.customerId, 128);
-        if (customerId && /^[A-Za-z0-9_.-]{1,128}$/.test(customerId)) out.customerId = customerId;
-        if (SALES_NAV_PLAN_BUCKETS.has(rawParams.planBucket)) out.planBucket = rawParams.planBucket;
-        if (SALES_NAV_SCOPES.has(rawParams.scope)) out.scope = rawParams.scope;
-      } else if (module === 'reports') {
-        if (typeof rawParams.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawParams.date)) out.date = rawParams.date;
-      } else if (module === 'redline') {
-        const qualityId = safeNavScalar(rawParams.qualityId, 128);
-        if (qualityId) out.qualityId = qualityId;
-      } else if (module === 'settings') {
-        if (typeof rawParams.section === 'string' && SALES_NAV_SECTIONS.has(rawParams.section)) out.section = rawParams.section;
+      for (const [key, value] of Object.entries(rawParams)) {
+        if (value === undefined) continue;
+        if (!allowed.has(key)) return { ok: false, params: {} };
+        if (key === 'customerId' || key === 'qualityId') {
+          if (typeof value !== 'string' || !SALES_NAV_ID_PATTERN.test(value)) return { ok: false, params: {} };
+          out[key] = value;
+        } else if (key === 'planBucket') {
+          if (typeof value !== 'string' || !SALES_NAV_PLAN_BUCKETS.has(value)) return { ok: false, params: {} };
+          out.planBucket = value;
+        } else if (key === 'scope') {
+          if (typeof value !== 'string' || !SALES_NAV_SCOPES.has(value)) return { ok: false, params: {} };
+          out.scope = value;
+        } else if (key === 'date') {
+          if (!SALES_NAV_DATE_OK(value)) return { ok: false, params: {} };
+          out.date = value;
+        } else if (key === 'section') {
+          if (typeof value !== 'string' || !SALES_NAV_SECTIONS.has(value)) return { ok: false, params: {} };
+          out.section = value;
+        }
       }
-      return out;
+      return { ok: true, params: out };
+    }
+    function sanitizeSalesNavParams(module, rawParams) {
+      const checked = validateSalesNavParams(module, rawParams);
+      return checked.ok ? checked.params : {};
+    }
+    const SALES_NAV_ENVELOPE_KEYS = {
+      SALES_READY: new Set(['version', 'type', 'generation', 'module', 'capabilities', 'salesAccess', 'badges']),
+      SALES_STATE_SYNC: new Set(['version', 'type', 'generation', 'module', 'capabilities', 'salesAccess', 'badges']),
+      SALES_HOST_ACK: new Set(['version', 'type', 'generation', 'submenuAvailable', 'activeModule']),
+      SALES_NAVIGATE: new Set(['version', 'type', 'requestId', 'generation', 'module', 'params']),
+      SALES_NAVIGATED: new Set(['version', 'type', 'requestId', 'generation', 'ok', 'module', 'reason']),
+      SALES_LOGOUT: new Set(['version', 'type', 'requestId', 'generation']),
+    };
+    const SALES_CAPABILITY_KEYS = new Set(['viewTeamDaily', 'viewTeamDealDetails', 'backfillAllDaily', 'qualityReview']);
+    function validateSalesNavEnvelope(msg) {
+      if (!isPlainObj(msg) || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return false;
+      const keys = SALES_NAV_ENVELOPE_KEYS[msg.type];
+      if (!keys) return false;
+      for (const k of Object.keys(msg)) {
+        if (!keys.has(k)) return false;
+      }
+      const hasPosGen = Number.isSafeInteger(msg.generation) && msg.generation > 0;
+      if (msg.type === 'SALES_READY') {
+        if (msg.generation !== undefined && (!Number.isSafeInteger(msg.generation) || msg.generation < 0)) return false;
+        if (!SALES_NAV_MODULES.includes(msg.module)) return false;
+        if (msg.salesAccess !== undefined && typeof msg.salesAccess !== 'boolean') return false;
+        if (msg.capabilities !== undefined && !isPlainObj(msg.capabilities)) return false;
+        if (msg.badges !== undefined && !isPlainObj(msg.badges)) return false;
+        return true;
+      }
+      if (!hasPosGen) return false;
+      if (msg.type === 'SALES_STATE_SYNC') {
+        if (!SALES_NAV_MODULES.includes(msg.module)) return false;
+        if (msg.salesAccess !== undefined && typeof msg.salesAccess !== 'boolean') return false;
+        if (msg.capabilities !== undefined && !isPlainObj(msg.capabilities)) return false;
+        if (msg.badges !== undefined && !isPlainObj(msg.badges)) return false;
+        return true;
+      }
+      if (msg.type === 'SALES_HOST_ACK') {
+        if (typeof msg.submenuAvailable !== 'boolean') return false;
+        if (msg.activeModule !== undefined && !SALES_NAV_MODULES.includes(msg.activeModule)) return false;
+        return true;
+      }
+      if (msg.type === 'SALES_NAVIGATE') {
+        return isNavRequestId(msg.requestId) && SALES_NAV_MODULES.includes(msg.module);
+      }
+      if (msg.type === 'SALES_NAVIGATED') {
+        if (!isNavRequestId(msg.requestId) || typeof msg.ok !== 'boolean' || !SALES_NAV_MODULES.includes(msg.module)) return false;
+        if (msg.reason !== undefined && (typeof msg.reason !== 'string' || !['forbidden', 'invalid'].includes(msg.reason))) return false;
+        return true;
+      }
+      if (msg.type === 'SALES_LOGOUT') {
+        return isNavRequestId(msg.requestId);
+      }
+      return false;
     }
     function normalizeSalesCapabilities(data, { salesAccess = true, manager = false } = {}) {
-      const caps = data?.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
+      const caps = isPlainObj(data?.capabilities) ? data.capabilities : null;
+      if (caps) {
+        return {
+          viewTeamDaily: caps.viewTeamDaily === true,
+          viewTeamDealDetails: caps.viewTeamDealDetails === true,
+          backfillAllDaily: caps.backfillAllDaily === true,
+          qualityReview: caps.qualityReview === true,
+        };
+      }
+      const legacyTeam = Boolean(salesAccess && (data?.person?.capabilities?.viewTeam === true || manager));
+      const legacyAdmin = Boolean(salesAccess && (data?.role === 'admin' || data?.peopleAdmin === true || data?.settingsAdmin === true));
       return {
-        viewTeamDaily: caps?.viewTeamDaily != null ? Boolean(caps.viewTeamDaily) : Boolean(salesAccess && manager),
-        viewTeamDealDetails: caps?.viewTeamDealDetails != null ? Boolean(caps.viewTeamDealDetails) : Boolean(salesAccess && manager),
-        backfillAllDaily: caps?.backfillAllDaily != null ? Boolean(caps.backfillAllDaily) : Boolean(salesAccess && manager),
-        qualityReview: caps?.qualityReview != null ? Boolean(caps.qualityReview) : Boolean(data?.qualityReview),
+        viewTeamDaily: legacyTeam,
+        viewTeamDealDetails: legacyTeam,
+        backfillAllDaily: legacyAdmin,
+        qualityReview: data?.qualityReview === true,
       };
     }
     function canAccessSalesModule(module, { salesAccess = true, boardOnly = false, capabilities = {} } = {}) {
       if (!SALES_NAV_MODULES.includes(module)) return false;
       if (module === 'coach' || module === 'customers') return Boolean(salesAccess && !boardOnly);
-      if (module === 'reports') return Boolean(salesAccess && capabilities.viewTeamDaily);
-      if (module === 'redline') return Boolean(capabilities.qualityReview);
+      if (module === 'reports') return Boolean(salesAccess && capabilities.viewTeamDaily === true);
+      if (module === 'redline') return capabilities.qualityReview === true;
       return true;
     }
 
@@ -4531,6 +4621,7 @@ function screenshotDraftImages(item, localFiles) {
       const [error, setError] = useState('');
       useEffect(() => {
         const controller = new AbortController();
+        setData(null);
         setLoading(true);
         setError('');
         const query = new URLSearchParams({ view: 'deal-details', date });
@@ -4540,6 +4631,13 @@ function screenshotDraftImages(item, localFiles) {
             checkSession(response);
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || '成交明细暂不可用');
+            if (!result || typeof result !== 'object' || Array.isArray(result) ||
+                typeof result.date !== 'string' || result.date !== date ||
+                (accountId && result.accountId !== accountId) ||
+                !result.summary || typeof result.summary !== 'object' ||
+                !Array.isArray(result.dealDetails)) {
+              throw new Error('成交明细响应不完整或与筛选条件不匹配，请重试。');
+            }
             return result;
           })
           .then(result => { if (!controller.signal.aborted) setData(result); })
@@ -4547,9 +4645,10 @@ function screenshotDraftImages(item, localFiles) {
           .finally(() => { if (!controller.signal.aborted) setLoading(false); });
         return () => controller.abort();
       }, [date, accountId]);
-      const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
+      const money = value => Number.isFinite(Number(value)) ? '¥' + Number(value).toLocaleString('zh-CN') : '—';
+      const countText = value => Number.isFinite(Number(value)) ? String(Number(value)) : '—';
       const items = Array.isArray(data?.dealDetails) ? data.dealDetails : [];
-      const summary = data?.summary || {};
+      const summary = data?.summary || null;
       return h('section', { className: 'sales-soft-card', 'aria-label': '当日成交明细' },
         h('div', { className: 'sales-toolbar' },
           h('strong', { style: { fontSize: '13.5px', color: 'var(--heading)' } },
@@ -4557,9 +4656,9 @@ function screenshotDraftImages(item, localFiles) {
           quietButton('收起明细', { onClick: onClose })),
         loading && h(ReadStatus, { text: '正在读取当日成交明细…', compact: true }),
         error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        data && h(Fragment, null,
-          caption('成交 ' + (summary.sales ?? items.length) + ' 单 · 金额 ' + money(summary.saleAmount) +
-            ' · 收款 ' + (summary.payments ?? 0) + ' 笔 · 已收 ' + money(summary.paymentAmount)),
+        data && summary && h(Fragment, null,
+          caption('成交 ' + countText(summary.sales) + ' 单 · 金额 ' + money(summary.saleAmount) +
+            ' · 收款 ' + countText(summary.payments) + ' 笔 · 已收 ' + money(summary.paymentAmount)),
           items.length > 0
             ? h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '团队当日成交明细' },
               h('thead', null, h('tr', null, ...['客户', '产品', '成交金额', '已收款', '成交日期', '登记销售', '当前负责人'].map(label =>
@@ -4579,11 +4678,12 @@ function screenshotDraftImages(item, localFiles) {
             : caption('该统计窗口内暂无确认成交记录。')));
     }
 
-    function DailyDashboard({ role, leads = [], masterName, onCustomer, canUploadDaily, canBackfillAllDaily, canViewDealDetails, onMaster, onSettings, timezone }) {
+    function DailyDashboard({ role, leads = [], masterName, onCustomer, initialDate = '', canUploadDaily, canBackfillAllDaily, canViewDealDetails, onMaster, onSettings, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
-      const [requestedDate, setDate] = useState('');
+      const [requestedDate, setDate] = useState(initialDate || '');
+      useEffect(() => { if (initialDate) setDate(initialDate); }, [initialDate]);
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [showBackfill, setShowBackfill] = useState(false);
@@ -5137,6 +5237,18 @@ function screenshotDraftImages(item, localFiles) {
       VLM_UPSTREAM_ERROR: '截图识别服务暂不可用，请稍后重试。',
       VLM_TIMEOUT: '截图识别超时，请稍后重试。',
       BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
+      UNAUTHORIZED: '请先登录工作台。',
+      SESSION_REVOKED: '登录状态已失效，请重新登录。',
+      BINDING_REQUIRED: '请先绑定企业微信工作账号。',
+      BINDING_UNVERIFIED: '企业微信工作账号尚未完成核验，请联系管理员。',
+      WECOM_AGENT_CHANGED: '企业微信应用配置已变更，请重新登录。',
+      EXCHANGE_CODE_INVALID: '登录凭证已失效，请重新打开。',
+      BIND_IDENTITY_INVALID: '绑定身份与当前账号不一致，请重新发起绑定。',
+      BIND_TICKET_INVALID: '绑定链接已过期，请重新发起绑定。',
+      MOBILE_SESSION_ARGUMENT: '登录参数不完整，请刷新页面后重试。',
+      MOBILE_SESSION_KIND_FORBIDDEN: '当前登录方式没有该入口权限。',
+      MOBILE_BOARD_FORBIDDEN: '当前账号没有老板看板权限。',
+      NOT_WON: '仅已成交客户可执行该操作。',
       CLIENT_DISCONNECTED: '连接已中断，请重试。',
       STREAM_INCOMPLETE: '回答中断了，请重新生成。',
     };
@@ -5156,12 +5268,16 @@ function screenshotDraftImages(item, localFiles) {
       v2Token = null;
       v2TokenRead = null;
     }
-    function v2Session(force = false) {
+    const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_INVALID', 'MOBILE_SESSION_EXPIRED']);
+    function v2Session(force = false, expectedGeneration = v2SessionGeneration) {
+      if (expectedGeneration !== v2SessionGeneration) {
+        return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
+      }
       if (!force && v2Token && v2Token.expiresAt - Date.now() > 120000) return Promise.resolve(v2Token.token);
       if (force) v2Token = null;
-      if (v2TokenRead) return v2TokenRead;
-      const generation = v2SessionGeneration;
-      const pending = (async () => {
+      if (v2TokenRead && v2TokenRead.generation === expectedGeneration) return v2TokenRead.promise;
+      const generation = expectedGeneration;
+      const promise = (async () => {
         const response = await fetch(teamApi + 'pc-mobile-session', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
         });
@@ -5175,13 +5291,17 @@ function screenshotDraftImages(item, localFiles) {
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000 };
         return data.token;
       })().finally(() => {
-        if (v2TokenRead === pending) v2TokenRead = null;
+        if (v2TokenRead?.promise === promise) v2TokenRead = null;
       });
-      v2TokenRead = pending;
-      return pending;
+      v2TokenRead = { generation, promise };
+      return promise;
     }
 
     async function v2Fetch(path, init, signal, timeoutMs) {
+      const reqGeneration = v2SessionGeneration;
+      const assertSameSession = () => {
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+      };
       const controller = new AbortController();
       const leave = () => controller.abort('leave');
       if (signal?.aborted) leave();
@@ -5189,14 +5309,19 @@ function screenshotDraftImages(item, localFiles) {
       const timer = timeoutMs && setTimeout(() => controller.abort('timeout'), timeoutMs);
       try {
         for (let attempt = 0; ; attempt += 1) {
-          const token = await v2Session(attempt > 0);
+          assertSameSession();
+          const token = await v2Session(attempt > 0, reqGeneration);
+          assertSameSession();
           const headers = new Headers(init.headers);
           headers.set('authorization', 'Bearer ' + token);
           const response = await fetch(v2Base + path, { ...init, headers, signal: controller.signal, redirect: 'error' });
-          if (response.ok) return { response, controller, release: () => { clearTimeout(timer); signal?.removeEventListener('abort', leave); } };
+          assertSameSession();
+          if (response.ok) return { response, controller, reqGeneration, release: () => { clearTimeout(timer); signal?.removeEventListener('abort', leave); } };
           let data = null;
           try { data = JSON.parse(await response.text()); } catch { data = null; }
-          if (attempt === 0 && v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
+          assertSameSession();
+          // 仅允许同一会话代次内因短期令牌过期/失效透明换票重发；登出、视角切换或撤权一律立即终止，绝不跨会话重发业务 POST
+          if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
             if (v2Token?.token === token) v2Token = null;
             continue;
           }
@@ -5214,24 +5339,31 @@ function screenshotDraftImages(item, localFiles) {
 
     async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000 } = {}) {
       const headers = { accept: 'application/json', ...(json !== undefined && { 'content-type': 'application/json' }) };
-      const { response, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
+      const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs);
       try {
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (response.status === 204) return null;
-        try { return await response.json(); }
+        let parsed;
+        try { parsed = await response.json(); }
         catch { throw v2Error('INVALID_RESPONSE', response.status, '服务返回的内容无法读取。'); }
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        return parsed;
       } finally { release(); }
     }
 
     async function v2FetchBlob(url, { signal, timeoutMs = 30000 } = {}) {
       const rel = typeof url === 'string' && url.startsWith(v2Base) ? url.slice(v2Base.length) : url;
-      const { response, release } = await v2Fetch(rel, { method: 'GET', headers: {} }, signal, timeoutMs);
-      try { return await response.blob(); }
-      finally { release(); }
+      const { response, reqGeneration, release } = await v2Fetch(rel, { method: 'GET', headers: {} }, signal, timeoutMs);
+      try {
+        const blob = await response.blob();
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        return blob;
+      } finally { release(); }
     }
 
     async function v2Stream(path, { json, signal, onChunk }) {
-      const { response, controller, release } = await v2Fetch(path, {
+      const { response, controller, reqGeneration, release } = await v2Fetch(path, {
         method: 'POST', headers: { accept: 'text/event-stream', 'content-type': 'application/json' }, body: JSON.stringify(json),
       }, signal, 75000);
       let idle;
@@ -5241,14 +5373,19 @@ function screenshotDraftImages(item, localFiles) {
       try {
         while (true) {
           const { done, value } = await reader.read();
+          if (reqGeneration !== v2SessionGeneration) {
+            await reader.cancel().catch(() => {});
+            throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+          }
           if (done) break;
           arm();
           onChunk(decoder.decode(value, { stream: true }));
         }
         const rest = decoder.decode();
         if (rest) onChunk(rest);
-      } catch {
+      } catch (error) {
         await reader.cancel().catch(() => {});
+        if (error?.code || error?.status) throw error;
         if (controller.signal.reason === 'leave') throw Object.assign(new Error('已停止生成。'), { code: 'PAGE_LEFT' });
         if (controller.signal.reason === 'timeout') throw Object.assign(new Error('长时间没有收到回答，请重试。'), { code: 'REQUEST_TIMEOUT' });
         throw Object.assign(new Error('网络连接中断，请重试。'), { code: 'NETWORK_ERROR' });
@@ -5396,12 +5533,27 @@ function screenshotDraftImages(item, localFiles) {
       }));
     }
 
+    const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
+    const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
+    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|k(?![a-z]))/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
       if (verification?.priceUnverified === true || text.includes('待核价')) return true;
-      const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
-      if (!price.test(text)) return false;
+      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|优惠价|折后价|到手价|预付|另收)(?:是|为|约|只要|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
+      let hasPrice = explicitPrice.test(text);
+      if (!hasPrice) {
+        scaledMoneyPattern.lastIndex = 0;
+        let match;
+        while ((match = scaledMoneyPattern.exec(text))) {
+          const before = text.slice(Math.max(0, match.index - 12), match.index);
+          const after = text.slice(match.index + match[0].length);
+          if (nonPriceUnitTail.test(after) || nonPricePrefixTail.test(before)) continue;
+          hasPrice = true;
+          break;
+        }
+      }
+      if (!hasPrice) return false;
       return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
         !verification.citations.some(source => typeof source === 'string' ? source.trim() :
           source && typeof source === 'object' && !Array.isArray(source) &&
@@ -5554,7 +5706,7 @@ function screenshotDraftImages(item, localFiles) {
                   e.preventDefault(); void askCoach();
                 } }}),
               h('div',{className:'line'},
-                screenshotsAllowed && visButton('上传聊天截图',onAttach,'txt','photo',{disabled}),
+                screenshotsAllowed && visButton('上传聊天截图',typeof onAttach === 'function' ? onAttach : () => {},'txt','photo',{disabled: disabled || typeof onAttach !== 'function'}),
                 h('small',{className:'push' + (v2Length(question) > 300 ? ' red' : '')},v2Length(question) + '/300'))),
             batches.length > 0 && h('div',{className:'row wrap','aria-label':'已识别的截图'},
               ...batches.map((batch,i) => h('span',{key:batch.batchId,className:'pill blue'},
@@ -7186,7 +7338,7 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
-      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now,
+      onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null }) {
       const totals = !legacy && page?.planCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
@@ -7248,7 +7400,8 @@ function screenshotDraftImages(item, localFiles) {
           totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),
           totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
-          visTool('calendar-time', '我的安排', showAgenda, 'mob')),
+          showAgenda && visButton('我的安排' + (Number.isSafeInteger(agendaCount) && agendaCount > 0 ? ' ' + agendaCount : ''),
+            showAgenda, 'plain quiet', 'calendar-time', { title: '打开我的跟进安排与到期提醒队列' })),
         h(VisSplit, { side: 'left' }));
     }
 
@@ -7951,10 +8104,18 @@ function screenshotDraftImages(item, localFiles) {
           })));
     }
 
-    // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
+    // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
+    function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
-      const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', sort: 'uncontacted', stage: '', grade: '', q: '', wecomAccount });
+      const [filters, setFilters] = useState({
+        scope: navParams?.scope || 'mine',
+        planBucket: navParams?.planBucket || 'all',
+        sort: 'uncontacted',
+        stage: '',
+        grade: '',
+        q: '',
+        wecomAccount,
+      });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
@@ -8046,6 +8207,19 @@ function screenshotDraftImages(item, localFiles) {
         void first({ ...filters, wecomAccount });
         return () => cycle.current?.abort();
       }, [revision, wecomAccount]);
+      const appliedNavNonce = useRef('');
+      useEffect(() => {
+        if (!navParams?.nonce || navParams.nonce === appliedNavNonce.current) return;
+        appliedNavNonce.current = navParams.nonce;
+        const next = {
+          ...filters,
+          wecomAccount,
+          bucket: 'ALL',
+          ...(navParams.planBucket && { planBucket: navParams.planBucket }),
+          ...(navParams.scope && { scope: navParams.scope }),
+        };
+        void first(next);
+      }, [navParams?.nonce]);
       useEffect(() => {
         const controller = new AbortController();
         const syncAccounts = () => v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
@@ -8065,6 +8239,22 @@ function screenshotDraftImages(item, localFiles) {
 
       // 链接只决定打开哪位客户，列表始终沿用服务端的跨页顺序。
       const rawItems = page?.items || [];
+      const items = !sopFilter ? rawItems
+        : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
+          : rawItems.filter(c => c.screenshotUpload?.suggested);
+      const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
+        ? selectedId : (externalSelectedId || items[0]?.id || '');
+      const activeCard = items.find(c => c.id === activeId) || null;
+      // P1-05: 保留无头跨客户到期提醒与计划摘要订阅（不渲染厚重日程轴，仅到期时轻提醒 + 开放「我的安排」队列）
+      const visiblePlanIds = [...new Set([activeId, ...rawItems.slice(-49).map(c => c.id)]
+        .filter(cid => cid && /^[A-Za-z0-9_.-]{1,128}$/.test(cid)))].join(',');
+      const scheduleQuery = new URLSearchParams({ bucket: 'active', limit: '1' });
+      if (wecomAccount) scheduleQuery.set('wecomAccount', wecomAccount);
+      if (visiblePlanIds) scheduleQuery.set('visible', visiblePlanIds);
+      const scheduleRead = usePlanRead('/customers/followups?' + scheduleQuery, revision + ':' + planRevision);
+      useEffect(() => {
+        if (scheduleRead.data) setScheduleData(scheduleRead.data);
+      }, [scheduleRead.data]);
       useEffect(() => {
         if (!scheduleData || legacy) return;
         const signature = JSON.stringify([scheduleData.counts, scheduleData.today, scheduleData.summaryByCustomer]);
@@ -8072,12 +8262,6 @@ function screenshotDraftImages(item, localFiles) {
         lastSchedule.current = signature;
         if (previous && signature !== previous && !loading && page?.items.length <= 20) void first(filters, false);
       }, [scheduleData]);
-      const items = !sopFilter ? rawItems
-        : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
-          : rawItems.filter(c => c.screenshotUpload?.suggested);
-      const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-        ? selectedId : (externalSelectedId || items[0]?.id || '');
-      const activeCard = items.find(c => c.id === activeId) || null;
       useEffect(() => {
         const onKey = event => {
           if (event.isComposing || event.target?.closest?.('dialog')) return;
@@ -8157,6 +8341,10 @@ function screenshotDraftImages(item, localFiles) {
             setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
           } }), button('完成', { onClick: () => setFilterOpen(false) }))));
       return h('section', { className: 'sales-visual', ref: shell },
+        scheduleData?.due?.first && h('div', { className: 'sales-plan-alert', role: 'status' },
+          visIcon('clock'), '提醒已到 · ' + scheduleData.due.count + ' 件',
+          h('strong', null, scheduleData.due.first.customerName + ' · ' + scheduleData.due.first.title),
+          quietButton('查看任务', { onClick: () => open(scheduleData.due.first.customerId, scheduleData.due.first) })),
         queue && h(PlanQueue, {
           key: [queue.bucket, queue.time, wecomAccount].join('/'),
           initial: { ...queue, wecomAccount },
@@ -8170,7 +8358,7 @@ function screenshotDraftImages(item, localFiles) {
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
             onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', sort:'uncontacted' }),
-            showAgenda: schedule, legacy, currentLabel,
+            showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             onPendingCall: openPendingCalls,
             onShotJob: job => { if (!job.call) shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); } }),
@@ -8193,20 +8381,42 @@ function screenshotDraftImages(item, localFiles) {
       const [busyId, setBusyId] = useState('');
       const [notice, setNotice] = useState(null);
       const scope = useRef(null);
+      const activeIdRef = useRef(id);
+      activeIdRef.current = id;
+      const revokeKeys = useRef(new Map());
+      const canWriteRef = useRef(false);
       const path = '/customers/' + encodeURIComponent(id) + '/deals';
+
+      const items = Array.isArray(state?.items) ? state.items : [];
+      const summary = state?.summary || { count: items.length, amount: 0, paid: 0, latest: null };
+      const canWrite = Boolean(editable && state && state.canEdit !== false && !state.readOnly);
+      canWriteRef.current = canWrite;
 
       async function load(signal = scope.current?.signal) {
         setLoading(true);
         setError('');
         try {
           const data = await v2Request(path, { signal });
-          if (!signal?.aborted) setState(data);
+          if (signal?.aborted || activeIdRef.current !== id) return false;
+          setState(data);
+          return true;
         } catch (failure) {
-          if (!signal?.aborted) setError(failure.message || '成交记录读取失败');
+          if (signal?.aborted || activeIdRef.current !== id) return false;
+          // 权限失效或客户不可见时立即清除旧成交快照，绝不继续展示旧金额与写按钮
+          if ([401, 403, 404].includes(failure.status) ||
+              ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SALES_REVOKED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            setState(null);
+          }
+          setError(failure.message || '成交记录读取失败');
+          return false;
         } finally {
-          if (!signal?.aborted) setLoading(false);
+          if (!signal?.aborted && activeIdRef.current === id) setLoading(false);
         }
       }
+      useEffect(() => {
+        revokeKeys.current.clear();
+        setState(null);
+      }, [id]);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -8216,15 +8426,19 @@ function screenshotDraftImages(item, localFiles) {
       }, [id, customerVersion, revision]);
 
       async function revokeDeal(item) {
-        if (!editable || busyId) return;
+        if (!canWriteRef.current || busyId) return;
         const reason = await askText('请填写撤销这笔成交的原因（如退款、登记有误，最多 200 字）：', '输入撤销原因（必填）');
         const cleaned = reason?.trim();
-        if (!cleaned) return;
+        const signal = scope.current?.signal;
+        if (!cleaned || !canWriteRef.current || signal?.aborted || activeIdRef.current !== id) return;
         if (Array.from(cleaned).length > 200) {
           setNotice({ error: true, text: '撤销原因最多 200 字。' });
           return;
         }
-        const signal = scope.current?.signal;
+        // P0-08: 同一笔成交+相同原因在结果未确认时复用同一个 requestId，严格满足幂等契约
+        const attemptKey = item.id + '\0' + cleaned;
+        const requestId = revokeKeys.current.get(attemptKey) || crypto.randomUUID();
+        revokeKeys.current.set(attemptKey, requestId);
         setBusyId(item.id);
         setNotice(null);
         try {
@@ -8233,28 +8447,35 @@ function screenshotDraftImages(item, localFiles) {
             signal,
             json: {
               version: state?.version ?? customerVersion,
-              requestId: crypto.randomUUID(),
+              requestId,
               dealId: item.id,
               reason: cleaned,
             },
           });
-          if (signal?.aborted) return;
+          revokeKeys.current.delete(attemptKey);
+          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           setNotice({ text: '已撤销成交记录，相关日报与总表数据将按最新记录同步。' });
-          await load(signal);
+          const ok = await load(signal);
+          if (!ok || signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           onChanged?.();
         } catch (failure) {
-          if (signal?.aborted) return;
+          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
+          if (!uncertain) revokeKeys.current.delete(attemptKey);
           if (failure.status === 409 && failure.code === 'VERSION_CONFLICT') await load(signal);
-          setNotice({ error: true, text: failure.message || '撤销失败，请刷新核对。' });
+          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          setNotice({
+            error: true,
+            text: uncertain
+              ? (failure.message || '撤销结果未确认。') + ' 保持相同原因重试将复用同一请求键，不会重复提交。'
+              : (failure.message || '撤销失败，请刷新核对。'),
+          });
         } finally {
-          if (!signal?.aborted) setBusyId('');
+          if (!signal?.aborted && activeIdRef.current === id) setBusyId('');
         }
       }
 
       const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
-      const items = Array.isArray(state?.items) ? state.items : [];
-      const summary = state?.summary || { count: items.length, amount: 0, paid: 0, latest: null };
-      const canWrite = Boolean(editable && state?.canEdit !== false && !state?.readOnly);
 
       return h('section', { className: 'v-deals-stack', 'aria-label': '客户成交记录' },
         h('div', { className: 'line' },
@@ -8262,7 +8483,7 @@ function screenshotDraftImages(item, localFiles) {
           canWrite && button('+ 登记成交', {
             className: 'sales-button sales-primary',
             disabled: Boolean(busyId),
-            onClick: () => onRegisterDeal?.(),
+            onClick: () => { if (canWriteRef.current) onRegisterDeal?.(); },
           })),
         loading && !state && h(ReadStatus, { text: '正在读取成交记录…', compact: true }),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }), quietButton('重试', { onClick: () => void load() })),
@@ -8287,8 +8508,8 @@ function screenshotDraftImages(item, localFiles) {
             })))));
     }
 
-    // 页内在职客户交接弹窗：严格走 POST /office-api/wecom/transfers（绝不混用成交交接单 /handoffs）
-    function CustomerTransferModal({ id, customerName, onClose, onTransferred }) {
+    // 页内在职客户移交弹窗：严格调用 POST /office-api/wecom/transfers，先读待办再按身份决定是否查候选人
+    function CustomerTransferModal({ id, customerName, canOffer = false, onClose, onTransferred }) {
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
       const [notice, setNotice] = useState('');
@@ -8297,6 +8518,8 @@ function screenshotDraftImages(item, localFiles) {
       const [options, setOptions] = useState([]);
       const [lookupVersion, setLookupVersion] = useState(null);
       const scope = useRef(null);
+      const activeIdRef = useRef(id);
+      activeIdRef.current = id;
 
       async function callTransfer(action, body = {}) {
         const response = await fetch('/office-api/wecom/transfers', {
@@ -8322,18 +8545,39 @@ function screenshotDraftImages(item, localFiles) {
         setLoading(true);
         setError('');
         try {
-          const [listData, lookupData] = await Promise.all([
-            callTransfer('list', { search: customerName || '' }),
-            callTransfer('lookup', { customerId: id }),
-          ]);
-          if (scope.current?.signal.aborted) return;
-          setPending((listData.pending || []).filter(item => item.customerId === id));
-          setOptions(Array.isArray(lookupData.options) ? lookupData.options : []);
-          setLookupVersion(lookupData.version ?? null);
+          const listData = await callTransfer('list', { search: customerName || '' });
+          if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+          const pendingRows = (listData.pending || []).filter(item => item.customerId === id);
+          setPending(pendingRows);
+          // 已有待确认交接或非当前负责人（如接手人）时不调 lookup，避免后端 409 覆盖待办列表
+          if (!canOffer || pendingRows.length > 0) {
+            setOptions([]);
+            setLookupVersion(null);
+            return true;
+          }
+          try {
+            const lookupData = await callTransfer('lookup', { customerId: id });
+            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            setOptions(Array.isArray(lookupData.options) ? lookupData.options : []);
+            setLookupVersion(lookupData.version ?? null);
+          } catch (lookupFailure) {
+            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            if (lookupFailure.status === 409) {
+              const latestList = await callTransfer('list', { search: customerName || '' });
+              if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+              setPending((latestList.pending || []).filter(item => item.customerId === id));
+              setOptions([]);
+              setLookupVersion(null);
+            } else {
+              setError(lookupFailure.message);
+            }
+          }
+          return true;
         } catch (failure) {
-          if (!scope.current?.signal.aborted) setError(failure.message);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          return false;
         } finally {
-          if (!scope.current?.signal.aborted) setLoading(false);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setLoading(false);
         }
       }
 
@@ -8342,51 +8586,53 @@ function screenshotDraftImages(item, localFiles) {
         scope.current = controller;
         void load();
         return () => controller.abort();
-      }, [id]);
+      }, [id, canOffer]);
 
       async function offerTo(target) {
-        if (busy) return;
+        if (busy || !canOffer) return;
         const ok = await askConfirm('确认将「' + customerName + '」交给 ' + target.name + ' 继续服务？\n对方确认前仍由你负责，不会在企微重复转移好友。', '发起交接');
-        if (!ok || scope.current?.signal.aborted) return;
+        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
           await callTransfer('offer', { customerId: id, to: target.userId, receiverId: target.receiverId, version: lookupVersion });
-          if (scope.current?.signal.aborted) return;
+          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
           setNotice('已发起交接，等待对方确认。');
-          await load();
+          const loaded = await load();
+          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted) setError(failure.message);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted) setBusy(false);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
         }
       }
 
       async function handlePending(item, action, label) {
         if (busy) return;
         const ok = await askConfirm('确认' + label + '「' + item.name + '」的交接申请？', label);
-        if (!ok || scope.current?.signal.aborted) return;
+        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
           await callTransfer(action, { customerId: item.customerId, id: item.id });
-          if (scope.current?.signal.aborted) return;
+          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
           setNotice(action === 'accept' ? '已确认接手该客户。' : '已处理该交接申请。');
-          await load();
+          const loaded = await load();
+          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted) setError(failure.message);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted) setBusy(false);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
         }
       }
 
-      return h(Modal, { title: '客户交接', onClose: () => { if (!busy) onClose(); } },
-        h('div', { className: 'line' }, h('h2', null, '客户交接 · ' + customerName), h(CloseButton, { onClose: () => { if (!busy) onClose(); } })),
+      return h(Modal, { title: '在职客户交接', onClose: () => { if (!busy) onClose(); } },
+        h('div', { className: 'line' }, h('h2', null, '在职客户交接 · ' + customerName), h(CloseButton, { onClose: () => { if (!busy) onClose(); } })),
         h('div', { className: 'v-pop' },
           caption('双方都保留企微好友时，由原销售发起、接手人确认。企微后台直接移交的客户请由管理员核对回执。'),
-          loading && h(ReadStatus, { text: '正在向企微核实双方好友关系…', compact: true }),
+          loading && h(ReadStatus, { text: '正在核实交接状态与好友关系…', compact: true }),
           notice && caption(notice, { role: 'status', className: 'sales-feedback' }),
           error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           pending.length > 0 && h('div', { className: 'v-transfer-list' },
@@ -8398,14 +8644,16 @@ function screenshotDraftImages(item, localFiles) {
                 item.side === 'receiver' && !item.stale && button('确认接手', { className: 'sales-button sales-primary', disabled: busy, onClick: () => void handlePending(item, 'accept', '确认接手') }),
                 item.side === 'receiver' && quietButton('退回交接', { disabled: busy, onClick: () => void handlePending(item, 'decline', '退回交接') }),
                 item.side === 'sender' && quietButton('撤回交接', { disabled: busy, onClick: () => void handlePending(item, 'cancel', '撤回交接') }))))),
-          !loading && !error && (options.length > 0
+          !loading && !error && canOffer && pending.length === 0 && (options.length > 0
             ? h('div', { className: 'v-transfer-list' },
               h('strong', null, '可接手的在职同事'),
               ...options.map(opt => h('div', { key: opt.userId + ':' + opt.receiverId, className: 'v-transfer-card' },
                 h('div', { className: 'line' },
                   h('span', null, h('b', null, opt.name), ' · ', opt.account, '（', String(opt.userId || '').slice(-6), '）'),
                   button('交给 TA', { className: 'sales-button sales-primary', disabled: busy, onClick: () => void offerTo(opt) })))))
-            : caption('没有其他已核验的在职好友接待人。企微已移交的客户请由管理员核对回执。'))));
+            : caption('没有其他已核验的在职好友接待人。企微已移交的客户请由管理员核对回执。')),
+          !loading && !error && !canOffer && pending.length === 0 &&
+            caption('暂无待你处理的在职交接申请。')));
     }
 
     // 编辑表单（内嵌在状态卡下方）
@@ -8431,23 +8679,59 @@ function screenshotDraftImages(item, localFiles) {
         if (type !== 'grade' || !card?.id) return;
         const controller = new AbortController();
         setQuoteLoading(true);
-        v2Request('/customers/' + encodeURIComponent(card.id) + '/evidence?limit=30', { signal: controller.signal })
-          .then(res => {
-            if (controller.signal.aborted) return;
-            const list = [];
-            for (const msg of res?.items || res?.messages || []) {
-              if (msg?.direction === 'incoming' && typeof msg.text === 'string' && msg.text.trim()) {
-                list.push({
-                  key: 'shot:' + msg.id,
-                  source: msg.source === 'phone_asr' ? 'recording' : 'screenshot',
-                  evidenceId: String(msg.id),
-                  quote: msg.text.trim().slice(0, 160),
-                  at: msg.occurredAt,
-                });
-              }
+        setSelectedQuoteId('');
+        (async () => {
+          const res = await v2Request('/customers/' + encodeURIComponent(card.id) + '/evidence?limit=30', { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          const list = [];
+          for (const msg of Array.isArray(res?.messages) ? res.messages : []) {
+            // P0-01: 严格读取真实接口字段 messages[].content，且仅允许未撤销的 screenshot_vlm 客户来信
+            const text = typeof msg?.content === 'string' ? msg.content.trim() : '';
+            if (msg?.source === 'screenshot_vlm' && msg.direction === 'incoming' && !msg.revokedAt && msg.id != null && text) {
+              list.push({
+                key: 'shot:' + msg.id,
+                source: 'screenshot',
+                evidenceId: String(msg.id),
+                quote: text.slice(0, 160),
+                at: msg.occurredAt,
+                prefix: '[截图] ',
+              });
             }
-            setQuoteChoices(list.slice(-12).reverse());
-          })
+          }
+          // 同步拉取已转写就绪且非 Markdown、未待核对的录音，仅纳入人工核验后的客户本人发言段
+          const readyRecs = (Array.isArray(res?.recordings) ? res.recordings : [])
+            .filter(rec => rec?.recordingId && rec.state === 'ready' && !rec.revokedAt &&
+              rec.kind !== 'markdown' && !String(rec.recordingId).startsWith('md-') && !rec.speakerReviewPending)
+            .slice(0, 3);
+          const transcripts = await Promise.all(readyRecs.map(rec => {
+            const q = new URLSearchParams({ recordingId: rec.recordingId, offset: '0' });
+            if (Number.isSafeInteger(rec.transcriptVersion)) q.set('version', String(rec.transcriptVersion));
+            return v2Request('/customers/' + encodeURIComponent(card.id) + '/followups/transcript?' + q, { signal: controller.signal })
+              .then(tr => ({ rec, tr }))
+              .catch(() => null);
+          }));
+          if (controller.signal.aborted) return;
+          for (const entry of transcripts) {
+            if (!entry?.tr || entry.tr.speakerReviewPending || !entry.tr.reviewed || !Number.isSafeInteger(entry.tr.version)) continue;
+            for (const line of Array.isArray(entry.tr.lines) ? entry.tr.lines : []) {
+              const text = typeof line?.text === 'string' ? line.text.trim() : '';
+              if (!text || line.speaker !== '客户' || line.scene !== '客户沟通' || line.side !== '客户方' || line.primary !== true || !Number.isSafeInteger(line.index)) continue;
+              list.push({
+                key: 'rec:' + entry.rec.recordingId + ':' + line.index,
+                source: 'recording',
+                evidenceId: 'recording:' + entry.rec.recordingId + ':' + line.index,
+                recordingId: entry.rec.recordingId,
+                transcriptVersion: entry.tr.version,
+                segmentId: line.index,
+                quote: text.slice(0, 160),
+                at: entry.tr.occurredAt || entry.rec.occurredAt,
+                prefix: '[核验录音] ',
+              });
+            }
+          }
+          list.sort((a, b) => (Date.parse(b.at || 0) || 0) - (Date.parse(a.at || 0) || 0));
+          setQuoteChoices(list.slice(0, 16));
+        })()
           .catch(() => { if (!controller.signal.aborted) setQuoteChoices([]); })
           .finally(() => { if (!controller.signal.aborted) setQuoteLoading(false); });
         return () => controller.abort();
@@ -8487,15 +8771,23 @@ function screenshotDraftImages(item, localFiles) {
           const picked = get('sabcGrade') || gradeValue;
           if (!/^[SABC]$/.test(picked)) throw new Error('请选择评级。');
           const patch = { sabcGrade: picked, gradeReason: get('gradeReason').trim() };
-          if (/^[SAB]$/.test(picked) && selectedQuoteId) {
+          if (/^[SAB]$/.test(picked)) {
             const chosen = quoteChoices.find(item => item.key === selectedQuoteId);
-            if (chosen) {
-              patch.gradeEvidence = {
-                source: chosen.source,
+            if (!chosen) throw new Error('定为 S/A/B 级必须选择一条已核验的客户本人原话作为依据。');
+            patch.gradeEvidence = chosen.source === 'recording'
+              ? {
+                source: 'recording',
+                evidenceId: chosen.evidenceId,
+                recordingId: chosen.recordingId,
+                transcriptVersion: chosen.transcriptVersion,
+                segmentId: chosen.segmentId,
+                quote: chosen.quote,
+              }
+              : {
+                source: 'screenshot',
                 evidenceId: chosen.evidenceId,
                 quote: chosen.quote,
               };
-            }
           }
           return { endpoint: 'crm', body: { patch } };
         }
@@ -8544,13 +8836,14 @@ function screenshotDraftImages(item, localFiles) {
               option('', '请选择'), ...Object.entries({ S: 'S 级', A: 'A 级', B: 'B 级', C: 'C 级' }).map(([k, lbl]) => option(k, lbl)))),
             field('理由（选填）', h('input', { name: 'gradeReason', maxLength: 200 }))),
           /^[SAB]$/.test(gradeValue) && h('div', { className: 'sales-form' },
-            field('客户本人原话依据（S/A/B 级核验）', h('select', {
+            field('客户本人原话依据（S/A/B 级必填）', h('select', {
               value: selectedQuoteId,
+              required: true,
               disabled: quoteLoading || busy,
               onChange: event => setSelectedQuoteId(event.target.value),
             },
-            option('', quoteLoading ? '正在读取客户原话…' : quoteChoices.length ? '选择一条客户本人原话（推荐）' : '暂无可引用的客户原话'),
-            ...quoteChoices.map(item => option(item.key, '「' + item.quote.slice(0, 48) + '」' + (item.at ? ' · ' + crmStamp(item.at) : ''))))),
+            option('', quoteLoading ? '正在读取客户原话…' : quoteChoices.length ? '请选择一条已核验的客户本人原话' : '暂无可引用的客户原话'),
+            ...quoteChoices.map(item => option(item.key, (item.prefix || '') + '「' + item.quote.slice(0, 48) + '」' + (item.at ? ' · ' + crmStamp(item.at) : ''))))),
             !quoteLoading && !quoteChoices.length && caption('S/A/B 评级须有客户本人原话依据；若尚未入档，请先上传聊天截图或完成录音发言人核对。'))),
         type === 'tags' && h(Fragment, null,
           tags.length ? h('div', { className: 'sales-actions' }, ...tags.map((tag, index) => h('span', { key: tag.kind + tag.value, className: 'sales-pill' },
@@ -8573,7 +8866,7 @@ function screenshotDraftImages(item, localFiles) {
         error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
         h('div', { className: 'sales-actions' },
           button(busy ? '保存中…' : type === 'deal' ? '确认登记' : type === 'stage' && stage === 'won' ? '去登记成交' : '保存',
-            { type: 'submit', className: 'sales-button sales-primary', disabled: busy }),
+            { type: 'submit', className: 'sales-button sales-primary', disabled: busy || (type === 'grade' && /^[SAB]$/.test(gradeValue) && !selectedQuoteId) }),
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
@@ -8635,6 +8928,9 @@ function screenshotDraftImages(item, localFiles) {
             noteDrafts?.current?.delete(id);
             draftStore?.current?.delete(id);
             shotDrafts?.current?.delete(id);
+            setDetail(null);
+            setEditor(null);
+            setTransferOpen(false);
             setGone(true);
           }
           else setError(failure.message);
@@ -8666,6 +8962,15 @@ function screenshotDraftImages(item, localFiles) {
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
+      const liveEditable = Boolean(mayWrite && plan.data?.canEdit !== false);
+      const editableRef = useRef(liveEditable);
+      editableRef.current = liveEditable;
+      // P0-07: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
+      useEffect(() => {
+        if (!liveEditable) {
+          setEditor(null);
+        }
+      }, [liveEditable]);
       useEffect(() => {
         const next = plan.data;
         if (!next || gone || busy || noteBusy || editor) return;
@@ -8689,6 +8994,7 @@ function screenshotDraftImages(item, localFiles) {
       }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteTags, noteNextDate]);
 
       async function write(endpoint, body) {
+        if (!editableRef.current) throw v2Error('READ_ONLY', 403, '当前为只读模式，无法保存。');
         const signal = scope.current.signal;
         try {
           const result = await v2Request(path + '/' + endpoint, { method: 'POST', json: { ...body, version: version.current ?? detail.version }, signal });
@@ -8698,13 +9004,14 @@ function screenshotDraftImages(item, localFiles) {
         } catch (failure) {
           if (signal.aborted) throw failure;
           const action = crmErrorAction(failure);
-          if (action === 'missing') setGone(true);
+          if (action === 'missing') { setDetail(null); setEditor(null); setTransferOpen(false); setGone(true); }
           if (action === 'refresh') await load(signal);
           throw Object.assign(failure, { handled: action });
         }
       }
       async function run(task, success, closeEditor = false) {
         if (busy) return;
+        if (!editableRef.current) { setEditor(null); setNotice({ error: true, text: '当前为只读模式，无法保存。' }); return; }
         setBusy(true);
         setNotice(null);
         const signal = scope.current.signal;
@@ -8725,6 +9032,7 @@ function screenshotDraftImages(item, localFiles) {
       }
       const decide = (suggestion, decision, fields = {}) => write('crm/suggestion', { signature: suggestion.signature, decision, ...fields });
       async function save(type, data) {
+        if (!editableRef.current) { setEditor(null); throw v2Error('READ_ONLY', 403, '当前为只读模式，无法保存。'); }
         if (data.openDeal) return setEditor({ type: 'deal' });
         await run(async () => {
           if (type !== 'deal') return write(data.endpoint, data.body);
@@ -8774,6 +9082,7 @@ function screenshotDraftImages(item, localFiles) {
         void saveCustomTags([...customTags, clean]);
       }
       async function saveQuickNote(text) {
+        if (!editableRef.current) throw v2Error('READ_ONLY', 403, '当前为只读模式，无法保存。');
         const textVal = text.trim();
         if (!textVal && !noteTags.length) return;
         setNoteBusy(true);
@@ -8855,9 +9164,9 @@ function screenshotDraftImages(item, localFiles) {
             : h('span', { className: 'sales-ctx-val' }, value),
           extraNode);
       };
-      function triggerCoachFromContext() {
+      function triggerCoachFromContext(question = '') {
         openPopup(null);
-        onOpenCoach?.(id);
+        onOpenCoach?.(id, typeof question === 'string' ? question : '');
       }
       function onMediaSaved(type, receipt) {
         if (scope.current?.signal.aborted) return;
@@ -8960,13 +9269,15 @@ function screenshotDraftImages(item, localFiles) {
               }))));
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
-          h('div', { className: 'name' }, h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
+          h('div', { className: 'name' },
+            setDrawer && visTool('users', '客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'mob'),
+            h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
               visPill(crmStages[card.stage] || '跟进中', 'blue')),
           h('div', { className: 'controls' },
             canUseCoach && !card.contactRestricted && visButton('问 AI 军师', () => triggerCoachFromContext(), 'plain blue', 'sparkles'),
             editable && visButton('登记成交', () => { openPopup(null); setEditor({ type: 'deal' }); }, 'plain', 'check'),
-            editable && wecomCustomerId(id) && visButton('交接', () => setTransferOpen(true), 'plain', 'user'),
+            wecomCustomerId(id) && visButton('在职交接', () => setTransferOpen(true), 'plain', 'user'),
             h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
             tools)),
         h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
@@ -9087,7 +9398,7 @@ function screenshotDraftImages(item, localFiles) {
                 quietButton('忽略', { disabled: busy || !suggestion.signature, onClick: () => dismiss(suggestion) })))),
 
             blocked && editable && caption(blocked),
-            editor && h(Modal, { title: '编辑客户信息', onClose: () => { if (!busy) setEditor(null); } },
+            editable && editor && h(Modal, { title: '编辑客户信息', onClose: () => { if (!busy) setEditor(null); } },
               h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
                 onSave: save, onCancel: () => setEditor(null) })),
           centerFeed === 'profile' && h('div', { className: 'v-profile-tab', 'aria-label': '画像与跟进计划' },
@@ -9096,7 +9407,7 @@ function screenshotDraftImages(item, localFiles) {
             h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
             h(CrmPortraitGrid, {
               id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
-              onAskGap: canUseCoach && !card.contactRestricted ? () => triggerCoachFromContext() : null,
+              onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
             })),
           centerFeed === 'deals' && h(CustomerDealsPanel, {
             id, customerVersion: detail.version, editable, revision: dealsRevision,
@@ -9114,7 +9425,7 @@ function screenshotDraftImages(item, localFiles) {
                     h('span', null, ev.text || '—'))))
                   : caption('暂无跟进动态。'))),
         transferOpen && h(CustomerTransferModal, {
-          id, customerName: shortName,
+          id, customerName: shortName, canOffer: editable,
           onClose: () => setTransferOpen(false),
           onTransferred: () => { void load(); onChanged?.(); },
         }),
@@ -12453,14 +12764,16 @@ function callPendingList({request,signal,onSelect,customerId}) {
         item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) : facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
 
-    // Wave 1 独立「AI 军师」过渡挂载容器（复用既有 CoachPanel 防空页；Wave 2 升级为完整多轮+查重+通用问答）
-    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer }) {
+    // Wave 1 独立「AI 军师」过渡挂载容器（严格按当前客户详情复核权限，切客零串用，完整接回截图/画像/计划联动）
+    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null }) {
       const [customers, setCustomers] = useState([]);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
       const [currentId, setCurrentId] = useState(selectedId || '');
-      const [detail, setDetail] = useState(null);
+      const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
       const [batches, setBatches] = useState([]);
+      const [mediaRevision, setMediaRevision] = useState(0);
+      const shotTriggerRef = useRef(null);
       useEffect(() => { if (selectedId) setCurrentId(selectedId); }, [selectedId]);
       useEffect(() => {
         const controller = new AbortController();
@@ -12479,18 +12792,55 @@ function callPendingList({request,signal,onSelect,customerId}) {
           .finally(() => { if (!controller.signal.aborted) setLoading(false); });
         return () => controller.abort();
       }, []);
+
+      function loadCustomerDetail(targetId, signal) {
+        if (!targetId) {
+          setDetailState({ id: '', data: null, loading: false, error: '' });
+          return;
+        }
+        setDetailState({ id: targetId, data: null, loading: true, error: '' });
+        v2Request('/customers/' + encodeURIComponent(targetId), { signal })
+          .then(res => {
+            if (signal?.aborted) return;
+            if (!res?.customer || res.customer.id !== targetId) {
+              setDetailState({ id: targetId, data: null, loading: false, error: '客户资料不一致，请重新读取。' });
+              return;
+            }
+            setDetailState({ id: targetId, data: res, loading: false, error: '' });
+          })
+          .catch(failure => {
+            if (signal?.aborted) return;
+            setDetailState({ id: targetId, data: null, loading: false, error: failure.message || '读取客户详情失败，请重试。' });
+          });
+      }
+
+      const detailScopeRef = useRef(null);
       useEffect(() => {
-        if (!currentId) { setDetail(null); return; }
         const controller = new AbortController();
+        detailScopeRef.current = controller;
         setBatches([]);
-        v2Request('/customers/' + encodeURIComponent(currentId), { signal: controller.signal })
-          .then(res => { if (!controller.signal.aborted && res?.customer) setDetail(res); })
-          .catch(() => { if (!controller.signal.aborted) setDetail(null); });
+        loadCustomerDetail(currentId, controller.signal);
         return () => controller.abort();
       }, [currentId]);
-      const card = detail?.customer || customers.find(item => item.id === currentId) || null;
-      const canEdit = detail ? (detail.canEdit !== false && !detail.readOnly) : (card ? card.canEdit !== false && !card.readOnly : false);
+
+      const detail = detailState.id === currentId ? detailState.data : null;
+      const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
+      const actions = detail?.access?.actions;
       const restricted = Boolean(card?.contactRestricted);
+      const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit !== false &&
+        !card.readOnly && card.canEdit !== false);
+      const canCoach = Boolean(canEdit && !restricted && actions?.coach !== false);
+      const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
+        actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false);
+      const plan = useCustomerPlan({
+        id: currentId,
+        customerName: card?.name || '',
+        editable: canCoach,
+        revision: mediaRevision,
+        ready: Boolean(detail && card),
+        onChanged: () => setMediaRevision(n => n + 1),
+      });
+      const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
       return h('section', { className: 'sales-module-shell', 'aria-label': 'AI 军师' },
         h('div', { className: 'sales-module-head' },
           h('div', null,
@@ -12501,7 +12851,13 @@ function callPendingList({request,signal,onSelect,customerId}) {
               'aria-label': '选择提问客户',
               value: currentId,
               disabled: loading,
-              onChange: event => { setCurrentId(event.target.value); onSelectCustomer?.(event.target.value); },
+              onChange: event => {
+                const nextId = event.target.value;
+                setDetailState({ id: nextId, data: null, loading: Boolean(nextId), error: '' });
+                setBatches([]);
+                setCurrentId(nextId);
+                onSelectCustomer?.(nextId);
+              },
             },
             h('option', { value: '' }, loading ? '正在读取客户…' : '请选择一位客户'),
             ...customers.map(item => h('option', { key: item.id, value: item.id }, item.name))),
@@ -12509,27 +12865,66 @@ function callPendingList({request,signal,onSelect,customerId}) {
         error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
         !currentId && !loading && h('section', { className: 'sales-soft-card' },
           caption('请从上方选择一位由你负责的客户，即可开始向 AI 军师提问。')),
+        currentId && detailState.loading && h('section', { className: 'sales-soft-card' },
+          h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
+        currentId && !detailState.loading && detailState.error && h('section', { className: 'sales-soft-card', role: 'alert' },
+          caption(detailState.error, { className: 'sales-feedback', 'data-error': true }),
+          quietButton('重新读取', { onClick: () => loadCustomerDetail(currentId, detailScopeRef.current?.signal) })),
         currentId && card && restricted && h('section', { className: 'sales-soft-card', role: 'alert' },
           h('strong', null, '客户已设勿扰 / 限制联系'),
           caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。')),
-        currentId && card && !restricted && !canEdit && h('section', { className: 'sales-soft-card', role: 'status' },
-          h('strong', null, '同事负责的客户（只读）'),
-          caption('仅负责人本人可对该客户使用 AI 军师写操作。')),
-        currentId && card && !restricted && canEdit && h('div', { className: 'sales-visual' },
+        currentId && card && !restricted && !canCoach && h('section', { className: 'sales-soft-card', role: 'status' },
+          h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
+          caption(!canEdit ? '仅负责人本人可对该客户使用 AI 军师写操作。' : '当前会话或权限不支持对该客户生成军师建议。')),
+        currentId && card && canCoach && h('div', { className: 'sales-visual' },
+          canShot && h(ScreenshotImport, {
+            key: 'coach-shots:' + currentId,
+            lead: { id: currentId, name: card.name },
+            triggerUploadRef: shotTriggerRef,
+            compact: true,
+            onSaved: receipt => {
+              if (receipt?.batchId) {
+                setBatches(list => list.some(b => b.batchId === receipt.batchId)
+                  ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
+              }
+              setMediaRevision(n => n + 1);
+              plan.refresh();
+            },
+          }),
           h(CoachPanel, {
             key: 'standalone-coach:' + currentId,
             lead: { id: currentId, name: card.name },
             card,
+            plan,
             batches,
             setBatches,
+            seedTrigger: activeSeed,
+            onSeedUsed: () => onConsumeSeed?.(),
+            onAttach: canShot ? () => shotTriggerRef.current?.() : undefined,
+            onNextStep: plan.canCreate && !plan.locked ? (text, onCreated) => {
+              const suggestion = {
+                kind: 'check',
+                title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
+                quote: text.slice(0, 240),
+                reason: '来自军师的建议，保存前可修改。默认仅内部核对。',
+              };
+              plan.edit({
+                action: 'create',
+                suggestion: true,
+                onCreated,
+                choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
+              });
+            } : null,
             onProfile: () => onOpenCustomer?.(currentId),
             onLocate: () => onOpenCustomer?.(currentId),
             onViewPlan: () => onOpenCustomer?.(currentId),
-          })));
+          }),
+          plan.editor));
     }
 
     function RedlineModulePage({ qualityId, leads, onCustomer }) {
       const [sub, setSub] = useState(qualityId ? 'quality' : 'redline');
+      useEffect(() => { if (qualityId) setSub('quality'); }, [qualityId]);
       const people = new Map((leads || []).flatMap(item => item.owner?.id ? [[item.owner.id, item.owner.name]] : []));
       return h('section', { className: 'sales-module-shell', 'aria-label': '红线处置' },
         h('div', { className: 'sales-module-head' },
@@ -12540,7 +12935,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             button('红线告警', { className: sub === 'redline' ? 'sales-button sales-primary' : 'sales-button', 'aria-pressed': sub === 'redline', onClick: () => setSub('redline') }),
             button('行为抽查', { className: sub === 'quality' ? 'sales-button sales-primary' : 'sales-button', 'aria-pressed': sub === 'quality', onClick: () => setSub('quality') }))),
         sub === 'quality'
-          ? h(QualityReviews, { initialId: qualityId, people })
+          ? h(QualityReviews, { key: qualityId || 'all', initialId: qualityId, people })
           : h(RedlineBoard, { onCustomer }));
     }
 
@@ -12565,7 +12960,10 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const temporarySalesView = data?.viewMode === 'sales';
       const salesAccess = data?.salesAccess !== false;
       const boardAccess = teamMode ? data?.bossBoard === true : manager;
-      const [qualityId] = useState(link.get('quality'));
+      const [qualityId, setQualityId] = useState(link.get('quality') || '');
+      const [navCustomerParams, setNavCustomerParams] = useState(null);
+      const [navReportDate, setNavReportDate] = useState('');
+      const [coachSeed, setCoachSeed] = useState(null);
       const companySetup = data?.settingsAdmin ?? admin;
       const readOnlyCompany = manager && !companySetup;
       const peopleAdmin = data?.peopleAdmin ?? admin;
@@ -12583,7 +12981,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '销售资料库', '公司', 'book', 'AI 写回复时参考的产品和话术资料。'],
         companySetup && ['notify', '通知设置', '公司', 'message', '设置通知通道、播报群和提醒时间。'],
         teamAccounts && ['accounts', '销售账号', '团队', 'users', '查看团队登录方式和账号状态。'],
-        data?.qualityReview && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
+        canViewRedline && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
         teamMode && canViewRedline && data?.person && ['redline', '红线处置', '团队', 'shield', '销售会话命中红线规则的告警，确认违规、标记整改或误报忽略。'],
       ].filter(Boolean);
       const sectionAlias = { followup: 'ai', people: 'accounts', status: 'connect' };
@@ -12601,8 +12999,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const initialState = () => {
         const linked = linkedSettingsSection();
         if (linked !== null) return { tab: 'workbench', settingsOpen: true, section: linked };
-        if (qualityId && canViewRedline) return { tab: 'workbench', settingsOpen: true, section: 'quality' };
-        if (!salesAccess || (companySetup && link.get('setup') === '1')) return { tab: 'workbench', settingsOpen: true, section: '' };
+        if (qualityId && canViewRedline) return { tab: 'redline', settingsOpen: false, section: '' };
+        if (!salesAccess || link.get('setup') === '1' || link.get('sales-entry') === 'setup') return { tab: 'workbench', settingsOpen: true, section: '' };
         return { tab: linkedTab(window.location.hash) || 'workbench', settingsOpen: false, section: '' };
       };
       const init = initialState();
@@ -12713,7 +13111,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
       const handleLogout = () => {
         v2ResetSession();
-        if (teamMode && typeof window !== 'undefined' && window.parent && window.parent !== window) {
+        if (teamMode && typeof window !== 'undefined' && window.parent && window.parent !== window && hostGenerationRef.current > 0) {
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('out-' + Date.now());
           seenLogoutIds.current.add(requestId);
@@ -12729,11 +13127,18 @@ function callPendingList({request,signal,onSelect,customerId}) {
         onLogout?.();
       };
 
-      const navigateModule = (module, rawParams = {}) => {
+      const navigateModule = (module, rawParams = undefined) => {
+        if (!SALES_NAV_MODULES.includes(module)) {
+          return { ok: false, reason: 'invalid', module: activeModule };
+        }
+        const validated = validateSalesNavParams(module, rawParams);
+        if (!validated.ok) {
+          return { ok: false, reason: 'invalid', module: activeModule };
+        }
         if (!canAccessSalesModule(module, { salesAccess, boardOnly: Boolean(data?.boardOnly), capabilities })) {
           return { ok: false, reason: 'forbidden', module: activeModule };
         }
-        const params = sanitizeSalesNavParams(module, rawParams);
+        const params = validated.params;
         if (module === 'settings') {
           showSettings(params.section || '');
           return { ok: true, module: 'settings' };
@@ -12747,14 +13152,23 @@ function callPendingList({request,signal,onSelect,customerId}) {
         }
         if (module === 'customers') {
           if (params.customerId) setSelectedCustomerId(params.customerId);
+          if (params.planBucket || params.scope) {
+            setNavCustomerParams({
+              ...(params.planBucket && { planBucket: params.planBucket }),
+              ...(params.scope && { scope: params.scope }),
+              nonce: Date.now() + ':' + Math.random().toString(36).slice(2, 7),
+            });
+          }
           go('workbench');
           return { ok: true, module: 'customers' };
         }
         if (module === 'reports') {
+          if (params.date) setNavReportDate(params.date);
           go('reports');
           return { ok: true, module: 'reports' };
         }
         if (module === 'redline') {
+          if (params.qualityId) setQualityId(params.qualityId);
           go('redline');
           return { ok: true, module: 'redline' };
         }
@@ -12777,26 +13191,24 @@ function callPendingList({request,signal,onSelect,customerId}) {
         const onMessage = event => {
           if (event.origin !== origin || event.source !== window.parent) return;
           const msg = event.data;
-          if (!msg || typeof msg !== 'object' || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return;
+          if (!validateSalesNavEnvelope(msg)) return;
           if (msg.type === 'SALES_HOST_ACK') {
+            if (msg.generation < hostGenerationRef.current) return;
             acked = true;
             clearTimeout(timeout);
-            if (Number.isSafeInteger(msg.generation) && msg.generation >= hostGenerationRef.current) {
-              hostGenerationRef.current = msg.generation;
-            }
+            hostGenerationRef.current = msg.generation;
             setHostSubmenuActive(msg.submenuAvailable === true);
             return;
           }
           if (msg.type === 'SALES_NAVIGATE') {
-            const gen = Number.isSafeInteger(msg.generation) ? msg.generation : 0;
-            if (gen < hostGenerationRef.current) return;
-            hostGenerationRef.current = gen;
+            if (msg.generation < hostGenerationRef.current) return;
+            hostGenerationRef.current = msg.generation;
             const current = navStateLatest.current;
             const res = current.navigateModule(msg.module, msg.params);
             post({
               type: 'SALES_NAVIGATED',
               requestId: msg.requestId,
-              generation: gen,
+              generation: msg.generation,
               ok: res.ok,
               module: res.module,
               ...(res.reason && { reason: res.reason }),
@@ -12804,8 +13216,9 @@ function callPendingList({request,signal,onSelect,customerId}) {
             return;
           }
           if (msg.type === 'SALES_LOGOUT') {
-            if (typeof msg.requestId === 'string' && seenLogoutIds.current.has(msg.requestId)) return;
-            if (typeof msg.requestId === 'string') seenLogoutIds.current.add(msg.requestId);
+            if (hostGenerationRef.current > 0 && msg.generation !== hostGenerationRef.current) return;
+            if (seenLogoutIds.current.has(msg.requestId)) return;
+            seenLogoutIds.current.add(msg.requestId);
             v2ResetSession();
             onLogout?.();
           }
@@ -12827,7 +13240,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
       }, []);
 
       useEffect(() => {
-        if (!handshakeReadyRef.current || !teamMode || typeof window === 'undefined' || !window.parent || window.parent === window) return;
+        if (!handshakeReadyRef.current || hostGenerationRef.current <= 0 || !teamMode || typeof window === 'undefined' || !window.parent || window.parent === window) return;
         try {
           window.parent.postMessage({
             version: SALES_NAV_VERSION,
@@ -12898,7 +13311,12 @@ function callPendingList({request,signal,onSelect,customerId}) {
         try {
           const session = await salesApi('session-info');
           setSetupError('');
-          setData(current => ({ ...current, setupComplete: session.setupComplete }));
+          setData(current => ({
+            ...current,
+            setupComplete: session.setupComplete,
+            ...(session.role !== undefined && { role: session.role }),
+            ...(session.capabilities !== undefined && { capabilities: session.capabilities }),
+          }));
         } catch (failure) { setSetupError(failure.message); }
       }
 
@@ -13001,7 +13419,13 @@ function callPendingList({request,signal,onSelect,customerId}) {
             caption('点击右上角「设置」或前往「老板看板」查看全公司数据。'));
         }
         if (tab === 'coach' && useV2Workbench) {
-          return h(CoachModuleHost, { selectedId: selectedCustomerId, onSelectCustomer: setSelectedCustomerId, onOpenCustomer: onCustomer });
+          return h(CoachModuleHost, {
+            selectedId: selectedCustomerId,
+            onSelectCustomer: setSelectedCustomerId,
+            onOpenCustomer: onCustomer,
+            coachSeed,
+            onConsumeSeed: () => setCoachSeed(null),
+          });
         }
         if (tab === 'redline' && canViewRedline) {
           return h(RedlineModulePage, { qualityId, leads, onCustomer });
@@ -13013,6 +13437,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         }
         if (tab === 'reports' && canViewReports) {
           return h(DailyDashboard, { role, leads, masterName, onMaster, onCustomer,
+            initialDate: navReportDate,
             canUploadDaily: data?.person?.capabilities?.uploadDaily,
             canBackfillAllDaily: capabilities.backfillAllDaily,
             canViewDealDetails: capabilities.viewTeamDealDetails,
@@ -13026,6 +13451,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             revision: crmRevision,
             wecomAccount,
             externalSelectedId: selectedCustomerId,
+            navParams: navCustomerParams,
             onSelectCustomer: setSelectedCustomerId,
             onSyncAccounts: setWecomAccounts,
             onArchiveSettings: () => showSettings('my-followup-location'),
@@ -13038,7 +13464,15 @@ function callPendingList({request,signal,onSelect,customerId}) {
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && canViewRedline && data?.person ? () => go('redline') : null,
               switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
-              onOpenCoach: cid => { if (cid) setSelectedCustomerId(cid); go('coach'); },
+              onOpenCoach: (cid, question) => {
+                if (cid) setSelectedCustomerId(cid);
+                if (typeof question === 'string' && question.trim()) {
+                  setCoachSeed({ id: Date.now() + ':' + Math.random().toString(36).slice(2, 6), customerId: cid || '', question: question.trim() });
+                } else {
+                  setCoachSeed(null);
+                }
+                go('coach');
+              },
               onReports, onMaster, masterName,
             },
           });
@@ -13095,6 +13529,15 @@ function callPendingList({request,signal,onSelect,customerId}) {
                 onClick: () => void chatSync(),
               }, glyph('refresh', 13)),
               data?.boardOnly && h('a', { className: 'sales-cmd-btn', href: '/sales/team?bind=1' }, '绑定企微'))),
+
+          // 宽侧栏接管导航时仍保留独立的视角切换与刷新微条（仅当账号具备视角切换能力时渲染，防管理员切到销售视角后回不去）
+          hostSubmenuActive && data?.viewMode && h('div', { className: 'sales-view-switch-bar', role: 'region', 'aria-label': '工作台视角切换' },
+            h('span', { className: 'sales-pill', 'data-tone': temporarySalesView ? 'orange' : 'blue' },
+              temporarySalesView ? (data.person?.name || '当前账号') + ' · 销售视角' : '管理员视角'),
+            h('button', {
+              type: 'button', className: 'sales-cmd-btn', disabled: busy,
+              onClick: () => void switchViewMode(),
+            }, data.viewMode === 'sales' ? '返回管理员' : '销售视角')),
 
           data?.upgradeMessage && h('p', { className: 'sales-banner', role: 'status' }, data.upgradeMessage),
           feedback && !settingsOpen && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
@@ -13261,12 +13704,36 @@ function callPendingList({request,signal,onSelect,customerId}) {
       });
       const pendingNavRef = useRef(null);
       const inFlightNavRef = useRef(null);
+      const navTimeoutRef = useRef(null);
+      const iframeReadyRef = useRef(false);
       const seenLogoutRef = useRef(new Set());
 
       useEffect(() => {
         generationRef.current += 1;
         const currentGeneration = generationRef.current;
         const origin = window.location.origin;
+        iframeReadyRef.current = false;
+        const clearNavTimer = () => {
+          if (navTimeoutRef.current) {
+            clearTimeout(navTimeoutRef.current);
+            navTimeoutRef.current = null;
+          }
+        };
+        const resetSessionState = () => {
+          clearNavTimer();
+          inFlightNavRef.current = null;
+          pendingNavRef.current = null;
+          iframeReadyRef.current = false;
+          if (typeof window !== 'undefined' && window[SALES_SIDEBAR_PENDING_KEY]) {
+            delete window[SALES_SIDEBAR_PENDING_KEY];
+          }
+          navStateRef.current = {
+            activeModule: 'customers',
+            salesAccess: false,
+            capabilities: { viewTeamDaily: false, viewTeamDealDetails: false, backfillAllDaily: false, qualityReview: false },
+            badges: {},
+          };
+        };
         const dispatchSync = () => {
           try { window.dispatchEvent(new CustomEvent('dsh-sales-sidebar-sync')); } catch {}
         };
@@ -13279,7 +13746,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
           } catch { return false; }
         };
         const sendHostAck = () => {
-          postToIframe({
+          if (!iframeReadyRef.current) return false;
+          return postToIframe({
             type: 'SALES_HOST_ACK',
             generation: currentGeneration,
             submenuAvailable: Boolean(window[SALES_SIDEBAR_HOST_KEY]),
@@ -13288,22 +13756,40 @@ function callPendingList({request,signal,onSelect,customerId}) {
         };
         const sendNavigate = (module, rawParams) => {
           if (!SALES_NAV_MODULES.includes(module)) return false;
-          const params = sanitizeSalesNavParams(module, rawParams);
+          const validated = validateSalesNavParams(module, rawParams);
+          if (!validated.ok) return false;
+          const params = validated.params;
+          // P1-01: iframe 未 READY 前只记录最后一次有效目标，不视为已投递；待 READY 后立即重发
+          if (!iframeReadyRef.current) {
+            pendingNavRef.current = { module, params };
+            return true;
+          }
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('nav-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
           const message = { type: 'SALES_NAVIGATE', requestId, generation: currentGeneration, module, params };
+          clearNavTimer();
           inFlightNavRef.current = { requestId, generation: currentGeneration, module };
           if (!postToIframe(message)) {
+            inFlightNavRef.current = null;
             pendingNavRef.current = { module, params };
             return false;
           }
+          navTimeoutRef.current = setTimeout(() => {
+            if (inFlightNavRef.current?.requestId === requestId) {
+              inFlightNavRef.current = null;
+            }
+            navTimeoutRef.current = null;
+          }, 1500);
           return true;
         };
         const broadcastLogout = () => {
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('out-' + Date.now());
           seenLogoutRef.current.add(requestId);
-          postToIframe({ type: 'SALES_LOGOUT', requestId, generation: currentGeneration });
+          const wasReady = iframeReadyRef.current;
+          resetSessionState();
+          dispatchSync();
+          if (wasReady) postToIframe({ type: 'SALES_LOGOUT', requestId, generation: currentGeneration });
         };
 
         const bridge = {
@@ -13313,33 +13799,39 @@ function callPendingList({request,signal,onSelect,customerId}) {
         };
         window[SALES_SIDEBAR_NAV_KEY] = bridge;
         if (window[SALES_SIDEBAR_PENDING_KEY]?.module) {
-          pendingNavRef.current = window[SALES_SIDEBAR_PENDING_KEY];
+          const rawPending = window[SALES_SIDEBAR_PENDING_KEY];
           delete window[SALES_SIDEBAR_PENDING_KEY];
+          const checked = validateSalesNavParams(rawPending.module, rawPending.params);
+          if (SALES_NAV_MODULES.includes(rawPending.module) && checked.ok) {
+            pendingNavRef.current = { module: rawPending.module, params: checked.params };
+          }
         }
 
         const onMessage = event => {
           if (event.origin !== origin) return;
           if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
           const msg = event.data;
-          if (!msg || typeof msg !== 'object' || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return;
+          if (!validateSalesNavEnvelope(msg)) return;
           if (msg.type === 'SALES_READY' || msg.type === 'SALES_STATE_SYNC') {
-            if (msg.type === 'SALES_STATE_SYNC' && Number.isSafeInteger(msg.generation) && msg.generation !== currentGeneration) return;
-            const nextModule = SALES_NAV_MODULES.includes(msg.module) ? msg.module : navStateRef.current.activeModule;
-            const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess !== false });
+            if (msg.type === 'SALES_STATE_SYNC' && msg.generation !== currentGeneration) return;
+            const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess === true });
             navStateRef.current = {
-              activeModule: nextModule,
-              salesAccess: msg.salesAccess !== false,
+              activeModule: msg.module,
+              salesAccess: msg.salesAccess === true,
               capabilities: nextCaps,
-              badges: msg.badges && typeof msg.badges === 'object' ? { ...msg.badges } : {},
+              badges: isPlainObj(msg.badges) ? { ...msg.badges } : {},
             };
-            dispatchSync();
             if (msg.type === 'SALES_READY') {
+              iframeReadyRef.current = true;
+              dispatchSync();
               sendHostAck();
               if (pendingNavRef.current) {
                 const queued = pendingNavRef.current;
                 pendingNavRef.current = null;
                 sendNavigate(queued.module, queued.params);
               }
+            } else {
+              dispatchSync();
             }
             return;
           }
@@ -13347,22 +13839,20 @@ function callPendingList({request,signal,onSelect,customerId}) {
             if (msg.generation !== currentGeneration) return;
             const inflight = inFlightNavRef.current;
             if (!inflight || inflight.requestId !== msg.requestId || inflight.generation !== msg.generation) return;
+            if (msg.ok && msg.module !== inflight.module) return;
+            clearNavTimer();
             inFlightNavRef.current = null;
-            if (msg.ok && SALES_NAV_MODULES.includes(msg.module)) {
+            if (msg.ok) {
               navStateRef.current = { ...navStateRef.current, activeModule: msg.module };
               dispatchSync();
             }
             return;
           }
           if (msg.type === 'SALES_LOGOUT') {
-            if (typeof msg.requestId === 'string' && seenLogoutRef.current.has(msg.requestId)) return;
-            if (typeof msg.requestId === 'string') seenLogoutRef.current.add(msg.requestId);
-            navStateRef.current = {
-              activeModule: 'customers',
-              salesAccess: false,
-              capabilities: { viewTeamDaily: false, viewTeamDealDetails: false, backfillAllDaily: false, qualityReview: false },
-              badges: {},
-            };
+            if (msg.generation !== currentGeneration) return;
+            if (seenLogoutRef.current.has(msg.requestId)) return;
+            seenLogoutRef.current.add(msg.requestId);
+            resetSessionState();
             dispatchSync();
           }
         };
@@ -13371,7 +13861,10 @@ function callPendingList({request,signal,onSelect,customerId}) {
         window.addEventListener('dsh-sales-sidebar-host-change', onHostChange);
         return () => {
           generationRef.current += 1;
+          clearNavTimer();
           inFlightNavRef.current = null;
+          pendingNavRef.current = null;
+          iframeReadyRef.current = false;
           window.removeEventListener('message', onMessage);
           window.removeEventListener('dsh-sales-sidebar-host-change', onHostChange);
           if (window[SALES_SIDEBAR_NAV_KEY] === bridge) delete window[SALES_SIDEBAR_NAV_KEY];

@@ -268,7 +268,7 @@
     }
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
-      onSearch, onChange, onOpen, more, showFilters, showAgenda, legacy, onRetryGrouping, currentLabel, now,
+      onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null }) {
       const totals = !legacy && page?.planCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
@@ -330,7 +330,8 @@
           totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),
           totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
-          visTool('calendar-time', '我的安排', showAgenda, 'mob')),
+          showAgenda && visButton('我的安排' + (Number.isSafeInteger(agendaCount) && agendaCount > 0 ? ' ' + agendaCount : ''),
+            showAgenda, 'plain quiet', 'calendar-time', { title: '打开我的跟进安排与到期提醒队列' })),
         h(VisSplit, { side: 'left' }));
     }
 

@@ -82,17 +82,23 @@ const SUBMENU_RUNTIME_CODE = `
 			const [navState, setNavState] = (0, react.useState)(_salesDefaultState);
 			(0, react.useEffect)(() => {
 				if (typeof window === "undefined") return;
-				window[_SALES_HOST_KEY] = true;
-				window.dispatchEvent(new CustomEvent("dsh-sales-sidebar-host-change", { detail: { active: true } }));
 				const sync = () => setNavState(_salesDefaultState());
 				sync();
 				window.addEventListener("dsh-sales-sidebar-sync", sync);
 				return () => {
 					window.removeEventListener("dsh-sales-sidebar-sync", sync);
+				};
+			}, []);
+			(0, react.useEffect)(() => {
+				if (typeof window === "undefined") return;
+				const hostActive = Boolean(wide);
+				window[_SALES_HOST_KEY] = hostActive;
+				window.dispatchEvent(new CustomEvent("dsh-sales-sidebar-host-change", { detail: { active: hostActive } }));
+				return () => {
 					window[_SALES_HOST_KEY] = false;
 					window.dispatchEvent(new CustomEvent("dsh-sales-sidebar-host-change", { detail: { active: false } }));
 				};
-			}, []);
+			}, [wide]);
 			(0, react.useEffect)(() => {
 				if (active) setExpanded(true);
 			}, [active]);
@@ -248,11 +254,13 @@ export function prepareOfficeSidebar(profile, runtimePackage, { env = process.en
   return { enabled: true, folder: target, sourceSha256, outputSha256, patchBlock: MANAGED_PATCH_BLOCK };
 }
 
+const MANAGED_PATCH_PATTERN = /^- id:[ \t]*ui-sidebar(?:[ \t]*#[^\n]*)?\n[ \t]+disabled:[ \t]*true(?:[ \t]*#[^\n]*)?\n- insert:(?:[ \t]*#[^\n]*)?\n[ \t]+- id:[ \t]*office-sidebar(?:[ \t]*#[^\n]*)?\n[ \t]+name:[ \t]*['"]?\.\/office-sidebar\/index\.mjs['"]?(?:[ \t]*#[^\n]*)?(?:\n|$)/gm;
+
 export function syncProfileCordisPatch(profile, patchBlock) {
   const patchFile = join(profile, 'cordis.patch.yml');
   const existing = existsSync(patchFile) ? readFileSync(patchFile, 'utf8') : '[]\n';
   const normalized = existing.replace(/\r\n/g, '\n');
-  const stripped = normalized.split(MANAGED_PATCH_BLOCK).join('');
+  const stripped = normalized.split(MANAGED_PATCH_BLOCK).join('').replace(MANAGED_PATCH_PATTERN, '');
   let next;
   if (!patchBlock) {
     next = stripped.trim() ? (stripped.endsWith('\n') ? stripped : stripped + '\n') : '[]\n';

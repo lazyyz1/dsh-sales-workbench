@@ -67,14 +67,16 @@
         item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) : facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
 
-    // Wave 1 独立「AI 军师」过渡挂载容器（复用既有 CoachPanel 防空页；Wave 2 升级为完整多轮+查重+通用问答）
-    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer }) {
+    // Wave 1 独立「AI 军师」过渡挂载容器（严格按当前客户详情复核权限，切客零串用，完整接回截图/画像/计划联动）
+    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null }) {
       const [customers, setCustomers] = useState([]);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
       const [currentId, setCurrentId] = useState(selectedId || '');
-      const [detail, setDetail] = useState(null);
+      const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
       const [batches, setBatches] = useState([]);
+      const [mediaRevision, setMediaRevision] = useState(0);
+      const shotTriggerRef = useRef(null);
       useEffect(() => { if (selectedId) setCurrentId(selectedId); }, [selectedId]);
       useEffect(() => {
         const controller = new AbortController();
@@ -93,18 +95,55 @@
           .finally(() => { if (!controller.signal.aborted) setLoading(false); });
         return () => controller.abort();
       }, []);
+
+      function loadCustomerDetail(targetId, signal) {
+        if (!targetId) {
+          setDetailState({ id: '', data: null, loading: false, error: '' });
+          return;
+        }
+        setDetailState({ id: targetId, data: null, loading: true, error: '' });
+        v2Request('/customers/' + encodeURIComponent(targetId), { signal })
+          .then(res => {
+            if (signal?.aborted) return;
+            if (!res?.customer || res.customer.id !== targetId) {
+              setDetailState({ id: targetId, data: null, loading: false, error: '客户资料不一致，请重新读取。' });
+              return;
+            }
+            setDetailState({ id: targetId, data: res, loading: false, error: '' });
+          })
+          .catch(failure => {
+            if (signal?.aborted) return;
+            setDetailState({ id: targetId, data: null, loading: false, error: failure.message || '读取客户详情失败，请重试。' });
+          });
+      }
+
+      const detailScopeRef = useRef(null);
       useEffect(() => {
-        if (!currentId) { setDetail(null); return; }
         const controller = new AbortController();
+        detailScopeRef.current = controller;
         setBatches([]);
-        v2Request('/customers/' + encodeURIComponent(currentId), { signal: controller.signal })
-          .then(res => { if (!controller.signal.aborted && res?.customer) setDetail(res); })
-          .catch(() => { if (!controller.signal.aborted) setDetail(null); });
+        loadCustomerDetail(currentId, controller.signal);
         return () => controller.abort();
       }, [currentId]);
-      const card = detail?.customer || customers.find(item => item.id === currentId) || null;
-      const canEdit = detail ? (detail.canEdit !== false && !detail.readOnly) : (card ? card.canEdit !== false && !card.readOnly : false);
+
+      const detail = detailState.id === currentId ? detailState.data : null;
+      const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
+      const actions = detail?.access?.actions;
       const restricted = Boolean(card?.contactRestricted);
+      const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit !== false &&
+        !card.readOnly && card.canEdit !== false);
+      const canCoach = Boolean(canEdit && !restricted && actions?.coach !== false);
+      const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
+        actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false);
+      const plan = useCustomerPlan({
+        id: currentId,
+        customerName: card?.name || '',
+        editable: canCoach,
+        revision: mediaRevision,
+        ready: Boolean(detail && card),
+        onChanged: () => setMediaRevision(n => n + 1),
+      });
+      const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
       return h('section', { className: 'sales-module-shell', 'aria-label': 'AI 军师' },
         h('div', { className: 'sales-module-head' },
           h('div', null,
@@ -115,7 +154,13 @@
               'aria-label': '选择提问客户',
               value: currentId,
               disabled: loading,
-              onChange: event => { setCurrentId(event.target.value); onSelectCustomer?.(event.target.value); },
+              onChange: event => {
+                const nextId = event.target.value;
+                setDetailState({ id: nextId, data: null, loading: Boolean(nextId), error: '' });
+                setBatches([]);
+                setCurrentId(nextId);
+                onSelectCustomer?.(nextId);
+              },
             },
             h('option', { value: '' }, loading ? '正在读取客户…' : '请选择一位客户'),
             ...customers.map(item => h('option', { key: item.id, value: item.id }, item.name))),
@@ -123,27 +168,66 @@
         error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
         !currentId && !loading && h('section', { className: 'sales-soft-card' },
           caption('请从上方选择一位由你负责的客户，即可开始向 AI 军师提问。')),
+        currentId && detailState.loading && h('section', { className: 'sales-soft-card' },
+          h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
+        currentId && !detailState.loading && detailState.error && h('section', { className: 'sales-soft-card', role: 'alert' },
+          caption(detailState.error, { className: 'sales-feedback', 'data-error': true }),
+          quietButton('重新读取', { onClick: () => loadCustomerDetail(currentId, detailScopeRef.current?.signal) })),
         currentId && card && restricted && h('section', { className: 'sales-soft-card', role: 'alert' },
           h('strong', null, '客户已设勿扰 / 限制联系'),
           caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。')),
-        currentId && card && !restricted && !canEdit && h('section', { className: 'sales-soft-card', role: 'status' },
-          h('strong', null, '同事负责的客户（只读）'),
-          caption('仅负责人本人可对该客户使用 AI 军师写操作。')),
-        currentId && card && !restricted && canEdit && h('div', { className: 'sales-visual' },
+        currentId && card && !restricted && !canCoach && h('section', { className: 'sales-soft-card', role: 'status' },
+          h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
+          caption(!canEdit ? '仅负责人本人可对该客户使用 AI 军师写操作。' : '当前会话或权限不支持对该客户生成军师建议。')),
+        currentId && card && canCoach && h('div', { className: 'sales-visual' },
+          canShot && h(ScreenshotImport, {
+            key: 'coach-shots:' + currentId,
+            lead: { id: currentId, name: card.name },
+            triggerUploadRef: shotTriggerRef,
+            compact: true,
+            onSaved: receipt => {
+              if (receipt?.batchId) {
+                setBatches(list => list.some(b => b.batchId === receipt.batchId)
+                  ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
+              }
+              setMediaRevision(n => n + 1);
+              plan.refresh();
+            },
+          }),
           h(CoachPanel, {
             key: 'standalone-coach:' + currentId,
             lead: { id: currentId, name: card.name },
             card,
+            plan,
             batches,
             setBatches,
+            seedTrigger: activeSeed,
+            onSeedUsed: () => onConsumeSeed?.(),
+            onAttach: canShot ? () => shotTriggerRef.current?.() : undefined,
+            onNextStep: plan.canCreate && !plan.locked ? (text, onCreated) => {
+              const suggestion = {
+                kind: 'check',
+                title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
+                quote: text.slice(0, 240),
+                reason: '来自军师的建议，保存前可修改。默认仅内部核对。',
+              };
+              plan.edit({
+                action: 'create',
+                suggestion: true,
+                onCreated,
+                choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
+              });
+            } : null,
             onProfile: () => onOpenCustomer?.(currentId),
             onLocate: () => onOpenCustomer?.(currentId),
             onViewPlan: () => onOpenCustomer?.(currentId),
-          })));
+          }),
+          plan.editor));
     }
 
     function RedlineModulePage({ qualityId, leads, onCustomer }) {
       const [sub, setSub] = useState(qualityId ? 'quality' : 'redline');
+      useEffect(() => { if (qualityId) setSub('quality'); }, [qualityId]);
       const people = new Map((leads || []).flatMap(item => item.owner?.id ? [[item.owner.id, item.owner.name]] : []));
       return h('section', { className: 'sales-module-shell', 'aria-label': '红线处置' },
         h('div', { className: 'sales-module-head' },
@@ -154,7 +238,7 @@
             button('红线告警', { className: sub === 'redline' ? 'sales-button sales-primary' : 'sales-button', 'aria-pressed': sub === 'redline', onClick: () => setSub('redline') }),
             button('行为抽查', { className: sub === 'quality' ? 'sales-button sales-primary' : 'sales-button', 'aria-pressed': sub === 'quality', onClick: () => setSub('quality') }))),
         sub === 'quality'
-          ? h(QualityReviews, { initialId: qualityId, people })
+          ? h(QualityReviews, { key: qualityId || 'all', initialId: qualityId, people })
           : h(RedlineBoard, { onCustomer }));
     }
 
@@ -179,7 +263,10 @@
       const temporarySalesView = data?.viewMode === 'sales';
       const salesAccess = data?.salesAccess !== false;
       const boardAccess = teamMode ? data?.bossBoard === true : manager;
-      const [qualityId] = useState(link.get('quality'));
+      const [qualityId, setQualityId] = useState(link.get('quality') || '');
+      const [navCustomerParams, setNavCustomerParams] = useState(null);
+      const [navReportDate, setNavReportDate] = useState('');
+      const [coachSeed, setCoachSeed] = useState(null);
       const companySetup = data?.settingsAdmin ?? admin;
       const readOnlyCompany = manager && !companySetup;
       const peopleAdmin = data?.peopleAdmin ?? admin;
@@ -197,7 +284,7 @@
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '销售资料库', '公司', 'book', 'AI 写回复时参考的产品和话术资料。'],
         companySetup && ['notify', '通知设置', '公司', 'message', '设置通知通道、播报群和提醒时间。'],
         teamAccounts && ['accounts', '销售账号', '团队', 'users', '查看团队登录方式和账号状态。'],
-        data?.qualityReview && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
+        canViewRedline && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
         teamMode && canViewRedline && data?.person && ['redline', '红线处置', '团队', 'shield', '销售会话命中红线规则的告警，确认违规、标记整改或误报忽略。'],
       ].filter(Boolean);
       const sectionAlias = { followup: 'ai', people: 'accounts', status: 'connect' };
@@ -215,8 +302,8 @@
       const initialState = () => {
         const linked = linkedSettingsSection();
         if (linked !== null) return { tab: 'workbench', settingsOpen: true, section: linked };
-        if (qualityId && canViewRedline) return { tab: 'workbench', settingsOpen: true, section: 'quality' };
-        if (!salesAccess || (companySetup && link.get('setup') === '1')) return { tab: 'workbench', settingsOpen: true, section: '' };
+        if (qualityId && canViewRedline) return { tab: 'redline', settingsOpen: false, section: '' };
+        if (!salesAccess || link.get('setup') === '1' || link.get('sales-entry') === 'setup') return { tab: 'workbench', settingsOpen: true, section: '' };
         return { tab: linkedTab(window.location.hash) || 'workbench', settingsOpen: false, section: '' };
       };
       const init = initialState();
@@ -327,7 +414,7 @@
 
       const handleLogout = () => {
         v2ResetSession();
-        if (teamMode && typeof window !== 'undefined' && window.parent && window.parent !== window) {
+        if (teamMode && typeof window !== 'undefined' && window.parent && window.parent !== window && hostGenerationRef.current > 0) {
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('out-' + Date.now());
           seenLogoutIds.current.add(requestId);
@@ -343,11 +430,18 @@
         onLogout?.();
       };
 
-      const navigateModule = (module, rawParams = {}) => {
+      const navigateModule = (module, rawParams = undefined) => {
+        if (!SALES_NAV_MODULES.includes(module)) {
+          return { ok: false, reason: 'invalid', module: activeModule };
+        }
+        const validated = validateSalesNavParams(module, rawParams);
+        if (!validated.ok) {
+          return { ok: false, reason: 'invalid', module: activeModule };
+        }
         if (!canAccessSalesModule(module, { salesAccess, boardOnly: Boolean(data?.boardOnly), capabilities })) {
           return { ok: false, reason: 'forbidden', module: activeModule };
         }
-        const params = sanitizeSalesNavParams(module, rawParams);
+        const params = validated.params;
         if (module === 'settings') {
           showSettings(params.section || '');
           return { ok: true, module: 'settings' };
@@ -361,14 +455,23 @@
         }
         if (module === 'customers') {
           if (params.customerId) setSelectedCustomerId(params.customerId);
+          if (params.planBucket || params.scope) {
+            setNavCustomerParams({
+              ...(params.planBucket && { planBucket: params.planBucket }),
+              ...(params.scope && { scope: params.scope }),
+              nonce: Date.now() + ':' + Math.random().toString(36).slice(2, 7),
+            });
+          }
           go('workbench');
           return { ok: true, module: 'customers' };
         }
         if (module === 'reports') {
+          if (params.date) setNavReportDate(params.date);
           go('reports');
           return { ok: true, module: 'reports' };
         }
         if (module === 'redline') {
+          if (params.qualityId) setQualityId(params.qualityId);
           go('redline');
           return { ok: true, module: 'redline' };
         }
@@ -391,26 +494,24 @@
         const onMessage = event => {
           if (event.origin !== origin || event.source !== window.parent) return;
           const msg = event.data;
-          if (!msg || typeof msg !== 'object' || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return;
+          if (!validateSalesNavEnvelope(msg)) return;
           if (msg.type === 'SALES_HOST_ACK') {
+            if (msg.generation < hostGenerationRef.current) return;
             acked = true;
             clearTimeout(timeout);
-            if (Number.isSafeInteger(msg.generation) && msg.generation >= hostGenerationRef.current) {
-              hostGenerationRef.current = msg.generation;
-            }
+            hostGenerationRef.current = msg.generation;
             setHostSubmenuActive(msg.submenuAvailable === true);
             return;
           }
           if (msg.type === 'SALES_NAVIGATE') {
-            const gen = Number.isSafeInteger(msg.generation) ? msg.generation : 0;
-            if (gen < hostGenerationRef.current) return;
-            hostGenerationRef.current = gen;
+            if (msg.generation < hostGenerationRef.current) return;
+            hostGenerationRef.current = msg.generation;
             const current = navStateLatest.current;
             const res = current.navigateModule(msg.module, msg.params);
             post({
               type: 'SALES_NAVIGATED',
               requestId: msg.requestId,
-              generation: gen,
+              generation: msg.generation,
               ok: res.ok,
               module: res.module,
               ...(res.reason && { reason: res.reason }),
@@ -418,8 +519,9 @@
             return;
           }
           if (msg.type === 'SALES_LOGOUT') {
-            if (typeof msg.requestId === 'string' && seenLogoutIds.current.has(msg.requestId)) return;
-            if (typeof msg.requestId === 'string') seenLogoutIds.current.add(msg.requestId);
+            if (hostGenerationRef.current > 0 && msg.generation !== hostGenerationRef.current) return;
+            if (seenLogoutIds.current.has(msg.requestId)) return;
+            seenLogoutIds.current.add(msg.requestId);
             v2ResetSession();
             onLogout?.();
           }
@@ -441,7 +543,7 @@
       }, []);
 
       useEffect(() => {
-        if (!handshakeReadyRef.current || !teamMode || typeof window === 'undefined' || !window.parent || window.parent === window) return;
+        if (!handshakeReadyRef.current || hostGenerationRef.current <= 0 || !teamMode || typeof window === 'undefined' || !window.parent || window.parent === window) return;
         try {
           window.parent.postMessage({
             version: SALES_NAV_VERSION,
@@ -512,7 +614,12 @@
         try {
           const session = await salesApi('session-info');
           setSetupError('');
-          setData(current => ({ ...current, setupComplete: session.setupComplete }));
+          setData(current => ({
+            ...current,
+            setupComplete: session.setupComplete,
+            ...(session.role !== undefined && { role: session.role }),
+            ...(session.capabilities !== undefined && { capabilities: session.capabilities }),
+          }));
         } catch (failure) { setSetupError(failure.message); }
       }
 
@@ -615,7 +722,13 @@
             caption('点击右上角「设置」或前往「老板看板」查看全公司数据。'));
         }
         if (tab === 'coach' && useV2Workbench) {
-          return h(CoachModuleHost, { selectedId: selectedCustomerId, onSelectCustomer: setSelectedCustomerId, onOpenCustomer: onCustomer });
+          return h(CoachModuleHost, {
+            selectedId: selectedCustomerId,
+            onSelectCustomer: setSelectedCustomerId,
+            onOpenCustomer: onCustomer,
+            coachSeed,
+            onConsumeSeed: () => setCoachSeed(null),
+          });
         }
         if (tab === 'redline' && canViewRedline) {
           return h(RedlineModulePage, { qualityId, leads, onCustomer });
@@ -627,6 +740,7 @@
         }
         if (tab === 'reports' && canViewReports) {
           return h(DailyDashboard, { role, leads, masterName, onMaster, onCustomer,
+            initialDate: navReportDate,
             canUploadDaily: data?.person?.capabilities?.uploadDaily,
             canBackfillAllDaily: capabilities.backfillAllDaily,
             canViewDealDetails: capabilities.viewTeamDealDetails,
@@ -640,6 +754,7 @@
             revision: crmRevision,
             wecomAccount,
             externalSelectedId: selectedCustomerId,
+            navParams: navCustomerParams,
             onSelectCustomer: setSelectedCustomerId,
             onSyncAccounts: setWecomAccounts,
             onArchiveSettings: () => showSettings('my-followup-location'),
@@ -652,7 +767,15 @@
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && canViewRedline && data?.person ? () => go('redline') : null,
               switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
-              onOpenCoach: cid => { if (cid) setSelectedCustomerId(cid); go('coach'); },
+              onOpenCoach: (cid, question) => {
+                if (cid) setSelectedCustomerId(cid);
+                if (typeof question === 'string' && question.trim()) {
+                  setCoachSeed({ id: Date.now() + ':' + Math.random().toString(36).slice(2, 6), customerId: cid || '', question: question.trim() });
+                } else {
+                  setCoachSeed(null);
+                }
+                go('coach');
+              },
               onReports, onMaster, masterName,
             },
           });
@@ -709,6 +832,15 @@
                 onClick: () => void chatSync(),
               }, glyph('refresh', 13)),
               data?.boardOnly && h('a', { className: 'sales-cmd-btn', href: '/sales/team?bind=1' }, '绑定企微'))),
+
+          // 宽侧栏接管导航时仍保留独立的视角切换与刷新微条（仅当账号具备视角切换能力时渲染，防管理员切到销售视角后回不去）
+          hostSubmenuActive && data?.viewMode && h('div', { className: 'sales-view-switch-bar', role: 'region', 'aria-label': '工作台视角切换' },
+            h('span', { className: 'sales-pill', 'data-tone': temporarySalesView ? 'orange' : 'blue' },
+              temporarySalesView ? (data.person?.name || '当前账号') + ' · 销售视角' : '管理员视角'),
+            h('button', {
+              type: 'button', className: 'sales-cmd-btn', disabled: busy,
+              onClick: () => void switchViewMode(),
+            }, data.viewMode === 'sales' ? '返回管理员' : '销售视角')),
 
           data?.upgradeMessage && h('p', { className: 'sales-banner', role: 'status' }, data.upgradeMessage),
           feedback && !settingsOpen && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),

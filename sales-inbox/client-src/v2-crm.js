@@ -375,10 +375,18 @@
           })));
     }
 
-    // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 分屏 5 Tab 检查器）
-    function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', onSelectCustomer,
+    // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
+    function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
-      const [filters, setFilters] = useState({ scope: 'mine', planBucket: 'all', sort: 'uncontacted', stage: '', grade: '', q: '', wecomAccount });
+      const [filters, setFilters] = useState({
+        scope: navParams?.scope || 'mine',
+        planBucket: navParams?.planBucket || 'all',
+        sort: 'uncontacted',
+        stage: '',
+        grade: '',
+        q: '',
+        wecomAccount,
+      });
       const [search, setSearch] = useState('');
       const [page, setPage] = useState(null);
       const [loading, setLoading] = useState(false);
@@ -470,6 +478,19 @@
         void first({ ...filters, wecomAccount });
         return () => cycle.current?.abort();
       }, [revision, wecomAccount]);
+      const appliedNavNonce = useRef('');
+      useEffect(() => {
+        if (!navParams?.nonce || navParams.nonce === appliedNavNonce.current) return;
+        appliedNavNonce.current = navParams.nonce;
+        const next = {
+          ...filters,
+          wecomAccount,
+          bucket: 'ALL',
+          ...(navParams.planBucket && { planBucket: navParams.planBucket }),
+          ...(navParams.scope && { scope: navParams.scope }),
+        };
+        void first(next);
+      }, [navParams?.nonce]);
       useEffect(() => {
         const controller = new AbortController();
         const syncAccounts = () => v2Request('/wecom-accounts', { signal: controller.signal }).then(data => {
@@ -489,6 +510,22 @@
 
       // 链接只决定打开哪位客户，列表始终沿用服务端的跨页顺序。
       const rawItems = page?.items || [];
+      const items = !sopFilter ? rawItems
+        : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
+          : rawItems.filter(c => c.screenshotUpload?.suggested);
+      const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
+        ? selectedId : (externalSelectedId || items[0]?.id || '');
+      const activeCard = items.find(c => c.id === activeId) || null;
+      // P1-05: 保留无头跨客户到期提醒与计划摘要订阅（不渲染厚重日程轴，仅到期时轻提醒 + 开放「我的安排」队列）
+      const visiblePlanIds = [...new Set([activeId, ...rawItems.slice(-49).map(c => c.id)]
+        .filter(cid => cid && /^[A-Za-z0-9_.-]{1,128}$/.test(cid)))].join(',');
+      const scheduleQuery = new URLSearchParams({ bucket: 'active', limit: '1' });
+      if (wecomAccount) scheduleQuery.set('wecomAccount', wecomAccount);
+      if (visiblePlanIds) scheduleQuery.set('visible', visiblePlanIds);
+      const scheduleRead = usePlanRead('/customers/followups?' + scheduleQuery, revision + ':' + planRevision);
+      useEffect(() => {
+        if (scheduleRead.data) setScheduleData(scheduleRead.data);
+      }, [scheduleRead.data]);
       useEffect(() => {
         if (!scheduleData || legacy) return;
         const signature = JSON.stringify([scheduleData.counts, scheduleData.today, scheduleData.summaryByCustomer]);
@@ -496,12 +533,6 @@
         lastSchedule.current = signature;
         if (previous && signature !== previous && !loading && page?.items.length <= 20) void first(filters, false);
       }, [scheduleData]);
-      const items = !sopFilter ? rawItems
-        : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
-          : rawItems.filter(c => c.screenshotUpload?.suggested);
-      const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-        ? selectedId : (externalSelectedId || items[0]?.id || '');
-      const activeCard = items.find(c => c.id === activeId) || null;
       useEffect(() => {
         const onKey = event => {
           if (event.isComposing || event.target?.closest?.('dialog')) return;
@@ -581,6 +612,10 @@
             setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
           } }), button('完成', { onClick: () => setFilterOpen(false) }))));
       return h('section', { className: 'sales-visual', ref: shell },
+        scheduleData?.due?.first && h('div', { className: 'sales-plan-alert', role: 'status' },
+          visIcon('clock'), '提醒已到 · ' + scheduleData.due.count + ' 件',
+          h('strong', null, scheduleData.due.first.customerName + ' · ' + scheduleData.due.first.title),
+          quietButton('查看任务', { onClick: () => open(scheduleData.due.first.customerId, scheduleData.due.first) })),
         queue && h(PlanQueue, {
           key: [queue.bucket, queue.time, wecomAccount].join('/'),
           initial: { ...queue, wecomAccount },
@@ -594,7 +629,7 @@
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
             onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', sort:'uncontacted' }),
-            showAgenda: schedule, legacy, currentLabel,
+            showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             onPendingCall: openPendingCalls,
             onShotJob: job => { if (!job.call) shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); } }),
@@ -617,20 +652,42 @@
       const [busyId, setBusyId] = useState('');
       const [notice, setNotice] = useState(null);
       const scope = useRef(null);
+      const activeIdRef = useRef(id);
+      activeIdRef.current = id;
+      const revokeKeys = useRef(new Map());
+      const canWriteRef = useRef(false);
       const path = '/customers/' + encodeURIComponent(id) + '/deals';
+
+      const items = Array.isArray(state?.items) ? state.items : [];
+      const summary = state?.summary || { count: items.length, amount: 0, paid: 0, latest: null };
+      const canWrite = Boolean(editable && state && state.canEdit !== false && !state.readOnly);
+      canWriteRef.current = canWrite;
 
       async function load(signal = scope.current?.signal) {
         setLoading(true);
         setError('');
         try {
           const data = await v2Request(path, { signal });
-          if (!signal?.aborted) setState(data);
+          if (signal?.aborted || activeIdRef.current !== id) return false;
+          setState(data);
+          return true;
         } catch (failure) {
-          if (!signal?.aborted) setError(failure.message || '成交记录读取失败');
+          if (signal?.aborted || activeIdRef.current !== id) return false;
+          // 权限失效或客户不可见时立即清除旧成交快照，绝不继续展示旧金额与写按钮
+          if ([401, 403, 404].includes(failure.status) ||
+              ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SALES_REVOKED', 'MOBILE_LOGOUT'].includes(failure.code)) {
+            setState(null);
+          }
+          setError(failure.message || '成交记录读取失败');
+          return false;
         } finally {
-          if (!signal?.aborted) setLoading(false);
+          if (!signal?.aborted && activeIdRef.current === id) setLoading(false);
         }
       }
+      useEffect(() => {
+        revokeKeys.current.clear();
+        setState(null);
+      }, [id]);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -640,15 +697,19 @@
       }, [id, customerVersion, revision]);
 
       async function revokeDeal(item) {
-        if (!editable || busyId) return;
+        if (!canWriteRef.current || busyId) return;
         const reason = await askText('请填写撤销这笔成交的原因（如退款、登记有误，最多 200 字）：', '输入撤销原因（必填）');
         const cleaned = reason?.trim();
-        if (!cleaned) return;
+        const signal = scope.current?.signal;
+        if (!cleaned || !canWriteRef.current || signal?.aborted || activeIdRef.current !== id) return;
         if (Array.from(cleaned).length > 200) {
           setNotice({ error: true, text: '撤销原因最多 200 字。' });
           return;
         }
-        const signal = scope.current?.signal;
+        // P0-08: 同一笔成交+相同原因在结果未确认时复用同一个 requestId，严格满足幂等契约
+        const attemptKey = item.id + '\0' + cleaned;
+        const requestId = revokeKeys.current.get(attemptKey) || crypto.randomUUID();
+        revokeKeys.current.set(attemptKey, requestId);
         setBusyId(item.id);
         setNotice(null);
         try {
@@ -657,28 +718,35 @@
             signal,
             json: {
               version: state?.version ?? customerVersion,
-              requestId: crypto.randomUUID(),
+              requestId,
               dealId: item.id,
               reason: cleaned,
             },
           });
-          if (signal?.aborted) return;
+          revokeKeys.current.delete(attemptKey);
+          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           setNotice({ text: '已撤销成交记录，相关日报与总表数据将按最新记录同步。' });
-          await load(signal);
+          const ok = await load(signal);
+          if (!ok || signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           onChanged?.();
         } catch (failure) {
-          if (signal?.aborted) return;
+          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
+          if (!uncertain) revokeKeys.current.delete(attemptKey);
           if (failure.status === 409 && failure.code === 'VERSION_CONFLICT') await load(signal);
-          setNotice({ error: true, text: failure.message || '撤销失败，请刷新核对。' });
+          if (signal?.aborted || scope.current?.signal.aborted || activeIdRef.current !== id) return;
+          setNotice({
+            error: true,
+            text: uncertain
+              ? (failure.message || '撤销结果未确认。') + ' 保持相同原因重试将复用同一请求键，不会重复提交。'
+              : (failure.message || '撤销失败，请刷新核对。'),
+          });
         } finally {
-          if (!signal?.aborted) setBusyId('');
+          if (!signal?.aborted && activeIdRef.current === id) setBusyId('');
         }
       }
 
       const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
-      const items = Array.isArray(state?.items) ? state.items : [];
-      const summary = state?.summary || { count: items.length, amount: 0, paid: 0, latest: null };
-      const canWrite = Boolean(editable && state?.canEdit !== false && !state?.readOnly);
 
       return h('section', { className: 'v-deals-stack', 'aria-label': '客户成交记录' },
         h('div', { className: 'line' },
@@ -686,7 +754,7 @@
           canWrite && button('+ 登记成交', {
             className: 'sales-button sales-primary',
             disabled: Boolean(busyId),
-            onClick: () => onRegisterDeal?.(),
+            onClick: () => { if (canWriteRef.current) onRegisterDeal?.(); },
           })),
         loading && !state && h(ReadStatus, { text: '正在读取成交记录…', compact: true }),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }), quietButton('重试', { onClick: () => void load() })),
@@ -711,8 +779,8 @@
             })))));
     }
 
-    // 页内在职客户交接弹窗：严格走 POST /office-api/wecom/transfers（绝不混用成交交接单 /handoffs）
-    function CustomerTransferModal({ id, customerName, onClose, onTransferred }) {
+    // 页内在职客户移交弹窗：严格调用 POST /office-api/wecom/transfers，先读待办再按身份决定是否查候选人
+    function CustomerTransferModal({ id, customerName, canOffer = false, onClose, onTransferred }) {
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
       const [notice, setNotice] = useState('');
@@ -721,6 +789,8 @@
       const [options, setOptions] = useState([]);
       const [lookupVersion, setLookupVersion] = useState(null);
       const scope = useRef(null);
+      const activeIdRef = useRef(id);
+      activeIdRef.current = id;
 
       async function callTransfer(action, body = {}) {
         const response = await fetch('/office-api/wecom/transfers', {
@@ -746,18 +816,39 @@
         setLoading(true);
         setError('');
         try {
-          const [listData, lookupData] = await Promise.all([
-            callTransfer('list', { search: customerName || '' }),
-            callTransfer('lookup', { customerId: id }),
-          ]);
-          if (scope.current?.signal.aborted) return;
-          setPending((listData.pending || []).filter(item => item.customerId === id));
-          setOptions(Array.isArray(lookupData.options) ? lookupData.options : []);
-          setLookupVersion(lookupData.version ?? null);
+          const listData = await callTransfer('list', { search: customerName || '' });
+          if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+          const pendingRows = (listData.pending || []).filter(item => item.customerId === id);
+          setPending(pendingRows);
+          // 已有待确认交接或非当前负责人（如接手人）时不调 lookup，避免后端 409 覆盖待办列表
+          if (!canOffer || pendingRows.length > 0) {
+            setOptions([]);
+            setLookupVersion(null);
+            return true;
+          }
+          try {
+            const lookupData = await callTransfer('lookup', { customerId: id });
+            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            setOptions(Array.isArray(lookupData.options) ? lookupData.options : []);
+            setLookupVersion(lookupData.version ?? null);
+          } catch (lookupFailure) {
+            if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+            if (lookupFailure.status === 409) {
+              const latestList = await callTransfer('list', { search: customerName || '' });
+              if (scope.current?.signal.aborted || activeIdRef.current !== id) return false;
+              setPending((latestList.pending || []).filter(item => item.customerId === id));
+              setOptions([]);
+              setLookupVersion(null);
+            } else {
+              setError(lookupFailure.message);
+            }
+          }
+          return true;
         } catch (failure) {
-          if (!scope.current?.signal.aborted) setError(failure.message);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
+          return false;
         } finally {
-          if (!scope.current?.signal.aborted) setLoading(false);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setLoading(false);
         }
       }
 
@@ -766,51 +857,53 @@
         scope.current = controller;
         void load();
         return () => controller.abort();
-      }, [id]);
+      }, [id, canOffer]);
 
       async function offerTo(target) {
-        if (busy) return;
+        if (busy || !canOffer) return;
         const ok = await askConfirm('确认将「' + customerName + '」交给 ' + target.name + ' 继续服务？\n对方确认前仍由你负责，不会在企微重复转移好友。', '发起交接');
-        if (!ok || scope.current?.signal.aborted) return;
+        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
           await callTransfer('offer', { customerId: id, to: target.userId, receiverId: target.receiverId, version: lookupVersion });
-          if (scope.current?.signal.aborted) return;
+          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
           setNotice('已发起交接，等待对方确认。');
-          await load();
+          const loaded = await load();
+          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted) setError(failure.message);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted) setBusy(false);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
         }
       }
 
       async function handlePending(item, action, label) {
         if (busy) return;
         const ok = await askConfirm('确认' + label + '「' + item.name + '」的交接申请？', label);
-        if (!ok || scope.current?.signal.aborted) return;
+        if (!ok || scope.current?.signal.aborted || activeIdRef.current !== id) return;
         setBusy(true);
         setError('');
         try {
           await callTransfer(action, { customerId: item.customerId, id: item.id });
-          if (scope.current?.signal.aborted) return;
+          if (scope.current?.signal.aborted || activeIdRef.current !== id) return;
           setNotice(action === 'accept' ? '已确认接手该客户。' : '已处理该交接申请。');
-          await load();
+          const loaded = await load();
+          if (!loaded || scope.current?.signal.aborted || activeIdRef.current !== id) return;
           onTransferred?.();
         } catch (failure) {
-          if (!scope.current?.signal.aborted) setError(failure.message);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setError(failure.message);
         } finally {
-          if (!scope.current?.signal.aborted) setBusy(false);
+          if (!scope.current?.signal.aborted && activeIdRef.current === id) setBusy(false);
         }
       }
 
-      return h(Modal, { title: '客户交接', onClose: () => { if (!busy) onClose(); } },
-        h('div', { className: 'line' }, h('h2', null, '客户交接 · ' + customerName), h(CloseButton, { onClose: () => { if (!busy) onClose(); } })),
+      return h(Modal, { title: '在职客户交接', onClose: () => { if (!busy) onClose(); } },
+        h('div', { className: 'line' }, h('h2', null, '在职客户交接 · ' + customerName), h(CloseButton, { onClose: () => { if (!busy) onClose(); } })),
         h('div', { className: 'v-pop' },
           caption('双方都保留企微好友时，由原销售发起、接手人确认。企微后台直接移交的客户请由管理员核对回执。'),
-          loading && h(ReadStatus, { text: '正在向企微核实双方好友关系…', compact: true }),
+          loading && h(ReadStatus, { text: '正在核实交接状态与好友关系…', compact: true }),
           notice && caption(notice, { role: 'status', className: 'sales-feedback' }),
           error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           pending.length > 0 && h('div', { className: 'v-transfer-list' },
@@ -822,14 +915,16 @@
                 item.side === 'receiver' && !item.stale && button('确认接手', { className: 'sales-button sales-primary', disabled: busy, onClick: () => void handlePending(item, 'accept', '确认接手') }),
                 item.side === 'receiver' && quietButton('退回交接', { disabled: busy, onClick: () => void handlePending(item, 'decline', '退回交接') }),
                 item.side === 'sender' && quietButton('撤回交接', { disabled: busy, onClick: () => void handlePending(item, 'cancel', '撤回交接') }))))),
-          !loading && !error && (options.length > 0
+          !loading && !error && canOffer && pending.length === 0 && (options.length > 0
             ? h('div', { className: 'v-transfer-list' },
               h('strong', null, '可接手的在职同事'),
               ...options.map(opt => h('div', { key: opt.userId + ':' + opt.receiverId, className: 'v-transfer-card' },
                 h('div', { className: 'line' },
                   h('span', null, h('b', null, opt.name), ' · ', opt.account, '（', String(opt.userId || '').slice(-6), '）'),
                   button('交给 TA', { className: 'sales-button sales-primary', disabled: busy, onClick: () => void offerTo(opt) })))))
-            : caption('没有其他已核验的在职好友接待人。企微已移交的客户请由管理员核对回执。'))));
+            : caption('没有其他已核验的在职好友接待人。企微已移交的客户请由管理员核对回执。')),
+          !loading && !error && !canOffer && pending.length === 0 &&
+            caption('暂无待你处理的在职交接申请。')));
     }
 
     // 编辑表单（内嵌在状态卡下方）
@@ -855,23 +950,59 @@
         if (type !== 'grade' || !card?.id) return;
         const controller = new AbortController();
         setQuoteLoading(true);
-        v2Request('/customers/' + encodeURIComponent(card.id) + '/evidence?limit=30', { signal: controller.signal })
-          .then(res => {
-            if (controller.signal.aborted) return;
-            const list = [];
-            for (const msg of res?.items || res?.messages || []) {
-              if (msg?.direction === 'incoming' && typeof msg.text === 'string' && msg.text.trim()) {
-                list.push({
-                  key: 'shot:' + msg.id,
-                  source: msg.source === 'phone_asr' ? 'recording' : 'screenshot',
-                  evidenceId: String(msg.id),
-                  quote: msg.text.trim().slice(0, 160),
-                  at: msg.occurredAt,
-                });
-              }
+        setSelectedQuoteId('');
+        (async () => {
+          const res = await v2Request('/customers/' + encodeURIComponent(card.id) + '/evidence?limit=30', { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          const list = [];
+          for (const msg of Array.isArray(res?.messages) ? res.messages : []) {
+            // P0-01: 严格读取真实接口字段 messages[].content，且仅允许未撤销的 screenshot_vlm 客户来信
+            const text = typeof msg?.content === 'string' ? msg.content.trim() : '';
+            if (msg?.source === 'screenshot_vlm' && msg.direction === 'incoming' && !msg.revokedAt && msg.id != null && text) {
+              list.push({
+                key: 'shot:' + msg.id,
+                source: 'screenshot',
+                evidenceId: String(msg.id),
+                quote: text.slice(0, 160),
+                at: msg.occurredAt,
+                prefix: '[截图] ',
+              });
             }
-            setQuoteChoices(list.slice(-12).reverse());
-          })
+          }
+          // 同步拉取已转写就绪且非 Markdown、未待核对的录音，仅纳入人工核验后的客户本人发言段
+          const readyRecs = (Array.isArray(res?.recordings) ? res.recordings : [])
+            .filter(rec => rec?.recordingId && rec.state === 'ready' && !rec.revokedAt &&
+              rec.kind !== 'markdown' && !String(rec.recordingId).startsWith('md-') && !rec.speakerReviewPending)
+            .slice(0, 3);
+          const transcripts = await Promise.all(readyRecs.map(rec => {
+            const q = new URLSearchParams({ recordingId: rec.recordingId, offset: '0' });
+            if (Number.isSafeInteger(rec.transcriptVersion)) q.set('version', String(rec.transcriptVersion));
+            return v2Request('/customers/' + encodeURIComponent(card.id) + '/followups/transcript?' + q, { signal: controller.signal })
+              .then(tr => ({ rec, tr }))
+              .catch(() => null);
+          }));
+          if (controller.signal.aborted) return;
+          for (const entry of transcripts) {
+            if (!entry?.tr || entry.tr.speakerReviewPending || !entry.tr.reviewed || !Number.isSafeInteger(entry.tr.version)) continue;
+            for (const line of Array.isArray(entry.tr.lines) ? entry.tr.lines : []) {
+              const text = typeof line?.text === 'string' ? line.text.trim() : '';
+              if (!text || line.speaker !== '客户' || line.scene !== '客户沟通' || line.side !== '客户方' || line.primary !== true || !Number.isSafeInteger(line.index)) continue;
+              list.push({
+                key: 'rec:' + entry.rec.recordingId + ':' + line.index,
+                source: 'recording',
+                evidenceId: 'recording:' + entry.rec.recordingId + ':' + line.index,
+                recordingId: entry.rec.recordingId,
+                transcriptVersion: entry.tr.version,
+                segmentId: line.index,
+                quote: text.slice(0, 160),
+                at: entry.tr.occurredAt || entry.rec.occurredAt,
+                prefix: '[核验录音] ',
+              });
+            }
+          }
+          list.sort((a, b) => (Date.parse(b.at || 0) || 0) - (Date.parse(a.at || 0) || 0));
+          setQuoteChoices(list.slice(0, 16));
+        })()
           .catch(() => { if (!controller.signal.aborted) setQuoteChoices([]); })
           .finally(() => { if (!controller.signal.aborted) setQuoteLoading(false); });
         return () => controller.abort();
@@ -911,15 +1042,23 @@
           const picked = get('sabcGrade') || gradeValue;
           if (!/^[SABC]$/.test(picked)) throw new Error('请选择评级。');
           const patch = { sabcGrade: picked, gradeReason: get('gradeReason').trim() };
-          if (/^[SAB]$/.test(picked) && selectedQuoteId) {
+          if (/^[SAB]$/.test(picked)) {
             const chosen = quoteChoices.find(item => item.key === selectedQuoteId);
-            if (chosen) {
-              patch.gradeEvidence = {
-                source: chosen.source,
+            if (!chosen) throw new Error('定为 S/A/B 级必须选择一条已核验的客户本人原话作为依据。');
+            patch.gradeEvidence = chosen.source === 'recording'
+              ? {
+                source: 'recording',
+                evidenceId: chosen.evidenceId,
+                recordingId: chosen.recordingId,
+                transcriptVersion: chosen.transcriptVersion,
+                segmentId: chosen.segmentId,
+                quote: chosen.quote,
+              }
+              : {
+                source: 'screenshot',
                 evidenceId: chosen.evidenceId,
                 quote: chosen.quote,
               };
-            }
           }
           return { endpoint: 'crm', body: { patch } };
         }
@@ -968,13 +1107,14 @@
               option('', '请选择'), ...Object.entries({ S: 'S 级', A: 'A 级', B: 'B 级', C: 'C 级' }).map(([k, lbl]) => option(k, lbl)))),
             field('理由（选填）', h('input', { name: 'gradeReason', maxLength: 200 }))),
           /^[SAB]$/.test(gradeValue) && h('div', { className: 'sales-form' },
-            field('客户本人原话依据（S/A/B 级核验）', h('select', {
+            field('客户本人原话依据（S/A/B 级必填）', h('select', {
               value: selectedQuoteId,
+              required: true,
               disabled: quoteLoading || busy,
               onChange: event => setSelectedQuoteId(event.target.value),
             },
-            option('', quoteLoading ? '正在读取客户原话…' : quoteChoices.length ? '选择一条客户本人原话（推荐）' : '暂无可引用的客户原话'),
-            ...quoteChoices.map(item => option(item.key, '「' + item.quote.slice(0, 48) + '」' + (item.at ? ' · ' + crmStamp(item.at) : ''))))),
+            option('', quoteLoading ? '正在读取客户原话…' : quoteChoices.length ? '请选择一条已核验的客户本人原话' : '暂无可引用的客户原话'),
+            ...quoteChoices.map(item => option(item.key, (item.prefix || '') + '「' + item.quote.slice(0, 48) + '」' + (item.at ? ' · ' + crmStamp(item.at) : ''))))),
             !quoteLoading && !quoteChoices.length && caption('S/A/B 评级须有客户本人原话依据；若尚未入档，请先上传聊天截图或完成录音发言人核对。'))),
         type === 'tags' && h(Fragment, null,
           tags.length ? h('div', { className: 'sales-actions' }, ...tags.map((tag, index) => h('span', { key: tag.kind + tag.value, className: 'sales-pill' },
@@ -997,7 +1137,7 @@
         error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
         h('div', { className: 'sales-actions' },
           button(busy ? '保存中…' : type === 'deal' ? '确认登记' : type === 'stage' && stage === 'won' ? '去登记成交' : '保存',
-            { type: 'submit', className: 'sales-button sales-primary', disabled: busy }),
+            { type: 'submit', className: 'sales-button sales-primary', disabled: busy || (type === 'grade' && /^[SAB]$/.test(gradeValue) && !selectedQuoteId) }),
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
@@ -1059,6 +1199,9 @@
             noteDrafts?.current?.delete(id);
             draftStore?.current?.delete(id);
             shotDrafts?.current?.delete(id);
+            setDetail(null);
+            setEditor(null);
+            setTransferOpen(false);
             setGone(true);
           }
           else setError(failure.message);
@@ -1090,6 +1233,15 @@
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
+      const liveEditable = Boolean(mayWrite && plan.data?.canEdit !== false);
+      const editableRef = useRef(liveEditable);
+      editableRef.current = liveEditable;
+      // P0-07: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
+      useEffect(() => {
+        if (!liveEditable) {
+          setEditor(null);
+        }
+      }, [liveEditable]);
       useEffect(() => {
         const next = plan.data;
         if (!next || gone || busy || noteBusy || editor) return;
@@ -1113,6 +1265,7 @@
       }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteTags, noteNextDate]);
 
       async function write(endpoint, body) {
+        if (!editableRef.current) throw v2Error('READ_ONLY', 403, '当前为只读模式，无法保存。');
         const signal = scope.current.signal;
         try {
           const result = await v2Request(path + '/' + endpoint, { method: 'POST', json: { ...body, version: version.current ?? detail.version }, signal });
@@ -1122,13 +1275,14 @@
         } catch (failure) {
           if (signal.aborted) throw failure;
           const action = crmErrorAction(failure);
-          if (action === 'missing') setGone(true);
+          if (action === 'missing') { setDetail(null); setEditor(null); setTransferOpen(false); setGone(true); }
           if (action === 'refresh') await load(signal);
           throw Object.assign(failure, { handled: action });
         }
       }
       async function run(task, success, closeEditor = false) {
         if (busy) return;
+        if (!editableRef.current) { setEditor(null); setNotice({ error: true, text: '当前为只读模式，无法保存。' }); return; }
         setBusy(true);
         setNotice(null);
         const signal = scope.current.signal;
@@ -1149,6 +1303,7 @@
       }
       const decide = (suggestion, decision, fields = {}) => write('crm/suggestion', { signature: suggestion.signature, decision, ...fields });
       async function save(type, data) {
+        if (!editableRef.current) { setEditor(null); throw v2Error('READ_ONLY', 403, '当前为只读模式，无法保存。'); }
         if (data.openDeal) return setEditor({ type: 'deal' });
         await run(async () => {
           if (type !== 'deal') return write(data.endpoint, data.body);
@@ -1198,6 +1353,7 @@
         void saveCustomTags([...customTags, clean]);
       }
       async function saveQuickNote(text) {
+        if (!editableRef.current) throw v2Error('READ_ONLY', 403, '当前为只读模式，无法保存。');
         const textVal = text.trim();
         if (!textVal && !noteTags.length) return;
         setNoteBusy(true);
@@ -1279,9 +1435,9 @@
             : h('span', { className: 'sales-ctx-val' }, value),
           extraNode);
       };
-      function triggerCoachFromContext() {
+      function triggerCoachFromContext(question = '') {
         openPopup(null);
-        onOpenCoach?.(id);
+        onOpenCoach?.(id, typeof question === 'string' ? question : '');
       }
       function onMediaSaved(type, receipt) {
         if (scope.current?.signal.aborted) return;
@@ -1384,13 +1540,15 @@
               }))));
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
-          h('div', { className: 'name' }, h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
+          h('div', { className: 'name' },
+            setDrawer && visTool('users', '客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'mob'),
+            h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
               visPill(crmStages[card.stage] || '跟进中', 'blue')),
           h('div', { className: 'controls' },
             canUseCoach && !card.contactRestricted && visButton('问 AI 军师', () => triggerCoachFromContext(), 'plain blue', 'sparkles'),
             editable && visButton('登记成交', () => { openPopup(null); setEditor({ type: 'deal' }); }, 'plain', 'check'),
-            editable && wecomCustomerId(id) && visButton('交接', () => setTransferOpen(true), 'plain', 'user'),
+            wecomCustomerId(id) && visButton('在职交接', () => setTransferOpen(true), 'plain', 'user'),
             h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
             tools)),
         h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
@@ -1511,7 +1669,7 @@
                 quietButton('忽略', { disabled: busy || !suggestion.signature, onClick: () => dismiss(suggestion) })))),
 
             blocked && editable && caption(blocked),
-            editor && h(Modal, { title: '编辑客户信息', onClose: () => { if (!busy) setEditor(null); } },
+            editable && editor && h(Modal, { title: '编辑客户信息', onClose: () => { if (!busy) setEditor(null); } },
               h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
                 onSave: save, onCancel: () => setEditor(null) })),
           centerFeed === 'profile' && h('div', { className: 'v-profile-tab', 'aria-label': '画像与跟进计划' },
@@ -1520,7 +1678,7 @@
             h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
             h(CrmPortraitGrid, {
               id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
-              onAskGap: canUseCoach && !card.contactRestricted ? () => triggerCoachFromContext() : null,
+              onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
             })),
           centerFeed === 'deals' && h(CustomerDealsPanel, {
             id, customerVersion: detail.version, editable, revision: dealsRevision,
@@ -1538,7 +1696,7 @@
                     h('span', null, ev.text || '—'))))
                   : caption('暂无跟进动态。'))),
         transferOpen && h(CustomerTransferModal, {
-          id, customerName: shortName,
+          id, customerName: shortName, canOffer: editable,
           onClose: () => setTransferOpen(false),
           onTransferred: () => { void load(); onChanged?.(); },
         }),

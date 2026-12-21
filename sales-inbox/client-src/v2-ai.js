@@ -44,6 +44,18 @@
       VLM_UPSTREAM_ERROR: '截图识别服务暂不可用，请稍后重试。',
       VLM_TIMEOUT: '截图识别超时，请稍后重试。',
       BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
+      UNAUTHORIZED: '请先登录工作台。',
+      SESSION_REVOKED: '登录状态已失效，请重新登录。',
+      BINDING_REQUIRED: '请先绑定企业微信工作账号。',
+      BINDING_UNVERIFIED: '企业微信工作账号尚未完成核验，请联系管理员。',
+      WECOM_AGENT_CHANGED: '企业微信应用配置已变更，请重新登录。',
+      EXCHANGE_CODE_INVALID: '登录凭证已失效，请重新打开。',
+      BIND_IDENTITY_INVALID: '绑定身份与当前账号不一致，请重新发起绑定。',
+      BIND_TICKET_INVALID: '绑定链接已过期，请重新发起绑定。',
+      MOBILE_SESSION_ARGUMENT: '登录参数不完整，请刷新页面后重试。',
+      MOBILE_SESSION_KIND_FORBIDDEN: '当前登录方式没有该入口权限。',
+      MOBILE_BOARD_FORBIDDEN: '当前账号没有老板看板权限。',
+      NOT_WON: '仅已成交客户可执行该操作。',
       CLIENT_DISCONNECTED: '连接已中断，请重试。',
       STREAM_INCOMPLETE: '回答中断了，请重新生成。',
     };
@@ -63,12 +75,16 @@
       v2Token = null;
       v2TokenRead = null;
     }
-    function v2Session(force = false) {
+    const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_INVALID', 'MOBILE_SESSION_EXPIRED']);
+    function v2Session(force = false, expectedGeneration = v2SessionGeneration) {
+      if (expectedGeneration !== v2SessionGeneration) {
+        return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
+      }
       if (!force && v2Token && v2Token.expiresAt - Date.now() > 120000) return Promise.resolve(v2Token.token);
       if (force) v2Token = null;
-      if (v2TokenRead) return v2TokenRead;
-      const generation = v2SessionGeneration;
-      const pending = (async () => {
+      if (v2TokenRead && v2TokenRead.generation === expectedGeneration) return v2TokenRead.promise;
+      const generation = expectedGeneration;
+      const promise = (async () => {
         const response = await fetch(teamApi + 'pc-mobile-session', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
         });
@@ -82,13 +98,17 @@
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000 };
         return data.token;
       })().finally(() => {
-        if (v2TokenRead === pending) v2TokenRead = null;
+        if (v2TokenRead?.promise === promise) v2TokenRead = null;
       });
-      v2TokenRead = pending;
-      return pending;
+      v2TokenRead = { generation, promise };
+      return promise;
     }
 
     async function v2Fetch(path, init, signal, timeoutMs) {
+      const reqGeneration = v2SessionGeneration;
+      const assertSameSession = () => {
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+      };
       const controller = new AbortController();
       const leave = () => controller.abort('leave');
       if (signal?.aborted) leave();
@@ -96,14 +116,19 @@
       const timer = timeoutMs && setTimeout(() => controller.abort('timeout'), timeoutMs);
       try {
         for (let attempt = 0; ; attempt += 1) {
-          const token = await v2Session(attempt > 0);
+          assertSameSession();
+          const token = await v2Session(attempt > 0, reqGeneration);
+          assertSameSession();
           const headers = new Headers(init.headers);
           headers.set('authorization', 'Bearer ' + token);
           const response = await fetch(v2Base + path, { ...init, headers, signal: controller.signal, redirect: 'error' });
-          if (response.ok) return { response, controller, release: () => { clearTimeout(timer); signal?.removeEventListener('abort', leave); } };
+          assertSameSession();
+          if (response.ok) return { response, controller, reqGeneration, release: () => { clearTimeout(timer); signal?.removeEventListener('abort', leave); } };
           let data = null;
           try { data = JSON.parse(await response.text()); } catch { data = null; }
-          if (attempt === 0 && v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
+          assertSameSession();
+          // 仅允许同一会话代次内因短期令牌过期/失效透明换票重发；登出、视角切换或撤权一律立即终止，绝不跨会话重发业务 POST
+          if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
             if (v2Token?.token === token) v2Token = null;
             continue;
           }
@@ -121,24 +146,31 @@
 
     async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000 } = {}) {
       const headers = { accept: 'application/json', ...(json !== undefined && { 'content-type': 'application/json' }) };
-      const { response, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
+      const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs);
       try {
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (response.status === 204) return null;
-        try { return await response.json(); }
+        let parsed;
+        try { parsed = await response.json(); }
         catch { throw v2Error('INVALID_RESPONSE', response.status, '服务返回的内容无法读取。'); }
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        return parsed;
       } finally { release(); }
     }
 
     async function v2FetchBlob(url, { signal, timeoutMs = 30000 } = {}) {
       const rel = typeof url === 'string' && url.startsWith(v2Base) ? url.slice(v2Base.length) : url;
-      const { response, release } = await v2Fetch(rel, { method: 'GET', headers: {} }, signal, timeoutMs);
-      try { return await response.blob(); }
-      finally { release(); }
+      const { response, reqGeneration, release } = await v2Fetch(rel, { method: 'GET', headers: {} }, signal, timeoutMs);
+      try {
+        const blob = await response.blob();
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        return blob;
+      } finally { release(); }
     }
 
     async function v2Stream(path, { json, signal, onChunk }) {
-      const { response, controller, release } = await v2Fetch(path, {
+      const { response, controller, reqGeneration, release } = await v2Fetch(path, {
         method: 'POST', headers: { accept: 'text/event-stream', 'content-type': 'application/json' }, body: JSON.stringify(json),
       }, signal, 75000);
       let idle;
@@ -148,14 +180,19 @@
       try {
         while (true) {
           const { done, value } = await reader.read();
+          if (reqGeneration !== v2SessionGeneration) {
+            await reader.cancel().catch(() => {});
+            throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+          }
           if (done) break;
           arm();
           onChunk(decoder.decode(value, { stream: true }));
         }
         const rest = decoder.decode();
         if (rest) onChunk(rest);
-      } catch {
+      } catch (error) {
         await reader.cancel().catch(() => {});
+        if (error?.code || error?.status) throw error;
         if (controller.signal.reason === 'leave') throw Object.assign(new Error('已停止生成。'), { code: 'PAGE_LEFT' });
         if (controller.signal.reason === 'timeout') throw Object.assign(new Error('长时间没有收到回答，请重试。'), { code: 'REQUEST_TIMEOUT' });
         throw Object.assign(new Error('网络连接中断，请重试。'), { code: 'NETWORK_ERROR' });
@@ -303,12 +340,27 @@
       }));
     }
 
+    const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
+    const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
+    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|k(?![a-z]))/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
       if (verification?.priceUnverified === true || text.includes('待核价')) return true;
-      const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
-      if (!price.test(text)) return false;
+      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|优惠价|折后价|到手价|预付|另收)(?:是|为|约|只要|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
+      let hasPrice = explicitPrice.test(text);
+      if (!hasPrice) {
+        scaledMoneyPattern.lastIndex = 0;
+        let match;
+        while ((match = scaledMoneyPattern.exec(text))) {
+          const before = text.slice(Math.max(0, match.index - 12), match.index);
+          const after = text.slice(match.index + match[0].length);
+          if (nonPriceUnitTail.test(after) || nonPricePrefixTail.test(before)) continue;
+          hasPrice = true;
+          break;
+        }
+      }
+      if (!hasPrice) return false;
       return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
         !verification.citations.some(source => typeof source === 'string' ? source.trim() :
           source && typeof source === 'object' && !Array.isArray(source) &&
@@ -461,7 +513,7 @@
                   e.preventDefault(); void askCoach();
                 } }}),
               h('div',{className:'line'},
-                screenshotsAllowed && visButton('上传聊天截图',onAttach,'txt','photo',{disabled}),
+                screenshotsAllowed && visButton('上传聊天截图',typeof onAttach === 'function' ? onAttach : () => {},'txt','photo',{disabled: disabled || typeof onAttach !== 'function'}),
                 h('small',{className:'push' + (v2Length(question) > 300 ? ' red' : '')},v2Length(question) + '/300'))),
             batches.length > 0 && h('div',{className:'row wrap','aria-label':'已识别的截图'},
               ...batches.map((batch,i) => h('span',{key:batch.batchId,className:'pill blue'},

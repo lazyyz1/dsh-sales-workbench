@@ -18,6 +18,7 @@ import {
 } from '../deploy/linux/office-sidebar.mjs';
 import { prepareOfficePanels } from '../deploy/linux/office-panels.mjs';
 import { prepareUserProfile } from '../deploy/linux/office-gateway.mjs';
+import { MOBILE_ERROR_CODES } from '../sales-inbox/modules/shared/contracts.mjs';
 import { buildClient } from '../scripts/build-client.mjs';
 
 function makeTmp(t, prefix = 'v31-fe-1a-') {
@@ -64,7 +65,11 @@ test('FE-1A · office-sidebar 强制锁定 SHA-256、唯一锚点、版本与开
   assert.throws(() => applySidebarToProfile(profile, null, { upstreamDir: fakeUpstream }), /版本已变更/);
   assert.equal(readFileSync(join(profile, 'cordis.patch.yml'), 'utf8'), shipped);
 
-  // 2. 开关关闭时直接回退原生侧栏且不修改上游目录
+  // 2. 开关关闭时直接回退原生侧栏（含带注释的历史受管区块变体）且不修改上游目录（P2-02）
+  writeFileSync(
+    join(profile, 'cordis.patch.yml'),
+    shipped + '- id: ui-sidebar # legacy\n  disabled: true\n- insert:\n    - id: office-sidebar\n      name: ./office-sidebar/index.mjs # edited\n'
+  );
   const disabled = applySidebarToProfile(profile, null, {
     upstreamDir: fakeUpstream,
     env: { DSH_OFFICE_SIDEBAR_SUBMENU: '0' },
@@ -213,12 +218,16 @@ test('FE-1A · 真实上游 ui-sidebar 补丁满足幂等、零污染、折叠�
   assert.deepEqual(selected, ['sales-mine']);
   assert.deepEqual(navigated, ['coach']);
 
-  // 窄栏 56px 折叠态：不渲染二级目录
+  // 窄栏 56px 折叠态：不渲染二级目录且绝不宣告宿主接管（P0-06）；重新展开后立即恢复接管
   const railTree = render(sidebarComponent({ ...baseProps, collapsed: true }));
-  // Note: collapsed uses settled state; verify SalesPanelRow handles wide=false directly via Nav group absence when windowsTitlebar=true
+  void railTree;
   documentMock.documentElement.hasAttribute = attr => attr === 'data-windows-titlebar';
   const collapsedTree = render(sidebarComponent({ ...baseProps, collapsed: true }));
   assert.equal(flat(collapsedTree).filter(n => n.props?.className === 'dsh-sales-submenu').length, 0);
+  assert.equal(windowMock[Symbol.for('dsh-sales-inbox.sidebar-host-active')], false, '56px 折叠态必须撤销宿主接管标记');
+  const reExpanded = render(sidebarComponent({ ...baseProps, collapsed: false }));
+  assert.equal(flat(reExpanded).filter(n => n.props?.className === 'dsh-sales-submenu').length, 1);
+  assert.equal(windowMock[Symbol.for('dsh-sales-inbox.sidebar-host-active')], true, '恢复宽栏后重新宣告宿主接管');
 });
 
 test('FE-1A · office-panels 归一化 sales-archive 入口与 sessionStorage 记忆', t => {
@@ -275,19 +284,20 @@ test('FE-1A · office-gateway 非销售员工 profile 不禁用原生 ui-sidebar
   assert.doesNotMatch(hrPatch, /office-sidebar/);
 });
 
-test('FE-1A · postMessage V1 参数白名单、能力位裁剪与 v2TokenRead 登出代次防回填', async () => {
+test('FE-1A · postMessage V1 参数白名单、严格能力位、v2Fetch 防跨会话重发与客户端核价/错误码全覆盖', async () => {
   let factory;
-  let resolveFetch;
+  const fetchHandlers = [];
   const fetchCalls = [];
   const client = buildClient().replace(
     '    if (teamMode) return { SalesPanel };',
-    '    if (teamMode) return { SalesPanel, sanitizeSalesNavParams, normalizeSalesCapabilities, canAccessSalesModule, v2Session, v2ResetSession };'
+    '    if (teamMode) return { SalesPanel, sanitizeSalesNavParams, validateSalesNavParams, validateSalesNavEnvelope, normalizeSalesCapabilities, canAccessSalesModule, v2Session, v2Fetch, v2ResetSession, coachDraftNeedsPriceCheck, v2Messages };'
   );
   runInNewContext(client, {
-    URL, URLSearchParams, AbortSignal,
+    URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, setTimeout, clearTimeout,
     fetch: (url, init) => {
-      fetchCalls.push({ url, init });
-      return new Promise(resolve => { resolveFetch = resolve; });
+      fetchCalls.push({ url: String(url), method: init?.method || 'GET', init });
+      const next = fetchHandlers.shift();
+      return next ? next(url, init) : Promise.reject(new Error('unexpected fetch: ' + url));
     },
     window: {
       location: new URL('https://office.example/sales/team'),
@@ -305,41 +315,78 @@ test('FE-1A · postMessage V1 参数白名单、能力位裁剪与 v2TokenRead �
 
   const plain = value => JSON.parse(JSON.stringify(value));
 
-  // 参数白名单严格剥离令牌、URL、对象与非法字段
-  assert.deepEqual(plain(exports.sanitizeSalesNavParams('customers', {
+  // 1. 参数白名单严格拒绝未知键、令牌、URL 与非 ID qualityId（P0-05）
+  assert.equal(exports.validateSalesNavParams('customers', { customerId: 'WECOM-0123456789abcdef01234567', token: 'dsh_m_secret' }).ok, false);
+  assert.equal(exports.validateSalesNavParams('redline', { qualityId: 'https://evil.example/x' }).ok, false);
+  assert.equal(exports.validateSalesNavParams('reports', { date: '2026-02-30' }).ok, false);
+  assert.deepEqual(plain(exports.validateSalesNavParams('customers', {
     customerId: 'WECOM-0123456789abcdef01234567',
     planBucket: 'today',
     scope: 'all',
-    token: 'dsh_m_secret',
-    url: 'https://evil.test',
-    extra: { nested: true },
   })), {
-    customerId: 'WECOM-0123456789abcdef01234567',
-    planBucket: 'today',
-    scope: 'all',
+    ok: true,
+    params: { customerId: 'WECOM-0123456789abcdef01234567', planBucket: 'today', scope: 'all' },
   });
-  assert.deepEqual(plain(exports.sanitizeSalesNavParams('reports', { date: '2026-12-21', bad: 1 })), { date: '2026-12-21' });
-  assert.deepEqual(plain(exports.sanitizeSalesNavParams('reports', { date: 'not-a-date' })), {});
+  assert.deepEqual(plain(exports.validateSalesNavParams('reports', { date: '2026-12-21' })), { ok: true, params: { date: '2026-12-21' } });
 
-  // 能力位裁剪与视角切换
-  const salesCaps = exports.normalizeSalesCapabilities({ capabilities: { viewTeamDaily: false, viewTeamDealDetails: false, backfillAllDaily: false, qualityReview: false } }, { salesAccess: true, manager: true });
-  assert.equal(exports.canAccessSalesModule('reports', { salesAccess: true, capabilities: salesCaps }), false);
-  assert.equal(exports.canAccessSalesModule('redline', { salesAccess: true, capabilities: salesCaps }), false);
-  assert.equal(exports.canAccessSalesModule('coach', { salesAccess: true, capabilities: salesCaps }), true);
-  assert.equal(exports.canAccessSalesModule('settings', { salesAccess: false, capabilities: salesCaps }), true);
+  // 信封校验拒绝缺代次 SALES_STATE_SYNC、缺 requestId 的 SALES_NAVIGATE 与未知字段
+  assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_STATE_SYNC', module: 'customers', capabilities: {} }), false);
+  assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_NAVIGATE', generation: 2, module: 'coach' }), false);
+  assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_HOST_ACK', generation: 2, submenuAvailable: true, evil: 1 }), false);
+  assert.equal(exports.validateSalesNavEnvelope({ version: 1, type: 'SALES_LOGOUT', generation: 2, requestId: 'out-1' }), true);
 
-  // v2TokenRead 登出代次防回填：在途 pc-mobile-session 迟到返回不得污染登出后的会话
+  // 2. 严格布尔能力位：字符串 "false" 绝不为真，显式 capabilities 不被 manager 覆盖（P1-03）
+  const strictCaps = exports.normalizeSalesCapabilities(
+    { capabilities: { viewTeamDaily: 'false', viewTeamDealDetails: false, backfillAllDaily: 'true', qualityReview: 0 } },
+    { salesAccess: true, manager: true }
+  );
+  assert.deepEqual(plain(strictCaps), {
+    viewTeamDaily: false, viewTeamDealDetails: false, backfillAllDaily: false, qualityReview: false,
+  });
+  assert.equal(exports.canAccessSalesModule('reports', { salesAccess: true, capabilities: strictCaps }), false);
+  assert.equal(exports.canAccessSalesModule('redline', { salesAccess: true, capabilities: strictCaps }), false);
+  assert.equal(exports.canAccessSalesModule('coach', { salesAccess: true, capabilities: strictCaps }), true);
+  assert.equal(exports.canAccessSalesModule('settings', { salesAccess: false, capabilities: strictCaps }), true);
+
+  // 3. v2TokenRead 登出代次防回填
+  let resolveTok1;
+  fetchHandlers.push(() => new Promise(r => { resolveTok1 = r; }));
   const inFlight = exports.v2Session();
   assert.equal(fetchCalls.length, 1);
   exports.v2ResetSession();
-  resolveFetch(Response.json({ token: 'dsh_m_' + 'a'.repeat(43), expiresAt: Date.now() + 600000 }));
+  resolveTok1(Response.json({ token: 'dsh_m_' + 'a'.repeat(43), expiresAt: Date.now() + 600000 }));
   await assert.rejects(inFlight, { code: 'MOBILE_LOGOUT' });
 
-  // 登出后再次请求必须重新拉新令牌而非命中迟到回填缓存
-  const nextReq = exports.v2Session();
-  assert.equal(fetchCalls.length, 2);
-  resolveFetch(Response.json({ token: 'dsh_m_' + 'b'.repeat(43), expiresAt: Date.now() + 600000 }));
-  assert.equal(await nextReq, 'dsh_m_' + 'b'.repeat(43));
+  // 4. P0-04: v2Fetch 绑定发起代次，登出或 MOBILE_SESSION_VIEW_CHANGED 后绝不跨会话重发业务 POST
+  let resolvePost;
+  fetchHandlers.push(async () => Response.json({ token: 'dsh_m_' + 'b'.repeat(43), expiresAt: Date.now() + 600000 }));
+  fetchHandlers.push(() => new Promise(r => { resolvePost = r; }));
+  const postPromise = exports.v2Fetch('/customers/A/deals', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  await new Promise(r => setTimeout(r, 10));
+  exports.v2ResetSession();
+  resolvePost(new Response(JSON.stringify({ code: 'MOBILE_SESSION_VIEW_CHANGED', error: '视角已切换' }), { status: 401 }));
+  await assert.rejects(postPromise, { code: 'MOBILE_LOGOUT' });
+  assert.equal(fetchCalls.filter(c => c.url.includes('/customers/A/deals')).length, 1, '绝不跨会话二次重发 POST');
+
+  // 同代次下 MOBILE_SESSION_VIEW_CHANGED 也不得透明重发 POST
+  fetchHandlers.push(async () => Response.json({ token: 'dsh_m_' + 'c'.repeat(43), expiresAt: Date.now() + 600000 }));
+  fetchHandlers.push(async () => new Response(JSON.stringify({ code: 'MOBILE_SESSION_VIEW_CHANGED', error: '视角已切换' }), { status: 401 }));
+  await assert.rejects(
+    exports.v2Fetch('/customers/B/deals', { method: 'POST', headers: {}, body: '{}' }),
+    { code: 'MOBILE_SESSION_VIEW_CHANGED' }
+  );
+  assert.equal(fetchCalls.filter(c => c.url.includes('/customers/B/deals')).length, 1);
+
+  // 5. 客户端核价守卫补齐中阿混排口语金额，且放行非报价统计数量
+  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '本期［待核价］' }), true);
+  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '报名3980元' }), true);
+  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '这期只要1万五，您考虑一下' }), true);
+  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '报名费是1万五' }), true);
+  assert.equal(exports.coachDraftNeedsPriceCheck({ text: '累计1万粉丝，3千人校区' }), false);
+
+  // 6. PC v2Messages 100% 覆盖 MOBILE_ERROR_CODES 全部 68 项
+  const missingCodes = Object.values(MOBILE_ERROR_CODES).filter(code => !Object.hasOwn(exports.v2Messages, code));
+  assert.deepEqual(missingCodes, []);
 });
 
 test('FE-1A · postMessage V1 双向握手：严验 origin/source/generation、无权拒切与登出去重', () => {
@@ -363,7 +410,7 @@ test('FE-1A · postMessage V1 双向握手：严验 origin/source/generation、�
   let hostFactory;
   parentWindow[Symbol.for('dsh-sales-inbox.team-view')] = fn => { hostFactory = fn; };
   runInNewContext(client, {
-    URL, URLSearchParams, AbortController, AbortSignal, CustomEvent, crypto,
+    URL, URLSearchParams, AbortController, AbortSignal, CustomEvent, crypto, setTimeout, clearTimeout,
     fetch: async () => Response.json({ mode: 'team' }),
     window: parentWindow,
   });
@@ -391,33 +438,48 @@ test('FE-1A · postMessage V1 双向握手：严验 origin/source/generation、�
   assert.equal(sentToChild.length, 0);
   assert.equal(bridge.getState().activeModule, 'customers');
 
-  // 2. 合法 SALES_READY 触发 SALES_HOST_ACK(submenuAvailable: true) 并同步能力位
+  // 2. P1-01: iframe 未 READY 前点击导航只入队，不提前发送；READY 到达后先发 ACK 再发送最后一次有效导航
+  assert.equal(bridge.navigate('coach', { customerId: 'WECOM-0123456789abcdef01234567', evil: 'drop' }), false, '未知参数键被拒');
+  assert.equal(bridge.navigate('coach', { customerId: 'WECOM-0123456789abcdef01234567' }), true);
+  assert.equal(sentToChild.length, 0, 'READY 前不提前投递 SALES_NAVIGATE');
+
+  // 合法 SALES_READY 触发 SALES_HOST_ACK(submenuAvailable: true) 并重发排队导航
   emitToParent({
     origin: 'https://office.example',
     source: iframeWindow,
     data: { version: 1, type: 'SALES_READY', module: 'customers', salesAccess: true, capabilities: { viewTeamDaily: true, qualityReview: false } },
   });
-  assert.equal(sentToChild.length, 1);
+  assert.equal(sentToChild.length, 2);
   assert.equal(sentToChild[0].origin, 'https://office.example');
   assert.equal(sentToChild[0].msg.type, 'SALES_HOST_ACK');
   assert.equal(sentToChild[0].msg.submenuAvailable, true);
   assert.equal(bridge.getState().capabilities.viewTeamDaily, true);
 
-  // 3. 发起导航，验证仅匹配 requestId + generation 的回执生效
-  bridge.navigate('coach', { customerId: 'WECOM-0123456789abcdef01234567', evil: 'drop' });
-  const navMsg = sentToChild.at(-1).msg;
   const plain = value => JSON.parse(JSON.stringify(value));
+  const navMsg = sentToChild[1].msg;
   assert.equal(navMsg.type, 'SALES_NAVIGATE');
   assert.equal(navMsg.module, 'coach');
   assert.deepEqual(plain(navMsg.params), { customerId: 'WECOM-0123456789abcdef01234567' });
 
-  // 错 generation 被丢弃
+  // 错 generation 与错 module 回执均被丢弃（P0-05）
   emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_NAVIGATED', requestId: navMsg.requestId, generation: navMsg.generation - 1, ok: true, module: 'coach' } });
+  emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_NAVIGATED', requestId: navMsg.requestId, generation: navMsg.generation, ok: true, module: 'reports' } });
   assert.equal(bridge.getState().activeModule, 'customers');
+
+  // 缺代次 SALES_STATE_SYNC 被丢弃
+  emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_STATE_SYNC', module: 'reports', salesAccess: true, capabilities: { viewTeamDaily: false } } });
+  assert.equal(bridge.getState().capabilities.viewTeamDaily, true);
 
   // 正确回执生效
   emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_NAVIGATED', requestId: navMsg.requestId, generation: navMsg.generation, ok: true, module: 'coach' } });
   assert.equal(bridge.getState().activeModule, 'coach');
+
+  // 旧代次 SALES_LOGOUT 不触发宿主登出；正确代次立即清空能力位并防重复
+  emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_LOGOUT', requestId: 'out-old', generation: navMsg.generation + 9 } });
+  assert.equal(bridge.getState().salesAccess, true);
+  emitToParent({ origin: 'https://office.example', source: iframeWindow, data: { version: 1, type: 'SALES_LOGOUT', requestId: 'out-ok', generation: navMsg.generation } });
+  assert.equal(bridge.getState().salesAccess, false);
+  assert.equal(bridge.getState().capabilities.viewTeamDaily, false);
 
   // 4. 卸载清理监听器并移除桥
   for (const fn of cleanups) fn();
@@ -473,6 +535,63 @@ test('FE-1A · postMessage V1 双向握手：严验 origin/source/generation、�
   assert.equal(reply.msg.ok, false);
   assert.equal(reply.msg.reason, 'forbidden');
   assert.equal(reply.msg.generation, 2);
+  // 旧代次 SALES_HOST_ACK（gen 1 < 2）与缺 requestId 的 SALES_NAVIGATE 被 iframe 拒绝
+  const beforeLen = sentToParent.length;
+  for (const fn of childListeners.get('message') || []) {
+    fn({ origin: 'https://office.example', source: parentWindow, data: { version: 1, type: 'SALES_NAVIGATE', generation: 2, module: 'coach' } });
+    fn({ origin: 'https://office.example', source: parentWindow, data: { version: 1, type: 'SALES_HOST_ACK', generation: 1, submenuAvailable: true } });
+  }
+  assert.equal(sentToParent.length, beforeLen);
   for (const fn of childCleanups) fn();
 });
 
+test('FE-1A · 独立军师快切客绝不串用旧客户详情与权限（P0-03）', () => {
+  const client = buildClient().replace(
+    '    if (teamMode) return { SalesPanel };',
+    '    if (teamMode) return { SalesPanel, CoachModuleHost };'
+  );
+  let factory;
+  runInNewContext(client, {
+    URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval,
+    fetch: async () => Response.json({ items: [] }),
+    window: {
+      location: new URL('https://office.example/sales/team'),
+      addEventListener() {}, removeEventListener() {},
+      history: { replaceState() {} },
+      [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; },
+    },
+  });
+  // P0-03: currentId=B 但 detailState.id=A（刚切客 B 详情尚未返回）→ 严禁挂载 CoachPanel
+  const states = [
+    [{ id: 'WECOM-a', name: '客户A', canEdit: true }, { id: 'WECOM-b', name: '客户B', canEdit: false, readOnly: true, contactRestricted: true }],
+    false, '', 'WECOM-b',
+    { id: 'WECOM-a', data: { canEdit: true, readOnly: false, customer: { id: 'WECOM-a', name: '客户A', canEdit: true } }, loading: true, error: '' },
+    [], 0,
+  ];
+  let idx = 0;
+  const react = {
+    Fragment: 'fragment',
+    useState: init => {
+      const value = idx < states.length ? states[idx++] : (typeof init === 'function' ? init() : init);
+      return [value, () => {}];
+    },
+    useEffect() {},
+    useRef: v => ({ current: v }),
+    createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
+  };
+  const { CoachModuleHost } = factory(() => react, { team: true });
+  const collectText = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join('');
+    if (typeof node.tag === 'function') {
+      if (node.tag.name === 'CoachPanel') return '[[COACH_MOUNTED]]';
+      return collectText(node.tag(node.props));
+    }
+    return (node.children || []).map(collectText).join('');
+  };
+  const tree = CoachModuleHost({ selectedId: 'WECOM-b' });
+  const rendered = collectText(tree);
+  assert.doesNotMatch(rendered, /COACH_MOUNTED/, '切客到 B 且 B 详情未就绪时严禁挂载旧客 A 的军师面板');
+  assert.match(rendered, /正在核验客户资料与军师权限/);
+});

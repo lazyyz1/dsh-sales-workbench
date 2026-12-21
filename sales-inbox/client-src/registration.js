@@ -33,12 +33,36 @@
       });
       const pendingNavRef = useRef(null);
       const inFlightNavRef = useRef(null);
+      const navTimeoutRef = useRef(null);
+      const iframeReadyRef = useRef(false);
       const seenLogoutRef = useRef(new Set());
 
       useEffect(() => {
         generationRef.current += 1;
         const currentGeneration = generationRef.current;
         const origin = window.location.origin;
+        iframeReadyRef.current = false;
+        const clearNavTimer = () => {
+          if (navTimeoutRef.current) {
+            clearTimeout(navTimeoutRef.current);
+            navTimeoutRef.current = null;
+          }
+        };
+        const resetSessionState = () => {
+          clearNavTimer();
+          inFlightNavRef.current = null;
+          pendingNavRef.current = null;
+          iframeReadyRef.current = false;
+          if (typeof window !== 'undefined' && window[SALES_SIDEBAR_PENDING_KEY]) {
+            delete window[SALES_SIDEBAR_PENDING_KEY];
+          }
+          navStateRef.current = {
+            activeModule: 'customers',
+            salesAccess: false,
+            capabilities: { viewTeamDaily: false, viewTeamDealDetails: false, backfillAllDaily: false, qualityReview: false },
+            badges: {},
+          };
+        };
         const dispatchSync = () => {
           try { window.dispatchEvent(new CustomEvent('dsh-sales-sidebar-sync')); } catch {}
         };
@@ -51,7 +75,8 @@
           } catch { return false; }
         };
         const sendHostAck = () => {
-          postToIframe({
+          if (!iframeReadyRef.current) return false;
+          return postToIframe({
             type: 'SALES_HOST_ACK',
             generation: currentGeneration,
             submenuAvailable: Boolean(window[SALES_SIDEBAR_HOST_KEY]),
@@ -60,22 +85,40 @@
         };
         const sendNavigate = (module, rawParams) => {
           if (!SALES_NAV_MODULES.includes(module)) return false;
-          const params = sanitizeSalesNavParams(module, rawParams);
+          const validated = validateSalesNavParams(module, rawParams);
+          if (!validated.ok) return false;
+          const params = validated.params;
+          // P1-01: iframe 未 READY 前只记录最后一次有效目标，不视为已投递；待 READY 后立即重发
+          if (!iframeReadyRef.current) {
+            pendingNavRef.current = { module, params };
+            return true;
+          }
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('nav-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
           const message = { type: 'SALES_NAVIGATE', requestId, generation: currentGeneration, module, params };
+          clearNavTimer();
           inFlightNavRef.current = { requestId, generation: currentGeneration, module };
           if (!postToIframe(message)) {
+            inFlightNavRef.current = null;
             pendingNavRef.current = { module, params };
             return false;
           }
+          navTimeoutRef.current = setTimeout(() => {
+            if (inFlightNavRef.current?.requestId === requestId) {
+              inFlightNavRef.current = null;
+            }
+            navTimeoutRef.current = null;
+          }, 1500);
           return true;
         };
         const broadcastLogout = () => {
           const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
             ? crypto.randomUUID() : ('out-' + Date.now());
           seenLogoutRef.current.add(requestId);
-          postToIframe({ type: 'SALES_LOGOUT', requestId, generation: currentGeneration });
+          const wasReady = iframeReadyRef.current;
+          resetSessionState();
+          dispatchSync();
+          if (wasReady) postToIframe({ type: 'SALES_LOGOUT', requestId, generation: currentGeneration });
         };
 
         const bridge = {
@@ -85,33 +128,39 @@
         };
         window[SALES_SIDEBAR_NAV_KEY] = bridge;
         if (window[SALES_SIDEBAR_PENDING_KEY]?.module) {
-          pendingNavRef.current = window[SALES_SIDEBAR_PENDING_KEY];
+          const rawPending = window[SALES_SIDEBAR_PENDING_KEY];
           delete window[SALES_SIDEBAR_PENDING_KEY];
+          const checked = validateSalesNavParams(rawPending.module, rawPending.params);
+          if (SALES_NAV_MODULES.includes(rawPending.module) && checked.ok) {
+            pendingNavRef.current = { module: rawPending.module, params: checked.params };
+          }
         }
 
         const onMessage = event => {
           if (event.origin !== origin) return;
           if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
           const msg = event.data;
-          if (!msg || typeof msg !== 'object' || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return;
+          if (!validateSalesNavEnvelope(msg)) return;
           if (msg.type === 'SALES_READY' || msg.type === 'SALES_STATE_SYNC') {
-            if (msg.type === 'SALES_STATE_SYNC' && Number.isSafeInteger(msg.generation) && msg.generation !== currentGeneration) return;
-            const nextModule = SALES_NAV_MODULES.includes(msg.module) ? msg.module : navStateRef.current.activeModule;
-            const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess !== false });
+            if (msg.type === 'SALES_STATE_SYNC' && msg.generation !== currentGeneration) return;
+            const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess === true });
             navStateRef.current = {
-              activeModule: nextModule,
-              salesAccess: msg.salesAccess !== false,
+              activeModule: msg.module,
+              salesAccess: msg.salesAccess === true,
               capabilities: nextCaps,
-              badges: msg.badges && typeof msg.badges === 'object' ? { ...msg.badges } : {},
+              badges: isPlainObj(msg.badges) ? { ...msg.badges } : {},
             };
-            dispatchSync();
             if (msg.type === 'SALES_READY') {
+              iframeReadyRef.current = true;
+              dispatchSync();
               sendHostAck();
               if (pendingNavRef.current) {
                 const queued = pendingNavRef.current;
                 pendingNavRef.current = null;
                 sendNavigate(queued.module, queued.params);
               }
+            } else {
+              dispatchSync();
             }
             return;
           }
@@ -119,22 +168,20 @@
             if (msg.generation !== currentGeneration) return;
             const inflight = inFlightNavRef.current;
             if (!inflight || inflight.requestId !== msg.requestId || inflight.generation !== msg.generation) return;
+            if (msg.ok && msg.module !== inflight.module) return;
+            clearNavTimer();
             inFlightNavRef.current = null;
-            if (msg.ok && SALES_NAV_MODULES.includes(msg.module)) {
+            if (msg.ok) {
               navStateRef.current = { ...navStateRef.current, activeModule: msg.module };
               dispatchSync();
             }
             return;
           }
           if (msg.type === 'SALES_LOGOUT') {
-            if (typeof msg.requestId === 'string' && seenLogoutRef.current.has(msg.requestId)) return;
-            if (typeof msg.requestId === 'string') seenLogoutRef.current.add(msg.requestId);
-            navStateRef.current = {
-              activeModule: 'customers',
-              salesAccess: false,
-              capabilities: { viewTeamDaily: false, viewTeamDealDetails: false, backfillAllDaily: false, qualityReview: false },
-              badges: {},
-            };
+            if (msg.generation !== currentGeneration) return;
+            if (seenLogoutRef.current.has(msg.requestId)) return;
+            seenLogoutRef.current.add(msg.requestId);
+            resetSessionState();
             dispatchSync();
           }
         };
@@ -143,7 +190,10 @@
         window.addEventListener('dsh-sales-sidebar-host-change', onHostChange);
         return () => {
           generationRef.current += 1;
+          clearNavTimer();
           inFlightNavRef.current = null;
+          pendingNavRef.current = null;
+          iframeReadyRef.current = false;
           window.removeEventListener('message', onMessage);
           window.removeEventListener('dsh-sales-sidebar-host-change', onHostChange);
           if (window[SALES_SIDEBAR_NAV_KEY] === bridge) delete window[SALES_SIDEBAR_NAV_KEY];

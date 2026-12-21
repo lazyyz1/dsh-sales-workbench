@@ -279,7 +279,7 @@
       .sales-visual .mob, .sales-visual .narrow { display: none; }
       .sales-visual .scrim { display: none; }
       @media(max-width:1250px) {
-        .sales-visual .container { grid-template-columns: var(--left,256px) minmax(0,1fr) var(--right,302px); }
+        .sales-visual .container { grid-template-columns: var(--left,256px) minmax(0,1fr); }
         .sales-visual .top { padding: 0 11px; gap: 8px; }
         .sales-visual .top .tabs { gap: 11px; }
         .sales-visual .v-flow { padding: 11px 15px; gap: 12px; }
