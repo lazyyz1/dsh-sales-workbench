@@ -662,3 +662,27 @@ test('六轮改短：模型丢掉报价时优先保留首句产品、档位和�
   const rejected=await simulate('已简化。',context,[],[]);
   assert.doesNotMatch(rejected.drafts[0].text,/62,000/);
 });
+
+test('客户自述的预算和以往花费在正文按原数显示，不能变成报价或进草稿',async()=>{
+  const said='去年报过一个，花了一万多，回来老师用不起来。不超过一万五吧，再多得跟我老婆商量';
+  const sources=[{customer:{},messages:[{direction:'incoming',text:said}]},
+    {customer:{},quotes:[{direction:'incoming',text:said}]},
+    {customer:{},longTermFacts:[{field:'budget',value:'不超过一万五',source:'客户',backgroundOnly:false},
+      {field:'competitor',value:'花了一万多',source:'客户',backgroundOnly:false}]}];
+  for (const source of sources) for (const text of ['预算不超过一万五，再多要跟管账的太太商量。','预算不超过1.5万元，再多要商量。',
+    '去年花了一万多报过课，回来老师用不起来。','客户去年报过一个，花了一万多。','客户本人是校长，但预算不超过一万五，再多要商量。']) {
+    assert.equal((await simulate(text,source)).text,text);
+  }
+  for (const text of ['预算不超过两万。','预算一万五就能报增长营。','一万五。','增长营一万五。','我们收一万五。','预算一万五，我们给您按一万五。',
+    '花了一万五就能学完。','课程一万五。','学费一万五。']) {
+    assert.match((await simulate(text,sources[0])).text,/待核价/,text);
+  }
+  const draft=await simulate('可以这样回。',sources[0],[{text:'预算不超过一万五也能学。',refs:[]}]);
+  assert.match(draft.drafts[0].text,/待核价/);
+  for (const source of [{customer:{},messages:[{direction:'outgoing',text:said}]},{customer:{},messages:[{direction:'system',text:said}]},
+    {customer:{},longTermFacts:[{field:'budget',value:'不超过一万五',source:'客户',backgroundOnly:true}]},
+    {customer:{},longTermFacts:[{field:'budget',value:'一万五',source:'人工修正'}]},
+    {customer:{},quotes:[{direction:'system',text:said,backgroundOnly:true}]},{messages:[{direction:'incoming',text:said}]}]) {
+    assert.match((await simulate('预算不超过一万五。',source)).text,/待核价/);
+  }
+});

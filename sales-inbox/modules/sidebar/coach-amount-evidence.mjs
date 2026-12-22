@@ -35,15 +35,32 @@ export function reportedValues(context,scan) {
   if (context.customer) for (const screenshot of context.screenshots || []) {
     for (const line of screenshot.split('\n')) if (line.startsWith('客户：')) collect(line.slice(3),true);
   }
+  // 超出最近消息的客户原话由画像和检索补充。待核、转述和人工填写的内容不能当成原话。
+  if (context.customer) {
+    for (const fact of context.longTermFacts || []) if (fact.source==='客户' && !fact.backgroundOnly) collect(fact.value,true);
+    for (const quote of context.quotes || []) if (quote.direction==='incoming' && !quote.backgroundOnly) collect(quote.text,true);
+  }
   collect(context.pastedText,false);
   return [...evidence];
+}
+
+// 正文省略“客户说”时，只认整句都在讲客户预算、流水或以往花费的分句，不能带出售卖含义。
+const ownFigure=/(?:预算|年流水|年营收|年收入|营业额)(?:上限|大概|大约|差不多|最多|顶多|不超过|不到|控制|只有|是|为|在|有|约|到|[：:])*$/;
+const pastSpend=/(?:花(?:了|过|掉)|(?:去年|前年|之前|以前|此前|上次|上回|曾经?|早前)[^，,。；;]{0,12}(?:投|交|付)(?:了|过))$/;
+const figureEnd=/^(?:多|左右|上下|以内|之内|出头)?$/;
+const selling=/就能|就可|能报|报名|正好|刚好|够|适合|推荐|套餐|只要|只需|拿下|成交/;
+function impliedCustomer(prefix,tail) {
+  const left=prefix.split(/[，,。；;！？!?\n]/).at(-1).replace(/\s/g,'');
+  const right=tail.split(/[，,。；;！？!?\n]/)[0].replace(/\s/g,'');
+  if (selling.test(left+right)) return false;
+  return ownFigure.test(left) && figureEnd.test(right) || pastSpend.test(left);
 }
 
 // 这里只判断对方报价的拒绝跟价语义，不能放行同句的另一笔钱或转折后的优惠。
 const refusalToMatch=/^(?:我们|我方|咱们|我)?(?:不|不会|不能|不要|不应|不必)(?:跟着|跟随|照着|按|参照)(?:别家|他家|竞品|同行|对方)(?:的|报价|才)*#(?:多|左右|上下)?(?:的)?(?:价格|价位|报价)?(?:走|降价|跟价|报价|打折)$/;
 export function reportedMatch(reports,amount,prefix,tail,line,draft) {
   if (!reports?.length || amount.units.length || amount.from) return false;
-  const role=other.test(prefix)?'other':attribution.test(prefix)?'customer':null;
+  const role=other.test(prefix)?'other':attribution.test(prefix) || !draft && impliedCustomer(prefix,tail)?'customer':null;
   if (!role || draft && role==='other' || !reports.includes(role+reportedKey(amount,tail))) return false;
   const marked=line.slice(0,amount.start)+'#'+line.slice(amount.end);
   return marked.split(/[，,。！？!?\n]/).every(clause=>{

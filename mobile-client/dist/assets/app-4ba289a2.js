@@ -8244,7 +8244,7 @@ function profileChangeList(changes, groups) {
       const list = droppedByField.get(row.field) || [];
       list.push(i);
       droppedByField.set(row.field, list);
-    } else if (row.before == null && row.after === 'confirmed') {
+    } else if ((row.before == null || row.before === 'candidate') && row.after === 'confirmed') {
       const list = addedByField.get(row.field) || [];
       list.push(i);
       addedByField.set(row.field, list);
@@ -8311,7 +8311,7 @@ function profileChangeList(changes, groups) {
     } else if (row.before === 'candidate' && row.after === 'confirmed') {
       result.push({
         key: 'c:' + (row.id || i),
-        kind: '新增',
+        kind: '确认',
         field: row.field,
         label,
         text: label + '：' + (val || '已确认'),

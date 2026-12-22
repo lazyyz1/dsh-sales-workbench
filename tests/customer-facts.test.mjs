@@ -497,3 +497,29 @@ test('客套话不成事实，重复内容合并计数，决策补全人物，�
   assert.equal(view().fields.competitor.candidates.length,0);
   assert.equal(view().progress.review,0);
 });
+
+test('核对说话人后保留人工否定，同一内容只报确认，原话改了才重新判断',async t=>{
+  const f=setup(t);
+  const lines=['我们在杭州','目前用蓝鲸系统','我这边两百多个孩子'];
+  f.materials.push(recording('speaker',lines,{speakerReviewPending:true}));
+  await f.run();
+  const item=f.view().fields.competitor.candidates[0];
+  assert.ok(f.facts.review(f.lead(),{id:item.id,decision:'reject',version:f.view().version,actor:f.seller.id,requestId:'no'},f.dossiers.view));
+  f.materials[0]=recording('speaker',lines,{transcriptVersion:2});
+  await f.run();
+  const view=f.view();
+  assert.equal(view.fields.region.value,'杭州');
+  assert.equal(view.fields.scale.items.length,1);
+  assert.equal(view.fields.competitor.value,'');
+  assert.equal(view.fields.competitor.candidates.length,0);
+  assert.deepEqual(view.changes.map(c=>[c.field,c.before,c.after]).sort(),[['region','candidate','confirmed'],['scale','candidate','confirmed']]);
+  f.materials[0]=recording('speaker',lines,{transcriptVersion:3});
+  await f.run();
+  assert.equal(f.view().fields.competitor.value,'','再次整理仍保留否定');
+  f.materials[0]=recording('speaker',[lines[0],'现在改了，说的是目前用蓝鲸系统做排课',lines[2]],{transcriptVersion:4});
+  await f.run();
+  assert.equal(f.view().fields.competitor.value,'','只是补充前后文时仍保留否定');
+  f.messages.push(chat('目前用蓝鲸系统',20));
+  await f.run();
+  assert.equal(f.view().fields.competitor.value,'蓝鲸系统','另一条新原话重新判断');
+});

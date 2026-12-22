@@ -1127,3 +1127,14 @@ test('同一说法合并为最近一条并计数，已确认的不再重复待�
     candidates: [row('c', '有点贵', 13, '说话人待核对'), row('d', '太远', 11, '说话人待核对'), row('e', '太远', 12, '说话人待核对'), row('f', '太远', 9, 'MD 转述')] });
   assert.deepEqual(entries.map(e => [e.id, e.mentions]), [['b', 2], ['e', 2], ['f', 1]]);
 });
+
+test('待核转为已确认显示“确认”，替换旧值时配对改口，不误报失效', () => {
+  const groups = sampleProfile().groups;
+  const shown = profileChangeList([
+    { field:'region', id:'a', before:'candidate', after:'confirmed', value:'佛山' },
+    { field:'scale', id:'b', before:'confirmed', after:null, value:'两个馆' },
+    { field:'scale', id:'c', before:'candidate', after:'confirmed', value:'两个馆一百六' },
+  ], groups);
+  assert.deepEqual(shown.map(c => c.kind).sort(), ['改口', '确认'].sort());
+  assert.ok(shown.some(c => c.text.includes('两个馆 → 两个馆一百六')));
+});

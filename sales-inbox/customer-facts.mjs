@@ -12,9 +12,27 @@ const maxAttempts = 3;
 const dimensions = item => item.field+'|'+item.identity;
 const ordered = (a,b) => Date.parse(a.at)-Date.parse(b.at) || a.order-b.order || a.location.offset-b.location.offset;
 const pending = item => !item.confirmed && item.decision!=='accept';
+// Correcting a speaker reissues the same words under a new source version.
+const overlaps = (a,b) => { const x=sameText(a.excerpt),y=sameText(b.excerpt); return !!x && !!y && (x.includes(y) || y.includes(x)); };
+const reissued = (a,b) => a.field===b.field && a.evidenceId===b.evidenceId && (a.action||'')===(b.action||'') && overlaps(a,b);
 const visible = item => item.status==='active' && (!item.action || pending(item));
 const state = item => visible(item) ? pending(item)?'candidate':'confirmed' : null;
 const labels = {...allDossierFields,...additions};
+
+// Report a reissued fact once, as the transition a reader sees.
+function replaced(changes) {
+  const gone=changes.filter(c=>!c.after);
+  const used=new Set();
+  const result=[];
+  for (const change of changes) {
+    if (!change.after) continue;
+    const olds=change.before ? [] : gone.filter(c=>reissued(c.item,change.item));
+    for (const old of olds) used.add(old);
+    const before=olds.some(c=>c.before==='confirmed') ? 'confirmed' : olds.length ? 'candidate' : change.before;
+    if (before!==change.after) result.push({...change,before});
+  }
+  return [...result,...gone.filter(c=>!used.has(c))];
+}
 
 function resolve(rows, turns) {
   const byId = new Map(turns.map((t,order)=>[t.evidenceId,{...t,order}]));
@@ -106,13 +124,16 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
         .run(review.decision,review.actor,review.requestId,review.version,...k,row.id);
     }
     const insert=db.prepare(`INSERT INTO customer_facts
-      (tenant,corp,customer,id,field,value,quote,speaker,source,source_version,occurred_at,detail,rule,confirmed,status)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      (tenant,corp,customer,id,field,value,quote,speaker,source,source_version,occurred_at,detail,rule,confirmed,status,decision)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    // A person's rejection outlives re-extraction of the same words.
+    const rejected=rows.filter(r=>r.decision==='reject');
     for (const item of add) {
       if (before.has(item.id)) continue;
+      const decision=rejected.some(r=>reissued(r,item)) ? 'reject' : null;
       insert.run(...k,item.id,item.field,item.value,item.excerpt,item.actor,item.sourceId,item.version,item.at,
-        JSON.stringify(item),rule,Number(item.confirmed),'active');
-      rows.push({...item,rule});
+        JSON.stringify(item),rule,Number(item.confirmed),'active',decision);
+      rows.push({...item,rule,decision});
     }
     const update=db.prepare('UPDATE customer_facts SET status=?,changed=?,previous=? WHERE '+scope+' AND id=?');
     for (const r of resolve(rows,turns)) {
@@ -307,8 +328,9 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     const correction=record?.corrections?.at(-1);
     const changes=correction?.factRevision===last ? Object.keys(correction.changes).map(field=>({
       field,before:correction.before[field],after:fields[field]?.state,value:fields[field]?.value,manual:true,
-    })) : [...new Map(rows.filter(r=>r.changed===last && r.previous!==state(r) && !fields[r.field]?.manual)
-      .map(r=>[sameFact(r)+'|'+r.previous+'|'+state(r),{field:r.field,id:r.id,before:r.previous,after:state(r),value:r.value}])).values()];
+    })) : [...new Map(replaced(rows.filter(r=>r.changed===last && r.previous!==state(r) && !fields[r.field]?.manual)
+      .map(r=>({item:r,before:r.previous,after:state(r)})))
+      .map(({item:r,before,after})=>[sameFact(r)+'|'+before+'|'+after,{field:r.field,id:r.id,before,after,value:r.value}])).values()];
     const vetoes=rows.filter(r=>r.rule===rule && r.field==='contact' && r.confirmed && ['stop','textOnly'].includes(r.restriction));
     const blocked=[...Map.groupBy(vetoes,r=>r.restriction)].flatMap(([kind,items])=>{
       const last=items.at(-1);
