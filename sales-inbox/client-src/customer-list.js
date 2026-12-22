@@ -82,6 +82,10 @@
       transitionNote = '',
       onConversationChange,
       onSessionRevoked,
+      facts = null,
+      onRunningChange,
+      onMaterialChanged,
+      onCustomerRevoked,
     }) {
       const [batches, setBatches] = useState([]);
       const [mediaRevision, setMediaRevision] = useState(0);
@@ -135,6 +139,7 @@
           }
           setMediaRevision(n => n + 1);
           plan.refresh();
+          onMaterialChanged?.();
         },
       }) : null;
       return h(Fragment, null,
@@ -142,6 +147,8 @@
           key: 'standalone-coach:' + currentId,
           customerId: currentId,
           card,
+          facts,
+          onRunningChange,
           plan,
           canShot: Boolean(canShot && allowWrite),
           batches,
@@ -154,6 +161,7 @@
           onRevoked: code => {
             setSessionRevoked(true);
             if (v2Revocation(code) === 'session') onSessionRevoked?.(code);
+            else onCustomerRevoked?.();
           },
           onAttachScreenshot: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
           onPasteImages: canShot && allowWrite ? files => void shotUploadRef.current?.(files) : undefined,
@@ -185,7 +193,7 @@
 
     // 独立对话式「AI 军师」工作页：选了客户就带客户资料，没选客户只查知识库；
     // 勿扰与只读客户严格提示限制、绝不自动切到无客户提问；切客卸载子会话防串写
-    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null }) {
+    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null, resume = null, onResumeUsed = null }) {
       const [currentId, setCurrentId] = useState(() => coachSeed?.customerId || selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
       const [pickerOpen, setPickerOpen] = useState(false);
@@ -198,6 +206,49 @@
       const prevSelectedIdRef = useRef(selectedId || '');
       const detailScopeRef = useRef(null);
       const convNonceRef = useRef(0);
+      // 画像栏：宽屏常驻右侧可收起，内容区较窄时改为浮层、默认收起
+      const [railOpen, setRailOpen] = useState(true);
+      const [railFloatOpen, setRailFloatOpen] = useState(false);
+      const [narrow, setNarrow] = useState(false);
+      const [railSeed, setRailSeed] = useState(null);
+      const [running, setRunning] = useState(false);
+      const [revokedId, setRevokedId] = useState('');
+      const [factsRevision, setFactsRevision] = useState(0);
+      const shellRef = useRef(null);
+
+      useEffect(() => {
+        const node = shellRef.current;
+        if (!node || typeof ResizeObserver !== 'function') return;
+        const observer = new ResizeObserver(() => setNarrow(node.clientWidth < 900));
+        observer.observe(node);
+        return () => observer.disconnect();
+      }, []);
+
+      // 看完原文回来，恢复刚才的对话；带着新问题过来时按新对话处理
+      useEffect(() => {
+        if (!resume) return;
+        onResumeUsed?.();
+        if (!resume.conversationId || coachSeed || resume.customerId !== currentId) return;
+        const controller = new AbortController();
+        v2Request('/coach/conversations/' + encodeURIComponent(resume.conversationId), { signal: controller.signal })
+          .then(conv => {
+            if (!controller.signal.aborted && conv?.customerId === resume.customerId) openHistoryConversation(conv);
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) setTransitionNote('刚才的对话没能恢复，可在「历史」中打开');
+          });
+        return () => controller.abort();
+      }, []);
+
+      useEffect(() => {
+        setRailFloatOpen(false);
+        setRailSeed(null);
+        setRevokedId('');
+        if (!currentId || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+        const onUpdated = event => { if (event?.detail?.id === currentId) setFactsRevision(n => n + 1); };
+        window.addEventListener('sales-customer-updated', onUpdated);
+        return () => window.removeEventListener('sales-customer-updated', onUpdated);
+      }, [currentId]);
 
       useEffect(() => {
         if (selectedId && selectedId !== prevSelectedIdRef.current) {
@@ -317,20 +368,33 @@
       const detailError = currentId && !detailPending && detailState.id === currentId ? detailState.error : '';
       const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
       const blockedCustomerName = card ? visTitle(card) : '当前客户';
+      const facts = useCustomerFactsProfile(card ? currentId : '', factsRevision);
+      const showRail = Boolean(card && !hostLocked && revokedId !== currentId);
+      const railShown = showRail && (narrow ? railFloatOpen : railOpen);
+      const toggleRail = () => (narrow ? setRailFloatOpen : setRailOpen)(cur => !cur);
+      const openCustomer = (id, source = null) => onOpenCustomer?.(id, { source, conversationId: activeConversationId });
+      const askFromRail = canCoach ? label => {
+        setRailFloatOpen(false);
+        setRailSeed({ id: 'rail:' + Date.now(), customerId: currentId, question: coachGapQuestion(label) });
+      } : null;
 
-      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师' },
+      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师', ref: shellRef, 'data-narrow': narrow || undefined },
         h('header', { className: 'cx-topbar' },
           h('div', { className: 'cx-topbar-title' },
-            visIcon('sparkles', 17),
             h('h1', null, 'AI 军师')),
           h('div', { className: 'cx-topbar-actions' },
-            visButton('历史对话', () => setHistoryOpen(cur => !cur), 'plain', 'history', {
+            visButton('新对话', startNewChat, 'plain', 'plus', { disabled: Boolean(hostLocked) }),
+            visButton('历史', () => setHistoryOpen(cur => !cur), 'plain', 'history', {
               disabled: Boolean(hostLocked),
+              'aria-label': '历史对话',
               'aria-expanded': historyOpen,
             }),
-            visButton('新对话', startNewChat, '', 'plus', { disabled: Boolean(hostLocked) }))),
+            showRail && visButton('看画像', toggleRail, railShown ? 'plain blue' : 'plain', 'user', {
+              'aria-expanded': railShown,
+              'aria-controls': 'coach-profile-rail',
+            }))),
 
-        hostLocked
+        h('div', { className: 'cx-main' }, hostLocked
           ? h('div', { className: 'cx-body' },
             h('div', { className: 'cx-stream' },
               h('div', { className: 'cx-stream-inner' },
@@ -346,7 +410,7 @@
               canShot: false,
               seedTrigger: activeSeed,
               onSeedUsed: () => onConsumeSeed?.(),
-              onOpenCustomer,
+              onOpenCustomer: openCustomer,
               onOpenPicker: () => setPickerOpen(true),
               onRemoveCustomer: removeCustomer,
               hydratedConv: hydratedConv && !hydratedConv.conv?.customerId ? hydratedConv : null,
@@ -361,9 +425,13 @@
                 currentId,
                 card,
                 canShot,
-                activeSeed,
-                onConsumeSeed,
-                onOpenCustomer,
+                activeSeed: railSeed || activeSeed,
+                onConsumeSeed: () => { if (railSeed) setRailSeed(null); else onConsumeSeed?.(); },
+                facts: facts.mode === 'facts' ? facts.profile : null,
+                onRunningChange: setRunning,
+                onMaterialChanged: () => setFactsRevision(n => n + 1),
+                onCustomerRevoked: () => setRevokedId(currentId),
+                onOpenCustomer: openCustomer,
                 onOpenPicker: () => setPickerOpen(true),
                 onRemoveCustomer: removeCustomer,
                 hydratedConv: hydratedConv && hydratedConv.conv?.customerId === currentId ? hydratedConv : null,
@@ -391,19 +459,6 @@
                 h('div', { className: 'cx-dock' },
                   h('div', { className: 'cx-dock-inner' },
                     h('div', { className: 'cx-composer', 'data-disabled': 'true' },
-                      h('div', { className: 'cx-composer-top' },
-                        h('span', { className: 'cx-cust-chip', 'data-warn': restricted || undefined },
-                          h('span', { className: 'cx-cust-main row' },
-                            visIcon('user', 13), h('span', { className: 'cut' }, blockedCustomerName)),
-                          h('button', {
-                            type: 'button',
-                            className: 'cx-cust-remove',
-                            'aria-label': '移除客户，开始新对话',
-                            title: '移除客户（改为仅查知识库新对话）',
-                            onClick: removeCustomer,
-                          }, visIcon('x', 12))),
-                        visButton('换客户', () => setPickerOpen(true), 'txt cx-cust-swap'),
-                        card && visButton('打开客户档案', () => onOpenCustomer?.(currentId), 'txt cx-cust-swap', 'arrow-up-right')),
                       h('textarea', {
                         className: 'cx-input',
                         rows: 2,
@@ -417,8 +472,22 @@
                               : '当前客户暂不可使用 AI 军师',
                       }),
                       h('div', { className: 'cx-composer-foot' },
-                        h('span', null),
-                        visButton('发送', undefined, 'primary cx-send-btn', 'arrow-up', { disabled: true })))))),
+                        h(CoachCustomerChip, { name: blockedCustomerName, warn: restricted, onSwap: () => setPickerOpen(true), onRemove: removeCustomer }),
+                        visButton('发送', undefined, 'primary cx-send-btn', null, { disabled: true })))))),
+          railShown && narrow && h('div', { className: 'cx-rail-veil', onClick: () => setRailFloatOpen(false) }),
+          railShown && h(CoachProfileRail, {
+            key: 'coach-rail:' + currentId,
+            id: currentId,
+            card,
+            detail,
+            profileState: facts,
+            editable: canEdit,
+            askDisabled: running,
+            onAsk: askFromRail,
+            onOpenCustomer: () => openCustomer(currentId),
+            onLocate: source => openCustomer(currentId, source),
+            onClose: toggleRail,
+          })),
 
         h(CoachCustomerPicker, {
           open: pickerOpen,
@@ -480,6 +549,8 @@
       const [navCustomerParams, setNavCustomerParams] = useState(null);
       const [navReportDate, setNavReportDate] = useState('');
       const [coachSeed, setCoachSeed] = useState(null);
+      // 从军师页去看档案时记下客户、对话和要看的原文，回来时接着聊
+      const [coachReturn, setCoachReturn] = useState(null);
       const companySetup = data?.settingsAdmin ?? admin;
       const readOnlyCompany = manager && !companySetup;
       const peopleAdmin = data?.peopleAdmin ?? admin;
@@ -973,7 +1044,12 @@
           return h(CoachModuleHost, {
             selectedId: selectedCustomerId,
             onSelectCustomer: setSelectedCustomerId,
-            onOpenCustomer: onCustomer,
+            onOpenCustomer: (id, { source = null, conversationId = '' } = {}) => {
+              setCoachReturn({ nonce: Date.now(), customerId: id, source, conversationId });
+              onCustomer(id);
+            },
+            resume: coachReturn,
+            onResumeUsed: () => setCoachReturn(null),
             coachSeed,
             onConsumeSeed: () => setCoachSeed(null),
           });
@@ -1024,6 +1100,8 @@
                 }
                 go('coach');
               },
+              coachReturn,
+              onEvidenceShown: () => setCoachReturn(cur => cur && { ...cur, source: null }),
               onReports, onMaster, masterName,
             },
           });

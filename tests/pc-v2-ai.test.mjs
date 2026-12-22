@@ -94,9 +94,9 @@ test('PC · 同一客户、相同版本、已核验的飞书文档才能展示�
   assert.equal(view({...paused,phase:'writing-document'}).state,'pending');
 });
 
-test('PC · 对话式军师按返回事件更新阶段，客户重点采用最近有原话的日期，未核价和 stale 草稿禁复制与转计划', () => {
-  const { coachChatCreateTurn, coachChatReduce, coachContext, CoachDraftCard } = load([
-    'coachChatCreateTurn', 'coachChatReduce', 'coachContext', 'CoachDraftCard',
+test('PC · 对话式军师按返回事件更新阶段，未核价和 stale 草稿禁复制与转计划', () => {
+  const { coachChatCreateTurn, coachChatReduce, CoachDraftCard } = load([
+    'coachChatCreateTurn', 'coachChatReduce', 'CoachDraftCard',
   ]);
   let live = coachChatCreateTurn({ requestJson: { requestId: 'r1', customerId: 'A', generation: 2 }, customerId: 'A', generation: 2 });
   live = coachChatReduce(live, { event: 'status', data: '{"stage":"understanding"}' });
@@ -116,12 +116,6 @@ test('PC · 对话式军师按返回事件更新阶段，客户重点采用最�
   ]) {
     assert.equal(coachChatReduce(live, event).error.code, 'AI_OUTPUT_INVALID');
   }
-  const recent = { id: 'now', excerpt: '请发资料' };
-  const info = coachContext({ profile: { need: '师资', preference: '文字' }, interactionDays: [
-    { customer: { excerpt: '昨天' } }, { customer: recent }, { sales: { excerpt: '收到' } }],
-  }, { name: '客户 · 学校' });
-  assert.equal(info.recent, recent);
-  assert.equal(info.count, 3);
   const renderDraft = (draft, stale = false) => text(component(CoachDraftCard, {
     drafts: [draft], knowledge: [], stale, canCreatePlan: true, onCreatePlan: () => {},
   }));

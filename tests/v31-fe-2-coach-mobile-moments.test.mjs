@@ -208,7 +208,7 @@ test('有客户对话每轮换请求编号，断流算未完成且重试沿用�
 });
 
 test('勿扰客户和同事只读客户只提示限制，不会自动改为无客户提问；手动移除客户标签后开启新对话', async t => {
-  const f = pc(['CoachModuleHost', 'CoachCustomerSession', 'CoachChatPanel'], path => {
+  const f = pc(['CoachModuleHost', 'CoachCustomerSession', 'CoachChatPanel', 'CoachCustomerChip'], path => {
     if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
     if (path.includes('colleague')) {
       return Response.json({
@@ -245,7 +245,8 @@ test('勿扰客户和同事只读客户只提示限制，不会自动改为无�
   assert.equal(findAll(roTree, n => n.tag === ro.api.CoachChatPanel).length, 0);
 
   // 仅在销售手动点击客户标签移除按钮后，才改为无客户新对话
-  const removeBtn = findAll(tree, n => n.tag === 'button' && n.props?.['aria-label'] === '移除客户，开始新对话')[0];
+  const chip = f.api.CoachCustomerChip(findAll(tree, n => n.tag === f.api.CoachCustomerChip)[0].props);
+  const removeBtn = findAll(chip, n => n.tag === 'button' && n.props?.['aria-label'] === '移除客户，开始新对话')[0];
   assert.ok(removeBtn, '输入框中的客户标签必须可手动移除');
   removeBtn.props.onClick();
   const afterRemove = draw();
@@ -416,7 +417,7 @@ test('通话缺转写提醒只在影响回答时显示', () => {
   assert.match(textOf(f.draw('CoachAssistantBubble', { message: { ...base, missingCalls: 2 } })), /有 2 次通话缺少完整转写/);
 });
 
-test('对话式军师：推荐问题、多草稿换一条/转计划、直接粘贴图片与 coachSeed 跳转', async t => {
+test('对话式军师：推荐问题、多草稿切换/转计划、直接粘贴图片与 coachSeed 跳转', async t => {
   const pastedFiles = [];
   const planCreated = [];
   let consumedSeed = 0;
@@ -482,7 +483,7 @@ test('对话式军师：推荐问题、多草稿换一条/转计划、直接粘�
   assert.equal(firstChat.suggestionId, 'sug-1');
   assert.equal(firstChat.question, '结合最近聊天，给一个自然的约电话开场白');
 
-  // 草稿卡片：换一条切换多条草稿 + 转为计划
+  // 草稿卡片：说法页签切换多条草稿 + 转为计划
   const draftH = pc(['CoachDraftCard'], () => assert.fail('不应请求'));
   t.after(draftH.dispose);
   const bubble = findAll(afterSug, n => n.tag === f.api.CoachAssistantBubble)[0];
@@ -495,10 +496,10 @@ test('对话式军师：推荐问题、多草稿换一条/转计划、直接粘�
     planData: props.plan.data,
   };
   const d1Tree = draftH.draw('CoachDraftCard', draftProps);
-  assert.match(textOf(d1Tree), /1 \/ 2.*第一版草稿/);
-  buttonOf(d1Tree, '换一条').props.onClick();
+  assert.match(textOf(d1Tree), /说法 1.*说法 2.*第一版草稿/);
+  buttonOf(d1Tree, '说法 2').props.onClick();
   const d2Tree = draftH.draw('CoachDraftCard', draftProps);
-  assert.match(textOf(d2Tree), /2 \/ 2.*第二版草稿/);
+  assert.match(textOf(d2Tree), /第二版草稿/);
   buttonOf(d2Tree, '转为计划').props.onClick();
   assert.equal(planCreated[0], '第二版草稿：我先把案例发您，后天电话聊。');
   assert.match(textOf(draftH.draw('CoachDraftCard', draftProps)), /已转为内部计划/);
@@ -616,13 +617,13 @@ test('历史对话抽屉与客户选择器：分页、打开恢复会话、404 �
   assert.doesNotMatch(textOf(bTree), /客户A的机密建议/);
 });
 
-test('对话式军师交互细节：停止后重试沿用 requestId、客户标签展开画像并打开档案、历史恢复续聊、智能滚动与引用安全链接', async t => {
+test('对话式军师交互细节：停止后重试沿用 requestId、客户标签换客户或移除、历史恢复续聊、智能滚动与引用安全链接', async t => {
   const enc = new TextEncoder();
-  const openedCustomers = [];
+  const chipActions = [];
   let stoppable = true;
   let markStarted;
   const started = new Promise(r => { markStarted = r; });
-  const f = pc(['CoachChatPanel', 'CoachContextPopover', 'CoachAssistantBubble', 'CoachCitations'], (path, json, _calls, init) => {
+  const f = pc(['CoachChatPanel', 'CoachCustomerChip', 'CoachAssistantBubble', 'CoachCitations'], (path, json, _calls, init) => {
     if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
     if (stoppable) {
       return new Response(new ReadableStream({
@@ -652,25 +653,17 @@ test('对话式军师交互细节：停止后重试沿用 requestId、客户标�
     customerId: customer,
     card: { id: customer, name: '张校长 · 蓝天教育', grade: { grade: 'A' } },
     plan: { data: { mediaRevision: 1, profile: { city: '深圳', need: 'AI 招生', worry: '老师学不会' }, interactionDays: [{ customer: { id: 'q1', excerpt: '下周想看演示' } }] } },
-    onOpenCustomer: id => openedCustomers.push(id),
+    onOpenPicker: () => chipActions.push('swap'),
+    onRemoveCustomer: () => chipActions.push('remove'),
     hydratedConv,
   });
   const draw = () => f.draw('CoachChatPanel', baseProps());
 
-  // 1. 默认收起画像，点击客户标签展开画像与重点，可打开客户档案
-  const initTree = draw();
-  assert.equal(findAll(initTree, n => n.tag === f.api.CoachContextPopover).length, 0, '客户画像默认收起');
-  const tagBtn = findAll(initTree, n => n.tag === 'button' && n.props?.['aria-controls'] === 'coach-profile-popover')[0];
-  tagBtn.props.onClick();
-  const expandedTree = draw();
-  const popNode = findAll(expandedTree, n => n.tag === f.api.CoachContextPopover)[0];
-  assert.ok(popNode, '点击客户标签应展开画像和客户重点');
-  const popRender = pc(['CoachContextPopover'], () => assert.fail('不应请求'));
-  const popTree = popRender.draw('CoachContextPopover', popNode.props);
-  assert.match(textOf(popTree), /打开客户档案.*下周想看演示.*深圳.*AI 招生.*老师学不会/);
-  buttonOf(popTree, '打开客户档案').props.onClick();
-  assert.deepEqual(openedCustomers, [customer]);
-  popRender.dispose();
+  // 1. 输入框里的客户标签可换客户、可移除；画像在页面右侧单独展示
+  const chip = f.api.CoachCustomerChip(findAll(draw(), n => n.tag === f.api.CoachCustomerChip)[0].props);
+  assert.match(textOf(chip), /张校长/);
+  for (const node of findAll(chip, n => n.tag === 'button')) node.props.onClick();
+  assert.deepEqual(chipActions, ['swap', 'remove']);
 
   // 2. 回答流式生成中点击「停止」→ 显示已停止，点击「重试」沿用原 requestId
   const scrollBox = { scrollHeight: 800, clientHeight: 400, scrollTop: 400 };
@@ -1154,4 +1147,65 @@ test('两端错误文案覆盖契约里的全部错误码', () => {
     assert.match(errorMessages[code] || '', /[一-鿿]/, '手机端缺少 ' + code);
     assert.match(api.v2Messages[code] || '', /[一-鿿]/, '电脑端缺少 ' + code);
   }
+});
+
+const railProfile = () => {
+  const row = (id, value, more = {}) => ({ id, value, excerpt: '原话' + value, actor: '客户', at: '2026-12-20T02:00:00Z', origin: 'chat', evidenceId: 'm-' + id, location: { messageId: 'm-' + id }, ...more });
+  return { id: customer, version: 'v1', progress: { total: 5, done: 3, failed: 1, review: 1, reviewMore: 1, complete: false }, changes: [], grade: {},
+    groups: {
+      identity: { region: { state: 'value', value: '佛山', items: [row('r', '佛山')], candidates: [row('minor', '无锡', { minor: true, actor: '销售转述', origin: 'note' })] }, scale: {} },
+      obstacles: { concerns: { state: 'value', value: '怕老师学不会', items: [row('k', '怕老师学不会')], candidates: [] }, budget: { restricted: true },
+        decision: { state: 'unknown', items: [], candidates: [row('d', '和合伙人一起定', { actor: 'MD 转述', origin: 'markdown' })] } },
+      followup: { salesAction: {}, missing: {} },
+    } };
+};
+
+test('军师页画像栏：一次一组，重点待核先处理，次要待核收起，只读时不能核对和修改', async t => {
+  const asked = [], located = [];
+  const f = pc(['CoachProfileRail'], () => Response.json(railProfile()));
+  t.after(f.dispose);
+  const props = { id: customer, card: { id: customer, name: '张校长' }, detail: { portraitSummary: '佛山 · 少儿美术' }, editable: true,
+    profileState: { mode: 'facts', profile: railProfile(), refresh() {}, setProfile() {} }, onAsk: label => asked.push(label), onLocate: item => located.push(item.id) };
+  const draw = more => f.draw('CoachProfileRail', { ...props, ...more });
+  let tree = draw();
+  assert.match(textOf(tree), /佛山 · 少儿美术.*1 条信息等你核对.*怕老师学不会.*仅负责人和老板可见/, '默认打开「卡在哪」');
+  assert.doesNotMatch(textOf(tree), /已整理完|无锡/);
+  findAll(tree, n => n.tag === 'button' && /等你核对/.test(textOf(n)))[0].props.onClick();
+  tree = draw();
+  assert.match(textOf(tree), /核对 1 \/ 1.*和合伙人一起定.*MD 转述.*只进画像，不作评级依据.*加上其余 1 条/);
+  buttonOf(tree, '对').props.onClick();
+  await settle();
+  const review = f.calls.find(call => call.path.endsWith('/profile/review')).json;
+  assert.equal(review.id, 'd');
+  assert.equal(review.decision, 'accept');
+  assert.equal(review.version, 'v1');
+  buttonOf(tree, '加上其余 1 条').props.onClick();
+  assert.match(textOf(draw()), /核对 1 \/ 2.*无锡/);
+
+  // 换到「他是谁」：空缺可以让军师给问法，待办类空着不算缺口
+  buttonOf(draw(), '他是谁').props.onClick();
+  tree = draw();
+  buttonOf(tree, '机构规模').props.onClick();
+  assert.deepEqual(asked, ['机构规模']);
+  assert.match(textOf(tree), /已了解 2 项，还差 1 项/, '待核和无权查看的不算已了解');
+  findAll(tree, n => n.props?.['aria-label'] === '查看机构所在地原文')[0].props.onClick();
+  assert.deepEqual(located, ['r']);
+
+  const ro = pc(['CoachProfileRail'], () => assert.fail('只读不应提交'));
+  t.after(ro.dispose);
+  const roTree = ro.draw('CoachProfileRail', { ...props, editable: false, onAsk: null });
+  assert.doesNotMatch(textOf(roTree), /等你核对/);
+  assert.match(textOf(roTree), /1 条待核/);
+  for (const label of ['对', '不对', '改', '还原']) assert.equal(buttonOf(roTree, label), undefined);
+});
+
+test('推荐问题先问这位客户的顾虑和空缺，不带服务端场景编号；无画像时仍用服务端推荐', () => {
+  const f = pc(['coachProfileQuestions'], () => assert.fail('不应请求'));
+  const list = f.api.coachProfileQuestions(railProfile());
+  assert.deepEqual(Array.from(list, item => item.why), ['他提过的顾虑', '机构规模还不知道'], '受限和已有线索的字段不当成空缺');
+  assert.ok(list.every(item => item.local));
+  assert.equal(f.api.coachProfileQuestions(null).length, 0);
+  const answered = railProfile();
+  answered.groups.obstacles.concerns.items[0].answered = true;
+  assert.equal(f.api.coachProfileQuestions(answered).length, 1, '已答复的顾虑不再推荐');
 });
