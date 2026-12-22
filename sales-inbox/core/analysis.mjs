@@ -11,11 +11,11 @@ import { isWeComCustomerId } from '../wecom-leads.mjs';
 import { storeLead } from '../store/index.mjs';
 import { mergeSuggestion, suggestionFromAnalysis } from '../modules/crm-v2/suggestion.mjs';
 
-export function createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, readContext, ai, fieldVersion, generateDossier,
+export function createAnalysisProjections({ folder, customerFacts, readMessages, readRecordings, hasModel, unifiedAnalysis, readContext, ai, fieldVersion, generateDossier,
   portraitAcceptance = false, enablePurchases = false, dateFor = businessDate }) {
   const dossiers = createCustomerDossiers({
     file: join(folder, 'customer-dossiers.json'),
-    readMessages, hasModel, fieldVersion, generate: generateDossier, previewOnly: portraitAcceptance,
+    readMessages, customerFacts, hasModel, fieldVersion, generate: generateDossier, previewOnly: portraitAcceptance,
   });
   const gradeSuggestions = createGradeSuggestions({
     file: join(folder, 'sales-grade-suggestions.json'), unifiedAnalysis,
@@ -71,7 +71,7 @@ export function createAnalysisServices({ folder, storage, logger = console, read
     dossierQueue, loadLead: getLead, analysis: customerAnalysis, hasModel,
     retainEvidence: dossiers.retainEvidence,
     uploadCustomer: id => autoPublish() && originalCustomers() && isWeComCustomerId(id) ? customerMaster.upload(id) : undefined,
-    coverage: dossiers.coverage,
+    coverage: dossiers.coverage, customerFacts: dossiers.customerFacts,
   });
   return { customerAnalysis, tick };
 }

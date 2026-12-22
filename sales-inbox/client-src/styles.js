@@ -497,6 +497,77 @@
         border: 1px solid var(--orange-stroke); font-size: 11px;
       }
 
+      /* 四组客户事实画像（PC 工作台，沿用现有配色与深色模式变量） */
+      .sales-facts-wrap { display: grid; gap: 10px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+      .sales-facts-head {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 10px 12px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--line);
+      }
+      .sales-facts-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .sales-facts-changes {
+        display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius);
+        background: var(--surface); border: 1px solid var(--line);
+      }
+      .sales-facts-changes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .sales-facts-changes-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+      .sales-facts-changes-list li { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; color: var(--ink); }
+      .sales-facts-groups { display: grid; gap: 10px; }
+      .sales-facts-group {
+        display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius);
+        background: var(--surface); border: 1px solid var(--line);
+      }
+      .sales-facts-group-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--heading); }
+      .sales-facts-fields { display: grid; gap: 7px; }
+      .sales-facts-field {
+        display: grid; gap: 6px; padding: 9px 11px; border-radius: var(--radius-sm);
+        background: var(--bg); border: 1px solid var(--line-soft);
+      }
+      .sales-facts-field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+      .sales-facts-field-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+      .sales-facts-restricted { margin: 0; font-size: 12px; color: var(--muted); font-style: italic; }
+      .sales-facts-entries { display: grid; gap: 6px; }
+      .sales-facts-entry {
+        display: grid; gap: 5px; padding: 7px 9px; border-radius: var(--radius-sm);
+        background: var(--surface); border: 1px solid var(--line-soft);
+      }
+      .sales-facts-entry[data-kind="candidate"] { background: var(--orange-soft); border-color: var(--orange-stroke); }
+      .sales-facts-entry-top { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+      .sales-facts-entry-val { font-size: 12.5px; font-weight: 500; color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; }
+      .sales-facts-entry-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .sales-facts-missing { display: grid; gap: 6px; }
+      .sales-facts-missing-toggle {
+        width: 100%; min-height: 36px; padding: 7px 10px; border-radius: var(--radius-sm);
+        border: 1px dashed var(--line-strong); background: var(--surface); color: var(--muted);
+        text-align: left; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;
+      }
+      .sales-facts-missing-toggle:hover { background: var(--surface-hover); color: var(--ink); }
+      .sales-facts-missing-list { display: grid; gap: 6px; }
+      .sales-facts-missing-item {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+        padding: 6px 10px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line);
+      }
+      .sales-facts-grade-hint {
+        display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+        padding: 4px 9px; border-radius: var(--radius-sm);
+        border: 1px solid var(--orange-stroke); background: var(--orange-soft); color: var(--ink);
+        font-size: 12px; text-align: left; max-width: 100%; overflow-wrap: anywhere;
+      }
+      .sales-facts-grade-hint:hover { filter: brightness(0.97); }
+      .sales-facts-ev-list { display: grid; gap: 10px; }
+      .sales-facts-ev-card {
+        display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius-sm);
+        background: var(--surface); border: 1px solid var(--line); overflow-wrap: anywhere;
+      }
+      .sales-facts-ev-quote {
+        margin: 0; padding: 7px 10px; border-radius: 6px; background: var(--bg);
+        border-left: 3px solid var(--blue); color: var(--ink); font-size: 12.5px; line-height: 1.5;
+      }
+      .sales-facts-ev-meta { font-size: 11.5px; color: var(--muted); }
+      .sales-events li.v-match { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); border-radius: 6px; padding: 6px 8px; }
+      @media (pointer: coarse), (max-width: 640px) {
+        .sales-facts-wrap button, .sales-facts-grade-hint, .sales-facts-ev-card button { min-height: 40px; min-width: 40px; }
+      }
+
       /* Restrained Sections, AI Strip (2px Cobalt Left Bar), Key Facts */
       .sales-soft-card, .sales-section {
         padding: 14px 16px; border-radius: var(--radius);

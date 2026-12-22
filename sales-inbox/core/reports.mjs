@@ -48,7 +48,7 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     original: originalCustomers, originalRows: originalCustomers ? dossierConfig.rows : {},
     dialogueColumns: Array.isArray(dossierConfig?.dialogueColumns) ? dossierConfig.dialogueColumns : [],
     fieldMapping: business?.feishu.masterFields,
-    dossierFor: dossiers.view, dossierJob: dossierQueue.dossierJob, projectionPending: dossierQueue.projectionPending,
+    dossierFor: dossiers.publicationView ?? dossiers.view, dossierJob: dossierQueue.dossierJob, projectionPending: dossierQueue.projectionPending,
     autoGradeBasis: autoGradeEnabled, preflight,
     gradeView, loadAutomaticGrade: gradeSuggestions.automatic,
     loadPurchaseRating: gradeSuggestions.rating,

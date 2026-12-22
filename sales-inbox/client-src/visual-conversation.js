@@ -8,7 +8,7 @@
         display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent;
         color: var(--muted); cursor: default; white-space: nowrap;
       }
-      .sales-visual .v-flow .v-match .bubble, .sales-visual .v-flow .callout.v-match {
+      .sales-visual .v-flow .v-match .bubble, .sales-visual .v-flow .callout.v-match, .sales-visual .v-flow .internal.v-match {
         border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft);
       }
       .sales-visual .v-flow .callout audio, .sales-visual .v-file-media audio { width: 100%; height: 34px; }
@@ -157,7 +157,15 @@
 
     function visualSource(rows, jump) {
       const id = jump?.sourceId ?? jump?.id;
-      if (!id) return null;
+      if (!id && jump?.origin !== 'note') return null;
+      if (jump?.origin === 'note') {
+        const matchedNote = profileFindNoteEvent(rows.filter(item => item.note).map(item => item.note), {
+          eventId: id, at: jump.at, excerpt: jump.quote,
+        });
+        const noteRow = matchedNote && rows.find(item => item.note === matchedNote);
+        if (noteRow) return { key: noteRow.key };
+        return { hint: '未找到对应速记原文，可能已撤回或超出最近记录范围。' };
+      }
       const rec = /^recording:(.+):\d+$/.exec(id);
       if (rec || jump.sourceType === 'phone_asr') {
         const row = rows.find(item => item.rec?.recordingId === (rec?.[1] || id));
@@ -166,12 +174,23 @@
       }
       const position = rows.find(item=>item.slot?.side==='at' && item.slot.anchor===id);
       if(position)return {key:position.key};
-      const row = rows.find(item => item.message && String(item.message.id) === String(id));
-      if (!row) return { missing: true };
-      const version = jump.sourceVersion ?? jump.version;
-      if ((version != null && row.message.version !== version) ||
-          (jump.sourceType && jump.sourceType !== row.message.source)) {
-        return { hint: '来源版本已变化，请核对最新记录。' };
+      const row = rows.find(item => item.message && (jump.fromFacts ? profileMessageMatches(item.message, id) : String(item.message.id) === String(id)));
+      if (!row) {
+        if (jump?.origin === 'unknown') {
+          const matchedNote = profileFindNoteEvent(rows.filter(item => item.note).map(item => item.note), {
+            eventId: id, at: jump.at, excerpt: jump.quote,
+          });
+          const noteRow = matchedNote && rows.find(item => item.note === matchedNote);
+          if (noteRow) return { key: noteRow.key };
+        }
+        return { missing: true };
+      }
+      if (!jump?.fromFacts) {
+        const version = jump.sourceVersion ?? jump.version;
+        if ((version != null && row.message.version !== version) ||
+            (jump.sourceType && jump.sourceType !== row.message.source)) {
+          return { hint: '来源版本已变化，请核对最新记录。' };
+        }
       }
       return { key: row.key };
     }
@@ -226,7 +245,8 @@
         if (!root) return;
         if (search.current.jump !== jump) search.current = { jump, pages: 0 };
         // Bound automatic lookups. Older pages remain accessible via the explicit history control.
-        if (target?.missing && state.nextCursor && search.current.pages < 3) {
+        const maxLookupPages = jump?.fromFacts ? 20 : 3;
+        if (target?.missing && state.nextCursor && search.current.pages < maxLookupPages) {
           search.current.pages++;
           void load();
           return;
@@ -296,7 +316,7 @@
           if(writable && slot.side==='at' && row.original===state.messages.at(-1)) content.push(h('button',{
             type:'button',key:'after:'+row.key,className:'call-gap',...place(null,row.original,'after')},'＋ 在此之后插入通话'));
         } else if (note) {
-          content.push(h('div', { ...props, className: 'internal' },
+          content.push(h('div', { ...props, className: 'internal' + (match ? ' v-match' : ''), 'data-source-id': note.id || undefined },
             h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
         } else if (rec?.kind==='markdown') {
@@ -317,7 +337,7 @@
               rec.state && onTranscript
                 ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
                     onClick: e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.closest('details')?.querySelector('audio')?.pause(); onTranscript(rec); } },
-                  rec.speakerReviewPending ? '核对发言人' : !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
+                  (writable && rec.speakerReviewPending) ? '核对发言人' : !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
                 : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
             match && h('div', { className: 'minor' }, target.hint),
             h('div', { className: 'trans fine' },

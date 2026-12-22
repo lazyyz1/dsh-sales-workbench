@@ -8,7 +8,7 @@ export function customerFlags({ canEdit, readOnly, access }) {
   return { canEdit, readOnly, access };
 }
 
-export function createCustomerAccess({ storage, configuredCorps = () => [], now = Date.now }) {
+export function createCustomerAccess({ storage, configuredCorps = () => [], explicitBoss = () => false, now = Date.now }) {
   function snapshot(identity) {
     const { session, actor } = identity;
     const tenant = identity.workspaceTenant();
@@ -32,7 +32,7 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], now 
       const writable = self && session.sessionKind !== 'boss_feishu' && canWriteOwner(actor, lead.owner.id);
       const canEdit = writable && Boolean(lead.crmV2);
       const screenshots = canEdit && Boolean(session.bindingId);
-      return { writable, canEdit, readOnly: !canEdit, audited: !self, access: {
+      return { financial:self || explicitBoss(actor.realActorId), writable, canEdit, readOnly: !canEdit, audited: !self, access: {
         relation: self ? 'owner' : 'colleague', readOnlyReason: !self ? 'not_owner' : canEdit ? null : 'restricted',
         ownerName: ownerName(lead.owner),
         wecomAccountName: account?.display_name || account?.name || lead.wecom.memberId || '',

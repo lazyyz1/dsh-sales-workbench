@@ -375,6 +375,342 @@
           })));
     }
 
+    // 客户四组事实画像灰度拉取：404 静默回退旧 6 维画像，5xx/网络错误不回退并给重试，切客中止防串写。
+    function useCustomerFactsProfile(id, revision = 0) {
+      const [state, setState] = useState({ id: '', mode: 'loading', profile: null, error: null });
+      const scopeRef = useRef(null);
+      const ticketRef = useRef(0);
+
+      async function reload(explicitSignal) {
+        if (!id) return;
+        const ticket = ++ticketRef.current;
+        let controller = null;
+        let signal = explicitSignal;
+        if (!signal) {
+          scopeRef.current?.abort();
+          controller = new AbortController();
+          scopeRef.current = controller;
+          signal = controller.signal;
+        }
+        setState(cur => (cur.id === id && cur.mode === 'facts') ? cur : { id, mode: 'loading', profile: null, error: null });
+        const result = await loadCustomerProfileWithFallback({ id, request: v2Request, signal, loadLegacyPortrait: false });
+        if (signal?.aborted || ticket !== ticketRef.current || result.mode === 'aborted') return;
+        if (result.mode === 'facts') {
+          setState({ id, mode: 'facts', profile: result.profile, error: null });
+        } else if (result.mode === 'legacy') {
+          setState({ id, mode: 'legacy', profile: null, error: null });
+        } else {
+          setState({ id, mode: 'error', profile: null, error: result.error });
+        }
+      }
+
+      useEffect(() => {
+        const controller = new AbortController();
+        scopeRef.current = controller;
+        void reload(controller.signal);
+        return () => {
+          ticketRef.current += 1;
+          controller.abort();
+        };
+      }, [id, revision]);
+
+      const setProfile = next => {
+        if (!next || (next.id && String(next.id) !== String(id))) return;
+        setState({ id, mode: 'facts', profile: next, error: null });
+      };
+
+      const current = state.id === id ? state : { id, mode: 'loading', profile: null, error: null };
+      return { ...current, refresh: () => void reload(), setProfile };
+    }
+
+    // 四组客户事实画像（PC 端）：他是谁 / 他要什么 / 卡在哪 / 怎么跟
+    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
+      const [editing, setEditing] = useState(null);
+      const [draftVal, setDraftVal] = useState('');
+      const [saving, setSaving] = useState(false);
+      const [notice, setNotice] = useState(null);
+      const [expandedFields, setExpandedFields] = useState(() => ({}));
+      const [expandedChanges, setExpandedChanges] = useState(false);
+      const [expandedMissing, setExpandedMissing] = useState(false);
+      const [inspecting, setInspecting] = useState(null);
+      const scopeRef = useRef(null);
+      const trackerRef = useRef(null);
+      if (!trackerRef.current) trackerRef.current = createProfileReviewTracker();
+
+      useEffect(() => {
+        const controller = new AbortController();
+        scopeRef.current = controller;
+        trackerRef.current?.reset();
+        setEditing(null);
+        setDraftVal('');
+        setNotice(null);
+        setExpandedFields({});
+        setExpandedChanges(false);
+        setExpandedMissing(false);
+        setInspecting(null);
+        return () => {
+          controller.abort();
+          trackerRef.current?.reset();
+        };
+      }, [id]);
+
+      const profile = profileState?.profile || null;
+      const readOnly = profileIsReadOnly({ detail, profile, canEdit: editable });
+      const allowPortraitEdit = !readOnly && canEditPortrait && profileCanEditPortrait({ detail, profile, canEdit: editable });
+
+      async function mutatePortraitField(portraitKey, changes, msg) {
+        if (!profile?.version || saving || !allowPortraitEdit || !portraitKey) return;
+        const signal = scopeRef.current?.signal;
+        setSaving(true);
+        setNotice(null);
+        try {
+          await v2Request('/customers/' + encodeURIComponent(id) + '/portrait', {
+            method: 'POST',
+            json: { version: profile.version, changes: { [portraitKey]: changes } },
+            signal,
+          });
+          if (signal?.aborted) return;
+          setEditing(null);
+          setDraftVal('');
+          setNotice({ text: msg });
+          onRefresh?.();
+          onSaved?.();
+        } catch (failure) {
+          if (signal?.aborted) return;
+          if (failure?.status === 409) {
+            onRefresh?.();
+            setNotice({ error: true, text: '画像刚被更新，已自动刷新，请核对后再保存。' });
+          } else {
+            setNotice({ error: true, text: failure?.message || '画像保存失败' });
+          }
+        } finally {
+          if (!signal?.aborted) setSaving(false);
+        }
+      }
+
+      async function reviewCandidate(item, decision) {
+        if (!profile?.version || !item?.id || saving || readOnly) return;
+        const signal = scopeRef.current?.signal;
+        const version = profile.version;
+        const requestId = trackerRef.current.requestIdFor(version, item.id, decision);
+        setSaving(true);
+        setNotice(null);
+        try {
+          const updated = await v2Request('/customers/' + encodeURIComponent(id) + '/profile/review', {
+            method: 'POST',
+            json: { version, id: item.id, decision, requestId },
+            signal,
+          });
+          if (signal?.aborted) return;
+          if (updated?.id && String(updated.id) !== String(id)) return;
+          trackerRef.current.complete(version, item.id, decision);
+          setInspecting(null);
+          setNotice({ text: decision === 'accept' ? '已确认该条事实' : '已标记为不对' });
+          onProfileUpdated?.(updated);
+          onSaved?.();
+        } catch (failure) {
+          if (signal?.aborted) return;
+          if (failure?.status === 409) {
+            trackerRef.current.complete(version, item.id, decision);
+            setInspecting(null);
+            onRefresh?.();
+            setNotice({ error: true, text: '画像刚有变化，已刷新，请重新核对。' });
+          } else if (failure?.status === 403 || failure?.code === 'READ_ONLY') {
+            trackerRef.current.reset();
+            setInspecting(null);
+            onRefresh?.();
+            setNotice({ error: true, text: failure?.message || '当前为只读模式，无法操作。' });
+          } else if (profileIsRetryableError(failure)) {
+            setNotice({
+              error: true,
+              text: (failure?.message || '网络异常，提交未确认') + '，可重试。',
+              retry: () => void reviewCandidate(item, decision),
+            });
+          } else {
+            trackerRef.current.complete(version, item.id, decision);
+            setNotice({ error: true, text: failure?.message || '操作失败，请稍后重试。' });
+          }
+        } finally {
+          if (!signal?.aborted) setSaving(false);
+        }
+      }
+
+      if (profileState?.mode === 'loading') return caption('正在读取客户画像…', { role: 'status' });
+      if (profileState?.mode === 'error') {
+        return h('div', { className: 'sales-facts-wrap', 'aria-label': '客户画像加载失败' },
+          h('div', { className: 'sales-actions' },
+            caption(profileState.error?.message || '客户画像加载失败，请重试。', { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+            quietButton('重试', { onClick: () => onRefresh?.() })));
+      }
+      if (!profile?.groups) return null;
+
+      const prog = profileProgressSummary(profile.progress);
+      const changes = profileChangeList(profile.changes, profile.groups);
+      const partition = profilePartitionGroups(profile.groups);
+      const shownChanges = expandedChanges ? changes : changes.slice(0, 3);
+
+      const renderEditForm = (fieldKey, portraitKey, label) => h('form', {
+        className: 'sales-quick-note-row',
+        onSubmit: event => {
+          event.preventDefault();
+          const cleaned = draftVal.trim();
+          if (!cleaned) {
+            setNotice({ error: true, text: '内容不能为空；如需还原为 AI 提取请点还原按钮。' });
+            return;
+          }
+          void mutatePortraitField(portraitKey, { value: cleaned }, label + '已保存');
+        },
+      },
+      h('input', {
+        type: 'text', value: draftVal, maxLength: 60, autoFocus: true, disabled: saving,
+        placeholder: '输入 1–60 字内容',
+        'aria-label': '编辑' + label,
+        onChange: event => setDraftVal(event.target.value),
+      }),
+      button(saving ? '存' : '保存', { type: 'submit', className: 'sales-button sales-primary', style: { height: '30px', padding: '0 10px' }, disabled: saving }),
+      quietButton('取消', { disabled: saving, onClick: () => { setEditing(null); setNotice(null); } }));
+
+      return h('div', { className: 'sales-facts-wrap', 'aria-label': '客户画像' },
+        h('div', { className: 'sales-facts-head' },
+          h('strong', { style: { fontSize: '13px', color: 'var(--heading)' } }, '客户画像'),
+          h('div', { className: 'sales-facts-progress' },
+            prog.organizeText && h('span', { className: 'sales-pill', 'data-tone': prog.complete ? 'green' : 'blue' }, prog.organizeText),
+            prog.failedText && h('span', { className: 'sales-pill', 'data-tone': 'red' }, prog.failedText),
+            prog.reviewText && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, prog.reviewText))),
+
+        notice && h('div', { className: 'sales-actions', style: { flexWrap: 'wrap' } },
+          caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+          notice.retry && quietButton('重试', { disabled: saving, onClick: notice.retry })),
+
+        changes.length > 0 && h('div', { className: 'sales-facts-changes' },
+          h('div', { className: 'sales-facts-changes-head' },
+            h('strong', { style: { fontSize: '12px' } }, '这次变了什么'),
+            changes.length > 3 && quietButton(expandedChanges ? '收起' : '展开全部 ' + changes.length + ' 条', {
+              'aria-expanded': expandedChanges,
+              onClick: () => setExpandedChanges(cur => !cur),
+            })),
+          h('ul', { className: 'sales-facts-changes-list' },
+            ...shownChanges.map(item => h('li', { key: item.key },
+              h('span', { className: 'sales-pill', 'data-tone': item.kind === '失效' ? 'red' : item.kind === '改口' ? 'orange' : 'green' }, item.kind),
+              h('span', null, item.text))))),
+
+        partition.groups.length > 0 && h('div', { className: 'sales-facts-groups' },
+          ...partition.groups.map(group => h('section', { key: group.key, className: 'sales-facts-group', 'data-group': group.key },
+            h('h3', { className: 'sales-facts-group-title' }, group.title),
+            h('div', { className: 'sales-facts-fields' },
+              ...group.fields.map(fv => {
+                const isEditing = editing?.key === fv.key;
+                const isExpanded = Boolean(expandedFields[fv.key]);
+                const visibleEntries = isExpanded ? fv.entries : fv.entries.slice(0, 2);
+                const hiddenPending = fv.entries.slice(2).filter(item => item.kind === 'candidate').length;
+                return h('div', { key: fv.key, className: 'sales-facts-field', 'data-field': fv.key },
+                  h('div', { className: 'sales-facts-field-head' },
+                    h('span', { className: 'sales-facts-field-label' }, fv.label),
+                    !fv.restricted && allowPortraitEdit && fv.portraitKey && !isEditing && h('div', { className: 'sales-actions', style: { gap: '4px' } },
+                      fv.field.manual && quietButton('还原', {
+                        disabled: saving,
+                        title: '恢复为 AI 自动提取值',
+                        onClick: () => void mutatePortraitField(fv.portraitKey, { restore: true }, fv.label + '已恢复为 AI 自动提取'),
+                      }),
+                      quietButton('改', {
+                        disabled: saving,
+                        'aria-label': '编辑' + fv.label,
+                        onClick: () => { setEditing({ key: fv.key, portraitKey: fv.portraitKey, label: fv.label }); setDraftVal(fv.field.value || ''); setNotice(null); },
+                      }))),
+                  fv.restricted
+                    ? h('p', { className: 'sales-facts-restricted' }, '仅负责人和老板可见')
+                    : isEditing
+                      ? renderEditForm(fv.key, fv.portraitKey, fv.label)
+                      : h('div', { className: 'sales-facts-entries' },
+                        ...visibleEntries.map(entry => h('div', { key: entry.id, className: 'sales-facts-entry', 'data-kind': entry.kind },
+                          h('div', { className: 'sales-facts-entry-top' },
+                            h('span', { className: 'sales-pill', 'data-tone': entry.kind === 'candidate' ? 'orange' : entry.kind === 'manual' ? 'blue' : entry.kind === 'withdrawn' ? 'red' : 'green' }, entry.badge),
+                            entry.legacy && h('span', { className: 'sales-pill' }, '旧画像'),
+                            entry.item?.actor && entry.item.actor !== '客户' && h('span', { className: 'sales-pill' }, entry.item.actor),
+                            entry.mentions > 1 && h('span', { className: 'sales-pill' }, '提到 ' + entry.mentions + ' 次'),
+                            entry.item?.answered === true && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, '已答复')),
+                          h('div', { className: 'sales-facts-entry-val' }, entry.value || '—'),
+                          h('div', { className: 'sales-facts-entry-ops' },
+                            entry.item && quietButton('看依据', {
+                              'aria-label': '查看' + fv.label + '依据',
+                              onClick: () => setInspecting({ fieldView: fv, focusEntry: entry }),
+                            }),
+                            entry.item && (entry.item.origin || entry.item.evidenceId || entry.item.location) && onLocateEvidence && quietButton('看原文', {
+                              onClick: () => onLocateEvidence(entry.item),
+                            }),
+                            !readOnly && entry.kind === 'candidate' && entry.item?.id && h(Fragment, null,
+                              button('确认', {
+                                className: 'sales-button sales-ai-accept',
+                                disabled: saving,
+                                onClick: () => void reviewCandidate(entry.item, 'accept'),
+                              }),
+                              quietButton('不对', {
+                                disabled: saving,
+                                onClick: () => void reviewCandidate(entry.item, 'reject'),
+                              }))))),
+                        fv.entries.length > 2 && quietButton(
+                          isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - 2) + ' 条' + (hiddenPending ? '（含 ' + hiddenPending + ' 条待核）' : ''),
+                          {
+                            'aria-expanded': isExpanded,
+                            onClick: () => setExpandedFields(cur => ({ ...cur, [fv.key]: !cur[fv.key] })),
+                          })));
+              }))))),
+
+        partition.missing.length > 0 && h('div', { className: 'sales-facts-missing' },
+          h('button', {
+            type: 'button',
+            className: 'sales-facts-missing-toggle',
+            'aria-expanded': expandedMissing,
+            onClick: () => setExpandedMissing(cur => !cur),
+          }, profileMissingSummary(partition.missing, 4) + '（' + partition.missing.length + ' 项）'),
+          expandedMissing && h('div', { className: 'sales-facts-missing-list' },
+            ...partition.missing.map(item => h('div', { key: item.key, className: 'sales-facts-missing-item' },
+              h('span', null, item.label),
+              editing?.key === item.key && item.portraitKey
+                ? renderEditForm(item.key, item.portraitKey, item.label)
+                : h('div', { className: 'sales-actions', style: { gap: '6px' } },
+                  allowPortraitEdit && item.portraitKey && quietButton('填写', {
+                    disabled: saving,
+                    onClick: () => { setEditing({ key: item.key, portraitKey: item.portraitKey, label: item.label }); setDraftVal(''); setNotice(null); },
+                  }),
+                  !readOnly && onAskGap && h('button', {
+                    type: 'button', className: 'sales-gap-ask-btn', disabled: saving,
+                    onClick: () => onAskGap(item.label),
+                  }, glyph('sparkle', 11), '问军师')))))),
+
+        inspecting && h(Modal, { title: inspecting.fieldView.label + ' · 依据', onClose: () => setInspecting(null) },
+          h('div', { className: 'line' },
+            h('h2', null, inspecting.fieldView.label + ' · 依据'),
+            h(CloseButton, { onClose: () => setInspecting(null) })),
+          h('div', { className: 'v-pop sales-facts-ev-list' },
+            ...(inspecting.focusEntry
+              ? [inspecting.focusEntry, ...inspecting.fieldView.entries.filter(e => e !== inspecting.focusEntry)]
+              : inspecting.fieldView.entries
+            ).map(entry => {
+              const item = entry.item;
+              return h('article', { key: entry.id, className: 'sales-facts-ev-card' },
+                h('div', { className: 'sales-facts-entry-top' },
+                  h('strong', null, entry.value || '—'),
+                  h('span', { className: 'sales-pill', 'data-tone': entry.kind === 'candidate' ? 'orange' : entry.kind === 'manual' ? 'blue' : 'green' }, entry.badge),
+                  entry.legacy && h('span', { className: 'sales-pill' }, '旧画像')),
+                item?.excerpt && h('blockquote', { className: 'sales-facts-ev-quote' }, '“' + item.excerpt + '”'),
+                item && h('div', { className: 'sales-facts-ev-meta' }, [
+                  item.actor && '说话人：' + item.actor,
+                  item.at && '时间：' + crmStamp(item.at),
+                  item.origin && '来源：' + profileOriginLabel(item.origin),
+                ].filter(Boolean).join(' · ')),
+                item?.questionText && h('div', { className: 'sales-facts-ev-meta' }, '对应提问：' + item.questionText),
+                item?.answerQuote && h('div', { className: 'sales-facts-ev-meta' }, '已答复：' + item.answerQuote),
+                h('div', { className: 'sales-actions', style: { gap: '6px' } },
+                  item && (item.origin || item.evidenceId || item.location) && onLocateEvidence && quietButton('看原文', {
+                    onClick: () => { setInspecting(null); onLocateEvidence(item); },
+                  }),
+                  !readOnly && entry.kind === 'candidate' && item?.id && h(Fragment, null,
+                    button('确认', { className: 'sales-button sales-ai-accept', disabled: saving, onClick: () => void reviewCandidate(item, 'accept') }),
+                    quietButton('不对', { disabled: saving, onClick: () => void reviewCandidate(item, 'reject') }))));
+            }))));
+    }
+
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
@@ -1258,6 +1594,8 @@
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [transferOpen, setTransferOpen] = useState(false);
       const [dealsRevision, setDealsRevision] = useState(0);
+      const [profileRevision, setProfileRevision] = useState(0);
+      const [activityHighlight, setActivityHighlight] = useState(null);
       const [revokedWrite, setRevokedWrite] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
@@ -1329,6 +1667,7 @@
       }, [focusTask]);
       const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
+      const factsProfile = useCustomerFactsProfile(id, profileRevision);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
       const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
@@ -1565,6 +1904,16 @@
         openPopup(null);
         onOpenCoach?.(id, typeof question === 'string' ? question : '');
       }
+      function notifyCustomerMediaUpdated() {
+        setProfileRevision(n => n + 1);
+        setEvidenceRevision(n => n + 1);
+        plan.refresh();
+        void load();
+        onChanged?.();
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
+        }
+      }
       function onMediaSaved(type, receipt) {
         if (scope.current?.signal.aborted) return;
         if (type === 'shot') {
@@ -1573,9 +1922,7 @@
           setPipelineReceipt((receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
             (receipt?.painPointRecorded ? ' · 已记挖出痛点' : ''));
         }
-        setEvidenceRevision(n => n + 1);
-        void load();
-        onChanged?.();
+        notifyCustomerMediaUpdated();
       }
       function locate(source) {
         openPopup(null);
@@ -1583,6 +1930,45 @@
         setCenterFeed('chat');
         setJump({ id: source.sourceId || source.id, version: source.sourceVersion ?? source.version,
           sourceType: source.sourceType || source.source, quote: source.quote || source.excerpt, recordingId: source.recordingId });
+      }
+      function locateFactsEvidence(source) {
+        const target = profileResolveEvidence(source, factsProfile.profile);
+        if (!target) {
+          setNotice({ error: true, text: '未找到可定位的原文信息。' });
+          return;
+        }
+        if (target.origin === 'recording' || target.origin === 'markdown') {
+          transcript({ recordingId: target.recordingId, selected: target.turnIndex, transcriptVersion: target.transcriptVersion });
+          return;
+        }
+        if (target.origin === 'note') {
+          const matched = profileFindNoteEvent(events, target);
+          if (!matched) {
+            setNotice({ error: true, text: '对应速记原文已不存在或超出最近记录范围。' });
+            return;
+          }
+          openPopup(null);
+          setDrawer?.('');
+          if (['note', 'paste'].includes(matched.source)) {
+            setCenterFeed('chat');
+            setJump({ origin: 'note', id: matched.id || target.eventId, at: matched.at, quote: target.excerpt, fromFacts: true, nonce: Date.now() });
+          } else {
+            setActivityHighlight({ id: matched.id ?? null, at: matched.at || '' });
+            setCenterFeed('activity');
+          }
+          return;
+        }
+        openPopup(null);
+        setDrawer?.('');
+        setCenterFeed('chat');
+        setJump({
+          origin: target.origin,
+          id: target.messageId || target.evidenceId,
+          at: target.at,
+          quote: target.excerpt,
+          fromFacts: true,
+          nonce: Date.now(),
+        });
       }
       function transcript(rec) { openPopup({ title: '通话转写', recording:rec }); }
       function inspectPlanSource(item) {
@@ -1664,6 +2050,41 @@
                 onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
                 onChange: event => setNoteNextDate(event.target.value),
               }))));
+      const gradeReviewHint = factsProfile.profile?.grade?.reviewHint || card.grade?.reviewHint || null;
+      const gradeReviewHintButton = gradeReviewHint && h('button', {
+        type: 'button',
+        className: 'sales-facts-grade-hint',
+        'aria-label': (gradeReviewHint.label || '建议复核') + (gradeReviewHint.reason ? '：' + gradeReviewHint.reason : '') + '，点开看原文',
+        onClick: () => locateFactsEvidence(gradeReviewHint),
+      },
+      h('span', { className: 'sales-pill', 'data-tone': 'orange' }, gradeReviewHint.label || '建议复核'),
+      gradeReviewHint.reason && h('span', null, gradeReviewHint.reason),
+      h('span', { style: { color: 'var(--blue)' } }, '看原文 ›'));
+      const askGapCallback = canUseCoach && !card.contactRestricted
+        ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口')
+        : null;
+      const renderProfileSection = (includeLegacySummaryCard = false) => {
+        if (factsProfile.mode === 'legacy') {
+          return h(Fragment, null,
+            includeLegacySummaryCard && h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
+            h(CrmPortraitGrid, {
+              id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
+              onAskGap: askGapCallback,
+            }));
+        }
+        return h(CrmFactsProfile, {
+          id,
+          profileState: factsProfile,
+          detail,
+          editable,
+          canEditPortrait: editable && actions?.portrait !== false,
+          onRefresh: factsProfile.refresh,
+          onProfileUpdated: factsProfile.setProfile,
+          onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
+          onAskGap: askGapCallback,
+          onLocateEvidence: locateFactsEvidence,
+        });
+      };
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
           h('div', { className: 'name' },
@@ -1683,10 +2104,12 @@
         h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
           contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
           contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
-            editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
-              disabled: busy,
-              onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
-            })),
+            h(Fragment, null,
+              gradeReviewHintButton,
+              editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
+                disabled: busy,
+                onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
+              }))),
           contextChip('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || ''), null),
           contextChip('下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
             ? (card.wakeAt ? ' · 唤醒 ' + card.wakeAt : '')
@@ -1707,10 +2130,7 @@
       function popupContents() {
         if (!popup) return null;
         if (popup.portrait) return h(Fragment, null,
-              h(CrmPortraitGrid, {
-                id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
-                onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
-              }),
+              renderProfileSection(false),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
                 h('div', { className: 'sales-toolbar' },
                   h('strong', { style: { fontSize: '12.5px' } }, '三层标签'),
@@ -1747,6 +2167,7 @@
           canUseCoach && !plan.data?.restriction && visButton('请军师准备提纲', () =>
             triggerCoachFromContext('请根据已核实的沟通记录和知识库，为这项工作列出可核对的资料提纲，不做未经确认的报价：' + popup.material.title), 'primary', 'sparkles'));
         if (popup.recording) return h(CallTranscript, { id, recording:popup.recording, plan, onClose:()=>openPopup(null),
+          onRefreshed: () => notifyCustomerMediaUpdated(),
           onAdjust: item => { openPopup(null); plan.edit({ action: item.state === 'review' ? 'accept' : 'edit', item }); } });
         if (popup.fact) return h(WorkbenchFact, { id, fact: popup.fact, data: plan.data, enabled: editable && !plan.locked,
           onFull: () => openPopup({ portrait: true, title: '画像与标签' }), onReload: plan.refresh,
@@ -1801,11 +2222,7 @@
           centerFeed === 'profile' && h('div', { className: 'v-profile-tab', 'aria-label': '画像与跟进计划' },
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
-            h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
-            h(CrmPortraitGrid, {
-              id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
-              onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
-            })),
+            renderProfileSection(true)),
           centerFeed === 'deals' && h(CustomerDealsPanel, {
             id, customerVersion: detail.version, editable, revision: dealsRevision,
             onChanged: () => { void load(); onChanged?.(); },
@@ -1817,10 +2234,13 @@
                   h('strong', { style: { fontSize: '13px' } }, '完整跟进时间轴（近 ' + events.length + ' 条）'),
                   quietButton('回到聊天记录', { onClick: () => setCenterFeed('chat') })),
                 events.length > 0
-                  ? h('ul', { className: 'sales-events' }, ...events.slice(0, 30).map((ev, idx) => h('li', { key: ev.id || idx },
-                    h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || eventLabel[ev.type] || ev.type || '跟进') + ' · ' +
-                      timelineActor(ev,card,{id:personId,name:personName}) + ' · ' + crmStamp(ev.at)),
-                    h('span', null, ev.text || '—'))))
+                  ? h('ul', { className: 'sales-events' }, ...events.slice(0, 30).map((ev, idx) => {
+                    const matchedEv = activityHighlight && ((activityHighlight.id != null && ev.id === activityHighlight.id) || (activityHighlight.at && ev.at === activityHighlight.at));
+                    return h('li', { key: ev.id || idx, className: matchedEv ? 'v-match' : undefined },
+                      h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || eventLabel[ev.type] || ev.type || '跟进') + ' · ' +
+                        timelineActor(ev,card,{id:personId,name:personName}) + ' · ' + crmStamp(ev.at)),
+                      h('span', null, ev.text || '—'));
+                  }))
                   : caption('暂无跟进动态。'))),
         transferOpen && h(CustomerTransferModal, {
           id, customerName: shortName, canOffer: editable,

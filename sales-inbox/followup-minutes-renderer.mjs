@@ -1,3 +1,4 @@
+import { publicArchive } from './customer-finance.mjs';
 import { contextHash } from './customer-ai-context.mjs';
 import { customerGradeText } from './chat-grading.mjs';
 
@@ -109,6 +110,7 @@ class BlockBuilder {
 
 export function buildRichOverviewBlocks(snapshot, { includeSummaryImage = false, includeJourneyImage = false } = {}) {
   const b = new BlockBuilder('ov');
+  snapshot=publicArchive(snapshot);
   const { picture } = snapshot;
   const active = picture.purchases.find(item => item.id === picture.activePurchaseId) || picture.purchases[0];
   const grade = picture.customerGrade ? customerGradeText(picture.customerGrade) : active?.grade || picture.legacy?.grade || '待确认';
@@ -142,6 +144,7 @@ export function buildRichOverviewBlocks(snapshot, { includeSummaryImage = false,
 }
 
 export function buildRichMemoUnitBlocks(unit, newDay) {
+  unit=publicArchive(unit);
   const b = new BlockBuilder('m');
   if (newDay) b.heading(2, newDay);
   b.heading(3, clamp(unit.richTitle || unit.label, 90));
@@ -172,6 +175,7 @@ export function buildRichMemoUnitBlocks(unit, newDay) {
 }
 
 export function buildRichTodoAndLinksBlocks(snapshot, { rowUrl, workbenchUrl } = {}) {
+  snapshot=publicArchive(snapshot);
   const b = new BlockBuilder('tl');
   const { picture, recommendation: advice, minutes } = snapshot;
   const conclusion = clamp(minutes?.tldr || snapshot.progress?.text || advice?.why || '待确认', 260);

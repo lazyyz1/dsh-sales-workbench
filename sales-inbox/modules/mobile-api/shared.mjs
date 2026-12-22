@@ -113,9 +113,9 @@ export function timeline(lead, limit = 20) {
   return (lead.events ?? []).filter(event => visibleCustomerEvent(event) && !event.revokedAt && Number.isFinite(Date.parse(event.at)))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, limit)
     .map(event => {
-      const { type, at, text, actor, employeeId, channel, source, quickTags, nextAt } = event;
+      const { id, type, at, occurredAt, text, actor, employeeId, channel, source, quickTags, nextAt } = event;
       const quick = isQuickNote(event);
-      return { type, at, text: redactConversationText(text, quick ? text.length : undefined), actor: typeof actor === 'string' ? actor : '',
+      return { ...(id && { id }), type, at, ...(occurredAt && { occurredAt }), text: redactConversationText(text, quick ? text.length : undefined), actor: typeof actor === 'string' ? actor : '',
         ...(quick && { employeeId, channel, source, quickTags, nextAt }) };
     });
 }

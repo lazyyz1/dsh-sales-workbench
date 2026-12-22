@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { generateCaseDraft, generateStandaloneChatGrade, generateChatWorkspaceAnalysis, generateCustomerAnalysis, generateFollowupNotes, labelRecordingSpeakers, profileModel, readApiKey } from '../profile.mjs';
 import { noContactPermission, readWeComSyncState as readSyncState } from '../status.mjs';
 import { createChatWorkspace } from '../chat-workspace.mjs';
+import { withFactPortrait } from '../customer-dossier.mjs';
+import { createCustomerFacts } from '../customer-facts.mjs';
 import { createDossierQueue } from '../modules/dossier-queue.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
@@ -321,28 +323,43 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const readMessages = lead => chatWorkspace.readMessages(lead);
   const readRecordings = lead => projectionValue([readRecordings, lead], () => recordings.rowsFor(lead)
     .map(row=>row.speakerReviewPending ? {...row,transcript:null} : row));
-  const readMaterials = lead => projectionValue([readMaterials,lead],()=>{
-    const calls=readRecordings(lead);
+  const readMaterials = lead => projectionValue([readMaterials,lead],()=>materialsFor(lead,readRecordings(lead)));
+  function materialsFor(lead,calls) {
     if(!lead.wecom?.corpId || (storage.readOnly && !storage.sqlite))return calls;
     const tenantId=companyIdentity()?.tenantKey;
     if(!tenantId || (lead.tenantKey && lead.tenantKey!==tenantId))return calls;
     const docs=storage.read(db=>materialRows(db,{tenantId,corpId:lead.wecom.corpId,customerId:lead.id}));
     return docs.length ? [...calls,...docs].sort((a,b)=>Date.parse(b.occurredAt)-Date.parse(a.occurredAt)) : calls;
-  });
+  }
+  function factMaterials(lead) {
+    const calls=recordings.rowsFor(lead);
+    if (calls.length) storage.read(db=>{
+      const editor=db.prepare("SELECT body->>'$.editor' AS editor FROM audio_transcript_versions WHERE recording_id=? AND version=?");
+      for (const row of calls) {
+        const by=editor.get(row.id,row.transcriptVersion)?.editor;
+        if (!by || by==='system') row.speakerReviewPending=true;
+      }
+    });
+    return materialsFor(lead,calls);
+  }
+  const customerFacts = createCustomerFacts({storage, config:config.customerFacts, getLead, now, logger,
+    tenantFor:()=>companyIdentity()?.tenantKey, readMessages:analysisMessages,
+    readMaterials:factMaterials, canBackfill:()=>!pauseAi && !portraitAcceptance && !sandbox.settings().enabled,
+    generate:input=>generateCustomerAnalysis(input,modelOptions()), queueDossier:dossierQueue.queueDossier});
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
-  const chatGrading = createChatGrading({ storage, load, getLead,
+  const chatGrading = createChatGrading({ storage, customerFacts, load, getLead,
     readMessages: analysisMessages, readRecordings, hasModel: () => !pauseAi && hasModel(), now,
     deferStandalone: lead => {
       const job = dossierQueue.dossierJob(lead.id);
-      return customerAnalysis.isRunning(lead.id) || Boolean(job && !job.issue && /^(WECOM-|local-wecom-)/.test(lead.id));
+      return customerAnalysis.isRunning(lead.id) || Boolean(job && (!job.issue || job.issue==='客户材料正在分段整理') && /^(WECOM-|local-wecom-)/.test(lead.id));
     },
     generate: input => generateStandaloneChatGrade(input, modelOptions()) });
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;
   const { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews } =
-    createAnalysisProjections({ folder, readMessages: analysisMessages, readRecordings, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases, dateFor,
+    createAnalysisProjections({ folder, customerFacts, readMessages: analysisMessages, readRecordings, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases, dateFor,
       generateDossier: input => generateCustomerAnalysis(input, modelOptions()),
       readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist) });
   const includeDailyLead = isMasterCustomer;
@@ -418,6 +435,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const speakerModelFetch = ai.wrapModel(sandbox.guard(rawFetch), { attempts: 1, timeoutMs: 45000 });
   function queueGradeEvidence(id, db) {
     dossierQueue.queueDossier(id, db);
+    customerFacts.request(id,db);
     refreshGradeEvidence(id, db);
   }
   function refreshGradeEvidence(id, db) {
@@ -594,7 +612,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return { customers: customers.slice(0, 40), pendingLogin, denied };
   }
   // 每日补做客户分析，增量同步单独调度。
-  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, storage, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
+  const publicationPortrait=(lead,result)=>withFactPortrait(result,customerFacts.publish(lead) && dossiers.view(lead));
+  const tableAnalysis={...customerAnalysis,latest:lead=>publicationPortrait(lead,customerAnalysis.latest(lead)),
+    analyze:async (lead,...args)=>publicationPortrait(lead,await customerAnalysis.analyze(lead,...args))};
+  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, storage, load: () => load(), analysis: tableAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），已绑定档案的老客可补行
     rowsByIntake: sourceEnv.DSH_SALES_TABLE_ROWS_BY_INTAKE === '1',
@@ -735,9 +756,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       generate: input => generateFollowupNotes(input, modelOptions()) }) : undefined), canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
     aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead),
-    analysisFor: lead => unifiedAnalysis()?.latest(lead) || null });
+    analysisFor: lead => tableAnalysis.latest(lead) || null });
   const configuredCorps = () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])];
-  const customerAccess = createCustomerAccess({ storage, now, configuredCorps });
+  const explicitBoss = id => Object.hasOwn(officeConfig?.employeeRoles ?? {}, id) &&
+    officeConfig.employeeRoles[id]?.boss === 'boss';
+  const customerAccess = createCustomerAccess({ storage, now, configuredCorps, explicitBoss });
   function ownedLeadsFor(actor) {
     if (actor?.customers) return load().filter(lead => actor.customers.access(lead));
     const id = actorId(actor);
@@ -810,7 +833,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onIntake: () => portraitAcceptance ? undefined : notices.tick(), legacyWorker: legacyDaemon,
     publish: (...args) => platform.context('sales').publish(...args),
     uploadNewCustomer, aiTableOnly, ensureAiRow, autoPublish,
-    portraitCard: lead => unifiedAnalysis()?.latest(lead)?.portrait?.card, followStatusOf,
+    portraitCard(lead) {
+      const latest=unifiedAnalysis()?.latest(lead);
+      if (!latest) return;
+      return withFactPortrait(latest,customerFacts.enabled(lead) && dossiers.view(lead))?.portrait?.card;
+    }, followStatusOf,
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, withLeadRefresh, importWeCom, changeWeComLifecycle } = leadServices;
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
@@ -820,7 +847,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const planModel = createPlanModel({ modelOptions, budget: mobileAiBudget,
     latest: lead => customerAnalysis.latest(lead), signature: lead => customerAnalysis.signature(lead),
     available: () => config.mobileAi?.enabled === true && !pauseAi && !sandbox.settings().enabled && hasModel() });
-  const mobileCustomers = createMobileCustomersRoutes({ storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
+  const mobileCustomers = createMobileCustomersRoutes({ gradeView:chatGrading.view, storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
+    queueMaterial: (id,db)=>{ dossierQueue.queueDossier(id,db); customerFacts.request(id,db); },
     archiveState:followup.archiveState,
     planModel,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
@@ -930,14 +958,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const coachServices = { storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
     loadKnowledge: loadCoachKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
-  const customerCoach = { ...coachServices, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
+  const customerCoach = { ...coachServices, customerFacts, gradeView:chatGrading.view, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
     readProfile, ratingFor:gradeSuggestions.rating, confirmedBatch:config.confirmedBatch ?? mobileEvidence.confirmedBatch,
     log:row => logger.info?.(row) };
   const handlers = new Map([
     ...mobileLogin.handlers,
     ...createMobileBossRoutes({ mobileAuth: mobileLogin.mobileAuth, storage, now,
-      explicitBoss: id => Object.hasOwn(officeConfig?.employeeRoles ?? {}, id) &&
-        officeConfig.employeeRoles[id]?.boss === 'boss',
+      explicitBoss,
       readBoard: (actor, range) => withReadProjectionSync(() => {
         const scope = actor.scopeOf('boss:board');
         const personIds = boardPeople().map(row => row.personId).filter(id => canAccessOwner(actor, id, 'boss:board'));
@@ -1340,7 +1367,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },
     hrRoles, offboarding, followup, customerAccess, publish: (...args) => platform.context('sales').publish(...args), officeConfig: config.office,
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
-  return { routes, start, stop, quiesce, health, syncIntakeOnce: intakeHostSync?.syncOnce,
+  return { routes, start, stop, quiesce, health, triggerCustomerFacts:id=>customerFacts.configured && customerFacts.trigger(id), syncIntakeOnce: intakeHostSync?.syncOnce,
     office, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),

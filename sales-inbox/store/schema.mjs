@@ -44,6 +44,26 @@ export function ensureSchema(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS coach_knowledge_snapshot (
     id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS customer_fact_segments (
+    tenant TEXT NOT NULL, corp TEXT NOT NULL, customer TEXT NOT NULL, material TEXT NOT NULL,
+    part INTEGER NOT NULL, hash TEXT NOT NULL, rule TEXT NOT NULL, status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, due INTEGER, lease TEXT, error TEXT,
+    PRIMARY KEY(tenant,corp,customer,material,part,hash,rule)
+  );
+  CREATE TABLE IF NOT EXISTS customer_facts (
+    tenant TEXT NOT NULL, corp TEXT NOT NULL, customer TEXT NOT NULL, id TEXT NOT NULL,
+    field TEXT NOT NULL, value TEXT NOT NULL, quote TEXT NOT NULL, speaker TEXT NOT NULL,
+    source TEXT NOT NULL, source_version TEXT NOT NULL, occurred_at TEXT NOT NULL, detail TEXT NOT NULL,
+    rule TEXT NOT NULL, confirmed INTEGER NOT NULL, status TEXT NOT NULL, decision TEXT,
+    reviewer TEXT, request_id TEXT, request_version TEXT, changed INTEGER, previous TEXT,
+    PRIMARY KEY(tenant,corp,customer,id), UNIQUE(tenant,corp,customer,reviewer,request_id)
+  );
+  CREATE INDEX IF NOT EXISTS fact_customer ON customer_facts(customer);
+  CREATE INDEX IF NOT EXISTS segment_customer ON customer_fact_segments(customer);
+  CREATE TRIGGER IF NOT EXISTS customer_facts_delete AFTER DELETE ON customers BEGIN
+    DELETE FROM customer_fact_segments WHERE customer=OLD.id;
+    DELETE FROM customer_facts WHERE customer=OLD.id;
+  END;`);
   db.exec(`CREATE TABLE IF NOT EXISTS coach_chat_turns (
     id INTEGER PRIMARY KEY, scope TEXT NOT NULL, person_id TEXT NOT NULL, binding_id INTEGER,
     customer_id TEXT, conversation_id TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE,

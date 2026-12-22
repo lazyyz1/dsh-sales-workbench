@@ -1,3 +1,6 @@
+import { unsafeAdvice } from './modules/sidebar/coach-facts.mjs';
+import { withFactPortrait } from './customer-dossier.mjs';
+import { filterFinancial, forViewer } from './customer-finance.mjs';
 import { coachSequence } from './call-context.mjs';
 import { legacyArchiveActor } from './followup-events.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
@@ -154,7 +157,7 @@ export function createChatWorkspace({
       .map(item => ({ title: text(item.title, 80), body: text(item.body, 1000) }))
       .filter(item => item.title && item.body);
     const unified = includeDossier ? unifiedAnalysis?.() : null;
-    const portrait = unified?.latest(lead);
+    const portrait = withFactPortrait(unified?.latest(lead),dossier);
     const analysis = portrait && portrait.signature === unified.signature(lead) ? portrait : null;
     const signature = createHash('sha256').update(JSON.stringify({
       messages, followups, cases, knowledge, customerContext, longTermFacts,
@@ -224,6 +227,7 @@ export function createChatWorkspace({
         Boolean(knowledgeVersion && result.knowledgeVersion && knowledgeVersion !== result.knowledgeVersion) };
     });
     const portraits = detail ? history('portrait') : [];
+    if (portraits.length) portraits[0]=withFactPortrait(portraits[0],detail.dossier);
     const reviews = can(actor, 'chat:review') ? history('review') : [];
     if (restricted) {
       // 只隐藏旧话术，保留历史记录和复盘事实。
@@ -236,7 +240,7 @@ export function createChatWorkspace({
     return {
       roles, customers, cases: data.cases.filter(item => item.status === 'published' ||
         (can(actor, 'chat:review') && (hasAllScope(actor) || allowed.some(lead => lead.id === item.reviewLeadId)))).map(projectCase),
-      active: selected ? {
+      active: selected ? forViewer({
         ...selected, note: lead.note, draftScope: contextHash([employee, lead.id]), bindingId: null,
         messages: detail.messages, customerContext: detail.customerContext, longTermFacts: detail.longTermFacts,
         dossier: detail.dossier,
@@ -245,7 +249,7 @@ export function createChatWorkspace({
         followups: detail.followups, portraitHistory: portraits, replyHistory: restricted ? [] : history('reply'),
         reviewHistory: reviews,
         matchedCases: detail.cases,
-      } : null,
+      },lead,actor) : null,
     };
   }
 
@@ -260,6 +264,10 @@ export function createChatWorkspace({
     }
     const { purchase, restricted } = checkContact(lead);
     const current = context(lead, data, true);
+    const controls=current.dossier?.controls;
+    if (kind==='reply' && controls?.permission?.kind==='stop') {
+      throw new RequestError(409,'客户已设勿扰，不出回复草稿，请自己回复',{code:'CONTACT_RESTRICTED'});
+    }
     const { messages, followups, knowledge } = current;
     if (!messages.some(item => item.text) && !followups.length) throw new WorkspaceError(422, '先上传聊天截图，或补记一次沟通');
     if (kind === 'review' && !messages.some(item => item.text)) throw new WorkspaceError(422, '先上传聊天截图，再生成有聊天依据的复盘');
@@ -317,11 +325,16 @@ export function createChatWorkspace({
         ? Array.from(new Set(result.evidence.filter(id => evidenceIds.has(id)))).slice(0, 4) : [];
       const usedSources = new Set(Array.isArray(result.knowledge_refs) ? result.knowledge_refs : []);
       const feishuReferences = feishu?.candidates.filter(item => usedSources.has(item.ref)) || [];
-      const policy = contactPolicy(current.customerContext.contactRestriction, current.customerContext.dossier?.contact, current.longTermFacts);
+      const contact=current.customerContext.dossier?.contact;
+      const policy = controls ? contactPolicy(current.customerContext.contactRestriction, {
+        value:current.dossier.fields.contact.manual ? contact?.value : '', correction:contact?.correction,
+      }) : contactPolicy(current.customerContext.contactRestriction,contact,current.longTermFacts);
       const permittedAnswer = responding && !/之后|过两天|下周|主动联系|给您电话|致电|再次联络|再次联系|这几天联系/.test(result.draft || '');
-      const answerPolicy = permittedAnswer ? contactPolicy('', { restrictions: (current.customerContext.dossier?.contact?.restrictions || [])
+      const guard={textOnly:controls?.channel?.kind==='textOnly',visitCancelled:controls?.visit?.kind==='cancelled'};
+      const answerPolicy = permittedAnswer ? contactPolicy('', { restrictions: (controls?[]:contact?.restrictions || [])
         .filter(value => /电话|语音|文字|微信/.test(value)) }) : policy;
       if (kind === 'reply' && (!permittedAnswer && restrictedReply ||
+          controls && (unsafeAdvice({guard},result.approach||'') || unsafeAdvice({guard},result.draft||'',true)) ||
           answerPolicy.blocks(result.draft || '', true) || answerPolicy.blocks(result.approach || ''))) {
         throw new WorkspaceError(422, restrictedReply ? 'AI 写的回复里约了下次联系，但这个客户说过别主动联系。点「重新生成」再试一次。' : 'AI 写的回复和客户要求的联系方式冲突了（比如客户说过别打电话）。点「重新生成」再试一次。');
       }
@@ -476,7 +489,7 @@ export function createChatWorkspace({
       const status = known ? error.status : error instanceof SyntaxError ? 400 : 500;
       const message = known ? error.message
         : error instanceof SyntaxError ? '数据格式有误' : '暂时无法读取聊单工作台';
-      return Response.json({ error: message, ...(error.code && { code: error.code }), ...error.customerFlags }, { status, headers: { 'cache-control': 'no-store' } });
+      return Response.json(filterFinancial({ error: message, ...(error.code && { code: error.code }), ...error.customerFlags }), { status, headers: { 'cache-control': 'no-store' } });
     }
   };
   return Object.assign(handle, { readMessages, customerFacts, customerFactsCompact, readCustomerContext, readAnalysisContext });

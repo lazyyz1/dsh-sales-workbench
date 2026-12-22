@@ -1,3 +1,4 @@
+import { filterFinancial, forViewer } from './customer-finance.mjs';
 import { salesCapabilities } from './core/r4-routes.mjs';
 import { dailyAccountId, dailyAccountPreview, dailyStatuses } from './daily-accounts.mjs';
 import { dailyMetrics, dailyPreview, dailyWindow, dealRegistrationTime } from './daily-metrics.mjs';
@@ -899,20 +900,22 @@ export function createSalesDaily({ storage, loadLeads, updateLead, transaction =
           const lead = masterLead(actor, url.searchParams.get('id'));
           const purchase = gradeSuggestions?.rating?.(lead);
           if (!purchase) throw new DailyError(404, '尚未开通购买事项评级');
-          return Response.json(purchaseRepairPreview(purchase), { headers: noCache });
+          return Response.json(forViewer(purchaseRepairPreview(purchase),lead,actor), { headers: noCache });
         }
         if (url.searchParams.get('view') === 'customer-master') {
           const lead = masterLead(actor, url.searchParams.get('id'));
           const { automaticGrade } = projectCustomer(lead, actor);
-          return Response.json({ ...customerMaster.view(lead), ...(automaticGrade && { automaticGrade }) }, { headers: noCache });
+          return Response.json(forViewer({ ...customerMaster.view(lead), ...(automaticGrade && { automaticGrade }) },lead,actor), { headers: noCache });
         }
         if (url.searchParams.get('view') === 'customer-dossier') {
           if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
-          return Response.json(dossiers.view(masterLead(actor, url.searchParams.get('id'))), { headers: noCache });
+          const lead=masterLead(actor, url.searchParams.get('id'));
+          return Response.json(forViewer(dossiers.view(lead),lead,actor), { headers: noCache });
         }
         if (url.searchParams.get('view') === 'customer-fill-preview') {
           const lead = masterLead(actor, url.searchParams.get('id'));
-          return Response.json(await customerMaster.preview(lead.id), { headers: noCache });
+          const preview=await customerMaster.preview(lead.id);
+          return Response.json(forViewer(preview,masterLead(actor,lead.id),actor), { headers: noCache });
         }
         if (url.searchParams.get('view') === 'funnel-facts') {
           if (!funnelLedger) throw new DailyError(404, '漏斗事实台账尚未启用');
@@ -954,7 +957,7 @@ export function createSalesDaily({ storage, loadLeads, updateLead, transaction =
           const leads = loadLeads().filter(includeLead);
           if (!all && !team && !peopleFor(leads).some(p => p.id === owner)) throw new DailyError(403, '销售账号无效');
           const lead = checkLead(leads.find(item => item.id === url.searchParams.get('id')), actor);
-          return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
+          return Response.json(forViewer(gradeSuggestions.inspect(lead),lead,actor), { headers: noCache });
         }
         const date = dateFor(at);
         const report = accountReport(date, date, visible, dailyPeople(), all, actor.customers?.access);
@@ -1138,22 +1141,23 @@ export function createSalesDaily({ storage, loadLeads, updateLead, transaction =
         if (!gradeSuggestions) throw new DailyError(404, '此工作台暂未开启 AI 初评');
         await gradeSuggestions.suggest(lead);
         const latest = checkLead(loadLeads().find(item => item.id === lead.id), actor);
-        return Response.json(gradeSuggestions.inspect(latest), { headers: noCache });
+        return Response.json(forViewer(gradeSuggestions.inspect(latest),latest,actor), { headers: noCache });
       }
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
       const saved = updateLead(lead.id, current => {
         if (!mayEditCustomer(checkLead(current, actor), actor)) throw new DailyError(403, '客户归属已更新');
         return mutate(current, body, owner, people, at);
       });
-      queueDossier(saved.id);
+      if (['follow','backfill'].includes(body.action) && dossiers?.customerFacts?.configured) dossiers.customerFacts.trigger(saved.id);
+      else queueDossier(saved.id);
       return Response.json({ ok: true, lead: projectCustomer(saved, actor) }, { headers: noCache });
     } catch (error) {
       const known = error instanceof RequestError || error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||
         error instanceof CustomerMasterError || error instanceof DailyUploadError || error instanceof DossierError ||
         error instanceof CustomerAnalysisError || error instanceof FeishuApiError || error instanceof WorkbenchStorageError || error instanceof SandboxBlocked;
-      return Response.json({ error: known ? error.message : error instanceof SyntaxError ? '提交内容有误' : '日报操作暂不可用',
-        ...((error instanceof SandboxBlocked || error instanceof RequestError && error.code) && { code: error.code }), ...error.customerFlags },
+      return Response.json(filterFinancial({ error: known ? error.message : error instanceof SyntaxError ? '提交内容有误' : '日报操作暂不可用',
+        ...((error instanceof SandboxBlocked || error instanceof RequestError && error.code) && { code: error.code }), ...error.customerFlags }),
         { status: known ? error.status : error instanceof SyntaxError ? 400 : 500, headers: noCache });
     }
   };

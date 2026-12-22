@@ -46,7 +46,18 @@ function signatureOf(messages, calls, history = messages) {
 }
 export const chatSignature = (messages = [], recordings = []) => signatureOf(messages, transcriptSources(recordings));
 
-function conversationOf(messages, calls, history = messages) {
+function conversationOf(messages, calls, history = messages, sources) {
+  function select(rows) {
+    if (!sources) return rows.slice(-120);
+    const refMap=new Map(calls.map((row,i)=>['R'+(i+1),row.evidenceId]));
+    for (const [i,m] of (history.some(m=>m.positions)?history:messages).entries()) refMap.set('M'+(i+1),m.id);
+    const valid=rows.flatMap(r=>{
+      if (r.from==='销售') return [r];
+      const text=sources.confirmed.get(refMap.get(r.ref));
+      return r.from==='客户' && text ? [{...r,text}] : [];
+    });
+    return [...valid.slice(0,-120).filter(r=>sources.earlier.has(refMap.get(r.ref))),...valid.slice(-120)];
+  }
   if (history.some(message=>message.positions)) {
     const byRecording = Map.groupBy(calls,row=>row.recordingId);
     const placed = new Set();
@@ -62,14 +73,14 @@ function conversationOf(messages, calls, history = messages) {
       const i = ordered.findIndex(item=>ms(item.at)>ms(row.at));
       ordered.splice(i<0?ordered.length:i,0,{ref:refs.get(row),from:row.from,at:row.at,text:row.text});
     }
-    return ordered.slice(-120);
+    return select(ordered);
   }
   const chats = messages.map((message, index) => ({ ref: 'M' + (index + 1),
     from: message.direction === 'incoming' ? '客户' : '销售', at: message.at, text: text(message) }))
     .filter(row => row.text && !automatic.test(row.text));
   const lines = calls.map((row, index) => ({ ref: 'R' + (index + 1), from: row.from, at: row.at, text: row.text }))
     .filter(row => row.from !== '销售');
-  return [...chats, ...lines].sort((a, b) => (ms(a.at) || 0) - (ms(b.at) || 0)).slice(-120);
+  return select([...chats, ...lines].sort((a, b) => (ms(a.at) || 0) - (ms(b.at) || 0)));
 }
 export const gradeConversation = (messages = [], recordings = []) => conversationOf(messages.filter(chatMessage), transcriptSources(recordings), messages);
 
@@ -107,7 +118,7 @@ export function manualChatGrade(lead) {
 
 const shortDate = value => { const at = ms(value); if (!at) return ''; const d = new Date(at + 8 * 3600000); return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日'; };
 
-export function createChatGrading({ storage, load, getLead = id => load().find(row => row.id === id), readMessages, readRecordings = () => [], generate,
+export function createChatGrading({ storage, customerFacts, load, getLead = id => load().find(row => row.id === id), readMessages, readRecordings = () => [], generate,
   deferStandalone = () => false, hasModel = () => true, now = Date.now,
   scanEvery = 5 * 60000, perTick = 2 }) {
   const records = storage.doc('chat-grades');
@@ -148,7 +159,8 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
     const basis = manual ? manualChatGrade(lead)?.reason || '人工调整' : row?.reason || '';
     const quotes = manual ? [] : (row?.evidence || []).map(item => (item.ref?.startsWith('R') ? '电话转写「' : '客户说「') +
       item.quote + '」' + (shortDate(item.at) ? '（' + shortDate(item.at) + '）' : ''));
-    return { ...result, grade: pending ? '待评估' : result.grade, identity: state.identity || 'unknown',
+    const reviewHint=customerFacts?.hint(lead,state);
+    return { ...result, ...(reviewHint && {reviewHint}), grade: pending ? '待评估' : result.grade, identity: state.identity || 'unknown',
       rawGrade: state.sabcGrade, aiGrade: state.sabcGrade, source: pending ? '' : manual ? '人工' : state.gradeSource === 'rule' ? '规则' : 'AI',
       basis, reviewAt: state.gradeReviewAt, at: manual ? manualChatGrade(lead)?.at : row?.gradedAt,
       lastCustomerAt: row?.lastCustomerAt || null, change: changeText(row),
@@ -199,7 +211,19 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
       customerCount: said.length, recordingCount: new Set(calls.map(row => row.recordingId)).size,
       hasCustomerEvidence: Boolean(said.length || calls.some(row => row.from === '客户')),
       lastCustomerAt: latest([...said, ...calls].map(r => r.at)), evidenceAt: latest(updates.map(row => row.observedAt)) };
-    return { meta, turns, updates, conversation: conversationOf(messages, calls, history), trivial: !calls.length && onlySmallTalk(messages) };
+    const enabled=customerFacts?.enabled(lead);
+    const sources=enabled && customerFacts.gradeSources(lead);
+    const conversation=conversationOf(messages,calls,history,sources);
+    if (enabled) {
+      // Keep legacy evidence keys and signatures stable across rollout. A newly
+      // observed background turn may not request a grade or trigger a return.
+      const eligible=row=>!row.recordingId || sources.confirmed.has(row.evidenceId);
+      meta.hasCustomerEvidence=conversation.some(row=>row.from==='客户');
+      for (const row of updates) if (!eligible(row)) row.reviewOnly=true;
+      return {meta,turns:turns.filter(eligible),updates,conversation,
+        trivial:!calls.some(eligible) && onlySmallTalk(messages)};
+    }
+    return { meta, turns, updates, conversation, trivial: !calls.length && onlySmallTalk(messages) };
   }
 
   function changes(lead, old, evidence, receivedAt) {
@@ -351,6 +375,10 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
       }
       return null;
     }
+    if (customerFacts?.enabled(lead)) {
+      const current=currentLead(lead.id);
+      if (!current || JSON.stringify(snapshot(current).conversation)!==JSON.stringify(conversation)) return;
+    }
     const result = validateChatGrade(response?.result, conversation);
     if (!result) {
       const invalidAttempts = retry.invalidAttempts + 1;
@@ -395,7 +423,9 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
 
   // 画像与独立队列共享同一份依据签名和持久化结果。
   function adoptExternal(lead, raw, conversation, evidence, model) {
-    if (snapshot(lead).meta.signature !== evidence.meta.signature) return;
+    const current=snapshot(lead);
+    if (current.meta.signature !== evidence.meta.signature || customerFacts?.enabled(lead) &&
+        JSON.stringify(current.conversation)!==JSON.stringify(evidence.conversation)) return;
     inspect(lead, evidence);
     if (!evidence.requested) return;
     const result = validateChatGrade(raw, conversation);

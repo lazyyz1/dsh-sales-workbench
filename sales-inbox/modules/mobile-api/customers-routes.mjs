@@ -1,3 +1,4 @@
+import { filterFinancial } from '../../customer-finance.mjs';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -18,6 +19,7 @@ import { createFollowupTranscript } from './followup-transcript.mjs';
 import { customerPlanList, planBuckets, planPage } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { gradeAnchor } from './grade-evidence.mjs';
+import { createProfileRoute } from './customer-profile.mjs';
 import { createPortraitRoute } from './portrait.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { maxRecordingBytes } from '../../recording-media.mjs';
@@ -80,7 +82,7 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
@@ -101,6 +103,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       productTags: tags.filter(tag => tag.kind === 'product').map(tag => tag.value) };
   }
   const registerDeal = createDealRegistration({ storage, card, now });
+  const profile = createProfileRoute({ storage,dossiers,now,gradeView });
   const portrait = createPortraitRoute({ storage, dossiers, queueDossier, now });
 
   function listPage(params, identity) {
@@ -141,7 +144,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       // 计划分组要看到本人全部安排才能算冲突，所以筛选只决定是否返回，不决定是否参与计算。
       let matchesFilters = (!stage || stage === lead.crmV2.stage) &&
         (!wecomAccount || wecomAccount === lead.wecom.corpId + ':' + lead.wecom.memberId) &&
-        (!matchesTag || lead.crmV2.tags?.some(matchesTag));
+        (!matchesTag || filterFinancial(lead.crmV2,access).tags?.some(matchesTag));
       if (matchesFilters && (focus || grade || ['true', '1'].includes(targetOnly))) {
         const view = sabcGradeView(lead.crmV2, instant);
         if (focus && !isPipelineProspect(lead, view)) matchesFilters = false;
@@ -165,17 +168,28 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       const customer = { ...card(lead, instant, facts), ...extra, version, ...customerFlags(access),
         ownerName: access.access.ownerName, wecomAccountName: access.access.wecomAccountName };
       customer.lastUploadedAt = customer.screenshotUpload.lastUploadedAt;
-      const touched = Date.parse(lead.crmV2.lastTouchAt);
-      return { customer, access, lead, extra, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
-        sabcGrades.indexOf(customer.grade.grade), customer.grade.scale === 'chain' ? 0 : 1,
-        customer.actionBucket.dueDate, Number.isFinite(touched) ? touched : null, customer.id] };
+      return { customer, access };
+    }
+    function listOrder(row) {
+      const {lead}=row;
+      const crm=lead.crmV2;
+      // Only first-contact classification needs chat history before pagination.
+      if (crm.stage==='new' && !crm.firstContactAt && !crm.terminalType && !crm.contactRestricted)
+        row.facts ??= customerFactsCompact(lead);
+      const grade=sabcGradeView(crm,instant);
+      const bucket=actionBucket(crm,row.facts,{now:instant,grade,today});
+      const touched=Date.parse(crm.lastTouchAt);
+      return {...row,grade,actionBucket:bucket,key:[bucketOrder.indexOf(bucket.bucket),
+        sabcGrades.indexOf(grade.grade),grade.scale==='chain'?0:1,
+        bucket.dueDate,Number.isFinite(touched)?touched:null,lead.id]};
     }
     let matches = filtered?.rows ?? eligible;
     let counts, page, last;
-    // 原 CRM 分组依赖完整卡片。纯计划列表只为当前页补全客户卡。
+    const today=dateInTimezone(instant);
+    // 排序、计数与分页先完成，再为本页读取截图和最近消息。
     if (!filtered || bucket) {
-      const cards = matches.map(listCard);
-      const needsGradeReview = ({ customer }) => customer.grade.reviewDue && !customer.contactRestricted;
+      const cards = matches.map(listOrder);
+      const needsGradeReview = ({grade,lead}) => grade.reviewDue && !lead.crmV2.contactRestricted;
       counts = bucketCounts(cards);
       counts.GRADE_UPDATE = cards.filter(needsGradeReview).length;
       matches = bucket ? cards.filter(row => bucket === 'GRADE_UPDATE' ? needsGradeReview(row) : row.actionBucket.bucket === bucket) : cards;
@@ -183,7 +197,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (filtered && (!bucket || sort)) {
       const window = planPage(matches, saved?.last, limit, sort);
       if (window.stale) throw badCursor();
-      page = bucket ? window.rows : window.rows.map(listCard);
+      page = window.rows;
       last = window.last;
     } else {
       const ordered = matches.filter(row => !saved || compareKeys(row.key, saved.last) > 0)
@@ -191,9 +205,10 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       page = ordered.slice(0, limit);
       last = ordered.length > limit ? page.at(-1).key : null;
     }
+    page=page.map(listCard);
     // 跨人查看计划要留痕；普通列表只是名单，打开详情时再记。
     if (filtered && !mine) for (const { customer, access } of page) recordView(storage, identity, customer.id, access, 'detail', 'followups', time);
-    return { asOf, counts, planCounts: filtered?.planCounts, items: page.map(row => row.customer), query, last };
+    return { asOf, counts, planCounts: filtered?.planCounts, items: page.map(row => filterFinancial(row.customer,row.access)), query, last };
   }
 
   function detail(id, identity, externalId, corpId) {
@@ -204,7 +219,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (!access ||
         (externalId !== undefined && (lead.wecom.externalId !== externalId || lead.wecom.corpId !== corpId))) throw missing();
     recordView(storage, identity, id, access, 'detail', '', now());
-    return reply(200, detailBody(row, access, identity));
+    return reply(200, filterFinancial(detailBody(row, access, identity),access));
   }
 
   function detailBody(row, result, identity) {
@@ -245,7 +260,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       // 存储层先判版本，必须先验权才能向调用方暴露当前版本。
       authorize(row?.body);
       if (!Number.isSafeInteger(body.version) || body.version < 0) throw invalid();
-      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier, id, identity, body, now: now(), version: row.version,
+      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version,
         detail: updated => detailBody(updated, customerAccess.snapshot(identity).access(updated.body), identity) });
       if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
           row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&
@@ -285,9 +300,13 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     // A 侧独立跟单接口。沿用宿主鉴权和前缀路由，保留 B 侧 CRM 原处理器。
     const planRoute = /^\/(?:([A-Za-z0-9_.-]{1,128})\/)?followups(?:\/(recognize|profile|availability))?$/.exec(suffix);
     if (planRoute && (planRoute[1] || !planRoute[2])) return followups(request, identity, searchParams, planRoute[1], planRoute[2]);
-    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals(?:\/revoke)?|\/quick-note|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals(?:\/revoke)?|\/quick-note|\/profile(?:\/review)?|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
+    if (mutation === '/profile' || mutation === '/profile/review') {
+      parameters(searchParams, []);
+      return profile(request,identity,route[1],mutation.endsWith('/review'));
+    }
     if (mutation === '/portrait') {
       parameters(searchParams, []);
       return portrait(request, identity, route[1]);

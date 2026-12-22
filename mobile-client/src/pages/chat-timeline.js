@@ -70,7 +70,7 @@ function callEntry(row, options) {
   const transcript = row.lines?.map(line => evidenceText(line)).join('\n') || rec.transcript || (!row.recording && evidenceText(rec));
   const notes = element('div', transcript || '未读取到转写，请稍后在录音中查看。', 'chat-transcript');
   notes.hidden = true;
-  const details = actionButton(rec.speakerReviewPending ? '核对发言人' : rec.state ? (!rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state)) : '转写摘录', () => {
+  const details = actionButton((options.canPosition && rec.speakerReviewPending) ? '核对发言人' : rec.state ? (!rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state)) : '转写摘录', () => {
     if (rec.state && options.onTranscript) { options.onTranscript(rec); return; }
     notes.hidden = !notes.hidden;
     details.setAttribute('aria-expanded', String(!notes.hidden));
@@ -170,6 +170,8 @@ export function renderChatTimeline(state, options) {
       if(slot.note)item.append(element('small','销售速记 · '+slot.note));
     } else if (row.note) {
       item = element('li',undefined,'chat-private-note');
+      if (row.note.id != null) item.dataset.noteId = String(row.note.id);
+      if (row.note.at) item.dataset.noteAt = String(row.note.at);
       const head = element('small', '内部记录 · ' + businessTimestamp(row.occurredAt).slice(11));
       head.prepend(iconSvg('lock',12));
       item.append(head,element('div',[row.note.text,...(row.note.quickTags || [])].filter(Boolean).join(' · ')));
@@ -202,7 +204,7 @@ export function renderChatTimeline(state, options) {
         for(const type of ['pointercancel','pointermove','pointerup','pointerleave'])item.addEventListener(type,()=>clearTimeout(held));
       }
     }
-    item.dataset.evidenceId = String(row.id ?? row.recording?.recordingId ?? row.slot?.anchor ?? '');
+    item.dataset.evidenceId = String(row.id ?? row.recording?.recordingId ?? row.slot?.anchor ?? row.note?.id ?? '');
     list.append(item);
   }
   if (!rows.length && !options.error) list.append(element('li', state.loaded ?

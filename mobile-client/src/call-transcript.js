@@ -169,6 +169,9 @@ export function mountCallTranscript(host, options) {
   let page, timer, fetching = false, loading = false, blobUrl = null, audioGeneration = 0;
   let seconds = 0, wanted = null, duration = recording.duration || 0, active = null, selectedIndex = selected;
   let autoFollow = true, detached = false, repeat = null, tracking = false, scrubbing = false, searchIndex = null;
+  let autoJumpPending = selected != null, autoJumped = false;
+  const validVersion = value => Number.isSafeInteger(value) && value >= 0 ? value
+    : (typeof value === 'string' && /^\d{1,10}$/.test(value) ? Number(value) : null);
   const cards = new Map();
   function notice(text) { note.textContent = text || ''; note.hidden = !text; }
   function offset() { return page?.lines[0]?.index ?? 0; }
@@ -498,13 +501,32 @@ export function mountCallTranscript(host, options) {
         await request(transcriptPath(id),{method:'POST',signal,json:{recordingId,action:'retry',version:page.version}});
         if (!signal.aborted) refresh();
       }
-      const result = await request(transcriptPath(id,recordingId,cursor),{signal});
+      let result = await request(transcriptPath(id,recordingId,cursor),{signal});
       if (signal.aborted) return;
       if (result.recordingId!==recordingId) throw Error('请重新打开当前录音。');
+      let missingSelected = false;
+      if (autoJumpPending && selectedIndex != null && result.state === 'ready') {
+        if (selectedIndex >= result.total) {
+          missingSelected = true;
+          autoJumpPending = false;
+        } else if (!result.lines.some(line => line.index === selectedIndex) && !autoJumped) {
+          autoJumped = true;
+          const ps = result.pageSize || 24;
+          const targetOffset = Math.floor(selectedIndex / ps) * ps;
+          result = await request(transcriptPath(id,recordingId,{version:result.version,offset:targetOffset}),{signal});
+          if (signal.aborted) return;
+          if (result.recordingId!==recordingId) throw Error('请重新打开当前录音。');
+          if (!result.lines.some(line => line.index === selectedIndex)) missingSelected = true;
+          autoJumpPending = false;
+        } else {
+          autoJumpPending = false;
+        }
+      }
       page = result;
       if(old?.speakerReviewPending && !page.speakerReviewPending)notice('');
       if (old && old.state!==page.state && ['failed','ready'].includes(page.state)) refresh();
       renderPage();
+      if (missingSelected) notice('未找到对应原文片段，转写内容可能已更新或已删减。');
       if (page.asrConfigured && ['queued','running'].includes(page.state)) {
         const poll = ()=>{
           if (signal.aborted) return;
@@ -520,7 +542,8 @@ export function mountCallTranscript(host, options) {
       if (error.status===401 || error.code==='CUSTOMER_ACCESS_REVOKED') revoked?.();
       if ([401,403,404,409,410].includes(error.status)) refresh();
       const blank = node('div','ct-blank');
-      blank.append(node('span','',error.message || '转写暂不可用'),button('重新读取',()=>{
+      const failureMsg = error.status === 404 ? '对应转写原文已不存在或已撤回。' : (error.message || '转写暂不可用');
+      blank.append(node('span','',failureMsg),button('重新读取',()=>{
         selectedIndex=null; active=null; seconds=0;
         void readPage();
       }));
@@ -536,7 +559,8 @@ export function mountCallTranscript(host, options) {
 
   find.disabled = true;
   feed.append(node('div','ct-blank','正在读取转写…'));
-  void readPage(selected == null ? null : {version:transcriptVersion,offset:Math.floor(selected/24)*24});
+  const initVersion = validVersion(transcriptVersion);
+  void readPage(selected == null || initVersion == null ? null : {version:initVersion,offset:Math.floor(selected/24)*24});
   function dispose() {
     if (signal.aborted) return;
     controller.abort(); clearTimeout(timer); resize?.disconnect();

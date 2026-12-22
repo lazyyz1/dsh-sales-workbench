@@ -1,3 +1,4 @@
+import { filterFinancial } from '../../customer-finance.mjs';
 import { DossierError } from '../../customer-dossier.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { reply } from '../../core/http.mjs';
@@ -32,7 +33,7 @@ export function createPortraitRoute({ storage, dossiers, queueDossier, now }) {
       if (!access) throw missing();
       const portrait = projectPortrait(requireDossiers().view(lead));
       recordView(storage, identity, id, access, 'detail', '', now());
-      return reply(200, portrait);
+      return reply(200, filterFinancial(portrait,access));
     });
     if (request.method !== 'POST') throw wrongMethod();
     const authorize = lead => {

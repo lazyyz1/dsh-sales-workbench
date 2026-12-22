@@ -128,13 +128,25 @@ export function dossierContext(dossier) {
   return Object.fromEntries(Object.entries(dossier?.fields || {}).flatMap(([key, item]) => {
     if (item.state === 'unknown' && !item.candidates.length) return [];
     const evidence = item.items.map(({ value, evidenceId, version, at, actor }) =>
-      ({ value: redactConversationText(value), evidenceId, version, at, source: actor === '销售' ? '销售记录' : '客户自述' }));
+      ({ value: redactConversationText(value), evidenceId, version, at, source: actor === '销售' ? '销售记录' : actor && actor !== '客户' ? actor+'（转述）' : '客户自述' }));
     return [[key, { label: item.label, state: item.state, value: redactConversationText(item.value),
       source: item.manual ? '人工修正' : item.source ? '客户或销售原话' : '待核', evidence,
       ...(key === 'contact' && { restrictions: dossier.contactLimits, correction: dossier.contactCorrection }),
       ...(item.candidates.length ? { pending: item.candidates.map(({ value, evidenceId, version, at }) =>
         ({ value: redactConversationText(value), evidenceId, version, at })) } : {}) }]];
   }));
+}
+
+export function withFactPortrait(result,view) {
+  if (!result || !view?.progress) return result;
+  const {fields:f}=view;
+  const list=field=>field.value ? [...new Set(field.items.length?field.items.map(i=>i.value):[field.value])] : [];
+  const card={...result.portrait?.card,city:f.region.value,subject:f.business.value,students:f.scale.value,
+    role:f.role.value || '未知',want:f.needs.value,interests:list(f.focus),unknowns:list(f.missing),
+    questions:f.inquiry.items.map(r=>({q:r.value,answered:r.answered,messageId:r.evidenceId})),
+    headline:[f.company.value || f.region.value,f.business.value,f.role.value,f.needs.value].filter(Boolean).join(' · ').slice(0,80)};
+  return {...result,portrait:{...result.portrait,card,budget:f.budget.value,decisionMaker:f.decision.value,
+    needs:list(f.needs),objections:list(f.concerns)}};
 }
 
 export function currentDossierSummary(dossier) {
@@ -157,15 +169,25 @@ export function mergeDossierFacts(previous = {}, facts, rows, fieldVersion, meta
       contextHash([rule, row.version, row.previousId, row.previousVersion])])) } };
 }
 
-export function createCustomerDossiers({ file, readMessages, identityCandidates = () => [], generate, fieldVersion,
+export function createCustomerDossiers({ file, customerFacts, readMessages, identityCandidates = () => [], generate, fieldVersion,
   hasModel = () => Boolean(generate), previewOnly = false }) {
   const data = createReviewData(file);
   const running = new Map();
   const contactCorrectionFor = previous => previous?.overrides?.contact?.reason ? previous.overrides.contact : null;
   const contactCorrection = lead => contactCorrectionFor(data.get(lead.id));
 
-  function view(lead, messages = readMessages(lead), previous) {
-    return projectionValue([view, lead, messages, previous], () => project(lead, messages, previous ?? data.get(lead.id) ?? {}));
+  function legacyView(lead, messages = readMessages(lead), previous) {
+    return projectionValue([legacyView, lead, messages, previous], () => project(lead, messages, previous ?? data.get(lead.id) ?? {}));
+  }
+
+  function view(lead, messages, previous) {
+    if (!customerFacts?.enabled(lead)) return legacyView(lead,messages,previous);
+    const active=(messages ?? readMessages(lead)).filter(m=>!m.revokedAt && !m.revoked && m.state!=='revoked' && !m.excluded);
+    const record=previous ?? data.get(lead.id) ?? {};
+    return customerFacts.project(lead,legacyView(lead,active,record),record);
+  }
+  function publicationView(lead,messages) {
+    return customerFacts?.publish(lead) ? view(lead,messages) : legacyView(lead,messages);
   }
 
   function project(lead, messages, previous) {
@@ -283,7 +305,7 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
     const current = view(lead);
     if (version !== current.version) throw new DossierError(409, '档案有新变化，请刷新后再修改。');
     const entries = Object.entries(changes || {});
-    if (!entries.length || entries.some(([key, item]) => !Object.hasOwn(allFields, key) ||
+    if (!entries.length || entries.some(([key, item]) => !Object.hasOwn(allFields, key) && !(customerFacts?.enabled(lead) && Object.hasOwn(current.fields,key)) ||
       (!item?.restore && (typeof item?.value !== 'string' || item.value.length > 800)))) {
       throw new DossierError(400, '档案修正内容有误。');
     }
@@ -303,13 +325,14 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
       }
       const revision = (old.revision || 0) + 1;
       return { ...old, overrides, revision,
-        corrections: [...(old.corrections || []), { actor, at, revision, previous: old.overrides || {}, changes }] };
+        corrections: [...(old.corrections || []), { actor, at, revision, previous: old.overrides || {}, changes,
+          ...(current.progress && {factRevision:current.factRevision,before:Object.fromEntries(entries.map(([field])=>[field,current.fields[field].state]))}) }] };
     });
     return view(lead);
   }
 
   function retainEvidence(lead) {
-    const { evidence } = view(lead);
+    const { evidence } = legacyView(lead);
     if (!evidence.length) return;
     data.update(lead.id, (row = {}) => {
       const old = row.evidence || {};
@@ -377,7 +400,7 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
         try {
           const result = await generate({ instructions: full.instructions,
             messages: full.messages.filter(row => rows.some(item => item.ref === row.ref)),
-            customerContext: dossierContext(view(lead, messages, state)), evidenceOnly: true });
+            customerContext: dossierContext(legacyView(lead, messages, state)), evidenceOnly: true });
           if (!current()) return coverage(lead);
           if (!Array.isArray(result?.result?.facts) || result.finishReason === 'length' ||
               result.result.facts.some(item => !item || typeof item.field !== 'string' || typeof item.ref !== 'string' ||
@@ -415,5 +438,5 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
     }
   }
 
-  return { view, contactCorrection, edit, retainEvidence, organize, coverage };
+  return { view, legacyView, publicationView, customerFacts, contactCorrection, edit, retainEvidence, organize, coverage };
 }

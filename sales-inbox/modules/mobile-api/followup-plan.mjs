@@ -1,4 +1,5 @@
 // A 侧独立工作台投影。只读取已授权的客户和证据，写入仅限独立计划与操作回执。
+import { filterFinancial } from '../../customer-finance.mjs';
 import { dateInTimezone, shiftBusinessDate, validBusinessDate, validClockTime } from '../../business-clock.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -197,11 +198,11 @@ function detail(storage, identity, id, body, at, dossiers, planModel) {
     input.audioStates || [], ...(input.positionVersions ? [input.positionVersions] : [])]);
   const model = Boolean(canEdit && self && planModel?.available?.());
   const guidance = model ? currentPlanHint(input,projection,planModel,at) : null;
-  return reply(200, { items, restriction, restrictionSource, canEdit, wecomAccountName: access.access.wecomAccountName, serverNow: stamp(at),
+  return reply(200, filterFinancial({ items, restriction, restrictionSource, canEdit, wecomAccountName: access.access.wecomAccountName, serverNow: stamp(at),
     customerVersion: record.version, mediaRevision,
     nextChangeAt: reminders(items, at).nextChangeAt, ...result,
     ...(canEdit && { recognition: { available:true, model }, availability:self, ...(guidance && {guidance}) }),
-    interactionDays: interactionDays(input, at), ...workbenchProfile(storage, actor.tenantId, lead, dossiers, restriction, canEdit) });
+    interactionDays: interactionDays(input, at), ...workbenchProfile(storage, actor.tenantId, lead, dossiers, restriction, canEdit) },access));
 }
 
 function recognitionSnapshot(storage, identity, id, at, dossiers) {

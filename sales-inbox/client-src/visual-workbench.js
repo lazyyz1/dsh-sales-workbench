@@ -20,17 +20,20 @@
       return /^[SABC]$/.test(grade) ? visPill(grade + ' 级', ({ S: 'gold', A: 'red', B: 'blue' })[grade] || '') : visPill('待分级');
     }
 
-    function CallTranscript({ id, recording, plan, onAdjust, onClose }) {
+    function CallTranscript({ id, recording, plan, onAdjust, onClose, onRefreshed }) {
       const host = useRef(null);
       const latest = useRef(null);
-      latest.current = { plan, onAdjust, onClose };
+      latest.current = { plan, onAdjust, onClose, onRefreshed };
       useEffect(() => {
         for (const other of host.current.closest('.sales-visual')?.querySelectorAll('audio') || []) other.pause();
         const player = mountCallTranscript(host.current, {
           id, recording, request: v2Request, formatTime: crmStamp,
           mediaPath: pcRecordingUrl(id, recording.recordingId),
           close: () => latest.current.onClose(),
-          refresh: () => latest.current.plan.refresh(),
+          refresh: () => {
+            latest.current.plan.refresh();
+            latest.current.onRefreshed?.();
+          },
           plan: () => {
             const p = latest.current.plan;
             return { canEdit: p.canEdit, locked: p.locked, items: p.data?.items };

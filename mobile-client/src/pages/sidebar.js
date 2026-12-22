@@ -1,13 +1,17 @@
 import { callPendingList, openPendingCall } from '../call-timeline.js';
-import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
+import { mountCallTranscript } from '../call-transcript.js';
+import { addBusinessDays, businessTimestamp, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { streamRevocation } from '../errors.js';
-import { hasWeComEvidence } from '../evidence-logic.js';
-import { pagePrompt } from '../page-dialog.js';
+import { createEvidenceList, hasWeComEvidence } from '../evidence-logic.js';
+import { pageConfirm, pagePrompt } from '../page-dialog.js';
+import { createProfileReviewTracker, loadCustomerProfileWithFallback, profileCanEditPortrait, profileFindNoteEvent, profileMessageMatches, profileIsReadOnly, profileIsRetryableError, profileResolveEvidence } from '../profile-facts.js';
+import { openFactsEvidenceSheet, renderFactsProfileError, renderFactsProfilePanel, renderGradeReviewHint } from '../profile-panel.js';
 import { segmentedTabs, tagPillBar } from '../components.js';
 import { actionButton, actionLink, element, emptyState, iconSvg, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
+import { renderChatTimeline } from './chat-timeline.js';
 import { chatSheet } from './chat-workspace.js';
 import { createCoachChat } from './coach-chat.js';
 import { openCoachHistorySheet } from './coach-sheets.js';
@@ -62,8 +66,17 @@ export function sidebarPage(options) {
   let archive = null;
   let chatSession = null;
   let portraitData = null;
-  let portraitLoaded = false;
+  let profileMode = 'loading';
+  let factsProfile = null;
+  let profileError = null;
+  let profileStarted = false;
+  let profileTicket = 0;
   let portraitBusy = false;
+  let profileNotice = null;
+  const expandedFields = new Set();
+  let expandedChanges = false;
+  let expandedMissing = false;
+  const reviewTracker = createProfileReviewTracker();
   let activeSidebarTab = 'coach';
   let autoChainCoach = true;
   let lastContactCheckAt = 0;
@@ -73,6 +86,7 @@ export function sidebarPage(options) {
   const scope = new AbortController();
   const signal = scope.signal;
   pageSignal.addEventListener('abort', () => scope.abort(), { once: true, signal });
+  signal.addEventListener('abort', () => reviewTracker.reset(), { once: true });
 
   function restart() {
     if (signal.aborted) return;
@@ -137,16 +151,242 @@ export function sidebarPage(options) {
     return '';
   }
 
-  async function loadSidebarPortrait(cid) {
-    if (!cid || portraitLoaded) return;
-    portraitLoaded = true;
+  async function loadSidebarProfile(cid, force = false) {
+    if (!cid || (profileStarted && !force)) return;
+    profileStarted = true;
+    const ticket = ++profileTicket;
+    if (force && profileMode === 'error') {
+      profileMode = 'loading';
+      profileError = null;
+      if (detail && activeSidebarTab === 'profile' && !archive) draw();
+    }
+    const res = await loadCustomerProfileWithFallback({ id: cid, request, signal, loadLegacyPortrait: true });
+    if (signal.aborted || ticket !== profileTicket || res.mode === 'aborted') return;
+    if (detail?.customer?.id && String(detail.customer.id) !== String(cid)) return;
+    if (res.mode === 'facts') {
+      profileMode = 'facts';
+      factsProfile = res.profile;
+      portraitData = null;
+      profileError = null;
+    } else if (res.mode === 'legacy') {
+      profileMode = 'legacy';
+      factsProfile = null;
+      portraitData = res.portrait;
+      profileError = null;
+    } else {
+      profileMode = 'error';
+      factsProfile = null;
+      portraitData = null;
+      profileError = res.error;
+    }
+    if (detail && !archive) draw();
+  }
+
+  async function mutateSidebarPortrait(cid, changes, msg) {
+    const version = profileMode === 'facts' ? factsProfile?.version : portraitData?.version;
+    if (!cid || !version || portraitBusy || currentReadOnly() || detail?.access?.actions?.portrait === false) return;
+    portraitBusy = true;
+    profileNotice = null;
+    if (activeSidebarTab === 'profile' && !archive) draw();
     try {
-      const data = await request('/customers/' + encodeURIComponent(cid) + '/portrait', { signal });
-      if (!signal.aborted && data?.fields) {
-        portraitData = data;
-        if (detail && activeSidebarTab === 'profile' && !archive) draw();
+      const updated = await request('/customers/' + encodeURIComponent(cid) + '/portrait', {
+        method: 'POST', json: { version, changes }, signal,
+      });
+      if (signal.aborted) return;
+      if (profileMode === 'facts') {
+        toast(msg);
+        await loadSidebarProfile(cid, true);
+      } else {
+        portraitData = updated;
+        toast(msg);
+        draw();
       }
-    } catch { /* 画像接口未启用时静默忽略 */ }
+      void plans?.refresh?.();
+      chatSession?.notifyContextChanged();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error?.status === 409) {
+        profileNotice = { error: true, text: '画像刚被更新，已自动刷新，请核对后再保存。' };
+        toast('画像已更新，请核对后重试');
+        await loadSidebarProfile(cid, true);
+      } else {
+        profileNotice = { error: true, text: error?.message || '画像保存失败' };
+        toast(profileNotice.text);
+        if (activeSidebarTab === 'profile' && !archive) draw();
+      }
+    } finally {
+      if (!signal.aborted) {
+        portraitBusy = false;
+        if (activeSidebarTab === 'profile' && !archive) draw();
+      }
+    }
+  }
+
+  async function submitSidebarReview(cid, item, decision) {
+    if (!cid || !factsProfile?.version || !item?.id || portraitBusy || profileIsReadOnly({ detail, profile: factsProfile })) return;
+    const version = factsProfile.version;
+    const requestId = reviewTracker.requestIdFor(version, item.id, decision);
+    const ticket = ++profileTicket;
+    portraitBusy = true;
+    profileNotice = null;
+    if (activeSidebarTab === 'profile' && !archive) draw();
+    try {
+      const updated = await request('/customers/' + encodeURIComponent(cid) + '/profile/review', {
+        method: 'POST', json: { version, id: item.id, decision, requestId }, signal,
+      });
+      if (signal.aborted || ticket !== profileTicket) return;
+      if (updated?.id && String(updated.id) !== String(cid)) return;
+      reviewTracker.complete(version, item.id, decision);
+      factsProfile = updated;
+      profileMode = 'facts';
+      profileNotice = null;
+      toast(decision === 'accept' ? '已确认该条事实' : '已标记为不对');
+      draw();
+      void plans?.refresh?.();
+      chatSession?.notifyContextChanged();
+    } catch (error) {
+      if (signal.aborted || ticket !== profileTicket) return;
+      if (error?.status === 409) {
+        reviewTracker.complete(version, item.id, decision);
+        profileNotice = { error: true, text: '画像刚有变化，已刷新，请重新核对。' };
+        toast('画像刚有变化，已刷新，请重新核对');
+        await loadSidebarProfile(cid, true);
+      } else if (error?.status === 403 || error?.code === 'READ_ONLY') {
+        reviewTracker.reset();
+        profileNotice = { error: true, text: error?.message || '当前为只读模式，无法操作。' };
+        toast(profileNotice.text);
+        await loadSidebarProfile(cid, true);
+      } else if (profileIsRetryableError(error)) {
+        profileNotice = {
+          error: true,
+          text: (error?.message || '网络异常，提交未确认') + '，可重试。',
+          retry: () => void submitSidebarReview(cid, item, decision),
+        };
+        toast(error?.message || '提交失败，请重试');
+        if (activeSidebarTab === 'profile' && !archive) draw();
+      } else {
+        reviewTracker.complete(version, item.id, decision);
+        profileNotice = { error: true, text: error?.message || '操作失败，请稍后重试。' };
+        toast(profileNotice.text);
+        if (activeSidebarTab === 'profile' && !archive) draw();
+      }
+    } finally {
+      if (!signal.aborted) {
+        portraitBusy = false;
+        if (activeSidebarTab === 'profile' && !archive) draw();
+      }
+    }
+  }
+
+  function showSidebarTranscript(cid, recording) {
+    const sheet = chatSheet('通话转写', signal);
+    sheet.head.remove();
+    sheet.body.className = 'call-replay-host';
+    const player = mountCallTranscript(sheet.body, {
+      id: cid,
+      recording,
+      request,
+      formatTime: businessTimestamp,
+      close: sheet.close,
+      refresh: () => {
+        void plans?.refresh?.();
+        void loadSidebarProfile(cid, true);
+        chatSession?.notifyContextChanged();
+      },
+      plan: () => ({ canEdit: !currentReadOnly() && planData?.canEdit !== false, items: planData?.items }),
+      adjust: () => { sheet.close(); openPlanOverview(); },
+      async fetchAudio(readSignal) {
+        const data = await request('/customers/' + encodeURIComponent(cid) + '/evidence?limit=1', { signal: readSignal });
+        const source = data.recordings?.find(r => r.recordingId === recording.recordingId)?.mediaUrl;
+        if (!source) throw Error('录音暂不可用');
+        return request.fetchBlob(source, { signal: readSignal, customerId: cid, timeoutMs: 120000 });
+      },
+      revoked: () => { sheet.close(); customerGone(); },
+    });
+    signal.addEventListener('abort', player.dispose, { once: true });
+    sheet.dialog.addEventListener('close', () => {
+      signal.removeEventListener('abort', player.dispose);
+      player.dispose();
+    }, { once: true });
+    sheet.open();
+  }
+
+  async function locateSidebarEvidence(source) {
+    const cid = detail?.customer?.id;
+    if (!cid) return;
+    const target = profileResolveEvidence(source, factsProfile);
+    if (!target) { toast('未找到可定位的原文信息。'); return; }
+    if (target.origin === 'recording' || target.origin === 'markdown') {
+      showSidebarTranscript(cid, {
+        recordingId: target.recordingId,
+        selected: target.turnIndex,
+        transcriptVersion: target.transcriptVersion,
+      });
+      return;
+    }
+    if (target.origin === 'chat' || target.origin === 'unknown') {
+      const sheet = chatSheet('原文聊天记录', signal);
+      const sheetScope = new AbortController();
+      const abortSheet = () => sheetScope.abort();
+      signal.addEventListener('abort', abortSheet, { once: true });
+      sheet.dialog.addEventListener('close', () => {
+        signal.removeEventListener('abort', abortSheet);
+        sheetScope.abort();
+      }, { once: true });
+      sheet.body.append(element('p', '正在定位聊天原文…', 'list-state'));
+      sheet.open();
+      const evList = createEvidenceList(request, cid, sheetScope.signal);
+      let match = null;
+      for (let page = 0; !match && page < 20 && (!evList.state.loaded || evList.state.nextCursor); page++) {
+        try { await evList.load(); }
+        catch (err) {
+          if (sheetScope.signal.aborted) return;
+          sheet.body.replaceChildren(element('p', err?.message || '聊天原文加载失败', 'form-error'));
+          return;
+        }
+        if (sheetScope.signal.aborted) return;
+        match = evList.state.messages.find(msg => profileMessageMatches(msg, target.messageId));
+      }
+      if (sheetScope.signal.aborted) return;
+      if (match) {
+        const listNode = renderChatTimeline(evList.state, {
+          files: false,
+          request,
+          signal: sheetScope.signal,
+          image: () => toast('请打开客户档案查看原图'),
+          urls: new Set(),
+          serverNow: planData?.serverNow,
+          onTranscript: rec => { sheet.close(); showSidebarTranscript(cid, rec); },
+          canPosition: false,
+          customer: detail.customer,
+        });
+        sheet.body.replaceChildren(listNode);
+        const targetEl = [...listNode.querySelectorAll('[data-evidence-id]')].find(el => el.dataset.evidenceId === String(match.id));
+        if (targetEl) {
+          targetEl.classList.add('spotlight');
+          targetEl.scrollIntoView?.({ block: 'center' });
+        }
+        return;
+      }
+      if (target.origin === 'chat') {
+        sheet.body.replaceChildren(element('p', '对应聊天原文已不存在或已撤回。', 'list-state'));
+        return;
+      }
+      sheet.close();
+    }
+    const matchedNote = profileFindNoteEvent(detail?.customer?.events || [], target);
+    if (!matchedNote) {
+      toast('对应原文已不存在或已撤回。');
+      return;
+    }
+    const noteSheet = chatSheet('原文速记', signal);
+    const box = element('div', undefined, 'facts-note-origin');
+    box.append(
+      element('small', businessTimestamp(matchedNote.at) + (matchedNote.actor ? ' · ' + matchedNote.actor : '')),
+      element('p', [matchedNote.text, ...(matchedNote.quickTags || [])].filter(Boolean).join(' · ') || '未记录内容', 'pre-line')
+    );
+    noteSheet.body.replaceChildren(box);
+    noteSheet.open();
   }
 
   async function checkWecomContactSwitch() {
@@ -354,6 +594,8 @@ export function sidebarPage(options) {
           detail = { ...detail, version: uploaded.version };
         }
         void plans?.refresh?.();
+        void loadSidebarProfile(customer.id, true);
+        chatSession?.notifyContextChanged();
       },
       onCustomerGone: customerGone,
       onOpenHistory: openHistory,
@@ -363,6 +605,7 @@ export function sidebarPage(options) {
 
     if (options.insideDrawer) {
       options.onContextReady?.(() => chatSession?.notifyContextChanged());
+      options.onAskReady?.(q => { void chatSession?.askQuestion(q); });
       options.ready?.(receipt => { void chatSession?.triggerAutoScreenshot(receipt); });
     }
   }
@@ -479,25 +722,83 @@ export function sidebarPage(options) {
       pane.append(sCard);
     }
 
-    // 6 维画像缺口提问：点缺口直接切回对话页向军师提问
-    const missingDims = portraitData?.fields
-      ? sidebarPortraitSpecs.filter(([k]) => !portraitData.fields[k]?.value)
-      : [];
-    if (missingDims.length && !isRestricted && !isReadOnly) {
-      const gapCard = element('section', undefined, 'detail-card sidebar-gaps-card');
-      gapCard.append(element('h2', '画像缺口提问'));
-      const gapRow = element('div', undefined, 'quick-chips');
-      for (const [, label] of missingDims.slice(0, 4)) {
-        const gBtn = actionButton('+ 问' + label.replace(/与.*|\/.*/, ''), () => {
-          activeSidebarTab = 'coach';
+    // 四组事实画像（灰度开启时）；404 时静默回退到旧 6 维画像与缺口提问；5xx/网络错误不回退并给重试。
+    if (profileMode === 'facts' && factsProfile) {
+      const readOnly = profileIsReadOnly({ detail, profile: factsProfile });
+      const canEditP = profileCanEditPortrait({ detail, profile: factsProfile });
+      const askGapFn = !readOnly && !isRestricted ? label => {
+        activeSidebarTab = 'coach';
+        draw();
+        void chatSession?.askQuestion('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口');
+      } : null;
+      pane.append(renderFactsProfilePanel({
+        profile: factsProfile,
+        readOnly,
+        canEditPortrait: canEditP,
+        busy: portraitBusy,
+        notice: profileNotice,
+        expandedFields,
+        expandedChanges,
+        expandedMissing,
+        onToggleField: key => {
+          if (expandedFields.has(key)) expandedFields.delete(key);
+          else expandedFields.add(key);
           draw();
-          void chatSession?.askQuestion('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口');
-        });
-        gBtn.classList.add('quick-chip', 'gap-chip');
-        gapRow.append(gBtn);
+        },
+        onToggleChanges: () => { expandedChanges = !expandedChanges; draw(); },
+        onToggleMissing: () => { expandedMissing = !expandedMissing; draw(); },
+        onReview: (item, decision) => void submitSidebarReview(customer.id, item, decision),
+        onEditField: async (_fieldKey, portraitKey, label, currentVal) => {
+          if (portraitBusy) return;
+          const cleaned = await pagePrompt('修改「' + label + '」（1–60 字）', currentVal || '', { maxLength: 60, okLabel: '保存', signal: viewSignal });
+          if (cleaned === null || portraitBusy || signal.aborted) return;
+          await mutateSidebarPortrait(customer.id, { [portraitKey]: { value: cleaned } }, label + '已保存');
+        },
+        onRestoreField: async (_fieldKey, portraitKey, label) => {
+          if (portraitBusy) return;
+          if (!await pageConfirm('移除人工修改，恢复为 AI 提取结果？', { okLabel: '还原', signal: viewSignal })) return;
+          await mutateSidebarPortrait(customer.id, { [portraitKey]: { restore: true } }, label + '已恢复 AI 提取');
+        },
+        onAskGap: askGapFn,
+        onInspectField: (fieldView, entry) => openFactsEvidenceSheet({
+          fieldView,
+          focusEntry: entry,
+          readOnly,
+          busy: portraitBusy,
+          signal: viewSignal,
+          formatTime: businessTimestamp,
+          onReview: (item, decision) => void submitSidebarReview(customer.id, item, decision),
+          onLocate: item => void locateSidebarEvidence(item),
+        }),
+        onLocateEvidence: item => void locateSidebarEvidence(item),
+      }));
+    } else if (profileMode === 'error') {
+      pane.append(renderFactsProfileError(profileError, () => void loadSidebarProfile(customer.id, true)));
+    } else if (profileMode === 'loading') {
+      const loadingCard = element('section', undefined, 'detail-card facts-profile');
+      loadingCard.append(element('h2', '客户画像'), element('p', '正在读取客户画像…', 'list-state'));
+      pane.append(loadingCard);
+    } else {
+      // 6 维画像缺口提问：点缺口直接切回对话页向军师提问
+      const missingDims = portraitData?.fields
+        ? sidebarPortraitSpecs.filter(([k]) => !portraitData.fields[k]?.value)
+        : [];
+      if (missingDims.length && !isRestricted && !isReadOnly) {
+        const gapCard = element('section', undefined, 'detail-card sidebar-gaps-card');
+        gapCard.append(element('h2', '画像缺口提问'));
+        const gapRow = element('div', undefined, 'quick-chips');
+        for (const [, label] of missingDims.slice(0, 4)) {
+          const gBtn = actionButton('+ 问' + label.replace(/与.*|\/.*/, ''), () => {
+            activeSidebarTab = 'coach';
+            draw();
+            void chatSession?.askQuestion('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口');
+          });
+          gBtn.classList.add('quick-chip', 'gap-chip');
+          gapRow.append(gBtn);
+        }
+        gapCard.append(gapRow);
+        pane.append(gapCard);
       }
-      gapCard.append(gapRow);
-      pane.append(gapCard);
     }
 
     // 30 秒跟进速记（保留「挖出痛点」计入有效沟通）
@@ -575,44 +876,46 @@ export function sidebarPage(options) {
       pane.append(noteCard);
     }
 
-    // 6 维客户画像
-    const pCard = element('section', undefined, 'detail-card');
-    const pFields = portraitData?.fields || {};
-    const filled = sidebarPortraitSpecs.filter(([k]) => Boolean(pFields[k]?.value)).length;
-    const pHead = element('div', undefined, 'card-heading');
-    pHead.append(element('h2', '6 维客户画像'), element('span', 'AI 已提取 ' + filled + '/6', 'status-badge ' + (filled >= 4 ? 'ok' : 'info')));
-    pCard.append(pHead);
-    const pGrid = element('div', undefined, 'portrait-grid');
-    for (const [key, fallbackLabel] of sidebarPortraitSpecs) {
-      const f = pFields[key] || {};
-      const label = f.label || fallbackLabel;
-      const cell = element('div', undefined, 'portrait-cell');
-      const ch = element('div', undefined, 'portrait-cell-head');
-      const lbl = element('span', undefined, 'card-heading');
-      lbl.append(element('span', label));
-      if (f.value) lbl.append(element('span', f.manual ? '手动' : 'AI', 'status-badge ' + (f.manual ? '' : 'info')));
-      ch.append(lbl);
-      if (!isReadOnly && actions?.portrait !== false && portraitData?.version) {
-        const ed = actionButton('改', async () => {
-          if (portraitBusy) return;
-          const cleaned = await pagePrompt('修改「' + label + '」（1–60 字）', f.value || '', { maxLength: 60, okLabel: '保存', signal: viewSignal });
-          if (cleaned === null || portraitBusy || signal.aborted) return;
-          portraitBusy = true;
-          request('/customers/' + encodeURIComponent(customer.id) + '/portrait', {
-            method: 'POST', json: { version: portraitData.version, changes: { [key]: { value: cleaned } } }, signal,
-          }).then(updated => {
-            if (!signal.aborted) { portraitData = updated; toast(label + '已保存'); draw(); }
-          }, err => { if (!signal.aborted) toast(err.message || '保存失败'); }).finally(() => { portraitBusy = false; });
-        });
-        ed.classList.add('quiet', 'inline-mini-btn');
-        ch.append(ed);
+    // 旧版 6 维客户画像（仅 404 回退时显示）
+    if (profileMode === 'legacy') {
+      const pCard = element('section', undefined, 'detail-card');
+      const pFields = portraitData?.fields || {};
+      const filled = sidebarPortraitSpecs.filter(([k]) => Boolean(pFields[k]?.value)).length;
+      const pHead = element('div', undefined, 'card-heading');
+      pHead.append(element('h2', '6 维客户画像'), element('span', 'AI 已提取 ' + filled + '/6', 'status-badge ' + (filled >= 4 ? 'ok' : 'info')));
+      pCard.append(pHead);
+      const pGrid = element('div', undefined, 'portrait-grid');
+      for (const [key, fallbackLabel] of sidebarPortraitSpecs) {
+        const f = pFields[key] || {};
+        const label = f.label || fallbackLabel;
+        const cell = element('div', undefined, 'portrait-cell');
+        const ch = element('div', undefined, 'portrait-cell-head');
+        const lbl = element('span', undefined, 'card-heading');
+        lbl.append(element('span', label));
+        if (f.value) lbl.append(element('span', f.manual ? '手动' : 'AI', 'status-badge ' + (f.manual ? '' : 'info')));
+        ch.append(lbl);
+        if (!isReadOnly && actions?.portrait !== false && portraitData?.version) {
+          const ed = actionButton('改', async () => {
+            if (portraitBusy) return;
+            const cleaned = await pagePrompt('修改「' + label + '」（1–60 字）', f.value || '', { maxLength: 60, okLabel: '保存', signal: viewSignal });
+            if (cleaned === null || portraitBusy || signal.aborted) return;
+            portraitBusy = true;
+            request('/customers/' + encodeURIComponent(customer.id) + '/portrait', {
+              method: 'POST', json: { version: portraitData.version, changes: { [key]: { value: cleaned } } }, signal,
+            }).then(updated => {
+              if (!signal.aborted) { portraitData = updated; toast(label + '已保存'); draw(); }
+            }, err => { if (!signal.aborted) toast(err.message || '保存失败'); }).finally(() => { portraitBusy = false; });
+          });
+          ed.classList.add('quiet', 'inline-mini-btn');
+          ch.append(ed);
+        }
+        cell.append(ch, element('div', f.value || '待沟通明确', 'portrait-val' + (f.value ? '' : ' empty')));
+        if (f.quote) cell.append(element('div', '“' + f.quote + '”', 'portrait-quote'));
+        pGrid.append(cell);
       }
-      cell.append(ch, element('div', f.value || '待沟通明确', 'portrait-val' + (f.value ? '' : ' empty')));
-      if (f.quote) cell.append(element('div', '“' + f.quote + '”', 'portrait-quote'));
-      pGrid.append(cell);
+      pCard.append(pGrid);
+      pane.append(pCard);
     }
-    pCard.append(pGrid);
-    pane.append(pCard);
 
     // 三层标签
     const { systemTags, productTags, customTags } = extractTagGroups(customer);
@@ -643,7 +946,12 @@ export function sidebarPage(options) {
     if (!isReadOnly && screenshotsAllowed && actions?.uploadRecording !== false) {
       const pendingBtn = actionButton('查看待补录音', () => callPendingList({
         request, signal: viewSignal, customerId: customer.id,
-        onSelect: slot => void openPendingCall(slot, request, viewSignal, () => { void plans?.refresh?.(); draw(); }),
+        onSelect: slot => void openPendingCall(slot, request, viewSignal, () => {
+          void plans?.refresh?.();
+          void loadSidebarProfile(customer.id, true);
+          chatSession?.notifyContextChanged();
+          draw();
+        }),
       }));
       pane.append(pendingBtn);
     }
@@ -722,8 +1030,16 @@ export function sidebarPage(options) {
       head.append(headLeft, headOps);
       main.append(head);
 
+      const gradeHint = factsProfile?.grade?.reviewHint || customer.grade?.reviewHint || null;
+      const hintNode = renderGradeReviewHint(gradeHint, item => void locateSidebarEvidence(item));
+      if (hintNode) {
+        const hintWrap = element('div', undefined, 'facts-sidebar-hint');
+        hintWrap.append(hintNode);
+        main.append(hintWrap);
+      }
+
       if (isWecomSidebar) {
-        const pendingCount = [customer.aiPendingSuggestion, customer.gradeSuggestion].filter(Boolean).length;
+        const pendingCount = [customer.aiPendingSuggestion, customer.gradeSuggestion].filter(Boolean).length + (factsProfile?.progress?.review || 0);
         const tabWrap = element('div', undefined, 'mc-sidebar-tabs');
         tabWrap.append(segmentedTabs({
           ariaLabel: '侧边栏功能切换',
@@ -759,7 +1075,10 @@ export function sidebarPage(options) {
         if (options.boundBridge) bridge = options.boundBridge;
         if (signal.aborted) return;
         portraitData = null;
-        portraitLoaded = false;
+        factsProfile = null;
+        profileError = null;
+        profileStarted = false;
+        profileMode = 'legacy';
         return draw();
       }
       bridge = await sidebarIdentifyContact({ request, signal, url });
@@ -771,8 +1090,11 @@ export function sidebarPage(options) {
       detail = await request('/customers/by-external?' + new URLSearchParams({ corpId: bridge.corpId, externalId: bridge.externalId }), { signal });
       if (signal.aborted) return;
       portraitData = null;
-      portraitLoaded = false;
-      void loadSidebarPortrait(detail.customer?.id);
+      factsProfile = null;
+      profileError = null;
+      profileStarted = false;
+      profileMode = 'loading';
+      void loadSidebarProfile(detail.customer?.id);
       draw();
     } catch (error) {
       if (signal.aborted) return;

@@ -10,9 +10,8 @@ export function isPipelineProspect(lead, grade) {
     !lead.wecom?.removed && isTopProspect(grade);
 }
 
-export function actionBucket(crmV2, facts, { now, grade } = {}) {
+export function actionBucket(crmV2, facts, { now, grade, today = dateInTimezone(now) } = {}) {
   if (!crmV2) return null;
-  const today = dateInTimezone(now);
   if (!today) throw new TypeError('now must be a valid instant');
   const chat = facts && facts.count !== 0 ? facts : null;
   const touchedToday = dateInTimezone(crmV2.lastTouchAt) === today;

@@ -1,3 +1,4 @@
+import { forViewer } from '../customer-finance.mjs';
 import { recordArchiveChange } from '../followup-submissions.mjs';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { salesRosterStatus } from '../sales-role.mjs';
@@ -222,7 +223,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
       } } : {}) };
   }
   function projectCustomers(leads, actor = 'manager', { compact = false } = {}) {
-    return leads.map(lead => applyChatGrade(lead, projectCustomerBase(lead, actor, compact)));
+    return leads.map(lead => forViewer(applyChatGrade(lead, projectCustomerBase(lead, actor, compact)),lead,actor));
   }
   function payload(leads, lead = null) {
     const owners = new Map();
@@ -488,7 +489,10 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
               if (!isLocalWeComCustomerId(body.id)) next.feishuSync = '同步中';
               return next;
             });
-            if (body.action === 'follow') dossierQueue.queueDossier(lead.id);
+            if (body.action === 'follow') {
+              if (dossiers?.customerFacts?.configured) dossiers.customerFacts.trigger(lead.id);
+              else dossierQueue.queueDossier(lead.id);
+            }
             if (!isLocalWeComCustomerId(lead.id)) await syncWeComLead(lead);
             return payload(load(), lead);
           });

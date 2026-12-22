@@ -226,6 +226,572 @@ dialog.page-dialog::backdrop{background:rgba(17,19,24,.32)}
 @media(pointer:coarse){.page-dialog .pd-actions button{min-height:42px}}
 `;
 }
+// 客户四组事实画像的共享纯逻辑（电脑端、手机 H5、企微侧栏共用，不依赖 DOM）。
+
+const profileGroupOrder = Object.freeze([
+  ['identity', '他是谁'],
+  ['needs', '他要什么'],
+  ['obstacles', '卡在哪'],
+  ['followup', '怎么跟'],
+]);
+
+const profileFieldFallbackLabels = Object.freeze({
+  customerName: '客户自报姓名',
+  role: '职务',
+  company: '公司／机构',
+  region: '机构所在地',
+  business: '客户业务场景',
+  scale: '机构规模',
+  annualRevenue: '年流水',
+  needs: '核心需求',
+  focus: '关注方向',
+  inquiry: '咨询重点',
+  material: '资料跟进',
+  purchaseClue: '购买线索',
+  concerns: '关键顾虑',
+  budget: '预算',
+  decision: '决策关系',
+  competitor: '正在用的竞品',
+  contact: '联系限制',
+  agreement: '沟通约定线索',
+  salesAction: '销售待办',
+  customerAction: '客户待办',
+  missing: '待补信息',
+});
+
+// 与后端 sales-inbox/modules/crm-v2/portrait.mjs 的 6 项可编辑字段精确对应。
+const profilePortraitKeyMap = Object.freeze({
+  region: 'city',
+  business: 'subject',
+  scale: 'scale',
+  focus: 'needDirection',
+  concerns: 'blocker',
+  decision: 'decision',
+});
+
+const profileOriginLabels = Object.freeze({
+  chat: '聊天',
+  recording: '录音',
+  markdown: '文档',
+  note: '速记',
+});
+
+function profilePortraitKeyFor(fieldKey) {
+  return Object.prototype.hasOwnProperty.call(profilePortraitKeyMap, fieldKey) ? profilePortraitKeyMap[fieldKey] : null;
+}
+
+function profileFieldLabel(fieldKey, field) {
+  if (field && typeof field.label === 'string' && field.label.trim()) return field.label.trim();
+  return profileFieldFallbackLabels[fieldKey] || fieldKey;
+}
+
+function profileOriginLabel(origin) {
+  return profileOriginLabels[origin] || '其他来源';
+}
+
+function profileValidTranscriptVersion(version) {
+  if (Number.isSafeInteger(version) && version >= 0) return version;
+  if (typeof version === 'string' && /^\d{1,10}$/.test(version)) return Number(version);
+  return null;
+}
+
+function profileIsReadOnly({ detail = null, profile = null, bossViewer = false, canEdit = true } = {}) {
+  if (bossViewer || canEdit === false) return true;
+  if (profile && (profile.readOnly === true || profile.canEdit === false)) return true;
+  if (detail && (detail.readOnly === true || detail.canEdit === false)) return true;
+  const customer = detail?.customer;
+  if (customer && (customer.readOnly === true || customer.canEdit === false)) return true;
+  return false;
+}
+
+function profileCanEditPortrait(options) {
+  if (profileIsReadOnly(options)) return false;
+  if (options?.detail?.access?.actions?.portrait === false) return false;
+  return true;
+}
+
+function profileTimeValue(at) {
+  const parsed = Date.parse(at);
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
+function profileFieldIsEmpty(field) {
+  if (!field || typeof field !== 'object') return true;
+  if (field.restricted === true) return false;
+  if (field.manual === true) return false;
+  if (typeof field.value === 'string' && field.value.trim()) return false;
+  if (Array.isArray(field.items) && field.items.length > 0) return false;
+  if (Array.isArray(field.candidates) && field.candidates.length > 0) return false;
+  if (field.withdrawn && typeof field.withdrawn === 'object') return false;
+  return true;
+}
+
+// 同一句话反复提到时只显示最近一条，并注明次数；依据本身仍各自保存，撤销材料互不影响。
+function profileMergeRepeats(entries) {
+  const same = entry => String(entry.value).normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu, '') + '|' + (entry.item?.action || '');
+  const known = new Set(entries.filter(entry => entry.kind === 'confirmed').map(same));
+  const merged = new Map();
+  for (const entry of entries) {
+    const text = same(entry);
+    if (entry.kind === 'candidate' && known.has(text)) continue;
+    const key = entry.kind + '|' + (entry.kind === 'candidate' ? entry.item?.actor || '' : '') + '|' + text;
+    const first = merged.get(key);
+    if (first) first.mentions += 1;
+    else merged.set(key, { ...entry, mentions: 1 });
+  }
+  return [...merged.values()];
+}
+
+function profileEntriesFor(field) {
+  if (!field || typeof field !== 'object' || field.restricted === true) return [];
+  const entries = [];
+  const manualCleared = field.manual === true && field.state === 'cleared';
+  if (field.manual === true) {
+    entries.push({
+      id: 'manual',
+      kind: 'manual',
+      badge: '人工',
+      value: manualCleared ? '已人工清空' : (field.value || ''),
+      at: field.at || null,
+      manual: true,
+      legacy: false,
+      item: null,
+    });
+  }
+  const confirmed = Array.isArray(field.items) ? field.items.filter(item => item && typeof item === 'object' && !item.restricted) : [];
+  const candidates = Array.isArray(field.candidates) ? field.candidates.filter(item => item && typeof item === 'object' && !item.restricted) : [];
+  const dynamic = [];
+  for (const item of confirmed) {
+    dynamic.push({
+      id: item.id || ('c:' + (item.evidenceId || '') + ':' + (item.value || '')),
+      kind: 'confirmed',
+      badge: '已确认',
+      value: item.value || item.excerpt || '',
+      at: item.at || null,
+      manual: false,
+      legacy: Boolean(item.legacy || field.legacy),
+      item,
+    });
+  }
+  for (const item of candidates) {
+    dynamic.push({
+      id: item.id || ('p:' + (item.evidenceId || '') + ':' + (item.value || '')),
+      kind: 'candidate',
+      badge: '待核',
+      value: item.value || item.excerpt || '',
+      at: item.at || null,
+      manual: false,
+      legacy: Boolean(item.legacy),
+      item,
+    });
+  }
+  dynamic.sort((a, b) => profileTimeValue(b.at) - profileTimeValue(a.at));
+  entries.push(...profileMergeRepeats(dynamic));
+  if (!entries.length && field.state === 'value' && typeof field.value === 'string' && field.value.trim()) {
+    entries.push({
+      id: 'value',
+      kind: 'confirmed',
+      badge: '已确认',
+      value: field.value.trim(),
+      at: field.at || field.source?.at || null,
+      manual: false,
+      legacy: Boolean(field.legacy),
+      item: field.source || null,
+    });
+  }
+  if (!entries.length && field.withdrawn && typeof field.withdrawn === 'object') {
+    entries.push({
+      id: field.withdrawn.id || 'withdrawn',
+      kind: 'withdrawn',
+      badge: '已失效',
+      value: field.withdrawn.value || field.withdrawn.excerpt || '已撤回',
+      at: field.withdrawn.at || null,
+      manual: false,
+      legacy: false,
+      item: field.withdrawn,
+    });
+  }
+  return entries;
+}
+
+function profilePartitionGroups(groups) {
+  const source = groups && typeof groups === 'object' ? groups : {};
+  const knownKeys = new Set(profileGroupOrder.map(([key]) => key));
+  const extraKeys = Object.keys(source).filter(key => !knownKeys.has(key));
+  const ordered = [
+    ...profileGroupOrder,
+    ...extraKeys.map(key => [key, key]),
+  ];
+  const filledGroups = [];
+  const missing = [];
+  let totalFilled = 0;
+  for (const [groupKey, groupTitle] of ordered) {
+    const rawGroup = source[groupKey];
+    if (!rawGroup || typeof rawGroup !== 'object') continue;
+    const fields = [];
+    for (const [fieldKey, rawField] of Object.entries(rawGroup)) {
+      const field = rawField && typeof rawField === 'object' ? rawField : {};
+      const label = profileFieldLabel(fieldKey, field);
+      const portraitKey = profilePortraitKeyFor(fieldKey);
+      if (profileFieldIsEmpty(field)) {
+        missing.push({ groupKey, groupTitle, key: fieldKey, label, portraitKey });
+      } else {
+        totalFilled += 1;
+        fields.push({
+          groupKey,
+          groupTitle,
+          key: fieldKey,
+          label,
+          portraitKey,
+          restricted: field.restricted === true,
+          field,
+          entries: field.restricted === true ? [] : profileEntriesFor(field),
+        });
+      }
+    }
+    if (fields.length > 0) {
+      filledGroups.push({ key: groupKey, title: groupTitle, fields });
+    }
+  }
+  return { groups: filledGroups, missing, totalFilled, totalMissing: missing.length };
+}
+
+function profileMissingSummary(missing, maxShown = 4) {
+  if (!Array.isArray(missing) || !missing.length) return '';
+  const shown = missing.slice(0, maxShown).map(item => item.label);
+  return '还缺：' + shown.join('、') + (missing.length > maxShown ? '…' : '');
+}
+
+function profileProgressSummary(progress) {
+  if (!progress || typeof progress !== 'object') {
+    return { organizeText: '', failedText: '', reviewText: '', complete: false };
+  }
+  const complete = progress.complete === true;
+  const total = Number.isFinite(progress.total) ? progress.total : 0;
+  const done = Number.isFinite(progress.done) ? progress.done : 0;
+  const failed = Number.isFinite(progress.failed) ? progress.failed : 0;
+  const review = Number.isFinite(progress.review) ? progress.review : 0;
+  // complete 为 false 时严禁出现「已整理完」
+  const organizeText = complete
+    ? (total > 0 ? '已整理完 ' + done + '/' + total + ' 段' : '已整理完')
+    : (total > 0 ? '已整理 ' + done + '/' + total + ' 段' : '正在整理中');
+  const failedText = failed > 0 ? failed + ' 段没整理成功' : '';
+  const reviewText = review > 0 ? '待核 ' + review + ' 条' : '';
+  return { organizeText, failedText, reviewText, complete };
+}
+
+function profileFindLabelInGroups(fieldKey, groups) {
+  if (groups && typeof groups === 'object') {
+    for (const group of Object.values(groups)) {
+      if (group && typeof group === 'object' && Object.prototype.hasOwnProperty.call(group, fieldKey)) {
+        const label = group[fieldKey]?.label;
+        if (typeof label === 'string' && label.trim()) return label.trim();
+      }
+    }
+  }
+  return profileFieldFallbackLabels[fieldKey] || fieldKey;
+}
+
+function profileChangeList(changes, groups) {
+  if (!Array.isArray(changes) || !changes.length) return [];
+  const clean = changes.filter(item => item && typeof item === 'object' && !item.restricted && typeof item.field === 'string');
+  if (!clean.length) return [];
+
+  const droppedByField = new Map();
+  const addedByField = new Map();
+  for (let i = 0; i < clean.length; i++) {
+    const row = clean[i];
+    if (row.manual) continue;
+    if (row.before === 'confirmed' && row.after == null) {
+      const list = droppedByField.get(row.field) || [];
+      list.push(i);
+      droppedByField.set(row.field, list);
+    } else if (row.before == null && row.after === 'confirmed') {
+      const list = addedByField.get(row.field) || [];
+      list.push(i);
+      addedByField.set(row.field, list);
+    }
+  }
+
+  const consumed = new Set();
+  const result = [];
+  for (const [field, dropped] of droppedByField.entries()) {
+    const added = addedByField.get(field) || [];
+    const pairs = Math.min(dropped.length, added.length);
+    for (let p = 0; p < pairs; p++) {
+      const oldRow = clean[dropped[p]];
+      const newRow = clean[added[p]];
+      consumed.add(dropped[p]);
+      consumed.add(added[p]);
+      const label = profileFindLabelInGroups(field, groups);
+      const fromText = oldRow.value ? String(oldRow.value) : '旧值';
+      const toText = newRow.value ? String(newRow.value) : '新值';
+      result.push({
+        key: 'change:' + field + ':' + (newRow.id || added[p]),
+        kind: '改口',
+        field,
+        label,
+        text: label + '：' + fromText + ' → ' + toText,
+        manual: false,
+      });
+    }
+  }
+
+  for (let i = 0; i < clean.length; i++) {
+    if (consumed.has(i)) continue;
+    const row = clean[i];
+    const label = profileFindLabelInGroups(row.field, groups);
+    const val = typeof row.value === 'string' ? row.value.trim() : '';
+    if (row.manual) {
+      if (row.after === 'cleared') {
+        result.push({ key: 'm:' + i + ':' + row.field, kind: '失效', field: row.field, label, text: label + '：人工清空', manual: true });
+      } else if (!row.before || row.before === 'unknown' || row.before === 'cleared') {
+        result.push({ key: 'm:' + i + ':' + row.field, kind: '新增', field: row.field, label, text: label + '：' + (val || '人工填写') + '（人工）', manual: true });
+      } else {
+        result.push({ key: 'm:' + i + ':' + row.field, kind: '改口', field: row.field, label, text: label + '：改为 ' + (val || '人工值') + '（人工）', manual: true });
+      }
+      continue;
+    }
+    if (row.after == null) {
+      result.push({
+        key: 'r:' + (row.id || i),
+        kind: '失效',
+        field: row.field,
+        label,
+        text: label + '：' + (val || '原依据') + (row.before === 'candidate' ? '（待核取消）' : '（已失效）'),
+        manual: false,
+      });
+    } else if (row.before == null && row.after === 'candidate') {
+      result.push({
+        key: 'p:' + (row.id || i),
+        kind: '新增',
+        field: row.field,
+        label,
+        text: label + '：' + (val || '新线索') + '（待核）',
+        manual: false,
+      });
+    } else if (row.before === 'candidate' && row.after === 'confirmed') {
+      result.push({
+        key: 'c:' + (row.id || i),
+        kind: '新增',
+        field: row.field,
+        label,
+        text: label + '：' + (val || '已确认'),
+        manual: false,
+      });
+    } else {
+      result.push({
+        key: 'a:' + (row.id || i),
+        kind: row.before ? '改口' : '新增',
+        field: row.field,
+        label,
+        text: label + '：' + (val || '已更新'),
+        manual: false,
+      });
+    }
+  }
+  return result;
+}
+
+function profileFindEvidenceById(profile, evidenceId) {
+  if (!profile?.groups || !evidenceId) return null;
+  const target = String(evidenceId);
+  for (const group of Object.values(profile.groups)) {
+    if (!group || typeof group !== 'object') continue;
+    for (const field of Object.values(group)) {
+      if (!field || typeof field !== 'object' || field.restricted) continue;
+      for (const list of [field.items, field.candidates, field.withdrawn ? [field.withdrawn] : []]) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+          if (item && String(item.evidenceId) === target) return item;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function profileResolveEvidence(source, profile = null) {
+  if (!source || typeof source !== 'object') return null;
+  let item = source;
+  // grade.reviewHint 只有 { label, reason, evidenceId }，优先从当前 profile 匹配完整依据信息
+  if (!item.origin && !item.location && item.evidenceId && profile) {
+    const matched = profileFindEvidenceById(profile, item.evidenceId);
+    if (matched) item = matched;
+  }
+  const evidenceId = item.evidenceId != null ? String(item.evidenceId) : '';
+  const loc = item.location && typeof item.location === 'object' ? item.location : {};
+  const recMatch = /^recording:(.+):(\d+)$/.exec(evidenceId);
+  const origin = item.origin || (loc.recordingId || recMatch ? 'recording' : loc.eventId ? 'note' : loc.messageId ? 'chat' : 'unknown');
+
+  if (origin === 'recording' || origin === 'markdown') {
+    const recordingId = loc.recordingId || recMatch?.[1] || (item.sourceId != null ? String(item.sourceId) : '');
+    const turnIndex = Number.isInteger(loc.turnIndex) ? loc.turnIndex : (recMatch ? Number(recMatch[2]) : 0);
+    if (!recordingId) return null;
+    return {
+      origin,
+      recordingId,
+      turnIndex: Math.max(0, turnIndex),
+      transcriptVersion: profileValidTranscriptVersion(item.sourceVersion),
+      excerpt: item.excerpt || '',
+      at: item.at || null,
+      evidenceId,
+    };
+  }
+  if (origin === 'chat') {
+    const messageId = loc.messageId ?? (evidenceId || item.sourceId);
+    if (messageId == null || messageId === '') return null;
+    return {
+      origin: 'chat',
+      messageId: String(messageId),
+      excerpt: item.excerpt || '',
+      at: item.at || null,
+      evidenceId: evidenceId || String(messageId),
+    };
+  }
+  if (origin === 'note') {
+    const eventId = loc.eventId ?? (evidenceId || item.sourceId);
+    return {
+      origin: 'note',
+      eventId: eventId != null ? String(eventId) : '',
+      excerpt: item.excerpt || '',
+      at: item.at || null,
+      evidenceId,
+    };
+  }
+  if (evidenceId) {
+    return {
+      origin: 'unknown',
+      evidenceId,
+      messageId: evidenceId,
+      eventId: evidenceId,
+      excerpt: item.excerpt || item.reason || '',
+      at: item.at || null,
+    };
+  }
+  return null;
+}
+
+// 画像引用的聊天编号可能带截图前缀，旧采集记录则用来源编号；证据接口返回的是入库编号。
+function profileMessageMatches(message, id) {
+  if (message?.id == null || id == null || id === '') return false;
+  const wanted = String(id);
+  return String(message.id) === wanted || 'shot-' + message.id === wanted ||
+    (message.nativeId != null && String(message.nativeId) === wanted);
+}
+
+function profileFindNoteEvent(events, target) {
+  if (!Array.isArray(events) || !target) return null;
+  const id = target.eventId || target.evidenceId;
+  if (id) {
+    const exact = events.find(ev => ev && ev.id != null && String(ev.id) === String(id));
+    if (exact) return exact;
+  }
+  const targetTime = Date.parse(target.at);
+  const excerpt = typeof target.excerpt === 'string' ? target.excerpt.trim() : '';
+  const followEvents = events.filter(ev => ev && ev.type === 'follow' && !ev.revokedAt);
+  if (Number.isFinite(targetTime)) {
+    const sameTime = followEvents.filter(ev => {
+      const evTime = Date.parse(ev.occurredAt || ev.at);
+      return Number.isFinite(evTime) && Math.abs(evTime - targetTime) <= 2000;
+    });
+    if (sameTime.length === 1) return sameTime[0];
+    if (sameTime.length > 1 && excerpt) {
+      const hit = sameTime.find(ev => {
+        const joined = [ev.text, ...(ev.quickTags || [])].filter(Boolean).join('、');
+        return joined.includes(excerpt);
+      });
+      if (hit) return hit;
+    }
+  }
+  if (excerpt) {
+    const textHits = followEvents.filter(ev => {
+      const joined = [ev.text, ...(ev.quickTags || [])].filter(Boolean).join('、');
+      return joined.includes(excerpt);
+    });
+    if (textHits.length === 1) return textHits[0];
+  }
+  return null;
+}
+
+function profileNextRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+// 为每次待核确认/不对生成唯一 requestId；网络/5xx/超时重试复用同一个 requestId，成功或 409 后清理。
+function createProfileReviewTracker(idFactory = profileNextRequestId) {
+  const pending = new Map();
+  const keyOf = (version, candidateId, decision) => String(version || '') + '|' + String(candidateId || '') + '|' + String(decision || '');
+  return {
+    requestIdFor(version, candidateId, decision) {
+      const key = keyOf(version, candidateId, decision);
+      let reqId = pending.get(key);
+      if (!reqId) {
+        reqId = idFactory();
+        pending.set(key, reqId);
+      }
+      return reqId;
+    },
+    complete(version, candidateId, decision) {
+      pending.delete(keyOf(version, candidateId, decision));
+    },
+    clearCandidate(candidateId) {
+      const token = '|' + String(candidateId || '') + '|';
+      for (const key of pending.keys()) {
+        if (key.includes(token)) pending.delete(key);
+      }
+    },
+    reset() {
+      pending.clear();
+    },
+  };
+}
+
+function profileIsRetryableError(error) {
+  if (!error) return false;
+  if (error.code === 'NETWORK_ERROR' || error.code === 'REQUEST_TIMEOUT') return true;
+  if (!error.status || error.status >= 500) return true;
+  return false;
+}
+
+// 灰度读取：先 GET /customers/:id/profile；404 时静默回退到旧 6 维 /portrait；5xx/网络错误不回退并暴露可重试错误。
+async function loadCustomerProfileWithFallback({ id, request, signal, loadLegacyPortrait = true }) {
+  if (!id || signal?.aborted) return { mode: 'aborted' };
+  const base = '/customers/' + encodeURIComponent(id);
+  try {
+    const data = await request(base + '/profile', { signal });
+    if (signal?.aborted) return { mode: 'aborted' };
+    if (data && typeof data === 'object' && data.groups && typeof data.groups === 'object') {
+      if (data.id && String(data.id) !== String(id)) return { mode: 'aborted' };
+      return { mode: 'facts', profile: data };
+    }
+    // 兼容未注册 /profile 路由、对未知路径默认返回空对象或客户对象的旧测试桩
+    if (data && typeof data === 'object' && !Array.isArray(data) && (!Object.keys(data).length || (data.customer && !data.groups))) {
+      return await loadLegacyFallback();
+    }
+    return { mode: 'error', error: new Error('画像数据格式异常，请重试。') };
+  } catch (error) {
+    if (signal?.aborted || error?.code === 'PAGE_LEFT') return { mode: 'aborted' };
+    if (error?.status === 404) {
+      return await loadLegacyFallback();
+    }
+    return { mode: 'error', error };
+  }
+
+  async function loadLegacyFallback() {
+    if (!loadLegacyPortrait) return { mode: 'legacy', portrait: null };
+    try {
+      const portrait = await request(base + '/portrait', { signal });
+      if (signal?.aborted) return { mode: 'aborted' };
+      return { mode: 'legacy', portrait: portrait?.fields ? portrait : null };
+    } catch (portraitError) {
+      if (signal?.aborted || portraitError?.code === 'PAGE_LEFT') return { mode: 'aborted' };
+      // 沿用旧行为：/portrait 未启用或降级时静默保留基础页面
+      return { mode: 'legacy', portrait: null };
+    }
+  }
+}
 // Shared by the PC workbench, H5 and WeCom. No markdown is rendered as HTML.
 // The layout follows the screenshot review: notice, legend, chat bubbles on a grey well, actions at the foot.
 
@@ -240,6 +806,69 @@ function packSpeakers(lines) {
     return byKey.get(key);
   });
   return {choices,indices};
+}
+
+// 仅当 AI 预览清晰分好角色、无未知角色、无存疑段、且客户方仅有一位时提供一键确认。
+function speakerQuickConfirmModel(preview, lines, { initialIndex = null, staged = null } = {}) {
+  if (!preview || preview.mode !== 'model' || initialIndex != null || staged) return null;
+  if (!Array.isArray(lines) || !lines.length) return null;
+  const knownSides = new Set(['我方', '客户方', '第三方']);
+  const byLabel = new Map();
+  const parts = [];
+  for (let i = 0; i < lines.length; i++) {
+    const row = lines[i];
+    if (!row || !knownSides.has(row.side) || row.suspect) return null;
+    const last = parts[parts.length - 1];
+    if (last && last.scene === row.scene) {
+      last.end = i;
+      last.customer = last.customer || row.side === '客户方';
+    } else {
+      parts.push({ start: i, end: i, scene: row.scene, customer: row.side === '客户方' });
+    }
+    let group = byLabel.get(row.label);
+    if (!group) {
+      group = { label: row.label, first: i, rows: [], names: new Set(), side: row.side };
+      byLabel.set(row.label, group);
+    }
+    if (group.side !== row.side) return null;
+    group.names.add(row.name || row.label);
+    group.rows.push(row);
+  }
+  if (parts.length > 1 && parts.some(part => part.scene === '客户沟通' && !part.customer)) return null;
+  const groups = [...byLabel.values()].sort((a, b) => a.first - b.first);
+  const customerGroups = groups.filter(group => group.side === '客户方');
+  if (customerGroups.length !== 1 || customerGroups[0].names.size > 1) return null;
+
+  const roleOf = side => side === '我方' ? '销售' : side === '客户方' ? (preview.document ? '客户' : '客户本人') : side;
+  const speakers = groups.map(group => {
+    const name = group.rows[0].name || group.label;
+    const display = name && name !== group.label ? group.label + '（' + name + '）' : group.label;
+    const roleLabel = roleOf(group.side);
+    const gap = /[0-9A-Za-z]$/.test(display) ? ' ' : '';
+    const seen = new Set();
+    const samples = [];
+    for (const row of group.rows) {
+      const text = String(row.text || '').trim();
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      samples.push(text.length > 120 ? text.slice(0, 120) + '…' : text);
+      if (samples.length >= 2) break;
+    }
+    return {
+      label: group.label,
+      name,
+      display,
+      side: group.side,
+      roleLabel,
+      clause: display + gap + '是' + roleLabel,
+      count: group.rows.length,
+      samples,
+    };
+  });
+  return {
+    headline: speakers.map(item => item.clause).join('，'),
+    speakers,
+  };
 }
 
 function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,stage,listen,initialIndex,staged}) {
@@ -319,7 +948,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
   const picked=new Set();
   const history=[];
   const size=60;
-  let preview,lines,source,when,oddCursor=0,filter='',page=0,selectedRow=null,target=null,edit=null,draft=null,timeEdited=false;
+  let preview,lines,source,when,oddCursor=0,filter='',page=0,selectedRow=null,target=null,edit=null,draft=null,timeEdited=false,quickMode=false,submitting=false,quickButtons=[];
   const atValue=iso=>new Date(Date.parse(iso)+28800000).toISOString().slice(0,16);
   const fields=({name,side,job,primary,scene,suspect,reason})=>({name,side,job,primary,scene,suspect,reason});
   const unsaved=()=>history.length>0||timeEdited||!!draft?.dirty();
@@ -379,6 +1008,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       if (initialIndex!=null && lines[initialIndex]){
         page=Math.floor(initialIndex/size);selectedRow=target=initialIndex;edit={kind:'person',index:initialIndex};
       }
+      quickMode=Boolean(speakerQuickConfirmModel(preview,lines,{initialIndex,staged}));
       render();
       if(target!=null)reveal(target);
     }catch(e){
@@ -432,11 +1062,60 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
   function visible(){
     return lines.flatMap((row,i)=>!filter||(filter==='?'?row.suspect:row.label===filter)?[i]:[]);
   }
+  function quickViewNode(quick){
+    const wrap=el('div',null,'sp-quick-view');
+    const card=el('section',null,'sp-quick-card');
+    card.setAttribute('aria-label','AI 发言人识别结论');
+    card.append(el('span','AI 已分好发言人','sp-tag sp-ok'),el('p',quick.headline,'sp-quick-headline'));
+    const list=el('div',null,'sp-quick-list');
+    for(const sp of quick.speakers){
+      const item=el('div',null,'sp-quick-item');
+      item.dataset.side=sideKey[sp.side];
+      const top=el('div',null,'sp-quick-item-head');
+      const roleTag=el('span',sp.roleLabel,'sp-tag'+(sp.side==='我方'?' sp-on':sp.side==='客户方'?' sp-ok':''));
+      top.append(avatarOf(sp.side,sp.name,'sp-dot'),el('b',sp.display),roleTag,el('small',sp.count+' 段','sp-muted'));
+      item.append(top);
+      const quotes=el('div',null,'sp-quick-samples');
+      for(const sample of sp.samples){
+        quotes.append(el('blockquote','“'+sample+'”','sp-quick-sample'));
+      }
+      item.append(quotes);
+      list.append(item);
+    }
+    card.append(list);
+    const ops=el('div',null,'sp-quick-actions');
+    const confirmBtn=button('确认无误',()=>void submit(true),'sp-btn sp-primary sp-quick-confirm');
+    confirmBtn.disabled=submitting;
+    const fixBtn=button('有不对的',()=>{quickMode=false;render();},'sp-btn sp-quick-edit');
+    fixBtn.disabled=submitting;
+    quickButtons=[confirmBtn,fixBtn];
+    ops.append(confirmBtn,fixBtn);
+    card.append(ops);
+    wrap.append(card);
+    return wrap;
+  }
   function render(){renderList();renderPanel();}
   function renderList(){
     const top=scroll.scrollTop;
     const parts=sections();
     title.textContent='核对发言人 · '+lines.length+' 段 · '+groups().length+' 位发言人';
+    const quick=quickMode && !edit && !history.length ? speakerQuickConfirmModel(preview,lines) : null;
+    if(quickMode && !quick) quickMode=false;
+    if(quick){
+      scroll.replaceChildren(...[noticeNode(parts),quickViewNode(quick)].filter(Boolean));
+      pickBar.hidden=true;
+      pickBar.replaceChildren();
+      const counted=lines.filter(row=>row.scene==='客户沟通').length;
+      summary.textContent='进入客户分析 '+counted+' 段 · 不进入 '+(lines.length-counted)+' 段';
+      undo.hidden=true;
+      save.hidden=true;
+      save.disabled=submitting;
+      pending.hidden=true;
+      scroll.scrollTop=top;
+      return;
+    }
+    save.hidden=false;
+    quickButtons=[];
     scroll.replaceChildren(...[noticeNode(parts),peopleNode(),legendNode(),rowsNode()].filter(Boolean));
     pickBar.hidden=!picked.size;
     pickBar.replaceChildren();
@@ -448,7 +1127,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     const counted=lines.filter(row=>row.scene==='客户沟通').length;
     summary.textContent='进入客户分析 '+counted+' 段 · 不进入 '+(lines.length-counted)+' 段';
     undo.hidden=!history.length;
-    save.disabled=!!edit;
+    save.disabled=submitting||!!edit;
     pending.hidden=!edit;
     scroll.scrollTop=top;
   }
@@ -757,8 +1436,9 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     return !when.value?'请先填写沟通开始时间':!Number.isFinite(at)?'沟通开始时间无法识别，请重新选择':
       at>Date.now()+120000?'沟通开始时间不能晚于现在':'';
   }
-  async function submit(){
-    if(save.disabled || !preview)return;
+  // 一键确认时页面已写明「是客户本人」，录音中的唯一客户随之取得原话资格；文档仍只作背景。
+  async function submit(quick=false){
+    if(submitting || !!edit || !preview)return;
     error.textContent='';resolve.hidden=true;
     const issue=timeIssue();
     if(issue){
@@ -768,12 +1448,15 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       when.focus();
       return;
     }
-    const input={...source,action:'confirm',version:preview.version,token:preview.token,...packSpeakers(lines),
+    const decided=quick && !preview.document ? lines.map(row=>row.side==='客户方' && row.scene==='客户沟通' ? {...row,primary:true} : row) : lines;
+    const input={...source,action:'confirm',version:preview.version,token:preview.token,...packSpeakers(decided),
       ...(!source.recordingId && {occurredAt:new Date(when.value+':00+08:00').toISOString()}),
       ...(position && {position})};
+    submitting=true;
     save.disabled=close.disabled=true;scroll.inert=true;
+    for(const btn of quickButtons) btn.disabled=true;
     try{
-      if(stage)stage({source,preview,lines,when:when.value,input});
+      if(stage)stage({source,preview,lines:decided,when:when.value,input});
       else {
         const receipt=await api(input);
         if(!controller.signal.aborted)onSaved?.(receipt);
@@ -784,7 +1467,11 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
         error.textContent='材料刚被更新，这次没有保存。你的修改还在，可以载入最新版本后继续提交。';
         resolve.hidden=false;
       }else error.textContent=e.message || '保存失败';
-    }finally{save.disabled=!!edit;close.disabled=false;scroll.inert=false;}
+    }finally{
+      submitting=false;
+      save.disabled=!!edit;close.disabled=false;scroll.inert=false;
+      for(const btn of quickButtons) btn.disabled=false;
+    }
   }
   // Re-read the material after a 409. When the turns are unchanged, carry every manual decision over.
   async function reload(){
@@ -803,6 +1490,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       if(next.recordingId)source={recordingId:next.recordingId};
       lines=next.lines.map((row,i)=>same?{...row,...fields(mine[i])}:{...row});
       if(!same){history.length=0;timeEdited=false;picked.clear();}
+      if(quickMode && !speakerQuickConfirmModel(preview,lines)) quickMode=false;
       resolve.hidden=true;edit=null;
       render();
       error.textContent=same?'已载入最新版本并保留你的修改，请核对后再提交。':'已载入最新内容，请重新核对。';
@@ -956,8 +1644,22 @@ dialog.sp-review::backdrop{background:rgba(17,19,24,.32)}
 .sp-review .sp-status:not(:has(:not([hidden]):not(:empty))){display:none}
 .sp-review .sp-actions{display:flex;align-items:center;gap:8px}
 .sp-review .sp-summary{flex:1;font-size:11.5px;color:var(--subtle,#8b93a2)}
-@media(pointer:coarse){.sp-review .sp-btn{height:38px}.sp-review .sp-small{height:30px}
-  .sp-review input:not([type=checkbox]),.sp-review select{height:38px;font-size:16px}}
+.sp-review .sp-quick-view{padding:4px 16px 16px;display:grid;gap:12px}
+.sp-review .sp-quick-card{display:grid;gap:12px;padding:14px;border-radius:10px;border:1px solid var(--line,#e6e9ef);background:var(--surface,#f8f9fb)}
+.sp-review .sp-quick-card>.sp-tag{justify-self:start;font-size:11.5px;padding:2px 8px}
+.sp-review .sp-quick-headline{font-size:15px;font-weight:600;line-height:1.5;color:var(--heading,var(--ink));overflow-wrap:anywhere}
+.sp-review .sp-quick-list{display:grid;gap:8px}
+.sp-review .sp-quick-item{display:grid;gap:7px;padding:10px 12px;border-radius:8px;border:1px solid var(--line,#e6e9ef);background:var(--card,#fff)}
+.sp-review .sp-quick-item-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.sp-review .sp-quick-item-head b{font-size:13px;color:var(--heading,var(--ink));overflow-wrap:anywhere}
+.sp-review .sp-quick-item-head .sp-muted{margin-left:auto}
+.sp-review .sp-quick-samples{display:grid;gap:5px}
+.sp-review .sp-quick-sample{margin:0;padding:6px 10px;border-radius:6px;border-left:2px solid var(--line-strong,#d5dae3);background:var(--surface,#f8f9fb);color:var(--ink,#111318);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.sp-review .sp-quick-item[data-side=out] .sp-quick-sample{background:var(--sp-out);border-left-color:var(--blue,#266df0)}
+.sp-review .sp-quick-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:4px}
+.sp-review .sp-quick-actions .sp-btn{min-height:40px;min-width:96px;padding:0 16px;font-size:13.5px;flex:1 1 120px}
+@media(pointer:coarse){.sp-review .sp-btn{min-height:40px;height:auto}.sp-review .sp-small{min-height:32px}
+  .sp-review input:not([type=checkbox]),.sp-review select{height:40px;font-size:16px}}
 @media(max-width:480px){dialog.sp-review{width:100vw;max-width:100vw;height:94dvh;margin:auto 0 0;border-radius:14px 14px 0 0}}
 `;
 }
@@ -1130,6 +1832,9 @@ function mountCallTranscript(host, options) {
   let page, timer, fetching = false, loading = false, blobUrl = null, audioGeneration = 0;
   let seconds = 0, wanted = null, duration = recording.duration || 0, active = null, selectedIndex = selected;
   let autoFollow = true, detached = false, repeat = null, tracking = false, scrubbing = false, searchIndex = null;
+  let autoJumpPending = selected != null, autoJumped = false;
+  const validVersion = value => Number.isSafeInteger(value) && value >= 0 ? value
+    : (typeof value === 'string' && /^\d{1,10}$/.test(value) ? Number(value) : null);
   const cards = new Map();
   function notice(text) { note.textContent = text || ''; note.hidden = !text; }
   function offset() { return page?.lines[0]?.index ?? 0; }
@@ -1459,13 +2164,32 @@ function mountCallTranscript(host, options) {
         await request(transcriptPath(id),{method:'POST',signal,json:{recordingId,action:'retry',version:page.version}});
         if (!signal.aborted) refresh();
       }
-      const result = await request(transcriptPath(id,recordingId,cursor),{signal});
+      let result = await request(transcriptPath(id,recordingId,cursor),{signal});
       if (signal.aborted) return;
       if (result.recordingId!==recordingId) throw Error('请重新打开当前录音。');
+      let missingSelected = false;
+      if (autoJumpPending && selectedIndex != null && result.state === 'ready') {
+        if (selectedIndex >= result.total) {
+          missingSelected = true;
+          autoJumpPending = false;
+        } else if (!result.lines.some(line => line.index === selectedIndex) && !autoJumped) {
+          autoJumped = true;
+          const ps = result.pageSize || 24;
+          const targetOffset = Math.floor(selectedIndex / ps) * ps;
+          result = await request(transcriptPath(id,recordingId,{version:result.version,offset:targetOffset}),{signal});
+          if (signal.aborted) return;
+          if (result.recordingId!==recordingId) throw Error('请重新打开当前录音。');
+          if (!result.lines.some(line => line.index === selectedIndex)) missingSelected = true;
+          autoJumpPending = false;
+        } else {
+          autoJumpPending = false;
+        }
+      }
       page = result;
       if(old?.speakerReviewPending && !page.speakerReviewPending)notice('');
       if (old && old.state!==page.state && ['failed','ready'].includes(page.state)) refresh();
       renderPage();
+      if (missingSelected) notice('未找到对应原文片段，转写内容可能已更新或已删减。');
       if (page.asrConfigured && ['queued','running'].includes(page.state)) {
         const poll = ()=>{
           if (signal.aborted) return;
@@ -1481,7 +2205,8 @@ function mountCallTranscript(host, options) {
       if (error.status===401 || error.code==='CUSTOMER_ACCESS_REVOKED') revoked?.();
       if ([401,403,404,409,410].includes(error.status)) refresh();
       const blank = node('div','ct-blank');
-      blank.append(node('span','',error.message || '转写暂不可用'),button('重新读取',()=>{
+      const failureMsg = error.status === 404 ? '对应转写原文已不存在或已撤回。' : (error.message || '转写暂不可用');
+      blank.append(node('span','',failureMsg),button('重新读取',()=>{
         selectedIndex=null; active=null; seconds=0;
         void readPage();
       }));
@@ -1497,7 +2222,8 @@ function mountCallTranscript(host, options) {
 
   find.disabled = true;
   feed.append(node('div','ct-blank','正在读取转写…'));
-  void readPage(selected == null ? null : {version:transcriptVersion,offset:Math.floor(selected/24)*24});
+  const initVersion = validVersion(transcriptVersion);
+  void readPage(selected == null || initVersion == null ? null : {version:initVersion,offset:Math.floor(selected/24)*24});
   function dispose() {
     if (signal.aborted) return;
     controller.abort(); clearTimeout(timer); resize?.disconnect();
@@ -2363,6 +3089,77 @@ function screenshotDraftImages(item, localFiles) {
         display: flex; align-items: center; justify-content: space-between; gap: 6px;
         padding: 5px 8px; border-radius: 6px; background: var(--orange-soft); color: var(--orange);
         border: 1px solid var(--orange-stroke); font-size: 11px;
+      }
+
+      /* 四组客户事实画像（PC 工作台，沿用现有配色与深色模式变量） */
+      .sales-facts-wrap { display: grid; gap: 10px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+      .sales-facts-head {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 10px 12px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--line);
+      }
+      .sales-facts-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .sales-facts-changes {
+        display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius);
+        background: var(--surface); border: 1px solid var(--line);
+      }
+      .sales-facts-changes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .sales-facts-changes-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+      .sales-facts-changes-list li { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; color: var(--ink); }
+      .sales-facts-groups { display: grid; gap: 10px; }
+      .sales-facts-group {
+        display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius);
+        background: var(--surface); border: 1px solid var(--line);
+      }
+      .sales-facts-group-title { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--heading); }
+      .sales-facts-fields { display: grid; gap: 7px; }
+      .sales-facts-field {
+        display: grid; gap: 6px; padding: 9px 11px; border-radius: var(--radius-sm);
+        background: var(--bg); border: 1px solid var(--line-soft);
+      }
+      .sales-facts-field-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+      .sales-facts-field-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+      .sales-facts-restricted { margin: 0; font-size: 12px; color: var(--muted); font-style: italic; }
+      .sales-facts-entries { display: grid; gap: 6px; }
+      .sales-facts-entry {
+        display: grid; gap: 5px; padding: 7px 9px; border-radius: var(--radius-sm);
+        background: var(--surface); border: 1px solid var(--line-soft);
+      }
+      .sales-facts-entry[data-kind="candidate"] { background: var(--orange-soft); border-color: var(--orange-stroke); }
+      .sales-facts-entry-top { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+      .sales-facts-entry-val { font-size: 12.5px; font-weight: 500; color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; }
+      .sales-facts-entry-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .sales-facts-missing { display: grid; gap: 6px; }
+      .sales-facts-missing-toggle {
+        width: 100%; min-height: 36px; padding: 7px 10px; border-radius: var(--radius-sm);
+        border: 1px dashed var(--line-strong); background: var(--surface); color: var(--muted);
+        text-align: left; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;
+      }
+      .sales-facts-missing-toggle:hover { background: var(--surface-hover); color: var(--ink); }
+      .sales-facts-missing-list { display: grid; gap: 6px; }
+      .sales-facts-missing-item {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+        padding: 6px 10px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line);
+      }
+      .sales-facts-grade-hint {
+        display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+        padding: 4px 9px; border-radius: var(--radius-sm);
+        border: 1px solid var(--orange-stroke); background: var(--orange-soft); color: var(--ink);
+        font-size: 12px; text-align: left; max-width: 100%; overflow-wrap: anywhere;
+      }
+      .sales-facts-grade-hint:hover { filter: brightness(0.97); }
+      .sales-facts-ev-list { display: grid; gap: 10px; }
+      .sales-facts-ev-card {
+        display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius-sm);
+        background: var(--surface); border: 1px solid var(--line); overflow-wrap: anywhere;
+      }
+      .sales-facts-ev-quote {
+        margin: 0; padding: 7px 10px; border-radius: 6px; background: var(--bg);
+        border-left: 3px solid var(--blue); color: var(--ink); font-size: 12.5px; line-height: 1.5;
+      }
+      .sales-facts-ev-meta { font-size: 11.5px; color: var(--muted); }
+      .sales-events li.v-match { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); border-radius: 6px; padding: 6px 8px; }
+      @media (pointer: coarse), (max-width: 640px) {
+        .sales-facts-wrap button, .sales-facts-grade-hint, .sales-facts-ev-card button { min-height: 40px; min-width: 40px; }
       }
 
       /* Restrained Sections, AI Strip (2px Cobalt Left Bar), Key Facts */
@@ -9327,17 +10124,20 @@ function screenshotDraftImages(item, localFiles) {
       return /^[SABC]$/.test(grade) ? visPill(grade + ' 级', ({ S: 'gold', A: 'red', B: 'blue' })[grade] || '') : visPill('待分级');
     }
 
-    function CallTranscript({ id, recording, plan, onAdjust, onClose }) {
+    function CallTranscript({ id, recording, plan, onAdjust, onClose, onRefreshed }) {
       const host = useRef(null);
       const latest = useRef(null);
-      latest.current = { plan, onAdjust, onClose };
+      latest.current = { plan, onAdjust, onClose, onRefreshed };
       useEffect(() => {
         for (const other of host.current.closest('.sales-visual')?.querySelectorAll('audio') || []) other.pause();
         const player = mountCallTranscript(host.current, {
           id, recording, request: v2Request, formatTime: crmStamp,
           mediaPath: pcRecordingUrl(id, recording.recordingId),
           close: () => latest.current.onClose(),
-          refresh: () => latest.current.plan.refresh(),
+          refresh: () => {
+            latest.current.plan.refresh();
+            latest.current.onRefreshed?.();
+          },
           plan: () => {
             const p = latest.current.plan;
             return { canEdit: p.canEdit, locked: p.locked, items: p.data?.items };
@@ -10344,6 +11144,342 @@ function screenshotDraftImages(item, localFiles) {
           })));
     }
 
+    // 客户四组事实画像灰度拉取：404 静默回退旧 6 维画像，5xx/网络错误不回退并给重试，切客中止防串写。
+    function useCustomerFactsProfile(id, revision = 0) {
+      const [state, setState] = useState({ id: '', mode: 'loading', profile: null, error: null });
+      const scopeRef = useRef(null);
+      const ticketRef = useRef(0);
+
+      async function reload(explicitSignal) {
+        if (!id) return;
+        const ticket = ++ticketRef.current;
+        let controller = null;
+        let signal = explicitSignal;
+        if (!signal) {
+          scopeRef.current?.abort();
+          controller = new AbortController();
+          scopeRef.current = controller;
+          signal = controller.signal;
+        }
+        setState(cur => (cur.id === id && cur.mode === 'facts') ? cur : { id, mode: 'loading', profile: null, error: null });
+        const result = await loadCustomerProfileWithFallback({ id, request: v2Request, signal, loadLegacyPortrait: false });
+        if (signal?.aborted || ticket !== ticketRef.current || result.mode === 'aborted') return;
+        if (result.mode === 'facts') {
+          setState({ id, mode: 'facts', profile: result.profile, error: null });
+        } else if (result.mode === 'legacy') {
+          setState({ id, mode: 'legacy', profile: null, error: null });
+        } else {
+          setState({ id, mode: 'error', profile: null, error: result.error });
+        }
+      }
+
+      useEffect(() => {
+        const controller = new AbortController();
+        scopeRef.current = controller;
+        void reload(controller.signal);
+        return () => {
+          ticketRef.current += 1;
+          controller.abort();
+        };
+      }, [id, revision]);
+
+      const setProfile = next => {
+        if (!next || (next.id && String(next.id) !== String(id))) return;
+        setState({ id, mode: 'facts', profile: next, error: null });
+      };
+
+      const current = state.id === id ? state : { id, mode: 'loading', profile: null, error: null };
+      return { ...current, refresh: () => void reload(), setProfile };
+    }
+
+    // 四组客户事实画像（PC 端）：他是谁 / 他要什么 / 卡在哪 / 怎么跟
+    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
+      const [editing, setEditing] = useState(null);
+      const [draftVal, setDraftVal] = useState('');
+      const [saving, setSaving] = useState(false);
+      const [notice, setNotice] = useState(null);
+      const [expandedFields, setExpandedFields] = useState(() => ({}));
+      const [expandedChanges, setExpandedChanges] = useState(false);
+      const [expandedMissing, setExpandedMissing] = useState(false);
+      const [inspecting, setInspecting] = useState(null);
+      const scopeRef = useRef(null);
+      const trackerRef = useRef(null);
+      if (!trackerRef.current) trackerRef.current = createProfileReviewTracker();
+
+      useEffect(() => {
+        const controller = new AbortController();
+        scopeRef.current = controller;
+        trackerRef.current?.reset();
+        setEditing(null);
+        setDraftVal('');
+        setNotice(null);
+        setExpandedFields({});
+        setExpandedChanges(false);
+        setExpandedMissing(false);
+        setInspecting(null);
+        return () => {
+          controller.abort();
+          trackerRef.current?.reset();
+        };
+      }, [id]);
+
+      const profile = profileState?.profile || null;
+      const readOnly = profileIsReadOnly({ detail, profile, canEdit: editable });
+      const allowPortraitEdit = !readOnly && canEditPortrait && profileCanEditPortrait({ detail, profile, canEdit: editable });
+
+      async function mutatePortraitField(portraitKey, changes, msg) {
+        if (!profile?.version || saving || !allowPortraitEdit || !portraitKey) return;
+        const signal = scopeRef.current?.signal;
+        setSaving(true);
+        setNotice(null);
+        try {
+          await v2Request('/customers/' + encodeURIComponent(id) + '/portrait', {
+            method: 'POST',
+            json: { version: profile.version, changes: { [portraitKey]: changes } },
+            signal,
+          });
+          if (signal?.aborted) return;
+          setEditing(null);
+          setDraftVal('');
+          setNotice({ text: msg });
+          onRefresh?.();
+          onSaved?.();
+        } catch (failure) {
+          if (signal?.aborted) return;
+          if (failure?.status === 409) {
+            onRefresh?.();
+            setNotice({ error: true, text: '画像刚被更新，已自动刷新，请核对后再保存。' });
+          } else {
+            setNotice({ error: true, text: failure?.message || '画像保存失败' });
+          }
+        } finally {
+          if (!signal?.aborted) setSaving(false);
+        }
+      }
+
+      async function reviewCandidate(item, decision) {
+        if (!profile?.version || !item?.id || saving || readOnly) return;
+        const signal = scopeRef.current?.signal;
+        const version = profile.version;
+        const requestId = trackerRef.current.requestIdFor(version, item.id, decision);
+        setSaving(true);
+        setNotice(null);
+        try {
+          const updated = await v2Request('/customers/' + encodeURIComponent(id) + '/profile/review', {
+            method: 'POST',
+            json: { version, id: item.id, decision, requestId },
+            signal,
+          });
+          if (signal?.aborted) return;
+          if (updated?.id && String(updated.id) !== String(id)) return;
+          trackerRef.current.complete(version, item.id, decision);
+          setInspecting(null);
+          setNotice({ text: decision === 'accept' ? '已确认该条事实' : '已标记为不对' });
+          onProfileUpdated?.(updated);
+          onSaved?.();
+        } catch (failure) {
+          if (signal?.aborted) return;
+          if (failure?.status === 409) {
+            trackerRef.current.complete(version, item.id, decision);
+            setInspecting(null);
+            onRefresh?.();
+            setNotice({ error: true, text: '画像刚有变化，已刷新，请重新核对。' });
+          } else if (failure?.status === 403 || failure?.code === 'READ_ONLY') {
+            trackerRef.current.reset();
+            setInspecting(null);
+            onRefresh?.();
+            setNotice({ error: true, text: failure?.message || '当前为只读模式，无法操作。' });
+          } else if (profileIsRetryableError(failure)) {
+            setNotice({
+              error: true,
+              text: (failure?.message || '网络异常，提交未确认') + '，可重试。',
+              retry: () => void reviewCandidate(item, decision),
+            });
+          } else {
+            trackerRef.current.complete(version, item.id, decision);
+            setNotice({ error: true, text: failure?.message || '操作失败，请稍后重试。' });
+          }
+        } finally {
+          if (!signal?.aborted) setSaving(false);
+        }
+      }
+
+      if (profileState?.mode === 'loading') return caption('正在读取客户画像…', { role: 'status' });
+      if (profileState?.mode === 'error') {
+        return h('div', { className: 'sales-facts-wrap', 'aria-label': '客户画像加载失败' },
+          h('div', { className: 'sales-actions' },
+            caption(profileState.error?.message || '客户画像加载失败，请重试。', { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+            quietButton('重试', { onClick: () => onRefresh?.() })));
+      }
+      if (!profile?.groups) return null;
+
+      const prog = profileProgressSummary(profile.progress);
+      const changes = profileChangeList(profile.changes, profile.groups);
+      const partition = profilePartitionGroups(profile.groups);
+      const shownChanges = expandedChanges ? changes : changes.slice(0, 3);
+
+      const renderEditForm = (fieldKey, portraitKey, label) => h('form', {
+        className: 'sales-quick-note-row',
+        onSubmit: event => {
+          event.preventDefault();
+          const cleaned = draftVal.trim();
+          if (!cleaned) {
+            setNotice({ error: true, text: '内容不能为空；如需还原为 AI 提取请点还原按钮。' });
+            return;
+          }
+          void mutatePortraitField(portraitKey, { value: cleaned }, label + '已保存');
+        },
+      },
+      h('input', {
+        type: 'text', value: draftVal, maxLength: 60, autoFocus: true, disabled: saving,
+        placeholder: '输入 1–60 字内容',
+        'aria-label': '编辑' + label,
+        onChange: event => setDraftVal(event.target.value),
+      }),
+      button(saving ? '存' : '保存', { type: 'submit', className: 'sales-button sales-primary', style: { height: '30px', padding: '0 10px' }, disabled: saving }),
+      quietButton('取消', { disabled: saving, onClick: () => { setEditing(null); setNotice(null); } }));
+
+      return h('div', { className: 'sales-facts-wrap', 'aria-label': '客户画像' },
+        h('div', { className: 'sales-facts-head' },
+          h('strong', { style: { fontSize: '13px', color: 'var(--heading)' } }, '客户画像'),
+          h('div', { className: 'sales-facts-progress' },
+            prog.organizeText && h('span', { className: 'sales-pill', 'data-tone': prog.complete ? 'green' : 'blue' }, prog.organizeText),
+            prog.failedText && h('span', { className: 'sales-pill', 'data-tone': 'red' }, prog.failedText),
+            prog.reviewText && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, prog.reviewText))),
+
+        notice && h('div', { className: 'sales-actions', style: { flexWrap: 'wrap' } },
+          caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+          notice.retry && quietButton('重试', { disabled: saving, onClick: notice.retry })),
+
+        changes.length > 0 && h('div', { className: 'sales-facts-changes' },
+          h('div', { className: 'sales-facts-changes-head' },
+            h('strong', { style: { fontSize: '12px' } }, '这次变了什么'),
+            changes.length > 3 && quietButton(expandedChanges ? '收起' : '展开全部 ' + changes.length + ' 条', {
+              'aria-expanded': expandedChanges,
+              onClick: () => setExpandedChanges(cur => !cur),
+            })),
+          h('ul', { className: 'sales-facts-changes-list' },
+            ...shownChanges.map(item => h('li', { key: item.key },
+              h('span', { className: 'sales-pill', 'data-tone': item.kind === '失效' ? 'red' : item.kind === '改口' ? 'orange' : 'green' }, item.kind),
+              h('span', null, item.text))))),
+
+        partition.groups.length > 0 && h('div', { className: 'sales-facts-groups' },
+          ...partition.groups.map(group => h('section', { key: group.key, className: 'sales-facts-group', 'data-group': group.key },
+            h('h3', { className: 'sales-facts-group-title' }, group.title),
+            h('div', { className: 'sales-facts-fields' },
+              ...group.fields.map(fv => {
+                const isEditing = editing?.key === fv.key;
+                const isExpanded = Boolean(expandedFields[fv.key]);
+                const visibleEntries = isExpanded ? fv.entries : fv.entries.slice(0, 2);
+                const hiddenPending = fv.entries.slice(2).filter(item => item.kind === 'candidate').length;
+                return h('div', { key: fv.key, className: 'sales-facts-field', 'data-field': fv.key },
+                  h('div', { className: 'sales-facts-field-head' },
+                    h('span', { className: 'sales-facts-field-label' }, fv.label),
+                    !fv.restricted && allowPortraitEdit && fv.portraitKey && !isEditing && h('div', { className: 'sales-actions', style: { gap: '4px' } },
+                      fv.field.manual && quietButton('还原', {
+                        disabled: saving,
+                        title: '恢复为 AI 自动提取值',
+                        onClick: () => void mutatePortraitField(fv.portraitKey, { restore: true }, fv.label + '已恢复为 AI 自动提取'),
+                      }),
+                      quietButton('改', {
+                        disabled: saving,
+                        'aria-label': '编辑' + fv.label,
+                        onClick: () => { setEditing({ key: fv.key, portraitKey: fv.portraitKey, label: fv.label }); setDraftVal(fv.field.value || ''); setNotice(null); },
+                      }))),
+                  fv.restricted
+                    ? h('p', { className: 'sales-facts-restricted' }, '仅负责人和老板可见')
+                    : isEditing
+                      ? renderEditForm(fv.key, fv.portraitKey, fv.label)
+                      : h('div', { className: 'sales-facts-entries' },
+                        ...visibleEntries.map(entry => h('div', { key: entry.id, className: 'sales-facts-entry', 'data-kind': entry.kind },
+                          h('div', { className: 'sales-facts-entry-top' },
+                            h('span', { className: 'sales-pill', 'data-tone': entry.kind === 'candidate' ? 'orange' : entry.kind === 'manual' ? 'blue' : entry.kind === 'withdrawn' ? 'red' : 'green' }, entry.badge),
+                            entry.legacy && h('span', { className: 'sales-pill' }, '旧画像'),
+                            entry.item?.actor && entry.item.actor !== '客户' && h('span', { className: 'sales-pill' }, entry.item.actor),
+                            entry.mentions > 1 && h('span', { className: 'sales-pill' }, '提到 ' + entry.mentions + ' 次'),
+                            entry.item?.answered === true && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, '已答复')),
+                          h('div', { className: 'sales-facts-entry-val' }, entry.value || '—'),
+                          h('div', { className: 'sales-facts-entry-ops' },
+                            entry.item && quietButton('看依据', {
+                              'aria-label': '查看' + fv.label + '依据',
+                              onClick: () => setInspecting({ fieldView: fv, focusEntry: entry }),
+                            }),
+                            entry.item && (entry.item.origin || entry.item.evidenceId || entry.item.location) && onLocateEvidence && quietButton('看原文', {
+                              onClick: () => onLocateEvidence(entry.item),
+                            }),
+                            !readOnly && entry.kind === 'candidate' && entry.item?.id && h(Fragment, null,
+                              button('确认', {
+                                className: 'sales-button sales-ai-accept',
+                                disabled: saving,
+                                onClick: () => void reviewCandidate(entry.item, 'accept'),
+                              }),
+                              quietButton('不对', {
+                                disabled: saving,
+                                onClick: () => void reviewCandidate(entry.item, 'reject'),
+                              }))))),
+                        fv.entries.length > 2 && quietButton(
+                          isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - 2) + ' 条' + (hiddenPending ? '（含 ' + hiddenPending + ' 条待核）' : ''),
+                          {
+                            'aria-expanded': isExpanded,
+                            onClick: () => setExpandedFields(cur => ({ ...cur, [fv.key]: !cur[fv.key] })),
+                          })));
+              }))))),
+
+        partition.missing.length > 0 && h('div', { className: 'sales-facts-missing' },
+          h('button', {
+            type: 'button',
+            className: 'sales-facts-missing-toggle',
+            'aria-expanded': expandedMissing,
+            onClick: () => setExpandedMissing(cur => !cur),
+          }, profileMissingSummary(partition.missing, 4) + '（' + partition.missing.length + ' 项）'),
+          expandedMissing && h('div', { className: 'sales-facts-missing-list' },
+            ...partition.missing.map(item => h('div', { key: item.key, className: 'sales-facts-missing-item' },
+              h('span', null, item.label),
+              editing?.key === item.key && item.portraitKey
+                ? renderEditForm(item.key, item.portraitKey, item.label)
+                : h('div', { className: 'sales-actions', style: { gap: '6px' } },
+                  allowPortraitEdit && item.portraitKey && quietButton('填写', {
+                    disabled: saving,
+                    onClick: () => { setEditing({ key: item.key, portraitKey: item.portraitKey, label: item.label }); setDraftVal(''); setNotice(null); },
+                  }),
+                  !readOnly && onAskGap && h('button', {
+                    type: 'button', className: 'sales-gap-ask-btn', disabled: saving,
+                    onClick: () => onAskGap(item.label),
+                  }, glyph('sparkle', 11), '问军师')))))),
+
+        inspecting && h(Modal, { title: inspecting.fieldView.label + ' · 依据', onClose: () => setInspecting(null) },
+          h('div', { className: 'line' },
+            h('h2', null, inspecting.fieldView.label + ' · 依据'),
+            h(CloseButton, { onClose: () => setInspecting(null) })),
+          h('div', { className: 'v-pop sales-facts-ev-list' },
+            ...(inspecting.focusEntry
+              ? [inspecting.focusEntry, ...inspecting.fieldView.entries.filter(e => e !== inspecting.focusEntry)]
+              : inspecting.fieldView.entries
+            ).map(entry => {
+              const item = entry.item;
+              return h('article', { key: entry.id, className: 'sales-facts-ev-card' },
+                h('div', { className: 'sales-facts-entry-top' },
+                  h('strong', null, entry.value || '—'),
+                  h('span', { className: 'sales-pill', 'data-tone': entry.kind === 'candidate' ? 'orange' : entry.kind === 'manual' ? 'blue' : 'green' }, entry.badge),
+                  entry.legacy && h('span', { className: 'sales-pill' }, '旧画像')),
+                item?.excerpt && h('blockquote', { className: 'sales-facts-ev-quote' }, '“' + item.excerpt + '”'),
+                item && h('div', { className: 'sales-facts-ev-meta' }, [
+                  item.actor && '说话人：' + item.actor,
+                  item.at && '时间：' + crmStamp(item.at),
+                  item.origin && '来源：' + profileOriginLabel(item.origin),
+                ].filter(Boolean).join(' · ')),
+                item?.questionText && h('div', { className: 'sales-facts-ev-meta' }, '对应提问：' + item.questionText),
+                item?.answerQuote && h('div', { className: 'sales-facts-ev-meta' }, '已答复：' + item.answerQuote),
+                h('div', { className: 'sales-actions', style: { gap: '6px' } },
+                  item && (item.origin || item.evidenceId || item.location) && onLocateEvidence && quietButton('看原文', {
+                    onClick: () => { setInspecting(null); onLocateEvidence(item); },
+                  }),
+                  !readOnly && entry.kind === 'candidate' && item?.id && h(Fragment, null,
+                    button('确认', { className: 'sales-button sales-ai-accept', disabled: saving, onClick: () => void reviewCandidate(item, 'accept') }),
+                    quietButton('不对', { disabled: saving, onClick: () => void reviewCandidate(item, 'reject') }))));
+            }))));
+    }
+
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
@@ -11227,6 +12363,8 @@ function screenshotDraftImages(item, localFiles) {
       const [pipelineReceipt, setPipelineReceipt] = useState('');
       const [transferOpen, setTransferOpen] = useState(false);
       const [dealsRevision, setDealsRevision] = useState(0);
+      const [profileRevision, setProfileRevision] = useState(0);
+      const [activityHighlight, setActivityHighlight] = useState(null);
       const [revokedWrite, setRevokedWrite] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
@@ -11298,6 +12436,7 @@ function screenshotDraftImages(item, localFiles) {
       }, [focusTask]);
       const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
+      const factsProfile = useCustomerFactsProfile(id, profileRevision);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
       const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
@@ -11534,6 +12673,16 @@ function screenshotDraftImages(item, localFiles) {
         openPopup(null);
         onOpenCoach?.(id, typeof question === 'string' ? question : '');
       }
+      function notifyCustomerMediaUpdated() {
+        setProfileRevision(n => n + 1);
+        setEvidenceRevision(n => n + 1);
+        plan.refresh();
+        void load();
+        onChanged?.();
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
+        }
+      }
       function onMediaSaved(type, receipt) {
         if (scope.current?.signal.aborted) return;
         if (type === 'shot') {
@@ -11542,9 +12691,7 @@ function screenshotDraftImages(item, localFiles) {
           setPipelineReceipt((receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
             (receipt?.painPointRecorded ? ' · 已记挖出痛点' : ''));
         }
-        setEvidenceRevision(n => n + 1);
-        void load();
-        onChanged?.();
+        notifyCustomerMediaUpdated();
       }
       function locate(source) {
         openPopup(null);
@@ -11552,6 +12699,45 @@ function screenshotDraftImages(item, localFiles) {
         setCenterFeed('chat');
         setJump({ id: source.sourceId || source.id, version: source.sourceVersion ?? source.version,
           sourceType: source.sourceType || source.source, quote: source.quote || source.excerpt, recordingId: source.recordingId });
+      }
+      function locateFactsEvidence(source) {
+        const target = profileResolveEvidence(source, factsProfile.profile);
+        if (!target) {
+          setNotice({ error: true, text: '未找到可定位的原文信息。' });
+          return;
+        }
+        if (target.origin === 'recording' || target.origin === 'markdown') {
+          transcript({ recordingId: target.recordingId, selected: target.turnIndex, transcriptVersion: target.transcriptVersion });
+          return;
+        }
+        if (target.origin === 'note') {
+          const matched = profileFindNoteEvent(events, target);
+          if (!matched) {
+            setNotice({ error: true, text: '对应速记原文已不存在或超出最近记录范围。' });
+            return;
+          }
+          openPopup(null);
+          setDrawer?.('');
+          if (['note', 'paste'].includes(matched.source)) {
+            setCenterFeed('chat');
+            setJump({ origin: 'note', id: matched.id || target.eventId, at: matched.at, quote: target.excerpt, fromFacts: true, nonce: Date.now() });
+          } else {
+            setActivityHighlight({ id: matched.id ?? null, at: matched.at || '' });
+            setCenterFeed('activity');
+          }
+          return;
+        }
+        openPopup(null);
+        setDrawer?.('');
+        setCenterFeed('chat');
+        setJump({
+          origin: target.origin,
+          id: target.messageId || target.evidenceId,
+          at: target.at,
+          quote: target.excerpt,
+          fromFacts: true,
+          nonce: Date.now(),
+        });
       }
       function transcript(rec) { openPopup({ title: '通话转写', recording:rec }); }
       function inspectPlanSource(item) {
@@ -11633,6 +12819,41 @@ function screenshotDraftImages(item, localFiles) {
                 onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
                 onChange: event => setNoteNextDate(event.target.value),
               }))));
+      const gradeReviewHint = factsProfile.profile?.grade?.reviewHint || card.grade?.reviewHint || null;
+      const gradeReviewHintButton = gradeReviewHint && h('button', {
+        type: 'button',
+        className: 'sales-facts-grade-hint',
+        'aria-label': (gradeReviewHint.label || '建议复核') + (gradeReviewHint.reason ? '：' + gradeReviewHint.reason : '') + '，点开看原文',
+        onClick: () => locateFactsEvidence(gradeReviewHint),
+      },
+      h('span', { className: 'sales-pill', 'data-tone': 'orange' }, gradeReviewHint.label || '建议复核'),
+      gradeReviewHint.reason && h('span', null, gradeReviewHint.reason),
+      h('span', { style: { color: 'var(--blue)' } }, '看原文 ›'));
+      const askGapCallback = canUseCoach && !card.contactRestricted
+        ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口')
+        : null;
+      const renderProfileSection = (includeLegacySummaryCard = false) => {
+        if (factsProfile.mode === 'legacy') {
+          return h(Fragment, null,
+            includeLegacySummaryCard && h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
+            h(CrmPortraitGrid, {
+              id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
+              onAskGap: askGapCallback,
+            }));
+        }
+        return h(CrmFactsProfile, {
+          id,
+          profileState: factsProfile,
+          detail,
+          editable,
+          canEditPortrait: editable && actions?.portrait !== false,
+          onRefresh: factsProfile.refresh,
+          onProfileUpdated: factsProfile.setProfile,
+          onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
+          onAskGap: askGapCallback,
+          onLocateEvidence: locateFactsEvidence,
+        });
+      };
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
           h('div', { className: 'name' },
@@ -11652,10 +12873,12 @@ function screenshotDraftImages(item, localFiles) {
         h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
           contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
           contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
-            editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
-              disabled: busy,
-              onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
-            })),
+            h(Fragment, null,
+              gradeReviewHintButton,
+              editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
+                disabled: busy,
+                onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
+              }))),
           contextChip('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || ''), null),
           contextChip('下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
             ? (card.wakeAt ? ' · 唤醒 ' + card.wakeAt : '')
@@ -11676,10 +12899,7 @@ function screenshotDraftImages(item, localFiles) {
       function popupContents() {
         if (!popup) return null;
         if (popup.portrait) return h(Fragment, null,
-              h(CrmPortraitGrid, {
-                id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
-                onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
-              }),
+              renderProfileSection(false),
               h('section', { className: 'sales-soft-card sales-rail-card', 'aria-label': '三层标签管理' },
                 h('div', { className: 'sales-toolbar' },
                   h('strong', { style: { fontSize: '12.5px' } }, '三层标签'),
@@ -11716,6 +12936,7 @@ function screenshotDraftImages(item, localFiles) {
           canUseCoach && !plan.data?.restriction && visButton('请军师准备提纲', () =>
             triggerCoachFromContext('请根据已核实的沟通记录和知识库，为这项工作列出可核对的资料提纲，不做未经确认的报价：' + popup.material.title), 'primary', 'sparkles'));
         if (popup.recording) return h(CallTranscript, { id, recording:popup.recording, plan, onClose:()=>openPopup(null),
+          onRefreshed: () => notifyCustomerMediaUpdated(),
           onAdjust: item => { openPopup(null); plan.edit({ action: item.state === 'review' ? 'accept' : 'edit', item }); } });
         if (popup.fact) return h(WorkbenchFact, { id, fact: popup.fact, data: plan.data, enabled: editable && !plan.locked,
           onFull: () => openPopup({ portrait: true, title: '画像与标签' }), onReload: plan.refresh,
@@ -11770,11 +12991,7 @@ function screenshotDraftImages(item, localFiles) {
           centerFeed === 'profile' && h('div', { className: 'v-profile-tab', 'aria-label': '画像与跟进计划' },
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
-            h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
-            h(CrmPortraitGrid, {
-              id, editable: editable && actions?.portrait !== false, onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
-              onAskGap: canUseCoach && !card.contactRestricted ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口') : null,
-            })),
+            renderProfileSection(true)),
           centerFeed === 'deals' && h(CustomerDealsPanel, {
             id, customerVersion: detail.version, editable, revision: dealsRevision,
             onChanged: () => { void load(); onChanged?.(); },
@@ -11786,10 +13003,13 @@ function screenshotDraftImages(item, localFiles) {
                   h('strong', { style: { fontSize: '13px' } }, '完整跟进时间轴（近 ' + events.length + ' 条）'),
                   quietButton('回到聊天记录', { onClick: () => setCenterFeed('chat') })),
                 events.length > 0
-                  ? h('ul', { className: 'sales-events' }, ...events.slice(0, 30).map((ev, idx) => h('li', { key: ev.id || idx },
-                    h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || eventLabel[ev.type] || ev.type || '跟进') + ' · ' +
-                      timelineActor(ev,card,{id:personId,name:personName}) + ' · ' + crmStamp(ev.at)),
-                    h('span', null, ev.text || '—'))))
+                  ? h('ul', { className: 'sales-events' }, ...events.slice(0, 30).map((ev, idx) => {
+                    const matchedEv = activityHighlight && ((activityHighlight.id != null && ev.id === activityHighlight.id) || (activityHighlight.at && ev.at === activityHighlight.at));
+                    return h('li', { key: ev.id || idx, className: matchedEv ? 'v-match' : undefined },
+                      h('span', { className: 'sales-label' }, (crmEventNames[ev.type] || eventLabel[ev.type] || ev.type || '跟进') + ' · ' +
+                        timelineActor(ev,card,{id:personId,name:personName}) + ' · ' + crmStamp(ev.at)),
+                      h('span', null, ev.text || '—'));
+                  }))
                   : caption('暂无跟进动态。'))),
         transferOpen && h(CustomerTransferModal, {
           id, customerName: shortName, canOffer: editable,
@@ -12803,7 +14023,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent;
         color: var(--muted); cursor: default; white-space: nowrap;
       }
-      .sales-visual .v-flow .v-match .bubble, .sales-visual .v-flow .callout.v-match {
+      .sales-visual .v-flow .v-match .bubble, .sales-visual .v-flow .callout.v-match, .sales-visual .v-flow .internal.v-match {
         border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft);
       }
       .sales-visual .v-flow .callout audio, .sales-visual .v-file-media audio { width: 100%; height: 34px; }
@@ -12952,7 +14172,15 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
     function visualSource(rows, jump) {
       const id = jump?.sourceId ?? jump?.id;
-      if (!id) return null;
+      if (!id && jump?.origin !== 'note') return null;
+      if (jump?.origin === 'note') {
+        const matchedNote = profileFindNoteEvent(rows.filter(item => item.note).map(item => item.note), {
+          eventId: id, at: jump.at, excerpt: jump.quote,
+        });
+        const noteRow = matchedNote && rows.find(item => item.note === matchedNote);
+        if (noteRow) return { key: noteRow.key };
+        return { hint: '未找到对应速记原文，可能已撤回或超出最近记录范围。' };
+      }
       const rec = /^recording:(.+):\d+$/.exec(id);
       if (rec || jump.sourceType === 'phone_asr') {
         const row = rows.find(item => item.rec?.recordingId === (rec?.[1] || id));
@@ -12961,12 +14189,23 @@ function callPendingList({request,signal,onSelect,customerId}) {
       }
       const position = rows.find(item=>item.slot?.side==='at' && item.slot.anchor===id);
       if(position)return {key:position.key};
-      const row = rows.find(item => item.message && String(item.message.id) === String(id));
-      if (!row) return { missing: true };
-      const version = jump.sourceVersion ?? jump.version;
-      if ((version != null && row.message.version !== version) ||
-          (jump.sourceType && jump.sourceType !== row.message.source)) {
-        return { hint: '来源版本已变化，请核对最新记录。' };
+      const row = rows.find(item => item.message && (jump.fromFacts ? profileMessageMatches(item.message, id) : String(item.message.id) === String(id)));
+      if (!row) {
+        if (jump?.origin === 'unknown') {
+          const matchedNote = profileFindNoteEvent(rows.filter(item => item.note).map(item => item.note), {
+            eventId: id, at: jump.at, excerpt: jump.quote,
+          });
+          const noteRow = matchedNote && rows.find(item => item.note === matchedNote);
+          if (noteRow) return { key: noteRow.key };
+        }
+        return { missing: true };
+      }
+      if (!jump?.fromFacts) {
+        const version = jump.sourceVersion ?? jump.version;
+        if ((version != null && row.message.version !== version) ||
+            (jump.sourceType && jump.sourceType !== row.message.source)) {
+          return { hint: '来源版本已变化，请核对最新记录。' };
+        }
       }
       return { key: row.key };
     }
@@ -13021,7 +14260,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
         if (!root) return;
         if (search.current.jump !== jump) search.current = { jump, pages: 0 };
         // Bound automatic lookups. Older pages remain accessible via the explicit history control.
-        if (target?.missing && state.nextCursor && search.current.pages < 3) {
+        const maxLookupPages = jump?.fromFacts ? 20 : 3;
+        if (target?.missing && state.nextCursor && search.current.pages < maxLookupPages) {
           search.current.pages++;
           void load();
           return;
@@ -13091,7 +14331,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
           if(writable && slot.side==='at' && row.original===state.messages.at(-1)) content.push(h('button',{
             type:'button',key:'after:'+row.key,className:'call-gap',...place(null,row.original,'after')},'＋ 在此之后插入通话'));
         } else if (note) {
-          content.push(h('div', { ...props, className: 'internal' },
+          content.push(h('div', { ...props, className: 'internal' + (match ? ' v-match' : ''), 'data-source-id': note.id || undefined },
             h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
         } else if (rec?.kind==='markdown') {
@@ -13112,7 +14352,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
               rec.state && onTranscript
                 ? h('button', { type:'button', className:'txt push v-transcript-open', 'aria-label':'查看通话转写 · ' + time,
                     onClick: e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.closest('details')?.querySelector('audio')?.pause(); onTranscript(rec); } },
-                  rec.speakerReviewPending ? '核对发言人' : !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
+                  (writable && rec.speakerReviewPending) ? '核对发言人' : !rec.asrConfigured && rec.state === 'queued' ? '转写未启用' : transcriptionLabel(rec.state))
                 : h('span', { className: 'blue push' }, rec.mediaUrl ? '播放录音' : '暂不可用'), visIcon('chevron-down')),
             match && h('div', { className: 'minor' }, target.hint),
             h('div', { className: 'trans fine' },
@@ -15167,6 +16407,18 @@ function callPendingList({request,signal,onSelect,customerId}) {
         ready: true,
         onChanged: () => setMediaRevision(n => n + 1),
       });
+      useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+        const onUpdated = event => {
+          if (event?.detail?.id === currentId) {
+            setMediaRevision(n => n + 1);
+            setStaleCheckNonce(n => n + 1);
+            plan.refresh();
+          }
+        };
+        window.addEventListener('sales-customer-updated', onUpdated);
+        return () => window.removeEventListener('sales-customer-updated', onUpdated);
+      }, [currentId]);
       const planRevoked = Boolean(plan.error && ([401, 403, 404].includes(plan.error.status) ||
         Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)));
       const allowWrite = !sessionRevoked && !planRevoked;

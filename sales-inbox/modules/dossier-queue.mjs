@@ -5,6 +5,8 @@ import { projectionDatabase } from '../store/projection.mjs';
 import { hasTable } from '../customer-identity-db.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
+export const factBackfillPrefix='@facts:';
+
 function ensureQueue(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS customer_dossier_jobs (
     lead TEXT PRIMARY KEY, generation INTEGER NOT NULL, due INTEGER, attempts INTEGER NOT NULL, issue TEXT NOT NULL
@@ -37,13 +39,15 @@ export function createDossierQueue(folder, { storage, now = Date.now } = {}) {
     try { immediate(db, () => markDossier(db, lead)); } finally { db.close(); }
   }
 
-  function dossierJobs({ canonicalOnly = false, includeLocal = false, exclude = [] } = {}) {
+  function dossierJobs({ canonicalOnly = false, includeLocal = false, exclude = [], backfill = [] } = {}) {
     const canonical = "(length(lead) = 30 AND lead GLOB 'WECOM-*' AND substr(lead, 7) NOT GLOB '*[^a-f0-9]*')";
     const subject = canonicalOnly ? (includeLocal ? '(' + canonical + " OR lead GLOB 'local-wecom-*')" : canonical)
       : "lead NOT GLOB 'claim-*'";
     return readExisting(db => hasTable(db, 'customer_dossier_jobs')
-      ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ? AND ${subject}
-        AND lead NOT IN (SELECT value FROM json_each(?)) ORDER BY due LIMIT 4`).all(now(), JSON.stringify(exclude)) : [], []);
+      ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ?
+        AND ((${subject} AND lead NOT GLOB '@facts:*') OR lead IN (SELECT value FROM json_each(?)))
+        AND lead NOT IN (SELECT value FROM json_each(?)) ORDER BY due LIMIT 4`)
+        .all(now(),JSON.stringify(backfill),JSON.stringify(exclude)) : [], []);
   }
 
   function dossierJob(lead) {

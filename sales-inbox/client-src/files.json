@@ -2,6 +2,7 @@
   "entry.js",
   "../customer-media.mjs",
   "../../mobile-client/src/page-dialog.js",
+  "../../mobile-client/src/profile-facts.js",
   "../../mobile-client/src/speaker-review.js",
   "../../mobile-client/src/call-transcript.js",
   "../../mobile-client/src/actor-name.js",
