@@ -34,14 +34,14 @@ function pc(exportNames, respond) {
   const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportNames.join(', ') + ' };');
   runInNewContext(code, {
-    URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, TextDecoder, FormData, Uint8Array, crypto,
+    URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, TextDecoder, TextEncoder, FormData, Uint8Array, crypto,
     setTimeout: (fn, ms, ...args) => { const timer = setTimeout(fn, ms, ...args); timer.unref?.(); return timer; }, clearTimeout,
     fetch: async (url, init = {}) => {
       const path = String(url).replace('/sales/m-api', '');
       if (path.includes('pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'a'.repeat(43), expiresAt: Date.now() + 600000 });
       const json = typeof init.body === 'string' ? JSON.parse(init.body) : null;
-      calls.push({ path, json, body: init.body });
-      return respond(path, json, calls);
+      calls.push({ path, method: init.method || 'GET', json, body: init.body });
+      return respond(path, json, calls, init);
     },
     window: { location: new URL('https://office.example/sales/team'), addEventListener() {}, removeEventListener() {},
       [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; } },
@@ -71,85 +71,188 @@ function pc(exportNames, respond) {
   return { api, calls, draw, dispose() { for (const effect of effects) effect?.cleanup?.(); } };
 }
 
-test('通用问答只发问题和编号，保留会话追问，未核价回答不可复制', async t => {
+test('无客户对话走统一 /coach/chat，只发问题和编号（不带客户与批次），支持粘贴文本，未核价回答不可复制', async t => {
   const answers = [
-    { text: '课程共 12 节。', refs: ['K1'], priceVerification: { priceUnverified: false, citations: [] } },
-    { text: '费用为［待核价］', refs: [], priceVerification: { priceUnverified: true, citations: [] } },
+    { messageId: 'm1', text: '课程共 12 节。', refs: ['K1'], priceVerification: { priceUnverified: false, citations: [] }, drafts: [] },
+    { messageId: 'm2', text: '费用为［待核价］', refs: [], priceVerification: { priceUnverified: true, citations: [] }, drafts: [] },
   ];
-  const f = pc(['CoachGeneralPanel', 'DraftCard'], (path, json, calls) => new Response(sse([
-    ['meta', { mode: 'general', conversationId: 'conv-1', requestId: json.requestId, knowledge: [], knowledgeStatus: 'matched' }],
-    ['delta', { text: '片段' }], ['answer', answers[calls.length - 1]], ['done', {}],
-  ]), { headers: { 'content-type': 'text/event-stream' } }));
+  let chatCount = 0;
+  const f = pc(['CoachChatPanel', 'CoachAssistantBubble'], (path, json) => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    const answer = answers[chatCount++];
+    return new Response(sse([
+      ['status', { stage: 'searching' }],
+      ['meta', { conversationId: 'conv-1', requestId: json.requestId, generation: json.generation, customerId: null, knowledge: [{ ref: 'K1', title: '课程介绍', url: 'https://docs.feishu.cn/wiki/k1' }], knowledgeStatus: 'matched' }],
+      ['delta', { text: '片段' }],
+      ['answer', answer],
+      ['done', {}],
+    ]), { headers: { 'content-type': 'text/event-stream' } });
+  });
   t.after(f.dispose);
+  let resetNonce = 0;
+  const draw = () => f.draw('CoachChatPanel', { customerId: null, resetNonce });
   const ask = async text => {
-    findAll(f.draw('CoachGeneralPanel'), n => n.tag === 'textarea')[0].props.onChange({ target: { value: text } });
-    findAll(f.draw('CoachGeneralPanel'), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+    findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: text } });
+    findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
     await settle();
-    return findAll(f.draw('CoachGeneralPanel'), n => n.tag === f.api.DraftCard);
+    return findAll(draw(), n => n.tag === f.api.CoachAssistantBubble);
+  };
+  const bubbleRender = props => {
+    const b = pc(['CoachAssistantBubble'], () => assert.fail('不应请求'));
+    const tree = b.draw('CoachAssistantBubble', props);
+    b.dispose();
+    return tree;
   };
   const first = await ask('课程有几节？');
   assert.equal(first.length, 1);
-  assert.equal(first[0].props.text, '课程共 12 节。', '完整答案不能接在片段后面');
-  assert.equal(first[0].props.priceBlocked, false);
+  assert.equal(first[0].props.message.text, '课程共 12 节。', '完整答案替换 delta，不能接在片段后面');
+  const firstTree = bubbleRender(first[0].props);
+  assert.match(textOf(firstTree), /复制回答/);
+  assert.doesNotMatch(textOf(firstTree), /待核价/);
+
   const second = await ask('多少钱？');
-  assert.equal(second[1].props.priceBlocked, true);
-  assert.deepEqual(f.calls.map(call => call.path), ['/coach/general', '/coach/general']);
-  assert.deepEqual(Object.keys(f.calls[0].json).sort(), ['question', 'requestId']);
-  assert.deepEqual(Object.keys(f.calls[1].json).sort(), ['conversationId', 'question', 'requestId']);
-  assert.equal(f.calls[1].json.conversationId, 'conv-1');
-  assert.notEqual(f.calls[0].json.requestId, f.calls[1].json.requestId);
-  buttonOf(f.draw('CoachGeneralPanel'), '开启新对话').props.onClick();
-  assert.equal(findAll(f.draw('CoachGeneralPanel'), n => n.tag === f.api.DraftCard).length, 0);
+  assert.equal(second.length, 2);
+  const secondTree = bubbleRender(second[1].props);
+  assert.match(textOf(secondTree), /待核价 · 暂停复制/);
+  assert.doesNotMatch(textOf(secondTree), /复制回答/);
+
+  const chatCalls = f.calls.filter(call => call.path === '/coach/chat');
+  assert.equal(chatCalls.length, 2);
+  assert.deepEqual(Object.keys(chatCalls[0].json).sort(), ['generation', 'question', 'requestId']);
+  assert.deepEqual(Object.keys(chatCalls[1].json).sort(), ['conversationId', 'generation', 'question', 'requestId']);
+  assert.equal(chatCalls[1].json.conversationId, 'conv-1');
+  assert.notEqual(chatCalls[0].json.requestId, chatCalls[1].json.requestId);
+
+  resetNonce += 1;
+  draw();
+  assert.equal(findAll(draw(), n => n.tag === f.api.CoachAssistantBubble).length, 0, '新对话清空消息列表');
 });
 
-test('通用问答拒绝客户军师的回包、错配编号和缺少完整答案的结束', () => {
-  const { api } = pc(['generalReduce'], () => assert.fail('不应请求'));
-  const live = { status: 'streaming', requestId: 'r1', meta: null, text: '', answer: null, error: null };
-  const step = (event, data) => api.generalReduce(live, { event, data: JSON.stringify(data) });
-  assert.equal(step('meta', { mode: 'customer' }).error.code, 'AI_OUTPUT_INVALID');
-  assert.equal(step('meta', { mode: 'general', requestId: 'r2' }).error.code, 'AI_OUTPUT_INVALID');
-  assert.equal(step('done', {}).error.code, 'AI_OUTPUT_INVALID');
-  assert.equal(step('error', { code: 'AI_QUOTA_EXCEEDED' }).status, 'error');
+test('对话流协议校验：拒绝错配客户、错配请求编号、错配代次和缺少完整答案的结束', () => {
+  const { api } = pc(['coachChatCreateTurn', 'coachChatReduce'], () => assert.fail('不应请求'));
+  const generalLive = api.coachChatCreateTurn({ requestJson: { requestId: 'r1', generation: 1 }, customerId: null, generation: 1 });
+  const stepG = (event, data) => api.coachChatReduce(generalLive, { event, data: JSON.stringify(data) });
+  assert.equal(stepG('meta', { customerId: customer, requestId: 'r1', generation: 1 }).error.code, 'AI_OUTPUT_INVALID', '无客户对话拒绝带 customerId 的回包');
+  assert.equal(stepG('meta', { customerId: null, requestId: 'r2', generation: 1 }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(stepG('meta', { customerId: null, requestId: 'r1', generation: 9 }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(stepG('done', {}).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(stepG('error', { code: 'AI_QUOTA_EXCEEDED' }).status, 'error');
+
+  const custLive = api.coachChatCreateTurn({ requestJson: { requestId: 'r3', customerId: customer, generation: 2 }, customerId: customer, generation: 2 });
+  const stepC = (event, data) => api.coachChatReduce(custLive, { event, data: JSON.stringify(data) });
+  assert.equal(stepC('meta', { customerId: 'WECOM-other', requestId: 'r3', generation: 2 }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(stepC('meta', { customerId: null, requestId: 'r3', generation: 2 }).error.code, 'AI_OUTPUT_INVALID');
 });
 
-test('客户军师每轮换请求编号，沿用服务端会话，附带历史批次，开启新对话后清空', async t => {
-  const f = pc(['CoachPanel'], (path, json) => new Response(sse([
-    ['meta', { customerId: customer, conversationId: 'conv-c', requestId: json.requestId, knowledge: [] }],
-    ['section', { name: 'approach' }], ['delta', { text: '先约时间' }], ['done', {}],
-  ])));
+test('有客户对话每轮换请求编号，断流算未完成且重试沿用原 requestId，新对话清空会话', async t => {
+  let mode = 'ok';
+  const f = pc(['CoachChatPanel', 'CoachAssistantBubble'], (path, json) => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    if (mode === 'cut') {
+      // 断流：缺少 done 事件，必须算未完成
+      return new Response(sse([
+        ['meta', { customerId: customer, conversationId: 'conv-c', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+        ['delta', { text: '说到一半' }],
+      ]));
+    }
+    return new Response(sse([
+      ['meta', { customerId: customer, conversationId: 'conv-c', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+      ['delta', { text: '流式片段' }],
+      ['answer', { messageId: 'm-' + json.requestId, text: '先约时间', refs: [], drafts: [{ id: 'd1', text: '明天上午方便通话吗？' }] }],
+      ['done', {}],
+    ]));
+  });
   t.after(f.dispose);
-  const props = { lead: { id: customer, name: '张校长' }, plan: { data: { mediaRevision: 1 } }, contextBatches: ['old-1'] };
-  const draw = () => f.draw('CoachPanel', props);
+  let resetNonce = 0;
+  let contextBatches = ['old-1'];
+  const draw = () => f.draw('CoachChatPanel', {
+    customerId: customer,
+    card: { id: customer, name: '张校长' },
+    plan: { data: { mediaRevision: 1 } },
+    contextBatches,
+    setContextBatches: next => { contextBatches = typeof next === 'function' ? next(contextBatches) : next; },
+    resetNonce,
+  });
+  // 第 1 轮附带历史截图批次
+  findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: '怎么跟进？' } });
   findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
   await settle();
-  buttonOf(draw(), '重新生成').props.onClick();
-  await settle();
-  const [first, second] = f.calls.map(call => call.json);
-  assert.deepEqual(first.contextBatchIds, ['old-1']);
-  assert.equal(first.conversationId, undefined);
-  assert.equal(second.conversationId, 'conv-c');
-  assert.notEqual(first.requestId, second.requestId);
-  buttonOf(draw(), '开启新对话').props.onClick();
+  // 第 2 轮遭遇断流（未收到 done）
+  mode = 'cut';
+  findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: '客户嫌贵怎么办？' } });
   findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
   await settle();
-  assert.equal(f.calls[2].json.conversationId, undefined);
+  const afterCut = findAll(draw(), n => n.tag === f.api.CoachAssistantBubble);
+  assert.equal(afterCut[1].props.message.status, 'error');
+  assert.equal(afterCut[1].props.message.error.code, 'STREAM_INCOMPLETE', '断流必须判定为未完成');
+  // 点击重试：沿用原 requestId，不重复追加用户气泡
+  mode = 'ok';
+  afterCut[1].props.onRetry(afterCut[1].props.message);
+  await settle();
+  const chatCalls = f.calls.filter(c => c.path === '/coach/chat').map(c => c.json);
+  assert.deepEqual(chatCalls[0].contextBatchIds, ['old-1']);
+  assert.equal(chatCalls[0].conversationId, undefined);
+  assert.equal(chatCalls[1].conversationId, 'conv-c');
+  assert.notEqual(chatCalls[0].requestId, chatCalls[1].requestId, '新问题必须用新的 requestId');
+  assert.equal(chatCalls[2].requestId, chatCalls[1].requestId, '重试必须沿用原 requestId');
+  assert.equal(findAll(draw(), n => n.tag === f.api.CoachAssistantBubble).length, 2, '重试原位替换不复制气泡');
+  // 新对话清空 conversationId
+  resetNonce += 1;
+  draw();
+  findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: '新话题' } });
+  findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await settle();
+  const afterReset = f.calls.filter(c => c.path === '/coach/chat').map(c => c.json);
+  assert.equal(afterReset[3].conversationId, undefined);
+  assert.notEqual(afterReset[3].requestId, afterReset[2].requestId);
 });
 
-test('勿扰客户只提示限制，不会自动改用通用问答', async t => {
-  const f = pc(['CoachModuleHost', 'CoachCustomerSession', 'CoachGeneralPanel'], path => Response.json(path.startsWith('/customers?')
-    ? { items: [{ id: customer, name: '张校长' }] }
-    : { version: 1, canEdit: true, readOnly: false, access: { actions: { coach: true } },
-      customer: { id: customer, name: '张校长', canEdit: true, contactRestricted: true } }));
+test('勿扰客户和同事只读客户只提示限制，不会自动改为无客户提问；手动移除客户标签后开启新对话', async t => {
+  const f = pc(['CoachModuleHost', 'CoachCustomerSession', 'CoachChatPanel'], path => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    if (path.includes('colleague')) {
+      return Response.json({
+        version: 1, canEdit: false, readOnly: true, access: { actions: { coach: false } },
+        customer: { id: 'WECOM-colleague0000000000000000', name: '同事客户', canEdit: false, readOnly: true },
+      });
+    }
+    return Response.json({
+      version: 1, canEdit: true, readOnly: false, access: { actions: { coach: true } },
+      customer: { id: customer, name: '张校长', canEdit: true, contactRestricted: true },
+    });
+  });
   t.after(f.dispose);
-  const draw = () => f.draw('CoachModuleHost', { selectedId: customer });
+  const draw = (selectedId = customer) => f.draw('CoachModuleHost', { selectedId });
   draw(); draw();
   await settle();
   const tree = draw();
   assert.match(textOf(tree), /客户已设勿扰/);
-  for (const name of ['CoachCustomerSession', 'CoachGeneralPanel']) assert.equal(findAll(tree, n => n.tag === f.api[name]).length, 0, name);
+  assert.equal(findAll(tree, n => n.tag === f.api.CoachCustomerSession).length, 0);
+  assert.equal(findAll(tree, n => n.tag === f.api.CoachChatPanel).length, 0, '勿扰客户不得自动切到无客户提问');
   assert.ok(f.calls.every(call => !call.path.startsWith('/coach/')));
-  buttonOf(tree, '通用知识问答').props.onClick();
-  assert.equal(findAll(draw(), n => n.tag === f.api.CoachGeneralPanel).length, 1);
+
+  // 同事的客户只读，不能用军师
+  const ro = pc(['CoachModuleHost', 'CoachCustomerSession', 'CoachChatPanel'], () => Response.json({
+    version: 1, canEdit: false, readOnly: true, access: { actions: { coach: false } },
+    customer: { id: 'WECOM-colleague0000000000000000', name: '同事客户', canEdit: false, readOnly: true },
+  }));
+  t.after(ro.dispose);
+  ro.draw('CoachModuleHost', { selectedId: 'WECOM-colleague0000000000000000' });
+  await settle();
+  const roTree = ro.draw('CoachModuleHost', { selectedId: 'WECOM-colleague0000000000000000' });
+  assert.match(textOf(roTree), /同事负责的客户（只读）/);
+  assert.equal(findAll(roTree, n => n.tag === ro.api.CoachCustomerSession).length, 0);
+  assert.equal(findAll(roTree, n => n.tag === ro.api.CoachChatPanel).length, 0);
+
+  // 仅在销售手动点击客户标签移除按钮后，才改为无客户新对话
+  const removeBtn = findAll(tree, n => n.tag === 'button' && n.props?.['aria-label'] === '移除客户，开始新对话')[0];
+  assert.ok(removeBtn, '输入框中的客户标签必须可手动移除');
+  removeBtn.props.onClick();
+  const afterRemove = draw();
+  const panel = findAll(afterRemove, n => n.tag === f.api.CoachChatPanel)[0];
+  assert.ok(panel, '手动移除客户后进入无客户新对话');
+  assert.equal(panel.props.customerId, null);
+  assert.match(panel.props.transitionNote, /移除客户.*新对话/);
 });
 
 const image = name => new File(['图片' + name], name, { type: 'image/png' });
@@ -224,12 +327,571 @@ test('确认时才判为高风险会自动展开并换用新风险版本，证�
   assert.equal(buttonOf(f.draw(), '保存到聊天记录'), undefined);
 });
 
-test('录音状态提示：发言人待核对时只说作背景', () => {
-  const { api } = pc(['coachRecordingNote'], () => assert.fail('不应请求'));
-  const rec = more => ({ recordingId: 'r', occurredAt: '2026-12-20T00:00:00Z', state: 'ready', ...more });
-  assert.match(api.coachRecordingNote([rec({ speakerReviewPending: true })]).text, /待核对.*背景/);
-  assert.match(api.coachRecordingNote([rec({ state: 'failed', occurredAt: '2026-12-01T00:00:00Z' }), rec()]).text, /已转写/);
-  assert.equal(api.coachRecordingNote([]), null);
+test('通话缺转写提醒只在影响回答时显示', () => {
+  const f = pc(['CoachAssistantBubble'], () => assert.fail('不应请求'));
+  const base = { id: 'a1', role: 'assistant', status: 'done', text: '建议约周四沟通', refs: [], knowledge: [], drafts: [] };
+  assert.doesNotMatch(textOf(f.draw('CoachAssistantBubble', { message: { ...base, missingCalls: 0 } })), /缺少完整转写/);
+  assert.match(textOf(f.draw('CoachAssistantBubble', { message: { ...base, missingCalls: 2 } })), /有 2 次通话缺少完整转写/);
+});
+
+test('对话式军师：推荐问题、多草稿换一条/转计划、直接粘贴图片与 coachSeed 跳转', async t => {
+  const pastedFiles = [];
+  const planCreated = [];
+  let consumedSeed = 0;
+  const f = pc(['CoachChatPanel', 'CoachSuggestions', 'CoachAssistantBubble', 'CoachDraftCard'], (path, json) => {
+    if (path.startsWith('/coach/suggestions')) {
+      return Response.json({
+        items: [
+          { id: 'sug-1', label: '怎么约电话？', question: '结合最近聊天，给一个自然的约电话开场白' },
+          { id: 'sug-2', label: '嫌贵怎么回？', question: '客户嫌贵时怎么回应' },
+        ],
+      });
+    }
+    return new Response(sse([
+      ['meta', { customerId: customer, conversationId: 'conv-s', requestId: json.requestId, generation: json.generation, knowledge: [{ ref: 'K1', title: '邀约话术', url: 'https://docs.feishu.cn/wiki/k1' }], knowledgeStatus: 'matched' }],
+      ['answer', {
+        messageId: 'm1',
+        text: '先认同顾虑再约电话。',
+        refs: ['K1'],
+        priceVerification: { priceUnverified: false, citations: [] },
+        drafts: [
+          { id: 'd1', text: '第一版草稿：方便明天沟通 10 分钟吗？', refs: ['K1'] },
+          { id: 'd2', text: '第二版草稿：我先把案例发您，后天电话聊。', refs: ['K1'] },
+        ],
+      }],
+      ['done', {}],
+    ]));
+  });
+  t.after(f.dispose);
+  const props = {
+    customerId: customer,
+    card: { id: customer, name: '张校长' },
+    plan: { data: { mediaRevision: 1, serverNow: '2026-12-22T02:00:00Z', items: [] } },
+    canShot: true,
+    onPasteImages: files => pastedFiles.push(...files),
+    onCreatePlan: (text, done) => { planCreated.push(text); done({ id: 'p1', title: text, state: 'open', day: '2026-12-23' }); },
+  };
+  const draw = (extra = {}) => f.draw('CoachChatPanel', { ...props, ...extra });
+  draw();
+  await settle();
+  const initialTree = draw();
+  const sugNode = findAll(initialTree, n => n.tag === f.api.CoachSuggestions)[0];
+  assert.equal(sugNode.props.compact, false, '开始对话前推荐问题完整展示');
+  assert.equal(sugNode.props.items.length, 2);
+
+  // 直接粘贴图片进入 ScreenshotImport 流程
+  let prevented = false;
+  const pasteFile = image('paste.png');
+  findAll(initialTree, n => n.tag === 'textarea')[0].props.onPaste({
+    defaultPrevented: false,
+    preventDefault() { prevented = true; },
+    clipboardData: { files: [pasteFile], items: [] },
+  });
+  assert.equal(prevented, true);
+  assert.equal(pastedFiles.length, 1);
+
+  // 点击推荐问题：携带 suggestionId 发送
+  sugNode.props.onPick(sugNode.props.items[0]);
+  await settle();
+  const afterSug = draw();
+  const sugAfter = findAll(afterSug, n => n.tag === f.api.CoachSuggestions)[0];
+  assert.equal(sugAfter.props.compact, true, '开始对话后推荐问题收起为紧凑条');
+  const firstChat = f.calls.find(c => c.path === '/coach/chat').json;
+  assert.equal(firstChat.suggestionId, 'sug-1');
+  assert.equal(firstChat.question, '结合最近聊天，给一个自然的约电话开场白');
+
+  // 草稿卡片：换一条切换多条草稿 + 转为计划
+  const draftH = pc(['CoachDraftCard'], () => assert.fail('不应请求'));
+  t.after(draftH.dispose);
+  const bubble = findAll(afterSug, n => n.tag === f.api.CoachAssistantBubble)[0];
+  const draftProps = {
+    drafts: bubble.props.message.drafts,
+    knowledge: bubble.props.message.knowledge,
+    stale: false,
+    canCreatePlan: true,
+    onCreatePlan: props.onCreatePlan,
+    planData: props.plan.data,
+  };
+  const d1Tree = draftH.draw('CoachDraftCard', draftProps);
+  assert.match(textOf(d1Tree), /1 \/ 2.*第一版草稿/);
+  buttonOf(d1Tree, '换一条').props.onClick();
+  const d2Tree = draftH.draw('CoachDraftCard', draftProps);
+  assert.match(textOf(d2Tree), /2 \/ 2.*第二版草稿/);
+  buttonOf(d2Tree, '转为计划').props.onClick();
+  assert.equal(planCreated[0], '第二版草稿：我先把案例发您，后天电话聊。');
+  assert.match(textOf(draftH.draw('CoachDraftCard', draftProps)), /已转为内部计划/);
+
+  // coachSeed 从客户档案带问题跳转自动触发
+  draw({ seedTrigger: { id: 'seed-99', customerId: customer, question: '帮我了解客户机构规模' }, onSeedUsed: () => { consumedSeed += 1; } });
+  await settle();
+  assert.equal(consumedSeed, 1);
+  assert.equal(f.calls.filter(c => c.path === '/coach/chat').at(-1).json.question, '帮我了解客户机构规模');
+});
+
+test('历史对话抽屉与客户选择器：分页、打开恢复会话、404 清理、搜索接口和切客丢弃迟到回包', async t => {
+  // 1. 历史对话抽屉：列表分页、打开恢复会话（含 stale 标记）、404 移除条目
+  const picked = [];
+  const h = pc(['CoachHistoryDrawer'], path => {
+    if (path.startsWith('/coach/conversations?')) {
+      if (path.includes('cursor=p2')) {
+        return Response.json({ items: [{ conversationId: 'conv-gone', title: '已失效对话', customerId: null, customerName: null, updatedAt: '2026-12-21T01:00:00Z' }], nextCursor: null });
+      }
+      return Response.json({
+        items: [{ conversationId: 'conv-old', title: '张校长报价沟通', customerId: customer, customerName: '张校长', updatedAt: '2026-12-22T02:00:00Z' }],
+        nextCursor: 'p2',
+      });
+    }
+    if (path === '/coach/conversations/conv-old') {
+      return Response.json({
+        conversationId: 'conv-old',
+        title: '张校长报价沟通',
+        customerId: customer,
+        customerName: '张校长',
+        messages: [
+          { messageId: 'm1', role: 'user', text: '怎么报价？', attachments: { pastedChars: 45, screenshotCount: 1 }, at: '2026-12-22T02:00:00Z' },
+          { messageId: 'm2', role: 'assistant', text: '先了解规模再报价。', refs: [], knowledge: [], drafts: [{ id: 'd1', text: '方便说下校区数量吗？' }], stale: true, at: '2026-12-22T02:00:04Z' },
+        ],
+      });
+    }
+    if (path === '/coach/conversations/conv-gone') {
+      return Response.json({ code: 'NOT_FOUND', error: '不存在' }, { status: 404 });
+    }
+    return Response.json({});
+  });
+  t.after(h.dispose);
+  const drawH = () => h.draw('CoachHistoryDrawer', { open: true, currentId: customer, activeConversationId: '', onPick: data => picked.push(data), onClose() {} });
+  drawH();
+  await settle();
+  const hTree1 = drawH();
+  assert.match(textOf(hTree1), /张校长报价沟通.*加载更多/);
+  buttonOf(hTree1, '加载更多').props.onClick();
+  await settle();
+  const hTree2 = drawH();
+  assert.match(textOf(hTree2), /已失效对话/);
+  // 点 404 对话：提示并从列表移除
+  findAll(hTree2, n => n.tag === 'button' && /已失效对话/.test(textOf(n)))[0].props.onClick();
+  await settle();
+  const hTree3 = drawH();
+  assert.match(textOf(hTree3), /不存在或已无权查看/);
+  assert.doesNotMatch(textOf(hTree3), /已失效对话/);
+  // 点有效历史对话：返回完整消息与 stale: true
+  findAll(hTree3, n => n.tag === 'button' && /张校长报价沟通/.test(textOf(n)))[0].props.onClick();
+  await settle();
+  assert.equal(picked.length, 1);
+  assert.equal(picked[0].conversationId, 'conv-old');
+  assert.equal(picked[0].messages[1].stale, true);
+
+  // 2. 客户选择器按 /customers?scope=mine&planBucket=all&q= 搜索
+  const chosen = [];
+  const p = pc(['CoachCustomerPicker'], path => {
+    if (path.includes('q=%E7%8E%8B')) {
+      return Response.json({ items: [{ id: 'WECOM-wang00000000000000000000', name: '王校长' }], nextCursor: null });
+    }
+    return Response.json({ items: [{ id: customer, name: '张校长' }], nextCursor: null });
+  });
+  t.after(p.dispose);
+  const drawP = () => p.draw('CoachCustomerPicker', { open: true, currentId: customer, hasConversation: true, onSelect: item => chosen.push(item), onClear() {}, onClose() {} });
+  drawP();
+  await settle();
+  const pTree1 = drawP();
+  assert.match(textOf(pTree1), /更换或移除客户会开始新对话/);
+  findAll(pTree1, n => n.tag === 'input')[0].props.onChange({ target: { value: '王' } });
+  drawP();
+  await settle(220);
+  const pTree2 = drawP();
+  assert.ok(p.calls.some(c => c.path === '/customers?scope=mine&planBucket=all&q=%E7%8E%8B'), '必须按约定接口搜索客户');
+  findAll(pTree2, n => n.tag === 'button' && /王校长/.test(textOf(n)))[0].props.onClick();
+  assert.equal(chosen[0].id, 'WECOM-wang00000000000000000000');
+
+  // 3. 切换客户/会话后迟到的流式回包必须丢弃，绝不串到新客户
+  let releaseOld;
+  const oldStream = new Promise(r => { releaseOld = r; });
+  const enc = new TextEncoder();
+  const late = pc(['CoachChatPanel', 'CoachAssistantBubble'], path => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    return new Response(new ReadableStream({
+      async start(controller) {
+        await oldStream;
+        controller.enqueue(enc.encode(sse([
+          ['meta', { customerId: customer, conversationId: 'conv-a', knowledge: [] }],
+          ['answer', { messageId: 'm-a', text: '客户A的机密建议', refs: [], drafts: [] }],
+          ['done', {}],
+        ])));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  t.after(late.dispose);
+  const drawLate = cid => late.draw('CoachChatPanel', { customerId: cid, card: { id: cid, name: cid }, plan: { data: { mediaRevision: 1 } } });
+  findAll(drawLate(customer), n => n.tag === 'textarea')[0].props.onChange({ target: { value: '问客户A' } });
+  findAll(drawLate(customer), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  // 流尚未回来时立刻切到客户 B
+  drawLate('WECOM-bbbbbbbbbbbbbbbbbbbbbbbb');
+  releaseOld();
+  await settle(40);
+  const bTree = drawLate('WECOM-bbbbbbbbbbbbbbbbbbbbbbbb');
+  assert.equal(findAll(bTree, n => n.tag === late.api.CoachAssistantBubble).length, 0, '切客后客户A迟到回包绝不能串到客户B');
+  assert.doesNotMatch(textOf(bTree), /客户A的机密建议/);
+});
+
+test('对话式军师交互细节：停止后重试沿用 requestId、客户标签展开画像并打开档案、历史恢复续聊、智能滚动与引用安全链接', async t => {
+  const enc = new TextEncoder();
+  const openedCustomers = [];
+  let stoppable = true;
+  let markStarted;
+  const started = new Promise(r => { markStarted = r; });
+  const f = pc(['CoachChatPanel', 'CoachContextPopover', 'CoachAssistantBubble', 'CoachCitations'], (path, json, _calls, init) => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    if (stoppable) {
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(enc.encode(sse([
+            ['status', { stage: 'understanding' }],
+            ['meta', { customerId: customer, conversationId: 'conv-stop', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+            ['delta', { text: '正在输出前半段…' }],
+          ])));
+          markStarted();
+          init?.signal?.addEventListener('abort', () => { try { controller.error(new DOMException('Aborted', 'AbortError')); } catch {} }, { once: true });
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    return new Response(sse([
+      ['meta', { customerId: customer, conversationId: json.conversationId || 'conv-stop', requestId: json.requestId, generation: json.generation, knowledge: [
+        { ref: 'K1', title: '安全文档', url: 'https://docs.feishu.cn/wiki/safe' },
+        { ref: 'K2', title: '危险协议', url: 'javascript:alert(1)' },
+      ], knowledgeStatus: 'matched' }],
+      ['answer', { messageId: 'm-ok', text: '完整恢复回答', refs: ['K1', 'K2'], drafts: [] }],
+      ['done', {}],
+    ]), { headers: { 'content-type': 'text/event-stream' } });
+  });
+  t.after(f.dispose);
+  let hydratedConv = null;
+  const baseProps = () => ({
+    customerId: customer,
+    card: { id: customer, name: '张校长 · 蓝天教育', grade: { grade: 'A' } },
+    plan: { data: { mediaRevision: 1, profile: { city: '深圳', need: 'AI 招生', worry: '老师学不会' }, interactionDays: [{ customer: { id: 'q1', excerpt: '下周想看演示' } }] } },
+    onOpenCustomer: id => openedCustomers.push(id),
+    hydratedConv,
+  });
+  const draw = () => f.draw('CoachChatPanel', baseProps());
+
+  // 1. 默认收起画像，点击客户标签展开画像与重点，可打开客户档案
+  const initTree = draw();
+  assert.equal(findAll(initTree, n => n.tag === f.api.CoachContextPopover).length, 0, '客户画像默认收起');
+  const tagBtn = findAll(initTree, n => n.tag === 'button' && n.props?.['aria-controls'] === 'coach-profile-popover')[0];
+  tagBtn.props.onClick();
+  const expandedTree = draw();
+  const popNode = findAll(expandedTree, n => n.tag === f.api.CoachContextPopover)[0];
+  assert.ok(popNode, '点击客户标签应展开画像和客户重点');
+  const popRender = pc(['CoachContextPopover'], () => assert.fail('不应请求'));
+  const popTree = popRender.draw('CoachContextPopover', popNode.props);
+  assert.match(textOf(popTree), /打开客户档案.*下周想看演示.*深圳.*AI 招生.*老师学不会/);
+  buttonOf(popTree, '打开客户档案').props.onClick();
+  assert.deepEqual(openedCustomers, [customer]);
+  popRender.dispose();
+
+  // 2. 回答流式生成中点击「停止」→ 显示已停止，点击「重试」沿用原 requestId
+  const scrollBox = { scrollHeight: 800, clientHeight: 400, scrollTop: 400 };
+  const preSend = draw();
+  const logEl = findAll(preSend, n => n.props?.role === 'log')[0];
+  logEl.props.ref.current = scrollBox;
+  findAll(preSend, n => n.tag === 'textarea')[0].props.onChange({ target: { value: '怎么推进试听？' } });
+  findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await started;
+  const streamingTree = draw();
+  const stopBtn = findAll(streamingTree, n => n.tag === 'button' && textOf(n) === '停止')[0];
+  assert.ok(stopBtn, '流式生成时应显示停止按钮');
+  stopBtn.props.onClick();
+  await settle();
+  const stoppedBubble = findAll(draw(), n => n.tag === f.api.CoachAssistantBubble)[0];
+  assert.equal(stoppedBubble.props.message.status, 'error');
+  assert.equal(stoppedBubble.props.message.error.code, 'PAGE_LEFT');
+
+  // 模拟用户向上翻看历史消息（离开底部 > 48px），后续消息到达时不得抢滚动
+  const logAfterStop = findAll(draw(), n => n.props?.role === 'log')[0];
+  scrollBox.scrollTop = 100;
+  logAfterStop.props.onScroll({ currentTarget: scrollBox });
+  assert.match(textOf(draw()), /回到底部/);
+
+  stoppable = false;
+  stoppedBubble.props.onRetry(stoppedBubble.props.message);
+  await settle();
+  const retriedCalls = f.calls.filter(c => c.path === '/coach/chat').map(c => c.json);
+  assert.equal(retriedCalls.length, 2);
+  assert.equal(retriedCalls[1].requestId, retriedCalls[0].requestId, '停止后重试必须沿用原 requestId');
+
+  // 3. 验证引用来源安全链接：https 渲染为新窗口链接，javascript: 绝不渲染为 <a>
+  const doneBubble = findAll(draw(), n => n.tag === f.api.CoachAssistantBubble)[0];
+  const citeRender = pc(['CoachCitations'], () => assert.fail('不应请求'));
+  const citeTree = citeRender.draw('CoachCitations', { knowledge: doneBubble.props.message.knowledge, refs: doneBubble.props.message.refs });
+  const links = findAll(citeTree, n => n.tag === 'a');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].props.href, 'https://docs.feishu.cn/wiki/safe');
+  assert.equal(links[0].props.target, '_blank');
+  assert.match(textOf(citeTree), /危险协议/, '非安全链接降级为纯文本展示');
+  citeRender.dispose();
+
+  // 4. 恢复历史对话并继续追问：沿用历史 conversationId，但新追问使用新 requestId
+  hydratedConv = {
+    nonce: 1,
+    conv: {
+      conversationId: 'conv-hist-88',
+      title: '历史会话',
+      customerId: customer,
+      customerName: '张校长',
+      messages: [
+        { messageId: 'hm1', role: 'user', text: '上次问过什么', attachments: { pastedChars: 0, screenshotCount: 0 }, at: '2026-12-21T01:00:00Z' },
+        { messageId: 'hm2', role: 'assistant', text: '上次讨论了课程大纲。', refs: [], knowledge: [], drafts: [], at: '2026-12-21T01:00:05Z' },
+      ],
+    },
+  };
+  draw();
+  const histTree = draw();
+  assert.equal(findAll(histTree, n => n.tag === f.api.CoachAssistantBubble).length, 1);
+  // 向上翻看时不抢滚动：验证在非底部状态下 scrollTop 保持 100
+  scrollBox.scrollHeight = 1200;
+  scrollBox.scrollTop = 100;
+  findAll(histTree, n => n.props?.role === 'log')[0].props.onScroll({ currentTarget: scrollBox });
+  draw();
+  assert.equal(scrollBox.scrollTop, 100, '用户往上翻看时不得抢滚动');
+  // 继续追问
+  findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: '顺着上次继续问' } });
+  findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await settle();
+  const followCall = f.calls.filter(c => c.path === '/coach/chat').at(-1).json;
+  assert.equal(followCall.conversationId, 'conv-hist-88', '恢复历史对话后继续提问必须沿用该 conversationId');
+  assert.notEqual(followCall.requestId, retriedCalls[1].requestId);
+});
+
+test('返工 1：新对话首问停止、断流或报错后不携带未落库 conversationId；已有成功轮次后失败仍续原对话', async t => {
+  const enc = new TextEncoder();
+  let mode = 'stop';
+  let markStarted;
+  let started = new Promise(r => { markStarted = r; });
+  const f = pc(['CoachChatPanel'], (path, json, _calls, init) => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    if (mode === 'stop') {
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(enc.encode(sse([
+            ['meta', { customerId: customer, conversationId: 'conv-ephemeral-stop', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+            ['delta', { text: '未完成' }],
+          ])));
+          markStarted();
+          init?.signal?.addEventListener('abort', () => { try { controller.error(new DOMException('Aborted', 'AbortError')); } catch {} }, { once: true });
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (mode === 'cut') {
+      return new Response(sse([
+        ['meta', { customerId: customer, conversationId: 'conv-ephemeral-cut', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+        ['delta', { text: '断流半截' }],
+      ]));
+    }
+    if (mode === 'err') {
+      return new Response(sse([
+        ['meta', { customerId: customer, conversationId: 'conv-ephemeral-err', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+        ['error', { code: 'AI_UPSTREAM_ERROR', message: '服务繁忙' }],
+      ]));
+    }
+    return new Response(sse([
+      ['meta', { customerId: customer, conversationId: json.conversationId || 'conv-persisted', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+      ['answer', { messageId: 'm-' + json.requestId, text: '成功回答', refs: [], drafts: [] }],
+      ['done', {}],
+    ]));
+  });
+  t.after(f.dispose);
+  const draw = () => f.draw('CoachChatPanel', { customerId: customer, card: { id: customer, name: '张校长' }, plan: { data: { mediaRevision: 1 } } });
+  const ask = async text => {
+    findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: text } });
+    findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+  };
+
+  // 首问被手动停止 -> 不应携带 conv-ephemeral-stop
+  await ask('第一问被停止');
+  await started;
+  buttonOf(draw(), '停止').props.onClick();
+  await settle();
+
+  // 第二次（仍是新对话）断流 -> 同样不带 conversationId
+  mode = 'cut';
+  await ask('第二问断流');
+  await settle();
+
+  // 第三次（仍是新对话）报错 -> 同样不带 conversationId
+  mode = 'err';
+  await ask('第三问报错');
+  await settle();
+
+  // 第四次成功落库 conv-persisted
+  mode = 'ok';
+  await ask('第四问成功');
+  await settle();
+
+  // 已有成功轮次后，第五问报错 -> 必须保留 conv-persisted
+  mode = 'err';
+  await ask('第五问中途报错');
+  await settle();
+
+  // 第六问必须续在 conv-persisted 里
+  mode = 'ok';
+  await ask('第六问继续追问');
+  await settle();
+
+  const chats = f.calls.filter(c => c.path === '/coach/chat').map(c => c.json);
+  assert.equal(chats[0].conversationId, undefined);
+  assert.equal(chats[1].conversationId, undefined, '首问停止后下一问不得携带未落库 conversationId');
+  assert.equal(chats[2].conversationId, undefined, '首问断流后下一问不得携带未落库 conversationId');
+  assert.equal(chats[3].conversationId, undefined, '首问报错后下一问不得携带未落库 conversationId');
+  assert.equal(chats[4].conversationId, 'conv-persisted', '已有成功轮次后应续在原对话');
+  assert.equal(chats[5].conversationId, 'conv-persisted', '后续轮次失败不得丢掉原对话编号');
+});
+
+test('返工 2：新增消息/截图不盲锁草稿（仅轻提示），以服务端逐条 stale 为准，查不到时不误放行也不误锁', async t => {
+  let serverStale = { m1: false, m2: false };
+  let convFetchMode = 'ok';
+  let seq = 0;
+  const f = pc(['CoachChatPanel', 'CoachAssistantBubble', 'CoachDraftCard'], (path, json) => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    if (path === '/coach/conversations/conv-stale') {
+      if (convFetchMode === 'error') return Response.json({ error: '服务暂时不可用' }, { status: 503 });
+      return Response.json({
+        conversationId: 'conv-stale',
+        title: '测试会话',
+        customerId: customer,
+        customerName: '张校长',
+        messages: [
+          { messageId: 'm1', role: 'assistant', text: '回答一', stale: serverStale.m1, drafts: [{ id: 'd1', text: '草稿一' }] },
+          { messageId: 'm2', role: 'assistant', text: '回答二', stale: serverStale.m2, drafts: [{ id: 'd2', text: '草稿二' }] },
+        ],
+      });
+    }
+    seq += 1;
+    return new Response(sse([
+      ['meta', { customerId: customer, conversationId: 'conv-stale', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+      ['answer', { messageId: 'm' + seq, text: '回答' + seq, refs: [], drafts: [{ id: 'd' + seq, text: '草稿' + seq }] }],
+      ['done', {}],
+    ]));
+  });
+  t.after(f.dispose);
+  let rev = 1;
+  let staleCheckNonce = 0;
+  const draw = () => f.draw('CoachChatPanel', {
+    customerId: customer,
+    card: { id: customer, name: '张校长' },
+    plan: { data: { mediaRevision: rev, serverNow: '2026-12-22T02:00:00Z', items: [] } },
+    staleCheckNonce,
+    onCreatePlan: () => {},
+  });
+  const renderBubble = bubbleNode => {
+    const b = pc(['CoachAssistantBubble', 'CoachDraftCard'], () => assert.fail('不应请求'));
+    const bTree = b.draw('CoachAssistantBubble', bubbleNode.props);
+    const dNode = findAll(bTree, n => n.tag === b.api.CoachDraftCard)[0];
+    const d = pc(['CoachDraftCard'], () => assert.fail('不应请求'));
+    const dTree = dNode ? d.draw('CoachDraftCard', dNode.props) : null;
+    const result = { bubbleText: textOf(bTree), draftText: textOf(dTree), stale: dNode?.props?.stale };
+    b.dispose();
+    d.dispose();
+    return result;
+  };
+
+  // 生成两轮对话（mediaRevision = 1）
+  for (const q of ['第一问', '第二问']) {
+    findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: q } });
+    findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+    await settle();
+  }
+
+  // 1. 来了一条新消息/新截图（mediaRevision: 1 -> 2），服务端判定两条都未失效 -> 绝不锁复制和转计划，仅轻提示
+  rev = 2;
+  draw();
+  await settle();
+  const afterNewMsg = findAll(draw(), n => n.tag === f.api.CoachAssistantBubble).map(renderBubble);
+  assert.equal(afterNewMsg[0].stale, false, '仅新增材料不得锁住历史草稿');
+  assert.match(afterNewMsg[0].draftText, /复制.*转为计划/);
+  assert.match(afterNewMsg[0].bubbleText, /此后有新沟通材料/);
+
+  // 2. 撤销第 1 轮依据的证据（mediaRevision: 2 -> 3，staleCheckNonce++），服务端仅标 m1 stale=true、m2 stale=false
+  serverStale = { m1: true, m2: false };
+  rev = 3;
+  staleCheckNonce += 1;
+  draw();
+  await settle();
+  const afterRevoke = findAll(draw(), n => n.tag === f.api.CoachAssistantBubble).map(renderBubble);
+  assert.equal(afterRevoke[0].stale, true, '真正失效的 m1 必须锁住');
+  assert.match(afterRevoke[0].draftText, /材料已失效 · 不可复制/);
+  assert.doesNotMatch(afterRevoke[0].draftText, /转为计划/);
+  assert.equal(afterRevoke[1].stale, false, '未受影响的 m2 必须保持可复制和转计划');
+  assert.match(afterRevoke[1].draftText, /复制.*转为计划/);
+
+  // 3. 服务端暂时不可达（503）再发生材料变更 -> 绝不误放行已知失效的 m1，也绝不误锁正常的 m2
+  convFetchMode = 'error';
+  rev = 4;
+  draw();
+  await settle();
+  const afterOutage = findAll(draw(), n => n.tag === f.api.CoachAssistantBubble).map(renderBubble);
+  assert.equal(afterOutage[0].stale, true, '服务端查不到时不得误放行已知失效的 m1');
+  assert.equal(afterOutage[1].stale, false, '服务端查不到时不得误锁正常的 m2');
+});
+
+test('返工 3：批次未确认/证据撤销/参数错保留原对话；COACH_CONVERSATION_MISMATCH 时清会话并显示明显新对话分隔', async t => {
+  let errCode = '';
+  let convSeq = 0;
+  const f = pc(['CoachChatPanel', 'CoachAssistantBubble', 'CoachUserBubble'], (path, json) => {
+    if (path.startsWith('/coach/suggestions')) return Response.json({ items: [] });
+    if (path.startsWith('/coach/conversations/')) return Response.json({ conversationId: 'conv-keep', customerId: customer, messages: [] });
+    if (errCode) {
+      const code = errCode;
+      errCode = '';
+      return Response.json({ code, error: '模拟错误 ' + code }, { status: code === 'INVALID_ARGUMENT' ? 400 : 409 });
+    }
+    const assignedConv = json.conversationId || (convSeq++ === 0 ? 'conv-keep' : 'conv-fresh-' + convSeq);
+    return new Response(sse([
+      ['meta', { customerId: customer, conversationId: assignedConv, requestId: json.requestId, generation: json.generation, knowledge: [] }],
+      ['answer', { messageId: 'm-' + json.requestId, text: '正常回复', refs: [], drafts: [] }],
+      ['done', {}],
+    ]));
+  });
+  t.after(f.dispose);
+  const draw = () => f.draw('CoachChatPanel', { customerId: customer, card: { id: customer, name: '张校长' }, plan: { data: { mediaRevision: 1 } } });
+  const ask = async text => {
+    findAll(draw(), n => n.tag === 'textarea')[0].props.onChange({ target: { value: text } });
+    findAll(draw(), n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
+    await settle();
+  };
+
+  // 第 1 轮建立 conv-keep
+  await ask('先聊第一轮');
+  // 依次触发 BATCH_NOT_CONFIRMED、INVALID_ARGUMENT、EVIDENCE_REVOKED -> 均不得清空 conv-keep，且不出现新对话分隔
+  for (const code of ['BATCH_NOT_CONFIRMED', 'INVALID_ARGUMENT', 'EVIDENCE_REVOKED']) {
+    errCode = code;
+    await ask('触发 ' + code);
+    assert.doesNotMatch(textOf(draw()), /以下为新对话|接下来将开启新对话/);
+  }
+  await ask('继续在原对话里问');
+  const beforeMismatch = f.calls.filter(c => c.path === '/coach/chat').map(c => c.json);
+  assert.equal(beforeMismatch.at(-1).conversationId, 'conv-keep', '未失效的对话必须保留原 conversationId');
+  assert.ok(f.calls.some(c => c.path === '/coach/conversations/conv-keep'), 'EVIDENCE_REVOKED 应复核原对话消息 stale 状态');
+
+  // 触发 COACH_CONVERSATION_MISMATCH -> 清空 conversationId 并显示明显新对话分隔
+  errCode = 'COACH_CONVERSATION_MISMATCH';
+  await ask('这轮会话失效');
+  const mismatchTree = draw();
+  assert.match(textOf(mismatchTree), /以上对话已无法继续，接下来将开启新对话（不再沿用前文）/);
+  // 点重试：必须去掉旧 conversationId 并换新 requestId，且出现在分隔线下方（不残留重复用户气泡）
+  const mismatchBubble = findAll(mismatchTree, n => n.tag === f.api.CoachAssistantBubble).at(-1);
+  const oldReqId = mismatchBubble.props.message.requestId;
+  mismatchBubble.props.onRetry(mismatchBubble.props.message);
+  await settle();
+  const afterRetry = f.calls.filter(c => c.path === '/coach/chat').map(c => c.json);
+  assert.equal(afterRetry.at(-1).conversationId, undefined, 'COACH_CONVERSATION_MISMATCH 重试必须开启新对话');
+  assert.notEqual(afterRetry.at(-1).requestId, oldReqId);
+  const retriedUsers = findAll(draw(), n => n.tag === f.api.CoachUserBubble && n.props?.message?.text === '这轮会话失效');
+  assert.equal(retriedUsers.length, 1, '重试移至新对话分隔下方，不保留重复用户气泡');
+  // 再发新提问也不再带旧 conv-keep
+  await ask('新对话的第二问');
+  const afterMismatch = f.calls.filter(c => c.path === '/coach/chat').map(c => c.json);
+  assert.notEqual(afterMismatch.at(-1).conversationId, 'conv-keep');
 });
 
 test('手机端请求和回执：重试沿用编号，内容变化换新编号，高风险字段按契约提交', () => {

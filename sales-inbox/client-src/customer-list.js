@@ -67,72 +67,30 @@
         item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) : facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
 
-    // 最新一段录音的转写状态。发言人没核对过的只作背景，不当客户原话。
-    function coachRecordingNote(recordings) {
-      const latest = (Array.isArray(recordings) ? recordings : []).filter(rec => rec?.recordingId)
-        .reduce((last, rec) => !last || (Date.parse(rec.occurredAt) || 0) > (Date.parse(last.occurredAt) || 0) ? rec : last, null);
-      if (!latest) return null;
-      if (latest.speakerReviewPending) return { tone: 'orange', text: '最新录音的发言人待核对，军师只当背景，不当客户原话' };
-      if (latest.state === 'ready') return { tone: 'green', text: '最新录音已转写，军师会一并参考' };
-      if (latest.state === 'failed') return { tone: 'orange', text: '最新录音转写失败，可到客户档案重试' };
-      if (latest.asrConfigured === false) return { tone: '', text: '最新录音未启用转写，军师暂时读不到内容' };
-      return { tone: 'blue', text: '最新录音正在转写，完成后再提问更准确' };
-    }
-    function CoachQuickBar({ id, versionRef, revision, canNote, noteActions, onNoted, onRevoked, onOpenCustomer }) {
-      const [recordings, setRecordings] = useState([]);
-      const [notice, setNotice] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const scope = useRef(null);
-      const path = '/customers/' + encodeURIComponent(id);
-      useEffect(() => {
-        const controller = new AbortController();
-        scope.current = controller;
-        v2Request(path + '/evidence?limit=1', { signal: controller.signal })
-          .then(data => { if (!controller.signal.aborted) setRecordings(Array.isArray(data?.recordings) ? data.recordings : []); })
-          .catch(() => { /* 录音状态只是提示，读不到时不影响提问 */ });
-        return () => controller.abort();
-      }, [id, revision]);
-      async function markPain() {
-        if (busy || !await askConfirm('记录这位客户已挖出痛点？会计入当天的有效沟通。', '确认记录')) return;
-        const signal = scope.current?.signal;
-        if (!signal || signal.aborted) return;
-        setBusy(true); setNotice(null);
-        try {
-          const saved = await v2Request(path + '/quick-note', { method: 'POST', signal,
-            json: crmBuildQuickNotePayload({ version: versionRef.current, text: '', noteTags: ['挖出痛点'], noteActions }) });
-          if (Number.isSafeInteger(saved?.version)) versionRef.current = saved.version;
-          setNotice({ text: '已记录挖出痛点。' });
-          onNoted?.();
-        } catch (error) {
-          if (signal.aborted) return;
-          if (error.code === 'VERSION_CONFLICT') {
-            const latest = await v2Request(path, { signal }).catch(() => null);
-            if (Number.isSafeInteger(latest?.version)) versionRef.current = latest.version;
-            setNotice({ error: true, text: '客户资料刚有更新，请核对后再点一次。' });
-          } else {
-            setNotice({ error: true, text: error.message });
-            if (v2Revocation(error.code) || error.code === 'READ_ONLY') onRevoked?.(error.code);
-          }
-        } finally { setBusy(false); }
-      }
-      const note = coachRecordingNote(recordings);
-      if (!note && !canNote) return null;
-      return h('div', { className: 'cx-quick', 'aria-label': '沟通材料状态' },
-        note && h('span', { className: 'sales-pill', 'data-tone': note.tone || undefined, role: 'status' }, note.text),
-        note?.tone === 'orange' && quietButton('去客户档案处理', { onClick: () => onOpenCustomer?.(id) }),
-        canNote && quietButton(busy ? '正在记录…' : '挖出痛点', { disabled: busy, onClick: () => void markPain() }),
-        notice && h('span', { role: notice.error ? 'alert' : 'status' }, notice.text));
-    }
-
     // R-01: 按客户 ID key 彻底隔离单个客户的军师上下文、计划草稿与截图上传器；切客立即卸载销毁，杜绝跨客计划串写
-    function CoachCustomerSession({ currentId, card, canShot, activeSeed, onConsumeSeed, onOpenCustomer, version, canNote = false, noteActions = false }) {
+    function CoachCustomerSession({
+      currentId,
+      card,
+      canShot,
+      activeSeed,
+      onConsumeSeed,
+      onOpenCustomer,
+      onOpenPicker,
+      onRemoveCustomer,
+      hydratedConv = null,
+      resetNonce = 0,
+      transitionNote = '',
+      onConversationChange,
+      onSessionRevoked,
+    }) {
       const [batches, setBatches] = useState([]);
       const [mediaRevision, setMediaRevision] = useState(0);
+      const [staleCheckNonce, setStaleCheckNonce] = useState(0);
       const [sessionRevoked, setSessionRevoked] = useState(false);
-      // 服务端复核过的历史截图批次，自动带进下一轮军师。
+      // 服务端复核过的历史截图批次，附带进下一轮军师。
       const [contextBatches, setContextBatches] = useState([]);
-      const versionRef = useRef(version);
       const shotPickerRef = useRef(null);
+      const shotUploadRef = useRef(null);
       const plan = useCustomerPlan({
         id: currentId,
         customerName: card.name || '',
@@ -144,44 +102,50 @@
       const planRevoked = Boolean(plan.error && ([401, 403, 404].includes(plan.error.status) ||
         Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)));
       const allowWrite = !sessionRevoked && !planRevoked;
-      return h('div', { className: 'sales-visual' },
-        canShot && allowWrite && h(ScreenshotImport, {
-          key: 'coach-shots:' + currentId,
-          lead: { id: currentId, name: card.name },
-          quickShotPicker: shotPickerRef,
-          compact: true,
-          onReuse: ids => setContextBatches(list => [...new Set([...list, ...ids])]),
-          onEvidenceRevoked: id => {
-            setBatches(list => list.filter(batch => batch.batchId !== id));
-            setContextBatches(list => list.filter(item => item !== id));
-            setMediaRevision(n => n + 1);
-          },
-          onSaved: receipt => {
-            if (Number.isSafeInteger(receipt?.customerVersion)) versionRef.current = receipt.customerVersion;
-            if (receipt?.batchId) {
-              setBatches(list => list.some(b => b.batchId === receipt.batchId)
-                ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
-            }
-            setMediaRevision(n => n + 1);
-            plan.refresh();
-          },
-        }),
-        allowWrite && h(CoachQuickBar, { key: 'coach-quick:' + currentId, id: currentId, versionRef, revision: mediaRevision,
-          canNote, noteActions, onNoted: () => plan.refresh(), onRevoked: () => setSessionRevoked(true), onOpenCustomer }),
-        h(CoachPanel, {
+      const screenshotSlot = canShot && allowWrite ? h(ScreenshotImport, {
+        key: 'coach-shots:' + currentId,
+        lead: { id: currentId, name: card.name },
+        quickShotPicker: shotPickerRef,
+        triggerUploadRef: shotUploadRef,
+        compact: true,
+        hideTrigger: true,
+        onReuse: ids => setContextBatches(list => [...new Set([...list, ...ids])]),
+        onEvidenceRevoked: id => {
+          setBatches(list => list.filter(batch => batch.batchId !== id));
+          setContextBatches(list => list.filter(item => item !== id));
+          setMediaRevision(n => n + 1);
+          setStaleCheckNonce(n => n + 1);
+        },
+        onSaved: receipt => {
+          if (receipt?.batchId) {
+            setBatches(list => list.some(b => b.batchId === receipt.batchId)
+              ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
+          }
+          setMediaRevision(n => n + 1);
+          plan.refresh();
+        },
+      }) : null;
+      return h(Fragment, null,
+        h(CoachChatPanel, {
           key: 'standalone-coach:' + currentId,
-          lead: { id: currentId, name: card.name },
+          customerId: currentId,
           card,
           plan,
+          canShot: Boolean(canShot && allowWrite),
           batches,
           setBatches,
           contextBatches,
           setContextBatches,
+          screenshotSlot,
           seedTrigger: activeSeed,
           onSeedUsed: () => onConsumeSeed?.(),
-          onRevoked: () => setSessionRevoked(true),
-          onAttach: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
-          onNextStep: allowWrite && plan.canCreate && !plan.locked ? (text, onCreated) => {
+          onRevoked: code => {
+            setSessionRevoked(true);
+            if (v2Revocation(code) === 'session') onSessionRevoked?.(code);
+          },
+          onAttachScreenshot: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
+          onPasteImages: canShot && allowWrite ? files => void shotUploadRef.current?.(files) : undefined,
+          onCreatePlan: allowWrite && plan.canCreate && !plan.locked ? (text, onCreated) => {
             const suggestion = {
               kind: 'check',
               title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
@@ -195,44 +159,54 @@
               choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
             });
           } : null,
-          onProfile: () => onOpenCustomer?.(currentId),
-          onLocate: () => onOpenCustomer?.(currentId),
-          onViewPlan: () => onOpenCustomer?.(currentId),
+          onOpenCustomer,
+          onOpenPicker,
+          onRemoveCustomer,
+          hydratedConv,
+          resetNonce,
+          staleCheckNonce,
+          transitionNote,
+          onConversationChange,
         }),
         plan.editor);
     }
 
-    // 独立「AI 军师」工作页：客户军师和通用知识问答两种模式，由销售主动切换，勿扰客户不会自动转到通用问答（严格按当前客户详情复核权限与 actions.coach === true，切客卸载子会话防串写）
+    // 独立对话式「AI 军师」工作页：选了客户就带客户资料，没选客户只查知识库；
+    // 勿扰与只读客户严格提示限制、绝不自动切到无客户提问；切客卸载子会话防串写
     function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null }) {
-      const [customers, setCustomers] = useState([]);
-      const [loading, setLoading] = useState(true);
-      const [error, setError] = useState('');
-      const [currentId, setCurrentId] = useState(selectedId || '');
+      const [currentId, setCurrentId] = useState(() => coachSeed?.customerId || selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
-      const [mode, setMode] = useState('customer');
-      const general = mode === 'general';
-      // 通用问答打开过就保持挂载，来回切换不丢对话。
-      const generalOpened = useRef(false);
-      if (general) generalOpened.current = true;
-      useEffect(() => { if (selectedId) { setCurrentId(selectedId); setMode('customer'); } }, [selectedId]);
-      useEffect(() => { if (coachSeed?.id) setMode('customer'); }, [coachSeed?.id]);
+      const [pickerOpen, setPickerOpen] = useState(false);
+      const [historyOpen, setHistoryOpen] = useState(false);
+      const [activeConversationId, setActiveConversationId] = useState('');
+      const [hydratedConv, setHydratedConv] = useState(null);
+      const [resetNonce, setResetNonce] = useState(0);
+      const [transitionNote, setTransitionNote] = useState('');
+      const [hostLocked, setHostLocked] = useState('');
+      const prevSelectedIdRef = useRef(selectedId || '');
+      const detailScopeRef = useRef(null);
+      const convNonceRef = useRef(0);
+
       useEffect(() => {
-        const controller = new AbortController();
-        setLoading(true);
-        setError('');
-        v2Request('/customers?scope=mine&planBucket=all&limit=50', { signal: controller.signal })
-          .then(res => {
-            if (controller.signal.aborted) return;
-            const list = Array.isArray(res?.items) ? res.items : [];
-            setCustomers(list);
-            setCurrentId(prev => prev || list[0]?.id || '');
-          })
-          .catch(failure => {
-            if (!controller.signal.aborted) setError(failure.message || '读取客户列表失败');
-          })
-          .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-        return () => controller.abort();
-      }, []);
+        if (selectedId && selectedId !== prevSelectedIdRef.current) {
+          setDetailState({ id: selectedId, data: null, loading: true, error: '' });
+          setCurrentId(selectedId);
+          setHydratedConv(null);
+          setActiveConversationId('');
+          setTransitionNote('');
+        }
+        prevSelectedIdRef.current = selectedId || '';
+      }, [selectedId]);
+
+      useEffect(() => {
+        if (coachSeed?.id && coachSeed.customerId && coachSeed.customerId !== currentId) {
+          setDetailState({ id: coachSeed.customerId, data: null, loading: true, error: '' });
+          setCurrentId(coachSeed.customerId);
+          setHydratedConv(null);
+          setActiveConversationId('');
+          setTransitionNote('');
+        }
+      }, [coachSeed?.id, coachSeed?.customerId]);
 
       function loadCustomerDetail(targetId, signal) {
         if (!targetId) {
@@ -251,17 +225,72 @@
           })
           .catch(failure => {
             if (signal?.aborted) return;
+            if (v2Revocation(failure?.code) === 'session') {
+              setHostLocked(failure.message || '登录状态已失效，请刷新页面后重试。');
+              setDetailState({ id: targetId, data: null, loading: false, error: '' });
+              return;
+            }
             setDetailState({ id: targetId, data: null, loading: false, error: failure.message || '读取客户详情失败，请重试。' });
           });
       }
 
-      const detailScopeRef = useRef(null);
       useEffect(() => {
         const controller = new AbortController();
         detailScopeRef.current = controller;
         loadCustomerDetail(currentId, controller.signal);
         return () => controller.abort();
       }, [currentId]);
+
+      function selectCustomer(item) {
+        setPickerOpen(false);
+        const nextId = item?.id || '';
+        if (!nextId || nextId === currentId) return;
+        const nextName = visTitle(item);
+        setDetailState({ id: nextId, data: null, loading: true, error: '' });
+        setCurrentId(nextId);
+        setHydratedConv(null);
+        setActiveConversationId('');
+        setTransitionNote('已切换为「' + nextName + '」，已开始新对话');
+        prevSelectedIdRef.current = nextId;
+        onSelectCustomer?.(nextId);
+      }
+
+      function removeCustomer() {
+        setPickerOpen(false);
+        if (!currentId) return;
+        setDetailState({ id: '', data: null, loading: false, error: '' });
+        setCurrentId('');
+        setHydratedConv(null);
+        setActiveConversationId('');
+        setResetNonce(n => n + 1);
+        setTransitionNote('已移除客户，改为仅查知识库的新对话');
+      }
+
+      function startNewChat() {
+        setHistoryOpen(false);
+        setPickerOpen(false);
+        setHydratedConv(null);
+        setActiveConversationId('');
+        setTransitionNote('');
+        setResetNonce(n => n + 1);
+      }
+
+      function openHistoryConversation(conv) {
+        setHistoryOpen(false);
+        const targetCid = typeof conv?.customerId === 'string' && conv.customerId ? conv.customerId : '';
+        convNonceRef.current += 1;
+        setHydratedConv({ nonce: convNonceRef.current, conv });
+        setTransitionNote('');
+        setActiveConversationId(conv?.conversationId || '');
+        if (targetCid !== currentId) {
+          setDetailState({ id: targetCid, data: null, loading: Boolean(targetCid), error: '' });
+          setCurrentId(targetCid);
+          if (targetCid) {
+            prevSelectedIdRef.current = targetCid;
+            onSelectCustomer?.(targetCid);
+          }
+        }
+      }
 
       const detail = detailState.id === currentId ? detailState.data : null;
       const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
@@ -272,61 +301,129 @@
       const canCoach = Boolean(canEdit && !restricted && actions?.coach === true);
       const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
         actions?.uploadScreenshot === true && actions?.confirmScreenshot === true);
+      const detailPending = Boolean(currentId && (detailState.loading || detailState.id !== currentId));
+      const detailError = currentId && !detailPending && detailState.id === currentId ? detailState.error : '';
       const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
-      return h('section', { className: 'sales-module-shell', 'aria-label': 'AI 军师' },
-        h('div', { className: 'sales-module-head' },
-          h('div', null,
-            h('h2', null, 'AI 军师'),
-            caption(general ? '不选客户，直接查询产品、课程和话术等通用知识。' : '选择客户后即可结合客户画像、聊天记录与知识库生成回复建议。')),
-          h('div', { className: 'sales-actions', role: 'group', 'aria-label': '军师模式' },
-            button('客户军师', { className: general ? 'sales-button' : 'sales-button sales-primary', 'aria-pressed': !general, onClick: () => setMode('customer') }),
-            button('通用知识问答', { className: general ? 'sales-button sales-primary' : 'sales-button', 'aria-pressed': general, onClick: () => setMode('general') }))),
-        generalOpened.current && h('div', { key: 'general', hidden: !general }, h(CoachGeneralPanel)),
-        h('div', { key: 'customer', hidden: general, className: general ? undefined : 'sales-coach-mode' },
-          h('div', { className: 'sales-coach-host-pick' },
-            h('select', {
-              'aria-label': '选择提问客户',
-              value: currentId,
-              disabled: loading,
-              onChange: event => {
-                const nextId = event.target.value;
-                setDetailState({ id: nextId, data: null, loading: Boolean(nextId), error: '' });
-                setCurrentId(nextId);
-                onSelectCustomer?.(nextId);
-              },
-            },
-            h('option', { value: '' }, loading ? '正在读取客户…' : '请选择一位客户'),
-            // 从档案带过来的客户可能不在前 50 位里，补一项，避免下拉框显示成未选择。
-            currentId && !customers.some(item => item.id === currentId) && h('option', { key: currentId, value: currentId }, card?.name || '当前客户'),
-            ...customers.map(item => h('option', { key: item.id, value: item.id }, item.name))),
-            currentId && quietButton('打开客户档案', { onClick: () => onOpenCustomer?.(currentId) })),
-        error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        !currentId && !loading && !error && h('section', { className: 'sales-soft-card' },
-          caption(customers.length ? '请从上方选择一位由你负责的客户，即可开始向 AI 军师提问。'
-            : '你名下还没有客户，可先使用通用知识问答。')),
-        currentId && detailState.loading && h('section', { className: 'sales-soft-card' },
-          h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
-        currentId && !detailState.loading && detailState.error && h('section', { className: 'sales-soft-card', role: 'alert' },
-          caption(detailState.error, { className: 'sales-feedback', 'data-error': true }),
-          quietButton('重新读取', { onClick: () => loadCustomerDetail(currentId, detailScopeRef.current?.signal) })),
-        currentId && card && restricted && h('section', { className: 'sales-soft-card', role: 'alert' },
-          h('strong', null, '客户已设勿扰 / 限制联系'),
-          caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。')),
-        currentId && card && !restricted && !canCoach && h('section', { className: 'sales-soft-card', role: 'status' },
-          h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
-          caption(!canEdit ? '仅负责人本人可对该客户使用 AI 军师写操作。' : '当前会话或权限不支持对该客户生成军师建议。')),
-        currentId && card && canCoach && h(CoachCustomerSession, {
-          key: 'coach-session:' + currentId,
+      const blockedCustomerName = card ? visTitle(card) : '当前客户';
+
+      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师' },
+        h('header', { className: 'cx-topbar' },
+          h('div', { className: 'cx-topbar-title' },
+            visIcon('sparkles', 17),
+            h('h1', null, 'AI 军师')),
+          h('div', { className: 'cx-topbar-actions' },
+            visButton('历史对话', () => setHistoryOpen(cur => !cur), 'plain', 'history', {
+              disabled: Boolean(hostLocked),
+              'aria-expanded': historyOpen,
+            }),
+            visButton('新对话', startNewChat, '', 'plus', { disabled: Boolean(hostLocked) }))),
+
+        hostLocked
+          ? h('div', { className: 'cx-body' },
+            h('div', { className: 'cx-stream' },
+              h('div', { className: 'cx-stream-inner' },
+                h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                  h('strong', null, '暂不可使用 AI 军师'),
+                  h('p', null, hostLocked)))))
+          : !currentId
+            ? h(CoachChatPanel, {
+              key: 'coach-session:general',
+              customerId: null,
+              card: null,
+              plan: null,
+              canShot: false,
+              seedTrigger: activeSeed,
+              onSeedUsed: () => onConsumeSeed?.(),
+              onOpenCustomer,
+              onOpenPicker: () => setPickerOpen(true),
+              onRemoveCustomer: removeCustomer,
+              hydratedConv: hydratedConv && !hydratedConv.conv?.customerId ? hydratedConv : null,
+              resetNonce,
+              transitionNote,
+              onConversationChange: setActiveConversationId,
+              onRevoked: code => setHostLocked(v2Messages[code] || '当前会话或权限已变更，暂不可使用 AI 军师。'),
+            })
+            : currentId && card && canCoach
+              ? h(CoachCustomerSession, {
+                key: 'coach-session:' + currentId,
+                currentId,
+                card,
+                canShot,
+                activeSeed,
+                onConsumeSeed,
+                onOpenCustomer,
+                onOpenPicker: () => setPickerOpen(true),
+                onRemoveCustomer: removeCustomer,
+                hydratedConv: hydratedConv && hydratedConv.conv?.customerId === currentId ? hydratedConv : null,
+                resetNonce,
+                transitionNote,
+                onConversationChange: setActiveConversationId,
+                onSessionRevoked: code => setHostLocked(v2Messages[code] || '登录状态已失效，请刷新页面后重试。'),
+              })
+              : h('div', { className: 'cx-body' },
+                h('div', { className: 'cx-stream' },
+                  h('div', { className: 'cx-stream-inner' },
+                    detailPending && h('section', { className: 'cx-state-card', role: 'status' },
+                      h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
+                    !detailPending && detailError && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                      h('strong', null, '读取客户资料失败'),
+                      h('p', null, detailError),
+                      h('div', { className: 'row' },
+                        visButton('重新读取', () => loadCustomerDetail(currentId, detailScopeRef.current?.signal), '', 'refresh'))),
+                    !detailPending && !detailError && card && restricted && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                      h('strong', null, '客户已设勿扰 / 限制联系'),
+                      h('p', null, '系统已暂停该客户的 AI 军师话术生成与主动跟进。如需查询通用知识，请手动移除当前客户标签。')),
+                    !detailPending && !detailError && card && !restricted && !canCoach && h('section', { className: 'cx-state-card', role: 'status' },
+                      h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
+                      h('p', null, !canEdit ? '仅负责人本人可对该客户使用 AI 军师。' : '当前会话或权限不支持对该客户生成军师建议。')))),
+                h('div', { className: 'cx-dock' },
+                  h('div', { className: 'cx-dock-inner' },
+                    h('div', { className: 'cx-composer', 'data-disabled': 'true' },
+                      h('div', { className: 'cx-composer-top' },
+                        h('span', { className: 'cx-cust-chip', 'data-warn': restricted || undefined },
+                          h('span', { className: 'cx-cust-main row' },
+                            visIcon('user', 13), h('span', { className: 'cut' }, blockedCustomerName)),
+                          h('button', {
+                            type: 'button',
+                            className: 'cx-cust-remove',
+                            'aria-label': '移除客户，开始新对话',
+                            title: '移除客户（改为仅查知识库新对话）',
+                            onClick: removeCustomer,
+                          }, visIcon('x', 12))),
+                        visButton('换客户', () => setPickerOpen(true), 'txt cx-cust-swap'),
+                        card && visButton('打开客户档案', () => onOpenCustomer?.(currentId), 'txt cx-cust-swap', 'arrow-up-right')),
+                      h('textarea', {
+                        className: 'cx-input',
+                        rows: 2,
+                        disabled: true,
+                        value: '',
+                        readOnly: true,
+                        'aria-label': '当前客户不可提问',
+                        placeholder: detailPending ? '正在核验客户资料…'
+                          : restricted ? '该客户已设勿扰，暂停军师提问'
+                            : !canEdit ? '同事负责的客户为只读，无法向军师提问'
+                              : '当前客户暂不可使用 AI 军师',
+                      }),
+                      h('div', { className: 'cx-composer-foot' },
+                        h('span', null),
+                        visButton('发送', undefined, 'primary cx-send-btn', 'arrow-up', { disabled: true })))))),
+
+        h(CoachCustomerPicker, {
+          open: pickerOpen,
           currentId,
-          card,
-          canShot,
-          activeSeed,
-          onConsumeSeed,
-          onOpenCustomer,
-          version: detail.version,
-          canNote: actions?.quickNote === true,
-          noteActions: detail.capabilities?.quickNoteAction === 1,
-        })));
+          hasConversation: Boolean(activeConversationId),
+          onSelect: selectCustomer,
+          onClear: removeCustomer,
+          onClose: () => setPickerOpen(false),
+        }),
+        h(CoachHistoryDrawer, {
+          open: historyOpen,
+          currentId,
+          activeConversationId,
+          onPick: openHistoryConversation,
+          onClose: () => setHistoryOpen(false),
+          onRevoked: code => setHostLocked(v2Messages[code] || '登录状态已失效，请刷新页面后重试。'),
+        }));
     }
 
     function RedlineModulePage({ qualityId, leads, onCustomer }) {
@@ -935,7 +1032,7 @@
       ].filter(Boolean);
 
       return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles + coachStyles + progressStyles),
-        h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
+        h('div', { className: 'sales-page', 'data-followups': useV2Workbench && (tab === 'workbench' || tab === 'coach') || undefined },
           // V3.1 轻量 5 模块兜底栏：仅在未接入 Harness 路线 1 侧栏或握手超时时显示；接入后右侧零冗余顶栏
           !hostSubmenuActive && h('header', { className: 'sales-fallback-bar', 'aria-label': '销售功能导航' },
             h('nav', { className: 'sales-fallback-nav', 'aria-label': '销售工作台模块' },

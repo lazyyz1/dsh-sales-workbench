@@ -202,23 +202,6 @@
         border-bottom: 1px solid var(--line);
       }
       .sales-module-head h2 { margin: 0; font-size: 17px; font-weight: 600; color: var(--heading); }
-      .sales-coach-mode { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-      .sales-coach-host-pick {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .sales-coach-host-pick select {
-        height: 32px;
-        min-width: 220px;
-        padding: 0 10px;
-        border: 1px solid var(--line-strong);
-        border-radius: 7px;
-        background: var(--bg);
-        color: var(--ink);
-        font-size: 13px;
-      }
       .sales-cmdbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
       .sales-cmdbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
       .sales-brand-pill {

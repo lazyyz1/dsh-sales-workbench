@@ -296,12 +296,12 @@ test('电脑看板批量处理先弹页内确认：取消不提交，确认只�
   assert.match(textOf(draw()), /已处理 2 条提醒/);
 });
 
-test('独立军师：档案带过来的客户不在列表里也能选中，读取失败和无客户时不叠加空提示', async t => {
-  const run = async (selectedId, respond) => {
+test('独立军师：档案带过来的客户不依赖前 50 列表即可显示标签，选择器读取失败和无客户时不叠加空提示', async t => {
+  const runHost = async (selectedId, respond) => {
     const h = hooks();
     t.after(h.dispose);
     let factory;
-    runInNewContext(buildClient().replace('    if (teamMode) return { SalesPanel };', '    if (teamMode) return { SalesPanel, CoachModuleHost };'), {
+    runInNewContext(buildClient().replace('    if (teamMode) return { SalesPanel };', '    if (teamMode) return { SalesPanel, CoachModuleHost, CoachCustomerSession, CoachCustomerPicker };'), {
       URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, clearTimeout,
       setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; },
       fetch: async url => String(url).includes('pc-mobile-session')
@@ -309,20 +309,36 @@ test('独立军师：档案带过来的客户不在列表里也能选中，读�
       window: { location: new URL('https://office.example/sales/team'), addEventListener() {}, removeEventListener() {},
         [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; } },
     });
-    const { CoachModuleHost } = factory(() => h.react, { team: true });
-    const draw = () => h.draw(CoachModuleHost, { selectedId });
-    draw(); draw();
-    await settle(25);
-    return draw();
+    const { CoachModuleHost, CoachCustomerSession, CoachCustomerPicker } = factory(() => h.react, { team: true });
+    return {
+      CoachCustomerSession,
+      host: async () => {
+        const draw = () => h.draw(CoachModuleHost, { selectedId });
+        draw(); draw();
+        await settle(25);
+        return draw();
+      },
+      picker: async () => {
+        const draw = () => h.draw(CoachCustomerPicker, { open: true, currentId: selectedId });
+        draw();
+        await settle(25);
+        return draw();
+      },
+    };
   };
-  const picked = await run('C9', url => Response.json(url.includes('/customers?') ? { items: [{ id: 'C1', name: '张校长' }] }
-    : { customer: { id: 'C9', name: '王校长' } }));
-  const select = findAll(picked, node => node.tag === 'select')[0];
-  assert.equal(select.props.value, 'C9');
-  assert.deepEqual(findAll(select, node => node.tag === 'option').map(node => [node.props.value, textOf(node)]),
-    [['', '请选择一位客户'], ['C9', '王校长'], ['C1', '张校长']]);
-  assert.match(textOf(await run('', () => Response.json({ items: [] }))), /名下还没有客户/);
-  assert.doesNotMatch(textOf(await run('', () => Response.json({ error: '读取失败' }, { status: 500 }))), /请从上方选择|名下还没有客户/);
+  const envC9 = await runHost('C9', url => Response.json(url.includes('/customers/C9')
+    ? { version: 1, canEdit: true, readOnly: false, access: { actions: { coach: true } }, customer: { id: 'C9', name: '王校长', canEdit: true } }
+    : { items: [] }));
+  const picked = await envC9.host();
+  const session = findAll(picked, node => node.tag === envC9.CoachCustomerSession)[0];
+  assert.equal(session?.props?.card?.name, '王校长', '从档案带过来的客户直接通过详情显示，不受列表长度限制');
+
+  const emptyPicker = await (await runHost('', () => Response.json({ items: [] }))).picker();
+  assert.match(textOf(emptyPicker), /名下还没有客户/);
+
+  const errorPicker = await (await runHost('', () => Response.json({ error: '读取失败' }, { status: 500 }))).picker();
+  assert.match(textOf(errorPicker), /读取失败/);
+  assert.doesNotMatch(textOf(errorPicker), /名下还没有客户|没有找到匹配/);
 });
 
 test('三端前端源码和看板产物没有浏览器自带弹窗', () => {
