@@ -1,4 +1,5 @@
 import { isTranscriptFile, openSpeakerReview } from '../speaker-review.js';
+import { pageConfirm } from '../page-dialog.js';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { followupActions } from '../followups.js';
 import { mobileAudioAccept, uploadMobileClips } from '../recording-logic.js';
@@ -127,7 +128,9 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
       return openSpeakerReview({id,request,signal,file:files[0],onSaved:()=>afterMedia({})});
     }
     if (files.length + failures.length > 6) return toast('单批最多 6 段，请先处理未完成的录音');
-    if (files.length > 1 && !window.confirm('将这 ' + files.length + ' 段录音上传到「' + customerName + '」的内部档案？')) return;
+    if (files.length > 1 && !await pageConfirm('将这 ' + files.length + ' 段录音上传到「' + customerName + '」的内部档案？',
+      { okLabel: '确认上传', signal })) return;
+    if (busy || signal.aborted) return;
     sync('上传中…');
     try {
       const {failed,saved} = await uploadMobileClips({ files,id,request,signal,

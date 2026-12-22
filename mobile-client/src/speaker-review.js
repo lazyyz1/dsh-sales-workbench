@@ -1,5 +1,7 @@
 // Shared by the PC workbench, H5 and WeCom. No markdown is rendered as HTML.
 // The layout follows the screenshot review: notice, legend, chat bubbles on a grey well, actions at the foot.
+import { pageConfirm } from './page-dialog.js';
+
 export function isTranscriptFile(file) { return /\.md$/i.test(file?.name || ''); }
 
 export function packSpeakers(lines) {
@@ -94,14 +96,22 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
   const atValue=iso=>new Date(Date.parse(iso)+28800000).toISOString().slice(0,16);
   const fields=({name,side,job,primary,scene,suspect,reason})=>({name,side,job,primary,scene,suspect,reason});
   const unsaved=()=>history.length>0||timeEdited||!!draft?.dirty();
-  function closeReview(){
+  // One question at a time: Esc or a second tap while a question is open never stacks another dialog.
+  let asking=false;
+  async function ask(message,okLabel){
+    if(asking)return false;
+    asking=true;
+    try{return await pageConfirm(message,{okLabel,signal:controller.signal});}
+    finally{asking=false;}
+  }
+  async function closeReview(){
     if(close.disabled)return;
-    if(unsaved() && !window.confirm('本次核对还没有提交，关闭后所有修改都会丢失。确定关闭吗？'))return;
+    if(unsaved() && !await ask('本次核对还没有提交，关闭后所有修改都会丢失。确定关闭吗？','放弃并关闭'))return;
     dialog.close();
   }
-  function leaveEditor(){
-    return !draft?.dirty() || window.confirm('下方的修改还没有应用，继续会丢掉这次修改。确定继续吗？');
-  }
+  // Nothing typed: callers continue in the same tick.
+  const editorDirty=()=>!!draft?.dirty();
+  const leaveEditor=()=>ask('下方的修改还没有应用，继续会丢掉这次修改。确定继续吗？','放弃修改');
   function remember(){history.push(lines.map(fields));}
   function undoLast(){
     const last=history.pop();
@@ -374,16 +384,16 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     selectedRow=null;renderList();draft?.sync();
   }
   // Reopening the form that is already docked keeps what was typed; switching to another one asks first.
-  function openPerson(i,group=false){
+  async function openPerson(i,group=false){
     if(edit?.kind==='person'&&edit.index===i&&!!edit.group===group)return void panel.querySelector('input')?.focus();
-    if(edit && !leaveEditor())return;
+    if(editorDirty() && !await leaveEditor())return;
     edit={kind:'person',index:i,group};selectedRow=group?null:i;render();
     if(!group)scroll.querySelector('[data-index="'+i+'"]')?.scrollIntoView?.({block:'nearest'});
     panel.querySelector('input')?.focus();
   }
-  function openScene(i){
+  async function openScene(i){
     if(edit?.kind==='scene'&&edit.index===i)return void panel.querySelector('button')?.focus();
-    if(edit && !leaveEditor())return;
+    if(editorDirty() && !await leaveEditor())return;
     edit={kind:'scene',index:i};selectedRow=i;render();
     scroll.querySelector('[data-index="'+i+'"]')?.scrollIntoView?.({block:'nearest'});
   }
@@ -468,7 +478,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     const pair=el('div',null,'sp-pair');
     pair.append(field('姓名',name),field('身份或职务',job));
     form.append(pair,field('所属方',sideBox),primaryLabel,field('应用到',range));
-    if(edit.group)form.append(button('只看「'+line.label+'」的发言',()=>{if(!leaveEditor())return;edit=null;draft=null;renderPanel();go(i,line.label);},'sp-link sp-link-blue'));
+    if(edit.group)form.append(button('只看「'+line.label+'」的发言',async()=>{if(editorDirty() && !await leaveEditor())return;edit=null;draft=null;renderPanel();go(i,line.label);},'sp-link sp-link-blue'));
     const snapshot=()=>JSON.stringify([name.value.trim(),side,job.value.trim(),primary.checked]);
     const start=snapshot();
     draft={dirty:()=>snapshot()!==start,sync:()=>syncPicked(range,3)};
@@ -558,7 +568,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       const next=await api({action:'preview',...source});
       if(controller.signal.aborted)return;
       const same=next.lines.length===mine.length && next.lines.every((row,i)=>row.label===mine[i].label && row.text===mine[i].text);
-      if(!same && !window.confirm('材料内容已经变化，之前的修改无法沿用。载入最新内容重新核对吗？')){
+      if(!same && !await ask('材料内容已经变化，之前的修改无法沿用。载入最新内容重新核对吗？','载入最新内容')){
         error.textContent='材料已变化，当前修改无法提交。';
         return;
       }

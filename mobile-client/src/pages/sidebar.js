@@ -1,12 +1,13 @@
 import { isTranscriptFile, openSpeakerReview } from '../speaker-review.js';
 import { callPendingList, openPendingCall } from '../call-timeline.js';
-import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, createCoachState, createSseParser, finishCoach } from '../coach-logic.js';
+import { applyCoachEvent, coachDraftNeedsPriceCheck, coachErrorAction, screenshotCoachEligible, coachLimits, coachPresets, coachRequest, coachRequestId, coachRetryBody, createCoachState, createSseParser, finishCoach } from '../coach-logic.js';
 import { addBusinessDays, endReasons, extractTagGroups, nextBusinessDay, planRestriction, shanghaiDay, stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { copyDraftText, draftLength, redlineLabel } from '../draft-logic.js';
 import { streamRevocation } from '../errors.js';
 import { reviewScreenshots, sendScreenshots, shotJobStrip } from './screenshot-import.js';
-import { savedText } from '../screenshot-logic.js';
+import { savedText, uploadReceipt } from '../screenshot-logic.js';
+import { pageConfirm, pagePrompt } from '../page-dialog.js';
 import { hasWeComEvidence } from '../evidence-logic.js';
 import { segmentedTabs, tagPillBar } from '../components.js';
 import { actionButton, actionLink, element, emptyState, iconSvg, loading, pageBack, toast } from '../ui.js';
@@ -19,6 +20,7 @@ import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
 // 360px 企微聊天工具栏「智能副驾」& 客户 AI 军师 v2：
 // 无感切客监测 → 极简顶条 → 待处理 AI 建议一键采纳 → 置顶 1 秒投喂栏（Ctrl+V 贴图 / 拖拽 / 300MB 录音 / 传完自动出建议）
 // → 双 Tab（AI 军师 + 6 维画像缺口雷达反推话术 | 6 维画像与 30 秒速记排期）→ 发完顺手排下次跟进日。
+// 侧栏首屏固定是 AI 军师。完整客户档案（聊天、附件、动态）从顶条「客户档案」进入，返回后保留军师草稿。
 
 const sidebarPortraitSpecs = Object.freeze([
   ['city', '所在城市'],
@@ -131,7 +133,9 @@ export function sidebarPage(options) {
   show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
   let bridge, detail, plans, planRestricted = false;
   // 只在当前客户的生命周期内保留输入。切客后中止旧请求，销毁草稿与截图批次。
-  const batches = [];
+  const batches = [], contextBatches = [];
+  // 多轮对话只在当前客户内有效，切客后随页面一起销毁。
+  let conversationId = '', lastTurn = null, archive = null;
   let uploading = false, running = null, activePreset = '';
   const noteDraft = { text: '', tags: new Set(), day: '' };
   const coachDraft = { question: '', pasted: '' };
@@ -235,13 +239,6 @@ export function sidebarPage(options) {
         actionLink('打开客户列表', homePath));
       detail = await request('/customers/by-external?' + new URLSearchParams({ corpId: bridge.corpId, externalId: bridge.externalId }), { signal });
       if (signal.aborted) return;
-      if (options.renderWorkbench) {
-        const coachDrawer = inner => sidebarPage({ ...options, ...inner, request, boundBridge: bridge, renderWorkbench: null });
-        return options.renderWorkbench({
-          request, signal, show, id: detail.customer.id, inWecom: true, coachDrawer, noteDrafts: options.noteDrafts,
-          back: () => location.assign(homePath),
-        });
-      }
       portraitData = null;
       portraitLoaded = false;
       void loadSidebarPortrait(detail.customer?.id);
@@ -261,8 +258,39 @@ export function sidebarPage(options) {
 
   let drawCleanup = null;
 
-  function draw(runCoach = false) {
+  // 客户档案在本页展开。切客检测和写入前的客户核对仍由侧栏负责，切客会连同档案一起重建。
+  function openArchive() {
+    if (signal.aborted || archive) return;
+    if (uploading || running) return toast('请等待当前操作结束后切换');
+    drawCleanup?.();
+    drawCleanup = null;
+    const view = archive = new AbortController();
+    signal.addEventListener('abort', () => view.abort(), { once: true, signal: view.signal });
+    const coachDrawer = inner => sidebarPage({ ...options, ...inner, request, boundBridge: bridge, renderWorkbench: null });
+    options.renderWorkbench({
+      request, signal: view.signal, show, id: detail.customer.id, inWecom: true, coachDrawer, noteDrafts: options.noteDrafts,
+      back: () => void closeArchive(view),
+    });
+  }
+  async function closeArchive(view) {
+    if (signal.aborted || archive !== view) return;
+    view.abort();
+    show(loading('正在返回 AI 军师…'));
+    try {
+      const latest = await request('/customers/' + encodeURIComponent(detail.customer.id), { signal });
+      if (latest?.customer) detail = latest;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (streamRevocation(error.code) === 'customer') return customerGone();
+      toast(error.message);
+    }
     if (signal.aborted) return;
+    archive = null;
+    draw();
+  }
+
+  function draw(runCoach = false) {
+    if (signal.aborted || archive) return;
     drawCleanup?.();
     const viewController = new AbortController();
     const viewSignal = viewController.signal;
@@ -285,7 +313,7 @@ export function sidebarPage(options) {
     if (back) main.append(pageBack('回客户详情', back));
     main.append(element('h1', (customer.name || '客户') + ' · 企微智能副驾', 'sr-only'));
 
-    // 1. 极简 62px 客户顶条（姓名+评级+阶段+直达一客一档/朋友圈）
+    // 1. 极简 62px 客户顶条（姓名+评级+阶段+直达客户档案）
     const strip = element('section', undefined, 'sidebar-strip');
     const stripMain = element('div', undefined, 'sidebar-strip-main');
     const nameRow = element('div', undefined, 'sidebar-strip-name');
@@ -299,14 +327,12 @@ export function sidebarPage(options) {
     strip.append(stripMain);
     const stripOps = element('div', undefined, 'inline-actions');
     if (!customerId) {
-      const detailLink = actionLink('客户详情', homePath + 'c/' + encodeURIComponent(customer.id));
-      detailLink.classList.add('readonly-back');
-      stripOps.append(detailLink);
+      const archiveEntry = options.renderWorkbench ? actionButton('客户档案', openArchive)
+        : actionLink('客户档案', homePath + 'c/' + encodeURIComponent(customer.id));
+      archiveEntry.classList.add('readonly-back');
+      stripOps.append(archiveEntry);
+      strip.append(stripOps);
     }
-    const momentsLink = actionLink('发圈', homePath + 'moments');
-    momentsLink.classList.add('readonly-back', 'quiet');
-    stripOps.append(momentsLink);
-    strip.append(stripOps);
     if (isReadOnly) nameRow.append(element('span', '只读', 'meta-flag'));
     main.append(strip);
     if (options.insideDrawer) plans = { refresh: options.refreshPlans };
@@ -321,7 +347,9 @@ export function sidebarPage(options) {
         draw();
       },
     });
-    if (!options.insideDrawer) main.append(plans.mount(detail));
+    // 企微侧栏把跟进计划放到军师下方，首屏留给军师。
+    const planPanel = options.insideDrawer ? null : plans.mount(detail);
+    if (planPanel && customerId) main.append(planPanel);
 
     // 2. 待处理 AI 建议条（升级 S/A、休眠、成交建议直接在侧边栏一键采纳）
     const pendingSuggestions = [customer.aiPendingSuggestion, customer.gradeSuggestion].filter(Boolean);
@@ -411,6 +439,14 @@ export function sidebarPage(options) {
         item.append(remove);
         return item;
       }));
+      if (!contextBatches.length) return;
+      const reused = element('li', undefined, 'status-badge info');
+      reused.append(element('span', '复用历史截图 ' + contextBatches.length + ' 批'));
+      const clear = element('button', '×', 'chip-remove');
+      Object.assign(clear, { type: 'button', ariaLabel: '不带历史截图' });
+      clear.addEventListener('click', () => { contextBatches.length = 0; drawBatches(); });
+      reused.append(clear);
+      shotList.append(reused);
     }
 
     drawBatches();
@@ -499,8 +535,13 @@ export function sidebarPage(options) {
         const path = '/customers/' + encodeURIComponent(customer.id) + '/screenshots';
         // 后台识别时服务端立即返回「识别中」，识别好了由状态条打开核对。
         result = await sendScreenshots({ request, path, files, signal });
-        if (!result || signal.aborted || result.status === 'recognizing') return;
+        if (!result || signal.aborted) return;
+        // 服务端复核过的历史批次，自动带进下一轮军师。
+        for (const id of uploadReceipt(result).contextBatchIds) if (!contextBatches.includes(id)) contextBatches.push(id);
+        drawBatches();
+        if (['recognizing', 'all_reused'].includes(result.status)) return;
         if (result.status === 'pending_confirmation') {
+          if (!Array.isArray(result.messages)) return;
           result = await reviewScreenshots({ request, path,
             signal: viewSignal, customerName: customer.name, draft: { ...result, multiImage: files.length > 1, originals: files } });
         }
@@ -755,43 +796,29 @@ export function sidebarPage(options) {
       const answer = element('section', undefined, 'sidebar-answer');
       answer.setAttribute('aria-label','军师的回答');
       const revise = element('div',undefined,'mc-line mc-revise');
+      const editLabel = () => conversationId ? '继续追问' : '调整问题';
       const edit = actionButton('调整问题',() => {
         form.hidden = !form.hidden;
-        edit.textContent = form.hidden ? '调整问题' : '收起问题';
+        edit.textContent = form.hidden ? editLabel() : '收起问题';
         edit.setAttribute('aria-expanded',String(!form.hidden));
         if (!form.hidden) question.focus?.({preventScroll:true});
       });
       const retry = actionButton('重新生成',event => void ask(event));
-      revise.append(edit,retry);
+      const fresh = actionButton('开启新对话',() => {
+        if (running || signal.aborted) return;
+        conversationId = '';
+        lastTurn = lastAnswer = null;
+        coachDraft.question = '';
+        draw();
+      });
+      fresh.hidden = true;
+      revise.append(edit,retry,fresh);
       answer.hidden = true;
       revise.hidden = true;
 
-      async function confirmSendDraft(recipient, content) {
-        const dialog = element('dialog', undefined, 'customer-editor');
-        dialog.setAttribute('aria-label', '确认发送到当前聊天');
-        dialog.append(
-          element('h2', '确认发送到当前聊天'),
-          element('p', '将直接发送到「' + (recipient || '当前客户') + '」的单聊会话，发送前请核对收件人与内容：'),
-          element('blockquote', content, 'pre-line redline-quote'),
-        );
-        const cancel = actionButton('取消', () => dialog.close());
-        const ok = actionButton('确认发送', () => dialog.close('confirm'));
-        ok.classList.add('primary');
-        const actions = element('div', undefined, 'editor-actions');
-        actions.append(cancel, ok);
-        dialog.append(actions);
-        document.body.append(dialog);
-        const closeOnLeave = () => dialog.close();
-        signal.addEventListener('abort', closeOnLeave, { once: true });
-        return new Promise(resolve => {
-          dialog.addEventListener('close', () => {
-            signal.removeEventListener('abort', closeOnLeave);
-            dialog.remove();
-            resolve(dialog.returnValue === 'confirm');
-          }, { once: true });
-          if (typeof dialog.showModal === 'function') dialog.showModal();
-          else resolve(window.confirm('确认直接发送给「' + (recipient || '当前客户') + '」？\n\n' + content));
-        });
+      function confirmSendDraft(recipient, content) {
+        return pageConfirm('将直接发送到「' + (recipient || '当前客户') + '」的单聊会话，发送前请核对收件人与内容：\n\n' + content,
+          { title: '确认发送到当前聊天', okLabel: '确认发送', signal });
       }
 
       function attachPostFollowPrompt(card) {
@@ -837,7 +864,8 @@ export function sidebarPage(options) {
         form.hidden = true;
         answer.hidden = false;
         revise.hidden = state.status === 'streaming' || coachLocked;
-        edit.textContent = '调整问题';
+        edit.textContent = editLabel();
+        fresh.hidden = !conversationId;
         edit.setAttribute('aria-expanded','false');
         retry.textContent = state.status === 'error' ? '重试' : '重新生成';
         if (state.status !== 'done') {
@@ -857,6 +885,7 @@ export function sidebarPage(options) {
           return;
         }
         const reasons = [];
+        if (state.meta?.invalidatedReason) parts.push(element('p','沟通材料已变化，之前的对话不再沿用，本次已按最新资料回答。','coverage warn'));
         if (state.meta?.missingCalls > 0) reasons.push(element('p','有 '+state.meta.missingCalls+
           ' 次通话缺少完整转写，涉及约定请先核实。','coverage warn'));
         if (state.meta?.preset) {
@@ -970,14 +999,18 @@ export function sidebarPage(options) {
         if (viewSignal.aborted || running || uploading || isReadOnly || isRestricted || options.contactBlocked?.() || submit.dataset.locked === 'true' || signal.aborted) return;
         const token = currentToken();
         if (!token) return;
-        const { body, error } = coachRequest({
+        const { body: input, error } = coachRequest({
           customerId: customer.id,
           pastedText: pasted.value,
           question: question.value,
           preset: activePreset,
           batchIds: batches.map(batch => batch.batchId),
+          contextBatchIds: contextBatches,
+          conversationId,
+          requestId: coachRequestId(),
         });
         if (error) return toast(error);
+        const body = coachRetryBody(lastTurn, input);
         selectedDraft = 0;
         lastAnswer = null;
         running = new AbortController();
@@ -987,6 +1020,7 @@ export function sidebarPage(options) {
         stop.hidden = false;
         const state = createCoachState();
         state.expectedCustomerId=customer.id;
+        state.expectedRequestId=body.requestId;
         state.mediaRevision=revision();
         let rendered = '';
         const parser = createSseParser(item => {
@@ -1008,8 +1042,12 @@ export function sidebarPage(options) {
           }
           const action = coachErrorAction(failure.code);
           if (action === 'disable') submit.dataset.locked = 'true';
-          if (action === 'screenshots') { batches.length = 0; drawBatches(); }
+          if (action === 'screenshots') { batches.length = contextBatches.length = 0; drawBatches(); }
         } finally {
+          if (state.meta?.conversationId) conversationId = state.meta.conversationId;
+          // 会话或材料已失效时，下一次提问从新对话开始。
+          if (['INVALID_ARGUMENT', 'EVIDENCE_REVOKED', 'BATCH_NOT_CONFIRMED'].includes(state.error?.code)) conversationId = '';
+          lastTurn = { body, code: state.error?.code };
           signal.removeEventListener('abort', stopOnLeave);
           running = null;
           stop.hidden = true;
@@ -1135,12 +1173,10 @@ export function sidebarPage(options) {
         if (f.value) lbl.append(element('span', f.manual ? '手动' : 'AI', 'status-badge ' + (f.manual ? '' : 'info')));
         ch.append(lbl);
         if (!isReadOnly && actions?.portrait !== false && portraitData?.version) {
-          const ed = actionButton('改', () => {
-            const nextVal = window.prompt('修改「' + label + '」（1–60 字）', f.value || '');
-            if (nextVal == null) return;
-            const cleaned = nextVal.trim();
-            if (!cleaned) return toast('内容不能为空');
+          const ed = actionButton('改', async () => {
             if (portraitBusy) return;
+            const cleaned = await pagePrompt('修改「' + label + '」（1–60 字）', f.value || '', { maxLength: 60, okLabel: '保存', signal: viewSignal });
+            if (cleaned === null || portraitBusy || signal.aborted) return;
             portraitBusy = true;
             request('/customers/' + encodeURIComponent(customer.id) + '/portrait', {
               method: 'POST', json: { version: portraitData.version, changes: { [key]: { value: cleaned } } }, signal,
@@ -1184,6 +1220,7 @@ export function sidebarPage(options) {
       main.append(tagCard);
     }
 
+    if (planPanel && !customerId) main.append(planPanel);
     show(main);
     if (runCoach) void askTrigger?.();
   }

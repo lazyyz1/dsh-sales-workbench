@@ -87,6 +87,8 @@
             : onNextStep && visButton('转为内部计划',() => onNextStep(next,setReceipt),'cx-next','calendar-plus')),
         diagnosis && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('list-check'),'判断依据'),
           h('p',{className:'sales-v2-text'},diagnosis)),
+        answer.meta?.invalidatedReason && h('small',{className:'cx-hint'},visIcon('info-circle'),
+          '沟通材料已变化，之前的对话不再沿用，本次已按最新资料回答。'),
         answer.meta?.missingCalls > 0 && h('small',{className:'cx-hint'},visIcon('info-circle'),
           '有 '+answer.meta.missingCalls+' 次通话缺少完整转写，涉及约定请先核实。'),
         (status !== 'matched' || answer.meta?.evidenceCoverage === 'partial') &&
@@ -146,5 +148,8 @@
       .coach-v .cx-revise, .coach-v .cx-advice + .cx-advice { border-top:1px solid var(--line); padding-top:12px; }
       .coach-v .cx-error { display:grid; gap:9px; padding:12px; border:1px solid var(--orange-stroke); color:var(--warn); background:var(--orange-soft); border-radius:10px; }
       .coach-v .cx-error p { line-height:1.7; overflow-wrap:anywhere; }
+      .coach-v .cx-turn { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
+      .coach-v .cx-ask { justify-self:end; max-width:82%; margin:0; padding:8px 12px; border-radius:10px 2px 10px 10px; background:var(--surface); border:1px solid var(--line); font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .cx-quick { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; font-size:12px; color:var(--muted); }
       @media (max-width:480px) { .coach-v .cx-scenes button { padding:6px; font-size:12px; } }
     `;

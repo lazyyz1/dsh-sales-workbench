@@ -10,7 +10,7 @@ export function buildClient() {
   const files = JSON.parse(readFileSync(new URL('files.json', sources), 'utf8'));
   return files.map(file => {
     const code = normalize(readFileSync(new URL(file, sources), 'utf8'));
-    if (/\/(?:recording-logic|call-timeline|speaker-review)\.js$/.test(file)) {
+    if (/\/(?:page-dialog|recording-logic|call-timeline|speaker-review)\.js$/.test(file)) {
       return code.replace(/^import \{ [\w, ]+ \} from '.+';\n/gm,'').replace(/^export /gm,'');
     }
     // The shared media helpers already precede the player in the desktop bundle.
@@ -18,7 +18,7 @@ export function buildClient() {
       return code.replace(/^import \{ [\w, ]+ \} from '.+';\n/gm, '')
         .replace(/^export function /gm, 'function ');
     }
-    return ['../customer-media.mjs', '../../mobile-client/src/actor-name.js', '../../mobile-client/src/moment-card.js',
+    return ['../customer-media.mjs', '../../mobile-client/src/actor-name.js',
       '../../mobile-client/src/recording-compress.js', '../../mobile-client/src/image-compress.js', '../../mobile-client/src/image-slice.js'].includes(file)
       ? code.replace(/^export (?=(?:async )?function )/gm, '') : code;
   }).join('');

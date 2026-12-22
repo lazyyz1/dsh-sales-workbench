@@ -1,10 +1,10 @@
 [
   "entry.js",
   "../customer-media.mjs",
+  "../../mobile-client/src/page-dialog.js",
   "../../mobile-client/src/speaker-review.js",
   "../../mobile-client/src/call-transcript.js",
   "../../mobile-client/src/actor-name.js",
-  "../../mobile-client/src/moment-card.js",
   "../../mobile-client/src/image-compress.js",
   "../../mobile-client/src/image-slice.js",
   "styles.js",

@@ -222,12 +222,12 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     panel.append(label);
   }
   const refresh = actionButton('刷新', () => reset());
-  const moments = actionLink('朋友圈文案', homePath + 'moments');
   const drawerOps = element('div', undefined, 'inline-actions');
   drawerOps.append(refresh, logout);
   const limitPanel = element('details',undefined,'mc-limits');
   limitPanel.hidden = true;
-  if (!bossViewer) panel.append(limitPanel);
+  // 销售列表的工作号筛选收进「筛选」，不再单独占一行。
+  if (!bossViewer) panel.append(accountBar, limitPanel);
   panel.append(drawerOps);
 
   function showLimits() {
@@ -285,16 +285,25 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   const searchBox = element('div', undefined, 'search-box');
   searchBox.append(search);
   const searchRow = element('div', undefined, 'search-row');
-  searchRow.append(searchBox, moments);
-  const tools = element('div', undefined, 'list-tools');
-  tools.append(scopeBar,panel);
-  if (!fromBoss) main.classList.add('sales-list-page');
+  searchRow.append(searchBox);
   const sync = { account: filters.wecomAccount || '' };
-  if (!fromBoss) main.append(followupQueue({ request, signal, pulseSlot, sync }));
   const tray = fromBoss ? null : shotTray({ navigate });
-  if (tray) main.append(tray.root,actionButton('待补录音',()=>callPendingList({request,signal,
-    onSelect:slot=>void openPendingCall(slot,request,signal,()=>reset(false))})));
-  main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
+  if (fromBoss) {
+    const tools = element('div', undefined, 'list-tools');
+    tools.append(scopeBar, panel);
+    main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
+  } else {
+    // 三层：搜索与分组 → 客户列表 → 底部轻提示（我的计划、截图识别）。
+    main.classList.add('sales-list-page');
+    searchRow.append(panel);
+    const controls = element('section', undefined, 'list-controls');
+    controls.setAttribute('aria-label', '搜索与分组');
+    controls.append(searchRow, scopeBar, tabs);
+    const hints = element('section', undefined, 'list-hints');
+    hints.setAttribute('aria-label', '待办提示');
+    hints.append(tray.root, followupQueue({ request, signal, pulseSlot, sync }));
+    main.append(controls, results, footerStrip, tail, hints);
+  }
 
   let accounts = [];
   let list, cycle, observer, debounce, scrollTimer, busy;
@@ -345,7 +354,14 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     clearTimeout(scrollTimer);
   }, { once: true });
 
+  function drawSummary() {
+    const account = !fromBoss && accounts.find(acc => acc.corpId + ':' + acc.userId === filters.wecomAccount);
+    summary.textContent = [stageLabels[filters.stage], gradeLabels[filters.grade],
+      account && (account.displayName || account.name || account.userId)].filter(Boolean).join(' · ') || '筛选';
+  }
+
   function drawAccounts() {
+    drawSummary();
     if (!accounts.length) {
       accountBar.hidden = true;
       return;
@@ -499,7 +515,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
         },
       }));
     }
-    if (!filters.focus) drawPulse(page);
+    // 销售列表的分组标签已带人数，脉搏卡只留给老板只读视图。
+    if (fromBoss && !filters.focus) drawPulse(page);
     drawAccounts();
     drawScope();
     mode.value = filters.planBucket ? 'plan' : 'crm';
@@ -562,7 +579,6 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     search.value = filters.q;
     filters.stage = stage.value;
     filters.grade = grade.value;
-    summary.textContent = [stageLabels[filters.stage], gradeLabels[filters.grade]].filter(Boolean).join(' · ') || '筛选';
     sync.setAccount?.(filters.wecomAccount || '');
     list = createCustomerList(request, filters, cycle.signal);
     restoring = true;
@@ -619,7 +635,9 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     main.classList.add('has-boss-dock');
     main.append(bossBottomDock('workbench', navigate));
   }
-  show(main, redline);
+  if (fromBoss) show(main, redline);
+  else show(main, actionButton('待补录音', () => callPendingList({ request, signal,
+    onSelect: slot => void openPendingCall(slot, request, signal, () => reset(false)) })), redline);
   if (tray) {
     const stop = shotJobs.subscribe(items => { tray.draw(items); paintShotFlags(results, items); });
     signal.addEventListener('abort', stop, { once: true });

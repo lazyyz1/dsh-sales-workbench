@@ -202,6 +202,7 @@
         border-bottom: 1px solid var(--line);
       }
       .sales-module-head h2 { margin: 0; font-size: 17px; font-weight: 600; color: var(--heading); }
+      .sales-coach-mode { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
       .sales-coach-host-pick {
         display: flex;
         align-items: center;
@@ -576,38 +577,6 @@
       }
       .sales-form input:focus, .sales-form select:focus, .sales-form textarea:focus { outline: none; border-color: var(--blue); }
       .sales-daily-plan { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-
-      /* Batch 3 Moments v2 Rhythm, Ratio & Nurture Styles */
-      .sales-moments-wrap { display: grid; gap: 14px; }
-      .sales-moments-top {
-        display: flex; align-items: center; justify-content: space-between; gap: 10px;
-        padding-bottom: 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap;
-      }
-      .sales-moments-top h2 { margin: 0; font-size: 15.5px; font-weight: 600; color: var(--ink); }
-      .sales-slots-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-      .sales-slot-card {
-        padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
-        display: grid; gap: 3px;
-      }
-      .sales-slot-card[data-done="true"] { background: var(--green-soft); border-color: var(--green-stroke); }
-      .sales-slot-time { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
-      .sales-slot-label { font-size: 12px; font-weight: 600; color: var(--heading); }
-      .sales-col-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
-      .sales-col-btn {
-        padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg);
-        color: var(--heading); font: inherit; text-align: left; cursor: pointer; display: grid; gap: 2px;
-      }
-      .sales-col-btn:hover:not(:disabled) { background: var(--surface); border-color: var(--line-strong); }
-      .sales-col-btn[aria-pressed="true"] { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--blue); }
-      .sales-col-btn:disabled { opacity: 0.42; cursor: not-allowed; }
-      .sales-col-btn strong { font-size: 12.5px; font-weight: 600; }
-      .sales-col-btn small { font-size: 10.5px; color: var(--subtle); }
-      .sales-nurture-bar {
-        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-        padding: 9px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
-      }
-      .sales-nurture-bar[data-active="true"] { background: var(--orange-soft); border-color: var(--orange-stroke); }
-      .sales-ratio-bar { display: flex; gap: 2px; height: 7px; border-radius: 5px; overflow: hidden; background: var(--track); }
 
       /* Disclosures, Evidence & Events */
       .sales-disclosure { padding: 12px 0; border-top: 1px solid var(--line-soft); display: grid; gap: 10px; }
@@ -1015,10 +984,10 @@
       }
 
       @media (max-width: 1020px) {
-        .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .sales-deal-form, .sales-funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
       @media (max-width: 680px) {
-        .sales-deal-form, .sales-slots-grid, .sales-col-grid, .sales-funnel-steps { grid-template-columns: 1fr; }
+        .sales-deal-form, .sales-funnel-steps { grid-template-columns: 1fr; }
       }
       /* Follow-up queue and task-specific result controls. */
       .sales-plan-dialog small { color: var(--muted); font-size: 11.5px; font-weight: 400; }

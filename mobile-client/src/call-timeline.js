@@ -1,6 +1,7 @@
 import { isTranscriptFile, openSpeakerReview } from './speaker-review.js';
 import { screenshotCall } from '../../sales-inbox/customer-media.mjs';
 import { mobileAudioAccept, mobileAudioExtension, uploadRecordingFile } from './recording-logic.js';
+import { pageAlert, pageConfirm } from './page-dialog.js';
 
 export function callLabel(slot) {
   return ({ pending:'待补录', later:'稍后补录', none:'无录音', noted:'已速记', ready:'已补全',
@@ -143,7 +144,7 @@ export async function finishDraftCalls(rows,receipt,options) {
     catch(error){failures.push(error.message);}
   }
   if (failures.length && !options.signal?.aborted) {
-    window.alert('截图已入档。'+failures.length+' 条通话未补全，可从聊天记录继续添加。'+failures[0]);
+    void pageAlert('截图已入档。'+failures.length+' 条通话未补全，可从聊天记录继续添加。'+failures[0],{signal:options.signal});
   }
 }
 
@@ -240,8 +241,8 @@ export function openCallEditor(options) {
       if (action==='link' && note.value.trim()) input.note=note.value.trim();
       const occurredAt = extra.file ? localIso() : null;
       if (extra.file && !occurredAt) throw new Error('请核实通话时间');
-      if (extra.file && !window.confirm('确认关联 '+extra.file.name+'？\n'+callTime(occurredAt)+' · '+hint.textContent)) return;
-      if (stage) stage({input,file:extra.file,occurredAt,label:extra.file?.name || (extra.recordingId ? '已选已有录音' : '') ||
+      if (extra.file && !await pageConfirm('确认关联 '+extra.file.name+'？\n'+callTime(occurredAt)+' · '+hint.textContent,
+        {okLabel:'确认关联',signal})) return;      if (stage) stage({input,file:extra.file,occurredAt,label:extra.file?.name || (extra.recordingId ? '已选已有录音' : '') ||
         ({none:'无录音',later:'稍后补录',note:'已填速记',pending:'待补录'})[action]});
       else {
         delete input.label;
@@ -265,8 +266,8 @@ export function openCallEditor(options) {
     }
     dialog.close();onDone?.();
   })));
-  for (const [i,recordingId] of current.entries()) existing.append(callButton('解除第 '+(i+1)+' 段关联',()=>{
-    if (window.confirm('仅解除关联，原录音仍保留在客户附件中。')) submit('unlink',{recordingId});
+  for (const [i,recordingId] of current.entries()) existing.append(callButton('解除第 '+(i+1)+' 段关联',async()=>{
+    if (await pageConfirm('仅解除关联，原录音仍保留在客户附件中。',{okLabel:'解除关联',signal})) submit('unlink',{recordingId});
   }));
   const lookup=callButton('关联已有录音',()=>void busy(async()=>{
     const data = await request('/customers/'+encodeURIComponent(id)+'/evidence?limit=1',{signal});
@@ -292,8 +293,8 @@ export function openCallEditor(options) {
     const list=callElement('div',null,'call-form');
     for (const {rec,hint} of matches) {
       const label=callTime(rec.occurredAt)+' · '+(rec.kind==='markdown'?'MD 转写':callDuration(rec.duration));
-      list.append(callButton(label+' · '+hint,()=>{
-        if(window.confirm('确认关联此录音？\n'+label+'\n'+hint)) submit('link',{recordingId:rec.recordingId});
+      list.append(callButton(label+' · '+hint,async()=>{
+        if(await pageConfirm('确认关联此录音？\n'+label+'\n'+hint,{okLabel:'确认关联',signal})) submit('link',{recordingId:rec.recordingId});
       }));
     }
     if (!matches.length) list.append(callElement('small','暂无未关联录音'));
@@ -325,7 +326,9 @@ export function openCallEditor(options) {
       }
       await load();
     })));
-    if (!current.length) buttons.append(callButton('移除此占位',()=>{if(window.confirm('确认移除这条手动记录及其速记？'))submit('remove');}));
+    if (!current.length) buttons.append(callButton('移除此占位',async()=>{
+      if(await pageConfirm('确认移除这条手动记录及其速记？',{okLabel:'确认移除',signal}))submit('remove');
+    }));
   }
   if(stage && staged)buttons.append(callButton('清除选择',()=>{stage(null);dialog.close();}));
   body.append(buttons);
@@ -423,7 +426,7 @@ export async function openPendingCall(slot,request,signal,onDone) {
     } while(cursor && messages.findIndex(m=>m.id===slot.anchor)<1 && !signal?.aborted);
     if(signal?.aborted)return;
     openCallEditor({request,signal,id,slot:current,context:slot.name+' · '+callRowContext(messages,current),onDone});
-  } catch(e) { if(!signal?.aborted)window.alert(e.message); }
+  } catch(e) { if(!signal?.aborted)void pageAlert(e.message || '通话记录读取失败，请重试。',{signal}); }
 }
 
 export function callPendingList({request,signal,onSelect,customerId}) {
