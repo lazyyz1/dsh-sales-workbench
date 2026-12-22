@@ -6,8 +6,10 @@ import {join} from 'node:path';
 import {initializeWorkbench} from '../sales-inbox/store/index.mjs';
 import {createFeishuApi} from '../sales-inbox/feishu-api.mjs';
 import {createCoachKnowledge} from '../sales-inbox/modules/sidebar/knowledge-space.mjs';
+import {buildKnowledgeIndex} from '../sales-inbox/modules/sidebar/knowledge-index.mjs';
 import {sidebarKnowledge,reviewCoachKnowledge} from '../sales-inbox/feishu-reply-knowledge.mjs';
 import {verifyPrices} from '../sales-inbox/modules/sidebar/coach-model.mjs';
+import {chatReadRoutes} from '../sales-inbox/modules/sidebar/coach-chat.mjs';
 import {fixture} from './fixtures/b1-mobile.mjs';
 
 const settings=()=>({tenantKey:'tenant',knowledge:{space:'space',url:'https://fixture.example/wiki/',
@@ -155,7 +157,8 @@ test('七款动态产品、同价不同款、分条件核价、示例和对比�
   for(const bad of ['天工少年单年级2300元','天工少年全阶7400元','增长营单年级7400元','学府单家15600元',
     '入企36000元','入企起步价36000元','增长营9999元','增长营5,960元','增长营8,940元'])masked(all,bad);
   const camp=all.knowledge.find(k=>k.text.includes('单家7400元'));
-  assert.equal(verify(all,'天工少年单年级7400元',[camp.ref]).priceVerification.priceUnverified,true);
+  assert.deepEqual(verify(all,'天工少年单年级7400元',[camp.ref]).priceVerification.citations,
+    [all.knowledge.find(k=>k.text.includes('全阶14200')).ref]);
   for(const [q,wanted] of [['两个同价产品有什么区别',['天工少年','增长营']],['两家一起报学府多少钱',['15600']],
     ['入企多少钱、包含什么',['工程量核定','现场辅导']],['报两个坊划算还是报增长营划算',['组合价','增长营','获客坊']],
     ['少儿坊含不含天工少年的正式课件',['不含天工少年正式课件']],['学府有什么权益',['私董会']]]){
@@ -500,7 +503,7 @@ test('通用寒暄、续写和本人客户档案问答可正常回答；快照�
   assert.equal(stale.answer.drafts[1].text,'您何时方便聊聊？');
 });
 
-function chatFixture(t) {
+function chatFixture(t,respond) {
   const prompts=[];
   const f=fixture(t,{feishuTargets:settings(),env:{DEEPSEEK_API_KEY:'fixture',DSH_SALES_FEISHU_APP_ID:'fixture',DSH_SALES_FEISHU_APP_SECRET:'fixture'},
     screenshotFetch:async (url,init)=>{
@@ -509,7 +512,7 @@ function chatFixture(t) {
       prompts.push(c);
       const pricing=c.question.includes('试验报价');
       const plan={query:'',products:[],all:false,price:pricing,draft:pricing,custom:false,discovery:false,objection:false};
-      const output=c.mode==='understanding'?plan:c.question==='把上一段整理成三句话'?
+      const output=c.mode==='understanding'?plan:respond?respond(c):c.question==='把上一段整理成三句话'?
         {text:'请先确认意向。建议承诺保证招生。报价88220元。',refs:[],drafts:[]}:pricing?
         {text:'测试内部说明。',refs:[],drafts:[
           {text:'增长营单家7400元。',refs:['K1']},{text:'您习惯哪种沟通方式？',refs:[]}]}:
@@ -596,7 +599,8 @@ test('知识审查：按金额查齐三款产品及各自独立说明，名称�
     assert.equal(r.products.length,3,value);
     for(const i of [0,1,2])assert.ok(texts(r).includes('独立交付说明'+i),value+' / '+i);
     const ref=r.knowledge.find(k=>k.text.includes('01 青竹营')).ref;
-    assert.ok(verify(r,'云海营单年级5980元',[ref]).priceVerification.priceUnverified);
+    assert.deepEqual(verify(r,'云海营单年级5980元',[ref]).priceVerification.citations,
+      [r.knowledge.find(k=>k.text.includes('02 云海营')).ref]);
   }
   assert.equal((await f.query('9999对应哪个产品')).products.length,0);
 });
@@ -925,4 +929,179 @@ test('试问多维表格区分空表与失败，分页读取单多选、人员�
   f.advance(130000);
   await f.kb.sync();
   assert.ok(!counts().some(x=>x.name==='案例索引'));
+});
+
+test('快照补证：不把全价传入无关提示，服务端能补实际段落，重放不借其他段落',async t=>{
+  const {f,mock,start,post,prompts}=chatFixture(t,()=>({text:'校区里有不同情况，增长营单家7400元。',refs:[]}));
+  await start();
+  const body={requestId:'implicit-price'};
+  const first=await post('你好',body);
+  assert.ok(!prompts.at(-1).knowledge.some(k=>k.quoteFacts?.length));
+  assert.match(first.answer.text,/7400元/);
+  const [ref]=first.answer.priceVerification.citations;
+  assert.ok(ref && first.answer.refs.includes(ref));
+  assert.ok(first.meta.knowledge.find(k=>k.ref===ref).url.includes('#c4_0'));
+  const replay=await post('你好',body);
+  assert.deepEqual(replay.answer,first.answer);
+  mock.docs.product.find(b=>b.block_id==='c4_1p0').text.elements[0].text_run.content='单家7500元';
+  mock.move('product',{obj_edit_time:'2'});
+  mock.advance(130000);
+  await mock.kb.sync(true);
+  f.advance(mock.now()-f.now());
+  // 写入测试快照的是独立同步实例，用新建的读取器模拟重启后复核。
+  const path='/sales/m-api/coach/conversations/'+first.meta.conversationId;
+  const token=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name}).token;
+  const [[,read]]=chatReadRoutes({storage:f.storage,mobileAuth:f.core.mobileAuth,now:f.now,loadKnowledge:mock.open().load});
+  const detail=await (await read(new Request('https://offline.example'+path,{headers:{authorization:'Bearer '+token}}))).json();
+  assert.equal(detail.messages[1].stale,true);
+  assert.doesNotMatch(detail.messages[1].text,/7400/);
+});
+
+test('比价咨询即使理解模型没有标记询价仍提供价目，正文改为面向销售的建议',async t=>{
+  const {start,post,prompts}=chatFixture(t,()=>({
+    text:'客户拿别家3000多比价，只能转述，不能据此降价或优惠。官方价目未查到，具体报价［待核价］。',
+    drafts:[{text:'您方便说说别家3000多包含的服务吗？',refs:[]}]}));
+  await start();
+  const r=await post('怎么回',{pastedText:'客户：别家才3000多，想再考虑一下。'});
+  assert.ok(prompts.at(-1).knowledge.some(k=>k.quoteFacts?.length));
+  assert.doesNotMatch(r.answer.text,/只能转述|不能据此|官方价目未查到|待核价/);
+  assert.equal(r.answer.priceVerification.priceUnverified,false);
+  assert.match(r.answer.text,/服务|产品/);
+  assert.match(r.answer.drafts[0].text,/3000多/);
+  await post('客户说别家才3000多，我怎么回？');
+  assert.ok(prompts.at(-1).knowledge.some(k=>k.quoteFacts?.length));
+});
+
+test('整库过期后正文和草稿均不能核价，仍保留可读的时间提示',async t=>{
+  const {start,post,f}=chatFixture(t,()=>({text:'增长营单家7400元。',refs:[],
+    drafts:[{text:'增长营单家7400元。',refs:[]}]}));
+  await start();
+  f.advance(301000);
+  const r=await post('增长营怎么回复');
+  assert.match(r.answer.text,/待核价/);
+  assert.match(r.answer.text,/北京时间/);
+  assert.match(r.answer.drafts[0].text,/待核价/);
+});
+
+function productBreakdown(f){
+  const amounts=['2,980 元 / 人 / 坊','2,980 元 / 人 / 坊','2,980 元 / 人 / 坊','5,980 元 / 人 · 旗舰',
+    '机构课程授权 / 小学阶段','企业年度学习 / 培养干部','工程核价 / 技术服务'];
+  const sections=['适合谁：重点解决招生环节的测试缺口','学完梳理经营流程','能带走什么：一套体验课练习，不含天工少年正式课件',
+    '核心模块：招生、教研与续费，须和天工少年分清','分年级组织练习','年度团队学习安排','现场技术需求调研'];
+  const docs=[rich('heading1','h0','一、产品介绍'),...table([['产品编号与名称','说明'],...products.map((name,i)=>['0'+(i+1)+' '+name,'目录项'])])];
+  const detail=[];
+  for (const [i,p] of products.entries()){
+    if (i===4) docs.push(rich('heading1','high','三、中高端梯队详拆（05 天工少年 / 06 鑫世界学府 / 07 AI 入企·联合校）'));
+    const title='产品 0'+(i+1)+'｜'+p+'（'+amounts[i]+'）';
+    docs.push(header('head'+i,title));
+    for(let n=0;n<[4,4,4,5,2,2,2][i];n++){
+      if(n===2)docs.push(rich('heading3','notes'+i,'随堂练习 / 课后任务'));
+      const anchor='body'+i+'_'+n;
+      const text=n===0?sections[i]:n<3 && i===2?'另提天工少年，只为区分授权边界':'本节第'+n+'段演示材料';
+      docs.push(para(anchor,text));
+      detail.push({anchor,p,title,text});
+    }
+  }
+  f.docs.product=docs;
+  return detail;
+}
+
+test('第四轮标题：多级标题和每人每坊中的斜线按结构区分，七款详拆全部归本款',async t=>{
+  const f=space(t);
+  const details=productBreakdown(f);
+  await f.kb.sync();
+  const all=await f.query('全部产品分别多少钱');
+  const page=all.knowledge.find(k=>k.url.includes('/product#')).url.split('#')[0];
+  const reviewed=await reviewCoachKnowledge(f.kb.load,new Set(details.map(d=>page+'#'+d.anchor)));
+  assert.equal(reviewed.size,details.length);
+  for (const {anchor,p} of details) {
+    const item=[...reviewed.values()].find(k=>k.url.endsWith('#'+anchor));
+    assert.deepEqual(item.pricingProducts.map(o=>o.name),[p],anchor);
+  }
+  for (const [question,index] of [['招生坊适合谁',0],['少儿坊能带走什么',2],['增长营有哪些模块',3]]) {
+    const r=await f.query(question);
+    assert.ok(r.knowledge.some(k=>k.url.endsWith('#body'+index+'_0') && k.pricingProducts[0].name===products[index]),question);
+  }
+  const saved=f.storage.read(db=>JSON.parse(db.prepare('SELECT body FROM coach_knowledge_snapshot').get().body));
+  const row=saved.pages.find(p=>p.key==='product').content.rows.find(r=>r.anchor==='body0_2');
+  assert.deepEqual(row.sectionPath.slice(-2),[details[0].title,'随堂练习 / 课后任务']);
+});
+
+test('第四轮标题：旧快照重启即可查询，首次同步即使文档版本及编辑时间未变也补齐标题结构',async t=>{
+  const f=space(t);
+  productBreakdown(f);
+  await f.kb.sync();
+  const read=()=>f.storage.read(db=>JSON.parse(db.prepare('SELECT body FROM coach_knowledge_snapshot').get().body));
+  const saved=read();
+  for(const page of saved.pages)if(page.type==='docx'){
+    page.content={revision:page.content.revision,unsupported:page.content.unsupported,
+      rows:page.content.rows.map(({sectionPath,...row})=>row)};
+  }
+  f.storage.transaction(()=>f.storage.read(db=>db.prepare('UPDATE coach_knowledge_snapshot SET body=?').run(JSON.stringify(saved))));
+  const restarted=f.open();
+  f.calls.length=0;
+  const r=await f.query('少儿坊能带走什么',restarted.load);
+  assert.ok(r.knowledge.some(k=>k.url.endsWith('#body2_0') && k.pricingProducts[0].name===products[2]));
+  assert.equal(f.calls.length,0);
+  await restarted.sync();
+  assert.ok(f.calls.some(c=>c.p.endsWith('/product/blocks')));
+  assert.ok(read().pages.find(p=>p.key==='product').content.rows.every(row=>Array.isArray(row.sectionPath)));
+  f.calls.length=0;
+  await restarted.sync(true);
+  assert.ok(!f.calls.some(c=>c.p.endsWith('/product/blocks')));
+});
+
+function rankingFixture(){
+  const page=(key,title,rows)=>({key,title,path:title,url:'https://fixture.example/wiki/'+key,
+    content:{revision:1,rows:rows.map((r,i)=>({anchor:'part'+i,section:'',...r}))}});
+  const rules=Array.from({length:58},(_,i)=>({
+    section:['合规红线','报价时机','销售原则','常见异议'][i%4],
+    text:['禁止捏造案例或承诺结果。','主动问价按官方条件说明。','先了解校区需求，留意实际困难。','引导客户描述顾虑并记录。'][i%4]+'客户嫌太贵了怎么回复？客户太远、老师学不会、没时间、再考虑时先听清原因。练习'+i
+  }));
+  const scripts=['有点贵，能不能少点 / 打个折？','嫌深圳路途遥远','怕跟不上，担心听不懂','抽不开身，最近太忙','回去商量一下，想想再说'];
+  const objections=scripts.map((text,i)=>({section:'高频异议',text:'异议处理'+i+'：'+text,firstCell:text}));
+  const teams=['1-10人团队：先确认分工','11-30人团队：30人以内员工先了解协作','31～50人团队：核对管理分层',
+    '51—100人团队：了解负责人培养','101人以上团队：了解多点协同'];
+  return buildKnowledgeIndex([
+    page('policy','销售原则',rules),
+    page('talk','产品对比促单话术',[...objections,...Array.from({length:15},(_,i)=>({text:'客户怎么回复？平时交流记录练习'+i}))]),
+    page('industry','规模与行业痛点速查表',teams.map(text=>({text,section:'机构规模'}))),
+    page('p','产品报价',[{headers:['产品','官方报价','适合谁'],cells:['AI 入企·联合校','9.8万元起，按工程量核定','有团队和员工的机构'],
+      firstCell:'AI 入企·联合校',text:'AI 入企·联合校；9.8万元起，按工程量核定；有团队和员工的机构'}])
+  ],{product:'p',principles:'policy'});
+}
+
+test('第四轮异议：常驻规则不占十二个名额，制度自身命中有效，口语表达指向对应话术',()=>{
+  const ix=rankingFixture();
+  const groups=[['太贵','嫌贵','有点贵','偏贵','能不能少点','便宜点'],['太远','太远了','有点远','路远','路程太长'],
+    ['老师学不会','跟不上','学不懂'],['没时间','没有时间','抽不出空','忙不过来'],['再考虑','考虑考虑','再想想']];
+  for(const [id,terms] of groups.entries())for(const term of terms){
+    const question='客户'+term+'了怎么回复？';
+    const r=ix.search([],{question});
+    const normal=r.candidates.filter(k=>!k.rule && k.url.includes('/talk#'));
+    assert.ok(normal.some(k=>k.url.endsWith('#part'+id)),question);
+    assert.ok(r.candidates.some(k=>k.rule && k.excerpt.includes('禁止捏造案例')));
+    assert.ok(r.candidates.some(k=>k.rule && k.excerpt.includes('主动问价按官方')));
+  }
+  const normal=ix.search([],{question:'客户嫌太贵了怎么回复？'}).candidates.filter(k=>!k.rule && !k.quoteFacts.length);
+  assert.equal(normal.length,12);
+  assert.equal(ix.search([],{question:'捏造案例'}).hit,true);
+});
+
+test('第四轮人数：只取员工数所属规模档，学员和员工分开，不用团队等泛词反查产品',()=>{
+  const ix=rankingFixture();
+  for(const [q,expected] of [
+    ['15 个员工应该问什么',1],['60 人的团队怎么做',3],['我们有30名员工',1],['31人团队',2],['团队有101人',4],
+    ['校区员工人数为9人',0],['有300个学生和60人的团队',3],['300个学生怎么问',null],['300名学员的团队怎么管理',null],
+    ['团队有300个学生，怎么问',null],['团队有300名学员',null],['15位员工的团队有300个学生',1]
+  ]){
+    const r=ix.search([],{question:q});
+    assert.deepEqual(r.candidates.filter(k=>k.url.includes('/industry#')).map(k=>k.url.split('#')[1]),
+      expected===null?[]:['part'+expected],q);
+    assert.deepEqual(r.products,[],q);
+    assert.ok(!r.candidates.some(k=>k.quoteFacts.length),q);
+  }
+  for(const q of ['团队适合哪款','员工适合报什么','员工和团队怎么管理'])assert.deepEqual(ix.search([],{question:q}).products,[],q);
+  const intro=ix.search([],{question:'按员工人数划分了哪些规模档'});
+  assert.equal(intro.candidates.filter(k=>k.url.includes('/industry#')).length,5);
 });

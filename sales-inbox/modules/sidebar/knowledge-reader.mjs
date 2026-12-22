@@ -4,6 +4,8 @@ import { isFeishuPermissionDenied } from '../../feishu-api.mjs';
 import { retiredTables } from '../../retired-tables.mjs';
 
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(value);
+// 旧快照可以继续服务，但编辑时间和 revision 都不能阻止下一次重建标题路径。
+export const hasSectionPaths=content=>content?.rows?.every(row=>Array.isArray(row.sectionPath));
 const invalid = reason => Object.assign(new Error('知识来源无法核实'), { reason });
 const scopes = { wiki:'wiki:wiki:readonly', docx:'docx:document:readonly',
   sheet:'sheets:spreadsheet:readonly', bitable:'bitable:app:readonly' };
@@ -112,7 +114,7 @@ export function spaceReader({ app, now, sleep=delay }) {
     const {document}=await get(path,signal);
     const revision=document?.revision_id;
     if (!Number.isInteger(revision) || document.document_id && document.document_id!==node.object) throw invalid('文档版本不可核实');
-    if (prior?.revision===revision) return prior;
+    if (prior?.revision===revision && hasSectionPaths(prior)) return prior;
     const blocks=await pages(path+'/blocks',{page_size:500,document_revision_id:revision},signal);
     const rows=[],headings=[],unsupported=new Set();
     for (const block of blocks) {
@@ -120,14 +122,17 @@ export function spaceReader({ app, now, sleep=delay }) {
         if (block[key]) unsupported.add(key);
       }
     }
-    const section=()=>headings.filter(Boolean).join(' / ');
+    const position=()=>{
+      const sectionPath=headings.filter(Boolean);
+      return {sectionPath,section:sectionPath.join(' / ')};
+    };
     try {
       flattenBlocks(blocks,(anchor,text,firstCell,headers,cells)=>{
-        rows.push({anchor,section:section(),text,firstCell,headers,cells});
+        rows.push({anchor,...position(),text,firstCell,headers,cells});
       },(level,text,anchor)=>{
         headings.splice(level-1);
         headings[level-1]=text;
-        rows.push({anchor,section:section(),text,heading:true});
+        rows.push({anchor,...position(),text,heading:true});
       },true,headers=>{
         if (!headers.some(sensitiveHeader)) return true;
         unsupported.add('已跳过含业务字段的文档表格');

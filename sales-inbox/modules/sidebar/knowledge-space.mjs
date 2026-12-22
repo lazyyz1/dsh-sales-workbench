@@ -1,5 +1,5 @@
 import { fingerprint } from './coach-conversations.mjs';
-import { spaceReader, readIssue } from './knowledge-reader.mjs';
+import { spaceReader, readIssue, hasSectionPaths } from './knowledge-reader.mjs';
 import { buildKnowledgeIndex } from './knowledge-index.mjs';
 import { parseWikiNodeToken } from '../../followup-feishu.mjs';
 
@@ -95,7 +95,7 @@ function safeContent(content,scope) {
     }
     return value;
   }
-  const rows=content.rows.map(row=>({...row,section:clean(row.section),text:clean(row.text),
+  const rows=content.rows.map(row=>({...row,section:clean(row.section),sectionPath:row.sectionPath?.map(clean),text:clean(row.text),
     firstCell:clean(row.firstCell),headers:row.headers?.map(clean),cells:row.cells?.map(clean)}));
   return filtered ? {...content,rows,unsupported:[...new Set([...content.unsupported,'已隐藏受限目录引用'])]} : content;
 }
@@ -134,7 +134,8 @@ export function createCoachKnowledge({storage,config,tenant,application,app,now=
         signal.throwIfAborted();
         const prior=previous.get(node.key);
         const same=prior && prior.object===node.object && prior.type===node.type;
-        const reuse=same && !prior.stale && node.edited && node.edited===prior.edited && now()-prior.checked<120000;
+        const reuse=same && !prior.stale && node.edited && node.edited===prior.edited && now()-prior.checked<120000 &&
+          (node.type!=='docx' || hasSectionPaths(prior.content));
         let content;
         try {
           // 没有可靠编辑时间的表每轮重读。即使时间戳未变也定期复查权限及版本。
@@ -201,7 +202,10 @@ export function createCoachKnowledge({storage,config,tenant,application,app,now=
     const mark=item=>status.state==='stale' ? {...item,priceStale:staleAll || !!item.stale} : item;
     if (options.reviewUrls) return {candidates:index.review(options.reviewUrls).map(mark),sync};
     const result=index.search(input.messages,options.coach);
-    return {...result,candidates:result.candidates.map(mark),sync,readCount:status.pages,failedCount:status.issues.length,
+    const selected=new Set(result.candidates.map(k=>k.url+'#'+k.paragraphHash));
+    const evidence=staleAll || result.privateQuery ? [] :
+      index.evidence.filter(k=>!selected.has(k.url+'#'+k.paragraphHash));
+    return {...result,candidates:result.candidates.map(mark),evidence,priceCatalog:index.products,sync,readCount:status.pages,failedCount:status.issues.length,
       status:status.state==='stale'?'partial':result.hit?'matched':'no-match'};
   }
   load.catalog=()=>current().index?.products ?? [];

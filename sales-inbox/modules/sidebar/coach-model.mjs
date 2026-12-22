@@ -3,7 +3,7 @@ import { invalidOutput } from '../mobile-api/ai-budget.mjs';
 import { containsContact } from '../mobile-api/shared.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { chatInstructions, understandingInstructions, parseUnderstanding } from './coach-chat-intent.mjs';
-import { createPriceStream, customerAmounts, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
+import { createPriceStream, customerAmounts, stripKnowledgeMarkers, usableKnowledge, verifyPrices } from './coach-prices.mjs';
 export { catalogPrices, mentionedAmounts, verifyPrices } from './coach-prices.mjs';
 
 const draftLimit = 180;
@@ -65,7 +65,8 @@ function draftsFor(drafts, knowledge) {
   if (!Array.isArray(drafts) || drafts.length < 2 || drafts.length > 3) throw invalidOutput();
   const allowed = new Set(knowledge.map(item => item.ref));
   return drafts.map((draft, index) => {
-    const { text:raw, refs } = draft ?? {};
+    const { text:raw } = draft ?? {};
+    const refs=knowledge.some(k=>k.managed) ? [...new Set((Array.isArray(draft?.refs)?draft.refs:[]).filter(r=>allowed.has(r)))] : draft?.refs;
     const text=typeof raw==='string' ? stripKnowledgeMarkers(raw) : raw;
     if (typeof text !== 'string' || !text.trim() || [...text].length > draftLimit || containsContact(text) ||
         !Array.isArray(refs) || new Set(refs).size !== refs.length || refs.some(ref => !allowed.has(ref))) throw invalidOutput();
@@ -122,7 +123,8 @@ function answerParser(knowledge) {
       if (buffer.length > 96 * 1024) throw invalidOutput();
     },
     finish() {
-      const { text:raw, refs } = parseJson(buffer) ?? {};
+      const { text:raw, refs:provided } = parseJson(buffer) ?? {};
+      const refs=knowledge.some(k=>k.managed) ? [...new Set((Array.isArray(provided)?provided:[]).filter(r=>knowledge.some(k=>k.ref===r)))] : provided;
       const text=typeof raw==='string' ? stripKnowledgeMarkers(raw) : raw;
       if (typeof text !== 'string' || !text.trim() || !Array.isArray(refs) || new Set(refs).size !== refs.length ||
           refs.some(ref => !knowledge.some(item => item.ref === ref))) throw invalidOutput();
@@ -155,7 +157,9 @@ function blockedAdvice(text) {
   return scanTextRedlines(advice).hits.some(hit => hit.level === 'P0');
 }
 
-function readerText(text) {
+function readerText(text,hasPrices) {
+  if (hasPrices) text=text.replace(/(?:官方)?(?:价目表?|核准价|报价表)(?:暂时|暂)?(?:未查到|没查到|没有查到)(?:[，,]具体报价［待核价］)?/g,'先确认客户问的是哪款产品，再对照对应的价格和服务范围');
+  text=text.replace(/只能转述[，,]?(?:不(?:能|可)|不得)(?:据此|因此)?(?:降价|打折|让价)(?:或优惠)?/g,'先问清对方的价格包含哪些服务');
   return text.replace(/\bgrade\b/gi,'评级').replace(/\bpending\b/gi,'待跟进')
     .replace(/\bcontacting\b/gi,'沟通中').replace(/本轮(?:知识库|资料|知识)/g,'现有资料');
 }
@@ -254,7 +258,7 @@ function shortenDrafts(context,previous,suggestions,approve) {
 function chatParser(context, send) {
   const { knowledge, intent } = context;
   const reports=customerAmounts(context);
-  const draftSources=context.knowledgeSync?.state==='stale' ? knowledge.filter(row=>row.priceStale===false) : knowledge;
+  const hasPrices=usableKnowledge(knowledge).some(k=>k.quoteFacts?.some(p=>!p.conflict));
   const allowed = new Set(knowledge.map(item => item.ref));
   const refs = new Set(), citations = new Set();
   let drafts = [];
@@ -262,9 +266,9 @@ function chatParser(context, send) {
   const detailed=intent.all || intent.products?.length>1 || /全部|各款|分别|详细|展开|逐项|清单|有哪些产品/.test(context.question);
   const maxBody=intent.required ? 110 : detailed ? Infinity : 400;
   let sentences=0,ended=false;
-  let buffer = '', answer = '', unverified = false, chars = 0, blockedText = false;
+  let buffer = '', answer = '', chars = 0, blockedText = false;
   const validRefs = list => Array.isArray(list) ? [...new Set(list.filter(ref => allowed.has(ref)))] : [];
-  const stream=createPriceStream(knowledge,{strict:true,reports,citeExamples:true,accept(text){
+  const stream=createPriceStream(knowledge,{strict:true,reports,question:context.question,accept(text){
     if (!blockedAdvice(text)) return true;
     blockedText=true;
     return false;
@@ -273,7 +277,7 @@ function chatParser(context, send) {
   const pending=[];
   async function emitSentence() {
     const entries=pending.splice(0);
-    let text=readerText(entries.map(chunk=>chunk.text).join(''));
+    let text=readerText(entries.map(chunk=>chunk.text).join(''),hasPrices);
     if (ended || !text || maxBody!==Infinity && /(?:[，,；;：:、]|如下|以下几点|分为以下几步)\s*$/.test(text)) return;
     if (answer.length>75 && !answer.slice(-75).includes('\n') && /[。！？]$/.test(answer) &&
         /^\S/.test(text) && !/^(?:具体|按|实际|最终)/.test(text)) text='\n'+text;
@@ -299,7 +303,6 @@ function chatParser(context, send) {
     if (text.trim()) sentences++;
     for (const {refs:used,priceVerification} of entries) {
       for (const ref of used) refs.add(ref);
-      unverified ||= priceVerification.priceUnverified;
       for (const ref of priceVerification.citations) { citations.add(ref); refs.add(ref); }
     }
     await send('delta',{text});
@@ -319,22 +322,24 @@ function chatParser(context, send) {
       if (maxBody===Infinity || !chunk.joinsNext && /[。？！?!]$/.test(chunk.text)) await emitSentence();
     }
   }
+  const proposed=[];
   function screenDraft(text,used) {
     if (!text || [...text].length>500 || containsContact(text)) return;
     const {hits}=scanTextRedlines(text);
     if (hits.some(hit=>hit.level==='P0')) return;
-    const checked=verifyPrices(text,draftSources,used ?? [...allowed],{strict:true,reports,citeExamples:true});
+    const checked=verifyPrices(text,knowledge,used ?? [...allowed],{strict:true,reports,
+      productIds:intent.products,question:context.question,relatedTexts:[answer,...proposed.map(d=>d.text)]});
     return {refs:[...new Set([...(used || []),...checked.priceVerification.citations])],...checked,
       ...(hits.length && {warnings:hits.map(({level,category})=>({level,category}))})};
   }
   function collectDrafts(items) {
     if (!intent.draft || !Array.isArray(items)) return;
     for (const item of items) {
-      if (drafts.length === 3 || !previous && drafts.length && /一条/.test(context.question)) break;
+      if (proposed.length === 3 || !previous && proposed.length && /一条/.test(context.question)) break;
       if (typeof item?.text !== 'string') continue;
       const text=stripKnowledgeMarkers(item.text).trim();
-      const draft=screenDraft(text,validRefs(item.refs));
-      if (draft) drafts.push(draft);
+      if (text && [...text].length<=500 && !containsContact(text) && !scanTextRedlines(text).hits.some(h=>h.level==='P0'))
+        proposed.push({text,refs:validRefs(item.refs)});
     }
   }
   async function record(line) {
@@ -364,6 +369,7 @@ function chatParser(context, send) {
       await record(buffer);
       await deliver(stream.finish());
       await emitSentence();
+      drafts=proposed.map(d=>screenDraft(d.text,d.refs)).filter(Boolean);
       if (!answer.trim() && !blockedText && intent.required && drafts.length) {
         answer='可以这样回。';
         await send('delta',{text:answer});
@@ -375,7 +381,7 @@ function chatParser(context, send) {
         if (fallback) drafts.push(fallback);
       }
       drafts=drafts.map((draft,i)=>({id:'D'+(i+1),...draft}));
-      return { text:answer, refs:[...refs], drafts, priceVerification:{ priceUnverified:unverified, citations:[...citations] } };
+      return { text:answer, refs:[...refs], drafts, priceVerification:{ priceUnverified:answer.includes('［待核价］'), citations:[...citations] } };
     },
   };
 }

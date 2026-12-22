@@ -57,15 +57,17 @@ function coachPortrait(view) {
     [key, { value: truncate(value, 60), state }]));
 }
 
-function screenDrafts(items, knowledge) {
+function screenDrafts(items, knowledge, question) {
   const safe = [];
+  const relatedTexts=[question,...items.map(item=>item.text)];
   for (const item of items) {
     const text=stripKnowledgeMarkers(item.text);
     const { hits } = scanTextRedlines(text);
     if (hits.some(hit => hit.level === 'P0')) continue;
     const redline = hits.map(({ level, category }) => ({ level, category }));
-    const checked = verifyPrices(text, knowledge.filter(row=>!row.priceStale), item.refs);
-    safe.push({ ...item, ...checked, ...(redline.length && { redline }) });
+    const checked = verifyPrices(text, knowledge, item.refs,{relatedTexts});
+    const refs=[...new Set([...item.refs,...checked.priceVerification.citations])];
+    safe.push({ ...item, refs, ...checked, ...(redline.length && { redline }) });
   }
   if (!safe.length) throw new RequestError(422, '草稿含违规承诺，已拦截，请换个问法', { code: 'DRAFTS_BLOCKED' });
   return safe;
@@ -264,7 +266,7 @@ function createRoute(options, generalOnly, chat = false) {
         messages:prepared.messages, pastedText, question,
         coach:{ turns:turn.saved?.searchTurns ?? prepared.turns, screenshots:prepared.screenshots, suggestionId:preset,hasCustomer:!general },
       }));
-      knowledgeVersion = fingerprint(result);
+      knowledgeVersion = fingerprint([result,result.knowledge.evidence]);
       return result;
     }
     // 其他连接提交看 data_version，同一连接的提交看 total_changes()。
@@ -315,6 +317,11 @@ function createRoute(options, generalOnly, chat = false) {
       const context = { question:promptQuestion, knowledge, turns, ...(sync && {spaceKnowledge:{state:sync.state}}) };
       const meta = { conversationId:turn.conversationId, requestId, contextVersion:version,
         knowledge:knowledge?.map(({ ref, title, url }) => ({ ref, title, url })), knowledgeStatus, ...(sync && {knowledgeSync:sync}) };
+      const cited=new Set();
+      function supplement() {
+        const used=knowledge.evidence?.filter(k=>cited.has(k.ref)) || [];
+        if (used.length) event('meta',{...meta,knowledge:[...meta.knowledge,...used.map(({ref,title,url})=>({ref,title,url}))]});
+      }
       if (chat && general) return runChat(context, signal);
       if (general) {
         if (privateQuery || hit===false && !canAnswerWithoutLookup(context)) {
@@ -326,7 +333,10 @@ function createRoute(options, generalOnly, chat = false) {
         context.mode = meta.mode = 'general';
         const result = await whileActive(signal, () => generate(context, signal, undefined, () => open(meta)));
         // 等完整引用到齐后核价，跨帧金额也不能以原文提前出站。
-        const answer = { refs:result.refs, ...verifyPrices(result.text, knowledge, result.refs) };
+        const answer = { refs:result.refs, ...verifyPrices(result.text, knowledge, result.refs,{draft:false,partial:true}) };
+        for (const ref of answer.priceVerification.citations) cited.add(ref);
+        answer.refs=[...new Set([...answer.refs,...cited])];
+        supplement();
         for (const text of answer.text.match(/[\s\S]{1,160}/gu)) {
           signal.throwIfAborted();
           currentLead(true);
@@ -350,7 +360,8 @@ function createRoute(options, generalOnly, chat = false) {
         ...(missingCalls && { missingCalls }), evidenceCoverage:customer.actionBucket.evidenceCoverage, ...(preset && { preset }) });
       const stream=createPriceStream(knowledge);
       function deliver(chunks) {
-        for (const {text} of chunks) {
+        for (const {text,priceVerification} of chunks) {
+          for (const ref of priceVerification.citations) cited.add(ref);
           signal.throwIfAborted();
           checkedLead();
           event('delta',{text});
@@ -371,7 +382,10 @@ function createRoute(options, generalOnly, chat = false) {
       const items = await whileActive(signal, () => generate(context, signal, send, () => open(meta)));
       checkedLead();
       flush();
-      return { items:screenDrafts(items, knowledge) };
+      const drafts=screenDrafts(items,knowledge,promptQuestion);
+      for (const d of drafts) for (const ref of d.priceVerification.citations) cited.add(ref);
+      supplement();
+      return { items:drafts };
     }
     async function replay() {
       const timer = new AbortController();
@@ -394,7 +408,7 @@ function createRoute(options, generalOnly, chat = false) {
         for (const [name, data] of turn.saved.events) {
           lifetime.throwIfAborted();
           currentLead(true);
-          if (name === 'meta') open(data);
+          if (name === 'meta' && !output) open(data);
           else event(name,data);
         }
       } finally { clearTimeout(timeout); }

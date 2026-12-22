@@ -364,7 +364,8 @@ export async function sidebarKnowledge(fetchSources, { messages, pastedText, que
     if (text) recent.push({ direction: 'incoming', text });
   }
   try {
-    const { candidates, status, readCount, failedCount, version, products, sync, differences, overview, hit, privateQuery } = await fetchSources(
+    const { candidates, status, readCount, failedCount, version, products, sync, differences, overview, hit, privateQuery,
+      evidence=[],priceCatalog } = await fetchSources(
       { messages:coach ? messages.slice(-30) : recent }, { limit:5, coach:coach && { ...coach, question, pastedText } });
     const knowledgeStatus = readCount > 0 && failedCount > 0 ? 'partial' : status;
     const knowledge = candidates.map(({ ref, title, url, excerpt, section, sectionTitle, version, product, productId, pricingProducts, productRow, managed, rule, quoteFacts, priceStale }) => ({
@@ -373,9 +374,14 @@ export async function sidebarKnowledge(fetchSources, { messages, pastedText, que
       ...(version != null && { version }), ...(product && { product }), ...(productId && { productId }),
       ...(pricingProducts?.length && { pricingProducts }), ...(productRow && { productRow }),
     }));
+    // 军师的后备核价段落只供服务器使用，不把整库文本放进模型 JSON。
+    const extra=evidence.map((item,i)=>({...item,ref:'K'+(knowledge.length+i+1)}));
+    if (priceCatalog && !privateQuery) Object.defineProperties(knowledge,{
+      evidence:{value:extra},catalog:{value:priceCatalog}
+    });
     return { knowledgeStatus, knowledge, ...(coach && { version, products }),
       ...(sync && { sync,differences,overview,hit,privateQuery }),
-      ...(coach?.intent && { stamps:candidates.map(item => [item.ref, paragraphStamp(item)]) }) };
+      ...(coach?.intent && { stamps:[...candidates,...extra].map(item => [item.ref, paragraphStamp(item)]) }) };
   } catch {
     return { knowledgeStatus: 'failed', knowledge: [] };
   }

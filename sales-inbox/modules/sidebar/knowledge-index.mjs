@@ -1,4 +1,4 @@
-import { catalogPrices, mentionedAmounts } from './coach-prices.mjs';
+import { catalogPrices, hasAmountEvidence, mentionedAmounts } from './coach-prices.mjs';
 import { fingerprint } from './coach-conversations.mjs';
 
 const compact=text=>String(text ?? '').normalize('NFKC').toLowerCase().replace(/[\s·•_—-]+/g,'');
@@ -72,6 +72,13 @@ function productMatcher(products) {
 }
 
 // 同义词分开打分。不能把相邻两个词拼成原文里没有的词，如“老师”和“主讲”拼出“师主”。
+const objections=[
+  '太贵 嫌贵 有点贵 偏贵 贵了 少点 少一点 便宜点 便宜一点 能打折 打个折 价格高 价格异议',
+  '嫌远 太远 有点远 偏远 路远 路途遥远 距离远 距离太远 路程太长 来回折腾',
+  '学不会 学不懂 听不懂 跟不上 怕学不来 太难 不会用 没基础 零基础',
+  '没时间 没有时间 没空 抽不出空 抽不出时间 抽不开身 太忙 走不开 忙不过来 安排不开 时间冲突',
+  '再考虑 考虑考虑 考虑一下 再想想 想想再说 商量一下 回去商量 再看看 再等等',
+].map(group=>group.split(' '));
 const expansions=[
   '嫌远 太远 路远 距离 路程 出差 异地 交通 路费 住宿',
   '太贵 嫌贵 预算 价格异议',
@@ -119,10 +126,31 @@ function features(text) {
     periods.add(period.replace('个',''));
     return '。';
   });
-  const words=tokens(value.replace(/哪一?[款个门种]|产品|课程|适合|推荐|包含|权益|想开|老师|讲师|校长|机构|客户|价格|报价/g,'。'));
+  const words=tokens(value.replace(/哪一?[款个门种]|产品|课程|适合|推荐|包含|权益|想开|老师|讲师|校长|机构|客户|价格|报价|员工|团队|职员|教职工/g,'。'));
   words.delete('校区');
   words.delete('ai');
+  for (const word of words) if (/^\d+$/.test(word)) words.delete(word);
   return {periods,words};
+}
+
+const scaleText=text=>String(text || '').normalize('NFKC').replace(/\s/g,'');
+function staffCount(input) {
+  const s=scaleText(input);
+  const count=s.match(/(\d+)(?:名|位|个|人)?(?:员工|职员|教职工)|(\d+)人(?:的)?团队/) ||
+    s.match(/(?:团队|员工|教职工|职员)(?:规模|人数|总数)?(?:一共|共有|有|共|为|是|约|:)?(\d+)(?!\d|[人名个位]?(?:学生|学员|孩子|家长))(?=人|名|个|位|$)/);
+  return count ? Number(count[1] || count[2]) : undefined;
+}
+
+// 档位取自资料里的数值边界。先读双边区间，避免把“11-30人团队：30人以内员工”当成 0-30。
+function staffBand(text) {
+  const s=scaleText(text);
+  if (!/团队|员工|职员|教职工/.test(s)) return;
+  const range=s.match(/(\d+)人?[-–—~至到](\d+)(?:人|名|位|个|员工)(?!学生|学员)/);
+  if (range) return [Number(range[1]),Number(range[2])];
+  const bound=s.match(/(\d+)(?:人|名|位|个)及?(以上|以下|以内|\+)/);
+  if (bound) return /以上|\+/.test(bound[2]) ? [Number(bound[1]),Infinity] : [0,Number(bound[1])];
+  const open=s.match(/(超过|少于)(\d+)人/);
+  if (open) return open[1]==='超过'?[Number(open[2])+1,Infinity]:[0,Number(open[2])-1];
 }
 
 function featureMatches(input,rows) {
@@ -175,7 +203,8 @@ export function asksPrivate(value) {
 export function buildKnowledgeIndex(pages,scope) {
   const products=catalogOf(pages,scope), match=productMatcher(products);
   const blocks=[],directory=[],byUrl=new Map(),postings=new Map(),rules=[],prices=new Map(),conflicts=new Map();
-  const byAmount=new Map(),searchText=new Map(),priceRows=new Map();
+  const byAmount=new Map(),searchText=new Map(),priceRows=new Map(),headings=new Set(),details=new Set();
+  const bands=new Map();
   function index(block) {
     blocks.push(block);
     if (!byUrl.has(block.url)) byUrl.set(block.url,[]);
@@ -203,6 +232,24 @@ export function buildKnowledgeIndex(pages,scope) {
     const outline={...meta,section:'目录',excerpt:path,quoteFacts:[],pricingProducts:[],outline:true};
     directory.push(outline);
     index(outline);
+    // 老格式仍有按文档顺序保存的独立标题块。只以完整路径识别父子关系，
+    // 不拆标题文字。新快照直接使用飞书标题层级。
+    const legacy=[];
+    function sectionProducts(row) {
+      let path=row.sectionPath;
+      if (!path) {
+        if (row.heading) {
+          while (legacy.length && !row.section?.startsWith(legacy.at(-1).section+' / ')) legacy.pop();
+          legacy.push(row);
+        }
+        path=legacy.length && legacy.at(-1).section===row.section ? legacy.map(h=>h.text) : [row.section];
+      }
+      for (let i=path.length-1;i>=0;i--) {
+        const found=match(nameOf(path[i]));
+        if (found.length===1) return found;
+      }
+      return [];
+    }
     for (const row of content.rows) {
       const url=page.url+(row.anchor?'#'+row.anchor:row.query?'?'+new URLSearchParams(row.query):'');
       const column=row.headers?.findIndex(h=>productHeader.test(h.trim()));
@@ -216,8 +263,10 @@ export function buildKnowledgeIndex(pages,scope) {
           if (short.endsWith('坊') && short.length>=4 && compact(productCell).includes(short.slice(0,-1)) && !first.includes(p)) first.push(p);
         }
       }
-      const topic=match(row.section?.split(' / ').at(-1));
-      const owners=first.length?first:topic.length?topic:match(row.text).length?match(row.text):match(page.title);
+      const topic=sectionProducts(row);
+      const inDetail=!row.heading && topic.length===1 && column<0;
+      const owners=inDetail ? topic : first.length ? first : topic.length ? topic :
+        match(row.text).length ? match(row.text) : match(page.title);
       // 按原行识别价目，不能因交付边界中出现“不得”等字样就把整行当成通用制度。
       // 失效页和非官方价格表没有可核价的 quoteFacts，仍须按表头和行内容识别。
       const priceRow=(column>=0 && row.headers.some(h=>/价格|报价|费用|售价|学费|定价|金额|单价|核准价/.test(h))) ||
@@ -229,8 +278,12 @@ export function buildKnowledgeIndex(pages,scope) {
         const block={...meta,url,section:row.section,excerpt,official,pricingProducts:owners,
           productRow:first.length===1 || first.length>1 && (shared || /同价|统一价|均为/.test(row.text)),shared,
           firstCell:row.firstCell,paragraphHash:fingerprint([row.text,excerpt])};
+        const band=staffBand(row.sectionPath?.at(-1) || row.section) || staffBand(row.text);
+        if (band) bands.set(block,band);
         block.quoteFacts=row.heading && (!pricing || first.length!==1) ? [] : catalogPrices(block,products);
-        if (block.quoteFacts.length) block.pricingProducts=[...new Set(block.quoteFacts.map(f=>products.find(p=>p.productId===f.product)))];
+        if (row.heading) headings.add(block);
+        if (inDetail) details.add(block);
+        if (!inDetail && block.quoteFacts.length) block.pricingProducts=[...new Set(block.quoteFacts.map(f=>products.find(p=>p.productId===f.product)))];
         if (priceRow || block.quoteFacts.length) {
           const values=row.cells?.filter((_,i)=>i!==column).join('。');
           priceRows.set(block,features(values && excerpt===row.text ? values : excerpt));
@@ -252,6 +305,13 @@ export function buildKnowledgeIndex(pages,scope) {
     const incoming=messages.filter(m=>m.direction==='incoming').reverse().map(m=>m.text);
     const history=turns.slice().reverse().flatMap(m=>[m.question,m.products?.join(' '),m.answer]);
     const customer=[pastedText,...screenshots.slice().reverse(),...incoming].filter(Boolean);
+    const scaleGuide=/规模档|规模分档|人数划分|团队规模分/.test(input);
+    const size=staffCount(input) ?? (!scaleGuide && /怎么回|怎么问|建议|他|她|话术/.test(input) &&
+      !/\d+\s*[名个位人]?\s*(?:学生|学员)/.test(input) ? staffCount(customer.slice(0,2).join('，')) : undefined);
+    const applicable=b=>{
+      const band=bands.get(b);
+      return !band || (size===undefined?scaleGuide:size>=band[0] && size<=band[1]);
+    };
     const prior=suggestionId?[...customer,...history]:[...history,...customer];
     const overview=/有哪些(?:资料|文档|页面|知识)|知识库(?:目录|概览|有什)|资料清单|都有什么|都有哪些资料|什么资料/.test(input);
     const all=intent.all || /(?:全部|所有|各个|每款|各款).{0,4}(?:产品|课程|套餐)|(?:全部|所有)(?:的)?(?:价格|报价)|价目表/.test(input) ||
@@ -264,7 +324,10 @@ export function buildKnowledgeIndex(pages,scope) {
     const original=intent.shorten ? turns.at(-1)?.drafts?.join(' ') : '';
     if (original && !direct.length) direct.push(...match(original));
     const rewritePrice=original && direct.length && mentionedAmounts(original).size>0;
-    const price=intent.price || priceWords.test(input) || /一起报|团报/.test(input) || amounts.size>0 || discount || rewritePrice;
+    const compareCost=/比价|价格|报价|学费|费用|多少钱|贵|便宜|别家|同行|竞品|怎么收费/;
+    const askedPrice=/怎么回|帮我回|回复|话术|怎么说|考虑/.test(input) &&
+      [input,intent.query,...customer.slice(0,2)].some(s=>s && compareCost.test(s));
+    const price=intent.price || priceWords.test(input) || /一起报|团报|比价|怎么收费/.test(input) || amounts.size>0 || discount || rewritePrice || askedPrice;
     const byFeature=all || overview || direct.length || amounts.size || compare ? [] : featureMatches(input,priceRows);
     let names=all ? products : direct.length ? direct : [...new Set(byFeature.flatMap(b=>b.pricingProducts))];
     if (!names.length && !overview) {
@@ -300,6 +363,10 @@ export function buildKnowledgeIndex(pages,scope) {
     const subject=input.replace(/关于|都有什么|都有哪些资料|有哪些资料|有哪些文档|有哪些页面|什么资料|知识库[里中]?|概览|目录|清单|[，。？?]/g,'').trim();
     const topic=overview?subject:input;
     score(topic,3);
+    const objectionText=compact([topic,intent.query,...(suggestionId || /怎么回|回复|话术/.test(topic)?customer.slice(0,2):[])].join('。'));
+    for (const group of objections) if (group.some(term=>objectionText.includes(term))) {
+      for (const term of group) score(term,4,true);
+    }
     if (discount) score('折扣 优惠 降价 核准价',1);
     const synonyms=new Set();
     for (const group of expansions) if (group.some(word=>topic.includes(word))) {
@@ -314,21 +381,22 @@ export function buildKnowledgeIndex(pages,scope) {
     const matches=b=>b.pricingProducts.some(p=>ids.includes(p.productId));
     const order=(a,b)=>(scores.get(b)||0)-(scores.get(a)||0);
     const selected=new Set();
-    const add=b=>{if (b) selected.add(b);};
+    const add=b=>{if (b && applicable(b)) selected.add(b);};
     const disputed=[];
     if (overview) {
       const topics=new Set([...scores.keys()].map(b=>b.title));
       directory.filter(b=>!subject || subject==='资料' || compact(b.title).includes(compact(subject)) || topics.has(b.title)).sort(order).forEach(add);
     } else {
       byFeature.forEach(add);
-      const related=blocks.filter(b=>!b.outline && matches(b)).sort(order);
+      const related=blocks.filter(b=>!b.outline && matches(b) && applicable(b)).sort(order);
+      if (scaleGuide || size!==undefined) for (const b of bands.keys()) if (!headings.has(b)) add(b);
       for(const id of ids) {
         const rows=related.filter(b=>b.pricingProducts.some(p=>p.productId===id));
         if (amounts.size) rows.filter(b=>b.quoteFacts.some(p=>p.product===id && amounts.has(p.key))).forEach(add);
         if (price || all) rows.filter(b=>b.quoteFacts.some(p=>p.product===id)).forEach(add);
         if (!rows.some(b=>b.quoteFacts.length)) add(rows[0]);
-        const descriptions=rows.filter(b=>!b.quoteFacts.length && b.section!==b.excerpt && !/算账示例|假设/.test(b.section+b.excerpt));
-        add(descriptions.find(b=>b.pricingProducts.length===1 && !b.rule) || descriptions[0]);
+        const descriptions=rows.filter(b=>!headings.has(b) && !b.quoteFacts.length && !/算账示例|假设/.test(b.section+b.excerpt));
+        add(descriptions.find(b=>details.has(b)) || descriptions.find(b=>b.pricingProducts.length===1 && !b.rule) || descriptions[0]);
       }
       for(const group of conflicts.values()) {
         if (!(price || all) || !ids.includes(group[0].fact.product)) continue;
@@ -344,12 +412,16 @@ export function buildKnowledgeIndex(pages,scope) {
         }
       }
       // 普通关键词（如“老师”）也可能出现在价目表的交付说明里，只有本轮涉及的产品才能带入价目。
-      const ranked=[...scores.keys()].filter(b=>!b.outline && (!priceRows.has(b) || matches(b))).sort(order);
+      const ranked=[...scores.keys()].filter(b=>!b.outline && !b.rule && !selected.has(b) && applicable(b) &&
+        (!priceRows.has(b) || matches(b))).sort(order);
       ranked.slice(0,12).forEach(add);
     }
-    const hit=selected.size>0;
+    const hit=selected.size>0 || rules.some(b=>scores.has(b) && applicable(b)) ||
+      price && !ids.length && !amounts.size && !/有没有|是否有|有无/.test(input) && prices.size>0;
     // 询价未指定产品时给模型正式价目以便澄清，不把它当作“某个未收录产品存在”的证据。
-    if (price && !overview && (!ids.length || discount && !direct.length) && !amounts.size && !/报价后|发完报价/.test(input))
+    // 客户报出的竞品金额不一定在价目里，不能因此把我方现行政策和单价一起丢掉。
+    const needsMenu=!direct.length && (askedPrice || discount || !ids.length && !amounts.size);
+    if (price && !overview && needsMenu && !/报价后|发完报价/.test(input))
       for (const b of priceRows.keys()) if (b.quoteFacts.length) add(b);
     // 固定随问答带入规则，不参与“本题有无命中”的判断。
     rules.forEach(add);
@@ -362,5 +434,7 @@ export function buildKnowledgeIndex(pages,scope) {
     return {candidates,products:ids,hit,overview,differences};
   }
   const review=urls=>[...urls].flatMap(url=>byUrl.get(url) || []).filter(b=>!b.stale);
-  return {search,products,review};
+  // 独立于检索排名，仅在同步时建立一次。受限页面在进入索引前已整棵排除。
+  const evidence=blocks.filter(b=>!b.outline && !b.stale && hasAmountEvidence(b));
+  return {search,products,review,evidence};
 }

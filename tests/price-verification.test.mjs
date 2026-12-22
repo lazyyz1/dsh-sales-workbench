@@ -93,7 +93,7 @@ function quoteFixture(camp='远航营') {
   const index=buildKnowledgeIndex([{key:'product',title:'产品价格',path:'产品价格',url:'https://offline.example/wiki/prices',
     content:{revision:1,rows}}],{product:'product'});
   const result=index.search([],{question:'全部产品多少钱'});
-  return result.candidates.map(row=>({...row,text:row.excerpt}));
+  return result.candidates.map(row=>({...row,text:row.excerpt,catalog:index.products}));
 }
 const knowledge=quoteFixture();
 const all=knowledge.map(row=>row.ref);
@@ -127,10 +127,12 @@ test('报价排版：每个表格行独立认产品，列名约束档位，不�
   for(const text of [
     '|产品|单家|两家联报|\n|求知学府|60800元|70800元|',
     '|产品|单年级|全阶|\n|明日少年|29600元|5880元|',
-    '|产品|价格|\n|远航营|5880元|\n| |5880元|',
     '|产品|价格|\n|远航营|5880元|\n|星河坊|5880元|',
     '|产品|竞品价格|\n|远航营|5880元|',
   ]) assert.ok(evaluate(text).priceVerification.priceUnverified,text);
+  const blank='|产品|价格|\n|远航营|5880元|\n| |5880元|';
+  assert.match(evaluate(blank).text,/\| \|［待核价］\|/);
+  assert.ok(evaluate(blank,all,false).priceVerification.priceUnverified);
 });
 
 test('报价排版：同价合写必须逐款证明，每款只应用本款的条件，任何缺证都不能通过',()=>{
@@ -142,7 +144,10 @@ test('报价排版：同价合写必须逐款证明，每款只应用本款的�
   ]) {
     for(const partial of [true,false]){
       assert.deepEqual(evaluate(text,refs,partial),{text,priceVerification:{priceUnverified:false,citations:refs}});
-      for(const ref of refs) assert.ok(evaluate(text,refs.filter(k=>k!==ref),partial).priceVerification.priceUnverified);
+      for(const ref of refs) {
+        assert.deepEqual(evaluate(text,refs.filter(k=>k!==ref),partial).priceVerification.citations,refs);
+        assert.ok(verifyPrices(text,knowledge.filter(k=>k.ref!==ref),refs,{strict:true,partial}).priceVerification.priceUnverified);
+      }
     }
   }
   for(const text of ['远航营和明日少年都是5880元。','远航营和明日少年全阶都是5880元。',
@@ -154,7 +159,7 @@ test('报价排版：同价合写必须逐款证明，每款只应用本款的�
 
 test('报价排版：正确数字也不能替客户、竞品、折扣、算账或不明确的承接背书',()=>{
   for(const text of [
-    '价格为5,880元。','远航营；价格为4,880元。','春光坊\n- 价格：5880元。',
+    '远航营；价格为4,880元。','春光坊\n- 价格：5880元。',
     '远航营\n**星河坊**\n报价：5880元。','远航营\n**临时项目**\n报价：5880元。',
     '推荐远航营。另一个问题是交通。它的价格是5880元。',
     '推荐远航营。明日少年也不错。它的价格是5880元。',
@@ -174,6 +179,8 @@ test('报价排版：正确数字也不能替客户、竞品、折扣、算账�
     assert.doesNotMatch(result.text,/\d{3}|8\.6/,text);
   }
   const mixed='远航营\n- 价格：5880元\n星河坊\n- 价格：5880元';
+  assert.equal(evaluate('价格为5,880元。').text,'价格为［待核价］。');
+  assert.ok(evaluate('价格为5,880元。',all,false).priceVerification.priceUnverified);
   assert.equal(evaluate(mixed).text,'远航营\n- 价格：5880元\n星河坊\n- 价格：［待核价］');
   assert.doesNotMatch(evaluate(mixed,all,false).text,/5880/);
   assert.equal(evaluate('远航营5880元，换个话题，另一个项目5880元').text,'远航营5880元，换个话题，另一个项目［待核价］');
@@ -198,11 +205,11 @@ test('报价流：跨帧跨 JSON 行拆开标题、数字和内部编号，只�
   const answer=await upstream(response)({mode:'chat',knowledge,intent:{draft:true}},new AbortController().signal,
     (_name,data)=>sent.push(data.text),()=>{});
   assert.equal(sent.join(''),answer.text);
-  assert.equal(answer.text,'**远航营**\n- 价格：5,880元。春光坊；报价［待核价］。远航营\n价格［待核价］。');
+  assert.equal(answer.text,'**远航营**\n- 价格：5,880元。春光坊；报价［待核价］。远航营\n价格5880元。');
   assert.equal(answer.drafts[0].text,'远航营\n- 价格：5880元');
   assert.deepEqual(answer.priceVerification.citations,[d]);
   assert.ok(!answer.drafts[0].priceVerification.priceUnverified);
-  assert.doesNotMatch(sent.join(''),/K\d|Ｋ\d|5880/);
+  assert.doesNotMatch(sent.join(''),/K\d|Ｋ\d|春光坊；报价5/);
 });
 
 test('报价流：起步价在相邻条件到达前不出站，缺少条件时只能收到遮价金额',async()=>{
@@ -265,7 +272,7 @@ test('核价承接：一至六级 Markdown 标题允许空格编号、不同强�
     }
   }
   checkContinuation('### 04 AI 远航营\n价格 4880 元',false);
-  checkContinuation('### 04 AI 远航营\n价格 5880 元',false,[otherRef]);
+  checkContinuation('### 04 AI 远航营\n价格 5880 元',true,[otherRef]);
   checkContinuation('### 04 未知新课\n价格 5880 元',false);
 });
 
@@ -277,29 +284,35 @@ test('核价承接：唯一产品的说明与紧邻明确报价可跨空行，�
     '远航营适合希望集中学习的老师。价格 5880 元。',
   ]) checkContinuation(text,true);
   const intro='远航营适合一次学完的校长。\n\n';
-  checkContinuation(intro+'报价：5880元',false,[]);
-  checkContinuation(intro+'报价：5880元',false,[otherRef]);
+  checkContinuation(intro+'报价：5880元',true,[]);
+  checkContinuation(intro+'报价：5880元',true,[otherRef]);
   checkContinuation(intro+'报价：4880元',false);
-  checkContinuation(intro+'5880元',false);
-  checkContinuation(intro+'它是5880元',false);
+  checkContinuation(intro+'5880元',true);
+  checkContinuation(intro+'它是5880元',true);
   checkContinuation(intro+'折后报价：5880元',false);
   const repeated=intro+'报价：5880元。\n\n报价：5880元';
-  assert.equal(evaluate(repeated).text,intro+'报价：5880元。\n\n报价：［待核价］');
-  assert.doesNotMatch(evaluate(repeated,all,false).text,/5880/);
+  assert.equal(evaluate(repeated).text,repeated);
+  assert.equal(evaluate(repeated,all,false).text,repeated);
   checkContinuation('求知学府适合多校区团队。\n\n单家报价：60,800元',false,all);
 });
 
 test('核价承接：产品切换、并列、其他标题、第三方口述及话题转移均会阻断',()=>{
   for(const intro of ['### 04 AI 远航营\n','远航营适合集中学习的校长。\n\n']){
-    for(const barrier of ['### 01 春光坊','**其他班型**','## 其他信息','---','星河坊也不错。',
+    checkContinuation(intro+'---\n\n报价：5880元。',false,all);
+    for(const barrier of ['### 01 春光坊','**其他班型**','## 其他信息','星河坊也不错。',
       '客户说这就是他之前拿到的价。','竞品报价：','换个话题聊聊住宿。','我们再看一下交通。']) {
       checkContinuation(intro+barrier+'\n\n报价：5880元。',false,all);
     }
   }
   for (const text of [
-    '远航营和星河坊都适合学习。\n\n报价：5880元',
     '先比较一下星河坊。远航营适合集中学习的校长。\n\n报价：5880元',
     '先介绍星河坊。\n远航营适合集中学习的校长。\n\n报价：5880元',
+  ]) checkContinuation(text,true,all);
+  for (const text of [
+    '远航营适合校长。\n\n### 价格：5880元',
+    '远航营适合校长。\n\n***\n\n报价：5880元',
+    '远航营适合校长。\n\n价格请另询。\n\n报价：5880元',
+    '远航营和星河坊都适合学习。\n\n报价：5880元',
     '远航营适合校长，也可以看看春光坊。\n\n价格 5880元',
     '远航营适合校长，但现在聊住宿。\n\n价格：5880元',
     '客户说远航营适合校长。\n\n报价：5880元',
@@ -307,9 +320,6 @@ test('核价承接：产品切换、并列、其他标题、第三方口述及�
     '远航营适合校长。\n\n客户报价：5880元',
     '远航营适合校长。\n\n报价：5880元（竞品）',
     '远航营适合校长。\n\n### 其他课程\n\n报价：5880元',
-    '远航营适合校长。\n\n### 价格：5880元',
-    '远航营适合校长。\n\n***\n\n报价：5880元',
-    '远航营适合校长。\n\n价格请另询。\n\n报价：5880元',
     '### 04 AI 远航营\n适合校长。\n\n**其他班型**\n- 价格：5880元',
   ]) checkContinuation(text,false,all);
 });
@@ -325,12 +335,12 @@ test('核价流：分片拆开序号、产品说明和段落分界，只有当�
   const sent=[];
   const answer=await upstream(response)({mode:'chat',knowledge:catalog,intent:{draft:true}},new AbortController().signal,
     (_,data)=>sent.push(data.text),()=>{});
-  assert.equal(sent.join(''),title+'\n'+intro+'报价：5,880 元。\n'+intro+'报价：［待核价］。');
+  assert.equal(sent.join(''),title+'\n'+intro+'报价：5,880 元。\n'+intro+'报价：5880 元。');
   assert.equal(answer.text,sent.join(''));
   assert.equal(answer.drafts[0].text,title);
   assert.equal(answer.drafts[0].priceVerification.priceUnverified,false);
-  assert.ok(answer.drafts[1].priceVerification.priceUnverified);
-  assert.doesNotMatch(answer.drafts[1].text,/5880/);
+  assert.deepEqual(answer.drafts[1].priceVerification.citations,[campRef]);
+  assert.match(answer.drafts[1].text,/5880/);
 });
 
 test('同行多档逐笔取前置标签或紧接金额的括号，保留原排版和来源',()=>{

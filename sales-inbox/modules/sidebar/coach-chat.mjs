@@ -73,12 +73,13 @@ export function reviewDraftPrices(row,index) {
   const sync=used.find(source=>source.priceStale)?.sync;
   const fresh=used.filter(source=>!source.priceStale);
   // 只复核落库时已核准的引用，不能从别的句子、别的草稿或后续轮次借用依据。
+  const relatedTexts=[row.answer.text,...row.answer.drafts.map(d=>d.text)];
   const drafts=row.answer.drafts.map(draft=>({...draft,...verifyPrices(draft.text,fresh,
-    draft.priceVerification.citations,{strict:true,reports})}));
+    draft.priceVerification.citations,{strict:true,reports,replay:true,productIds:row.products,question:row.user?.text,relatedTexts})}));
   const {body,note}=snapshotParts(row);
   // 受控的冲突提示展示各方原价，不可作为已核价的报价或草稿。
   const reviewed=row.conflict ? {text:stripKnowledgeMarkers(body)} :
-    verifyPrices(body,used,row.answer.priceVerification.citations,{strict:true,partial:true,reports});
+    verifyPrices(body,used,row.answer.priceVerification.citations,{strict:true,partial:true,reports,replay:true,question:row.user?.text});
   const text=reviewed.text+(sync ? snapshotNote(sync) : note);
   return {...row,meta:sync ? {...row.meta,knowledgeSync:sync} : row.meta,
     answer:{...row.answer,...reviewed,text,drafts}};
@@ -141,6 +142,11 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const user = { messageId:randomUUID(), role:'user', text:question,
     attachments:{ pastedChars:[...pastedText].length, screenshotCount:new Set([...input.batchIds,...input.contextBatchIds]).size } };
   const used = new Set([...answer.refs,...answer.drafts.flatMap(draft => draft.refs)]);
+  const added=knowledge.evidence?.filter(k=>used.has(k.ref)) || [];
+  if (added.length) {
+    meta.knowledge.push(...added.map(({ref,title,url})=>({ref,title,url})));
+    send('meta',meta);
+  }
   const references = (result.stamps ?? []).filter(([ref]) => used.has(ref));
   return { meta, user, answer:{ messageId:randomUUID(), ...answer }, excluded:prepared.excluded,
     ...(differences?.length && {conflict:true}),
@@ -168,7 +174,7 @@ function historyAnswer(row, stale, index) {
     const remaining = (row.references ?? []).filter(([,stamp]) => index.has(stamp))
       .map(([ref,stamp]) => ({ ...index.get(stamp),ref }));
     Object.assign(shown, verifyPrices(body,remaining,answer.priceVerification.citations,{ strict:true, partial:true,
-      reports:stale?[]:row.reports }));
+      reports:stale?[]:row.reports,replay:true }));
     shown.priceVerification.priceUnverified ||= answer.priceVerification.priceUnverified;
   }
   return { ...shown, text:shown.text+note, stale:true, drafts:[] };

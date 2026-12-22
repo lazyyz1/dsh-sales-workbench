@@ -3,15 +3,15 @@ const other=/别家|他家|竞品|同行|竞争对手|其他机构|对方报价/
 const attribution=/(?:客户|对方|您|他|她)(?:刚才|刚|之前)?(?:说|提到|表示|反馈|报的价|原话|预算|出价|报价|希望|只愿|[:：])/;
 const offer=/我们|咱们|我方|本店|本公司|官方|同价|同样的?价|跟价|给他|可[以按]|也[能可]|也按|按这个|优惠|打折|折扣|折后|[零一二三四五六七八九\d]折|减免|返现|降价|让价|立减|给您报|给你报|售价|定金|成交价|报价为|照着报|就按|按此报|照搬|套用/;
 // 只排除语义完整的否定分句。转折之后的跟价、双重否定或另外的优惠仍要拦截。
-const refusal=/^(?:不过|但是|但|所以|因此|而)?(?:我们|咱们|我方|我)?(?:也|绝)?(?:不能|不应|不会|不可以|不可|不要|没法|不是|并非|不)(?:直接|随便|私下|擅自|私自)?/;
+const refusal=/^(?:不过|但是|但|所以|因此|而)?(?:我们|咱们|我方|我)?(?:也|绝)?(?:不能|不应|不会|不可以|不可|不要|没法|不是|并非|不)(?:据此|直接|随便|私下|擅自|私自|给)?/;
 const matchingPrice=/^(?:照|按|照着|按照|拿|用|把|套用|照搬)(?:这[个种]|那[个种]|别家|他家|对方|竞品|同行)(?:的)?(?:价格|报价|价钱|价位|价|数)(?:直接|来|去)?(?:跟价|报价|报|给您报|套用?|代替|当作|作为)?(?:到|成|在)?(?:我们|咱们|我方)?的?(?:价格|报价|价)?$/;
 export function rejectsPricing(clause) {
   const value=clause.replace(/\s/g,'');
   if (!refusal.test(value)) return false;
   const action=value.replace(refusal,'');
-  return matchingPrice.test(action) || /^(?:打折|让价|降价|跟价|给优惠|给折扣)$/.test(action);
+  return matchingPrice.test(action) || /^(?:打折|让价|降价|跟价|优惠|折扣|[一二三四五六七八九\d]折)(?:或优惠)?$/.test(action);
 }
-const reportedKey=(a,tail)=>String(a.key)+(/^\s*(多|左右|上下)/.exec(tail)?.[1] || '');
+const reportedKey=(a,tail)=>String(a.moneyKey)+(/^\s*(多|左右|上下)/.exec(tail)?.[1] || '');
 
 export function reportedValues(context,scan) {
   const evidence=new Set();
@@ -81,13 +81,17 @@ export function factEvidence(knowledge,scan) {
 // 合计、差额必须绑定同一款、同一组有效引用。金额以分运算，不把计算结果加入报价依据。
 export function derivedEvidence(rows,amount,prefix,product,last) {
   const total=/(?:合计|共计|总计|总共|一共)(?:为|是|约|[:：\s])*$/.test(prefix);
-  const saving=/每(?:家|校|所)(?:立|可|能|节)?省(?:下)?\s*$/.test(prefix);
+  const saving=/每(?:家|校|所)(?:比单家)?(?:立|可|能|节)?省(?:下)?\s*$/.test(prefix);
   if (!total && !saving) return;
+  if (!product && saving) {
+    const eligible=[...new Set(rows.filter(p=>p.group==='1家').map(p=>p.product))];
+    if (eligible.length===1) product=eligible[0];
+  }
   if (!product || amount.from || amount.grade || amount.units.some(u=>u!=='年')) return [];
   const offers=rows.filter(p=>p.product===product && !p.conflict && !p.from && !p.grade && !p.count && !p.kind);
   const single=offers.find(p=>p.group==='1家');
   if (saving) {
-    const joint=offers.find(p=>parseInt(p.group)>=2 && single?.key-p.key===amount.key);
+    const joint=offers.find(p=>parseInt(p.group)>=2 && single?.key-p.key===amount.moneyKey);
     return single && joint && (/联报/.test(prefix) || last?.product===product && parseInt(last.group)>=2)
       ? [single.ref,joint.ref] : [];
   }
