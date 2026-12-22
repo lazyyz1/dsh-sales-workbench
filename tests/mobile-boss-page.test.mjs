@@ -31,6 +31,7 @@ function createDomStub() {
         }
       }
     }
+    replaceChildren(...nodes) { this._text = ''; this.children = []; this.append(...nodes); }
     after(...nodes) {
       this._after = [...(this._after || []), ...nodes];
     }
@@ -131,6 +132,11 @@ test('bossPage renders 10 tiles with upload metrics, 9 without risky accounts, l
   // Missing screenshotUpload does NOT fabricate 0/0
   assert.doesNotMatch(memberRows[1].textContent, /建议上传/);
   assert.doesNotMatch(memberRows[1].textContent, /设备离线/);
+
+  // 没有手机接口请求器或不是老板飞书会话时，不出现雷达处理按钮
+  const readOnlyRoot = await renderBossPage({ ...fullBoard, alerts: [{ id: 'radar:1', label: '待处理', severity: 'danger' }] });
+  assert.match(readOnlyRoot.textContent, /待关注 1/);
+  assert.doesNotMatch(readOnlyRoot.textContent, /标已处理/);
 
   // 9 cards when accountHealth is unenabled (v2_risky_accounts omitted)
   const nineBoard = {

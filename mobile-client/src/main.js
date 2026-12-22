@@ -180,7 +180,8 @@ function startMobile() {
         history.replaceState(null, '', url.pathname + url.search + url.hash);
         toast('已为你打开老板汇总，点击企微号或成员可只读查看真实工作台。');
       }
-      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
+      // 雷达处理接口只接受老板飞书会话，其他能看汇总的会话不显示处理按钮。
+      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout, canMarkRadar: true });
     }
     if (route === 'boss') {
       return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });

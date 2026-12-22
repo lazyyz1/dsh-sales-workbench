@@ -43,7 +43,50 @@ export function bossTiles(board) {
 
 const bossSeverityRank = { danger: 0, warning: 1, info: 2 };
 
-/** 提醒：未处理在前，同组内按严重程度。handled 为老板在 PC 上已标记处理的。 */
+/** 雷达处理回执要能证明这一条已生效：标记后编号在 handled 里，取消后不在。 */
+export function bossRadarConfirmed(data, id, marked) {
+  const handled = data?.handled;
+  if (data?.ok !== true || !handled || typeof handled !== 'object' || Array.isArray(handled)) return false;
+  return marked ? Boolean(Object.hasOwn(handled, id) && handled[id]) : !Object.hasOwn(handled, id);
+}
+
+/** 按回执更新一条提醒，返回新的看板数据。 */
+export function bossMarkAlert(board, id, handled) {
+  return { ...board, alerts: (board.alerts || []).map(alert => alert.id === id ? { ...alert, handled } : alert) };
+}
+
+// 服务端的成员数字按人统计。同一人重复出现时是同一份数字，取较大值，不能相加。
+function bossLarger(a, b) {
+  if (!a || !b) return a || b;
+  const merged = { ...a };
+  for (const [key, value] of Object.entries(b)) {
+    if (merged[key] == null || (Number.isFinite(value) && value > merged[key])) merged[key] = value;
+  }
+  return merged;
+}
+
+/** 团队成员按 personId 合并，一人一行。没有编号的行无法判断是否同一人，原样保留。 */
+export function bossTeam(members) {
+  const byId = new Map();
+  const rows = [];
+  for (const member of members || []) {
+    const index = member.personId ? byId.get(member.personId) : undefined;
+    if (index === undefined) {
+      if (member.personId) byId.set(member.personId, rows.length);
+      rows.push(member);
+      continue;
+    }
+    const kept = rows[index];
+    rows[index] = { ...member, ...kept, name: kept.name || member.name,
+      attendance: kept.attendance && kept.attendance !== 'unknown' ? kept.attendance : member.attendance,
+      daily: kept.daily && kept.daily !== '今天没业务' ? kept.daily : member.daily || kept.daily,
+      businessActivity: bossLarger(kept.businessActivity, member.businessActivity),
+      screenshotUpload: bossLarger(kept.screenshotUpload, member.screenshotUpload) };
+  }
+  return rows;
+}
+
+/** 提醒：未处理在前，同组内按严重程度。handled 为老板已标记处理的（电脑和手机共用）。 */
 export function bossAlerts(board) {
   return (board?.alerts || []).map((alert, index) => ({ ...alert, index }))
     .sort((a, b) => Number(Boolean(a.handled)) - Number(Boolean(b.handled))
