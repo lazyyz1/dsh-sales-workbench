@@ -1,6 +1,6 @@
 import { RequestError } from '../../core/request-error.mjs';
 import { immediate } from '../../store/schema.mjs';
-import { restoreScreenshotDraft } from '../evidence-guard/screenshots.mjs';
+import { restoreScreenshotDraft, restoreScreenshotRisk } from '../evidence-guard/screenshots.mjs';
 import { mergeSegments } from '../evidence-guard/screenshot-segments.mjs';
 import { invalid, readSnapshot } from '../mobile-api/shared.mjs';
 import { reviewScreenshot, titleFingerprint } from './screenshot-review.mjs';
@@ -12,7 +12,7 @@ const positive = (value, fallback) => Number.isSafeInteger(value) && value > 0 ?
 const warn = () => process.emitWarning('截图任务处理异常，请检查工作台存储和媒体目录');
 const scope = batch => ({ tenantId: batch.tenantKey, corpId: batch.corpId, customerId: batch.customerId });
 
-export function createScreenshotJobs({ db, storage, screenshots, parse, resolveActor, assertCanWrite, now, config }) {
+export function createScreenshotJobs({ db, storage, screenshots, parse, requireVlm, resolveActor, assertCanWrite, now, config }) {
   const concurrency = positive(config?.concurrency, 4);
   const perPerson = positive(config?.perPersonConcurrency, 2);
   const calls = positive(config?.segmentConcurrency, 8);
@@ -45,41 +45,76 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
   }
 
   // 单个 Core 持有调度锁。SQLite 保存待办，内存只存正在执行的句柄、轮次和旧页面的同步等待者。
-  const active = new Map(), waiters = new Map(), lastTurn = new Map();
+  const active = new Map(), waiters = new Map(), lastTurn = new Map(), saving = new Map();
   let stopped = false, turn = 0, timer;
-  const checkCapacity = db.prepare(`SELECT count(*) AS total, sum(person_id=?) AS personal FROM screenshot_jobs WHERE state!='failed'`);
-  function checkRoom(personId) {
-    const { total, personal } = checkCapacity.get(personId);
+  // 落盘中的批次也占一个名额，避免两次并发上传在入队前同时通过容量检查。
+  const checkCapacity = db.prepare(`SELECT count(*) AS total, sum(person_id=?) AS personal FROM (
+    SELECT person_id FROM screenshot_jobs WHERE state!='failed'
+    UNION ALL SELECT person_id FROM screenshot_image_index
+      WHERE reserved_until IS NOT NULL AND reserved_until<? AND batch_id<>? GROUP BY batch_id)`);
+  function checkRoom(personId, batchId) {
+    const { total, personal } = checkCapacity.get(personId, Number.MAX_SAFE_INTEGER, batchId);
     if (total >= capacity || personal >= personalCapacity) {
       throw new RequestError(429, '截图识别队列已满，请等部分任务完成后再上传', { code: 'SCREENSHOT_QUEUE_FULL' });
     }
   }
 
+  function settleSave(id, queued) {
+    saving.get(id)?.resolve(queued);
+    saving.delete(id);
+  }
+
   async function submit({ actor, session, files, customer, background, signal }) {
-    checkRoom(actor.personId);
     const { bindingId, corpId, userId, salesEpoch, credentialEpoch, salesView } = session;
     const grant = { bindingId, corpId, userId, salesEpoch, credentialEpoch, salesView };
     const original = titleFingerprint(customer);
-    const { batch } = await screenshots.prepare({ ...actor, customer, files });
+    const { batch, summary } = await screenshots.prepare({ ...actor, customer, files,
+      admit(id) {
+        signal.throwIfAborted();
+        requireVlm();
+        checkRoom(actor.personId, id);
+      },
+      onReserved(id) { saving.set(id, Promise.withResolvers()); },
+      onSaveError(id) { settleSave(id, false); },
+    });
+    if (!batch) {
+      if (summary.status !== 'recognizing') return summary;
+      // 等原上传落盘，不等待模型。原请求入队失败时不能给第二个请求虚假的任务编号。
+      const id = summary.pendingBatchId;
+      const writing = saving.get(id);
+      if (writing && !await writing.promise) throw cancelled();
+      signal.throwIfAborted();
+      assertCanWrite(db, actor, { tenantId: actor.tenantId, corpId: actor.corpId, customerId: customer.id });
+      const row = db.prepare(`SELECT state,attempts,available_at,
+        json_array_length(input_json,'$.batch.segments') AS total,input_json->'$.batch.risk' AS risk,
+        (SELECT count(*) FROM screenshot_job_segments WHERE batch_id=? AND state='done') AS completed
+        FROM screenshot_jobs WHERE batch_id=?`).get(id,id);
+      if (!row || row.state === 'failed') throw cancelled();
+      const phase = row.state === 'queued' && row.attempts > 0 && row.available_at > now() ? 'retrying' : row.state;
+      return { ...summary, ...JSON.parse(row.risk ?? '{}'), phase, progress: { total: row.total, completed: row.completed } };
+    }
     const { batchId, tenantKey, customerId, at } = batch;
     try {
       immediate(db, () => {
         signal.throwIfAborted();
         assertCanWrite(db, actor, scope(batch));
-        checkRoom(actor.personId);
+        checkRoom(actor.personId, batchId);
         const available = now();
         db.prepare(`INSERT INTO screenshot_jobs(batch_id,tenant_key,corp_id,customer_id,person_id,binding_id,
           created_at,available_at,state,image_count,input_json) VALUES(?,?,?,?,?,?,?,?,'queued',?,?)`)
           .run(batchId, tenantKey, batch.corpId, customerId, actor.personId, String(bindingId), at, available,
             batch.hashes.length, JSON.stringify({ batch, original, grant }));
+        screenshots.index.queued(batch);
         enqueueSegments(batch, available);
       });
     } catch (error) {
+      settleSave(batchId, false);
       await screenshots.removeBatch(batch);
       throw error;
     }
+    settleSave(batchId, true);
     wake();
-    if (background) return { status: 'recognizing', phase: 'queued', pendingBatchId: batchId, originalCount: files.length,
+    if (background) return { ...summary, status: 'recognizing', phase: 'queued', pendingBatchId: batchId, originalCount: files.length,
       progress: { total: batch.segments.length, completed: 0 }, duplicateImages: batch.duplicateImages };
 
     // 旧页面仍等待 200 或原来的错误，并且保留原会话的取消与续验语义。
@@ -285,17 +320,18 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
     const filter = 'tenant_key=? AND person_id=?' + (detail ? ' AND customer_id=? AND binding_id=?' : '');
     const args = detail ? [tenant, person, customerId, binding] : [tenant, person];
     const jobs = db.prepare(`SELECT batch_id,corp_id,customer_id,binding_id,created_at,state,attempts,error_code,
-      image_count + coalesce(json_array_length(input_json,'$.batch.duplicateImages'),0) AS original_count,
+      coalesce(json_array_length(input_json,'$.batch.originalSlots'), image_count + coalesce(json_array_length(input_json,'$.batch.duplicateImages'),0)) AS original_count,
       coalesce(json_array_length(input_json,'$.batch.segments'),image_count) AS total,
       (SELECT count(*) FROM screenshot_job_segments s WHERE s.batch_id=j.batch_id AND s.state='done') AS completed,
+      json_object('risk',input_json->'$.batch.risk') AS upload_json,
       expires_at,available_at FROM screenshot_jobs j WHERE ${filter} AND
       (state!='failed' OR (? AND expires_at>?))`).all(...args, Number(detail), now());
     const drafts = db.prepare(`SELECT batch_id,corp_id,customer_id,binding_id,created_at,expires_at,
       json_array_length(media_refs_json) AS file_count,
-      json_array_length(media_refs_json) + coalesce(json_array_length(upload_json,'$.duplicateImages'),0) AS original_count,
+      coalesce(json_array_length(upload_json,'$.originalSlots'), json_array_length(media_refs_json) + coalesce(json_array_length(upload_json,'$.duplicateImages'),0)) AS original_count,
       coalesce(upload_json->>'$.uploadedAt',created_at) AS uploaded_at,
-      coalesce(upload_json->>'$.segmentCount',json_array_length(media_refs_json)) AS total
-      ${detail ? ',customer_name,partner_title,mismatch_reason,payload_json,upload_json' : ''}
+      coalesce(upload_json->>'$.segmentCount',json_array_length(media_refs_json)) AS total,
+      mismatch_reason,upload_json ${detail ? ',customer_name,partner_title,payload_json' : ''}
       FROM pending_screenshot_batches WHERE ${filter} AND confirmed_at IS NULL AND discarding_at IS NULL
       AND expires_at>?`).all(...args, now());
     const bindings = new Set(db.prepare(`SELECT id FROM employee_wecom_accounts
@@ -310,7 +346,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
       }
       const lead = customers.get(id);
       if (!lead || lead.wecom.corpId !== row.corp_id) continue;
-      const item = { pendingBatchId: row.batch_id, customerId: id, customerName: lead.name,
+      const item = { ...restoreScreenshotRisk(row), pendingBatchId: row.batch_id, customerId: id, customerName: lead.name,
         originalCount: row.original_count, sameBinding: row.binding_id === binding, uploadedAt: iso(row.uploaded_at ?? row.created_at),
         progress: { total: row.total, completed: row.completed ?? row.total } };
       if (!row.state) {
@@ -337,6 +373,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, resolveA
       stopped = false;
       // Core 在启动前已取得独占调度锁，不必等待租约过期。未结算的尝试不消耗重试次数。
       immediate(db, () => {
+        screenshots.index.recoverJobs();
         db.exec("UPDATE screenshot_job_segments SET state='queued',attempts=max(0,attempts-1) WHERE state='running'");
         for (const job of db.prepare("SELECT * FROM screenshot_jobs WHERE state!='failed'").all()) {
           const input = JSON.parse(job.input_json);

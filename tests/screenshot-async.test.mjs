@@ -46,10 +46,11 @@ function setup(t, screenshotFetch, { modelQuota, transcribe, ...screenshotConfig
     f.customer(id, owner, { name: '客户', wecom: { externalId: key, corpId: f.corp, memberId: owner.name }, ...extra });
     return id;
   };
-  f.upload = async (id, { who = f.seller, signal, files = [1], segments = [], query = '?async=1', status = 202 } = {}) => {
+  f.upload = async (id, { who = f.seller, signal, files = [1], force = false, segments = [], query = '?async=1', status = 202 } = {}) => {
     const { token } = f.sessions.issue(who.id, { sessionKind: 'sales_wecom', corpId: f.corp, userId: who.name });
     const url = new URL('/sales/m-api/' + path(id) + query, 'https://offline.example');
     const form = new FormData();
+    if (force) form.append('forceRecognize','1');
     for (const [name, byte] of segments) form.append(name, new Blob([png(byte)]), 'part.png');
     for (const byte of files) form.append('images', new Blob([png(byte)]), 'test.png');
     const res = await f.core.routes.get(routeFor(url.pathname).path)(new Request(url, {
@@ -78,7 +79,7 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
   const id=f.lead('timeline-audio'), base='customers/'+id;
   const lead=f.storage.getCustomer(id).body;
   const upload = async () => {
-    const {pendingBatchId}=await f.upload(id,{query:'',status:200});
+    const {pendingBatchId}=await f.upload(id,{force:true,query:'',status:200});
     return f.http(path(id)+'/confirm',{body:{pendingBatchId}});
   };
   const first=await upload();
@@ -124,7 +125,9 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
   assert.notEqual((await f.http(base+'/followups')).mediaRevision,revision);
   const otherId=f.lead('different-timeline');
   const second=await f.upload(otherId,{query:'',status:200});
-  await f.http(path(otherId)+'/confirm',{body:{pendingBatchId:second.pendingBatchId}});
+  await f.http(path(otherId)+'/confirm',{body:{pendingBatchId:second.pendingBatchId,
+    highRiskConfirmed:true,riskVersion:second.riskVersion,confirmationSchema:2,
+    messages:second.messages.map(row=>({...row,sourceIndex:row.index}))}});
   const other=(await f.http('customers/'+otherId+'/evidence')).positions[0];
   await f.http('customers/'+otherId+'/call-positions',{body:{action:'link',id:other.id,version:0,recordingId},status:404});
   await f.http(base+'/call-positions',{body:{action:'later',anchor:other.anchor,side:'before',channel:'手机通话',version:0},status:404});
@@ -277,7 +280,9 @@ test('后台截图 202 与页面断开互不影响，换会话恢复原始行号
   const id = f.lead('reload'), client = new AbortController();
   const result = await f.upload(id, { signal: client.signal, files: [1, 1, 2] });
   const { pendingBatchId } = result;
-  assert.deepEqual(result, { status: 'recognizing', pendingBatchId, phase: 'queued', originalCount: 3,
+  assert.deepEqual(result.pendingBatchIds, [pendingBatchId]);
+  assert.equal(result.items.length, 3);
+  assert.partialDeepStrictEqual(result, { status: 'recognizing', pendingBatchId, phase: 'queued', originalCount: 3,
     progress: { completed: 0, total: 2 }, duplicateImages: [1] });
   client.abort();
   await until(() => modelSignal);
@@ -307,12 +312,13 @@ test('后台截图 202 与页面断开互不影响，换会话恢复原始行号
   assert.deepEqual(draft.messages.map(m => [m.index, m.imageIndex, m.content]), [[0, 0, '第一张'], [1, 2, '第三张']]);
   assert.doesNotMatch(JSON.stringify(draft), /mediaRef|imageSlot|sales-screenshots|tenantKey/);
   assert.deepEqual((await f.http('customers/' + id + '/evidence')).messages, []);
-  const body = { pendingBatchId, confirmationSchema: 2, messages: [{ sourceIndex: 1, direction: 'outgoing',
+  const body = { pendingBatchId, confirmationSchema: 2, highRiskConfirmed: true, riskVersion: draft.riskVersion,
+    messages: [{ ...draft.messages[0], sourceIndex: 0 }, { sourceIndex: 1, direction: 'outgoing',
     content: '调整后', occurredAt: draft.messages[1].occurredAt }] };
   const saved = await f.http(path(id) + '/confirm', { body });
-  assert.equal(saved.insertedCount, 1);
+  assert.equal(saved.insertedCount, 2);
   assert.equal((await f.http(path(id) + '/confirm', { body })).replayed, true);
-  assert.match(f.storage.read(db => db.prepare('SELECT media_ref FROM evidence_messages').get().media_ref), /\/2.png$/);
+  assert.match(f.storage.read(db => db.prepare("SELECT media_ref FROM evidence_messages WHERE direction='outgoing'").get().media_ref), /\/2.png$/);
   assert.deepEqual(await tray(), []);
   assert.deepEqual((await f.http(path(id) + '/pending')).items, []);
   assert.deepEqual(receipts(f).map(r => r.screenshot.imageIndex).sort(), [0, 2]);
@@ -367,7 +373,7 @@ test('停服中断的运行批次和未开始的排队批次在 Core 再启动�
   let calls = 0;
   const f = setup(t, () => ++calls === 1 ? new Promise(() => {}) : success(), { concurrency: 1 });
   const id = f.lead('restart');
-  const a = await f.upload(id), b = await f.upload(id);
+  const a = await f.upload(id), b = await f.upload(id, { files:[2] });
   await until(() => calls === 1);
   await f.core.stop();
   assert.equal(job(f, a.pendingBatchId).state, 'running');
@@ -471,7 +477,7 @@ test('上游响应体无法解析和永久 HTTP 错误不重试，连续失败�
   ];
   const f = setup(t, () => responses.shift(), { concurrency: 1 });
   const id = f.lead('bad');
-  for (let i = 0; i < 6; i++) await f.upload(id);
+  for (let i = 0; i < 6; i++) await f.upload(id, { files:[i] });
   const failures = () => f.storage.read(db => db.prepare("SELECT * FROM screenshot_jobs WHERE state='failed'").all());
   await until(() => failures().length === 6);
   assert.ok(failures().every(row => row.attempts === 1 && row.error_code === 'VLM_UPSTREAM_ERROR'));
@@ -518,7 +524,7 @@ test('旧同步上传与新页面共用并发，旧草稿可回读并按 24 小�
   const id = f.lead('old');
   await f.upload(id);
   await until(() => calls === 1);
-  const legacy = f.upload(id, { query: '', status: 200 });
+  const legacy = f.upload(id, { files:[2], query: '', status: 200 });
   await until(() => f.storage.read(db => db.prepare('SELECT count(*) AS n FROM screenshot_jobs').get().n) === 2);
   assert.equal(calls, 1);
   gate.resolve(success());
@@ -591,7 +597,7 @@ test('混传切段和原图，乱序并发、部分进度、原图配额与确�
   assert.deepEqual(Buffer.from(await media('1.png').arrayBuffer()), png(1));
   assert.deepEqual(Buffer.from(await media('2.png').arrayBuffer()), png(3));
   assert.throws(() => media('segment-0.tmp'), { code: 'MEDIA_NOT_FOUND' });
-  const second = f.upload(id, { files: [1, 4], segments: split([51, 52]), query: '', status: 200 });
+  const second = f.upload(id, { files: [1, 4], force: true, segments: split([51, 52]), query: '', status: 200 });
   await until(() => gates.size === 7);
   for (const n of [51, 52, 4]) gates.get(n).resolve(compact([['i', '新结果' + n]], n === 4 ? '不同客户' : '客 户'));
   const result = await second;

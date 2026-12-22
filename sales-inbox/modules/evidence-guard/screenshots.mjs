@@ -1,3 +1,4 @@
+import { createScreenshotIndex } from './screenshot-index.mjs';
 import { screenshotCall } from '../../customer-media.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
@@ -106,7 +107,8 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
   }
   if (!matches(0, start)) throw invalid();
   let at = start.length;
-  const files = [], segments = [];
+  const files = [], segments = [], hints = new Map();
+  const invalidHint = () => new RequestError(400, '截图查重参数无效', { code: 'INVALID_ARGUMENT' });
   let regularParts = 0, originalBytes = 0;
   while (!closing(at)) {
     if (!matches(at, crlf)) throw invalid();
@@ -140,7 +142,10 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
       segments.push({ name, file: imageFile({ filename, buffer: body.subarray(dataStart, end) }, limits) });
     } else {
       if (++regularParts > 32) throw invalid();
-      if (filename !== null) {
+      if (name === 'rawHashes' || name === 'forceRecognize') {
+        if (filename !== null || hints.has(name) || end - dataStart > 2048) throw invalidHint();
+        hints.set(name, body.toString('utf8', dataStart, end));
+      } else if (filename !== null) {
         checkCount(files.length + 1, limits);
         originalBytes += end - dataStart;
         if (originalBytes > limits.screenshotOriginalsMaxBytes) throw tooLarge('截图原图超过总大小限制');
@@ -151,6 +156,17 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
   }
   attachSegments(files, segments, limits);
   checkCount(files.length, limits);
+  if (hints.has('rawHashes')) {
+    let hashes;
+    try { hashes = JSON.parse(hints.get('rawHashes')); } catch { throw invalidHint(); }
+    if (!Array.isArray(hashes) || hashes.length !== files.length ||
+        hashes.some(hash => hash !== null && (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)))) throw invalidHint();
+    // 客户端哈希不参与任何查重或索引写入。
+  }
+  if (hints.has('forceRecognize')) {
+    if (hints.get('forceRecognize') !== '1') throw invalidHint();
+    files.forceRecognize = true;
+  }
   return files;
 }
 
@@ -225,14 +241,14 @@ function messageRows(messages, context, mediaRefs, at, imageCount) {
   });
 }
 
-function confirmationHash(messages, confirmationSchema, painPoint) {
+function confirmationHash(messages, confirmationSchema, painPoint, highRiskConfirmed, riskVersion) {
   // 只摘要客户端可修改的字段。行序有意义，等价时区和首尾空白没有。
   const edits = Array.isArray(messages) ? messages.map(row => ({
     sourceIndex: confirmationSchema === 2 ? row?.sourceIndex : undefined,
     direction: row?.direction, content: typeof row?.content === 'string' ? row.content.trim() : null,
     occurredAt: isoTimestamp(row?.occurredAt),
   })) : messages;
-  return digest(JSON.stringify({ messages: edits, confirmationSchema, painPoint: painPoint ?? false }));
+  return digest(JSON.stringify({ messages: edits, confirmationSchema, painPoint: painPoint ?? false, highRiskConfirmed, riskVersion }));
 }
 
 function editedRows(messages, draft, at, confirmationSchema, multipleImages) {
@@ -351,15 +367,25 @@ function draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateI
         ...(alreadyUploaded && { alreadyUploaded }) })) };
 }
 
+function reviewRisk(batchId, ...reasons) {
+  const riskReasons = reasons.filter(Boolean);
+  return { highRisk: riskReasons.length > 0, riskVersion: digest(JSON.stringify([batchId, riskReasons])), riskReasons };
+}
+
+export function restoreScreenshotRisk(row) {
+  const risk = JSON.parse(row.upload_json ?? '{}').risk;
+  return risk ?? reviewRisk(row.batch_id, row.mismatch_reason);
+}
+
 export function restoreScreenshotDraft(row) {
   const rows = JSON.parse(row.payload_json);
   const meta = JSON.parse(row.upload_json ?? '{}');
-  return draftResponse({ batchId: row.batch_id, name: row.customer_name, partnerTitle: row.partner_title,
+  return { ...restoreScreenshotRisk(row), ...draftResponse({ batchId: row.batch_id, name: row.customer_name, partnerTitle: row.partner_title,
     mismatchReason: row.mismatch_reason || null, duplicateImages: meta.duplicateImages ?? [],
-    alreadyUploaded: meta.alreadyUploaded ?? rows.some(message => message.alreadyUploaded), expiresAt: row.expires_at, rows });
+    alreadyUploaded: meta.alreadyUploaded ?? rows.some(message => message.alreadyUploaded), expiresAt: row.expires_at, rows }) };
 }
 
-export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, storageDir, limits = DEFAULT_LIMITS,
+export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, canRead, storageDir, limits = DEFAULT_LIMITS,
   rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, recordPainPoint, customerVersion, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
@@ -401,6 +427,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     return { ...result, incoming };
   }
+  const index = createScreenshotIndex(db);
   const checkRate = createRateCheck(db, rateLimits);
   async function hashLegacyImages(scope) {
     if (!storageDir) return;
@@ -413,6 +440,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       }
       db.prepare('UPDATE pending_screenshot_batches SET image_hashes_json=? WHERE batch_id=? AND image_hashes_json IS NULL')
         .run(JSON.stringify(hashes), batch.batch_id);
+      index.backfill(batch.batch_id);
     }
   }
   function notify(context, result, messages) {
@@ -425,7 +453,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       .catch(error => process.emitWarning(error instanceof Error ? error : String(error))));
   }
 
-  async function prepare({ customer, files, ...identity }) {
+  async function prepare({ customer, files, admit, onReserved, onSaveError, forceRecognize = files?.forceRecognize, ...identity }) {
     const actor = checkActor(identity);
     const { personId, tenantId: tenantKey, corpId, bindingId } = actor;
     const externalUserid = customer?.externalUserid ?? customer?.externalId ?? customer?.wecom?.externalId;
@@ -438,6 +466,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       throw new RequestError(403, '客户归属不一致', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
     }
     if (typeof customer.name !== 'string' || !customer.name.trim()) throw new RequestError(400, '缺少客户姓名');
+    const context = { tenantKey, corpId, customerId, batchId: randomUUID() };
+    immediate(db, () => authorize(actor, context, 'screenshot_upload'));
     checkCount(Array.isArray(files) ? files.length : 0, limits);
     const submitted = files.map(file => imageFile(file, limits));
     const bytes = submitted.reduce((sum, image) => sum + image.buffer.length, 0);
@@ -446,31 +476,81 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     const at = now();
     checkRate(personId, at, submitted.length);
-    const unique = new Map(), duplicateImages = [], originalSlots = [];
-    for (const [index, image] of submitted.entries()) {
-      const hash = digest(image.buffer);
-      if (unique.has(hash)) duplicateImages.push(index);
-      else unique.set(hash, { index, image, slot: unique.size });
-      originalSlots.push(unique.get(hash).slot);
-    }
-    const originals = [...unique.values()];
-    const images = originals.map(item => item.image);
-    const hashes = [...unique.keys()];
-    const batchId = randomUUID();
-    const context = { tenantKey, corpId, customerId, batchId };
+    const submittedHashes = submitted.map(image => digest(image.buffer));
+    const { batchId } = context;
+    await hashLegacyImages([tenantKey, corpId, customerId]);
+    const { originals, summary, originalSlots } = immediate(db, () => {
+      authorize(actor, context, 'screenshot_reserve');
+      index.expire(now());
+      const unique = new Map(), originals = [], duplicateImages = [], originalSlots = [];
+      let gap = false;
+      const items = submittedHashes.map((hash, originalIndex) => {
+        if (unique.has(hash)) {
+          duplicateImages.push(originalIndex);
+          const first = unique.get(hash);
+          originalSlots.push(originalSlots[first.originalIndex]);
+          return { ...first, originalIndex };
+        }
+        const { hit, sameBinding, crossCustomerWarning } = index.lookup(actor, context, hash, now(), canRead);
+        const skip = hit && (!sameBinding || !forceRecognize || hit.state === 'inflight_duplicate');
+        const item = { originalIndex, dedupeState: skip ? hit.state : 'new', sameBinding, crossCustomerWarning };
+        if (skip) {
+          if (sameBinding) item[hit.state === 'confirmed_duplicate' ? 'confirmedBatchId' : 'pendingBatchId'] = hit.batch_id;
+          originalSlots.push(null);
+          gap = true;
+        } else {
+          item.pendingBatchId = batchId;
+          originalSlots.push(originals.length);
+          originals.push({ hash, originalIndex, gap });
+          gap = false;
+        }
+        unique.set(hash, item);
+        return item;
+      });
+      const ids = key => [...new Set(items.map(item => item[key]).filter(Boolean))];
+      const coachContextBatchIds = ids('confirmedBatchId'), pendingBatchIds = ids('pendingBatchId');
+      const restricted = items.some(item => !item.sameBinding);
+      const inflight = items.find(item => item.sameBinding && item.dedupeState === 'inflight_duplicate');
+      const pendingBatchId = originals.length ? batchId : inflight?.pendingBatchId ?? pendingBatchIds[0];
+      const risk = reviewRisk(pendingBatchId ?? batchId, items.some(item => item.crossCustomerWarning &&
+        (!originals.length || item.pendingBatchId === batchId)) && 'cross_customer');
+      const summary = { ...risk, originalCount: files.length, duplicateImages, items, pendingBatchIds, pendingBatchId,
+        coachContextBatchIds, coachReuseEligible: !restricted && coachContextBatchIds.length > 0,
+        ...(restricted && { readOnlyHint: '部分截图由其他企微绑定上传，请切回原绑定核对。' }),
+        status: originals.length || inflight ? 'recognizing' : restricted || pendingBatchId ? 'pending_confirmation' : 'all_reused' };
+      if (originals.length) {
+        index.reserve(actor, context, originals.map(item => item.hash), now());
+        admit?.(batchId);
+      } else if (!inflight && pendingBatchId) {
+        const pending = db.prepare('SELECT * FROM pending_screenshot_batches WHERE batch_id=?').get(pendingBatchId);
+        return { summary: { ...summary, ...restoreScreenshotDraft(pending), duplicateImages } };
+      }
+      return { originals, summary, originalSlots };
+    });
+    if (!originals?.length) return { summary };
+    const images = originals.map(item => submitted[item.originalIndex]);
     const segments = [], pieces = new Map();
-    for (const [slot, { index }] of originals.entries()) {
-      const slices = files[index].segments;
-      if (!slices) segments.push({ slot, part: 0, parts: 1 });
+    for (const [slot, { originalIndex, gap }] of originals.entries()) {
+      const slices = files[originalIndex].segments;
+      if (!slices) segments.push({ slot, part: 0, parts: 1, gap });
       else for (const { part, parts, top, height, buffer } of slices) {
         pieces.set(segments.length, buffer);
-        segments.push({ slot, part, parts, top, height, hash: digest(buffer) });
+        segments.push({ slot, part, parts, top, height, hash: digest(buffer), gap: gap && part === 0 });
       }
     }
-    const mediaRefs = await saveImages(storageDir, batchId, images, pieces, at);
-    return { actor, images, batch: { ...context, at, mediaRefs, hashes, segments, indices: originals.map(item => item.index),
-      originalBytes: images.reduce((sum, image) => sum + image.buffer.length, 0),
-      duplicateImages, originalSlots, externalUserid: externalUserid ?? null } };
+    onReserved?.(batchId);
+    try {
+      const mediaRefs = await saveImages(storageDir, batchId, images, pieces, at);
+      return { actor, images, summary, batch: { ...context, at, mediaRefs, hashes: originals.map(item => item.hash),
+        segments, indices: originals.map(item => item.originalIndex), summary,
+        risk: { highRisk: summary.highRisk, riskVersion: summary.riskVersion, riskReasons: summary.riskReasons },
+        originalBytes: images.reduce((sum, image) => sum + image.buffer.length, 0),
+        duplicateImages: summary.duplicateImages, originalSlots, externalUserid: externalUserid ?? null } };
+    } catch (error) {
+      onSaveError?.(batchId);
+      index.release(batchId);
+      throw error;
+    }
   }
 
   async function checkedFile(ref, hash) {
@@ -500,6 +580,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
 
   async function removeBatch(batch) {
     const { batchId, mediaRefs } = batch;
+    index.release(batchId);
     if (!storageDir || !mediaRefs.length) return;
     if (mediaRefs.some(ref => screenshotBatchForRef(ref) !== batchId)) throw new Error('无效的截图路径');
     await removeSegments(batch);
@@ -536,12 +617,17 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
         : !title ? 'missing_title' : titlesChanged || titleConflict || !matched ? 'title_mismatch' : null;
       const createdAt = now();
       const authorized = authorize(actor, context, 'screenshot_stage');
-      const seen = new Set(db.prepare(`SELECT DISTINCT value FROM (
-        SELECT p.image_hashes_json AS hashes ${confirmedImages}), json_each(hashes)
-        WHERE value IN (SELECT value FROM json_each(?))`).all(...scope, JSON.stringify(hashes)).map(row => row.value));
+      const checks = hashes.map(hash => index.lookup(actor, context, hash, createdAt, canRead));
+      const risk = reviewRisk(batchId, mismatchReason, checks.some(check => check.crossCustomerWarning) && 'cross_customer');
+      const alreadyUploaded = checks.some(check => check.alreadyUploaded);
+      const summary = batch.summary;
+      for (const item of summary?.items ?? []) {
+        const slot = batch.originalSlots[item.originalIndex];
+        if (slot != null) item.crossCustomerWarning = checks[slot].crossCustomerWarning;
+      }
       for (const row of rows) {
         if (row.imageIndex === null) continue;
-        if (seen.has(hashes[row.imageIndex])) row.alreadyUploaded = true;
+        if (checks[row.imageIndex].alreadyUploaded) row.alreadyUploaded = true;
         // 哈希和文件名按去掉重复图片后的序号存储，客户端仍看上传时的原序号。
         row.imageSlot = row.imageIndex;
         row.imageIndex = indices[row.imageIndex];
@@ -551,15 +637,21 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
           payload_json, media_refs_json, created_at, expires_at, owner_id, image_hashes_json, upload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
           mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer), JSON.stringify(hashes),
-          JSON.stringify({ duplicateImages, originalSlots: batch.originalSlots, alreadyUploaded: seen.size > 0,
+          JSON.stringify({ risk, duplicateImages, originalSlots: batch.originalSlots, alreadyUploaded,
             uploadedAt: batch.at, segmentCount: batch.segments.length }));
-      return { ...draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages,
-        alreadyUploaded: seen.size > 0, expiresAt: createdAt + day, rows }), originalCount: indices.length + duplicateImages.length };
+      index.finish(batchId);
+      const draft = draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages,
+        alreadyUploaded, expiresAt: createdAt + day, rows });
+      const waiting = summary?.items.some(item => item.sameBinding && item.dedupeState === 'inflight_duplicate' &&
+        db.prepare('SELECT 1 FROM screenshot_image_index WHERE batch_id=? AND reserved_until IS NOT NULL').get(item.pendingBatchId));
+      return { ...summary, ...risk, ...draft, ...(waiting && { status: 'recognizing' }),
+        originalCount: batch.originalSlots?.length ?? indices.length + duplicateImages.length };
     });
   }
 
   async function upload({ customer, files, reviewCustomer, ...identity }) {
-    const { actor, images, batch } = await prepare({ ...identity, customer, files });
+    const { actor, images, batch, summary } = await prepare({ ...identity, customer, files });
+    if (!batch) return summary;
     try {
       const parsed = extract(batch, await parseWithVlm({ images, customer }));
       return await stage(batch, parsed, () => ({ actor, customer: reviewCustomer ? reviewCustomer() : customer }));
@@ -596,6 +688,9 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     const authorized = authorize(actor, context, action);
     if (batch.confirmed_at != null && action === 'screenshot_confirm') {
+      if (!evidenceStore.getConfirmedBatch({ tenantKey, corpId, customerId, batchId: pendingBatchId, personId, bindingId })) {
+        throw new RequestError(409, '截图证据已撤销', { code: MOBILE_ERROR_CODES.EVIDENCE_REVOKED });
+      }
       const saved = JSON.parse(batch.payload_json);
       if (saved.receipt && saved.requestHash === requestHash) return { replay: { ...saved.receipt, replayed: true } };
     }
@@ -607,17 +702,28 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return { batch, authorized, at };
   }
 
-  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, includeAnchors, coachEligible, ...identity }) {
+  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, includeAnchors, coachEligible, highRiskConfirmed, riskVersion, ...identity }) {
     const input = batchContext(customerId, pendingBatchId, identity);
     const { context, personId, bindingId } = input;
-    const requestHash = confirmationHash(messages, confirmationSchema, painPoint);
+    const requestHash = confirmationHash(messages, confirmationSchema, painPoint, highRiskConfirmed, riskVersion);
     const { result, rows, receipt } = immediate(db, () => {
       const { batch, authorized, at, replay } = pendingFor(input, 'screenshot_confirm', requestHash);
       if (replay) return { receipt: replay };
       const draft = JSON.parse(batch.payload_json);
+      const risk = restoreScreenshotRisk(batch);
+      if (risk.highRisk && (highRiskConfirmed !== true || riskVersion !== risk.riskVersion ||
+          confirmationSchema !== 2 || !Array.isArray(messages) || messages.length !== draft.length ||
+          messages.some(row => !Number.isInteger(row?.sourceIndex) || row.sourceIndex < 0 || row.sourceIndex >= draft.length ||
+            typeof row.content !== 'string' || !row.content.trim() || row.occurredAt == null) ||
+          new Set(messages.map(row => row.sourceIndex)).size !== draft.length)) {
+        throw new RequestError(409, '请按最新风险提示逐条核对截图后确认', { code: MOBILE_ERROR_CODES.HIGH_RISK_REVIEW_REQUIRED });
+      }
       const hashes = JSON.parse(batch.image_hashes_json ?? '[]'), refs = JSON.parse(batch.media_refs_json);
       const rows = messages === undefined && confirmationSchema === undefined
         ? draft : editedRows(messages, draft, at, confirmationSchema, Math.max(hashes.length, refs.length) > 1);
+      if (rows.some(row => !['incoming','outgoing'].includes(row.direction))) {
+        throw new RequestError(422, '请选择消息方向', { code: 'DIRECTION_REQUIRED' });
+      }
       const imageSlots = rows.map(row => row.imageIndex == null ? null :
         row.imageSlot ?? (row.mediaRef ? refs.indexOf(row.mediaRef) : row.imageIndex));
       for (const [i, row] of rows.entries()) row.imageHash = hashes[imageSlots[i]];
@@ -687,5 +793,5 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     return { expiredBatches, removedFiles };
   }
-  return { upload, prepare, loadSegment, removeBatch, removeSegments, extract, stage, confirm, discard, cleanupExpired };
+  return { upload, prepare, index, loadSegment, removeBatch, removeSegments, extract, stage, confirm, discard, cleanupExpired };
 }

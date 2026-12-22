@@ -43,6 +43,12 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
     const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
+      canRead: (actor, id, corpId) => storage.runOn(db, () => {
+        const lead = storage.getCustomer(id)?.body;
+        return lead?.wecom?.corpId === corpId && Boolean(actor.customerAccess.snapshot({
+          actor, workspaceTenant: tenantKey, ownerTenantFor: actor.ownerTenantFor, session: { sessionKind: actor.sessionKind },
+        }).access(lead));
+      }),
       recordTouch: (id, event) => storage.runOn(db, () => recordMediaTouch(storage, id, event)),
       recordPainPoint: (id, event) => storage.runOn(db, () => {
         const follow = { ...event, id: randomUUID(), type: 'follow', occurredAt: event.at, recordedAt: event.at,
@@ -60,7 +66,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     const value = onConnection(connection ?? storage.open());
     if (!connection) {
       pool ??= createScreenshotJobs({ db: value.db, storage, screenshots: value.screenshots, config: screenshotVlm,
-        now, parse, assertCanWrite, resolveActor: (person, grant) => evidenceActor(resolveSalesTask(person, grant)) });
+        now, parse, requireVlm, assertCanWrite, resolveActor: (person, grant) => evidenceActor(resolveSalesTask(person, grant)) });
       value.jobs = pool;
     }
     return value;

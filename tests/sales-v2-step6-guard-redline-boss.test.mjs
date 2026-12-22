@@ -720,10 +720,11 @@ test('restart drains committed screenshot scans with the owner rechecked at conf
     parseWithVlm: () => ({ chatPartnerTitle: title, messages: [
       { direction: 'incoming', content: text }, { direction: 'outgoing', content: text },
     ] }) });
-  const upload = () => service.upload({ ...actor, customer, files: [Buffer.from('89504e470d0a1a0a', 'hex')] });
+  const upload = () => service.upload({ ...actor, customer, forceRecognize: true, files: [Buffer.from('89504e470d0a1a0a', 'hex')] });
   const batch = await upload();
   assert.equal(db.prepare('SELECT owner_id FROM pending_screenshot_batches').get().owner_id, 'stage-owner');
-  await service.confirm({ ...actor, pendingBatchId: batch.pendingBatchId });
+  await service.confirm({ ...actor, pendingBatchId: batch.pendingBatchId, highRiskConfirmed: true, riskVersion: batch.riskVersion,
+    confirmationSchema: 2, messages: batch.messages.map(row => ({ ...row, sourceIndex: row.index })) });
   assert.equal(db.prepare('SELECT owner_id FROM confirmed_screenshot_batches WHERE batch_id=?').get(batch.pendingBatchId).owner_id,
     'confirmed-owner');
   title = customer.name;

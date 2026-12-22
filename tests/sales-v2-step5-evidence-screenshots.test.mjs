@@ -32,10 +32,16 @@ const isError = (status, code) => error =>
   error instanceof RequestError && error.status === status && (!code || error.code === code);
 const tooLarge = isError(413, codes.PAYLOAD_TOO_LARGE);
 
+function reviewed(draft) {
+  return { pendingBatchId: draft.pendingBatchId, highRiskConfirmed: true, riskVersion: draft.riskVersion,
+    confirmationSchema: 2, messages: draft.messages.map(row => ({ ...row, sourceIndex: row.index })) };
+}
+
 async function save(service, input = upload) {
-  const draft = await service.upload(input);
+  const draft = await service.upload({ ...input, forceRecognize: true });
   assert.equal(draft.status, 'pending_confirmation');
-  return service.confirm({ ...actor, bindingId: input.bindingId, pendingBatchId: draft.pendingBatchId });
+  return service.confirm({ ...actor, bindingId: input.bindingId, pendingBatchId: draft.pendingBatchId,
+    ...(draft.highRisk && reviewed(draft)) });
 }
 
 function fixture(t, options = {}) {
@@ -214,11 +220,12 @@ test('mismatch, missing title and same-name ambiguity stage evidence and require
   assert.equal(pending.partnerTitle, title);
   assert.equal(pending.mismatchWarning, true);
   title = '张三';
-  assert.equal((await service.upload({ ...upload, customer: { ...customer, ambiguousName: true } })).mismatchReason, 'ambiguous_name');
+  assert.equal((await service.upload({ ...upload, forceRecognize: true, customer: { ...customer, ambiguousName: true } })).mismatchReason, 'ambiguous_name');
   title = '　';
-  assert.equal((await service.upload(upload)).mismatchReason, 'missing_title');
+  assert.equal((await service.upload({ ...upload, forceRecognize: true })).mismatchReason, 'missing_title');
   const batchId = pending.pendingBatchId;
-  const input = { ...actor, pendingBatchId: batchId };
+  await assert.rejects(service.confirm({ ...actor, pendingBatchId: batchId }), isError(409, 'HIGH_RISK_REVIEW_REQUIRED'));
+  const input = { ...actor, ...reviewed(pending) };
   const others = [{ personId: 'another' }, { bindingId: '' }, { customerId: otherId }, { corpId: 'ww-b' }, { tenantKey: 'other' }];
   for (const change of others) await assert.rejects(service.confirm({ ...input, ...change }), isError(403, codes.FORBIDDEN_SCOPE));
   assert.equal(db.prepare('SELECT count(*) AS n FROM evidence_messages').get().n, 0);
@@ -258,7 +265,7 @@ test('delayed confirmation dedupes against an intervening upload and reports onl
   clock.at += 1000;
   await save(service);
   clock.at += 1000;
-  const result = await service.confirm({ ...actor, pendingBatchId: pending.pendingBatchId });
+  const result = await service.confirm({ ...actor, ...reviewed(pending) });
   assert.equal(result.insertedCount, 1);
   assert.equal(result.dedupedCount, 1);
   assert.equal(store.listForCustomer(scope).messages.length, 2);
@@ -312,7 +319,7 @@ test('rate windows are per salesperson and independently configurable, upload re
   await assert.rejects(service.upload(upload), isError(429));
   clock.at = epoch + day;
   await service.upload(upload);
-  assert.equal(calls, 4);
+  assert.equal(calls, 3);
   for (const rateLimits of [0, null, { perMinute: 0, perDay: null }]) {
     const unlimited = fixture(t, { rateLimits }).service;
     for (let i = 0; i < 11; i++) await unlimited.upload(upload);
@@ -386,7 +393,7 @@ test('write authorization sees the normalized binding and current owner inside e
   assert.equal(db.prepare('SELECT confirmed_at FROM pending_screenshot_batches').get().confirmed_at, null);
   assert.equal(db.prepare('SELECT count(*) AS n FROM confirmed_screenshot_batches').get().n, 0);
   assert.equal(store.listForCustomer(scope).latestActive, null);
-  assert.deepEqual(actions, ['screenshot_stage', 'screenshot_stage', 'screenshot_stage', 'screenshot_confirm']);
+  assert.deepEqual(actions, ['screenshot_upload', 'screenshot_upload', 'screenshot_upload', 'screenshot_reserve', 'screenshot_stage', 'screenshot_confirm']);
 });
 
 test('unbind or transfer while VLM is outstanding rolls back both matched and staged uploads', async t => {
@@ -442,7 +449,7 @@ test('screenshot timestamps use the business day, validate dates and fall back o
   clock.at = Date.parse(observed);
   for (const [input, expected] of samples) {
     sample = input;
-    const { messages } = await service.upload(upload);
+    const { messages } = await service.upload({ ...upload, forceRecognize: true });
     assert.equal(messages[0].occurredAt, new Date(expected).toISOString());
   }
 });
@@ -503,8 +510,8 @@ test('旧回执表可重复升级，匹配和不匹配草稿确认后写入上�
   ensureEvidenceSchema(db);
   ensureEvidenceSchema(db);
   const first = await save(service);
-  const pending = await service.upload({ ...upload, customer: { ...customer, ambiguousName: true } });
-  const second = await service.confirm({ ...actor, pendingBatchId: pending.pendingBatchId });
+  const pending = await service.upload({ ...upload, forceRecognize: true, customer: { ...customer, ambiguousName: true } });
+  const second = await service.confirm({ ...actor, ...reviewed(pending) });
   for (const { batchId } of [first, second]) {
     const key = { ...actor, batchId, requireReceipt: true };
     assert.equal(store.getConfirmedBatch(key)[0].content, '你好');
@@ -559,7 +566,7 @@ test('receipt migration runs on initialized stores and both commit paths bind th
   const one = await save(service, { ...upload, bindingId: 42 });
   title = '不同客户';
   const two = await service.upload({ ...upload, personId: 'second', bindingId: ' 43 ' });
-  await service.confirm({ ...actor, personId: 'second', bindingId: 43, pendingBatchId: two.pendingBatchId });
+  await service.confirm({ ...actor, personId: 'second', bindingId: 43, ...reviewed(two) });
   for (const [batchId, personId, bindingId, other] of [
     [one.batchId, actor.personId, 42, 'second'], [two.pendingBatchId, 'second', 43, actor.personId],
   ]) {
@@ -738,7 +745,7 @@ test('R3 同一张图单行短句重传不重复，异图短句照常保留', as
 test('R3 同图上次只确认部分行，再次整图确认仍能按原序找到早期的短句', async t => {
   const { service, store } = fixture(t, { parseWithVlm: () => parsed(customer.name, '好的', '收到', '好的') });
   const first = await save(service);
-  const draft = await service.upload(upload);
+  const draft = await service.upload({ ...upload, forceRecognize: true });
   const partial = await service.confirm({ ...actor, pendingBatchId: draft.pendingBatchId, confirmationSchema: 2,
     messages: [{ ...draft.messages[1], sourceIndex: 1 }] });
   assert.equal(partial.insertedCount, 0);

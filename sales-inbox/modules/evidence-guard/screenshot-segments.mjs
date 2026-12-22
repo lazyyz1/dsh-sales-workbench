@@ -89,7 +89,7 @@ export function mergeSegments(segments, results) {
     }
     const previous = segments[ordinal - 1], prior = results[ordinal - 1];
     const adjacent = previous && previous.slot === segment.slot;
-    const overlaps = previous && (!adjacent || segment.top < previous.top + previous.height);
+    const overlaps = !segment.gap && previous && (!adjacent || segment.top < previous.top + previous.height);
     const before = normalizeTitle(prior?.title);
     const next = result.messages.map(row => ({ ...row, imageIndex: segment.slot }));
     if (overlaps && !(before && key && before !== key)) appendSeam(messages, prior.messages.length, next);

@@ -392,13 +392,14 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
     content: JSON.stringify({ chatPartnerTitle: '其他姓名', messages }) } }] });
   const upload = await f.http(path + '/screenshots', { token, body: images() });
   assert.equal(upload.status, 200);
-  const { pendingBatchId } = await upload.json();
+  const { pendingBatchId, riskVersion, messages: staged } = await upload.json();
   assert.ok(pendingBatchId);
 
   // 模拟提交后进程退出，原实例没有机会执行提交后的异步回调。
   const deferred = t.mock.method(globalThis, 'setImmediate', () => {});
   try {
-    const confirmed = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
+    const confirmed = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId, riskVersion,
+      highRiskConfirmed: true, confirmationSchema: 2, messages: staged.map(row => ({ ...row, sourceIndex: row.index })) } });
     assert.equal(confirmed.status, 200);
     assert.equal((await confirmed.json()).insertedCount, 2);
   } finally { deferred.mock.restore(); }
@@ -556,7 +557,9 @@ test('截图复用当前 DeepSeek 模型或单独指定模型（缺省、全空�
     const first = await upload();
     assert.equal(first.status, 200);
     assert.equal((await first.json()).status, 'pending_confirmation');
-    const limited = await upload();
+    const retry = images();
+    retry.append('forceRecognize','1');
+    const limited = await f.http(path + '/screenshots', { token, body: retry });
     assert.equal(limited.status, 429);
     assert.equal((await limited.json()).code, 'MODEL_LIMIT');
     assert.deepEqual(f.calls, ['/chat/completions']);
@@ -614,7 +617,9 @@ test('截图按企业、租户和主客户标题复核，不读取完整客户�
   ]) {
     f.storage.updateCustomer(other.id, row => ({ ...row, ...base, remark: undefined, ...change }));
     f.advance(61_000); // 每次上传分处不同的限流窗口。
-    const response = await f.http(path + '/screenshots', { token, body: images() });
+    const body = images();
+    body.append('forceRecognize','1');
+    const response = await f.http(path + '/screenshots', { token, body });
     assert.equal(response.status, 200, label);
     const result = await response.json();
     assert.equal(result.status, 'pending_confirmation', label);
@@ -644,7 +649,9 @@ test('识别期间新增同名客户或客户改名，截图只进入待确认�
     assert.equal(batch.mismatchReason, change === 'duplicate' ? 'ambiguous_name' : 'title_mismatch');
     assert.equal(batch.customerName, change === 'rename' ? '李老师' : '张老师');
     assert.deepEqual((await (await f.http(path + '/evidence', { token })).json()).messages, []);
-    assert.equal((await (await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId: batch.pendingBatchId } })).json()).status, 'committed');
+    assert.equal((await (await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId: batch.pendingBatchId,
+      highRiskConfirmed: true, riskVersion: batch.riskVersion, confirmationSchema: 2,
+      messages: batch.messages.map(row => ({ ...row, sourceIndex: row.index })) } })).json()).status, 'committed');
   }
 });
 
@@ -686,12 +693,13 @@ test('截图确认后可被 coach 读取，红线按销售、团队主管及老�
   };
   const uploaded = await f.http(path + '/screenshots', { token, body: images() });
   assert.equal(uploaded.status, 200);
-  const { status, pendingBatchId } = await uploaded.json();
+  const { status, pendingBatchId, riskVersion, messages: staged } = await uploaded.json();
   assert.equal(status, 'pending_confirmation');
   assert.ok(existsSync(join(f.folder, 'sales-screenshots', 'screenshot-' + pendingBatchId, '1.png')));
   const coach = () => f.http(api + '/sidebar/coach', { token, body: { customerId: id, batchIds: [pendingBatchId] } });
   assert.equal((await (await coach()).json()).code, 'BATCH_NOT_CONFIRMED');
-  const confirmed = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
+  const confirmed = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId, riskVersion,
+    highRiskConfirmed: true, confirmationSchema: 2, messages: staged.map(row => ({ ...row, sourceIndex: row.index })) } });
   assert.equal(confirmed.status, 200);
   assert.equal((await confirmed.json()).batchId, pendingBatchId);
   f.network['/chat/completions'] = (_, init) => {
@@ -825,12 +833,15 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
   const draft = await upload();
   const discarded = await f.http(path + '/screenshots/discard', { token, body: { pendingBatchId: draft.pendingBatchId } });
   assert.deepEqual(await discarded.json(), { status: 'discarded' });
-  const { pendingBatchId } = await upload();
+  const { pendingBatchId, messages } = await upload();
   await withReadProjection(async () => {
     assert.deepEqual(await workspace(), []);
-    const result = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
+    const invalid = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
+    assert.equal((await invalid.json()).code, 'DIRECTION_REQUIRED');
+    const result = await f.http(path + '/screenshots/confirm', { token, body: {
+      pendingBatchId, confirmationSchema: 2, messages: [{ ...messages[0], sourceIndex: 0 }] } });
     assert.deepEqual(await result.json(), { status: 'committed', batchId: pendingBatchId,
-      insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version,
+      insertedCount: 1, dedupedCount: 0, dedupSkippedCount: 0, customerId: id, customerVersion: f.storage.getCustomer(id).version,
       coachEligible: true });
     assert.deepEqual(await workspace(), [{ id: 'shot-' + pendingBatchId + '-00000000', at: '2026-12-08T02:21:00.000Z',
       direction: 'incoming', text: '想了解课程', source: '截图', type: 'text', timeEstimated: false, observedAt: new Date(f.now()).toISOString() }]);
@@ -839,7 +850,7 @@ test('确认截图刷新旧工作区、档案队列、飞书文字时间线及�
   assert.equal(f.storage.getCustomer(id).body.crmV2.gradeReviewAt, new Date(f.now()).toISOString());
   const db = f.storage.open();
   assert.ok(db.prepare('SELECT generation FROM customer_dossier_jobs WHERE lead=?').get(id).generation > 0);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM evidence_messages WHERE direction='unknown'").get().n, 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM evidence_messages WHERE direction='unknown'").get().n, 0);
   const task = f.core.followup.requestTask(id, f.person.id);
   const handle = f.core.followup.claim(task.id);
   const sources = f.core.followup.service.context(handle, {}).units.flatMap(unit => unit.sources);
@@ -927,7 +938,7 @@ test('确认路由接收超过旧上限的预览修改，忽略本地同指纹�
   f.bind();
   const token = await f.token();
   const { id, path } = evidenceCustomer(f);
-  f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: { content: '{"messages":[{"content":"草稿"}]}' } }] });
+  f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: { content: '{"chatPartnerTitle":"张老师","messages":[{"content":"草稿"}]}' } }] });
   const { pendingBatchId } = await (await f.http(path + '/screenshots', { token, body: images() })).json();
   const occurredAt = new Date(f.now()).toISOString();
   const messages = Array.from({ length: 10 }, (_, i) => ({ direction: 'incoming', content: i + '字'.repeat(1000), occurredAt }));
