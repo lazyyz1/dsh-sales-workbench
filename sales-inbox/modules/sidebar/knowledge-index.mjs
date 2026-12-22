@@ -1,4 +1,4 @@
-import { catalogPrices, mentionedAmounts } from './coach-model.mjs';
+import { catalogPrices, mentionedAmounts } from './coach-prices.mjs';
 import { fingerprint } from './coach-conversations.mjs';
 
 const compact=text=>String(text ?? '').normalize('NFKC').toLowerCase().replace(/[\s·•_—-]+/g,'');
@@ -126,6 +126,7 @@ export function asksPrivate(value) {
   if (/(?:某位|先生|女士|校长|老师|他|她|谁|哪位)(?:的)?(?:客户|人员)?(?:档案|日报|总表|台账)/.test(text)) return true;
   const subject=text.match(/([^，。！？,!?]{1,24})的(?:客户|人员|销售)?(?:档案|日报|总表|台账)/)?.[1];
   if (subject && !/(?:客户|销售|员工|人员|新人|团队|公司|日常|标准|正确|合规|统一|要求|规定|提到|上面|之前|刚才|填写|提交|归档)$/.test(subject)) return true;
+  if (/(?:客户总表|一户一档|客户档案|人员日报)(?:和|与|跟|及|、)(?:客户总表|一户一档|客户档案|人员日报)[之间两者的具体有什么哪些啥在怎]{0,12}(?:区别|差异|不同|区分)/.test(text)) return false;
   return !/怎么|怎样|如何|何时|几点|什么时候|什么是|是什么|提交时间|上交时间|截止|提交要求|流程|步骤|制度|规范|规则|写法|模板|格式|示例|填写|书写|要写|应填|要填|要记|记录什么|包含什么|包括什么|包括哪些|操作|说明|归档要求|哪些字段|哪些信息|哪些材料|必填项|改写|精简|总结|润色|展开|改短/.test(text);
 }
 

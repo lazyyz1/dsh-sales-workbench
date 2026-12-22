@@ -9,7 +9,8 @@ import { assertSalesTenant, boundedText, fields, invalid, missing, mobileTenantR
 import { fingerprint } from './coach-conversations.mjs';
 import { listChats, readChat } from './coach-chat-store.mjs';
 import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
-import { matchingStrategies, verifyPrices } from './coach-model.mjs';
+import { matchingStrategies } from './coach-model.mjs';
+import { stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 
 const base = '/sales/m-api/coach/';
@@ -50,14 +51,19 @@ export function reviewDraftPrices(row,index) {
     return source ? [{...source,ref}] : [];
   });
   const sync=used.find(source=>source.priceStale)?.sync;
-  if (!sync) return row;
   const fresh=used.filter(source=>!source.priceStale);
-  const drafts=row.answer.drafts.map(draft=>{
-    if (draft.priceVerification.priceUnverified || !draft.priceVerification.citations.length) return draft;
-    return {...draft,...verifyPrices(draft.text,fresh,draft.refs,{strict:true})};
-  });
-  const text=row.answer.text+(row.meta.knowledgeSync?.state==='stale' ? '' : snapshotNote(sync));
-  return {...row,meta:{...row.meta,knowledgeSync:sync},answer:{...row.answer,text,drafts}};
+  // 只复核落库时已核准的引用，不能从别的句子、别的草稿或后续轮次借用依据。
+  const drafts=row.answer.drafts.map(draft=>({...draft,...verifyPrices(draft.text,fresh,
+    draft.priceVerification.citations,{strict:true})}));
+  const prior=row.meta.knowledgeSync;
+  const note=prior?.state==='stale' ? snapshotNote(prior) : '';
+  const body=note && row.answer.text.endsWith(note) ? row.answer.text.slice(0,-note.length) : row.answer.text;
+  // 受控的冲突提示展示各方原价，不可作为已核价的报价或草稿。
+  const reviewed=row.conflict ? {text:stripKnowledgeMarkers(body)} :
+    verifyPrices(body,used,row.answer.priceVerification.citations,{strict:true,partial:true});
+  const text=reviewed.text+(sync ? snapshotNote(sync) : note);
+  return {...row,meta:sync ? {...row.meta,knowledgeSync:sync} : row.meta,
+    answer:{...row.answer,...reviewed,text,drafts}};
 }
 
 export async function answerChat({ options, input, prepared, turn, context, signal, send, check, open }) {
@@ -100,7 +106,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   if (privateQuery || result.privateQuery || missingFact || differences?.length) {
     const refs=[...new Set((differences || []).flat().map(row=>row.ref))];
     const text=refs.length ? '知识库中同一条件有不同报价，请先核对出处，暂不要对客报价。\n'+
-      differences.map(group=>group.map(row=>row.name+' '+row.tier+' '+row.amount+'元'+(row.project?'（按工程量核定）':'')+' ['+row.ref+']').join('，')).join('\n') :
+      differences.map(group=>group.map(row=>row.name+' '+row.tier+' '+row.amount+'元'+(row.project?'（按工程量核定）':'')).join('，')).join('\n') :
       !privateQuery && sync && !['ready','partial','stale'].includes(sync.state) ? '知识库尚未就绪，暂时无法核实，请联系管理员检查同步状态。' :
       !privateQuery && sync?.state==='partial' ? '本次可读资料中没有查到，部分知识来源暂时无法读取。' : '本次可用的知识资料中没有查到。';
     await send('delta',{text});
@@ -116,6 +122,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const used = new Set([...answer.refs,...answer.drafts.flatMap(draft => draft.refs)]);
   const references = (result.stamps ?? []).filter(([ref]) => used.has(ref));
   return { meta, user, answer:{ messageId:randomUUID(), ...answer }, excluded:prepared.excluded,
+    ...(differences?.length && {conflict:true}),
     products:result.products, references, materialStamps:prepared.materialStamps, batchVersions:prepared.batchVersions };
 }
 
@@ -129,7 +136,7 @@ export async function batchesCurrent(row, identity, customerId, confirmedBatch, 
 
 function historyAnswer(row, stale, index) {
   const { answer, at, meta } = row;
-  const shown = { ...answer, role:'assistant', at, knowledge:meta.knowledge };
+  const shown = { ...answer, text:stripKnowledgeMarkers(answer.text), role:'assistant', at, knowledge:meta.knowledge };
   const knowledgeChanged = !referencesCurrent(row,index);
   if (!stale && !knowledgeChanged) return {...shown,...reviewDraftPrices(row,index).answer};
   // 已失效的建议不再提供可操作草稿。无法复核当时知识版本时也不展示旧金额。
