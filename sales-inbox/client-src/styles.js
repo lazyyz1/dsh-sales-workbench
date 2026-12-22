@@ -145,6 +145,79 @@
         gap: 12px;
         flex-wrap: wrap;
       }
+      /* V3.1 轻量 5 模块兜底栏（仅在未接入 Harness 路线 1 侧栏或握手超时时显示） */
+      .sales-fallback-bar {
+        position: sticky;
+        top: 0;
+        z-index: 26;
+        min-height: 44px;
+        padding: 0 16px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .sales-fallback-nav {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        overflow-x: auto;
+      }
+      .sales-fallback-item {
+        height: 30px;
+        padding: 0 11px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      .sales-fallback-item:hover { background: var(--surface-hover); color: var(--ink); }
+      .sales-fallback-item[aria-current="page"] { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+      .sales-fallback-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+      .sales-module-shell {
+        max-width: 1120px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 20px 24px 32px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .sales-module-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--line);
+      }
+      .sales-module-head h2 { margin: 0; font-size: 17px; font-weight: 600; color: var(--heading); }
+      .sales-coach-host-pick {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .sales-coach-host-pick select {
+        height: 32px;
+        min-width: 220px;
+        padding: 0 10px;
+        border: 1px solid var(--line-strong);
+        border-radius: 7px;
+        background: var(--bg);
+        color: var(--ink);
+        font-size: 13px;
+      }
       .sales-cmdbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
       .sales-cmdbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
       .sales-brand-pill {
@@ -1028,5 +1101,9 @@
         .sales-plan-row { grid-template-columns: auto minmax(0,1fr); padding: 9px 1px; }
         .sales-plan-row > span:nth-child(3) { grid-column: 2; color: var(--muted); }
         .sales-plan-row > svg { display: none; }
+      }
+      .sales-view-switch-bar {
+        display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+        padding: 4px 14px; border-bottom: 1px solid var(--line); background: var(--surface);
       }
     `;

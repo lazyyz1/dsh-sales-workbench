@@ -213,4 +213,134 @@
       const hash = salesSettingsHash(window.location.hash);
       return hash ? new URLSearchParams(hash.split('?')[1]).get('section') || '' : null;
     }
-    const reportHashes = ['#sales-deals', '#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];
+    const reportHashes = ['#sales-deals', '#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings', '#sales-coach', '#sales-redline'];
+
+    const SALES_NAV_VERSION = 1;
+    const SALES_NAV_MODULES = ['coach', 'customers', 'reports', 'redline', 'settings'];
+    const SALES_NAV_PLAN_BUCKETS = new Set(['all', 'late', 'today', 'wait']);
+    const SALES_NAV_SCOPES = new Set(['mine', 'all']);
+    const SALES_NAV_SECTIONS = new Set(['', 'my-followup-location', 'accounts', 'connect', 'business', 'ai', 'knowledge', 'notify', 'quality', 'redline', 'feishu', 'wecom', 'status', 'people', 'followup']);
+    const SALES_NAV_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+    const SALES_NAV_DATE_OK = value => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const at = new Date(value + 'T00:00:00Z');
+      return Number.isFinite(+at) && at.toISOString().slice(0, 10) === value;
+    };
+    const isPlainObj = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+    const isNavRequestId = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 128 && !/[\x00-\x1f\x7f<>]/.test(value);
+    const SALES_NAV_PARAM_KEYS = {
+      coach: new Set(['customerId']),
+      customers: new Set(['customerId', 'planBucket', 'scope']),
+      reports: new Set(['date']),
+      redline: new Set(['qualityId']),
+      settings: new Set(['section']),
+    };
+    function validateSalesNavParams(module, rawParams) {
+      if (rawParams === undefined) return { ok: true, params: {} };
+      if (!isPlainObj(rawParams)) return { ok: false, params: {} };
+      const allowed = Object.hasOwn(SALES_NAV_PARAM_KEYS, module) ? SALES_NAV_PARAM_KEYS[module] : null;
+      if (!allowed) return { ok: false, params: {} };
+      const out = {};
+      for (const [key, value] of Object.entries(rawParams)) {
+        if (value === undefined) continue;
+        if (!allowed.has(key)) return { ok: false, params: {} };
+        if (key === 'customerId' || key === 'qualityId') {
+          if (typeof value !== 'string' || !SALES_NAV_ID_PATTERN.test(value)) return { ok: false, params: {} };
+          out[key] = value;
+        } else if (key === 'planBucket') {
+          if (typeof value !== 'string' || !SALES_NAV_PLAN_BUCKETS.has(value)) return { ok: false, params: {} };
+          out.planBucket = value;
+        } else if (key === 'scope') {
+          if (typeof value !== 'string' || !SALES_NAV_SCOPES.has(value)) return { ok: false, params: {} };
+          out.scope = value;
+        } else if (key === 'date') {
+          if (!SALES_NAV_DATE_OK(value)) return { ok: false, params: {} };
+          out.date = value;
+        } else if (key === 'section') {
+          if (typeof value !== 'string' || !SALES_NAV_SECTIONS.has(value)) return { ok: false, params: {} };
+          out.section = value;
+        }
+      }
+      return { ok: true, params: out };
+    }
+    function sanitizeSalesNavParams(module, rawParams) {
+      const checked = validateSalesNavParams(module, rawParams);
+      return checked.ok ? checked.params : {};
+    }
+    const SALES_NAV_ENVELOPE_KEYS = {
+      SALES_READY: new Set(['version', 'type', 'generation', 'module', 'capabilities', 'salesAccess', 'badges']),
+      SALES_STATE_SYNC: new Set(['version', 'type', 'generation', 'module', 'capabilities', 'salesAccess', 'badges']),
+      SALES_HOST_ACK: new Set(['version', 'type', 'generation', 'submenuAvailable', 'activeModule']),
+      SALES_NAVIGATE: new Set(['version', 'type', 'requestId', 'generation', 'module', 'params']),
+      SALES_NAVIGATED: new Set(['version', 'type', 'requestId', 'generation', 'ok', 'module', 'reason']),
+      SALES_LOGOUT: new Set(['version', 'type', 'requestId', 'generation']),
+    };
+    const SALES_CAPABILITY_KEYS = new Set(['viewTeamDaily', 'viewTeamDealDetails', 'backfillAllDaily', 'qualityReview']);
+    function validateSalesNavEnvelope(msg) {
+      if (!isPlainObj(msg) || msg.version !== SALES_NAV_VERSION || typeof msg.type !== 'string') return false;
+      const keys = Object.hasOwn(SALES_NAV_ENVELOPE_KEYS, msg.type) ? SALES_NAV_ENVELOPE_KEYS[msg.type] : null;
+      if (!keys) return false;
+      for (const k of Object.keys(msg)) {
+        if (!keys.has(k)) return false;
+      }
+      const hasPosGen = Number.isSafeInteger(msg.generation) && msg.generation > 0;
+      if (msg.type === 'SALES_READY') {
+        if (msg.generation !== undefined && (!Number.isSafeInteger(msg.generation) || msg.generation < 0)) return false;
+        if (!SALES_NAV_MODULES.includes(msg.module)) return false;
+        if (msg.salesAccess !== undefined && typeof msg.salesAccess !== 'boolean') return false;
+        if (msg.capabilities !== undefined && !isPlainObj(msg.capabilities)) return false;
+        if (msg.badges !== undefined && !isPlainObj(msg.badges)) return false;
+        return true;
+      }
+      if (!hasPosGen) return false;
+      if (msg.type === 'SALES_STATE_SYNC') {
+        if (!SALES_NAV_MODULES.includes(msg.module)) return false;
+        if (msg.salesAccess !== undefined && typeof msg.salesAccess !== 'boolean') return false;
+        if (msg.capabilities !== undefined && !isPlainObj(msg.capabilities)) return false;
+        if (msg.badges !== undefined && !isPlainObj(msg.badges)) return false;
+        return true;
+      }
+      if (msg.type === 'SALES_HOST_ACK') {
+        if (typeof msg.submenuAvailable !== 'boolean') return false;
+        if (msg.activeModule !== undefined && !SALES_NAV_MODULES.includes(msg.activeModule)) return false;
+        return true;
+      }
+      if (msg.type === 'SALES_NAVIGATE') {
+        return isNavRequestId(msg.requestId) && SALES_NAV_MODULES.includes(msg.module);
+      }
+      if (msg.type === 'SALES_NAVIGATED') {
+        if (!isNavRequestId(msg.requestId) || typeof msg.ok !== 'boolean' || !SALES_NAV_MODULES.includes(msg.module)) return false;
+        if (msg.reason !== undefined && (typeof msg.reason !== 'string' || !['forbidden', 'invalid'].includes(msg.reason))) return false;
+        return true;
+      }
+      if (msg.type === 'SALES_LOGOUT') {
+        return isNavRequestId(msg.requestId);
+      }
+      return false;
+    }
+    function normalizeSalesCapabilities(data, { salesAccess = true, manager = false } = {}) {
+      const caps = isPlainObj(data?.capabilities) ? data.capabilities : null;
+      if (caps) {
+        return {
+          viewTeamDaily: caps.viewTeamDaily === true,
+          viewTeamDealDetails: caps.viewTeamDealDetails === true,
+          backfillAllDaily: caps.backfillAllDaily === true,
+          qualityReview: caps.qualityReview === true,
+        };
+      }
+      const legacyTeam = Boolean(salesAccess && (data?.person?.capabilities?.viewTeam === true || manager));
+      const legacyAdmin = Boolean(salesAccess && (data?.role === 'admin' || data?.peopleAdmin === true || data?.settingsAdmin === true));
+      return {
+        viewTeamDaily: legacyTeam,
+        viewTeamDealDetails: legacyTeam,
+        backfillAllDaily: legacyAdmin,
+        qualityReview: data?.qualityReview === true,
+      };
+    }
+    function canAccessSalesModule(module, { salesAccess = true, boardOnly = false, capabilities = {} } = {}) {
+      if (!SALES_NAV_MODULES.includes(module)) return false;
+      if (module === 'coach' || module === 'customers') return Boolean(salesAccess && !boardOnly);
+      if (module === 'reports') return Boolean(salesAccess && capabilities.viewTeamDaily === true);
+      if (module === 'redline') return capabilities.qualityReview === true;
+      return true;
+    }

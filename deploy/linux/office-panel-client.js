@@ -10,10 +10,12 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const params = new URLSearchParams(window.location.search);
         const explicit = params.get('panel');
+        const normalizePanel = id => id === 'sales-archive' ? 'sales-mine' : id;
         const requested = explicit?.startsWith('hr-') ? 'hr-workbench' :
-          params.has('sales-entry') ? (window.location.hash === '#sales-archive' ? 'sales-archive' : 'sales-mine') : explicit;
+          params.has('sales-entry') ? 'sales-mine' : normalizePanel(explicit);
         const target = panels.includes(requested) ? requested : null;
-        const remembered = selection();
+        const rawRemembered = selection();
+        const remembered = normalizePanel(rawRemembered);
         let initialized = false;
         const restore = () => {
           if (initialized) return;
@@ -21,6 +23,9 @@ window.__ModuleLoader__.load({
           const next = target || (panels.includes(active) && active) || (panels.includes(remembered) && remembered) || panels[0];
           if (!next || !ctx.slots.entries('main').some(entry => entry.options.key === next)) return;
           initialized = true;
+          if (rawRemembered === 'sales-archive' && panels.includes('sales-mine')) {
+            try { sessionStorage.setItem(storageKey, 'sales-mine'); } catch {}
+          }
           if (!target && active === null && remembered === 'conversation') return;
           if (active !== next) ctx.layout.selectPanel(next);
         };

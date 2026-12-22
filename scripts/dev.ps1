@@ -144,6 +144,18 @@ if ($customPlugins) {
     Write-Host ('已挂载自定义插件（plugins/）：' + ($customPlugins -join '、'))
 }
 
+$sidebarScript = Join-Path $repo 'deploy/linux/office-sidebar.mjs'
+if (Test-Path -LiteralPath $sidebarScript) {
+    try {
+        & node $sidebarScript --apply-patch $web (Join-Path $runtime 'package.json') | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning '销售侧栏二级目录适配失败，本次启动使用 Harness 原生侧栏。'
+        }
+    } catch {
+        Write-Warning ('销售侧栏二级目录适配失败，本次启动使用 Harness 原生侧栏：' + $_.Exception.Message)
+    }
+}
+
 $env:DSH_HOME = $profile
 $env:DSH_SALES_LAB_DATA = if ($DataDir) { $DataDir } else { Join-Path $dataRoot 'sales-data' }
 $env:DSH_SALES_WORKER_PORT = [string] $Port

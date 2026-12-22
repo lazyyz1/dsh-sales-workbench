@@ -44,6 +44,18 @@
       VLM_UPSTREAM_ERROR: '截图识别服务暂不可用，请稍后重试。',
       VLM_TIMEOUT: '截图识别超时，请稍后重试。',
       BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
+      UNAUTHORIZED: '请先登录工作台。',
+      SESSION_REVOKED: '登录状态已失效，请重新登录。',
+      BINDING_REQUIRED: '请先绑定企业微信工作账号。',
+      BINDING_UNVERIFIED: '企业微信工作账号尚未完成核验，请联系管理员。',
+      WECOM_AGENT_CHANGED: '企业微信应用配置已变更，请重新登录。',
+      EXCHANGE_CODE_INVALID: '登录凭证已失效，请重新打开。',
+      BIND_IDENTITY_INVALID: '绑定身份与当前账号不一致，请重新发起绑定。',
+      BIND_TICKET_INVALID: '绑定链接已过期，请重新发起绑定。',
+      MOBILE_SESSION_ARGUMENT: '登录参数不完整，请刷新页面后重试。',
+      MOBILE_SESSION_KIND_FORBIDDEN: '当前登录方式没有该入口权限。',
+      MOBILE_BOARD_FORBIDDEN: '当前账号没有老板看板权限。',
+      NOT_WON: '仅已成交客户可执行该操作。',
       CLIENT_DISCONNECTED: '连接已中断，请重试。',
       STREAM_INCOMPLETE: '回答中断了，请重新生成。',
     };
@@ -57,25 +69,46 @@
 
     let v2Token = null;
     let v2TokenRead = null;
-    function v2Session(force = false) {
+    let v2SessionGeneration = 0;
+    function v2ResetSession() {
+      v2SessionGeneration += 1;
+      v2Token = null;
+      v2TokenRead = null;
+    }
+    const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_EXPIRED']);
+    function v2Session(force = false, expectedGeneration = v2SessionGeneration) {
+      if (expectedGeneration !== v2SessionGeneration) {
+        return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
+      }
       if (!force && v2Token && v2Token.expiresAt - Date.now() > 120000) return Promise.resolve(v2Token.token);
       if (force) v2Token = null;
-      v2TokenRead ??= (async () => {
+      if (v2TokenRead && v2TokenRead.generation === expectedGeneration) return v2TokenRead.promise;
+      const generation = expectedGeneration;
+      const promise = (async () => {
         const response = await fetch(teamApi + 'pc-mobile-session', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
         });
+        if (generation !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (response.status === 401) checkSession(response);
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
+        if (generation !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (!response.ok || typeof data.token !== 'string') throw v2Error(data.code, response.status, data.error);
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000 };
         return data.token;
-      })().finally(() => { v2TokenRead = null; });
-      return v2TokenRead;
+      })().finally(() => {
+        if (v2TokenRead?.promise === promise) v2TokenRead = null;
+      });
+      v2TokenRead = { generation, promise };
+      return promise;
     }
 
     async function v2Fetch(path, init, signal, timeoutMs) {
+      const reqGeneration = v2SessionGeneration;
+      const assertSameSession = () => {
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+      };
       const controller = new AbortController();
       const leave = () => controller.abort('leave');
       if (signal?.aborted) leave();
@@ -83,16 +116,25 @@
       const timer = timeoutMs && setTimeout(() => controller.abort('timeout'), timeoutMs);
       try {
         for (let attempt = 0; ; attempt += 1) {
-          const token = await v2Session(attempt > 0);
+          assertSameSession();
+          const token = await v2Session(attempt > 0, reqGeneration);
+          assertSameSession();
           const headers = new Headers(init.headers);
           headers.set('authorization', 'Bearer ' + token);
           const response = await fetch(v2Base + path, { ...init, headers, signal: controller.signal, redirect: 'error' });
-          if (response.ok) return { response, controller, release: () => { clearTimeout(timer); signal?.removeEventListener('abort', leave); } };
+          assertSameSession();
+          if (response.ok) return { response, controller, reqGeneration, release: () => { clearTimeout(timer); signal?.removeEventListener('abort', leave); } };
           let data = null;
           try { data = JSON.parse(await response.text()); } catch { data = null; }
-          if (attempt === 0 && v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
+          assertSameSession();
+          // R-02: 仅允许同一代次内明确的短期令牌到期（MOBILE_SESSION_EXPIRED）透明换票重发；
+          // 跨标签页视角切换（可能返回 MOBILE_SESSION_INVALID 或 MOBILE_SESSION_VIEW_CHANGED）、登出或撤权一律立即作废旧令牌并终止，绝不重发业务 POST
+          if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
             if (v2Token?.token === token) v2Token = null;
             continue;
+          }
+          if (v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
+            if (v2Token?.token === token || reqGeneration === v2SessionGeneration) v2ResetSession();
           }
           throw v2Error(data?.code, response.status, data?.error);
         }
@@ -108,24 +150,31 @@
 
     async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000 } = {}) {
       const headers = { accept: 'application/json', ...(json !== undefined && { 'content-type': 'application/json' }) };
-      const { response, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
+      const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs);
       try {
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (response.status === 204) return null;
-        try { return await response.json(); }
+        let parsed;
+        try { parsed = await response.json(); }
         catch { throw v2Error('INVALID_RESPONSE', response.status, '服务返回的内容无法读取。'); }
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        return parsed;
       } finally { release(); }
     }
 
     async function v2FetchBlob(url, { signal, timeoutMs = 30000 } = {}) {
       const rel = typeof url === 'string' && url.startsWith(v2Base) ? url.slice(v2Base.length) : url;
-      const { response, release } = await v2Fetch(rel, { method: 'GET', headers: {} }, signal, timeoutMs);
-      try { return await response.blob(); }
-      finally { release(); }
+      const { response, reqGeneration, release } = await v2Fetch(rel, { method: 'GET', headers: {} }, signal, timeoutMs);
+      try {
+        const blob = await response.blob();
+        if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        return blob;
+      } finally { release(); }
     }
 
     async function v2Stream(path, { json, signal, onChunk }) {
-      const { response, controller, release } = await v2Fetch(path, {
+      const { response, controller, reqGeneration, release } = await v2Fetch(path, {
         method: 'POST', headers: { accept: 'text/event-stream', 'content-type': 'application/json' }, body: JSON.stringify(json),
       }, signal, 75000);
       let idle;
@@ -135,14 +184,19 @@
       try {
         while (true) {
           const { done, value } = await reader.read();
+          if (reqGeneration !== v2SessionGeneration) {
+            await reader.cancel().catch(() => {});
+            throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+          }
           if (done) break;
           arm();
           onChunk(decoder.decode(value, { stream: true }));
         }
         const rest = decoder.decode();
         if (rest) onChunk(rest);
-      } catch {
+      } catch (error) {
         await reader.cancel().catch(() => {});
+        if (error?.code || error?.status) throw error;
         if (controller.signal.reason === 'leave') throw Object.assign(new Error('已停止生成。'), { code: 'PAGE_LEFT' });
         if (controller.signal.reason === 'timeout') throw Object.assign(new Error('长时间没有收到回答，请重试。'), { code: 'REQUEST_TIMEOUT' });
         throw Object.assign(new Error('网络连接中断，请重试。'), { code: 'NETWORK_ERROR' });
@@ -290,12 +344,57 @@
       }));
     }
 
+    const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分|秒|号|点钟?|周|星期|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
+    const perUnitTail = /^(?:每|一|\/)(?:位|人|个|套|期|节|天|年|月|次|名|科|门|课|课时)/;
+    const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
+    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))/gi;
+    const colloquialPricePattern = /(?:只要|只需|只收|仅需|仅售|仅付|仅收|仅要|低至|每人|每位|每套|每期|每节|单人)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d+(?:,\d{3})*(?:\.\d+)?(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))?|[零〇一二两三四五六七八九十百千万]+)|(?:每年|每月|每天)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d{3,}(?:,\d{3})*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:\d+(?:\.\d+)?|[一二两三四五六七八九][零〇一二两三四五六七八九十]*)(?:万|千|百(?!万)|k(?![a-z])))/gi;
+    const perUnitNumberPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)(?:每|一|\/)(?:位|人|个|套|期|节|天|年|月|次|名|科|门|课|课时)/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
       if (verification?.priceUnverified === true || text.includes('待核价')) return true;
-      const price = /(?:人民币|RMB|CNY|[¥$€])\d|(?:\d[\d,.]*|[零一二两三四五六七八九十百千万亿]+)(?:万|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|售价|单价|总价|价格|定金|优惠价|折后价|到手价)(?:是|为|约|只要|仅需|[:=]){0,3}\d/i;
-      if (!price.test(text)) return false;
+      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|百|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:原价|现价|门市价|刊例价|续费价|复训价|复购价|体验价|试听价|拼团价|套餐价|会员价|内部价|底价|报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|押金|全款|尾款|实付|应付|补交|补缴|优惠价|折后价|到手价|特价|活动价|早鸟价|团报价|预付|另收|立减|直降|减免|满减|抵扣)(?:是|为|约|只要|只需|只收|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
+      let hasPrice = explicitPrice.test(text);
+      if (!hasPrice) {
+        colloquialPricePattern.lastIndex = 0;
+        let match;
+        while ((match = colloquialPricePattern.exec(text))) {
+          const raw = match[0];
+          const after = text.slice(match.index + raw.length);
+          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(raw) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
+          if (!perUnit && nonPriceUnitTail.test(after)) continue;
+          hasPrice = true;
+          break;
+        }
+      }
+      if (!hasPrice) {
+        perUnitNumberPattern.lastIndex = 0;
+        let match;
+        while ((match = perUnitNumberPattern.exec(text))) {
+          const before = text.slice(Math.max(0, match.index - 8), match.index);
+          const after = text.slice(match.index + match[0].length);
+          if (/(?:一共|共计|总计)$/.test(before) && /^(?:学员|学生|客户)/.test(after)) continue;
+          if (!/^(?:\d{2,}(?:\.\d+)?|\d+(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?[万千百]|[一二两三四五六七八九][零〇一二两三四五六七八九十]*[万千百])/.test(match[0])) continue;
+          hasPrice = true;
+          break;
+        }
+      }
+      if (!hasPrice) {
+        scaledMoneyPattern.lastIndex = 0;
+        let match;
+        while ((match = scaledMoneyPattern.exec(text))) {
+          const raw = match[0];
+          const before = text.slice(Math.max(0, match.index - 12), match.index);
+          const after = text.slice(match.index + raw.length);
+          // 识别「两千一位」「3千一人」等按人/按套计价口语（避免把“一”并入千位后误将“位/人”当作非价格单位跳过）
+          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(raw) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
+          if (!perUnit && (nonPriceUnitTail.test(after) || nonPricePrefixTail.test(before))) continue;
+          hasPrice = true;
+          break;
+        }
+      }
+      if (!hasPrice) return false;
       return verification?.priceUnverified !== false || !Array.isArray(verification.citations) ||
         !verification.citations.some(source => typeof source === 'string' ? source.trim() :
           source && typeof source === 'object' && !Array.isArray(source) &&
@@ -326,7 +425,7 @@
     }
 
     // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed }) {
+    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, onAttach, onNextStep, onSeedUsed, onRevoked }) {
       const [preset, setPreset] = useState('');
       const [pasted, setPasted] = useState('');
       const [question, setQuestion] = useState('');
@@ -338,6 +437,11 @@
       const scope = useRef(null);
       const stream = useRef(null);
       const lastSeedId = useRef(null);
+      const latestMediaRevRef = useRef(plan?.data?.mediaRevision);
+      latestMediaRevRef.current = plan?.data?.mediaRevision;
+      const latchedRevRef = useRef(null);
+      const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
+        Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
       const [editing,setEditing] = useState(false);
       const box = useRef(null), editor = useRef(null);
       useEffect(() => {
@@ -356,7 +460,7 @@
       const live = () => !scope.current?.signal.aborted;
 
       async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || stream.current || locked || !live()) return;
+        if (running || stream.current || locked || gone || planRevocationError || !live()) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
@@ -375,10 +479,21 @@
         setEditing(false);
         setRunning(true);
         setNotice(null);
-        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:plan?.data?.mediaRevision, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        // P1-07: 每轮请求锁存首个有效材料版本，后续流途中材料连续变化不得覆写本轮基线
+        latchedRevRef.current = latestMediaRevRef.current ?? null;
+        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:latchedRevRef.current ?? undefined, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        const withLiveRev = next => {
+          if (!next || next.mediaRevision != null) return next;
+          const latched = latchedRevRef.current ?? latestMediaRevRef.current;
+          if (latched != null) {
+            latchedRevRef.current = latched;
+            return { ...next, mediaRevision: latched };
+          }
+          return next;
+        };
         setAnswer(state);
         const feed = v2SseParser(item => {
-          state = coachReduce(state, item);
+          state = withLiveRev(coachReduce(state, item));
           if (state.status === 'error' && v2Revocation(state.error.code)) controller.abort();
           if (live()) setAnswer(state);
         });
@@ -393,17 +508,48 @@
           stream.current = null;
         }
         if (!live()) return;
+        state = withLiveRev(state);
         setRunning(false);
         const code = state.error?.code;
-        if (v2Revocation(code) === 'customer') return setGone(true);
-        if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED', 'WECOM_BINDING_REQUIRED',
-          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) setLocked(state.error.message);
+        if (v2Revocation(code) === 'customer') { onRevoked?.(code); return setGone(true); }
+        const sessionRevoked = v2Revocation(code) === 'session' || code === 'MOBILE_SESSION_INVALID';
+        if (sessionRevoked || ['READ_ONLY', 'AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED',
+          'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
+          'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT', 'WECOM_BINDING_REQUIRED',
+          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) {
+          setLocked(state.error.message);
+          if (sessionRevoked || ['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE',
+            'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(code)) {
+            onRevoked?.(code);
+          }
+        }
         if (code === 'BATCH_NOT_CONFIRMED') setBatches([]);
         setAnswer(state);
       }
 
+      // P1-01: 明确撤权/勿扰错误必须优先于任何遗留 plan.data 就绪判断
+      const planReady = !plan || (!planRevocationError && Boolean(plan.data || plan.error));
       useEffect(() => {
-        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current) return;
+        if (!planRevocationError) return;
+        const code = planRevocationError.code;
+        if (v2Revocation(code) === 'customer' || planRevocationError.status === 404) {
+          onRevoked?.(code || 'CUSTOMER_ACCESS_REVOKED');
+          setGone(true);
+        } else {
+          setLocked(planRevocationError.message || '当前会话或权限已变更，暂不可使用 AI 军师。');
+          onRevoked?.(code || 'READ_ONLY');
+        }
+      }, [planRevocationError]);
+      // P1-07: 若发起生成时计划数据仍在加载，仅锁存首个到达的 mediaRevision 为该轮答案基线，绝不被后续更新重写
+      useEffect(() => {
+        if (plan?.data?.mediaRevision == null) return;
+        if (stream.current && latchedRevRef.current == null) {
+          latchedRevRef.current = plan.data.mediaRevision;
+        }
+        setAnswer(cur => (cur && cur.mediaRevision == null ? { ...cur, mediaRevision: plan.data.mediaRevision } : cur));
+      }, [plan?.data?.mediaRevision]);
+      useEffect(() => {
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady || locked || gone || planRevocationError) return;
         if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
         onSeedUsed?.();
@@ -411,7 +557,7 @@
         setQuestion(nextQ);
         setPreset(seedTrigger.preset || '');
         void askCoach(seedTrigger.preset || '', nextQ);
-      }, [seedTrigger?.id]);
+      }, [seedTrigger?.id, planReady, locked, gone]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
@@ -448,7 +594,7 @@
                   e.preventDefault(); void askCoach();
                 } }}),
               h('div',{className:'line'},
-                screenshotsAllowed && visButton('上传聊天截图',onAttach,'txt','photo',{disabled}),
+                screenshotsAllowed && visButton('上传聊天截图',typeof onAttach === 'function' ? onAttach : () => {},'txt','photo',{disabled: disabled || typeof onAttach !== 'function'}),
                 h('small',{className:'push' + (v2Length(question) > 300 ? ' red' : '')},v2Length(question) + '/300'))),
             batches.length > 0 && h('div',{className:'row wrap','aria-label':'已识别的截图'},
               ...batches.map((batch,i) => h('span',{key:batch.batchId,className:'pill blue'},

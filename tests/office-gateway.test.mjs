@@ -63,7 +63,7 @@ test('sanitizeNextPath prevents open redirects', () => {
   assert.equal(sanitizeNextPath('/%2e%2e/sales/team'), '/');
   assert.equal(sanitizeNextPath('/sales/team?customer=A&next=%2F%2Fevil.com#sales-reports'),
     '/?sales-entry=workbench&customer=A#sales-reports');
-  assert.equal(sanitizeNextPath('/?panel=sales-archive'), '/?sales-entry=workbench#sales-archive');
+  assert.equal(sanitizeNextPath('/?panel=sales-archive'), '/?sales-entry=workbench');
 });
 
 test('人事来源是唯一办公来源时，销售子进程仍接受办公域的 iframe 和首个业务请求', async t => {
