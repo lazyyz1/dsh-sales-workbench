@@ -47,7 +47,7 @@
 
 {$DSH_SALES_DOMAIN} {
 	route {
-		@compressible not path /sales/m-api/sidebar/coach
+		@compressible not path /sales/m-api/sidebar/coach /sales/m-api/coach/general
 		encode @compressible zstd gzip
 		@office_home {
 			method GET

@@ -107,13 +107,14 @@ test('确认截图才记首联；触达写入失败回滚整批；全重复批�
     chatPartnerTitle: '测试客户', messages: [{ direction: 'outgoing', content: '您好，明天方便联系吗', imageIndex: 0 }],
   }) } }] }) });
   const id = newCustomer(f, 'screen'), path = 'customers/' + id + '/screenshots';
-  function upload() {
+  function upload(force = false) {
     const body = new FormData();
+    if (force) body.append('forceRecognize', '1');
     body.append('images', new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }), 'screen.png');
     return postMedia(f, path, body, 200);
   }
   const version = f.storage.getCustomer(id).version;
-  const batch = await upload(), copy = await upload();
+  const batch = await upload(), copy = await upload(true);
   assert.equal(f.storage.getCustomer(id).version, version);
   const confirm = (batch, status = 200) => f.http(path + '/confirm', { body: { pendingBatchId: batch.pendingBatchId }, status });
   f.write(db => db.exec("CREATE TRIGGER reject_touch BEFORE UPDATE ON customers BEGIN SELECT RAISE(ABORT, 'touch rollback'); END"));

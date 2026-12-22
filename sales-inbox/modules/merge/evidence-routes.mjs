@@ -177,7 +177,7 @@ export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio
     actor.corpId = scope.corpId;
     if (spec === confirm || spec === discard) {
       const body = await jsonBody(request, spec.bodyLimit);
-      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'confirmationSchema', 'painPoint', 'includeAnchors'] : ['pendingBatchId']);
+      fields(body, spec === confirm ? ['pendingBatchId', 'messages', 'confirmationSchema', 'painPoint', 'includeAnchors', 'highRiskConfirmed', 'riskVersion'] : ['pendingBatchId']);
       if (body.includeAnchors !== undefined && typeof body.includeAnchors !== 'boolean') throw invalid();
       if (body.painPoint !== undefined && typeof body.painPoint !== 'boolean') throw invalid();
       mobile.assertCanWrite(db, actor, scope);
@@ -191,7 +191,6 @@ export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio
         }),
       }));
     }
-    mobile.requireVlm();
     const files = await parseMultipartImages(request);
     const background = asyncMode === '1';
     return mobile.screenshot(request, signal => jobs.submit({

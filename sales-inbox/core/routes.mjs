@@ -9,7 +9,7 @@ import { dealsRouteSpec, revokeDealRouteSpec } from '../modules/mobile-api/deals
 import { wecomRouteSpecs } from '../modules/merge/wecom-routes.mjs';
 import { evidenceRouteSpecs } from '../modules/merge/evidence-routes.mjs';
 import { momentsRouteSpecs } from '../modules/mobile-api/moments-routes.mjs';
-import { coachRouteSpec } from '../modules/sidebar/coach-route.mjs';
+import { coachRouteSpec, generalCoachRouteSpec } from '../modules/sidebar/coach-route.mjs';
 
 const manager = (path, ...methods) => ({ path: '/api/sales/' + path, methods, transport: 'connection', access: 'manager' });
 const local = (path, access, options = {}) => ({ path: '/sales' + path, transport: 'web', access, kind: 'exact', ...options });
@@ -49,7 +49,7 @@ export const routeSpecs = [
   viewAuditRouteSpec,
   tagSuggestionsRouteSpec,
   ...momentsRouteSpecs,
-  coachRouteSpec,
+  coachRouteSpec, generalCoachRouteSpec,
   local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
   local('/m', 'team', { kind: 'prefix' }),
   local('/m-api', 'team', { kind: 'prefix', bodyLimit: 65536 }),

@@ -13,7 +13,7 @@ function coach({ stage = 'contacting', restricted = false, messages = [],
   const lead = { id: 'C1', tenantKey: 'team', owner: { id: 'rep' }, wecom: { corpId: 'corp' },
     crmV2: { stage, contactRestricted: restricted, sabcGrade: 'A', gradeSource: 'manual', identity: 'single_owner' } };
   const identity = { person: { id: 'rep' }, actor: actorContext('rep', 'sales_rep', () => {}, { tenantId: 'team' }),
-    workspaceTenant: () => 'team', session: { sessionKind: 'sales_wecom', corpId: 'corp' } };
+    workspaceTenant: () => 'team', session: { sessionKind: 'sales_wecom', corpId: 'corp', bindingId: 7 } };
   const requests = [];
   const generate = createCoachModel({
     modelOptions: () => ({ apiKey: 'fixture', model: 'fixture' }), sandbox: { check() {} }, ai: { admit() {}, settle() {} },

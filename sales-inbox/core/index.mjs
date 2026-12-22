@@ -62,8 +62,7 @@ import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
-import { createMomentsSchedule } from '../modules/mobile-api/moments-schedule.mjs';
-import { coachRouteSpec, createCoachRoute } from '../modules/sidebar/coach-route.mjs';
+import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute } from '../modules/sidebar/coach-route.mjs';
 import { createCoachModel } from '../modules/sidebar/coach-model.mjs';
 import { createPlanModel } from '../modules/mobile-api/plan-recognition.mjs';
 import { withCustomerStreamAbort } from '../modules/sidebar/customer-streams.mjs';
@@ -902,7 +901,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
-  const momentsSchedule = createMomentsSchedule({ storage, now, timezone: profile.timezone });
+  const coachServices = { storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
+    loadKnowledge: loadFeishuReplyKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
   const handlers = new Map([
     ...mobileLogin.handlers,
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
@@ -916,18 +916,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
           return result;
         },{timeoutMs:55000});
       } }),
-    [coachRouteSpec.path, createCoachRoute({ storage, customerAccess, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
+    [generalCoachRouteSpec.path, createGeneralCoachRoute(coachServices)],
+    [coachRouteSpec.path, createCoachRoute({ ...coachServices, customerAccess, chatWorkspace,
       dossiers, readRecordings:readMaterials, readProfile, ratingFor: gradeSuggestions.rating,
-      loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
-      generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
+      confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, log: row => logger.info?.(row) })],
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [revokeDealRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],
     [viewAuditRouteSpec.path, createViewAuditRoute({ storage, mobileAuth: mobileLogin.mobileAuth })],
     [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, now,
       configuredCorps })],
     [tagSuggestionsRouteSpec.path, createTagSuggestionsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, readProfile, now })],
-    [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,
-      loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions, now, schedule: momentsSchedule })],
-    ...createMomentsScheduleRoutes({ mobileAuth: mobileLogin.mobileAuth, schedule: momentsSchedule }),
+    [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth })],
+    ...createMomentsScheduleRoutes({ mobileAuth: mobileLogin.mobileAuth }),
     ['/api/sales/knowledge', () => knowledge()],
     ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),

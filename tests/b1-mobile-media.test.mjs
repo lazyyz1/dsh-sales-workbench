@@ -45,8 +45,9 @@ function recording(f, id, bearer, options = {}) {
   const query = new URLSearchParams({ extension: 'wav', ...options.query });
   return request(f, root + id + '/recordings?' + query, bearer, wav, { 'content-type': 'audio/wav', ...options.headers });
 }
-function screenshot(f, id, bearer, images) {
+function screenshot(f, id, bearer, images, force = false) {
   const form = new FormData();
+  if (force) form.append('forceRecognize', '1');
   for (const image of images) form.append('images', new Blob([image], { type: 'image/png' }), 'image.png');
   return result(request(f, root + id + '/screenshots', bearer, form), 200);
 }
@@ -62,7 +63,9 @@ function screenshotFixture(t) {
   } });
   return { f, counts };
 }
-const confirm = (f, id, batch) => f.http('customers/' + id + '/screenshots/confirm', { body: { pendingBatchId: batch.pendingBatchId } });
+const confirm = (f, id, batch) => f.http('customers/' + id + '/screenshots/confirm', { body: { pendingBatchId: batch.pendingBatchId,
+  ...(batch.highRisk && { highRiskConfirmed: true, riskVersion: batch.riskVersion, confirmationSchema: 2,
+    messages: batch.messages.map(row => ({ ...row, sourceIndex: row.index })) }) } });
 
 test('手机录音按原始字节落盘，跨通话时间重传返回原记录，只排队和入档一次', async t => {
   const f = fixture(t), id = customer(f, 'call'), bearer = token(f);
@@ -208,10 +211,10 @@ test('C03 确认回执只按新增客户发言、当前军师权限和勿扰状�
   assert.deepEqual(saved, { status: 'committed', batchId: first.pendingBatchId, customerId: id,
     insertedCount: 2, dedupedCount: 0, dedupSkippedCount: 0, customerVersion: f.storage.getCustomer(id).version,
     coachEligible: true });
-  const repeat = await confirm(f, id, await screenshot(f, id, bearer, [png]));
+  const repeat = await confirm(f, id, await screenshot(f, id, bearer, [png], true));
   assert.deepEqual(repeat, { ...saved, batchId: repeat.batchId, insertedCount: 0, dedupedCount: 2, dedupSkippedCount: 2,
     customerVersion: f.storage.getCustomer(id).version, coachEligible: false });
-  const edit = await screenshot(f, id, bearer, [png]);
+  const edit = await screenshot(f, id, bearer, [png], true);
   const mixed = await f.http('customers/' + id + '/screenshots/confirm', { body: {
     pendingBatchId: edit.pendingBatchId, confirmationSchema: 2,
     messages: edit.messages.map((row, sourceIndex) => ({ ...row, sourceIndex, direction: sourceIndex ? 'outgoing' : 'incoming' })),
@@ -301,7 +304,7 @@ test('痛点事件写入失败回滚整批，原草稿可以重试，全部去�
   f.write(db => db.exec('DROP TRIGGER reject_pain'));
   const saved = await f.http(path, { body });
   assert.equal(saved.insertedCount, 2);
-  const duplicate = await screenshot(f, id, bearer, [png]);
+  const duplicate = await screenshot(f, id, bearer, [png], true);
   const again = await f.http(path, { body: { pendingBatchId: duplicate.pendingBatchId, painPoint: true } });
   const row = f.storage.getCustomer(id);
   assert.deepEqual([again.insertedCount, again.customerVersion], [0, row.version]);
@@ -319,20 +322,20 @@ test('批内按字节去重、保留原序号；已确认批次才提示跨批�
   assert.equal(first.alreadyUploaded, false);
   const images = join(f.folder, 'sales-screenshots', 'screenshot-' + first.pendingBatchId);
   assert.deepEqual(readdirSync(images), ['1.png', '2.png']);
-  const before = await screenshot(f, id, bearer, [png]);
+  const before = await screenshot(f, id, bearer, [png], true);
   assert.equal(before.alreadyUploaded, false);
   const receipt = await confirm(f, id, first);
   assert.deepEqual([receipt.insertedCount, receipt.dedupSkippedCount], [4, 0]);
   // Simulate a pre-upgrade receipt. Its retained original can supply the missing digest.
   f.write(db => db.prepare('UPDATE pending_screenshot_batches SET image_hashes_json=NULL WHERE batch_id=?').run(first.pendingBatchId));
-  const mixed = await screenshot(f, id, bearer, [png, Buffer.concat([png, Buffer.from('new')])]);
+  const mixed = await screenshot(f, id, bearer, [png, Buffer.concat([png, Buffer.from('new')])], true);
   assert.equal(mixed.alreadyUploaded, true);
   assert.deepEqual(mixed.messages.map(m => !!m.alreadyUploaded), [true, true, false, false]);
   assert.equal((await screenshot(f, other, bearer, [png])).alreadyUploaded, false);
   const duplicate = await confirm(f, id, before);
   assert.deepEqual([duplicate.insertedCount, duplicate.dedupedCount, duplicate.dedupSkippedCount], [0, 2, 2]);
   f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=? WHERE customer_id=?').run(f.now(), id));
-  assert.equal((await screenshot(f, id, bearer, [png])).alreadyUploaded, false);
+  assert.equal((await screenshot(f, id, bearer, [png], true)).alreadyUploaded, false);
 });
 
 test('R2 复用旧消息时，手机详情与证据列表的签名链接都能读取新图', async t => {
