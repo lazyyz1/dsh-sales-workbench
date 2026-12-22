@@ -846,8 +846,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     platforms,
     publish: (...args) => platform.context('sales').publish(...args) });
   const directoryCallback = createFeishuEventCallback({ now, allowed: botEditable, ingest: payload => {
-    if (isEmployeeDirectoryEvent(payload)) offboarding.feishuEvent(payload);
-    else feishuBot.ingest(payload, 'callback');
+    if (isEmployeeDirectoryEvent(payload)) return offboarding.feishuEvent(payload);
+    return feishuBot.ingest(payload, 'callback');
   }, readConfig() {
     const notify = readSyncConfig().notify;
     const cfg = readBotConfig(notify, { env, tenant: companyIdentity()?.tenantKey, chatIds: [] });

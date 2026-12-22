@@ -56,7 +56,8 @@ export function createFeishuWs({ readConfig, allowed, ingest, onCard, wake = () 
     if (!running) return;
     const cfg = readConfig();
     const eligible = cfg.mode === 'ws' && allowed();
-    const nextKey = eligible ? JSON.stringify([cfg.tenant, cfg.appId, cfg.appSecret, cfg.botOpenId, cfg.allowDm, cfg.chatIds]) : null;
+    // 通讯录和卡片只依赖公司应用，聊天范围由 ingest 逐帧复核。
+    const nextKey = eligible ? JSON.stringify([cfg.tenant, cfg.appId, cfg.appSecret]) : null;
     if (key === nextKey) return;
     cancel();
     key = nextKey;
@@ -64,7 +65,7 @@ export function createFeishuWs({ readConfig, allowed, ingest, onCard, wake = () 
     lastAckAt = null;
     state = cfg.mode === 'ws' ? 'suspended' : 'off';
     if (!eligible) return;
-    if (!cfg.tenant || !cfg.appId || !cfg.appSecret || (!cfg.allowDm && (!cfg.botOpenId || !cfg.chatIds?.length))) {
+    if (!cfg.tenant || !cfg.appId || !cfg.appSecret) {
       state = 'blocked_config';
       return;
     }
@@ -146,7 +147,7 @@ export function createFeishuWs({ readConfig, allowed, ingest, onCard, wake = () 
     });
     socket.addEventListener('error', () => fail(current, false));
     socket.addEventListener('close', event => fail(current, [1002, 1003, 1007, 1008].includes(event.code)));
-    socket.addEventListener('message', event => {
+    socket.addEventListener('message', async event => {
       if (!live(current) || state !== 'connected') return;
       const start = now();
       let frame, payload, type;
@@ -163,7 +164,7 @@ export function createFeishuWs({ readConfig, allowed, ingest, onCard, wake = () 
           }
           return;
         }
-        if (type !== 'event' && type !== 'card') return;
+        if (type !== 'event' && type !== 'card' && type !== 'card.action.trigger') return;
         if (frame.payloadEncoding && !['identity', 'utf-8'].includes(frame.payloadEncoding)) throw discoveryError(true);
         const assembled = current.fragments.add(frame);
         if (!assembled) return;
@@ -172,41 +173,30 @@ export function createFeishuWs({ readConfig, allowed, ingest, onCard, wake = () 
         fail(current, true);
         return;
       }
-      if (type === 'card') {
-        let cardReply;
-        let code = 200;
-        try {
-          cardReply = onCard ? onCard(payload) : { toast: { type: 'info', content: '当前未启用卡片回调处理' } };
-        } catch (error) {
-          if (error?.status && error.status < 500) {
-            cardReply = { toast: { type: 'warning', content: error.message || '当前无法处理此卡片操作' } };
-          } else {
-            code = 500;
-          }
-        }
-        try {
-          socket.send(ackFrame(frame, now() - start, code, code === 200 ? cardReply : undefined));
-          if (code === 200) {
-            lastAckAt = now();
-            failures = 0;
-          }
-        } catch {
-          fail(current, false);
-        }
-        return;
-      }
-      let accepted = true;
-      try { ingest(payload, 'ws'); } catch { accepted = false; }
+      const card = type !== 'event' || payload?.header?.event_type === 'card.action.trigger';
+      let code = 200, cardReply;
       try {
-        socket.send(ackFrame(frame, now() - start, accepted ? 200 : 500));
-        if (accepted) {
+        // 同步入库直接确认。重复/过滤返回 false，持久化失败则抛错或拒绝 Promise。
+        const result = card ? (onCard ? onCard(payload) : { toast: { type: 'info', content: '当前未启用卡片回调处理' } })
+          : ingest(payload, 'ws');
+        const value = typeof result?.then === 'function' ? await result : result;
+        if (card) cardReply = value;
+      } catch (error) {
+        if (card && error?.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) {
+          cardReply = { toast: { type: 'warning', content: error.message || '当前无法处理此卡片操作' } };
+        } else code = 500;
+      }
+      if (!live(current)) return;
+      try {
+        socket.send(ackFrame(frame, now() - start, code, cardReply));
+        if (code === 200) {
           lastAckAt = now();
           failures = 0;
         }
       } catch {
-        fail(current, false);
+        return fail(current, false);
       }
-      if (accepted) wake();
+      if (!card && code === 200) wake();
     });
   }
 

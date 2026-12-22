@@ -12,7 +12,7 @@ import { validBotOpenId } from './feishu-bot-config.mjs';
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const messageId = value => typeof value === 'string' && /^om_[A-Za-z0-9_-]{1,125}$/.test(value);
 const configured = cfg => Boolean(cfg.tenant && cfg.appId && cfg.appSecret &&
-  (cfg.allowDm || (cfg.botOpenId && cfg.chatIds.length)));
+  (cfg.allowDm || (cfg.botOpenId && cfg.chatIds?.length)));
 const callbackReady = cfg => Boolean(cfg.encryptKey && cfg.verificationToken);
 const canAddress = (cfg, inGroup, chatId) => inGroup ? Boolean(cfg.botOpenId && cfg.chatIds.includes(chatId)) : cfg.allowDm;
 
@@ -86,7 +86,7 @@ export function createFeishuBot({ storage, accounts, readConfig, isSandbox, edit
     if (!allowed() || cfg.mode !== source) return false;
     // 已认证长连接与签名 HTTP 共用同一个离职处理器，通讯录事件不进入机器人消息队列。
     if (isEmployeeDirectoryEvent(payload)) {
-      return payload.header.app_id === cfg.appId && payload.header.tenant_key === cfg.tenant && Boolean(onDirectory?.(payload));
+      return payload.header.app_id === cfg.appId && payload.header.tenant_key === cfg.tenant && onDirectory?.(payload);
     }
     if (!configured(cfg)) return false;
     const { header, event, schema } = payload ?? {};

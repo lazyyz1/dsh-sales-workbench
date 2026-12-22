@@ -92,6 +92,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   const jobs = storage.doc('office-offboarding');
   const metadata = storage.doc('office-directory-state');
   const departmentChecks = storage.doc('office-department-refresh');
+  const joins = storage.doc('office-pending-joins');
   const readRevision = id => 'latest-read:' + JSON.stringify([tenant(), id]);
   const busy = new Set();
   const directory = accounts.directory;
@@ -331,14 +332,29 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   function feishuEvent(payload) {
     const { header, event } = payload || {};
     if (!header?.tenant_key || header.tenant_key !== tenant() || header.app_id !== appId() ||
-      !['contact.user.deleted_v3', 'contact.user.updated_v3'].includes(header.event_type) || !header.event_id) return false;
+      !['contact.user.deleted_v3', 'contact.user.updated_v3', 'contact.user.created_v3'].includes(header.event_type) || !header.event_id) return false;
     const obj = event?.object;
     const byUser = lookup(obj?.user_id), byOpen = lookup(obj?.open_id, 'open_id');
     if (byUser && byOpen && byUser.id !== byOpen.id) throw conflict('飞书事件中的员工标识不一致');
     const person = byUser || byOpen;
-    if (!person) return false;
+    if (!person) {
+      // 入职通知只排队。身份和在职状态经公司通讯录核实后再建档，不从事件授予岗位。
+      if (companyOnly || !obj) return false;
+      const user = typeof obj.user_id === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(obj.user_id) ? obj.user_id : null;
+      const open = typeof obj.open_id === 'string' && /^ou_[A-Za-z0-9_-]{1,125}$/.test(obj.open_id) ? obj.open_id : null;
+      if (!user && !open) return false;
+      const key = JSON.stringify([tenant(), appId(), user || open]);
+      if (header.event_type === 'contact.user.deleted_v3' || obj.status?.is_resigned === true) {
+        joins.delete(key);
+        return false;
+      }
+      if (header.event_type !== 'contact.user.created_v3') return false;
+      joins.update(key, previous => previous?.event === header.event_id ? undefined :
+        { tenant: tenant(), app: appId(), event: header.event_id, user, open });
+      return true;
+    }
     const leaderId = lookup(obj?.leader_user_id, 'open_id')?.id || lookup(obj?.leader_user_id)?.id;
-    if (header.event_type === 'contact.user.updated_v3' && obj.status?.is_resigned !== true) {
+    if (header.event_type !== 'contact.user.deleted_v3' && obj.status?.is_resigned !== true) {
       // 旧的在职变更可能延迟送达，只接受晚于已确认离职的明确复职状态。
       if (person.status === 'disabled' && obj.status?.is_resigned === false &&
           Number(header.create_time) > Date.parse(person.updated_at)) directory.restoreEmployment(person.id, 'feishu-event');
@@ -838,6 +854,34 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (job.state !== 'wecom-done' && (currentTerm(job) || job.groups.some(g => g.contacts.some(c => c.state === 'submitted')))) {
         await processJob(jobKey(job), stopped);
       }
+    }
+    if (!companyOnly && appId()) await syncJoins(stopped);
+  }
+  async function syncJoins(stopped) {
+    for (const [key, job] of joins.entries()) {
+      if (stopped()) return;
+      if (job.app !== appId() || job.tenant !== tenant()) continue;
+      try {
+        const user = await platforms.employee(job.user || job.open, job.user ? 'user_id' : 'open_id', job.tenant);
+        if (stopped()) return;
+        storage.transaction(() => {
+          if (job.app !== appId() || job.tenant !== tenant() || joins.get(key)?.event !== job.event) return;
+          if (user.deleted || user.status?.is_resigned === true) return joins.delete(key);
+          if (user.status?.is_resigned !== false || user.status.is_activated !== true ||
+              user.status.is_frozen || user.status.is_exited ||
+              (job.user && user.user_id !== job.user) || (job.open && user.open_id !== job.open) ||
+              !/^ou_[A-Za-z0-9_-]{1,125}$/.test(user.open_id || '') ||
+              !/^[A-Za-z0-9_.@-]{1,128}$/.test(user.user_id || '')) return;
+          const identity = { appId: job.app, tenantKey: job.tenant, userId: user.user_id, openId: user.open_id, name: user.name };
+          const person = accounts.identifyCompanyFeishu(identity, { tenantKey: job.tenant }, undefined, { unassigned: true });
+          if (!person?.id) return;
+          if (accounts.salesPolicy?.policy(job.tenant).departments.length) {
+            departmentChecks.set(person.id, { event: job.event, tenant: job.tenant, app: job.app,
+              epoch: employment(person.id)?.id ?? 0, pending: true });
+          }
+          joins.delete(key);
+        });
+      } catch { logger.warn?.('[sales-inbox] 飞书入职事件待重新核验'); }
     }
   }
   const currentKey = employeeId => termKey(employeeId, employment(employeeId)?.id);
