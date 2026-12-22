@@ -302,7 +302,7 @@ test('无客户模式不碰任何客户读取器。上文金额不是核价依�
   assert.doesNotMatch(r.raw+next.raw,/54321|无关草稿/);
   const bad=await events(await api.post({requestId:'s',question:'写话术'}));
   assert.ok(bad.done && !touched);
-  assert.deepEqual(bad.answer.drafts,[]);
+  assert.ok(bad.answer.drafts.length===1 && !bad.answer.drafts[0].text.includes('offline.example'));
   assert.equal((await api.detail(bad.meta.conversationId)).messages[1].text,basic.text);
 });
 
@@ -663,4 +663,62 @@ test('严格核价区分前置学员数、编号与真实报价，不放行无�
     assert.doesNotMatch(result.text,/\d/,text);
   }
   assert.equal(check('学员300多，编号1024，增长营单人15800元。').text,'学员300多，编号1024，增长营单人［待核价］。');
+});
+
+test('试问显式话术优先，缺失时在本地补短草稿，改写引用上轮并保留主旨',async t=>{
+  const long='您刚提到续费，我想先了解一下家长最担心哪一点？我们也可以先聊一聊最近两次试听的具体情况，然后再看看怎样安排更合适。';
+  const f=setup(t,c=>c.mode==='understanding'?plan:
+    {text:'先问续费顾虑。',refs:[],drafts:c.question.includes('续费')?[{text:long,refs:[]}]:[]});
+  const api=withKnowledge(f);
+  const a=await events(await api.post({question:'帮我写一条续费话术',requestId:'one'}));
+  assert.equal(a.answer.drafts[0]?.text,long);
+  const b=await events(await api.post({question:'太长了，改短一点，像微信聊天',requestId:'two',conversationId:a.meta.conversationId}));
+  assert.ok(b.answer.drafts[0].text.length<long.length*0.7);
+  assert.match(b.answer.drafts[0].text,/续费/);
+  assert.equal(f.prompts.length,4);
+  for(const question of ['怎么回','帮我写一条开场白','帮我回他嫌远的问题']){
+    const r=await events(await api.post({requestId:question,question}));
+    assert.ok(r.answer.drafts[0]?.text,question);
+    assert.ok(!r.answer.drafts[0].priceVerification.priceUnverified);
+  }
+  const no=await events(await api.post({requestId:'no',question:'不用给草稿，只讲怎么回'}));
+  assert.equal(no.answer.drafts.length,0);
+});
+test('试问简洁正文先给结论，不把内部字段或长篇策略流给销售',async t=>{
+  const f=setup(t,c=>c.mode==='understanding'?plan:{text:'建议先问清顾虑。grade 是 pending，阶段是 contacting，本轮知识库。'+'可以了解具体场景。'.repeat(45),refs:[]});
+  for(const question of ['客户顾虑是什么','怎么回']){
+    const r=await events(await f.post({requestId:question,question}));
+    assert.equal(r.delta,r.answer.text);
+    assert.doesNotMatch(r.delta,/grade|pending|contacting|本轮知识库/i);
+    assert.ok(r.delta.startsWith('建议先问清顾虑。') && r.delta.length<=(question==='怎么回'?110:400));
+    assert.match(f.prompts.at(-1).system,/200/);
+  }
+});
+test('试问转述在回放和幂等时可复核，原话撤销后遮价，下一轮不能靠历史放行',async t=>{
+  const rows=[{id:'a',direction:'incoming',text:'别家才3000多'}];
+  const f=setup(t,c=>c.mode==='understanding'?plan:{text:'客户说别家才3000多。',refs:[]});
+  const api=withKnowledge(f,{chatWorkspace:{readMessages:()=>rows,customerFactsCompact:()=>({incomingCount:rows.length})}});
+  const body={customerId:f.id,question:'他怎么想',requestId:'one'};
+  const a=await events(await api.post(body));
+  assert.match(a.delta,/3000/);
+  assert.equal((await events(await api.post(body))).delta,a.delta);
+  const conversationId=a.meta.conversationId;
+  assert.equal((await api.detail(conversationId)).messages[1].text,a.delta);
+  rows[0].revoked=true;
+  const old=(await api.detail(conversationId)).messages[1];
+  assert.ok(old.stale && !old.text.includes('3000'));
+  assert.doesNotMatch((await events(await api.post({...body,conversationId,requestId:'two'}))).delta,/3000/);
+});
+
+test('试问强制草稿在模型超长改写或只返回草稿时也可用，不能额外请求模型',async t=>{
+  const text='我们可以先把校区续费的情况对一对，看看家长更关心上课效果还是孩子的反馈，再根据具体情况安排时间聊聊。';
+  const f=setup(t,c=>c.mode==='understanding'?plan:
+    c.question==='怎么回'?{drafts:[{text,refs:[]}]}:{...basic,drafts:[{text,refs:[]}]});
+  const api=withKnowledge(f);
+  const a=await events(await api.post({question:'怎么回',requestId:'a'}));
+  assert.equal(a.answer?.drafts[0]?.text,text);
+  const b=await events(await api.post({question:'精简成一条微信',requestId:'b',conversationId:a.meta.conversationId}));
+  const short=b.answer.drafts[0].text;
+  assert.ok(short.length<text.length*0.7 && short.includes('续费'),short);
+  assert.equal(f.prompts.length,4);
 });

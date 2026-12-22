@@ -4,7 +4,10 @@ import { fingerprint } from './coach-conversations.mjs';
 const compact=text=>String(text ?? '').normalize('NFKC').toLowerCase().replace(/[\s·•_—-]+/g,'');
 const priceWords=/价格|报价|费用|收费|学费|定价|售价|多少钱|优惠|联报|划算|同价|什么价|价目|多贵|起步/;
 const numberPrefix=/^(?:产品|课程|项目)?\s*(?:第\s*)?(?:0?\d{1,2}|[一二三四五六七八九十])\s*(?:号|款)?[、_、.．:：｜|）) -]+/;
-const productHeader=/^(?:产品|课程|项目|方案|品名|班型)(?:名称|名|全称)?$/;
+const productHeader=/^(?:产品|课程|项目|方案|品名|班型)(?:编号[与及和、/]?)?(?:名称|名|全称)?$/;
+// 章节号和数量也常在标题开头，只有产品编号或明确的产品名才建立目录项。
+const numberedItem=text=>/^(?:产品|项目|课程)?\s*(?:第\s*)?\d{1,2}/.test(text) &&
+  numberPrefix.test(text) && !/^\d+\s*大|总表|详拆|速查|模块|梯队|全年权益/.test(text);
 const skipName=/产品介绍|产品目录|产品清单|产品卖点|报价表|产品与|销售原则|目录|升单|红线|须知|注意事项|不单卖|案例|示例|对比|组合|合计|[?？。，；]|^\d+$|^[二两三四五六七八九十\d]+个(?:专项)?坊/;
 const campaigns=/价格|价目|定价|报价|产品介绍|产品卖点|产品清单|产品目录|课程介绍|收费/;
 const ruleTerms=/销售原则|红线|合规|禁止|不得|不允许|不承诺|不能|必须|升单|联报政策|主动问价|主动询价|没问价|报价时机/;
@@ -24,9 +27,9 @@ function catalogOf(pages,scope) {
     if (catalog.has(key)) return;
     const aliases=new Set([short]);
     if (short.length>=4 && /[营坊班课院校府]$/.test(short)) {
-      aliases.add(short.slice(-3));
       if (/(学府|学院|学校)$/.test(short)) aliases.add(short.slice(-2));
-      if (short.endsWith('坊')) aliases.add(short.slice(0,2)+'坊');
+      else if (!/[·•]/.test(short)) aliases.add(short.slice(-3));
+      if (short.endsWith('坊') && !short.startsWith('校区')) aliases.add(short.slice(0,2)+'坊');
     }
     for (const part of short.split(/[·•]/)) if (part.length>=2) aliases.add(part);
     for (const alias of raw.match(/(?:又称|简称|别名)[：:\s]*([^，。；）)\n]+)/)?.[1]?.split(/[、/]/) || []) aliases.add(alias.trim());
@@ -34,17 +37,17 @@ function catalogOf(pages,scope) {
   }
   for (const page of pages) {
     const productPage=page.key===scope.product || campaigns.test(page.path);
-    if (productPage && (numberPrefix.test(page.title) || /[营坊班课院校府]$/.test(page.title) ||
+    if (productPage && (numberedItem(page.title) || /[营坊班课院校府]$/.test(page.title) ||
         /(?:价格|报价|学费)$/.test(page.title) && page.content.rows.some(row=>/\d\s*元/.test(row.text)))) register(page.title);
     for (const row of page.content.rows) {
       const col=row.headers?.findIndex(h=>productHeader.test(h?.trim()));
       if (col>=0 && row.cells[col] && (productPage || row.headers.some(h=>priceWords.test(h)) || /^产品/.test(row.headers[col]))) register(row.cells[col]);
       if (row.heading && !row.cells && !row.query && (productPage &&
-          (numberPrefix.test(row.text) || /^AI\s/i.test(row.text) || /[营坊班课院校府]$/.test(row.text)) ||
+          (numberedItem(row.text) || /^AI\s/i.test(row.text) || /[营坊班课院校府]$/.test(row.text)) ||
           /[营坊班课院校府](?:价格|报价|学费)$/.test(row.text))) register(row.text);
       const explicit=row.text.match(/^(?:产品|项目|课程)(?:名|名称)?[：:]\s*([^；。\n]+)/);
       if (explicit && !row.cells) register(explicit[1]);
-      if (productPage && !row.cells && numberPrefix.test(row.text) && /[：:｜|]/.test(row.text)) register(row.text);
+      if (productPage && !row.cells && numberedItem(row.text) && /[：:｜|]/.test(row.text)) register(row.text);
     }
   }
   // 全名优先。重叠简称不成为另一款产品的报价依据。
@@ -88,6 +91,7 @@ const expansions=[
   '区别 对比 划算 差异 升单 比较',
   '包含 服务 边界 交付 权益 课件',
   '锁位 团报 联报 合报 一起报',
+  '打折 折扣 优惠 降价 联报政策 核准价',
 ].map(group=>group.split(' '));
 const ignore=new Set(['客户','我们','这个','那个','资料','什么','怎么','如何','一下','哪些','可以','需要','请问','多少','你们','产品','课程','有没','没有','内容','是谁','哪个','上面','刚才']);
 function tokens(text) {
@@ -157,11 +161,13 @@ function sections(text) {
 export function asksPrivate(value) {
   const text=compact(value);
   if (!/档案|一户一档|总表|台账|日报|旧语料仓|待入库|客户(?:资料表|名单|明细|电话|手机号)/.test(text)) return false;
+  if (/(?:先生|女士|老师|校长|某位|老板|他|她)的?一户一档/.test(text)) return true;
   // 混合请求先识别“查某人的实际记录”，不能因为后半句又问了怎么回复而放行。
   if (/调取|列出.{0,8}记录|(?:查询?|看看?|找出?|读取|导出).{0,16}(?:先生|女士|校长|老板|老师|某位|的档案)|(?:档案|日报|总表|台账).{0,12}(?:给我看|发给我|有没有|手机号|是否有|存在吗)/.test(text)) return true;
   if (/(?:某位|先生|女士|校长|老师|他|她|谁|哪位)(?:的)?(?:客户|人员)?(?:档案|日报|总表|台账)/.test(text)) return true;
   const subject=text.match(/([^，。！？,!?]{1,24})的(?:客户|人员|销售)?(?:档案|日报|总表|台账)/)?.[1];
   if (subject && !/(?:客户|销售|员工|人员|新人|团队|公司|日常|标准|正确|合规|统一|要求|规定|提到|上面|之前|刚才|填写|提交|归档)$/.test(subject)) return true;
+  if (/^(?:请问)?(?:客户档案|一户一档)(?:当天|每天)?(?:需要|要|应当|应该|必须)?(?:归档|交|提交|上交|上传|留存)(?:哪些|什么)/.test(text)) return false;
   if (/(?:客户总表|一户一档|客户档案|人员日报)(?:和|与|跟|及|、)(?:客户总表|一户一档|客户档案|人员日报)[之间两者的具体有什么哪些啥在怎]{0,12}(?:区别|差异|不同|区分)/.test(text)) return false;
   return !/怎么|怎样|如何|何时|几点|什么时候|什么是|是什么|提交时间|上交时间|截止|提交要求|流程|步骤|制度|规范|规则|写法|模板|格式|示例|填写|书写|要写|应填|要填|要记|记录什么|包含什么|包括什么|包括哪些|操作|说明|归档要求|哪些字段|哪些信息|哪些材料|必填项|改写|精简|总结|润色|展开|改短/.test(text);
 }
@@ -201,7 +207,7 @@ export function buildKnowledgeIndex(pages,scope) {
       const url=page.url+(row.anchor?'#'+row.anchor:row.query?'?'+new URLSearchParams(row.query):'');
       const column=row.headers?.findIndex(h=>productHeader.test(h.trim()));
       const productCell=column>=0 ? row.cells[column] : row.firstCell;
-      const first=match(nameOf(productCell));
+      const first=match(nameOf(row.heading ? row.text : productCell));
       // 共享价目行常把各坊名称末尾的“坊”省略。只有产品栏明确列出时才能共享同一单价。
       const shared=/[个款门](?:专项)?坊/.test(productCell) && /[、/]/.test(productCell);
       if (shared) {
@@ -210,7 +216,7 @@ export function buildKnowledgeIndex(pages,scope) {
           if (short.endsWith('坊') && short.length>=4 && compact(productCell).includes(short.slice(0,-1)) && !first.includes(p)) first.push(p);
         }
       }
-      const topic=match(row.section);
+      const topic=match(row.section?.split(' / ').at(-1));
       const owners=first.length?first:topic.length?topic:match(row.text).length?match(row.text):match(page.title);
       // 按原行识别价目，不能因交付边界中出现“不得”等字样就把整行当成通用制度。
       // 失效页和非官方价格表没有可核价的 quoteFacts，仍须按表头和行内容识别。
@@ -223,7 +229,8 @@ export function buildKnowledgeIndex(pages,scope) {
         const block={...meta,url,section:row.section,excerpt,official,pricingProducts:owners,
           productRow:first.length===1 || first.length>1 && (shared || /同价|统一价|均为/.test(row.text)),shared,
           firstCell:row.firstCell,paragraphHash:fingerprint([row.text,excerpt])};
-        block.quoteFacts=row.heading?[]:catalogPrices(block,products);
+        block.quoteFacts=row.heading && (!pricing || first.length!==1) ? [] : catalogPrices(block,products);
+        if (block.quoteFacts.length) block.pricingProducts=[...new Set(block.quoteFacts.map(f=>products.find(p=>p.productId===f.product)))];
         if (priceRow || block.quoteFacts.length) {
           const values=row.cells?.filter((_,i)=>i!==column).join('。');
           priceRows.set(block,features(values && excerpt===row.text ? values : excerpt));
@@ -251,8 +258,10 @@ export function buildKnowledgeIndex(pages,scope) {
       /哪些.{0,4}(?:产品|课程|套餐)(?=$|[？?，,。呢呀啊]|分别|各|多少|价格|报价)/.test(input);
     const amounts=mentionedAmounts(input);
     const compare=/同价|价格一样|价格相同|两个.{0,12}区别/.test(input);
-    const price=intent.price || priceWords.test(input) || /一起报|团报/.test(input) || amounts.size>0;
+    const discount=/打折|折扣|降价|优惠|[几一二三四五六七八九\d]折/.test(input);
+    const price=intent.price || priceWords.test(input) || /一起报|团报/.test(input) || amounts.size>0 || discount;
     const direct=match(input);
+    if (intent.shorten && !direct.length) direct.push(...match(turns.at(-1)?.drafts?.join(' ')));
     const byFeature=all || overview || direct.length || amounts.size || compare ? [] : featureMatches(input,priceRows);
     let names=all ? products : direct.length ? direct : [...new Set(byFeature.flatMap(b=>b.pricingProducts))];
     if (!names.length && !overview) {
@@ -261,7 +270,7 @@ export function buildKnowledgeIndex(pages,scope) {
       if (!names.length && (price || suggestionId || /它|这个|那个|那款|上面|上次|再说|之前|这两/.test(input)))
         names=match(prior.find(s=>match(s).length));
     }
-    if (/两个?坊|两个专项坊|两门坊/.test(input)) names=[...new Set([...names,...products.filter(p=>p.name.endsWith('坊'))])];
+    if (/两个?坊|两个专项坊|两门坊|三[个门]?坊|单坊/.test(input)) names=[...new Set([...names,...products.filter(p=>p.name.endsWith('坊'))])];
     if (amounts.size && (!direct.length || compare)) {
       // “两个”不是截断条件。只用在售报价的分值反查，排除假设及非单售金额。
       const targets=new Set([...amounts].flatMap(key=>[...(byAmount.get(key) || [])]));
@@ -288,6 +297,7 @@ export function buildKnowledgeIndex(pages,scope) {
     const subject=input.replace(/关于|都有什么|都有哪些资料|有哪些资料|有哪些文档|有哪些页面|什么资料|知识库[里中]?|概览|目录|清单|[，。？?]/g,'').trim();
     const topic=overview?subject:input;
     score(topic,3);
+    if (discount) score('折扣 优惠 降价 核准价',1);
     const synonyms=new Set();
     for (const group of expansions) if (group.some(word=>topic.includes(word))) {
       for (const word of group) if (!topic.includes(word)) synonyms.add(word);
@@ -322,11 +332,22 @@ export function buildKnowledgeIndex(pages,scope) {
         group.forEach(e=>add(e.block));
         disputed.push(group);
       }
+      // 同价说明需要双方原始报价，保持主问产品在前，不把对照款写成下一轮的指代对象。
+      if (price && ids.length===1 && !amounts.size && related.some(b=>b.pricingProducts.length>1 && /同价|同为|分清|混淆/.test(b.excerpt))) {
+        for (const b of related) for (const f of b.quoteFacts) {
+          if (f.product!==ids[0] || f.conflict || byAmount.get(f.key)?.size!==2) continue;
+          add([...priceRows.keys()].find(row=>row.quoteFacts.some(other=>
+            other.product!==f.product && other.key===f.key && !other.conflict)));
+        }
+      }
       // 普通关键词（如“老师”）也可能出现在价目表的交付说明里，只有本轮涉及的产品才能带入价目。
       const ranked=[...scores.keys()].filter(b=>!b.outline && (!priceRows.has(b) || matches(b))).sort(order);
       ranked.slice(0,12).forEach(add);
     }
     const hit=selected.size>0;
+    // 询价未指定产品时给模型正式价目以便澄清，不把它当作“某个未收录产品存在”的证据。
+    if (price && !overview && (!ids.length || discount && !direct.length) && !amounts.size && !/报价后|发完报价/.test(input))
+      for (const b of priceRows.keys()) if (b.quoteFacts.length) add(b);
     // 固定随问答带入规则，不参与“本题有无命中”的判断。
     rules.forEach(add);
     const candidates=[...selected].map((item,i)=>({...item,ref:'K'+(i+1)}));

@@ -3,7 +3,7 @@ import { invalidOutput } from '../mobile-api/ai-budget.mjs';
 import { containsContact } from '../mobile-api/shared.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { chatInstructions, understandingInstructions, parseUnderstanding } from './coach-chat-intent.mjs';
-import { createPriceStream, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
+import { createPriceStream, customerAmounts, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 export { catalogPrices, mentionedAmounts, verifyPrices } from './coach-prices.mjs';
 
 const draftLimit = 180;
@@ -155,22 +155,72 @@ function blockedAdvice(text) {
   return scanTextRedlines(advice).hits.some(hit => hit.level === 'P0');
 }
 
+function readerText(text) {
+  return text.replace(/\bgrade\b/gi,'评级').replace(/\bpending\b/gi,'待跟进')
+    .replace(/\bcontacting\b/gi,'沟通中').replace(/本轮(?:知识库|资料|知识)/g,'现有资料');
+}
+
+// 模型漏写时不重试上游。改短优先保留上条里能独立发送的句子，仍走同一套审核。
+function fallbackMessage(context,previous,limit) {
+  if (previous?.length) {
+    const pieces=previous.flatMap(s=>s.split(/(?<=[。？！!?])/)).map(s=>s.trim())
+      .filter(s=>s && !s.includes('待核价') && !containsContact(s) && !scanTextRedlines(s).hits.some(h=>h.level==='P0'));
+    for (const piece of pieces) if (piece.length<=limit) return piece;
+    for (const piece of pieces) {
+      const brief=piece.replace(/您方便的话，?|我想先|想先|请问一下|这边|咱们|一下|能不能|方便的话|具体|目前|比较/g,'');
+      if (brief && brief.length<=limit) return brief;
+      const question=brief.match(/[^，,。！？]{4,60}[？?]$/)?.[0];
+      if (question && question.length<=limit) return question;
+      const first=brief.split(/[，,；]/)[0];
+      if (first.length>=6 && first.length<limit && !/如果|只要|除非|虽然|但|折|优惠|价格|\d|元/.test(first)) return first+'。';
+    }
+  }
+  const topic=[context.question,context.pastedText,...(context.messages || []).filter(m=>m.direction==='incoming').slice(-2).map(m=>m.text)].join(' ');
+  if (/太远|嫌远|路程|差旅/.test(topic)) return '跑一趟确实不容易，您主要顾虑路上的时间，还是整体费用？';
+  if (/比价|别家|太贵|嫌贵/.test(topic)) return '理解您想多比较一下，最想先对比哪项服务？';
+  if (/电话|通话/.test(topic)) return '您什么时候方便通个电话？我先听听您的想法。';
+  if (/开场|破冰/.test(topic)) return '您好，想先了解一下，您校区最近最想解决什么问题？';
+  if (/价格|多少钱|报价/.test(topic)) return '您想了解哪一款？我把费用和包含的服务一起核清楚发您。';
+  return '您最想先解决哪件事？';
+}
+
 // 先拼完整句，再按此句引用核价。不能在帧、JSON 行或数字中间放行。
 function chatParser(context, send) {
   const { knowledge, intent } = context;
+  const reports=customerAmounts(context);
   const draftSources=context.knowledgeSync?.state==='stale' ? knowledge.filter(row=>row.priceStale===false) : knowledge;
   const allowed = new Set(knowledge.map(item => item.ref));
   const refs = new Set(), citations = new Set();
   const drafts = [];
+  const previous=intent.shorten && context.turns?.at(-1)?.drafts;
+  const limit=previous ? Math.max(1,Math.min(100,Math.floor(previous.join('').length*0.65))) : 500;
+  const detailed=intent.all || intent.products?.length>1 || /全部|各款|分别|详细|展开|逐项|清单|有哪些产品/.test(context.question);
+  const maxBody=intent.required ? 110 : detailed ? Infinity : 400;
+  let sentences=0,ended=false;
   let buffer = '', answer = '', unverified = false, chars = 0, blockedText = false;
   const validRefs = list => Array.isArray(list) ? [...new Set(list.filter(ref => allowed.has(ref)))] : [];
-  const stream=createPriceStream(knowledge,{strict:true,accept(text){
+  const stream=createPriceStream(knowledge,{strict:true,reports,accept(text){
     if (!blockedAdvice(text)) return true;
     blockedText=true;
     return false;
   }});
   async function deliver(chunks) {
-    for (const {text,priceVerification,refs:used} of chunks) {
+    for (const {text:raw,priceVerification,refs:used} of chunks) {
+      if (ended) continue;
+      let text=readerText(raw);
+      if (answer.trim() && (answer.length+text.length>maxBody || intent.required && sentences>=2)) {
+        ended=true;
+        continue;
+      }
+      if (!answer.trim() && text.length>maxBody && !priceVerification.citations.length && !priceVerification.priceUnverified) {
+        const first=text.slice(0,maxBody-1);
+        const at=Math.max(first.lastIndexOf('，'),first.lastIndexOf('、'));
+        text=at>12 ? first.slice(0,at)+'。' : [...text].slice(0,maxBody-1).join('')+'…';
+        ended=true;
+      }
+      if (answer.length>75 && !answer.slice(-75).includes('\n') && /[。！？]$/.test(answer) &&
+          /^\S/.test(text) && !/^(?:具体|按|实际|最终)/.test(text)) text='\n'+text;
+      if (/[。？！?!]/.test(text)) sentences++;
       for (const ref of used) refs.add(ref);
       unverified ||= priceVerification.priceUnverified;
       for (const ref of priceVerification.citations) citations.add(ref);
@@ -181,14 +231,15 @@ function chatParser(context, send) {
   function collectDrafts(items) {
     if (!intent.draft || !Array.isArray(items)) return;
     for (const item of items) {
-      if (drafts.length === 3) break;
+      if (drafts.length === 3 || drafts.length && /一条/.test(context.question)) break;
       if (typeof item?.text !== 'string') continue;
       const text=stripKnowledgeMarkers(item.text).trim();
+      if (previous && text.length+drafts.reduce((n,d)=>n+d.text.length,0)>limit) continue;
       if (!text || [...text].length>500 || containsContact(text)) continue;
       const { hits } = scanTextRedlines(text);
       if (hits.some(hit => hit.level === 'P0')) continue;
       const used = validRefs(item.refs);
-      drafts.push({ id:'D' + (drafts.length + 1), refs:used, ...verifyPrices(text,draftSources,used,{strict:true}),
+      drafts.push({ id:'D' + (drafts.length + 1), refs:used, ...verifyPrices(text,draftSources,used,{strict:true,reports}),
         ...(hits.length && { warnings:hits.map(({ level,category }) => ({ level,category })) }) });
     }
   }
@@ -218,7 +269,18 @@ function chatParser(context, send) {
     async finish() {
       await record(buffer);
       await deliver(stream.finish());
+      if (!answer.trim() && !blockedText && intent.required && drafts.length) {
+        answer='可以这样回。';
+        await send('delta',{text:answer});
+      }
       if (!answer.trim()) throw blockedText ? blocked() : invalidOutput();
+      if (!drafts.length && intent.required) {
+        let text=fallbackMessage(context,previous,limit);
+        const checked=verifyPrices(text,draftSources,[...allowed],{strict:true,reports});
+        if (checked.priceVerification.priceUnverified) text='您想先了解哪一项？';
+        if (text.length>limit) text=limit>=6?'方便聊聊吗？':'聊聊？';
+        collectDrafts([{text,refs:checked.priceVerification.citations}]);
+      }
       return { text:answer, refs:[...refs], drafts, priceVerification:{ priceUnverified:unverified, citations:[...citations] } };
     },
   };

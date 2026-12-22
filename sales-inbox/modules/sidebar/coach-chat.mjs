@@ -11,7 +11,7 @@ import { fingerprint } from './coach-conversations.mjs';
 import { listChats, readChat } from './coach-chat-store.mjs';
 import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
 import { matchingStrategies } from './coach-model.mjs';
-import { stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
+import { customerAmounts, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 
 const base = '/sales/m-api/coach/';
@@ -65,6 +65,7 @@ function snapshotParts(row) {
 
 // 生成完成后，快照可能在下次查看或重试前越过 5 分钟。只改变展示，不覆盖原始回执。
 export function reviewDraftPrices(row,index) {
+  const reports=row.reports || [];
   const used=(row.references ?? []).flatMap(([ref,stamp])=>{
     const source=index.get(stamp);
     return source ? [{...source,ref}] : [];
@@ -73,11 +74,11 @@ export function reviewDraftPrices(row,index) {
   const fresh=used.filter(source=>!source.priceStale);
   // 只复核落库时已核准的引用，不能从别的句子、别的草稿或后续轮次借用依据。
   const drafts=row.answer.drafts.map(draft=>({...draft,...verifyPrices(draft.text,fresh,
-    draft.priceVerification.citations,{strict:true})}));
+    draft.priceVerification.citations,{strict:true,reports})}));
   const {body,note}=snapshotParts(row);
   // 受控的冲突提示展示各方原价，不可作为已核价的报价或草稿。
   const reviewed=row.conflict ? {text:stripKnowledgeMarkers(body)} :
-    verifyPrices(body,used,row.answer.priceVerification.citations,{strict:true,partial:true});
+    verifyPrices(body,used,row.answer.priceVerification.citations,{strict:true,partial:true,reports});
   const text=reviewed.text+(sync ? snapshotNote(sync) : note);
   return {...row,meta:sync ? {...row.meta,knowledgeSync:sync} : row.meta,
     answer:{...row.answer,...reviewed,text,drafts}};
@@ -119,7 +120,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   status('answering');
   Object.assign(context, { knowledge, knowledgeStatus, knowledgeSync:sync && {state:sync.state}, intent:{ ...intent, products:result.products || [] } });
   let answer;
-  const missingFact=result.hit===false && !customerId && !canAnswerWithoutLookup(context);
+  const missingFact=result.hit===false && !customerId && !intent.required && !canAnswerWithoutLookup(context);
   if (privateQuery || result.privateQuery || missingFact || differences?.length) {
     const refs=[...new Set((differences || []).flat().map(row=>row.ref))];
     const text=refs.length ? '知识库中同一条件有不同报价，请先核对出处，暂不要对客报价。\n'+
@@ -140,7 +141,8 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const references = (result.stamps ?? []).filter(([ref]) => used.has(ref));
   return { meta, user, answer:{ messageId:randomUUID(), ...answer }, excluded:prepared.excluded,
     ...(differences?.length && {conflict:true}),
-    products:result.products, references, materialStamps:prepared.materialStamps, batchVersions:prepared.batchVersions };
+    products:result.products, references, reports:customerAmounts(context),
+    materialStamps:prepared.materialStamps, batchVersions:prepared.batchVersions };
 }
 
 export async function batchesCurrent(row, identity, customerId, confirmedBatch, wait) {
@@ -159,10 +161,11 @@ function historyAnswer(row, stale, index) {
   const {body,note}=snapshotParts(row);
   shown.text=stripKnowledgeMarkers(body);
   // 已失效的建议不再提供可操作草稿。无法复核当时知识版本时也不展示旧金额。
-  if (knowledgeChanged) {
+  if (knowledgeChanged || row.reports?.length) {
     const remaining = (row.references ?? []).filter(([,stamp]) => index.has(stamp))
       .map(([ref,stamp]) => ({ ...index.get(stamp),ref }));
-    Object.assign(shown, verifyPrices(body,remaining,answer.priceVerification.citations,{ strict:true, partial:true }));
+    Object.assign(shown, verifyPrices(body,remaining,answer.priceVerification.citations,{ strict:true, partial:true,
+      reports:stale?[]:row.reports }));
     shown.priceVerification.priceUnverified ||= answer.priceVerification.priceUnverified;
   }
   return { ...shown, text:shown.text+note, stale:true, drafts:[] };

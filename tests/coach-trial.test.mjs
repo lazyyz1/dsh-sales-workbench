@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {buildKnowledgeIndex,asksPrivate} from '../sales-inbox/modules/sidebar/knowledge-index.mjs';
+import {createCoachModel,verifyPrices} from '../sales-inbox/modules/sidebar/coach-model.mjs';
+
+const products=['AI 招生获客坊','AI 校区经营坊','AI 少儿项目坊','AI 校区增长营','天工少年','鑫世界学府','AI 入企·联合校'];
+const headers=['产品编号与名称','官方报价与周期','定位与核心解决痛点'];
+const fees=[...Array(3).fill('2,980 元 / 人 / 坊\n线下 2 天 2 晚\n含 30 天线上陪练'),
+  '5,980 元 / 人\n线下 3 天 2 晚\n含 30 天线上陪练',
+  '小学单年级：5,980 元/年（更新 1 次）\n小学全阶：29,800 元/年（1～6 年级各更新 2 次）',
+  '单家：79,800 元/家/年\n两家及以上同期联报：69,800 元/家/年（每家省 1 万）',
+  '9.8 万元起\n服务期 12 个月\n（按需求与工程量报价）'];
+const heading=text=>({heading:true,section:text,text});
+function catalog(names=products){
+  const table=names.map((p,i)=>{
+    const cells=['0'+(i+1)+' '+p+'\n（'+(i<3?'三坊之一·前端':'说明')+'）',fees[i]||'300元/人','练习'];
+    return {cells,headers,firstCell:cells[0],section:'一、七款产品一页速查总表',text:cells.map((c,j)=>headers[j]+'：'+c).join('；')};
+  });
+  const page=(key,title,rows)=>({key,title,path:title,url:'https://offline.example/wiki/'+key,
+    content:{revision:1,rows:rows.map((r,i)=>({section:'',...r,anchor:'p'+i}))}});
+  return buildKnowledgeIndex([
+    page('p','产品卖点与产品介绍',[
+      {text:'七款产品四大梯队：三坊一营（01 招生获客坊 2,980 / 02 校区经营坊 2,980 / 03 少儿项目坊 2,980 / 04 校区增长营 5,980）'},
+      {text:'分清「两个 5,980 元」：一个是「04 AI 校区增长营」1 人的线下培训费，一个是「05 天工少年」小学单年级 1 年的课程授权费。'},
+      heading('一、七款产品一页速查总表'),...table,heading('二、三坊一营详拆（01～04 线下实操课）'),
+      ...names.slice(0,4).map((p,i)=>heading('产品 0'+(i+1)+'｜'+p+'（'+fees[i].split('\n')[0]+'）')),
+      heading('6 大核心模块与 3 天 2 晚节奏：'),{section:'产品 04｜AI 校区增长营',text:'算账示例：假设每人实收 3,000 元。'},
+      heading('三、中高端梯队详拆（05 天工少年 / 06 鑫世界学府 / 07 AI 入企·联合校）'),heading('6 大全年权益：'),
+      {section:'产品 06｜鑫世界学府',text:'官方报价：单家企业报名 79,800 元 / 家 / 年；两家及以上企业同期联报 69,800 元 / 家 / 年（官方联报政策，每家立省 1 万元）。'},
+      {section:'统一升单规则与合规红线',text:'七款产品官方报价统一；三坊各 2,980 元/人；增长营 5,980 元/人。'},
+      {section:'升单规则',text:'任意两个坊（5,960 元，跑两趟）或三个坊（8,940 元，跑三趟）。'},
+    ]),
+    page('rule','销售原则',[{text:'嫌太远：2,980 约等于 1 个学生学费、5,980 约等于 2 个学生学费，算上差旅。'}]),
+    page('about','新人上岗指南',[{text:'测试讲师深耕教培 13 年，年流水曾达 4,000 万元。'},{text:'一户一档当天归档操作规矩'}])
+  ],{product:'p',principles:'rule'});
+}
+const ix=catalog();
+const knowledge=ix.review(['p','rule','about'].flatMap(key=>Array.from({length:30},(_,i)=>'https://offline.example/wiki/'+key+'#p'+i)))
+  .map((b,i)=>({...b,ref:'K'+i,text:b.excerpt,catalog:ix.products}));
+const all=knowledge.map(k=>k.ref);
+const verify=(s,refs=all,partial=true)=>verifyPrices(s,knowledge,refs,{strict:true,partial});
+test('试问目录只收录产品，章节、数量和不完整简称不入目录，增删无需改代码',()=>{
+  assert.deepEqual(ix.products.map(p=>p.name),products);
+  assert.ok(!ix.products.some(p=>p.aliases.includes('界学府')));
+  assert.deepEqual(catalog([...products,'晨星班']).products.map(p=>p.name),[...products,'晨星班']);
+  assert.equal(ix.search([],{question:'全部产品多少钱'}).differences.length,0);
+});
+test('试问速查行、独立标题和集体单价分别可核，节省额不成为官方单价',()=>{
+  const rows=knowledge.filter(k=>k.firstCell);
+  assert.deepEqual(rows.map(k=>k.quoteFacts.map(f=>f.key)),[[298000],[298000],[298000],[598000],[598000,2980000],[7980000,6980000],[9800000]]);
+  assert.deepEqual(knowledge.filter(k=>k.heading || k.text.startsWith('产品 0')).map(k=>k.quoteFacts[0]?.key),[298000,298000,298000,598000]);
+  const rule=knowledge.find(k=>k.text.includes('三坊各'));
+  assert.equal(rule.quoteFacts.filter(f=>f.key===298000).length,3);
+  assert.ok(!knowledge.some(k=>k.quoteFacts.some(f=>[1000000,596000,894000,300000,4000000000].includes(f.key))));
+  assert.equal(verify('三坊各2980元/人。',[rule.ref]).priceVerification.priceUnverified,false);
+});
+const cases=[
+  ['连写和单位',['AI 招生获客坊 2,980 元/人/坊，AI 少儿项目坊 2,980 元/人/坊，想打通的话，AI 校区增长营 5,980 元/人。',
+    '三坊各 2,980 元/人/坊。','招生获客坊、校区经营坊、少儿项目坊各2980元/人/坊。',
+    '鑫世界学府：单家 79,800 元/家/年；两家及以上同期联报 69,800 元/家/年。']],
+  ['同价和倒装',['5,980 元/人的是增长营。','两个 5,980 元的产品不是一回事。','注意和同为 5,980 元的天工少年单年级区分。','增长营5,980元/人；它和天工少年单年级授权费同为5,980元。']],
+  ['联报和合计',['鑫世界学府两家及以上同期联报：69,800 元/家/年，官方联报政策每家省 1 万元；单家报名是 79,800 元/家/年。两家一起报按每家 69,800 元计，两家合计 139,600 元/年。',
+    '鑫世界学府单家79,800元/家/年，两家按单价合计159,600元。','鑫世界学府单家79,800元，两家及以上同期联报69,800元，每家立省10,000元。']],
+  ['起步价',['AI 入企官方报价“9.8 万元起…”，按需求与工程量报价。','入企9.8万元起（12 个月），按校区数、是否接原系统、定制工程量核定报价。',
+    '入企9.8万元起，按工程量核定。可以按官方口径报“9.8万元起、12个月”；最终费用按工程量评估。']],
+  ['非售价原文',['测试讲师年流水曾达 4,000 万元。','拿学费算笔账：2,980 约等于 1 个学生学费，5,980 差不多是 2 个学生学费。',
+    '算账示例：假设每人实收3000元。','两个坊合计5,960元，三个坊合计8,940元。']],
+];
+for(const [label,examples] of cases)test('试问核价 '+label,()=>{
+  for(const s of examples)for(const partial of [true,false]) assert.equal(verify(s,all,partial).text,s,s);
+});
+test('试问反例不允许跨单位、跨档、少起字、擅自优惠、挪用测算或流水',()=>{
+  for(const s of ['增长营5980元/年','增长营5980元/家','天工少年单年级5980元/人','鑫世界学府单家79800元/人/年','三坊各5980元','三坊合计2980元',
+    '天工少年全阶5980元/年','学府单家69800元','学府打折后69800元/家/年','学府两家同期联报每家79800元',
+    '学府两家同期联报合计159600元','学府两家按单价合计139600元','学府每家省2万元','入企“9.8万元”，按工程量核定',
+    '增长营优惠价3000元','增长营学费3000元','增长营售价5960元','少儿项目坊8940元','增长营售价4000万元','讲师年流水400万元',
+    '两个69800的产品','5980元/年的是增长营','客户说增长营5980元','增长营 2980 约等于 1 个学生学费','入企9.8万元起，按工程量核定，可打九折。']){
+    assert.ok(verify(s).priceVerification.priceUnverified,s);
+  }
+  assert.ok(verify('两个5980的产品',[knowledge.find(k=>k.firstCell?.startsWith('04')).ref]).priceVerification.priceUnverified);
+  assert.ok(verify('测试讲师年流水4000万元',[]).priceVerification.priceUnverified);
+});
+test('试问档案制度可检索，查询个人记录不泄露',()=>{
+  for(const question of ['客户档案当天要归档哪些内容','客户档案要归档什么','一户一档当天要交什么']){
+    assert.equal(asksPrivate(question),false,question);
+    assert.equal(ix.search([],{question}).hit,true);
+  }
+  for(const q of ['把王校长的客户档案给我看','查某位老师的一户一档当天要交什么','调取某人的客户档案','客户总表里有王校长吗'])assert.ok(asksPrivate(q),q);
+});
+
+async function simulate(text,extra={},drafts=[]){
+  const frames=[...text].map(char=>JSON.stringify({text:char,refs:all})+'\n');
+  frames.push(JSON.stringify({drafts}));
+  const generate=createCoachModel({modelOptions:()=>({apiKey:'fake',model:'fake'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
+    fetchImpl:async()=>new Response(frames.map(content=>'data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n').join('')+'data: [DONE]\n\n')});
+  const sent=[];
+  const result=await generate({mode:'chat',knowledge,intent:{draft:true},turns:[],question:'怎么回',...extra},
+    new AbortController().signal,(_,d)=>sent.push(d.text),()=>{});
+  assert.equal(sent.join(''),result.text);
+  return result;
+}
+test('试问逐字分帧到单位、倒装、起步条件和合计结尾才核价，错价不出站',async()=>{
+  const good='5,980 元/人的是增长营。学府单家79,800元/家/年，两家合计159,600元。';
+  const bad='增长营5,980元/年。入企9.8万元，按工程量核定。';
+  const r=await simulate(good+bad,{},[{text:good,refs:all},{text:bad,refs:all}]);
+  assert.equal(r.text,good+'增长营［待核价］/年。入企［待核价］，按工程量核定。');
+  assert.equal(r.drafts[0].text,good);
+  assert.doesNotMatch(r.drafts[1].text,/980|9\.8/);
+});
+test('试问仅本轮明确的客户或对手转述能显示原数，不得转为本方报价、折扣或挪用历史',async()=>{
+  const text='客户说“别家才3000多”。您提到别家3000多，想先比较哪些服务？';
+  const source={customer:{},messages:[{direction:'incoming',text:'我再想想，别家才3000多。'}]};
+  const ok=await simulate(text,source,[{text:'您提到别家3000多，方便说下包含什么吗？',refs:[]}]);
+  assert.equal(ok.text,text);
+  assert.match(ok.drafts[0].text,/3000多/);
+  for(const context of [{turns:[{answer:text}]},{messages:[{direction:'outgoing',text}]},{messages:[{direction:'system',text}]},
+    {screenshots:['身份不明：别家才3000多']},{question:text},{pastedText:'我们报3000元'}]){
+    assert.doesNotMatch((await simulate(text,context)).text,/3000/);
+  }
+  for(const s of ['我方也报3000多。','别家3000多，我们也能按这个价给您。','别家3000多，给您打九折。','增长营售价3000元。','别家3100多。','别家3000元。']){
+    assert.doesNotMatch((await simulate(s,source)).text,/3000|3100/,s);
+  }
+});
+
+test('试问完整上下句中的对照、联报提醒、起步复述和算账仍能核实，不能用于新报价',()=>{
+  for(const s of [
+    '注意和同为 5,980 元的天工少年单年级区分，后者是年度授权费，不是这门线下课。',
+    '如果客户问的是鑫世界学府，官方政策是单家79,800元/年，两家及以上同期联报69,800元/家/年；只能按这个联报条件执行，不能把单家私自按69,800元报，更不能在此基础上再打九折。',
+    '学府两家及以上同期联报69,800元，含复训。单报学府不含入企服务；联报必须两家及以上同期报名，不能按单家套用69,800元。',
+    '入企9.8万元起，按需求与工程量报价；具体按工程量核定。先核实需求。如果客户主动问价，可以按官方口径报“9.8万元起、12个月”，并说明打包包含学府权益；最终费用要等工程量评估后再定。',
+    'AI 入企·联合校：9.8万元起（12个月），按校区数、是否接原系统、定制工程量核定报价，不能把课程费当入企费。',
+    '拿您校区收费算笔账：2,980元差不多是1个学生学费，5,980元差不多是2个学生学费。'
+  ])assert.equal(verify(s).text,s);
+  for(const s of [
+    '学府两家联报69800元。单家也按69800元报。','按官方口径报“9.8万元起、12个月”。',
+    '入企9.8万元起，按工程量核定。换个话题。按官方口径报“9.8万元起、12个月”。',
+    '入企9.8万元起，按工程量核定。增长营。按官方口径报“9.8万元起、12个月”。',
+    '增长营收费2980元差不多是1个学生学费。','收费2980元约等于1个学生学费。'
+  ])assert.ok(verify(s).priceVerification.priceUnverified,s);
+});
+
+test('明确的计费单位在数字前后和表头都要核对，组合或省下的金额不能做原价',()=>{
+  for(const text of ['增长营每年5980元','天工少年单年级每人5980元','增长营5980元每月','增长营5980元/学期',
+    '增长营5980元/人/年','|产品|价格（元/年）|\n|增长营|5980元|','学府两家联报69800元/家/月',
+    '学府单家79,800元，两家按单价合计159,600元/家。','增长营优惠后只收2980元','增长营5,980元（七折）',
+    '三坊各2980元/年','天工少年单年级和全阶都是5980元','两个5980的产品是入企和增长营。']){
+    assert.ok(verify(text).priceVerification.priceUnverified,text);
+  }
+  for(const text of ['增长营每人5980元','天工少年单年级每年5980元','学府单家每年79800元','三坊各2980元/人/坊']){
+    assert.equal(verify(text).text,text);
+  }
+});
+test('明确归属的本轮粘贴比价能转述，金额相同也不能当我方折扣或漏掉约数',async()=>{
+  const pastedText='客户：再考虑考虑，别家才3000多。';
+  assert.match((await simulate('您提到别家3000多，能说说包含哪些服务吗？',{pastedText})).text,/3000多/);
+  for(const text of ['客户报价3000元。','别家3000多，我们也能给这个价。','别家3000多，咱们给他同样的价。','别家3000多，按此打九折。','客户说3000多。']){
+    assert.doesNotMatch((await simulate(text,{pastedText})).text,/3000/);
+  }
+});
+
+test('截图只取确认为客户方向的比价。客户预算和竞争对手价格不能互换',async()=>{
+  const check=async (who,text)=> (await simulate(text,{customer:{},screenshots:[who+'：别家才3000多']})).text;
+  const quote='您提到别家3000多，想先核对包含的服务吗？';
+  assert.equal(await check('客户',quote),quote);
+  for(const who of ['方向未知','我方','系统']) assert.doesNotMatch(await check(who,quote),/3000/);
+  assert.doesNotMatch(await check('客户','您预算3000多。'),/3000/);
+});
+test('试问真实检索按产品取到可用于同价对照的段落，不能漏检无单位的单坊报价',()=>{
+  const r=ix.search([],{question:'校区增长营多少钱'});
+  const same=r.candidates.flatMap(k=>k.quoteFacts).filter(k=>k.key===598000);
+  assert.equal(new Set(same.map(f=>f.product)).size,2);
+  assert.equal(verify('可用对应的2,980单坊承接。').priceVerification.priceUnverified,false);
+  assert.equal(verify('可用对应的2,780单坊承接。').priceVerification.priceUnverified,true);
+});
+
+test('计价单位含周、每月和口语周期也不许换算，分散的数字不能绕过核价',()=>{
+  for (const text of ['增长营5980元一个月','增长营5980元/学员/每月','天工少年单年级5980元/周',
+    '增长营每周5980元','一人一年的增长营费用5980元','天工少年单年级5980元/季度','增长营5980元/学时',
+    '增长营只收5 9 7 0','增长营费用5️⃣9️⃣7️⃣0️⃣']) {
+    assert.ok(verify(text).priceVerification.priceUnverified,text);
+    assert.doesNotMatch(verify(text).text,/[59]/,text);
+  }
+  for(const text of ['天工少年单年级5980元一年','增长营5980元/学员','增长营5,980元/人，3 天 2 晚。']) assert.equal(verify(text).text,text);
+});
+
+test('试问折扣问题主动取正式价目，不能用话术和红线代替缺少的产品引用',()=>{
+  const r=ix.search([],{question:'可以给他打个九折吗',hasCustomer:true,intent:{price:false}});
+  const items=r.candidates.map(k=>({...k,text:k.excerpt,catalog:ix.products}));
+  const check=(text,rows)=>verifyPrices(text,items,rows.map(k=>k.ref),{strict:true,partial:true});
+  const policy='可用对应的2,980单坊承接。学府单家79,800元/年，两家及以上同期联报69,800元/家/年。';
+  assert.equal(check(policy,items).text,policy);
+  assert.equal(check(policy,items.filter(k=>!k.quoteFacts.length)).text.includes('待核价'),true);
+  assert.ok(check('可以给他打个九折，增长营5,980元/人。',items).priceVerification.priceUnverified);
+});

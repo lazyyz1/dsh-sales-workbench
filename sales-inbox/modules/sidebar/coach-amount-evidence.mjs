@@ -1,0 +1,86 @@
+// 金额相同不代表语义相同。这里的材料永远不进入产品目录、价格冲突或同价产品反查。
+const other=/别家|他家|竞品|同行|竞争对手|其他机构|对方报价/;
+const attribution=/(?:客户|对方|您|他|她)(?:刚才|刚|之前)?(?:说|提到|表示|反馈|报的价|原话|预算|出价|报价|希望|只愿|[:：])/;
+const offer=/我们|咱们|我方|本店|本公司|官方|同价|同样的?价|跟价|给他|可[以按]|也[能可]|也按|按这个|优惠|打折|折扣|折后|[零一二三四五六七八九\d]折|减免|返现|降价|立减|给您报|给你报|售价|定金|成交价|报价为/;
+const reportedKey=(a,tail)=>String(a.key)+(/^\s*(多|左右|上下)/.exec(tail)?.[1] || '');
+
+export function reportedValues(context,scan) {
+  const evidence=new Set();
+  function collect(text,incoming) {
+    if (!text || /说话人不明|身份不明|未知身份/.test(text)) return;
+    for (const line of text.split(/[。！？；\n]/)) {
+      if (!incoming && !other.test(line) && !attribution.test(line)) continue;
+      if (!incoming && /我方|销售[:：]|员工[:：]/.test(line)) continue;
+      for (const amount of scan(line)) {
+        if (!amount.key) continue;
+        const prefix=line.slice(amount.prefixStart,amount.start);
+        const role=other.test(prefix)?'other':incoming || attribution.test(prefix)?'customer':null;
+        if (role) evidence.add(role+reportedKey(amount,line.slice(amount.end)));
+      }
+    }
+  }
+  if (context.customer) for (const row of context.messages || []) {
+    if (row.direction==='incoming') collect(row.text,true);
+  }
+  // 已确认截图的每一行都带服务端生成的方向前缀，不能采信消息里自写的“客户”。
+  if (context.customer) for (const screenshot of context.screenshots || []) {
+    for (const line of screenshot.split('\n')) if (line.startsWith('客户：')) collect(line.slice(3),true);
+  }
+  collect(context.pastedText,false);
+  return [...evidence];
+}
+
+export function reportedMatch(reports,amount,prefix,tail,line) {
+  if (!reports?.length || offer.test(line) || amount.units.length || amount.from) return false;
+  const role=other.test(prefix)?'other':attribution.test(prefix)?'customer':null;
+  return role && reports.includes(role+reportedKey(amount,tail));
+}
+
+// 以数字两侧的指标或算式确认用途。比如 1 个学生与 2 个学生的学费不能互换。
+export function factRole(prefix,tail) {
+  const left=prefix.replace(/\s/g,''),right=tail.replace(/\s/g,'');
+  const metric=left.match(/(年流水|年营收|年收入|注册资本|营业额|年销售额|年产值|每人实收|人均实收)(?:曾达|曾达到|达到|约为|高达|为|约|是|达|有|[：:])*$/);
+  if (metric) return metric[1];
+  const example=right.match(/^(?:约等于|相当于|大约是|差不多是|约为)(\d+|[一二两三四五六七八九十]+)个?学生(?:的)?学费/);
+  if (example) return '学生学费'+example[1];
+  const compare=left.match(/([二两三23])个(?:专项)?坊(?:合计|共计|组合价|一起|共)?[（(:：]*$/);
+  if (compare) return '组合'+(compare[1].match(/[三3]/)?3:2);
+}
+
+export function factEvidence(knowledge,scan) {
+  const evidence=new Map();
+  for (const item of knowledge) {
+    if (!item.managed || item.stale) continue;
+    const text=item.text ?? item.excerpt;
+    if (!text) continue;
+    for (const a of scan(text)) {
+      const role=factRole(text.slice(a.prefixStart,a.start),text.slice(a.end));
+      if (!role || !a.key) continue;
+      const id=role+':'+a.key;
+      if (!evidence.has(id)) evidence.set(id,new Set());
+      evidence.get(id).add(item.ref);
+    }
+  }
+  return evidence;
+}
+
+// 合计、差额必须绑定同一款、同一组有效引用。金额以分运算，不把计算结果加入报价依据。
+export function derivedEvidence(rows,amount,prefix,product,last) {
+  const total=/(?:合计|共计|总计|总共|一共)(?:为|是|约|[:：\s])*$/.test(prefix);
+  const saving=/每(?:家|校|所)(?:立|可|能|节)?省(?:下)?\s*$/.test(prefix);
+  if (!total && !saving) return;
+  if (!product || amount.from || amount.grade || amount.units.some(u=>u!=='年')) return [];
+  const offers=rows.filter(p=>p.product===product && !p.conflict && !p.from && !p.grade && !p.count && !p.kind);
+  const single=offers.find(p=>p.group==='1家');
+  if (saving) {
+    const joint=offers.find(p=>parseInt(p.group)>=2 && single?.key-p.key===amount.key);
+    return single && joint && (/联报/.test(prefix) || last?.product===product && parseInt(last.group)>=2)
+      ? [single.ref,joint.ref] : [];
+  }
+  const count=parseInt(amount.group);
+  if (!count || count<2 || /及以上/.test(amount.group)) return [];
+  const explicitSingle=/按单(?:价|家)|分别报|不联报/.test(prefix);
+  const joint=!explicitSingle && (/一起报|联报|团报/.test(prefix) || last?.product===product && parseInt(last.group)>=2);
+  const base=joint ? offers.find(p=>p.group===amount.group || p.group.endsWith('家及以上') && parseInt(p.group)<=count) : single;
+  return base && Number.isSafeInteger(base.key*count) && base.key*count===amount.key ? [base.ref] : [];
+}

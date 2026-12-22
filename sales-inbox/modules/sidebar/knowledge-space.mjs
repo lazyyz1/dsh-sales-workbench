@@ -188,7 +188,8 @@ export function createCoachKnowledge({storage,config,tenant,application,app,now=
     const stale=staleAll || data.pages.some(p=>p.stale);
     const status={state:expired?'failed':stale?'stale':data.issues.length?'partial':'ready',
       syncedAt:data.at!=null ? iso(data.pages.reduce((min,p)=>Math.min(min,p.at),data.at)) : null,
-      attemptedAt:iso(data.attempt),pages:data.pages.length,issues:data.issues};
+      attemptedAt:iso(data.attempt),pages:data.pages.length,issues:data.issues,
+      tables:data.pages.flatMap(p=>(p.content.counts || []).map(t=>({title:p.path,...t,stale:staleAll || !!p.stale})))};
     return {index:expired?null:saved.index,status,staleAll};
   }
   function load(input,options={}) {

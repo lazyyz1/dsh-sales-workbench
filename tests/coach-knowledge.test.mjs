@@ -45,6 +45,7 @@ function space(t,existing) {
     node('dailyAlias','资料','','bitable','dailyBase'),node('old','其他','','bitable','retiredBase'),
     {...node('shortcut','外链','','docx','fileschild'),node_type:'shortcut'},
     node('personal','貌似合规的移动原件'),node('legacy','99_历史归档与旧语料仓')];
+  const base={};
   const docs={
     catalog:[para('upgrade','升单必须确认目标，禁止擅自打折、送名额。')],
     policy:[{block_id:'highlight',callout:{},children:['rule']},
@@ -89,7 +90,8 @@ function space(t,existing) {
     if(p.endsWith('/faq/sheets/query'))return ok({sheets:[{sheet_id:'faqTab',title:'新人常见问题',grid_properties:{column_count:2,row_count:302}}]});
     if(p.includes('/faq/values/'))return ok({valueRange:{values:p.includes('A301')?[['开票','发票走测试专用入口']]:[['项目','说明'],['退改','开课前可以登记退费申请']]}});
     if(p.endsWith('/caseBase/tables'))return list([{table_id:'tab',name:'案例索引'}]);
-    if(p.endsWith('/tab/fields'))return list([{field_name:'案例',type:1},{field_name:'附件',type:17}]);
+    if(p.endsWith('/tab/fields'))return list(base.fields || [{field_name:'案例',type:1},{field_name:'附件',type:17}]);
+    if(p.endsWith('/tab/records') && base.records)return list(base.records);
     if(empty.has(p))return ok({has_more:false,total:0});
     if(p.endsWith('/tab/records'))return list(Array.from({length:5},(_,i)=>({record_id:'rec'+i,fields:{案例:'内部复盘模拟'+i,附件:'不应出现在正文'}})));
     throw Error('未配置的模拟路径');
@@ -100,7 +102,7 @@ function space(t,existing) {
   const kb=open();
   const query=(question,load=kb.load)=>sidebarKnowledge(load,{messages:[],question,coach:{intent:{}}});
   const move=(key,params)=>Object.assign(nodes.find(n=>n.node_token===key),params);
-  return {storage,now,config,nodes,docs,calls,waits,forbidden,down,limited,empty,kb,open,query,move,advance:ms=>time+=ms,fetchImpl};
+  return {storage,now,config,nodes,docs,base,calls,waits,forbidden,down,limited,empty,kb,open,query,move,advance:ms=>time+=ms,fetchImpl};
 }
 const texts=r=>r.knowledge.map(k=>k.text).join('\n');
 const verify=(r,text,refs=r.knowledge.map(k=>k.ref))=>verifyPrices(text,r.knowledge,refs,{strict:true,partial:true});
@@ -897,4 +899,30 @@ test('产品反查按同行的权益、周期、人群和用途召回，可承�
   for (const q of ['你好','讲师是谁','老师学不会怎么办','哪个课是四天两晚的','推荐什么课程给校长']) {
     assert.deepEqual(rows(await f.query(q)),[],q);
   }
+});
+
+test('试问多维表格区分空表与失败，分页读取单多选、人员、日期、链接、公式结果和富文本',async t=>{
+  const f=space(t);
+  f.base.fields=Object.entries({案例:1,阶段:3,主题:4,讲师:11,排期:5,链接:15,结论:20,附件:17,关联:18}).map(([field_name,type])=>({field_name,type}));
+  f.base.records=[];
+  await f.kb.sync();
+  const counts=()=>f.kb.status().tables;
+  assert.ok(counts()?.some(x=>x.name==='案例索引' && x.records===0));
+  f.base.records=Array.from({length:6},(_,i)=>({record_id:'rec'+i,fields:{
+    案例:[{type:'text',text:'春雨'},{type:'text',text:'复盘'+i}],阶段:'结课',主题:['转化','教研'],
+    讲师:[{name:'模拟讲师',id:'private-id',email:'hidden@fixture.example'}],排期:Date.parse('2026-12-21T19:00:00Z'),
+    链接:{text:'教研入口',link:'https://fixture.example/lesson'},结论:{type:1,value:[{type:'text',text:'通过验收'}]},
+    附件:'不应读出',关联:'不可检索'}}));
+  f.advance(130000);
+  await f.kb.sync();
+  assert.ok(counts().some(x=>x.records===6));
+  for(const query of ['春雨复盘5','结课','转化','教研','模拟讲师','2026-12-22','教研入口','通过验收']){
+    const r=await f.query(query);
+    assert.ok(r.knowledge.some(k=>k.url.includes('record=rec5') && k.text.includes(query)),query);
+    assert.doesNotMatch(texts(r),/private-id|hidden@|不应读出|不可检索/);
+  }
+  f.forbidden.add('/bitable/v1/apps/caseBase/tables/tab/records');
+  f.advance(130000);
+  await f.kb.sync();
+  assert.ok(!counts().some(x=>x.name==='案例索引'));
 });

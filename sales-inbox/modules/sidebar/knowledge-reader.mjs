@@ -181,29 +181,31 @@ export function spaceReader({ app, now, sleep=delay }) {
     const tables=await pages(path,{page_size:100},signal);
     if (tables.some(t=>!id(t.table_id) || scope.excluded.includes(t.table_id) || retiredTables.has(t.table_id) ||
         unsafe(t.name))) throw invalid('多维表格含受限或未知业务表，已隔离');
-    const rows=[],unsupported=new Set();
+    const rows=[],unsupported=new Set(),counts=[];
     for (const table of tables) {
       const root=path+'/'+table.table_id;
       const fields=await pages(root+'/fields',{page_size:100},signal);
       if (fields.some(f=>!f.field_name)) throw invalid('多维表格字段不完整');
       checkTable(node.title+' '+table.name,fields.map(f=>f.field_name));
-      // 不展开关联记录、人员、附件、查找引用或公式，避免读到其他业务表。
-      const names=fields.filter(f=>{
-        if ([1,2,3,4,5,7,15,1001,1002,1005].includes(f.type)) return true;
+      // 只读当前表返回的展示值，不追踪关联和查找引用，也不执行公式或访问链接。
+      const readable=fields.filter(f=>{
+        if ([1,2,3,4,5,7,11,15,20,1001,1002,1005].includes(f.type)) return true;
         unsupported.add('未展开的多维表格字段类型 '+Number(f.type));
         return false;
-      }).map(f=>f.field_name);
+      });
+      const names=readable.map(f=>f.field_name);
       const query={table:table.table_id};
       rows.push({section:table.name,text:names.join('；') || table.name,query,heading:true});
       if (!names.length) continue;
       const records=await pages(root+'/records',{page_size:500,field_names:JSON.stringify(names)},signal);
+      counts.push({name:table.name,records:records.length});
       for (const item of records) {
         if (!id(item.record_id) || !item.fields) throw invalid('多维表格记录不完整');
-        const cells=names.map(name=>cell(item.fields[name],unsupported));
+        const cells=readable.map(f=>fieldText(item.fields[f.field_name],f.type,unsupported));
         if (cells.some(Boolean)) rows.push(tableRow(table.name,names,cells,{...query,record:item.record_id}));
       }
     }
-    return {rows,unsupported:[...unsupported]};
+    return {rows,unsupported:[...unsupported],counts};
   }
 
   async function read(node,prior,signal,scope) {
@@ -221,6 +223,19 @@ function column(n) {
   let value='';
   for (;n>0;n=Math.floor((n-1)/26)) value=String.fromCharCode(65+(n-1)%26)+value;
   return value;
+}
+
+function fieldText(value,type,unsupported) {
+  if (value==null) return '';
+  if (Array.isArray(value)) return value.map(v=>fieldText(v,type,unsupported)).join(type===1?'':' ');
+  if (type===11) return typeof value.name==='string'?value.name:'';
+  if ([5,1001,1002].includes(type) && /^\d{13}$/.test(value))
+    return new Date(Number(value)+8*3600000).toISOString().slice(0,10);
+  if (type===20 && typeof value==='object' && 'value' in value)
+    return fieldText(value.value,value.type,unsupported);
+  if (type===15 && typeof value==='object') return [value.text,value.link].filter(s=>typeof s==='string').join(' ');
+  if ([3,4].includes(type) && typeof value.name==='string') return value.name;
+  return cell(value,unsupported);
 }
 
 function cell(value,unsupported) {
