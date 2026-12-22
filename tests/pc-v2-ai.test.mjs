@@ -553,3 +553,25 @@ test('换令牌失败时给出绑定企微的提示，不重试业务接口', as
     error.code === 'WECOM_BINDING_REQUIRED' && /绑定企业微信/.test(error.message));
   assert.deepEqual(urls, ['/sales/team-api/pc-mobile-session']);
 });
+
+test('军师回答带客户原话、下一步和草稿用途名，点原话回档案，材料失效后不再显示', () => {
+  const { CoachAssistantBubble, coachHistoryToMessages } = load(['CoachAssistantBubble', 'coachHistoryToMessages']);
+  const located = [], planned = [];
+  const quote = { text: '就是怕老师学不会。', origin: 'chat', evidenceId: 'm1', location: { messageId: 'm1' }, at: '2026-12-20T02:00:00Z' };
+  const raw = { messageId: 'a1', role: 'assistant', text: '先打消顾虑。', refs: [], quotes: [quote, { text: 3 }], nextStep: '约他看一节试听课',
+    drafts: [{ id: 'D1', label: '先打消顾虑', text: '最担心哪一步？', refs: [] }, { id: 'D2', text: '方便聊聊吗？', refs: [] }] };
+  const draw = (more, planData) => component(CoachAssistantBubble, { planData, message: coachHistoryToMessages([{ ...raw, ...more }])[0], customerId: lead.id,
+    onLocate: item => located.push(item), onCreatePlan: value => planned.push(value) });
+  const button = (node, label) => !node || typeof node !== 'object' ? null
+    : node.tag === 'button' && text(node) === label ? node : node.children.map(child => button(child, label)).find(Boolean);
+  const tree = draw();
+  assert.match(text(tree), /他说过「就是怕老师学不会。」.*先打消顾虑说法 2.*下一步约他看一节试听课/);
+  button(tree, '「就是怕老师学不会。」').props.onClick();
+  assert.equal(located[0].excerpt, quote.text);
+  assert.equal(located[0].evidenceId, 'm1');
+  button(tree, '加入计划').props.onClick();
+  assert.deepEqual(planned, ['约他看一节试听课']);
+  assert.match(text(draw({}, { items: [{ id: 'p1', title: '约他看一节试听课', state: 'pending' }] })), /已加入计划/, '重开对话仍认得已建的计划');
+  assert.doesNotMatch(text(draw({ stale: true })), /他说过|下一步/);
+  assert.doesNotMatch(text(draw({ quotes: undefined, nextStep: undefined })), /他说过|下一步/, '旧服务端没有这些字段时照常显示');
+});

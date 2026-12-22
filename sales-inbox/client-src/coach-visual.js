@@ -657,7 +657,7 @@
           list.length > 1
             ? h('div', { className: 'cx-draft-tabs', role: 'tablist', 'aria-label': '回复说法' },
               ...list.map((item, index) => h('button', { key: item.id || index, type: 'button', role: 'tab', 'aria-selected': index === safeIndex,
-                onClick: () => { setCopyNote(''); setChoice(index); } }, '说法 ' + (index + 1))))
+                onClick: () => { setCopyNote(''); setChoice(index); } }, item.label || '说法 ' + (index + 1))))
             : h('strong', null, '回复草稿'),
           h('div', { className: 'cx-draft-ops' },
             copyNote && h('small', { role: 'status', className: 'cx-copy-note' }, copyNote),
@@ -687,6 +687,34 @@
           h('small', null, planTime(booked, planData?.serverNow))));
     }
 
+    function CoachQuotes({ quotes, onLocate }) {
+      if (!quotes.length) return null;
+      return h('div', { className: 'cx-quotes', 'aria-label': '客户原话依据' },
+        h('span', { className: 'cx-quotes-label' }, '他说过'),
+        h('ul', null, ...quotes.map((item, index) => h('li', { key: (item.evidenceId || '') + ':' + index },
+          onLocate
+            ? h('button', { type: 'button', title: '到档案里看原文', onClick: () => onLocate({ ...item, excerpt: item.text }) }, '「' + item.text + '」')
+            : h('span', null, '「' + item.text + '」')))));
+    }
+
+    function CoachNextStep({ text, onCreatePlan, onViewPlan, planData }) {
+      const [receipt, setReceipt] = useState(null);
+      if (!text) return null;
+      // 重新打开对话后本地回执已丢，按标题认出已建的计划，避免重复加入。
+      const title = text.split(/[。\n]/)[0].trim();
+      const booked = receipt
+        ? planData?.items?.find(item => item.id === receipt.id) || receipt
+        : planData?.items?.find(item => item.title === title && item.state !== 'cancel');
+      return h('div', { className: 'cx-next', 'aria-label': '建议的下一步' },
+        h('span', { className: 'cx-quotes-label' }, '下一步'),
+        h('p', null, text),
+        booked
+          ? h('span', { className: 'cx-next-done', role: 'status' },
+            booked.state === 'cancel' ? '计划已取消' : booked.state === 'done' ? '计划已完成' : '已加入计划',
+            onViewPlan && visButton('查看', onViewPlan, 'txt'))
+          : onCreatePlan && visButton('加入计划', () => onCreatePlan(text, created => { if (created) setReceipt(created); }), 'txt', 'calendar-plus'));
+    }
+
     function CoachUserBubble({ message }) {
       const pastedChars = Number(message.attachments?.pastedChars) || 0;
       const screenshotCount = Number(message.attachments?.screenshotCount) || 0;
@@ -702,7 +730,7 @@
             : h('p', { className: 'cx-msg-text cx-msg-muted' }, '已发送附带材料')));
     }
 
-    function CoachAssistantBubble({ message, isLatest, liveMediaRevision, customerId, locked, running, planData, onStop, onRetry, onAnotherDraft, onCreatePlan, onViewPlan }) {
+    function CoachAssistantBubble({ message, isLatest, liveMediaRevision, customerId, locked, running, planData, onStop, onRetry, onAnotherDraft, onCreatePlan, onViewPlan, onLocate = null }) {
       const bodyRef = useRef(null);
       const [copyNote, setCopyNote] = useState('');
       // 仅以服务端对该消息的 stale 判定作为锁定依据；仅新增材料时最多轻提示，绝不盲锁草稿
@@ -741,6 +769,7 @@
             ref: bodyRef,
             className: 'cx-md' + (failed ? ' cx-msg-dim' : ''),
           }, ...coachRenderMarkdown(answerText, { streaming })),
+          done && !effectiveStale && h(CoachQuotes, { quotes: Array.isArray(message.quotes) ? message.quotes : [], onLocate: customerId ? onLocate : null }),
           done && answerText.trim() && h('div', { className: 'cx-answer-bar' },
             answerPriceBlocked
               ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
@@ -758,6 +787,7 @@
             onViewPlan,
             planData,
           }),
+          done && !effectiveStale && customerId && h(CoachNextStep, { key: 'next:' + (message.messageId || message.id), text: message.nextStep || '', onCreatePlan, onViewPlan, planData }),
           done && answerCitations.length > 0 && h(CoachCitations, { items: answerCitations }),
           hasNewMaterial && h('small', { className: 'cx-note-line' },
             visIcon('info-circle', 13), '此后有新沟通材料，如需结合最新内容可继续提问。'),
@@ -1337,6 +1367,25 @@
         color: var(--warn);
         font-size: 12px;
       }
+      .cx-quotes, .cx-next { display: flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 1.6; }
+      .cx-quotes-label { flex: none; color: var(--muted); }
+      .cx-quotes ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; min-width: 0; }
+      .cx-quotes button {
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        background: none;
+        font: inherit;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+      }
+      .cx-quotes button:hover { background: none; color: var(--focus); text-decoration: underline; text-underline-offset: 3px; }
+      .cx-next { padding: 10px 0; border-block: 1px solid var(--line); }
+      .cx-next p { flex: 1; min-width: 0; margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+      .cx-next .txt { flex: none; padding-block: 0; }
+      .cx-next-done { flex: none; display: inline-flex; align-items: baseline; gap: 8px; color: var(--ok); }
       .cx-answer-bar {
         display: flex;
         align-items: center;

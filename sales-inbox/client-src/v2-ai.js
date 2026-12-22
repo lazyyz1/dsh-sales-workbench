@@ -291,6 +291,7 @@
         .map((item, idx) => ({
           id: item.id != null ? String(item.id) : 'draft-' + (idx + 1),
           text: item.text,
+          ...(typeof item.label === 'string' && item.label.trim() && { label: item.label.trim().slice(0, 12) }),
           refs: Array.isArray(item.refs) ? item.refs : [],
           warnings: Array.isArray(item.warnings) ? item.warnings : [],
           redline: Array.isArray(item.redline) ? item.redline : [],
@@ -332,6 +333,15 @@
         return { ...rest, requestId: coachRequestId() };
       }
       return { ...prev };
+    }
+
+    // 客户原话和下一步均由服务端核对过，这里只挡住格式不对的内容。
+    function coachNormalizeBasis(source) {
+      return {
+        quotes: (Array.isArray(source?.quotes) ? source.quotes : [])
+          .filter(item => typeof item?.text === 'string' && item.text.trim()).slice(0, 2),
+        nextStep: typeof source?.nextStep === 'string' ? source.nextStep.trim() : '',
+      };
     }
 
     function coachChatCreateTurn({ requestJson, customerId = null, generation, mediaRevision = null }) {
@@ -418,6 +428,7 @@
           refs: Array.isArray(payload.refs) ? payload.refs : [],
           ...(Object.hasOwn(payload, 'priceVerification') && { priceVerification: payload.priceVerification }),
           drafts,
+          ...coachNormalizeBasis(payload),
         };
       }
       if (event === 'done') {
@@ -466,6 +477,7 @@
             invalidatedReason: '',
             ...(Object.hasOwn(msg, 'priceVerification') && { priceVerification: msg.priceVerification }),
             drafts: coachNormalizeDrafts(msg.drafts),
+            ...coachNormalizeBasis(msg),
             stale: msg.stale === true,
             error: null,
             at: msg.at || '',
@@ -609,6 +621,7 @@
       onPasteImages,
       onCreatePlan = null,
       onOpenCustomer,
+      onLocate = null,
       onOpenPicker,
       onRemoveCustomer,
       seedTrigger = null,
@@ -1216,6 +1229,7 @@
                 onRetry: target => void sendTurn({ retryMsg: target }),
                 onAnotherDraft: () => void sendTurn({ overrideQuestion: '请换一个角度，重新写一条更自然的回复草稿。' }),
                 onCreatePlan,
+                onLocate: cid ? onLocate : null,
                 onViewPlan: cid ? () => onOpenCustomer?.(cid) : null,
               })))),
 

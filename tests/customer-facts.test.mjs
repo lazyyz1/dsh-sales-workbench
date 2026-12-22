@@ -1,3 +1,4 @@
+import { attachBasis } from '../sales-inbox/modules/sidebar/coach-basis.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -50,6 +51,20 @@ function setup(t,config={mode:'on'},options={}) {
   return {...f,id,lead,build,facts,dossiers,queue,grade,coach,calls,messages,materials,view:()=>dossiers.view(lead()),
     run:()=>facts.organize(lead(),{limit:4})};
 }
+
+test('军师可引用的原话只含客户本人，下一步遵守联系限制',t=>{
+  const f=setup(t);
+  f.messages.push(chat('我们在杭州开了两个校区',0),chat('以后别打电话，发微信就行',1));
+  f.materials.push(recording('known',['老师怕学不会']),recording('pending',['我想马上报名'],{speakerReviewPending:true}));
+  const source=f.coach('怎么跟进');
+  assert.ok(source.quotable.some(q=>q.origin==='recording' && q.location.recordingId==='known' && q.location.turnIndex===0));
+  assert.ok(!JSON.stringify(source.quotable).includes('马上报名'));
+  assert.ok(!JSON.stringify(source.layers).includes('quotable'));
+  assert.equal(source.guard.textOnly,true);
+  assert.equal(attachBasis(source,{basis:{quotes:['我想马上报名'],nextStep:'明天给他打个电话'}}).nextStep,undefined);
+  assert.deepEqual(attachBasis(source,{basis:{quotes:['在杭州开了两个校区'],nextStep:'发微信问老师情况'}}),
+    {quotes:[source.quotable.find(q=>q.text.includes('杭州'))],nextStep:'发微信问老师情况'});
+});
 
 test('口语、同一事实多出处、改口、人工修改和清空、飞书隔离、撤销与删除',async t=>{
   const f=setup(t);

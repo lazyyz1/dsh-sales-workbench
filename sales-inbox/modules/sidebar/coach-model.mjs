@@ -4,6 +4,7 @@ import { containsContact } from '../mobile-api/shared.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { chatInstructions, understandingInstructions, parseUnderstanding } from './coach-chat-intent.mjs';
 import { createPriceStream, customerAmounts, openingQuote, stripKnowledgeMarkers, usableKnowledge, verifyPrices } from './coach-prices.mjs';
+import { draftLabel, labelDrafts } from './coach-basis.mjs';
 export { catalogPrices, mentionedAmounts, verifyPrices } from './coach-prices.mjs';
 
 const draftLimit = 180;
@@ -329,6 +330,7 @@ function chatParser(context, send) {
     }
   }
   const proposed=[];
+  const basis={quotes:[],nextStep:undefined};
   function screenDraft(text,used) {
     if (!text || [...text].length>500 || containsContact(text)) return;
     const {hits}=scanTextRedlines(text);
@@ -345,7 +347,7 @@ function chatParser(context, send) {
       if (typeof item?.text !== 'string') continue;
       const text=stripKnowledgeMarkers(item.text).trim();
       if (text && [...text].length<=500 && !containsContact(text) && !scanTextRedlines(text).hits.some(h=>h.level==='P0'))
-        proposed.push({text,refs:validRefs(item.refs)});
+        proposed.push({text,refs:validRefs(item.refs),label:draftLabel(item.label)});
     }
   }
   async function record(line) {
@@ -362,6 +364,8 @@ function chatParser(context, send) {
       await deliver(stream.push(text,validRefs(row.refs)));
     }
     collectDrafts(row?.drafts);
+    if (Array.isArray(row?.quotes)) basis.quotes.push(...row.quotes.slice(0,4));
+    if (typeof row?.nextStep === 'string') basis.nextStep=row.nextStep;
   }
   return {
     async push(text) {
@@ -375,7 +379,10 @@ function chatParser(context, send) {
       await record(buffer);
       await deliver(stream.finish());
       await emitSentence();
-      drafts=proposed.map(d=>screenDraft(d.text,d.refs)).filter(Boolean);
+      drafts=proposed.map(d=>{
+        const item=screenDraft(d.text,d.refs);
+        return item && {...item,...(d.label && {label:d.label})};
+      }).filter(Boolean);
       if (!answer.trim() && !blockedText && intent.required && drafts.length) {
         answer='可以这样回。';
         await send('delta',{text:answer});
@@ -386,8 +393,8 @@ function chatParser(context, send) {
         const fallback=screenDraft(fallbackMessage(context));
         if (fallback) drafts.push(fallback);
       }
-      drafts=drafts.map((draft,i)=>({id:'D'+(i+1),...draft}));
-      return { text:answer, refs:[...refs], drafts, priceVerification:{ priceUnverified:answer.includes('［待核价］'), citations:[...citations] } };
+      drafts=labelDrafts(drafts).map((draft,i)=>({id:'D'+(i+1),...draft}));
+      return { text:answer, refs:[...refs], drafts, ...(context.customer && {basis}), priceVerification:{ priceUnverified:answer.includes('［待核价］'), citations:[...citations] } };
     },
   };
 }

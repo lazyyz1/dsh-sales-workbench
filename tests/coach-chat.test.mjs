@@ -475,6 +475,39 @@ test('生成途中新增截图、保存计划和同步客户卡不中断，撤�
   assert.deepEqual(f.prompts.at(-1).context.turns.map(row=>row.question),['保留早期问题','继续']);
 });
 
+test('客户原话逐字核对并补足整句，下一步和用途名不合格就不返回，原件变化后一并撤掉',async t=>{
+  let extra={};
+  const f=setup(t,c=>c.mode==='understanding'?{...plan,draft:true}:{text:'先打消顾虑。',refs:[],...extra});
+  const rows=[{id:'m1',at:'2026-12-20T02:00:00Z',direction:'incoming',text:'你好。我不是不想去深圳，就是怕老师学不会！再说吧'},
+    {id:'m2',at:'2026-12-20T02:01:00Z',direction:'outgoing',text:'我们会全程陪练到位'},
+    {id:'m3',at:'2026-12-20T02:02:00Z',direction:'incoming',source:'note',text:'销售补记说预算很充足'}];
+  const api=withKnowledge(f,{chatWorkspace:{readMessages:()=>rows,customerFactsCompact:()=>({incomingCount:1})}});
+  let n=0;
+  const ask=async (more,body={customerId:f.id})=>{ extra=more; return events(await api.post({question:'怎么回复？',requestId:'basis'+n++,...body})); };
+  const drafts=[{label:'先打消顾虑',text:'最担心哪一步？',refs:[]},{label:'先打消顾虑',text:'方便聊聊吗？',refs:[]},{label:'报价5980元',text:'您先看看？',refs:[]}];
+  const first=await ask({quotes:['想去深圳，就是怕老师学不会','我们会全程陪练到位','预算很充足','他一定会来报名'],nextStep:'约他看一节试听课',drafts});
+  assert.deepEqual(first.answer.quotes,[{text:'我不是不想去深圳，就是怕老师学不会！',at:rows[0].at,origin:'chat',evidenceId:'m1',location:{messageId:'m1'}}]);
+  assert.equal(first.answer.nextStep,'约他看一节试听课');
+  assert.deepEqual(first.answer.drafts.map(d=>d.label),['先打消顾虑',undefined,undefined]);
+  assert.equal(first.answer.basis,undefined);
+  assert.match(f.prompts.at(-1).system,/逐字摘抄/);
+
+  for (const nextStep of ['报5980元给他','保证招生让他放心','加微信 abc12345 联系','长'.repeat(61),'',7]) {
+    assert.equal((await ask({nextStep,drafts:[]})).answer.nextStep,undefined,String(nextStep));
+  }
+  const general=await ask({quotes:['怕老师学不会'],nextStep:'约他看试听课',drafts:[]},{});
+  assert.ok(general.done);
+  assert.deepEqual([general.answer.quotes,general.answer.nextStep],[undefined,undefined]);
+  assert.doesNotMatch(f.prompts.at(-1).system,/逐字摘抄/);
+
+  const id=first.meta.conversationId;
+  assert.deepEqual((await api.detail(id)).messages[1].quotes,first.answer.quotes);
+  rows[0].text='改过的内容';
+  const stale=(await api.detail(id)).messages[1];
+  assert.equal(stale.stale,true);
+  assert.deepEqual([stale.quotes,stale.nextStep],[undefined,undefined]);
+});
+
 test('材料滚出 30 条窗口仍可复核，窗口外无关改动不影响本轮，历史改写不会带走后续有效问答',async t=>{
   const f=setup(t,c=>c.mode==='understanding'?plan:basic);
   const rows=Array.from({length:31},(_,i)=>({id:'msg-'+i,direction:'incoming',text:'合成材料'+i}));

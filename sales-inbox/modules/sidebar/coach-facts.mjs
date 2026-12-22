@@ -3,6 +3,7 @@ import { contactType, sameFact } from '../../customer-fact-materials.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { tokens } from './knowledge-index.mjs';
 import { fingerprint } from './coach-conversations.mjs';
+import { turnQuote } from './coach-basis.mjs';
 
 const compact=text=>text.normalize('NFKC').replace(/[\s\p{Cf}*_]/gu,'');
 const stamp=t=>fingerprint(['turn',t.evidenceId,t.version]);
@@ -70,7 +71,10 @@ export function factContext(lead,options,view,question,available,used) {
   const messages=recent.map(quotation);
   const quotes=matches.map(quotation);
   const background=[...messages,...quotes,...longTermFacts].some(r=>r.backgroundOnly);
-  return {messages,guard,policy,background,progress:view.progress,
+  // 只有本轮送给模型、已记入指纹的原话才能引用，原件变化时随整轮失效。
+  const quotable=[...new Set([...matches,...recent].map(({t})=>t))].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))
+    .map(turnQuote).filter(Boolean);
+  return {messages,quotable,guard,policy,background,progress:view.progress,
     layers:{contactPolicy:guard,longTermFacts,gradeReason:reason,messages,quotes}};
 }
 

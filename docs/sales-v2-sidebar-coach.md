@@ -24,8 +24,18 @@
 | `status` | `{stage}`，可先于 meta，依次为 `understanding`、`searching`、`answering`。重放可省略 |
 | `meta` | `{conversationId,requestId,generation?,customerId,contextVersion,knowledgeStatus,knowledge:[{ref,title,url}],missingCalls?,invalidatedReason?}`。无客户时 customerId 为 null。新发现不可复用的历史轮次时 invalidatedReason 为 context_changed，其他有效问答仍可用 |
 | `delta` | `{text}`，按顺序追加已核价正文。先拼齐价格与必要条件再发出，未核实的金额替换为 ［待核价］ |
-| `answer` | `{messageId,text,refs,priceVerification,drafts:[{id,text,refs,priceVerification,warnings?}]}`。用完整正文替换累计内容，不能重复追加 |
+| `answer` | `{messageId,text,refs,priceVerification,quotes?,nextStep?,drafts:[{id,label?,text,refs,priceVerification,warnings?}]}`。用完整正文替换累计内容，不能重复追加 |
 | `done` 或 `error` | 成功为 `{}`，失败为 `{code,message}`。失败及提前断流没有可用的完整结果 |
+
+#### 客户原话、下一步与草稿用途名
+
+三项均为可选，没有合格内容时不返回字段，客户端按没有处理。无客户的通用问答不返回 `quotes` 和 `nextStep`。
+
+- `quotes` 最多两条，每条 `{text,at,origin,evidenceId,sourceVersion?,location}`，`origin` 为 `chat` 或 `recording`，`location` 为 `{messageId}` 或 `{recordingId,turnIndex}`，可直接用于定位原文。模型只负责挑选，服务端在本轮已送入、确认是客户本人所说的消息和录音中逐字查找，找不到就丢弃，命中后补足整句，`text` 取自原件。销售转述、MD、说话人待核的录音、截图与粘贴材料不作为原话。原话中的金额是客户自己说的，不能当作我方报价依据。
+- `nextStep` 为一句话，至多 60 个码点。含金额、联系方式、P0 用语，或违反联系限制、到访取消和时间限制的，整条不返回。它只是建议，客户端由销售确认后才能建计划，服务端不自动写入。
+- `drafts[].label` 为 2 至 8 个汉字或字母的用途名。格式不符、命中红线或同轮重名时省略，客户端改用序号。
+
+历史详情与幂等重放返回同样的字段。该轮材料或引用失效时与草稿一并撤掉。
 
 销售自己查价可查看有依据的标准价格。对客报价的时机和条件按当前知识库销售原则执行。未破冰、高客单和定制标签只作背景，不能据此一律遮掉草稿中有依据的官方报价。正文可解释禁语，不可建议销售作违规承诺。
 
@@ -70,7 +80,7 @@ Markdown 标题中的序号只用于排版。标题、上下文、倒装、列�
 不存在或不再可访问统一 404。返回 `{conversationId,title,customerId,customerName,messages}`，消息由早到晚排列。
 
 - 提问为 `{messageId,role:"user",text,attachments:{pastedChars,screenshotCount},at}`。粘贴只记码点数，截图记录当轮去重后的批次数。历史不存粘贴和截图原文。
-- 回答为 `{messageId,role:"assistant",text,refs,knowledge,priceVerification,drafts,at,stale?}`。该轮材料或引用失效标记 `stale:true`，只读，草稿返回空数组，禁止复制或发送。受影响的问答不进入下一轮理解、检索或回答。幂等重放仍须复核原轮依据。
+- 回答为 `{messageId,role:"assistant",text,refs,knowledge,priceVerification,quotes?,nextStep?,drafts,at,stale?}`。该轮材料或引用失效标记 `stale:true`，只读，草稿返回空数组，禁止复制或发送。受影响的问答不进入下一轮理解、检索或回答。幂等重放仍须复核原轮依据。
 
 ### 逐轮复核规则
 

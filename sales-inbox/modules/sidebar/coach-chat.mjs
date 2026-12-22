@@ -14,6 +14,7 @@ import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContex
 import { matchingStrategies } from './coach-model.mjs';
 import { customerAmounts, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
+import { attachBasis } from './coach-basis.mjs';
 
 const base = '/sales/m-api/coach/';
 export const chatSpec = { path:base+'chat', kind:'exact', transport:'web', access:'team', bodyLimit:64*1024 };
@@ -141,6 +142,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
     const deliver=buffer ? (name,data)=>name==='delta'?Promise.resolve():send(name,data) : send;
     answer=await whileActive(signal, () => generate(boundedContext(context), signal, deliver, () => {}));
   }
+  answer=attachBasis(prepared,answer);
   if (prepared.guard) {
     answer=screenAnswer(prepared,answer);
     if (buffer) await send('delta',{text:answer.text});
@@ -178,6 +180,9 @@ function historyAnswer(row, stale, index) {
   const shown = { ...answer, role:'assistant', at, knowledge:meta.knowledge };
   const knowledgeChanged = !referencesCurrent(row,index);
   if (!stale && !knowledgeChanged) return {...shown,...reviewDraftPrices(row,index).answer};
+  // 材料或依据变了，原话和下一步也不再作数。
+  delete shown.quotes;
+  delete shown.nextStep;
   const {body,note}=snapshotParts(row);
   shown.text=stripKnowledgeMarkers(body);
   // 已失效的建议不再提供可操作草稿。无法复核当时知识版本时也不展示旧金额。

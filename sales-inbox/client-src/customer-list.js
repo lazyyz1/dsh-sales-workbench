@@ -86,6 +86,7 @@
       onRunningChange,
       onMaterialChanged,
       onCustomerRevoked,
+      onLocate = null,
     }) {
       const [batches, setBatches] = useState([]);
       const [mediaRevision, setMediaRevision] = useState(0);
@@ -180,6 +181,7 @@
             });
           } : null,
           onOpenCustomer,
+          onLocate,
           onOpenPicker,
           onRemoveCustomer,
           hydratedConv,
@@ -432,6 +434,7 @@
                 onMaterialChanged: () => setFactsRevision(n => n + 1),
                 onCustomerRevoked: () => setRevokedId(currentId),
                 onOpenCustomer: openCustomer,
+                onLocate: source => openCustomer(currentId, source),
                 onOpenPicker: () => setPickerOpen(true),
                 onRemoveCustomer: removeCustomer,
                 hydratedConv: hydratedConv && hydratedConv.conv?.customerId === currentId ? hydratedConv : null,
