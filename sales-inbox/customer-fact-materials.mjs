@@ -226,6 +226,28 @@ export function triage(candidates,known=[]) {
   return {key:key.size,more:groups.length-key.size};
 }
 
+// Sharper wording for the two fields the model overfills. Not part of the rule, so stored facts stay valid.
+export const fieldHints = {
+  business:'客户业务场景（教什么科目、什么学段、招什么学生、线上或线下等经营形式；不含播放量、上下课时间、日常流程、收费和名片）',
+  scale:'机构规模（校区、学员、老师或员工的数量；不含营业额、工龄、天数和他人数据）',
+};
+const bareAnswer=/^(?:有|没有?|有的?|有[啊呀]|还有|对|是的?|在|嗯+|呃+|很少|不多|不少|挺多|很多|一些|一点|啊|呀|吧|呢|的)+$/;
+const trade=/教|课|科目|学科|品类|培训|辅导|托管|托育|早教|编程|机器人|科创|美术|绘画|画室|书法|口才|主持|表演|舞蹈|音乐|声乐|钢琴|古筝|乐器|体能|体育|篮球|足球|羽毛球|乒乓|跆拳道|武术|游泳|围棋|象棋|英语|语文|数学|物理|化学|奥数|阅读|作文|写作|科学|艺考|集训|[中高]考|考研|提分|全科|幼儿|幼小|小学|初[中一二三]|高[中一二三]|年级|少儿|儿童|青少年|成人|学生|学员|校区|机构|工作室|学校|线[上下]|电销|地推|传单|招生|获客|短视频|视频号|直播|AI|(?:做|开|卖|专注|主营|经营|从事)(?![的了得着过一])[\u4e00-\u9fa5]{2,}/i;
+const chore=/播放量|播放到|点赞|粉丝|名片|放学|几点|\d点|点半|\d[:：]\d\d|酒桌|饭局|打电话|见面/;
+const headcount=/学员|学生|孩子|小孩|娃|老师|教师|教练|助教|员工|人|名|位|校区|分校|教学点|家|所|店|馆|园|班|教室|平/;
+
+// The words are real but answer another question. Hide them from the portrait
+// unless a person accepted them. The stored fact and its source stay untouched.
+export function misfiled(item) {
+  if (item.decision==='accept' || item.action || item.restriction || item.visit) return false;
+  const value=String(item.value ?? '').normalize('NFKC');
+  if (bareAnswer.test(sameText(value))) return true;
+  if (item.field==='business') return chore.test(value) || !trade.test(value) && !trade.test(item.excerpt || '');
+  if (item.field==='scale') return !/[0-9一二两三四五六七八九十百千万几]/.test(value) || /播放|粉丝|点赞|入职|工龄/.test(value) ||
+    /万|元|块|年(?!级)|天|月|岁|%|百分/.test(value) && !headcount.test(value);
+  return false;
+}
+
 // A header needs a few words, not a transcript. Leave the slot out when no short statement exists.
 export function brief(field,name) {
   if (field?.state!=='value') return '';

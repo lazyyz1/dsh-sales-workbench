@@ -10,7 +10,7 @@ import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createCustomerAnalysisQueue } from '../sales-inbox/customer-analysis.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
-import { idleTalk, triage, brief, extractSegment, materialTurns, segmentsFor } from '../sales-inbox/customer-fact-materials.mjs';
+import { idleTalk, misfiled, triage, brief, extractSegment, materialTurns, segmentsFor } from '../sales-inbox/customer-fact-materials.mjs';
 import { chatMaterials,materialsCurrent } from '../sales-inbox/modules/sidebar/coach-chat-sources.mjs';
 import { boundedContext,screenAnswer,maxContext } from '../sales-inbox/modules/sidebar/coach-facts.mjs';
 import { filterFinancial,publicArchive } from '../sales-inbox/customer-finance.mjs';
@@ -593,4 +593,23 @@ test('未核对的销售标签可能标错，疑似联系限制仍留待核',()=
   const facts=extractSegment(segment,{facts:[{ref:'t1',field:'contact',quote:'以后别打电话',value:'以后别打电话',assertion:'statement',restriction:'textOnly'},
     {ref:'t2',field:'region',quote:'我们在杭州',value:'杭州',assertion:'statement'}]});
   assert.deepEqual(facts.map(x=>[x.field,x.confirmed]),[['contact',false]]);
+});
+
+test('业务和规模只收对题的内容，答非所问只隐藏不删除，人工确认的保留',async t=>{
+  const no={business:['有','有，很少','有啊。','现在视频的播放量，大概有的能达到两三千','十堰酷吧编程中心 视频号名片','两个都在做，但是效果不好','九点半左右','晚上放学时间是9点','做了18年','3万3千块钱','百分之十几'],
+    scale:['一天也 300多万','入职了四五年，有的入职了两三年','很多','播放三千'],needs:['有'],concerns:['嗯']};
+  const yes={business:['中高考技巧提分','电销','小学初中','人工加AI','少儿编程','儿童体能','我们做马术','面向全国招生或者线上','每年四月份来集训'],
+    scale:['三百多','120','两家机构','两个助教','六七个人','三个教学点','一万名学员','两所托育中心','两百来个孩子','十六人'],needs:['招生难'],concerns:['有点贵','没有时间'],decision:['我自己']};
+  for (const [field,values] of Object.entries(no)) for (const value of values) assert.equal(misfiled({field,value,excerpt:value}),true,field+value);
+  for (const [field,values] of Object.entries(yes)) for (const value of values) assert.equal(misfiled({field,value,excerpt:value}),false,field+value);
+  assert.equal(misfiled({field:'scale',value:'一天300多万',decision:'accept'}),false);
+  assert.equal(misfiled({field:'needs',value:'没有',action:'withdraw'}),false);
+
+  const f=setup(t);
+  const say=['我们有三百学员','一天三百多万'];
+  f.messages.push(...say.map(chat));
+  await f.build(({messages})=>({result:{facts:messages.map(m=>({ref:m.ref,field:'scale',quote:m.text,value:m.text,assertion:'statement'}))}})).organize(f.lead());
+  assert.equal(f.view().fields.scale.value,'我们有三百学员');
+  assert.equal(f.storage.read(db=>db.prepare('SELECT count(*) n FROM customer_facts').get().n),2);
+  assert.match(f.calls[0].customerContext.fields.scale,/不含营业额/);
 });

@@ -4,7 +4,7 @@ import { factBackfillPrefix } from './modules/dossier-queue.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { allDossierFields } from './customer-dossier.mjs';
-import { additions, contactType, dimension, sameFact, sameText, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor, seller, triage } from './customer-fact-materials.mjs';
+import { additions, contactType, dimension, sameFact, sameText, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor, seller, triage, misfiled, fieldHints } from './customer-fact-materials.mjs';
 
 const scope = 'tenant=? AND corp=? AND customer=?';
 const segmentKey = scope+' AND material=? AND part=? AND hash=? AND rule=?';
@@ -15,7 +15,7 @@ const pending = item => !item.confirmed && item.decision!=='accept';
 // Correcting a speaker reissues the same words under a new source version.
 const overlaps = (a,b) => { const x=sameText(a.excerpt),y=sameText(b.excerpt); return !!x && !!y && (x.includes(y) || y.includes(x)); };
 const reissued = (a,b) => a.field===b.field && a.evidenceId===b.evidenceId && (a.action||'')===(b.action||'') && overlaps(a,b);
-const visible = item => item.status==='active' && (!item.action || pending(item));
+const visible = item => item.status==='active' && !misfiled(item) && (!item.action || pending(item));
 const state = item => visible(item) ? pending(item)?'candidate':'confirmed' : null;
 const labels = {...allDossierFields,...additions};
 
@@ -47,14 +47,14 @@ function resolve(rows, turns) {
       item.answerId && byId.get(item.answerId)?.version!==item.answerVersion ? 'revoked':'active';
   }
   for (const item of rows.sort(ordered)) {
-    if (pending(item)) continue;
+    if (pending(item) || misfiled(item)) continue;
     const key=dimensions(item);
     if (['stop','textOnly'].includes(item.restriction) && item.confirmed && item.rule===rule) denials.set(key,item);
     if (item.status==='active') latest.set(key,item);
   }
   // Keep a veto watermark even when its supporting file has since disappeared.
   for (const item of rows) {
-    if (item.status!=='active' || pending(item)) continue;
+    if (item.status!=='active' || pending(item) || misfiled(item)) continue;
     const key=dimensions(item), veto=denials.get(key), current=latest.get(key);
     if (current.value!==item.value || current.action!==item.action ||
         veto && ['allowContact','allowCall'].includes(item.restriction) && Date.parse(item.at)<=Date.parse(veto.at)) {
@@ -274,7 +274,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       if (!attempt) continue;
       let facts;
       try {
-        const answer=await generate({instructions,customerContext:{fields:labels},evidenceOnly:true,
+        const answer=await generate({instructions,customerContext:{fields:{...labels,...fieldHints}},evidenceOnly:true,
           messages:segment.rows.map(({ref,speaker,role,at,text})=>({ref,from:role ? role+'（未核对）' : speaker,at,text}))});
         if (answer.finishReason!=='length') facts=extractSegment(segment,answer.result);
       } catch { /* never persist model output or exception text */ }
