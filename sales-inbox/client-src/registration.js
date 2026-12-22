@@ -36,12 +36,14 @@
       const inFlightNavRef = useRef(null);
       const navTimeoutRef = useRef(null);
       const iframeReadyRef = useRef(false);
+      const loggedOutRef = useRef(false);
       const seenLogoutRef = useRef(new Set());
 
       useEffect(() => {
         generationRef.current += 1;
         const origin = window.location.origin;
         iframeReadyRef.current = false;
+        loggedOutRef.current = false;
         const clearNavTimer = () => {
           if (navTimeoutRef.current) {
             clearTimeout(navTimeoutRef.current);
@@ -49,7 +51,8 @@
           }
         };
         const resetSessionState = () => {
-          // 登出立即递增宿主代次，彻底作废旧代次迟到的 SALES_STATE_SYNC / SALES_NAVIGATED / SALES_READY
+          // P0-02: 登出立即置已登出标记并递增宿主代次，彻底作废旧代次/零代次/缺失代次迟到的 READY 与 SYNC，直到 iframe 实际重载
+          loggedOutRef.current = true;
           generationRef.current += 1;
           clearNavTimer();
           inFlightNavRef.current = null;
@@ -147,10 +150,16 @@
           if (!validateSalesNavEnvelope(msg)) return;
           const liveGen = generationRef.current;
           if (msg.type === 'SALES_READY') {
-            // 区分首次握手（generation 为 0 或省略，且当前未 READY）与已握手后的同代次 READY；绝不接受早于当前代次的旧 READY
+            // P0-02: 已登出状态下严禁接受任何迟到 READY（含 generation 缺失、0 或旧正整数），直到 iframe 重新加载（onLoad / docSrc 变更）
+            if (loggedOutRef.current) return;
             const isInitial = msg.generation === undefined || msg.generation === 0;
             if (!isInitial && msg.generation !== liveGen) return;
-            if (isInitial && iframeReadyRef.current) return;
+            // P1-06: 未登出时，同址 window.location.reload()（如切换管理/销售视角）会发送新的初始 READY；递增代次并同步最新权限
+            if (isInitial && iframeReadyRef.current) {
+              generationRef.current += 1;
+              clearNavTimer();
+              inFlightNavRef.current = null;
+            }
             const nextCaps = normalizeSalesCapabilities({ capabilities: msg.capabilities }, { salesAccess: msg.salesAccess === true });
             navStateRef.current = {
               activeModule: msg.module,
@@ -230,8 +239,19 @@
         return () => { controller.abort(); window.removeEventListener('hashchange', update); };
       }, []);
       if (mode !== 'team') return caption(mode ? '暂时无法打开团队工作台' : '正在打开团队工作台…');
-      return h('iframe', { ref: iframeRef, title: '团队销售工作台', src,
-        style: { width: '100%', height: '100%', minHeight: '600px', border: 0, display: 'block' } });
+      return h('iframe', {
+        ref: iframeRef,
+        title: '团队销售工作台',
+        src,
+        onLoad: () => {
+          if (loggedOutRef.current) {
+            loggedOutRef.current = false;
+            iframeReadyRef.current = false;
+            generationRef.current += 1;
+          }
+        },
+        style: { width: '100%', height: '100%', minHeight: '600px', border: 0, display: 'block' },
+      });
     }
 
     if (teamMode) return { SalesPanel };

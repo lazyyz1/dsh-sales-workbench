@@ -37,15 +37,18 @@
           const until = Date.parse(data?.nextChangeAt) - Date.parse(data?.serverNow);
           return Number.isFinite(until) && until > 0 ? Math.min(30000, Math.max(1200, until + 250)) : 30000;
         };
-        const schedule = ms => { clearTimeout(timer); timer = setTimeout(read, ms); };
+        const schedule = ms => { clearTimeout(timer); timer = setTimeout(read, ms); timer?.unref?.(); };
+        const doc = typeof document === 'undefined' ? null : document;
+        const nav = typeof navigator === 'undefined' ? null : navigator;
         async function read() {
-          if (dead || document.hidden || current) return;
-          if (navigator.onLine === false) { offline(); return; }
+          if (dead || doc?.hidden || current) return;
+          if (nav?.onLine === false) { offline(); return; }
           const req = current = new AbortController();
           // Keep the last successful snapshot while a slow poll is outstanding.
           const pending = setTimeout(() => {
             if (!dead && req === current) setDisplay(prev => ({ ...(prev.path === path ? prev : {}),path,reading:true }));
           },350);
+          pending?.unref?.();
           try {
             const data = await v2Request(path, { signal: req.signal });
             if (dead || req.signal.aborted) return;
@@ -67,19 +70,19 @@
           setDisplay(old => ({ path, data: old.path === path ? old.data : null, error: new Error('已离线，计划待同步') }));
         }
         function wake() {
-          if (!document.hidden) schedule(80);
+          if (!doc?.hidden) schedule(80);
         }
         void read();
         window.addEventListener('online', wake);
         window.addEventListener('offline', offline);
         window.addEventListener('focus', wake);
-        document.addEventListener('visibilitychange', wake);
+        doc?.addEventListener('visibilitychange', wake);
         return () => {
           dead = true; current?.abort(); clearTimeout(timer);
           window.removeEventListener('online', wake);
           window.removeEventListener('offline', offline);
           window.removeEventListener('focus', wake);
-          document.removeEventListener('visibilitychange', wake);
+          doc?.removeEventListener('visibilitychange', wake);
         };
       }, [path, revision, tick, suspend]);
       return { ...(display.path === path ? display : {reading:!suspend}), refresh };

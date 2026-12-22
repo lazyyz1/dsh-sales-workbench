@@ -148,6 +148,8 @@ test('FE-1B · 客户卡多笔成交面板：读取多笔成交、支持撤销�
     items: [
       { id: 'd1', product: '春季班定金', amount: 5000, paid: 5000, date: '2026-12-18', ownerName: '销售甲', canRevoke: true },
       { id: 'd2', product: '春季班尾款', amount: 14800, paid: 5000, date: '2026-12-20', ownerName: '销售甲', canRevoke: true },
+      { id: 'd3', product: '字符串false不可撤', amount: 1000, paid: 1000, date: '2026-12-20', ownerName: '销售甲', canRevoke: 'false' },
+      { id: 'd4', product: '缺字段不可撤', amount: 1000, paid: 1000, date: '2026-12-20', ownerName: '销售甲' },
     ],
   };
   const { CustomerDealsPanel } = loadClient(['CustomerDealsPanel'], { states: [dealsFixture, false] });
@@ -350,51 +352,70 @@ test('FE-1B · S/A/B 手动定级读取真实 messages[].content 与核验录音
     return { api, mount, states, refs, dispose };
   };
 
-  // 验证：1) 读取真实 content 剔除撤销/legacy/outgoing；2) 扫描第 4 条录音并翻到第 2 页(offset=24)；3) 拒绝版本/ID 错位的录音响应
+  // 验证：1) 读取真实 content 剔除撤销/legacy/outgoing；2) 24 条较早截图不挤占较新核验录音；3) 独立拒绝录音 ID 错位、版本错位、非整数原版本(undefined/null/"3")与 reviewed="false"（P0-01 / §6）
   const fetched = [];
+  const older24Shots = Array.from({ length: 24 }, (_, idx) => ({
+    id: 'm-old-' + idx, source: 'screenshot_vlm', direction: 'incoming',
+    content: '旧截图原话' + idx, revokedAt: null,
+    occurredAt: new Date(Date.UTC(2026, 11, 10, 0, idx, 0)).toISOString(),
+  }));
   const gradeH = createStatefulHarness(['CrmEditor'], {
     fetch: async url => {
-      fetched.push(String(url));
-      if (String(url).includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'x'.repeat(43), expiresAt: Date.now() + 600000 });
-      if (String(url).includes('/evidence')) {
+      const u = String(url);
+      fetched.push(u);
+      if (u.includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'x'.repeat(43), expiresAt: Date.now() + 600000 });
+      if (u.includes('/evidence')) {
         return Response.json({
           messages: [
+            ...older24Shots,
             { id: 'm-ok', source: 'screenshot_vlm', direction: 'incoming', content: '下周报名2个人', revokedAt: null, occurredAt: '2026-12-20T10:00:00Z' },
             { id: 'm-revoked', source: 'screenshot_vlm', direction: 'incoming', content: '已撤销原话', revokedAt: '2026-12-20T11:00:00Z', occurredAt: '2026-12-20T10:01:00Z' },
             { id: 'm-legacy', source: 'legacy_collector', direction: 'incoming', content: '旧采集不采信', revokedAt: null, occurredAt: '2026-12-20T10:02:00Z' },
             { id: 'm-out', source: 'screenshot_vlm', direction: 'outgoing', content: '销售发言不算', revokedAt: null, occurredAt: '2026-12-20T10:03:00Z' },
           ],
           recordings: [
-            { recordingId: 'r-wrong-ver', state: 'ready', transcriptVersion: 3, speakerReviewPending: false, occurredAt: '2026-12-20T09:30:00Z' },
-            { recordingId: 'r-empty-1', state: 'ready', transcriptVersion: 1, speakerReviewPending: false, occurredAt: '2026-12-20T09:20:00Z' },
-            { recordingId: 'r-empty-2', state: 'ready', transcriptVersion: 1, speakerReviewPending: false, occurredAt: '2026-12-20T09:10:00Z' },
-            { recordingId: 'r-4th-paged', state: 'ready', transcriptVersion: 2, speakerReviewPending: false, occurredAt: '2026-12-20T09:00:00Z' },
-            { recordingId: 'r-pending', state: 'ready', transcriptVersion: 1, speakerReviewPending: true, occurredAt: '2026-12-20T08:00:00Z' },
+            { recordingId: 'r-no-ver', state: 'ready', speakerReviewPending: false, occurredAt: '2026-12-21T09:50:00Z' },
+            { recordingId: 'r-null-ver', state: 'ready', transcriptVersion: null, speakerReviewPending: false, occurredAt: '2026-12-21T09:45:00Z' },
+            { recordingId: 'r-str-ver', state: 'ready', transcriptVersion: '3', speakerReviewPending: false, occurredAt: '2026-12-21T09:40:00Z' },
+            { recordingId: 'r-bad-id', state: 'ready', transcriptVersion: 2, speakerReviewPending: false, occurredAt: '2026-12-21T09:35:00Z' },
+            { recordingId: 'r-bad-ver', state: 'ready', transcriptVersion: 3, speakerReviewPending: false, occurredAt: '2026-12-21T09:30:00Z' },
+            { recordingId: 'r-str-rev', state: 'ready', transcriptVersion: 1, speakerReviewPending: false, occurredAt: '2026-12-21T09:25:00Z' },
+            { recordingId: 'r-4th-paged', state: 'ready', transcriptVersion: 2, speakerReviewPending: false, occurredAt: '2026-12-21T09:00:00Z' },
+            { recordingId: 'r-pending', state: 'ready', transcriptVersion: 1, speakerReviewPending: true, occurredAt: '2026-12-21T08:00:00Z' },
           ],
         });
       }
-      if (String(url).includes('recordingId=r-wrong-ver')) {
-        // 错位响应：请求 r-wrong-ver v3，服务端返回别的录音 v5 → 必须丢弃
-        return Response.json({ recordingId: 'r-other', version: 5, reviewed: true, speakerReviewPending: false, lines: [{ index: 0, speaker: '客户', scene: '客户沟通', side: '客户方', primary: true, text: '错位录音绝不采信' }] });
+      if (u.includes('recordingId=r-bad-id')) {
+        // 仅 recordingId 不一致（version 一致）→ 必须独立拒绝
+        return Response.json({ recordingId: 'r-other', version: 2, reviewed: true, speakerReviewPending: false, lines: [{ index: 0, speaker: '客户', scene: '客户沟通', side: '客户方', primary: true, text: '错ID录音绝不采信' }] });
       }
-      if (String(url).includes('recordingId=r-4th-paged') && String(url).includes('offset=0')) {
+      if (u.includes('recordingId=r-bad-ver')) {
+        // 仅 version 不一致（recordingId 一致）→ 必须独立拒绝
+        return Response.json({ recordingId: 'r-bad-ver', version: 5, reviewed: true, speakerReviewPending: false, lines: [{ index: 0, speaker: '客户', scene: '客户沟通', side: '客户方', primary: true, text: '错版本录音绝不采信' }] });
+      }
+      if (u.includes('recordingId=r-str-rev')) {
+        // reviewed 为字符串 "false" → 必须拒绝
+        return Response.json({ recordingId: 'r-str-rev', version: 1, reviewed: 'false', speakerReviewPending: false, lines: [{ index: 0, speaker: '客户', scene: '客户沟通', side: '客户方', primary: true, text: '假核验录音绝不采信' }] });
+      }
+      if (u.includes('recordingId=r-4th-paged') && u.includes('offset=0')) {
         return Response.json({ recordingId: 'r-4th-paged', version: 2, reviewed: true, speakerReviewPending: false, nextOffset: 24, lines: [{ index: 0, speaker: '销售', scene: '客户沟通', side: '我方', primary: true, text: '销售开场' }] });
       }
-      if (String(url).includes('recordingId=r-4th-paged') && String(url).includes('offset=24')) {
+      if (u.includes('recordingId=r-4th-paged') && u.includes('offset=24')) {
         return Response.json({ recordingId: 'r-4th-paged', version: 2, reviewed: true, speakerReviewPending: false, nextOffset: null, lines: [{ index: 24, speaker: '客户', scene: '客户沟通', side: '客户方', primary: true, text: '第2页核验客户原话' }] });
       }
-      return Response.json({ recordingId: String(url).match(/recordingId=([^&]+)/)?.[1], version: 1, reviewed: true, speakerReviewPending: false, nextOffset: null, lines: [] });
+      return Response.json({ recordingId: u.match(/recordingId=([^&]+)/)?.[1], version: 1, reviewed: true, speakerReviewPending: false, nextOffset: null, lines: [] });
     },
   });
   const editorProps = { type: 'grade', card: { id: 'WECOM-1', stage: 'contacting', grade: { grade: 'B' }, tags: [] }, busy: false, onSave() {}, onCancel() {} };
   gradeH.mount(gradeH.api.CrmEditor, editorProps);
-  await new Promise(resolve => setTimeout(resolve, 45));
+  await new Promise(resolve => setTimeout(resolve, 60));
   const renderedAfterLoad = gradeH.mount(gradeH.api.CrmEditor, editorProps);
   const loadedChoices = plain(gradeH.states[2]);
-  assert.deepEqual(loadedChoices.map(c => c.evidenceId), ['m-ok', 'recording:r-4th-paged:24'], '必须精确包含有效截图与第4条第2页录音，剔除撤销/旧采集/错位录音');
-  assert.match(text(renderedAfterLoad), /下周报名2个人.*第2页核验客户原话/);
-  assert.doesNotMatch(text(renderedAfterLoad), /已撤销原话|旧采集不采信|错位录音绝不采信/);
-  assert.ok(!fetched.some(u => u.includes('r-pending')), '待核对说话人的录音不拉取作为定级依据');
+  assert.equal(loadedChoices[0].evidenceId, 'recording:r-4th-paged:24', '24 条较早截图绝不可挤占较新已核验录音，且较新录音应排第一');
+  assert.equal(loadedChoices[1].evidenceId, 'm-ok');
+  assert.match(text(renderedAfterLoad), /第2页核验客户原话.*下周报名2个人/);
+  assert.doesNotMatch(text(renderedAfterLoad), /已撤销原话|旧采集不采信|错ID录音绝不采信|错版本录音绝不采信|假核验录音绝不采信/);
+  assert.ok(!fetched.some(u => /r-pending|r-no-ver|r-null-ver|r-str-ver/.test(u)), '缺少安全整数 transcriptVersion 或待核对说话人的录音绝不拉取');
 });
 
 test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧数据、交接撤权与日报明细强校验（R-03 / R-04 / P1-07）', async () => {
@@ -529,37 +550,59 @@ test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧�
   assert.equal(dealsH.states[0], null, 'GET 404 必须真正清除旧成交快照');
   assert.doesNotMatch(text(after404Tree), /¥5,000/);
 
-  // R-04: 撤销请求在途期间 customerVersion 变化触发清理时，busyId 必须立即复位不永久卡死
-  let resolveSlowRevoke;
-  let markRevokeStarted;
-  const revokeStarted = new Promise(r => { markRevokeStarted = r; });
-  revokeMode = 'slow';
-  getMode = 'ok';
+  // R-04 / P1-04: 交错测试：v9 撤销 d1 在途 → 切 v10 清零 → v10 发起撤销 d2（busyId='d2'）→ 旧 v9 迟到落袋绝不能清掉新请求的 busyId='d2'
+  let resolveRevokeD1, resolveRevokeD2;
+  let markD1Started, markD2Started;
+  const d1Started = new Promise(r => { markD1Started = r; });
+  const d2Started = new Promise(r => { markD2Started = r; });
   const dealsH2 = createHarness(['CustomerDealsPanel'], {
     replaceSrc: s => s.replace('const askText = ', 'const askText = () => Promise.resolve("核对撤单"); const _unusedAskText = '),
-    fetch: async (url) => {
+    fetch: async (url, init) => {
       if (String(url).includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'n'.repeat(43), expiresAt: Date.now() + 600000 });
       if (String(url).includes('/deals/revoke')) {
-        markRevokeStarted();
-        return new Promise(r => { resolveSlowRevoke = r; });
+        const body = JSON.parse(init.body);
+        if (body.dealId === 'd1') {
+          markD1Started();
+          return new Promise(r => { resolveRevokeD1 = r; });
+        }
+        markD2Started();
+        return new Promise(r => { resolveRevokeD2 = r; });
       }
-      return Response.json({ version: 9, canEdit: true, readOnly: false, summary: { count: 1, amount: 5000, paid: 5000 }, items: [{ id: 'd1', product: '春季班', amount: 5000, paid: 5000, date: '2026-12-20', canRevoke: true }] });
+      return Response.json({
+        version: 9, canEdit: true, readOnly: false,
+        summary: { count: 2, amount: 9000, paid: 9000 },
+        items: [
+          { id: 'd1', product: '春季班', amount: 5000, paid: 5000, date: '2026-12-20', canRevoke: true },
+          { id: 'd2', product: '秋季班', amount: 4000, paid: 4000, date: '2026-12-21', canRevoke: true },
+        ],
+      });
     },
   });
   dealsH2.mount(dealsH2.api.CustomerDealsPanel, { id: 'WECOM-1', customerVersion: 9, editable: true });
-  await new Promise(r => setTimeout(r, 20));
-  const slowTree = dealsH2.mount(dealsH2.api.CustomerDealsPanel, { id: 'WECOM-1', customerVersion: 9, editable: true });
-  const slowRevokePromise = findAll(slowTree, n => n.tag === 'button' && text(n) === '撤销')[0].props.onClick();
-  await revokeStarted;
-  assert.equal(dealsH2.states[3], 'd1', '撤销请求在途时 busyId 为 d1');
-  // 版本变化触发重拉与 cleanup
+  await new Promise(r => setTimeout(r, 25));
+  const slowTreeV9 = dealsH2.mount(dealsH2.api.CustomerDealsPanel, { id: 'WECOM-1', customerVersion: 9, editable: true });
+  findAll(slowTreeV9, n => n.tag === 'button' && text(n) === '撤销')[0].props.onClick();
+  await d1Started;
+  assert.equal(dealsH2.states[3], 'd1', 'v9 撤销 d1 在途时 busyId 为 d1');
+  // 切到 v10：清理旧撤销并复位 busyId
   dealsH2.mount(dealsH2.api.CustomerDealsPanel, { id: 'WECOM-1', customerVersion: 10, editable: true });
   assert.equal(dealsH2.states[3], '', 'customerVersion 变化取消在途撤销时 busyId 必须立即复位');
-  resolveSlowRevoke(Response.json({ ok: true }));
-  await slowRevokePromise;
-  assert.equal(dealsH2.states[3], '', '被取消的旧撤销落袋后 busyId 仍保持清零');
+  await new Promise(r => setTimeout(r, 25));
+  const slowTreeV10 = dealsH2.mount(dealsH2.api.CustomerDealsPanel, { id: 'WECOM-1', customerVersion: 10, editable: true });
+  // v10 发起撤销 d2
+  findAll(slowTreeV10, n => n.tag === 'button' && text(n) === '撤销')[1].props.onClick();
+  await d2Started;
+  assert.equal(dealsH2.states[3], 'd2', 'v10 撤销 d2 在途时 busyId 为 d2');
+  // 此时旧 v9 的 d1 响应迟到 → 绝不得把 d2 的 busyId 清空
+  resolveRevokeD1(Response.json({ ok: true }));
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(dealsH2.states[3], 'd2', '旧 v9 撤销迟到落袋后绝不得清掉新 v10 的 busyId');
+  // 新 v10 完成后再正常释放
+  resolveRevokeD2(Response.json({ ok: true }));
+  await new Promise(r => setTimeout(r, 25));
+  assert.equal(dealsH2.states[3], '', '当前最新撤销完成后正常清零 busyId');
 
-  // 3. R-03: 交接确认弹窗打开期间 canOffer 降为 false，实际点击确认(true)后绝不发出 offer
+  // 3. R-03 / P1-03: 交接确认弹窗打开期间 canOffer 降为 false 绝不发出 offer；请求在途期间 canOffer 降为 false 时 busy 复位且弹窗可正常关闭
   let resolveConfirm;
   const transferCalls = [];
   const trH = createHarness(['CustomerTransferModal'], {
@@ -578,29 +621,66 @@ test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧�
   const trTree = trH.mount(trH.api.CustomerTransferModal, { id: 'WECOM-1', customerName: '张校长', canOffer: true, onClose() {} });
   const offerBtn = findAll(trTree, n => n.tag === 'button' && text(n) === '交给 TA')[0];
   assert.ok(offerBtn, '发起人应看到交给 TA 按钮');
-  const offerPromise = offerBtn.props.onClick();
+  offerBtn.props.onClick();
   assert.equal(typeof resolveConfirm, 'function', 'askConfirm 应已挂起等待确认');
-  // 确认框等待期间，canOffer 降为 false（动态撤权），随后用户点击了「确认」(true)
   trH.mount(trH.api.CustomerTransferModal, { id: 'WECOM-1', customerName: '张校长', canOffer: false, onClose() {} });
   resolveConfirm(true);
-  await offerPromise;
-  assert.ok(!transferCalls.includes('offer'), '撤权期间即便确认框最终点确定也绝不得发出 offer');
+  await new Promise(r => setTimeout(r, 25));
+  assert.ok(!transferCalls.includes('offer'), '确认前撤权即便确认框最终点确定也绝不得发出 offer');
 
-  // 4. R-03: CrmStatusPanel 写入返回 403 READ_ONLY 立即关闭弹窗并降级锁写；CoachPanel 返回 403 READ_ONLY 立即锁死并通知 onRevoked
+  // P1-03: offer 已发出且在途期间 canOffer 降为 false → 立即复位 busy=false，调用弹窗关闭回调必须成功关闭
+  let markOfferInFlight, resolveOfferInFlight;
+  const offerInFlight = new Promise(r => { markOfferInFlight = r; });
+  let closedCount = 0;
+  const trH2 = createHarness(['CustomerTransferModal'], {
+    replaceSrc: s => s.replace('const askConfirm = ', 'const askConfirm = () => Promise.resolve(true); const _unusedAskConfirm = '),
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.action === 'list') return Response.json({ pending: [], mine: [] });
+      if (body.action === 'lookup') return Response.json({ version: 2, options: [{ name: '李同事', account: '企微二号', userId: 'u_li', receiverId: 'P-li' }] });
+      if (body.action === 'offer') {
+        markOfferInFlight();
+        return new Promise(r => { resolveOfferInFlight = r; });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+  trH2.mount(trH2.api.CustomerTransferModal, { id: 'WECOM-1', customerName: '张校长', canOffer: true, onClose: () => { closedCount += 1; } });
+  await new Promise(r => setTimeout(r, 25));
+  const tr2Tree = trH2.mount(trH2.api.CustomerTransferModal, { id: 'WECOM-1', customerName: '张校长', canOffer: true, onClose: () => { closedCount += 1; } });
+  findAll(tr2Tree, n => n.tag === 'button' && text(n) === '交给 TA')[0].props.onClick();
+  await offerInFlight;
+  assert.equal(trH2.states[3], true, 'offer 在途时 busy 为 true');
+  // 在途降权
+  const tr2Demoted = trH2.mount(trH2.api.CustomerTransferModal, { id: 'WECOM-1', customerName: '张校长', canOffer: false, onClose: () => { closedCount += 1; } });
+  assert.equal(trH2.states[3], false, 'offer 在途降权后 busy 必须立即复位为 false');
+  resolveOfferInFlight(Response.json({ ok: true }));
+  await new Promise(r => setTimeout(r, 20));
+  const tr2After = trH2.mount(trH2.api.CustomerTransferModal, { id: 'WECOM-1', customerName: '张校长', canOffer: false, onClose: () => { closedCount += 1; } });
+  tr2After.props.onClose();
+  assert.equal(closedCount, 1, '降权后弹窗必须可正常关闭而不被 busy 永久卡死');
+  trH2.dispose();
+
+  // 4. R-03 / P1-02: CrmStatusPanel 写入403、速记404 与成交撤销403均同步锁定整张客户卡；CoachPanel 返回 403 锁死
   let dealPosts = 0;
+  let notePosts = 0;
   let crmDetailMode = 'edit';
   const crmH = createHarness(['CrmStatusPanel'], {
     fetch: async (url, init) => {
       const u = String(url);
       if (u.includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'p'.repeat(43), expiresAt: Date.now() + 600000 });
       if (u.includes('/tags/suggestions')) return Response.json({ customHot: [] });
+      if (u.includes('/quick-note') && init?.method === 'POST') {
+        notePosts += 1;
+        return new Response(JSON.stringify({ code: 'CUSTOMER_NOT_FOUND', error: '客户不存在' }), { status: 404 });
+      }
       if (u.includes('/deals') && init?.method === 'POST') {
         dealPosts += 1;
         crmDetailMode = 'readonly';
         return new Response(JSON.stringify({ code: 'READ_ONLY', error: '只读不可写' }), { status: 403 });
       }
       if (u.includes('/followups')) {
-        return Response.json({ version: 1, canEdit: crmDetailMode === 'edit', mediaRevision: 1, counts: { overdue: 0, today: 0, waiting: 0, done: 0 }, today: [], summaryByCustomer: {} });
+        return Response.json({ version: 1, canEdit: crmDetailMode === 'edit', mediaRevision: 1, items: [], counts: { overdue: 0, today: 0, waiting: 0, done: 0 }, today: [], summaryByCustomer: {} });
       }
       if (u.includes('/customers/WECOM-1')) {
         const can = crmDetailMode === 'edit';
@@ -629,6 +709,67 @@ test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧�
   assert.equal(findAll(vcAfter403?.props?.heading, n => n.tag === 'button' && n.props?.['aria-label'] === '编辑阶段').length, 0, '403 READ_ONLY 后必须立即锁定写按钮');
   crmH.dispose();
 
+  // P1-02: 速记遭遇 404 CUSTOMER_NOT_FOUND → 立即进入 gone 态且旧回调绝不再发二次 POST；成交子面板 onRevoked 同步隐藏父页头写按钮
+  let note404Posts = 0;
+  const crmNoteH = createHarness(['CrmStatusPanel'], {
+    fetch: async (url, init) => {
+      const u = String(url);
+      if (u.includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'z'.repeat(43), expiresAt: Date.now() + 600000 });
+      if (u.includes('/tags/suggestions')) return Response.json({ customHot: [] });
+      if (u.includes('/quick-note') && init?.method === 'POST') {
+        note404Posts += 1;
+        return new Response(JSON.stringify({ code: 'CUSTOMER_NOT_FOUND', error: '客户不存在' }), { status: 404 });
+      }
+      if (u.includes('/followups')) return Response.json({ version: 1, canEdit: true, mediaRevision: 1, items: [] });
+      if (u.includes('/customers/WECOM-1')) return Response.json({ version: 4, canEdit: true, readOnly: false, customer: { id: 'WECOM-1', name: '张校长', stage: 'contacting', canEdit: true, readOnly: false, tags: [] } });
+      return Response.json({ ok: true });
+    },
+  });
+  crmNoteH.mount(crmNoteH.api.CrmStatusPanel, crmProps);
+  await new Promise(r => setTimeout(r, 25));
+  const crmNoteTree = crmNoteH.mount(crmNoteH.api.CrmStatusPanel, crmProps);
+  const vcNote = findAll(crmNoteTree, n => typeof n.tag === 'function' && n.tag.name === 'VisualConversation')[0];
+  await assert.rejects(() => vcNote.props.onSubmitNote('回电一次'));
+  assert.equal(note404Posts, 1);
+  // 再次用旧回调提交 → editableRef 已锁，直接拒发，POST 仍为 1
+  await assert.rejects(() => vcNote.props.onSubmitNote('再次提交'), { code: 'READ_ONLY' });
+  assert.equal(note404Posts, 1, '速记 404 后旧回调绝不得再次发出 POST');
+  const crmAfterNote404 = crmNoteH.mount(crmNoteH.api.CrmStatusPanel, crmProps);
+  assert.match(text(crmAfterNote404), /客户不存在或已不在你可查看的范围内/, '速记 404 后客户卡应进入 gone 状态');
+  crmNoteH.dispose();
+
+  // P1-02: 成交子面板触发 onRevoked(403 READ_ONLY) → 父级页头写按钮（编辑阶段/登记成交）立即消失
+  let dealsParentMode = 'edit';
+  const crmDealsParentH = createHarness(['CrmStatusPanel'], {
+    fetch: async url => {
+      const u = String(url);
+      if (u.includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'y'.repeat(43), expiresAt: Date.now() + 600000 });
+      if (u.includes('/tags/suggestions')) return Response.json({ customHot: [] });
+      if (u.includes('/followups')) return Response.json({ version: 1, canEdit: dealsParentMode === 'edit', mediaRevision: 1, items: [] });
+      if (u.includes('/customers/WECOM-1')) {
+        const can = dealsParentMode === 'edit';
+        return Response.json({ version: 4, canEdit: can, readOnly: !can, customer: { id: 'WECOM-1', name: '张校长', stage: 'contacting', canEdit: can, readOnly: !can, tags: [] } });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+  crmDealsParentH.mount(crmDealsParentH.api.CrmStatusPanel, crmProps);
+  await new Promise(r => setTimeout(r, 25));
+  const dpTree1 = crmDealsParentH.mount(crmDealsParentH.api.CrmStatusPanel, crmProps);
+  const vcDp1 = findAll(dpTree1, n => typeof n.tag === 'function' && n.tag.name === 'VisualConversation')[0];
+  findAll(vcDp1.props.heading, n => n.tag === 'button' && text(n) === '成交记录')[0].props.onClick();
+  const dpTree2 = crmDealsParentH.mount(crmDealsParentH.api.CrmStatusPanel, crmProps);
+  const vcDp2 = findAll(dpTree2, n => typeof n.tag === 'function' && n.tag.name === 'VisualConversation')[0];
+  const dealsChild = findAll(vcDp2, n => typeof n.tag === 'function' && n.tag.name === 'CustomerDealsPanel')[0];
+  assert.ok(dealsChild?.props?.onRevoked, 'CrmStatusPanel 必须向 CustomerDealsPanel 透传 onRevoked');
+  dealsParentMode = 'readonly';
+  dealsChild.props.onRevoked(Object.assign(new Error('只读'), { status: 403, code: 'READ_ONLY' }));
+  await new Promise(r => setTimeout(r, 20));
+  const dpTreeAfter = crmDealsParentH.mount(crmDealsParentH.api.CrmStatusPanel, crmProps);
+  const vcDpAfter = findAll(dpTreeAfter, n => typeof n.tag === 'function' && n.tag.name === 'VisualConversation')[0];
+  assert.equal(findAll(vcDpAfter?.props?.heading, n => n.tag === 'button' && n.props?.['aria-label'] === '编辑阶段').length, 0, '子面板 403 传播后父页头写按钮必须立即消失');
+  crmDealsParentH.dispose();
+
   // CoachPanel 403 READ_ONLY 锁死并回调 onRevoked
   let coachRevokedCode = null;
   const coachH = createHarness(['CoachPanel'], {
@@ -649,9 +790,10 @@ test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧�
   assert.equal(findAll(coachAfter, n => n.tag === 'form').length, 0, 'CoachPanel 锁定后必须隐藏提交表单');
   coachH.dispose();
 
-  // 5. R-06: CrmTodoBoard 日程读取先成功再遭遇 401/403 撤权失败时，立即清除旧 scheduleData，不残留上次客户提醒
+  // 5. R-06 / P1-08 / P2-01: 日程轮询遭遇 403 MOBILE_SALES_REVOKED 同时清除 scheduleData 与客户列表快照；窄屏点击任务切 profile 且不启用 showR 遮罩
   let todoMode = 'ok';
   const todoH = createHarness(['CrmTodoBoard'], {
+    windowExtras: { innerWidth: 800 },
     fetch: async url => {
       const u = String(url);
       if (u.includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'r'.repeat(43), expiresAt: Date.now() + 600000 });
@@ -675,13 +817,25 @@ test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧�
   await new Promise(r => setTimeout(r, 25));
   todoH.mount(todoH.api.CrmTodoBoard, { revision: 1, tools: {}, leads: [] });
   await new Promise(r => setTimeout(r, 25));
-  todoH.mount(todoH.api.CrmTodoBoard, { revision: 1, tools: {}, leads: [] });
+  const todoLoaded = todoH.mount(todoH.api.CrmTodoBoard, { revision: 1, tools: {}, leads: [] });
   assert.ok(todoH.states.some(s => s && s.counts?.today === 3), '初次加载成功应写入 scheduleData 缓存');
+  assert.ok(todoH.states[2]?.items?.length === 1, '初次加载成功应存在客户列表快照');
+  // 打开待办抽屉并点击任务（窄屏 innerWidth=800）→ 验证绝不设置 drawer='showR'
+  todoH.states[14] = { bucket: 'active' };
+  const todoWithQueue = todoH.mount(todoH.api.CrmTodoBoard, { revision: 1, tools: {}, leads: [] });
+  const queueModal = findAll(todoWithQueue, n => typeof n.tag === 'function' && n.tag.name === 'PlanQueue')[0];
+  assert.ok(queueModal?.props?.onPick);
+  queueModal.props.onPick({ id: 't1', customerId: 'WECOM-1', state: 'open' });
+  const todoAfterPick = todoH.mount(todoH.api.CrmTodoBoard, { revision: 1, tools: {}, leads: [] });
+  assert.equal(todoH.states[13], '', '窄屏点击任务绝不得激活已下线的 showR 遮罩');
+  assert.ok(findAll(todoAfterPick, n => typeof n.tag === 'function' && n.tag.name === 'CrmStatusPanel')[0]?.props?.focusTask?.id === 't1');
+  // 随后日程轮询返回 403 MOBILE_SALES_REVOKED → 同时清除 scheduleData 与 page 客户列表快照
   todoMode = 'revoked';
   todoH.mount(todoH.api.CrmTodoBoard, { revision: 2, tools: {}, leads: [] });
   await new Promise(r => setTimeout(r, 25));
   todoH.mount(todoH.api.CrmTodoBoard, { revision: 2, tools: {}, leads: [] });
   assert.equal(todoH.states.some(s => s && s.counts?.today === 3), false, '撤权读取失败后必须立即清除 scheduleData 缓存');
+  assert.equal(todoH.states[2], null, '撤权读取失败后必须同步清空旧客户列表快照（P1-08）');
   todoH.dispose();
   dealsH.dispose(); dealsH2.dispose(); trH.dispose();
 });

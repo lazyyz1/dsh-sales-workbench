@@ -347,21 +347,36 @@
     const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
     const perUnitTail = /^(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/;
     const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
-    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百[\d零〇一二两三四五六七八九]*|k(?![a-z]))/gi;
-    const colloquialPricePattern = /(?:只要|只收|仅需|仅售)(?:约)?(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)/gi;
+    const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))/gi;
+    const colloquialPricePattern = /(?:只要|只需|只收|仅需|仅售|仅付|仅收|仅要|低至|每人|每位|每套|每期|每节|每年|每月|每天|单人)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d+(?:,\d{3})*(?:\.\d+)?(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))?|[零〇一二两三四五六七八九十百千万]+)/gi;
+    const perUnitNumberPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
       if (verification?.priceUnverified === true || text.includes('待核价')) return true;
-      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|百|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|押金|全款|尾款|优惠价|折后价|到手价|特价|活动价|早鸟价|团报价|预付|另收|立减|直降|减免|满减|抵扣)(?:是|为|约|只要|只收|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
+      const explicitPrice = /(?:人民币|RMB|CNY|[¥￥$€])[\d零〇一二两三四五六七八九十百千万]|(?:\d[\d,.]*|[零〇一二两三四五六七八九十百千万亿]+)(?:万|千|百|亿)?(?:元|块钱?|圆|美金|美元|折)|(?:原价|现价|门市价|刊例价|续费价|复训价|复购价|体验价|试听价|拼团价|套餐价|会员价|内部价|底价|报价|收费|费用|学费|报名费|售价|单价|总价|价格|定金|押金|全款|尾款|实付|应付|补交|补缴|优惠价|折后价|到手价|特价|活动价|早鸟价|团报价|预付|另收|立减|直降|减免|满减|抵扣)(?:是|为|约|只要|只需|只收|仅需|[:=]){0,3}[\d零〇一二两三四五六七八九十百千万]/i;
       let hasPrice = explicitPrice.test(text);
       if (!hasPrice) {
         colloquialPricePattern.lastIndex = 0;
         let match;
         while ((match = colloquialPricePattern.exec(text))) {
-          const after = text.slice(match.index + match[0].length);
-          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(match[0]) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
+          const raw = match[0];
+          const after = text.slice(match.index + raw.length);
+          const perUnit = perUnitTail.test(after) || (/[万千百]一$/.test(raw) && /^(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/.test(after));
           if (!perUnit && nonPriceUnitTail.test(after)) continue;
+          hasPrice = true;
+          break;
+        }
+      }
+      if (!hasPrice) {
+        perUnitNumberPattern.lastIndex = 0;
+        let match;
+        while ((match = perUnitNumberPattern.exec(text))) {
+          const before = text.slice(Math.max(0, match.index - 8), match.index);
+          const after = text.slice(match.index + match[0].length);
+          if (/(?:一共|共计|总计)$/.test(before) && /^(?:学员|学生|客户)/.test(after)) continue;
+          if (/^(?:[一二两三四五六七八九十]|1?\d)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)$/.test(match[0])) continue;
+          if (!/^(?:\d{3,}|[一二两三四五六七八九].*[万千百]|\d+(?:,\d{3})+)/.test(match[0])) continue;
           hasPrice = true;
           break;
         }
@@ -423,6 +438,8 @@
       const scope = useRef(null);
       const stream = useRef(null);
       const lastSeedId = useRef(null);
+      const latestMediaRevRef = useRef(plan?.data?.mediaRevision);
+      latestMediaRevRef.current = plan?.data?.mediaRevision;
       const [editing,setEditing] = useState(false);
       const box = useRef(null), editor = useRef(null);
       useEffect(() => {
@@ -460,10 +477,12 @@
         setEditing(false);
         setRunning(true);
         setNotice(null);
-        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:plan?.data?.mediaRevision, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:latestMediaRevRef.current, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        const withLiveRev = next => (next && next.mediaRevision == null && latestMediaRevRef.current != null
+          ? { ...next, mediaRevision: latestMediaRevRef.current } : next);
         setAnswer(state);
         const feed = v2SseParser(item => {
-          state = coachReduce(state, item);
+          state = withLiveRev(coachReduce(state, item));
           if (state.status === 'error' && v2Revocation(state.error.code)) controller.abort();
           if (live()) setAnswer(state);
         });
@@ -478,15 +497,17 @@
           stream.current = null;
         }
         if (!live()) return;
+        state = withLiveRev(state);
         setRunning(false);
         const code = state.error?.code;
         if (v2Revocation(code) === 'customer') { onRevoked?.(code); return setGone(true); }
-        if (['READ_ONLY', 'AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED',
+        const sessionRevoked = v2Revocation(code) === 'session' || code === 'MOBILE_SESSION_INVALID';
+        if (sessionRevoked || ['READ_ONLY', 'AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED',
           'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
           'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT', 'WECOM_BINDING_REQUIRED',
           'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) {
           setLocked(state.error.message);
-          if (['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE',
+          if (sessionRevoked || ['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE',
             'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(code)) {
             onRevoked?.(code);
           }
@@ -495,14 +516,27 @@
         setAnswer(state);
       }
 
-      const planReady = !plan || Boolean(plan.data || plan.error);
+      const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
+        Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
+      const planReady = !plan || Boolean(plan.data || (plan.error && !planRevocationError));
+      useEffect(() => {
+        if (!planRevocationError) return;
+        const code = planRevocationError.code;
+        if (v2Revocation(code) === 'customer' || planRevocationError.status === 404) {
+          onRevoked?.(code || 'CUSTOMER_ACCESS_REVOKED');
+          setGone(true);
+        } else {
+          setLocked(planRevocationError.message || '当前会话或权限已变更，暂不可使用 AI 军师。');
+          onRevoked?.(code || 'READ_ONLY');
+        }
+      }, [planRevocationError]);
       // 若发起生成时计划数据仍在加载，首个到达的 mediaRevision 补记为该答案基线，防止后续更新漏失效
       useEffect(() => {
         if (plan?.data?.mediaRevision == null) return;
         setAnswer(cur => (cur && cur.mediaRevision == null ? { ...cur, mediaRevision: plan.data.mediaRevision } : cur));
       }, [plan?.data?.mediaRevision]);
       useEffect(() => {
-        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady) return;
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady || locked || gone) return;
         if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
         onSeedUsed?.();
@@ -510,7 +544,7 @@
         setQuestion(nextQ);
         setPreset(seedTrigger.preset || '');
         void askCoach(seedTrigger.preset || '', nextQ);
-      }, [seedTrigger?.id, planReady]);
+      }, [seedTrigger?.id, planReady, locked, gone]);
 
       if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
         caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));

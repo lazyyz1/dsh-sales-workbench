@@ -276,9 +276,15 @@ export async function prepareUserProfile({
     const linuxDir = dirname(prepareScript);
     const harnessPkgStat = fileStamp(join(linuxDir, 'harness/package.json'));
     const sidebarScriptStat = fileStamp(join(linuxDir, 'office-sidebar.mjs'));
-    const stamp = JSON.stringify({ isAdmin: Boolean(isAdmin), repoRoot: resolve(repoRoot),
-      patchHash: createHash('sha256').update(patchContent).digest('hex'), sidebarPatchDigest,
-      prepareScriptStat, sidebarScriptStat, harnessPkgStat });
+    const stamp = JSON.stringify({
+      isAdmin: Boolean(isAdmin),
+      repoRoot: resolve(repoRoot),
+      patchHash: createHash('sha256').update(patchContent).digest('hex'),
+      ...(sidebarPatchDigest ? { sidebarPatchDigest } : {}),
+      prepareScriptStat,
+      ...(sidebarScriptStat ? { sidebarScriptStat } : {}),
+      harnessPkgStat,
+    });
     const stampFile = join(profile, '.profile-stamp');
     const current = existsSync(join(profile, 'package.json')) && existsSync(stampFile) &&
       readFileSync(stampFile, 'utf8') === stamp && (!harnessPkgStat || profileIsCurrent(profile, linuxDir, env));

@@ -219,8 +219,18 @@ export function prepareOfficeSidebar(profile, runtimePackage, { env = process.en
   }
   let upstream = upstreamDir;
   if (!upstream) {
+    if (!runtimePackage) {
+      return { enabled: false, reason: 'missing_upstream', patchBlock: '', outputSha256: '' };
+    }
     const require = createRequire(runtimePackage);
-    upstream = dirname(require.resolve(`${SIDEBAR_PACKAGE_NAME}/package.json`));
+    try {
+      upstream = dirname(require.resolve(`${SIDEBAR_PACKAGE_NAME}/package.json`));
+    } catch (error) {
+      if (error?.code === 'MODULE_NOT_FOUND' || error?.code === 'ERR_MODULE_NOT_FOUND') {
+        return { enabled: false, reason: 'missing_upstream', patchBlock: '', outputSha256: '' };
+      }
+      throw error;
+    }
   }
   const manifest = JSON.parse(readFileSync(join(upstream, 'package.json'), 'utf8'));
   if (manifest.name !== SIDEBAR_PACKAGE_NAME) {

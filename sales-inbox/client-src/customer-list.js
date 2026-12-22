@@ -73,15 +73,17 @@
       const [mediaRevision, setMediaRevision] = useState(0);
       const [sessionRevoked, setSessionRevoked] = useState(false);
       const shotPickerRef = useRef(null);
-      const allowWrite = !sessionRevoked;
       const plan = useCustomerPlan({
         id: currentId,
         customerName: card.name || '',
-        editable: allowWrite,
+        editable: !sessionRevoked,
         revision: mediaRevision,
         ready: true,
         onChanged: () => setMediaRevision(n => n + 1),
       });
+      const planRevoked = Boolean(plan.error && ([401, 403, 404].includes(plan.error.status) ||
+        Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)));
+      const allowWrite = !sessionRevoked && !planRevoked;
       return h('div', { className: 'sales-visual' },
         canShot && allowWrite && h(ScreenshotImport, {
           key: 'coach-shots:' + currentId,
@@ -648,7 +650,12 @@
         if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
         let active = true;
         getLead().then(result => {
-          if (active) setData(current => ({ ...current, ...result, bootstrap: false }));
+          if (active) setData(current => ({
+            ...current,
+            ...result,
+            capabilities: result.capabilities ?? (result.role !== current?.role || result.viewMode !== current?.viewMode ? undefined : current?.capabilities),
+            bootstrap: false,
+          }));
         }, error => { if (active) setFeedback({ text: error.message, error: true }); });
         return () => { active = false; };
       }, [salesAccess, needsCustomers, data?.bootstrap, onboardingPending]);
