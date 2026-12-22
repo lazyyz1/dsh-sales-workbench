@@ -10,7 +10,7 @@ import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createCustomerAnalysisQueue } from '../sales-inbox/customer-analysis.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
-import { idleTalk, triage, brief } from '../sales-inbox/customer-fact-materials.mjs';
+import { idleTalk, triage, brief, extractSegment, materialTurns, segmentsFor } from '../sales-inbox/customer-fact-materials.mjs';
 import { chatMaterials,materialsCurrent } from '../sales-inbox/modules/sidebar/coach-chat-sources.mjs';
 import { boundedContext,screenAnswer,maxContext } from '../sales-inbox/modules/sidebar/coach-facts.mjs';
 import { filterFinancial,publicArchive } from '../sales-inbox/customer-finance.mjs';
@@ -584,4 +584,13 @@ test('顶部摘要只放简短说法，不拼整句原话',()=>{
   assert.equal(brief(field('学员三百多','老师挺多'),'scale'),'学员三百多');
   assert.equal(brief({state:'value',manual:true,value:'杭州，两家店'}),'杭州，两家店');
   assert.equal(brief({state:'unknown',value:''}),'');
+});
+
+test('未核对的销售标签可能标错，疑似联系限制仍留待核',()=>{
+  const r=recording('pend',['以后别打电话，微信联系','我们在杭州'],{speakerReviewPending:true});
+  r.transcript.segments.forEach(s=>s.speaker='销售');
+  const [segment]=segmentsFor(materialTurns({id:'x'},[],[r]));
+  const facts=extractSegment(segment,{facts:[{ref:'t1',field:'contact',quote:'以后别打电话',value:'以后别打电话',assertion:'statement',restriction:'textOnly'},
+    {ref:'t2',field:'region',quote:'我们在杭州',value:'杭州',assertion:'statement'}]});
+  assert.deepEqual(facts.map(x=>[x.field,x.confirmed]),[['contact',false]]);
 });

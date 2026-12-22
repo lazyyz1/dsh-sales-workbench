@@ -281,7 +281,8 @@ export function extractSegment(segment, output) {
         masked.test(quote) || attack.test(t.text) || excluded.has(assertion)) continue;
     if (assertion==='question' && field!=='inquiry' || assertion==='goal' && numeric.has(field)) continue;
     const sales=seller(t);
-    if (sales && !['salesAction','material'].includes(field)) continue;
+    // An unchecked label may be wrong. Keep a possible contact restriction for review.
+    if (sales && !['salesAction','material',...(t.speaker==='销售' ? [] : ['contact'])].includes(field)) continue;
     const offset=t.text.indexOf(quote);
     const clause=clauseAt(t.text,offset+quote.indexOf(value),value.length);
     const sentence=t.text.slice(0,offset).split(/[。；！？!?\n]/).at(-1)+quote+
