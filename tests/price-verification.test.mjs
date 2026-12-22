@@ -332,3 +332,66 @@ test('核价流：分片拆开序号、产品说明和段落分界，只有当�
   assert.ok(answer.drafts[1].priceVerification.priceUnverified);
   assert.doesNotMatch(answer.drafts[1].text,/5880/);
 });
+
+test('同行多档逐笔取前置标签或紧接金额的括号，保留原排版和来源',()=>{
+  for (const gap of [' ','，','、',' / ',' | ','<br>','<br />','；或','；','\n']) {
+    for (const [name,first,second] of [
+      ['明日少年','单年级 5,880 元/年','小学全阶 29,600 元/年'],
+      ['求知学府','单家 70,800 元/年','两家及以上联报 60,800 元/家/年'],
+      ['明日少年','**5,880 元**/年（单年级）','29,600 元/年(小学全阶)'],
+      ['求知学府','70,800 元（单家）','60,800 元/家/年（两家及以上联报）'],
+    ]) for(const partial of [true,false]) {
+      const text=name+'：'+first+gap+second;
+      assert.deepEqual(evaluate(text,all,partial),{text,priceVerification:{priceUnverified:false,citations:[refFor(name)]}},text);
+    }
+  }
+  for (const text of ['|产品|价格|\n|明日少年|5880元（单年级）<br>全阶29600元|',
+    '明日少年：单年级5880元/年（或小学全阶29600元/年）',
+    '明日少年：单年级5880元/年、29600元（全阶）','明日少年：５８８０元（单年级）／年｜小学全阶２９６００元']) {
+    assert.equal(evaluate(text).text,text,text);
+  }
+});
+
+test('同行多档不借用别笔的标签，反写、冲突、歧义、换产品和非官方价均遮掉',()=>{
+  for (const text of [
+    '明日少年 5880元/年（小学全阶）、29600元/年（单年级）',
+    '求知学府 70800元（两家及以上联报） | 60800元/年(单家)',
+    '求知学府：单家60800元/年<br>两家及以上联报70800元/年',
+    '明日少年：单年级29600元/年；或全阶5880元/年',
+    '明日少年：单年级29600元/年（或小学全阶5880元/年）',
+    '明日少年：单年级5880元（全阶） 全阶29600元（单年级）',
+    '明日少年：单年级、全阶5880元','求知学府：单家或两家及以上联报60800元',
+    '|产品|单年级|全阶|\n|明日少年|5880元（全阶）|29600元（单年级）|',
+    '明日少年：5880元（单年级）是折后价','竞品求知学府 60800元（两家联报）',
+    '共创联合校 8.6万元（按工程量核定）','远航营 5880元（单年级）',
+  ]) for(const partial of [true,false]){
+    const r=evaluate(text,all,partial);
+    assert.ok(r.priceVerification.priceUnverified,text);
+    assert.doesNotMatch(r.text,/5880|29600|70800|60800|8\.6/,text);
+  }
+  for(const tail of ['5880元','全阶5880元','远航营全阶29600元','其他方案全阶29600元']){
+    const text='明日少年 5880元（单年级） | '+tail;
+    assert.equal(evaluate(text).text,'明日少年 5880元（单年级） | '+tail.replace(/\d+元/,'［待核价］'),text);
+    assert.doesNotMatch(evaluate(text,all,false).text,/\d+元/);
+  }
+});
+
+test('知识库本身同一格内的后置档位也要逐笔绑定，冲突标注不能成为依据',()=>{
+  const item={headers:['产品','价格'],cells:['明日少年','5880元（单年级） 29600元（小学全阶） 单年级3999元（全阶）'],
+    firstCell:'明日少年',section:'核准价目',anchor:'tiers'};
+  item.text=item.cells.join('；');
+  const index=buildKnowledgeIndex([{key:'product',title:'课程价格',path:'产品价格',url:'https://fixture.example/wiki/prices',
+    content:{revision:1,rows:[item]}}],{product:'product'});
+  const r=index.search([],{question:'明日少年价格'});
+  assert.deepEqual(r.candidates.flatMap(k=>k.quoteFacts.map(f=>[f.key,f.grade])),[[588000,'单年级'],[2960000,'全阶']]);
+});
+
+test('后置档位跨帧时避免提前放出被调换的价格',async()=>{
+  const parts=['明日少','年：5,','880元/年（全','阶）<br>29,600元/年（小学全','阶）。'];
+  const raw=parts.map(s=>asRow(s,all)).join('')+JSON.stringify({drafts:[]});
+  const sent=[];
+  const result=await upstream(new Response([...raw].map(frame).join('')+'data: [DONE]\n\n'))(
+    {mode:'chat',knowledge,intent:{}},new AbortController().signal,(_name,data)=>sent.push(data.text),()=>{});
+  assert.equal(sent.join(''),result.text);
+  assert.equal(result.text,'明日少年：［待核价］/年（全阶）<br>29,600元/年（小学全阶）。');
+});

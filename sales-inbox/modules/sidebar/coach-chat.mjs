@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { businessTimezone } from '../../business-clock.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isContactRestricted } from '../../purchase-grading.mjs';
@@ -42,7 +43,25 @@ export function parseChat(body) {
     conversationId:conversationId === undefined ? undefined : boundedText(conversationId,128) };
 }
 
-const snapshotNote = sync => '\n当前参考的是 '+sync.syncedAt+' 的知识快照，部分资料未能及时刷新，请核实最新口径。';
+const snapshotClock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone:businessTimezone, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23',
+});
+function snapshotNote(sync) {
+  const at=Date.parse(sync.syncedAt);
+  if (!Number.isFinite(at)) return '\n部分资料未能及时刷新，当前参考的是较早的知识快照，请核实最新口径。';
+  const {month,day,hour,minute}=Object.fromEntries(snapshotClock.formatToParts(at).map(p=>[p.type,p.value]));
+  return '\n当前参考的是北京时间 '+month+' 月 '+day+' 日 '+hour+':'+minute+' 的知识快照，部分资料未能及时刷新，请核实最新口径。';
+}
+
+// 只拆出服务端原样追加的提示，兼容旧版 ISO 后缀，时间不参与正文核价。
+function snapshotParts(row) {
+  const sync=row.meta.knowledgeSync, text=row.answer.text;
+  if (sync?.state!=='stale') return {body:text,note:''};
+  const note=snapshotNote(sync);
+  const legacy='\n当前参考的是 '+sync.syncedAt+' 的知识快照，部分资料未能及时刷新，请核实最新口径。';
+  const suffix=[note,legacy].find(value=>text.endsWith(value));
+  return {body:suffix ? text.slice(0,-suffix.length) : text,note};
+}
 
 // 生成完成后，快照可能在下次查看或重试前越过 5 分钟。只改变展示，不覆盖原始回执。
 export function reviewDraftPrices(row,index) {
@@ -55,9 +74,7 @@ export function reviewDraftPrices(row,index) {
   // 只复核落库时已核准的引用，不能从别的句子、别的草稿或后续轮次借用依据。
   const drafts=row.answer.drafts.map(draft=>({...draft,...verifyPrices(draft.text,fresh,
     draft.priceVerification.citations,{strict:true})}));
-  const prior=row.meta.knowledgeSync;
-  const note=prior?.state==='stale' ? snapshotNote(prior) : '';
-  const body=note && row.answer.text.endsWith(note) ? row.answer.text.slice(0,-note.length) : row.answer.text;
+  const {body,note}=snapshotParts(row);
   // 受控的冲突提示展示各方原价，不可作为已核价的报价或草稿。
   const reviewed=row.conflict ? {text:stripKnowledgeMarkers(body)} :
     verifyPrices(body,used,row.answer.priceVerification.citations,{strict:true,partial:true});
@@ -100,7 +117,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
     ...(missingCalls && { missingCalls }), ...(invalidated && { invalidatedReason:'context_changed' }) };
   send('meta',meta);
   status('answering');
-  Object.assign(context, { knowledge, knowledgeStatus, knowledgeSync:sync, intent:{ ...intent, products:result.products || [] } });
+  Object.assign(context, { knowledge, knowledgeStatus, knowledgeSync:sync && {state:sync.state}, intent:{ ...intent, products:result.products || [] } });
   let answer;
   const missingFact=result.hit===false && !customerId && !canAnswerWithoutLookup(context);
   if (privateQuery || result.privateQuery || missingFact || differences?.length) {
@@ -136,17 +153,19 @@ export async function batchesCurrent(row, identity, customerId, confirmedBatch, 
 
 function historyAnswer(row, stale, index) {
   const { answer, at, meta } = row;
-  const shown = { ...answer, text:stripKnowledgeMarkers(answer.text), role:'assistant', at, knowledge:meta.knowledge };
+  const shown = { ...answer, role:'assistant', at, knowledge:meta.knowledge };
   const knowledgeChanged = !referencesCurrent(row,index);
   if (!stale && !knowledgeChanged) return {...shown,...reviewDraftPrices(row,index).answer};
+  const {body,note}=snapshotParts(row);
+  shown.text=stripKnowledgeMarkers(body);
   // 已失效的建议不再提供可操作草稿。无法复核当时知识版本时也不展示旧金额。
   if (knowledgeChanged) {
     const remaining = (row.references ?? []).filter(([,stamp]) => index.has(stamp))
       .map(([ref,stamp]) => ({ ...index.get(stamp),ref }));
-    Object.assign(shown, verifyPrices(answer.text,remaining,answer.priceVerification.citations,{ strict:true, partial:true }));
+    Object.assign(shown, verifyPrices(body,remaining,answer.priceVerification.citations,{ strict:true, partial:true }));
     shown.priceVerification.priceUnverified ||= answer.priceVerification.priceUnverified;
   }
-  return { ...shown, stale:true, drafts:[] };
+  return { ...shown, text:shown.text+note, stale:true, drafts:[] };
 }
 
 export function chatReadRoutes(options) {
