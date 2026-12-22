@@ -407,7 +407,9 @@
       const [drawer, setDrawer] = useState('');
       const [queue, setQueue] = useState(null);
       const [legacy, setLegacy] = useState(false);
+      const [sessionRevoked, setSessionRevoked] = useState(false);
       const cycle = useRef(null);
+      const listSeqRef = useRef(0);
       const shell = useRef(null);
       const callScope = useRef(null);
       useEffect(() => {
@@ -416,7 +418,7 @@
         return () => controller.abort();
       }, []);
 
-      useEffect(() => { if (externalSelectedId) setSelectedId(externalSelectedId); }, [externalSelectedId]);
+      useEffect(() => { if (externalSelectedId && !sessionRevoked) setSelectedId(externalSelectedId); }, [externalSelectedId, sessionRevoked]);
       function onDraftChange(id, dirty) {
         setDraftIds(prev => {
           if (dirty === prev.has(id)) return prev;
@@ -440,19 +442,29 @@
         cycle.current?.abort();
         const controller = new AbortController();
         cycle.current = controller;
+        const seq = ++listSeqRef.current;
         setLoading(true);
         setError('');
         try {
           const result = await crmReadFirst(next, v2Request, controller.signal);
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || listSeqRef.current !== seq) return;
+          setSessionRevoked(false);
           setLegacy(result.legacy);
           setFilters(result.query);
           setPage(result.data);
           if (reset) resetScroll();
         } catch (failure) {
-          if (!controller.signal.aborted) { setPage(null); setError(failure.message); }
+          if (!controller.signal.aborted && listSeqRef.current === seq) {
+            setPage(null);
+            if ([401, 403].includes(failure.status) || Boolean(v2Revocation(failure.code))) {
+              setSessionRevoked(true);
+              setSelectedId('');
+              onSelectCustomer?.('');
+            }
+            setError(failure.message);
+          }
         } finally {
-          if (!controller.signal.aborted) setLoading(false);
+          if (!controller.signal.aborted && listSeqRef.current === seq) setLoading(false);
         }
       }
       async function more() {
@@ -514,8 +526,9 @@
       const items = !sopFilter ? rawItems
         : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
           : rawItems.filter(c => c.screenshotUpload?.suggested);
-      const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-        ? selectedId : (externalSelectedId || items[0]?.id || '');
+      const activeId = sessionRevoked ? ''
+        : (selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
+          ? selectedId : (externalSelectedId || items[0]?.id || ''));
       const activeCard = items.find(c => c.id === activeId) || null;
       // P1-05: 保留无头跨客户到期提醒与计划摘要订阅（不渲染厚重日程轴，仅到期时轻提醒 + 开放「我的安排」队列）
       const visiblePlanIds = [...new Set([activeId, ...rawItems.slice(-49).map(c => c.id)]
@@ -525,13 +538,17 @@
       if (visiblePlanIds) scheduleQuery.set('visible', visiblePlanIds);
       const scheduleRead = usePlanRead('/customers/followups?' + scheduleQuery, revision + ':' + planRevision);
       useEffect(() => {
-        // R-06 / P1-08: 撤权或读取失败时立即清除旧提醒缓存；明确会话/资格撤权时同步清空旧客户列表快照
+        // R-06 / P1-08: 撤权或读取失败时立即清除旧提醒缓存；明确会话/资格撤权时中止在途列表请求、清空客户快照并清除父级选择，阻止旧详情继续挂载
         if (scheduleRead.error) {
           setScheduleData(null);
           const err = scheduleRead.error;
           if ([401, 403].includes(err.status) || Boolean(v2Revocation(err.code))) {
+            listSeqRef.current += 1;
+            cycle.current?.abort();
+            setSessionRevoked(true);
             setPage(null);
             setSelectedId('');
+            onSelectCustomer?.('');
             setError(err.message || '当前销售权限已变更，请重新登录。');
           }
         } else {
@@ -764,8 +781,10 @@
           if (startSignal?.aborted || scope.current?.signal !== startSignal || revokeSeqRef.current !== seq || activeIdRef.current !== id) return;
           const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
           if (!uncertain && revokeKeys.current.get(attemptKey) === requestId) revokeKeys.current.delete(attemptKey);
-          // R-03 / P1-02: 撤销被 401/403/404 拒绝时立即降级或清空旧成交快照，并同步通知父级客户卡锁定全部写入口
-          if (failure.status === 401 || failure.status === 404 ||
+          // R-03 / P1-02: 区分 DEAL_NOT_FOUND（仅单笔成交不存在，刷新成交列表不删客户卡）与客户不存在/撤权
+          if (failure.code === 'DEAL_NOT_FOUND') {
+            await load(startSignal);
+          } else if (failure.status === 401 || (failure.status === 404 && failure.code !== 'DEAL_NOT_FOUND') ||
               ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT', 'MOBILE_SESSION_INVALID'].includes(failure.code)) {
             canWriteRef.current = false;
             setState(null);
@@ -1343,9 +1362,9 @@
         else noteDrafts.current.delete(id);
       }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteTags, noteNextDate]);
 
-      // R-03 / P1-02 / P2-03: 统一收口 CRM、速记与成交子面板的撤权与客户消失处理，确保整张客户卡同步锁写
+      // R-03 / P1-02 / P2-03: 统一收口 CRM、速记与成交子面板的撤权与客户消失处理，严格区分 DEAL_NOT_FOUND 与客户丢失
       function handleWriteRevocation(failure, signal = scope.current?.signal) {
-        if (!failure) return false;
+        if (!failure || failure.code === 'DEAL_NOT_FOUND') return false;
         const action = crmErrorAction(failure);
         if (action === 'missing' || failure.status === 404 || ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED'].includes(failure.code)) {
           editableRef.current = false;

@@ -344,12 +344,12 @@
       }));
     }
 
-    const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
-    const perUnitTail = /^(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/;
+    const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分|秒|号|点钟?|周|星期|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
+    const perUnitTail = /^(?:每|一|\/)(?:位|人|个|套|期|节|天|年|月|次|名|科|门|课|课时)/;
     const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
     const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))/gi;
-    const colloquialPricePattern = /(?:只要|只需|只收|仅需|仅售|仅付|仅收|仅要|低至|每人|每位|每套|每期|每节|每年|每月|每天|单人)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d+(?:,\d{3})*(?:\.\d+)?(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))?|[零〇一二两三四五六七八九十百千万]+)/gi;
-    const perUnitNumberPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/gi;
+    const colloquialPricePattern = /(?:只要|只需|只收|仅需|仅售|仅付|仅收|仅要|低至|每人|每位|每套|每期|每节|单人)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d+(?:,\d{3})*(?:\.\d+)?(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))?|[零〇一二两三四五六七八九十百千万]+)|(?:每年|每月|每天)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d{3,}(?:,\d{3})*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:\d+(?:\.\d+)?|[一二两三四五六七八九][零〇一二两三四五六七八九十]*)(?:万|千|百(?!万)|k(?![a-z])))/gi;
+    const perUnitNumberPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)(?:每|一|\/)(?:位|人|个|套|期|节|天|年|月|次|名|科|门|课|课时)/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
@@ -375,8 +375,7 @@
           const before = text.slice(Math.max(0, match.index - 8), match.index);
           const after = text.slice(match.index + match[0].length);
           if (/(?:一共|共计|总计)$/.test(before) && /^(?:学员|学生|客户)/.test(after)) continue;
-          if (/^(?:[一二两三四五六七八九十]|1?\d)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)$/.test(match[0])) continue;
-          if (!/^(?:\d{3,}|[一二两三四五六七八九].*[万千百]|\d+(?:,\d{3})+)/.test(match[0])) continue;
+          if (!/^(?:\d{2,}(?:\.\d+)?|\d+(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?[万千百]|[一二两三四五六七八九][零〇一二两三四五六七八九十]*[万千百])/.test(match[0])) continue;
           hasPrice = true;
           break;
         }
@@ -440,6 +439,9 @@
       const lastSeedId = useRef(null);
       const latestMediaRevRef = useRef(plan?.data?.mediaRevision);
       latestMediaRevRef.current = plan?.data?.mediaRevision;
+      const latchedRevRef = useRef(null);
+      const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
+        Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
       const [editing,setEditing] = useState(false);
       const box = useRef(null), editor = useRef(null);
       useEffect(() => {
@@ -458,7 +460,7 @@
       const live = () => !scope.current?.signal.aborted;
 
       async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || stream.current || locked || !live()) return;
+        if (running || stream.current || locked || gone || planRevocationError || !live()) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
@@ -477,9 +479,18 @@
         setEditing(false);
         setRunning(true);
         setNotice(null);
-        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:latestMediaRevRef.current, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
-        const withLiveRev = next => (next && next.mediaRevision == null && latestMediaRevRef.current != null
-          ? { ...next, mediaRevision: latestMediaRevRef.current } : next);
+        // P1-07: 每轮请求锁存首个有效材料版本，后续流途中材料连续变化不得覆写本轮基线
+        latchedRevRef.current = latestMediaRevRef.current ?? null;
+        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:latchedRevRef.current ?? undefined, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        const withLiveRev = next => {
+          if (!next || next.mediaRevision != null) return next;
+          const latched = latchedRevRef.current ?? latestMediaRevRef.current;
+          if (latched != null) {
+            latchedRevRef.current = latched;
+            return { ...next, mediaRevision: latched };
+          }
+          return next;
+        };
         setAnswer(state);
         const feed = v2SseParser(item => {
           state = withLiveRev(coachReduce(state, item));
@@ -516,9 +527,8 @@
         setAnswer(state);
       }
 
-      const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
-        Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
-      const planReady = !plan || Boolean(plan.data || (plan.error && !planRevocationError));
+      // P1-01: 明确撤权/勿扰错误必须优先于任何遗留 plan.data 就绪判断
+      const planReady = !plan || (!planRevocationError && Boolean(plan.data || plan.error));
       useEffect(() => {
         if (!planRevocationError) return;
         const code = planRevocationError.code;
@@ -530,13 +540,16 @@
           onRevoked?.(code || 'READ_ONLY');
         }
       }, [planRevocationError]);
-      // 若发起生成时计划数据仍在加载，首个到达的 mediaRevision 补记为该答案基线，防止后续更新漏失效
+      // P1-07: 若发起生成时计划数据仍在加载，仅锁存首个到达的 mediaRevision 为该轮答案基线，绝不被后续更新重写
       useEffect(() => {
         if (plan?.data?.mediaRevision == null) return;
+        if (stream.current && latchedRevRef.current == null) {
+          latchedRevRef.current = plan.data.mediaRevision;
+        }
         setAnswer(cur => (cur && cur.mediaRevision == null ? { ...cur, mediaRevision: plan.data.mediaRevision } : cur));
       }, [plan?.data?.mediaRevision]);
       useEffect(() => {
-        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady || locked || gone) return;
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady || locked || gone || planRevocationError) return;
         if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
         onSeedUsed?.();

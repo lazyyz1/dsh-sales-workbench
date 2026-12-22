@@ -43,7 +43,7 @@
         generationRef.current += 1;
         const origin = window.location.origin;
         iframeReadyRef.current = false;
-        loggedOutRef.current = false;
+        // P0-02: 切 docSrc 时不提前清除 loggedOutRef，必须等新 iframe 文档实际触发 onLoad 才解除登出锁，彻底封死文档切换窗口
         const clearNavTimer = () => {
           if (navTimeoutRef.current) {
             clearTimeout(navTimeoutRef.current);

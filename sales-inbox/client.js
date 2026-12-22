@@ -5541,12 +5541,12 @@ function screenshotDraftImages(item, localFiles) {
       }));
     }
 
-    const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
-    const perUnitTail = /^(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/;
+    const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分|秒|号|点钟?|周|星期|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
+    const perUnitTail = /^(?:每|一|\/)(?:位|人|个|套|期|节|天|年|月|次|名|科|门|课|课时)/;
     const nonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:达共约超]*$/;
     const scaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))/gi;
-    const colloquialPricePattern = /(?:只要|只需|只收|仅需|仅售|仅付|仅收|仅要|低至|每人|每位|每套|每期|每节|每年|每月|每天|单人)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d+(?:,\d{3})*(?:\.\d+)?(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))?|[零〇一二两三四五六七八九十百千万]+)/gi;
-    const perUnitNumberPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)(?:每|一)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)/gi;
+    const colloquialPricePattern = /(?:只要|只需|只收|仅需|仅售|仅付|仅收|仅要|低至|每人|每位|每套|每期|每节|单人)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d+(?:,\d{3})*(?:\.\d+)?(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))?|[零〇一二两三四五六七八九十百千万]+)|(?:每年|每月|每天)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d{3,}(?:,\d{3})*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:\d+(?:\.\d+)?|[一二两三四五六七八九][零〇一二两三四五六七八九十]*)(?:万|千|百(?!万)|k(?![a-z])))/gi;
+    const perUnitNumberPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)(?:每|一|\/)(?:位|人|个|套|期|节|天|年|月|次|名|科|门|课|课时)/gi;
     function coachDraftNeedsPriceCheck(draft) {
       const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
       const verification = draft?.priceVerification;
@@ -5572,8 +5572,7 @@ function screenshotDraftImages(item, localFiles) {
           const before = text.slice(Math.max(0, match.index - 8), match.index);
           const after = text.slice(match.index + match[0].length);
           if (/(?:一共|共计|总计)$/.test(before) && /^(?:学员|学生|客户)/.test(after)) continue;
-          if (/^(?:[一二两三四五六七八九十]|1?\d)(?:位|人|个|套|期|节|天|年|月|次|名|科|门)$/.test(match[0])) continue;
-          if (!/^(?:\d{3,}|[一二两三四五六七八九].*[万千百]|\d+(?:,\d{3})+)/.test(match[0])) continue;
+          if (!/^(?:\d{2,}(?:\.\d+)?|\d+(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?[万千百]|[一二两三四五六七八九][零〇一二两三四五六七八九十]*[万千百])/.test(match[0])) continue;
           hasPrice = true;
           break;
         }
@@ -5637,6 +5636,9 @@ function screenshotDraftImages(item, localFiles) {
       const lastSeedId = useRef(null);
       const latestMediaRevRef = useRef(plan?.data?.mediaRevision);
       latestMediaRevRef.current = plan?.data?.mediaRevision;
+      const latchedRevRef = useRef(null);
+      const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
+        Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
       const [editing,setEditing] = useState(false);
       const box = useRef(null), editor = useRef(null);
       useEffect(() => {
@@ -5655,7 +5657,7 @@ function screenshotDraftImages(item, localFiles) {
       const live = () => !scope.current?.signal.aborted;
 
       async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || stream.current || locked || !live()) return;
+        if (running || stream.current || locked || gone || planRevocationError || !live()) return;
         const activePreset = overridePreset !== null ? overridePreset : preset;
         const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
         if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
@@ -5674,9 +5676,18 @@ function screenshotDraftImages(item, localFiles) {
         setEditing(false);
         setRunning(true);
         setNotice(null);
-        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:latestMediaRevRef.current, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
-        const withLiveRev = next => (next && next.mediaRevision == null && latestMediaRevRef.current != null
-          ? { ...next, mediaRevision: latestMediaRevRef.current } : next);
+        // P1-07: 每轮请求锁存首个有效材料版本，后续流途中材料连续变化不得覆写本轮基线
+        latchedRevRef.current = latestMediaRevRef.current ?? null;
+        let state = { status: 'streaming', expectedCustomerId:lead.id, mediaRevision:latchedRevRef.current ?? undefined, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        const withLiveRev = next => {
+          if (!next || next.mediaRevision != null) return next;
+          const latched = latchedRevRef.current ?? latestMediaRevRef.current;
+          if (latched != null) {
+            latchedRevRef.current = latched;
+            return { ...next, mediaRevision: latched };
+          }
+          return next;
+        };
         setAnswer(state);
         const feed = v2SseParser(item => {
           state = withLiveRev(coachReduce(state, item));
@@ -5713,9 +5724,8 @@ function screenshotDraftImages(item, localFiles) {
         setAnswer(state);
       }
 
-      const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
-        Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
-      const planReady = !plan || Boolean(plan.data || (plan.error && !planRevocationError));
+      // P1-01: 明确撤权/勿扰错误必须优先于任何遗留 plan.data 就绪判断
+      const planReady = !plan || (!planRevocationError && Boolean(plan.data || plan.error));
       useEffect(() => {
         if (!planRevocationError) return;
         const code = planRevocationError.code;
@@ -5727,13 +5737,16 @@ function screenshotDraftImages(item, localFiles) {
           onRevoked?.(code || 'READ_ONLY');
         }
       }, [planRevocationError]);
-      // 若发起生成时计划数据仍在加载，首个到达的 mediaRevision 补记为该答案基线，防止后续更新漏失效
+      // P1-07: 若发起生成时计划数据仍在加载，仅锁存首个到达的 mediaRevision 为该轮答案基线，绝不被后续更新重写
       useEffect(() => {
         if (plan?.data?.mediaRevision == null) return;
+        if (stream.current && latchedRevRef.current == null) {
+          latchedRevRef.current = plan.data.mediaRevision;
+        }
         setAnswer(cur => (cur && cur.mediaRevision == null ? { ...cur, mediaRevision: plan.data.mediaRevision } : cur));
       }, [plan?.data?.mediaRevision]);
       useEffect(() => {
-        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady || locked || gone) return;
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady || locked || gone || planRevocationError) return;
         if (running || stream.current) { onSeedUsed?.(); return; }
         lastSeedId.current = seedTrigger.id;
         onSeedUsed?.();
@@ -8211,7 +8224,9 @@ function screenshotDraftImages(item, localFiles) {
       const [drawer, setDrawer] = useState('');
       const [queue, setQueue] = useState(null);
       const [legacy, setLegacy] = useState(false);
+      const [sessionRevoked, setSessionRevoked] = useState(false);
       const cycle = useRef(null);
+      const listSeqRef = useRef(0);
       const shell = useRef(null);
       const callScope = useRef(null);
       useEffect(() => {
@@ -8220,7 +8235,7 @@ function screenshotDraftImages(item, localFiles) {
         return () => controller.abort();
       }, []);
 
-      useEffect(() => { if (externalSelectedId) setSelectedId(externalSelectedId); }, [externalSelectedId]);
+      useEffect(() => { if (externalSelectedId && !sessionRevoked) setSelectedId(externalSelectedId); }, [externalSelectedId, sessionRevoked]);
       function onDraftChange(id, dirty) {
         setDraftIds(prev => {
           if (dirty === prev.has(id)) return prev;
@@ -8244,19 +8259,29 @@ function screenshotDraftImages(item, localFiles) {
         cycle.current?.abort();
         const controller = new AbortController();
         cycle.current = controller;
+        const seq = ++listSeqRef.current;
         setLoading(true);
         setError('');
         try {
           const result = await crmReadFirst(next, v2Request, controller.signal);
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || listSeqRef.current !== seq) return;
+          setSessionRevoked(false);
           setLegacy(result.legacy);
           setFilters(result.query);
           setPage(result.data);
           if (reset) resetScroll();
         } catch (failure) {
-          if (!controller.signal.aborted) { setPage(null); setError(failure.message); }
+          if (!controller.signal.aborted && listSeqRef.current === seq) {
+            setPage(null);
+            if ([401, 403].includes(failure.status) || Boolean(v2Revocation(failure.code))) {
+              setSessionRevoked(true);
+              setSelectedId('');
+              onSelectCustomer?.('');
+            }
+            setError(failure.message);
+          }
         } finally {
-          if (!controller.signal.aborted) setLoading(false);
+          if (!controller.signal.aborted && listSeqRef.current === seq) setLoading(false);
         }
       }
       async function more() {
@@ -8318,8 +8343,9 @@ function screenshotDraftImages(item, localFiles) {
       const items = !sopFilter ? rawItems
         : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
           : rawItems.filter(c => c.screenshotUpload?.suggested);
-      const activeId = selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-        ? selectedId : (externalSelectedId || items[0]?.id || '');
+      const activeId = sessionRevoked ? ''
+        : (selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
+          ? selectedId : (externalSelectedId || items[0]?.id || ''));
       const activeCard = items.find(c => c.id === activeId) || null;
       // P1-05: 保留无头跨客户到期提醒与计划摘要订阅（不渲染厚重日程轴，仅到期时轻提醒 + 开放「我的安排」队列）
       const visiblePlanIds = [...new Set([activeId, ...rawItems.slice(-49).map(c => c.id)]
@@ -8329,13 +8355,17 @@ function screenshotDraftImages(item, localFiles) {
       if (visiblePlanIds) scheduleQuery.set('visible', visiblePlanIds);
       const scheduleRead = usePlanRead('/customers/followups?' + scheduleQuery, revision + ':' + planRevision);
       useEffect(() => {
-        // R-06 / P1-08: 撤权或读取失败时立即清除旧提醒缓存；明确会话/资格撤权时同步清空旧客户列表快照
+        // R-06 / P1-08: 撤权或读取失败时立即清除旧提醒缓存；明确会话/资格撤权时中止在途列表请求、清空客户快照并清除父级选择，阻止旧详情继续挂载
         if (scheduleRead.error) {
           setScheduleData(null);
           const err = scheduleRead.error;
           if ([401, 403].includes(err.status) || Boolean(v2Revocation(err.code))) {
+            listSeqRef.current += 1;
+            cycle.current?.abort();
+            setSessionRevoked(true);
             setPage(null);
             setSelectedId('');
+            onSelectCustomer?.('');
             setError(err.message || '当前销售权限已变更，请重新登录。');
           }
         } else {
@@ -8568,8 +8598,10 @@ function screenshotDraftImages(item, localFiles) {
           if (startSignal?.aborted || scope.current?.signal !== startSignal || revokeSeqRef.current !== seq || activeIdRef.current !== id) return;
           const uncertain = ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(failure.code) || (failure.status >= 500 && failure.status < 600);
           if (!uncertain && revokeKeys.current.get(attemptKey) === requestId) revokeKeys.current.delete(attemptKey);
-          // R-03 / P1-02: 撤销被 401/403/404 拒绝时立即降级或清空旧成交快照，并同步通知父级客户卡锁定全部写入口
-          if (failure.status === 401 || failure.status === 404 ||
+          // R-03 / P1-02: 区分 DEAL_NOT_FOUND（仅单笔成交不存在，刷新成交列表不删客户卡）与客户不存在/撤权
+          if (failure.code === 'DEAL_NOT_FOUND') {
+            await load(startSignal);
+          } else if (failure.status === 401 || (failure.status === 404 && failure.code !== 'DEAL_NOT_FOUND') ||
               ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT', 'MOBILE_SESSION_INVALID'].includes(failure.code)) {
             canWriteRef.current = false;
             setState(null);
@@ -9147,9 +9179,9 @@ function screenshotDraftImages(item, localFiles) {
         else noteDrafts.current.delete(id);
       }, [id, noteDrafts, shotDrafts, detail, gone, mayWrite, noteTags, noteNextDate]);
 
-      // R-03 / P1-02 / P2-03: 统一收口 CRM、速记与成交子面板的撤权与客户消失处理，确保整张客户卡同步锁写
+      // R-03 / P1-02 / P2-03: 统一收口 CRM、速记与成交子面板的撤权与客户消失处理，严格区分 DEAL_NOT_FOUND 与客户丢失
       function handleWriteRevocation(failure, signal = scope.current?.signal) {
-        if (!failure) return false;
+        if (!failure || failure.code === 'DEAL_NOT_FOUND') return false;
         const action = crmErrorAction(failure);
         if (action === 'missing' || failure.status === 404 || ['CUSTOMER_NOT_FOUND', 'CUSTOMER_ACCESS_REVOKED'].includes(failure.code)) {
           editableRef.current = false;
@@ -13397,6 +13429,17 @@ function callPendingList({request,signal,onSelect,customerId}) {
             clearTimeout(timeout);
             hostGenerationRef.current = msg.generation;
             setHostSubmenuActive(msg.submenuAvailable === true);
+            // P1-06: ACK 到达后立即补发当前最新权限快照，关闭「ACK 到达前角色已降级」的时序缺口
+            const latest = navStateLatest.current;
+            if (latest) {
+              post({
+                type: 'SALES_STATE_SYNC',
+                generation: msg.generation,
+                module: latest.activeModule,
+                capabilities: latest.capabilities,
+                salesAccess: latest.salesAccess,
+              });
+            }
             return;
           }
           if (msg.type === 'SALES_NAVIGATE') {
@@ -13488,14 +13531,32 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
       const leads = (data?.leads || []).filter(item => item.id !== 'DEMO-001' && !item.feishuPilot);
 
+      // P1-06: 角色或视角变更时彻底清空全部旧管理/质检能力字段，绝不让响应省略的假值字段继承旧特权
+      function mergeSessionData(current, result, extra = {}) {
+        const roleChanged = (result.role !== undefined && result.role !== current?.role) ||
+          (result.viewMode !== undefined && result.viewMode !== current?.viewMode);
+        const base = current ? { ...current } : {};
+        if (roleChanged) {
+          delete base.capabilities;
+          delete base.peopleAdmin;
+          delete base.qualityReview;
+          delete base.isAdmin;
+          delete base.isManager;
+          delete base.dailyAdmin;
+          delete base.canManageTeam;
+          delete base.admin;
+        }
+        return {
+          ...base,
+          ...result,
+          capabilities: result.capabilities !== undefined ? result.capabilities : (roleChanged ? undefined : base.capabilities),
+          ...extra,
+        };
+      }
+
       async function refresh() {
         const result = await getLead();
-        setData(current => ({
-          ...current,
-          ...result,
-          capabilities: result.capabilities ?? (result.role !== current?.role || result.viewMode !== current?.viewMode ? undefined : current?.capabilities),
-          bootstrap: false,
-        }));
+        setData(current => mergeSessionData(current, result, { bootstrap: false }));
         setCrmRevision(v => v + 1);
       }
       async function switchViewMode() {
@@ -13515,12 +13576,13 @@ function callPendingList({request,signal,onSelect,customerId}) {
         try {
           const session = await salesApi('session-info');
           setSetupError('');
-          setData(current => ({
-            ...current,
+          setData(current => mergeSessionData(current, {
             setupComplete: session.setupComplete,
             ...(session.role !== undefined && { role: session.role }),
-            capabilities: session.capabilities !== undefined ? session.capabilities
-              : (session.role !== undefined && session.role !== current?.role ? undefined : current?.capabilities),
+            ...(session.viewMode !== undefined && { viewMode: session.viewMode }),
+            ...(session.capabilities !== undefined && { capabilities: session.capabilities }),
+            ...(session.peopleAdmin !== undefined && { peopleAdmin: session.peopleAdmin }),
+            ...(session.qualityReview !== undefined && { qualityReview: session.qualityReview }),
           }));
         } catch (failure) { setSetupError(failure.message); }
       }
@@ -13530,12 +13592,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
         let active = true;
         getLead().then(result => {
-          if (active) setData(current => ({
-            ...current,
-            ...result,
-            capabilities: result.capabilities ?? (result.role !== current?.role || result.viewMode !== current?.viewMode ? undefined : current?.capabilities),
-            bootstrap: false,
-          }));
+          if (active) setData(current => mergeSessionData(current, result, { bootstrap: false }));
         }, error => { if (active) setFeedback({ text: error.message, error: true }); });
         return () => { active = false; };
       }, [salesAccess, needsCustomers, data?.bootstrap, onboardingPending]);
@@ -13924,7 +13981,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         generationRef.current += 1;
         const origin = window.location.origin;
         iframeReadyRef.current = false;
-        loggedOutRef.current = false;
+        // P0-02: 切 docSrc 时不提前清除 loggedOutRef，必须等新 iframe 文档实际触发 onLoad 才解除登出锁，彻底封死文档切换窗口
         const clearNavTimer = () => {
           if (navTimeoutRef.current) {
             clearTimeout(navTimeoutRef.current);

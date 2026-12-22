@@ -762,6 +762,10 @@ test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧�
   const vcDp2 = findAll(dpTree2, n => typeof n.tag === 'function' && n.tag.name === 'VisualConversation')[0];
   const dealsChild = findAll(vcDp2, n => typeof n.tag === 'function' && n.tag.name === 'CustomerDealsPanel')[0];
   assert.ok(dealsChild?.props?.onRevoked, 'CrmStatusPanel 必须向 CustomerDealsPanel 透传 onRevoked');
+  // P1-02: DEAL_NOT_FOUND 绝不能清空整张客户卡
+  dealsChild.props.onRevoked(Object.assign(new Error('成交不存在'), { status: 404, code: 'DEAL_NOT_FOUND' }));
+  const dpAfterDeal404 = crmDealsParentH.mount(crmDealsParentH.api.CrmStatusPanel, crmProps);
+  assert.doesNotMatch(text(dpAfterDeal404), /客户不存在或已不在你可查看的范围内/, 'DEAL_NOT_FOUND 不得误判为客户消失');
   dealsParentMode = 'readonly';
   dealsChild.props.onRevoked(Object.assign(new Error('只读'), { status: 403, code: 'READ_ONLY' }));
   await new Promise(r => setTimeout(r, 20));

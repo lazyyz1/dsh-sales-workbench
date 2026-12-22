@@ -517,6 +517,17 @@
             clearTimeout(timeout);
             hostGenerationRef.current = msg.generation;
             setHostSubmenuActive(msg.submenuAvailable === true);
+            // P1-06: ACK 到达后立即补发当前最新权限快照，关闭「ACK 到达前角色已降级」的时序缺口
+            const latest = navStateLatest.current;
+            if (latest) {
+              post({
+                type: 'SALES_STATE_SYNC',
+                generation: msg.generation,
+                module: latest.activeModule,
+                capabilities: latest.capabilities,
+                salesAccess: latest.salesAccess,
+              });
+            }
             return;
           }
           if (msg.type === 'SALES_NAVIGATE') {
@@ -608,14 +619,32 @@
 
       const leads = (data?.leads || []).filter(item => item.id !== 'DEMO-001' && !item.feishuPilot);
 
+      // P1-06: 角色或视角变更时彻底清空全部旧管理/质检能力字段，绝不让响应省略的假值字段继承旧特权
+      function mergeSessionData(current, result, extra = {}) {
+        const roleChanged = (result.role !== undefined && result.role !== current?.role) ||
+          (result.viewMode !== undefined && result.viewMode !== current?.viewMode);
+        const base = current ? { ...current } : {};
+        if (roleChanged) {
+          delete base.capabilities;
+          delete base.peopleAdmin;
+          delete base.qualityReview;
+          delete base.isAdmin;
+          delete base.isManager;
+          delete base.dailyAdmin;
+          delete base.canManageTeam;
+          delete base.admin;
+        }
+        return {
+          ...base,
+          ...result,
+          capabilities: result.capabilities !== undefined ? result.capabilities : (roleChanged ? undefined : base.capabilities),
+          ...extra,
+        };
+      }
+
       async function refresh() {
         const result = await getLead();
-        setData(current => ({
-          ...current,
-          ...result,
-          capabilities: result.capabilities ?? (result.role !== current?.role || result.viewMode !== current?.viewMode ? undefined : current?.capabilities),
-          bootstrap: false,
-        }));
+        setData(current => mergeSessionData(current, result, { bootstrap: false }));
         setCrmRevision(v => v + 1);
       }
       async function switchViewMode() {
@@ -635,12 +664,13 @@
         try {
           const session = await salesApi('session-info');
           setSetupError('');
-          setData(current => ({
-            ...current,
+          setData(current => mergeSessionData(current, {
             setupComplete: session.setupComplete,
             ...(session.role !== undefined && { role: session.role }),
-            capabilities: session.capabilities !== undefined ? session.capabilities
-              : (session.role !== undefined && session.role !== current?.role ? undefined : current?.capabilities),
+            ...(session.viewMode !== undefined && { viewMode: session.viewMode }),
+            ...(session.capabilities !== undefined && { capabilities: session.capabilities }),
+            ...(session.peopleAdmin !== undefined && { peopleAdmin: session.peopleAdmin }),
+            ...(session.qualityReview !== undefined && { qualityReview: session.qualityReview }),
           }));
         } catch (failure) { setSetupError(failure.message); }
       }
@@ -650,12 +680,7 @@
         if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
         let active = true;
         getLead().then(result => {
-          if (active) setData(current => ({
-            ...current,
-            ...result,
-            capabilities: result.capabilities ?? (result.role !== current?.role || result.viewMode !== current?.viewMode ? undefined : current?.capabilities),
-            bootstrap: false,
-          }));
+          if (active) setData(current => mergeSessionData(current, result, { bootstrap: false }));
         }, error => { if (active) setFeedback({ text: error.message, error: true }); });
         return () => { active = false; };
       }, [salesAccess, needsCustomers, data?.bootstrap, onboardingPending]);

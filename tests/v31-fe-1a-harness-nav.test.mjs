@@ -406,6 +406,8 @@ test('FE-1A · postMessage V1 参数白名单、严格能力位、v2Fetch 防跨
     '原价3980，现价2980',
     '本期每人3980，含食宿',
     '只需3980，含食宿',
+    '今天报名99一位',
+    '本期3980/人，含食宿',
   ]) {
     assert.equal(exports.coachDraftNeedsPriceCheck({ text: blockedText }), true, '应拦截未核价草稿: ' + blockedText);
   }
@@ -418,6 +420,8 @@ test('FE-1A · postMessage V1 参数白名单、严格能力位、v2Fetch 防跨
     '只要3百人参加',
     '报名截止还有一百二十天',
     '本期只要3千人就能开班',
+    '每月15号开课',
+    '每天10点上课',
   ]) {
     assert.equal(exports.coachDraftNeedsPriceCheck({ text: allowedText }), false, '不得误拦非报价数量: ' + allowedText);
   }
@@ -951,14 +955,15 @@ test('FE-1A · 有状态军师会话：切客销毁计划草稿、MOBILE_SESSION
   const sTree0 = coachStreamH.mount(coachStreamH.api.CoachPanel, baseStreamProps);
   findAllNodes(sTree0, n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
   await streamStarted;
-  // 流进行中 plan 到达，携带 mediaRevision = 42
+  // 流进行中 plan 到达，携带 mediaRevision = 42，随后材料再次更新为 43 → 仍须锁存首版 42
   coachStreamH.mount(coachStreamH.api.CoachPanel, { ...baseStreamProps, plan: { data: { mediaRevision: 42 } } });
+  coachStreamH.mount(coachStreamH.api.CoachPanel, { ...baseStreamProps, plan: { data: { mediaRevision: 43 } } });
   releaseStream();
   for (let i = 0; i < 40 && !coachStreamH.states.some(s => s && s.status === 'done'); i += 1) {
     await new Promise(r => setTimeout(r, 10));
   }
   const finalAnswer = coachStreamH.states.find(s => s && s.status === 'done');
-  assert.equal(finalAnswer?.mediaRevision, 42, 'SSE 完成时必须保留流途中到达的 mediaRevision=42，不得覆写为 undefined');
+  assert.equal(finalAnswer?.mediaRevision, 42, 'SSE 完成时必须锁存首个到达的 mediaRevision=42，不得被 43 覆写');
   coachStreamH.dispose();
 
   // 4. P1-06: SalesWorkbench bootstrap 补充读取若角色降为 sales 且缺 capabilities，必须清除旧管理能力位
