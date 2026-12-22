@@ -15,7 +15,7 @@
 
 ### 集成版本与分阶段启用范围
 
-[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 已合入 `integration/sales-rebuild`（`a97b933`）。主工作台为 `ae8a9b2`，`main` 仍为 `c07d6fe`、待同步，独立 M1 保持 `92f417f`（已切新总表与发布权），事件消费开关独立管理。
+[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 已合入 `integration/sales-rebuild`（`a97b933`）。主工作台与 `main` 均为 `ae8a9b2`，独立 M1 保持 `92f417f`（已切新总表与发布权），事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
