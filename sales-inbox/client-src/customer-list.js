@@ -99,6 +99,18 @@
         ready: true,
         onChanged: () => setMediaRevision(n => n + 1),
       });
+      useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+        const onUpdated = event => {
+          if (event?.detail?.id === currentId) {
+            setMediaRevision(n => n + 1);
+            setStaleCheckNonce(n => n + 1);
+            plan.refresh();
+          }
+        };
+        window.addEventListener('sales-customer-updated', onUpdated);
+        return () => window.removeEventListener('sales-customer-updated', onUpdated);
+      }, [currentId]);
       const planRevoked = Boolean(plan.error && ([401, 403, 404].includes(plan.error.status) ||
         Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)));
       const allowWrite = !sessionRevoked && !planRevoked;

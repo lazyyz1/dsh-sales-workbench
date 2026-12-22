@@ -15,6 +15,69 @@ export function packSpeakers(lines) {
   return {choices,indices};
 }
 
+// 仅当 AI 预览清晰分好角色、无未知角色、无存疑段、且客户方仅有一位时提供一键确认。
+export function speakerQuickConfirmModel(preview, lines, { initialIndex = null, staged = null } = {}) {
+  if (!preview || preview.mode !== 'model' || initialIndex != null || staged) return null;
+  if (!Array.isArray(lines) || !lines.length) return null;
+  const knownSides = new Set(['我方', '客户方', '第三方']);
+  const byLabel = new Map();
+  const parts = [];
+  for (let i = 0; i < lines.length; i++) {
+    const row = lines[i];
+    if (!row || !knownSides.has(row.side) || row.suspect) return null;
+    const last = parts[parts.length - 1];
+    if (last && last.scene === row.scene) {
+      last.end = i;
+      last.customer = last.customer || row.side === '客户方';
+    } else {
+      parts.push({ start: i, end: i, scene: row.scene, customer: row.side === '客户方' });
+    }
+    let group = byLabel.get(row.label);
+    if (!group) {
+      group = { label: row.label, first: i, rows: [], names: new Set(), side: row.side };
+      byLabel.set(row.label, group);
+    }
+    if (group.side !== row.side) return null;
+    group.names.add(row.name || row.label);
+    group.rows.push(row);
+  }
+  if (parts.length > 1 && parts.some(part => part.scene === '客户沟通' && !part.customer)) return null;
+  const groups = [...byLabel.values()].sort((a, b) => a.first - b.first);
+  const customerGroups = groups.filter(group => group.side === '客户方');
+  if (customerGroups.length !== 1 || customerGroups[0].names.size > 1) return null;
+
+  const roleOf = side => side === '我方' ? '销售' : side === '客户方' ? (preview.document ? '客户' : '客户本人') : side;
+  const speakers = groups.map(group => {
+    const name = group.rows[0].name || group.label;
+    const display = name && name !== group.label ? group.label + '（' + name + '）' : group.label;
+    const roleLabel = roleOf(group.side);
+    const gap = /[0-9A-Za-z]$/.test(display) ? ' ' : '';
+    const seen = new Set();
+    const samples = [];
+    for (const row of group.rows) {
+      const text = String(row.text || '').trim();
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      samples.push(text.length > 120 ? text.slice(0, 120) + '…' : text);
+      if (samples.length >= 2) break;
+    }
+    return {
+      label: group.label,
+      name,
+      display,
+      side: group.side,
+      roleLabel,
+      clause: display + gap + '是' + roleLabel,
+      count: group.rows.length,
+      samples,
+    };
+  });
+  return {
+    headline: speakers.map(item => item.clause).join('，'),
+    speakers,
+  };
+}
+
 export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,stage,listen,initialIndex,staged}) {
   if(signal?.aborted)return;
   const path='/customers/'+encodeURIComponent(id)+'/speaker-review';
@@ -92,7 +155,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
   const picked=new Set();
   const history=[];
   const size=60;
-  let preview,lines,source,when,oddCursor=0,filter='',page=0,selectedRow=null,target=null,edit=null,draft=null,timeEdited=false;
+  let preview,lines,source,when,oddCursor=0,filter='',page=0,selectedRow=null,target=null,edit=null,draft=null,timeEdited=false,quickMode=false,submitting=false,quickButtons=[];
   const atValue=iso=>new Date(Date.parse(iso)+28800000).toISOString().slice(0,16);
   const fields=({name,side,job,primary,scene,suspect,reason})=>({name,side,job,primary,scene,suspect,reason});
   const unsaved=()=>history.length>0||timeEdited||!!draft?.dirty();
@@ -152,6 +215,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       if (initialIndex!=null && lines[initialIndex]){
         page=Math.floor(initialIndex/size);selectedRow=target=initialIndex;edit={kind:'person',index:initialIndex};
       }
+      quickMode=Boolean(speakerQuickConfirmModel(preview,lines,{initialIndex,staged}));
       render();
       if(target!=null)reveal(target);
     }catch(e){
@@ -205,11 +269,60 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
   function visible(){
     return lines.flatMap((row,i)=>!filter||(filter==='?'?row.suspect:row.label===filter)?[i]:[]);
   }
+  function quickViewNode(quick){
+    const wrap=el('div',null,'sp-quick-view');
+    const card=el('section',null,'sp-quick-card');
+    card.setAttribute('aria-label','AI 发言人识别结论');
+    card.append(el('span','AI 已分好发言人','sp-tag sp-ok'),el('p',quick.headline,'sp-quick-headline'));
+    const list=el('div',null,'sp-quick-list');
+    for(const sp of quick.speakers){
+      const item=el('div',null,'sp-quick-item');
+      item.dataset.side=sideKey[sp.side];
+      const top=el('div',null,'sp-quick-item-head');
+      const roleTag=el('span',sp.roleLabel,'sp-tag'+(sp.side==='我方'?' sp-on':sp.side==='客户方'?' sp-ok':''));
+      top.append(avatarOf(sp.side,sp.name,'sp-dot'),el('b',sp.display),roleTag,el('small',sp.count+' 段','sp-muted'));
+      item.append(top);
+      const quotes=el('div',null,'sp-quick-samples');
+      for(const sample of sp.samples){
+        quotes.append(el('blockquote','“'+sample+'”','sp-quick-sample'));
+      }
+      item.append(quotes);
+      list.append(item);
+    }
+    card.append(list);
+    const ops=el('div',null,'sp-quick-actions');
+    const confirmBtn=button('确认无误',()=>void submit(true),'sp-btn sp-primary sp-quick-confirm');
+    confirmBtn.disabled=submitting;
+    const fixBtn=button('有不对的',()=>{quickMode=false;render();},'sp-btn sp-quick-edit');
+    fixBtn.disabled=submitting;
+    quickButtons=[confirmBtn,fixBtn];
+    ops.append(confirmBtn,fixBtn);
+    card.append(ops);
+    wrap.append(card);
+    return wrap;
+  }
   function render(){renderList();renderPanel();}
   function renderList(){
     const top=scroll.scrollTop;
     const parts=sections();
     title.textContent='核对发言人 · '+lines.length+' 段 · '+groups().length+' 位发言人';
+    const quick=quickMode && !edit && !history.length ? speakerQuickConfirmModel(preview,lines) : null;
+    if(quickMode && !quick) quickMode=false;
+    if(quick){
+      scroll.replaceChildren(...[noticeNode(parts),quickViewNode(quick)].filter(Boolean));
+      pickBar.hidden=true;
+      pickBar.replaceChildren();
+      const counted=lines.filter(row=>row.scene==='客户沟通').length;
+      summary.textContent='进入客户分析 '+counted+' 段 · 不进入 '+(lines.length-counted)+' 段';
+      undo.hidden=true;
+      save.hidden=true;
+      save.disabled=submitting;
+      pending.hidden=true;
+      scroll.scrollTop=top;
+      return;
+    }
+    save.hidden=false;
+    quickButtons=[];
     scroll.replaceChildren(...[noticeNode(parts),peopleNode(),legendNode(),rowsNode()].filter(Boolean));
     pickBar.hidden=!picked.size;
     pickBar.replaceChildren();
@@ -221,7 +334,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     const counted=lines.filter(row=>row.scene==='客户沟通').length;
     summary.textContent='进入客户分析 '+counted+' 段 · 不进入 '+(lines.length-counted)+' 段';
     undo.hidden=!history.length;
-    save.disabled=!!edit;
+    save.disabled=submitting||!!edit;
     pending.hidden=!edit;
     scroll.scrollTop=top;
   }
@@ -530,8 +643,9 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     return !when.value?'请先填写沟通开始时间':!Number.isFinite(at)?'沟通开始时间无法识别，请重新选择':
       at>Date.now()+120000?'沟通开始时间不能晚于现在':'';
   }
-  async function submit(){
-    if(save.disabled || !preview)return;
+  // 一键确认时页面已写明「是客户本人」，录音中的唯一客户随之取得原话资格；文档仍只作背景。
+  async function submit(quick=false){
+    if(submitting || !!edit || !preview)return;
     error.textContent='';resolve.hidden=true;
     const issue=timeIssue();
     if(issue){
@@ -541,12 +655,15 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       when.focus();
       return;
     }
-    const input={...source,action:'confirm',version:preview.version,token:preview.token,...packSpeakers(lines),
+    const decided=quick && !preview.document ? lines.map(row=>row.side==='客户方' && row.scene==='客户沟通' ? {...row,primary:true} : row) : lines;
+    const input={...source,action:'confirm',version:preview.version,token:preview.token,...packSpeakers(decided),
       ...(!source.recordingId && {occurredAt:new Date(when.value+':00+08:00').toISOString()}),
       ...(position && {position})};
+    submitting=true;
     save.disabled=close.disabled=true;scroll.inert=true;
+    for(const btn of quickButtons) btn.disabled=true;
     try{
-      if(stage)stage({source,preview,lines,when:when.value,input});
+      if(stage)stage({source,preview,lines:decided,when:when.value,input});
       else {
         const receipt=await api(input);
         if(!controller.signal.aborted)onSaved?.(receipt);
@@ -557,7 +674,11 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
         error.textContent='材料刚被更新，这次没有保存。你的修改还在，可以载入最新版本后继续提交。';
         resolve.hidden=false;
       }else error.textContent=e.message || '保存失败';
-    }finally{save.disabled=!!edit;close.disabled=false;scroll.inert=false;}
+    }finally{
+      submitting=false;
+      save.disabled=!!edit;close.disabled=false;scroll.inert=false;
+      for(const btn of quickButtons) btn.disabled=false;
+    }
   }
   // Re-read the material after a 409. When the turns are unchanged, carry every manual decision over.
   async function reload(){
@@ -576,6 +697,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       if(next.recordingId)source={recordingId:next.recordingId};
       lines=next.lines.map((row,i)=>same?{...row,...fields(mine[i])}:{...row});
       if(!same){history.length=0;timeEdited=false;picked.clear();}
+      if(quickMode && !speakerQuickConfirmModel(preview,lines)) quickMode=false;
       resolve.hidden=true;edit=null;
       render();
       error.textContent=same?'已载入最新版本并保留你的修改，请核对后再提交。':'已载入最新内容，请重新核对。';
@@ -729,8 +851,22 @@ dialog.sp-review::backdrop{background:rgba(17,19,24,.32)}
 .sp-review .sp-status:not(:has(:not([hidden]):not(:empty))){display:none}
 .sp-review .sp-actions{display:flex;align-items:center;gap:8px}
 .sp-review .sp-summary{flex:1;font-size:11.5px;color:var(--subtle,#8b93a2)}
-@media(pointer:coarse){.sp-review .sp-btn{height:38px}.sp-review .sp-small{height:30px}
-  .sp-review input:not([type=checkbox]),.sp-review select{height:38px;font-size:16px}}
+.sp-review .sp-quick-view{padding:4px 16px 16px;display:grid;gap:12px}
+.sp-review .sp-quick-card{display:grid;gap:12px;padding:14px;border-radius:10px;border:1px solid var(--line,#e6e9ef);background:var(--surface,#f8f9fb)}
+.sp-review .sp-quick-card>.sp-tag{justify-self:start;font-size:11.5px;padding:2px 8px}
+.sp-review .sp-quick-headline{font-size:15px;font-weight:600;line-height:1.5;color:var(--heading,var(--ink));overflow-wrap:anywhere}
+.sp-review .sp-quick-list{display:grid;gap:8px}
+.sp-review .sp-quick-item{display:grid;gap:7px;padding:10px 12px;border-radius:8px;border:1px solid var(--line,#e6e9ef);background:var(--card,#fff)}
+.sp-review .sp-quick-item-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.sp-review .sp-quick-item-head b{font-size:13px;color:var(--heading,var(--ink));overflow-wrap:anywhere}
+.sp-review .sp-quick-item-head .sp-muted{margin-left:auto}
+.sp-review .sp-quick-samples{display:grid;gap:5px}
+.sp-review .sp-quick-sample{margin:0;padding:6px 10px;border-radius:6px;border-left:2px solid var(--line-strong,#d5dae3);background:var(--surface,#f8f9fb);color:var(--ink,#111318);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.sp-review .sp-quick-item[data-side=out] .sp-quick-sample{background:var(--sp-out);border-left-color:var(--blue,#266df0)}
+.sp-review .sp-quick-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:4px}
+.sp-review .sp-quick-actions .sp-btn{min-height:40px;min-width:96px;padding:0 16px;font-size:13.5px;flex:1 1 120px}
+@media(pointer:coarse){.sp-review .sp-btn{min-height:40px;height:auto}.sp-review .sp-small{min-height:32px}
+  .sp-review input:not([type=checkbox]),.sp-review select{height:40px;font-size:16px}}
 @media(max-width:480px){dialog.sp-review{width:100vw;max-width:100vw;height:94dvh;margin:auto 0 0;border-radius:14px 14px 0 0}}
 `;
 }
