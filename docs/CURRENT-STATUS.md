@@ -1,21 +1,21 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-22 12:16 核对。V3.1 修复版 `c07d6fe` 已上线并通过连续两轮稳态验收。下表记录生产版本，集成分支进度单独列出。
+> 2026-12-22 18:07 核对。对话式 AI 军师与全库检索 `ae8a9b2` 已上线。下表记录生产版本，集成分支进度单独列出。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`c07d6fe`**（2026-12-22） | V3.1 已上线，保留 06 现行目录独立查重、提交即建档、人工列保护及跨负责人续办。总表增量状态已对账至 SQLite |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`ae8a9b2`**（2026-12-22 18:05） | 对话式军师、知识库全库检索和默认七款产品目录已上线。沿用 V3.1：保留 06 现行目录独立查重、提交即建档、人工列保护及跨负责人续办。总表增量状态已对账至 SQLite |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
-| Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2` | 员工工作脉搏与日报 |
+| Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
 
 部署步骤见 [linux-cloud-deploy.md](linux-cloud-deploy.md)。生产配置在 `/etc/dsh-sales/core.json` 和 `core.env`，数据在 `/var/lib/dsh-sales/data`（环境密钥权限已收紧为 `root:root 0600`，`core.json` 与 `boss-board-departments.json` 为 `root:dsh-sales 0640`）。
 
 ### 集成版本与分阶段启用范围
 
-[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 已合入 `integration/sales-rebuild`（`a97b933`）。主工作台与 `main` 均为 `c07d6fe`，独立 M1 保持 `92f417f`（已切新总表与发布权），事件消费开关独立管理。
+[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 已合入 `integration/sales-rebuild`（`a97b933`）。主工作台为 `ae8a9b2`，`main` 仍为 `c07d6fe`、待同步，独立 M1 保持 `92f417f`（已切新总表与发布权），事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -25,6 +25,35 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-22 18:05 · 对话式 AI 军师上线
+
+主工作台由 `c07d6fe` 切换至 `ae8a9b2`。独立 M1 和 Caddy 未重启，Work Pulse 保持停用。
+
+- **功能**：电脑端军师改为左右气泡对话，历史保存 30 天且仅本人可见。手机和企微侧栏界面不变，共用新的检索和核价。军师检索飞书知识库首页及 01～05 目录，排除 06 客户档案、07 台账报表和 90 缓冲池。客户主动问价时草稿可写官方价。默认产品目录为七款。口径见 [sales-sop-rules.md](sales-sop-rules.md)，接口见 [sales-v2-sidebar-coach.md](sales-v2-sidebar-coach.md)。
+- **切换**：18:05:13 停办公网关和 Core，停写后快照四库，18:05:17 健康检查通过，18:05:20 完成。切换前后客户 499、人员 12、证据 3,902、录音 3，数量一致。切换时无在途截图、转写、机器人消息和发布任务。
+- **数据库**：新增表 `coach_knowledge_snapshot`、`coach_chat_turns`，另在 `customers`、`people` 上加 4 个触发器，只在客户转走、勿扰、删除或人员离职时清理军师对话。
+- **验收**：知识库 13 页全部读取、无报错，未出现 07、90 目录节点，约每分钟刷新。定时任务 22 项（新增 `coach-knowledge`），飞书长连接正常，总表两轮各扫描 499 户、零写入。公网脚本与发布提交一致，未登录访问客户、看板和军师接口均返回 401。
+- **上线前测试**：全量 1,996 项，通过 1,978、跳过 4、失败 14。其中 13 项为已知失败；`V4 人工停用保留企微绑定…` 为并行时出现一次，单独重跑 5 次及整组重跑均通过，原因未查实。Linux 相关专项 199/199 通过。真实知识库加真实 AI 各 21 题跑两遍，未出现错误报价，误遮 0 题和 1 题。
+- **待办**：未用真实员工登录验收，公网逐字输出待登录后确认。线上已保存过产品目录，不会自动升级，需在「客户规则」人工核对为七款。维护清单和成败案例两张多维表格上次同步均无记录。
+- **回退**：执行 `/backup/sales-coach-1222-ae8a9b2/rollback.sh` 切回 `c07d6fe` 并重启两个服务。已预演旧版可在升级后的数据库上启动，无需恢复旧库。同目录另有原程序、配置、媒体和停写点四库快照。
+
+### 2026-12-22 17:06 · 提前补齐新版军师所需配置
+
+- **`/etc/dsh-sales/core.json`**：`feishuTargets.knowledge` 新增 `businessRoot`（07 目录）、`pendingRoot`（90 缓冲池）和 `archiveRoot: null`，其余内容未变。`retiredTables` 原有 3 张表保留，不能清空，否则军师不再按该名单排除退役表。
+- **Caddy**：`Caddyfile` 和 `hr.Caddyfile` 的 `@compressible` 排除项加上 `/sales/m-api/coach/chat`，校验后平滑重载。线上 `Caddyfile` 比仓库多一行 `import /etc/caddy/hr.Caddyfile`，发布时不能用仓库版本整份覆盖。
+- **影响**：当时线上为 `c07d6fe`，不读取新增字段。18:05 部署新版后生效。
+- **核对**：新版范围校验通过，3 张退役表均在排除名单内。Core、办公网关和 Caddy 均 active，手机端返回 200。
+- **备份**：`/backup/coach-config-20261222/`（`0700`）含修改前的三个文件和 `SHA256SUMS`。
+
+### 2026-12-22 12:36 · 停用 Work Pulse
+
+- 业务确认近期不使用。12:36:44 停止 `dsh-work-pulse-core.service` 并取消开机自启。未改动程序、配置和数据，主工作台、办公网关、独立 M1 和 Caddy 均未重启。
+- **停用前状态**：无设备接入，任务和日报均为 0，最近一次登录为 12 月 4 日。244 个夜间日报任务全部失败并持续重试，其中 172 个为 AI 接口报错（具体原因未查明），72 个属于 4 个未登录的占位账号。
+- **销售同步 404 的原因**：员工档案只在启动时从 Work Pulse 配置的 `profiles` 导入，12 月 4 日后未更新。一名新销售没有档案，`timeline-tasks.mjs` 的 `sync` 整页回滚，游标自 12 月 16 日 17:49 停在 313。停用前积压 64 条（36 条属于缺档案员工，28 条被连带阻塞），原始记录仍在销售库。另有 2 名在职员工也没有档案。
+- **停用影响**：「工作脉搏」页面不可用，销售日报不再附加工作详报。员工离职时，销售和企微处理照常，通知 Work Pulse 撤权会每分钟重试，恢复服务后补上。停用时没有待撤权记录。
+- **备份**：`/backup/work-pulse-stop-20261222/`（`0700`）含停用前后两份数据库、配置、服务单元和 `SHA256SUMS`，两份数据库 `integrity_check` 均为 ok。
+- **恢复**：先在 `/etc/dsh-work-pulse/core.json` 的 `profiles` 补齐在职员工、清理占位账号，并修好 AI 接口，再执行 `systemctl enable --now dsh-work-pulse-core`，核对游标越过 313 且不再报 404。长期使用前应修改 `sync`，单个员工缺档案时不阻塞整页。
 
 ### 2026-12-22 12:10 · V3.1 修复版正式上线
 
