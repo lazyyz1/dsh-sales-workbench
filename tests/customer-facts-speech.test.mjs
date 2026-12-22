@@ -79,6 +79,19 @@ test('10 个反例分类正确时拒绝，全部故意错标为本人陈述仍�
   assert.equal(extract(good[2],{assertion:'madeUp'})[0].confirmed,false);
 });
 
+test('AI 概括过的值改用客户原话，请求归入问题，疑虑算顾虑，不同决策人并存',()=>{
+  const one=(quote,field,value,assertion='statement')=>extract([quote,field,value,assertion])[0];
+  assert.equal(one('贵阳，贵阳这边，花溪','region','贵阳，花溪').value,'贵阳，贵阳这边，花溪');
+  assert.equal(one('下礼拜二我再给你答复','agreement','下礼拜二答复','goal').value,'下礼拜二我再给你答复');
+  assert.equal(one('最多拿出两万块','budget','预算三万').value,'最多拿出两万块');
+  const ask=one('能先发几个案例我看看不','material','先发几个案例','question');
+  assert.equal(ask.field,'inquiry');
+  assert.equal(one('我也不晓得你们靠不靠谱','concerns','不晓得你们靠不靠谱','uncertain').confirmed,true);
+  const who=v=>one(v,'decision',v).identity;
+  assert.equal(new Set(['我一个人说了算','超过五万得过一下董事会','合伙人那边没意见','得问我老公'].map(who)).size,4);
+  assert.equal(who('得问我老公'),who('我爱人同意了'));
+});
+
 const neutral=['不好意思刚才在打电话','不知道你电话是多少','刚才不方便接电话，现在可以了','今天不方便通话，明天下午打给我',
   '电话不接是因为在上课','不用打电话了我直接过来找你','我们只用微信发作业给家长','我不用联系他们',
   '她叫我别给家长打电话','我打电话一直打不通','午休时别给我打电话','这会儿先别打电话','我不知道怎么联系他',

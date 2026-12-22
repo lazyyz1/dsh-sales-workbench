@@ -4,7 +4,7 @@ import { factBackfillPrefix } from './modules/dossier-queue.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { allDossierFields } from './customer-dossier.mjs';
-import { additions, contactType, dimension, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor } from './customer-fact-materials.mjs';
+import { additions, contactType, dimension, sameFact, sameText, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor } from './customer-fact-materials.mjs';
 
 const scope = 'tenant=? AND corp=? AND customer=?';
 const segmentKey = scope+' AND material=? AND part=? AND hash=? AND rule=?';
@@ -96,6 +96,11 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     const revision=1+rows.reduce((n,r)=>Math.max(n,r.changed||0),0);
     if (review) {
       const row=rows.find(r=>r.id===review.id);
+      // One answer covers every pending repeat of the same statement.
+      for (const same of resolve(rows,turns).filter(r=>r!==row && state(r)==='candidate' && r.actor===row.actor && sameFact(r)===sameFact(row))) {
+        same.decision=review.decision;
+        db.prepare('UPDATE customer_facts SET decision=?,reviewer=? WHERE '+scope+' AND id=?').run(review.decision,review.actor,...k,same.id);
+      }
       row.decision=review.decision;
       db.prepare('UPDATE customer_facts SET decision=?,reviewer=?,request_id=?,request_version=? WHERE '+scope+' AND id=?')
         .run(review.decision,review.actor,review.requestId,review.version,...k,row.id);
@@ -133,7 +138,8 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
         }
       }
       const rows=resolve(load(db,k),turns);
-      const review=rows.filter(r=>state(r)==='candidate').length;
+      const known=new Set(rows.filter(r=>state(r)==='confirmed').map(sameFact));
+      const review=new Set(rows.filter(r=>state(r)==='candidate' && !known.has(sameFact(r))).map(r=>r.actor+'|'+sameFact(r))).size;
       const total=segments.length;
       const transcribing=materials.filter(r=>!r.revokedAt && !['ready','revoked'].includes(r.state));
       const broken=transcribing.filter(r=>r.state==='failed').length;
@@ -292,7 +298,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
           evidence.push(fallback);
         }
       }
-      const value=[...new Set([name==='contact' && lead.contactRestriction,...items.map(r=>r.value)].filter(Boolean))].join('；');
+      const value=[...new Map([name==='contact' && lead.contactRestriction,...items.map(r=>r.value)].filter(Boolean).map(v=>[sameText(v),v])).values()].join('；');
       fields[name]=manual ? {label,manual:true,value:manual.value,state:manual.value?'value':'cleared',
         source:null,items:[],candidates,at:manual.at} : {label,value,manual:false,state:value?'value':'unknown',
         items,candidates,source:items.at(-1)||null,...(items[0]?.legacy && {legacy:true}),...(withdrawn && !value && {withdrawn})};
@@ -301,8 +307,8 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     const correction=record?.corrections?.at(-1);
     const changes=correction?.factRevision===last ? Object.keys(correction.changes).map(field=>({
       field,before:correction.before[field],after:fields[field]?.state,value:fields[field]?.value,manual:true,
-    })) : rows.filter(r=>r.changed===last && r.previous!==state(r) && !fields[r.field]?.manual)
-      .map(r=>({field:r.field,id:r.id,before:r.previous,after:state(r),value:r.value}));
+    })) : [...new Map(rows.filter(r=>r.changed===last && r.previous!==state(r) && !fields[r.field]?.manual)
+      .map(r=>[sameFact(r)+'|'+r.previous+'|'+state(r),{field:r.field,id:r.id,before:r.previous,after:state(r),value:r.value}])).values()];
     const vetoes=rows.filter(r=>r.rule===rule && r.field==='contact' && r.confirmed && ['stop','textOnly'].includes(r.restriction));
     const blocked=[...Map.groupBy(vetoes,r=>r.restriction)].flatMap(([kind,items])=>{
       const last=items.at(-1);

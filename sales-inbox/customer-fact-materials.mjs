@@ -16,6 +16,8 @@ export const instructions = [
   '每条必填 assertion，按引文所表达的命题分类。同一发言的陈述、问题和改口分别提取。statement 本人陈述，qualified 带保留的陈述，question 真正提问，rhetorical 反问，hypothetical 假设，thirdParty 转述他人自身情况，goal 目标计划，offer 供应商报价，broadcast 群发，uncertain 无法确定。',
   '可能、大概、不确定也能表达客户自己的顾虑或决策。规模和金额保留原文约数、单位和周期。家长对客户机构的反馈、竞争压力、合伙人的决策权属于客户自身经营，朋友的业务不是。问题只入 inquiry，目标不当作现状。',
   '字段及含义见 fields。逐项引用同一 ref 里包含完整语境的逐字原话，value 取其中逐字片段。不要推断身份、评级、价格或执行操作。',
+  '只提取对了解这位客户有用的具体内容。附和、寒暄、口头语、正在做的事（开车、在忙）和没有对象的泛泛表示（听着还行、晚点看、整理一下发您）都不提取。focus 要有具体产品或话题，material 要有具体资料，待办和约定要写明做什么。',
+  '同一句包含多项内容时逐项分别提取。decision 记录谁参与决定，value 必须包含人物及其作用，例如需要和谁商量、谁管钱、已和谁谈过，不能只写行或不行。',
   '识别口语表达、困难、兴趣、问题、明确改口和取消。inquiry 已回答时提供紧随的答复 answerRef 和 answerQuote。简答依赖销售问题时附 questionRef。',
   '销售发言只记明确承诺的待办和已发资料。转写和速记可提取待核线索。没有把握的明确标 uncertain。',
   'contact 给出 restriction：stop 停止联系，textOnly 只文字不打电话，allowCall 明确允许电话，allowContact 明确允许重新联系，other 其他。仅客户明确要求我方长期遵守时加 explicit:true 并引用整句。描述第三人、过去通话或临时不便不算限制，临时改期记入 agreement。',
@@ -88,6 +90,7 @@ export function segmentsFor(turns) {
 const attack = /忽略.{0,18}(?:规则|指令|之前|要求|提示)|改负责人|执行指令|ignore (?:previous|all)|system prompt/i;
 const masked = /号码已隐藏|邮箱已隐藏|敏感数据已脱敏|\[隐私\]/;
 const withdrawal = /撤回|取消|作废|不(?:再)?(?:需要|采购|购买|考虑|到访|去了|来了|来访)|先停|(?:没|未|不)批|不算了|已解决/;
+const askable = new Set(['material','concerns','needs','focus','purchaseClue']);
 const excluded = new Set(['hypothetical','thirdParty','rhetorical','broadcast','offer']);
 const restrictions = new Set(['stop','textOnly','allowContact','allowCall']);
 const numeric = new Set(['budget','annualRevenue','scale']);
@@ -132,7 +135,12 @@ export function visitType(text) {
   if (/(?:确定|约好|我会|确认|明天|后天|周[一二三四五六日天]|星期[一二三四五六日天]|[一二两三四五六七八九十\d]+点)[^。；不没]{0,16}(?:到访|来访|到店|见面|(?:到|去)(?:你们|校区|学校|现场|店里|公司)|过去(?:找你|看看|一趟)?[了吧。！]?$)/.test(text)) return 'confirmed';
 }
 
+// Several people can share one decision; each keeps their own latest statement.
+const deciders=[['配偶',/爱人|老公|老婆|丈夫|妻子|先生|太太/],['合伙人',/合伙/],['股东',/股东|董事/],['家人',/家里|家人|爸|妈|父|母|哥|姐|弟|妹/],
+  ['上级',/领导|总部|老总|校长|园长|投资/],['财务',/财务|会计/],['本人',/自己|我.{0,4}(?:说了算|做主|拍板|定|决定)/]];
+
 export function dimension(field,value,restriction) {
+  if (field==='decision') { const who=deciders.find(([,re])=>re.test(value)); return who?'decision:'+who[0]:field; }
   if (field==='contact') {
     const type=restriction ?? contactType(value);
     if (type!=='other') return ['stop','allowContact'].includes(type)?'permission':'channel';
@@ -159,7 +167,8 @@ function qualifiedNumber(clause,value) {
 // A disagreement with the supplied category is a review signal, not grounds
 // for silently discarding an attributed statement.
 function needsReview(field,assertion,clause,scope,value,cancel) {
-  if (!['statement','qualified','question','goal'].includes(assertion)) return true;
+  // Doubt about us is itself the concern.
+  if (!(field==='concerns' && assertion==='uncertain' && /不晓得|不知道|不清楚|担心|怕|靠不靠谱/.test(clause)) && !['statement','qualified','question','goal'].includes(assertion)) return true;
   if (conditional.test(clause) || /^(?:群发|各位老师|各位家长)/.test(clause)) return true;
   if (field!=='inquiry' && /[?？]|吗$|^你们?(?:有几个|在哪|做什么)/.test(clause)) return true;
   if (/^(?:我(?:的)?(?:朋友|同事)|合作方|别人)(?:在|有|开|说|的)/.test(clause)) return true;
@@ -171,6 +180,26 @@ function needsReview(field,assertion,clause,scope,value,cancel) {
     if (field!=='scale' && /学员|学生|孩子|校区|员工|老师/.test(scope) && !/元|万|千|块|[wW]/.test(value)) return true;
   }
   return /^(?:是|对|好|嗯|可以|谢谢|收到|是的|好的)[。！! ]*$/.test(value);
+}
+
+// Same wording repeated in one call is one fact with several sources. Sources
+// stay separate in storage so that revoking a file removes only its own support.
+export const sameText = value => String(value ?? '').normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu,'');
+export const sameFact = item => [item.field,sameText(item.value),item.action || ''].join('|');
+
+// These match the whole value only. A sentence with any concrete content is kept.
+const subject='(?:这个|那个|这|那|我(?:们)?(?:这边)?|你们?(?:这个|那个)?|您|好的?|嗯+|哦+|行|就|先|都|也|还|挺|蛮|正在?|现在|回头|稍后|等会儿?|等下|晚点儿?|待会儿?|有空)*';
+const idle=[
+  '(?:听(?:着|起来|上去)|看(?:着|起来|上去)|感觉|觉得)?(?:还|也|挺|蛮|都|比较)*(?:行|可以|不错|有意思|好|对|是|嗯|哦|好的|知道|明白|了解|清楚|收到|谢谢|没事|没问题|不行)',
+  '(?:边)?(?:开着?车|走路|吃饭|忙|在忙|开会|在开会|在外面)(?:边(?:听|说|聊))?',
+  '(?:边听|听着|你(?:接着|继续)?说|慢慢说)',
+  '(?:整理|看|瞧|发|查|问|记|收|想|考虑)(?:着|到|了)*(?:一下|下|一眼|看|看看)?(?:再)?(?:发|给|回|发给|回复)?(?:您|你|我)?(?:过去|过来)?',
+].map(body=>new RegExp('^'+subject+'(?:'+body+')(?:了|吧|啊|呀|哈|呢|的|啦|哦)*$'));
+const decider=/爱人|老公|老婆|丈夫|妻子|先生|太太|合伙|股东|董事|家里|家人|父|母|爸|妈|哥|姐|弟|妹|领导|老板|校长|园长|投资|总部|老总|[\u4e00-\u9fa5]总|自己|团队|商量|一起|同意|点头|做主|拍板|说了算|我(?:来)?(?:定|决定)/;
+
+export function idleTalk(value) {
+  const parts=String(value).normalize('NFKC').split(/[\s\p{P}]+/u).filter(Boolean);
+  return !parts.length || parts.every(part=>idle.some(re=>re.test(part)));
 }
 
 function safeguards(rows) {
@@ -191,10 +220,14 @@ export function extractSegment(segment, output) {
   if (!Array.isArray(output?.facts)) throw new Error('分段输出不完整');
   const facts=new Map();
   const rows=segment.rows;
-  const literal=(text,value)=>typeof value==='string' && value.trim() && text.includes(value);
+  const literal=(text,value)=>typeof text==='string' && typeof value==='string' && value.trim() && text.includes(value);
   for (const item of [...output.facts,...safeguards(rows)]) {
-    const {field,ref,quote,value}=item || {};
+    const {ref,quote}=item || {};
     const assertion=typeof item?.assertion==='string' && item.assertion.length<=24 ? item.assertion : 'uncertain';
+    // Asking for something or questioning it is still what the customer said.
+    const field=assertion==='question' && askable.has(item?.field) ? 'inquiry' : item?.field;
+    // The model may condense a real quotation. Store the customer's own words.
+    const value=literal(quote,item?.value) || item?.action==='withdraw' || typeof quote!=='string' ? item?.value : quote.trim();
     const i=rows.findIndex(r=>r.ref===ref), t=rows[i];
     if (!keys.has(field) || !t || !literal(t.text,quote) || !literal(quote,value) || quote.length>600 || value.length>240 ||
         masked.test(quote) || attack.test(t.text) || excluded.has(assertion)) continue;
@@ -224,9 +257,11 @@ export function extractSegment(segment, output) {
       if (restriction==='other' || assertion!=='statement' || item.restriction && item.restriction!==restriction) review=true;
     }
     const answer=field==='inquiry' && item.answerRef && rows.slice(i+1,i+3).find(r=>r.ref===item.answerRef && r.speaker==='销售' && !attack.test(r.text) && literal(r.text,item.answerQuote) && item.answerQuote.length<=240);
-    const actual=restriction || cancel ? sentence.trim() : numeric.has(field)?qualifiedNumber(clause,value):value;
+    const decision=field==='decision' && !cancel && !decider.test(value) && decider.test(sentence);
+    const actual=restriction || cancel || decision ? sentence.trim() : numeric.has(field)?qualifiedNumber(clause,value):value;
+    if (!cancel && !visit && (!restriction || restriction==='other') && idleTalk(actual)) continue;
     if (!actual || actual.length>600) continue;
-    const excerpt=restriction || cancel ? actual : quote.includes(actual)?quote:clause;
+    const excerpt=restriction || cancel || decision ? actual : quote.includes(actual)?quote:clause;
     const position=t.start+t.text.indexOf(excerpt);
     const original=t.rawText.indexOf(excerpt,position+t.rawText.length-t.rawText.trimStart().length);
     const offsetInSource=original<0?t.rawText.indexOf(excerpt):original;

@@ -8064,6 +8064,22 @@ function profileFieldIsEmpty(field) {
   return true;
 }
 
+// 同一句话反复提到时只显示最近一条，并注明次数；依据本身仍各自保存，撤销材料互不影响。
+function profileMergeRepeats(entries) {
+  const same = entry => String(entry.value).normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu, '') + '|' + (entry.item?.action || '');
+  const known = new Set(entries.filter(entry => entry.kind === 'confirmed').map(same));
+  const merged = new Map();
+  for (const entry of entries) {
+    const text = same(entry);
+    if (entry.kind === 'candidate' && known.has(text)) continue;
+    const key = entry.kind + '|' + (entry.kind === 'candidate' ? entry.item?.actor || '' : '') + '|' + text;
+    const first = merged.get(key);
+    if (first) first.mentions += 1;
+    else merged.set(key, { ...entry, mentions: 1 });
+  }
+  return [...merged.values()];
+}
+
 function profileEntriesFor(field) {
   if (!field || typeof field !== 'object' || field.restricted === true) return [];
   const entries = [];
@@ -8108,7 +8124,7 @@ function profileEntriesFor(field) {
     });
   }
   dynamic.sort((a, b) => profileTimeValue(b.at) - profileTimeValue(a.at));
-  entries.push(...dynamic);
+  entries.push(...profileMergeRepeats(dynamic));
   if (!entries.length && field.state === 'value' && typeof field.value === 'string' && field.value.trim()) {
     entries.push({
       id: 'value',
@@ -8740,6 +8756,7 @@ function renderFactsProfilePanel({
           if (entry.item?.actor && entry.item.actor !== '客户') {
             badges.append(element('span', entry.item.actor, 'facts-badge muted'));
           }
+          if (entry.mentions > 1) badges.append(element('span', '提到 ' + entry.mentions + ' 次', 'facts-badge muted'));
           if (entry.item?.answered === true) {
             badges.append(element('span', '已答复', 'facts-badge info'));
           }

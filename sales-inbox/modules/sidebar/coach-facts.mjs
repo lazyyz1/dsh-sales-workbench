@@ -1,5 +1,5 @@
 import { contactPolicy } from '../../customer-ai-context.mjs';
-import { contactType } from '../../customer-fact-materials.mjs';
+import { contactType, sameFact } from '../../customer-fact-materials.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { tokens } from './knowledge-index.mjs';
 import { fingerprint } from './coach-conversations.mjs';
@@ -36,7 +36,9 @@ export function factContext(lead,options,view,question,available,used) {
       longTermFacts.push({field,value:r.value,source:'人工修正',state:r.state});
       continue;
     }
-    for (const item of r.items.slice(-4)) {
+    const latest=new Map();
+    for (const item of r.items) { const same=sameFact(item); latest.delete(same); latest.set(same,item); }
+    for (const item of [...latest.values()].slice(-6)) {
       used.add(factStamp(item));
       longTermFacts.push({field,value:item.value,at:item.at,source:item.actor,...(item.legacy && {legacy:true}),
         backgroundOnly:!item.eligible && !item.legacy});

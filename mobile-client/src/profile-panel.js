@@ -226,6 +226,7 @@ export function renderFactsProfilePanel({
           if (entry.item?.actor && entry.item.actor !== '客户') {
             badges.append(element('span', entry.item.actor, 'facts-badge muted'));
           }
+          if (entry.mentions > 1) badges.append(element('span', '提到 ' + entry.mentions + ' 次', 'facts-badge muted'));
           if (entry.item?.answered === true) {
             badges.append(element('span', '已答复', 'facts-badge info'));
           }

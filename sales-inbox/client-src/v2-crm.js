@@ -627,6 +627,7 @@
                             h('span', { className: 'sales-pill', 'data-tone': entry.kind === 'candidate' ? 'orange' : entry.kind === 'manual' ? 'blue' : entry.kind === 'withdrawn' ? 'red' : 'green' }, entry.badge),
                             entry.legacy && h('span', { className: 'sales-pill' }, '旧画像'),
                             entry.item?.actor && entry.item.actor !== '客户' && h('span', { className: 'sales-pill' }, entry.item.actor),
+                            entry.mentions > 1 && h('span', { className: 'sales-pill' }, '提到 ' + entry.mentions + ' 次'),
                             entry.item?.answered === true && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, '已答复')),
                           h('div', { className: 'sales-facts-entry-val' }, entry.value || '—'),
                           h('div', { className: 'sales-facts-entry-ops' },

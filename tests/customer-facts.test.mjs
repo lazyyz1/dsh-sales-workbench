@@ -10,6 +10,7 @@ import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createCustomerAnalysisQueue } from '../sales-inbox/customer-analysis.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { idleTalk } from '../sales-inbox/customer-fact-materials.mjs';
 import { chatMaterials,materialsCurrent } from '../sales-inbox/modules/sidebar/coach-chat-sources.mjs';
 import { boundedContext,screenAnswer,maxContext } from '../sales-inbox/modules/sidebar/coach-facts.mjs';
 import { filterFinancial,publicArchive } from '../sales-inbox/customer-finance.mjs';
@@ -468,4 +469,31 @@ test('受控补跑按日限户、重启不重复、关闭不取任务，同一�
   await tick();
   assert.deepEqual(normal,[second]);
   assert.deepEqual(seen,[at(1),at(2)]);
+});
+
+test('客套话不成事实，重复内容合并计数，决策补全人物，一次核对覆盖同一说法',async t=>{
+  for (const text of ['我边开车边听，你说','这个我听着还行','晚点看','不行','整理一下发您','好的谢谢']) assert.equal(idleTalk(text),true,text);
+  for (const text of ['有点贵','今晚把课程大纲发给您','明天联系您','不想续费','忙不过来','自己的店，开了六年','要考虑一下价格','想看看效果'])
+    assert.equal(idleTalk(text),false,text);
+  const f=setup(t);
+  const generate=({messages})=>({result:{facts:messages.flatMap(({ref,text})=>[
+    ['focus','这个我听着还行'],['focus','少儿编程'],['focus','AI 招生'],['decision','不行'],['competitor','校宝']]
+    .filter(([,value])=>text.includes(value)).map(([field,value])=>({ref,field,quote:value,value,assertion:'statement'})))}});
+  const facts=f.build(generate);
+  f.messages.push(chat('想了解少儿编程',0),...Array.from({length:8},(_,i)=>chat('这个我听着还行，AI 招生',i+1)),chat('不行，得跟我爱人商量',10));
+  f.materials.push(recording('repeat',['我们用校宝','校宝用了两年','校宝不好用'],{speakerReviewPending:true}));
+  await facts.organize(f.lead(),{limit:4});
+  const dossiers=createCustomerDossiers({customerFacts:facts,readMessages:()=>f.messages,file:join(f.folder,'repeat.json')});
+  const view=()=>dossiers.view(f.lead());
+  assert.equal(view().fields.focus.value,'少儿编程；AI 招生');
+  assert.equal(view().fields.focus.items.length,9);
+  assert.equal(view().fields.decision.value,'不行，得跟我爱人商量');
+  const context=chatMaterials(f.lead(),{customerFacts:facts,chatWorkspace:{readMessages:()=>f.messages},readRecordings:()=>f.materials,dossiers,gradeView:f.grade.view},'编程');
+  assert.deepEqual(context.layers.longTermFacts.filter(r=>r.field==='focus').map(r=>r.value),['少儿编程','AI 招生']);
+  const pending=view().fields.competitor.candidates;
+  assert.equal(pending.length,3);
+  assert.equal(view().progress.review,1);
+  assert.ok(facts.review(f.lead(),{id:pending[0].id,decision:'reject',version:view().version,actor:f.seller.id,requestId:'same-1'},dossiers.view));
+  assert.equal(view().fields.competitor.candidates.length,0);
+  assert.equal(view().progress.review,0);
 });

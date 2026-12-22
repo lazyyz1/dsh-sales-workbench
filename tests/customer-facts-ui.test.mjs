@@ -1120,3 +1120,10 @@ test('PC 桌面端：四组画像组件渲染、只读、5xx 不回退、受限�
   const speakerJs = readFileSync(new URL('../mobile-client/src/speaker-review.js', import.meta.url), 'utf8');
   assert.match(speakerJs, /\.sp-quick-actions \.sp-btn\{[^}]*min-height:40px/);
 });
+
+test('同一说法合并为最近一条并计数，已确认的不再重复待核，不同发言人分开核对', () => {
+  const row = (id, value, day, actor = '客户') => ({ id, value, actor, at: '2026-12-' + day + 'T00:00:00Z' });
+  const entries = profileEntriesFor({ state: 'value', value: '有点贵', items: [row('a', '有点贵', 10), row('b', '有点贵。', 12)],
+    candidates: [row('c', '有点贵', 13, '说话人待核对'), row('d', '太远', 11, '说话人待核对'), row('e', '太远', 12, '说话人待核对'), row('f', '太远', 9, 'MD 转述')] });
+  assert.deepEqual(entries.map(e => [e.id, e.mentions]), [['b', 2], ['e', 2], ['f', 1]]);
+});
