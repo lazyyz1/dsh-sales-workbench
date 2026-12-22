@@ -1,4 +1,4 @@
-import { productMatches } from '../../business-profile.mjs';
+import { historicalProduct, productMatches } from '../../business-profile.mjs';
 import { reply } from '../../core/http.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
 import { can } from '../../platform/authorization.mjs';
@@ -14,15 +14,43 @@ function tagValue(value) {
   return tag;
 }
 
-function group(values, kind, products) {
+function productLabel(products, tag) {
+  return historicalProduct(products, { name: tag.value, productId: tag.productId })?.name ?? tag.value;
+}
+
+// 只投影产品标签，其他分组保持原值和顺序，读取时不触碰客户版本和审计。
+export function displayTags(tags, readProfile) {
+  if (!readProfile || !tags.some(tag => tag.kind === 'product')) return tags;
+  const { products } = readProfile();
+  const seen = new Set();
+  return tags.flatMap(tag => {
+    if (tag.kind !== 'product') return [tag];
+    const value = productLabel(products, tag);
+    if (seen.has(value)) return [];
+    seen.add(value);
+    return [{ kind: 'product', value }];
+  });
+}
+
+export function tagFilter(value, products) {
+  const label = productLabel(products, { value });
+  return tag => tag.value === value || tag.kind === 'product' && productLabel(products, tag) === label;
+}
+
+function group(values, kind, products, stored) {
   if (!Array.isArray(values)) throw invalid();
   const tags = new Map();
   for (const input of values) {
     let value = tagValue(input);
     if (kind === 'product') {
       const matches = productMatches(products, value);
-      if (matches.length !== 1) throw invalid();
-      value = tagValue(matches[0].name);
+      if (matches.length === 1) value = tagValue(matches[0].name);
+      else {
+        // 手机编辑自定义标签时会一同提交产品组。只允许保留本客户已有的历史项。
+        const prior = historicalProduct(products, { name: value });
+        if (matches.length || !prior || !stored.some(tag => tag.kind === 'product' && productLabel(products, tag) === prior.name)) throw invalid();
+        value = tagValue(prior.name);
+      }
     }
     const key = value.toLowerCase();
     if (!tags.has(key)) tags.set(key, { kind, value });
@@ -31,7 +59,7 @@ function group(values, kind, products) {
   return [...tags.values()];
 }
 
-export function crmTagPatch(body, readProfile) {
+export function crmTagPatch(body, readProfile, stored = []) {
   const patch = body.patch === undefined ? {} : body.patch;
   if (!object(patch)) throw invalid();
   const groups = {};
@@ -40,7 +68,7 @@ export function crmTagPatch(body, readProfile) {
     const key = kind + 'Tags';
     if (!Object.hasOwn(body, key) && !Object.hasOwn(patch, key)) continue;
     if (Object.hasOwn(patch, 'tags') || Object.hasOwn(body, key) && Object.hasOwn(patch, key)) throw invalid();
-    groups[kind] = group(Object.hasOwn(body, key) ? body[key] : patch[key], kind, kind === 'product' ? readProfile().products : []);
+    groups[kind] = group(Object.hasOwn(body, key) ? body[key] : patch[key], kind, kind === 'product' ? readProfile().products : [], stored);
     delete rest[key];
   }
   if (Object.keys(groups).length) return { patch: rest, tagGroups: groups };
@@ -52,7 +80,7 @@ export function crmTagPatch(body, readProfile) {
     for (const kind of ['custom','product']) {
       const matches = rest.tags.filter(tag => tag.kind === kind);
       if (matches.length) {
-        const cleaned = group(matches.map(tag => tag.value), kind, kind === 'product' ? readProfile().products : []);
+        const cleaned = group(matches.map(tag => tag.value), kind, kind === 'product' ? readProfile().products : [], stored);
         rest.tags = [...rest.tags.filter(tag => !matches.includes(tag)), ...cleaned];
       }
     }

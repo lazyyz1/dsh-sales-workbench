@@ -8,15 +8,24 @@ export const qualityCategories = {
 };
 export const automationKeys = ['autoAdoptInternal', 'autoPublishFeishuDossier', 'autoUploadDaily', 'autoQualityAlert'];
 export const retiredProducts = [
-  { productId: 'private-board', name: '私董会', aliases: ['私董'] },
-  { productId: 'enterprise-custom', name: '入企定制', aliases: ['入企'] },
   { productId: 'operations-course', name: '经营实操课', aliases: ['经营实操'] },
+];
+// 旧编号用于关联历史记录，不参与停用产品拦截。
+export const legacyProducts = [
+  { productId: 'private-board', name: '私董会', aliases: ['私董'], currentId: 'xinshijie-xuefu' },
+  { productId: 'enterprise-custom', name: '入企定制', aliases: ['入企'], currentId: 'ruqi-lianhexiao' },
+];
+const addedProducts = [
+  { productId: 'tiangong-shaonian', name: '天工少年', aliases: [] },
+  { productId: 'xinshijie-xuefu', name: '鑫世界学府', aliases: ['学府', '私董会', '私董'] },
+  { productId: 'ruqi-lianhexiao', name: 'AI 入企·联合校', aliases: ['入企·联合校', 'AI 入企联合校', '入企联合校', '联合校', '入企定制', '入企'] },
 ];
 const defaultProducts = [
   { productId: 'zs-huoke', name: 'AI 招生获客坊', aliases: ['招生获客坊', '招生坊', '获客坊'] },
   { productId: 'xq-jingying', name: 'AI 校区经营坊', aliases: ['校区经营坊', '经营坊'] },
-  { productId: 'shaoer-xiangmu', name: 'AI 少儿项目坊', aliases: ['少儿项目坊', '少儿坊', '天工少年'] },
+  { productId: 'shaoer-xiangmu', name: 'AI 少儿项目坊', aliases: ['少儿项目坊', '少儿坊'] },
   { productId: 'xq-zengzhang', name: 'AI 校区增长营', aliases: ['校区增长营', '增长营', '综合营'] },
+  ...addedProducts,
 ];
 const defaultSignals = { S: ['fit', 'planAccepted', 'quoteAccepted', 'funds', 'decision', 'buy'],
   A: ['fit', 'progress'], B: ['fit'], C: ['low'] };
@@ -52,9 +61,24 @@ export function defaultBusinessProfile({ company, feishu, worker, dailyCutoff = 
 }
 
 const productKey = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, '') : '';
-export function productMatches(products, name) {
+const byName = (products, key) => products.filter(row => [row.name, ...row.aliases].some(alias => productKey(alias) === key));
+export function productMatches(products, name, productId) {
   const key = productKey(name);
-  return products.filter(product => [product.name, ...product.aliases].some(alias => productKey(alias) === key));
+  const matches = byName(products, key);
+  // 以本公司配置的正名和别名为准，包括天工少年拆分及预览中尚未解决的碰撞。
+  if (matches.length) return matches;
+  const legacy = legacyProducts.find(row => row.productId === (productId || key));
+  const id = productId || legacy?.productId;
+  const configured = id && products.find(row => row.productId === id);
+  if (configured) return [configured];
+  if (!legacy) return [];
+  const current = products.find(row => row.productId === legacy.currentId);
+  return current ? [current] : byName(products, productKey(legacy.name));
+}
+
+const pastProducts = [...legacyProducts, ...retiredProducts];
+export function historicalProduct(products, { name, productId }) {
+  return productMatches(products, name, productId)[0] ?? productMatches(pastProducts, name, productId)[0];
 }
 
 export function previewProductMapping(products, rows) {
@@ -65,8 +89,9 @@ export function previewProductMapping(products, rows) {
       const productIds = [...new Set(values.map(row => row.productId))];
       return productIds.length > 1 ? [{ alias, productIds }] : [];
     }),
-    opportunities: rows.map(({ leadId, opportunityId, name }) => {
-      const matches = productMatches(products, name);
+    opportunities: rows.map(({ leadId, opportunityId, name, productId }) => {
+      name ||= pastProducts.find(row => row.productId === productId)?.name || productId;
+      const matches = productMatches(products, name, productId);
       return { leadId, opportunityId, name, productId: matches.length === 1 ? matches[0].productId : null,
         ...(matches.length > 1 && { collision: matches.map(item => item.productId) }) };
     }),
@@ -118,11 +143,24 @@ export function validateBusinessProfile(profile) {
   if (previewProductMapping(products, []).aliases.length) throw new RequestError(409, '不同产品存在相同别名，请先处理碰撞');
 }
 
+// 客户规则页新增行没有编号输入框。仅处理管理员本次提交的新正名，仍走完整目录校验。
+function submittedProducts(rows, existing) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map(row => {
+    if (row?.productId !== '') return row;
+    const match = addedProducts.find(product => product.name === row.name);
+    return match && !existing?.some(product => product.productId === match.productId)
+      ? { ...row, productId: match.productId } : row;
+  });
+}
+
 export function createBusinessProfile({ settings, storage, defaults, opportunities = () => [] }) {
   let saved = settings.get('business_profile');
   // 2026-12-10 日报统一改为 22:00 切日；旧默认 21:30 的已保存配置随之迁移，其他自定义时间保留。
   const migrated = profile => profile?.daily?.cutoff === '21:30' ? { ...profile, daily: { ...profile.daily, cutoff: '22:00' } } : profile;
-  const read = () => saved?.revision > 1 ? migrated(saved) : defaults();
+  // 第 1 版的其他设置仍跟随环境，但已经落库的产品、别名和资料节点只能由管理员显式替换。
+  const initial = profile => Array.isArray(profile?.products) ? { ...defaults(), products: profile.products } : defaults();
+  const read = () => saved?.revision > 1 ? migrated(saved) : initial(saved);
   if (!storage.readOnly && !saved) {
     saved = defaults();
     settings.setMany({ business_profile: saved });
@@ -130,10 +168,11 @@ export function createBusinessProfile({ settings, storage, defaults, opportuniti
   const preview = products => previewProductMapping(products, opportunities());
   function update(body) {
     if (body.action === 'preview-products') {
-      if (!list(body.products, item => object(item) && nonempty(item.productId) && nonempty(item.name) && list(item.aliases))) {
+      const products = submittedProducts(body.products, saved?.products);
+      if (!list(products, item => object(item) && nonempty(item.productId) && nonempty(item.name) && list(item.aliases))) {
         throw new RequestError(400, '产品目录格式有误');
       }
-      return preview(body.products);
+      return preview(products);
     }
     if (body.action !== 'save' || !object(body.profile)) throw new RequestError(400, '业务配置操作无效');
     const next = storage.transaction(() => {
@@ -142,7 +181,8 @@ export function createBusinessProfile({ settings, storage, defaults, opportuniti
       if (Object.keys(body.profile).some(key => key === 'revision' || !Object.hasOwn(current, key))) {
         throw new RequestError(400, '业务配置包含无法识别的字段');
       }
-      const next = { ...(current.revision === 1 ? defaults() : current), ...body.profile, revision: current.revision + 1 };
+      const next = { ...(current.revision === 1 ? initial(current) : current), ...body.profile, revision: current.revision + 1 };
+      if (Object.hasOwn(body.profile, 'products')) next.products = submittedProducts(body.profile.products, current.products);
       validateBusinessProfile(next);
       settings.setMany({ business_profile: next });
       return next;

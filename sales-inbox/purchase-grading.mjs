@@ -1,5 +1,5 @@
 import { contextHash } from './customer-ai-context.mjs';
-import { productMatches, retiredProducts } from './business-profile.mjs';
+import { historicalProduct } from './business-profile.mjs';
 
 export const purchaseRulesVersion = 'purchase-intent-2026-11-25-v2';
 export const purchaseGrades = ['S', 'A', 'B', 'C'];
@@ -38,7 +38,7 @@ const purchaseWords = /签约|签合同|报名|下单|购买|采购|付款|支�
 const trim = (value, max = 180) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const compact = input => trim(input, 500).replace(/[\s《》【】]/g, '').toLowerCase();
 const plainName = value => trim(value, 100).replace(/[<>\r\n]/g, '');
-const sameText = (text, quote) => quote.length > 0 && compact(text).includes(compact(quote));
+const sameText = (text, quote) => quote?.length > 0 && compact(text).includes(compact(quote));
 const proofKey = proof => [proof.kind, proof.evidence.id, proof.evidence.version, proof.quote, proof.basis?.id, proof.basis?.version].join('|');
 const hashItem = name => 'purchase-' + contextHash(compact(name)).slice(0, 20);
 const when = proof => Date.parse(proof.evidence.at);
@@ -134,8 +134,20 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
   const drafts = Array.isArray(raw) ? (products ? [...raw].sort((a, b) =>
     Date.parse(source.get(a?.ref)?.[0]?.at) - Date.parse(source.get(b?.ref)?.[0]?.at)) : raw) : [];
   const draftIds = new Map();
-  // 历史别名仍能定位原购买事项；现行目录由业务配置提供。
-  const productFor = name => products && (productMatches(products, name)[0] ?? productMatches(retiredProducts, name)[0])?.productId;
+  // 产品用于找同一事项，商机主键仍关联原始证据和人工评级。
+  const resolved = new WeakMap();
+  function productFor(item) {
+    if (!products) return;
+    if (!resolved.has(item)) resolved.set(item, historicalProduct(products, item));
+    return resolved.get(item);
+  }
+  // 一条消息即使紧邻唯一商机，明确点名另一款的内容也不能当作这笔的证据。
+  const mentionsOther = (text, product) => product && products.some(other => other.productId !== product.productId &&
+    [other.name, ...other.aliases].some(alias => sameText(text, alias)));
+  const sameProduct = (left, right) => {
+    const product = productFor(left);
+    return product ? productFor(right)?.productId === product.productId : hashItem(left.name) === hashItem(right.name);
+  };
   for (const item of drafts) {
     const name = plainName(item?.name);
     const root = source.get(item?.ref)?.[0];
@@ -143,9 +155,9 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
     if (!name || !root || !sameText(root.text, quote) || !sameText(quote, name) || system.test(quote) ||
         tentative.test(quote) || !isCustomerRecord(root, quote) || !Array.isArray(item.signals)) continue;
     const rootEvidence = evidenceFor(root);
-    const productId = productFor(name);
-    const related = [...items.values()].filter(previous => productId ? productFor(previous.name) === productId :
-      hashItem(previous.name) === hashItem(name));
+    const target = { name };
+    const productId = productFor(target)?.productId;
+    const related = [...items.values()].filter(previous => sameProduct(target, previous));
     const sameRoot = related.find(previous => previous.root.id === rootEvidence.id);
     const mostRecent = related.filter(previous => Date.parse(previous.root.at) <= Date.parse(root.at))
       .sort((a, b) => Date.parse(a.root.at) - Date.parse(b.root.at)).at(-1);
@@ -157,12 +169,12 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
     const existing = items.get(id);
     draftIds.set(item, id);
     items.set(id, { ...existing, id, name: products && existing ? existing.name : name,
+      ...(!existing && productId && { productId }),
       root: products && existing ? existing.root : rootEvidence, proofs: existing?.proofs || [] });
   }
   function inOpportunity(item, message) {
     if (!products) return true;
-    const related = [...items.values()].filter(other => other.id !== item.id &&
-      (productFor(item.name) ? productFor(other.name) === productFor(item.name) : hashItem(other.name) === hashItem(item.name)));
+    const related = [...items.values()].filter(other => other.id !== item.id && sameProduct(item, other));
     if (!related.length) return true;
     const at = Date.parse(message.at);
     const start = Date.parse(item.root.at);
@@ -174,7 +186,7 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
     const item = items.get(products ? draftIds.get(draft) : hashItem(name));
     if (!item || !Array.isArray(draft.signals)) continue;
     const otherNames = [...items.values()].filter(currentItem => currentItem.id !== item.id &&
-      !sameText(name, currentItem.name) && (!products || !productFor(name) || productFor(name) !== productFor(currentItem.name))).map(currentItem => currentItem.name);
+      !sameText(name, currentItem.name) && (!products || !sameProduct(item, currentItem))).map(currentItem => currentItem.name);
     const distinct = new Map(item.proofs.map(proof => [proofKey(proof), proof]));
     for (const signal of draft.signals) {
       const kind = signal?.kind;
@@ -183,7 +195,7 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
       const [message, index] = source.get(signal.ref) || [];
       if (!message || !inOpportunity(item, message) || !sameText(message.text, value) || !evidenceFor(message).id) continue;
       const text = scopeText(message, value, name, otherNames);
-      if (!text || system.test(text)) continue;
+      if (!text || system.test(text) || (!sameText(text, name) && mentionsOther(text, productFor(item)))) continue;
       const previous = evidence[index - 1];
       const question = previous?.ref === signal.questionRef && previous?.from === '销售' && within(previous, message) &&
         sameText(previous.text, name) && !otherNames.some(other => sameText(previous.text, other)) ? previous : null;
@@ -225,9 +237,9 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
   // Apply clearly worded changes even when the current response omitted a negative signal.
   for (const item of items.values()) {
     const otherNames = [...items.values()].filter(other => other.id !== item.id && !sameText(item.name, other.name) &&
-      (!products || !productFor(item.name) || productFor(item.name) !== productFor(other.name))).map(other => other.name);
-    const product = products && (productMatches(products, item.name)[0] ?? productMatches(retiredProducts, item.name)[0]);
-    const names = product ? [product.name, ...product.aliases] : [item.name];
+      (!products || !sameProduct(item, other))).map(other => other.name);
+    const product = productFor(item);
+    const names = product ? [item.name, product.name, ...product.aliases] : [item.name];
     for (const message of all) {
       if (!inOpportunity(item, message)) continue;
       if (message.from === '销售' && evidenceFor(message).id) {
@@ -248,7 +260,7 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
       if (!isCustomerRecord(message, message.text) || !evidenceFor(message).id) continue;
       for (const quote of sentenceList(message.text)) {
         const scoped = names.some(name => sameText(quote, name)) && !otherNames.some(name => sameText(quote, name)) ||
-          items.size === 1 && within(item.root, message);
+          items.size === 1 && within(item.root, message) && !mentionsOther(quote, product);
         if (!scoped || tentative.test(quote)) continue;
         for (const kind of ['rejectQuote', 'withdrawFunds', 'veto', 'pause', 'low', 'stop', 'close', 'channel']) {
           if (supports(kind, quote) && !item.proofs.some(proof => proof.kind === kind && proof.evidence.id === evidenceFor(message).id)) {
@@ -280,9 +292,10 @@ function purchasesFromDossier(needs, evidence) {
 
 const valueKinds = { budget: '预算', needs: '需求', decision: '决策关系' };
 export const purchaseEditableFields = Object.keys(valueKinds);
-export function purchaseInput(lead, stored, today) {
-  return purchaseProjection(lead, stored, { today }).items.map(item => ({
+export function purchaseInput(lead, stored, today, profile) {
+  return purchaseProjection(lead, stored, { today, profile }).items.map(item => ({
     id: item.id, name: item.name,
+    ...(profile?.products.some(row => row.productId === item.productId) && { productId: item.productId }),
     fields: Object.fromEntries(Object.entries(item.fields).map(([key, value]) =>
       [key, { state: value.state, value: value.value, source: value.manual ? '人工' : '客户表达' }])),
   }));
@@ -388,10 +401,10 @@ function evaluate(item, lead, today, globalStop, version, previous, profile) {
   const evidence = [...new Map([...satisfied.map(row => row.proof), progress, lowNow ? low : null, stopProof,
     latest('rejectQuote'), latest('withdrawFunds'), latest('veto'), latest('objection'), resume, closed, won, paid].filter(Boolean)
     .map(row => [(row.evidence?.id || 'formal') + ':' + row.quote, row])).values()];
+  const product = profile && historicalProduct(profile.products, item);
   return {
-    id: item.id, name: item.name, plan,
-    ...(profile && { productId: item.productId || productMatches(profile.products, item.name)[0]?.productId ||
-      productMatches(retiredProducts, item.name)[0]?.productId || null, quoteState }),
+    id: item.id, name: item.name || product?.name || item.productId, plan,
+    ...(profile && { productId: product?.productId || item.productId || null, quoteState }),
     quotation: quote ? { ...quote, usable: Boolean(verifiedQuote), ...(profile && { state: quoteState }) } : null,
     candidate: { grade, status, reason: lowNow ? reason + ' · ' + low.quote :
       grade === 'B' && item.dossierFallback ? '客户明确想做这个，但具体做哪些、怎么做还没谈清' : reason,

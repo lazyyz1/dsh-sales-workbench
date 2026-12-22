@@ -10,7 +10,7 @@ import { createCrmCommand } from '../crm-v2/command.mjs';
 import { crmStages, legacyToCrmV2, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
 import { actionBucket, bucketCounts, bucketOrder, crmCardView, isPipelineProspect } from '../crm-v2/view.mjs';
 import { authorizeWrite, invalid, jsonBody, missing, parameters, readSnapshot, mobileTenantRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
-import { crmTagPatch } from './tags.mjs';
+import { crmTagPatch, displayTags, tagFilter } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
 import { createFollowupPlans } from './followup-plan.mjs';
@@ -96,8 +96,9 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   function card(lead, at = now(), facts = customerFactsCompact(lead)) {
     const view = crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
     if (!view) return null;
-    return { ...view, customTags: view.tags.filter(tag => tag.kind === 'custom').map(tag => tag.value),
-      productTags: view.tags.filter(tag => tag.kind === 'product').map(tag => tag.value) };
+    const tags = displayTags(view.tags, readProfile);
+    return { ...view, tags, customTags: tags.filter(tag => tag.kind === 'custom').map(tag => tag.value),
+      productTags: tags.filter(tag => tag.kind === 'product').map(tag => tag.value) };
   }
   const registerDeal = createDealRegistration({ storage, card, now });
   const portrait = createPortraitRoute({ storage, dossiers, queueDossier, now });
@@ -129,6 +130,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       ? storage.listCustomers({ ownerIds: activeSalesMembers(tenant).map(p => p.id).filter(id => !ownerId || id === ownerId) })
       : storage.listCustomers({ ownerId: mine ? actor.realActorId : ownerId });
     const eligible = [];
+    const matchesTag = tag && tagFilter(tag, readProfile?.().products ?? []);
     for (const { body, version } of rows) {
       const access = directory.access(body);
       if (!access || (mine && body.owner?.id !== actor.realActorId) || ownerId && ownerId !== body.owner?.id) continue;
@@ -139,7 +141,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       // 计划分组要看到本人全部安排才能算冲突，所以筛选只决定是否返回，不决定是否参与计算。
       let matchesFilters = (!stage || stage === lead.crmV2.stage) &&
         (!wecomAccount || wecomAccount === lead.wecom.corpId + ':' + lead.wecom.memberId) &&
-        (!tag || lead.crmV2.tags?.some(item => item.value === tag));
+        (!matchesTag || lead.crmV2.tags?.some(matchesTag));
       if (matchesFilters && (focus || grade || ['true', '1'].includes(targetOnly))) {
         const view = sabcGradeView(lead.crmV2, instant);
         if (focus && !isPipelineProspect(lead, view)) matchesFilters = false;
@@ -255,7 +257,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
         const { decision, signature, wakeAt } = body;
         command.resolveSuggestion({ ...input, decision, signature, wakeAt });
       } else {
-        const { patch, tagGroups } = crmTagPatch(body, readProfile);
+        const { patch, tagGroups } = crmTagPatch(body, readProfile, row.body.crmV2?.tags ?? []);
         if (typeof patch.dealId === 'string' && !patch.dealId.trim()) patch.dealId = null;
         const { gradeEvidence, ...changes } = patch;
         const evidence = storage.read(db => gradeAnchor(db, {
