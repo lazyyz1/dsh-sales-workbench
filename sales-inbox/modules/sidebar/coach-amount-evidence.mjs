@@ -51,7 +51,7 @@ export function factRole(prefix,tail) {
   const left=prefix.replace(/\s/g,''),right=tail.replace(/\s/g,'');
   const metric=left.match(/(年流水|年营收|年收入|注册资本|营业额|年销售额|年产值|每人实收|人均实收)(?:曾达|曾达到|达到|约为|高达|为|约|是|达|有|[：:])*$/);
   if (metric) return metric[1];
-  const example=right.match(/^(?:约等于|相当于|大约是|差不多是|约为)(\d+|[一二两三四五六七八九十]+)个?学生(?:的)?学费/);
+  const example=right.match(/^(?:≈|约等于|相当于|大约是|差不多(?:是|等于)?|约为)(\d+|[一二两三四五六七八九十]+)个?学生(?:的)?学费/);
   if (example) {
     const n=example[1].replace('两','二');
     const count='零一二三四五六七八九十'.indexOf(n);

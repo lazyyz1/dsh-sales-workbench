@@ -149,3 +149,61 @@ test('侧栏按最新客户消息、粘贴或问题定位报价，同句多产�
   for (const question of ['增长营和经营坊多少钱', '私董会多少钱', '私董会和增长营多少钱'])
     assert.deepEqual((await sidebarKnowledge(read, { messages: [earlier], question })).knowledge, []);
 });
+
+function pricedProfile(profile) {
+  const rows=profile.products.map((p,i)=>'<tr id="row'+i+'"><td>'+p.name+'</td><td>'+(1100+i)+' 元</td></tr>');
+  const content='<table><tr><th>产品</th><th>价格</th></tr>'+rows.join('')+'</table>';
+  return createFeishuReplyKnowledge(async()=>({document:{content,revision_id:1}}),{},()=>profile);
+}
+
+test('旧四款目录未承接的旧称和缺失的正名都切断上文报价，普通追问仍能承接',async()=>{
+  const profile=defaultBusinessProfile({feishu:{product:'p'}});
+  const missing=profile.products.splice(4);
+  const load=pricedProfile(profile);
+  const prior=incoming('想了解增长营');
+  for(const name of ['私董会','私董','入企','入企定制',...missing.map(p=>p.name),'经营实操课']){
+    for(const [messages,question] of [[[prior],name+'多少钱'],[[prior,incoming(name)],'那它的价格呢']]){
+      const direct=await load({messages:[...messages,incoming(question)]});
+      assert.deepEqual(direct.candidates,[],name);
+      const result=await sidebarKnowledge(load,{messages:[],question,coach:{turns:messages.map(m=>({question:m.text})),
+        intent:{price:true,query:'增长营多少钱',products:['xq-zengzhang']}}});
+      assert.deepEqual(result.knowledge,[],name);
+      assert.deepEqual(result.products,[],name);
+    }
+    for(const input of [{question:name+'呢'},{question:'那它多少钱',pastedText:name}]){
+      const result=await sidebarKnowledge(load,{...input,messages:[],coach:{turns:[{question:'增长营多少钱'}]}});
+      assert.deepEqual(result.knowledge,[],name);
+    }
+  }
+  const linked=await load({messages:[prior,incoming('多少钱')]});
+  assert.equal(linked.candidates[0].productId,'xq-zengzhang');
+  const fresh=await sidebarKnowledge(load,{messages:[incoming('入企')],question:'招生坊多少钱',coach:{}});
+  assert.equal(fresh.knowledge[0].productId,'zs-huoke');
+});
+
+test('七款和有明确别名的自定义目录仍按当前归属报价，两条检索链不误拦',async()=>{
+  const profile=defaultBusinessProfile({feishu:{product:'p'}});
+  for(const custom of [false,true]){
+    if (custom) profile.products[5].productId='custom-academy';
+    const load=pricedProfile(profile);
+    for (const [name,i] of [['私董会',5],['私董',5],['鑫世界学府',5],['入企',6],['入企定制',6],['AI 入企·联合校',6],['天工少年',4]]){
+      const messages=[incoming('先了解增长营'),incoming(name+'多少钱')];
+      const direct=await load({messages});
+      assert.deepEqual(direct.candidates.map(c=>c.productId),[profile.products[i].productId],name);
+      const coach=await sidebarKnowledge(load,{messages:[messages[0]],question:messages[1].text,coach:{}});
+      assert.deepEqual(coach.knowledge.map(c=>c.productId),[profile.products[i].productId],name);
+      const next=await sidebarKnowledge(load,{messages:[],question:'那它多少钱',pastedText:name,coach:{turns:[{question:'增长营'}]}});
+      assert.deepEqual(next.knowledge.map(c=>c.productId),[profile.products[i].productId],name);
+    }
+  }
+});
+
+test('旧目录错把未配置的正名写入另一款别名时，不能据此给该正名报价',async()=>{
+  const profile=defaultBusinessProfile({feishu:{product:'p'}});
+  profile.products=profile.products.slice(0,4);
+  profile.products[2].aliases.push('天工少年');
+  const load=pricedProfile(profile);
+  const question='天工少年多少钱';
+  assert.deepEqual((await load({messages:[incoming('增长营'),incoming(question)]})).candidates,[]);
+  assert.deepEqual((await sidebarKnowledge(load,{messages:[],question,coach:{turns:[{question:'增长营'}]}})).knowledge,[]);
+});

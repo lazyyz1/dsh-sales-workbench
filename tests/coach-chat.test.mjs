@@ -196,7 +196,7 @@ function withKnowledge(f, extra={}) {
       sandbox:{check(){}},ai:{admit(){},settle(){}}}),...extra};
   const handler=createChatRoute(config);
   const readers=new Map(chatReadRoutes(config));
-  return {post:b=>handler(f.request('chat',b)),logs,loadKnowledge,
+  return {post:b=>handler(f.request('chat',b)),logs,loadKnowledge,profile,
     change:(before,after)=>{revision++; if(before)content=content.replace(before,after);},
     detail:async id=>(await readers.get(routeFor(base+'conversations/'+id).path)(f.request('conversations/'+id))).json()};
 }
@@ -212,7 +212,7 @@ test('真实飞书段落检索，按产品交错召回、追问指代、场景�
   assert.ok(f.prompts.at(-1).context.knowledge[0].pricingProducts.some(p=>p.productId==='zs-huoke'));
   for(const question of ['有哪些产品，分别多少钱','招生坊和增长营各多少钱']) {
     const result=await sidebarKnowledge(api.loadKnowledge,{question,messages:[],coach:{}});
-    assert.equal(result.products.length,question.startsWith('有哪些')?4:2);
+    assert.equal(result.products.length,question.startsWith('有哪些')?api.profile.products.length:2);
     assert.deepEqual(result.knowledge.map(k=>k.ref),['K1','K2']);
     assert.equal(result.knowledge[1].productId,'xq-zengzhang');
     assert.ok(!result.knowledge[0].pricingProducts.some(p=>p.productId==='xq-zengzhang'));

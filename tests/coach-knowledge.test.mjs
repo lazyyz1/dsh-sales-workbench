@@ -1073,6 +1073,8 @@ function rankingFixture(){
 
 test('第四轮异议：常驻规则不占十二个名额，制度自身命中有效，口语表达指向对应话术',()=>{
   const ix=rankingFixture();
+  const high=ix.search([],{question:'客户觉得价格偏高怎么办'});
+  assert.ok(high.candidates.some(k=>k.url.endsWith('/talk#part0') && k.excerpt.includes('有点贵')));
   const groups=[['太贵','嫌贵','有点贵','偏贵','能不能少点','便宜点'],['太远','太远了','有点远','路远','路程太长'],
     ['老师学不会','跟不上','学不懂'],['没时间','没有时间','抽不出空','忙不过来'],['再考虑','考虑考虑','再想想']];
   for(const [id,terms] of groups.entries())for(const term of terms){

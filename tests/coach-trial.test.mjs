@@ -11,7 +11,7 @@ const fees=[...Array(3).fill('2,980 元 / 人 / 坊\n线下 2 天 2 晚\n含 30 
   '单家：79,800 元/家/年\n两家及以上同期联报：69,800 元/家/年（每家省 1 万）',
   '9.8 万元起\n服务期 12 个月\n（按需求与工程量报价）'];
 const heading=text=>({heading:true,section:text,text});
-function catalog(names=products){
+function catalog(names=products,extra=[]){
   const table=names.map((p,i)=>{
     const cells=['0'+(i+1)+' '+p+'\n（'+(i<3?'三坊之一·前端':'说明')+'）',fees[i]||'300元/人','练习'];
     return {cells,headers,firstCell:cells[0],section:'一、七款产品一页速查总表',text:cells.map((c,j)=>headers[j]+'：'+c).join('；')};
@@ -29,6 +29,7 @@ function catalog(names=products){
       {section:'产品 06｜鑫世界学府',text:'官方报价：单家企业报名 79,800 元 / 家 / 年；两家及以上企业同期联报 69,800 元 / 家 / 年（官方联报政策，每家立省 1 万元）。'},
       {section:'统一升单规则与合规红线',text:'七款产品官方报价统一；三坊各 2,980 元/人；增长营 5,980 元/人。'},
       {section:'升单规则',text:'任意两个坊（5,960 元，跑两趟）或三个坊（8,940 元，跑三趟）。'},
+      ...extra,
     ]),
     page('rule','销售原则',[{text:'嫌太远：2,980 约等于 1 个学生学费、5,980 约等于 2 个学生学费，算上差旅。'}]),
     page('about','新人上岗指南',[{text:'测试讲师深耕教培 13 年，年流水曾达 4,000 万元。'},{text:'一户一档当天归档操作规矩'}])
@@ -422,4 +423,75 @@ test('第四轮核价：同额的新品、无归属、全包和私下报价不�
   }
   assert.match(verify('学府多家报名按79,800元/年。',[]).text,/待核价/);
   assert.equal(verify('学府多家同期报名69,800元/年。',[]).priceVerification.priceUnverified,false);
+});
+
+test('七款详拆中的讲师流水、业绩、成本和算例均不进价目，不会令官方报价冲突',()=>{
+  const notes=[
+    '讲师背书：模拟讲师（深耕教培 13 年，办学时年流水曾达 4,000 万元，全网粉丝约 30 万）。',
+    '年度业绩达到 420 万元，团队销售额 180 万元。',
+    '项目实收 42,000 元，运营成本 12,000 元。',
+    '课堂示例：原价 6,000 元，实际收入 3,000 元。',
+    '举例测算，单家报价 3,600 元，两家联报 3,200 元。',
+    '每家省下 10,000 元，合计节省 20,000 元。',
+    '两项组合价 5,960 元。三个坊合计 8,940 元。',
+    '按本校收费算，2,980 ≈ 1 个学生学费，5,980 ≈ 2 个学生学费。',
+    '这是另一处提到的 18,600 元，没有标明用途。'
+  ];
+  const extra=products.flatMap((p,i)=>{
+    const title='产品 0'+(i+1)+'｜'+p+'（'+fees[i].split('\n')[0]+' · 产品详拆）';
+    return notes.map(text=>({section:title,sectionPath:['产品介绍',title],text}));
+  });
+  const index=catalog(products,extra);
+  const r=index.search([],{question:'全部产品分别多少钱'});
+  assert.deepEqual(r.differences,[]);
+  const details=index.review(Array.from({length:100},(_,i)=>'https://offline.example/wiki/p#p'+i)).filter(k=>notes.includes(k.excerpt));
+  assert.equal(details.length,products.length*notes.length);
+  for(const [i,row] of details.entries()){
+    assert.equal(row.pricingProducts[0].name,products[Math.floor(i/notes.length)]);
+    assert.deepEqual(row.quoteFacts,[],row.excerpt);
+  }
+  const price=index.search([],{question:'增长营多少钱'});
+  assert.deepEqual(price.differences,[]);
+  const sources=price.candidates.map(k=>({...k,text:k.excerpt}));
+  assert.equal(verifyPrices('增长营5,980元/人。',sources,[],{partial:true}).priceVerification.priceUnverified,false);
+  const speaker=index.search([],{question:'讲师的年流水是多少'});
+  assert.ok(speaker.candidates.some(k=>k.excerpt===notes[0]));
+  const lines=speaker.candidates.map(k=>({...k,text:k.excerpt}));
+  assert.equal(verifyPrices('讲师年流水曾达4000万元。',lines,[],{partial:true}).priceVerification.priceUnverified,false);
+  assert.ok(verifyPrices('增长营报价4000万元。',lines,[],{partial:true}).priceVerification.priceUnverified);
+});
+
+test('报价列和明确报价按笔提取，同一行相邻的其他金额不入价目，正式异价仍报冲突',()=>{
+  const section='产品 04｜AI 校区增长营（5,980 元 / 人 · 线下培训）';
+  const headers=['产品','官方报价与周期','讲师业绩','案例及测算'];
+  const cells=['AI 校区增长营','5,980 元 / 人\n每人节省 500 元\n节省额：1,000 元\n2,980元 ≈ 1 个学生学费','4,000 万元','实收 40,000 元'];
+  const index=catalog(products,[
+    {headers,cells,firstCell:cells[0],section,text:cells.map((v,i)=>headers[i]+'：'+v).join('；')},
+    {section,text:'官方报价：5,980 元/人，讲师年流水曾达 4,000 万元。'},
+    {section,text:'官方报价：6,080 元/人。成本 600 元。'},
+    {section,text:'官方报价：5,980 元/人（其中材料成本 180 元）。'},
+    {section,text:'仅用来举例，按本校学生学费3,500元来算。'},
+  ]);
+  const r=index.search([],{question:'增长营多少钱'});
+  assert.equal(r.differences.length,1);
+  assert.deepEqual([...new Set(r.differences[0].map(d=>d.amount))].sort(),[5980,6080]);
+  const extra=r.candidates.filter(k=>k.excerpt.includes('讲师业绩') || k.excerpt.startsWith('官方报价：5,980'));
+  assert.equal(extra.length,3);
+  for(const row of extra) assert.deepEqual(row.quoteFacts.map(f=>f.key),[598000]);
+});
+
+test('学费类比在原文和正文、草稿里统一识别约等号和口语，但人数不可对调',async()=>{
+  const forms=['≈','约等于','相当于','差不多','差不多是','约为'];
+  for (const op of forms){
+    const source={managed:true,ref:'K-example',text:'帮老板把账落地到本校收费上：2,980 '+op+' 1 个学生学费，5,980 '+op+' 2 个学生学费',quoteFacts:[]};
+    for(const answerOp of forms){
+      const s='2,980 元'+answerOp+'一个学生的学费，5,980'+answerOp+'两个学生学费。';
+      const r=await simulate(s,{knowledge:[source]},[{text:s,refs:[]}],[]);
+      assert.equal(r.text,s,op+' '+answerOp);
+      assert.deepEqual(r.priceVerification.citations,[source.ref]);
+      assert.equal(r.drafts[0].text,s);
+      const wrong='2,980 '+answerOp+' 2 个学生学费。';
+      assert.match(verifyPrices(wrong,[source],[],{partial:true}).text,/待核价/);
+    }
+  }
 });

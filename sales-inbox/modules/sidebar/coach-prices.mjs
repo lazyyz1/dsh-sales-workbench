@@ -238,20 +238,55 @@ function collective(prefix,catalog) {
   return members.length===tierNumber(label[1]) ? members.map(p=>p.productId) : [];
 }
 
-export function catalogPrices(item, catalog) {
+const notForSale=/流水|营收|业绩|销售额|营业额|收入|实收|成本|利润|支出|预算|学生的?学费|本校收费|测算|算账|假设|举例|例如|模拟|示例|组合价|对比口径|非卖品|不单卖|非单售|原价对比|已经下架|已停用/;
+export function isPriceColumn(header) {
+  return !notForSale.test(header) && /价格|报价|费用|收费|售价|学费|定价|单价|核准价|标准价|报名费|^金额$/.test(header);
+}
+
+// 一行里可能同时有报价、讲师业绩和案例。按原单元格的范围定位，不能将整行视作报价列。
+function priceCells(row,excerpt) {
+  if (!row.cells || !row.headers) return [];
+  const text=row.text ?? excerpt;
+  const offset=text.indexOf(excerpt);
+  if (offset<0) return [];
+  let cursor=0;
+  const ranges=[];
+  for (const [i,value] of row.cells.entries()) {
+    if (!value) continue;
+    const start=text.indexOf(value,cursor);
+    if (start<0) continue;
+    cursor=start+value.length;
+    if (isPriceColumn(row.headers[i])) ranges.push([start-offset,cursor-offset]);
+  }
+  return ranges;
+}
+
+// 所属产品只确定“讲的是谁”。正文还须在金额附近明确标价，不能继承上级标题的报价语境。
+const priceLabel=/(?:价格|报价|标价|定价|售价|收费|学费|单价|标准价|核准价|报名费|授权费|起步价|起价|定金|预付|单家(?:企业)?(?:报名)?|联报|单年级|全阶)(?:[：:为是约\s]|每[家人所])*$/;
+export function catalogPrices(item, catalog, row=item) {
   if (!item.official) return [];
   const source={...item,text:item.excerpt};
-  const amounts=prices(item.excerpt,productLookup([{catalog}]),source);
+  const lookup=productLookup([{catalog}]);
+  const amounts=prices(item.excerpt,lookup,source);
+  const cells=priceCells(row,item.excerpt);
   const facts=[];
-  for (const price of amounts) {
-    const before=item.excerpt.slice(0,price.start).split(/[；。\n]/).at(-1);
-    const after=item.excerpt.slice(price.end).split(/[；。\n]/)[0];
+  for (const [i,price] of amounts.entries()) {
+    // “举例测算”可覆盖同一句的几档数字，金额后的括号里则可能另列成本。
+    const sentence=item.excerpt.slice(0,price.start).split(/[；;。\n]/).at(-1);
+    if (/测算|算账|假设|举例|例如|模拟|示例/.test(sentence)) continue;
+    const before=item.excerpt.slice(price.prefixStart,price.start).split(/[；;。\n]/).at(-1);
+    const after=item.excerpt.slice(price.end,amounts[i+1]?.index).split(/[；;。\n，,]/)[0];
+    const clause=before.split(/[，,、]/).at(-1);
+    if (!price.key || factRole(before,after) || notForSale.test(item.section) || notForSale.test(item.firstCell) ||
+        notForSale.test(clause) || notForSale.test(after.split(/[（(]/)[0]) || notForSale.test(price.annotation)) continue;
     const members=collective(before,catalog);
     if (!members && !item.shared && /[两二三23](?:个)?(?:专项)?坊(?!之一)/.test([item.firstCell,before,after].join(' '))) continue;
-    if (/(?:省|减免|立减|节约|节省|优惠|少付|省下|合计|总计)[约共可达为：:\s]*$/.test(before) ||
-        specialRate.test(before.split(/[，,]/).at(-1)) || specialRate.test(price.annotation)) continue;
-    if (!price.key || /算账|收入测算|假设|举例|例如|实收示例|每人实收|模拟|组合价|对比口径|非卖品|不单卖|非单售|示例|[两二三23](?:个)?(?:专项)?坊(?:合计|共计|一起|组合|共|打包)|原价对比|已经下架|已停用/.test(
-      [item.section,item.firstCell,before,after].join(' '))) continue;
+    if (/(?:省|减免|立减|节约|优惠|少付|省下|合计|总计)(?:金额|额度|额)?[约共可达为：:\s]*$/.test(before) ||
+        specialRate.test(clause) || specialRate.test(price.annotation)) continue;
+    const inPriceCell=cells.some(([start,end])=>price.start>=start && price.end<=end);
+    const named=lookup.mentions(before).at(-1);
+    if (!inPriceCell && !row.heading && !members && !priceLabel.test(before) &&
+        !(named && /^[(:：「【为是]*$/.test(named.terms))) continue;
     const {key,group,grade,from,kind,count,minimum}=price;
     for (const product of members || price.products) {
       if (!catalog.some(p=>p.productId===product)) continue;

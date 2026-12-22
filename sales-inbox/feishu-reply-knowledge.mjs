@@ -1,5 +1,5 @@
 import { contextHash } from './customer-ai-context.mjs';
-import { defaultBusinessProfile, retiredProducts } from './business-profile.mjs';
+import { defaultBusinessProfile, legacyProducts, retiredProducts } from './business-profile.mjs';
 
 export const replyKnowledgeFor = (env = process.env, slots = []) => [
   { title: '产品卖点与产品介绍', token: env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
@@ -143,7 +143,31 @@ function matchIndustry(blocks, sources) {
   }
 }
 
-const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
+const compact = value => normalize(value).replace(/\s+/g, '');
+const productTerms = product => [product.name, ...product.aliases].map(compact).filter(Boolean);
+function includes(text, product) {
+  const value = compact(text);
+  return productTerms(product).some(name => value.includes(name));
+}
+const defaults = defaultBusinessProfile().products;
+const defaultNames = new Map(defaults.map(p => [compact(p.name), p.productId]));
+const knownTerms = [...retiredProducts, ...legacyProducts, ...defaults].flatMap(productTerms);
+
+// 已知但本公司目录未承接的名字是换了话题，不能跳过它继续向前找上一款。
+function unavailableProductMatcher(products) {
+  const active = new Set(products.flatMap(p => productTerms(p).filter(term =>
+    !defaultNames.has(term) || term === compact(p.name) || p.productId === defaultNames.get(term))));
+  const terms = [...new Set([...knownTerms, ...active])].sort((a,b) => b.length - a.length);
+  return text => {
+    let rest = compact(text);
+    for (const term of terms) {
+      if (!rest.includes(term)) continue;
+      if (!active.has(term)) return true;
+      rest = rest.replaceAll(term, ' ');
+    }
+    return false;
+  };
+}
 
 function rowProducts(block, products) {
   // 合并价目行会把“招生获客坊”简写为“招生获客”，只在行首产品栏识别这种写法。
@@ -172,14 +196,14 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
   const earlier = messages.slice(0, anchorIndex < 0 ? messages.length : anchorIndex).slice(-8).reverse();
   const askingPrice = /价格|学费|售价|价钱|多少\s*钱|费用|收费|报价|什么价|团报价?|几个人.{0,5}价/.test(focus);
   const askingProductDetails = askingPrice || /权益|课程|交付/.test(focus);
-  const names = products.filter(product => includes(focus, product));
-  const retired = retiredProducts.filter(old => !products.some(product => product.productId === old.productId));
-  const mentionsRetired = text => retired.some(product => includes(text, product));
-  if (!names.length && !mentionsRetired(focus) && (askingProductDetails || /这个|怎么|如何/.test(focus))) {
-    const latest = earlier.find(item => mentionsRetired(normalize(item.text)) || products.some(product => includes(normalize(item.text), product)));
-    if (latest && !mentionsRetired(normalize(latest.text))) names.push(...products.filter(product => includes(normalize(latest.text), product)));
+  const unavailable = unavailableProductMatcher(products);
+  const unresolved = unavailable(focus);
+  const names = unresolved ? [] : products.filter(product => includes(focus, product));
+  if (!names.length && !unresolved && (askingProductDetails || /这个|怎么|如何/.test(focus))) {
+    const latest = earlier.find(item => unavailable(item.text) || products.some(product => includes(item.text, product)));
+    if (latest && !unavailable(latest.text)) names.push(...products.filter(product => includes(latest.text, product)));
   }
-  if (askingPrice && (names.length !== 1 || mentionsRetired(focus))) return [];
+  if (askingPrice && names.length !== 1) return [];
   const terms = new Set([...segmenter.segment(focus)].filter(item =>
     item.isWordLike && item.segment.length >= 2 && !genericTerms.has(item.segment) &&
     /[\p{L}]/u.test(item.segment)).map(item => item.segment));
@@ -224,17 +248,17 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
 // 军师独用。原回复生成、画像等调用方继续走原来的单产品检索。
 function coachMatches(blocks, products, messages, coach, limit) {
   const { question, pastedText, screenshots = [], turns = [], suggestionId, intent = {} } = coach;
-  const compact = value => normalize(value).replace(/\s+/g, '');
   const named = text => products.filter(product => [product.name, ...product.aliases, product.productId]
     .some(alias => alias && compact(text).includes(compact(alias))));
   const incoming = messages.filter(row => row.direction === 'incoming').map(row => row.text).reverse();
-  const customer = [pastedText, ...screenshots.slice().reverse(), ...incoming].filter(Boolean);
+  const material = [pastedText, ...screenshots.slice().reverse()].filter(Boolean);
+  const customer = [...material, ...incoming];
   const previous = turns.slice().reverse().flatMap(turn =>
     [turn.question, turn.products?.join(' '), turn.pastedText, turn.answer].filter(Boolean));
   const prior = suggestionId ? [...customer, ...previous] : [...previous, ...customer];
-  const retired = retiredProducts.filter(old => !products.some(p => p.productId === old.productId));
-  const mentionsRetired = text => retired.some(p => [p.name,...p.aliases].some(alias => compact(text).includes(compact(alias))));
-  const latest = prior.find(text => named(text).length || mentionsRetired(text));
+  const unavailable = unavailableProductMatcher(products);
+  const mentionsProduct = text => named(text).length || unavailable(text);
+  const latest = material.find(mentionsProduct) || prior.find(mentionsProduct);
   const focus = [question, !question || suggestionId ? customer[0] : '', intent.query].filter(Boolean).join(' ');
   const explicit = named(question);
   const all = !explicit.length && (/(?:所有|全部|全套|各个|哪些|所有的|各款|全线|全部的)(?:在售的?|的)?(?:产品|课程|项目|套餐)|价目表|产品清单/.test(question) ||
@@ -246,10 +270,11 @@ function coachMatches(blocks, products, messages, coach, limit) {
   else if (explicit.length) names = explicit;
   else if (!latest || !suggestionId && inferred.length && inferred.every(p => anchor.includes(p))) names = inferred;
   const price = intent.price || /价格|学费|售价|价钱|多少钱|费用|收费|报价|什么价|团报|嫌贵|太贵|几块|多贵|怎么卖/.test(focus);
-  if (price && (mentionsRetired(question) || !explicit.length && !all && mentionsRetired(latest))) {
-    return { candidates:[], products:[] };
-  }
   const search = text => matchParagraphs(blocks, messages, { direction:'incoming', text }, [], products, null, null, limit);
+  if (unavailable(question) || !explicit.length && !all && unavailable(latest)) {
+    // 非询价仍可检索通用政策，不为未配置的产品附上其他产品的价目。
+    return { candidates:price ? [] : search(question).filter(row=>!row.pricingProducts.length), products:[] };
+  }
   if (!names.length) return { candidates:search(focus), products:[] };
   // 每款单独召回，逐层交错取样，避免首款的长文档挤占所有名额。归属只从原文推断。
   const groups = names.map(p => search(p.name + (price ? ' 价格 费用' : ' 产品介绍 ' +

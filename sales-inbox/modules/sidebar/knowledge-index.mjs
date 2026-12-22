@@ -1,4 +1,4 @@
-import { catalogPrices, hasAmountEvidence, mentionedAmounts } from './coach-prices.mjs';
+import { catalogPrices, hasAmountEvidence, isPriceColumn, mentionedAmounts } from './coach-prices.mjs';
 import { fingerprint } from './coach-conversations.mjs';
 
 const compact=text=>String(text ?? '').normalize('NFKC').toLowerCase().replace(/[\s·•_—-]+/g,'');
@@ -73,7 +73,7 @@ function productMatcher(products) {
 
 // 同义词分开打分。不能把相邻两个词拼成原文里没有的词，如“老师”和“主讲”拼出“师主”。
 const objections=[
-  '太贵 嫌贵 有点贵 偏贵 贵了 少点 少一点 便宜点 便宜一点 能打折 打个折 价格高 价格异议',
+  '太贵 嫌贵 有点贵 偏贵 贵了 少点 少一点 便宜点 便宜一点 能打折 打个折 价格高 价格偏高 价格异议',
   '嫌远 太远 有点远 偏远 路远 路途遥远 距离远 距离太远 路程太长 来回折腾',
   '学不会 学不懂 听不懂 跟不上 怕学不来 太难 不会用 没基础 零基础',
   '没时间 没有时间 没空 抽不出空 抽不出时间 抽不开身 太忙 走不开 忙不过来 安排不开 时间冲突',
@@ -269,10 +269,9 @@ export function buildKnowledgeIndex(pages,scope) {
         match(row.text).length ? match(row.text) : match(page.title);
       // 按原行识别价目，不能因交付边界中出现“不得”等字样就把整行当成通用制度。
       // 失效页和非官方价格表没有可核价的 quoteFacts，仍须按表头和行内容识别。
-      const priceRow=(column>=0 && row.headers.some(h=>/价格|报价|费用|售价|学费|定价|金额|单价|核准价/.test(h))) ||
-        (pricing && owners.length>0 && mentionedAmounts(row.text).size>0);
+      const priceRow=column>=0 && row.headers.some(isPriceColumn);
       const official=!page.stale && !principle && !/话术|算账|案例|复盘|示例/.test(path) &&
-        (pricing || campaigns.test(row.section+' '+row.text) || column>=0 && row.headers.some(h=>priceWords.test(h)) ||
+        (pricing || campaigns.test(row.section+' '+row.text) || priceRow ||
           owners.length===1 && /(?:单家|联报|单年级|全阶|起步价).{0,12}\d/.test(row.text));
       for (const excerpt of sections(row.text)) {
         const block={...meta,url,section:row.section,excerpt,official,pricingProducts:owners,
@@ -280,11 +279,11 @@ export function buildKnowledgeIndex(pages,scope) {
           firstCell:row.firstCell,paragraphHash:fingerprint([row.text,excerpt])};
         const band=staffBand(row.sectionPath?.at(-1) || row.section) || staffBand(row.text);
         if (band) bands.set(block,band);
-        block.quoteFacts=row.heading && (!pricing || first.length!==1) ? [] : catalogPrices(block,products);
+        block.quoteFacts=row.heading && (!pricing || first.length!==1) ? [] : catalogPrices(block,products,row);
         if (row.heading) headings.add(block);
         if (inDetail) details.add(block);
         if (!inDetail && block.quoteFacts.length) block.pricingProducts=[...new Set(block.quoteFacts.map(f=>products.find(p=>p.productId===f.product)))];
-        if (priceRow || block.quoteFacts.length) {
+        if (priceRow || block.quoteFacts.length || !official && pricing && owners.length && mentionedAmounts(excerpt).size) {
           const values=row.cells?.filter((_,i)=>i!==column).join('。');
           priceRows.set(block,features(values && excerpt===row.text ? values : excerpt));
         }
