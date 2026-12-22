@@ -17,7 +17,8 @@ const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const coachLength = value => Array.from(value).length;
 
 /** 组装 coach 请求体；超长或空值在这里拦下，返回 { body } 或 { error }。 */
-export function coachRequest({ customerId, pastedText = '', question = '', batchIds = [], preset = '' }) {
+export function coachRequest({ customerId, pastedText = '', question = '', batchIds = [], preset = '',
+  contextBatchIds = [], conversationId = '', requestId = '' }) {
   const pasted = pastedText.trim(), ask = question.trim();
   if (coachLength(pasted) > coachLimits.pastedText) return { error: '粘贴的聊天最多 ' + coachLimits.pastedText + ' 字' };
   if (coachLength(ask) > coachLimits.question) return { error: '问题最多 ' + coachLimits.question + ' 字' };
@@ -25,7 +26,23 @@ export function coachRequest({ customerId, pastedText = '', question = '', batch
   if (preset && coachPresetKeys.has(preset)) body.preset = preset;
   if (pasted) body.pastedText = pasted;
   if (ask) body.question = ask;
+  if (contextBatchIds.length) body.contextBatchIds = [...contextBatchIds];
+  if (conversationId) body.conversationId = conversationId;
+  if (requestId) body.requestId = requestId;
   return { body };
+}
+
+export function coachRequestId() {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID()
+    : 'coach-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+}
+
+// 结果未知的中断才沿用原请求编号重试，避免重复扣次数。内容有变化时必须换新编号。
+const coachUncertain = new Set(['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'STREAM_INCOMPLETE', 'CLIENT_DISCONNECTED', 'COACH_REQUEST_IN_PROGRESS']);
+export function coachRetryBody(previous, body) {
+  if (!previous || !coachUncertain.has(previous.code)) return body;
+  const content = ({ requestId, conversationId, ...rest }) => JSON.stringify(rest);
+  return content(previous.body) === content(body) ? previous.body : body;
 }
 
 /** 选截图前的本地校验，与服务端上限一致（张数、单张、整包）。 */
@@ -118,6 +135,8 @@ export function applyCoachEvent(state, { event, data }) {
     case 'meta':
       if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
         return coachFail(state,'AI_OUTPUT_INVALID');
+      if (payload.requestId && state.expectedRequestId && payload.requestId !== state.expectedRequestId)
+        return coachFail(state,'AI_OUTPUT_INVALID');
       state.meta = {
         customerId: payload.customerId,
         preset: payload.preset || null,
@@ -125,6 +144,8 @@ export function applyCoachEvent(state, { event, data }) {
         evidenceCoverage: payload.evidenceCoverage,
         ...(payload.missingCalls > 0 && {missingCalls:payload.missingCalls}),
         knowledgeStatus: payload.knowledgeStatus,
+        ...(typeof payload.conversationId === 'string' && payload.conversationId && { conversationId: payload.conversationId }),
+        ...(payload.invalidatedReason && { invalidatedReason: payload.invalidatedReason }),
       };
       return state;
     case 'section':

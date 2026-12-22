@@ -48,9 +48,7 @@ export function createRouter(render) {
     const from = parseRoute(location.pathname), to = parseRoute(path);
     let state = null;
     if (!replace && from === 'home' && to === 'customer') state = { fromCustomerList: true };
-    if (!replace && ((from === 'home' && to === 'moments') || (from === 'customer' && path === location.pathname + '/handoff'))) {
-      state = { fromDraftParent: true };
-    }
+    if (!replace && from === 'customer' && path === location.pathname + '/handoff') state = { fromDraftParent: true };
     if (!replace && from === 'customer' && path === location.pathname + '/coach') state = { fromCustomerDetail: true };
     if (!replace && from === 'home' && to === 'redline') state = { fromRedlineParent: true };
     if (!replace && (from === 'boss' || from === 'home') && (to === 'boss' || to === 'home' || to === 'customer')) {

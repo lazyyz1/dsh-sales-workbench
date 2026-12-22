@@ -220,7 +220,7 @@ test('企微桥接：群聊、无联系人上下文、无权限与发送失败�
   assert.deepEqual(switchedWw.calls.sent, []);
 });
 
-test('入口：客户详情可进 AI 军师（按客户 ID），朋友圈文案在列表工具行', async () => {
+test('入口：客户详情可进 AI 军师（按客户 ID），列表和侧栏不再有朋友圈入口', async () => {
   const { parseRoute } = await import('../mobile-client/src/router.js');
   const { readFileSync } = await import('node:fs');
   assert.equal(parseRoute('/sales/m/c/C1/coach'), 'coach');
@@ -231,11 +231,10 @@ test('入口：客户详情可进 AI 军师（按客户 ID），朋友圈文案�
   // 军师页按客户 ID 读详情，不走企微识别；没有发到聊天。
   const sidebar = read('pages/sidebar.js');
   assert.match(sidebar, /if \(customerId\) \{\s*bridge = \{ sendText: null \};\s*detail = await request\('\/customers\/' \+ encodeURIComponent\(customerId\)/);
-  // 朋友圈文案在列表顶栏，不再藏在底栏。
-  const list = read('pages/customers.js');
-  assert.match(list, /actionLink\('朋友圈文案', homePath \+ 'moments'\)/);
-  assert.match(list, /searchRow\.append\(searchBox, moments\)/);
-  assert.doesNotMatch(list, /show\(main, moments\)/);
+  // 朋友圈已下线，三个页面都不留入口。
+  for (const page of ['pages/customers.js', 'pages/customer.js', 'pages/sidebar.js']) {
+    assert.doesNotMatch(read(page), /朋友圈|发圈|homePath \+ 'moments'/, page);
+  }
   // 从详情进入时记录来源，返回用 history.back() 保留详情页位置。
   assert.match(read('router.js'), /from === 'customer' && path === location\.pathname \+ '\/coach'\) state = \{ fromCustomerDetail: true \}/);
 });

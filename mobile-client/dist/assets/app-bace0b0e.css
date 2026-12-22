@@ -59,24 +59,6 @@
   --font: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
 
-.mobile-moments .draft-form.detail-card { padding:14px; }
-.mobile-moments .draft-form.detail-card h2 { font-size:15px; line-height:1.5; }
-
-.mobile-moments .mc-save:not(:empty) { display:flex; align-items:center; justify-content:flex-start; color:var(--muted); font-size:13px; gap:8px; }
-.mobile-moments .mc-save .action { margin-left:auto; flex:none; }
-.mobile-moments .mc-save:empty { display:none; }
-.mobile-moments progress { width:100%; display:block; accent-color:var(--blue); height:6px; }
-.mobile-moments .slots-timeline { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; padding:0; }
-.mobile-moments .slots-timeline:before,.mobile-moments .slot-card:before { display:none; }
-.mobile-moments .slot-card { padding:9px; min-width:0; }
-.mobile-moments .slot-main { width:100%; }
-.mobile-moments .slot-head { justify-content:space-between; gap:4px; }
-.mobile-moments .draft-form fieldset>.action { margin-top:6px; justify-content:center; color:var(--blue); font-weight:500; }
-.mobile-moments .draft-form .detail-meta { line-height:1.6; }
-.mobile-moments .draft-form .primary { height:42px; }
-.mobile-moments .draft-form .action:not(.primary) { background:var(--bg); }
-.mobile-moments .sidebar-answer { scroll-margin-top:54px; }
-
 /* Loading states follow actual requests. No invented percentage. */
 .mobile-spinner { display:inline-block; width:14px; height:14px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; flex:none; animation:mobile-spin .8s linear infinite; }
 @keyframes mobile-spin { to { transform:rotate(360deg); } }
@@ -141,6 +123,17 @@
 .chat-upload-errors span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .chat-upload-errors .action { font-size: 12px; min-height: 29px; color: var(--blue); flex: none; }
 .fu-panel .fu-jump { display: block; width: 100%; text-align: left; height: 31px; font-size: 12px; color: var(--blue); background: var(--blue-soft); border-color: var(--blue-stroke); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+/* 手机客户列表三层：搜索与分组、列表、底部轻提示。提示贴在底栏上方，展开后自身滚动。 */
+main.sales-list-page { display: flex; flex-direction: column; }
+main.sales-list-page > * { flex: none; }
+.sales-list-page .list-hints .shot-tray { margin: 0; box-shadow: none; }
+.sales-list-page .list-controls { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.sales-list-page .search-row { flex-wrap: wrap; }
+.sales-list-page .search-box { flex: 1 1 180px; }
+.sales-list-page .filter-panel > summary { height: 34px; }
+.sales-list-page .filter-panel .account-pills { flex-wrap: wrap; min-width: 0; }
+.sales-list-page .list-hints { position: sticky; bottom: calc(66px + env(safe-area-inset-bottom, 0px)); z-index: 20; display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; max-height: 62dvh; overflow: auto; border-radius: var(--radius); box-shadow: 0 -4px 16px rgba(17,19,24,.08); background: var(--card); }
+.sales-list-page .list-hints:not(:has(> :not([hidden]))) { display: none; }
 .sales-list-page .fu-scope { background: var(--surface); border-radius: 8px; display: flex; flex: 1; align-items: center; min-height: 31px; gap: 3px; padding: 3px; }
 .sales-list-page .fu-scope[hidden] { display: none; }
 .sales-list-page .fu-scope .action { flex: 1; height: 27px; padding-inline: 6px; font-size: 12px; border: 1px solid transparent; background: transparent; color: var(--muted); }

@@ -7,6 +7,7 @@ import { createEvidenceList, hasWeComEvidence } from '../evidence-logic.js';
 import { quickDateChips, tagPillBar } from '../components.js';
 import { actionButton, actionLink, choiceSelect, detailRow, element, emptyState, iconSvg, loading, pageBack, readOnlyBanner, toast } from '../ui.js';
 import { homePath } from '../router.js';
+import { pageConfirm } from '../page-dialog.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
 import { customerFollowups } from './followup-panel.js';
 import { chatHeader, chatIcon, chatInteractionCard, chatPlanOrder, chatPlanSummary, chatProfileCard, chatSheet, mobileAgenda } from './chat-workspace.js';
@@ -691,7 +692,8 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       if (!restore && (preference ? !channel.value && !period.value : !text.value.trim())) {
         notice.textContent = '请填写内容或选择偏好。'; return;
       }
-      if (restore && !window.confirm('移除人工修改，重新按当前可用资料展示？')) return;
+      if (restore && !await pageConfirm('移除人工修改，重新按当前可用资料展示？', { okLabel: '恢复自动值', signal })) return;
+      if (sending || !canWriteCustomer() || signal.aborted) return;
       sending = actions.inert = true;
       try {
         const updated = await request('/customers/' + encodeURIComponent(id) + '/followups/profile', {
@@ -1025,7 +1027,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     for (const suggested of [customer.aiPendingSuggestion, customer.gradeSuggestion]) {
       if (suggested) work.prepend(suggestionCard(suggested, isReadOnly));
     }
-    notes.replaceChildren(actionButton('画像与计划', () => openView('profile')), actionLink('朋友圈文案', homePath + 'moments'));
+    notes.replaceChildren(actionButton('画像与计划', () => openView('profile')));
     if (!isReadOnly) {
       if (may('quickNote')) notes.append(actionButton('速记与标签', openQuickNote));
       for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));

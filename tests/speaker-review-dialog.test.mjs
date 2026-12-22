@@ -56,8 +56,17 @@ class Option {
   remove() { const list = this.owner.options; list.splice(list.indexOf(this), 1); if (this.owner.selectedIndex >= list.length) this.owner.selectedIndex = list.length - 1; }
 }
 const doc = { body: new Node('body'), createElement: tag => new Node(tag), querySelector: () => null };
-let confirmAnswer = true, confirms = [];
-Object.assign(globalThis, { document: doc, Option, window: { confirm: message => { confirms.push(message); return confirmAnswer; } } });
+let confirms = [];
+const fail = () => assert.fail('不得使用浏览器自带弹窗');
+Object.assign(globalThis, { document: doc, Option, window: { confirm: fail, alert: fail, prompt: fail } });
+// 页内确认框：记录问题，再点确定或取消。
+async function answer(yes) {
+  const asked = doc.body.children.filter(node => node.className === 'page-dialog');
+  assert.equal(asked.length, 1, '同一时间只出现一个确认框');
+  confirms.push(asked[0].querySelector('.pd-text').textContent);
+  asked[0].querySelector(yes ? '.pd-ok' : '.pd-cancel').onclick();
+  await tick();
+}
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const textOf = n => n.textContent;
@@ -81,7 +90,7 @@ const preview = (more = {}) => ({ lines: base.map(row => ({ ...row })), mode: 'm
 const md = { name: 'a.md', size: 20, text: async () => '**陈老师**\n你好' };
 
 async function open({ replies = [preview()], file = md, onSaved, extra = {} } = {}) {
-  confirmAnswer = true; confirms = [];
+  confirms = [];
   doc.body.children = [];
   const calls = [];
   const request = async (path, { json }) => {
@@ -115,15 +124,18 @@ test('没改动时直接关闭；有改动后关闭和 Esc 都先确认，取消
   s.openRow(1);
   s.nameInput().value = '陈校长';
   submitForm(s.form());
-  confirmAnswer = false;
   click(s.closeButton);
+  await answer(false);
   assert.equal(s.dialog.open, true);
   const esc = s.dialog.dispatch('cancel', { prevented: false, preventDefault() { this.prevented = true; } });
   assert.equal(esc.prevented, true);
+  // 确认框还开着时再按一次 Esc，不叠第二个。
+  s.dialog.dispatch('cancel', { preventDefault() {} });
+  await answer(false);
   assert.equal(s.dialog.open, true);
   assert.equal(confirms.length, 2);
-  confirmAnswer = true;
   s.dialog.dispatch('cancel', { preventDefault() {} });
+  await answer(true);
   assert.equal(s.dialog.open, false);
 });
 
@@ -143,13 +155,13 @@ test('修改面板固定在底部：翻页、多选都不丢已输入内容；�
   assert.equal(name.value, '陈校长');
   assert.equal(s.panel.querySelector('select').options.at(-1).text, '已选的 1 段');
 
-  confirmAnswer = false;
   s.openRow(7);
+  await answer(false);
   assert.match(textOf(s.panel.querySelector('b')), /第 2 段/);
   assert.equal(s.nameInput().value, '陈校长');
   assert.equal(confirms.length, 1);
-  confirmAnswer = true;
   s.openRow(7);
+  await answer(true);
   assert.match(textOf(s.panel.querySelector('b')), /第 8 段/);
 });
 
@@ -216,7 +228,7 @@ test('分析失败可原地重试；文件格式错误不给重试', async () =>
 });
 
 test('等待分析时显示已等待秒数，可直接取消', async () => {
-  confirmAnswer = true; confirms = [];
+  confirms = [];
   doc.body.children = [];
   openSpeakerReview({ id: 'c1', request: () => new Promise(() => {}), file: md });
   await tick();

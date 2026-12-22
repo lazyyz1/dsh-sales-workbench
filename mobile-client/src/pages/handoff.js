@@ -62,12 +62,12 @@ function warnBlocked(packet, signal) {
   confirm.classList.add('primary');
   actions.append(confirm);
   dialog.append(list, actions);
-  if (typeof dialog.showModal !== 'function') { window.alert(title + '\n' + [...list.children].map(row => row.textContent).join('\n')); return; }
   document.body.append(dialog);
   const close = () => dialog.close();
   signal.addEventListener('abort', close, { once: true });
   dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
-  dialog.showModal();
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
 }
 
 function handoffForm({ draft, signal, saved, rejected }) {

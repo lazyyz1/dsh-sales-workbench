@@ -3,7 +3,7 @@ import { openCallEditor, callDraftSlot, finishDraftCalls, batchCalls } from '../
 import { screenshotSelectionError } from '../coach-logic.js';
 import { compressScreenshots } from '../image-compress.js';
 import { sliceScreenshots, screenshotDraftImages } from '../image-slice.js';
-import { draftPayload, draftProblem, draftRows, shotMismatchReasons, savedText } from '../screenshot-logic.js';
+import { draftPayload, draftProblem, draftRows, riskConfirmation, shotMismatchReasons, shotRiskText, savedText, uploadReceipt } from '../screenshot-logic.js';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
 import { errorMessages } from '../errors.js';
 import { shotJobs, shotProgressText } from '../shot-jobs.js';
@@ -26,10 +26,19 @@ export async function sendScreenshots({ request, path, files, signal }) {
     body.append(['segment', image, part, parts, top, height].join('.'), file, file.name);
   }
   const result = await request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
-  if (!signal.aborted && result?.status === 'recognizing' && result.pendingBatchId) {
-    shotJobs.originals.set(result.pendingBatchId, ready);
+  if (signal.aborted) return result;
+  const receipt = uploadReceipt(result);
+  const say = text => toast([text, ...receipt.warnings].join('。'));
+  if (result?.status === 'recognizing' && result.pendingBatchId) {
+    if (receipt.ownsBatch(result.pendingBatchId)) shotJobs.originals.set(result.pendingBatchId, ready);
     void shotJobs.kick();
-    toast('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+    say('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+  } else if (receipt.allReused) {
+    say('已复用历史已核对截图（无需重复识别）');
+  } else if (result?.status === 'pending_confirmation' && !Array.isArray(result.messages)) {
+    // 逐图查重后没有新图：已有批次在等核对，由状态条打开。
+    void shotJobs.kick();
+    say('这些截图已在待核对批次里，请先核对');
   }
   return result;
 }
@@ -158,7 +167,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
     setPickState(true);
     try {
       const draft = await sendScreenshots({ request, path, files, signal });
-      if (!draft || signal.aborted || draft.status === 'recognizing') return;
+      if (!draft || signal.aborted || draft.status === 'recognizing' || !Array.isArray(draft.messages)) return;
       await reviewScreenshots({ request, path, signal, customerName, draft: { ...draft, multiImage: files.length > 1, originals: files }, onSaved });
     } catch (error) {
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
@@ -229,9 +238,31 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
         label.append(matchCheckbox, element('span', '我已核对聊天内容，确认归属给「' + (draft.customerName || customerName) + '」'));
         confirmBox.append(label);
       }
-    } else {
-      confirmBox.hidden = true;
     }
+
+    // 高风险批次：消息全部列在下方，勾选核对后才能入档。风险版本变化时重新核对。
+    let riskConfirmed = true;
+    const riskBox = element('div');
+    const riskText = element('p', '', 'form-error');
+    riskText.setAttribute('role', 'alert');
+    const riskCheckbox = element('input');
+    riskCheckbox.type = 'checkbox';
+    const riskLabel = element('label', undefined, 'shot-confirm-check');
+    riskLabel.append(riskCheckbox, element('span', '我已逐条核对全部消息，确认属于当前客户'));
+    riskBox.append(riskText, riskLabel);
+    confirmBox.append(riskBox);
+    function drawRisk() {
+      riskConfirmed = draft.highRisk !== true;
+      riskCheckbox.checked = false;
+      riskBox.hidden = riskConfirmed;
+      if (!riskConfirmed) {
+        riskText.textContent = shotRiskText(draft.riskReasons);
+        dialog.dataset.tone = 'amber';
+      }
+      confirmBox.hidden = !hasNotices && riskConfirmed;
+    }
+    drawRisk();
+    riskCheckbox.addEventListener('change', () => { riskConfirmed = riskCheckbox.checked; setBusy(busy); });
 
     const legend = element('div', undefined, 'shot-legend');
     const legendSides = element('span');
@@ -370,8 +401,8 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     function setBusy(value) {
       busy = value;
       discard.disabled = closeBtn.disabled = value;
-      save.disabled = value || !rows.length || !matchConfirmed;
-      matchCheckbox.disabled = painCheckbox.disabled = value;
+      save.disabled = value || !rows.length || !matchConfirmed || !riskConfirmed;
+      matchCheckbox.disabled = riskCheckbox.disabled = painCheckbox.disabled = value;
       for (const control of callBar.querySelectorAll('button'))control.disabled=value;
       for (const control of list.querySelectorAll('input, button')) control.disabled = value;
       for (const bubble of list.querySelectorAll('.shot-bubble')) setEditable(bubble, !value);
@@ -583,15 +614,17 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
         alertNode.textContent = '请先勾选确认此批截图归属当前客户。';
         return;
       }
+      if (!riskConfirmed) { alertNode.textContent = '请逐条核对消息，并勾选确认后再入档。'; return; }
       const problem = draftProblem(rows, draft);
       if (problem) { alertNode.textContent = problem; return; }
       setBusy(true);
+      const schema = draft.highRisk === true ? 2 : draft.confirmationSchema;
       try {
         const result = await request(path + '/confirm', {
           method: 'POST',
           json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
             ...(rows.some(row=>row.insertDraft) && {includeAnchors:true}),
-            messages: draftPayload(rows, draft.confirmationSchema), ...(painCheckbox.checked && { painPoint: true }) },
+            messages: draftPayload(rows, schema), ...(painCheckbox.checked && { painPoint: true }), ...riskConfirmation(draft) },
           signal,
         });
         if (signal.aborted) return;
@@ -603,10 +636,42 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
         if (onSaved) toast(savedText(receipt, { painPoint: painCheckbox.checked }) + '。');
         onSaved?.(receipt);
       } catch (error) {
-        if (!signal.aborted) alertNode.textContent = error.message;
+        if (signal.aborted) return;
+        if (error.code === 'EVIDENCE_REVOKED') {
+          dialog.close();
+          toast('这批截图的证据已撤回，已清理本批，请重新上传。');
+          void shotJobs.kick();
+          return;
+        }
+        alertNode.textContent = error.message;
+        if (error.code === 'HIGH_RISK_REVIEW_REQUIRED') await reloadRisk(error.message);
       } finally {
         if (dialog.open) setBusy(false);
       }
+    }
+
+    // 风险版本变化后重新拉取本批。消息没变时保留已做的修改，变了就按最新内容重新核对。
+    async function reloadRisk(message) {
+      let item = null;
+      try {
+        const data = await request(path + '/pending', { signal, timeoutMs: 20000 });
+        item = (data?.items || []).find(entry => entry.pendingBatchId === draft.pendingBatchId);
+      } catch (error) {
+        if (!signal.aborted) alertNode.textContent = message + ' 最新批次读取失败：' + error.message;
+        return;
+      }
+      if (signal.aborted || !dialog.open) return;
+      if (!item || !Array.isArray(item.messages)) {
+        alertNode.textContent = '本批状态已变化，请关闭后重新打开核对。';
+        return;
+      }
+      const same = JSON.stringify(item.messages) === JSON.stringify(draft.messages);
+      draft = { ...draft, highRisk: true, riskVersion: item.riskVersion, riskReasons: item.riskReasons, messages: item.messages };
+      if (!same) { rows = draftRows(item.messages); selected = timing = null; }
+      drawRisk();
+      draw();
+      alertNode.textContent = message;
+      confirmBox.scrollIntoView?.({ block: 'nearest' });
     }
 
     async function drop() {

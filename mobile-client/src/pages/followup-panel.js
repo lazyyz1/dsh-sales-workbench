@@ -1,5 +1,6 @@
 import { followupActions, followupBuckets, followupDisplayReason, followupDisplayTitle, followupKinds, followupPageMerge, followupMutation, followupReadScope, followupTime, watchFollowups } from '../followups.js';
 import { actionButton, choiceSelect, element, iconSvg, toast } from '../ui.js';
+import { pageConfirm } from '../page-dialog.js';
 import { shiftBusinessDate } from '../../../sales-inbox/business-clock.mjs';
 import { chatPlanOrder } from './chat-workspace.js';
 import { addBusinessDays, businessTimestamp, shanghaiDay } from '../customer-logic.js';
@@ -347,8 +348,11 @@ export function customerFollowups({ request, id, signal, focusId, onAccessLost, 
   async function write(task, intent, fields = {}, remaining = []) {
     if (writing || stale || signal.aborted || !permitted(task).includes(intent)) return;
     if (intent === 'resume' && ['source', 'change'].includes(task.holdCode) &&
-      !window.confirm('原安排的依据已变更。已核对最新情况，确认恢复这项计划？')) return;
-    if (intent === 'cancel' && !window.confirm('取消「' + task.title + '」？')) return;
+      !await pageConfirm('原安排的依据已变更。已核对最新情况，确认恢复这项计划？', { okLabel: '恢复计划', signal })) return;
+    if (intent === 'cancel' && !await pageConfirm('取消「' + task.title + '」？',
+      { okLabel: '取消这项计划', cancelLabel: '返回', signal })) return;
+    // 确认期间计划或权限可能已变化，写入前重新判断。
+    if (writing || stale || signal.aborted || !permitted(task).includes(intent)) return;
     writing = true;
     reads.cancel();
     content.inert = true;

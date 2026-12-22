@@ -200,8 +200,7 @@ function startMobile() {
     // Old bookmarks return to the customer until the independent handoff flow is available.
     if (route === 'handoff') return navigate(url.pathname.slice(0, -'/handoff'.length), true);
     if (route === 'moments') {
-      const back = () => history.state?.fromDraftParent ? history.back() : navigate(homePath, true);
-      return momentsPage({ request, signal, show, back });
+      return momentsPage({ show, back: () => navigate(homePath, true) });
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);

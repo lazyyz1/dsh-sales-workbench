@@ -40,6 +40,43 @@
       return shotMappingProblem(rows, draft);
     }
 
+    // 每张上传图片的小写 SHA-256，只给服务端做查重提示。算不出来就不传，不影响上传。
+    async function shotRawHashes(files) {
+      const subtle = typeof crypto !== 'undefined' ? crypto.subtle : null;
+      if (!subtle) return null;
+      const hashes = await Promise.all(files.map(async file => {
+        try {
+          const digest = new Uint8Array(await subtle.digest('SHA-256', await file.arrayBuffer()));
+          return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+        } catch { return null; }
+      }));
+      return hashes.some(Boolean) ? hashes : null;
+    }
+    const shotIds = list => [...new Set((Array.isArray(list) ? list : []).filter(id => typeof id === 'string' && id))];
+    // 上传回执：兼容旧的单个 pendingBatchId 和逐图查重的新字段。
+    function shotReceipt(result) {
+      const items = Array.isArray(result?.items) ? result.items : [];
+      return {
+        allReused: result?.status === 'all_reused',
+        pendingBatchIds: shotIds([...shotIds(result?.pendingBatchIds), result?.pendingBatchId]),
+        contextBatchIds: result?.coachReuseEligible === false ? [] : shotIds(result?.coachContextBatchIds),
+        // 批次是别的上传留下的时，本次选的文件和它的图号对不上，不能拿来当原图。
+        ownsBatch: id => !items.length || items.some(item => item?.pendingBatchId === id && item.dedupeState === 'new'),
+        warnings: [
+          items.some(item => item?.crossCustomerWarning === true) && '疑似其他客户聊天截图，请核对客户对象',
+          items.some(item => item?.sameBinding === false) && '有截图是用另一个企微工作号上传的，请切换到该工作号查看',
+        ].filter(Boolean),
+      };
+    }
+    // 高风险说明：服务端给的中文原因直接显示，内部代码不展示。
+    function shotRiskText(reasons) {
+      const known = (Array.isArray(reasons) ? reasons : []).filter(text => typeof text === 'string' && /[一-鿿]/.test(text));
+      return (known.join('；') || '这批截图可能不属于当前客户，或与已有记录冲突') + '。请逐条核对全部消息后再确认。';
+    }
+    // 只有没有任何风险提示、每条消息都识别完整的批次，才能不展开直接确认。
+    const shotQuickOk = (rows, draft) => draft.highRisk !== true && !draft.mismatchWarning && !draft.alreadyUploaded &&
+      !draft.warnings?.length && !rows.some(row => row.estimated) && !shotProblem(rows, draft);
+
     // 核对气泡用纯文本可编辑区；不受控，避免每次输入回写文字导致光标跳动。
     let shotEditMode = '';
     function shotEditable() {
@@ -79,7 +116,7 @@
       let items = [], timer = 0, inflight = null, blocked = false, want = '', started = false;
       let changed = false;
       const listeners = new Set();
-      const originals = new Map();
+      const originals = new Map(), warnings = new Map();
       const hidden = () => typeof document !== 'undefined' && document.hidden;
       // 测试环境可能没有计时器，没有就只在上传、放弃时手动刷新。
       const later = (fn, ms) => typeof setTimeout === 'function' ? setTimeout(fn, ms) : 0;
@@ -99,7 +136,7 @@
           blocked = false;
           items = Array.isArray(data?.items) ? data.items : [];
           const live = new Set(items.map(item => item.pendingBatchId));
-          for (const id of originals.keys()) if (!live.has(id)) originals.delete(id);
+          for (const map of [originals, warnings]) for (const id of map.keys()) if (!live.has(id)) map.delete(id);
           for (const listener of listeners) listener(items);
         }, error => { if (!changed && [401, 403].includes(error?.status)) blocked = true; })
           .finally(() => { inflight = null; if (changed) return refresh(); schedule(); });
@@ -121,7 +158,7 @@
           blocked = false; changed = Boolean(inflight);
           return refresh();
         },
-        originals,
+        originals, warnings,
         // 从任务入口点进来的批次：打开该客户后直接弹出核对。
         want(id) { if (id !== undefined) want = id; return want; },
       };
@@ -163,7 +200,7 @@
                 item.status === 'recognizing' ? shotProgressText(item) : '待核对')))))));
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange }) {
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange, onReuse, onEvidenceRevoked }) {
       const localPicker = useRef(null);
       const picker = quickShotPicker || localPicker;
       const scope = useRef(null);
@@ -187,6 +224,8 @@
       const loaded = useRef('');
       const watching = useRef('');
       const [failed, setFailed] = useState(null);
+      // 军师页的低风险批次先给摘要，一键确认；展开后逐条核对。
+      const [expanded, setExpanded] = useState(false);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
@@ -195,7 +234,7 @@
         if (!restore) shotDrafts?.current?.delete(lead.id);
         pending.current = !!restore;
         loaded.current = ''; watching.current = ''; setFailed(null);
-        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false); setOriginal(null);
+        setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false); setOriginal(null); setExpanded(false);
         const target = files => { if (!controller.signal.aborted) return upload(files); };
         if (triggerUploadRef) triggerUploadRef.current = target;
         return () => {
@@ -242,11 +281,11 @@
           if (item.status === 'failed') return setFailed(item);
           if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
           const files = shotJobs.originals.get(id);
-          const next = { ...item, targetId: lead.id, ...screenshotDraftImages(item, files) };
+          const next = { ...item, targetId: lead.id, warnings: shotJobs.warnings.get(id), ...screenshotDraftImages(item, files) };
           const nextRows = shotDraftRows(item.messages);
           pending.current = true;
           shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
-          setDraft(next); setRows(nextRows); setOriginal(null);
+          setDraft(next); setRows(nextRows); setOriginal(null); setExpanded(false);
           if (open) shotJobs.want('');
           if (embedded) setReviewOpen(open);
           setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
@@ -289,18 +328,41 @@
           for (const { file, image, part, parts, top, height } of slices) {
             body.append(['segment', image, part, parts, top, height].join('.'), file, file.name);
           }
+          const hashes = await shotRawHashes(ready);
+          if (signal.aborted) return;
+          if (hashes) body.append('rawHashes', JSON.stringify(hashes));
           const result = await v2Request(path + '?async=1', { method: 'POST', body, signal, timeoutMs: 90000 });
           if (signal.aborted) return;
-          // 后台识别：服务端收下就返回，识别好了再从任务列表载入核对内容。
-          if (result?.status === 'recognizing' && result.pendingBatchId) {
+          const receipt = shotReceipt(result);
+          const say = text => setNotice({ text: [text, ...receipt.warnings].join('。') + '。', error: receipt.warnings.length > 0 });
+          if (receipt.contextBatchIds.length) onReuse?.(receipt.contextBatchIds);
+          if (receipt.warnings.length) for (const id of receipt.pendingBatchIds) shotJobs.warnings.set(id, receipt.warnings);
+          // 全部图片都是已核对过的：不再识别，历史批次已附入下一轮军师。
+          if (receipt.allReused) {
             pending.current = false;
-            if (embedded) shotJobs.originals.set(result.pendingBatchId, ready);
+            say('已复用历史已核对截图（无需重复识别）');
+            return true;
+          }
+          // 后台识别：服务端收下就返回，识别好了再从任务列表载入核对内容。
+          if (result?.status === 'recognizing' && receipt.pendingBatchIds.length) {
+            pending.current = false;
+            if (embedded) for (const id of receipt.pendingBatchIds) if (receipt.ownsBatch(id)) shotJobs.originals.set(id, ready);
             void shotJobs.kick(true);
-            setNotice({ text: '已提交识别，可以先处理别的客户，识别好了会提醒你核对。' });
+            say('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+            return true;
+          }
+          // 没有新图、只有以前上传后还没核对的批次：直接载入第一批，其余的随任务列表依次出现。
+          if (receipt.pendingBatchIds.length && !Array.isArray(result.messages)) {
+            pending.current = false;
+            loaded.current = receipt.pendingBatchIds[0];
+            say('这些截图已在待核对批次里，请先核对');
+            void shotJobs.kick(true);
+            await loadPending(receipt.pendingBatchIds[0], true);
             return true;
           }
           if (!result?.pendingBatchId || !Array.isArray(result.messages)) throw new Error('无法读取截图批次，请重新识别。');
-          const draft = { ...result, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
+          setExpanded(false);
+          const draft = { ...result, warnings: receipt.warnings, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
           const rows = shotDraftRows(result.messages);
           shotDrafts?.current?.set(lead.id, { draft, rows });
           setDraft(draft); setRows(rows); setOriginal(null);
@@ -318,12 +380,16 @@
         if (signal.aborted || busy || draft?.targetId !== lead.id) return;
         const problem = shotProblem(rows, draft);
         if (problem) return setNotice({ error: true, text: problem });
+        const highRisk = draft.highRisk === true;
+        if (highRisk && !draft.riskChecked) return setNotice({ error: true, text: '请逐条核对消息，并勾选确认后再保存。' });
+        const schema = highRisk ? 2 : draft.confirmationSchema;
         setBusy('saving');
         try {
           const result = await v2Request(path + '/confirm', { method: 'POST', signal,
-            json: { pendingBatchId: draft.pendingBatchId, ...(draft.confirmationSchema === 2 && { confirmationSchema: 2 }),
+            json: { pendingBatchId: draft.pendingBatchId, ...(schema === 2 && { confirmationSchema: 2 }),
               ...(rows.some(row=>row.insertDraft) && {includeAnchors:true}),
-              messages: shotPayload(rows, draft.confirmationSchema), ...(draft.painPoint && { painPoint: true }) } });
+              messages: shotPayload(rows, schema), ...(draft.painPoint && { painPoint: true }),
+              ...(highRisk && { highRiskConfirmed: true, riskVersion: draft.riskVersion }) } });
           if (signal.aborted) return;
           await finishDraftCalls(rows,result,{request:v2Request,id:lead.id,signal});
           if(signal.aborted)return;
@@ -337,9 +403,38 @@
           onSaved?.(draft.painPoint ? { ...result, painPointRecorded: true } : result);
           void shotJobs.kick();
         } catch (error) {
-          if (!signal.aborted) setNotice({ error: true, text: error.code === 'ALREADY_RESOLVED' ? '本批已处理，请刷新聊天记录核对结果。' : error.message });
+          if (signal.aborted) return;
+          if (error.code === 'EVIDENCE_REVOKED') return dropRevoked(draft.pendingBatchId);
+          if (['HIGH_RISK_REVIEW_REQUIRED', 'DIRECTION_REQUIRED'].includes(error.code)) { setExpanded(true); if (embedded) setReviewOpen(true); }
+          setNotice({ error: true, text: error.code === 'ALREADY_RESOLVED' ? '本批已处理，请刷新聊天记录核对结果。' : error.message });
+          if (error.code === 'HIGH_RISK_REVIEW_REQUIRED') await reloadRisk(draft, signal);
         } finally {
           if (!signal.aborted) setBusy('');
+        }
+      }
+      // 证据已撤回：本批草稿和附给军师的批次一起清掉。
+      function dropRevoked(id) {
+        pending.current = false;
+        loaded.current = id;
+        shotDrafts?.current?.delete(lead.id);
+        setDraft(null); setRows([]); setReviewOpen(false); setExpanded(false);
+        setNotice({ error: true, text: '这批截图的证据已撤回，已清理本批，请重新上传。' });
+        onEvidenceRevoked?.(id);
+        void shotJobs.kick();
+      }
+      // 风险版本变化后重新拉取本批。消息没变时保留已做的修改，变了就按最新内容重新核对。
+      async function reloadRisk(old, signal) {
+        try {
+          const data = await v2Request(path + '/pending', { signal, timeoutMs: 20000 });
+          if (signal.aborted) return;
+          const item = (data?.items || []).find(entry => entry.pendingBatchId === old.pendingBatchId);
+          if (!item || !Array.isArray(item.messages)) return setNotice({ error: true, text: '本批状态已变化，请刷新后重新核对。' });
+          const same = JSON.stringify(item.messages) === JSON.stringify(old.messages);
+          setDraft(current => current && { ...current, highRisk: true, riskChecked: false, riskVersion: item.riskVersion,
+            riskReasons: item.riskReasons, messages: item.messages });
+          if (!same) setRows(shotDraftRows(item.messages));
+        } catch (error) {
+          if (!signal.aborted) setNotice({ error: true, text: '最新批次读取失败，请重试。' + error.message });
         }
       }
       async function discard() {
@@ -386,6 +481,17 @@
             caption('最多 9 张，压缩后每张不超过 10 MB，合计不超过 30 MB。识别后先核对再保存。')),
           notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }));
       }
+
+      if (compact && !embedded && !expanded && shotQuickOk(rows, draft)) return h('section', { className: 'sales-soft-card', 'aria-label': '截图识别结果' },
+        h('strong', null, '识别到 ' + rows.length + ' 条消息，确认属于「' + (draft.customerName || lead.name) + '」？'),
+        ...rows.slice(0, 3).map(row => h('small', { key: row.key, className: 'sales-muted' },
+          (row.direction === 'incoming' ? '客户：' : '我方：') + row.content.slice(0, 60))),
+        rows.length > 3 && h('small', { className: 'sales-muted' }, '还有 ' + (rows.length - 3) + ' 条，可展开查看'),
+        notice?.error && caption(notice.text, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+        h('div', { className: 'sales-actions' },
+          button(busy === 'saving' ? '正在保存…' : '确认入档', { className: 'sales-button sales-primary', disabled: Boolean(busy), onClick: () => void save() }),
+          quietButton('展开核对', { disabled: Boolean(busy), onClick: () => setExpanded(true) }),
+          quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() })));
 
       const unknown = rows.filter(row => !row.direction).length;
       const locked = busy === 'saving';
@@ -470,6 +576,8 @@
         originals.length > 0 && viewing === null && h('div', { className: 'sales-shot-originals' },
           ...originals.map((file, i) => h('button', { type: 'button', key: i, title: file?.name, disabled: !file, onClick: () => setOriginal(i) },
             '查看原图' + (originals.length > 1 ? ' ' + (i + 1) : '') + (draft.duplicateImages?.includes(i) ? ' · 重复' : '')))),
+        ...(draft.warnings || []).map(text => caption(text + '。', { key: text, role: 'alert', className: 'sales-feedback', 'data-error': true })),
+        draft.highRisk === true && caption(shotRiskText(draft.riskReasons), { role: 'alert', className: 'sales-feedback', 'data-error': true }),
         draft.mismatchWarning && caption((mismatchText[draft.mismatchReason] || '截图和当前客户需要确认') +
           '。截图聊天对象：' + (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || lead.name) + '。确认是这位再保存。',
           { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -494,9 +602,13 @@
           h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.painPoint), disabled: busy === 'saving',
             onChange: event => { const checked = event.target.checked; setDraft(current => current && { ...current, painPoint: checked }); } }),
           '这批聊天里挖出了客户痛点'),
+        draft.highRisk === true && h('label', { className: 'sales-nset-ctrl', style: { fontSize: '12px', color: 'var(--ink)', cursor: 'pointer' } },
+          h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.riskChecked), disabled: busy === 'saving',
+            onChange: event => { const checked = event.target.checked; setDraft(current => current && { ...current, riskChecked: checked }); } }),
+          '我已逐条核对全部消息，确认属于当前客户'),
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         h('div', { className: 'sales-actions' },
-          button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length, onClick: () => void save() }),
+          button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length || (draft.highRisk === true && !draft.riskChecked), onClick: () => void save() }),
           embedded && quietButton('稍后核对', { disabled: Boolean(busy), onClick: () => setReviewOpen(false) }),
           quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() }))));
       return embedded ? h(Modal, { title: '核对截图识别结果', variant: viewing !== null ? 'shot-review-split' : 'shot-review',

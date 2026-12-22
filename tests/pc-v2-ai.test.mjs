@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { buildClient } from '../scripts/build-client.mjs';
 
-// 电脑端 AI 军师与朋友圈文案：用最小的假 React 检查结构，纯逻辑直接调用。
+// 电脑端 AI 军师：用最小的假 React 检查结构，纯逻辑直接调用。
 function load(exportsList, { fetch } = {}) {
   let factory;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
@@ -139,10 +139,11 @@ test('AI 军师说明只供参考，企微客户可以上传截图，其他客�
   assert.doesNotMatch(text(component(CoachPanel, { lead: { ...lead, id: 'teacher' } })), /上传聊天截图/);
 });
 
-test('朋友圈文案 v2 列出四个栏目和风格选项', () => {
-  const { MomentsPanel } = load(['MomentsPanel']);
-  const view = text(component(MomentsPanel, {}));
-  for (const label of ['视频号转发导语', '脱敏客户案例', 'AI+教育干货', '真实工作日常', '自然', '简洁', '生成朋友圈文案']) assert.ok(view.includes(label), label);
+test('朋友圈面板和制图已从电脑端产物移除，只保留下线错误提示', () => {
+  const client = buildClient();
+  assert.doesNotMatch(client, /MomentsPanel|openMomentCard|朋友圈管家|\/moments\//);
+  const { v2Messages } = load(['v2Messages']);
+  assert.match(v2Messages.MOMENTS_RETIRED, /已下线/);
 });
 
 test('军师流按事件归并，心跳和跨块换行不影响，终态后的事件忽略', () => {
