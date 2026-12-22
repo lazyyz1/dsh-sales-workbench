@@ -259,9 +259,12 @@ export function buildKnowledgeIndex(pages,scope) {
     const amounts=mentionedAmounts(input);
     const compare=/同价|价格一样|价格相同|两个.{0,12}区别/.test(input);
     const discount=/打折|折扣|降价|优惠|[几一二三四五六七八九\d]折/.test(input);
-    const price=intent.price || priceWords.test(input) || /一起报|团报/.test(input) || amounts.size>0 || discount;
     const direct=match(input);
-    if (intent.shorten && !direct.length) direct.push(...match(turns.at(-1)?.drafts?.join(' ')));
+    // 改短只从旧稿定位产品和询价需求。金额本身仍由本轮相应产品的现行价目重新证明。
+    const original=intent.shorten ? turns.at(-1)?.drafts?.join(' ') : '';
+    if (original && !direct.length) direct.push(...match(original));
+    const rewritePrice=original && direct.length && mentionedAmounts(original).size>0;
+    const price=intent.price || priceWords.test(input) || /一起报|团报/.test(input) || amounts.size>0 || discount || rewritePrice;
     const byFeature=all || overview || direct.length || amounts.size || compare ? [] : featureMatches(input,priceRows);
     let names=all ? products : direct.length ? direct : [...new Set(byFeature.flatMap(b=>b.pricingProducts))];
     if (!names.length && !overview) {

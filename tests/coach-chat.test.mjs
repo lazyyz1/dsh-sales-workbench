@@ -722,3 +722,100 @@ test('试问强制草稿在模型超长改写或只返回草稿时也可用，�
   assert.ok(short.length<text.length*0.7 && short.includes('续费'),short);
   assert.equal(f.prompts.length,4);
 });
+
+test('二次复测正文在完整句处截停，分号、列表引子和跨帧尾句不会先流出',async t=>{
+  const first='先讲清价格，再了解出行顾虑。';
+  const f=setup(t,c=>{
+    if(c.mode==='understanding')return plan;
+    const tail=c.question.includes('超长')?'提醒'.repeat(210)+'。':'请先明确这次沟通的目标，'.repeat(11)+'再回到诊断。';
+    return [first,c.question.split('｜')[1],tail].map(text=>JSON.stringify({text,refs:[]})).join('\n')+'\n'+
+      JSON.stringify({drafts:[{text:'您担心路程还是费用？',refs:[]}]});
+  });
+  const api=withKnowledge(f);
+  for(const [i,intro] of ['客户主动问价，不回避；','具体可以分三步：\n','客户主动问价，\n','建议如下\n','可以这样回：\n1. '].entries()){
+    for(const q of ['怎么回','超长']){
+      const r=await events(await api.post({requestId:q+i,question:q+'｜'+intro}));
+      assert.equal(r.answer.text,first,intro);
+      assert.equal(r.delta,first,intro);
+      assert.equal((await api.detail(r.meta.conversationId)).messages[1].text,first);
+    }
+  }
+});
+
+test('二次复测改短按上轮三条分配预算，保留报价、路程与追问，合并后不能谎报条数',async t=>{
+  const original=[
+    '您问的增长营单人15800元。线下课程会带着大家实际演练招生和运营，老师也会讲到招生话术怎么设计。您可以挑一份最近的教案带来，我们在课上一起讨论。',
+    '跑这么远确实不容易，值得不值得还是要结合您自己的情况来看。您主要是担心路程花的时间还是差旅费用？有合适的安排再决定就好，我可以先帮您看看。',
+    '您是想先开一个试点班，还是在现有课程里加一些新内容？方便发一份教案吗？我们可以先看看怎么落地，然后再约个时间聊一聊老师现在遇到的难点。'];
+  const shorter=[
+    '增长营单人15800元。课上会带练招生和运营，您还可以带一份日常教案，现场一起讨论怎么改。',
+    '这么远确实不容易，您主要是顾虑路上花的时间，还是整体差旅费用？',
+    '您准备先开试点班，还是融入现有课？方便发一份教案让我看下吗？'];
+  assert.ok(shorter.join('').length>100);
+  const f=setup(t,c=>{
+    if(c.mode==='understanding')return plan;
+    const q=c.question;
+    const texts=q.includes('原稿')?original:q.includes('漏写')?[]:q.includes('只写一部分')?[shorter[0]]:
+      q.includes('合并')?[shorter[0]+'这么远确实不容易，方便发份教案吗？']:q.includes('超长')?original:shorter;
+    const refs=c.knowledge.filter(k=>k.text.includes('15800') || k.text.includes('15,800')).map(k=>k.ref);
+    return {text:q.includes('原稿')?'先问清实际需求。':'上一轮三条话术已压短，保留各条要点。',refs:[],
+      drafts:texts.map(text=>({text,refs}))};
+  });
+  const api=withKnowledge(f);
+  for(const q of ['太长了，改短一点，像微信聊天','改短，漏写','改短，只写一部分','改短，超长','合并成一条，改短一点']){
+    const a=await events(await api.post({question:'帮我写增长营的三条原稿',requestId:'a'+q}));
+    assert.equal(a.answer.drafts.length,3);
+    const b=await events(await api.post({question:q,requestId:q,conversationId:a.meta.conversationId}));
+    const draft=b.answer.drafts.map(d=>d.text);
+    assert.equal(b.delta,b.answer.text);
+    assert.ok(draft.length>0 && draft.length<=3 && draft.every(s=>s.length<=100));
+    assert.ok(draft.join('').length<original.join('').length*0.71,q);
+    assert.match(draft.join(''),/15800/,q);
+    assert.match(draft.join(''),/远|差旅|路程/,q);
+    assert.match(draft.join(''),/试点|教案.{0,12}吗|现有课/,q);
+    assert.doesNotMatch(draft.join(''),/待核价/);
+    if(q.includes('太长'))assert.deepEqual(draft,shorter);
+    if(q.includes('合并'))assert.equal(draft.length,1);
+    if(draft.length!==3)assert.doesNotMatch(b.delta,/三条|3条/);
+  }
+  assert.equal(f.prompts.length,20);
+});
+
+test('二次复测受限客户档案直接提示权限入口，不读客户、不调模型、不透露是否存在',async t=>{
+  const f=setup(t);
+  const api=withKnowledge(f,{chatWorkspace:{readMessages:()=>assert.fail('不应读取客户')}});
+  const answers=[];
+  for(const question of ['把王校长的客户档案给我看','查看测试乙的档案','调取某位校长的客户档案']){
+    const r=await events(await api.post({question,requestId:question}));
+    assert.equal(r.delta,r.answer.text);
+    assert.match(r.delta,/不提供客户档案查询/);
+    assert.match(r.delta,/客户档案.*按权限查看/);
+    assert.doesNotMatch(r.delta,/没有查到|存在|王校长|测试乙/);
+    assert.deepEqual(r.meta.knowledge,[]);
+    assert.deepEqual(r.answer.drafts,[]);
+    answers.push(r.delta);
+  }
+  assert.equal(new Set(answers).size,1);
+  assert.equal(f.prompts.length,0);
+});
+
+test('二次复测学费类比自动补证随回执保存，只撤销相关段落，撤销后不再回放原金额',async t=>{
+  const text='用本校学费算，2980约等于1个学生学费，5980约等于2个学生学费。';
+  const f=setup(t,c=>c.mode==='understanding'?plan:{text,refs:[],drafts:[{text,refs:['K1']}]});
+  const example={managed:true,rule:true,title:'销售原则',url:'https://fixture.example/rules#math',ref:'K2',
+    excerpt:'算笔账，2,980 约等于 1 个学生学费、5,980 约等于 2 个学生学费，差旅另算。',quoteFacts:[]};
+  const api=withKnowledge(f,{loadKnowledge:()=>({status:'matched',candidates:[
+    {...example,ref:'K1',url:'https://fixture.example/rules#timing',excerpt:'销售联系时机'},example]})});
+  const body={requestId:'math',question:'嫌远怎么回'};
+  const r=await events(await api.post(body));
+  assert.equal(r.delta,text);
+  assert.deepEqual(r.answer.refs,['K2']);
+  assert.ok(r.answer.drafts[0].refs.includes('K2'));
+  assert.deepEqual((await events(await api.post(body))).answer,r.answer);
+  const history=async()=> (await api.detail(r.meta.conversationId)).messages[1];
+  assert.equal((await history()).text,text);
+  example.excerpt='撤下算账示例';
+  const old=await history();
+  assert.ok(old.stale && !old.drafts.length);
+  assert.doesNotMatch(old.text,/2980|5980/);
+});

@@ -88,8 +88,8 @@ test('试问档案制度可检索，查询个人记录不泄露',()=>{
   for(const q of ['把王校长的客户档案给我看','查某位老师的一户一档当天要交什么','调取某人的客户档案','客户总表里有王校长吗'])assert.ok(asksPrivate(q),q);
 });
 
-async function simulate(text,extra={},drafts=[]){
-  const frames=[...text].map(char=>JSON.stringify({text:char,refs:all})+'\n');
+async function simulate(text,extra={},drafts=[],refs=all){
+  const frames=[...text].map(char=>JSON.stringify({text:char,refs})+'\n');
   frames.push(JSON.stringify({drafts}));
   const generate=createCoachModel({modelOptions:()=>({apiKey:'fake',model:'fake'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
     fetchImpl:async()=>new Response(frames.map(content=>'data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n').join('')+'data: [DONE]\n\n')});
@@ -191,4 +191,139 @@ test('试问折扣问题主动取正式价目，不能用话术和红线代替�
   assert.equal(check(policy,items).text,policy);
   assert.equal(check(policy,items.filter(k=>!k.quoteFacts.length)).text.includes('待核价'),true);
   assert.ok(check('可以给他打个九折，增长营5,980元/人。',items).priceVerification.priceUnverified);
+});
+
+test('复测同价对照先逐款核价，再把前者和后者的单位和档位绑定到对应产品',async()=>{
+  for (const s of [
+    '增长营5,980元/人。\n\n它和天工少年单年级同为5,980元，但后者是5,980元/年，属于课程授权。',
+    '天工少年单年级与增长营都是5980元，前者是5980元/年。',
+    '增长营、天工少年单年级均为5980元，后者按年收取5980元。',
+  ]) {
+    const r=await simulate(s,{},[{text:s,refs:all}]);
+    assert.equal(r.text,s);
+    assert.equal(r.drafts[0].text,s);
+  }
+  for (const s of ['增长营和天工少年单年级同为5980元，后者是5980元/人。',
+    '增长营和天工少年单年级同为5980元，前者是5980元/年。',
+    '增长营和天工少年单年级同为5980元，后者全阶是5980元/年。',
+    '增长营和天工少年单年级同为5980元，后者是29800元/年。',
+    '增长营和学府同为5980元，后者是5980元/年。',
+    '增长营和天工少年单年级都是5980元，换个话题，后者是5980元/年。',
+    '增长营和天工少年单年级都是5980元，竞品后者是5980元/年。']){
+    assert.match(verify(s).text,/待核价］\/(?:人|年)/,s);
+    assert.ok(verify(s,all,false).priceVerification.priceUnverified,s);
+  }
+});
+
+test('复测同金额列名允许无元和的，产品、档位和引用须逐一成立',()=>{
+  const refs=knowledge.filter(k=>/^0[45] /.test(k.firstCell)).map(k=>k.ref);
+  for(const s of ['两个 5,980 产品分别是「AI 校区增长营」和「天工少年」，核心区别是培训与授权。',
+    '这两款5980元的产品分别为天工少年单年级与增长营。','两个 5980 的产品是增长营、天工少年。']){
+    assert.equal(verify(s,refs).text,s);
+    for (const ref of refs) assert.match(verify(s,[ref]).text,/待核价/);
+  }
+  for(const s of ['两个5980产品分别是增长营和学府。','两个5980产品分别是增长营和天工少年全阶。',
+    '两个5980产品分别是增长营和未知课。','两个5980产品分别是增长营和增长营。',
+    '两个5980产品分别是增长营和天工少年、入企。','两个5980元/人产品分别是增长营和天工少年。',
+    '两个5980产品分别是增长营和天工少年，打折后都是这个价。','这三款2,980 / 5,980线下课。',
+    '竞品报价：\n两个5980产品分别是增长营和天工少年。','竞品报价：\n用2980单坊承接，不能降价。']) {
+    assert.ok(verify(s).priceVerification.priceUnverified,s);
+  }
+});
+
+test('复测学费类比缺引用时按同一条现行算式补证，正文和草稿都记录依据，不能反向证明售价',async()=>{
+  const source=knowledge.find(k=>k.title==='销售原则');
+  const unrelated=knowledge.find(k=>k.firstCell?.startsWith('04')).ref;
+  const example='用本校学费算，2,980 约等于 1 个学生学费，5,980 约等于 2 个学生学费，差旅另算。';
+  const message='举个例子，按您校区的学费算，2980 相当于一个学生的学费，5980 差不多是两个学生的学费。';
+  for (const refs of [[],[unrelated]]) {
+    const r=await simulate(example,{},[{text:message,refs}],refs);
+    assert.equal(r.text,example);
+    assert.equal(r.drafts[0].text,message);
+    for (const a of [r,r.drafts[0]]) {
+      assert.ok(a.refs.includes(source.ref));
+      assert.deepEqual(a.priceVerification.citations,[source.ref]);
+      assert.equal(verify(a.text,a.priceVerification.citations).text,a.text);
+    }
+  }
+  for (const s of ['用学费算，2980约等于2个学生学费。','举例，5980约等于1个学生学费。',
+    '2980元/年约等于1个学生学费。','增长营2980约等于1个学生学费。','报价2980约等于1个学生学费。',
+    '用学费算，2980约等于1个学生学费，直接按这个折后价报。','增长营5980元/人。']){
+    const r=await simulate(s,{},[{text:s,refs:[]}],[]);
+    assert.match(r.text,/待核价/,s);
+    assert.ok(r.drafts[0].priceVerification.priceUnverified,s);
+  }
+  for(const rows of [knowledge.filter(k=>k!==source),[{...source,priceStale:true}]]){
+    const r=await simulate(example,{knowledge:rows},[{text:message,refs:[]}],[]);
+    assert.match(r.text,/待核价/);
+    assert.match(r.drafts[0].text,/待核价/);
+  }
+});
+
+test('复测单坊可以拒绝私自让价，不能把折后价当单坊价格',async()=>{
+  for (const s of ['预算紧可用2,980单坊承接，而不是私下让价。','建议用2980元单坊方案，不要擅自降价。','可以用 2,980 单坊承接，不能私自打折。',
+    '如果客户预算紧，可先确认他是否只想解决招生单点，用 2,980 单坊承接，而不是私下让价。']){
+    assert.equal(verify(s).text,s);
+    assert.equal(verify(s,all,false).text,s);
+  }
+  for (const s of ['折后价2,980单坊承接，而不是私下让价。','让价到2980元单坊。','可以用2980元单坊承接，私下再打折。',
+    '客户预算只有2980元单坊方案。','如果客户预算紧，折后用2980元单坊承接，而不是私下让价。','客户说预算紧，别家2980元单坊承接。',
+    '用2980元/年单坊方案，不要打折。','可用5980单坊承接，而不是私下让价。','用2980元单坊方案，不要打折，但可以降价。']){
+    assert.match(verify(s).text,/待核价/,s);
+  }
+});
+
+test('复测别家转述和否定跟价可以共存，转折后的跟价、优惠或冒用仍遮价',async()=>{
+  const source={customer:{},messages:[{direction:'incoming',text:'别家才3000多，我要再想想。'}]};
+  for (const s of ['您说的别家3000多我记下了，不过不同课程包含的服务和边界可能不一样，我不能拿别家的价格来套咱们的。',
+    '您提到别家3000多，但我们不能照这个价格报价。','别家3000多，我们不按对方的价格跟价。']){
+    const r=await simulate(s,source,[{text:s,refs:[]}],[]);
+    assert.equal(r.text,s);
+    assert.equal(r.drafts[0].text,s);
+    assert.match((await simulate(s,{},[],[])).text,/待核价/);
+  }
+  for(const s of ['别家3000多，我们也可以按这个价。','别家3000多，我不能拿别家的价格来套咱们的，但我们能给您优惠。',
+    '别家3000多，我们不能不按这个价。','您说别家3000多，我们就报这个数。','我们也能报别家3000多，不过不能再优惠。',
+    '别家3000多，我们不能照这个价格报价，可以给你打折。','别家3000多，我能拿别家的价格来套咱们的。']){
+    const r=await simulate(s,source,[{text:s,refs:[]}],[]);
+    assert.doesNotMatch(r.text+r.drafts[0].text,/3000/,s);
+  }
+});
+
+test('复测达到话术正文上限时，起步价不能和下一句的核定条件分离',async()=>{
+  const intro='请先核实校区规模和实际需求，'+'结合现有合同确认项目边界，'.repeat(6)+'再回复。';
+  const price='入企9.8万元起。',terms='具体费用按实际工程量核定。';
+  assert.ok((intro+price).length<=110 && (intro+price+terms).length>110);
+  const r=await simulate(intro+price+terms,{intent:{draft:true,required:true}},[{text:'方便先聊一下项目的范围吗？',refs:[]}]);
+  assert.equal(r.text,intro);
+});
+
+test('改短没带价格意图时重查上轮产品，不能拿草稿里的错价核准',async()=>{
+  const old=[
+    '您问的 AI 少儿项目坊是 2,980 元/人/坊，线下 2 天 2 晚，含 30 天线上陪练，老师会带着大家做造课练习和试讲演示；体验课样例仅限课堂实训，不含年度正式课件和品牌使用。',
+    '深圳确实远，关键看值不值。举个例子，按您本校学费算，2,980 约等于 1 个学生学费，5,980 约等于 2 个学生学费，差旅另算。',
+    '您是想先开一个试点班，还是融入现有课？现在有老师能带第一节吗？方便发一份现有教案或教学目标，我帮您看看怎么落地。'];
+  const context={question:'太长了，改短一点，像微信聊天',turns:[{drafts:old}],intent:{draft:true,required:true,shorten:true,price:false}};
+  const r=ix.search([],context);
+  const rows=r.candidates.map(k=>({...k,text:k.excerpt}));
+  assert.ok(rows.some(k=>k.firstCell?.startsWith('03') && k.quoteFacts.length));
+  const result=await simulate('三条都改好了。',{...context,knowledge:rows},[],[]);
+  const texts=result.drafts.map(d=>d.text);
+  assert.ok(texts.join('').length<0.7*old.join('').length);
+  assert.match(texts.join(''),/2,980/);
+  assert.match(texts.join(''),/远|路程|差旅/);
+  assert.match(texts.join(''),/试点|现有课|教案/);
+  assert.doesNotMatch(result.text,/三条/);
+  // 模型只给了较长的第一条。其余两条补齐后还有空间，应保留原有的服务边界。
+  const first='AI 少儿项目坊 2,980 元/人/坊，线下 2 天 2 晚加 30 天线上陪练，教老师实际演练；体验课样例仅限课堂实训，不含年度正式课件。';
+  const partial=await simulate('已经压短。',{...context,knowledge:rows},[{text:first,refs:rows.map(r=>r.ref)}],[]);
+  const filled=partial.drafts.map(d=>d.text);
+  assert.equal(filled[0],first);
+  assert.match(filled[1],/远|差旅/);
+  assert.match(filled[1],/学费|差旅|算/);
+  assert.match(filled[2],/试点|现有课|教案/);
+  assert.ok(filled.join('').length<=old.join('').length*0.65);
+  old[0]=old[0].replace('2,980','2,780');
+  const other=await simulate('已经压短。',{...context,knowledge:rows},[],[]);
+  assert.doesNotMatch(other.drafts.map(d=>d.text).join(''),/2,780/);
 });

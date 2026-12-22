@@ -1,4 +1,4 @@
-import { derivedEvidence, factEvidence, factRole, reportedMatch, reportedValues } from './coach-amount-evidence.mjs';
+import { derivedEvidence, factEvidence, factRole, rejectsPricing, reportedMatch, reportedValues } from './coach-amount-evidence.mjs';
 
 const amount = new RegExp([
   /((?:价格|报价|费用|学费|收费|售价|单价|总价|定金|优惠价|到手价|预付|另收)[\s:：为是约]*|(?:只要|只收|仅需|仅售)[\s:：为是约]*(?=\d{3,6}(?!\d)|\d{1,3},\d{3}|[一二两三四五六七八九][百千]))?/,
@@ -293,7 +293,13 @@ function visible(text) {
 
 const foreign=/竞品|竞争对手|同行|对手|别家|他家|其他(?:家|机构|平台|公司|品牌|产品)|竞对|客户价|市场价|网传|听说|(?:客户|顾客|客人|家长|学员|买方|校长|他们|对方|销售转述)\s*(?:[:：]|.{0,10}(?:说|表示|提到|声称|反馈|自述|给出|给的|提供|预算|心理价|出价|开价|给价|还价|报价|报的价|报了|希望|只愿|认为|听说))/;
 const unofficial=/折扣|折后|打折|打[零一二三四五六七八九\d.]+折|优惠|折价|[0-9一二三四五六七八九]折|特价|特惠|打包价|到手价|砍价|降价|立减|减免|省下|节省|便宜了|返现|假设|举例|示例|比如|例如|算账|实收|成本|利润|对比价|组合价|不是|并非/;
-const nonOfficial=text=>foreign.test(text) || unofficial.test(text);
+const nonOfficial=text=>foreign.test(text) || unofficial.test(text) || /让价|减价/.test(text);
+// “预算紧”可以是推荐单坊的理由。只忽略独立的定性分句，预算数字和折扣仍须拦截。
+const tightBudget=/^(?:如果|若|假如|考虑到)?(?:客户|校长|对方)(?:的)?预算(?:比较|有点|很|确实)?(?:紧张?|吃紧|有限|不足|不够|有压力)$/;
+function singleWorkshopContext(text) {
+  return text.split(/[,，。！？]/).every(clause=>!nonOfficial(clause) ||
+    tightBudget.test(clause.trim()) || rejectsPricing(clause));
+}
 const projectTerms=/(?:按|根据|依据).{0,32}(?:工程量|工作量|项目规模|需求).{0,10}(?:核|评估|确定|报价|计)|(?:工程量|工作量).{0,6}(?:核定|评估)/;
 const end=/[。！？!?；;\n]+$/;
 const tidy=text=>text.normalize('NFKC').trim()
@@ -368,6 +374,46 @@ function sharedTargets(prefix,amount,lookup) {
   });
 }
 
+// 金额在前的同价介绍。若后面列出名称，就逐个检查，不让任意两个同价产品替它们背书。
+function samePriceProducts(rest,amount,available,lookup) {
+  if (!amount.key || amount.units.length || amount.from || amount.grade || amount.group || amount.kind) return;
+  const matches=available.filter(p=>p.key===amount.key && !p.from);
+  const tail=tidy(rest).replace(/^的?\s*(?:产品|课程)\s*/,'');
+  const listed=tail.match(/^[,:]?\s*(?:分别|各自)?(?:是|为|指的是|包括)\s*([^。！？；\n]+)/);
+  if (!listed) {
+    if (!/^(?:不是一回事|有何区别|有什么区别|的区别|[。？！?！\s]|$)/.test(tail)) return;
+    if (new Set(matches.map(p=>p.product)).size===2) return {refs:new Set(matches.map(p=>p.ref))};
+    return;
+  }
+  const names=listed[1].split(',')[0].split(/\s*(?:、|以及|和|与|及(?!以上)|&)\s*/);
+  if (names.length!==2) return;
+  const targets=[];
+  for (const name of names) {
+    const entry=subjectOf(name,lookup);
+    if (!entry || targets.some(t=>t.product===entry.product)) return;
+    const options=matches.filter(p=>p.product===entry.product);
+    const target=withTerms(amount,entry.terms);
+    if (!target || new Set(options.map(p=>p.tier)).size!==1) return;
+    const [price]=options;
+    targets.push({...target,product:entry.product,grade:target.grade || price.grade,group:target.group || price.group});
+  }
+  return {targets};
+}
+
+function pairReference(prefix) {
+  return tidy(prefix).match(/^[,、]?\s*(?:而|但|但是|其中|不过|则)?\s*(前者|后者)(.*)$/);
+}
+
+function pairedTarget(pair,reference,amount) {
+  const member=pair?.[reference[1]==='前者'?0:1];
+  if (!member || member.key!==amount.key) return;
+  const terms=reference[2].replace(/按(人|年|家|月|周)/g,'每$1');
+  if (!isPriceLabel(terms.replace(/每[人年家月周]/g,''))) return;
+  const target=withTerms(amount,terms);
+  if (!target || ['grade','group','count'].some(k=>target[k] && target[k]!==member[k])) return;
+  return {...target,product:member.product,grade:member.grade,group:member.group,count:member.count,minimum:member.minimum};
+}
+
 function sourcePrices(knowledge,lookup) {
   const versions = new Map();
   for (const { url, version } of knowledge) {
@@ -396,13 +442,14 @@ function maskPrices(text,amounts,offsets) {
 }
 
 // 每个答案、每条草稿和旧协议的每个 section 独立持有状态。只有明确产品标题能统领连续档位。
-export function createPriceStream(knowledge,{strict=false,accept=()=>true,reports=[]}={}) {
+export function createPriceStream(knowledge,{strict=false,accept=()=>true,reports=[],citeExamples=false}={}) {
   const lookup=productLookup(knowledge);
   const sources=sourcePrices(knowledge,lookup);
   const catalog=knowledge.find(k=>k.catalog)?.catalog ||
     [...new Map(knowledge.flatMap(productsOf).map(p=>[p.productId,p])).values()];
   const facts=factEvidence(knowledge,scan);
-  let last,project;
+  const currentRefs=new Set(knowledge.filter(k=>!k.priceStale && !k.stale).map(k=>k.ref));
+  let last,project,pair;
   const jointQuotes=new Set();
   const scoped=knowledge.some(item=>item.managed) || sources.some(price=>price.products.size);
   strict ||= knowledge.some(item=>item.managed);
@@ -431,7 +478,10 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
     const available=sources.filter(p=>p.managed && !p.conflict && (!refs || refs.includes(p.ref)));
     const prior=last;
     if (plain.trim()) last=undefined;
-    for(const amount of amounts) {
+    if (plain.trim() && (!amounts.length || unit.external)) pair=undefined;
+    for(const [i,amount] of amounts.entries()) {
+      // 第三方报价标题的作用域覆盖后续的金额列名、单坊承接及算例。
+      if (unit.external) { missing.push(amount); continue; }
       const prefix=plain.slice(amount.prefixStart,amount.start);
       const tail=plain.slice(amount.end);
       const rest=tail.slice(amount.annotation.length);
@@ -442,16 +492,20 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
       if (amount.key && !columns && !owner && !lookup(prefix).size && reportedMatch(reports,amount,prefix,tail,plain)) {
         found=new Set();
       } else if (role && amount.key && !columns && !owner && !lookup(prefix).size && !amount.units.length &&
-          !foreign.test(plain) && !/优惠|折|售价|报价|定价|价格|收费|卖价|只要|只需|每[家人]收取/.test(plain.replace(/收费(?:上|算笔账)[：:]/g,''))) {
+          !foreign.test(plain) && !/优惠|折|让价|降价|减免|立减|售价|报价|定价|价格|收费|卖价|只要|只需|每[家人]收取/.test(plain.replace(/收费(?:上|算笔账)[：:]/g,''))) {
         const evidence=facts.get(role+':'+amount.key);
-        const ref=evidence && [...evidence].find(r=>!refs || refs.includes(r));
+        // 只为学费类比补同一原文中的金额和人数。不可给售价、折扣、历史回放补引用。
+        const ref=evidence && ([...evidence].find(r=>!refs || refs.includes(r)) ||
+          (citeExamples && role.startsWith('学生学费') && [...evidence].find(r=>currentRefs.has(r))));
         if (ref) found=new Set([ref]);
       }
       // “两个同价产品”是对已经核实的两项原价的指代，不能替代单款的报价。
-      const same=/^两个\s*$/.test(prefix.trim()) && /^\s*的?产品(?:不是一回事|有何区别|有什么区别|的区别|[，,。？！\s]|$)/.test(rest);
-      if (same && !owner && !columns && !amount.units.length && !foreign.test(plain) && !unofficial.test(plain.replace('不是一回事',''))) {
-        const matches=available.filter(p=>p.key===amount.key && !p.from);
-        if (new Set(matches.map(p=>p.product)).size===2) found=new Set(matches.map(p=>p.ref));
+      let targets;
+      const same=/^(?:这)?[两二2][个款门]$/.test(prefix.trim()) && /^\s*的?\s*(?:产品|课程)/.test(rest);
+      if (same && !owner && !columns && !foreign.test(plain) && !unofficial.test(plain.replace('不是一回事',''))) {
+        const named=samePriceProducts(rest,amount,available,lookup);
+        targets=named?.targets;
+        found=named?.refs;
       }
       // 仅复述已经按联报条件核过的数额，且必须是明确的禁止性提醒。
       if (!owner && !columns && !lookup(prefix).size && /联报.{0,25}(?:不能|不得|禁止)(?:把|按)单家(?:私自按|套用)\s*$/.test(prefix) &&
@@ -461,9 +515,9 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
         const source=available.find(p=>jointQuotes.has(p.product) && p.key===value?.key && parseInt(p.group)>=2 && fitsUnits(amount,p));
         if (source) found=new Set([source.ref]);
       }
-      let targets;
       if (/^\s*单坊(?:承接|方案|课程)?(?:[，,。；\s]|$)/.test(rest) && !owner && !columns && !amount.products.size &&
-          !nonOfficial(plain.replace(/,而不是(?:私下|擅自)?打折。?$/,'')) && !/预算[^,。]{0,10}$/.test(prefix)) {
+          singleWorkshopContext(plain) &&
+          !/预算(?:是|为|只有|仅有|大约|约|在)?[:：\s]*$/.test(prefix)) {
         const workshops=catalog.filter(p=>p.name.endsWith('坊'));
         if (workshops.length) targets=workshops.map(p=>({...amount,product:p.productId}));
       }
@@ -471,12 +525,16 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
         const derived=derivedEvidence(available,amount,prefix,product,recent);
         const members=collective(prefix,catalog);
         const inverted=/^(?:的是|是|的)(.+)/.exec(rest.trim());
+        const reference=pairReference(prefix);
         if (columns) {
           const col=plain.slice(0,amount.start).split('|').length-1;
           if (owner && (!amount.products.size || amount.products.size===1 && amount.products.has(owner.product))) {
             const target=withTerms(amount,owner.terms+' '+(columns[col] || ''));
             if (target) targets=[{...target,product:owner.product}];
           }
+        } else if (reference) {
+          const target=pairedTarget(pair,reference,amount);
+          if (target) targets=[target];
         } else if (derived) {
           if (derived.length) found=new Set(derived);
         } else if (members && !amount.products.size && !owner && !/打包|合计|共计/.test(prefix)) {
@@ -486,10 +544,12 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
           const entry=subjectOf(name,lookup);
           const target=entry && withTerms(amount,entry.terms);
           if (target) targets=[{...target,product:entry.product}];
-        } else if (/^它和/.test(prefix) && recent && amount.products.size===1 && /同为\s*$/.test(prefix)) {
+        } else if (/^它[和与]/.test(prefix) && recent && amount.products.size===1 && sharedLabel.test(tidy(prefix))) {
           targets=sharedTargets(prefix.replace(/^它/,catalog.find(p=>p.productId===recent.product)?.name || ''),amount,lookup);
         } else if (amount.products.size>1 || sharedLabel.test(tidy(prefix)) && /、|和|与|及(?!以上)|&/.test(prefix)) {
-          if (amounts.length===1) targets=sharedTargets(prefix,amount,lookup);
+          const next=amounts[i+1];
+          if (amounts.length===1 || next && pairReference(plain.slice(next.prefixStart,next.start)))
+            targets=sharedTargets(prefix,amount,lookup);
         } else if (amount.products.size) {
           const [product]=amount.products;
           const after=lookup.termsAfter(prefix,product);
@@ -505,6 +565,7 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
         } else if (!scoped && !strict) targets=[amount];
       }
       found??=proof(targets,refs,plain+supplement);
+      pair=found && targets?.length===2 && (amounts[i+1] || /^[。！？；;!?\s]*$/.test(rest)) ? targets : undefined;
       if (found && targets?.length===1) {
         last=targets[0];
         if (parseInt(last.group)>=2) jointQuotes.add(last.product);
@@ -521,7 +582,7 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
     const {plain,offsets}=visible(text);
     const line=plain.replace(end,'').trim();
     const amounts=prices(plain,lookup,undefined,strict);
-    const unit={text,refs,plain,offsets,amounts};
+    const unit={text,refs,plain,offsets,amounts,external};
     const markdown=/^#{1,6}\s/.test(line);
     // 已核过的起步报价可在解释工程条件后加引号复述。更换主体或话题即结束。
     const repeat=project && amounts.length===1 && amounts[0].from && amounts[0].key===project.key &&
@@ -613,10 +674,13 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
       const next=tidy(visible(text).plain.replace(end,''));
       const related=ok && !nonOfficial(next) && !lookup(next).size &&
         /^(?:具体|实际|最终|费用|价格|金额|报价|以|需|将|要|还|再|单独|另行|根据|按|依据|由|视|项目|服务|方案|工程量|工作量|核定|核算|确定|评估|为准|而定|来|情况|要等|后再定|的|[,，:：\s])+$/.test(next);
-      output.push(resolve(held,related ? next : ''));
+      const checked=resolve(held,related ? next : '');
+      // 限长时引用了下一句的工程条件也必须一起交付。
+      if (related && checked.priceVerification.citations.length) checked.joinsNext=true;
+      output.push(checked);
       held=undefined;
     }
-    if (!ok) { heading=table=undefined; external=false; return; }
+    if (!ok) { heading=table=pair=last=undefined; external=false; return; }
     const unit=parse(text,refs);
     if (unit.amounts.length && (unit.amounts.some(a=>a.from) || termsOf(unit.owner?.terms || '').from) &&
         !projectTerms.test(unit.plain)) held=unit;
@@ -641,7 +705,7 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
       const output=[];
       complete(output,requireRefs);
       if (held) output.push(resolve(held));
-      held=heading=table=undefined;
+      held=heading=table=pair=last=project=undefined;
       external=lineBreak=false;
       paragraphProducts.clear();
       return output;
@@ -649,8 +713,8 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
   };
 }
 
-export function verifyPrices(text,knowledge,refs,{strict=false,partial=false,reports=[]}={}) {
-  const stream=createPriceStream(knowledge,{strict,reports});
+export function verifyPrices(text,knowledge,refs,{strict=false,partial=false,reports=[],citeExamples=false}={}) {
+  const stream=createPriceStream(knowledge,{strict,reports,citeExamples});
   const chunks=[...stream.push(text,refs),...stream.finish(refs!==undefined)];
   const priceUnverified=chunks.some(part=>part.priceVerification.priceUnverified);
   const maskAll=refs && !partial && priceUnverified;

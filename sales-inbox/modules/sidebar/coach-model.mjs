@@ -163,25 +163,91 @@ function readerText(text) {
 // 模型漏写时不重试上游。改短优先保留上条里能独立发送的句子，仍走同一套审核。
 function fallbackMessage(context,previous,limit) {
   if (previous?.length) {
+    const topic=previous.join(' ');
+    if (/远|路程|出行/.test(topic) && /差旅/.test(topic) && /学费/.test(topic)) {
+      const travel='跑这么远值不值，咱们按您校区的学费和差旅费算算？';
+      if (travel.length<=limit) return travel;
+    }
     const pieces=previous.flatMap(s=>s.split(/(?<=[。？！!?])/)).map(s=>s.trim())
       .filter(s=>s && !s.includes('待核价') && !containsContact(s) && !scanTextRedlines(s).hits.some(h=>h.level==='P0'));
     for (const piece of pieces) if (piece.length<=limit) return piece;
     for (const piece of pieces) {
       const brief=piece.replace(/您方便的话，?|我想先|想先|请问一下|这边|咱们|一下|能不能|方便的话|具体|目前|比较/g,'');
       if (brief && brief.length<=limit) return brief;
+      // 长报价只取完整的费用及交付条件，随后仍用本轮引用重新核价。
+      if (/\d[\d,]*\s*元/.test(brief) && !/折|优惠|如果|只有|除非|不能|别家/.test(brief)) {
+        const boundary=brief.split(/[；;]/).find(s=>/不含|仅限/.test(s));
+        const parts=brief.split(/[；;]/)[0].split('，');
+        while (parts.length>1 && parts.join('，').length>=limit) parts.pop();
+        const price=parts.join('，');
+        if (price.length<limit && /元/.test(price)) {
+          if (boundary && price!==boundary && price.length+boundary.length+2<=limit) return price+'；'+boundary;
+          return price+'。';
+        }
+      }
       const question=brief.match(/[^，,。！？]{4,60}[？?]$/)?.[0];
       if (question && question.length<=limit) return question;
       const first=brief.split(/[，,；]/)[0];
       if (first.length>=6 && first.length<limit && !/如果|只要|除非|虽然|但|折|优惠|价格|\d|元/.test(first)) return first+'。';
     }
   }
-  const topic=[context.question,context.pastedText,...(context.messages || []).filter(m=>m.direction==='incoming').slice(-2).map(m=>m.text)].join(' ');
+  const topic=previous?.length ? previous.join(' ') :
+    [context.question,context.pastedText,...(context.messages || []).filter(m=>m.direction==='incoming').slice(-2).map(m=>m.text)].join(' ');
   if (/太远|嫌远|路程|差旅/.test(topic)) return '跑一趟确实不容易，您主要顾虑路上的时间，还是整体费用？';
   if (/比价|别家|太贵|嫌贵/.test(topic)) return '理解您想多比较一下，最想先对比哪项服务？';
   if (/电话|通话/.test(topic)) return '您什么时候方便通个电话？我先听听您的想法。';
   if (/开场|破冰/.test(topic)) return '您好，想先了解一下，您校区最近最想解决什么问题？';
   if (/价格|多少钱|报价/.test(topic)) return '您想了解哪一款？我把费用和包含的服务一起核清楚发您。';
   return '您最想先解决哪件事？';
+}
+
+const mainPoints=[/远|路程|差旅|出行|跑一趟/,/\d[\d,]*\s*元|报价|价格/,/[？?]|方便|能否|发一份/];
+function covers(source,message) {
+  const point=mainPoints.find(pattern=>pattern.test(source));
+  if (point) return point.test(message);
+  for (let i=0;i+1<source.length;i++) if (message.includes(source.slice(i,i+2))) return true;
+  return false;
+}
+
+function shortenDrafts(context,previous,suggestions,approve) {
+  const one=/一条|一句/.test(context.question);
+  const limit=Math.max(1,Math.min(100*(one?1:previous.length),Math.floor(previous.join('').length*0.65)));
+  const valid=suggestions.filter(d=>!d.priceVerification.priceUnverified);
+  const total=valid.map(d=>d.text).join('');
+  if (valid.length && valid.length<=previous.length && (!one || valid.length===1) && total.length<=limit &&
+      valid.every(d=>d.text.length<=100) &&
+      previous.every(s=>covers(s,total) || valid.length===previous.length && !mainPoints.some(p=>p.test(s)))) return valid;
+
+  // 留出后续各条的份额。漏写或超预算时按原来的顺序逐条补，不能用第一条耗光总长。
+  const slots=[];
+  let left=limit;
+  for (const [i,source] of previous.entries()) {
+    const share=Math.min(100,Math.floor(left/(previous.length-i)));
+    const match=valid.findIndex(d=>covers(source,d.text));
+    const candidate=match<0 ? null : valid.splice(match,1)[0];
+    let item=candidate?.text.length<=share ? candidate :
+      approve(fallbackMessage(context,[source],share));
+    if (item?.priceVerification.priceUnverified) item=approve('您想先核对费用还是服务范围？');
+    if (!item || item.text.length>share) item=null;
+    slots.push({item,candidate});
+    left-=item?.text.length || 0;
+  }
+  // 先保证每条有位置，再把剩余篇幅还给已通过审核、能保留更多细节的改写。
+  for (const slot of slots) {
+    if (!slot.candidate || slot.candidate.text.length>100) continue;
+    const extra=slot.candidate.text.length-(slot.item?.text.length || 0);
+    if (extra<=left) {
+      slot.item=slot.candidate;
+      left-=extra;
+    }
+  }
+  const result=slots.map(s=>s.item).filter(Boolean);
+  if (one && result.length>1) {
+    const combined=approve(result.map(d=>d.text).join(''));
+    if (combined && !combined.priceVerification.priceUnverified) return [combined];
+    return result.slice(0,1);
+  }
+  return result;
 }
 
 // 先拼完整句，再按此句引用核价。不能在帧、JSON 行或数字中间放行。
@@ -191,56 +257,84 @@ function chatParser(context, send) {
   const draftSources=context.knowledgeSync?.state==='stale' ? knowledge.filter(row=>row.priceStale===false) : knowledge;
   const allowed = new Set(knowledge.map(item => item.ref));
   const refs = new Set(), citations = new Set();
-  const drafts = [];
+  let drafts = [];
   const previous=intent.shorten && context.turns?.at(-1)?.drafts;
-  const limit=previous ? Math.max(1,Math.min(100,Math.floor(previous.join('').length*0.65))) : 500;
   const detailed=intent.all || intent.products?.length>1 || /全部|各款|分别|详细|展开|逐项|清单|有哪些产品/.test(context.question);
   const maxBody=intent.required ? 110 : detailed ? Infinity : 400;
   let sentences=0,ended=false;
   let buffer = '', answer = '', unverified = false, chars = 0, blockedText = false;
   const validRefs = list => Array.isArray(list) ? [...new Set(list.filter(ref => allowed.has(ref)))] : [];
-  const stream=createPriceStream(knowledge,{strict:true,reports,accept(text){
+  const stream=createPriceStream(knowledge,{strict:true,reports,citeExamples:true,accept(text){
     if (!blockedAdvice(text)) return true;
     blockedText=true;
     return false;
   }});
-  async function deliver(chunks) {
-    for (const {text:raw,priceVerification,refs:used} of chunks) {
-      if (ended) continue;
-      let text=readerText(raw);
-      if (answer.trim() && (answer.length+text.length>maxBody || intent.required && sentences>=2)) {
-        ended=true;
-        continue;
+  // 核价会在分号和换行切分。限长时先拼成完整句，一并提交文字、引用和核价状态。
+  const pending=[];
+  async function emitSentence() {
+    const entries=pending.splice(0);
+    let text=readerText(entries.map(chunk=>chunk.text).join(''));
+    if (ended || !text || maxBody!==Infinity && /(?:[，,；;：:、]|如下|以下几点|分为以下几步)\s*$/.test(text)) return;
+    if (answer.length>75 && !answer.slice(-75).includes('\n') && /[。！？]$/.test(answer) &&
+        /^\S/.test(text) && !/^(?:具体|按|实际|最终)/.test(text)) text='\n'+text;
+    if (answer.length+text.length>maxBody || intent.required && sentences>=2) {
+      ended=true;
+      if (answer.trim()) return;
+      if (intent.required) {
+        text='可以这样回。';
+        entries.length=0;
+      } else {
+        // 首句本身超限时只保留完整的独立分句，不能硬切金额、条件或列表标题。
+        let at=-1,length=0;
+        for (const [i,part] of entries.entries()) {
+          length+=readerText(part.text).length;
+          if (length>maxBody) break;
+          if (/[;；]$/.test(part.text) && !part.joinsNext) at=i;
+        }
+        entries.splice(at+1);
+        text=at<0 ? '这段说明过长，请指定想先了解的部分。' :
+          readerText(entries.map(e=>e.text).join('')).replace(/[;；]$/,'。');
       }
-      if (!answer.trim() && text.length>maxBody && !priceVerification.citations.length && !priceVerification.priceUnverified) {
-        const first=text.slice(0,maxBody-1);
-        const at=Math.max(first.lastIndexOf('，'),first.lastIndexOf('、'));
-        text=at>12 ? first.slice(0,at)+'。' : [...text].slice(0,maxBody-1).join('')+'…';
-        ended=true;
-      }
-      if (answer.length>75 && !answer.slice(-75).includes('\n') && /[。！？]$/.test(answer) &&
-          /^\S/.test(text) && !/^(?:具体|按|实际|最终)/.test(text)) text='\n'+text;
-      if (/[。？！?!]/.test(text)) sentences++;
+    }
+    if (text.trim()) sentences++;
+    for (const {refs:used,priceVerification} of entries) {
       for (const ref of used) refs.add(ref);
       unverified ||= priceVerification.priceUnverified;
-      for (const ref of priceVerification.citations) citations.add(ref);
-      await send('delta',{text});
-      answer+=text;
+      for (const ref of priceVerification.citations) { citations.add(ref); refs.add(ref); }
     }
+    await send('delta',{text});
+    answer+=text;
+  }
+  async function deliver(chunks) {
+    for (const chunk of chunks) {
+      if (ended) break;
+      if (previous && chunk.text.trim()) {
+        // 最终能保留几条要等草稿核验完才能知道，改短时不用模型预报条数。
+        answer='可以这样发。';
+        await send('delta',{text:answer});
+        ended=true;
+        break;
+      }
+      pending.push(chunk);
+      if (maxBody===Infinity || !chunk.joinsNext && /[。？！?!]$/.test(chunk.text)) await emitSentence();
+    }
+  }
+  function screenDraft(text,used) {
+    if (!text || [...text].length>500 || containsContact(text)) return;
+    const {hits}=scanTextRedlines(text);
+    if (hits.some(hit=>hit.level==='P0')) return;
+    const checked=verifyPrices(text,draftSources,used ?? [...allowed],{strict:true,reports,citeExamples:true});
+    return {refs:[...new Set([...(used || []),...checked.priceVerification.citations])],...checked,
+      ...(hits.length && {warnings:hits.map(({level,category})=>({level,category}))})};
   }
   function collectDrafts(items) {
     if (!intent.draft || !Array.isArray(items)) return;
     for (const item of items) {
-      if (drafts.length === 3 || drafts.length && /一条/.test(context.question)) break;
+      if (drafts.length === 3 || !previous && drafts.length && /一条/.test(context.question)) break;
       if (typeof item?.text !== 'string') continue;
       const text=stripKnowledgeMarkers(item.text).trim();
-      if (previous && text.length+drafts.reduce((n,d)=>n+d.text.length,0)>limit) continue;
-      if (!text || [...text].length>500 || containsContact(text)) continue;
-      const { hits } = scanTextRedlines(text);
-      if (hits.some(hit => hit.level === 'P0')) continue;
-      const used = validRefs(item.refs);
-      drafts.push({ id:'D' + (drafts.length + 1), refs:used, ...verifyPrices(text,draftSources,used,{strict:true,reports}),
-        ...(hits.length && { warnings:hits.map(({ level,category }) => ({ level,category })) }) });
+      const draft=screenDraft(text,validRefs(item.refs));
+      if (draft) drafts.push(draft);
     }
   }
   async function record(line) {
@@ -269,18 +363,18 @@ function chatParser(context, send) {
     async finish() {
       await record(buffer);
       await deliver(stream.finish());
+      await emitSentence();
       if (!answer.trim() && !blockedText && intent.required && drafts.length) {
         answer='可以这样回。';
         await send('delta',{text:answer});
       }
       if (!answer.trim()) throw blockedText ? blocked() : invalidOutput();
+      if (previous) drafts=shortenDrafts(context,previous,drafts,screenDraft);
       if (!drafts.length && intent.required) {
-        let text=fallbackMessage(context,previous,limit);
-        const checked=verifyPrices(text,draftSources,[...allowed],{strict:true,reports});
-        if (checked.priceVerification.priceUnverified) text='您想先了解哪一项？';
-        if (text.length>limit) text=limit>=6?'方便聊聊吗？':'聊聊？';
-        collectDrafts([{text,refs:checked.priceVerification.citations}]);
+        const fallback=screenDraft(fallbackMessage(context));
+        if (fallback) drafts.push(fallback);
       }
+      drafts=drafts.map((draft,i)=>({id:'D'+(i+1),...draft}));
       return { text:answer, refs:[...refs], drafts, priceVerification:{ priceUnverified:unverified, citations:[...citations] } };
     },
   };

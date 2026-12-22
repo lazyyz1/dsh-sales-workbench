@@ -14,7 +14,7 @@ import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { beginChat, previousTurns } from './coach-chat-store.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 import { canAnswerWithoutLookup } from './coach-chat-intent.mjs';
-import { answerChat, batchesCurrent, parseChat, reviewDraftPrices, whileActive } from './coach-chat.mjs';
+import { answerChat, batchesCurrent, parseChat, privateQueryNotice, reviewDraftPrices, whileActive } from './coach-chat.mjs';
 import { createPriceStream, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { assertSalesTenant, boundedText, fields, invalid, jsonBody, missing, mobileTenantRoute, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 
@@ -318,7 +318,7 @@ function createRoute(options, generalOnly, chat = false) {
       if (chat && general) return runChat(context, signal);
       if (general) {
         if (privateQuery || hit===false && !canAnswerWithoutLookup(context)) {
-          const text=privateQuery ? '本次可用的知识资料中没有查到。' : '当前可读的知识资料没有命中，请核对资料范围。';
+          const text=privateQuery ? privateQueryNotice : '当前可读的知识资料没有命中，请核对资料范围。';
           open(meta);
           event('delta',{text});
           return {refs:[],...verifyPrices(text,[],[])};

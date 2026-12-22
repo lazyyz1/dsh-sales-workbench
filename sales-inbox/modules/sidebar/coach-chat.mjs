@@ -84,6 +84,8 @@ export function reviewDraftPrices(row,index) {
     answer:{...row.answer,...reviewed,text,drafts}};
 }
 
+export const privateQueryNotice='军师不提供客户档案查询，请到客户档案里按权限查看。';
+
 export async function answerChat({ options, input, prepared, turn, context, signal, send, check, open }) {
   const { generate, loadKnowledge, readProfile, understandingMs = 4500, timeoutMs = 60000 } = options;
   const { question, pastedText, customerId, suggestionId, generation, requestId } = input;
@@ -123,7 +125,8 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const missingFact=result.hit===false && !customerId && !intent.required && !canAnswerWithoutLookup(context);
   if (privateQuery || result.privateQuery || missingFact || differences?.length) {
     const refs=[...new Set((differences || []).flat().map(row=>row.ref))];
-    const text=refs.length ? '知识库中同一条件有不同报价，请先核对出处，暂不要对客报价。\n'+
+    const text=privateQuery || result.privateQuery ? privateQueryNotice :
+      refs.length ? '知识库中同一条件有不同报价，请先核对出处，暂不要对客报价。\n'+
       differences.map(group=>group.map(row=>row.name+' '+row.tier+' '+row.amount+'元'+(row.project?'（按工程量核定）':'')).join('，')).join('\n') :
       !privateQuery && sync && !['ready','partial','stale'].includes(sync.state) ? '知识库尚未就绪，暂时无法核实，请联系管理员检查同步状态。' :
       !privateQuery && sync?.state==='partial' ? '本次可读资料中没有查到，部分知识来源暂时无法读取。' : '本次可用的知识资料中没有查到。';
