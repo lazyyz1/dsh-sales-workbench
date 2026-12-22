@@ -1460,6 +1460,20 @@ const bundle = {
                 h('span', null, ev.text || '—')))))));
     }
 
+    // 页内确认层，沿用看板弹层样式。内嵌窗口会拦掉浏览器自带弹窗。
+    function BoardConfirm({ text, onCancel, onConfirm }) {
+      return h('div', {
+        className: 'bb-modal-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': '请确认',
+        onClick: e => { if (e.target === e.currentTarget) onCancel(); },
+        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } },
+      },
+        h('div', { className: 'bb-modal', style: { width: 'min(400px, 100%)' } },
+          h('p', { style: { margin: 0 } }, text),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } },
+            h('button', { type: 'button', className: 'bb-btn', onClick: onCancel }, '取消'),
+            h('button', { type: 'button', className: 'bb-btn bb-btn-primary', autoFocus: true, onClick: onConfirm }, '确认'))));
+    }
+
     function SalesExecutiveView({ dept, period, timezone, onNavigate }) {
       const [alertFilter, setAlertFilter] = useState('all');
       const [focusGrade, setFocusGrade] = useState('all');
@@ -1469,9 +1483,11 @@ const bundle = {
       const [handledOverrides, setHandledOverrides] = useState({});
       const [radarBusy, setRadarBusy] = useState(false);
       const [radarNote,setRadarNote] = useState(null);
+      const [pendingMark, setPendingMark] = useState(null);
       const radarWrite = useRef(null);
       useEffect(() => {
         setHandledOverrides({});
+        setPendingMark(null);
         setRadarNote(null);
         setRadarBusy(false);
         return () => { radarWrite.current?.abort(); radarWrite.current=null; };
@@ -1570,9 +1586,14 @@ const bundle = {
       }
       function markShownHandled() {
         const targets = shownAlerts.filter((row,idx)=>row.id && !isAlertHandled(row,idx));
-        if (!targets.length || radarBusy || !window.confirm('确认将当前筛选的 ' + targets.length + ' 条提醒标记为已处理？')) return;
-        const items=targets.map(row=>({id:row.id,label:formatAlertText(row)}));
-        void postRadarHandled({action:'mark-many',items},Object.fromEntries(items.map(item=>[item.id,true])));
+        if (!targets.length || radarBusy) return;
+        // 打开确认层时就定下这一批，期间看板刷新也只提交已确认的条目。
+        setPendingMark(targets.map(row=>({id:row.id,label:formatAlertText(row)})));
+      }
+      function confirmMark() {
+        const items = pendingMark;
+        setPendingMark(null);
+        if (items?.length) void postRadarHandled({action:'mark-many',items},Object.fromEntries(items.map(item=>[item.id,true])));
       }
       const alertGroup = cat => ({ customer: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
@@ -2041,6 +2062,10 @@ const bundle = {
                     }))
                   : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')))),
 
+        pendingMark && h(BoardConfirm, {
+          text: '确认将当前筛选的 ' + pendingMark.length + ' 条提醒标记为已处理？',
+          onCancel: () => setPendingMark(null), onConfirm: confirmMark,
+        }),
         drawerCustomer && h(ReadOnlyCustomerDrawer, {
           key: drawerCustomer.id, target: drawerCustomer,
           onClose: () => setDrawerCustomer(null),

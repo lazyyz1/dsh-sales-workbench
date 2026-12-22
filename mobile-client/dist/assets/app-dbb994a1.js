@@ -9658,7 +9658,50 @@ function bossTiles(board) {
 
 const bossSeverityRank = { danger: 0, warning: 1, info: 2 };
 
-/** 提醒：未处理在前，同组内按严重程度。handled 为老板在 PC 上已标记处理的。 */
+/** 雷达处理回执要能证明这一条已生效：标记后编号在 handled 里，取消后不在。 */
+function bossRadarConfirmed(data, id, marked) {
+  const handled = data?.handled;
+  if (data?.ok !== true || !handled || typeof handled !== 'object' || Array.isArray(handled)) return false;
+  return marked ? Boolean(Object.hasOwn(handled, id) && handled[id]) : !Object.hasOwn(handled, id);
+}
+
+/** 按回执更新一条提醒，返回新的看板数据。 */
+function bossMarkAlert(board, id, handled) {
+  return { ...board, alerts: (board.alerts || []).map(alert => alert.id === id ? { ...alert, handled } : alert) };
+}
+
+// 服务端的成员数字按人统计。同一人重复出现时是同一份数字，取较大值，不能相加。
+function bossLarger(a, b) {
+  if (!a || !b) return a || b;
+  const merged = { ...a };
+  for (const [key, value] of Object.entries(b)) {
+    if (merged[key] == null || (Number.isFinite(value) && value > merged[key])) merged[key] = value;
+  }
+  return merged;
+}
+
+/** 团队成员按 personId 合并，一人一行。没有编号的行无法判断是否同一人，原样保留。 */
+function bossTeam(members) {
+  const byId = new Map();
+  const rows = [];
+  for (const member of members || []) {
+    const index = member.personId ? byId.get(member.personId) : undefined;
+    if (index === undefined) {
+      if (member.personId) byId.set(member.personId, rows.length);
+      rows.push(member);
+      continue;
+    }
+    const kept = rows[index];
+    rows[index] = { ...member, ...kept, name: kept.name || member.name,
+      attendance: kept.attendance && kept.attendance !== 'unknown' ? kept.attendance : member.attendance,
+      daily: kept.daily && kept.daily !== '今天没业务' ? kept.daily : member.daily || kept.daily,
+      businessActivity: bossLarger(kept.businessActivity, member.businessActivity),
+      screenshotUpload: bossLarger(kept.screenshotUpload, member.screenshotUpload) };
+  }
+  return rows;
+}
+
+/** 提醒：未处理在前，同组内按严重程度。handled 为老板已标记处理的（电脑和手机共用）。 */
 function bossAlerts(board) {
   return (board?.alerts || []).map((alert, index) => ({ ...alert, index }))
     .sort((a, b) => Number(Boolean(a.handled)) - Number(Boolean(b.handled))
@@ -9717,6 +9760,103 @@ function bossWatermark(value, now = new Date()) {
 }
 
 
+// 老板汇总里的只读摘要抽屉：只读取和跳转，不放任何写按钮。
+
+const bossFocusLimit = 8;
+
+function bossOwnerHref(personId) {
+  return homePath + '?from=boss&scope=all&ownerId=' + encodeURIComponent(personId);
+}
+
+function bossDrawerLinks(...links) {
+  const row = element('div', undefined, 'boss-drawer-links');
+  row.append(...links);
+  return row;
+}
+
+function openBossMember({ member, board, signal, openCustomer }) {
+  const name = member.name || member.personId;
+  const sheet = chatSheet(name, signal);
+  const list = element('dl');
+  const add = (label, value) => { if (value != null && value !== '') list.append(detailRow(label, String(value))); };
+  const activity = member.businessActivity || {};
+  const upload = member.screenshotUpload;
+  const sales = (board.bySales || []).find(row => row.personId === member.personId);
+  const accounts = [...new Set((sales?.accounts || []).map(row => row.displayName).filter(Boolean))];
+  if (member.attendance && member.attendance !== 'unknown') add('出勤', bossAttendanceLabels[member.attendance] || member.attendance);
+  add('企微号', accounts.join('、'));
+  if (Number.isFinite(sales?.customers)) add('池内客户', sales.customers + ' 位');
+  if (Number.isFinite(sales?.p1Overdue)) add('逾期跟进', sales.p1Overdue + ' 位');
+  if (Number.isFinite(activity.newCustomers)) add('新客', activity.newCustomers + ' 位');
+  if (Number.isFinite(activity.followed)) add('跟进', activity.followed);
+  if (Number.isFinite(activity.phoneCalls)) add('电话', activity.phoneCalls);
+  if (upload && typeof upload === 'object') add('截图', '建议上传 ' + (upload.suggested ?? 0) + ' · 本周已传 ' + (upload.weekDone ?? 0));
+  add('日报', member.daily);
+  sheet.body.append(readOnlyBanner(), list);
+
+  const focus = (board.focus || []).filter(row => row.personId === member.personId && row.id);
+  if (focus.length && openCustomer) {
+    const rows = element('div', undefined, 'boss-drawer-focus');
+    rows.append(element('small', 'S/A 重点客户 ' + focus.length + ' 位' + (focus.length > bossFocusLimit ? '，先列 ' + bossFocusLimit + ' 位' : ''), 'detail-meta'));
+    for (const row of focus.slice(0, bossFocusLimit)) {
+      const open = element('button', undefined, 'boss-focus-open');
+      open.type = 'button';
+      open.append(gradeBadge(row.grade), element('span', row.name || '未命名客户'));
+      open.addEventListener('click', () => { sheet.close(); openCustomer(row.id, row.name); });
+      rows.append(open);
+    }
+    sheet.body.append(rows);
+  }
+  if (member.personId) sheet.body.append(bossDrawerLinks(actionLink('前往客户列表', bossOwnerHref(member.personId))));
+  sheet.open();
+}
+
+function openBossCustomer({ id, name, request, signal }) {
+  const sheet = chatSheet(name || '客户摘要', signal);
+  const content = element('div', undefined, 'boss-drawer-content');
+  sheet.body.append(readOnlyBanner(), content);
+  // 关掉抽屉就取消读取，迟到的结果不再写回。
+  const reading = new AbortController();
+  const leave = () => reading.abort();
+  signal.addEventListener('abort', leave, { once: true });
+  sheet.dialog.addEventListener('close', () => { signal.removeEventListener('abort', leave); leave(); });
+
+  async function load() {
+    content.replaceChildren(element('p', '正在读取客户摘要…', 'list-state'));
+    try {
+      const data = await request('/customers/' + encodeURIComponent(id), { signal: reading.signal });
+      if (reading.signal.aborted) return;
+      const customer = data?.customer;
+      if (!customer || customer.id !== id) throw new Error('客户资料不一致，请重新读取。');
+      sheet.heading.textContent = customer.name || name || '客户摘要';
+      const badges = element('div', undefined, 'badges');
+      badges.append(gradeBadge(customer.grade?.grade), element('span', stageLabels[customer.stage] || '待核对', 'status-badge neutral'));
+      if (customer.contactRestricted) badges.append(element('span', '勿扰', 'status-badge warn'));
+      const list = element('dl');
+      list.append(
+        detailRow('负责销售', customer.ownerName || '待认领'),
+        detailRow('企微号', customer.wecomAccountName || '未记录'),
+        detailRow('下一步', customer.nextStep?.trim() || '未安排'),
+        detailRow('下次跟进', customer.nextFollowAt ? dueText(customer.nextFollowAt) : '未安排'),
+      );
+      if (data.portraitSummary) list.append(detailRow('画像', data.portraitSummary));
+      const latest = (customer.events || [])[0];
+      if (latest) list.append(detailRow('最近动态', businessTimestamp(latest.at) + ' · ' + (latest.text || '—')));
+      const links = [actionLink('查看客户档案', homePath + 'c/' + encodeURIComponent(id) + '?from=boss')];
+      if (customer.ownerId) links.push(actionLink('前往客户列表', bossOwnerHref(customer.ownerId)));
+      content.replaceChildren(badges, list, bossDrawerLinks(...links));
+    } catch (error) {
+      if (reading.signal.aborted || error.code === 'PAGE_LEFT') return;
+      const problem = element('p', error.message, 'form-error');
+      problem.setAttribute('role', 'alert');
+      content.replaceChildren(problem, bossDrawerLinks(actionButton('重试', load)));
+    }
+  }
+  sheet.open();
+  return load();
+}
+
+
 // 老板手机端驾驶舱（F7 + Phase 2 穿透）：时间范围 → 环形健康度 → 关键数字（可下钻）→ 动态企微号矩阵 → 待关注提醒 → 团队穿透。
 
 const bossTileDrillTargets = Object.freeze({
@@ -9726,8 +9866,11 @@ const bossTileDrillTargets = Object.freeze({
   v2_redline_open: homePath + 'redline',
 });
 
-function bossMemberRow(member, navigate) {
+function bossMemberRow(member, navigate, onOpen) {
   const row = element('li', undefined, 'boss-member');
+  const summary = element('button', undefined, 'boss-member-open');
+  summary.type = 'button';
+  summary.addEventListener('click', () => onOpen(member));
   const name = member.name || member.personId;
   const avatar = element('span', avatarInitial(name), 'customer-avatar');
   avatar.dataset.tone = String(avatarTone(name));
@@ -9749,32 +9892,46 @@ function bossMemberRow(member, navigate) {
   }
   if (typeof member.daily === 'string' && member.daily) parts.push('日报 ' + member.daily);
   body.append(element('p', parts.join(' · ') || '暂无业务动作', 'row-description'));
-  row.append(avatar, body);
+  summary.append(avatar, body);
+  row.append(summary);
   if (member.personId && typeof navigate === 'function') {
-    const drill = actionButton('', () => navigate(homePath + '?from=boss&scope=all&ownerId=' + encodeURIComponent(member.personId)));
+    const drill = actionButton('', () => navigate(bossOwnerHref(member.personId)));
     drill.classList.add('boss-member-drill');
+    drill.setAttribute('aria-label', '前往' + name + '的客户列表');
     drill.append(element('span', '客户'), iconSvg('arrowRight', 12));
     row.append(drill);
   }
   return row;
 }
 
-function bossAlertRow(alert, names) {
+function bossAlertRow(alert, names, { mark, problem, openCustomer }) {
   const row = element('li', undefined, 'boss-alert' + (alert.handled ? ' handled' : ''));
   const tone = alert.handled ? 'neutral' : alert.severity === 'danger' ? 'danger' : alert.severity === 'warning' ? 'warn' : 'neutral';
   const badge = element('span', alert.handled ? '已处理' : alert.severity === 'danger' ? '紧急' : alert.severity === 'warning' ? '关注' : '提示',
     'status-badge ' + tone);
-  const body = element('div');
-  body.append(element('p', alert.label));
+  const body = element('div', undefined, 'boss-alert-body');
+  const customerId = alert.drilldown?.target === 'sales.customer' ? alert.drilldown.ref : '';
+  if (customerId && openCustomer) {
+    const open = element('button', alert.label, 'boss-alert-open');
+    open.type = 'button';
+    open.addEventListener('click', () => openCustomer(customerId, alert.customerName));
+    body.append(open);
+  } else body.append(element('p', alert.label));
   const meta = [];
   if (alert.personId && names.has(alert.personId)) meta.push(names.get(alert.personId));
   if (Number.isInteger(alert.count) && alert.count > 1) meta.push(alert.count + ' 项');
   if (meta.length) body.append(element('small', meta.join(' · ')));
+  if (problem) {
+    const line = element('p', problem, 'form-error');
+    line.setAttribute('role', 'alert');
+    body.append(line);
+  }
   row.append(badge, body);
+  if (mark) row.append(mark);
   return row;
 }
 
-function bossPage({ bossRequest, request, person, signal, show, navigate, logout }) {
+function bossPage({ bossRequest, request, person, signal, show, navigate, logout, canMarkRadar = false }) {
   const range = bossRangeFrom(location.search);
   const redlineLink = actionLink('红线处置', homePath + 'redline');
   redlineLink.classList.add('nav-link');
@@ -9786,6 +9943,55 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
   let accountsFailed=false, received='';
   let wecomAccounts = [];
   let matrixMode = 'accounts';
+  let alertCard = null;
+  const marking = new Set();
+  const markProblems = new Map();
+  const canRead = typeof request === 'function';
+  const openCustomer = canRead ? (id, name) => void openBossCustomer({ id, name, request, signal }) : null;
+
+  // 只重画提醒卡，标记后不丢滚动位置和展开状态。
+  function drawAlerts() {
+    if (!latestBoard || !alertCard) return;
+    const names = new Map(bossTeam(latestBoard.members).map(member => [member.personId, member.name || member.personId]));
+    const alerts = bossAlerts(latestBoard);
+    const open = alerts.filter(alert => !alert.handled).length;
+    const heading = element('h2', open ? '待关注 ' + open : '待关注');
+    if (!alerts.length) return alertCard.replaceChildren(heading, element('p', '暂时没有需要关注的事项。', 'list-state'));
+    const list = element('ul', undefined, 'boss-alerts');
+    list.append(...alerts.map(alert => {
+      let mark = null;
+      if (alert.id && canMarkRadar && canRead) {
+        const busy = marking.has(alert.id);
+        mark = actionButton(busy ? '提交中…' : alert.handled ? '取消标记' : '标已处理', () => markAlert(alert));
+        mark.classList.add('boss-alert-mark');
+        mark.disabled = busy;
+      }
+      return bossAlertRow(alert, names, { mark, problem: markProblems.get(alert.id), openCustomer });
+    }));
+    alertCard.replaceChildren(heading, list);
+  }
+
+  async function markAlert({ id, handled }) {
+    if (marking.has(id)) return;
+    const next = !handled;
+    marking.add(id);
+    markProblems.delete(id);
+    drawAlerts();
+    try {
+      // 契约路径是 /sales/m-api/boss/radar，用手机接口的请求器；bossRequest 指向看板接口，那边没有这个地址。
+      const data = await request('/boss/radar', { method: 'POST', json: { action: next ? 'mark' : 'unmark', id }, signal });
+      if (signal.aborted) return;
+      if (!bossRadarConfirmed(data, id, next)) markProblems.set(id, '没有取得处理回执，请刷新核对。');
+      else if (latestBoard) latestBoard = bossMarkAlert(latestBoard, id, next);
+    } catch (error) {
+      if (signal.aborted || error.code === 'PAGE_LEFT') return;
+      markProblems.set(id, ['REQUEST_TIMEOUT', 'NETWORK_ERROR', 'INVALID_RESPONSE'].includes(error.code)
+        ? '处理结果未确认，请刷新核对。' : error.message);
+    } finally {
+      marking.delete(id);
+      if (!signal.aborted) drawAlerts();
+    }
+  }
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -10068,28 +10274,21 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     const wecomMatrix = buildWecomMatrix(board);
     if (wecomMatrix) main.append(wecomMatrix);
 
-    const members = board.members || [];
-    const names = new Map(members.map(member => [member.personId, member.name || member.personId]));
-    const alerts = bossAlerts(board);
-    const open = alerts.filter(alert => !alert.handled).length;
-    const alertCard = element('section', undefined, 'boss-section detail-card');
-    alertCard.append(element('h2', open ? '待关注 ' + open : '待关注'));
-    if (alerts.length) {
-      const list = element('ul', undefined, 'boss-alerts');
-      list.append(...alerts.map(alert => bossAlertRow(alert, names)));
-      alertCard.append(list);
-    } else alertCard.append(element('p', '暂时没有需要关注的事项。', 'list-state'));
+    const members = bossTeam(board.members);
+    alertCard = element('section', undefined, 'boss-section detail-card');
+    drawAlerts();
     main.append(alertCard);
 
     const team = element('section', undefined, 'boss-section detail-card');
     team.append(element('h2', '团队 ' + members.length + ' 人'));
     if (members.length) {
       const list = element('ul', undefined, 'boss-members');
-      list.append(...members.map(member => bossMemberRow(member, navigate)));
+      const openMember = member => openBossMember({ member, board, signal, openCustomer });
+      list.append(...members.map(member => bossMemberRow(member, navigate, openMember)));
       team.append(list);
     } else team.append(element('p', '还没有销售成员。', 'list-state'));
     main.append(team);
-    main.append(element('p', '点击任意企微号或销售成员，可直接只读穿透查看真实销售工作台与一客一档。', 'boss-foot'));
+    main.append(element('p', '点击团队成员看只读摘要，点击企微号或「客户」进入只读客户列表。', 'boss-foot'));
     if (typeof main.classList?.add === 'function') {
       main.classList.add('has-boss-dock');
       main.append(bossBottomDock('boss', navigate));
@@ -10099,6 +10298,7 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
 
   async function load() {
     latestBoard=null;
+    markProblems.clear();
     readAccounts();
     show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
     try {
@@ -10727,7 +10927,8 @@ function startMobile() {
         history.replaceState(null, '', url.pathname + url.search + url.hash);
         toast('已为你打开老板汇总，点击企微号或成员可只读查看真实工作台。');
       }
-      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
+      // 雷达处理接口只接受老板飞书会话，其他能看汇总的会话不显示处理按钮。
+      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout, canMarkRadar: true });
     }
     if (route === 'boss') {
       return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });

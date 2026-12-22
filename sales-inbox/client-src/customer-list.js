@@ -296,11 +296,14 @@
               },
             },
             h('option', { value: '' }, loading ? '正在读取客户…' : '请选择一位客户'),
+            // 从档案带过来的客户可能不在前 50 位里，补一项，避免下拉框显示成未选择。
+            currentId && !customers.some(item => item.id === currentId) && h('option', { key: currentId, value: currentId }, card?.name || '当前客户'),
             ...customers.map(item => h('option', { key: item.id, value: item.id }, item.name))),
             currentId && quietButton('打开客户档案', { onClick: () => onOpenCustomer?.(currentId) })),
         error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        !currentId && !loading && h('section', { className: 'sales-soft-card' },
-          caption('请从上方选择一位由你负责的客户，即可开始向 AI 军师提问。')),
+        !currentId && !loading && !error && h('section', { className: 'sales-soft-card' },
+          caption(customers.length ? '请从上方选择一位由你负责的客户，即可开始向 AI 军师提问。'
+            : '你名下还没有客户，可先使用通用知识问答。')),
         currentId && detailState.loading && h('section', { className: 'sales-soft-card' },
           h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
         currentId && !detailState.loading && detailState.error && h('section', { className: 'sales-soft-card', role: 'alert' },

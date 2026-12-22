@@ -1,8 +1,9 @@
-import { bossAlerts, bossAttendanceLabels, bossAttendanceTone, bossRangeFrom, bossRanges, bossStatusNote, bossTiles, bossWatermark, formatBossValue } from '../boss-logic.js';
+import { bossAlerts, bossAttendanceLabels, bossAttendanceTone, bossMarkAlert, bossRadarConfirmed, bossRangeFrom, bossRanges, bossStatusNote, bossTeam, bossTiles, bossWatermark, formatBossValue } from '../boss-logic.js';
 import { avatarInitial, avatarTone } from '../customer-presentation.js';
 import { ringGauge } from '../components.js';
 import { homePath } from '../router.js';
 import { actionButton, actionLink, bossBottomDock, element, emptyState, iconSvg, loading } from '../ui.js';
+import { bossOwnerHref, openBossCustomer, openBossMember } from './boss-drawer.js';
 
 // 老板手机端驾驶舱（F7 + Phase 2 穿透）：时间范围 → 环形健康度 → 关键数字（可下钻）→ 动态企微号矩阵 → 待关注提醒 → 团队穿透。
 
@@ -13,8 +14,11 @@ const bossTileDrillTargets = Object.freeze({
   v2_redline_open: homePath + 'redline',
 });
 
-function bossMemberRow(member, navigate) {
+function bossMemberRow(member, navigate, onOpen) {
   const row = element('li', undefined, 'boss-member');
+  const summary = element('button', undefined, 'boss-member-open');
+  summary.type = 'button';
+  summary.addEventListener('click', () => onOpen(member));
   const name = member.name || member.personId;
   const avatar = element('span', avatarInitial(name), 'customer-avatar');
   avatar.dataset.tone = String(avatarTone(name));
@@ -36,32 +40,46 @@ function bossMemberRow(member, navigate) {
   }
   if (typeof member.daily === 'string' && member.daily) parts.push('日报 ' + member.daily);
   body.append(element('p', parts.join(' · ') || '暂无业务动作', 'row-description'));
-  row.append(avatar, body);
+  summary.append(avatar, body);
+  row.append(summary);
   if (member.personId && typeof navigate === 'function') {
-    const drill = actionButton('', () => navigate(homePath + '?from=boss&scope=all&ownerId=' + encodeURIComponent(member.personId)));
+    const drill = actionButton('', () => navigate(bossOwnerHref(member.personId)));
     drill.classList.add('boss-member-drill');
+    drill.setAttribute('aria-label', '前往' + name + '的客户列表');
     drill.append(element('span', '客户'), iconSvg('arrowRight', 12));
     row.append(drill);
   }
   return row;
 }
 
-function bossAlertRow(alert, names) {
+function bossAlertRow(alert, names, { mark, problem, openCustomer }) {
   const row = element('li', undefined, 'boss-alert' + (alert.handled ? ' handled' : ''));
   const tone = alert.handled ? 'neutral' : alert.severity === 'danger' ? 'danger' : alert.severity === 'warning' ? 'warn' : 'neutral';
   const badge = element('span', alert.handled ? '已处理' : alert.severity === 'danger' ? '紧急' : alert.severity === 'warning' ? '关注' : '提示',
     'status-badge ' + tone);
-  const body = element('div');
-  body.append(element('p', alert.label));
+  const body = element('div', undefined, 'boss-alert-body');
+  const customerId = alert.drilldown?.target === 'sales.customer' ? alert.drilldown.ref : '';
+  if (customerId && openCustomer) {
+    const open = element('button', alert.label, 'boss-alert-open');
+    open.type = 'button';
+    open.addEventListener('click', () => openCustomer(customerId, alert.customerName));
+    body.append(open);
+  } else body.append(element('p', alert.label));
   const meta = [];
   if (alert.personId && names.has(alert.personId)) meta.push(names.get(alert.personId));
   if (Number.isInteger(alert.count) && alert.count > 1) meta.push(alert.count + ' 项');
   if (meta.length) body.append(element('small', meta.join(' · ')));
+  if (problem) {
+    const line = element('p', problem, 'form-error');
+    line.setAttribute('role', 'alert');
+    body.append(line);
+  }
   row.append(badge, body);
+  if (mark) row.append(mark);
   return row;
 }
 
-export function bossPage({ bossRequest, request, person, signal, show, navigate, logout }) {
+export function bossPage({ bossRequest, request, person, signal, show, navigate, logout, canMarkRadar = false }) {
   const range = bossRangeFrom(location.search);
   const redlineLink = actionLink('红线处置', homePath + 'redline');
   redlineLink.classList.add('nav-link');
@@ -73,6 +91,55 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
   let accountsFailed=false, received='';
   let wecomAccounts = [];
   let matrixMode = 'accounts';
+  let alertCard = null;
+  const marking = new Set();
+  const markProblems = new Map();
+  const canRead = typeof request === 'function';
+  const openCustomer = canRead ? (id, name) => void openBossCustomer({ id, name, request, signal }) : null;
+
+  // 只重画提醒卡，标记后不丢滚动位置和展开状态。
+  function drawAlerts() {
+    if (!latestBoard || !alertCard) return;
+    const names = new Map(bossTeam(latestBoard.members).map(member => [member.personId, member.name || member.personId]));
+    const alerts = bossAlerts(latestBoard);
+    const open = alerts.filter(alert => !alert.handled).length;
+    const heading = element('h2', open ? '待关注 ' + open : '待关注');
+    if (!alerts.length) return alertCard.replaceChildren(heading, element('p', '暂时没有需要关注的事项。', 'list-state'));
+    const list = element('ul', undefined, 'boss-alerts');
+    list.append(...alerts.map(alert => {
+      let mark = null;
+      if (alert.id && canMarkRadar && canRead) {
+        const busy = marking.has(alert.id);
+        mark = actionButton(busy ? '提交中…' : alert.handled ? '取消标记' : '标已处理', () => markAlert(alert));
+        mark.classList.add('boss-alert-mark');
+        mark.disabled = busy;
+      }
+      return bossAlertRow(alert, names, { mark, problem: markProblems.get(alert.id), openCustomer });
+    }));
+    alertCard.replaceChildren(heading, list);
+  }
+
+  async function markAlert({ id, handled }) {
+    if (marking.has(id)) return;
+    const next = !handled;
+    marking.add(id);
+    markProblems.delete(id);
+    drawAlerts();
+    try {
+      // 契约路径是 /sales/m-api/boss/radar，用手机接口的请求器；bossRequest 指向看板接口，那边没有这个地址。
+      const data = await request('/boss/radar', { method: 'POST', json: { action: next ? 'mark' : 'unmark', id }, signal });
+      if (signal.aborted) return;
+      if (!bossRadarConfirmed(data, id, next)) markProblems.set(id, '没有取得处理回执，请刷新核对。');
+      else if (latestBoard) latestBoard = bossMarkAlert(latestBoard, id, next);
+    } catch (error) {
+      if (signal.aborted || error.code === 'PAGE_LEFT') return;
+      markProblems.set(id, ['REQUEST_TIMEOUT', 'NETWORK_ERROR', 'INVALID_RESPONSE'].includes(error.code)
+        ? '处理结果未确认，请刷新核对。' : error.message);
+    } finally {
+      marking.delete(id);
+      if (!signal.aborted) drawAlerts();
+    }
+  }
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -355,28 +422,21 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     const wecomMatrix = buildWecomMatrix(board);
     if (wecomMatrix) main.append(wecomMatrix);
 
-    const members = board.members || [];
-    const names = new Map(members.map(member => [member.personId, member.name || member.personId]));
-    const alerts = bossAlerts(board);
-    const open = alerts.filter(alert => !alert.handled).length;
-    const alertCard = element('section', undefined, 'boss-section detail-card');
-    alertCard.append(element('h2', open ? '待关注 ' + open : '待关注'));
-    if (alerts.length) {
-      const list = element('ul', undefined, 'boss-alerts');
-      list.append(...alerts.map(alert => bossAlertRow(alert, names)));
-      alertCard.append(list);
-    } else alertCard.append(element('p', '暂时没有需要关注的事项。', 'list-state'));
+    const members = bossTeam(board.members);
+    alertCard = element('section', undefined, 'boss-section detail-card');
+    drawAlerts();
     main.append(alertCard);
 
     const team = element('section', undefined, 'boss-section detail-card');
     team.append(element('h2', '团队 ' + members.length + ' 人'));
     if (members.length) {
       const list = element('ul', undefined, 'boss-members');
-      list.append(...members.map(member => bossMemberRow(member, navigate)));
+      const openMember = member => openBossMember({ member, board, signal, openCustomer });
+      list.append(...members.map(member => bossMemberRow(member, navigate, openMember)));
       team.append(list);
     } else team.append(element('p', '还没有销售成员。', 'list-state'));
     main.append(team);
-    main.append(element('p', '点击任意企微号或销售成员，可直接只读穿透查看真实销售工作台与一客一档。', 'boss-foot'));
+    main.append(element('p', '点击团队成员看只读摘要，点击企微号或「客户」进入只读客户列表。', 'boss-foot'));
     if (typeof main.classList?.add === 'function') {
       main.classList.add('has-boss-dock');
       main.append(bossBottomDock('boss', navigate));
@@ -386,6 +446,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
 
   async function load() {
     latestBoard=null;
+    markProblems.clear();
     readAccounts();
     show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
     try {

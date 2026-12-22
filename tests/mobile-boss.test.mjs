@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createApi } from '../mobile-client/src/api.js';
-import { bossAlerts, bossAttendanceTone, bossLegacyMetricIds, bossRangeFrom, bossStatusNote, bossTiles, bossV2MetricIds,
+import { bossAlerts, bossAttendanceTone, bossLegacyMetricIds, bossMarkAlert, bossRadarConfirmed, bossRangeFrom, bossStatusNote, bossTeam, bossTiles, bossV2MetricIds,
   bossWatermark, formatBossValue } from '../mobile-client/src/boss-logic.js';
 
 const metric = (metricId, value, unit, extra = {}) => ({ metricId, label: metricId, value, unit, ...extra });
@@ -49,6 +49,31 @@ test('提醒：未处理在前，按严重程度排序，同级保持原顺序',
     { category: 'people', label: 'e', severity: 'warning' },
   ] });
   assert.deepEqual(sorted.map(alert => alert.label), ['d', 'c', 'e', 'a', 'b']);
+});
+
+test('雷达回执：标记后编号必须在 handled 里，取消后必须不在', () => {
+  const handled = { a: { at: '2026-12-22T00:00:00Z' } };
+  assert.equal(bossRadarConfirmed({ ok: true, count: 1, handled }, 'a', true), true);
+  assert.equal(bossRadarConfirmed({ ok: true, count: 1, handled }, 'b', true), false);
+  assert.equal(bossRadarConfirmed({ ok: true, count: 1, handled }, 'a', false), false);
+  assert.equal(bossRadarConfirmed({ ok: true, count: 0, handled: {} }, 'a', false), true);
+  for (const bad of [null, {}, { ok: true }, { ok: true, handled: [] }, { handled }]) assert.equal(bossRadarConfirmed(bad, 'a', false), false);
+  const board = { status: 'ok', alerts: [{ id: 'a' }, { id: 'b' }] };
+  assert.deepEqual(bossMarkAlert(board, 'a', true).alerts, [{ id: 'a', handled: true }, { id: 'b' }]);
+  assert.deepEqual(board.alerts, [{ id: 'a' }, { id: 'b' }]);
+});
+
+test('团队成员按 personId 合并，同一份按人统计的数字不重复相加', () => {
+  const merged = bossTeam([
+    { personId: 'p1', name: '甲', attendance: 'unknown', daily: '今天没业务', businessActivity: { followed: 3, phoneCalls: 0 } },
+    { personId: 'p2', name: '乙' },
+    { personId: 'p1', name: '甲', attendance: 'late', daily: '已上传', businessActivity: { followed: 3, phoneCalls: 2 }, screenshotUpload: { suggested: 1, weekDone: 0 } },
+    { name: '未识别' }, { name: '未识别' },
+  ]);
+  assert.deepEqual(merged.map(row => row.name), ['甲', '乙', '未识别', '未识别']);
+  assert.deepEqual(merged[0].businessActivity, { followed: 3, phoneCalls: 2 });
+  assert.deepEqual([merged[0].attendance, merged[0].daily, merged[0].screenshotUpload.suggested], ['late', '已上传', 1]);
+  assert.deepEqual(bossTeam(undefined), []);
 });
 
 test('数据状态：延迟带同步人数，未配置与无权限给出阻断说明', () => {
