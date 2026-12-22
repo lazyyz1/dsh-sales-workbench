@@ -228,7 +228,7 @@ export function triage(candidates,known=[]) {
 
 // Sharper wording for the two fields the model overfills. Not part of the rule, so stored facts stay valid.
 export const fieldHints = {
-  business:'客户业务场景（教什么科目、什么学段、招什么学生、线上或线下等经营形式；不含播放量、上下课时间、日常流程、收费和名片）',
+  business:'客户业务场景（教什么科目、什么学段、招什么学生、线上或线下等经营形式；机构类型能看出科目时，除机构名称外这里也要填，如“开了个画室”；不含播放量、上下课时间、日常流程、收费和名片）',
   scale:'机构规模（校区、学员、老师或员工的数量；不含营业额、工龄、天数和他人数据）',
 };
 const bareAnswer=/^(?:有|没有?|有的?|有[啊呀]|还有|对|是的?|在|嗯+|呃+|很少|不多|不少|挺多|很多|一些|一点|啊|呀|吧|呢|的)+$/;
