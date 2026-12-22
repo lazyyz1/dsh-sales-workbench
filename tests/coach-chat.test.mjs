@@ -347,6 +347,37 @@ test('电脑销售可用通用模式，未绑定企微不能带截图，老板�
   assert.equal(f.used(),2);
 });
 
+test('同一企微号的电脑和手机会话共用历史，手机可续聊电脑的对话，换工作号后不可见',async t=>{
+  const f=setup(t,c=>c.mode==='understanding'?plan:basic);
+  const login={appId:'app',tenantKey:'tenant',openId:'ou_cross',unionId:'on_cross',userId:'cross',name:'fixtureCross'};
+  const person=f.directory.login(login);
+  f.write(db=>db.prepare('INSERT INTO people_access VALUES (?,?,?)').run(person.id,'["sales_rep"]','[]'));
+  f.directory.bind(person.id,{corpId:f.corp,userId:'cross',name:'fixtureCross'},{bindingStatus:'verified'});
+  const cookie=f.accounts.loginCompanyFeishu(login,login).headers.get('set-cookie').split(';')[0];
+  const session=f.accounts.teamSession(cookie,login.appId,login.tenantKey);
+  const pc=f.core.mobileLogin.issuePcSession(session,cookie.split('=')[1]);
+  assert.equal(pc.sessionKind,'sales_wecom');
+  const phone=f.sessions.issue(person.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:'cross'}).token;
+  f.customer('crossCustomer',person);
+  const post=(body,bearer)=>f.core.routes.get(base+'chat')(f.request('chat',body,bearer));
+  const first=await events(await post({requestId:'on-pc',customerId:'crossCustomer',question:'电脑上的问题'},pc.token));
+  const conversationId=first.meta.conversationId;
+  const read=async(path,bearer)=>{
+    const url=new URL(base+path,'https://offline.example');
+    return f.core.routes.get(routeFor(url.pathname).path)(f.request(path,undefined,bearer),url);
+  };
+  const list=await read('conversations?customerId=crossCustomer',phone);
+  assert.deepEqual((await list.json()).items.map(i=>i.conversationId),[conversationId]);
+  const second=await events(await post({requestId:'on-phone',customerId:'crossCustomer',conversationId,question:'手机上追问'},phone));
+  assert.equal(second.meta.conversationId,conversationId);
+  assert.ok(f.prompts.some(p=>JSON.stringify(p.context.turns||[]).includes('电脑上的问题')));
+  const detail=await (await read('conversations/'+conversationId,pc.token)).json();
+  assert.deepEqual(detail.messages.filter(m=>m.role==='user').map(m=>m.text),['电脑上的问题','手机上追问']);
+  f.directory.bind(person.id,{corpId:f.corp,userId:'second',name:'fixtureCross2'},{bindingStatus:'verified'});
+  const other=f.sessions.issue(person.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:'second'}).token;
+  assert.equal((await read('conversations/'+conversationId,other)).status,404);
+});
+
 test('模型仍在生成时能收到首句，撤销截图后下一句与整轮历史都不可用',async t=>{
   const gate=Promise.withResolvers();
   const f=setup(t,c=>{
