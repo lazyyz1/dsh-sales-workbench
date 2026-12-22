@@ -82,9 +82,62 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
     const path = join(folder, 'ai-table-fill.json');
     return existsSync(path) ? validate(JSON.parse(readFileSync(path, 'utf8'))) : {};
   }
-  // 迁入和标记在一个 SQLite 事务中完成。保留原文件，不再双写。
-  if (!storage.readOnly && !stateDoc.get('state')) {
-    stateDoc.update('state', previous => previous === undefined ? legacyState() : undefined);
+  function stateTimestamp(state) {
+    return Math.max(
+      Date.parse(state?.lastWrite) || 0,
+      Date.parse(state?.incremental?.lastRunAt) || 0,
+      Date.parse(state?.last?.finishedAt) || 0,
+    );
+  }
+  function mergePending(saved, legacy) {
+    const out = {};
+    for (const source of [saved?.pendingWrites, legacy?.pendingWrites]) {
+      if (!source) continue;
+      for (const [k, ids] of Object.entries(source)) {
+        out[k] = [...new Set([...(out[k] || []), ...ids])];
+      }
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  function readLegacyFile() {
+    const path = join(folder, 'ai-table-fill.json');
+    if (!existsSync(path)) return null;
+    const raw = readFileSync(path, 'utf8');
+    return { raw, hash: createHash('sha256').update(raw).digest('hex') };
+  }
+  // 迁入和回滚后对账在一个 SQLite 事务中完成。保留原文件，不再双写。
+  if (!storage.readOnly) {
+    storage.transaction(() => {
+      const saved = stateDoc.get('state');
+      const marker = stateDoc.get('legacy');
+      if (saved === undefined) {
+        const file = readLegacyFile();
+        const initial = file ? validate(JSON.parse(file.raw)) : {};
+        stateDoc.set('state', initial);
+        if (file) stateDoc.set('legacy', { hash: file.hash });
+        return;
+      }
+      const file = readLegacyFile();
+      if (!file || marker?.hash === file.hash) return;
+      let legacy;
+      try {
+        legacy = validate(JSON.parse(file.raw));
+      } catch (error) {
+        // 已完成迁移并记录标记后，旧 JSON 不再是权威来源；未标记（如回滚后首次升级）则阻断损坏文件。
+        if (marker) return;
+        throw error;
+      }
+      if (stateTimestamp(legacy) > stateTimestamp(saved)) {
+        const current = validate(saved);
+        const pendingWrites = mergePending(current, legacy);
+        const next = { ...legacy };
+        delete next.activeWrites;
+        if (pendingWrites) next.pendingWrites = pendingWrites;
+        else delete next.pendingWrites;
+        stateDoc.set('state', next);
+      }
+      stateDoc.set('legacy', { hash: file.hash });
+    });
   }
   const readState = () => validate(stateDoc.get('state') ?? (storage.readOnly ? legacyState() : null));
   const updateState = mutate => stateDoc.update('state', saved => {
@@ -340,6 +393,13 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
     });
     const create = action === 'batch_create';
     const protectedIds = new Set(create ? [] : records.filter(({ id }) => protectedRow(current.get(id), config)).map(r => r.id));
+    // 增量比较与回执指纹使用同一份规范投影（过滤飞书已占人工列之前），避免不变行每轮重复更新。
+    const canonical = new Map();
+    for (const record of records) {
+      const id = record.id ?? record.fields.客户编号;
+      canonical.set(id, aiTableUpdateFields(create ? omitNulls(record.fields) : record.fields,
+        config.fieldMap, columns, protectedIds.has(id)));
+    }
     if (protectedIds.size) {
       // Read the occupied cells and the ID from the same Feishu record. A
       // cached ID alone cannot tell us whether a salesperson filled a cell.
@@ -366,16 +426,37 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       });
     }
     const pending = pendingKey(config);
-    records = records.map(record => {
+    const key = fingerprintTarget(config);
+    const prepared = records.map(record => {
       const id = record.id ?? record.fields.客户编号;
       const fields = aiTableUpdateFields(create ? omitNulls(record.fields) : record.fields,
         config.fieldMap, columns, protectedIds.has(id));
-      return { id, record_id: record.record_id, fields };
-    }).filter(({ fields }) => Object.keys(fields).length);
-    if (!records.length || stopped()) return 0;
+      return { id, record_id: record.record_id, fields, mark: canonical.get(id) || fields };
+    });
+    const preservedSkipped = !create && markFields
+      ? prepared.filter(({ id, record_id, fields, mark }) =>
+        protectedIds.has(id) && record_id && !Object.keys(fields).length && Object.keys(mark).length)
+      : [];
+    records = prepared.filter(({ fields }) => Object.keys(fields).length);
+    if (stopped()) return 0;
+    const claimKey = id => JSON.stringify([pending, id]);
+    if (preservedSkipped.length) {
+      updateState(state => {
+        const heldNow = new Set(state.pendingWrites?.[pending]);
+        const active = state.activeWrites ?? {};
+        const marks = state.fingerprintTarget === key ? state.fingerprints || {} : {};
+        let touched = false;
+        for (const row of preservedSkipped) {
+          if ((!manual && heldNow.has(row.id)) || active[claimKey(row.id)]?.until > now()) continue;
+          marks[row.id] = fingerprint(row.record_id, row.mark);
+          touched = true;
+        }
+        if (touched) Object.assign(state, { fingerprintTarget: key, fingerprints: marks });
+      });
+    }
+    if (!records.length) return 0;
     let held, customerIds;
     const claim = randomUUID();
-    const claimKey = id => JSON.stringify([pending, id]);
     updateState(state => {
       const writes = state.pendingWrites ??= {};
       const active = state.activeWrites ??= {};
@@ -420,7 +501,6 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       updateState(finishClaim);
       throw new Error('客户跟进总表写入批次返回的记录编号有误');
     }
-    const key = fingerprintTarget(config);
     updateState(state => {
       finishClaim(state);
       if (create) stateDoc.update(indexKey(config), previous => {
@@ -434,7 +514,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       });
       const marks = state.fingerprintTarget === key ? state.fingerprints || {} : {};
       for (const [i, record] of records.entries()) {
-        if (markFields) marks[record.id] = fingerprint(record.record_id || returned[i].record_id, record.fields);
+        if (markFields) marks[record.id] = fingerprint(record.record_id || returned[i].record_id, record.mark);
         else delete marks[record.id]; // basics 只写了部分字段，下轮重新核对整行。
       }
       release(state, pending, customerIds);

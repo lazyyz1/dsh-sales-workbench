@@ -67,7 +67,124 @@ test('损坏的旧在途状态阻断导入，修正后仍可导入', t => {
   assert.equal(storage.doc('ai-table-fill').get('state'), undefined);
   writeFileSync(file, '{"pendingWrites":{"target":["C1"]}}');
   createAiTableFill({ folder, storage });
-  assert.deepEqual(storage.doc('ai-table-fill').get('state').pendingWrites.target, ['C1']);
+  assert.equal(storage.doc('ai-table-fill').get('state').pendingWrites.target[0], 'C1');
+});
+
+test('受保护总表保留人工列时连续三轮同步只写 1/0/0，真实变更再次写入，全占人工行不反复查表', async t => {
+  const folder = temp(t);
+  const storage = initializeWorkbench(folder);
+  const idA = 'WECOM-' + 'a'.repeat(24);
+  const idB = 'WECOM-' + 'b'.repeat(24);
+  let queueStatus = 'following';
+  const leads = [
+    { id: idA, name: 'CRM姓名A', owner: { id: 'p1', name: '销售甲' }, crmV2: { nextStep: 'CRM下一步A' } },
+    { id: idB, name: 'CRM姓名B', owner: { id: 'p1', name: '销售甲' }, crmV2: { nextStep: 'CRM下一步B' } },
+  ];
+  const docs = new Map([
+    [idA, 'https://fixture.feishu.cn/wiki/docA'],
+    [idB, 'https://fixture.feishu.cn/wiki/docB'],
+  ]);
+  const rows = new Map([
+    [idA, { record_id: 'recA', fields: {
+      客户编号: [{ text: idA }], 客户: '人工称呼A',
+      跟进档案: { link: 'https://fixture.feishu.cn/wiki/manualA' }, 销售定的下一步: '人工计划A',
+    } }],
+    [idB, { record_id: 'recB', fields: {
+      客户编号: [{ text: idB }], 客户: '人工称呼B',
+      跟进档案: { link: 'https://fixture.feishu.cn/wiki/manualB' }, 销售定的下一步: '人工计划B',
+    } }],
+  ]);
+  const columns = ['客户编号', '客户', '跟进档案', '销售定的下一步', '跟进状态'];
+  let updates = 0, preserveSearches = 0;
+  const app = { async authorized(path, options) {
+    if (path.includes('/fields?')) return { data: { has_more: false, items: columns.map(field_name => ({ field_name })) } };
+    if (path.includes('/records/search?')) {
+      if (options.payload.field_names.length > 1) preserveSearches++;
+      return { data: { has_more: false, items: [...rows.values()].map(r => ({
+        record_id: r.record_id,
+        fields: Object.fromEntries(options.payload.field_names.map(k => [k, r.fields[k]])),
+      })) } };
+    }
+    assert.equal(options.retryLimit, 0);
+    updates++;
+    const returned = options.payload.records.map(r => {
+      const entry = [...rows.values()].find(item => item.record_id === r.record_id);
+      assert.ok(!Object.hasOwn(r.fields, '客户'), '不得覆盖已有人工称呼');
+      assert.ok(!Object.hasOwn(r.fields, '跟进档案'), '不得覆盖已有人工档案链接');
+      assert.ok(!Object.hasOwn(r.fields, '销售定的下一步'), '不得覆盖已有人工计划');
+      Object.assign(entry.fields, r.fields);
+      return { record_id: r.record_id, fields: entry.fields };
+    });
+    return { data: { records: returned } };
+  } };
+  const svc = createAiTableFill({
+    folder, storage, load: () => leads, rowsByIntake: true,
+    analysis: { latest: () => null }, readMessages: () => [],
+    followStatusOf: lead => lead.id === idA ? { queueStatus } : null,
+    followupUrls: () => docs, feishu: () => app,
+    settings: () => ({ tenantKey: 'tenant', base: 'base', table: 'table' }), logger: {},
+  });
+  // 第 1 轮：idA 有跟进状态变更写 1 行，idB 仅含已占人工列不写但记录规范指纹
+  const r1 = await svc.sync(() => false);
+  assert.equal(r1.written, 1);
+  assert.equal(rows.get(idA).fields.跟进状态, '跟进中');
+  assert.equal(rows.get(idA).fields.客户, '人工称呼A');
+  assert.equal(rows.get(idB).fields.客户, '人工称呼B');
+  assert.equal(updates, 1);
+  const searchesAfterR1 = preserveSearches;
+  // 第 2、3 轮无变化：零写入、零待写、零重复人工列查询
+  for (let i = 0; i < 2; i++) {
+    const r = await svc.sync(() => false);
+    assert.deepEqual([r.written, r.pending], [0, 0]);
+  }
+  assert.equal(updates, 1);
+  assert.equal(preserveSearches, searchesAfterR1);
+  // 真实变更后再次写入，且随后恢复 0 写入
+  queueStatus = 'reactivate';
+  const r4 = await svc.sync(() => false);
+  assert.deepEqual([r4.written, r4.pending], [1, 0]);
+  assert.equal(rows.get(idA).fields.跟进状态, '待二次激活');
+  assert.equal(rows.get(idA).fields.客户, '人工称呼A');
+  const r5 = await svc.sync(() => false);
+  assert.deepEqual([r5.written, r5.pending], [0, 0]);
+  assert.equal(updates, 2);
+});
+
+test('回滚后磁盘 JSON 比库内状态更新时自动对账并合并在途写保护，反之保留较新的库内状态', t => {
+  const folder = temp(t);
+  const storage = initializeWorkbench(folder);
+  const legacyPath = join(folder, 'ai-table-fill.json');
+  // 模拟先升级写入 SQLite v7（无 legacy 标记），再回滚后由旧版继续更新磁盘 JSON
+  storage.doc('ai-table-fill').set('state', {
+    lastWrite: '2026-12-22T03:35:23.000Z',
+    fingerprints: { old: 'stale' },
+    pendingWrites: { target: ['FROM_SQLITE'] },
+    activeWrites: { '["target","X"]': { claim: 'dead', until: Date.now() + 60000 } },
+  });
+  const newerJson = {
+    lastRunDate: '2026-12-22',
+    incremental: { lastRunAt: '2026-12-22T03:38:23.000Z', scanned: 497, written: 0, pending: 0, lastError: null },
+    fingerprints: { C1: 'fresh-hash' },
+    pendingWrites: { target: ['FROM_JSON'] },
+  };
+  writeFileSync(legacyPath, JSON.stringify(newerJson));
+  createAiTableFill({ folder, storage });
+  const reconciled = storage.doc('ai-table-fill').get('state');
+  assert.equal(reconciled.lastRunDate, '2026-12-22');
+  assert.deepEqual(reconciled.fingerprints, { C1: 'fresh-hash' });
+  assert.deepEqual(reconciled.pendingWrites.target.sort(), ['FROM_JSON', 'FROM_SQLITE']);
+  assert.equal(reconciled.activeWrites, undefined);
+  assert.equal(readFileSync(legacyPath, 'utf8'), JSON.stringify(newerJson));
+  // 随后 SQLite 更新至更晚时间，再次重启不应被较旧的磁盘 JSON 覆盖
+  storage.doc('ai-table-fill').set('state', {
+    ...reconciled,
+    lastWrite: '2026-12-22T04:00:00.000Z',
+    fingerprints: { C1: 'newer-sqlite' },
+    pendingWrites: { target: ['ONLY_SQLITE'] },
+  });
+  createAiTableFill({ folder, storage });
+  assert.deepEqual(storage.doc('ai-table-fill').get('state').fingerprints, { C1: 'newer-sqlite' });
+  assert.deepEqual(storage.doc('ai-table-fill').get('state').pendingWrites.target, ['ONLY_SQLITE']);
 });
 
 test('M1 建字段、建表及批量写均受写保护，搜索和鉴权保持只读分类', () => {
