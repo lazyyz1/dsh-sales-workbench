@@ -407,8 +407,8 @@ test('编辑权限拒绝跨版本退避，其他客户可继续发布，恢复�
   await broken.probeWrite('fake-doc');
 });
 
-test('自动发布在创建前再次检查门槛，手动重试和已有绑定继续同步', async t => {
-  const env = fixture(t, { gradeFor: () => 'C' });
+test('无正式提交的自动请求不创建，手动整理和已有绑定继续同步', async t => {
+  const env = fixture(t, { gradeFor: () => 'C', submitted:false });
   const result = await saveFixture(env);
   assert.equal(result.saved.publish.phase, 'ineligible');
   assert.equal(env.api.documents.size, 0);
@@ -417,4 +417,28 @@ test('自动发布在创建前再次检查门槛，手动重试和已有绑定�
   env.setLead({ name: '已有绑定的 C 级客户' });
   assert.equal((await saveFixture(env)).saved.publish.synced, true);
   assert.equal(env.api.documents.size, 1);
+});
+
+test('同一户换根目录后即使改了昵称或并发重试，也不能另建第二份',async t=>{
+  const env=fixture(t,{gradeFor:()=> 'C'});
+  const first=await saveFixture(env);
+  assert.equal(first.saved.publish.synced,true);
+  env.target.id='another-target';
+  env.setLead({name:'客户改名'});
+  const next=await saveFixture(env);
+  assert.equal(next.saved.publish.phase,'needs-review');
+  await Promise.all([1,2].map(()=>env.publisher.run(next.saved.publish.id,{retry:true})));
+  assert.equal(env.api.calls.filter(x=>x.op==='create').length,1);
+});
+test('旧目标创建结果未知，服务重启换目标后仍禁止再次创建',async t=>{
+  const env=fixture(t);
+  env.api.errors.create=Object.assign(new Error('response lost'),{status:502});
+  await saveFixture(env);
+  delete env.api.errors.create;
+  env.target.id='retry-target';
+  env.restart();
+  env.setLead({name:'换了称呼'});
+  const next=await saveFixture(env);
+  assert.equal(env.api.documents.size,1);
+  assert.equal(next.saved.publish.phase,'needs-review');
 });

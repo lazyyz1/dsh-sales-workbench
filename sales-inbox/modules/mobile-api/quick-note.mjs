@@ -1,3 +1,4 @@
+import { recordArchiveChange } from '../../followup-submissions.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dateInTimezone, validBusinessDate } from '../../business-clock.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -64,6 +65,7 @@ export function recordQuickNote({ storage, queueDossier, id, identity, body, now
     if (nextFollowAt !== undefined) updated.crmV2.nextFollowAt = nextFollowAt;
     return updated;
   }, { expectedVersion: body.version, crmV2Written: true });
+  recordArchiveChange(storage, id, event.type, event.id, at);
   storage.read(db => queueDossier(id, db));
   const result = detail(row);
   if (receipts) {

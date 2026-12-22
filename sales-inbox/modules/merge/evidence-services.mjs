@@ -1,3 +1,4 @@
+import { recordArchiveChange } from '../../followup-submissions.mjs';
 import { setupSpeakerStore } from './speaker-store.mjs';
 import { setupCallPositions, decorateCalls } from './call-positions.mjs';
 import { randomUUID } from 'node:crypto';
@@ -42,7 +43,11 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     setupSpeakerStore(db);
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
-    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
+    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
+      queueDossier(id, connection, event) {
+        if (event) storage.runOn(connection, () => recordArchiveChange(storage, id, 'screenshot', event.sourceId, event.at));
+        queueDossier?.(id, connection);
+      },
       canRead: (actor, id, corpId) => storage.runOn(db, () => {
         const lead = storage.getCustomer(id)?.body;
         return lead?.wecom?.corpId === corpId && Boolean(actor.customerAccess.snapshot({
@@ -111,6 +116,8 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
   }
   return { queueDossier, screenshotMessages: lead => forLead(lead, (db,...args) =>
     decorateCalls(db,...args,readChatMessages(db,...args)), []),
+    submittedMessages: (lead,since) => forLead(lead, (db,...args) =>
+      decorateCalls(db,...args,readChatMessages(db,...args,since)), []),
     lastScreenshotAt: lead => forLead(lead, lastScreenshotCommit, null),
     services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
     start() {

@@ -44,7 +44,10 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals 
     if (path.includes('/fields?')) return { data: { items: aiTableOutputColumns.map(field_name => ({ field_name })), has_more: false } };
     if (matchesSearch(path)) {
       assert.equal(options.method, 'POST');
-      assert.deepEqual(options.payload, { field_names: ['客户编号'] });
+      if (rowsByIntake && options.payload.field_names.length > 1) {
+        assert.equal(options.payload.field_names[0], '客户编号');
+        assert.ok(options.payload.field_names.slice(1).every(name => ['客户', '跟进档案', '销售定的下一步'].includes(name)));
+      } else assert.deepEqual(options.payload, { field_names: ['客户编号'] });
       assert.equal(new URL(path, 'https://fixture.test').searchParams.get('page_size'), '500');
       return { data: { items: [...rows.values()], has_more: false } };
     }
@@ -477,7 +480,8 @@ test('M1 missing rows share a negative index cache with basics, and newly seen I
   f.rows.set(id, { record_id: 'rec_new', fields: { 客户编号: id } });
   f.advance(11);
   assert.equal((await f.service.sync()).written, 1);
-  assert.equal(f.requests.filter(r => matchesSearch(r.path)).length, 3);
+  assert.equal(f.requests.filter(r => matchesSearch(r.path) && r.payload.field_names.length === 1).length, 3);
+  assert.equal(f.requests.filter(r => matchesSearch(r.path) && r.payload.field_names.length > 1).length, 1);
   assert.ok(f.requests.every(r => !r.path.endsWith('/batch_create')));
 });
 
@@ -616,7 +620,8 @@ test('M1 keeps new leads, activated older contacts get one row and protected upd
   assert.equal(updates.length, 2);
   for (const { payload } of updates) {
     const fields = payload.records[0].fields;
-    assert.equal(fields.跟进档案.link, docs.get(leads[0].id));
+    assert.equal(rows.get(leads[0].id).fields.跟进档案.link,docs.get(leads[0].id));
+    assert.ok(!Object.hasOwn(fields,'跟进档案'),'已填链接不重复写入');
     for (const key of ['负责销售', '接待企微账号', '客户编号', '加好友时间', '聊天条数']) assert.ok(!(key in fields));
   }
 });
@@ -659,4 +664,24 @@ test('activation rechecks missing rows after cached misses and binding changes',
   assert.equal(fields.从哪来, lead.source);
   assert.equal(fields.负责销售, lead.owner.name);
   assert.deepEqual(fields.跟进档案, { link: docs.get(id), text: '打开跟进档案' });
+});
+
+test('当前总表只补空白客户名和档案地址，保留人工名称、链接和已排计划',async t=>{
+  const leads=['a','b'].map(c=>({...fixtureLead(),id:'WECOM-'+c.repeat(24)}));
+  const docs=new Map(leads.map((l,i)=>[l.id,'https://fixture.feishu.cn/wiki/original'+i]));
+  const f=makeFixture(t,{leads,rowsByIntake:true,existing:leads.map(l=>l.id),followupUrls:()=>docs,
+    handle(path,options){
+      if(path.includes('/fields?'))return {data:{has_more:false,items:['客户编号','客户','跟进档案','销售定的下一步','等级'].map(field_name=>({field_name}))}};
+      if(matchesSearch(path))return {data:{has_more:false,items:[...f.rows.values()].map(r=>({record_id:r.record_id,
+        fields:Object.fromEntries(options.payload.field_names.map(k=>[k,r.fields[k]]))}))}};
+    }});
+  const manual={客户:'人工客户名',跟进档案:{link:'https://fixture.feishu.cn/wiki/human'},销售定的下一步:'人工回访计划'};
+  Object.assign(f.rows.get(leads[0].id).fields,manual);
+  await f.service.sync(()=>false);
+  const first=f.rows.get(leads[0].id).fields,second=f.rows.get(leads[1].id).fields;
+  for(const [k,v] of Object.entries(manual))assert.deepEqual(first[k],v);
+  assert.equal(second.客户,'客户');
+  assert.equal(second.跟进档案.link,docs.get(leads[1].id));
+  assert.equal(f.rows.size,2);
+  assert.ok(!f.requests.some(r=>r.path.endsWith('batch_create')));
 });

@@ -7573,6 +7573,10 @@ function screenshotDraftImages(item, localFiles) {
         retry:!!(editable && record.canEdit === true && record.targetConfigured && !review &&
           !active && !record.stale && record.version && record.version === sync?.version && sync?.id &&
           ['partial','retry'].includes(sync.phase)) };
+      if (record.picture?.asrFailed) return {state:'issue',label:'转写失败',message:'录音已保存，请在录音详情重试转写。'};
+      if (record.picture?.transcribing) return {state:'pending',label:'已保存，转写中'};
+      if (record.archiveProgress?.state==='pending') return {state:'pending',label:'已保存，待整理'};
+      if (record.archiveProgress?.state==='publishing') return {state:'pending',label:'已建档，待同步'};
       if (active || writing) return { state:'pending', label:active ? '整理档案中' : '正在归档' };
       if (verified && trusted && !record.stale) return { state:'ready', url, at:doc.verifiedAt };
       return null;
@@ -11833,6 +11837,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
       return h('div', { className: 'sales-set-stack', 'aria-label': '客户跟进档案设置' },
         !status && h(ReadStatus,{text:'正在读取客户档案设置…',error:loadError,retry:retryStatus}),
         busy && h(ReadStatus,{text:'正在处理飞书档案设置…',compact:true}),
+        status?.configurationIssue && h('div',{className:'sales-redline-warn',role:'status'},status.configurationIssue),
+        status?.pilot && h('div',{role:'status'},'当前仅同步指定客户，其他记录保留在工作台。'),
         status?.permissionDeniedCount > 0 && h('div', { className: 'sales-redline-warn', role: 'status', style: { marginBottom: '10px' } },
           glyph('shield', 13),
           h('span', null, '当前有 ' + status.permissionDeniedCount + ' 份飞书档案缺少编辑权限，已自动 30 分钟退避冷却，不影响其他档案正常写入。')),
@@ -11870,7 +11876,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             toggle('enabled', '把跟进档案写进飞书知识库', '按「一客一档」自动维护客户独立跟进文档。', config.enabled === true),
             toggle('bitableEnabled', '档案链接回写飞书客户表', '生成或更新档案后自动回填链接字段。', defaultBitable),
             toggle('enableGraphics', '档案中嵌入图文卡片', '自动生成客户全景卡与推进流程图。', defaultGraphics),
-            toggle('auto', '后台静默自动整理', '建议关闭：由销售在客户详情按需触发更可控。', config.auto === true),
+            toggle('auto', '后台静默自动整理', '销售提交沟通记录后自动建档，后续更新同一份档案。', config.auto === true),
             h('div', { className: 'sales-nset-row' },
               h('div', { className: 'sales-nset-meta' },
                 h('span', { className: 'sales-nset-label' }, '档案排版样式'),

@@ -700,7 +700,8 @@ const reviewLabels = {
       const platform = row => row.contacts || (row.state ? [row] : []);
       const problem = row => ['manual','unavailable','waiting','external'].includes(row.responsibility) ||
         platform(row).some(c => c.state!=='kept' && (c.state!=='done' || c.relation!=='matched')) ||
-        ['acl-review-needed','permission-denied','unverified','bound'].includes(row.archive?.status);
+        ['acl-review-needed','permission-denied','unverified','bound','unbound'].includes(row.archive?.status) ||
+        Boolean(row.archive?.progress && row.archive.progress.state!=='synced');
       const count = rows.filter(problem).length;
       const search = el('input',{type:'search',placeholder:'搜索客户编号尾号或接手人','aria-label':'筛选核对明细'});
       const list = el('div',{class:'audit-list',role:'list'});
@@ -717,24 +718,36 @@ const reviewLabels = {
           const archive = row.archive;
           const code = row.suffix || row.customerId?.slice(-8);
           const checkNames = {directory:'接手目录',document:'原件身份',moved:'所在位置',incoming:'接手人编辑',former:'原负责人权限'};
+          if (archive?.departmentException) delete checkNames.former;
           const checks = archive?.checks && el('div',{class:'checks'},Object.entries(checkNames).map(([id,name]) =>
             el('small',{'data-ok':String(archive.checks[id])},(archive.checks[id]?'✓ ':'○ ') + name)));
           const retry = async () => {
             if (retryButton.disabled) return;
-            if (archive.claimVersion) {
+            if (archive.authorized) { note.textContent='授权已记录，正在刷新处理结果…'; }
+            else if (archive.claimVersion) {
               if (!await confirmBox('单独授权迁移这份历史档案？','客户尾号 '+code+'，接手人 '+row.ownerName+
                 '。请核实实际使用时段和客户归属。确认后将按目录策略授予接手人权限、移动原件并核对旧权限。','确认授权迁移')) return;
             } else if (!await confirmBox('只核对这一份档案？','按已配置的目录和权限策略处理原档案。不会再次转移企微客户，也不会重写正文。','核验权限')) return;
             retryButton.disabled = true;
+            retryButton.textContent=archive.authorized?'刷新中…':'正在迁移…';
             try {
+              if (archive.authorized) {
+                const fresh=await api('/office-api/admin/archive');
+                const current=fresh.rows.find(r=>r.customerId===row.customerId);
+                if (!current) throw Error('客户状态已变化，请重新打开档案列表');
+                row.archive=current.archive;
+                renderReview(content,result,kind,item);
+                return;
+              }
               const data = await api('/office-api/admin/archive/retry',{customerId:row.customerId,
                 ...(archive.claimVersion && {approveMigration:true,claimVersion:archive.claimVersion})});
               row.archive = data.archive;
               renderReview(content,result,kind,item);
-            } catch(error) { note.textContent=error.message; retryButton.disabled=false; }
+            } catch(error) { note.textContent=error.message; retryButton.disabled=false;
+              retryButton.textContent=archive.authorized?'刷新进度':archive.claimVersion?'授权迁档':'单独核验档案'; }
           };
           const retryButton = row.customerId && ['acl-review-needed','permission-denied','bound'].includes(archive?.status) &&
-            row.responsibility==='assigned' && el('button',{class:'row-link',onclick:retry},archive.claimVersion?'核对并授权迁档':'单独核验档案');
+            row.responsibility==='assigned' && el('button',{class:'row-link',onclick:retry},archive.authorized?'刷新进度':archive.claimVersion?'授权迁档':'单独核验档案');
           const contacts = platform(row);
           const apply = row.confirmation && el('button',{class:'row-link',onclick:async()=>{
             if (!await confirmBox('确认移交客户 '+code+'？',row.ownerName+' 转给 '+row.receiverName+
@@ -758,7 +771,12 @@ const reviewLabels = {
             el('div',{},el('small',{},'飞书档案'),archive ? badge(archive.status) : '—',
               archive && el('small',{},archive.organizationReadable===true?'组织内持链接可读':
                 archive.organizationReadable===false?'未全部满足组织内只读':'分享范围待核验'),
+              archive?.authorized && el('small',{},'授权已记录，无需重复点击'),
+              archive?.departmentException && el('small',{},'单户例外，原负责人保留销售部门已有编辑权'),
               archive?.issues?.length ? el('small',{},archive.issues.join('，')) : null,
+              archive?.progress && el('small',{},({pending:'已保存，待整理',publishing:'待同步',synced:'已同步',review:'待核对',failed:'整理失败',transcribing:'转写中'})[archive.progress.state],
+                archive.progress.overdue?' · 已超时':'',archive.progress.at?' · '+when(archive.progress.at):''),
+              archive?.progress?.issue && el('small',{},archive.progress.issue),
               archive?.at && el('small',{},when(archive.at)),retryButton),checks);
         }));
         if (!shown.length) list.append(el('div',{class:'empty'},rows.length?'当前筛选没有匹配的客户。':
@@ -822,12 +840,13 @@ const reviewLabels = {
           list.append(el('div',{class:'audit-line'},
             el('div',{},el('b',{},row.name),el('small',{},row.accounts+' 个已核验工作号')),
             el('div',{},row.customers+' 位客户',el('small',{},row.archived+' 份已绑定档案')),
-            el('div',{},row.review+' 份待核',el('small',{},row.eligible+' 位符合自动建档条件')),
+            el('div',{},row.review+' 份待核',el('small',{},row.eligible+' 位已提交未绑定'),
+              row.pending>0 && el('small',{},row.pending+' 份待处理，'+row.overdue+' 份超时，'+row.failed+' 份异常',row.oldest?'，最早 '+when(row.oldest):'' )),
             el('div',{},label,['missing','review'].includes(row.folder) && prepare,
-              row.archived>0 && el('button',{class:'row-link',onclick:()=>showReview(null,row.employeeId)},'逐户查看'))));
+              (row.archived>0 || row.pending>0) && el('button',{class:'row-link',onclick:()=>showReview(null,row.employeeId)},'逐户查看'))));
         }
         content.replaceChildren(totals([['当前客户',total('customers')],['已绑档案',total('archived')],['权限待核',total('review'),total('review')>0]]),
-          list,message,el('small',{class:'muted'},'符合条件仅统计未绑定原档的客户，自动整理和发布仍按现有开关执行。'));
+          list,message,el('small',{class:'muted'},'提交沟通记录即可建档，评级不影响建档。已绑定的原件也可能有新版本待同步。'));
       } catch(error) { content.textContent=error.message; }
     }
     async function showReview(item,employeeId) {

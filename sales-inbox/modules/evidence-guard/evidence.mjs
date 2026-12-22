@@ -135,15 +135,23 @@ function cursorKey(cursor) {
 }
 
 // Read projections also run against older, read-only workbenches before evidence schema creation.
-export function readChatMessages(db, tenant, corp, customer) {
-  const filter = `${active} AND source IN ('screenshot_vlm','legacy_collector') AND direction IN ('incoming','outgoing')`;
+export function readChatMessages(db, tenant, corp, customer, committedSince) {
+  // Filter before legacy overlap removal. A newly confirmed batch can reuse
+  // an older evidence ID, so neither occurred_at nor observed_at is the cutoff.
+  const submitted = Number.isFinite(committedSince);
+  const sources = submitted ? `source='screenshot_vlm' AND id IN (
+    SELECT j.value FROM confirmed_screenshot_batches b, json_each(b.evidence_ids_json) j
+    WHERE b.tenant_id=? AND b.corp_id=? AND b.customer_id=? AND b.revoked_at IS NULL AND b.committed_at>=?
+  )` : "source IN ('screenshot_vlm','legacy_collector')";
+  const filter = `${active} AND ${sources} AND direction IN ('incoming','outgoing')`;
   const schema = db.prepare('PRAGMA schema_version').get().schema_version;
-  const versionQuery = projectionValue([readChatMessages, db, schema], () => {
+  const versionQuery = projectionValue([readChatMessages, db, schema, submitted], () => {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='evidence_messages'").get()) return null;
     return db.prepare(`SELECT count(*) AS count,max(rowid) AS latest FROM evidence_messages WHERE ${filter}`);
   });
   if (!versionQuery) return [];
   const args = [tenant, corp, customer];
+  if (submitted) args.push(tenant,corp,customer,committedSince);
   const { count, latest } = versionQuery.get(...args);
   return projectionValue([versionQuery, ...args, count, latest], () => {
     if (!count) return [];

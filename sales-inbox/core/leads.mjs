@@ -1,3 +1,4 @@
+import { recordArchiveChange } from '../followup-submissions.mjs';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { salesRosterStatus } from '../sales-role.mjs';
 import { storeLead, WorkbenchStorageError } from '../store/index.mjs';
@@ -89,7 +90,16 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
   }
 
   function updateLead(id, mutate) {
-    return storage.updateCustomer(id, current => mutate(projectLead(current))).body;
+    return storage.updateCustomer(id, current => {
+      const lead=projectLead(current);
+      const first=lead.events?.[0]?.id;
+      const result=mutate(lead);
+      const event=result?.events?.[0];
+      if (event?.type==='follow' && event.id && first!==event.id && event.recordedAt && !event.revokedAt) {
+        recordArchiveChange(storage,id,'follow',event.id,event.recordedAt);
+      }
+      return result;
+    }).body;
   }
 
   function transferCustomer(session, { action, customerId, id, fromId }) {
@@ -473,6 +483,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
               const next = projectLead(current);
               next.events ||= [];
               recordFollow(next, body, at);
+              recordArchiveChange(storage, body.id, 'follow', next.events[0].id || at, at);
               next.firstFollowAt ||= at;
               if (!isLocalWeComCustomerId(body.id)) next.feishuSync = '同步中';
               return next;

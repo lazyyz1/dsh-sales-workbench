@@ -8174,7 +8174,12 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
       const title = { review:'接待关系待核对',waiting:'企微接替中',assigned:'工作台已交接',inherited:'企微已接替' }[customer.transfer];
       const status = {verified:'档案权限已核验',bound:'已绑定原档案','acl-review-needed':'档案权限待核对',
         'permission-denied':'档案编辑权限不足'}[customer.archive?.status];
-      for (const label of [title,status].filter(Boolean)) block.append(element('span',label));
+      const progress={pending:'已保存，待整理',transcribing:'录音已保存，转写中',publishing:'已建档，待同步',
+        failed:'整理失败，记录已保存',review:'档案待核对',synced:'档案已同步'}[customer.archive?.progress];
+      if (customer.archive?.progress==='synced' && customer.archive.url &&
+          /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(customer.archive.url))
+        block.append(actionLink('查看飞书档案',customer.archive.url));
+      for (const label of [title,status,progress].filter(Boolean)) block.append(element('span',label));
       details.append(block);
     }
     const portrait = portraitCard(isReadOnly || !may('portrait'));

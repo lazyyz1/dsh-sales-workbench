@@ -116,6 +116,8 @@ export function buildRichOverviewBlocks(snapshot, { includeSummaryImage = false,
     (!item.at || !snapshot.at || Date.parse(item.at) >= Date.parse(snapshot.at))).sort((a, b) => (a.at || '').localeCompare(b.at || ''))[0];
   const agreement = snapshot.minutes?.todos?.find(item => item.kind === 'confirmed');
   const tags = new Set(picture.systemTags || []);
+  if (picture.transcribing) tags.add('待转写');
+  if (picture.asrFailed) tags.add('转写待重试');
   if (!picture.contact.canFollow) tags.add('勿扰');
   const card = [
     ['负责人', snapshot.owner?.name], ['接待企微号', picture.wecomAccount],

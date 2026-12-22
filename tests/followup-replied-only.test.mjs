@@ -111,20 +111,21 @@ test('自动重扫已建档客户每分钟最多一次，并在客户之间让�
   assert.ok(lookups >= 2);
 });
 
-test('CRM 自动建档只接受目标且有证据、S/A/B 或成交；非目标优先排除', async t => {
-  for (const grade of ['S', 'A', 'B']) assert.equal(qualifiesForAutoDossier({ grade }), true);
+test('正式提交就建档，单独评级、成交、撤销记录均不触发', async t => {
+  for (const grade of ['S', 'A', 'B']) assert.equal(qualifiesForAutoDossier({ grade }), false);
   assert.equal(qualifiesForAutoDossier({ nonTarget: true, grade: 'A', won: true }), false);
-  assert.equal(qualifiesForAutoDossier({ won: true }), true);
+  assert.equal(qualifiesForAutoDossier({ won: true }), false);
   assert.equal(qualifiesForAutoDossier({ grade: 'C', target: true }), false);
   assert.equal(qualifiesForAutoDossier({ target: true, grade: 'C', confirmedEvidence: true }), true);
-  assert.equal(qualifiesForAutoDossier({ grade: 'C', confirmedEvidence: true }), false);
+  assert.equal(qualifiesForAutoDossier({ grade: 'C', nonTarget: true, confirmedEvidence: true }), true);
   const rows = ['high', 'won', 'target-note', 'target-shot', 'target-call', 'empty', 'non-target', 'revoked'].map(id =>
     ({ ...lead(id, baseAt), crmV2: { identity: 'single_owner', stage: 'contacting', sabcGrade: 'C' } }));
   rows[0].crmV2.sabcGrade = 'B';
   rows[1].crmV2.terminalType = 'won';
   rows[2].events.push({ type: 'follow', channel: '速记', text: '已核规模', at: baseAt });
   rows[6].crmV2.nonTarget = true;
-  rows[6].crmV2.sabcGrade = 'S';
+  rows[6].crmV2.sabcGrade = 'C';
+  rows[6].events.push({type:'attempt', at:baseAt, quickTags:['未接通']});
   rows[7].events.push({ type: 'follow', text: '旧补记', revokedAt: baseAt });
   const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-gate-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -134,6 +135,27 @@ test('CRM 自动建档只接受目标且有证据、S/A/B 或成交；非目标�
     readRecordings: lead => lead.id === 'target-call' ? [{ state: 'queued', uploadedAt: baseAt }] : [],
     readTarget: () => ({ auto: true }), dateFor: businessDate });
   await service.tick();
-  assert.deepEqual(service.source.files.entries().map(([key]) => key).sort(), ['high', 'target-call', 'target-note', 'target-shot', 'won']);
+  assert.deepEqual(service.source.files.entries().map(([key]) => key).sort(), ['non-target', 'target-call', 'target-note', 'target-shot']);
   assert.ok(service.requestTask('non-target', owner.id, false, undefined, { manual: true }));
+});
+
+test('无有效飞书配置也能按提交时间处理补传，不全量重建历史', async t => {
+  const rows=['old','shot','paste','md','tag','attempt','plan'].map(id=>({...lead(id,baseAt),crmV2:{identity:'teacher',sabcGrade:'C',nonTarget:true}}));
+  const at='2026-12-19T01:30:00Z';
+  rows[2].events=[{type:'follow',at:baseAt,recordedAt:at,text:'客户补记',source:'paste'}];
+  rows[4].events=[{type:'follow',at,quickTags:['已接通']}];
+  rows[5].events=[{type:'attempt',at,quickTags:['未接通']}];
+  rows[6].events=[{type:'plan',at,text:'明天电话'}];
+  const dir=mkdtempSync(join(tmpdir(),'archive-cutoff-'));
+  const storage=initializeWorkbench(dir);
+  t.after(()=>{storage.close();rmSync(dir,{recursive:true,force:true})});
+  const svc=createCustomerFollowup({storage,listLeads:()=>rows,getLead:id=>rows.find(r=>r.id===id),
+    readMessages:()=>[],dossierFor:()=>({fields:{}}),dateFor:businessDate,readTarget:()=>null,
+    autoSince:Date.parse('2026-12-18T00:00:00+08:00'),autoEnabled:()=>true,
+    lastScreenshotAt:r=>r.id==='old'?Date.parse(baseAt):r.id==='shot'?Date.parse(at):null,
+    readRecordings:r=>r.id==='md'?[{id:'doc',kind:'markdown',uploadedAt:at,occurredAt:baseAt,state:'ready'}]:[]});
+  await svc.tick();
+  assert.deepEqual(svc.source.tasks.entries().map(([,t])=>t.customerId).sort(),['attempt','md','paste','shot','tag']);
+  assert.equal(svc.view('attempt',owner.id).notes[0].type,'attempt');
+  assert.equal(svc.view('tag',owner.id).rawCount,1);
 });

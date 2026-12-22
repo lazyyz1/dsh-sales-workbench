@@ -927,3 +927,13 @@ test('confirmed screenshot queues a dossier and follows the historical imported 
     assert.equal(workspace.customerFacts(lead).lastAt, new Date(epoch - day).toISOString());
   } finally { db.close(); }
 });
+
+test('06 首次建档按确认批次选择材料，不丢失补传的早期聊天，也不混入旧批次',async t=>{
+  const f=await imageDraft(t,[{imageIndex:0,content:'补传的沟通记录'}]);
+  await f.confirm([{...f.row(0),occurredAt:new Date(epoch-86400000).toISOString()}]);
+  const stamp=f.db.prepare('SELECT committed_at FROM confirmed_screenshot_batches WHERE batch_id=?').get(f.input.pendingBatchId).committed_at;
+  const read=since=>readChatMessages(f.db,scope.tenantKey,scope.corpId,scope.customerId,since);
+  assert.equal(read(stamp).length,1);
+  assert.equal(read(stamp+1).length,0);
+  assert.equal(read().length,1);
+});

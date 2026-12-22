@@ -731,7 +731,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const event = { at: new Date(at).toISOString(), source: 'screenshot',
         sourceId: pendingBatchId, employeeId: personId, actor: input.actor.personName };
       if (result.inserted > 0) recordTouch?.(customerId, event);
-      queueDossier?.(customerId, db);
+      queueDossier?.(customerId, db, event);
       // 人工标记以确认时间归日，即使整批复用也保留。
       if (painPoint === true) recordPainPoint?.(customerId, { ...event, employeeId: input.actor.realActorId ?? personId });
       const receipt = { status: 'committed', batchId: pendingBatchId, customerId,

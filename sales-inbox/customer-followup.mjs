@@ -1,3 +1,4 @@
+import { submissionFacts } from './followup-submissions.mjs';
 import { callBackground } from './call-context.mjs';
 import { legacyArchiveActor } from './followup-events.mjs';
 import { actorId, assertActorCurrent, canReadOwner, canWriteOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
@@ -86,12 +87,12 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   };
 }
 
-function readTimeline(lead, messages, dateFor, readRecordings) {
+function readTimeline(lead, messages, dateFor, readRecordings, submittedOnly = false) {
   const evidence = customerEvidence(lead, () => messages, readRecordings);
-  return projectionValue([readTimeline, lead, evidence, dateFor], () => projectTimeline(lead, evidence, dateFor));
+  return projectionValue([readTimeline, lead, evidence, dateFor, submittedOnly], () => projectTimeline(lead, evidence, dateFor, submittedOnly));
 }
 
-function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
+function projectTimeline(lead, { chats, calls, recordingSources }, dateFor, submittedOnly) {
   const callForNote = new Map(calls.filter(call => call.recordings.some(recording => recording.transcript))
     .flatMap(call => call.notes.map(note => [note, call.callId])));
   const groups = new Map();
@@ -113,19 +114,19 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
   const followEvents = new Map((lead.events || []).filter(event => event.type === 'follow' && !event.revokedAt && event.id)
     .map(event => [event.id, event]));
   for (const event of lead.events || []) {
-    if (!['follow', ...automationNames].includes(event.type)) continue;
+    if (!['follow', 'attempt', ...automationNames].includes(event.type)) continue;
     const id = event.id || contextHash([event.type, event.at, event.actor, event.text]);
     const at = iso(event.occurredAt || event.at);
     const recordedAt = iso(event.recordedAt || event.at);
     const actor = clean(event.actor, 100);
-    const text = clean(event.text || (event.product && event.product + ' · ' + (event.grade || '评级变更')), 420);
+    const text = clean(event.text || event.quickTags?.join('、') || (event.type === 'attempt' && '未接通') || (event.product && event.product + ' · ' + (event.grade || '评级变更')), 420);
     const root = { id, at, recordedAt, actor, text, type: event.type, revoked: Boolean(event.revokedAt) };
     if (event.type !== 'follow' || event.revokedAt) {
       events.push(root);
       continue;
     }
     const sourceEvent = followEvents.get(event.sourceEventId);
-    const groupId = sourceEvent?.channel === event.channel && !sourceEvent.sourceEventId ? sourceEvent.id : id;
+    const groupId = sourceEvent && sourceEvent.channel === event.channel && !sourceEvent.sourceEventId ? sourceEvent.id : id;
     const callId = callForNote.get(event);
     if (text && event.actor !== legacyArchiveActor) add(callId ? 'call:' + callId : 'follow:' + groupId,
       { ...root, ref: 'follow-' + contextHash(id).slice(0, 28), originalId: id, from: '补录',
@@ -159,8 +160,9 @@ function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
   const units = [...groups].flatMap(([group, items]) => {
     const unique = [...new Map(items.map(item => [item.ref, item])).values()]
       .sort((a, b) => (a.part ?? -1)-(b.part ?? -1) || (a.at || '').localeCompare(b.at || '') ||
-        (a.turnIndex??0)-(b.turnIndex??0) || (a.startSec ?? 0) - (b.startSec ?? 0) || a.ref.localeCompare(b.ref));
-    if (group.startsWith('wecom:') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
+        (a.turnIndex??0)-(b.turnIndex??0) || (a.startSec ?? 0) - (b.startSec ?? 0) ||
+        (submittedOnly && group.startsWith('wecom:') ? 0 : a.ref.localeCompare(b.ref)));
+    if (!submittedOnly && group.startsWith('wecom:') && !unique.some(item => item.source === 'screenshot_vlm') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
     const result = [];
     for (let offset = 0; offset < unique.length; offset += batchMessages) {
       const rows = unique.slice(offset, offset + batchMessages);
@@ -306,7 +308,7 @@ const followupSmallTalk = /^(?:你好|您好|好的?|嗯+|哦+|收到|谢谢|多
 const followupAskLike = /[？?]|怎么|多少|如何|能不能|可以.{0,6}吗|有没有|是什么|什么样/;
 
 /**
- * 一户一档值不值得建：
+ * 仅用于旧版无 CRM 的本地聊天整理，不适用于销售正式提交的记录。
  * 1. 客户回过话；2. 不是一两句寒暄（至少 2 句有内容的话，或问过具体问题）；
  * 3. DeepSeek 每日客户分析认为有价值（意向高/中，或等级 S/A/B）。还没分析的先等，意向低的不建。
  */
@@ -324,14 +326,15 @@ export function followupWorth({ messages, recordings, analysis, grade }) {
   return { ok: false, reason: '意向较低' };
 }
 
-export function qualifiesForAutoDossier({ nonTarget, grade, won, target, confirmedEvidence }) {
-  return !nonTarget && (won === true || ['S', 'A', 'B'].includes(grade) || (target === true && confirmedEvidence === true));
+export function qualifiesForAutoDossier({ confirmedEvidence }) {
+  return confirmedEvidence === true;
 }
 
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, lastScreenshotAt = () => null, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
   listLeads = () => [], deferred = () => false, analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
+  submittedMessages, autoSince = -Infinity, autoEnabled = () => readTarget()?.auto === true,
   autoRetryAfter = 30 * 60000, autoRetryLimit = 3, autoScanEvery = 60000,
   yieldToLoop = () => new Promise(resolve => setImmediate(resolve)) }) {
   const files = storage.doc('customer-followup');
@@ -428,11 +431,17 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     return lead;
   }
   function current(lead, row = currentFile(lead.id)) {
-    const messages = readMessages(lead);
+    // Keep the source window of every existing file. Changing publication mode
+    // must not remove old paragraphs or cause a mass rewrite of active files.
+    const since=row.submittedSince ?? (submittedMessages && !row.version ? autoSince : null);
+    const scoped=Number.isFinite(since) && !!submittedMessages;
+    const messages = scoped ? submittedMessages(lead,since) : readMessages(lead);
+    const materials=scoped ? item=>(readRecordings?.(item)||[]).filter(r=>Date.parse(r.uploadedAt)>=since) : readRecordings;
+    if (scoped) lead={...lead, events:(lead.events||[]).filter(e=>Date.parse(e.recordedAt||e.at)>=since)};
     const dossier = dossierFor(lead, messages);
     const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions, dateFor);
     // 档案里的等级和客户总表、日报用同一个聊天评级
-    const facts = dossierFacts(lead);
+    const facts = dossierFacts(lead,materials);
     if (gradeFor) picture.customerGrade = facts.grade || '待评估';
     const fields = projectPortrait(dossier || {}).fields;
     picture.portrait = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, {
@@ -442,12 +451,14 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     picture.wecomAccount = clean(lead.wecom?.memberId, 100);
     picture.systemTags = facts.card?.systemTags || [];
     picture.lastUploadedAt = facts.lastUploadedAt;
+    if (facts.transcribing) picture.transcribing = true;
+    if (facts.asrFailed) picture.asrFailed = true;
     if (facts.card) {
       picture.customerGrade = facts.card.grade.grade === 'pending' ? '待评估' : facts.card.grade.grade;
       picture.crmStage = ({ new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间',
         won: '已成交', sleeping: '休眠', lost: '已流失' })[facts.card.stage];
     }
-    const chronology = readTimeline(lead, messages, dateFor, readRecordings);
+    const chronology = readTimeline(lead, messages, dateFor, materials, scoped);
     const sources = new Map(chronology.units.flatMap(unit => unit.sources.map(source => [source.ref, source])));
     const chosen = Object.values(row.selectedUnits || {}).flatMap(unit => {
       const currentSources = unit.sources.map(source => sources.get(source.ref)).filter(Boolean);
@@ -473,7 +484,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const pending = organizeUnits.filter(unit => row.notes[unit.id]?.sourceVersion !== unit.version);
     const progress = [...notes.flatMap(note => note.correction ? [{ at: note.at, text: note.correction.text }] :
       [...note.results, ...note.customer, ...note.sales].map(item => ({ ...item, text: item.from + ' · ' + item.text })))].find(item => item.text) || null;
-    return { inputVersion, autoEligible: facts.eligible, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, publicationNotes, progress,
+    return { inputVersion, ...(scoped && {submittedSince:since}), autoEligible: facts.eligible, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, publicationNotes, progress,
       recommendation: followupRecommendation({ lead, messages, picture, dateFor, now: now() }),
       identityPending: Boolean(dossier?.unresolvedIdentity), name: clean(lead.name, 100) };
   }
@@ -511,13 +522,13 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       const parts = (reviewParts || (refetch ? input.organizeUnits.slice(-maxParts) : input.pending.slice(0, maxParts))).map(unit => unit.id);
       const idempotency = contextHash([id, input.inputVersion, parts, ...(refetch || reviewGroup ? [randomUUID()] : [])]);
       const old = tasks.get(idempotency);
-      const next = old && retry && (['failed', 'cancelled'].includes(old.state) || !taskIsCurrent(old))
+      const next = old && (old.state==='superseded' || retry && (['failed', 'cancelled'].includes(old.state) || !taskIsCurrent(old)))
         ? { ...old, ...authorization, manual: old.manual || manual, finishedAt: null, state: 'queued', issue: '', lease: null } : old || {
           id: idempotency, customerId: id, owner: lead.owner.id, ...authorization, inputVersion: input.inputVersion, parts,
           createdAt: stamp(), manual, ...(reviewGroup && { reviewGroup }), ...(row.selectionMode && !reviewGroup && { conversation: true }), state: 'queued', trace: [],
         };
       if (next !== old) tasks.set(next.id, next);
-      files.set(id, { ...row, enrolled: true, latestTask: next.id });
+      files.set(id, { ...row, ...(input.submittedSince!=null && {submittedSince:input.submittedSince}), enrolled: true, transcribing:!!input.picture.transcribing, asrFailed:!!input.picture.asrFailed, latestTask: next.id });
       return next;
     });
   }
@@ -588,7 +599,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     guard(task.state === 'running' && task.lease.until > now(), 409, '整理任务已结束或过期');
     const lead = getLead(task.customerId);
     const input = lead && current(lead);
-    guard(input && !input.identityPending && lead.owner?.id === task.owner && input.inputVersion === task.inputVersion,
+    guard(input && !input.identityPending && (task.manual || !deferred(lead)) && lead.owner?.id === task.owner && input.inputVersion === task.inputVersion,
       409, '客户资料或负责人已变化，请重新整理');
     return task;
   }
@@ -657,7 +668,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           }
         }
         const next = current(lead, { ...row, notes });
-        const minutes = !task.reviewGroup && args.minutes ? minutesOf(args.minutes, next.picture) : (row.minutes || null);
+        const minutes = !task.reviewGroup && args.minutes ? minutesOf(args.minutes, next.picture) :
+          (next.autoEligible || task.manual ? row.minutes || null : null);
         const priorVersion = row.version && versions.get(versionKey(lead.id, row.version));
         if (task.conversation && entries.length && entries.every(raw => raw.keep !== true) && (!priorVersion ||
             contextHash([priorVersion.picture, priorVersion.notes, priorVersion.events]) ===
@@ -683,7 +695,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           manual: Boolean(task.manual), inputVersion: task.inputVersion, targetId: target?.id || null, phase: 'queued', createdAt: at });
         const saved = { ...task, digest, state: 'saved', savedVersion: version, operationId, trace: traceFor(task, trace) };
         tasks.set(task.id, saved);
-        files.set(lead.id, { ...row, notes, ...(minutes && { minutes }), inputVersion: next.inputVersion, latestTask: task.id, version, operationId });
+        files.set(lead.id, { ...row, notes, minutes, remaining:next.pending.length, inputVersion: next.inputVersion, latestTask: task.id, version, operationId });
         return report(saved);
       });
       if (receipt.publish?.id && publish && autoPublish()) await publish.run(receipt.publish.id);
@@ -723,6 +735,29 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           issue || 'Harness 未提交可保存的纪要，请重试' });
     });
   }
+  // A fresh submission is picked up on the next scheduler tick. Do not clear
+  // a later submission with a stale read, or re-enqueue an unchanged version.
+  function drainSubmissions() {
+    if (!storage.sqlite) return;
+    const pending = storage.read(db => db.prepare(`SELECT key FROM documents
+      WHERE namespace='customer-followup' AND body->>'$.pendingSince' IS NOT NULL
+      AND coalesce(body->>'$.retrySubmissionAt',0)<=? ORDER BY updated_at LIMIT ?`).all(now(),autoEnrollLimit));
+    for (const {key} of pending) {
+      storage.transaction(() => {
+        const row = files.get(key), lead = getLead(key);
+        if (!row?.pendingSince) return;
+        try {
+          if (lead?.owner?.id && !deferred(lead) && requestTask(key,lead.owner.id)) {
+            files.update(key, value=>({...value, pendingSince:null, retrySubmissionAt:null, submissionIssue:null}));
+            return;
+          }
+        } catch (error) {
+          if (!(error instanceof RequestError)) throw error;
+        }
+        files.update(key, value=>({...value, retrySubmissionAt:now()+60000, submissionIssue:'客户身份或归属待核对'}));
+      });
+    }
+  }
   function drainManualQueue() {
     if (paused || running || !manualQueue.size) return;
     const id = manualQueue.values().next().value;
@@ -742,23 +777,18 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     return { grade: (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
       (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '' };
   }
-  function dossierFacts(lead) {
+  function dossierFacts(lead, materials=readRecordings) {
     const screenshot = lastScreenshotAt(lead);
     const card = crmCardView(lead, null, { now: now() });
     // rowsFor returns committed audio uploads. Transcription can still be queued.
-    const recordings = (readRecordings?.(lead) || []).filter(row => !row.revokedAt);
-    const uploads = [screenshot, ...recordings.map(row => Date.parse(row.uploadedAt))].filter(Number.isFinite);
-    const note = (lead.events || []).some(event => event.type === 'follow' && !event.revokedAt &&
-      event.actor !== legacyArchiveActor && (event.text?.trim() || event.quickTags?.length));
-    const grade = card?.grade || gradeOf(lead);
-    const eligible = qualifiesForAutoDossier({ nonTarget: grade.nonTarget ?? lead.nonTarget,
-      grade: grade.grade, won: card ? card.terminalType === 'won' || card.stage === 'won' : lead.stage === '已成交',
-      target: ['chain_owner', 'single_owner'].includes(lead.crmV2?.identity ?? grade.identity), confirmedEvidence: screenshot != null || recordings.length > 0 || note });
-    return { card, eligible, grade: grade.grade, lastUploadedAt: uploads.length ? new Date(Math.max(...uploads)).toISOString() : null };
+    const recordings = materials?.(lead) || [];
+    const facts = submissionFacts(lead, screenshot, recordings, autoSince);
+    return { card, eligible: qualifiesForAutoDossier(facts), grade: (card?.grade || gradeOf(lead)).grade,
+      lastUploadedAt: facts.lastUploadedAt, transcribing: facts.transcribing, asrFailed:facts.asrFailed };
   }
-  async function enrollReplied(stopped) {
+  async function enrollSubmissions(stopped) {
     let enrolled = 0;
-    const leads = [...listLeads()].filter(lead => lead?.id && lead.owner?.id && !files.get(lead.id)?.enrolled && !deferred(lead))
+    const leads = [...listLeads()].filter(lead => lead?.id && lead.owner?.id && !files.get(lead.id)?.enrolled)
       .sort((a, b) => (Date.parse(b.enteredAt) || 0) - (Date.parse(a.enteredAt) || 0));
     for (const lead of leads) {
       await yieldToLoop();
@@ -771,16 +801,42 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         try { messages = readMessages(lead); analysis = analysisFor(lead); } catch { continue; }
         if (!followupWorth({ messages, recordings: readRecordings?.(lead), analysis, grade: gradeOf(lead).grade }).ok) continue;
       }
+      if (deferred(lead)) continue;
       try { if (requestTask(lead.id, lead.owner.id)) enrolled++; }
       catch (error) { if (!(error instanceof RequestError)) throw error; }
     }
+  }
+  // The model task stays queued (or retryable). This provisional snapshot is
+  // for the first document only and never replaces a previous published summary.
+  function stageBasic(taskId) {
+    storage.transaction(() => {
+      const task=tasks.get(taskId);
+      if (!task || task.manual || !['queued','failed'].includes(task.state)) return;
+      const id=task.customerId, lead=getLead(id), row=files.get(id);
+      if (!lead || row?.latestTask!==taskId || row.version || lead.owner?.id!==task.owner ||
+          deferred(lead) || publish?.isBound?.(id)) return;
+      const input=current(lead,row);
+      if (!input.autoEligible || input.identityPending || input.inputVersion!==task.inputVersion) return;
+      const {picture,inputVersion}=input;
+      const version=contextHash(['basic',id,inputVersion]);
+      const target=readTarget(), at=stamp();
+      const operationId=contextHash([id,version,target?.id || 'awaiting-target']);
+      versions.set(versionKey(id,version),{basic:true,version,at,customerId:id,name:input.name,
+        owner:picture.owner,picture,inputVersion,notes:[],events:input.timeline.events.filter(e=>e.type==='attempt' && !e.revoked),
+        progress:{text:picture.transcribing?'录音已保存，等待转写':'记录已保存，等待整理'},
+        coverage:coverage(input),lastSales:input.timeline.lastSales,lastReply:input.timeline.lastReply});
+      outbox.set(operationId,{id:operationId,customerId:id,owner:task.owner,version,inputVersion,basic:true,
+        manual:false,targetId:target?.id || null,phase:'queued',createdAt:at});
+      files.set(id,{...row,version,operationId});
+    });
   }
   async function tick({ id, stopped = () => false, manualOnly = false } = {}) {
     if (paused || running || stopped() || storage.readOnly) return;
     running = true;
     try {
+      if (!id && !manualOnly && autoEnabled()) drainSubmissions();
       // 逐户重算跟进输入是同步的重活：每分钟扫一次，户与户之间让出主线程，避免卡住登录校验等请求。
-      if (!id && !manualOnly && readTarget()?.auto === true && now() - lastAutoScan >= autoScanEvery) {
+      if (!id && !manualOnly && autoEnabled() && now() - lastAutoScan >= autoScanEvery) {
         lastAutoScan = now();
         for (const [customerId] of [...files.entries()]) {
           await yieldToLoop();
@@ -801,22 +857,43 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         }
         if (!stopped() && now() - lastEnrollScan >= autoEnrollEvery) {
           lastEnrollScan = now();
-          await enrollReplied(stopped);
+          await enrollSubmissions(stopped);
         }
       }
-      if (harness?.status()?.ready && !stopped()) {
+      const ready=harness?.status()?.ready;
+      if (ready && !stopped() && (id || manualOnly || autoEnabled())) {
         const task = claim(id, { manualOnly, metersModelRequests: harness.metersModelRequests === true });
         if (task) {
           try { finish(task, '', await harness.run(task, service, AbortSignal.timeout(105000))); }
           catch (error) { finish(task, ['TimeoutError', 'AbortError'].includes(error?.name) ?
             'Harness 整理超时。可重试，已保存的纪要仍可查看。' : 'Harness 暂未完成本次整理'); }
+          if (!stopped() && !manualOnly && !id && autoEnabled()) stageBasic(task.id);
         }
+      } else if (!ready && !id && !manualOnly && !stopped() && autoEnabled() && publish) {
+        const waiting=files.entries().filter(([,r])=>r.latestTask && !r.version).slice(0,autoEnrollLimit);
+        for (const [,row] of waiting) stageBasic(row.latestTask);
       }
       if (!id && !manualOnly && !stopped()) await publish?.tick();
     } finally {
       running = false;
       drainManualQueue();
     }
+  }
+  function progressState(id) {
+    const row=files.get(id);
+    if (!row?.enrolled && !row?.version) return null;
+    const task=row.latestTask && tasks.get(row.latestTask);
+    const op=row.operationId && outbox.get(row.operationId);
+    const at=row.pendingSince || task?.createdAt || op?.createdAt || row.submission?.at;
+    const issue=row.submissionIssue || (row.asrFailed && '录音已保存，转写失败，可重试') || task?.issue || op?.issue;
+    const synced=!row.remaining && op?.phase==='synced' && op.document?.version===row.version && op.version===row.version &&
+      op.targetId===readTarget()?.id && task?.state==='saved' && task.operationId===op.id;
+    const state=row.submissionIssue ? 'review' : row.pendingSince ? 'pending' : row.asrFailed ? 'failed' : row.transcribing ? 'transcribing' :
+      task?.state==='failed' ? 'failed' : !task || ['queued','running','superseded'].includes(task.state) ? 'pending' :
+      task.state==='cancelled' ? 'review' : synced ? 'synced' :
+      ['needs-review','permission-denied','ineligible'].includes(op?.phase) ? 'review' : 'publishing';
+    return {state,at,overdue:state!=='synced' && now()-Date.parse(at)>(state==='pending'?5:15)*60000,
+      ...(state==='synced' && {url:op.url,verifiedAt:op.document.verifiedAt}), ...(issue && state!=='synced' && {issue})};
   }
   function view(id, actor, query = new URLSearchParams(), managerId) {
     const lead = scope(id, actor);
@@ -845,7 +922,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const organizer = organizerFor(lead, actor, managerId);
     const canEdit = canWriteOwner(actor, lead.owner?.id);
     const ownerLocation = lead.owner?.id ? ownerLocationFor(lead.owner.id) : null;
-    return { id, name: input.name, canEdit, canOrganize: Boolean(organizer),
+    return { id, name: input.name, archiveProgress:progressState(id), canEdit, canOrganize: Boolean(organizer),
       canCancel: canEdit, inputVersion: input.inputVersion, picture: input.picture,
       progress: input.progress, recommendation: input.recommendation, ...(row.minutes && { minutes: row.minutes }),
       notes: timeline.slice(offset, offset + 18), total: timeline.length,
@@ -855,7 +932,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       lastSales: input.timeline.lastSales, lastReply: input.timeline.lastReply,
       version: row.version || null, stale, recordingRevisions, identityPending: input.identityPending, runtime,
       task: task ? { id: task.id, state: task.state, ...(task.noProgress && { noProgress: true }), ...(task.reviewGroup && { review: true, reviewGroup: task.reviewGroup }), issue: task.issue || null, startedAt: task.startedAt || null,
-        finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(lead.owner?.id),
+        finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(lead.owner?.id,id),
       sync: stableReceipt ? { ...stableReceipt, ...(migration && { issue: '已保存的飞书档案待迁移到三区结构' }),
         synced: Boolean(!stale && !migration && stableReceipt.synced && stableReceipt.version === row.version &&
           (!target || !receipt.targetId || target.id === receipt.targetId)) } : null,
@@ -972,7 +1049,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     edit(lead.id, actor, body);
     return reply(200, currentView());
   }
-  return { handle, tick, claim, service, finish, view, requestTask, workPulsePlans, workPulsePlanOwner, applyWorkPulsePlanUpdate,
+  return { handle, tick, claim, service, finish, view, requestTask, progressState, workPulsePlans, workPulsePlanOwner, applyWorkPulsePlanUpdate,
     autoArchiveEligible: lead => !deferred(lead) && dossierFacts(lead).eligible,
     pause() { paused = true; return manualWork; }, resume() { paused = false; drainManualQueue(); },
     checkInput(id) {

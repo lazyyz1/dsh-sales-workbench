@@ -7,6 +7,7 @@ import { validBusinessTime } from './business-facts.mjs';
 import { readBody, reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { recordingMedia, recordingMediaPath, stageRecording } from './recording-media.mjs';
+import { recordArchiveChange } from './followup-submissions.mjs';
 import { recordMediaTouch } from './modules/crm-v2/touch.mjs';
 import { createDoubaoJobs } from './doubao-jobs.mjs';
 
@@ -111,6 +112,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     if (multi) next.speakerReviewPending=true;
     else delete next.speakerReviewPending;
     save(db, next);
+    storage.runOn(db, () => recordArchiveChange(storage, row.customerId, 'recording', row.id, stamp(), { revision: version, refresh:true }));
     onEvidence(next, db);
     return next;
   }
@@ -199,6 +201,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         enqueue(db, row, 1);
         recordMediaTouch(storage, customerId, { at: row.uploadedAt, source: 'recording', sourceId: row.id, employeeId: row.uploadedBy });
         try { linkSync(staged.file, fileFor(row)); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+        storage.runOn(db, () => recordArchiveChange(storage, customerId, 'recording', row.id, row.uploadedAt));
         onUploaded(row, db);
         return { row, duplicate: false, version: mobile && storage.getCustomer(customerId).version };
       }));
@@ -308,6 +311,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       save(db, result);
       if (body.action === 'revoke') {
         doubao?.forget(db, id);
+        storage.runOn(db, () => recordArchiveChange(storage, result.customerId, 'revoked', result.id, result.revokedAt, {refresh:true}));
         onEvidence(result, db);
       }
       return result;
@@ -387,7 +391,10 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       db.prepare(`UPDATE audio_transcription_jobs SET state = ?, issue = ?, lease = NULL, expires = NULL
         WHERE recording_id = ? AND version = ?`).run(transcript ? 'done' : 'failed', transcript ? null : failure, row.id, task.version);
       if (transcript) saveTranscript(db, row, task.version, transcript, 'system');
-      else save(db, { ...row, state: 'failed', issue: failure });
+      else {
+        save(db, { ...row, state: 'failed', issue: failure });
+        recordArchiveChange(storage,row.customerId,'asr-failed',row.id,stamp(),{refresh:true});
+      }
     }));
   }
   async function labelTranscript(row, lead, transcript, signal, timeoutMs) {

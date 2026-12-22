@@ -1,3 +1,6 @@
+import { isSalesDelegate } from '../plugins-registry.mjs';
+import { checkDepartmentException, readDepartmentException, isUnlinkedPlaceholder } from './archive-exception.mjs';
+import { archivePolicy } from './archive-policy.mjs';
 import { createCustomerFollowup } from '../customer-followup.mjs';
 import { createFollowupPublisher, createFollowupFeishuTransport, parseWikiNodeToken, validateFollowupTarget, verifyWikiNodeInScope } from '../followup-feishu.mjs';
 import { communicationSourcesByDate } from '../communication-review.mjs';
@@ -11,9 +14,9 @@ import { confirmEditor } from '../followup-acl.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, lastScreenshotAt, dossiers, gradeSuggestions,
-  appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
+  submittedMessages, appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, workbenchOrigin, dateFor = businessDate,
-  env = settings.env, targets, listLeads, analysisFor, gradeFor, deferred, feishuAppId }) {
+  env = settings.env, cloud = false, logger, targets, listLeads, analysisFor, gradeFor, deferred, feishuAppId }) {
   const ownerLocations = storage.doc('followup-owner-locations');
   const folderClaims = storage.doc('followup-folder-claims');
   const pendingFolders = new Map();
@@ -26,9 +29,22 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     return { base, table, url: target?.url || feishuConfig.url, keyField: originalCustomers() ? '同步键' : '客户 ID',
       retired: targets && targets.retired(base, table).status === 'retired' };
   };
+  let targetIssue = '';
   const readTarget = () => {
+    targetIssue = '';
     try { return validateFollowupTarget(followupConfig(), original()); }
-    catch { return null; }
+    catch (error) { targetIssue=error instanceof RequestError ? error.message : '飞书目标配置无法读取'; return null; }
+  };
+  const automatic = () => {
+    const value = followupConfig();
+    return value?.enabled === true && value.auto === true;
+  };
+  const policy = archivePolicy({env,cloud,now:now || Date.now,tenant:()=>companyIdentity()?.tenantKey,target:readTarget,
+    requireHistory:followupConfig()?.autoPrepareFolders===true});
+  const exception=readDepartmentException(env.DSH_SALES_ARCHIVE_EXCEPTION_FILE);
+  const configurationIssue = () => {
+    const target=readTarget();
+    return targetIssue || policy.issue(target);
   };
   const transport = () => {
     const api = feishuTransport.application();
@@ -52,7 +68,8 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     if (!personId) return null;
     const target = readTarget();
     const saved = ownerLocations.get(personId);
-    if (saved && (!target || saved.space === target.space)) {
+    if (saved && (!target || saved.space === target.space &&
+        (saved.rootNode === target.rootNode || saved.rootNode === undefined && !target.autoPrepareFolders))) {
       return { ...saved, source: 'self' };
     }
     const adminNode = target?.parents?.[personId];
@@ -123,7 +140,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       }
       active();
       const saved = ownerLocations.get(personId);
-      if (saved?.nodeToken && saved.title === title && saved.space === target.space) {
+      if (saved?.nodeToken && saved.title === title && saved.space === target.space && saved.rootNode === target.rootNode) {
         const existing = await verifyWikiNodeInScope(api,target,saved.nodeToken);
         if ((existing.node.parent_node_token || '') === (parentToken || '')) {
           active();
@@ -177,7 +194,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       active();
       return storage.transaction(() => {
         assertNodeNotClaimed(target, token, personId);
-        const saved = {personId,space:target.space,nodeToken:token,title:node.title || title,pathTitles,
+        const saved = {personId,space:target.space,rootNode:target.rootNode,nodeToken:token,title:node.title || title,pathTitles,
           url:target.origin + '/wiki/' + token,selectedBy,selectedAt:new Date(now()).toISOString()};
         ownerLocations.set(personId,saved);
         if (ownerLocationFor(personId)?.nodeToken !== token) throw new RequestError(409,'个人目录保存后未生效');
@@ -188,7 +205,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     pendingFolders.set(key,{task,parentToken,title,selectedBy});
     return task;
   }
-  const canProvision = target => target?.auto && target.allowSalesCreateFolder && target.rootNode;
+  const canProvision = target => target?.auto && (target.autoPrepareFolders || target.allowSalesCreateFolder) && target.rootNode;
   function employeeFolder(id) {
     const target=readTarget();
     if (!target) return {state:'unavailable'};
@@ -211,11 +228,12 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   let nextScan=0, nextIndex=0;
   async function prepareNextFolder(stopped = () => false) {
     const enabled=()=>!stopped() && !storage.readOnly && !isSandbox?.() && canWrite() &&
-      readTarget()?.autoPrepareFolders && readTarget()?.rootNode && autoPublish?.();
+      readTarget()?.autoPrepareFolders && readTarget()?.rootNode && autoPublish?.() && !policy.issue();
     if (now()<nextScan || !enabled()) return;
     nextScan=now()+300000;
+    const pilotOwners=policy.pilot && new Set((listLeads?.() || []).filter(lead=>policy.allowed(lead.id)).map(lead=>lead.owner?.id));
     const candidates=accounts.activeSalesMembers(companyIdentity()?.tenantKey).filter(p=>
-      accounts.officeRolesFor(p).sales==='sales' && employeeFolder(p.id).state==='missing');
+      (!pilotOwners || pilotOwners.has(p.id)) && accounts.officeRolesFor(p).sales==='sales' && employeeFolder(p.id).state==='missing');
     if (!candidates.length) return;
     const {id}=candidates[nextIndex++%candidates.length];
     try {
@@ -248,8 +266,10 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
           source: item.source || '预约核验', evidence: (item.evidence || []).map(evidence => evidence.evidenceId).filter(Boolean) }];
       });
     },
-    readTarget, harness, aiExecution, autoPublish, status: () => harness?.status() || proxyRunner.status(),
-    publicationBlock: ownerId => !canWrite() ? '只读验收，档案留在工作台' : !readTarget() ? '飞书档案位置待配置' :
+    submittedMessages:policy.activeOnly ? submittedMessages : undefined,
+    readTarget, autoEnabled:automatic, autoSince:policy.since, harness, aiExecution, autoPublish, status: () => harness?.status() || proxyRunner.status(),
+    publicationBlock: (ownerId,id) => !canWrite() ? '只读验收，档案留在工作台' : configurationIssue() ? configurationIssue() :
+      !policy.allowed(id) ? '已在工作台保存，等待本批开放同步' : !readTarget() ? '飞书档案位置待配置' :
       !transport() ? '飞书发布应用待配置' : !ownerLocationFor(ownerId)?.nodeToken && !canProvision(readTarget()) ?
         (readTarget().allowSalesSelfSelect ? '请先在「我的飞书档案位置」选择你在知识库中的个人目录' : '未配置当前负责销售的客户跟进目录') : '',
     publish: { isBound: id => publisher.isBound(id), run: (...args) => publisher.run(...args), tick: () => publisher.tick(),
@@ -257,12 +277,37 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   });
   publisher = createFollowupPublisher({
     storage, source: followup.source, dateFor, readTarget, transport, ownerLocationFor, requireOwnerApproval:true,
+    activeOnly:policy.activeOnly, historyFor:policy.historyFor, publishAllowed:policy.allowed,
+    departmentException(scope) {
+      const tenant=companyIdentity()?.tenantKey;
+      const isActive=id=>{
+        const person=accounts.directory.get(id);
+        return person?.status==='active' && !person.placeholder && !person.sales_removed && person.feishu_tenant===tenant;
+      };
+      return checkDepartmentException(exception,{...scope,tenant,isActive,api:feishuTransport.application(),
+        openId:id=>membersFor(id).find(m=>m.member_type==='openid')?.member_id});
+    },
+    isPlaceholder:id=>isUnlinkedPlaceholder(storage,id),
+    recordedApproval(id,owner,version) {
+      if (!storage.sqlite || !owner || !version || !accounts.officeRolesFor) return null;
+      const event=storage.read(db=>db.prepare(`SELECT id,actor_id FROM people_events
+        WHERE person_id=? AND type='archive-claim-approval'
+          AND detail->>'$.customerId'=? AND detail->>'$.version'=? ORDER BY id DESC LIMIT 1`).get(owner,id,version));
+      if (!event) return null;
+      const admin=accounts.directory.get(event.actor_id);
+      if (!admin || admin.status!=='active' || admin.placeholder || admin.sales_removed ||
+          !admin.feishu_tenant || admin.feishu_tenant!==companyIdentity()?.tenantKey) return null;
+      const roles=accounts.officeRolesFor(admin);
+      return roles.sales==='admin' || isSalesDelegate(roles) ? String(event.id) : null;
+    },
+    customerScope:id=>({tenant:companyIdentity()?.tenantKey,corp:getLead(id)?.wecom?.corpId}),
     isCurrentMember(id) {
       const person = accounts.directory.get(id);
       const tenant = companyIdentity()?.tenantKey;
       return Boolean(tenant && person?.feishu_tenant === tenant && person.status === 'active' && !person.placeholder);
     },
     eligibleOwner(id,customerId) {
+      if (deferred?.(getLead(customerId))) return false;
       if (!accounts.officeRolesFor) return true;
       const person = accounts.directory.get(id);
       const tenant = companyIdentity()?.tenantKey;
@@ -365,7 +410,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
         throw new RequestError(409,'请选择公司根目录下的个人目录');
       assertNodeNotClaimed(target, nodeToken, personId);
       const saved = {
-        personId, space: target.space, nodeToken: node.node_token,
+        personId, space: target.space, rootNode: target.rootNode, nodeToken: node.node_token,
         title: node.title || node.node_token, pathTitles,
         url: target.origin + '/wiki/' + node.node_token,
         selectedBy: personId, selectedAt: stamp(),
@@ -403,6 +448,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
         original: { configured: Boolean(original().base && original().table),
           table: original().table || null, keyField: original().keyField },
         people, locations,
+        configurationIssue:configurationIssue(),pilot:policy.pilot,
         permissionDeniedCount: publisher.permissionDeniedCount(), targetReady: Boolean(target), transportReady: Boolean(transport()), writePermitted: canWrite(),
         runtime: harness?.status() || proxyRunner.status(),
       });
@@ -505,12 +551,34 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     });
     return reply(200, { saved: true, config });
   }
+  let lastCheck = -Infinity, lastAlert;
+  function checkHealth() {
+    if (now()-lastCheck < 300000) return;
+    lastCheck=now();
+    const problem = configurationIssue();
+    const totals = { overdue:0, review:0, failed:0 };
+    for (const [id] of followup.source.files.entries()) {
+      const progress=followup.progressState(id);
+      if (progress?.overdue) totals.overdue++;
+      if (progress?.state==='review') totals.review++;
+      if (progress?.state==='failed') totals.failed++;
+    }
+    const message=JSON.stringify({problem,...totals});
+    if ((problem || Object.values(totals).some(Boolean)) && lastAlert!==message)
+      logger?.warn('[sales-inbox] 一户一档待处理',message);
+    lastAlert=message;
+  }
   return {
-    ...followup, configuration, location, retryAcl:publisher.retryAcl, employeeFolder, prepareEmployeeFolder, prepareNextFolder,
+    ...followup, automatic, configuration, location, checkHealth, retryAcl:publisher.retryAcl, employeeFolder, prepareEmployeeFolder, prepareNextFolder,
     folderScope: () => [readTarget()?.id,feishuAppId?.()],
     archiveState(id,owner) {
       const state = publisher.aclStatus(id,owner);
-      return { status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
+      const progress=followup.progressState(id);
+      if (progress && (!policy.allowed(id) || state && state.status!=='verified')) {
+        progress.state='review';
+        delete progress.url;
+      }
+      return { progress, departmentException:state?.departmentException, authorized:state?.authorized, status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
           checks:state?.checks, organizationReadable:state?.organizationReadable, at:state?.at, issues:state?.issues ?? [] };
     },
     syncLinkBackfill: customerId => publisher.syncLinkBackfill(customerId),

@@ -39,8 +39,8 @@ async function until(condition) {
   }
 }
 
-function setup(t, screenshotFetch, { modelQuota, transcribe, ...screenshotConfig } = {}) {
-  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota, transcribe });
+function setup(t, screenshotFetch, { modelQuota, transcribe, archive, ...screenshotConfig } = {}) {
+  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota, transcribe, ...archive });
   f.lead = (key, owner = f.seller, extra) => {
     const id = weComCustomerId(f.corp, key);
     f.customer(id, owner, { name: '客户', wecom: { externalId: key, corpId: f.corp, memberId: owner.name }, ...extra });
@@ -82,7 +82,10 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
     const {pendingBatchId}=await f.upload(id,{force:true,query:'',status:200});
     return f.http(path(id)+'/confirm',{body:{pendingBatchId}});
   };
+  assert.equal(f.core.followup.progressState(id),null);
   const first=await upload();
+  assert.equal((await f.http(base)).customer.archive.progress,'pending');
+  assert.equal(f.core.followup.checkInput(id).autoEligible,true);
   const archiveVersion=()=>f.core.followup.checkInput(id).inputVersion;
   const before=archiveVersion();
   const raw=()=>f.storage.read(db=>decorateCalls(db,'tenant',f.corp,id,readChatMessages(db,'tenant',f.corp,id)))
@@ -95,6 +98,7 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
   const route='/sales/m-api/'+base+'/recordings';
   const {recording:{recordingId}}=await (await f.core.routes.get(routeFor(route).path)(new Request('https://offline.example'+route+'?extension=wav',
     {method:'POST',headers:{'content-type':'audio/wav',authorization:'Bearer '+token},body:wav}))).json();
+  assert.equal(f.core.followup.source.files.get(id).submission.ref,recordingId);
   const request=(path,{json})=>f.http(path.slice(1),{body:json});
   await finishDraftCalls([{}, {content:'语音通话 00:01',callDraft:{input:{action:'link',recordingId}}}],first,{request,id});
   assert.match(texts()[1],/等待转写/);
@@ -102,6 +106,8 @@ test('真实路由串联截图、后补 WAV、转写、军师顺序、档案来�
   assert.notEqual(before,linked);
   await f.core.recordings.tick();
   assert.match(texts()[1],/只预约演示/);
+  assert.equal(f.core.followup.source.files.get(id).submission.revision,1);
+  assert.equal(f.core.followup.source.files.entries().length,1);
   assert.notEqual(archiveVersion(),linked);
   const page=await f.http(base+'/evidence');
   const [slot]=page.positions;
@@ -887,4 +893,26 @@ test('网络错误后仍可重试一次格式错误，单段总尝试不超过�
   assert.equal(job(f, key).attempts, 3);
   assert.equal(receipts(f).length, 3);
   assert.equal(responses.length, 0);
+});
+
+test('06 独立模式从真实截图确认走到档案任务，不读取旧目录且重复确认不产生第二份档案',async t=>{
+  const f=setup(t,async()=>compact([['i','想学课程设计'],['o','好的，给您介绍']]),{archive:{
+    cloud:true, env:{DSH_SALES_ARCHIVE_ACTIVE_SCOPE:'tenant|100|current|2026-12-01T00:00:00+08:00'},
+    feishuTargets:{tenantKey:'tenant',followup:{enabled:true,auto:true,autoPrepareFolders:true,
+      space:'100',rootNode:'current',parents:{},bitableEnabled:false}}
+  }});
+  const id=f.lead('active-only');
+  const {pendingBatchId}=await f.upload(id,{query:'',status:200});
+  const confirm=()=>f.http(path(id)+'/confirm',{body:{pendingBatchId}});
+  await confirm();
+  const svc=f.core.followup;
+  assert.equal(svc.configured(),true);
+  await svc.tick();
+  const task=svc.source.tasks.entries()[0][1];
+  const handle=svc.claim(task.id);
+  const input=svc.service.context(handle,{});
+  assert.deepEqual(input.units.flatMap(u=>u.sources.map(s=>s.text)),['想学课程设计','好的，给您介绍']);
+  await confirm();
+  assert.equal(svc.source.files.entries().length,1);
+  assert.equal(svc.source.tasks.entries().length,1);
 });
