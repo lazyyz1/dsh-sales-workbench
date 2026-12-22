@@ -1,7 +1,7 @@
 import { callPendingList, openPendingCall } from '../call-timeline.js';
 import { customerPlanLabels, bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
-import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, readOnlyBanner } from '../ui.js';
+import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, iconSvg, readOnlyBanner } from '../ui.js';
 import { followupKinds } from '../followups.js';
 import { followupQueue } from './followup-queue.js';
 import { homePath } from '../router.js';
@@ -293,8 +293,16 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     tools.append(scopeBar, panel);
     main.append(readonlySlot, pulseSlot, searchRow, tools, accountBar, tabs, results, footerStrip, tail);
   } else {
-    // 三层：搜索与分组 → 客户列表 → 底部轻提示（我的计划、截图识别）。
+    // 顶部标题与 AI 军师入口 → 搜索与分组 → 客户列表 → 底部轻提示（我的计划、截图识别）。
     main.classList.add('sales-list-page');
+    const heading = main.querySelector('h1');
+    const headBar = element('div', undefined, 'list-page-head');
+    const coachEntry = actionLink('AI 军师', homePath + 'coach');
+    coachEntry.classList.add('cobalt-soft', 'list-coach-entry');
+    coachEntry.replaceChildren(iconSvg('sparkles', 15), element('span', 'AI 军师'));
+    if (heading) headBar.append(heading);
+    headBar.append(coachEntry);
+    main.prepend(headBar);
     searchRow.append(panel);
     const controls = element('section', undefined, 'list-controls');
     controls.setAttribute('aria-label', '搜索与分组');

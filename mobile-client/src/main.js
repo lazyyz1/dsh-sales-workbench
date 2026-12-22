@@ -6,6 +6,7 @@ import { customersPage } from './pages/customers.js';
 import { customerPage } from './pages/customer.js';
 import { momentsPage } from './pages/moments.js';
 import { sidebarPage } from './pages/sidebar.js';
+import { coachStandalonePage } from './pages/coach-page.js';
 import { bossPage } from './pages/boss.js';
 import { redlinePage } from './pages/redline.js';
 import { shotJobs } from './shot-jobs.js';
@@ -42,8 +43,8 @@ function startMobile() {
     try { return session.read()?.token || null; }
     catch (error) { storageFailure(error); return null; }
   }
-  // Session-only internal note drafts. Never persist customer text to the browser's storage.
-  let draftSession = null, noteDrafts = new Map();
+  // Session-only internal note & coach drafts. Never persist customer text to the browser's storage.
+  let draftSession = null, noteDrafts = new Map(), coachDrafts = new Map();
   let exchanging = false;
   const request = createApi({ session, onInvalidSession });
   const openStream = createEventStream({ session, onInvalidSession });
@@ -172,6 +173,10 @@ function startMobile() {
       if (bossDrill) {
         return customersPage({ request, signal, show, logout, navigate, bossViewer: true, bossReturnHref: homePath + 'boss' });
       }
+      if (['coachHome', 'coach', 'sidebar'].includes(route)) {
+        return show(emptyState('老板会话不能进入 AI 军师', 'AI 军师仅限销售账号使用，请返回老板汇总或进入客户列表只读查看。'),
+          actionLink('回到汇总', homePath + 'boss', true));
+      }
       if (route !== 'home' && route !== 'boss') {
         return show(emptyState('请从老板看板进入查看', '可回到老板汇总或只读穿透进入客户列表。'), actionLink('回到汇总', homePath + 'boss', true));
       }
@@ -190,12 +195,16 @@ function startMobile() {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
       return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
-    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, noteDrafts, renderWorkbench: customerPage });
+    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, noteDrafts, coachDrafts, renderWorkbench: customerPage });
+    if (route === 'coachHome') {
+      const back = () => history.state?.fromCoachParent ? history.back() : navigate(homePath, true);
+      return coachStandalonePage({ request, openStream, signal, show, back, currentToken, revokeSession, coachDrafts });
+    }
     if (route === 'coach') {
       // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
       const parent = url.pathname.slice(0, -'/coach'.length);
       const back = () => history.state?.fromCustomerDetail ? history.back() : navigate(parent, true);
-      return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession,
+      return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, coachDrafts,
         customerId: decodeURIComponent(parent.split('/').pop()), back });
     }
     // Old bookmarks return to the customer until the independent handoff flow is available.
@@ -205,7 +214,7 @@ function startMobile() {
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
-      const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, ...options });
+      const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, coachDrafts, ...options });
       return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer, noteDrafts });
     }
     customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
@@ -230,7 +239,7 @@ function startMobile() {
       if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
       const active = session.read();
       if (!active || active.token !== draftSession || active.sessionKind === 'boss_feishu') {
-        noteDrafts.clear(); noteDrafts = new Map(); draftSession = active?.token || null;
+        noteDrafts.clear(); noteDrafts = new Map(); coachDrafts.clear(); coachDrafts = new Map(); draftSession = active?.token || null;
         // 截图识别状态跟着会话走：换账号、退出时清空；老板会话不查。
         shotJobs.bind(null);
         if (active && active.sessionKind !== 'boss_feishu') shotJobs.bind(request);

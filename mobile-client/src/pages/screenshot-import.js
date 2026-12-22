@@ -45,7 +45,7 @@ export async function sendScreenshots({ request, path, files, signal }) {
 
 // 当前客户的后台识别状态条：识别中可取消，识别好了点「去核对」，失败的说明原因。
 // 从任务入口点进来的批次会自动打开核对。onReceipt 收到保存回执。
-export function shotJobStrip({ request, customerId, customerName, signal, onReceipt }) {
+export function shotJobStrip({ request, customerId, customerName, signal, onReceipt, onEvidenceRevoked }) {
   const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
   const root = element('div', undefined, 'shot-job-strip');
   root.setAttribute('role', 'status');
@@ -86,7 +86,7 @@ export function shotJobStrip({ request, customerId, customerName, signal, onRece
       if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages)) return;
       const files = shotJobs.originals.get(id);
       const receipt = await reviewScreenshots({ request, path, signal, customerName,
-        draft: { ...item, ...screenshotDraftImages(item,files) } });
+        draft: { ...item, ...screenshotDraftImages(item,files) }, onEvidenceRevoked });
       if (signal.aborted) return;
       void shotJobs.kick();
       if (receipt) onReceipt?.(receipt);
@@ -181,7 +181,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
   return box;
 }
 
-export function reviewScreenshots({ request, path, signal, customerName, draft, onSaved }) {
+export function reviewScreenshots({ request, path, signal, customerName, draft, onSaved, onEvidenceRevoked }) {
   return new Promise(resolve => {
     if (signal.aborted) return resolve(null);
     let rows = draftRows(draft.messages);
@@ -640,6 +640,7 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
         if (error.code === 'EVIDENCE_REVOKED') {
           dialog.close();
           toast('这批截图的证据已撤回，已清理本批，请重新上传。');
+          onEvidenceRevoked?.(draft.pendingBatchId);
           void shotJobs.kick();
           return;
         }
