@@ -7,7 +7,7 @@
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`99decf2`**（2026-12-22 23:54，来自 [PR #49](https://github.com/lazyyz1/dsh-sales-workbench/pull/49)，尚未合入集成分支） | 四组客户画像已上线并全员开启（`customerFacts`）。电脑端 AI 军师页已按定稿改版。电脑、手机与企微侧栏对话式军师、知识库全库检索和默认七款产品目录已上线。沿用 V3.1：保留 06 现行目录独立查重、提交即建档、人工列保护及跨负责人续办。总表增量状态已对账至 SQLite |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`99decf2`**（2026-12-22 23:54，来自 [PR #49](https://github.com/lazyyz1/dsh-sales-workbench/pull/49)） | 四组客户画像已上线并全员开启（`customerFacts`）。电脑端 AI 军师页已按定稿改版。电脑、手机与企微侧栏对话式军师、知识库全库检索和默认七款产品目录已上线。沿用 V3.1：保留 06 现行目录独立查重、提交即建档、人工列保护及跨负责人续办。总表增量状态已对账至 SQLite |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
 
@@ -15,7 +15,7 @@
 
 ### 集成版本与分阶段启用范围
 
-[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 已合入 `integration/sales-rebuild`（`a97b933`）。主工作台为 `99decf2`，`main` 仍为 `cf1f5f5`，待同步，独立 M1 保持 `92f417f`（已切新总表与发布权），事件消费开关独立管理。
+[PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 和 [PR #49](https://github.com/lazyyz1/dsh-sales-workbench/pull/49) 已合入 `integration/sales-rebuild`。主工作台为 `99decf2`，`main` 已同步到包含该版本的集成分支，独立 M1 保持 `92f417f`（已切新总表与发布权），事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
