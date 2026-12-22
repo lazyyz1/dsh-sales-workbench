@@ -94,28 +94,46 @@ test('PC · 同一客户、相同版本、已核验的飞书文档才能展示�
   assert.equal(view({...paused,phase:'writing-document'}).state,'pending');
 });
 
-test('PC · 军师按返回事件显示进度，客户重点采用最近有原话的日期', () => {
-  const { coachPhase, coachContext, CoachResult } = load(['coachPhase','coachContext','CoachResult']);
-  assert.equal(coachPhase(null),-1);
-  assert.equal(coachPhase({status:'streaming'}),0);
-  assert.equal(coachPhase({status:'streaming',meta:{}}),1);
-  assert.equal(coachPhase({status:'streaming',section:'approach'}),2);
-  assert.equal(coachPhase({status:'error',section:'diagnosis'}),1);
-  assert.equal(coachPhase({status:'done'}),3);
-  const live={expectedCustomerId:'A',status:'streaming',text:{diagnosis:'',approach:''},drafts:[]};
-  const {coachReduce}=load(['coachReduce']);
-  for (const event of [{event:'meta',data:'{"customerId":"B"}'},{event:'done',data:'{}'},{event:'meta',data:'null'}])
-    assert.equal(coachReduce(live,event).error.code,'AI_OUTPUT_INVALID');
-  const recent={id:'now',excerpt:'请发资料'};
-  const info=coachContext({profile:{need:'师资',preference:'文字'},interactionDays:[
-    {customer:{excerpt:'昨天'}},{customer:recent},{sales:{excerpt:'收到'}}]}, {name:'客户 · 学校'});
-  assert.equal(info.recent,recent);
-  assert.equal(info.count,3);
-  const result = approach=>text(component(CoachResult,{
-    answer:{status:'done',drafts:[],text:{approach,diagnosis:'请先核实'}},onNextStep:()=>{}
+test('PC · 对话式军师按返回事件更新阶段，客户重点采用最近有原话的日期，未核价和 stale 草稿禁复制与转计划', () => {
+  const { coachChatCreateTurn, coachChatReduce, coachContext, CoachDraftCard } = load([
+    'coachChatCreateTurn', 'coachChatReduce', 'coachContext', 'CoachDraftCard',
+  ]);
+  let live = coachChatCreateTurn({ requestJson: { requestId: 'r1', customerId: 'A', generation: 2 }, customerId: 'A', generation: 2 });
+  live = coachChatReduce(live, { event: 'status', data: '{"stage":"understanding"}' });
+  assert.equal(live.stage, 'understanding', 'status 可早于 meta 到达');
+  live = coachChatReduce(live, { event: 'meta', data: '{"conversationId":"c1","requestId":"r1","generation":2,"customerId":"A","knowledgeStatus":"matched","knowledge":[]}' });
+  live = coachChatReduce(live, { event: 'status', data: '{"stage":"searching"}' });
+  assert.equal(live.stage, 'searching');
+  live = coachChatReduce(live, { event: 'status', data: '{"stage":"answering"}' });
+  assert.equal(live.stage, 'answering');
+  for (const event of [
+    { event: 'meta', data: '{"customerId":"B"}' },
+    { event: 'meta', data: '{"customerId":null}' },
+    { event: 'meta', data: '{"requestId":"r2"}' },
+    { event: 'meta', data: '{"generation":9}' },
+    { event: 'done', data: '{}' },
+    { event: 'meta', data: 'null' },
+  ]) {
+    assert.equal(coachChatReduce(live, event).error.code, 'AI_OUTPUT_INVALID');
+  }
+  const recent = { id: 'now', excerpt: '请发资料' };
+  const info = coachContext({ profile: { need: '师资', preference: '文字' }, interactionDays: [
+    { customer: { excerpt: '昨天' } }, { customer: recent }, { sales: { excerpt: '收到' } }],
+  }, { name: '客户 · 学校' });
+  assert.equal(info.recent, recent);
+  assert.equal(info.count, 3);
+  const renderDraft = (draft, stale = false) => text(component(CoachDraftCard, {
+    drafts: [draft], knowledge: [], stale, canCreatePlan: true, onCreatePlan: () => {},
   }));
-  assert.match(result('核实试用时间'),/转为内部计划/);
-  assert.doesNotMatch(result('告知费用3980元'),/转为内部计划/);
+  const okText = renderDraft({ id: 'd1', text: '核实试用时间' });
+  assert.match(okText, /复制/);
+  assert.match(okText, /转为计划/);
+  const priceText = renderDraft({ id: 'd2', text: '告知费用3980元' });
+  assert.match(priceText, /待核价 · 暂停复制/);
+  assert.doesNotMatch(priceText, /转为计划/);
+  const staleText = renderDraft({ id: 'd3', text: '核实试用时间' }, true);
+  assert.match(staleText, /材料已失效 · 不可复制/);
+  assert.doesNotMatch(staleText, /转为计划/);
 });
 
 test('PC · 缺失日报数字保持未知，不用沟通或通话人次计算转化率', () => {
@@ -130,13 +148,55 @@ test('PC · 缺失日报数字保持未知，不用沟通或通话人次计算�
   assert.match(text(ReadCount({title:'已传日报',value:1,total:3})),/已传日报1 \/ 3/);
 });
 
-test('AI 军师说明只供参考，企微客户可以上传截图，其他客户只能粘贴聊天', () => {
-  const { CoachPanel } = load(['CoachPanel']);
-  const wecom = text(component(CoachPanel, { lead }));
-  assert.match(wecom, /不会自动回复客户/);
-  assert.match(wecom, /上传聊天截图/);
-  assert.match(wecom, /生成建议与草稿/);
-  assert.doesNotMatch(text(component(CoachPanel, { lead: { ...lead, id: 'teacher' } })), /上传聊天截图/);
+test('AI 军师说明只供参考，附件入口区分企微截图与粘贴文本，无客户时仅查知识库', () => {
+  const renderWithAttachOpen = props => {
+    let factory;
+    const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
+      '    if (teamMode) return { SalesPanel, CoachChatPanel };');
+    runInNewContext(client, { URL, URLSearchParams, AbortController, AbortSignal, Headers, TextDecoder, setTimeout, clearTimeout,
+      Event, window: { dispatchEvent() {}, location: new URL('http://localhost/'), setTimeout: callback => queueMicrotask(callback),
+        [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
+    // CoachChatPanel 状态顺序：messages, conversationId, question, pasted, pasteOpen, attachOpen(idx=5)...
+    let idx = 0;
+    const react = {
+      Fragment: 'fragment',
+      useState: value => {
+        const i = idx++;
+        return [i === 5 ? true : (typeof value === 'function' ? value() : value), () => {}];
+      },
+      useEffect() {},
+      useRef: init => ({ current: init ?? null }),
+      createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
+    };
+    const { CoachChatPanel } = factory(() => react, { team: true });
+    return component(CoachChatPanel, props);
+  };
+  const findNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) findNodes(c, pred, out);
+    return out;
+  };
+  const wecomTree = renderWithAttachOpen({ customerId: lead.id, card: lead, canShot: true, onAttachScreenshot: () => {} });
+  assert.match(text(wecomTree), /不会自动回复客户/);
+  const wecomShotBtn = findNodes(wecomTree, n => n.tag === 'button' && /上传聊天截图/.test(text(n)))[0];
+  const wecomPasteBtn = findNodes(wecomTree, n => n.tag === 'button' && /粘贴聊天文本/.test(text(n)))[0];
+  assert.equal(wecomShotBtn.props.disabled, false);
+  assert.equal(wecomPasteBtn.props.disabled, false);
+
+  const otherTree = renderWithAttachOpen({ customerId: 'teacher', card: { ...lead, id: 'teacher' }, canShot: false });
+  const otherShotBtn = findNodes(otherTree, n => n.tag === 'button' && /上传聊天截图/.test(text(n)))[0];
+  assert.equal(otherShotBtn.props.disabled, true, '非企微客户不可上传聊天截图');
+  assert.equal(findNodes(otherTree, n => n.tag === 'button' && /粘贴聊天文本/.test(text(n)))[0].props.disabled, false);
+
+  const generalTree = renderWithAttachOpen({ customerId: null, card: null, canShot: false });
+  assert.match(text(generalTree), /仅查知识库，不读取客户资料/);
+  const emptyP = findNodes(generalTree, n => n.tag === 'div' && n.props?.className === 'cx-empty')
+    .flatMap(box => findNodes(box, n => n.tag === 'p'))[0];
+  assert.ok(emptyP, '无客户空白页应有简短引导句');
+  assert.ok(Array.from(text(emptyP)).length <= 26, '无客户空白页说明应精简避免宽屏孤字换行: ' + text(emptyP));
+  assert.equal(findNodes(generalTree, n => n.tag === 'button' && /上传聊天截图/.test(text(n)))[0].props.disabled, true);
+  assert.equal(findNodes(generalTree, n => n.tag === 'button' && /粘贴聊天文本/.test(text(n)))[0].props.disabled, false);
 });
 
 test('朋友圈面板和制图已从电脑端产物移除，只保留下线错误提示', () => {
@@ -146,21 +206,187 @@ test('朋友圈面板和制图已从电脑端产物移除，只保留下线错�
   assert.match(v2Messages.MOMENTS_RETIRED, /已下线/);
 });
 
-test('军师流按事件归并，心跳和跨块换行不影响，终态后的事件忽略', () => {
-  const { v2SseParser, coachReduce } = load(['v2SseParser', 'coachReduce']);
-  let state = { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
-  const feed = v2SseParser(item => { state = coachReduce(state, item); });
-  feed(': ping\r\n\r\nevent: meta\r');
-  feed('\ndata: {"knowledgeStatus":"matched","knowledge":[]}\n\nevent: section\ndata: {"name":"diagnosis"}\n\n');
-  feed('event: delta\ndata: {"text":"在比价"}\n\nevent: drafts\ndata: {"items":[{"id":1,"text":"您好","refs":["K1"]}]}\n\n');
+test('对话式军师流按事件归并，answer 替换 delta，心跳和跨块换行不影响，终态后的事件忽略', () => {
+  const { v2SseParser, coachChatCreateTurn, coachChatReduce } = load(['v2SseParser', 'coachChatCreateTurn', 'coachChatReduce']);
+  let state = coachChatCreateTurn({ requestJson: { requestId: 'req-1', customerId: 'C1', generation: 1 }, customerId: 'C1', generation: 1 });
+  const feed = v2SseParser(item => { state = coachChatReduce(state, item); });
+  feed(': ping\r\n\r\nevent: status\r');
+  feed('\ndata: {"stage":"understanding"}\n\nevent: meta\ndata: {"conversationId":"conv-1","requestId":"req-1","generation":1,"customerId":"C1","knowledgeStatus":"matched","knowledge":[{"ref":"K1","title":"话术库","url":"https://docs.feishu.cn/wiki/k1"}]}\n\n');
+  feed('event: delta\ndata: {"text":"片段1"}\n\nevent: delta\ndata: {"text":"片段2"}\n\n');
+  assert.equal(state.streamingText, '片段1片段2');
+  feed('event: answer\ndata: {"messageId":"m1","text":"完整回答","refs":["K1"],"priceVerification":{"priceUnverified":false,"citations":[]},"drafts":[{"id":"d1","text":"您好","refs":["K1"],"warnings":["请核对语气"]}]}\n\n');
   feed('event: done\ndata: {}\n\nevent: delta\ndata: {"text":"迟到"}\n\n');
   assert.equal(state.status, 'done');
-  assert.equal(state.text.diagnosis, '在比价');
-  assert.deepEqual(JSON.parse(JSON.stringify(state.drafts)), [{ id: '1', text: '您好', refs: ['K1'], redline: [] }]);
-  let failed = { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
-  failed = coachReduce(failed, { event: 'error', data: '{"code":"AI_QUOTA_EXCEEDED"}' });
+  assert.equal(state.text, '完整回答', 'answer 必须替换 delta 内容');
+  assert.equal(state.streamingText, '片段1片段2', '终态后忽略迟到的 delta');
+  assert.deepEqual(JSON.parse(JSON.stringify(state.drafts)), [{ id: 'd1', text: '您好', refs: ['K1'], warnings: ['请核对语气'], redline: [] }]);
+  let failed = coachChatCreateTurn({ requestJson: { requestId: 'req-2' }, customerId: null, generation: 1 });
+  failed = coachChatReduce(failed, { event: 'error', data: '{"code":"AI_QUOTA_EXCEEDED"}' });
   assert.equal(failed.error.message, '今天的 AI 使用次数已用完，明天再试。');
-  assert.equal(coachReduce({ ...failed, status: 'streaming', section: null }, { event: 'delta', data: '{"text":"x"}' }).error.code, 'AI_OUTPUT_INVALID');
+  const badDelta = coachChatReduce(coachChatCreateTurn({ requestJson: { requestId: 'req-3' }, customerId: null, generation: 1 }), { event: 'delta', data: '{"text":123}' });
+  assert.equal(badDelta.error.code, 'AI_OUTPUT_INVALID');
+});
+
+test('对话式军师请求构建、回车输入法防误发与历史消息转换', () => {
+  const { coachChatBuildRequest, coachChatRetryRequest, coachIsEnterSend, coachHistoryToMessages } = load([
+    'coachChatBuildRequest', 'coachChatRetryRequest', 'coachIsEnterSend', 'coachHistoryToMessages',
+  ]);
+  assert.throws(() => coachChatBuildRequest({}), /请输入问题/);
+  assert.throws(() => coachChatBuildRequest({ question: '问'.repeat(2001) }), /2000/);
+  assert.throws(() => coachChatBuildRequest({ pastedText: '聊'.repeat(6001) }), /6000/);
+  assert.equal(coachChatBuildRequest({ question: '问'.repeat(2000), requestId: 'r-ok' }).question.length, 2000);
+  // 无客户时绝不能带 batchIds / contextBatchIds
+  const noCust = coachChatBuildRequest({ customerId: null, question: '课程大纲', pastedText: '一段材料', batchIds: ['b1'], contextBatchIds: ['b2'], requestId: 'r-gen', generation: 3 });
+  assert.deepEqual(JSON.parse(JSON.stringify(noCust)), { requestId: 'r-gen', question: '课程大纲', pastedText: '一段材料', generation: 3 });
+  assert.throws(() => coachChatBuildRequest({ customerId: null, batchIds: ['b1'] }), /请输入问题/, '无客户只带批次视为无有效输入');
+  // 重试沿用原 requestId
+  assert.equal(coachChatRetryRequest({ requestJson: noCust, error: { code: 'STREAM_INCOMPLETE' } }).requestId, 'r-gen');
+  assert.equal(coachChatRetryRequest({ requestJson: noCust, error: { code: 'PAGE_LEFT' } }).requestId, 'r-gen');
+  assert.notEqual(coachChatRetryRequest({ requestJson: noCust, error: { code: 'IDEMPOTENCY_KEY_REUSED' } }).requestId, 'r-gen');
+  // Enter 发送、Shift+Enter 换行、IME 选词 Enter 不发送
+  assert.equal(coachIsEnterSend({ key: 'Enter' }, false), true);
+  assert.equal(coachIsEnterSend({ key: 'Enter', shiftKey: true }, false), false);
+  assert.equal(coachIsEnterSend({ key: 'Enter', isComposing: true }, false), false);
+  assert.equal(coachIsEnterSend({ key: 'Enter', nativeEvent: { isComposing: true } }, false), false);
+  assert.equal(coachIsEnterSend({ key: 'Enter', keyCode: 229 }, false), false);
+  assert.equal(coachIsEnterSend({ key: 'Enter' }, true), false);
+  // 历史消息映射保留附件与 stale 标记
+  const mapped = JSON.parse(JSON.stringify(coachHistoryToMessages([
+    { messageId: 'm1', role: 'user', text: '怎么跟进', attachments: { pastedChars: 80, screenshotCount: 2 }, at: '2026-12-22T02:00:00Z' },
+    { messageId: 'm2', role: 'assistant', text: '建议约电话', refs: ['K1'], knowledge: [{ ref: 'K1', title: '手册', url: 'https://docs.feishu.cn/wiki/1' }], drafts: [{ id: 'd1', text: '明天方便沟通吗？' }], stale: true, at: '2026-12-22T02:00:05Z' },
+  ])));
+  assert.equal(mapped[0].attachments.pastedChars, 80);
+  assert.equal(mapped[0].attachments.screenshotCount, 2);
+  assert.equal(mapped[1].stale, true);
+  assert.equal(mapped[1].drafts[0].text, '明天方便沟通吗？');
+});
+
+test('回答安全渲染常用格式、流式半截不闪乱、复制为干净纯文本，回复草稿保持纯文本且去格式符号', async () => {
+  const { coachRenderMarkdown, coachMarkdownToPlainText, coachDraftPlainText, CoachDraftCard, CoachAssistantBubble } = load([
+    'coachRenderMarkdown', 'coachMarkdownToPlainText', 'coachDraftPlainText', 'CoachDraftCard', 'CoachAssistantBubble',
+  ]);
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) findAll(c, pred, out);
+    return out;
+  };
+  const md = [
+    '## 核心判断',
+    '',
+    '客户重点关注 **招生落地** 与 [课程手册](https://docs.feishu.cn/wiki/ok)，忽略 [恶意链接](javascript:alert(1))。',
+    '',
+    '- 痛点：招生难',
+    '- 顾虑：担心学不会',
+    '',
+    '1. 先发案例',
+    '2. 再约 10 分钟电话',
+    '',
+    '| 方案 | 适合对象 |',
+    '| --- | --- |',
+    '| 增长营 | 3 校区以上 |',
+    '',
+    '<img src=x onerror=alert(1)>',
+  ].join('\n');
+  const nodes = coachRenderMarkdown(md, { streaming: false });
+  assert.ok(findAll(nodes, n => n.tag === 'h3').length === 1, '渲染小标题');
+  assert.ok(findAll(nodes, n => n.tag === 'strong' && text(n) === '招生落地').length === 1, '渲染加粗');
+  assert.ok(findAll(nodes, n => n.tag === 'ul').length === 1 && findAll(nodes, n => n.tag === 'ol').length === 1, '渲染无序和有序列表');
+  assert.ok(findAll(nodes, n => n.tag === 'table').length === 1 && findAll(nodes, n => n.tag === 'td').length === 2, '渲染表格');
+  const links = findAll(nodes, n => n.tag === 'a');
+  assert.equal(links.length, 1, '仅安全链接渲染为 <a>');
+  assert.equal(links[0].props.href, 'https://docs.feishu.cn/wiki/ok');
+  assert.equal(links[0].props.target, '_blank');
+  assert.equal(findAll(nodes, n => n.tag === 'img').length, 0, '原始 HTML 绝不解析为元素');
+  assert.doesNotMatch(text({ children: nodes }), /\*\*|\| --- \|/, '不得裸露 Markdown 符号');
+
+  // 流式半截格式不闪乱、不报错
+  for (const partial of [
+    '建议先**确认',
+    '建议先**',
+    '建议先*',
+    '参考[知识库](https://docs.fei',
+    '| 方案 | 说明 |\n|',
+    '| 方案 | 说明 |\n| ---',
+    '| 方案 | 说明 |\n| --- | --- |\n|',
+    '## ',
+    '1.',
+  ]) {
+    const sNodes = coachRenderMarkdown(partial, { streaming: true });
+    assert.doesNotMatch(text({ children: sNodes }), /\*\*|\| ---|https:\/\/docs\.fei/, '流式半截不应闪出裸格式: ' + partial);
+  }
+
+  // 中文顿号编号「1、步骤」无需空格也可识别，同时不误伤「1、2天」
+  const cnList = coachRenderMarkdown('1、先发案例\n2、再约电话\n\n1、2天后再回访，重点是***落地***与~~旧方案~~。', { streaming: false });
+  assert.equal(findAll(cnList, n => n.tag === 'ol').length, 1, '识别中文顿号有序列表');
+  assert.equal(findAll(cnList, n => n.tag === 'li').length, 2);
+  assert.match(text({ children: cnList }), /1、2天后再回访/);
+  assert.equal(findAll(cnList, n => n.tag === 'del' && text(n) === '旧方案').length, 1);
+  assert.doesNotMatch(text({ children: cnList }), /\*\*\*|~~/);
+
+  // 复制回答得到干净纯文本
+  const plainAns = coachMarkdownToPlainText(md);
+  assert.doesNotMatch(plainAns, /\*\*|##|\| --- \||javascript:/);
+  assert.match(plainAns, /核心判断[\s\S]*招生落地[\s\S]*• 痛点：招生难[\s\S]*1\. 先发案例[\s\S]*方案 \| 适合对象[\s\S]*增长营 \| 3 校区以上/);
+
+  // 回答中被加粗包裹的未核价金额同样必须拦截复制
+  const boldPriceBubble = component(CoachAssistantBubble, {
+    message: { id: 'a-p', role: 'assistant', status: 'done', text: '本期费用为 **3980**元。', refs: [], knowledge: [], drafts: [] },
+  });
+  assert.match(text(boldPriceBubble), /待核价 · 暂停复制/);
+  assert.doesNotMatch(text(boldPriceBubble), /复制回答/);
+
+  // 回复草稿保持纯文本：不渲染 Markdown 标签，也不残留格式符号
+  const dirtyDraft = '### 您好\n- 我这边先把***落地案例***和~~旧资料~~发您，详见[介绍](https://docs.feishu.cn/wiki/ok)。';
+  const cleanedDraft = coachDraftPlainText(dirtyDraft);
+  assert.equal(cleanedDraft, '您好\n\n我这边先把落地案例和旧资料发您，详见介绍。');
+  const draftTree = component(CoachDraftCard, {
+    drafts: [{ id: 'd1', text: dirtyDraft }],
+    knowledge: [],
+    stale: false,
+    canCreatePlan: false,
+  });
+  const draftBody = findAll(draftTree, n => n.props?.className === 'cx-draft-text')[0];
+  assert.equal(draftBody.tag, 'p');
+  assert.equal(findAll(draftBody, n => ['strong', 'a', 'h3', 'ul', 'table'].includes(n.tag)).length, 0, '草稿正文不渲染富文本标签');
+  assert.equal(text(draftBody), cleanedDraft);
+
+  // 点击「复制回答」和草稿「复制」实际写入剪贴板的内容均为干净纯文本
+  const copied = [];
+  let copyFactory;
+  const copySrc = buildClient().replace('    if (teamMode) return { SalesPanel };',
+    '    if (teamMode) return { SalesPanel, CoachAssistantBubble, CoachDraftCard };');
+  runInNewContext(copySrc, {
+    URL, URLSearchParams, AbortController, AbortSignal, Headers, TextDecoder, setTimeout, clearTimeout,
+    navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
+    window: { location: new URL('http://localhost/'), [Symbol.for('dsh-sales-inbox.team-view')]: value => { copyFactory = value; } },
+  });
+  const copyReact = {
+    Fragment: 'fragment',
+    useState: value => [typeof value === 'function' ? value() : value, () => {}],
+    useEffect() {},
+    useRef: () => ({ current: null }),
+    createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
+  };
+  const copyApi = copyFactory(() => copyReact, { team: true });
+  const ansBubble = component(copyApi.CoachAssistantBubble, {
+    message: { id: 'a-copy', role: 'assistant', status: 'done', text: md, refs: [], knowledge: [], drafts: [] },
+  });
+  await findAll(ansBubble, n => n.tag === 'button' && /复制回答/.test(text(n)))[0].props.onClick();
+  assert.equal(copied[0], plainAns, '复制回答按钮必须复制干净纯文本');
+  const draftCard = component(copyApi.CoachDraftCard, {
+    drafts: [{ id: 'd-copy', text: dirtyDraft }],
+    knowledge: [],
+    stale: false,
+    canCreatePlan: false,
+  });
+  await findAll(draftCard, n => n.tag === 'button' && text(n) === '复制')[0].props.onClick();
+  assert.equal(copied[1], cleanedDraft, '复制草稿按钮必须复制去格式符号后的纯文本');
+
+  // 全产物确认零 innerHTML / dangerouslySetInnerHTML
+  const bundle = buildClient();
+  assert.doesNotMatch(bundle, /dangerouslySetInnerHTML|cx-md[\s\S]{0,120}innerHTML/);
 });
 
 test('截图按电脑端网关上限检查张数、类型和整包大小', () => {

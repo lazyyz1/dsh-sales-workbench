@@ -200,7 +200,7 @@
                 item.status === 'recognizing' ? shotProgressText(item) : '待核对')))))));
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange, onReuse, onEvidenceRevoked }) {
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, hideTrigger = false, onReviewChange, onReuse, onEvidenceRevoked }) {
       const localPicker = useRef(null);
       const picker = quickShotPicker || localPicker;
       const scope = useRef(null);
@@ -468,9 +468,15 @@
           return h(Fragment, null,
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
               onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
-            button(busy === 'reading' ? '正在识别…' : '上传聊天截图', {
+            !hideTrigger && button(busy === 'reading' ? '正在识别…' : '上传聊天截图', {
               className: 'sales-button', disabled: Boolean(busy), onClick: () => picker.current?.click(),
             }),
+            hideTrigger && running && h('div', { className: 'minor v-review-hint v-shot-running', role: 'status' },
+              h('span', null, '截图' + shotProgressText(running) + '，可先继续提问'),
+              quietButton('取消', { onClick: () => void drop(running.pendingBatchId, '已取消这批截图识别。') })),
+            hideTrigger && failed && h('div', { className: 'minor v-review-hint', role: 'alert', 'data-error': true },
+              h('span', null, '截图识别没有成功：' + (v2Messages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '') + '。'),
+              quietButton('知道了', { onClick: () => void drop(failed.pendingBatchId, '') })),
             notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
         }
         return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '上传聊天截图' },

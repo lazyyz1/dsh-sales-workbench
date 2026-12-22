@@ -774,24 +774,28 @@ test('FE-1B · 成交撤销幂等(含截断200与版本取消)、403/404清旧�
   assert.equal(findAll(vcDpAfter?.props?.heading, n => n.tag === 'button' && n.props?.['aria-label'] === '编辑阶段').length, 0, '子面板 403 传播后父页头写按钮必须立即消失');
   crmDealsParentH.dispose();
 
-  // CoachPanel 403 READ_ONLY 锁死并回调 onRevoked
+  // CoachChatPanel 403 READ_ONLY 清空内容、锁死并回调 onRevoked
   let coachRevokedCode = null;
-  const coachH = createHarness(['CoachPanel'], {
+  const coachH = createHarness(['CoachChatPanel'], {
     fetch: async url => {
       if (String(url).includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'q'.repeat(43), expiresAt: Date.now() + 600000 });
+      if (String(url).includes('/coach/suggestions')) return Response.json({ items: [] });
       return new Response(JSON.stringify({ code: 'READ_ONLY', error: '只读不可调用军师' }), { status: 403 });
     },
   });
-  const coachProps = { lead: { id: 'WECOM-1', name: '张校长' }, card: { id: 'WECOM-1', name: '张校长' }, plan: { data: { mediaRevision: 1 } }, onRevoked: c => { coachRevokedCode = c; } };
-  const coachTree = coachH.mount(coachH.api.CoachPanel, coachProps);
+  const coachProps = { customerId: 'WECOM-1', card: { id: 'WECOM-1', name: '张校长' }, plan: { data: { mediaRevision: 1 } }, onRevoked: c => { coachRevokedCode = c; } };
+  const coachTree0 = coachH.mount(coachH.api.CoachChatPanel, coachProps);
+  findAll(coachTree0, n => n.tag === 'textarea')[0].props.onChange({ target: { value: '怎么跟进' } });
+  const coachTree = coachH.mount(coachH.api.CoachChatPanel, coachProps);
   const coachForm = findAll(coachTree, n => n.tag === 'form')[0];
   assert.ok(coachForm, '应找到军师提交表单');
   await coachForm.props.onSubmit({ preventDefault() {} });
   await new Promise(r => setTimeout(r, 20));
-  const coachAfter = coachH.mount(coachH.api.CoachPanel, coachProps);
-  assert.equal(coachRevokedCode, 'READ_ONLY', 'CoachPanel 收到 READ_ONLY 必须通知父级撤权');
-  assert.match(text(coachAfter), /当前为只读模式/, 'CoachPanel 必须展示锁定提示');
-  assert.equal(findAll(coachAfter, n => n.tag === 'form').length, 0, 'CoachPanel 锁定后必须隐藏提交表单');
+  const coachAfter = coachH.mount(coachH.api.CoachChatPanel, coachProps);
+  assert.equal(coachRevokedCode, 'READ_ONLY', 'CoachChatPanel 收到 READ_ONLY 必须通知父级撤权');
+  assert.equal(coachH.states[0].length, 0, 'CoachChatPanel 收到 READ_ONLY 必须清空对话内容');
+  assert.match(text(coachAfter), /当前为只读模式/, 'CoachChatPanel 必须展示锁定提示');
+  assert.equal(findAll(coachAfter, n => n.tag === 'form').length, 0, 'CoachChatPanel 锁定后必须隐藏提交表单');
   coachH.dispose();
 
   // 5. R-06 / P1-08 / P2-01: 日程轮询遭遇 403 MOBILE_SALES_REVOKED 同时清除 scheduleData 与客户列表快照；窄屏点击任务切 profile 且不启用 showR 遮罩

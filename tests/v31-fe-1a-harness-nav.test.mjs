@@ -643,7 +643,7 @@ test('FE-1A · 独立军师快切客按客户 key 销毁计划草稿、校验 ac
     if (typeof node === 'string' || typeof node === 'number') return String(node);
     if (Array.isArray(node)) return node.map(collectText).join('');
     if (typeof node.tag === 'function') {
-      if (node.tag.name === 'CoachCustomerSession' || node.tag.name === 'CoachPanel') return '[[SESSION:' + (node.props?.key || '') + ']]';
+      if (node.tag.name === 'CoachCustomerSession' || node.tag.name === 'CoachChatPanel') return '[[SESSION:' + (node.props?.key || '') + ']]';
       return collectText(node.tag(node.props));
     }
     return (node.children || []).map(collectText).join('');
@@ -651,8 +651,7 @@ test('FE-1A · 独立军师快切客按客户 key 销毁计划草稿、校验 ac
 
   // 1. P0-03: currentId=B 但 detailState.id=A（刚切客 B 详情尚未返回）→ 严禁挂载会话
   const { CoachModuleHost: Host1 } = factory(() => makeReact([
-    [{ id: 'WECOM-a', name: '客户A', canEdit: true }, { id: 'WECOM-b', name: '客户B', canEdit: false, readOnly: true }],
-    false, '', 'WECOM-b',
+    'WECOM-b',
     { id: 'WECOM-a', data: { canEdit: true, readOnly: false, access: { actions: { coach: true } }, customer: { id: 'WECOM-a', name: '客户A', canEdit: true } }, loading: true, error: '' },
   ]), { team: true });
   const text1 = collectText(Host1({ selectedId: 'WECOM-b' }));
@@ -661,7 +660,7 @@ test('FE-1A · 独立军师快切客按客户 key 销毁计划草稿、校验 ac
 
   // 2. P0-03: 详情缺少 access.actions.coach === true 时禁止挂载军师
   const { CoachModuleHost: Host2 } = factory(() => makeReact([
-    [{ id: 'WECOM-a', name: '客户A' }], false, '', 'WECOM-a',
+    'WECOM-a',
     { id: 'WECOM-a', data: { canEdit: true, readOnly: false, access: { actions: {} }, customer: { id: 'WECOM-a', name: '客户A', canEdit: true } }, loading: false, error: '' },
   ]), { team: true });
   const text2 = collectText(Host2({ selectedId: 'WECOM-a' }));
@@ -670,21 +669,21 @@ test('FE-1A · 独立军师快切客按客户 key 销毁计划草稿、校验 ac
 
   // 3. R-01 + P1-06: 权限满足时，按 key="coach-session:<id>" 挂载独立子组件（切客即卸载销毁计划草稿），且上传截图回调点击触发 picker.click() 不抛错
   const { CoachModuleHost: Host3, CoachCustomerSession } = factory(() => makeReact([
-    [{ id: 'WECOM-0123456789abcdef01234567', name: '客户A' }], false, '', 'WECOM-0123456789abcdef01234567',
+    'WECOM-0123456789abcdef01234567',
     { id: 'WECOM-0123456789abcdef01234567', data: { canEdit: true, readOnly: false, access: { actions: { coach: true, uploadScreenshot: true, confirmScreenshot: true } }, customer: { id: 'WECOM-0123456789abcdef01234567', name: '客户A', canEdit: true } }, loading: false, error: '' },
   ]), { team: true });
   const hostTree = Host3({ selectedId: 'WECOM-0123456789abcdef01234567' });
   const sessions = findNodes(hostTree, n => n.tag === CoachCustomerSession);
   assert.equal(sessions.length, 1);
   assert.equal(sessions[0].props.key, 'coach-session:WECOM-0123456789abcdef01234567', '必须按客户 ID 设 key 隔离计划与草稿生命周期');
-  // 渲染 CoachCustomerSession 验证 ScreenshotImport 收到 quickShotPicker 且 onAttach 调用不抛错
+  // 渲染 CoachCustomerSession 验证 ScreenshotImport 收到 quickShotPicker 且 onAttachScreenshot 调用不抛错
   const sessionTree = CoachCustomerSession(sessions[0].props);
-  const shotNode = findNodes(sessionTree, n => typeof n.tag === 'function' && n.tag.name === 'ScreenshotImport')[0];
-  const coachNode = findNodes(sessionTree, n => typeof n.tag === 'function' && n.tag.name === 'CoachPanel')[0];
+  const coachNode = findNodes(sessionTree, n => typeof n.tag === 'function' && n.tag.name === 'CoachChatPanel')[0];
+  const shotNode = coachNode?.props?.screenshotSlot;
   assert.ok(shotNode?.props?.quickShotPicker, 'ScreenshotImport 必须绑定 quickShotPicker ref');
   let clicked = 0;
   shotNode.props.quickShotPicker.current = { click() { clicked += 1; } };
-  coachNode.props.onAttach();
+  coachNode.props.onAttachScreenshot();
   assert.equal(clicked, 1, '点击军师上传截图按钮必须安全触发文件选择器而非抛 TypeError');
 });
 
@@ -793,7 +792,7 @@ test('FE-1A · TeamSalesPanel 仅 hash 变更不丢 iframeReady，query 文档�
 test('FE-1A · 有状态军师会话：切客销毁计划草稿、MOBILE_SESSION_INVALID/撤权plan锁写、SSE不覆盖mediaRevision、bootstrap切角色清能力位（R-01 / P1-01 / P1-06 / P1-07）', async () => {
   const client = buildClient().replace(
     '    if (teamMode) return { SalesPanel };',
-    '    if (teamMode) return { SalesPanel, SalesWorkbench, CoachCustomerSession, CoachPanel };'
+    '    if (teamMode) return { SalesPanel, SalesWorkbench, CoachCustomerSession, CoachChatPanel };'
   );
   const makeStateful = (fetchImpl, initialUrl = 'https://office.example/sales/team') => {
     let factory;
@@ -875,16 +874,17 @@ test('FE-1A · 有状态军师会话：切客销毁计划草稿、MOBILE_SESSION
   sessionA.mount(sessionA.api.CoachCustomerSession, propsA);
   await new Promise(r => setTimeout(r, 25));
   const treeA = sessionA.mount(sessionA.api.CoachCustomerSession, propsA);
-  const coachElA = findAllNodes(treeA, n => typeof n.tag === 'function' && n.tag.name === 'CoachPanel')[0];
-  assert.ok(coachElA?.props?.onNextStep, '客户 A 应支持创建计划建议');
+  const coachElA = findAllNodes(treeA, n => typeof n.tag === 'function' && n.tag.name === 'CoachChatPanel')[0];
+  assert.ok(coachElA?.props?.onCreatePlan, '客户 A 应支持创建计划建议');
   // 打开计划编辑草稿
-  coachElA.props.onNextStep('明天回电确认试听时间');
+  coachElA.props.onCreatePlan('明天回电确认试听时间');
   const treeADraft = sessionA.mount(sessionA.api.CoachCustomerSession, propsA);
   assert.ok(findAllNodes(treeADraft, n => typeof n.tag === 'function' && /PlanEditor|Modal/.test(n.tag.name)).length > 0, '客户 A 已打开计划草稿弹窗');
-  // 触发 onRevoked（模拟 CoachPanel 收到 MOBILE_SESSION_INVALID）→ 立即卸载 ScreenshotImport
+  // 触发 onRevoked（模拟 CoachChatPanel 收到 MOBILE_SESSION_INVALID）→ 立即卸载 ScreenshotImport
   coachElA.props.onRevoked('MOBILE_SESSION_INVALID');
   const treeARevoked = sessionA.mount(sessionA.api.CoachCustomerSession, propsA);
-  assert.equal(findAllNodes(treeARevoked, n => typeof n.tag === 'function' && n.tag.name === 'ScreenshotImport').length, 0, '撤权后必须卸载 ScreenshotImport');
+  const coachElARevoked = findAllNodes(treeARevoked, n => typeof n.tag === 'function' && n.tag.name === 'CoachChatPanel')[0];
+  assert.equal(coachElARevoked?.props?.screenshotSlot, null, '撤权后必须卸载 ScreenshotImport');
   // 切客卸载 A（销毁旧会话控制器与草稿），新会话 B 干净挂载无任何 A 草稿
   sessionA.dispose();
   const sessionB = makeStateful(async url => {
@@ -896,20 +896,24 @@ test('FE-1A · 有状态军师会话：切客销毁计划草稿、MOBILE_SESSION
   assert.equal(findAllNodes(treeB, n => typeof n.tag === 'function' && /PlanEditor|Modal/.test(n.tag.name)).length, 0, '切客到 B 后绝不继承 A 的计划草稿');
   sessionB.dispose();
 
-  // 2. P1-01: CoachPanel 收到 401 MOBILE_SESSION_INVALID 锁死、无重试按钮并回调 onRevoked；plan 返回 403 MOBILE_SALES_REVOKED 时 seedTrigger 绝不发起 POST
+  // 2. P1-01: CoachChatPanel 收到 401 MOBILE_SESSION_INVALID 清空内容并锁死、无重试按钮并回调 onRevoked；plan 返回 403 MOBILE_SALES_REVOKED 时 seedTrigger 绝不发起 POST
   let invalidRevoked = '';
   let markInvSettled;
   const invSettled = new Promise(r => { markInvSettled = r; });
   const coachInv = makeStateful(async url => {
     if (String(url).includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'u'.repeat(43), expiresAt: Date.now() + 600000 });
+    if (String(url).includes('/coach/suggestions')) return Response.json({ items: [] });
     return new Response(JSON.stringify({ code: 'MOBILE_SESSION_INVALID', error: '会话已失效' }), { status: 401 });
   });
-  const invProps = { lead: { id: 'WECOM-1', name: '客户A' }, card: { id: 'WECOM-1', name: '客户A' }, plan: { data: { mediaRevision: 1 } }, onRevoked: c => { invalidRevoked = c; markInvSettled(); } };
-  const invTree = coachInv.mount(coachInv.api.CoachPanel, invProps);
+  const invProps = { customerId: 'WECOM-1', card: { id: 'WECOM-1', name: '客户A' }, plan: { data: { mediaRevision: 1 } }, onRevoked: c => { invalidRevoked = c; markInvSettled(); } };
+  const invTree0 = coachInv.mount(coachInv.api.CoachChatPanel, invProps);
+  findAllNodes(invTree0, n => n.tag === 'textarea')[0].props.onChange({ target: { value: '怎么推进' } });
+  const invTree = coachInv.mount(coachInv.api.CoachChatPanel, invProps);
   findAllNodes(invTree, n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
   await invSettled;
-  const invAfter = coachInv.mount(coachInv.api.CoachPanel, invProps);
+  const invAfter = coachInv.mount(coachInv.api.CoachChatPanel, invProps);
   assert.equal(invalidRevoked, 'MOBILE_SESSION_INVALID', 'MOBILE_SESSION_INVALID 必须回调 onRevoked');
+  assert.equal(coachInv.states[0].length, 0, '失权后必须立即清空对话内容');
   assert.equal(findAllNodes(invAfter, n => n.tag === 'button' && /重试|重新生成/.test(collect(n))).length, 0, 'MOBILE_SESSION_INVALID 后不得保留重试按钮');
   assert.equal(findAllNodes(invAfter, n => n.tag === 'form').length, 0);
   coachInv.dispose();
@@ -917,12 +921,12 @@ test('FE-1A · 有状态军师会话：切客销毁计划草稿、MOBILE_SESSION
   let seedPosts = 0;
   let seedRevoked = '';
   const coachSeedH = makeStateful(async url => {
-    if (String(url).includes('/sidebar/coach')) seedPosts += 1;
+    if (String(url).includes('/coach/chat')) seedPosts += 1;
     return Response.json({ token: 'dsh_m_' + 'v'.repeat(43), expiresAt: Date.now() + 600000 });
   });
   const revokedPlan = { error: Object.assign(new Error('销售权限已撤回'), { status: 403, code: 'MOBILE_SALES_REVOKED' }) };
-  coachSeedH.mount(coachSeedH.api.CoachPanel, {
-    lead: { id: 'WECOM-1', name: '客户A' }, card: { id: 'WECOM-1', name: '客户A' },
+  coachSeedH.mount(coachSeedH.api.CoachChatPanel, {
+    customerId: 'WECOM-1', card: { id: 'WECOM-1', name: '客户A' },
     plan: revokedPlan, seedTrigger: { id: 'seed-1', question: '自动提问' },
     onRevoked: c => { seedRevoked = c; },
   });
@@ -931,38 +935,43 @@ test('FE-1A · 有状态军师会话：切客销毁计划草稿、MOBILE_SESSION
   assert.equal(seedRevoked, 'MOBILE_SALES_REVOKED');
   coachSeedH.dispose();
 
-  // 3. P1-07: 流式生成发起时 plan 尚未返回，流途中 plan 到达 mediaRevision=42，SSE 完成后 answer.mediaRevision 必须保留 42 而非被覆写为 undefined
+  // 3. P1-07: 流式生成发起时 plan 尚未返回，流途中 plan 到达 mediaRevision=42，SSE 完成后消息的 mediaRevision 必须保留 42 而非被覆写为 43
   let releaseStream, markStreamStarted;
   const streamStarted = new Promise(r => { markStreamStarted = r; });
   const streamReady = new Promise(r => { releaseStream = r; });
   const enc = new TextEncoder();
   const coachStreamH = makeStateful(async url => {
     if (String(url).includes('/pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'w'.repeat(43), expiresAt: Date.now() + 600000 });
+    if (String(url).includes('/coach/suggestions')) return Response.json({ items: [] });
     const stream = new ReadableStream({
       async start(controller) {
-        controller.enqueue(enc.encode('event: meta\ndata: {"customerId":"WECOM-1","knowledge":[]}\n\n'));
-        controller.enqueue(enc.encode('event: section\ndata: {"name":"diagnosis"}\n\n'));
+        controller.enqueue(enc.encode('event: meta\ndata: {"conversationId":"c1","customerId":"WECOM-1","knowledge":[]}\n\n'));
+        controller.enqueue(enc.encode('event: status\ndata: {"stage":"answering"}\n\n'));
         controller.enqueue(enc.encode('event: delta\ndata: {"text":"先了解客户痛点"}\n\n'));
         markStreamStarted();
         await streamReady;
+        controller.enqueue(enc.encode('event: answer\ndata: {"messageId":"m1","text":"先了解客户痛点","refs":[],"drafts":[]}\n\n'));
         controller.enqueue(enc.encode('event: done\ndata: {}\n\n'));
         controller.close();
       },
     });
     return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
   });
-  const baseStreamProps = { lead: { id: 'WECOM-1', name: '客户A' }, card: { id: 'WECOM-1', name: '客户A' }, plan: { data: null } };
-  const sTree0 = coachStreamH.mount(coachStreamH.api.CoachPanel, baseStreamProps);
+  const baseStreamProps = { customerId: 'WECOM-1', card: { id: 'WECOM-1', name: '客户A' }, plan: { data: null } };
+  const sTreeInit = coachStreamH.mount(coachStreamH.api.CoachChatPanel, baseStreamProps);
+  findAllNodes(sTreeInit, n => n.tag === 'textarea')[0].props.onChange({ target: { value: '怎么聊' } });
+  const sTree0 = coachStreamH.mount(coachStreamH.api.CoachChatPanel, baseStreamProps);
   findAllNodes(sTree0, n => n.tag === 'form')[0].props.onSubmit({ preventDefault() {} });
   await streamStarted;
   // 流进行中 plan 到达，携带 mediaRevision = 42，随后材料再次更新为 43 → 仍须锁存首版 42
-  coachStreamH.mount(coachStreamH.api.CoachPanel, { ...baseStreamProps, plan: { data: { mediaRevision: 42 } } });
-  coachStreamH.mount(coachStreamH.api.CoachPanel, { ...baseStreamProps, plan: { data: { mediaRevision: 43 } } });
+  coachStreamH.mount(coachStreamH.api.CoachChatPanel, { ...baseStreamProps, plan: { data: { mediaRevision: 42 } } });
+  coachStreamH.mount(coachStreamH.api.CoachChatPanel, { ...baseStreamProps, plan: { data: { mediaRevision: 43 } } });
   releaseStream();
-  for (let i = 0; i < 40 && !coachStreamH.states.some(s => s && s.status === 'done'); i += 1) {
+  const findDoneMsg = () => (Array.isArray(coachStreamH.states[0]) ? coachStreamH.states[0] : []).find(m => m?.role === 'assistant' && m.status === 'done');
+  for (let i = 0; i < 40 && !findDoneMsg(); i += 1) {
     await new Promise(r => setTimeout(r, 10));
   }
-  const finalAnswer = coachStreamH.states.find(s => s && s.status === 'done');
+  const finalAnswer = findDoneMsg();
   assert.equal(finalAnswer?.mediaRevision, 42, 'SSE 完成时必须锁存首个到达的 mediaRevision=42，不得被 43 覆写');
   coachStreamH.dispose();
 

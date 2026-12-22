@@ -2,154 +2,1752 @@
     // never a predicted conversion score or a claim about model inputs.
     function coachContext(data, card) {
       const values = { ...data?.profile };
-      if (!Object.hasOwn(values,'org') && card) values.org = visName(card).organization;
-      const fields = ['city','org','need','worry','buyer','preference'];
+      if (!Object.hasOwn(values, 'org') && card) values.org = visName(card).organization;
+      const fields = ['city', 'org', 'need', 'worry', 'buyer', 'preference'];
       const filled = fields.map(key => !!String(values[key] ?? '').trim());
       const recent = (data?.interactionDays || []).slice().reverse().find(day => day?.customer?.excerpt)?.customer;
-      return { filled, count:filled.filter(Boolean).length, recent, values };
+      return { filled, count: filled.filter(Boolean).length, recent, values };
     }
 
-    function CoachContext({ data, card, onLocate, onProfile, error }) {
-      const { filled, count, recent, values } = coachContext(data,card);
-      const fact = (label,value,icon) => value && h('div',{className:'cx-fact'},
-        h('span',null,visIcon(icon),label),h('span',{title:value},value));
-      return h('section',{className:'cx-context','aria-label':'当前客户重点'},
-        h('div',{className:'line'},h('h2',{className:'row'},visIcon('user'),'客户重点'),
-          visButton(h(Fragment,null,h('span',{className:'micro6','aria-hidden':true},
-            ...filled.map((done,i) => h('i',{key:i,className:done ? '' : 'blank'}))),
-            '画像 ' + (data ? count : '—') + '/6',visIcon('chevron-right')),
-            onProfile,'txt cx-data',null,{title:'查看画像与计划，数字表示已有内容的字段数'})),
-        recent && h('button',{className:'cx-quote',type:'button',
-          onClick:() => onLocate(recent),title:'定位客户最近的沟通记录'},
-          visIcon('quote'),h('span',null,recent.excerpt),visIcon('arrow-right')),
-        fact('需求',values.need,'list-check'),fact('顾虑',values.worry,'alert-circle'),
-        !recent && !values.need && !values.worry && h('small',null,
-          error ? '画像暂未更新，可补充聊天后再提问。' : data ? '还缺少客户需求，试试「破冰五问」。' : '正在读取客户信息…'));
+    const coachPortraitLabels = [
+      ['city', '城市'],
+      ['org', '机构'],
+      ['need', '需求'],
+      ['worry', '顾虑'],
+      ['buyer', '决策人'],
+      ['preference', '偏好'],
+    ];
+
+    function CoachContextPopover({ data, card, error, onOpenCustomer, onChangeCustomer, onClose }) {
+      const { filled, count, recent, values } = coachContext(data, card);
+      const name = card ? visTitle(card) : '当前客户';
+      return h('section', {
+        id: 'coach-profile-popover',
+        className: 'cx-popover cx-profile-pop',
+        role: 'region',
+        'aria-label': '客户画像与重点',
+        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } },
+      },
+      h('div', { className: 'cx-pop-head' },
+        h('div', { className: 'row cut' },
+          visIcon('user', 15),
+          h('strong', { className: 'cut', title: name }, name),
+          card && visGrade(card),
+          h('span', { className: 'cx-micro-wrap', title: '已有内容的画像字段数' },
+            h('span', { className: 'micro6', 'aria-hidden': true },
+              ...filled.map((done, i) => h('i', { key: i, className: done ? '' : 'blank' }))),
+            h('small', null, '画像 ' + (data ? count : '—') + '/6'))),
+        h('div', { className: 'row' },
+          onOpenCustomer && visButton('打开客户档案', onOpenCustomer, 'txt cx-pop-link', 'arrow-up-right'),
+          onChangeCustomer && visButton('换客户', onChangeCustomer, 'txt cx-pop-link'),
+          visTool('x', '收起画像', onClose, 'cx-pop-close'))),
+      recent && h('button', {
+        className: 'cx-quote', type: 'button',
+        onClick: () => onOpenCustomer?.(), title: '打开客户档案查看沟通记录',
+      }, visIcon('quote', 14), h('span', null, recent.excerpt), visIcon('arrow-right', 14)),
+      h('dl', { className: 'cx-portrait-grid' },
+        ...coachPortraitLabels.map(([key, label]) => h('div', { key, className: 'cx-portrait-item' },
+          h('dt', null, label),
+          h('dd', { className: values[key] ? undefined : 'empty', title: values[key] || undefined },
+            String(values[key] ?? '').trim() || '待补充')))),
+      !recent && count === 0 && h('small', { className: 'cx-pop-note' },
+        error ? '画像暂未更新，可附带聊天记录后再提问。'
+          : data ? '画像信息还较少，可在客户档案补充或直接提问。'
+            : '正在读取客户画像…'));
     }
 
-    // A step may advance only when the SSE stream actually reaches it.
-    function coachPhase(a) {
-      if (!a) return -1;
-      if (a.status === 'done') return 3;
-      if (a.drafts?.length || a.section === 'approach') return 2;
-      if (a.section === 'diagnosis' || a.meta) return 1;
-      return 0;
-    }
-    function CoachProgress({answer,onStop}) {
-      const step = coachPhase(answer), failed = answer.status === 'error';
-      const done = step === 3;
-      return h('div',{className:'cx-progress','data-failed':failed},
-        h('div',{className:'line'},
-          h('strong',{className:'row ' + (done ? 'good' : failed ? 'orange' : 'blue'),role:'status'},
-            done ? visIcon('circle-check') : failed ? visIcon('alert-circle') : h('i',{className:'ds-spinner'}),
-            done ? '已生成建议' : failed ? (answer.error?.code === 'PAGE_LEFT' ? '已停止' : '生成未完成') :
-              ['正在读取客户信息','正在分析沟通重点','正在整理建议与草稿'][step]),
-          done && answer.meta?.preset && h('small',null,coachPresetLabel(answer.meta.preset)),
-          !done && !failed && visButton('停止',onStop,'txt')),
-        h('div',{className:'cx-flow','aria-label':'生成进度'},
-          ...['读取资料','分析需求','生成建议'].map((label,i) =>
-            h('span',{key:i,className:i < step ? 'past' : i === step ? 'now' : '',
-              'aria-current':i === step ? 'step' : undefined},label))));
+    function coachSafeUrl(url) {
+      if (typeof url !== 'string') return null;
+      const trimmed = url.trim();
+      const https = httpsLink(trimmed);
+      if (https) return https;
+      try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'http:' && !parsed.username && !parsed.password ? parsed.href : null;
+      } catch { return null; }
     }
 
-    function CoachResult({answer,onNextStep,onViewPlan,data}) {
-      const [choice,choose] = useState(0);
-      const [receipt,setReceipt] = useState(null);
-      const booked = receipt && (data?.items?.find(item => item.id === receipt.id) || receipt);
-      const knowledge = answer.meta?.knowledge || [], status = answer.meta?.knowledgeStatus;
-      const drafts = answer.drafts.filter(item => item.text.trim());
-      const selected = drafts[choice] || drafts[0];
-      const next = answer.text.approach?.trim(), diagnosis = answer.text.diagnosis?.trim();
-      const blocked = coachDraftNeedsPriceCheck({text:next});
-      if (answer.mediaRevision && data?.mediaRevision && answer.mediaRevision !== data.mediaRevision) {
-        return h('div',{className:'cx-error',role:'status'},
-          h('strong',null,'沟通材料已更新'),
-          h('p',null,'上一版草稿已收起，请根据最新记录重新生成。'),
-          booked && visButton('查看已保存的计划',onViewPlan,'txt','calendar-check'));
+    function coachSanitizeStreamingLine(line) {
+      let s = String(line || '');
+      // 隐藏半截未闭合链接的 URL 片段：[文字](https://...
+      s = s.replace(/\[([^\]\n]+)\]\([^)\n]*$/, '$1');
+      // 处理流式半截反引号
+      const ticks = (s.match(/`/g) || []).length;
+      if (ticks % 2 === 1) {
+        if (s.endsWith('`')) s = s.slice(0, -1);
+        else s = s + '`';
       }
-      return h(Fragment,null,
-        selected ? h('div',{className:'cx-replies'},
-          drafts.length > 1 && h('div',{className:'cx-options',role:'group','aria-label':'切换回复草稿'},
-            ...drafts.map((d,i) => visButton('草稿 ' + (i+1),() => choose(i),'',null,{
-              key:i,'aria-pressed':selected === d,title:coachDraftNeedsPriceCheck(d) ? '待核价' : d.text.slice(0,45) }))),
-          h(DraftCard,{key:selected.id + ':' + choice,title:'回复草稿',text:selected.text,
-            priceBlocked:coachDraftNeedsPriceCheck(selected),refs:selected.refs,knowledge,redline:selected.redline}))
-          : h('small',{role:'status'},'本次没有可用的回复草稿，可调整问题重新生成。'),
-        next && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('calendar-check'),'下一步'),
-          h('p',{className:'sales-v2-text'},next),
-          blocked ? h('small',{className:'orange'},'建议涉及未核实价格，请先核价。')
-            : booked ? h('div',{className:'cx-saved',role:'status'},
-              h('strong',{className:'row good'},visIcon('circle-check'),
-                booked.state === 'cancel' ? '计划已取消' : booked.state === 'done' ? '计划已完成' : '已转为内部计划'),
-              h('p',null,booked.title),
-              h('div',{className:'line'},h('small',null,planTime(booked,data?.serverNow)),
-                visButton('查看计划',onViewPlan,'txt','arrow-right')))
-            : onNextStep && visButton('转为内部计划',() => onNextStep(next,setReceipt),'cx-next','calendar-plus')),
-        diagnosis && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('list-check'),'判断依据'),
-          h('p',{className:'sales-v2-text'},diagnosis)),
-        answer.meta?.invalidatedReason && h('small',{className:'cx-hint'},visIcon('info-circle'),
-          '沟通材料已变化，之前的对话不再沿用，本次已按最新资料回答。'),
-        answer.meta?.missingCalls > 0 && h('small',{className:'cx-hint'},visIcon('info-circle'),
-          '有 '+answer.meta.missingCalls+' 次通话缺少完整转写，涉及约定请先核实。'),
-        (status !== 'matched' || answer.meta?.evidenceCoverage === 'partial') &&
-          h('small',{className:'cx-hint'},visIcon('info-circle'),
-            [answer.meta?.evidenceCoverage === 'partial' && '沟通记录可能不完整',
-              status === 'partial' ? '仅参考了部分资料' : status !== 'matched' && '暂无已匹配的知识库依据'].filter(Boolean).join('，') + '，请核对后使用。'));
+      // 处理流式半截加粗 ** 或 __
+      const bolds = (s.match(/\*\*/g) || []).length;
+      if (bolds % 2 === 1) {
+        if (s.endsWith('**')) s = s.slice(0, -2);
+        else s = s.replace(/\*$/, '') + '**';
+      } else {
+        const withoutBolds = s.replace(/\*\*/g, '');
+        if ((withoutBolds.match(/\*/g) || []).length % 2 === 1 && s.endsWith('*')) {
+          s = s.slice(0, -1);
+        }
+      }
+      const underBolds = (s.match(/__/g) || []).length;
+      if (underBolds % 2 === 1) {
+        if (s.endsWith('__')) s = s.slice(0, -2);
+        else s = s.replace(/_$/, '') + '__';
+      }
+      return s;
+    }
+
+    function coachRenderInline(raw, { streaming = false } = {}) {
+      const text = streaming ? coachSanitizeStreamingLine(raw) : String(raw || '');
+      const pattern = /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+(?:\*(?!\*)[^*\n]*)*)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g;
+      const out = [];
+      let last = 0;
+      let key = 0;
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        if (match.index > last) out.push(text.slice(last, match.index));
+        if (match[1] !== undefined) {
+          out.push(h('code', { key: 'c' + (key++), className: 'cx-md-code' }, match[1]));
+        } else if (match[2] !== undefined) {
+          const safe = coachSafeUrl(match[3]);
+          const labelNodes = coachRenderInline(match[2], { streaming: false });
+          if (safe) {
+            out.push(h('a', {
+              key: 'a' + (key++),
+              href: safe,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              className: 'cx-md-link',
+            }, ...labelNodes));
+          } else {
+            out.push(...labelNodes);
+          }
+        } else if (match[4] !== undefined) {
+          out.push(h('strong', { key: 'bi' + (key++) }, h('em', null, ...coachRenderInline(match[4], { streaming: false }))));
+        } else if (match[5] !== undefined || match[6] !== undefined) {
+          const inner = match[5] !== undefined ? match[5] : match[6];
+          out.push(h('strong', { key: 'b' + (key++) }, ...coachRenderInline(inner, { streaming: false })));
+        } else if (match[7] !== undefined) {
+          out.push(h('del', { key: 'd' + (key++) }, ...coachRenderInline(match[7], { streaming: false })));
+        } else if (match[8] !== undefined) {
+          out.push(h('em', { key: 'i' + (key++) }, ...coachRenderInline(match[8], { streaming: false })));
+        }
+        last = pattern.lastIndex;
+      }
+      if (last < text.length) out.push(text.slice(last));
+      return out.length ? out : [text];
+    }
+
+    function coachCleanInlinePlain(raw) {
+      let s = String(raw || '');
+      s = s.replace(/`([^`\n]+)`/g, '$1');
+      s = s.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, '$1');
+      for (let i = 0; i < 2; i += 1) {
+        s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1');
+        s = s.replace(/\*\*([^*\n]+(?:\*(?!\*)[^*\n]*)*)\*\*/g, '$1');
+        s = s.replace(/__([^_\n]+)__/g, '$1');
+        s = s.replace(/~~([^~\n]+)~~/g, '$1');
+      }
+      s = s.replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, '$1');
+      s = s.replace(/\*\*/g, '');
+      return s;
+    }
+
+    const coachTableSepRe = /^\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)+\|?$|^\|?\s*:?-{2,}:?\s*\|$/;
+    const coachPartialTableSepRe = /^\|?\s*[:\-|\s]+$/;
+    const coachOlRe = /^\s*(\d+)(?:[.)]\s+|、\s*(?!\d))(.+)$/;
+    const coachSplitTableRow = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+    const coachIsPipeRow = line => line.includes('|') && line.trim().replace(/\|/g, '').trim().length > 0;
+
+    function coachParseMarkdownBlocks(rawText, { streaming = false } = {}) {
+      const normalized = String(rawText || '').replace(/\r\n?/g, '\n');
+      const lines = normalized.split('\n');
+      const blocks = [];
+      let i = 0;
+
+      const isBlockBoundary = idx => {
+        const line = lines[idx];
+        const trimmed = line.trim();
+        if (!trimmed) return true;
+        if (/^```/.test(trimmed)) return true;
+        if (/^#{1,6}\s+/.test(trimmed)) return true;
+        if (streaming && idx === lines.length - 1 && /^(?:#{1,6}|[-*]{1,2}|`{1,2}|>|\d+[.、)])\s*$/.test(trimmed)) return true;
+        if (/^\s*[-*•]\s+/.test(line)) return true;
+        if (coachOlRe.test(line)) return true;
+        if (/^\s*>\s?/.test(line)) return true;
+        if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) return true;
+        if (coachIsPipeRow(line) && idx + 1 < lines.length &&
+            (coachTableSepRe.test(lines[idx + 1].trim()) ||
+              (streaming && idx + 1 === lines.length - 1 && coachPartialTableSepRe.test(lines[idx + 1].trim()) &&
+                (/^\|/.test(lines[idx + 1].trim()) || lines[idx + 1].includes('-'))))) {
+          return true;
+        }
+        return false;
+      };
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        const isLast = i === lines.length - 1;
+        if (!trimmed) { i += 1; continue; }
+
+        // 流式末尾仅输出了半截标记（如 "#"、"-"、"1."、"--"）时先不闪出裸符号
+        if (streaming && isLast && /^(?:#{1,6}|[-*]{1,2}|`{1,2}|>|\d+[.、)])\s*$/.test(trimmed)) {
+          i += 1;
+          continue;
+        }
+
+        // 代码块
+        if (/^```/.test(trimmed)) {
+          const codeLines = [];
+          i += 1;
+          while (i < lines.length && !/^```/.test(lines[i].trim())) {
+            codeLines.push(lines[i]);
+            i += 1;
+          }
+          if (i < lines.length && /^```/.test(lines[i].trim())) i += 1;
+          if (codeLines.length) blocks.push({ type: 'code', lines: codeLines });
+          continue;
+        }
+
+        // GFM 表格（含流式半截分隔行防闪烁）
+        if (coachIsPipeRow(line) && i + 1 < lines.length) {
+          const nextTrim = lines[i + 1].trim();
+          const fullSep = coachTableSepRe.test(nextTrim);
+          const partialSep = streaming && i + 1 === lines.length - 1 && coachPartialTableSepRe.test(nextTrim) &&
+            (/^\|/.test(nextTrim) || nextTrim.includes('-'));
+          if (fullSep || partialSep) {
+            const headers = coachSplitTableRow(line);
+            const rows = [];
+            i += 2;
+            while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+              const rowTrim = lines[i].trim();
+              if (!coachTableSepRe.test(rowTrim) && !(streaming && i === lines.length - 1 && !coachIsPipeRow(lines[i]))) {
+                const cells = coachSplitTableRow(lines[i]);
+                while (cells.length < headers.length) cells.push('');
+                rows.push(cells.slice(0, headers.length));
+              }
+              i += 1;
+            }
+            blocks.push({ type: 'table', headers, rows, isLast: i >= lines.length });
+            continue;
+          }
+        }
+
+        // 小标题
+        const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+        if (headingMatch) {
+          const headingText = headingMatch[2].trim().replace(/\s+#+\s*$/, '');
+          if (headingText) blocks.push({ type: 'heading', level: headingMatch[1].length, text: headingText, isLast });
+          i += 1;
+          continue;
+        }
+
+        // 分割线
+        if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
+          blocks.push({ type: 'hr' });
+          i += 1;
+          continue;
+        }
+
+        // 引用块
+        if (/^\s*>\s?/.test(line)) {
+          const quoteLines = [];
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+            quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+            i += 1;
+          }
+          blocks.push({ type: 'blockquote', lines: quoteLines, isLast: i >= lines.length });
+          continue;
+        }
+
+        // 无序列表
+        if (/^\s*[-*•]\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+            items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
+            i += 1;
+          }
+          blocks.push({ type: 'ul', items, isLast: i >= lines.length });
+          continue;
+        }
+
+        // 有序列表（支持 1. / 1) / 1、）
+        const olFirst = coachOlRe.exec(line);
+        if (olFirst) {
+          const start = Number(olFirst[1]) || 1;
+          const items = [];
+          while (i < lines.length) {
+            const m = coachOlRe.exec(lines[i]);
+            if (!m) break;
+            items.push(m[2]);
+            i += 1;
+          }
+          blocks.push({ type: 'ol', start, items, isLast: i >= lines.length });
+          continue;
+        }
+
+        // 普通段落
+        const paraLines = [];
+        while (i < lines.length && !isBlockBoundary(i)) {
+          paraLines.push(lines[i]);
+          i += 1;
+        }
+        if (paraLines.length) {
+          blocks.push({ type: 'paragraph', lines: paraLines, isLast: i >= lines.length });
+        } else {
+          i += 1;
+        }
+      }
+      return blocks;
+    }
+
+    function coachRenderMarkdown(rawText, { streaming = false } = {}) {
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming });
+      return blocks.map((block, bIdx) => {
+        if (block.type === 'heading') {
+          const tag = block.level <= 2 ? 'h3' : 'h4';
+          return h(tag, { key: 'h' + bIdx, className: 'cx-md-h cx-md-h' + Math.min(block.level, 4) },
+            ...coachRenderInline(block.text, { streaming: streaming && block.isLast }));
+        }
+        if (block.type === 'code') {
+          return h('pre', { key: 'pre' + bIdx, className: 'cx-md-pre' },
+            h('code', null, block.lines.join('\n')));
+        }
+        if (block.type === 'hr') {
+          return h('hr', { key: 'hr' + bIdx, className: 'cx-md-hr' });
+        }
+        if (block.type === 'blockquote') {
+          return h('blockquote', { key: 'q' + bIdx, className: 'cx-md-quote' },
+            ...block.lines.flatMap((line, lIdx) => [
+              lIdx > 0 && h('br', { key: 'br' + lIdx }),
+              ...coachRenderInline(line, { streaming: streaming && block.isLast && lIdx === block.lines.length - 1 }),
+            ].filter(Boolean)));
+        }
+        if (block.type === 'ul') {
+          return h('ul', { key: 'ul' + bIdx, className: 'cx-md-ul' },
+            ...block.items.map((item, itIdx) => h('li', { key: 'li' + itIdx },
+              ...coachRenderInline(item, { streaming: streaming && block.isLast && itIdx === block.items.length - 1 }))));
+        }
+        if (block.type === 'ol') {
+          return h('ol', { key: 'ol' + bIdx, className: 'cx-md-ol', start: block.start !== 1 ? block.start : undefined },
+            ...block.items.map((item, itIdx) => h('li', { key: 'li' + itIdx },
+              ...coachRenderInline(item, { streaming: streaming && block.isLast && itIdx === block.items.length - 1 }))));
+        }
+        if (block.type === 'table') {
+          return h('div', { key: 'tw' + bIdx, className: 'cx-md-table-wrap' },
+            h('table', { className: 'cx-md-table' },
+              h('thead', null, h('tr', null, ...block.headers.map((cell, cIdx) =>
+                h('th', { key: 'th' + cIdx }, ...coachRenderInline(cell, { streaming: false }))))),
+              block.rows.length > 0 && h('tbody', null, ...block.rows.map((row, rIdx) =>
+                h('tr', { key: 'tr' + rIdx }, ...row.map((cell, cIdx) =>
+                  h('td', { key: 'td' + cIdx }, ...coachRenderInline(cell, {
+                    streaming: streaming && block.isLast && rIdx === block.rows.length - 1 && cIdx === row.length - 1,
+                  }))))))));
+        }
+        return h('p', { key: 'p' + bIdx, className: 'cx-md-p' },
+          ...block.lines.flatMap((line, lIdx) => [
+            lIdx > 0 && h('br', { key: 'br' + lIdx }),
+            ...coachRenderInline(line, { streaming: streaming && block.isLast && lIdx === block.lines.length - 1 }),
+          ].filter(Boolean)));
+      });
+    }
+
+    function coachMarkdownToPlainText(rawText) {
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming: false });
+      const parts = [];
+      for (const block of blocks) {
+        if (block.type === 'heading') {
+          parts.push(coachCleanInlinePlain(block.text));
+        } else if (block.type === 'ul') {
+          parts.push(block.items.map(item => '• ' + coachCleanInlinePlain(item)).join('\n'));
+        } else if (block.type === 'ol') {
+          parts.push(block.items.map((item, idx) => (block.start + idx) + '. ' + coachCleanInlinePlain(item)).join('\n'));
+        } else if (block.type === 'table') {
+          const rows = [block.headers, ...block.rows].map(row => row.map(coachCleanInlinePlain).join(' | '));
+          parts.push(rows.join('\n'));
+        } else if (block.type === 'code') {
+          parts.push(block.lines.join('\n'));
+        } else if (block.type === 'blockquote' || block.type === 'paragraph') {
+          parts.push(block.lines.map(coachCleanInlinePlain).join('\n'));
+        }
+      }
+      return parts.filter(Boolean).join('\n\n').trim();
+    }
+
+    // 回复草稿是发给客户的话：始终保持自然纯文本，不渲染 Markdown，也不残留格式符号
+    function coachDraftPlainText(rawText) {
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming: false });
+      const parts = [];
+      for (const block of blocks) {
+        if (block.type === 'heading') {
+          parts.push(coachCleanInlinePlain(block.text));
+        } else if (block.type === 'ul') {
+          parts.push(block.items.map(coachCleanInlinePlain).join('\n'));
+        } else if (block.type === 'ol') {
+          parts.push(block.items.map((item, idx) => (block.start + idx) + '. ' + coachCleanInlinePlain(item)).join('\n'));
+        } else if (block.type === 'table') {
+          const rows = (block.rows.length ? block.rows : [block.headers])
+            .map(row => row.map(coachCleanInlinePlain).filter(Boolean).join('：'));
+          parts.push(rows.filter(Boolean).join('\n'));
+        } else if (block.type === 'code') {
+          parts.push(block.lines.join('\n'));
+        } else if (block.type === 'blockquote' || block.type === 'paragraph') {
+          parts.push(block.lines.map(coachCleanInlinePlain).join('\n'));
+        }
+      }
+      return parts.filter(Boolean).join('\n\n').trim();
+    }
+
+    function CoachCitations({ knowledge, refs }) {
+      const byRef = new Map((Array.isArray(knowledge) ? knowledge : []).map(item => [item.ref, item]));
+      const rows = [];
+      const seen = new Set();
+      for (const ref of Array.isArray(refs) ? refs : []) {
+        if (seen.has(ref)) continue;
+        const source = byRef.get(ref);
+        if (!source) continue;
+        seen.add(ref);
+        rows.push([ref, source]);
+      }
+      if (!rows.length) return null;
+      return h('div', { className: 'cx-cites', 'aria-label': '引用来源' },
+        h('span', { className: 'cx-cites-label' }, '参考'),
+        h('ul', { className: 'cx-cites-list' }, ...rows.map(([ref, source]) => {
+          const url = coachSafeUrl(source.url);
+          const name = source.title || ref;
+          return h('li', { key: ref },
+            url
+              ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: '打开知识库原文：' + name },
+                name, visIcon('arrow-up-right', 11))
+              : h('span', null, name));
+        })));
+    }
+
+    function CoachDraftCard({ drafts, knowledge, stale = false, canCreatePlan = false, canAnotherDraft = false, onAnotherDraft, onCreatePlan, onViewPlan, planData }) {
+      const list = (Array.isArray(drafts) ? drafts : []).filter(item => typeof item?.text === 'string' && coachDraftPlainText(item.text).length > 0);
+      const [choice, setChoice] = useState(0);
+      const [copyNote, setCopyNote] = useState('');
+      const [receipts, setReceipts] = useState({});
+      const bodyRef = useRef(null);
+      if (!list.length) return null;
+      const safeIndex = choice % list.length;
+      const selected = list[safeIndex];
+      const draftKey = selected.id || String(safeIndex);
+      const draftText = coachDraftPlainText(selected.text);
+      const savedReceipt = receipts[draftKey] || null;
+      const booked = savedReceipt && (planData?.items?.find(item => item.id === savedReceipt.id) || savedReceipt);
+      const priceBlocked = coachDraftNeedsPriceCheck(selected) ||
+        (draftText !== selected.text && coachDraftNeedsPriceCheck({ ...selected, text: draftText }));
+      const warnings = [...new Set([
+        ...(Array.isArray(selected.warnings) ? selected.warnings : []),
+        ...(Array.isArray(selected.redline) ? selected.redline : []),
+      ].map(coachWarningText).filter(Boolean))];
+      const canSwap = list.length > 1 || (canAnotherDraft && !stale);
+
+      function handleSwap() {
+        setCopyNote('');
+        if (list.length > 1) {
+          setChoice(cur => (cur + 1) % list.length);
+        } else if (canAnotherDraft && !stale) {
+          onAnotherDraft?.();
+        }
+      }
+
+      return h('article', { className: 'cx-draft', 'data-stale': stale || undefined, 'aria-label': '回复草稿' },
+        h('div', { className: 'cx-draft-head' },
+          h('div', { className: 'row' },
+            h('strong', null, '回复草稿'),
+            list.length > 1 && h('span', { className: 'pill' }, (safeIndex + 1) + ' / ' + list.length),
+            h('small', null, v2Length(draftText) + ' 字')),
+          h('div', { className: 'cx-draft-ops' },
+            copyNote && h('small', { role: 'status', className: 'cx-copy-note' }, copyNote),
+            stale
+              ? h('span', { className: 'pill orange' }, '材料已失效 · 不可复制')
+              : priceBlocked
+                ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
+                : visButton('复制', async () => setCopyNote(await copyDraft(draftText, bodyRef.current)), 'primary cx-draft-copy', 'copy'),
+            canSwap && visButton('换一条', handleSwap, 'cx-draft-btn', 'refresh', {
+              title: list.length > 1 ? '切换到下一条草稿' : '再生成一条不同角度的草稿',
+            }),
+            !stale && !priceBlocked && canCreatePlan && !booked && visButton('转为计划', () => {
+              onCreatePlan?.(draftText, created => {
+                if (created) setReceipts(cur => ({ ...cur, [draftKey]: created }));
+              });
+            }, 'cx-draft-btn', 'calendar-plus'))),
+        warnings.length > 0 && h('div', { className: 'sales-redline-warn cx-draft-warn', role: 'alert' },
+          glyph('shield', 13),
+          h('span', null, '发送前请核对：' + warnings.join('；'))),
+        h('p', { ref: bodyRef, className: 'cx-draft-text' }, draftText),
+        selected.refs?.length > 0 && h(CoachCitations, { knowledge, refs: selected.refs }),
+        booked && h('div', { className: 'cx-saved', role: 'status' },
+          h('div', { className: 'line' },
+            h('strong', { className: 'row good' }, visIcon('circle-check', 14),
+              booked.state === 'cancel' ? '计划已取消' : booked.state === 'done' ? '计划已完成' : '已转为内部计划'),
+            onViewPlan && visButton('查看计划', onViewPlan, 'txt', 'arrow-right')),
+          h('p', null, booked.title),
+          h('small', null, planTime(booked, planData?.serverNow))));
+    }
+
+    function CoachUserBubble({ message }) {
+      const pastedChars = Number(message.attachments?.pastedChars) || 0;
+      const screenshotCount = Number(message.attachments?.screenshotCount) || 0;
+      const hasAttach = pastedChars > 0 || screenshotCount > 0;
+      const body = String(message.text || '').trim();
+      return h('article', { className: 'cx-msg cx-msg-user', 'aria-label': '我的提问' },
+        h('div', { className: 'cx-bubble cx-bubble-user' },
+          hasAttach && h('div', { className: 'cx-msg-att' },
+            screenshotCount > 0 && h('span', { className: 'pill blue' }, visIcon('photo', 12), '附截图 ' + screenshotCount + ' 批'),
+            pastedChars > 0 && h('span', { className: 'pill' }, visIcon('file-description', 12), '附聊天文本 ' + pastedChars + ' 字')),
+          body
+            ? h('p', { className: 'cx-msg-text' }, message.text)
+            : h('p', { className: 'cx-msg-text cx-msg-muted' }, '已发送附带材料')));
+    }
+
+    function CoachAssistantBubble({ message, isLatest, liveMediaRevision, customerId, locked, running, planData, onStop, onRetry, onAnotherDraft, onCreatePlan, onViewPlan }) {
+      const bodyRef = useRef(null);
+      const [copyNote, setCopyNote] = useState('');
+      // 仅以服务端对该消息的 stale 判定作为锁定依据；仅新增材料时最多轻提示，绝不盲锁草稿
+      const effectiveStale = message.stale === true;
+      const streaming = message.status === 'streaming';
+      const failed = message.status === 'error';
+      const done = message.status === 'done';
+      const hasNewMaterial = Boolean(!effectiveStale && done && customerId &&
+        message.mediaRevision != null && liveMediaRevision != null && message.mediaRevision !== liveMediaRevision);
+      const answerText = done ? String(message.text || '') : String(message.streamingText || '');
+      const plainAnswerText = done ? coachMarkdownToPlainText(answerText) : answerText;
+      const answerPriceBlocked = done && (
+        coachDraftNeedsPriceCheck({ text: answerText, priceVerification: message.priceVerification }) ||
+        (plainAnswerText !== answerText && coachDraftNeedsPriceCheck({ text: plainAnswerText, priceVerification: message.priceVerification }))
+      );
+      const stageText = coachStageLabels[message.stage] || '正在思考…';
+      const validDrafts = done ? (Array.isArray(message.drafts) ? message.drafts : []).filter(d => typeof d?.text === 'string' && coachDraftPlainText(d.text).length > 0) : [];
+      const knowledgeNote = done && message.knowledgeStatus && message.knowledgeStatus !== 'matched'
+        ? (message.knowledgeStatus === 'partial' ? '仅参考了部分知识库资料，请核对后使用。' : '暂无已匹配的知识库依据，请核对后使用。')
+        : '';
+
+      return h('article', { className: 'cx-msg cx-msg-ai', 'aria-label': '军师回答' },
+        h('div', { className: 'cx-ai-avatar', 'aria-hidden': true }, visIcon('sparkles', 15)),
+        h('div', { className: 'cx-bubble cx-bubble-ai', 'data-stale': effectiveStale || undefined },
+          streaming && h('div', { className: 'cx-stream-bar' },
+            h('span', { className: 'row blue', role: 'status' }, h('i', { className: 'ds-spinner' }), stageText),
+            visButton('停止', onStop, 'txt cx-stop-btn', 'player-stop')),
+          effectiveStale && done && h('div', { className: 'cx-stale-note', role: 'status' },
+            visIcon('info-circle', 14),
+            h('span', null, '依据的材料已变更，本条仅供参考，草稿暂不可复制。')),
+          answerText.trim() && h('div', {
+            ref: bodyRef,
+            className: 'cx-md' + (failed ? ' cx-msg-dim' : ''),
+          }, ...coachRenderMarkdown(answerText, { streaming })),
+          done && answerText.trim() && h('div', { className: 'cx-answer-bar' },
+            answerPriceBlocked
+              ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
+              : visButton(copyNote || '复制回答', async () => setCopyNote(await copyDraft(plainAnswerText, bodyRef.current)), 'txt cx-copy-answer', 'copy')),
+          done && validDrafts.length > 0 && h(CoachDraftCard, {
+            key: (message.messageId || message.id) + ':' + validDrafts.length,
+            drafts: validDrafts,
+            knowledge: message.knowledge,
+            stale: effectiveStale,
+            canCreatePlan: Boolean(customerId && onCreatePlan),
+            canAnotherDraft: Boolean(isLatest && !locked && !running && onAnotherDraft),
+            onAnotherDraft,
+            onCreatePlan,
+            onViewPlan,
+            planData,
+          }),
+          done && message.refs?.length > 0 && h(CoachCitations, { knowledge: message.knowledge, refs: message.refs }),
+          hasNewMaterial && h('small', { className: 'cx-note-line' },
+            visIcon('info-circle', 13), '此后有新沟通材料，如需结合最新内容可继续提问。'),
+          done && message.invalidatedReason && h('small', { className: 'cx-note-line' },
+            visIcon('info-circle', 13), '沟通材料已变化，本次已按最新资料回答。'),
+          done && message.missingCalls > 0 && h('small', { className: 'cx-note-line cx-note-warn' },
+            visIcon('alert-circle', 13), '有 ' + message.missingCalls + ' 次通话缺少完整转写，涉及约定请先核实。'),
+          knowledgeNote && h('small', { className: 'cx-note-line' }, visIcon('info-circle', 13), knowledgeNote),
+          failed && h('div', { className: 'cx-error' },
+            h('p', { role: 'alert' }, message.error?.message || '生成未完成，请重试。'),
+            !locked && !running && visButton('重试', () => onRetry?.(message), 'cx-retry-btn', 'refresh'))));
+    }
+
+    function CoachSuggestions({ items, compact = false, disabled = false, onPick }) {
+      if (!Array.isArray(items) || !items.length) return null;
+      return h('div', {
+        className: 'cx-suggestions' + (compact ? ' cx-suggestions-compact' : ''),
+        role: 'region',
+        'aria-label': '推荐问题',
+      },
+      !compact && h('small', { className: 'cx-suggestions-title' }, '可以这样问'),
+      h('div', { className: 'cx-suggestions-list' },
+        ...items.map(item => h('button', {
+          key: item.id,
+          type: 'button',
+          className: 'cx-sug-chip',
+          disabled,
+          title: item.question,
+          onClick: () => onPick?.(item),
+        }, item.label || item.question))));
+    }
+
+    function CoachCustomerPicker({ open, currentId, hasConversation = false, onSelect, onClear, onClose }) {
+      const [query, setQuery] = useState('');
+      const [items, setItems] = useState([]);
+      const [nextCursor, setNextCursor] = useState('');
+      const [asOf, setAsOf] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [loadingMore, setLoadingMore] = useState(false);
+      const [error, setError] = useState('');
+      const [activeIdx, setActiveIdx] = useState(0);
+      const [retryTick, setRetryTick] = useState(0);
+      const scopeRef = useRef(null);
+      const moreRef = useRef(null);
+
+      useEffect(() => {
+        if (!open) {
+          setQuery('');
+          setActiveIdx(0);
+          setError('');
+          return;
+        }
+        const ctrl = new AbortController();
+        scopeRef.current = ctrl;
+        moreRef.current?.abort();
+        moreRef.current = null;
+        setLoading(true);
+        setError('');
+        const run = async () => {
+          try {
+            const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim() });
+            const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
+            if (ctrl.signal.aborted) return;
+            setItems(Array.isArray(res?.items) ? res.items : []);
+            setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+            setAsOf(typeof res?.asOf === 'string' ? res.asOf : '');
+            setActiveIdx(0);
+          } catch (failure) {
+            if (ctrl.signal.aborted) return;
+            setItems([]);
+            setNextCursor('');
+            setError(failure.message || '读取客户列表失败');
+          } finally {
+            if (!ctrl.signal.aborted) setLoading(false);
+          }
+        };
+        const delay = query.trim() ? 180 : 0;
+        const timer = delay ? setTimeout(() => void run(), delay) : (void run(), null);
+        return () => {
+          if (timer) clearTimeout(timer);
+          ctrl.abort();
+          moreRef.current?.abort();
+        };
+      }, [open, query, retryTick]);
+
+      async function loadMore() {
+        if (!nextCursor || loadingMore || loading) return;
+        const ctrl = new AbortController();
+        moreRef.current?.abort();
+        moreRef.current = ctrl;
+        setLoadingMore(true);
+        try {
+          const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim(), cursor: nextCursor });
+          if (asOf) params.set('asOf', asOf);
+          const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          const extra = Array.isArray(res?.items) ? res.items : [];
+          setItems(prev => {
+            const seen = new Set(prev.map(x => x.id));
+            return [...prev, ...extra.filter(x => x?.id && !seen.has(x.id))];
+          });
+          setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+          if (typeof res?.asOf === 'string') setAsOf(res.asOf);
+        } catch (failure) {
+          if (!ctrl.signal.aborted) setError(failure.message || '加载更多失败');
+        } finally {
+          if (!ctrl.signal.aborted) setLoadingMore(false);
+        }
+      }
+
+      if (!open) return null;
+      const safeIdx = items.length ? Math.min(activeIdx, items.length - 1) : 0;
+      return h('div', {
+        className: 'cx-picker-backdrop',
+        onClick: e => { if (e.target === e.currentTarget) onClose?.(); },
+      },
+      h('section', {
+        className: 'cx-picker-dialog',
+        role: 'dialog',
+        'aria-label': '选择提问客户',
+        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } },
+      },
+      h('div', { className: 'cx-pop-head' },
+        h('strong', null, '选择客户'),
+        visTool('x', '关闭客户选择器', onClose, 'cx-pop-close')),
+      h('p', { className: 'cx-picker-hint' },
+        hasConversation ? '更换或移除客户会开始新对话，原对话可在「历史对话」中查看。' : '选择客户后将结合客户画像与聊天记录回答；更换客户会开始新对话。'),
+      h('label', { className: 'cx-picker-search' },
+        visIcon('search', 14),
+        h('input', {
+          type: 'search',
+          autoFocus: true,
+          value: query,
+          'aria-label': '搜索我的客户',
+          placeholder: '搜索客户姓名或机构…',
+          onChange: e => setQuery(e.target.value),
+          onKeyDown: e => {
+            if (e.key === 'Escape') { e.preventDefault(); onClose?.(); return; }
+            if (!items.length) return;
+            if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIdx(i => (i + 1) % items.length); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIdx(i => (i - 1 + items.length) % items.length); }
+            else if (e.key === 'Enter' && !e.isComposing && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
+              e.preventDefault();
+              const pick = items[safeIdx];
+              if (pick) onSelect?.(pick);
+            }
+          },
+        })),
+      currentId && h('button', {
+        type: 'button', className: 'cx-picker-clear',
+        onClick: () => onClear?.(),
+      }, visIcon('x', 14), h('span', null, '不选客户（仅查知识库，开始新对话）')),
+      error && h('div', { className: 'cx-picker-error', role: 'alert' },
+        h('span', null, error),
+        visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
+      !error && loading && h('div', { className: 'cx-picker-state', role: 'status' }, '正在查找客户…'),
+      !error && !loading && !items.length && h('div', { className: 'cx-picker-state' },
+        query.trim() ? '没有找到匹配的客户。' : '你名下还没有客户，可直接提问查知识库。'),
+      !error && items.length > 0 && h('ul', { className: 'cx-picker-list', role: 'listbox', 'aria-label': '客户列表' },
+        ...items.map((item, idx) => h('li', { key: item.id, role: 'option', 'aria-selected': item.id === currentId },
+          h('button', {
+            type: 'button',
+            className: 'cx-picker-item',
+            'data-active': idx === safeIdx || undefined,
+            'data-selected': item.id === currentId || undefined,
+            onMouseEnter: () => setActiveIdx(idx),
+            onClick: () => onSelect?.(item),
+          },
+          h('span', { className: 'cx-picker-name cut' }, visTitle(item)),
+          h('span', { className: 'row' },
+            item.contactRestricted && h('span', { className: 'pill orange' }, '勿扰'),
+            item.grade?.grade && visGrade(item),
+            item.id === currentId && h('span', { className: 'pill blue' }, '当前')))))),
+      !error && nextCursor && h('div', { className: 'cx-picker-foot' },
+        visButton(loadingMore ? '正在加载…' : '加载更多', () => void loadMore(), 'txt', null, { disabled: loadingMore }))));
+    }
+
+    function CoachHistoryDrawer({ open, currentId, activeConversationId, onPick, onClose, onRevoked }) {
+      const [filter, setFilter] = useState('all');
+      const [items, setItems] = useState([]);
+      const [nextCursor, setNextCursor] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [loadingMore, setLoadingMore] = useState(false);
+      const [openingId, setOpeningId] = useState('');
+      const [error, setError] = useState('');
+      const [retryTick, setRetryTick] = useState(0);
+      const openReqRef = useRef(null);
+      const moreRef = useRef(null);
+      const effectiveFilter = filter === 'customer' && currentId ? 'customer' : 'all';
+
+      useEffect(() => {
+        if (!open) {
+          openReqRef.current?.abort();
+          openReqRef.current = null;
+          setOpeningId('');
+          return;
+        }
+        const ctrl = new AbortController();
+        moreRef.current?.abort();
+        moreRef.current = null;
+        setLoading(true);
+        setError('');
+        const params = new URLSearchParams({ limit: '20' });
+        if (effectiveFilter === 'customer' && currentId) params.set('customerId', currentId);
+        v2Request('/coach/conversations?' + params.toString(), { signal: ctrl.signal })
+          .then(res => {
+            if (ctrl.signal.aborted) return;
+            setItems(Array.isArray(res?.items) ? res.items : []);
+            setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+          })
+          .catch(failure => {
+            if (ctrl.signal.aborted) return;
+            if (v2Revocation(failure.code) === 'session') { onRevoked?.(failure.code); onClose?.(); return; }
+            setItems([]);
+            setNextCursor('');
+            setError(failure.message || '读取历史对话失败');
+          })
+          .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
+        return () => {
+          ctrl.abort();
+          moreRef.current?.abort();
+          openReqRef.current?.abort();
+        };
+      }, [open, effectiveFilter, currentId, retryTick]);
+
+      async function loadMore() {
+        if (!nextCursor || loadingMore || loading) return;
+        const ctrl = new AbortController();
+        moreRef.current?.abort();
+        moreRef.current = ctrl;
+        setLoadingMore(true);
+        try {
+          const params = new URLSearchParams({ limit: '20', cursor: nextCursor });
+          if (effectiveFilter === 'customer' && currentId) params.set('customerId', currentId);
+          const res = await v2Request('/coach/conversations?' + params.toString(), { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          const extra = Array.isArray(res?.items) ? res.items : [];
+          setItems(prev => {
+            const seen = new Set(prev.map(x => x.conversationId));
+            return [...prev, ...extra.filter(x => x?.conversationId && !seen.has(x.conversationId))];
+          });
+          setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+        } catch (failure) {
+          if (!ctrl.signal.aborted) setError(failure.message || '加载更多失败');
+        } finally {
+          if (!ctrl.signal.aborted) setLoadingMore(false);
+        }
+      }
+
+      async function openConversation(item) {
+        if (!item?.conversationId) return;
+        openReqRef.current?.abort();
+        const ctrl = new AbortController();
+        openReqRef.current = ctrl;
+        setOpeningId(item.conversationId);
+        setError('');
+        try {
+          const data = await v2Request('/coach/conversations/' + encodeURIComponent(item.conversationId), { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          onPick?.(data);
+        } catch (failure) {
+          if (ctrl.signal.aborted) return;
+          if (v2Revocation(failure.code) === 'session') { onRevoked?.(failure.code); onClose?.(); return; }
+          if (failure.status === 404) {
+            setItems(prev => prev.filter(row => row.conversationId !== item.conversationId));
+            setError('该对话不存在或已无权查看。');
+          } else {
+            setError(failure.message || '打开对话失败，请重试。');
+          }
+        } finally {
+          if (openReqRef.current === ctrl) openReqRef.current = null;
+          if (!ctrl.signal.aborted) setOpeningId('');
+        }
+      }
+
+      if (!open) return null;
+      return h('div', {
+        className: 'cx-drawer-backdrop',
+        onClick: e => { if (e.target === e.currentTarget) onClose?.(); },
+      },
+      h('aside', {
+        className: 'cx-drawer',
+        role: 'dialog',
+        'aria-label': '历史对话',
+        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } },
+      },
+      h('div', { className: 'cx-drawer-head' },
+        h('strong', { className: 'row' }, visIcon('history', 16), '历史对话'),
+        visTool('x', '关闭历史对话', onClose, 'cx-pop-close')),
+      currentId && h('div', { className: 'cx-drawer-tabs', role: 'group', 'aria-label': '历史对话筛选' },
+        visButton('全部对话', () => setFilter('all'), effectiveFilter === 'all' ? 'on' : '', null, { 'aria-pressed': effectiveFilter === 'all' }),
+        visButton('当前客户', () => setFilter('customer'), effectiveFilter === 'customer' ? 'on' : '', null, { 'aria-pressed': effectiveFilter === 'customer' })),
+      error && h('div', { className: 'cx-picker-error', role: 'alert' },
+        h('span', null, error),
+        visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
+      h('div', { className: 'cx-drawer-body' },
+        !error && loading && h('div', { className: 'cx-picker-state', role: 'status' }, '正在读取历史对话…'),
+        !error && !loading && !items.length && h('div', { className: 'cx-picker-state' },
+          effectiveFilter === 'customer' ? '这位客户还没有历史对话。' : '还没有历史对话。'),
+        items.length > 0 && h('ul', { className: 'cx-history-list' },
+          ...items.map(item => h('li', { key: item.conversationId },
+            h('button', {
+              type: 'button',
+              className: 'cx-history-item',
+              disabled: Boolean(openingId),
+              'data-active': item.conversationId === activeConversationId || undefined,
+              onClick: () => void openConversation(item),
+            },
+            h('span', { className: 'cx-history-title cut' }, item.title || '未命名对话'),
+            h('span', { className: 'cx-history-meta' },
+              h('span', { className: 'pill' + (item.customerId ? ' blue' : '') },
+                item.customerId ? (item.customerName || '已选客户') : '知识库'),
+              h('small', null, openingId === item.conversationId ? '正在打开…' : when(item.updatedAt))))))),
+        nextCursor && h('div', { className: 'cx-picker-foot' },
+          visButton(loadingMore ? '正在加载…' : '加载更多', () => void loadMore(), 'txt', null, { disabled: loadingMore })))));
     }
 
     const coachStyles = `
       .sales-native .ds-spinner { width: 13px; height: 13px; display: inline-block; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; flex: none; animation: dsh-turn .8s linear infinite; }
       @keyframes dsh-turn { to { transform: rotate(360deg); } }
       @media (prefers-reduced-motion:reduce) { .sales-native .ds-spinner { animation:none; } }
-      .coach-v, .coach-v .cx-form, .coach-v .cx-results, .coach-v .cx-replies, .coach-v .cx-progress { display:grid; grid-template-columns:minmax(0,1fr); gap: 11px; align-content:start; }
-      .coach-v { padding: 1px 1px 8px; font-size: 13px; gap: 14px; }
-      .coach-v .cx-context { background: var(--blue-soft); border:1px solid var(--blue-stroke); padding: 10px 12px 12px; border-radius: 12px; display:grid; gap: 9px; }
-      .coach-v h2 svg, .coach-v h3 svg, .coach-v .cx-quote svg, .coach-v .cx-scenes svg { color: var(--focus); }
-      .coach-v .cx-data { font-size: 12px; gap: 5px; padding-right: 0; }
-      .coach-v .cx-data .micro6 { gap:2px; margin-right: 2px; }
-      .coach-v .cx-data .micro6 i { width: 5px; height: 11px; }
-      .coach-v .cx-quote { display:flex; text-align:left; align-items:flex-start; background: var(--surface); white-space:normal; gap: 6px; padding:9px; border:1px solid var(--blue-stroke); border-radius:8px; color:var(--ink); font-size:13px; line-height:1.65; }
-      .coach-v .cx-quote span, .coach-v .cx-fact>span+span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; flex:1; }
-      .coach-v .cx-quote svg { margin-top:3px; }
-      .coach-v .cx-fact { display:flex; align-items:baseline; gap:12px; font-size:12px; line-height:1.65; }
-      .coach-v .cx-fact>span:first-child { display:flex; gap:5px; align-items:center; color:var(--quiet); }
-      .coach-v .cx-fact svg, .coach-v .cx-data svg { width:14px; height:14px; }
-      .coach-v .cx-scenes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
-      .coach-v .cx-scenes button { min-height:39px; justify-content:flex-start; gap:7px; padding:8px; font-size:12.5px; border-radius:8px; white-space:normal; text-align:left; }
-      .coach-v .cx-scenes button[aria-pressed=true], .coach-v .cx-options button[aria-pressed=true] { border-color:var(--blue); background:var(--blue-soft); color:var(--focus); font-weight:600; }
-      .coach-v .cx-box { display:grid; gap:4px; padding:10px; border:1px solid var(--line-strong); border-radius:10px; box-shadow:0 2px 4px #16243a08; }
-      .coach-v .cx-box:focus-within { border-color:var(--blue); box-shadow:0 0 0 3px var(--blue-soft); }
-      .sales-visual .coach-v textarea { width:100%; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:8px; font:inherit; padding:9px; line-height:1.6; resize:vertical; min-height:60px; }
-      .sales-visual .coach-v .cx-box textarea { padding:0; border:0; outline:none; resize:none; }
-      .coach-v .cx-box .txt { padding:0; font-size:12px; }
-      .coach-v .cx-paste { color:var(--quiet); font-size:12px; }
-      .coach-v summary { cursor:pointer; padding:2px 0; }
-      .coach-v summary+textarea { margin-top:5px; }
-      .coach-v .cx-send { font-size:14px; min-height:38px; border-radius:9px; }
-      .coach-v .cx-hint { display:flex; align-items:flex-start; justify-content:center; gap:5px; color:var(--quiet); font-size:12px; line-height:1.55; }
-      .coach-v .cx-hint svg { width:14px; height:14px; margin-top:2px; }
-      .coach-v .cx-progress { padding: 4px 1px; }
-      .coach-v .cx-flow { display:flex; align-items:baseline; font-size:11.5px; color:var(--muted); gap:5px; }
-      .coach-v .cx-flow span { text-align:center; flex:1; }
-      .coach-v .cx-flow span:before { content:''; display:block; height:4px; margin-bottom:6px; background:var(--line); border-radius:4px; }
-      .coach-v .cx-flow .now:before { background:var(--blue); }
-      .coach-v .cx-flow .past:before { background:var(--green); }
-      .coach-v .cx-progress[data-failed=true] .now:before { background:var(--warn); }
-      .coach-v .cx-options { display:flex; gap:6px; overflow:auto; }
-      .coach-v .cx-options button { min-height:26px; font-size:12px; flex:1 0 auto; }
-      .coach-v .sales-v2-draft { background:var(--blue-soft); border:1px solid var(--blue-stroke); border-radius:11px; padding:12px; gap:9px; }
-      .coach-v .sales-v2-draft-head { align-items:center; flex-wrap:wrap; }
-      .coach-v .sales-v2-draft-head button { background:var(--cta-bg); color:var(--cta-fg); border-color:transparent; padding:4px 13px; font-size:12px; }
-      .coach-v .sales-v2-text { color:var(--ink); font-size:13px; line-height:1.72; overflow-wrap:anywhere; }
-      .coach-v .sales-v2-draft .sales-v2-text { font-size:14px; }
-      .coach-v .cx-advice { display:grid; gap:7px; padding: 6px 2px; }
-      .coach-v .cx-next { color:var(--focus); border-color:var(--blue-stroke); min-height:34px; }
-      .coach-v .cx-saved { display:grid; gap:6px; padding:10px; border-radius:8px; background:var(--green-soft); border:1px solid var(--green-stroke); overflow-wrap:anywhere; }
-      .coach-v .cx-revise, .coach-v .cx-advice + .cx-advice { border-top:1px solid var(--line); padding-top:12px; }
-      .coach-v .cx-error { display:grid; gap:9px; padding:12px; border:1px solid var(--orange-stroke); color:var(--warn); background:var(--orange-soft); border-radius:10px; }
-      .coach-v .cx-error p { line-height:1.7; overflow-wrap:anywhere; }
-      .coach-v .cx-turn { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
-      .coach-v .cx-ask { justify-self:end; max-width:82%; margin:0; padding:8px 12px; border-radius:10px 2px 10px 10px; background:var(--surface); border:1px solid var(--line); font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
-      .cx-quick { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; font-size:12px; color:var(--muted); }
-      @media (max-width:480px) { .coach-v .cx-scenes button { padding:6px; font-size:12px; } }
+
+      .cx-shell {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+        color: var(--ink);
+        position: relative;
+        overflow: hidden;
+      }
+      .cx-topbar {
+        flex: none;
+        min-height: 50px;
+        padding: 8px 20px;
+        border-bottom: 1px solid var(--line);
+        background: var(--bg);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .cx-topbar-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .cx-topbar-title h1 {
+        margin: 0;
+        font-size: 15.5px;
+        font-weight: 600;
+        color: var(--heading);
+      }
+      .cx-topbar-title svg { color: var(--focus); }
+      .cx-topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+      }
+
+      .cx-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+        overflow: hidden;
+      }
+      .cx-stream {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-color: var(--line-strong) transparent;
+      }
+      .cx-stream-inner {
+        max-width: 820px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 20px 20px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .cx-transition {
+        align-self: center;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .cx-empty {
+        margin: 48px auto 16px;
+        max-width: 520px;
+        text-align: center;
+        display: grid;
+        gap: 8px;
+        justify-items: center;
+      }
+      .cx-empty-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        background: var(--blue-soft);
+        color: var(--focus);
+        border: 1px solid var(--blue-stroke);
+      }
+      .cx-empty h2 { font-size: 16px; font-weight: 600; color: var(--heading); }
+      .cx-empty p { font-size: 13px; color: var(--muted); line-height: 1.6; text-wrap: balance; }
+      .cx-divider {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 6px 0;
+        color: var(--warn);
+        font-size: 12px;
+      }
+      .cx-divider::before, .cx-divider::after {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: var(--orange-stroke);
+      }
+      .cx-divider span {
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--orange-soft);
+        border: 1px solid var(--orange-stroke);
+        white-space: nowrap;
+      }
+
+      .cx-state-card {
+        max-width: 560px;
+        width: 100%;
+        margin: 36px auto 0;
+        padding: 16px 18px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        display: grid;
+        gap: 8px;
+      }
+      .cx-state-card[data-tone="warn"] {
+        border-color: var(--orange-stroke);
+        background: var(--orange-soft);
+      }
+      .cx-state-card[data-tone="warn"] strong { color: var(--warn); }
+      .cx-state-card p { color: var(--muted); font-size: 13px; line-height: 1.6; }
+
+      /* 左右对话气泡 */
+      .cx-msg {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        width: 100%;
+      }
+      .cx-msg-user { justify-content: flex-end; }
+      .cx-msg-ai { justify-content: flex-start; }
+      .cx-ai-avatar {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--blue-soft);
+        border: 1px solid var(--blue-stroke);
+        color: var(--focus);
+        display: grid;
+        place-items: center;
+        flex: none;
+        margin-top: 2px;
+      }
+      .cx-bubble {
+        min-width: 0;
+        border-radius: 14px;
+        padding: 11px 14px;
+        display: grid;
+        gap: 10px;
+        overflow-wrap: anywhere;
+      }
+      .cx-bubble-user {
+        max-width: min(76%, 540px);
+        background: var(--blue-soft);
+        border: 1px solid var(--blue-stroke);
+        border-top-right-radius: 4px;
+        color: var(--ink);
+      }
+      .cx-bubble-ai {
+        max-width: min(92%, 700px);
+        flex: 0 1 auto;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-top-left-radius: 4px;
+        color: var(--ink);
+      }
+      .cx-bubble-ai[data-stale="true"] {
+        border-color: var(--orange-stroke);
+      }
+      .cx-msg-att { display: flex; flex-wrap: wrap; gap: 6px; }
+      .cx-msg-text {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.72;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+      }
+      .cx-md {
+        display: grid;
+        gap: 8px;
+        font-size: 13.5px;
+        line-height: 1.72;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      .cx-md-p { margin: 0; white-space: pre-wrap; }
+      .cx-md-h { margin: 4px 0 0; font-weight: 600; color: var(--heading); line-height: 1.45; }
+      .cx-md-h1, .cx-md-h2 { font-size: 14.5px; }
+      .cx-md-h3, .cx-md-h4 { font-size: 13.5px; }
+      .cx-md-ul, .cx-md-ol {
+        margin: 0;
+        padding-left: 20px;
+        display: grid;
+        gap: 4px;
+      }
+      .cx-md-ul li, .cx-md-ol li { padding-left: 2px; }
+      .cx-md-quote {
+        margin: 0;
+        padding: 6px 10px;
+        border-left: 3px solid var(--blue-stroke);
+        background: var(--well);
+        border-radius: 0 7px 7px 0;
+        color: var(--muted);
+      }
+      .cx-md-hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+      .cx-md-code {
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 12px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--well);
+        border: 1px solid var(--line);
+      }
+      .cx-md-pre {
+        margin: 0;
+        padding: 9px 11px;
+        border-radius: 8px;
+        background: var(--well);
+        border: 1px solid var(--line);
+        overflow-x: auto;
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.55;
+      }
+      .cx-md-link { color: var(--focus); text-decoration: none; }
+      .cx-md-link:hover { text-decoration: underline; }
+      .cx-md-table-wrap {
+        width: 100%;
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--card);
+      }
+      .cx-md-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+        line-height: 1.55;
+      }
+      .cx-md-table th, .cx-md-table td {
+        padding: 7px 10px;
+        text-align: left;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      .cx-md-table th {
+        font-weight: 600;
+        color: var(--heading);
+        background: var(--surface);
+        white-space: nowrap;
+      }
+      .cx-md-table tr:last-child td { border-bottom: 0; }
+      .cx-msg-muted { color: var(--muted); font-size: 12.5px; }
+      .cx-msg-dim { opacity: .62; }
+      .cx-stream-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 12.5px;
+      }
+      .cx-stop-btn { color: var(--muted); }
+      .cx-stop-btn:hover { color: var(--err); }
+      .cx-stale-note {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 9px;
+        border-radius: 8px;
+        background: var(--orange-soft);
+        border: 1px solid var(--orange-stroke);
+        color: var(--warn);
+        font-size: 12px;
+      }
+      .cx-answer-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .cx-copy-answer {
+        font-size: 12px;
+        color: var(--muted);
+        padding: 2px 6px;
+      }
+      .cx-copy-answer:hover { color: var(--ink); }
+
+      /* 回答气泡内的回复草稿卡 */
+      .cx-draft {
+        display: grid;
+        gap: 9px;
+        padding: 12px 13px;
+        border-radius: 11px;
+        background: var(--card);
+        border: 1px solid var(--blue-stroke);
+      }
+      .cx-draft[data-stale="true"] {
+        border-color: var(--line-strong);
+        background: var(--bg);
+      }
+      .cx-draft-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .cx-draft-ops {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .cx-draft-copy { min-height: 26px; padding: 2px 11px; font-size: 12px; }
+      .cx-draft-btn { min-height: 26px; padding: 2px 9px; font-size: 12px; color: var(--ink); }
+      .cx-draft-text {
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.72;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+      }
+      .cx-draft-warn { margin: 0; }
+      .cx-copy-note { color: var(--ok); font-size: 12px; }
+      .cx-saved {
+        display: grid;
+        gap: 5px;
+        padding: 9px 11px;
+        border-radius: 8px;
+        background: var(--green-soft);
+        border: 1px solid var(--green-stroke);
+        overflow-wrap: anywhere;
+      }
+      .cx-saved p { font-size: 13px; color: var(--ink); }
+
+      /* 低调引用来源 */
+      .cx-cites {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 11.5px;
+        color: var(--muted);
+        padding-top: 2px;
+      }
+      .cx-cites-label { flex: none; color: var(--subtle); }
+      .cx-cites-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px 8px;
+      }
+      .cx-cites-list a, .cx-cites-list span {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: var(--muted);
+        text-decoration: none;
+        padding: 1px 6px;
+        border-radius: 5px;
+        background: var(--well);
+        border: 1px solid var(--line);
+      }
+      .cx-cites-list a:hover { color: var(--focus); border-color: var(--blue-stroke); background: var(--blue-soft); }
+      .cx-note-line {
+        display: flex;
+        align-items: flex-start;
+        gap: 5px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .cx-note-line svg { margin-top: 2px; }
+      .cx-note-warn { color: var(--warn); }
+      .cx-error {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px 12px;
+        border: 1px solid var(--orange-stroke);
+        color: var(--warn);
+        background: var(--orange-soft);
+        border-radius: 9px;
+      }
+      .cx-error p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; flex: 1 1 200px; }
+
+      .cx-jump-bottom {
+        position: absolute;
+        left: 50%;
+        bottom: 10px;
+        transform: translateX(-50%);
+        z-index: 4;
+        border-radius: 999px;
+        padding: 4px 12px;
+        background: var(--card);
+        border: 1px solid var(--line-strong);
+        box-shadow: 0 4px 14px rgba(15, 17, 21, 0.12);
+        font-size: 12px;
+        color: var(--ink);
+      }
+
+      /* 底部输入区 */
+      .cx-dock {
+        flex: none;
+        background: var(--bg);
+        border-top: 1px solid var(--line-soft);
+        padding: 8px 20px 14px;
+      }
+      .cx-dock-inner {
+        max-width: 820px;
+        width: 100%;
+        margin: 0 auto;
+        display: grid;
+        gap: 8px;
+        position: relative;
+      }
+      .cx-shot-slot:empty { display: none; }
+      .cx-shot-slot { display: grid; gap: 6px; max-height: min(46dvh, 420px); overflow-y: auto; }
+      .cx-shot-slot .sales-soft-card { margin: 0; }
+
+      /* 推荐问题 */
+      .cx-suggestions {
+        display: grid;
+        gap: 6px;
+      }
+      .cx-suggestions-title { color: var(--subtle); font-size: 11.5px; }
+      .cx-suggestions-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .cx-sug-chip {
+        min-height: 28px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--line-strong);
+        background: var(--surface);
+        color: var(--ink);
+        font-size: 12px;
+        font-weight: 400;
+        white-space: nowrap;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .cx-sug-chip:hover:not(:disabled) {
+        border-color: var(--blue-stroke);
+        background: var(--blue-soft);
+        color: var(--focus);
+      }
+      .cx-suggestions-compact .cx-suggestions-list {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+      }
+      .cx-suggestions-compact .cx-suggestions-list::-webkit-scrollbar { display: none; }
+      .cx-suggestions-compact .cx-sug-chip {
+        min-height: 24px;
+        padding: 2px 9px;
+        font-size: 11.5px;
+        flex: none;
+      }
+
+      /* 展开画像卡 */
+      .cx-popover {
+        border: 1px solid var(--line-strong);
+        border-radius: 12px;
+        background: var(--card);
+        box-shadow: 0 10px 28px rgba(15, 17, 21, 0.12);
+        padding: 12px 14px;
+        display: grid;
+        gap: 10px;
+        max-height: min(42dvh, 360px);
+        overflow-y: auto;
+      }
+      .cx-pop-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .cx-pop-link { font-size: 12px; }
+      .cx-pop-close { width: 26px; min-height: 26px; color: var(--muted); }
+      .cx-micro-wrap { display: inline-flex; align-items: center; gap: 5px; }
+      .cx-micro-wrap .micro6 { gap: 2px; }
+      .cx-micro-wrap .micro6 i { width: 4px; height: 10px; }
+      .cx-quote {
+        display: flex;
+        text-align: left;
+        align-items: flex-start;
+        background: var(--surface);
+        white-space: normal;
+        gap: 7px;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--ink);
+        font-size: 12.5px;
+        line-height: 1.6;
+      }
+      .cx-quote span {
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        flex: 1;
+      }
+      .cx-portrait-grid {
+        margin: 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px 12px;
+      }
+      .cx-portrait-item { display: grid; gap: 2px; min-width: 0; }
+      .cx-portrait-item dt { font-size: 11px; color: var(--subtle); }
+      .cx-portrait-item dd {
+        margin: 0;
+        font-size: 12.5px;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cx-portrait-item dd.empty { color: var(--subtle); }
+      .cx-pop-note { color: var(--muted); }
+
+      /* 粘贴文本抽屉 */
+      .cx-paste-panel {
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: var(--surface);
+        padding: 9px 11px;
+        display: grid;
+        gap: 6px;
+      }
+      .cx-paste-panel textarea {
+        width: 100%;
+        min-height: 76px;
+        max-height: 180px;
+        resize: vertical;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--card);
+        padding: 8px 10px;
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: var(--ink);
+      }
+
+      /* 统一输入框 */
+      .cx-composer {
+        border: 1px solid var(--line-strong);
+        border-radius: 14px;
+        background: var(--card);
+        padding: 8px 10px 8px 12px;
+        display: grid;
+        gap: 6px;
+        box-shadow: 0 2px 10px rgba(15, 17, 21, 0.04);
+      }
+      .cx-composer:focus-within {
+        border-color: var(--blue);
+        box-shadow: 0 0 0 3px var(--blue-soft);
+      }
+      .cx-composer[data-disabled="true"] {
+        background: var(--surface);
+        opacity: .92;
+      }
+      .cx-composer-top {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .cx-cust-chip {
+        display: inline-flex;
+        align-items: center;
+        border-radius: 999px;
+        background: var(--blue-soft);
+        border: 1px solid var(--blue-stroke);
+        color: var(--focus);
+        max-width: 100%;
+      }
+      .cx-cust-chip[data-warn="true"] {
+        background: var(--orange-soft);
+        border-color: var(--orange-stroke);
+        color: var(--warn);
+      }
+      .cx-cust-main {
+        border: 0;
+        background: transparent;
+        color: inherit;
+        min-height: 24px;
+        padding: 2px 6px 2px 9px;
+        font-size: 12px;
+        font-weight: 500;
+        border-radius: 999px 0 0 999px;
+        max-width: 240px;
+      }
+      .cx-cust-main:hover { background: transparent; opacity: .82; }
+      .cx-cust-remove {
+        border: 0;
+        background: transparent;
+        color: inherit;
+        min-height: 24px;
+        width: 24px;
+        padding: 0;
+        border-radius: 0 999px 999px 0;
+      }
+      .cx-cust-remove:hover { background: rgba(128, 128, 128, 0.14); }
+      .cx-cust-pick-btn {
+        min-height: 24px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 12px;
+        color: var(--muted);
+        border-style: dashed;
+      }
+      .cx-cust-pick-btn:hover { color: var(--focus); border-color: var(--blue-stroke); background: var(--blue-soft); }
+      .cx-cust-swap { min-height: 24px; padding: 2px 6px; font-size: 11.5px; color: var(--muted); }
+      .cx-cust-swap:hover { color: var(--focus); }
+      .cx-att-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 4px 1px 8px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        background: var(--well);
+        border: 1px solid var(--line);
+        color: var(--ink);
+      }
+      .cx-att-chip button {
+        border: 0;
+        background: transparent;
+        min-height: 20px;
+        padding: 0 4px;
+        color: var(--muted);
+      }
+      .cx-input {
+        width: 100%;
+        min-height: 44px;
+        max-height: 168px;
+        field-sizing: content;
+        resize: none;
+        border: 0;
+        outline: none;
+        padding: 2px 2px;
+        background: transparent;
+        color: var(--ink);
+        font-size: 13.5px;
+        line-height: 1.6;
+        overflow-y: auto;
+      }
+      .cx-composer-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .cx-attach-wrap { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+      .cx-attach-btn {
+        min-height: 28px;
+        padding: 2px 9px;
+        border-radius: 8px;
+        color: var(--muted);
+        border-color: var(--line);
+        background: var(--surface);
+        font-size: 12px;
+      }
+      .cx-attach-btn:hover:not(:disabled) { color: var(--ink); background: var(--surface-hover); }
+      .cx-attach-menu {
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 6px);
+        z-index: 15;
+        min-width: 210px;
+        padding: 5px;
+        border-radius: 10px;
+        border: 1px solid var(--line-strong);
+        background: var(--card);
+        box-shadow: 0 10px 28px rgba(15, 17, 21, 0.16);
+        display: grid;
+        gap: 2px;
+      }
+      .cx-attach-item {
+        width: 100%;
+        justify-content: flex-start;
+        border: 0;
+        background: transparent;
+        padding: 7px 9px;
+        border-radius: 7px;
+        font-size: 12.5px;
+        font-weight: 400;
+        color: var(--ink);
+        text-align: left;
+      }
+      .cx-attach-item:hover:not(:disabled) { background: var(--surface-hover); }
+      .cx-attach-item small { margin-left: auto; font-size: 11px; color: var(--subtle); }
+      .cx-send-area { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+      .cx-send-btn {
+        min-height: 30px;
+        padding: 0 13px;
+        border-radius: 9px;
+        font-size: 12.5px;
+      }
+      .cx-foot-hint {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        font-size: 11.5px;
+        color: var(--subtle);
+      }
+
+      /* 客户选择器弹层 */
+      .cx-picker-backdrop, .cx-drawer-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 40;
+        background: rgba(15, 17, 21, 0.32);
+        display: flex;
+      }
+      .cx-picker-backdrop { align-items: center; justify-content: center; padding: 16px; }
+      .cx-picker-dialog {
+        width: min(440px, 100%);
+        max-height: min(560px, 86dvh);
+        background: var(--card);
+        border: 1px solid var(--line-strong);
+        border-radius: 14px;
+        padding: 14px 16px;
+        box-shadow: 0 18px 48px rgba(15, 17, 21, 0.22);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .cx-picker-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+      .cx-picker-search {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 10px;
+        border: 1px solid var(--line-strong);
+        border-radius: 9px;
+        background: var(--surface);
+        color: var(--muted);
+      }
+      .cx-picker-search:focus-within { border-color: var(--blue); background: var(--card); }
+      .cx-picker-search input { flex: 1; border: 0; outline: none; background: transparent; color: var(--ink); font-size: 13px; }
+      .cx-picker-clear {
+        justify-content: flex-start;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px dashed var(--line-strong);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .cx-picker-clear:hover { color: var(--ink); background: var(--surface-hover); }
+      .cx-picker-list, .cx-history-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        overflow-y: auto;
+        display: grid;
+        gap: 4px;
+      }
+      .cx-picker-list { flex: 1; min-height: 0; }
+      .cx-picker-item {
+        width: 100%;
+        justify-content: space-between;
+        padding: 8px 10px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--ink);
+        font-weight: 400;
+        text-align: left;
+      }
+      .cx-picker-item:hover, .cx-picker-item[data-active="true"] { background: var(--surface-hover); }
+      .cx-picker-item[data-selected="true"] { background: var(--blue-soft); border-color: var(--blue-stroke); }
+      .cx-picker-name { font-size: 13px; font-weight: 500; }
+      .cx-picker-state { padding: 18px 8px; text-align: center; color: var(--muted); font-size: 12.5px; }
+      .cx-picker-error {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--red-soft);
+        border: 1px solid var(--red-stroke);
+        color: var(--err);
+        font-size: 12.5px;
+      }
+      .cx-picker-foot { display: flex; justify-content: center; padding-top: 4px; }
+
+      /* 历史对话抽屉 */
+      .cx-drawer-backdrop { justify-content: flex-end; }
+      .cx-drawer {
+        width: min(360px, 100vw);
+        height: 100%;
+        background: var(--card);
+        border-left: 1px solid var(--line-strong);
+        box-shadow: -12px 0 36px rgba(15, 17, 21, 0.16);
+        padding: 14px 14px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .cx-drawer-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--line);
+      }
+      .cx-drawer-tabs { display: flex; gap: 6px; }
+      .cx-drawer-tabs button { flex: 1; min-height: 28px; font-size: 12px; color: var(--muted); }
+      .cx-drawer-tabs button.on { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--focus); font-weight: 600; }
+      .cx-drawer-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+      .cx-history-item {
+        width: 100%;
+        display: grid;
+        gap: 5px;
+        padding: 9px 10px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: var(--bg);
+        text-align: left;
+        font-weight: 400;
+      }
+      .cx-history-item:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--line-strong); }
+      .cx-history-item[data-active="true"] { background: var(--blue-soft); border-color: var(--blue-stroke); }
+      .cx-history-title { font-size: 13px; font-weight: 500; color: var(--ink); }
+      .cx-history-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+      @media (max-width: 640px) {
+        .cx-topbar { padding: 8px 12px; }
+        .cx-stream-inner { padding: 14px 12px 18px; gap: 12px; }
+        .cx-dock { padding: 8px 12px 12px; }
+        .cx-bubble-user { max-width: 88%; }
+        .cx-bubble-ai { max-width: 100%; }
+        .cx-ai-avatar { display: none; }
+        .cx-portrait-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .cx-cust-main { max-width: 170px; }
+      }
     `;

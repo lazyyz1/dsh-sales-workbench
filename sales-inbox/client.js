@@ -2070,23 +2070,6 @@ function screenshotDraftImages(item, localFiles) {
         border-bottom: 1px solid var(--line);
       }
       .sales-module-head h2 { margin: 0; font-size: 17px; font-weight: 600; color: var(--heading); }
-      .sales-coach-mode { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-      .sales-coach-host-pick {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .sales-coach-host-pick select {
-        height: 32px;
-        min-width: 220px;
-        padding: 0 10px;
-        border: 1px solid var(--line-strong);
-        border-radius: 7px;
-        background: var(--bg);
-        color: var(--ink);
-        font-size: 13px;
-      }
       .sales-cmdbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
       .sales-cmdbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
       .sales-brand-pill {
@@ -3653,6 +3636,10 @@ function screenshotDraftImages(item, localFiles) {
       'edit': [["path",{"d":"M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1"}],["path",{"d":"M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415z"}],["path",{"d":"M16 5l3 3"}]],
       'shield-check': [["path",{"d":"M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06"}],["path",{"d":"M15 19l2 2l4 -4"}]],
       'arrow-up-right': [["path",{"d":"M17 7l-10 10"}],["path",{"d":"M8 7l9 0l0 9"}]],
+      'arrow-up': [["path",{"d":"M12 5l0 14"}],["path",{"d":"M18 11l-6 -6"}],["path",{"d":"M6 11l6 -6"}]],
+      'paperclip': [["path",{"d":"M15 7l-6.5 6.5a1.5 1.5 0 0 0 3 3l6.5 -6.5a3 3 0 0 0 -6 -6l-6.5 6.5a4.5 4.5 0 0 0 9 9l6.5 -6.5"}]],
+      'copy': [["path",{"d":"M7 7m0 2.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z"}],["path",{"d":"M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"}]],
+      'player-stop': [["path",{"d":"M5 5m0 2a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2z"}]],
     };
 
     function visIcon(name, size = 16) {
@@ -4913,156 +4900,1754 @@ function screenshotDraftImages(item, localFiles) {
     // never a predicted conversion score or a claim about model inputs.
     function coachContext(data, card) {
       const values = { ...data?.profile };
-      if (!Object.hasOwn(values,'org') && card) values.org = visName(card).organization;
-      const fields = ['city','org','need','worry','buyer','preference'];
+      if (!Object.hasOwn(values, 'org') && card) values.org = visName(card).organization;
+      const fields = ['city', 'org', 'need', 'worry', 'buyer', 'preference'];
       const filled = fields.map(key => !!String(values[key] ?? '').trim());
       const recent = (data?.interactionDays || []).slice().reverse().find(day => day?.customer?.excerpt)?.customer;
-      return { filled, count:filled.filter(Boolean).length, recent, values };
+      return { filled, count: filled.filter(Boolean).length, recent, values };
     }
 
-    function CoachContext({ data, card, onLocate, onProfile, error }) {
-      const { filled, count, recent, values } = coachContext(data,card);
-      const fact = (label,value,icon) => value && h('div',{className:'cx-fact'},
-        h('span',null,visIcon(icon),label),h('span',{title:value},value));
-      return h('section',{className:'cx-context','aria-label':'当前客户重点'},
-        h('div',{className:'line'},h('h2',{className:'row'},visIcon('user'),'客户重点'),
-          visButton(h(Fragment,null,h('span',{className:'micro6','aria-hidden':true},
-            ...filled.map((done,i) => h('i',{key:i,className:done ? '' : 'blank'}))),
-            '画像 ' + (data ? count : '—') + '/6',visIcon('chevron-right')),
-            onProfile,'txt cx-data',null,{title:'查看画像与计划，数字表示已有内容的字段数'})),
-        recent && h('button',{className:'cx-quote',type:'button',
-          onClick:() => onLocate(recent),title:'定位客户最近的沟通记录'},
-          visIcon('quote'),h('span',null,recent.excerpt),visIcon('arrow-right')),
-        fact('需求',values.need,'list-check'),fact('顾虑',values.worry,'alert-circle'),
-        !recent && !values.need && !values.worry && h('small',null,
-          error ? '画像暂未更新，可补充聊天后再提问。' : data ? '还缺少客户需求，试试「破冰五问」。' : '正在读取客户信息…'));
+    const coachPortraitLabels = [
+      ['city', '城市'],
+      ['org', '机构'],
+      ['need', '需求'],
+      ['worry', '顾虑'],
+      ['buyer', '决策人'],
+      ['preference', '偏好'],
+    ];
+
+    function CoachContextPopover({ data, card, error, onOpenCustomer, onChangeCustomer, onClose }) {
+      const { filled, count, recent, values } = coachContext(data, card);
+      const name = card ? visTitle(card) : '当前客户';
+      return h('section', {
+        id: 'coach-profile-popover',
+        className: 'cx-popover cx-profile-pop',
+        role: 'region',
+        'aria-label': '客户画像与重点',
+        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } },
+      },
+      h('div', { className: 'cx-pop-head' },
+        h('div', { className: 'row cut' },
+          visIcon('user', 15),
+          h('strong', { className: 'cut', title: name }, name),
+          card && visGrade(card),
+          h('span', { className: 'cx-micro-wrap', title: '已有内容的画像字段数' },
+            h('span', { className: 'micro6', 'aria-hidden': true },
+              ...filled.map((done, i) => h('i', { key: i, className: done ? '' : 'blank' }))),
+            h('small', null, '画像 ' + (data ? count : '—') + '/6'))),
+        h('div', { className: 'row' },
+          onOpenCustomer && visButton('打开客户档案', onOpenCustomer, 'txt cx-pop-link', 'arrow-up-right'),
+          onChangeCustomer && visButton('换客户', onChangeCustomer, 'txt cx-pop-link'),
+          visTool('x', '收起画像', onClose, 'cx-pop-close'))),
+      recent && h('button', {
+        className: 'cx-quote', type: 'button',
+        onClick: () => onOpenCustomer?.(), title: '打开客户档案查看沟通记录',
+      }, visIcon('quote', 14), h('span', null, recent.excerpt), visIcon('arrow-right', 14)),
+      h('dl', { className: 'cx-portrait-grid' },
+        ...coachPortraitLabels.map(([key, label]) => h('div', { key, className: 'cx-portrait-item' },
+          h('dt', null, label),
+          h('dd', { className: values[key] ? undefined : 'empty', title: values[key] || undefined },
+            String(values[key] ?? '').trim() || '待补充')))),
+      !recent && count === 0 && h('small', { className: 'cx-pop-note' },
+        error ? '画像暂未更新，可附带聊天记录后再提问。'
+          : data ? '画像信息还较少，可在客户档案补充或直接提问。'
+            : '正在读取客户画像…'));
     }
 
-    // A step may advance only when the SSE stream actually reaches it.
-    function coachPhase(a) {
-      if (!a) return -1;
-      if (a.status === 'done') return 3;
-      if (a.drafts?.length || a.section === 'approach') return 2;
-      if (a.section === 'diagnosis' || a.meta) return 1;
-      return 0;
-    }
-    function CoachProgress({answer,onStop}) {
-      const step = coachPhase(answer), failed = answer.status === 'error';
-      const done = step === 3;
-      return h('div',{className:'cx-progress','data-failed':failed},
-        h('div',{className:'line'},
-          h('strong',{className:'row ' + (done ? 'good' : failed ? 'orange' : 'blue'),role:'status'},
-            done ? visIcon('circle-check') : failed ? visIcon('alert-circle') : h('i',{className:'ds-spinner'}),
-            done ? '已生成建议' : failed ? (answer.error?.code === 'PAGE_LEFT' ? '已停止' : '生成未完成') :
-              ['正在读取客户信息','正在分析沟通重点','正在整理建议与草稿'][step]),
-          done && answer.meta?.preset && h('small',null,coachPresetLabel(answer.meta.preset)),
-          !done && !failed && visButton('停止',onStop,'txt')),
-        h('div',{className:'cx-flow','aria-label':'生成进度'},
-          ...['读取资料','分析需求','生成建议'].map((label,i) =>
-            h('span',{key:i,className:i < step ? 'past' : i === step ? 'now' : '',
-              'aria-current':i === step ? 'step' : undefined},label))));
+    function coachSafeUrl(url) {
+      if (typeof url !== 'string') return null;
+      const trimmed = url.trim();
+      const https = httpsLink(trimmed);
+      if (https) return https;
+      try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'http:' && !parsed.username && !parsed.password ? parsed.href : null;
+      } catch { return null; }
     }
 
-    function CoachResult({answer,onNextStep,onViewPlan,data}) {
-      const [choice,choose] = useState(0);
-      const [receipt,setReceipt] = useState(null);
-      const booked = receipt && (data?.items?.find(item => item.id === receipt.id) || receipt);
-      const knowledge = answer.meta?.knowledge || [], status = answer.meta?.knowledgeStatus;
-      const drafts = answer.drafts.filter(item => item.text.trim());
-      const selected = drafts[choice] || drafts[0];
-      const next = answer.text.approach?.trim(), diagnosis = answer.text.diagnosis?.trim();
-      const blocked = coachDraftNeedsPriceCheck({text:next});
-      if (answer.mediaRevision && data?.mediaRevision && answer.mediaRevision !== data.mediaRevision) {
-        return h('div',{className:'cx-error',role:'status'},
-          h('strong',null,'沟通材料已更新'),
-          h('p',null,'上一版草稿已收起，请根据最新记录重新生成。'),
-          booked && visButton('查看已保存的计划',onViewPlan,'txt','calendar-check'));
+    function coachSanitizeStreamingLine(line) {
+      let s = String(line || '');
+      // 隐藏半截未闭合链接的 URL 片段：[文字](https://...
+      s = s.replace(/\[([^\]\n]+)\]\([^)\n]*$/, '$1');
+      // 处理流式半截反引号
+      const ticks = (s.match(/`/g) || []).length;
+      if (ticks % 2 === 1) {
+        if (s.endsWith('`')) s = s.slice(0, -1);
+        else s = s + '`';
       }
-      return h(Fragment,null,
-        selected ? h('div',{className:'cx-replies'},
-          drafts.length > 1 && h('div',{className:'cx-options',role:'group','aria-label':'切换回复草稿'},
-            ...drafts.map((d,i) => visButton('草稿 ' + (i+1),() => choose(i),'',null,{
-              key:i,'aria-pressed':selected === d,title:coachDraftNeedsPriceCheck(d) ? '待核价' : d.text.slice(0,45) }))),
-          h(DraftCard,{key:selected.id + ':' + choice,title:'回复草稿',text:selected.text,
-            priceBlocked:coachDraftNeedsPriceCheck(selected),refs:selected.refs,knowledge,redline:selected.redline}))
-          : h('small',{role:'status'},'本次没有可用的回复草稿，可调整问题重新生成。'),
-        next && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('calendar-check'),'下一步'),
-          h('p',{className:'sales-v2-text'},next),
-          blocked ? h('small',{className:'orange'},'建议涉及未核实价格，请先核价。')
-            : booked ? h('div',{className:'cx-saved',role:'status'},
-              h('strong',{className:'row good'},visIcon('circle-check'),
-                booked.state === 'cancel' ? '计划已取消' : booked.state === 'done' ? '计划已完成' : '已转为内部计划'),
-              h('p',null,booked.title),
-              h('div',{className:'line'},h('small',null,planTime(booked,data?.serverNow)),
-                visButton('查看计划',onViewPlan,'txt','arrow-right')))
-            : onNextStep && visButton('转为内部计划',() => onNextStep(next,setReceipt),'cx-next','calendar-plus')),
-        diagnosis && h('article',{className:'cx-advice'},h('h3',{className:'row'},visIcon('list-check'),'判断依据'),
-          h('p',{className:'sales-v2-text'},diagnosis)),
-        answer.meta?.invalidatedReason && h('small',{className:'cx-hint'},visIcon('info-circle'),
-          '沟通材料已变化，之前的对话不再沿用，本次已按最新资料回答。'),
-        answer.meta?.missingCalls > 0 && h('small',{className:'cx-hint'},visIcon('info-circle'),
-          '有 '+answer.meta.missingCalls+' 次通话缺少完整转写，涉及约定请先核实。'),
-        (status !== 'matched' || answer.meta?.evidenceCoverage === 'partial') &&
-          h('small',{className:'cx-hint'},visIcon('info-circle'),
-            [answer.meta?.evidenceCoverage === 'partial' && '沟通记录可能不完整',
-              status === 'partial' ? '仅参考了部分资料' : status !== 'matched' && '暂无已匹配的知识库依据'].filter(Boolean).join('，') + '，请核对后使用。'));
+      // 处理流式半截加粗 ** 或 __
+      const bolds = (s.match(/\*\*/g) || []).length;
+      if (bolds % 2 === 1) {
+        if (s.endsWith('**')) s = s.slice(0, -2);
+        else s = s.replace(/\*$/, '') + '**';
+      } else {
+        const withoutBolds = s.replace(/\*\*/g, '');
+        if ((withoutBolds.match(/\*/g) || []).length % 2 === 1 && s.endsWith('*')) {
+          s = s.slice(0, -1);
+        }
+      }
+      const underBolds = (s.match(/__/g) || []).length;
+      if (underBolds % 2 === 1) {
+        if (s.endsWith('__')) s = s.slice(0, -2);
+        else s = s.replace(/_$/, '') + '__';
+      }
+      return s;
+    }
+
+    function coachRenderInline(raw, { streaming = false } = {}) {
+      const text = streaming ? coachSanitizeStreamingLine(raw) : String(raw || '');
+      const pattern = /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+(?:\*(?!\*)[^*\n]*)*)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g;
+      const out = [];
+      let last = 0;
+      let key = 0;
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        if (match.index > last) out.push(text.slice(last, match.index));
+        if (match[1] !== undefined) {
+          out.push(h('code', { key: 'c' + (key++), className: 'cx-md-code' }, match[1]));
+        } else if (match[2] !== undefined) {
+          const safe = coachSafeUrl(match[3]);
+          const labelNodes = coachRenderInline(match[2], { streaming: false });
+          if (safe) {
+            out.push(h('a', {
+              key: 'a' + (key++),
+              href: safe,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              className: 'cx-md-link',
+            }, ...labelNodes));
+          } else {
+            out.push(...labelNodes);
+          }
+        } else if (match[4] !== undefined) {
+          out.push(h('strong', { key: 'bi' + (key++) }, h('em', null, ...coachRenderInline(match[4], { streaming: false }))));
+        } else if (match[5] !== undefined || match[6] !== undefined) {
+          const inner = match[5] !== undefined ? match[5] : match[6];
+          out.push(h('strong', { key: 'b' + (key++) }, ...coachRenderInline(inner, { streaming: false })));
+        } else if (match[7] !== undefined) {
+          out.push(h('del', { key: 'd' + (key++) }, ...coachRenderInline(match[7], { streaming: false })));
+        } else if (match[8] !== undefined) {
+          out.push(h('em', { key: 'i' + (key++) }, ...coachRenderInline(match[8], { streaming: false })));
+        }
+        last = pattern.lastIndex;
+      }
+      if (last < text.length) out.push(text.slice(last));
+      return out.length ? out : [text];
+    }
+
+    function coachCleanInlinePlain(raw) {
+      let s = String(raw || '');
+      s = s.replace(/`([^`\n]+)`/g, '$1');
+      s = s.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, '$1');
+      for (let i = 0; i < 2; i += 1) {
+        s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1');
+        s = s.replace(/\*\*([^*\n]+(?:\*(?!\*)[^*\n]*)*)\*\*/g, '$1');
+        s = s.replace(/__([^_\n]+)__/g, '$1');
+        s = s.replace(/~~([^~\n]+)~~/g, '$1');
+      }
+      s = s.replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, '$1');
+      s = s.replace(/\*\*/g, '');
+      return s;
+    }
+
+    const coachTableSepRe = /^\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)+\|?$|^\|?\s*:?-{2,}:?\s*\|$/;
+    const coachPartialTableSepRe = /^\|?\s*[:\-|\s]+$/;
+    const coachOlRe = /^\s*(\d+)(?:[.)]\s+|、\s*(?!\d))(.+)$/;
+    const coachSplitTableRow = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+    const coachIsPipeRow = line => line.includes('|') && line.trim().replace(/\|/g, '').trim().length > 0;
+
+    function coachParseMarkdownBlocks(rawText, { streaming = false } = {}) {
+      const normalized = String(rawText || '').replace(/\r\n?/g, '\n');
+      const lines = normalized.split('\n');
+      const blocks = [];
+      let i = 0;
+
+      const isBlockBoundary = idx => {
+        const line = lines[idx];
+        const trimmed = line.trim();
+        if (!trimmed) return true;
+        if (/^```/.test(trimmed)) return true;
+        if (/^#{1,6}\s+/.test(trimmed)) return true;
+        if (streaming && idx === lines.length - 1 && /^(?:#{1,6}|[-*]{1,2}|`{1,2}|>|\d+[.、)])\s*$/.test(trimmed)) return true;
+        if (/^\s*[-*•]\s+/.test(line)) return true;
+        if (coachOlRe.test(line)) return true;
+        if (/^\s*>\s?/.test(line)) return true;
+        if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) return true;
+        if (coachIsPipeRow(line) && idx + 1 < lines.length &&
+            (coachTableSepRe.test(lines[idx + 1].trim()) ||
+              (streaming && idx + 1 === lines.length - 1 && coachPartialTableSepRe.test(lines[idx + 1].trim()) &&
+                (/^\|/.test(lines[idx + 1].trim()) || lines[idx + 1].includes('-'))))) {
+          return true;
+        }
+        return false;
+      };
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        const isLast = i === lines.length - 1;
+        if (!trimmed) { i += 1; continue; }
+
+        // 流式末尾仅输出了半截标记（如 "#"、"-"、"1."、"--"）时先不闪出裸符号
+        if (streaming && isLast && /^(?:#{1,6}|[-*]{1,2}|`{1,2}|>|\d+[.、)])\s*$/.test(trimmed)) {
+          i += 1;
+          continue;
+        }
+
+        // 代码块
+        if (/^```/.test(trimmed)) {
+          const codeLines = [];
+          i += 1;
+          while (i < lines.length && !/^```/.test(lines[i].trim())) {
+            codeLines.push(lines[i]);
+            i += 1;
+          }
+          if (i < lines.length && /^```/.test(lines[i].trim())) i += 1;
+          if (codeLines.length) blocks.push({ type: 'code', lines: codeLines });
+          continue;
+        }
+
+        // GFM 表格（含流式半截分隔行防闪烁）
+        if (coachIsPipeRow(line) && i + 1 < lines.length) {
+          const nextTrim = lines[i + 1].trim();
+          const fullSep = coachTableSepRe.test(nextTrim);
+          const partialSep = streaming && i + 1 === lines.length - 1 && coachPartialTableSepRe.test(nextTrim) &&
+            (/^\|/.test(nextTrim) || nextTrim.includes('-'));
+          if (fullSep || partialSep) {
+            const headers = coachSplitTableRow(line);
+            const rows = [];
+            i += 2;
+            while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+              const rowTrim = lines[i].trim();
+              if (!coachTableSepRe.test(rowTrim) && !(streaming && i === lines.length - 1 && !coachIsPipeRow(lines[i]))) {
+                const cells = coachSplitTableRow(lines[i]);
+                while (cells.length < headers.length) cells.push('');
+                rows.push(cells.slice(0, headers.length));
+              }
+              i += 1;
+            }
+            blocks.push({ type: 'table', headers, rows, isLast: i >= lines.length });
+            continue;
+          }
+        }
+
+        // 小标题
+        const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+        if (headingMatch) {
+          const headingText = headingMatch[2].trim().replace(/\s+#+\s*$/, '');
+          if (headingText) blocks.push({ type: 'heading', level: headingMatch[1].length, text: headingText, isLast });
+          i += 1;
+          continue;
+        }
+
+        // 分割线
+        if (/^\s*(?:---+|\*\*\*+)\s*$/.test(line)) {
+          blocks.push({ type: 'hr' });
+          i += 1;
+          continue;
+        }
+
+        // 引用块
+        if (/^\s*>\s?/.test(line)) {
+          const quoteLines = [];
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+            quoteLines.push(lines[i].replace(/^\s*>\s?/, ''));
+            i += 1;
+          }
+          blocks.push({ type: 'blockquote', lines: quoteLines, isLast: i >= lines.length });
+          continue;
+        }
+
+        // 无序列表
+        if (/^\s*[-*•]\s+/.test(line)) {
+          const items = [];
+          while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+            items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
+            i += 1;
+          }
+          blocks.push({ type: 'ul', items, isLast: i >= lines.length });
+          continue;
+        }
+
+        // 有序列表（支持 1. / 1) / 1、）
+        const olFirst = coachOlRe.exec(line);
+        if (olFirst) {
+          const start = Number(olFirst[1]) || 1;
+          const items = [];
+          while (i < lines.length) {
+            const m = coachOlRe.exec(lines[i]);
+            if (!m) break;
+            items.push(m[2]);
+            i += 1;
+          }
+          blocks.push({ type: 'ol', start, items, isLast: i >= lines.length });
+          continue;
+        }
+
+        // 普通段落
+        const paraLines = [];
+        while (i < lines.length && !isBlockBoundary(i)) {
+          paraLines.push(lines[i]);
+          i += 1;
+        }
+        if (paraLines.length) {
+          blocks.push({ type: 'paragraph', lines: paraLines, isLast: i >= lines.length });
+        } else {
+          i += 1;
+        }
+      }
+      return blocks;
+    }
+
+    function coachRenderMarkdown(rawText, { streaming = false } = {}) {
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming });
+      return blocks.map((block, bIdx) => {
+        if (block.type === 'heading') {
+          const tag = block.level <= 2 ? 'h3' : 'h4';
+          return h(tag, { key: 'h' + bIdx, className: 'cx-md-h cx-md-h' + Math.min(block.level, 4) },
+            ...coachRenderInline(block.text, { streaming: streaming && block.isLast }));
+        }
+        if (block.type === 'code') {
+          return h('pre', { key: 'pre' + bIdx, className: 'cx-md-pre' },
+            h('code', null, block.lines.join('\n')));
+        }
+        if (block.type === 'hr') {
+          return h('hr', { key: 'hr' + bIdx, className: 'cx-md-hr' });
+        }
+        if (block.type === 'blockquote') {
+          return h('blockquote', { key: 'q' + bIdx, className: 'cx-md-quote' },
+            ...block.lines.flatMap((line, lIdx) => [
+              lIdx > 0 && h('br', { key: 'br' + lIdx }),
+              ...coachRenderInline(line, { streaming: streaming && block.isLast && lIdx === block.lines.length - 1 }),
+            ].filter(Boolean)));
+        }
+        if (block.type === 'ul') {
+          return h('ul', { key: 'ul' + bIdx, className: 'cx-md-ul' },
+            ...block.items.map((item, itIdx) => h('li', { key: 'li' + itIdx },
+              ...coachRenderInline(item, { streaming: streaming && block.isLast && itIdx === block.items.length - 1 }))));
+        }
+        if (block.type === 'ol') {
+          return h('ol', { key: 'ol' + bIdx, className: 'cx-md-ol', start: block.start !== 1 ? block.start : undefined },
+            ...block.items.map((item, itIdx) => h('li', { key: 'li' + itIdx },
+              ...coachRenderInline(item, { streaming: streaming && block.isLast && itIdx === block.items.length - 1 }))));
+        }
+        if (block.type === 'table') {
+          return h('div', { key: 'tw' + bIdx, className: 'cx-md-table-wrap' },
+            h('table', { className: 'cx-md-table' },
+              h('thead', null, h('tr', null, ...block.headers.map((cell, cIdx) =>
+                h('th', { key: 'th' + cIdx }, ...coachRenderInline(cell, { streaming: false }))))),
+              block.rows.length > 0 && h('tbody', null, ...block.rows.map((row, rIdx) =>
+                h('tr', { key: 'tr' + rIdx }, ...row.map((cell, cIdx) =>
+                  h('td', { key: 'td' + cIdx }, ...coachRenderInline(cell, {
+                    streaming: streaming && block.isLast && rIdx === block.rows.length - 1 && cIdx === row.length - 1,
+                  }))))))));
+        }
+        return h('p', { key: 'p' + bIdx, className: 'cx-md-p' },
+          ...block.lines.flatMap((line, lIdx) => [
+            lIdx > 0 && h('br', { key: 'br' + lIdx }),
+            ...coachRenderInline(line, { streaming: streaming && block.isLast && lIdx === block.lines.length - 1 }),
+          ].filter(Boolean)));
+      });
+    }
+
+    function coachMarkdownToPlainText(rawText) {
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming: false });
+      const parts = [];
+      for (const block of blocks) {
+        if (block.type === 'heading') {
+          parts.push(coachCleanInlinePlain(block.text));
+        } else if (block.type === 'ul') {
+          parts.push(block.items.map(item => '• ' + coachCleanInlinePlain(item)).join('\n'));
+        } else if (block.type === 'ol') {
+          parts.push(block.items.map((item, idx) => (block.start + idx) + '. ' + coachCleanInlinePlain(item)).join('\n'));
+        } else if (block.type === 'table') {
+          const rows = [block.headers, ...block.rows].map(row => row.map(coachCleanInlinePlain).join(' | '));
+          parts.push(rows.join('\n'));
+        } else if (block.type === 'code') {
+          parts.push(block.lines.join('\n'));
+        } else if (block.type === 'blockquote' || block.type === 'paragraph') {
+          parts.push(block.lines.map(coachCleanInlinePlain).join('\n'));
+        }
+      }
+      return parts.filter(Boolean).join('\n\n').trim();
+    }
+
+    // 回复草稿是发给客户的话：始终保持自然纯文本，不渲染 Markdown，也不残留格式符号
+    function coachDraftPlainText(rawText) {
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming: false });
+      const parts = [];
+      for (const block of blocks) {
+        if (block.type === 'heading') {
+          parts.push(coachCleanInlinePlain(block.text));
+        } else if (block.type === 'ul') {
+          parts.push(block.items.map(coachCleanInlinePlain).join('\n'));
+        } else if (block.type === 'ol') {
+          parts.push(block.items.map((item, idx) => (block.start + idx) + '. ' + coachCleanInlinePlain(item)).join('\n'));
+        } else if (block.type === 'table') {
+          const rows = (block.rows.length ? block.rows : [block.headers])
+            .map(row => row.map(coachCleanInlinePlain).filter(Boolean).join('：'));
+          parts.push(rows.filter(Boolean).join('\n'));
+        } else if (block.type === 'code') {
+          parts.push(block.lines.join('\n'));
+        } else if (block.type === 'blockquote' || block.type === 'paragraph') {
+          parts.push(block.lines.map(coachCleanInlinePlain).join('\n'));
+        }
+      }
+      return parts.filter(Boolean).join('\n\n').trim();
+    }
+
+    function CoachCitations({ knowledge, refs }) {
+      const byRef = new Map((Array.isArray(knowledge) ? knowledge : []).map(item => [item.ref, item]));
+      const rows = [];
+      const seen = new Set();
+      for (const ref of Array.isArray(refs) ? refs : []) {
+        if (seen.has(ref)) continue;
+        const source = byRef.get(ref);
+        if (!source) continue;
+        seen.add(ref);
+        rows.push([ref, source]);
+      }
+      if (!rows.length) return null;
+      return h('div', { className: 'cx-cites', 'aria-label': '引用来源' },
+        h('span', { className: 'cx-cites-label' }, '参考'),
+        h('ul', { className: 'cx-cites-list' }, ...rows.map(([ref, source]) => {
+          const url = coachSafeUrl(source.url);
+          const name = source.title || ref;
+          return h('li', { key: ref },
+            url
+              ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: '打开知识库原文：' + name },
+                name, visIcon('arrow-up-right', 11))
+              : h('span', null, name));
+        })));
+    }
+
+    function CoachDraftCard({ drafts, knowledge, stale = false, canCreatePlan = false, canAnotherDraft = false, onAnotherDraft, onCreatePlan, onViewPlan, planData }) {
+      const list = (Array.isArray(drafts) ? drafts : []).filter(item => typeof item?.text === 'string' && coachDraftPlainText(item.text).length > 0);
+      const [choice, setChoice] = useState(0);
+      const [copyNote, setCopyNote] = useState('');
+      const [receipts, setReceipts] = useState({});
+      const bodyRef = useRef(null);
+      if (!list.length) return null;
+      const safeIndex = choice % list.length;
+      const selected = list[safeIndex];
+      const draftKey = selected.id || String(safeIndex);
+      const draftText = coachDraftPlainText(selected.text);
+      const savedReceipt = receipts[draftKey] || null;
+      const booked = savedReceipt && (planData?.items?.find(item => item.id === savedReceipt.id) || savedReceipt);
+      const priceBlocked = coachDraftNeedsPriceCheck(selected) ||
+        (draftText !== selected.text && coachDraftNeedsPriceCheck({ ...selected, text: draftText }));
+      const warnings = [...new Set([
+        ...(Array.isArray(selected.warnings) ? selected.warnings : []),
+        ...(Array.isArray(selected.redline) ? selected.redline : []),
+      ].map(coachWarningText).filter(Boolean))];
+      const canSwap = list.length > 1 || (canAnotherDraft && !stale);
+
+      function handleSwap() {
+        setCopyNote('');
+        if (list.length > 1) {
+          setChoice(cur => (cur + 1) % list.length);
+        } else if (canAnotherDraft && !stale) {
+          onAnotherDraft?.();
+        }
+      }
+
+      return h('article', { className: 'cx-draft', 'data-stale': stale || undefined, 'aria-label': '回复草稿' },
+        h('div', { className: 'cx-draft-head' },
+          h('div', { className: 'row' },
+            h('strong', null, '回复草稿'),
+            list.length > 1 && h('span', { className: 'pill' }, (safeIndex + 1) + ' / ' + list.length),
+            h('small', null, v2Length(draftText) + ' 字')),
+          h('div', { className: 'cx-draft-ops' },
+            copyNote && h('small', { role: 'status', className: 'cx-copy-note' }, copyNote),
+            stale
+              ? h('span', { className: 'pill orange' }, '材料已失效 · 不可复制')
+              : priceBlocked
+                ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
+                : visButton('复制', async () => setCopyNote(await copyDraft(draftText, bodyRef.current)), 'primary cx-draft-copy', 'copy'),
+            canSwap && visButton('换一条', handleSwap, 'cx-draft-btn', 'refresh', {
+              title: list.length > 1 ? '切换到下一条草稿' : '再生成一条不同角度的草稿',
+            }),
+            !stale && !priceBlocked && canCreatePlan && !booked && visButton('转为计划', () => {
+              onCreatePlan?.(draftText, created => {
+                if (created) setReceipts(cur => ({ ...cur, [draftKey]: created }));
+              });
+            }, 'cx-draft-btn', 'calendar-plus'))),
+        warnings.length > 0 && h('div', { className: 'sales-redline-warn cx-draft-warn', role: 'alert' },
+          glyph('shield', 13),
+          h('span', null, '发送前请核对：' + warnings.join('；'))),
+        h('p', { ref: bodyRef, className: 'cx-draft-text' }, draftText),
+        selected.refs?.length > 0 && h(CoachCitations, { knowledge, refs: selected.refs }),
+        booked && h('div', { className: 'cx-saved', role: 'status' },
+          h('div', { className: 'line' },
+            h('strong', { className: 'row good' }, visIcon('circle-check', 14),
+              booked.state === 'cancel' ? '计划已取消' : booked.state === 'done' ? '计划已完成' : '已转为内部计划'),
+            onViewPlan && visButton('查看计划', onViewPlan, 'txt', 'arrow-right')),
+          h('p', null, booked.title),
+          h('small', null, planTime(booked, planData?.serverNow))));
+    }
+
+    function CoachUserBubble({ message }) {
+      const pastedChars = Number(message.attachments?.pastedChars) || 0;
+      const screenshotCount = Number(message.attachments?.screenshotCount) || 0;
+      const hasAttach = pastedChars > 0 || screenshotCount > 0;
+      const body = String(message.text || '').trim();
+      return h('article', { className: 'cx-msg cx-msg-user', 'aria-label': '我的提问' },
+        h('div', { className: 'cx-bubble cx-bubble-user' },
+          hasAttach && h('div', { className: 'cx-msg-att' },
+            screenshotCount > 0 && h('span', { className: 'pill blue' }, visIcon('photo', 12), '附截图 ' + screenshotCount + ' 批'),
+            pastedChars > 0 && h('span', { className: 'pill' }, visIcon('file-description', 12), '附聊天文本 ' + pastedChars + ' 字')),
+          body
+            ? h('p', { className: 'cx-msg-text' }, message.text)
+            : h('p', { className: 'cx-msg-text cx-msg-muted' }, '已发送附带材料')));
+    }
+
+    function CoachAssistantBubble({ message, isLatest, liveMediaRevision, customerId, locked, running, planData, onStop, onRetry, onAnotherDraft, onCreatePlan, onViewPlan }) {
+      const bodyRef = useRef(null);
+      const [copyNote, setCopyNote] = useState('');
+      // 仅以服务端对该消息的 stale 判定作为锁定依据；仅新增材料时最多轻提示，绝不盲锁草稿
+      const effectiveStale = message.stale === true;
+      const streaming = message.status === 'streaming';
+      const failed = message.status === 'error';
+      const done = message.status === 'done';
+      const hasNewMaterial = Boolean(!effectiveStale && done && customerId &&
+        message.mediaRevision != null && liveMediaRevision != null && message.mediaRevision !== liveMediaRevision);
+      const answerText = done ? String(message.text || '') : String(message.streamingText || '');
+      const plainAnswerText = done ? coachMarkdownToPlainText(answerText) : answerText;
+      const answerPriceBlocked = done && (
+        coachDraftNeedsPriceCheck({ text: answerText, priceVerification: message.priceVerification }) ||
+        (plainAnswerText !== answerText && coachDraftNeedsPriceCheck({ text: plainAnswerText, priceVerification: message.priceVerification }))
+      );
+      const stageText = coachStageLabels[message.stage] || '正在思考…';
+      const validDrafts = done ? (Array.isArray(message.drafts) ? message.drafts : []).filter(d => typeof d?.text === 'string' && coachDraftPlainText(d.text).length > 0) : [];
+      const knowledgeNote = done && message.knowledgeStatus && message.knowledgeStatus !== 'matched'
+        ? (message.knowledgeStatus === 'partial' ? '仅参考了部分知识库资料，请核对后使用。' : '暂无已匹配的知识库依据，请核对后使用。')
+        : '';
+
+      return h('article', { className: 'cx-msg cx-msg-ai', 'aria-label': '军师回答' },
+        h('div', { className: 'cx-ai-avatar', 'aria-hidden': true }, visIcon('sparkles', 15)),
+        h('div', { className: 'cx-bubble cx-bubble-ai', 'data-stale': effectiveStale || undefined },
+          streaming && h('div', { className: 'cx-stream-bar' },
+            h('span', { className: 'row blue', role: 'status' }, h('i', { className: 'ds-spinner' }), stageText),
+            visButton('停止', onStop, 'txt cx-stop-btn', 'player-stop')),
+          effectiveStale && done && h('div', { className: 'cx-stale-note', role: 'status' },
+            visIcon('info-circle', 14),
+            h('span', null, '依据的材料已变更，本条仅供参考，草稿暂不可复制。')),
+          answerText.trim() && h('div', {
+            ref: bodyRef,
+            className: 'cx-md' + (failed ? ' cx-msg-dim' : ''),
+          }, ...coachRenderMarkdown(answerText, { streaming })),
+          done && answerText.trim() && h('div', { className: 'cx-answer-bar' },
+            answerPriceBlocked
+              ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
+              : visButton(copyNote || '复制回答', async () => setCopyNote(await copyDraft(plainAnswerText, bodyRef.current)), 'txt cx-copy-answer', 'copy')),
+          done && validDrafts.length > 0 && h(CoachDraftCard, {
+            key: (message.messageId || message.id) + ':' + validDrafts.length,
+            drafts: validDrafts,
+            knowledge: message.knowledge,
+            stale: effectiveStale,
+            canCreatePlan: Boolean(customerId && onCreatePlan),
+            canAnotherDraft: Boolean(isLatest && !locked && !running && onAnotherDraft),
+            onAnotherDraft,
+            onCreatePlan,
+            onViewPlan,
+            planData,
+          }),
+          done && message.refs?.length > 0 && h(CoachCitations, { knowledge: message.knowledge, refs: message.refs }),
+          hasNewMaterial && h('small', { className: 'cx-note-line' },
+            visIcon('info-circle', 13), '此后有新沟通材料，如需结合最新内容可继续提问。'),
+          done && message.invalidatedReason && h('small', { className: 'cx-note-line' },
+            visIcon('info-circle', 13), '沟通材料已变化，本次已按最新资料回答。'),
+          done && message.missingCalls > 0 && h('small', { className: 'cx-note-line cx-note-warn' },
+            visIcon('alert-circle', 13), '有 ' + message.missingCalls + ' 次通话缺少完整转写，涉及约定请先核实。'),
+          knowledgeNote && h('small', { className: 'cx-note-line' }, visIcon('info-circle', 13), knowledgeNote),
+          failed && h('div', { className: 'cx-error' },
+            h('p', { role: 'alert' }, message.error?.message || '生成未完成，请重试。'),
+            !locked && !running && visButton('重试', () => onRetry?.(message), 'cx-retry-btn', 'refresh'))));
+    }
+
+    function CoachSuggestions({ items, compact = false, disabled = false, onPick }) {
+      if (!Array.isArray(items) || !items.length) return null;
+      return h('div', {
+        className: 'cx-suggestions' + (compact ? ' cx-suggestions-compact' : ''),
+        role: 'region',
+        'aria-label': '推荐问题',
+      },
+      !compact && h('small', { className: 'cx-suggestions-title' }, '可以这样问'),
+      h('div', { className: 'cx-suggestions-list' },
+        ...items.map(item => h('button', {
+          key: item.id,
+          type: 'button',
+          className: 'cx-sug-chip',
+          disabled,
+          title: item.question,
+          onClick: () => onPick?.(item),
+        }, item.label || item.question))));
+    }
+
+    function CoachCustomerPicker({ open, currentId, hasConversation = false, onSelect, onClear, onClose }) {
+      const [query, setQuery] = useState('');
+      const [items, setItems] = useState([]);
+      const [nextCursor, setNextCursor] = useState('');
+      const [asOf, setAsOf] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [loadingMore, setLoadingMore] = useState(false);
+      const [error, setError] = useState('');
+      const [activeIdx, setActiveIdx] = useState(0);
+      const [retryTick, setRetryTick] = useState(0);
+      const scopeRef = useRef(null);
+      const moreRef = useRef(null);
+
+      useEffect(() => {
+        if (!open) {
+          setQuery('');
+          setActiveIdx(0);
+          setError('');
+          return;
+        }
+        const ctrl = new AbortController();
+        scopeRef.current = ctrl;
+        moreRef.current?.abort();
+        moreRef.current = null;
+        setLoading(true);
+        setError('');
+        const run = async () => {
+          try {
+            const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim() });
+            const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
+            if (ctrl.signal.aborted) return;
+            setItems(Array.isArray(res?.items) ? res.items : []);
+            setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+            setAsOf(typeof res?.asOf === 'string' ? res.asOf : '');
+            setActiveIdx(0);
+          } catch (failure) {
+            if (ctrl.signal.aborted) return;
+            setItems([]);
+            setNextCursor('');
+            setError(failure.message || '读取客户列表失败');
+          } finally {
+            if (!ctrl.signal.aborted) setLoading(false);
+          }
+        };
+        const delay = query.trim() ? 180 : 0;
+        const timer = delay ? setTimeout(() => void run(), delay) : (void run(), null);
+        return () => {
+          if (timer) clearTimeout(timer);
+          ctrl.abort();
+          moreRef.current?.abort();
+        };
+      }, [open, query, retryTick]);
+
+      async function loadMore() {
+        if (!nextCursor || loadingMore || loading) return;
+        const ctrl = new AbortController();
+        moreRef.current?.abort();
+        moreRef.current = ctrl;
+        setLoadingMore(true);
+        try {
+          const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim(), cursor: nextCursor });
+          if (asOf) params.set('asOf', asOf);
+          const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          const extra = Array.isArray(res?.items) ? res.items : [];
+          setItems(prev => {
+            const seen = new Set(prev.map(x => x.id));
+            return [...prev, ...extra.filter(x => x?.id && !seen.has(x.id))];
+          });
+          setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+          if (typeof res?.asOf === 'string') setAsOf(res.asOf);
+        } catch (failure) {
+          if (!ctrl.signal.aborted) setError(failure.message || '加载更多失败');
+        } finally {
+          if (!ctrl.signal.aborted) setLoadingMore(false);
+        }
+      }
+
+      if (!open) return null;
+      const safeIdx = items.length ? Math.min(activeIdx, items.length - 1) : 0;
+      return h('div', {
+        className: 'cx-picker-backdrop',
+        onClick: e => { if (e.target === e.currentTarget) onClose?.(); },
+      },
+      h('section', {
+        className: 'cx-picker-dialog',
+        role: 'dialog',
+        'aria-label': '选择提问客户',
+        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } },
+      },
+      h('div', { className: 'cx-pop-head' },
+        h('strong', null, '选择客户'),
+        visTool('x', '关闭客户选择器', onClose, 'cx-pop-close')),
+      h('p', { className: 'cx-picker-hint' },
+        hasConversation ? '更换或移除客户会开始新对话，原对话可在「历史对话」中查看。' : '选择客户后将结合客户画像与聊天记录回答；更换客户会开始新对话。'),
+      h('label', { className: 'cx-picker-search' },
+        visIcon('search', 14),
+        h('input', {
+          type: 'search',
+          autoFocus: true,
+          value: query,
+          'aria-label': '搜索我的客户',
+          placeholder: '搜索客户姓名或机构…',
+          onChange: e => setQuery(e.target.value),
+          onKeyDown: e => {
+            if (e.key === 'Escape') { e.preventDefault(); onClose?.(); return; }
+            if (!items.length) return;
+            if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIdx(i => (i + 1) % items.length); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIdx(i => (i - 1 + items.length) % items.length); }
+            else if (e.key === 'Enter' && !e.isComposing && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
+              e.preventDefault();
+              const pick = items[safeIdx];
+              if (pick) onSelect?.(pick);
+            }
+          },
+        })),
+      currentId && h('button', {
+        type: 'button', className: 'cx-picker-clear',
+        onClick: () => onClear?.(),
+      }, visIcon('x', 14), h('span', null, '不选客户（仅查知识库，开始新对话）')),
+      error && h('div', { className: 'cx-picker-error', role: 'alert' },
+        h('span', null, error),
+        visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
+      !error && loading && h('div', { className: 'cx-picker-state', role: 'status' }, '正在查找客户…'),
+      !error && !loading && !items.length && h('div', { className: 'cx-picker-state' },
+        query.trim() ? '没有找到匹配的客户。' : '你名下还没有客户，可直接提问查知识库。'),
+      !error && items.length > 0 && h('ul', { className: 'cx-picker-list', role: 'listbox', 'aria-label': '客户列表' },
+        ...items.map((item, idx) => h('li', { key: item.id, role: 'option', 'aria-selected': item.id === currentId },
+          h('button', {
+            type: 'button',
+            className: 'cx-picker-item',
+            'data-active': idx === safeIdx || undefined,
+            'data-selected': item.id === currentId || undefined,
+            onMouseEnter: () => setActiveIdx(idx),
+            onClick: () => onSelect?.(item),
+          },
+          h('span', { className: 'cx-picker-name cut' }, visTitle(item)),
+          h('span', { className: 'row' },
+            item.contactRestricted && h('span', { className: 'pill orange' }, '勿扰'),
+            item.grade?.grade && visGrade(item),
+            item.id === currentId && h('span', { className: 'pill blue' }, '当前')))))),
+      !error && nextCursor && h('div', { className: 'cx-picker-foot' },
+        visButton(loadingMore ? '正在加载…' : '加载更多', () => void loadMore(), 'txt', null, { disabled: loadingMore }))));
+    }
+
+    function CoachHistoryDrawer({ open, currentId, activeConversationId, onPick, onClose, onRevoked }) {
+      const [filter, setFilter] = useState('all');
+      const [items, setItems] = useState([]);
+      const [nextCursor, setNextCursor] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [loadingMore, setLoadingMore] = useState(false);
+      const [openingId, setOpeningId] = useState('');
+      const [error, setError] = useState('');
+      const [retryTick, setRetryTick] = useState(0);
+      const openReqRef = useRef(null);
+      const moreRef = useRef(null);
+      const effectiveFilter = filter === 'customer' && currentId ? 'customer' : 'all';
+
+      useEffect(() => {
+        if (!open) {
+          openReqRef.current?.abort();
+          openReqRef.current = null;
+          setOpeningId('');
+          return;
+        }
+        const ctrl = new AbortController();
+        moreRef.current?.abort();
+        moreRef.current = null;
+        setLoading(true);
+        setError('');
+        const params = new URLSearchParams({ limit: '20' });
+        if (effectiveFilter === 'customer' && currentId) params.set('customerId', currentId);
+        v2Request('/coach/conversations?' + params.toString(), { signal: ctrl.signal })
+          .then(res => {
+            if (ctrl.signal.aborted) return;
+            setItems(Array.isArray(res?.items) ? res.items : []);
+            setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+          })
+          .catch(failure => {
+            if (ctrl.signal.aborted) return;
+            if (v2Revocation(failure.code) === 'session') { onRevoked?.(failure.code); onClose?.(); return; }
+            setItems([]);
+            setNextCursor('');
+            setError(failure.message || '读取历史对话失败');
+          })
+          .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
+        return () => {
+          ctrl.abort();
+          moreRef.current?.abort();
+          openReqRef.current?.abort();
+        };
+      }, [open, effectiveFilter, currentId, retryTick]);
+
+      async function loadMore() {
+        if (!nextCursor || loadingMore || loading) return;
+        const ctrl = new AbortController();
+        moreRef.current?.abort();
+        moreRef.current = ctrl;
+        setLoadingMore(true);
+        try {
+          const params = new URLSearchParams({ limit: '20', cursor: nextCursor });
+          if (effectiveFilter === 'customer' && currentId) params.set('customerId', currentId);
+          const res = await v2Request('/coach/conversations?' + params.toString(), { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          const extra = Array.isArray(res?.items) ? res.items : [];
+          setItems(prev => {
+            const seen = new Set(prev.map(x => x.conversationId));
+            return [...prev, ...extra.filter(x => x?.conversationId && !seen.has(x.conversationId))];
+          });
+          setNextCursor(typeof res?.nextCursor === 'string' ? res.nextCursor : '');
+        } catch (failure) {
+          if (!ctrl.signal.aborted) setError(failure.message || '加载更多失败');
+        } finally {
+          if (!ctrl.signal.aborted) setLoadingMore(false);
+        }
+      }
+
+      async function openConversation(item) {
+        if (!item?.conversationId) return;
+        openReqRef.current?.abort();
+        const ctrl = new AbortController();
+        openReqRef.current = ctrl;
+        setOpeningId(item.conversationId);
+        setError('');
+        try {
+          const data = await v2Request('/coach/conversations/' + encodeURIComponent(item.conversationId), { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          onPick?.(data);
+        } catch (failure) {
+          if (ctrl.signal.aborted) return;
+          if (v2Revocation(failure.code) === 'session') { onRevoked?.(failure.code); onClose?.(); return; }
+          if (failure.status === 404) {
+            setItems(prev => prev.filter(row => row.conversationId !== item.conversationId));
+            setError('该对话不存在或已无权查看。');
+          } else {
+            setError(failure.message || '打开对话失败，请重试。');
+          }
+        } finally {
+          if (openReqRef.current === ctrl) openReqRef.current = null;
+          if (!ctrl.signal.aborted) setOpeningId('');
+        }
+      }
+
+      if (!open) return null;
+      return h('div', {
+        className: 'cx-drawer-backdrop',
+        onClick: e => { if (e.target === e.currentTarget) onClose?.(); },
+      },
+      h('aside', {
+        className: 'cx-drawer',
+        role: 'dialog',
+        'aria-label': '历史对话',
+        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } },
+      },
+      h('div', { className: 'cx-drawer-head' },
+        h('strong', { className: 'row' }, visIcon('history', 16), '历史对话'),
+        visTool('x', '关闭历史对话', onClose, 'cx-pop-close')),
+      currentId && h('div', { className: 'cx-drawer-tabs', role: 'group', 'aria-label': '历史对话筛选' },
+        visButton('全部对话', () => setFilter('all'), effectiveFilter === 'all' ? 'on' : '', null, { 'aria-pressed': effectiveFilter === 'all' }),
+        visButton('当前客户', () => setFilter('customer'), effectiveFilter === 'customer' ? 'on' : '', null, { 'aria-pressed': effectiveFilter === 'customer' })),
+      error && h('div', { className: 'cx-picker-error', role: 'alert' },
+        h('span', null, error),
+        visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
+      h('div', { className: 'cx-drawer-body' },
+        !error && loading && h('div', { className: 'cx-picker-state', role: 'status' }, '正在读取历史对话…'),
+        !error && !loading && !items.length && h('div', { className: 'cx-picker-state' },
+          effectiveFilter === 'customer' ? '这位客户还没有历史对话。' : '还没有历史对话。'),
+        items.length > 0 && h('ul', { className: 'cx-history-list' },
+          ...items.map(item => h('li', { key: item.conversationId },
+            h('button', {
+              type: 'button',
+              className: 'cx-history-item',
+              disabled: Boolean(openingId),
+              'data-active': item.conversationId === activeConversationId || undefined,
+              onClick: () => void openConversation(item),
+            },
+            h('span', { className: 'cx-history-title cut' }, item.title || '未命名对话'),
+            h('span', { className: 'cx-history-meta' },
+              h('span', { className: 'pill' + (item.customerId ? ' blue' : '') },
+                item.customerId ? (item.customerName || '已选客户') : '知识库'),
+              h('small', null, openingId === item.conversationId ? '正在打开…' : when(item.updatedAt))))))),
+        nextCursor && h('div', { className: 'cx-picker-foot' },
+          visButton(loadingMore ? '正在加载…' : '加载更多', () => void loadMore(), 'txt', null, { disabled: loadingMore })))));
     }
 
     const coachStyles = `
       .sales-native .ds-spinner { width: 13px; height: 13px; display: inline-block; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; flex: none; animation: dsh-turn .8s linear infinite; }
       @keyframes dsh-turn { to { transform: rotate(360deg); } }
       @media (prefers-reduced-motion:reduce) { .sales-native .ds-spinner { animation:none; } }
-      .coach-v, .coach-v .cx-form, .coach-v .cx-results, .coach-v .cx-replies, .coach-v .cx-progress { display:grid; grid-template-columns:minmax(0,1fr); gap: 11px; align-content:start; }
-      .coach-v { padding: 1px 1px 8px; font-size: 13px; gap: 14px; }
-      .coach-v .cx-context { background: var(--blue-soft); border:1px solid var(--blue-stroke); padding: 10px 12px 12px; border-radius: 12px; display:grid; gap: 9px; }
-      .coach-v h2 svg, .coach-v h3 svg, .coach-v .cx-quote svg, .coach-v .cx-scenes svg { color: var(--focus); }
-      .coach-v .cx-data { font-size: 12px; gap: 5px; padding-right: 0; }
-      .coach-v .cx-data .micro6 { gap:2px; margin-right: 2px; }
-      .coach-v .cx-data .micro6 i { width: 5px; height: 11px; }
-      .coach-v .cx-quote { display:flex; text-align:left; align-items:flex-start; background: var(--surface); white-space:normal; gap: 6px; padding:9px; border:1px solid var(--blue-stroke); border-radius:8px; color:var(--ink); font-size:13px; line-height:1.65; }
-      .coach-v .cx-quote span, .coach-v .cx-fact>span+span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; flex:1; }
-      .coach-v .cx-quote svg { margin-top:3px; }
-      .coach-v .cx-fact { display:flex; align-items:baseline; gap:12px; font-size:12px; line-height:1.65; }
-      .coach-v .cx-fact>span:first-child { display:flex; gap:5px; align-items:center; color:var(--quiet); }
-      .coach-v .cx-fact svg, .coach-v .cx-data svg { width:14px; height:14px; }
-      .coach-v .cx-scenes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
-      .coach-v .cx-scenes button { min-height:39px; justify-content:flex-start; gap:7px; padding:8px; font-size:12.5px; border-radius:8px; white-space:normal; text-align:left; }
-      .coach-v .cx-scenes button[aria-pressed=true], .coach-v .cx-options button[aria-pressed=true] { border-color:var(--blue); background:var(--blue-soft); color:var(--focus); font-weight:600; }
-      .coach-v .cx-box { display:grid; gap:4px; padding:10px; border:1px solid var(--line-strong); border-radius:10px; box-shadow:0 2px 4px #16243a08; }
-      .coach-v .cx-box:focus-within { border-color:var(--blue); box-shadow:0 0 0 3px var(--blue-soft); }
-      .sales-visual .coach-v textarea { width:100%; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:8px; font:inherit; padding:9px; line-height:1.6; resize:vertical; min-height:60px; }
-      .sales-visual .coach-v .cx-box textarea { padding:0; border:0; outline:none; resize:none; }
-      .coach-v .cx-box .txt { padding:0; font-size:12px; }
-      .coach-v .cx-paste { color:var(--quiet); font-size:12px; }
-      .coach-v summary { cursor:pointer; padding:2px 0; }
-      .coach-v summary+textarea { margin-top:5px; }
-      .coach-v .cx-send { font-size:14px; min-height:38px; border-radius:9px; }
-      .coach-v .cx-hint { display:flex; align-items:flex-start; justify-content:center; gap:5px; color:var(--quiet); font-size:12px; line-height:1.55; }
-      .coach-v .cx-hint svg { width:14px; height:14px; margin-top:2px; }
-      .coach-v .cx-progress { padding: 4px 1px; }
-      .coach-v .cx-flow { display:flex; align-items:baseline; font-size:11.5px; color:var(--muted); gap:5px; }
-      .coach-v .cx-flow span { text-align:center; flex:1; }
-      .coach-v .cx-flow span:before { content:''; display:block; height:4px; margin-bottom:6px; background:var(--line); border-radius:4px; }
-      .coach-v .cx-flow .now:before { background:var(--blue); }
-      .coach-v .cx-flow .past:before { background:var(--green); }
-      .coach-v .cx-progress[data-failed=true] .now:before { background:var(--warn); }
-      .coach-v .cx-options { display:flex; gap:6px; overflow:auto; }
-      .coach-v .cx-options button { min-height:26px; font-size:12px; flex:1 0 auto; }
-      .coach-v .sales-v2-draft { background:var(--blue-soft); border:1px solid var(--blue-stroke); border-radius:11px; padding:12px; gap:9px; }
-      .coach-v .sales-v2-draft-head { align-items:center; flex-wrap:wrap; }
-      .coach-v .sales-v2-draft-head button { background:var(--cta-bg); color:var(--cta-fg); border-color:transparent; padding:4px 13px; font-size:12px; }
-      .coach-v .sales-v2-text { color:var(--ink); font-size:13px; line-height:1.72; overflow-wrap:anywhere; }
-      .coach-v .sales-v2-draft .sales-v2-text { font-size:14px; }
-      .coach-v .cx-advice { display:grid; gap:7px; padding: 6px 2px; }
-      .coach-v .cx-next { color:var(--focus); border-color:var(--blue-stroke); min-height:34px; }
-      .coach-v .cx-saved { display:grid; gap:6px; padding:10px; border-radius:8px; background:var(--green-soft); border:1px solid var(--green-stroke); overflow-wrap:anywhere; }
-      .coach-v .cx-revise, .coach-v .cx-advice + .cx-advice { border-top:1px solid var(--line); padding-top:12px; }
-      .coach-v .cx-error { display:grid; gap:9px; padding:12px; border:1px solid var(--orange-stroke); color:var(--warn); background:var(--orange-soft); border-radius:10px; }
-      .coach-v .cx-error p { line-height:1.7; overflow-wrap:anywhere; }
-      .coach-v .cx-turn { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
-      .coach-v .cx-ask { justify-self:end; max-width:82%; margin:0; padding:8px 12px; border-radius:10px 2px 10px 10px; background:var(--surface); border:1px solid var(--line); font-size:13px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
-      .cx-quick { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; font-size:12px; color:var(--muted); }
-      @media (max-width:480px) { .coach-v .cx-scenes button { padding:6px; font-size:12px; } }
+
+      .cx-shell {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+        color: var(--ink);
+        position: relative;
+        overflow: hidden;
+      }
+      .cx-topbar {
+        flex: none;
+        min-height: 50px;
+        padding: 8px 20px;
+        border-bottom: 1px solid var(--line);
+        background: var(--bg);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .cx-topbar-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .cx-topbar-title h1 {
+        margin: 0;
+        font-size: 15.5px;
+        font-weight: 600;
+        color: var(--heading);
+      }
+      .cx-topbar-title svg { color: var(--focus); }
+      .cx-topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+      }
+
+      .cx-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+        overflow: hidden;
+      }
+      .cx-stream {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-color: var(--line-strong) transparent;
+      }
+      .cx-stream-inner {
+        max-width: 820px;
+        width: 100%;
+        margin: 0 auto;
+        padding: 20px 20px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .cx-transition {
+        align-self: center;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .cx-empty {
+        margin: 48px auto 16px;
+        max-width: 520px;
+        text-align: center;
+        display: grid;
+        gap: 8px;
+        justify-items: center;
+      }
+      .cx-empty-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        background: var(--blue-soft);
+        color: var(--focus);
+        border: 1px solid var(--blue-stroke);
+      }
+      .cx-empty h2 { font-size: 16px; font-weight: 600; color: var(--heading); }
+      .cx-empty p { font-size: 13px; color: var(--muted); line-height: 1.6; text-wrap: balance; }
+      .cx-divider {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 6px 0;
+        color: var(--warn);
+        font-size: 12px;
+      }
+      .cx-divider::before, .cx-divider::after {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: var(--orange-stroke);
+      }
+      .cx-divider span {
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--orange-soft);
+        border: 1px solid var(--orange-stroke);
+        white-space: nowrap;
+      }
+
+      .cx-state-card {
+        max-width: 560px;
+        width: 100%;
+        margin: 36px auto 0;
+        padding: 16px 18px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        display: grid;
+        gap: 8px;
+      }
+      .cx-state-card[data-tone="warn"] {
+        border-color: var(--orange-stroke);
+        background: var(--orange-soft);
+      }
+      .cx-state-card[data-tone="warn"] strong { color: var(--warn); }
+      .cx-state-card p { color: var(--muted); font-size: 13px; line-height: 1.6; }
+
+      /* 左右对话气泡 */
+      .cx-msg {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        width: 100%;
+      }
+      .cx-msg-user { justify-content: flex-end; }
+      .cx-msg-ai { justify-content: flex-start; }
+      .cx-ai-avatar {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--blue-soft);
+        border: 1px solid var(--blue-stroke);
+        color: var(--focus);
+        display: grid;
+        place-items: center;
+        flex: none;
+        margin-top: 2px;
+      }
+      .cx-bubble {
+        min-width: 0;
+        border-radius: 14px;
+        padding: 11px 14px;
+        display: grid;
+        gap: 10px;
+        overflow-wrap: anywhere;
+      }
+      .cx-bubble-user {
+        max-width: min(76%, 540px);
+        background: var(--blue-soft);
+        border: 1px solid var(--blue-stroke);
+        border-top-right-radius: 4px;
+        color: var(--ink);
+      }
+      .cx-bubble-ai {
+        max-width: min(92%, 700px);
+        flex: 0 1 auto;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-top-left-radius: 4px;
+        color: var(--ink);
+      }
+      .cx-bubble-ai[data-stale="true"] {
+        border-color: var(--orange-stroke);
+      }
+      .cx-msg-att { display: flex; flex-wrap: wrap; gap: 6px; }
+      .cx-msg-text {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.72;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+      }
+      .cx-md {
+        display: grid;
+        gap: 8px;
+        font-size: 13.5px;
+        line-height: 1.72;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      .cx-md-p { margin: 0; white-space: pre-wrap; }
+      .cx-md-h { margin: 4px 0 0; font-weight: 600; color: var(--heading); line-height: 1.45; }
+      .cx-md-h1, .cx-md-h2 { font-size: 14.5px; }
+      .cx-md-h3, .cx-md-h4 { font-size: 13.5px; }
+      .cx-md-ul, .cx-md-ol {
+        margin: 0;
+        padding-left: 20px;
+        display: grid;
+        gap: 4px;
+      }
+      .cx-md-ul li, .cx-md-ol li { padding-left: 2px; }
+      .cx-md-quote {
+        margin: 0;
+        padding: 6px 10px;
+        border-left: 3px solid var(--blue-stroke);
+        background: var(--well);
+        border-radius: 0 7px 7px 0;
+        color: var(--muted);
+      }
+      .cx-md-hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+      .cx-md-code {
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 12px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--well);
+        border: 1px solid var(--line);
+      }
+      .cx-md-pre {
+        margin: 0;
+        padding: 9px 11px;
+        border-radius: 8px;
+        background: var(--well);
+        border: 1px solid var(--line);
+        overflow-x: auto;
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.55;
+      }
+      .cx-md-link { color: var(--focus); text-decoration: none; }
+      .cx-md-link:hover { text-decoration: underline; }
+      .cx-md-table-wrap {
+        width: 100%;
+        overflow-x: auto;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--card);
+      }
+      .cx-md-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12.5px;
+        line-height: 1.55;
+      }
+      .cx-md-table th, .cx-md-table td {
+        padding: 7px 10px;
+        text-align: left;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      .cx-md-table th {
+        font-weight: 600;
+        color: var(--heading);
+        background: var(--surface);
+        white-space: nowrap;
+      }
+      .cx-md-table tr:last-child td { border-bottom: 0; }
+      .cx-msg-muted { color: var(--muted); font-size: 12.5px; }
+      .cx-msg-dim { opacity: .62; }
+      .cx-stream-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 12.5px;
+      }
+      .cx-stop-btn { color: var(--muted); }
+      .cx-stop-btn:hover { color: var(--err); }
+      .cx-stale-note {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 9px;
+        border-radius: 8px;
+        background: var(--orange-soft);
+        border: 1px solid var(--orange-stroke);
+        color: var(--warn);
+        font-size: 12px;
+      }
+      .cx-answer-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .cx-copy-answer {
+        font-size: 12px;
+        color: var(--muted);
+        padding: 2px 6px;
+      }
+      .cx-copy-answer:hover { color: var(--ink); }
+
+      /* 回答气泡内的回复草稿卡 */
+      .cx-draft {
+        display: grid;
+        gap: 9px;
+        padding: 12px 13px;
+        border-radius: 11px;
+        background: var(--card);
+        border: 1px solid var(--blue-stroke);
+      }
+      .cx-draft[data-stale="true"] {
+        border-color: var(--line-strong);
+        background: var(--bg);
+      }
+      .cx-draft-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .cx-draft-ops {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .cx-draft-copy { min-height: 26px; padding: 2px 11px; font-size: 12px; }
+      .cx-draft-btn { min-height: 26px; padding: 2px 9px; font-size: 12px; color: var(--ink); }
+      .cx-draft-text {
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.72;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+      }
+      .cx-draft-warn { margin: 0; }
+      .cx-copy-note { color: var(--ok); font-size: 12px; }
+      .cx-saved {
+        display: grid;
+        gap: 5px;
+        padding: 9px 11px;
+        border-radius: 8px;
+        background: var(--green-soft);
+        border: 1px solid var(--green-stroke);
+        overflow-wrap: anywhere;
+      }
+      .cx-saved p { font-size: 13px; color: var(--ink); }
+
+      /* 低调引用来源 */
+      .cx-cites {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 11.5px;
+        color: var(--muted);
+        padding-top: 2px;
+      }
+      .cx-cites-label { flex: none; color: var(--subtle); }
+      .cx-cites-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px 8px;
+      }
+      .cx-cites-list a, .cx-cites-list span {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: var(--muted);
+        text-decoration: none;
+        padding: 1px 6px;
+        border-radius: 5px;
+        background: var(--well);
+        border: 1px solid var(--line);
+      }
+      .cx-cites-list a:hover { color: var(--focus); border-color: var(--blue-stroke); background: var(--blue-soft); }
+      .cx-note-line {
+        display: flex;
+        align-items: flex-start;
+        gap: 5px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .cx-note-line svg { margin-top: 2px; }
+      .cx-note-warn { color: var(--warn); }
+      .cx-error {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px 12px;
+        border: 1px solid var(--orange-stroke);
+        color: var(--warn);
+        background: var(--orange-soft);
+        border-radius: 9px;
+      }
+      .cx-error p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; flex: 1 1 200px; }
+
+      .cx-jump-bottom {
+        position: absolute;
+        left: 50%;
+        bottom: 10px;
+        transform: translateX(-50%);
+        z-index: 4;
+        border-radius: 999px;
+        padding: 4px 12px;
+        background: var(--card);
+        border: 1px solid var(--line-strong);
+        box-shadow: 0 4px 14px rgba(15, 17, 21, 0.12);
+        font-size: 12px;
+        color: var(--ink);
+      }
+
+      /* 底部输入区 */
+      .cx-dock {
+        flex: none;
+        background: var(--bg);
+        border-top: 1px solid var(--line-soft);
+        padding: 8px 20px 14px;
+      }
+      .cx-dock-inner {
+        max-width: 820px;
+        width: 100%;
+        margin: 0 auto;
+        display: grid;
+        gap: 8px;
+        position: relative;
+      }
+      .cx-shot-slot:empty { display: none; }
+      .cx-shot-slot { display: grid; gap: 6px; max-height: min(46dvh, 420px); overflow-y: auto; }
+      .cx-shot-slot .sales-soft-card { margin: 0; }
+
+      /* 推荐问题 */
+      .cx-suggestions {
+        display: grid;
+        gap: 6px;
+      }
+      .cx-suggestions-title { color: var(--subtle); font-size: 11.5px; }
+      .cx-suggestions-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .cx-sug-chip {
+        min-height: 28px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--line-strong);
+        background: var(--surface);
+        color: var(--ink);
+        font-size: 12px;
+        font-weight: 400;
+        white-space: nowrap;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .cx-sug-chip:hover:not(:disabled) {
+        border-color: var(--blue-stroke);
+        background: var(--blue-soft);
+        color: var(--focus);
+      }
+      .cx-suggestions-compact .cx-suggestions-list {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+      }
+      .cx-suggestions-compact .cx-suggestions-list::-webkit-scrollbar { display: none; }
+      .cx-suggestions-compact .cx-sug-chip {
+        min-height: 24px;
+        padding: 2px 9px;
+        font-size: 11.5px;
+        flex: none;
+      }
+
+      /* 展开画像卡 */
+      .cx-popover {
+        border: 1px solid var(--line-strong);
+        border-radius: 12px;
+        background: var(--card);
+        box-shadow: 0 10px 28px rgba(15, 17, 21, 0.12);
+        padding: 12px 14px;
+        display: grid;
+        gap: 10px;
+        max-height: min(42dvh, 360px);
+        overflow-y: auto;
+      }
+      .cx-pop-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .cx-pop-link { font-size: 12px; }
+      .cx-pop-close { width: 26px; min-height: 26px; color: var(--muted); }
+      .cx-micro-wrap { display: inline-flex; align-items: center; gap: 5px; }
+      .cx-micro-wrap .micro6 { gap: 2px; }
+      .cx-micro-wrap .micro6 i { width: 4px; height: 10px; }
+      .cx-quote {
+        display: flex;
+        text-align: left;
+        align-items: flex-start;
+        background: var(--surface);
+        white-space: normal;
+        gap: 7px;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--ink);
+        font-size: 12.5px;
+        line-height: 1.6;
+      }
+      .cx-quote span {
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        flex: 1;
+      }
+      .cx-portrait-grid {
+        margin: 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px 12px;
+      }
+      .cx-portrait-item { display: grid; gap: 2px; min-width: 0; }
+      .cx-portrait-item dt { font-size: 11px; color: var(--subtle); }
+      .cx-portrait-item dd {
+        margin: 0;
+        font-size: 12.5px;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cx-portrait-item dd.empty { color: var(--subtle); }
+      .cx-pop-note { color: var(--muted); }
+
+      /* 粘贴文本抽屉 */
+      .cx-paste-panel {
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: var(--surface);
+        padding: 9px 11px;
+        display: grid;
+        gap: 6px;
+      }
+      .cx-paste-panel textarea {
+        width: 100%;
+        min-height: 76px;
+        max-height: 180px;
+        resize: vertical;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--card);
+        padding: 8px 10px;
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: var(--ink);
+      }
+
+      /* 统一输入框 */
+      .cx-composer {
+        border: 1px solid var(--line-strong);
+        border-radius: 14px;
+        background: var(--card);
+        padding: 8px 10px 8px 12px;
+        display: grid;
+        gap: 6px;
+        box-shadow: 0 2px 10px rgba(15, 17, 21, 0.04);
+      }
+      .cx-composer:focus-within {
+        border-color: var(--blue);
+        box-shadow: 0 0 0 3px var(--blue-soft);
+      }
+      .cx-composer[data-disabled="true"] {
+        background: var(--surface);
+        opacity: .92;
+      }
+      .cx-composer-top {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .cx-cust-chip {
+        display: inline-flex;
+        align-items: center;
+        border-radius: 999px;
+        background: var(--blue-soft);
+        border: 1px solid var(--blue-stroke);
+        color: var(--focus);
+        max-width: 100%;
+      }
+      .cx-cust-chip[data-warn="true"] {
+        background: var(--orange-soft);
+        border-color: var(--orange-stroke);
+        color: var(--warn);
+      }
+      .cx-cust-main {
+        border: 0;
+        background: transparent;
+        color: inherit;
+        min-height: 24px;
+        padding: 2px 6px 2px 9px;
+        font-size: 12px;
+        font-weight: 500;
+        border-radius: 999px 0 0 999px;
+        max-width: 240px;
+      }
+      .cx-cust-main:hover { background: transparent; opacity: .82; }
+      .cx-cust-remove {
+        border: 0;
+        background: transparent;
+        color: inherit;
+        min-height: 24px;
+        width: 24px;
+        padding: 0;
+        border-radius: 0 999px 999px 0;
+      }
+      .cx-cust-remove:hover { background: rgba(128, 128, 128, 0.14); }
+      .cx-cust-pick-btn {
+        min-height: 24px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 12px;
+        color: var(--muted);
+        border-style: dashed;
+      }
+      .cx-cust-pick-btn:hover { color: var(--focus); border-color: var(--blue-stroke); background: var(--blue-soft); }
+      .cx-cust-swap { min-height: 24px; padding: 2px 6px; font-size: 11.5px; color: var(--muted); }
+      .cx-cust-swap:hover { color: var(--focus); }
+      .cx-att-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 4px 1px 8px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        background: var(--well);
+        border: 1px solid var(--line);
+        color: var(--ink);
+      }
+      .cx-att-chip button {
+        border: 0;
+        background: transparent;
+        min-height: 20px;
+        padding: 0 4px;
+        color: var(--muted);
+      }
+      .cx-input {
+        width: 100%;
+        min-height: 44px;
+        max-height: 168px;
+        field-sizing: content;
+        resize: none;
+        border: 0;
+        outline: none;
+        padding: 2px 2px;
+        background: transparent;
+        color: var(--ink);
+        font-size: 13.5px;
+        line-height: 1.6;
+        overflow-y: auto;
+      }
+      .cx-composer-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .cx-attach-wrap { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+      .cx-attach-btn {
+        min-height: 28px;
+        padding: 2px 9px;
+        border-radius: 8px;
+        color: var(--muted);
+        border-color: var(--line);
+        background: var(--surface);
+        font-size: 12px;
+      }
+      .cx-attach-btn:hover:not(:disabled) { color: var(--ink); background: var(--surface-hover); }
+      .cx-attach-menu {
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 6px);
+        z-index: 15;
+        min-width: 210px;
+        padding: 5px;
+        border-radius: 10px;
+        border: 1px solid var(--line-strong);
+        background: var(--card);
+        box-shadow: 0 10px 28px rgba(15, 17, 21, 0.16);
+        display: grid;
+        gap: 2px;
+      }
+      .cx-attach-item {
+        width: 100%;
+        justify-content: flex-start;
+        border: 0;
+        background: transparent;
+        padding: 7px 9px;
+        border-radius: 7px;
+        font-size: 12.5px;
+        font-weight: 400;
+        color: var(--ink);
+        text-align: left;
+      }
+      .cx-attach-item:hover:not(:disabled) { background: var(--surface-hover); }
+      .cx-attach-item small { margin-left: auto; font-size: 11px; color: var(--subtle); }
+      .cx-send-area { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+      .cx-send-btn {
+        min-height: 30px;
+        padding: 0 13px;
+        border-radius: 9px;
+        font-size: 12.5px;
+      }
+      .cx-foot-hint {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        font-size: 11.5px;
+        color: var(--subtle);
+      }
+
+      /* 客户选择器弹层 */
+      .cx-picker-backdrop, .cx-drawer-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 40;
+        background: rgba(15, 17, 21, 0.32);
+        display: flex;
+      }
+      .cx-picker-backdrop { align-items: center; justify-content: center; padding: 16px; }
+      .cx-picker-dialog {
+        width: min(440px, 100%);
+        max-height: min(560px, 86dvh);
+        background: var(--card);
+        border: 1px solid var(--line-strong);
+        border-radius: 14px;
+        padding: 14px 16px;
+        box-shadow: 0 18px 48px rgba(15, 17, 21, 0.22);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .cx-picker-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+      .cx-picker-search {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 36px;
+        padding: 0 10px;
+        border: 1px solid var(--line-strong);
+        border-radius: 9px;
+        background: var(--surface);
+        color: var(--muted);
+      }
+      .cx-picker-search:focus-within { border-color: var(--blue); background: var(--card); }
+      .cx-picker-search input { flex: 1; border: 0; outline: none; background: transparent; color: var(--ink); font-size: 13px; }
+      .cx-picker-clear {
+        justify-content: flex-start;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px dashed var(--line-strong);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .cx-picker-clear:hover { color: var(--ink); background: var(--surface-hover); }
+      .cx-picker-list, .cx-history-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        overflow-y: auto;
+        display: grid;
+        gap: 4px;
+      }
+      .cx-picker-list { flex: 1; min-height: 0; }
+      .cx-picker-item {
+        width: 100%;
+        justify-content: space-between;
+        padding: 8px 10px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--ink);
+        font-weight: 400;
+        text-align: left;
+      }
+      .cx-picker-item:hover, .cx-picker-item[data-active="true"] { background: var(--surface-hover); }
+      .cx-picker-item[data-selected="true"] { background: var(--blue-soft); border-color: var(--blue-stroke); }
+      .cx-picker-name { font-size: 13px; font-weight: 500; }
+      .cx-picker-state { padding: 18px 8px; text-align: center; color: var(--muted); font-size: 12.5px; }
+      .cx-picker-error {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--red-soft);
+        border: 1px solid var(--red-stroke);
+        color: var(--err);
+        font-size: 12.5px;
+      }
+      .cx-picker-foot { display: flex; justify-content: center; padding-top: 4px; }
+
+      /* 历史对话抽屉 */
+      .cx-drawer-backdrop { justify-content: flex-end; }
+      .cx-drawer {
+        width: min(360px, 100vw);
+        height: 100%;
+        background: var(--card);
+        border-left: 1px solid var(--line-strong);
+        box-shadow: -12px 0 36px rgba(15, 17, 21, 0.16);
+        padding: 14px 14px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .cx-drawer-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--line);
+      }
+      .cx-drawer-tabs { display: flex; gap: 6px; }
+      .cx-drawer-tabs button { flex: 1; min-height: 28px; font-size: 12px; color: var(--muted); }
+      .cx-drawer-tabs button.on { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--focus); font-weight: 600; }
+      .cx-drawer-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+      .cx-history-item {
+        width: 100%;
+        display: grid;
+        gap: 5px;
+        padding: 9px 10px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: var(--bg);
+        text-align: left;
+        font-weight: 400;
+      }
+      .cx-history-item:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--line-strong); }
+      .cx-history-item[data-active="true"] { background: var(--blue-soft); border-color: var(--blue-stroke); }
+      .cx-history-title { font-size: 13px; font-weight: 500; color: var(--ink); }
+      .cx-history-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+      @media (max-width: 640px) {
+        .cx-topbar { padding: 8px 12px; }
+        .cx-stream-inner { padding: 14px 12px 18px; gap: 12px; }
+        .cx-dock { padding: 8px 12px 12px; }
+        .cx-bubble-user { max-width: 88%; }
+        .cx-bubble-ai { max-width: 100%; }
+        .cx-ai-avatar { display: none; }
+        .cx-portrait-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .cx-cust-main { max-width: 170px; }
+      }
     `;
 
     // —— 电脑端调用 V2 业务接口（/sales/m-api）——
@@ -5124,6 +6709,7 @@ function screenshotDraftImages(item, localFiles) {
       NOT_WON: '仅已成交客户可执行该操作。',
       CLIENT_DISCONNECTED: '连接已中断，请重试。',
       STREAM_INCOMPLETE: '回答中断了，请重新生成。',
+      COACH_CONVERSATION_MISMATCH: '这段对话已绑定其他客户，请开启新对话后再提问。',
     };
     const v2Error = (code, status, fallback) => Object.assign(
       new Error(Object.hasOwn(v2Messages, code) ? v2Messages[code] : fallback || '请求失败，请稍后重试。'), { code, status });
@@ -5207,7 +6793,7 @@ function screenshotDraftImages(item, localFiles) {
       } catch (error) {
         clearTimeout(timer);
         signal?.removeEventListener('abort', leave);
-        if (error.code || error.status) throw error;
+        if (typeof error?.code === 'string' || error?.status) throw error;
         if (controller.signal.reason === 'leave') throw Object.assign(new Error('已停止。'), { code: 'PAGE_LEFT' });
         if (controller.signal.reason === 'timeout') throw Object.assign(new Error('请求超时，请稍后重试。'), { code: 'REQUEST_TIMEOUT' });
         throw Object.assign(new Error('网络连接失败，请检查网络后重试。'), { code: 'NETWORK_ERROR' });
@@ -5262,7 +6848,7 @@ function screenshotDraftImages(item, localFiles) {
         if (rest) onChunk(rest);
       } catch (error) {
         await reader.cancel().catch(() => {});
-        if (error?.code || error?.status) throw error;
+        if (typeof error?.code === 'string' || error?.status) throw error;
         if (controller.signal.reason === 'leave') throw Object.assign(new Error('已停止生成。'), { code: 'PAGE_LEFT' });
         if (controller.signal.reason === 'timeout') throw Object.assign(new Error('长时间没有收到回答，请重试。'), { code: 'REQUEST_TIMEOUT' });
         throw Object.assign(new Error('网络连接中断，请重试。'), { code: 'NETWORK_ERROR' });
@@ -5303,15 +6889,7 @@ function screenshotDraftImages(item, localFiles) {
       };
     }
 
-    // Batch 3 ② AI 军师 v2：5 大官方快捷 preset + 出站红线分类
-    const coachPresets = [
-      ['icebreak', '破冰五问', '了解机构现状'],
-      ['pain_call', '挖痛点约电话', '推进电话沟通'],
-      ['objection', '嫌贵 / 太远应对', '异议化解'],
-      ['group_lock', '团报锁位', '推进定金名额'],
-      ['after_call', '通话后巩固留言', '复述需求约下步'],
-    ];
-    const coachPresetLabel = key => coachPresets.find(([k]) => k === key)?.[1] || key;
+    // —— 电脑端对话式 AI 军师（POST /sales/m-api/coach/chat + conversations + suggestions）——
     const draftRedlineNames = {
       private_contact: '私下联系',
       private_payment: '私下收款',
@@ -5320,63 +6898,259 @@ function screenshotDraftImages(item, localFiles) {
       ad_absolute: '广告法极限词',
       service_attitude: '服务态度',
     };
+    const coachStageLabels = {
+      understanding: '正在理解问题…',
+      searching: '正在查阅资料…',
+      answering: '正在整理回答…',
+    };
+    const coachChatLimits = { question: 2000, pasted: 6000 };
+    const coachLockCodes = new Set([
+      'READ_ONLY', 'AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN',
+      'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE',
+      'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED',
+      'MOBILE_SESSION_INVALID', 'MOBILE_LOGOUT', 'WECOM_BINDING_REQUIRED',
+      'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED',
+    ]);
+    const coachRevokeClearCodes = new Set([
+      'READ_ONLY', 'CONTACT_RESTRICTED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED',
+      'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE', 'MOBILE_CREDENTIAL_REVOKED',
+      'MOBILE_BINDING_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_SESSION_INVALID',
+      'MOBILE_LOGOUT',
+    ]);
     const coachRequestId = () => typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID()
       : 'coach-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
-    // 结果未知的中断才沿用原请求编号重试，避免重复扣次数。内容有变化时必须换新编号。
-    const coachUncertain = new Set(['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'STREAM_INCOMPLETE', 'CLIENT_DISCONNECTED', 'COACH_REQUEST_IN_PROGRESS']);
-    function coachRetryBody(previous, body) {
-      if (!previous || !coachUncertain.has(previous.code)) return body;
-      const content = ({ requestId, conversationId, ...rest }) => JSON.stringify(rest);
-      return content(previous.json) === content(body) ? previous.json : body;
+    const coachFail = (state, code, message) => ({
+      ...state,
+      status: 'error',
+      stage: '',
+      error: { code, message: Object.hasOwn(v2Messages, code) ? v2Messages[code] : message || '生成失败，请重试。' },
+    });
+
+    function coachWarningText(item) {
+      if (typeof item === 'string') return item.trim();
+      if (!item || typeof item !== 'object') return '';
+      if (typeof item.message === 'string' && item.message.trim()) return item.message.trim();
+      if (typeof item.text === 'string' && item.text.trim()) return item.text.trim();
+      if (item.category) return (item.level ? item.level + ' ' : '') + (draftRedlineNames[item.category] || item.category);
+      return '';
     }
-    const coachSectionNames = { diagnosis: '诊断', approach: '跟进做法' };
-    const coachFail = (state, code, message) => ({ ...state, status: 'error',
-      error: { code, message: Object.hasOwn(v2Messages, code) ? v2Messages[code] : message || '生成失败，请重试。' } });
-    function coachReduce(state, { event, data }) {
+
+    function coachNormalizeDrafts(list) {
+      return (Array.isArray(list) ? list : [])
+        .filter(item => item && typeof item.text === 'string')
+        .slice(0, 3)
+        .map((item, idx) => ({
+          id: item.id != null ? String(item.id) : 'draft-' + (idx + 1),
+          text: item.text,
+          refs: Array.isArray(item.refs) ? item.refs : [],
+          warnings: Array.isArray(item.warnings) ? item.warnings : [],
+          redline: Array.isArray(item.redline) ? item.redline : [],
+          ...(Object.hasOwn(item, 'priceVerification') && { priceVerification: item.priceVerification }),
+        }));
+    }
+
+    function coachChatBuildRequest({ customerId = null, conversationId = '', question = '', pastedText = '', batchIds = [], contextBatchIds = [], suggestionId = '', generation, requestId } = {}) {
+      const q = String(question || '').trim();
+      const p = String(pastedText || '').trim();
+      if (v2Length(q) > coachChatLimits.question) throw new Error('问题最多 ' + coachChatLimits.question + ' 字');
+      if (v2Length(p) > coachChatLimits.pasted) throw new Error('粘贴的聊天最多 ' + coachChatLimits.pasted + ' 字');
+      const cid = typeof customerId === 'string' && customerId.trim() ? customerId.trim() : null;
+      const cleanBatchIds = cid ? (Array.isArray(batchIds) ? batchIds.filter(id => typeof id === 'string' && id.trim()) : []) : [];
+      const cleanContextBatchIds = cid ? (Array.isArray(contextBatchIds) ? contextBatchIds.filter(id => typeof id === 'string' && id.trim()) : []) : [];
+      if (!q && !p && !cleanBatchIds.length && !cleanContextBatchIds.length) {
+        throw new Error('请输入问题，或附带聊天截图 / 聊天文本。');
+      }
+      const json = { requestId: requestId || coachRequestId() };
+      if (q) json.question = q;
+      if (conversationId) json.conversationId = conversationId;
+      if (cid) json.customerId = cid;
+      if (p) json.pastedText = p;
+      if (cid && cleanBatchIds.length) json.batchIds = cleanBatchIds;
+      if (cid && cleanContextBatchIds.length) json.contextBatchIds = cleanContextBatchIds;
+      if (suggestionId) json.suggestionId = suggestionId;
+      if (Number.isSafeInteger(generation) && generation >= 0) json.generation = generation;
+      return json;
+    }
+
+    // 重试沿用原 requestId 和原请求体；若遇到幂等键冲突或会话错配才换新 requestId。
+    function coachChatRetryRequest(failedMsg) {
+      const prev = failedMsg?.requestJson;
+      if (!prev || typeof prev !== 'object') return null;
+      const code = failedMsg?.error?.code;
+      if (code === 'IDEMPOTENCY_KEY_REUSED') return { ...prev, requestId: coachRequestId() };
+      if (code === 'COACH_CONVERSATION_MISMATCH') {
+        const { conversationId: _drop, ...rest } = prev;
+        return { ...rest, requestId: coachRequestId() };
+      }
+      return { ...prev };
+    }
+
+    function coachChatCreateTurn({ requestJson, customerId = null, generation, mediaRevision = null }) {
+      return {
+        id: 'a:' + requestJson.requestId,
+        role: 'assistant',
+        status: 'streaming',
+        stage: '',
+        requestId: requestJson.requestId,
+        requestJson,
+        expectedCustomerId: customerId || null,
+        expectedGeneration: generation,
+        mediaRevision: mediaRevision ?? null,
+        fromHistory: false,
+        conversationId: requestJson.conversationId || '',
+        contextVersion: null,
+        streamingText: '',
+        hasAnswer: false,
+        messageId: '',
+        text: '',
+        refs: [],
+        knowledge: [],
+        knowledgeStatus: '',
+        missingCalls: 0,
+        invalidatedReason: '',
+        drafts: [],
+        stale: false,
+        error: null,
+        at: new Date().toISOString(),
+      };
+    }
+
+    function coachChatReduce(state, { event, data }) {
       if (state.status !== 'streaming') return state;
       let payload;
       try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
-      if (!payload || typeof payload !== 'object') return coachFail(state,'AI_OUTPUT_INVALID');
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return coachFail(state, 'AI_OUTPUT_INVALID');
+      if (event === 'status') {
+        if (typeof payload.stage !== 'string') return coachFail(state, 'AI_OUTPUT_INVALID');
+        return Object.hasOwn(coachStageLabels, payload.stage) ? { ...state, stage: payload.stage } : state;
+      }
       if (event === 'meta') {
-        if (payload.customerId && state.expectedCustomerId && payload.customerId !== state.expectedCustomerId)
-          return coachFail(state,'AI_OUTPUT_INVALID');
-        if (payload.requestId && state.expectedRequestId && payload.requestId !== state.expectedRequestId)
-          return coachFail(state,'AI_OUTPUT_INVALID');
+        if (payload.requestId !== undefined && state.requestId && payload.requestId !== state.requestId) {
+          return coachFail(state, 'AI_OUTPUT_INVALID');
+        }
+        if (payload.generation !== undefined && payload.generation !== null &&
+            state.expectedGeneration !== undefined && payload.generation !== state.expectedGeneration) {
+          return coachFail(state, 'AI_OUTPUT_INVALID');
+        }
+        const expectedCid = state.expectedCustomerId || null;
+        if (expectedCid !== null && payload.customerId !== undefined && payload.customerId !== expectedCid) {
+          return coachFail(state, 'AI_OUTPUT_INVALID');
+        }
+        if (expectedCid === null && payload.customerId != null && payload.customerId !== '') {
+          return coachFail(state, 'AI_OUTPUT_INVALID');
+        }
         return {
           ...state,
-          meta: {
-            knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
-            knowledgeStatus: payload.knowledgeStatus,
-            evidenceCoverage: payload.evidenceCoverage,
-            ...(payload.missingCalls > 0 && {missingCalls:payload.missingCalls}),
-            preset: payload.preset || null,
-            ...(typeof payload.conversationId === 'string' && payload.conversationId && { conversationId: payload.conversationId }),
-            ...(payload.invalidatedReason && { invalidatedReason: payload.invalidatedReason }),
-          },
+          conversationId: typeof payload.conversationId === 'string' && payload.conversationId ? payload.conversationId : state.conversationId,
+          contextVersion: payload.contextVersion ?? state.contextVersion,
+          knowledgeStatus: typeof payload.knowledgeStatus === 'string' ? payload.knowledgeStatus : state.knowledgeStatus,
+          knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : state.knowledge,
+          missingCalls: Number.isFinite(payload.missingCalls) && payload.missingCalls > 0 ? payload.missingCalls : 0,
+          invalidatedReason: typeof payload.invalidatedReason === 'string' ? payload.invalidatedReason : '',
         };
       }
-      if (event === 'section') return Object.hasOwn(coachSectionNames, payload.name) ? { ...state, section: payload.name } : coachFail(state, 'AI_OUTPUT_INVALID');
-      if (event === 'delta') return state.section && typeof payload.text === 'string'
-        ? { ...state, text: { ...state.text, [state.section]: state.text[state.section] + payload.text } } : coachFail(state, 'AI_OUTPUT_INVALID');
-      if (event === 'drafts') {
-        return Array.isArray(payload.items) ? {
+      if (event === 'delta') {
+        return typeof payload.text === 'string'
+          ? { ...state, streamingText: state.streamingText + payload.text }
+          : coachFail(state, 'AI_OUTPUT_INVALID');
+      }
+      if (event === 'answer') {
+        if (typeof payload.text !== 'string') return coachFail(state, 'AI_OUTPUT_INVALID');
+        if (payload.drafts !== undefined && !Array.isArray(payload.drafts)) return coachFail(state, 'AI_OUTPUT_INVALID');
+        const drafts = coachNormalizeDrafts(payload.drafts);
+        if (!payload.text.trim() && !drafts.some(item => item.text.trim())) {
+          return coachFail(state, 'AI_OUTPUT_INVALID');
+        }
+        return {
           ...state,
-          drafts: payload.items.filter(item => typeof item?.text === 'string').map(item => ({
-            id: String(item.id),
-            text: item.text,
-            refs: Array.isArray(item.refs) ? item.refs : [],
-            redline: Array.isArray(item.redline) ? item.redline : [],
-            ...(Object.hasOwn(item, 'priceVerification') && { priceVerification: item.priceVerification }),
-          })),
-        } : coachFail(state, 'AI_OUTPUT_INVALID');
+          hasAnswer: true,
+          messageId: payload.messageId != null ? String(payload.messageId) : state.messageId,
+          text: payload.text,
+          refs: Array.isArray(payload.refs) ? payload.refs : [],
+          ...(Object.hasOwn(payload, 'priceVerification') && { priceVerification: payload.priceVerification }),
+          drafts,
+        };
       }
       if (event === 'done') {
-        if (state.expectedCustomerId && !state.text.diagnosis.trim() && !state.text.approach.trim() &&
-            !state.drafts.some(d=>d.text.trim())) return coachFail(state,'AI_OUTPUT_INVALID');
-        return { ...state, status: 'done' };
+        if (!state.hasAnswer) return coachFail(state, 'AI_OUTPUT_INVALID');
+        return { ...state, status: 'done', stage: '' };
       }
-      if (event === 'error') return coachFail(state, typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR', payload.message);
+      if (event === 'error') {
+        return coachFail(state, typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR', payload.message);
+      }
       return state;
+    }
+
+    function coachHistoryToMessages(rawMessages) {
+      if (!Array.isArray(rawMessages)) return [];
+      return rawMessages.map((msg, idx) => {
+        if (!msg || typeof msg !== 'object') return null;
+        const id = msg.messageId != null ? String(msg.messageId) : 'h-' + idx;
+        if (msg.role === 'user') {
+          return {
+            id,
+            role: 'user',
+            text: typeof msg.text === 'string' ? msg.text : '',
+            attachments: {
+              pastedChars: Number(msg.attachments?.pastedChars) || 0,
+              screenshotCount: Number(msg.attachments?.screenshotCount) || 0,
+            },
+            at: msg.at || '',
+          };
+        }
+        if (msg.role === 'assistant') {
+          return {
+            id,
+            messageId: id,
+            role: 'assistant',
+            status: 'done',
+            stage: '',
+            fromHistory: true,
+            mediaRevision: null,
+            streamingText: '',
+            hasAnswer: true,
+            text: typeof msg.text === 'string' ? msg.text : '',
+            refs: Array.isArray(msg.refs) ? msg.refs : [],
+            knowledge: Array.isArray(msg.knowledge) ? msg.knowledge : [],
+            knowledgeStatus: '',
+            missingCalls: 0,
+            invalidatedReason: '',
+            ...(Object.hasOwn(msg, 'priceVerification') && { priceVerification: msg.priceVerification }),
+            drafts: coachNormalizeDrafts(msg.drafts),
+            stale: msg.stale === true,
+            error: null,
+            at: msg.at || '',
+          };
+        }
+        return null;
+      }).filter(Boolean);
+    }
+
+    function coachIsEnterSend(event, composing = false) {
+      if (!event || event.key !== 'Enter') return false;
+      if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+      if (composing || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return false;
+      return true;
+    }
+
+    function coachExtractPastedImages(clipboardData) {
+      const files = [];
+      const seen = new Set();
+      for (const file of Array.from(clipboardData?.files || [])) {
+        if (file && /^image\//.test(file.type || '') && !seen.has(file)) {
+          seen.add(file);
+          files.push(file);
+        }
+      }
+      if (!files.length) {
+        for (const item of Array.from(clipboardData?.items || [])) {
+          if (item?.kind === 'file' && /^image\//.test(item.type || '')) {
+            const file = item.getAsFile?.();
+            if (file) files.push(file);
+          }
+        }
+      }
+      return files;
     }
 
     const v2Length = value => Array.from(value).length;
@@ -5410,17 +7184,6 @@ function screenshotDraftImages(item, localFiles) {
         }
         return '已选中，请按 Ctrl+C 复制';
       }
-    }
-
-    function KnowledgeRefs({ knowledge, refs }) {
-      const byRef = new Map((knowledge || []).map(item => [item.ref, item]));
-      const rows = refs.map(ref => byRef.get(ref) && [ref, byRef.get(ref)]).filter(Boolean);
-      if (!rows.length) return null;
-      return h('ul', { className: 'sales-v2-refs', 'aria-label': '引用知识' }, ...rows.map(([ref, source]) => {
-        const url = httpsLink(source.url) || (typeof source.url === 'string' && URL.parse(source.url)?.protocol === 'http:' ? source.url : null);
-        const name = source.title || ref;
-        return h('li', { key: ref }, url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, name) : name);
-      }));
     }
 
     const nonPriceUnitTail = /^(?:多|余|[+＋])?(?:人|天|晚|名|个|节|分钟|分|秒|号|点钟?|周|星期|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/;
@@ -5480,96 +7243,398 @@ function screenshotDraftImages(item, localFiles) {
           Object.values(source).some(value => typeof value === 'string' && value.trim()));
     }
 
-    function DraftCard({ title, badge, text, refs, knowledge, redline, priceBlocked }) {
-      const body = useRef(null);
-      const [note, setNote] = useState('');
-      const hits = Array.isArray(redline) ? redline : [];
-      return h('article', { className: 'sales-soft-card sales-v2-draft' },
-        h('div', { className: 'sales-v2-draft-head' },
-          h('div', { className: 'sales-actions', style: { gap: '6px' } },
-            h('strong', { style: { fontSize: '12.5px' } }, title),
-            badge && h('span', { className: 'sales-pill', 'data-tone': 'blue' }, badge),
-            h('span', { className: 'sales-label' }, v2Length(text) + ' 字')),
-          h('div', { className: 'sales-actions', style: { gap: '6px' } },
-            note && h('small', { role: 'status', className: 'sales-label' }, note),
-            priceBlocked
-              ? h('span', { className: 'sales-pill', 'data-tone': 'orange' }, '待核价 · 暂停复制')
-              : quietButton('复制', { onClick: async () => setNote(await copyDraft(text, body.current)) }))),
-        hits.length > 0 && h('div', { className: 'sales-redline-warn', role: 'alert' },
-          glyph('shield', 13),
-          h('span', null, '发送前请检查措辞：' + hits.map(hit => (hit.level || 'P1') + ' ' + (draftRedlineNames[hit.category] || hit.category)).join('、'))),
-        h('p', { ref: body, className: 'sales-v2-text' }, text),
-        refs?.length > 0 && h(KnowledgeRefs, { knowledge, refs }));
-    }
-
-    // —— Batch 3 ② AI 军师 v2：5 个快捷 preset + 画像/录音自动上下文 + 180 字草稿 + 出站红线提示 ——
-    function CoachPanel({ lead, card, plan, onLocate, onProfile, onViewPlan, visible = true, seedTrigger = null, batches = [], setBatches, contextBatches = [], setContextBatches, onAttach, onNextStep, onSeedUsed, onRevoked }) {
-      const [preset, setPreset] = useState('');
-      const [pasted, setPasted] = useState('');
+    // —— 统一对话式 AI 军师面板：选了客户带客户资料，没选客户只查知识库 ——
+    function CoachChatPanel({
+      customerId = null,
+      card = null,
+      plan = null,
+      canShot = false,
+      batches = [],
+      setBatches,
+      contextBatches = [],
+      setContextBatches,
+      screenshotSlot = null,
+      onAttachScreenshot,
+      onPasteImages,
+      onCreatePlan = null,
+      onOpenCustomer,
+      onOpenPicker,
+      onRemoveCustomer,
+      seedTrigger = null,
+      onSeedUsed,
+      hydratedConv = null,
+      resetNonce = 0,
+      staleCheckNonce = 0,
+      transitionNote = '',
+      onConversationChange,
+      onRevoked,
+    }) {
+      const cid = typeof customerId === 'string' && customerId ? customerId : null;
+      const [messages, setMessages] = useState([]);
+      const [conversationId, setConversationId] = useState('');
       const [question, setQuestion] = useState('');
+      const [pasted, setPasted] = useState('');
+      const [pasteOpen, setPasteOpen] = useState(false);
+      const [attachOpen, setAttachOpen] = useState(false);
+      const [profileOpen, setProfileOpen] = useState(false);
+      const [suggestions, setSuggestions] = useState([]);
       const [running, setRunning] = useState(false);
-      const [answer, setAnswer] = useState(null);
       const [notice, setNotice] = useState(null);
       const [locked, setLocked] = useState('');
       const [gone, setGone] = useState(false);
-      const scope = useRef(null);
-      const stream = useRef(null);
-      const lastSeedId = useRef(null);
+      const [showJumpBottom, setShowJumpBottom] = useState(false);
+
+      const scopeRef = useRef(null);
+      const streamRef = useRef(null);
+      const sugCtrlRef = useRef(null);
+      const staleSyncCtrlRef = useRef(null);
+      const revokedRef = useRef(false);
+      const generationRef = useRef(1);
+      const composingRef = useRef(false);
+      const stickBottomRef = useRef(true);
+      const scrollRef = useRef(null);
+      const inputRef = useRef(null);
+      const attachWrapRef = useRef(null);
+      const lastSeedIdRef = useRef(null);
+      const lastHydrateNonceRef = useRef(0);
+      const lastResetNonceRef = useRef(resetNonce);
+      const lastStaleNonceRef = useRef(staleCheckNonce);
+      const prevMediaRevRef = useRef(null);
+      const pendingStaleSyncRef = useRef(false);
       const latestMediaRevRef = useRef(plan?.data?.mediaRevision);
       latestMediaRevRef.current = plan?.data?.mediaRevision;
       const latchedRevRef = useRef(null);
+
       const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
         Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
-      const [editing,setEditing] = useState(false);
-      const box = useRef(null), editor = useRef(null);
-      // 多轮对话编号由服务端返回，只在当前客户内沿用。
-      const [conversationId, setConversationId] = useState('');
-      const lastTurn = useRef(null);
-      useEffect(() => {
-        if (!visible) return;
-        const rail = box.current?.closest('.rs');
-        if (rail) rail.scrollTop = 0;
-      },[visible, running]);
+      const planReady = !plan || (!planRevocationError && Boolean(plan.data || plan.error));
+
+      const live = () => !scopeRef.current?.signal.aborted;
+
+      function clearAndRevoke(code, message, kind) {
+        streamRef.current?.abort();
+        streamRef.current = null;
+        sugCtrlRef.current?.abort();
+        sugCtrlRef.current = null;
+        staleSyncCtrlRef.current?.abort();
+        staleSyncCtrlRef.current = null;
+        pendingStaleSyncRef.current = false;
+        if (revokedRef.current) return;
+        revokedRef.current = true;
+        generationRef.current += 1;
+        setRunning(false);
+        setMessages([]);
+        setConversationId('');
+        setSuggestions([]);
+        setQuestion('');
+        setPasted('');
+        setPasteOpen(false);
+        setAttachOpen(false);
+        setProfileOpen(false);
+        setNotice(null);
+        setBatches?.([]);
+        setContextBatches?.([]);
+        onConversationChange?.('');
+        onRevoked?.(code);
+        if (kind === 'customer') setGone(true);
+        else setLocked(message || '当前会话或权限已变更，暂不可使用 AI 军师。');
+      }
+
+      // 按服务端 GET /coach/conversations/:id 的逐条 stale 判断更新失效态；
+      // 服务端暂时查不到或网络失败时保持既有 stale 状态不变（既不误放行已知失效，也不误锁正常草稿）。
+      async function syncConversationStale(targetConvId) {
+        if (!cid || !targetConvId || !live() || revokedRef.current || locked || gone) return;
+        const reqGen = generationRef.current;
+        staleSyncCtrlRef.current?.abort();
+        const ctrl = new AbortController();
+        staleSyncCtrlRef.current = ctrl;
+        try {
+          const res = await v2Request('/coach/conversations/' + encodeURIComponent(targetConvId), { signal: ctrl.signal });
+          if (ctrl.signal.aborted || !live() || revokedRef.current || reqGen !== generationRef.current) return;
+          if (!res || res.conversationId !== targetConvId || (res.customerId || null) !== cid || !Array.isArray(res.messages)) return;
+          const staleById = new Map();
+          for (const item of res.messages) {
+            if (item && item.role === 'assistant' && item.messageId != null) {
+              staleById.set(String(item.messageId), item.stale === true);
+            }
+          }
+          if (!staleById.size) return;
+          setMessages(list => {
+            let changed = false;
+            const next = list.map(msg => {
+              if (msg.role !== 'assistant' || msg.status !== 'done') return msg;
+              const key = msg.messageId ? String(msg.messageId) : '';
+              if (!key || !staleById.has(key)) return msg;
+              const serverStale = staleById.get(key);
+              if (Boolean(msg.stale) === serverStale) return msg;
+              changed = true;
+              return { ...msg, stale: serverStale };
+            });
+            return changed ? next : list;
+          });
+        } catch (failure) {
+          if (ctrl.signal.aborted || !live() || revokedRef.current) return;
+          const code = failure?.code;
+          if (v2Revocation(code) === 'customer') clearAndRevoke(code, failure.message, 'customer');
+          else if (v2Revocation(code) === 'session' || coachRevokeClearCodes.has(code)) clearAndRevoke(code, failure.message, 'session');
+          // 其余临时不可达错误静默保留现有每条消息的 stale 状态
+        } finally {
+          if (staleSyncCtrlRef.current === ctrl) staleSyncCtrlRef.current = null;
+        }
+      }
+
+      // 切客户/卸载时中止全部在途请求，重置会话状态
       useEffect(() => {
         const controller = new AbortController();
-        scope.current = controller;
-        setPreset(''); setPasted(''); setQuestion(''); setAnswer(null); setNotice(null); setLocked(''); setGone(false);
+        scopeRef.current = controller;
+        revokedRef.current = false;
+        generationRef.current += 1;
+        streamRef.current = null;
+        lastSeedIdRef.current = null;
+        prevMediaRevRef.current = null;
+        pendingStaleSyncRef.current = false;
+        setMessages([]);
         setConversationId('');
-        lastTurn.current = null;
-        lastSeedId.current = null;
-        return () => controller.abort();
-      }, [lead.id]);
-      const screenshotsAllowed = wecomCustomerId(lead.id);
-      const live = () => !scope.current?.signal.aborted;
+        setQuestion('');
+        setPasted('');
+        setPasteOpen(false);
+        setAttachOpen(false);
+        setProfileOpen(false);
+        setSuggestions([]);
+        setRunning(false);
+        setNotice(null);
+        setLocked('');
+        setGone(false);
+        setShowJumpBottom(false);
+        stickBottomRef.current = true;
+        onConversationChange?.('');
+        return () => {
+          controller.abort();
+          streamRef.current?.abort();
+          streamRef.current = null;
+          sugCtrlRef.current?.abort();
+          sugCtrlRef.current = null;
+          staleSyncCtrlRef.current?.abort();
+          staleSyncCtrlRef.current = null;
+        };
+      }, [cid]);
 
-      async function askCoach(overridePreset = null, overrideQuestion = null) {
-        if (running || stream.current || locked || gone || planRevocationError || !live()) return;
-        const activePreset = overridePreset !== null ? overridePreset : preset;
-        const pastedText = pasted.trim(), ask = (overrideQuestion !== null ? overrideQuestion : question).trim();
-        if (v2Length(pastedText) > 6000) return setNotice({ error: true, text: '粘贴的聊天最多 6000 字' });
-        if (v2Length(ask) > 300) return setNotice({ error: true, text: '问题最多 300 字' });
-        const json = coachRetryBody(lastTurn.current, {
-          customerId: lead.id,
-          batchIds: batches.map(batch => batch.batchId),
-          ...(contextBatches.length > 0 && { contextBatchIds: [...contextBatches] }),
-          ...(activePreset && { preset: activePreset }),
-          ...(pastedText && { pastedText }),
-          ...(ask && { question: ask }),
-          ...(conversationId && { conversationId }),
-          requestId: coachRequestId(),
+      // 失权/勿扰错误优先阻断并立即清掉内容
+      useEffect(() => {
+        if (!planRevocationError) return;
+        const code = planRevocationError.code;
+        if (v2Revocation(code) === 'customer' || planRevocationError.status === 404) {
+          clearAndRevoke(code || 'CUSTOMER_ACCESS_REVOKED', planRevocationError.message, 'customer');
+        } else {
+          clearAndRevoke(code || 'READ_ONLY', planRevocationError.message, 'session');
+        }
+      }, [planRevocationError]);
+
+      // P1-07: 流进行中首个到达的 mediaRevision 锁存为本轮答案基线，绝不被后续更新覆写
+      useEffect(() => {
+        if (!cid || plan?.data?.mediaRevision == null) return;
+        if (streamRef.current && latchedRevRef.current == null) {
+          latchedRevRef.current = plan.data.mediaRevision;
+        }
+        const rev = plan.data.mediaRevision;
+        setMessages(list => {
+          let changed = false;
+          const next = list.map(msg => {
+            if (msg.role === 'assistant' && !msg.fromHistory && msg.mediaRevision == null) {
+              changed = true;
+              return { ...msg, mediaRevision: rev };
+            }
+            return msg;
+          });
+          return changed ? next : list;
         });
+      }, [cid, plan?.data?.mediaRevision]);
+
+      // 客户材料变化或证据撤回时，向服务端复核当前会话各消息的 stale 状态（不盲锁全部草稿）
+      useEffect(() => {
+        const rev = plan?.data?.mediaRevision;
+        const revChanged = rev != null && prevMediaRevRef.current != null && prevMediaRevRef.current !== rev;
+        if (rev != null) prevMediaRevRef.current = rev;
+        const nonceChanged = staleCheckNonce !== lastStaleNonceRef.current;
+        lastStaleNonceRef.current = staleCheckNonce;
+        if (!cid || locked || gone || planRevocationError) return;
+        if (revChanged || nonceChanged) {
+          if (running) {
+            pendingStaleSyncRef.current = true;
+          } else if (conversationId) {
+            pendingStaleSyncRef.current = false;
+            void syncConversationStale(conversationId);
+          }
+        } else if (!running && pendingStaleSyncRef.current && conversationId) {
+          pendingStaleSyncRef.current = false;
+          void syncConversationStale(conversationId);
+        }
+      }, [cid, plan?.data?.mediaRevision, staleCheckNonce, conversationId, running, locked, gone, planRevocationError]);
+
+      // 拉取推荐问题（按当前客户或通用知识）
+      useEffect(() => {
+        if (locked || gone || planRevocationError) {
+          setSuggestions([]);
+          return;
+        }
+        const ctrl = new AbortController();
+        sugCtrlRef.current?.abort();
+        sugCtrlRef.current = ctrl;
+        const expectedCid = cid;
+        const url = expectedCid ? '/coach/suggestions?customerId=' + encodeURIComponent(expectedCid) : '/coach/suggestions';
+        v2Request(url, { signal: ctrl.signal })
+          .then(res => {
+            if (ctrl.signal.aborted || !live() || revokedRef.current) return;
+            const list = (Array.isArray(res?.items) ? res.items : [])
+              .filter(item => item && typeof item.id === 'string' && typeof item.question === 'string' && item.question.trim())
+              .slice(0, 5)
+              .map(item => ({ id: item.id, label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : item.question.trim(), question: item.question.trim() }));
+            setSuggestions(list);
+          })
+          .catch(failure => {
+            if (ctrl.signal.aborted || !live() || revokedRef.current) return;
+            const code = failure?.code;
+            if (v2Revocation(code) === 'customer') clearAndRevoke(code, failure.message, 'customer');
+            else if (v2Revocation(code) === 'session' || coachRevokeClearCodes.has(code)) clearAndRevoke(code, failure.message, 'session');
+            else setSuggestions([]);
+          });
+        return () => { ctrl.abort(); if (sugCtrlRef.current === ctrl) sugCtrlRef.current = null; };
+      }, [cid, locked, gone, planRevocationError]);
+
+      // 从历史对话恢复会话
+      useEffect(() => {
+        if (!hydratedConv?.nonce || hydratedConv.nonce === lastHydrateNonceRef.current) return;
+        const conv = hydratedConv.conv;
+        if (!conv || (conv.customerId || null) !== cid) return;
+        lastHydrateNonceRef.current = hydratedConv.nonce;
+        streamRef.current?.abort();
+        streamRef.current = null;
+        staleSyncCtrlRef.current?.abort();
+        staleSyncCtrlRef.current = null;
+        pendingStaleSyncRef.current = false;
+        generationRef.current += 1;
+        setRunning(false);
+        setConversationId(conv.conversationId || '');
+        setMessages(coachHistoryToMessages(conv.messages));
+        setQuestion('');
+        setPasted('');
+        setPasteOpen(false);
+        setAttachOpen(false);
+        setNotice(null);
+        setBatches?.([]);
+        setContextBatches?.([]);
+        stickBottomRef.current = true;
+        setShowJumpBottom(false);
+        onConversationChange?.(conv.conversationId || '');
+      }, [hydratedConv?.nonce, cid]);
+
+      // 新对话重置
+      useEffect(() => {
+        if (resetNonce === lastResetNonceRef.current) return;
+        lastResetNonceRef.current = resetNonce;
+        streamRef.current?.abort();
+        streamRef.current = null;
+        staleSyncCtrlRef.current?.abort();
+        staleSyncCtrlRef.current = null;
+        pendingStaleSyncRef.current = false;
+        generationRef.current += 1;
+        setRunning(false);
+        setConversationId('');
+        setMessages([]);
+        setQuestion('');
+        setPasted('');
+        setPasteOpen(false);
+        setAttachOpen(false);
+        setProfileOpen(false);
+        setNotice(null);
+        setBatches?.([]);
+        setContextBatches?.([]);
+        stickBottomRef.current = true;
+        setShowJumpBottom(false);
+        onConversationChange?.('');
+        inputRef.current?.focus?.();
+      }, [resetNonce]);
+
+      // 点击外部或按 Esc 关闭附件菜单
+      useEffect(() => {
+        if (!attachOpen || typeof document === 'undefined') return;
+        const onDown = event => {
+          if (attachWrapRef.current && !attachWrapRef.current.contains?.(event.target)) setAttachOpen(false);
+        };
+        const onKey = event => { if (event.key === 'Escape') setAttachOpen(false); };
+        document.addEventListener?.('mousedown', onDown);
+        document.addEventListener?.('keydown', onKey);
+        return () => {
+          document.removeEventListener?.('mousedown', onDown);
+          document.removeEventListener?.('keydown', onKey);
+        };
+      }, [attachOpen]);
+
+      // 仅在销售处于底部附近时自动滚动到底，往上翻看时不抢滚动
+      useEffect(() => {
+        const el = scrollRef.current;
+        if (el && stickBottomRef.current) el.scrollTop = el.scrollHeight;
+      }, [messages]);
+
+      // 多行输入自适应高度（清空后恢复初始高度）
+      useEffect(() => {
+        const el = inputRef.current;
+        if (!el || !el.style || typeof el.scrollHeight !== 'number') return;
+        el.style.height = 'auto';
+        if (question) el.style.height = Math.min(el.scrollHeight, 168) + 'px';
+      }, [question]);
+
+      async function sendTurn({ overrideQuestion = null, suggestionId = '', retryMsg = null } = {}) {
+        if (running || streamRef.current || locked || gone || planRevocationError || !live()) return;
+        let json;
+        let reqGen;
+        const isMismatchRetry = Boolean(retryMsg && retryMsg.error?.code === 'COACH_CONVERSATION_MISMATCH');
+        if (retryMsg) {
+          json = coachChatRetryRequest(retryMsg);
+          if (!json) return;
+          reqGen = isMismatchRetry
+            ? generationRef.current
+            : (Number.isSafeInteger(json.generation) ? json.generation : generationRef.current);
+          if (isMismatchRetry) json = { ...json, generation: reqGen };
+        } else {
+          reqGen = generationRef.current;
+          const includeAttachments = overrideQuestion === null || Boolean(suggestionId);
+          try {
+            json = coachChatBuildRequest({
+              customerId: cid,
+              conversationId,
+              question: overrideQuestion !== null ? overrideQuestion : question,
+              pastedText: includeAttachments ? pasted : '',
+              batchIds: includeAttachments && cid ? batches.map(b => b.batchId) : [],
+              contextBatchIds: includeAttachments && cid ? contextBatches : [],
+              suggestionId,
+              generation: reqGen,
+            });
+          } catch (validationError) {
+            setNotice({ error: true, text: validationError.message });
+            return;
+          }
+        }
+
         const controller = new AbortController();
         const leave = () => controller.abort();
-        scope.current.signal.addEventListener('abort', leave, { once: true });
-        stream.current = controller;
-        setEditing(false);
+        scopeRef.current?.signal.addEventListener('abort', leave, { once: true });
+        streamRef.current = controller;
         setRunning(true);
         setNotice(null);
-        // P1-07: 每轮请求锁存首个有效材料版本，后续流途中材料连续变化不得覆写本轮基线
-        latchedRevRef.current = latestMediaRevRef.current ?? null;
-        let state = { status: 'streaming', expectedCustomerId:lead.id, expectedRequestId:json.requestId, mediaRevision:latchedRevRef.current ?? undefined, meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+        setAttachOpen(false);
+        stickBottomRef.current = true;
+        setShowJumpBottom(false);
+
+        latchedRevRef.current = cid ? (latestMediaRevRef.current ?? null) : null;
+        let assistantState = coachChatCreateTurn({
+          requestJson: json,
+          customerId: cid,
+          generation: reqGen,
+          mediaRevision: latchedRevRef.current,
+        });
         const withLiveRev = next => {
-          if (!next || next.mediaRevision != null) return next;
+          if (!cid || !next || next.mediaRevision != null) return next;
           const latched = latchedRevRef.current ?? latestMediaRevRef.current;
           if (latched != null) {
             latchedRevRef.current = latched;
@@ -5577,253 +7642,362 @@ function screenshotDraftImages(item, localFiles) {
           }
           return next;
         };
-        setAnswer(state);
-        const feed = v2SseParser(item => {
-          state = withLiveRev(coachReduce(state, item));
-          if (state.status === 'error' && v2Revocation(state.error.code)) controller.abort();
-          if (live()) setAnswer(state);
-        });
-        try {
-          await v2Stream('/sidebar/coach', { json, signal: controller.signal, onChunk: feed });
-          if (state.status === 'streaming') state = coachFail(state, 'STREAM_INCOMPLETE');
-        } catch (failure) {
-          if (state.status === 'streaming') state = { ...state, status: 'error',
-            error: { code: failure.code, message: failure.code === 'PAGE_LEFT' ? '已停止生成。' : failure.message } };
-        } finally {
-          scope.current?.signal.removeEventListener('abort', leave);
-          stream.current = null;
-        }
-        if (!live()) return;
-        state = withLiveRev(state);
-        setRunning(false);
-        const code = state.error?.code;
-        lastTurn.current = { json, code };
-        // 会话或材料已失效时，下一次提问从新对话开始。
-        if (['INVALID_ARGUMENT', 'EVIDENCE_REVOKED', 'BATCH_NOT_CONFIRMED'].includes(code)) setConversationId('');
-        else if (state.meta?.conversationId) setConversationId(state.meta.conversationId);
-        if (v2Revocation(code) === 'customer') { onRevoked?.(code); return setGone(true); }
-        const sessionRevoked = v2Revocation(code) === 'session' || code === 'MOBILE_SESSION_INVALID';
-        if (sessionRevoked || ['READ_ONLY', 'AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'MOBILE_SALES_REVOKED',
-          'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
-          'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT', 'WECOM_BINDING_REQUIRED',
-          'WECOM_BINDING_AMBIGUOUS', 'CONTACT_RESTRICTED'].includes(code)) {
-          setLocked(state.error.message);
-          if (sessionRevoked || ['READ_ONLY', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_PERSON_INACTIVE',
-            'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED', 'MOBILE_SESSION_VIEW_CHANGED', 'MOBILE_LOGOUT'].includes(code)) {
-            onRevoked?.(code);
+
+        if (retryMsg && !isMismatchRetry) {
+          const targetId = retryMsg.id;
+          setMessages(list => list.map(m => m.id === targetId ? assistantState : m));
+        } else {
+          const userMsg = {
+            id: 'u:' + json.requestId,
+            role: 'user',
+            text: json.question || '',
+            attachments: {
+              pastedChars: json.pastedText ? v2Length(json.pastedText) : 0,
+              screenshotCount: (json.batchIds?.length || 0) + (json.contextBatchIds?.length || 0),
+            },
+            at: new Date().toISOString(),
+          };
+          setMessages(list => {
+            const base = isMismatchRetry
+              ? list.filter(m => m.id !== retryMsg.id && m.id !== 'u:' + retryMsg.requestId)
+              : list;
+            return [...base, userMsg, assistantState];
+          });
+          if (!retryMsg && (overrideQuestion === null || Boolean(suggestionId))) {
+            if (overrideQuestion === null) setQuestion('');
+            setPasted('');
+            setPasteOpen(false);
+            setBatches?.([]);
+            setContextBatches?.([]);
           }
         }
-        if (code === 'BATCH_NOT_CONFIRMED') { setBatches?.([]); setContextBatches?.([]); }
-        setAnswer(state);
+
+        const isCurrent = () => live() && reqGen === generationRef.current;
+        const publish = () => {
+          if (!isCurrent()) return;
+          const snap = assistantState;
+          setMessages(list => list.map(m => m.id === snap.id ? snap : m));
+        };
+
+        const feed = v2SseParser(item => {
+          if (!isCurrent()) { controller.abort(); return; }
+          assistantState = withLiveRev(coachChatReduce(assistantState, item));
+          if (assistantState.status === 'error' && v2Revocation(assistantState.error?.code)) controller.abort();
+          publish();
+        });
+
+        try {
+          await v2Stream('/coach/chat', { json, signal: controller.signal, onChunk: feed });
+          if (assistantState.status === 'streaming') {
+            assistantState = coachFail(assistantState, 'STREAM_INCOMPLETE');
+          }
+        } catch (failure) {
+          if (assistantState.status === 'streaming') {
+            assistantState = {
+              ...assistantState,
+              status: 'error',
+              stage: '',
+              error: { code: failure.code, message: failure.code === 'PAGE_LEFT' ? '已停止生成。' : failure.message },
+            };
+          }
+        } finally {
+          scopeRef.current?.signal.removeEventListener('abort', leave);
+          if (streamRef.current === controller) streamRef.current = null;
+        }
+
+        if (!isCurrent()) return;
+        assistantState = withLiveRev(assistantState);
+        setRunning(false);
+        const code = assistantState.error?.code;
+
+        // 仅在轮次完整结束（done）时落库会话编号；未完成轮次服务端已清理，绝不把临时 conversationId 带入下一问
+        if (assistantState.status === 'done') {
+          const hadPriorConv = Boolean(conversationId);
+          if (assistantState.conversationId) {
+            setConversationId(assistantState.conversationId);
+            onConversationChange?.(assistantState.conversationId);
+          }
+          publish();
+          if (cid && hadPriorConv && assistantState.invalidatedReason && assistantState.conversationId) {
+            void syncConversationStale(assistantState.conversationId);
+          }
+          return;
+        }
+
+        if (code === 'BATCH_NOT_CONFIRMED' || code === 'EVIDENCE_REVOKED') {
+          setBatches?.([]);
+          setContextBatches?.([]);
+          if (code === 'EVIDENCE_REVOKED' && conversationId) {
+            void syncConversationStale(conversationId);
+          }
+        }
+        if (v2Revocation(code) === 'customer') {
+          clearAndRevoke(code, assistantState.error?.message, 'customer');
+          return;
+        }
+        const sessionRevoked = v2Revocation(code) === 'session' || coachRevokeClearCodes.has(code);
+        if (sessionRevoked) {
+          clearAndRevoke(code, assistantState.error?.message, 'session');
+          return;
+        }
+        if (coachLockCodes.has(code)) {
+          setLocked(assistantState.error?.message || '当前暂不可使用 AI 军师。');
+          return;
+        }
+        if (code === 'COACH_CONVERSATION_MISMATCH') {
+          // 对话确实不能继续时清空 conversationId，并在画面插入明显分隔提示，避免误以为军师记得前文
+          setConversationId('');
+          onConversationChange?.('');
+          const snap = assistantState;
+          setMessages(list => {
+            const updated = list.map(m => m.id === snap.id ? snap : m);
+            const hasPriorDone = updated.some(m => m.role === 'assistant' && m.status === 'done');
+            const alreadyDivided = updated.at(-1)?.role === 'divider';
+            if (!hasPriorDone || alreadyDivided) return updated;
+            return [...updated, {
+              id: 'div:' + snap.requestId,
+              role: 'divider',
+              text: '以上对话已无法继续，接下来将开启新对话（不再沿用前文）',
+            }];
+          });
+          return;
+        }
+        publish();
       }
 
-      function restartConversation() {
-        if (running || stream.current) return;
-        lastTurn.current = null;
-        setConversationId(''); setAnswer(null); setQuestion(''); setPreset(''); setNotice(null); setEditing(false);
-      }
-
-      // P1-01: 明确撤权/勿扰错误必须优先于任何遗留 plan.data 就绪判断
-      const planReady = !plan || (!planRevocationError && Boolean(plan.data || plan.error));
+      // 从客户档案带问题跳转过来（coachSeed）
       useEffect(() => {
-        if (!planRevocationError) return;
-        const code = planRevocationError.code;
-        if (v2Revocation(code) === 'customer' || planRevocationError.status === 404) {
-          onRevoked?.(code || 'CUSTOMER_ACCESS_REVOKED');
-          setGone(true);
-        } else {
-          setLocked(planRevocationError.message || '当前会话或权限已变更，暂不可使用 AI 军师。');
-          onRevoked?.(code || 'READ_ONLY');
-        }
-      }, [planRevocationError]);
-      // P1-07: 若发起生成时计划数据仍在加载，仅锁存首个到达的 mediaRevision 为该轮答案基线，绝不被后续更新重写
-      useEffect(() => {
-        if (plan?.data?.mediaRevision == null) return;
-        if (stream.current && latchedRevRef.current == null) {
-          latchedRevRef.current = plan.data.mediaRevision;
-        }
-        setAnswer(cur => (cur && cur.mediaRevision == null ? { ...cur, mediaRevision: plan.data.mediaRevision } : cur));
-      }, [plan?.data?.mediaRevision]);
-      useEffect(() => {
-        if (!seedTrigger?.id || seedTrigger.id === lastSeedId.current || !planReady || locked || gone || planRevocationError) return;
-        if (running || stream.current) { onSeedUsed?.(); return; }
-        lastSeedId.current = seedTrigger.id;
+        if (!seedTrigger?.id || seedTrigger.id === lastSeedIdRef.current || !planReady || locked || gone || planRevocationError) return;
+        if (running || streamRef.current) { onSeedUsed?.(); return; }
+        lastSeedIdRef.current = seedTrigger.id;
         onSeedUsed?.();
-        const nextQ = seedTrigger.question || '';
-        setQuestion(nextQ);
-        setPreset(seedTrigger.preset || '');
-        void askCoach(seedTrigger.preset || '', nextQ);
+        const nextQ = String(seedTrigger.question || '').trim();
+        if (nextQ) void sendTurn({ overrideQuestion: nextQ });
       }, [seedTrigger?.id, planReady, locked, gone]);
 
-      if (gone) return h('section', { className: 'sales-soft-card', 'aria-label': 'AI 军师' },
-        caption('这位客户已不在你名下，或已转交给别人。请刷新客户列表。', { role: 'alert' }));
-      const done = answer?.status === 'done', failed = answer?.status === 'error';
-      const scenes = {icebreak:'message-circle',pain_call:'phone-call',objection:'shield-check',group_lock:'users',after_call:'phone-incoming'};
-      const hint = coachPresets.find(row => row[0] === preset)?.[2];
-      const disabled = running || !!locked;
-      return h('div',{className:'coach-v',ref:box},
-        answer && h('section',{className:'cx-results','aria-label':'军师的回答'},
-          h(CoachProgress,{answer,onStop:() => stream.current?.abort()}),
-          running && !failed && !done && answer.text.diagnosis &&
-            h('p',{className:'cx-hint'},'已收到分析内容，完成后可查看和复制草稿。'),
-          failed && h('div',{className:'cx-error'},
-            h('p',{role:'alert'},locked || answer.error.message),
-            !locked && visButton(answer.error.code === 'PAGE_LEFT' ? '重新生成' : '重试',() => void askCoach(),'','refresh',{disabled})),
-          done && h(CoachResult,{answer,onNextStep,onViewPlan,data:plan?.data})),
-        answer && !running && !locked && h('div',{className:'line cx-revise'},
-          visButton(editing ? '收起问题' : conversationId ? '继续追问' : '调整问题',() => setEditing(!editing),'txt',editing ? 'chevron-up' : 'edit',{'aria-expanded':editing}),
-          done && !editing && visButton('重新生成',() => void askCoach(),'txt','refresh'),
-          conversationId && visButton('开启新对话',restartConversation,'txt','message-circle')),
-        (!answer || editing) && !locked && !running && h(Fragment,null,
-          h(CoachContext,{data:plan?.data,error:plan?.error,card:card || lead,onLocate,onProfile}),
-          h('form',{className:'cx-form','aria-label':'问 AI 军师',noValidate:true,
-            onSubmit:e => {e.preventDefault(); void askCoach();}},
-            h('div',{className:'line'},h('h2',null,'想怎么跟进？'),h('small',null,'可直接提问')),
-            h('div',{className:'cx-scenes',role:'group','aria-label':'军师快捷问题'},
-              ...[...coachPresets,['','自由提问','结合最近沟通']].map(([key,label,desc]) =>
-                visButton(label,() => {setPreset(cur => cur === key ? '' : key); if (!key) editor.current?.focus();},
-                  '',scenes[key] || 'edit',{key,'aria-pressed':preset === key,disabled,title:desc}))),
-            h('div',{className:'cx-box'},
-              h('textarea',{ref:editor,rows:3,value:question,maxLength:600,disabled,
-                'aria-label':'补充问题（选填）',placeholder:hint ? hint + '，还想补充什么？' : '客户想先试用，怎么自然地约下一次沟通？',
-                onChange:e => setQuestion(e.target.value),
-                onKeyDown:e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault(); void askCoach();
-                } }}),
-              h('div',{className:'line'},
-                screenshotsAllowed && visButton('上传聊天截图',typeof onAttach === 'function' ? onAttach : () => {},'txt','photo',{disabled: disabled || typeof onAttach !== 'function'}),
-                h('small',{className:'push' + (v2Length(question) > 300 ? ' red' : '')},v2Length(question) + '/300'))),
-            (batches.length > 0 || contextBatches.length > 0) && h('div',{className:'row wrap','aria-label':'已识别的截图'},
-              contextBatches.length > 0 && h('span',{key:'reused',className:'pill blue'},'复用历史截图 ' + contextBatches.length + ' 批',
-                visButton('×',() => setContextBatches?.([]),'txt',null,{'aria-label':'不带历史截图',disabled})),
-              ...batches.map((batch,i) => h('span',{key:batch.batchId,className:'pill blue'},
-                '截图 ' + batch.count + ' 条消息',
-                visButton('×',() => setBatches(list => list.filter((_,at) => at !== i)),'txt',null,{'aria-label':'移除这批截图',disabled})))),
-            h('details',{className:'cx-paste'},
-              h('summary',null,'粘贴聊天文本',pasted.trim() ? ' · 已附 ' + v2Length(pasted) + ' 字' : '（选填）'),
-              h('textarea',{rows:4,value:pasted,'aria-label':'粘贴聊天文本',disabled,placeholder:'补充未录入工作台的对话',
-                onChange:e => setPasted(e.target.value)}),
-              h('small',{className:v2Length(pasted) > 6000 ? 'red' : ''},v2Length(pasted) + '/6000 字')),
-            notice && caption(notice.text,{role:notice.error ? 'alert' : 'status',className:'sales-feedback','data-error':notice.error}),
-            visButton(answer ? '按新问题生成' : '生成建议与草稿',undefined,'primary cx-send','sparkles',{type:'submit',disabled,title:'Ctrl + Enter'}))),
-        h('small',{className:'cx-hint'},visIcon('lock'),'仅供内部参考，不会自动回复客户'));
-    }
-
-    // —— 通用知识问答：不选客户，独立会话和事件协议。请求里只有问题、会话编号和请求编号，
-    //    不带任何客户字段，也不出客户草稿、不提供写客户的动作 ——
-    function generalReduce(state, { event, data }) {
-      if (state.status !== 'streaming') return state;
-      let payload;
-      try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
-      if (!payload || typeof payload !== 'object') return coachFail(state, 'AI_OUTPUT_INVALID');
-      if (event === 'meta') {
-        if ((payload.mode && payload.mode !== 'general') ||
-            (payload.requestId && state.requestId && payload.requestId !== state.requestId)) return coachFail(state, 'AI_OUTPUT_INVALID');
-        return { ...state, meta: {
-          conversationId: typeof payload.conversationId === 'string' ? payload.conversationId : '',
-          knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
-          knowledgeStatus: payload.knowledgeStatus,
-        } };
-      }
-      if (event === 'delta') return typeof payload.text === 'string'
-        ? { ...state, text: state.text + payload.text } : coachFail(state, 'AI_OUTPUT_INVALID');
-      // answer 是完整答案，直接替换已收到的片段。
-      if (event === 'answer') return typeof payload.text === 'string' && payload.text.trim()
-        ? { ...state, answer: { text: payload.text, refs: Array.isArray(payload.refs) ? payload.refs : [], priceVerification: payload.priceVerification } }
-        : coachFail(state, 'AI_OUTPUT_INVALID');
-      if (event === 'done') return state.answer ? { ...state, status: 'done' } : coachFail(state, 'AI_OUTPUT_INVALID');
-      if (event === 'error') return coachFail(state, typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR', payload.message);
-      return state;
-    }
-
-    function CoachGeneralPanel() {
-      const [question, setQuestion] = useState('');
-      const [turns, setTurns] = useState([]);
-      const [running, setRunning] = useState(false);
-      const [notice, setNotice] = useState('');
-      const [locked, setLocked] = useState('');
-      const scope = useRef(null);
-      const stream = useRef(null);
-      const conversation = useRef('');
-      useEffect(() => {
-        const controller = new AbortController();
-        scope.current = controller;
-        return () => controller.abort();
-      }, []);
-
-      async function ask(retry = null) {
-        const signal = scope.current?.signal;
-        if (running || stream.current || locked || !signal || signal.aborted) return;
-        const text = (retry ? retry.question : question).trim();
-        if (!text) return setNotice('请先输入问题。');
-        if (v2Length(text) > 300) return setNotice('问题最多 300 字。');
-        const json = retry && coachUncertain.has(retry.error?.code) ? retry.json
-          : { question: text, ...(conversation.current && { conversationId: conversation.current }), requestId: coachRequestId() };
-        const controller = new AbortController();
-        const leave = () => controller.abort();
-        signal.addEventListener('abort', leave, { once: true });
-        stream.current = controller;
-        setNotice('');
-        setRunning(true);
-        let state = { key: json.requestId, question: text, json, requestId: json.requestId, status: 'streaming', meta: null, text: '', answer: null, error: null };
-        const publish = () => {
-          const next = state;
-          if (!signal.aborted) setTurns(list => [...list.filter(turn => turn.key !== next.key && turn !== retry), next]);
-        };
-        publish();
-        if (!retry) setQuestion('');
-        const feed = v2SseParser(item => { state = generalReduce(state, item); publish(); });
-        try {
-          await v2Stream('/coach/general', { json, signal: controller.signal, onChunk: feed });
-          if (state.status === 'streaming') state = coachFail(state, 'STREAM_INCOMPLETE');
-        } catch (failure) {
-          if (state.status === 'streaming') state = { ...state, status: 'error',
-            error: { code: failure.code, message: failure.code === 'PAGE_LEFT' ? '已停止生成。' : failure.message } };
-        } finally {
-          signal.removeEventListener('abort', leave);
-          stream.current = null;
+      function handlePaste(event) {
+        if (event.defaultPrevented || locked || gone || running) return;
+        const files = coachExtractPastedImages(event.clipboardData);
+        if (!files.length) return;
+        event.preventDefault();
+        if (!cid) {
+          setNotice({ error: true, text: '请先选择一位企微客户，再粘贴聊天截图。' });
+          return;
         }
-        if (signal.aborted) return;
-        if (state.meta?.conversationId) conversation.current = state.meta.conversationId;
-        const code = state.error?.code;
-        if (code === 'INVALID_ARGUMENT') conversation.current = '';
-        if (v2Revocation(code) === 'session' || ['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN',
-          'WECOM_BINDING_REQUIRED', 'WECOM_BINDING_AMBIGUOUS'].includes(code)) setLocked(state.error.message);
-        publish();
-        setRunning(false);
-      }
-      function restart() {
-        if (running) return;
-        conversation.current = '';
-        setTurns([]); setQuestion(''); setNotice('');
+        if (!canShot || typeof onPasteImages !== 'function') {
+          setNotice({ error: true, text: '当前客户暂不支持上传聊天截图，可改为粘贴聊天文本。' });
+          return;
+        }
+        setNotice(null);
+        onPasteImages(files);
       }
 
-      return h('div', { className: 'sales-visual' }, h('div', { className: 'coach-v' },
-        ...turns.map((turn, index) => h('section', { key: turn.key, className: 'cx-turn', 'aria-label': '第 ' + (index + 1) + ' 轮问答' },
-          h('p', { className: 'cx-ask' }, turn.question),
-          turn.status === 'done' ? h(DraftCard, { title: '回答', text: turn.answer.text, refs: turn.answer.refs, knowledge: turn.meta?.knowledge,
-              priceBlocked: coachDraftNeedsPriceCheck(turn.answer) })
-            : turn.status === 'error' ? h('div', { className: 'cx-error' }, h('p', { role: 'alert' }, turn.error.message),
-                !locked && !running && index === turns.length - 1 && visButton('重试', () => void ask(turn), '', 'refresh'))
-            : h('div', { className: 'sales-soft-card' },
-                h('div', { className: 'line' }, h('strong', { className: 'row blue', role: 'status' }, h('i', { className: 'ds-spinner' }), '正在查阅知识库…'),
-                  visButton('停止', () => stream.current?.abort(), 'txt')),
-                turn.text && h('p', { className: 'sales-v2-text' }, turn.text)),
-          turn.status === 'done' && turn.meta?.knowledgeStatus !== 'matched' && h('small', { className: 'cx-hint' }, visIcon('info-circle'),
-            '暂无已匹配的知识库依据，请核对后使用。'))),
-        locked ? h('div', { className: 'cx-error' }, h('p', { role: 'alert' }, locked))
-          : h('form', { className: 'cx-form', 'aria-label': '通用知识问答', noValidate: true, onSubmit: e => { e.preventDefault(); void ask(); } },
-              h('div', { className: 'line' }, h('h2', null, turns.length ? '继续追问' : '想了解什么？'),
-                turns.length > 0 && visButton('开启新对话', restart, 'txt', 'refresh', { disabled: running })),
-              h('div', { className: 'cx-box' },
-                h('textarea', { rows: 3, value: question, maxLength: 600, disabled: running, 'aria-label': '通用问题',
-                  placeholder: '产品、课程、话术等通用问题。不要填写客户姓名和联系方式。',
-                  onChange: e => setQuestion(e.target.value),
-                  onKeyDown: e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(); } } }),
-                h('small', { className: v2Length(question) > 300 ? 'red' : '' }, v2Length(question) + '/300')),
-              notice && caption(notice, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-              visButton('提问', undefined, 'primary cx-send', 'sparkles', { type: 'submit', disabled: running, title: 'Ctrl + Enter' })),
-        h('small', { className: 'cx-hint' }, visIcon('lock'), '只查知识库，不读取客户资料')));
+      if (gone) {
+        return h('div', { className: 'cx-body' },
+          h('div', { className: 'cx-stream' },
+            h('div', { className: 'cx-stream-inner' },
+              h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                h('strong', null, '无法继续提问'),
+                h('p', null, '这位客户已不在你名下，或已转交给别人。请刷新客户列表。')))));
+      }
+
+      const customerName = card ? visTitle(card) : '';
+      const qLen = v2Length(question);
+      const pLen = v2Length(pasted);
+      const overLimit = qLen > coachChatLimits.question || pLen > coachChatLimits.pasted;
+      const hasInput = Boolean(question.trim() || pasted.trim() || (cid && (batches.length > 0 || contextBatches.length > 0)));
+      const disabled = running || Boolean(locked) || Boolean(planRevocationError);
+      const hasMessages = messages.length > 0;
+      const lastAssistantId = [...messages].reverse().find(m => m.role === 'assistant')?.id || '';
+
+      return h('div', { className: 'cx-body', onPaste: handlePaste },
+        h('div', {
+          ref: scrollRef,
+          className: 'cx-stream',
+          role: 'log',
+          'aria-live': 'polite',
+          'aria-relevant': 'additions text',
+          'aria-label': '军师对话记录',
+          onScroll: e => {
+            const el = e.currentTarget;
+            const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+            stickBottomRef.current = nearBottom;
+            setShowJumpBottom(!nearBottom && messages.length > 0);
+          },
+        },
+        h('div', { className: 'cx-stream-inner' },
+          transitionNote && h('div', { className: 'cx-transition', role: 'status' },
+            visIcon('info-circle', 13), h('span', null, transitionNote)),
+          locked && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+            h('strong', null, '暂不可使用 AI 军师'),
+            h('p', null, locked)),
+          !locked && !hasMessages && h('div', { className: 'cx-empty' },
+            h('div', { className: 'cx-empty-icon', 'aria-hidden': true }, visIcon('sparkles', 20)),
+            h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '有什么想问的？'),
+            h('p', null, cid
+              ? '已关联客户资料与沟通记录，直接提问、粘贴聊天或上传截图都可以。'
+              : '只查知识库，需要结合客户资料时在下方选择客户。')),
+          ...messages.map(msg => msg.role === 'divider'
+            ? h('div', { key: msg.id, className: 'cx-divider', role: 'status' }, h('span', null, msg.text))
+            : msg.role === 'user'
+              ? h(CoachUserBubble, { key: msg.id, message: msg })
+              : h(CoachAssistantBubble, {
+                key: msg.id,
+                message: msg,
+                isLatest: msg.id === lastAssistantId,
+                liveMediaRevision: plan?.data?.mediaRevision,
+                customerId: cid,
+                locked: Boolean(locked),
+                running,
+                planData: plan?.data,
+                onStop: () => streamRef.current?.abort(),
+                onRetry: target => void sendTurn({ retryMsg: target }),
+                onAnotherDraft: () => void sendTurn({ overrideQuestion: '请换一个角度，重新写一条更自然的回复草稿。' }),
+                onCreatePlan,
+                onViewPlan: cid ? () => onOpenCustomer?.(cid) : null,
+              })))),
+
+        showJumpBottom && h('button', {
+          type: 'button',
+          className: 'cx-jump-bottom',
+          onClick: () => {
+            stickBottomRef.current = true;
+            setShowJumpBottom(false);
+            if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+          },
+        }, visIcon('chevron-down', 13), '回到底部'),
+
+        !locked && h('div', { className: 'cx-dock' },
+          h('div', { className: 'cx-dock-inner' },
+            h('div', { className: 'cx-shot-slot' }, screenshotSlot),
+            profileOpen && cid && h(CoachContextPopover, {
+              data: plan?.data,
+              card,
+              error: plan?.error,
+              onOpenCustomer: () => { setProfileOpen(false); onOpenCustomer?.(cid); },
+              onChangeCustomer: () => { setProfileOpen(false); onOpenPicker?.(); },
+              onClose: () => setProfileOpen(false),
+            }),
+            h(CoachSuggestions, {
+              items: suggestions,
+              compact: hasMessages,
+              disabled,
+              onPick: item => void sendTurn({ overrideQuestion: item.question, suggestionId: item.id }),
+            }),
+            pasteOpen && h('div', { className: 'cx-paste-panel' },
+              h('div', { className: 'line' },
+                h('strong', { className: 'row' }, visIcon('file-description', 14), '粘贴聊天文本'),
+                h('div', { className: 'row' },
+                  h('small', { className: pLen > coachChatLimits.pasted ? 'red' : undefined }, pLen + '/' + coachChatLimits.pasted + ' 字'),
+                  pasted && visButton('清空', () => setPasted(''), 'txt'),
+                  visButton('收起', () => setPasteOpen(false), 'txt'))),
+              h('textarea', {
+                rows: 4,
+                value: pasted,
+                disabled,
+                'aria-label': '粘贴聊天文本',
+                placeholder: cid ? '粘贴尚未录入工作台的聊天记录作为本轮参考…' : '粘贴需要参考的对话或文字材料…',
+                onChange: e => setPasted(e.target.value),
+              })),
+            notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
+            h('form', {
+              className: 'cx-composer',
+              'aria-label': '向 AI 军师提问',
+              noValidate: true,
+              onSubmit: e => { e.preventDefault(); void sendTurn(); },
+            },
+            h('div', { className: 'cx-composer-top' },
+              cid
+                ? h(Fragment, null,
+                  h('span', { className: 'cx-cust-chip' },
+                    h('button', {
+                      type: 'button',
+                      className: 'cx-cust-main',
+                      'aria-expanded': profileOpen,
+                      'aria-controls': 'coach-profile-popover',
+                      title: '点击展开客户画像与重点',
+                      onClick: () => setProfileOpen(cur => !cur),
+                    }, visIcon('user', 13), h('span', { className: 'cut' }, customerName), visIcon(profileOpen ? 'chevron-up' : 'chevron-down', 12)),
+                    h('button', {
+                      type: 'button',
+                      className: 'cx-cust-remove',
+                      'aria-label': '移除客户，开始新对话',
+                      title: '移除客户（将开始新对话，改为仅查知识库）',
+                      onClick: () => { setProfileOpen(false); onRemoveCustomer?.(); },
+                    }, visIcon('x', 12))),
+                  visButton('换客户', () => { setProfileOpen(false); onOpenPicker?.(); }, 'txt cx-cust-swap'))
+                : h(Fragment, null,
+                  visButton('选择客户', () => onOpenPicker?.(), 'cx-cust-pick-btn', 'plus', { 'aria-label': '选择提问客户' }),
+                  h('small', { className: 'quiet' }, '未选客户 · 仅查知识库')),
+              cid && contextBatches.length > 0 && h('span', { className: 'cx-att-chip' },
+                visIcon('photo', 12),
+                '复用截图 ' + contextBatches.length + ' 批',
+                h('button', { type: 'button', 'aria-label': '移除历史截图', disabled, onClick: () => setContextBatches?.([]) }, '×')),
+              cid && batches.map((batch, idx) => h('span', { key: batch.batchId, className: 'cx-att-chip' },
+                visIcon('photo', 12),
+                '截图 ' + batch.count + ' 条',
+                h('button', { type: 'button', 'aria-label': '移除这批截图', disabled, onClick: () => setBatches?.(list => list.filter((_, at) => at !== idx)) }, '×'))),
+              pasted.trim() && h('span', { className: 'cx-att-chip' },
+                h('button', { type: 'button', onClick: () => setPasteOpen(true) }, '聊天文本 ' + pLen + ' 字'),
+                h('button', { type: 'button', 'aria-label': '移除粘贴文本', disabled, onClick: () => setPasted('') }, '×'))),
+            h('textarea', {
+              ref: inputRef,
+              className: 'cx-input',
+              rows: 2,
+              value: question,
+              disabled,
+              'aria-label': cid ? '向军师提问关于 ' + customerName : '向军师提问',
+              placeholder: cid
+                ? '问问怎么回复或推进「' + customerName + '」…（Enter 发送，Shift+Enter 换行，可直接粘贴截图）'
+                : '输入产品、课程或话术问题…（Enter 发送，Shift+Enter 换行）',
+              onChange: e => setQuestion(e.target.value),
+              onCompositionStart: () => { composingRef.current = true; },
+              onCompositionEnd: () => { composingRef.current = false; },
+              onKeyDown: e => {
+                if (coachIsEnterSend(e, composingRef.current)) {
+                  e.preventDefault();
+                  if (hasInput && !disabled) void sendTurn();
+                }
+              },
+              onPaste: handlePaste,
+            }),
+            h('div', { className: 'cx-composer-foot' },
+              h('div', { className: 'cx-attach-wrap', ref: attachWrapRef },
+                h('button', {
+                  type: 'button',
+                  className: 'cx-attach-btn',
+                  disabled,
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': attachOpen,
+                  onClick: () => setAttachOpen(cur => !cur),
+                }, visIcon('paperclip', 14), '附件'),
+                attachOpen && h('div', { className: 'cx-attach-menu', role: 'menu', 'aria-label': '添加材料' },
+                  h('button', {
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'cx-attach-item',
+                    disabled: disabled || !cid || !canShot || typeof onAttachScreenshot !== 'function',
+                    onClick: () => { setAttachOpen(false); onAttachScreenshot?.(); },
+                  }, visIcon('photo', 14), h('span', null, '上传聊天截图'),
+                    !cid ? h('small', null, '需先选客户') : !canShot && h('small', null, '当前不可用')),
+                  h('button', {
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'cx-attach-item',
+                    disabled,
+                    onClick: () => { setAttachOpen(false); setPasteOpen(true); },
+                  }, visIcon('file-description', 14), h('span', null, '粘贴聊天文本')))),
+              h('div', { className: 'cx-send-area' },
+                qLen > 1500 && h('small', { className: qLen > coachChatLimits.question ? 'red' : 'quiet' }, qLen + '/' + coachChatLimits.question),
+                running
+                  ? visButton('停止', () => streamRef.current?.abort(), 'cx-send-btn', 'player-stop')
+                  : visButton('发送', undefined, 'primary cx-send-btn', 'arrow-up', {
+                    type: 'submit',
+                    disabled: disabled || !hasInput || overLimit,
+                    title: 'Enter 发送，Shift+Enter 换行',
+                  })))),
+            h('small', { className: 'cx-foot-hint' }, visIcon('lock', 12),
+              cid ? '仅供内部参考，不会自动回复客户' : '仅查知识库，不读取客户资料'))));
     }
     // —— 聊天截图入档：选图 → 识别 → 逐条核对修改 → 保存到聊天记录 ——
     // 哪些客户值得上传由销售自己判断；AI 只负责识别，保存前每条都能改，谁说的识别不出来必须人工选。
@@ -6027,7 +8201,7 @@ function screenshotDraftImages(item, localFiles) {
                 item.status === 'recognizing' ? shotProgressText(item) : '待核对')))))));
     }
 
-    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, onReviewChange, onReuse, onEvidenceRevoked }) {
+    function ScreenshotImport({ lead, onSaved, compact = false, triggerUploadRef = null, quickShotPicker, shotDrafts, embedded = false, hideTrigger = false, onReviewChange, onReuse, onEvidenceRevoked }) {
       const localPicker = useRef(null);
       const picker = quickShotPicker || localPicker;
       const scope = useRef(null);
@@ -6295,9 +8469,15 @@ function screenshotDraftImages(item, localFiles) {
           return h(Fragment, null,
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
               onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
-            button(busy === 'reading' ? '正在识别…' : '上传聊天截图', {
+            !hideTrigger && button(busy === 'reading' ? '正在识别…' : '上传聊天截图', {
               className: 'sales-button', disabled: Boolean(busy), onClick: () => picker.current?.click(),
             }),
+            hideTrigger && running && h('div', { className: 'minor v-review-hint v-shot-running', role: 'status' },
+              h('span', null, '截图' + shotProgressText(running) + '，可先继续提问'),
+              quietButton('取消', { onClick: () => void drop(running.pendingBatchId, '已取消这批截图识别。') })),
+            hideTrigger && failed && h('div', { className: 'minor v-review-hint', role: 'alert', 'data-error': true },
+              h('span', null, '截图识别没有成功：' + (v2Messages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '') + '。'),
+              quietButton('知道了', { onClick: () => void drop(failed.pendingBatchId, '') })),
             notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
         }
         return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '上传聊天截图' },
@@ -12846,72 +15026,30 @@ function callPendingList({request,signal,onSelect,customerId}) {
         item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) : facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
 
-    // 最新一段录音的转写状态。发言人没核对过的只作背景，不当客户原话。
-    function coachRecordingNote(recordings) {
-      const latest = (Array.isArray(recordings) ? recordings : []).filter(rec => rec?.recordingId)
-        .reduce((last, rec) => !last || (Date.parse(rec.occurredAt) || 0) > (Date.parse(last.occurredAt) || 0) ? rec : last, null);
-      if (!latest) return null;
-      if (latest.speakerReviewPending) return { tone: 'orange', text: '最新录音的发言人待核对，军师只当背景，不当客户原话' };
-      if (latest.state === 'ready') return { tone: 'green', text: '最新录音已转写，军师会一并参考' };
-      if (latest.state === 'failed') return { tone: 'orange', text: '最新录音转写失败，可到客户档案重试' };
-      if (latest.asrConfigured === false) return { tone: '', text: '最新录音未启用转写，军师暂时读不到内容' };
-      return { tone: 'blue', text: '最新录音正在转写，完成后再提问更准确' };
-    }
-    function CoachQuickBar({ id, versionRef, revision, canNote, noteActions, onNoted, onRevoked, onOpenCustomer }) {
-      const [recordings, setRecordings] = useState([]);
-      const [notice, setNotice] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const scope = useRef(null);
-      const path = '/customers/' + encodeURIComponent(id);
-      useEffect(() => {
-        const controller = new AbortController();
-        scope.current = controller;
-        v2Request(path + '/evidence?limit=1', { signal: controller.signal })
-          .then(data => { if (!controller.signal.aborted) setRecordings(Array.isArray(data?.recordings) ? data.recordings : []); })
-          .catch(() => { /* 录音状态只是提示，读不到时不影响提问 */ });
-        return () => controller.abort();
-      }, [id, revision]);
-      async function markPain() {
-        if (busy || !await askConfirm('记录这位客户已挖出痛点？会计入当天的有效沟通。', '确认记录')) return;
-        const signal = scope.current?.signal;
-        if (!signal || signal.aborted) return;
-        setBusy(true); setNotice(null);
-        try {
-          const saved = await v2Request(path + '/quick-note', { method: 'POST', signal,
-            json: crmBuildQuickNotePayload({ version: versionRef.current, text: '', noteTags: ['挖出痛点'], noteActions }) });
-          if (Number.isSafeInteger(saved?.version)) versionRef.current = saved.version;
-          setNotice({ text: '已记录挖出痛点。' });
-          onNoted?.();
-        } catch (error) {
-          if (signal.aborted) return;
-          if (error.code === 'VERSION_CONFLICT') {
-            const latest = await v2Request(path, { signal }).catch(() => null);
-            if (Number.isSafeInteger(latest?.version)) versionRef.current = latest.version;
-            setNotice({ error: true, text: '客户资料刚有更新，请核对后再点一次。' });
-          } else {
-            setNotice({ error: true, text: error.message });
-            if (v2Revocation(error.code) || error.code === 'READ_ONLY') onRevoked?.(error.code);
-          }
-        } finally { setBusy(false); }
-      }
-      const note = coachRecordingNote(recordings);
-      if (!note && !canNote) return null;
-      return h('div', { className: 'cx-quick', 'aria-label': '沟通材料状态' },
-        note && h('span', { className: 'sales-pill', 'data-tone': note.tone || undefined, role: 'status' }, note.text),
-        note?.tone === 'orange' && quietButton('去客户档案处理', { onClick: () => onOpenCustomer?.(id) }),
-        canNote && quietButton(busy ? '正在记录…' : '挖出痛点', { disabled: busy, onClick: () => void markPain() }),
-        notice && h('span', { role: notice.error ? 'alert' : 'status' }, notice.text));
-    }
-
     // R-01: 按客户 ID key 彻底隔离单个客户的军师上下文、计划草稿与截图上传器；切客立即卸载销毁，杜绝跨客计划串写
-    function CoachCustomerSession({ currentId, card, canShot, activeSeed, onConsumeSeed, onOpenCustomer, version, canNote = false, noteActions = false }) {
+    function CoachCustomerSession({
+      currentId,
+      card,
+      canShot,
+      activeSeed,
+      onConsumeSeed,
+      onOpenCustomer,
+      onOpenPicker,
+      onRemoveCustomer,
+      hydratedConv = null,
+      resetNonce = 0,
+      transitionNote = '',
+      onConversationChange,
+      onSessionRevoked,
+    }) {
       const [batches, setBatches] = useState([]);
       const [mediaRevision, setMediaRevision] = useState(0);
+      const [staleCheckNonce, setStaleCheckNonce] = useState(0);
       const [sessionRevoked, setSessionRevoked] = useState(false);
-      // 服务端复核过的历史截图批次，自动带进下一轮军师。
+      // 服务端复核过的历史截图批次，附带进下一轮军师。
       const [contextBatches, setContextBatches] = useState([]);
-      const versionRef = useRef(version);
       const shotPickerRef = useRef(null);
+      const shotUploadRef = useRef(null);
       const plan = useCustomerPlan({
         id: currentId,
         customerName: card.name || '',
@@ -12923,44 +15061,50 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const planRevoked = Boolean(plan.error && ([401, 403, 404].includes(plan.error.status) ||
         Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)));
       const allowWrite = !sessionRevoked && !planRevoked;
-      return h('div', { className: 'sales-visual' },
-        canShot && allowWrite && h(ScreenshotImport, {
-          key: 'coach-shots:' + currentId,
-          lead: { id: currentId, name: card.name },
-          quickShotPicker: shotPickerRef,
-          compact: true,
-          onReuse: ids => setContextBatches(list => [...new Set([...list, ...ids])]),
-          onEvidenceRevoked: id => {
-            setBatches(list => list.filter(batch => batch.batchId !== id));
-            setContextBatches(list => list.filter(item => item !== id));
-            setMediaRevision(n => n + 1);
-          },
-          onSaved: receipt => {
-            if (Number.isSafeInteger(receipt?.customerVersion)) versionRef.current = receipt.customerVersion;
-            if (receipt?.batchId) {
-              setBatches(list => list.some(b => b.batchId === receipt.batchId)
-                ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
-            }
-            setMediaRevision(n => n + 1);
-            plan.refresh();
-          },
-        }),
-        allowWrite && h(CoachQuickBar, { key: 'coach-quick:' + currentId, id: currentId, versionRef, revision: mediaRevision,
-          canNote, noteActions, onNoted: () => plan.refresh(), onRevoked: () => setSessionRevoked(true), onOpenCustomer }),
-        h(CoachPanel, {
+      const screenshotSlot = canShot && allowWrite ? h(ScreenshotImport, {
+        key: 'coach-shots:' + currentId,
+        lead: { id: currentId, name: card.name },
+        quickShotPicker: shotPickerRef,
+        triggerUploadRef: shotUploadRef,
+        compact: true,
+        hideTrigger: true,
+        onReuse: ids => setContextBatches(list => [...new Set([...list, ...ids])]),
+        onEvidenceRevoked: id => {
+          setBatches(list => list.filter(batch => batch.batchId !== id));
+          setContextBatches(list => list.filter(item => item !== id));
+          setMediaRevision(n => n + 1);
+          setStaleCheckNonce(n => n + 1);
+        },
+        onSaved: receipt => {
+          if (receipt?.batchId) {
+            setBatches(list => list.some(b => b.batchId === receipt.batchId)
+              ? list : [...list, { batchId: receipt.batchId, count: Number(receipt.insertedCount) || 0 }]);
+          }
+          setMediaRevision(n => n + 1);
+          plan.refresh();
+        },
+      }) : null;
+      return h(Fragment, null,
+        h(CoachChatPanel, {
           key: 'standalone-coach:' + currentId,
-          lead: { id: currentId, name: card.name },
+          customerId: currentId,
           card,
           plan,
+          canShot: Boolean(canShot && allowWrite),
           batches,
           setBatches,
           contextBatches,
           setContextBatches,
+          screenshotSlot,
           seedTrigger: activeSeed,
           onSeedUsed: () => onConsumeSeed?.(),
-          onRevoked: () => setSessionRevoked(true),
-          onAttach: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
-          onNextStep: allowWrite && plan.canCreate && !plan.locked ? (text, onCreated) => {
+          onRevoked: code => {
+            setSessionRevoked(true);
+            if (v2Revocation(code) === 'session') onSessionRevoked?.(code);
+          },
+          onAttachScreenshot: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
+          onPasteImages: canShot && allowWrite ? files => void shotUploadRef.current?.(files) : undefined,
+          onCreatePlan: allowWrite && plan.canCreate && !plan.locked ? (text, onCreated) => {
             const suggestion = {
               kind: 'check',
               title: text.trim().split(/[。\n]/)[0].trim().slice(0, 100) || '核对军师建议',
@@ -12974,44 +15118,54 @@ function callPendingList({request,signal,onSelect,customerId}) {
               choices: [{ ...suggestion, form: planInitial(suggestion, false, crmToday(plan.data?.serverNow)) }],
             });
           } : null,
-          onProfile: () => onOpenCustomer?.(currentId),
-          onLocate: () => onOpenCustomer?.(currentId),
-          onViewPlan: () => onOpenCustomer?.(currentId),
+          onOpenCustomer,
+          onOpenPicker,
+          onRemoveCustomer,
+          hydratedConv,
+          resetNonce,
+          staleCheckNonce,
+          transitionNote,
+          onConversationChange,
         }),
         plan.editor);
     }
 
-    // 独立「AI 军师」工作页：客户军师和通用知识问答两种模式，由销售主动切换，勿扰客户不会自动转到通用问答（严格按当前客户详情复核权限与 actions.coach === true，切客卸载子会话防串写）
+    // 独立对话式「AI 军师」工作页：选了客户就带客户资料，没选客户只查知识库；
+    // 勿扰与只读客户严格提示限制、绝不自动切到无客户提问；切客卸载子会话防串写
     function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null }) {
-      const [customers, setCustomers] = useState([]);
-      const [loading, setLoading] = useState(true);
-      const [error, setError] = useState('');
-      const [currentId, setCurrentId] = useState(selectedId || '');
+      const [currentId, setCurrentId] = useState(() => coachSeed?.customerId || selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
-      const [mode, setMode] = useState('customer');
-      const general = mode === 'general';
-      // 通用问答打开过就保持挂载，来回切换不丢对话。
-      const generalOpened = useRef(false);
-      if (general) generalOpened.current = true;
-      useEffect(() => { if (selectedId) { setCurrentId(selectedId); setMode('customer'); } }, [selectedId]);
-      useEffect(() => { if (coachSeed?.id) setMode('customer'); }, [coachSeed?.id]);
+      const [pickerOpen, setPickerOpen] = useState(false);
+      const [historyOpen, setHistoryOpen] = useState(false);
+      const [activeConversationId, setActiveConversationId] = useState('');
+      const [hydratedConv, setHydratedConv] = useState(null);
+      const [resetNonce, setResetNonce] = useState(0);
+      const [transitionNote, setTransitionNote] = useState('');
+      const [hostLocked, setHostLocked] = useState('');
+      const prevSelectedIdRef = useRef(selectedId || '');
+      const detailScopeRef = useRef(null);
+      const convNonceRef = useRef(0);
+
       useEffect(() => {
-        const controller = new AbortController();
-        setLoading(true);
-        setError('');
-        v2Request('/customers?scope=mine&planBucket=all&limit=50', { signal: controller.signal })
-          .then(res => {
-            if (controller.signal.aborted) return;
-            const list = Array.isArray(res?.items) ? res.items : [];
-            setCustomers(list);
-            setCurrentId(prev => prev || list[0]?.id || '');
-          })
-          .catch(failure => {
-            if (!controller.signal.aborted) setError(failure.message || '读取客户列表失败');
-          })
-          .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-        return () => controller.abort();
-      }, []);
+        if (selectedId && selectedId !== prevSelectedIdRef.current) {
+          setDetailState({ id: selectedId, data: null, loading: true, error: '' });
+          setCurrentId(selectedId);
+          setHydratedConv(null);
+          setActiveConversationId('');
+          setTransitionNote('');
+        }
+        prevSelectedIdRef.current = selectedId || '';
+      }, [selectedId]);
+
+      useEffect(() => {
+        if (coachSeed?.id && coachSeed.customerId && coachSeed.customerId !== currentId) {
+          setDetailState({ id: coachSeed.customerId, data: null, loading: true, error: '' });
+          setCurrentId(coachSeed.customerId);
+          setHydratedConv(null);
+          setActiveConversationId('');
+          setTransitionNote('');
+        }
+      }, [coachSeed?.id, coachSeed?.customerId]);
 
       function loadCustomerDetail(targetId, signal) {
         if (!targetId) {
@@ -13030,17 +15184,72 @@ function callPendingList({request,signal,onSelect,customerId}) {
           })
           .catch(failure => {
             if (signal?.aborted) return;
+            if (v2Revocation(failure?.code) === 'session') {
+              setHostLocked(failure.message || '登录状态已失效，请刷新页面后重试。');
+              setDetailState({ id: targetId, data: null, loading: false, error: '' });
+              return;
+            }
             setDetailState({ id: targetId, data: null, loading: false, error: failure.message || '读取客户详情失败，请重试。' });
           });
       }
 
-      const detailScopeRef = useRef(null);
       useEffect(() => {
         const controller = new AbortController();
         detailScopeRef.current = controller;
         loadCustomerDetail(currentId, controller.signal);
         return () => controller.abort();
       }, [currentId]);
+
+      function selectCustomer(item) {
+        setPickerOpen(false);
+        const nextId = item?.id || '';
+        if (!nextId || nextId === currentId) return;
+        const nextName = visTitle(item);
+        setDetailState({ id: nextId, data: null, loading: true, error: '' });
+        setCurrentId(nextId);
+        setHydratedConv(null);
+        setActiveConversationId('');
+        setTransitionNote('已切换为「' + nextName + '」，已开始新对话');
+        prevSelectedIdRef.current = nextId;
+        onSelectCustomer?.(nextId);
+      }
+
+      function removeCustomer() {
+        setPickerOpen(false);
+        if (!currentId) return;
+        setDetailState({ id: '', data: null, loading: false, error: '' });
+        setCurrentId('');
+        setHydratedConv(null);
+        setActiveConversationId('');
+        setResetNonce(n => n + 1);
+        setTransitionNote('已移除客户，改为仅查知识库的新对话');
+      }
+
+      function startNewChat() {
+        setHistoryOpen(false);
+        setPickerOpen(false);
+        setHydratedConv(null);
+        setActiveConversationId('');
+        setTransitionNote('');
+        setResetNonce(n => n + 1);
+      }
+
+      function openHistoryConversation(conv) {
+        setHistoryOpen(false);
+        const targetCid = typeof conv?.customerId === 'string' && conv.customerId ? conv.customerId : '';
+        convNonceRef.current += 1;
+        setHydratedConv({ nonce: convNonceRef.current, conv });
+        setTransitionNote('');
+        setActiveConversationId(conv?.conversationId || '');
+        if (targetCid !== currentId) {
+          setDetailState({ id: targetCid, data: null, loading: Boolean(targetCid), error: '' });
+          setCurrentId(targetCid);
+          if (targetCid) {
+            prevSelectedIdRef.current = targetCid;
+            onSelectCustomer?.(targetCid);
+          }
+        }
+      }
 
       const detail = detailState.id === currentId ? detailState.data : null;
       const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
@@ -13051,61 +15260,129 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const canCoach = Boolean(canEdit && !restricted && actions?.coach === true);
       const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
         actions?.uploadScreenshot === true && actions?.confirmScreenshot === true);
+      const detailPending = Boolean(currentId && (detailState.loading || detailState.id !== currentId));
+      const detailError = currentId && !detailPending && detailState.id === currentId ? detailState.error : '';
       const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
-      return h('section', { className: 'sales-module-shell', 'aria-label': 'AI 军师' },
-        h('div', { className: 'sales-module-head' },
-          h('div', null,
-            h('h2', null, 'AI 军师'),
-            caption(general ? '不选客户，直接查询产品、课程和话术等通用知识。' : '选择客户后即可结合客户画像、聊天记录与知识库生成回复建议。')),
-          h('div', { className: 'sales-actions', role: 'group', 'aria-label': '军师模式' },
-            button('客户军师', { className: general ? 'sales-button' : 'sales-button sales-primary', 'aria-pressed': !general, onClick: () => setMode('customer') }),
-            button('通用知识问答', { className: general ? 'sales-button sales-primary' : 'sales-button', 'aria-pressed': general, onClick: () => setMode('general') }))),
-        generalOpened.current && h('div', { key: 'general', hidden: !general }, h(CoachGeneralPanel)),
-        h('div', { key: 'customer', hidden: general, className: general ? undefined : 'sales-coach-mode' },
-          h('div', { className: 'sales-coach-host-pick' },
-            h('select', {
-              'aria-label': '选择提问客户',
-              value: currentId,
-              disabled: loading,
-              onChange: event => {
-                const nextId = event.target.value;
-                setDetailState({ id: nextId, data: null, loading: Boolean(nextId), error: '' });
-                setCurrentId(nextId);
-                onSelectCustomer?.(nextId);
-              },
-            },
-            h('option', { value: '' }, loading ? '正在读取客户…' : '请选择一位客户'),
-            // 从档案带过来的客户可能不在前 50 位里，补一项，避免下拉框显示成未选择。
-            currentId && !customers.some(item => item.id === currentId) && h('option', { key: currentId, value: currentId }, card?.name || '当前客户'),
-            ...customers.map(item => h('option', { key: item.id, value: item.id }, item.name))),
-            currentId && quietButton('打开客户档案', { onClick: () => onOpenCustomer?.(currentId) })),
-        error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
-        !currentId && !loading && !error && h('section', { className: 'sales-soft-card' },
-          caption(customers.length ? '请从上方选择一位由你负责的客户，即可开始向 AI 军师提问。'
-            : '你名下还没有客户，可先使用通用知识问答。')),
-        currentId && detailState.loading && h('section', { className: 'sales-soft-card' },
-          h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
-        currentId && !detailState.loading && detailState.error && h('section', { className: 'sales-soft-card', role: 'alert' },
-          caption(detailState.error, { className: 'sales-feedback', 'data-error': true }),
-          quietButton('重新读取', { onClick: () => loadCustomerDetail(currentId, detailScopeRef.current?.signal) })),
-        currentId && card && restricted && h('section', { className: 'sales-soft-card', role: 'alert' },
-          h('strong', null, '客户已设勿扰 / 限制联系'),
-          caption('系统已暂停该客户的 AI 军师话术生成与主动跟进。')),
-        currentId && card && !restricted && !canCoach && h('section', { className: 'sales-soft-card', role: 'status' },
-          h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
-          caption(!canEdit ? '仅负责人本人可对该客户使用 AI 军师写操作。' : '当前会话或权限不支持对该客户生成军师建议。')),
-        currentId && card && canCoach && h(CoachCustomerSession, {
-          key: 'coach-session:' + currentId,
+      const blockedCustomerName = card ? visTitle(card) : '当前客户';
+
+      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师' },
+        h('header', { className: 'cx-topbar' },
+          h('div', { className: 'cx-topbar-title' },
+            visIcon('sparkles', 17),
+            h('h1', null, 'AI 军师')),
+          h('div', { className: 'cx-topbar-actions' },
+            visButton('历史对话', () => setHistoryOpen(cur => !cur), 'plain', 'history', {
+              disabled: Boolean(hostLocked),
+              'aria-expanded': historyOpen,
+            }),
+            visButton('新对话', startNewChat, '', 'plus', { disabled: Boolean(hostLocked) }))),
+
+        hostLocked
+          ? h('div', { className: 'cx-body' },
+            h('div', { className: 'cx-stream' },
+              h('div', { className: 'cx-stream-inner' },
+                h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                  h('strong', null, '暂不可使用 AI 军师'),
+                  h('p', null, hostLocked)))))
+          : !currentId
+            ? h(CoachChatPanel, {
+              key: 'coach-session:general',
+              customerId: null,
+              card: null,
+              plan: null,
+              canShot: false,
+              seedTrigger: activeSeed,
+              onSeedUsed: () => onConsumeSeed?.(),
+              onOpenCustomer,
+              onOpenPicker: () => setPickerOpen(true),
+              onRemoveCustomer: removeCustomer,
+              hydratedConv: hydratedConv && !hydratedConv.conv?.customerId ? hydratedConv : null,
+              resetNonce,
+              transitionNote,
+              onConversationChange: setActiveConversationId,
+              onRevoked: code => setHostLocked(v2Messages[code] || '当前会话或权限已变更，暂不可使用 AI 军师。'),
+            })
+            : currentId && card && canCoach
+              ? h(CoachCustomerSession, {
+                key: 'coach-session:' + currentId,
+                currentId,
+                card,
+                canShot,
+                activeSeed,
+                onConsumeSeed,
+                onOpenCustomer,
+                onOpenPicker: () => setPickerOpen(true),
+                onRemoveCustomer: removeCustomer,
+                hydratedConv: hydratedConv && hydratedConv.conv?.customerId === currentId ? hydratedConv : null,
+                resetNonce,
+                transitionNote,
+                onConversationChange: setActiveConversationId,
+                onSessionRevoked: code => setHostLocked(v2Messages[code] || '登录状态已失效，请刷新页面后重试。'),
+              })
+              : h('div', { className: 'cx-body' },
+                h('div', { className: 'cx-stream' },
+                  h('div', { className: 'cx-stream-inner' },
+                    detailPending && h('section', { className: 'cx-state-card', role: 'status' },
+                      h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
+                    !detailPending && detailError && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                      h('strong', null, '读取客户资料失败'),
+                      h('p', null, detailError),
+                      h('div', { className: 'row' },
+                        visButton('重新读取', () => loadCustomerDetail(currentId, detailScopeRef.current?.signal), '', 'refresh'))),
+                    !detailPending && !detailError && card && restricted && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                      h('strong', null, '客户已设勿扰 / 限制联系'),
+                      h('p', null, '系统已暂停该客户的 AI 军师话术生成与主动跟进。如需查询通用知识，请手动移除当前客户标签。')),
+                    !detailPending && !detailError && card && !restricted && !canCoach && h('section', { className: 'cx-state-card', role: 'status' },
+                      h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
+                      h('p', null, !canEdit ? '仅负责人本人可对该客户使用 AI 军师。' : '当前会话或权限不支持对该客户生成军师建议。')))),
+                h('div', { className: 'cx-dock' },
+                  h('div', { className: 'cx-dock-inner' },
+                    h('div', { className: 'cx-composer', 'data-disabled': 'true' },
+                      h('div', { className: 'cx-composer-top' },
+                        h('span', { className: 'cx-cust-chip', 'data-warn': restricted || undefined },
+                          h('span', { className: 'cx-cust-main row' },
+                            visIcon('user', 13), h('span', { className: 'cut' }, blockedCustomerName)),
+                          h('button', {
+                            type: 'button',
+                            className: 'cx-cust-remove',
+                            'aria-label': '移除客户，开始新对话',
+                            title: '移除客户（改为仅查知识库新对话）',
+                            onClick: removeCustomer,
+                          }, visIcon('x', 12))),
+                        visButton('换客户', () => setPickerOpen(true), 'txt cx-cust-swap'),
+                        card && visButton('打开客户档案', () => onOpenCustomer?.(currentId), 'txt cx-cust-swap', 'arrow-up-right')),
+                      h('textarea', {
+                        className: 'cx-input',
+                        rows: 2,
+                        disabled: true,
+                        value: '',
+                        readOnly: true,
+                        'aria-label': '当前客户不可提问',
+                        placeholder: detailPending ? '正在核验客户资料…'
+                          : restricted ? '该客户已设勿扰，暂停军师提问'
+                            : !canEdit ? '同事负责的客户为只读，无法向军师提问'
+                              : '当前客户暂不可使用 AI 军师',
+                      }),
+                      h('div', { className: 'cx-composer-foot' },
+                        h('span', null),
+                        visButton('发送', undefined, 'primary cx-send-btn', 'arrow-up', { disabled: true })))))),
+
+        h(CoachCustomerPicker, {
+          open: pickerOpen,
           currentId,
-          card,
-          canShot,
-          activeSeed,
-          onConsumeSeed,
-          onOpenCustomer,
-          version: detail.version,
-          canNote: actions?.quickNote === true,
-          noteActions: detail.capabilities?.quickNoteAction === 1,
-        })));
+          hasConversation: Boolean(activeConversationId),
+          onSelect: selectCustomer,
+          onClear: removeCustomer,
+          onClose: () => setPickerOpen(false),
+        }),
+        h(CoachHistoryDrawer, {
+          open: historyOpen,
+          currentId,
+          activeConversationId,
+          onPick: openHistoryConversation,
+          onClose: () => setHistoryOpen(false),
+          onRevoked: code => setHostLocked(v2Messages[code] || '登录状态已失效，请刷新页面后重试。'),
+        }));
     }
 
     function RedlineModulePage({ qualityId, leads, onCustomer }) {
@@ -13714,7 +15991,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
       ].filter(Boolean);
 
       return h('div', { className: 'sales-native', 'data-theme': themeAttr }, h('style', null, styles + visualWorkbenchStyles + visualConversationStyles + coachStyles + progressStyles),
-        h('div', { className: 'sales-page', 'data-followups': useV2Workbench && tab === 'workbench' || undefined },
+        h('div', { className: 'sales-page', 'data-followups': useV2Workbench && (tab === 'workbench' || tab === 'coach') || undefined },
           // V3.1 轻量 5 模块兜底栏：仅在未接入 Harness 路线 1 侧栏或握手超时时显示；接入后右侧零冗余顶栏
           !hostSubmenuActive && h('header', { className: 'sales-fallback-bar', 'aria-label': '销售功能导航' },
             h('nav', { className: 'sales-fallback-nav', 'aria-label': '销售工作台模块' },
