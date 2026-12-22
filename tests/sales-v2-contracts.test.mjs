@@ -44,6 +44,7 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       'GET /sales/m-api/customers/:id/followups mobile_bearer', 'POST /sales/m-api/customers/:id/followups sales_wecom',
       'GET /sales/m-api/customers/:id/followups/transcript mobile_bearer', 'POST /sales/m-api/customers/:id/followups/transcript sales_wecom']],
     ['customerDetail', 'B', ['GET /sales/m-api/customers/:id mobile_bearer', 'GET /sales/m-api/customers/by-external mobile_bearer',
+      'GET /sales/m-api/customers/:id/profile mobile_bearer', 'POST /sales/m-api/customers/:id/profile/review sales_wecom',
       'GET /sales/m-api/customers/:id/portrait mobile_bearer', 'POST /sales/m-api/customers/:id/portrait mobile_bearer']],
     ['crm', 'B', [
       'POST /sales/m-api/customers/:id/crm sales_wecom',

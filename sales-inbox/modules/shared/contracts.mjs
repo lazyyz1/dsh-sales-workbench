@@ -155,6 +155,7 @@ export const API_CONTRACTS = Object.freeze([
     route('GET', customer + '/followups', 'mobile_bearer'), route('POST', customer + '/followups', sales),
     route('GET', customer + '/followups/transcript', 'mobile_bearer'), route('POST', customer + '/followups/transcript', sales)),
   group('customerDetail', 'B', route('GET', mobile('/customers/by-external'), 'mobile_bearer'), route('GET', customer, 'mobile_bearer'),
+    route('GET', customer + '/profile', 'mobile_bearer'), route('POST', customer + '/profile/review', sales),
     route('GET', customer + '/portrait', 'mobile_bearer'), route('POST', customer + '/portrait', 'mobile_bearer')),
   group('crm', 'B',
     route('POST', customer + '/crm', sales),

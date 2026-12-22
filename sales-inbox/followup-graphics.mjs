@@ -1,3 +1,4 @@
+import { publicArchive } from './customer-finance.mjs';
 import { customerGradeText } from './chat-grading.mjs';
 import { redactFollowupText } from './sales-grading.mjs';
 import { execFile } from 'node:child_process';
@@ -34,6 +35,7 @@ function badgeStyle(grade, stage, stopped) {
 }
 
 export function buildFollowupGraphicSpecs(snapshot) {
+  snapshot=publicArchive(snapshot);
   const { picture, recommendation: advice, minutes } = snapshot;
   const active = picture.purchases.find(item => item.id === picture.activePurchaseId) || picture.purchases[0];
   const grade = picture.customerGrade ? customerGradeText(picture.customerGrade) : active?.gradeCleared ? '已清空' : active?.grade ? active.grade + ' 级' :
@@ -57,9 +59,7 @@ export function buildFollowupGraphicSpecs(snapshot) {
   ];
   const purchaseItems = card?.purchases?.length ? card.purchases : [
     ...(picture.purchases || []).slice(0, 3).map(item =>
-      item.name + ' · ' + (item.grade ? item.grade + '级' : '待评') +
-      (item.fields?.budget?.value ? ' · 预算 ' + short(item.fields.budget.value, 18) : '')),
-    fields.budget?.value && !picture.purchases?.length ? '预算：' + fields.budget.value : '',
+      item.name + ' · ' + (item.grade ? item.grade + '级' : '待评')),
   ];
   const progressItems = card?.progress?.length ? card.progress : [
     '当前阶段：' + stage,

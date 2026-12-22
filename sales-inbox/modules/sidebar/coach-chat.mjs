@@ -1,3 +1,4 @@
+import { boundedContext, enforceContact, screenAnswer, unsafeAdvice } from './coach-facts.mjs';
 import { randomUUID } from 'node:crypto';
 import { businessTimezone } from '../../business-clock.mjs';
 import { reply } from '../../core/http.mjs';
@@ -101,7 +102,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const short = AbortSignal.any([signal, AbortSignal.timeout(Math.min(understandingMs, Math.floor(timeoutMs / 4)))]);
   let model;
   try {
-    if (!privateQuery) model = await whileActive(short, () => generate(understandingContext(context), short, undefined, () => {}));
+    if (!privateQuery) model = await whileActive(short, () => generate(boundedContext(understandingContext(context)), short, undefined, () => {}));
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof RequestError && ['MODEL_LIMIT','MODEL_PAUSED','SANDBOX_BLOCKED'].includes(error.code)) throw error;
@@ -116,6 +117,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const { knowledge, knowledgeStatus, sync, differences } = result;
   const missingCalls = messages.filter(m => m.direction === 'system' && /原话未知|未取得转写/.test(m.text)).length;
   const meta = { conversationId:turn.conversationId, customerId:customerId ?? null, requestId, generation,
+    ...(prepared.progress && {organizing:!prepared.progress.complete,progress:prepared.progress}),
     contextVersion:version, knowledgeStatus, knowledge:knowledge.map(({ ref,title,url }) => ({ ref,title,url })),
     ...(sync && {knowledgeSync:sync}),
     ...(missingCalls && { missingCalls }), ...(invalidated && { invalidatedReason:'context_changed' }) };
@@ -123,6 +125,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   status('answering');
   Object.assign(context, { knowledge, knowledgeStatus, knowledgeSync:sync && {state:sync.state}, intent:{ ...intent, products:result.products || [] } });
   let answer;
+  const buffer=prepared.guard?.textOnly || prepared.guard?.visitCancelled;
   const missingFact=result.hit===false && !customerId && !intent.required && !canAnswerWithoutLookup(context);
   if (privateQuery || result.privateQuery || missingFact || differences?.length) {
     const refs=[...new Set((differences || []).flat().map(row=>row.ref))];
@@ -131,9 +134,17 @@ export async function answerChat({ options, input, prepared, turn, context, sign
       differences.map(group=>group.map(row=>row.name+' '+row.tier+' '+row.amount+'元'+(row.project?'（按工程量核定）':'')).join('，')).join('\n') :
       !privateQuery && sync && !['ready','partial','stale'].includes(sync.state) ? '知识库尚未就绪，暂时无法核实，请联系管理员检查同步状态。' :
       !privateQuery && sync?.state==='partial' ? '本次可读资料中没有查到，部分知识来源暂时无法读取。' : '本次可用的知识资料中没有查到。';
-    await send('delta',{text});
+    if (!buffer) await send('delta',{text});
     answer={text,refs,drafts:[],priceVerification:{priceUnverified:!!refs.length,citations:refs}};
-  } else answer=await whileActive(signal, () => generate(context, signal, send, () => {}));
+  } else {
+    // Delay only when an unsafe action could otherwise leak across stream chunks.
+    const deliver=buffer ? (name,data)=>name==='delta'?Promise.resolve():send(name,data) : send;
+    answer=await whileActive(signal, () => generate(boundedContext(context), signal, deliver, () => {}));
+  }
+  if (prepared.guard) {
+    answer=screenAnswer(prepared,answer);
+    if (buffer) await send('delta',{text:answer.text});
+  }
   if (sync?.state==='stale' && !result.privateQuery) {
     const text=snapshotNote(sync);
     await send('delta',{text});
@@ -212,10 +223,12 @@ export function chatReadRoutes(options) {
       if (!customerId) return reply(200,{ items:suggestions() });
       return readSnapshot(storage, () => {
         const lead = leadFor(customerKey(customerId), false);
-        const { history, recordings, portrait } = chatMaterials(lead,options);
+        const source=chatMaterials(lead,options);
+        enforceContact(source);
+        const {history,recordings,portrait}=source;
         const items = suggestions({ messages:history.slice(-30), portrait, stage:lead.crmV2.stage,
           hasIncomingChat:history.some(row => row.direction === 'incoming'), latestCall:recordings.some(row => row.kind !== 'markdown') });
-        return reply(200,{ items });
+        return reply(200,{ items:items.filter(item=>!unsafeAdvice(source,item.label+item.question)) });
       });
     }
     if (url.pathname === listSpec.path) {

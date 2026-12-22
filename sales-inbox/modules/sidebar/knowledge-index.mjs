@@ -101,7 +101,7 @@ const expansions=[
   '打折 折扣 优惠 降价 联报政策 核准价',
 ].map(group=>group.split(' '));
 const ignore=new Set(['客户','我们','这个','那个','资料','什么','怎么','如何','一下','哪些','可以','需要','请问','多少','你们','产品','课程','有没','没有','内容','是谁','哪个','上面','刚才']);
-function tokens(text) {
+export function tokens(text) {
   const result=new Set();
   // 疑问词作为分界，避免把“多少年”末尾的“少年”错当作产品名。
   const words=compact(text).replace(/多少|什么|怎么|如何|有没有|哪个|哪些|是谁|刚才|请问/g,' ');

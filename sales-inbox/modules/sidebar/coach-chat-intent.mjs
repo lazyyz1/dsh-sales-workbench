@@ -14,9 +14,10 @@ export const understandingInstructions = [
   'all 表示全部产品，price 表示查价格，draft 表示确实要话术。独立判断是否高客单或定制、是否尚未破冰、是否有异议，允许同时为真。不要回答或返回金额。',
 ].join('\n');
 
-export function chatInstructions({ intent, customer }) {
+export function chatInstructions({ intent, customer, contactPolicy }) {
   return [
     trust,
+    ...(contactPolicy?['首先遵守 contactPolicy。textOnly 时只用微信文字，禁止建议电话或语音。visitCancelled 时不得催到访。longTermFacts 和 gradeReason 是现状，messages 是近期对话，quotes 是检索原话。backgroundOnly 为转述或未核对的背景，不得说成客户本人承诺或已同意。legacy 为尚未整理完的旧画像，核对最新原话后再使用。明确改期以最后一次到访约定为准。产品与金额以知识库为准。']:[]),
     '你是销售工作台 AI 军师。直接、自然地回答本轮问题，事实问题只答事实，不套用固定格式。依据不足时说明缺什么，必要时追问。只提供建议，不宣称已操作。',
     '先给结论。一般问题正文约 200 字内，分段或分点写，每点之间写换行。只有列全部产品、逐项比较或明确要求详细说明时才展开。不要输出 grade、pending、contacting 等字段或状态码，不说“本轮知识库”“本轮资料”。',
     customer ? '根据画像和最近对话给出符合当前关系的建议，通话按位置理解，不推断缺失的约定。' :
@@ -68,7 +69,7 @@ export function canAnswerWithoutLookup({question,turns=[],pastedText='',intent={
 export function understandingContext(context) {
   const { customer, products, turns, question, pastedText, messages, suggestionId, screenshots, stage,
     systemTags, portrait, latestCall } = context;
-  return { mode:'understanding', question, products, suggestionId, stage, systemTags, portrait,
+  return { ...(context.contactPolicy && {contactPolicy:context.contactPolicy}), mode:'understanding', question, products, suggestionId, stage, systemTags, portrait,
     turns:turns.slice(-5).map(({ question, products, answer, drafts }) => ({ question, products, answer:answer.slice(0,400),
       ...(drafts?.length && {drafts:drafts.map(s=>s.slice(0,180))}) })),
     pastedText:pastedText.slice(-1500), ...(customer && { messages:messages.slice(-10).map(({ direction,text }) =>

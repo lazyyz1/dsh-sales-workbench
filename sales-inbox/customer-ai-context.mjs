@@ -18,6 +18,8 @@ export function contactPolicy(formal, contact, memory = []) {
   const calls = values.some(value => noCalls.test(value));
   const times = new Set(values.filter(value => !/不要|别|拒绝/.test(value)).flatMap(value => value.match(explicitTime) || []));
   return {
+    stopped, calls,
+    blocksTime:value=>times.size>0 && optionsConflict(value.match(explicitTime)||[],times),
     nextAction: stopped ? '遵守联系限制，暂停主动联系。' :
       calls ? '在客户允许的时间用文字核对下一步。' : '按客户约定的时间跟进。',
     blocks(value = '', draft = false) {

@@ -1,3 +1,4 @@
+import { enforceContact } from './coach-facts.mjs';
 import { randomUUID } from 'node:crypto';
 import { coachConversations, fingerprint, changed } from './coach-conversations.mjs';
 import { batchStampsCurrent, chatMaterials, coachTimeline, latestTranscript, materialsCurrent,
@@ -202,7 +203,8 @@ function createRoute(options, generalOnly, chat = false) {
       const reviewSignal = AbortSignal.any([signal,AbortSignal.timeout(5000)]);
       const index = await reviewReferences(rows,loadKnowledge,work => whileActive(reviewSignal,work));
       signal.throwIfAborted();
-      const source = general ? null : chatMaterials(currentLead(),options);
+      const source = general ? null : chatMaterials(currentLead(),options,promptQuestion);
+      enforceContact(source);
       const excluded = [];
       const valid = rows.filter(row => {
         if (materialsCurrent(row,source) && referencesCurrent(row,index) && batchStampsCurrent(row,versions)) return true;
@@ -348,14 +350,14 @@ function createRoute(options, generalOnly, chat = false) {
       const facts = chatWorkspace.customerFactsCompact(current);
       const customer = crmCardView(current, facts, { now:now() });
       const optional = read => { try { return read(); } catch { return undefined; } };
-      const portrait = chat ? prepared.portrait : optional(() => coachPortrait(dossiers?.view(current)));
+      const portrait = chat ? prepared.portrait : optional(() => coachPortrait((dossiers?.legacyView ?? dossiers?.view)?.(current)));
       const latestCall = chat ? prepared.latestCall : optional(() => latestTranscript(recordings.filter(row => !sequence.linked.has(row.id))));
       const products = !chat && (loadKnowledge.catalog?.() ?? readProfile?.()?.products)?.map(product => product?.name).filter(name => typeof name === 'string' && name.trim());
       Object.assign(context, { customer, messages, pastedText, screenshots,
         hasIncomingChat: facts?.incomingCount > 0 || history.some(row => row.direction === 'incoming' && row.text?.trim()),
         ...(customer.stage && { stage:customer.stage }), grade:customer.grade.grade, systemTags:customer.systemTags,
         ...(portrait && { portrait }), ...(latestCall && { latestCall }), ...(products?.length && { products }) });
-      if (chat) return runChat(context, signal);
+      if (chat) return runChat(Object.assign(context,prepared.layers), signal);
       Object.assign(meta, { customerId, generation, ...(invalidated && { invalidatedReason:'context_changed' }),
         ...(missingCalls && { missingCalls }), evidenceCoverage:customer.actionBucket.evidenceCoverage, ...(preset && { preset }) });
       const stream=createPriceStream(knowledge);

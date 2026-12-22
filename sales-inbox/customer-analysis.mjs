@@ -1,3 +1,4 @@
+import { factBackfillPrefix } from './modules/dossier-queue.mjs';
 import { chatGradeCriteria } from './chat-grading.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -288,7 +289,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       .map(item => [item.evidenceId, item.evidenceVersion]);
     const { longTermFacts = [], ...customerContext } = readContext(lead, persist);
     const requestedModel = model();
-    const dossier = dossiers.view(lead, chats);
+    const dossier = (dossiers.legacyView ?? dossiers.view)(lead, chats);
     const facts = dossierContext(dossier);
     const purchaseEdits = enablePurchases ? (lead.events || []).filter(item => item.type === 'purchase-fact') : [];
     const profile = readProfile?.();
@@ -351,7 +352,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const validDossier = result.dossier && (!businessProfile || !dossier[lead.id] ||
       !dossierKeys.some(field => result.dossier[field].length) || approvedFacts.length > 0);
     if (validDossier) dossier[lead.id] = mergeDossierFacts(dossier[lead.id], approvedFacts, processed, fieldVersion, meta);
-    const projected = dossiers.view(lead, chats, dossier[lead.id]);
+    const projected = (dossiers.legacyView ?? dossiers.view)(lead, chats, dossier[lead.id]);
     const currentFacts = dossierContext(projected);
     const signature = fingerprint(snapshot.external, currentFacts, projected);
     meta.signature = signature;
@@ -483,7 +484,18 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     let answer;
     let outcome = 'failed';
     try {
-      const grading = chatGrading?.analysisInput(lead);
+      let grading = chatGrading?.analysisInput(lead);
+      if (grading?.requested && dossiers.customerFacts?.enabled(lead)) {
+        // Mixed materials go through the existing standalone grading queue. A valid
+        // citation alone cannot guarantee the model ignored an MD identity claim.
+        const eligible=new Map(grading.conversation.map(r=>[r.ref,r]));
+        if (window.messages.some(r=>r.from!=='销售' && (!eligible.has(r.ref) || eligible.get(r.ref).text!==r.text))) grading=undefined;
+        else {
+          const present=new Set(window.messages.map(r=>r.ref));
+          const earlier=grading.conversation.filter(r=>!present.has(r.ref));
+          window.messages.unshift(...earlier.map(r=>({...r,date:dateFor(r.at),source:'核对原话'})));
+        }
+      }
       const qualityConfig = snapshot.profile?.quality;
       const currentOwner = item => (item.businessOwner || businessOwnerAt(lead, item.at)) === lead.owner?.id;
       const qualityEvidence = qualityConfig ? window.evidence.filter(item=>!item.document && currentOwner(item)) : [];
@@ -604,15 +616,23 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   return { analyze, latest, isRunning: id => running.has(id), signature: lead => input(lead).signature, status: ledger.status, rating };
 }
 
-export function createCustomerAnalysisQueue({ dossierQueue, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage }) {
+export function createCustomerAnalysisQueue({ dossierQueue, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage, customerFacts }) {
   let busy = false;
   return async function tick(stopped = () => false) {
     if (busy || stopped()) return;
     busy = true;
     try {
-      for (const job of dossierQueue.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize || coverage) })) {
+      const backfill=customerFacts?.configured && hasModel() ? customerFacts.scheduleBackfill() : [];
+      for (const job of dossierQueue.dossierJobs({ canonicalOnly:true, includeLocal:Boolean(organize || coverage), backfill })) {
         if (stopped()) break;
         try {
+          if (job.lead.startsWith(factBackfillPrefix)) {
+            const lead=loadLead(job.lead.slice(factBackfillPrefix.length));
+            const batch=lead && await customerFacts.organize(lead,{backfill:true});
+            if (batch?.retryable) throw Object.assign(new CustomerAnalysisError(503,'客户材料正在分段整理'),{code:'history-progress'});
+            dossierQueue.finishDossier(job);
+            continue;
+          }
           const lead = loadLead(job.lead);
           let progress;
           if (lead && !hasModel()) {
@@ -620,6 +640,8 @@ export function createCustomerAnalysisQueue({ dossierQueue, loadLead, analysis, 
             throw Object.assign(new CustomerAnalysisError(503, '等待配置客户分析模型'), { code: 'waiting-model' });
           }
           if (lead) {
+            const batch = await customerFacts?.organize(lead, { queued:true });
+            if (batch?.retryable) throw Object.assign(new CustomerAnalysisError(503,'客户材料正在分段整理'), {code:'history-progress'});
             progress = await organize?.(lead, { maxBatches: 2 });
             try { await analysis.analyze(lead, undefined, { historyBatches: 2 }); }
             catch (error) {

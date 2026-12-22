@@ -1,3 +1,4 @@
+import { filterFinancial, forViewer } from './customer-finance.mjs';
 import { submissionFacts } from './followup-submissions.mjs';
 import { callBackground } from './call-context.mjs';
 import { legacyArchiveActor } from './followup-events.mjs';
@@ -330,7 +331,7 @@ export function qualifiesForAutoDossier({ confirmedEvidence }) {
   return confirmedEvidence === true;
 }
 
-export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, lastScreenshotAt = () => null, ratingFor = () => null,
+export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, displayDossier, lastScreenshotAt = () => null, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
   listLeads = () => [], deferred = () => false, analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
@@ -449,7 +450,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       state: field.state, manual: field.manual,
     }]));
     picture.wecomAccount = clean(lead.wecom?.memberId, 100);
-    picture.systemTags = facts.card?.systemTags || [];
+    picture.systemTags = filterFinancial(facts.card)?.systemTags || [];
     picture.lastUploadedAt = facts.lastUploadedAt;
     if (facts.transcribing) picture.transcribing = true;
     if (facts.asrFailed) picture.asrFailed = true;
@@ -922,8 +923,10 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const organizer = organizerFor(lead, actor, managerId);
     const canEdit = canWriteOwner(actor, lead.owner?.id);
     const ownerLocation = lead.owner?.id ? ownerLocationFor(lead.owner.id) : null;
-    return { id, name: input.name, archiveProgress:progressState(id), canEdit, canOrganize: Boolean(organizer),
-      canCancel: canEdit, inputVersion: input.inputVersion, picture: input.picture,
+    const display=displayDossier?.(lead);
+    const picture=display ? {...input.picture,fields:display.fields,portrait:projectPortrait(display).fields} : input.picture;
+    return forViewer({ id, name: input.name, archiveProgress:progressState(id), canEdit, canOrganize: Boolean(organizer),
+      canCancel: canEdit, inputVersion: input.inputVersion, picture,
       progress: input.progress, recommendation: input.recommendation, ...(row.minutes && { minutes: row.minutes }),
       notes: timeline.slice(offset, offset + 18), total: timeline.length,
       ...(offset + 18 < timeline.length && { next: offset + 18 }),
@@ -938,7 +941,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           (!target || !receipt.targetId || target.id === receipt.targetId)) } : null,
       ownerLocation, allowSelfSelectLocation: Boolean(target?.allowSalesSelfSelect),
       acl, targetConfigured: Boolean(target), ...(hasAllScope(actor) && { diagnostics: task ? { trace: task.trace, harness: task.harness || null } : null }),
-    };
+    },lead,actor);
   }
   function edit(id, context, body) {
     const actor = actorId(context);

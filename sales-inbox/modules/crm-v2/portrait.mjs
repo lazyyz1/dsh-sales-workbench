@@ -28,7 +28,7 @@ export function projectPortrait(view) {
     const { value = '', state = 'unknown', manual = false, candidates = [] } = field || {};
     const latest = manual ? null : (field?.items || []).reduce((last, item) =>
       !last || Date.parse(item.at) >= Date.parse(last.at) ? item : last, null);
-    fields[key] = { label, value, state, manual, quote: latest?.excerpt ?? null, at: latest?.at ?? null, candidates };
+    fields[key] = { label, value, state, manual, ...(field?.legacy && {legacy:true}), quote: latest?.excerpt ?? null, at: latest?.at ?? null, candidates };
     if (key === 'needDirection') fields[key].category = category(value);
   }
   const summary = [fields.city, fields.subject, fields.scale].filter(field => field.state === 'value')

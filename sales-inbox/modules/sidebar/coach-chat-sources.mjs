@@ -1,3 +1,4 @@
+import { factContext } from './coach-facts.mjs';
 import { coachSequence } from '../../call-context.mjs';
 import { portraitDossierKey, projectPortrait } from '../crm-v2/portrait.mjs';
 import { reviewCoachKnowledge } from '../../feishu-reply-knowledge.mjs';
@@ -52,8 +53,8 @@ function portraitSources(view, available, used) {
   const factStamp = item => fingerprint(['fact', item.field, item.id, item.evidenceId, item.version, item.value]);
   // 新证据可能让投影改选更新的事实。只要原依据仍在，就不使旧轮失效。
   for (const item of view.evidence ?? []) available.add(factStamp(item));
-  for (const [key,{ value,state }] of Object.entries(projectPortrait(view).fields)) {
-    portrait[key] = { value, state };
+  for (const [key,{ value,state,legacy }] of Object.entries(projectPortrait(view).fields)) {
+    portrait[key] = { value, state, ...(legacy && {legacy:true}) };
     if (!value) continue;
     let field = view.fields[portraitDossierKey(key)];
     if (key === 'needDirection' && (!field || field.state === 'unknown')) field = view.fields.needs;
@@ -64,10 +65,18 @@ function portraitSources(view, available, used) {
   return portrait;
 }
 
-export function chatMaterials(lead, { chatWorkspace, readRecordings, dossiers }) {
+export function chatMaterials(lead, options, question='') {
+  const {chatWorkspace, readRecordings, dossiers, customerFacts}=options;
   const history = chatWorkspace.readMessages(lead).filter(row => !row.revokedAt && !row.revoked && row.state !== 'revoked');
   const recordings = (readRecordings?.(lead) ?? []).filter(row => !row.revokedAt && row.state !== 'revoked')
     .map(row => row.speakerReviewPending ? { ...row, transcript:null } : row);
+  if (customerFacts?.enabled(lead)) {
+    const available=new Set(), used=new Set();
+    const view=dossiers.view(lead);
+    const portrait=portraitSources(view,available,used);
+    const facts=factContext(lead,options,view,question,available,used);
+    return {history,recordings,portrait,...facts,available,materialStamps:[...used]};
+  }
   const { messages, selected, sequence } = coachTimeline(history, recordings);
   const positions = new Map();
   for (const row of history) for (const slot of row.positions ?? []) {

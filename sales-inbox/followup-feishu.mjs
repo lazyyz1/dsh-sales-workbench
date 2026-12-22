@@ -1,3 +1,4 @@
+import { publicArchive } from './customer-finance.mjs';
 import { archiveDecision, historyMatches, inspectArchiveTree, possibleOriginal } from './followup-recovery.mjs';
 import { customerGradeText } from './chat-grading.mjs';
 import { FeishuApiError, isFeishuPermissionDenied } from './feishu-api.mjs';
@@ -73,6 +74,7 @@ export async function verifyWikiNodeInScope(api, target, nodeToken) {
 }
 
 export function renderFollowupOverview(snapshot) {
+  snapshot=publicArchive(snapshot);
   const { picture, coverage } = snapshot;
   const active = picture.purchases.find(purchase => purchase.id === picture.activePurchaseId);
   const advice = snapshot.recommendation;
@@ -96,7 +98,7 @@ export function renderFollowupOverview(snapshot) {
       '生效评级 ' + (item.gradeCleared ? '已人工清空' : item.grade || '待判断'),
       ...(item.gradeSource ? ['评级来源 ' + ({ manual: '人工', adopted: '人工采用', system: '系统' })[item.gradeSource]] : []),
       ...(item.review ? ['评级状态 待复核'] : []), ...(item.suggestion ? ['AI 建议评级 ' + item.suggestion] : []),
-      '需求 ' + fieldState(item.fields.needs), '预算 ' + fieldState(item.fields.budget), '决策 ' + fieldState(item.fields.decision),
+      '需求 ' + fieldState(item.fields.needs), '决策 ' + fieldState(item.fields.decision),
       '主要卡点 ' + (item.blockers.join('、') || '待确认'),
       ...(item.next ? ['AI 建议（未执行） ' + item.next] : [])]),
     '', '行动安排',
@@ -108,6 +110,7 @@ export function renderFollowupOverview(snapshot) {
 }
 
 function memoUnits(snapshot, previous = {}) {
+  snapshot=publicArchive(snapshot);
   const { picture } = snapshot;
   const notes = (snapshot.publicationNotes || snapshot.notes).map(note => {
     const id = 'memo:' + (note.unit || note.group);
@@ -623,7 +626,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       }
       const api = transport();
       guard(api, 409, '未配置飞书发布应用');
-      const content = versions.get(op.customerId + '|' + op.version);
+      const content = publicArchive(versions.get(op.customerId + '|' + op.version));
       guard(content?.version === op.version, 409, '找不到本次已保存的档案版本');
       const current = active(op, target);
       const key = boundKey(op.customerId, target);

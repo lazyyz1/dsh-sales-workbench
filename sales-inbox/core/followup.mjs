@@ -250,7 +250,8 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   } };
   let publisher;
   const followup = createCustomerFollowup({
-    storage, getLead, readMessages, readRecordings, lastScreenshotAt, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating, listLeads, analysisFor, gradeFor, deferred,
+    storage, getLead, readMessages, readRecordings, lastScreenshotAt, dossierFor: dossiers.publicationView ?? dossiers.view,
+    displayDossier: lead=>dossiers.customerFacts?.enabled(lead) && dossiers.view(lead), ratingFor: gradeSuggestions.rating, listLeads, analysisFor, gradeFor, deferred,
     credentialEpoch: accounts.credentialEpoch, ownerLocationFor,
     appointmentsFor(lead, messages) {
       const saved = appointmentReviews.load();

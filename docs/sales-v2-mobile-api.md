@@ -474,3 +474,36 @@ for (const { file, image, part, parts, top, height } of slices) {
 ### 客户档案进度（2026-12-21 已部署）
 
 客户详情沿用原有读取权限和留痕。在 customer.archive 中保留 status 作为绑定与权限状态。新增可选 progress 表示 pending（已保存待整理）、transcribing（录音转写中）、publishing（待发布）、synced（已同步）、failed（处理失败）、review（待核）。at 表示待处理起点或成功核验时间。仅当前版本发布回执已核验且权限无待核项时可返回飞书 url。不能凭绑定成功推断最新版已同步。重放同一提交复用回执，进度以刷新详情为准。
+
+### 客户事实画像（后端灰度）
+
+以下路径相对于 `/sales/m-api`。仅 `customerFacts.mode=on` 且负责人在启用范围时提供。空 `owners` 代表全部。关闭、只整理、未命中范围、跨租户及客户不可见时不提供画像，返回 404 `CUSTOMER_NOT_FOUND`。已撤销的会话沿用登录错误。查询不触发模型。
+
+| 方法和路径 | 请求 | 成功结果 |
+|---|---|---|
+| `GET /customers/:id/profile` | 无参数 | 200，当前画像，查看同事客户按详情留痕 |
+| `POST /customers/:id/profile/review` | `{version,id,decision,requestId}` | 200，操作后的当前画像 |
+
+`version` 是画像版本字符串，与客户卡整数版本分开。POST 的 `id` 是候选依据编号。仅当前负责人销售会话允许处理，`decision` 为 `accept` 或 `reject`。每次操作生成唯一 `requestId`，上限 128 字符。同客户同操作者重放相同请求返回当前投影，不重复操作。服务端在写入事务重查权限、材料版本、说话人和原话。只读返回 403 `READ_ONLY`。版本变化、候选已失效或请求号与原操作不符返回 409 `VERSION_CONFLICT`，刷新后重新核对。参数错误返回 400 `INVALID_ARGUMENT`。
+
+响应含 `id,version,groups,progress,changes,grade`。四组均为字段键到字段对象的映射。
+
+| 分组 | 字段 |
+|---|---|
+| `identity` 他是谁 | customerName、role、company、region、business、scale、annualRevenue |
+| `needs` 他要什么 | needs、focus、inquiry、material、purchaseClue |
+| `obstacles` 卡在哪 | concerns、budget、decision、competitor |
+| `followup` 怎么跟 | contact、agreement、salesAction、customerAction、missing |
+
+- 字段沿用 `label,value,state,manual,source,items,candidates`，状态为 value、unknown、cleared。人工值和人工清空优先。items 为已确认依据，candidates 为待核依据。同值可有多条来源。撤回可见于 withdrawn。
+- 当 `progress.complete=false` 且该字段没有有效新结论时，可沿用有原始依据的旧画像，字段和对应出处标记 `legacy:true`，六项画像和最新速览卡使用同一取值。已撤销、已否定或有冲突待核的相同依据不用于回退。整理完成后缺失的字段保持 unknown。旧画像不会被写回新事实或用于新增定级。
+- 新事实的 assertion 记录断言类别。statement 为本人陈述，qualified 为带保留的陈述，question 为客户问题，goal 为目标计划。缺失或不可靠的类别只进待核。明确改期或取消到访时，agreement 依据可带 `visit=confirmed|cancelled`。`contact` 的 other 和待核项不自动触发联系限制。
+- 依据含 `id,field,value,excerpt,actor,at,origin,sourceId,evidenceId,version,sourceVersion,location,state,eligible`。excerpt 是逐字原话。origin 为 chat、recording、markdown 或 note。定位使用 messageId、recordingId 和从 0 开始的 turnIndex（如有则含 startSec、endSec），或 eventId。offset 是句内 UTF-16 偏移。state 为 confirmed 或 candidate。采纳转述不改变原说话人或定级资格。inquiry 有 answered，可带 answerId 和 answerQuote。联系限制依据的 restriction 可为 stop、allowContact、textOnly、allowCall 或 other。
+- progress 含 total、done、pending、failed（段数，未完成转写按份计）、review（待核依据数）和 complete。未完成时不能显示整理完毕，待核与机器整理进度分开。changes 记录最近一版的字段和依据变化，before、after 为确认状态或 null，人工修改时为字段状态并带 manual 标记。grade 沿用评级视图，矛盾时附一条 reviewHint，含 label、reason 和 evidenceId。
+- 预算和年流水始终按当前主责和显式老板权限过滤。不可见字段返回 `{"restricted":true}`，受影响的响应标注 `restricted: {budget:true,annualRevenue:true}`。列表、标签、候选、理由、变化和错误不能借此还原值。原始证据的访问和查看审计按原契约。短数字仅在财务语境或匹配完整金额时遮挡，保留无关日期、人数和普通描述。
+
+#### 指定客户补跑
+
+Core 配置 `customerFacts.backfill` 默认为 `{"customers":[],"perDay":0}`。仅在 on 或 shadow、命中负责人范围、且允许调用模型时，已有客户分析队列按白名单补跑。customers 使用完整工作台客户 ID 数组，支持标准 WECOM 编号和 local-wecom 编号，重复项只记一次。perDay 是每租户北京时间自然日首次入队的客户数上限，须为正安全整数。名单缺失、为空、包含无效编号，或限额为零、负数、小数、字符串时均不跑。配置不增加 HTTP 入口。
+
+入队记录与任务同时落库。重启沿用原任务，跨日续做不重复占用新名额。关闭或移出范围后停止领取，正常新提交不占补跑名额。补跑复用分段租约与重试规则，不触发旧综合分析、自动重评或飞书发布，日志仅记本轮入队数量。
