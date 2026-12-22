@@ -28,7 +28,7 @@ const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
 const accountsPath = wecomAccountsRouteSpec.path;
 mobileApi.push({ method: 'GET', path: accountsPath, matcher: new RegExp('^' + accountsPath + '$') },
   ...['POST', 'PATCH'].map(method => ({ method, path: accountsPath, matcher: wecomAccountPath })));
-const coachPath = MOBILE_API_PREFIX + '/sidebar/coach';
+const coachPaths = new Set([MOBILE_API_PREFIX + '/sidebar/coach', MOBILE_API_PREFIX + '/coach/general']);
 const screenshotRoute = MOBILE_API_PREFIX + '/customers/:id/screenshots';
 const oauthRoute = /^\/sales\/m-api\/auth\/(wecom|feishu)\/(?:start|callback)$/;
 const oauthOrigins = {
@@ -368,7 +368,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (sessions.length && !(salesBoard && mobileBearer)) requestHeaders.set('cookie', sessions.join('; '));
       const upload = url.pathname === recordingUploadPath || mobileRecordingUploadPath.test(url.pathname);
       const screenshot = mobileRoute?.path === screenshotRoute;
-      const coach = url.pathname === coachPath;
+      const coach = coachPaths.has(url.pathname);
       const screenshotMedia = mobileScreenshotPath.test(url.pathname);
       const media = screenshotMedia || url.pathname === recordingMediaPath || mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/recording-media';
       if (media && req.headers.range) requestHeaders.set('range', req.headers.range);

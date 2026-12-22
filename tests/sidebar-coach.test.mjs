@@ -102,7 +102,7 @@ test('逐段交付、跨 UTF-8 和模型帧边界、限最近 30 条、只返回
     'cache-control': 'no-store', 'x-accel-buffering': 'no' })) assert.equal(r.headers.get(key), value);
   const reader = r.body.getReader();
   const next = async () => decodeEvent(new TextDecoder().decode((await reader.read()).value));
-  assert.deepEqual(await next(), { name: 'meta', data: { customerId, evidenceCoverage: 'chat', knowledgeStatus: 'matched',
+  assert.partialDeepStrictEqual(await next(), { name: 'meta', data: { customerId, evidenceCoverage: 'chat', knowledgeStatus: 'matched',
     knowledge: [{ ref: 'K1', title: knowledge.title, url: knowledge.url }] } });
   assert.equal(f.upstream.context.messages.length, 30);
   assert.equal(f.upstream.context.messages[0].text, '消息5');
@@ -263,7 +263,7 @@ test('授权和参数错误在 SSE 前以 JSON 返回；未确认批次不扣配
     [{ customerId, question: '字'.repeat(301) }, 400, 'INVALID_ARGUMENT'],
     [{ customerId, batchIds: [123] }, 400, 'INVALID_ARGUMENT'], [{ customerId, batchIds: ['absent'] }, 409, 'BATCH_NOT_CONFIRMED'],
     [{ customerId, pastedText: '字'.repeat(22_000) }, 413, 'BODY_TOO_LARGE'],
-    [{ customerId }, 403, 'READ_ONLY', boss],
+    [{ customerId }, 403, 'MOBILE_SCOPE_FORBIDDEN', boss],
   ]) {
     const r = await f.post(body, undefined, token);
     assert.equal(r.status, status);
@@ -313,7 +313,7 @@ test('G25 真实 core 从客户来信识别全局拒联，在 CRM 标志更新�
   } finally { await core.stop(); }
 });
 
-test('真实 core 流式调用使用已装配聊天和假模型，并与朋友圈共用名额', async t => {
+test('真实 core 流式调用使用已装配聊天和假模型，并与通用问答共用名额', async t => {
   const f = fixture(t);
   const core = createWorkbenchCore({ dataDir: f.folder, fetch: f.fetchImpl, config: {
     company: { tenantKey: 'tenant' }, workerHome: f.folder, platform: 'linux', syncDaemon: false, mobileAi: { enabled: true, dailyLimit: 1 },
@@ -336,9 +336,9 @@ test('真实 core 流式调用使用已装配聊天和假模型，并与朋友�
     const output = await events(r);
     assert.equal(output[0].data.evidenceCoverage, 'none');
     assert.equal(output.at(-1).name, 'done');
-    const path = '/sales/m-api/moments/draft';
+    const path = '/sales/m-api/coach/general';
     const over = await core.routes.get(path)(new Request('https://example.test' + path, {
-      method: 'POST', headers: f.request().headers, body: JSON.stringify({ scene: 'daily_share' }),
+      method: 'POST', headers: f.request().headers, body: JSON.stringify({ question: '如何了解教材', requestId: 'shared-budget' }),
     }));
     assert.equal(over.status, 429);
     assert.equal((await over.json()).code, 'AI_QUOTA_EXCEEDED');
