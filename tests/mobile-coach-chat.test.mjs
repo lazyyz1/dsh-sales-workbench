@@ -746,6 +746,17 @@ test('企微侧栏：发到聊天前确认并核对切客、发完顺手排跟�
   assert.equal(sentChat[0].text.content, '您好张校长，方便明天通话吗？');
   assert.match(view.textContent, /顺手排下次跟进/);
 
+  // 读不到当前联系人：不提问、不发送，保留输入并说明原因
+  activeExt = null;
+  const askInput = view.byClass('mc-input')[0];
+  askInput.value = '读不到客户时的提问';
+  askInput.dispatchEvent(new Event('input'));
+  view.byClass('mc-composer')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  assert.match(view.byClass('mc-notice')[0].textContent, /没有确认到当前客户/);
+  assert.equal(askInput.value, '读不到客户时的提问');
+  activeExt = 'ext-A';
+
   // 2. 确认后企微聊天对象已切到 ext-B -> 拒绝发送旧草稿并重启识别新客户
   view.button('发到聊天').click();
   await settle();
@@ -754,6 +765,29 @@ test('企微侧栏：发到聊天前确认并核对切客、发完顺手排跟�
   await settle(40);
   assert.equal(sentChat.length, 1, '切换聊天对象后旧草稿绝不能发送');
   assert.match(view.textContent, /李校长/);
+});
+
+test('/c/:id/coach 打开同事的客户：说明是只读，不误报成客户勿扰', async t => {
+  setupRichDom(t);
+  const page = new AbortController();
+  t.after(() => page.abort());
+  let view;
+  sidebarPage({
+    signal: page.signal,
+    customerId: customerA,
+    currentToken: () => 'tok',
+    show: node => { view = node; },
+    request: async path => {
+      if (path === '/customers/' + customerA) return { version: 1, readOnly: true, canEdit: false, customer: { id: customerA, name: '张校长', canEdit: false } };
+      if (path.endsWith('/followups')) return { serverNow: '2026-12-22T02:00:00Z', canEdit: false, restriction: null, mediaRevision: 1, items: [] };
+      return {};
+    },
+    openStream: async () => { throw new Error('只读客户不得提问'); },
+  });
+  await settle(20);
+  const card = view.byClass('mc-state-card')[0];
+  assert.match(card.textContent, /同事负责的客户（只读）/);
+  assert.doesNotMatch(card.textContent, /不宜主动联系/);
 });
 
 test('/c/:id/coach 离开再回来保留未发送输入，跨客户不串草稿', async t => {

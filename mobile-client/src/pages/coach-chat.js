@@ -271,6 +271,12 @@ export function createCoachChat({
   let noticeState = null;
 
   const live = () => !signal.aborted;
+  // 切到别的客户时页面会整体重建；仍停在本页说明没读到当前联系人，要说清楚为什么没反应。
+  async function contactConfirmed() {
+    if (!verifyContact || await verifyContact()) return true;
+    if (live()) setNotice('没有确认到当前客户，请回到与客户的单聊后重试。', true);
+    return false;
+  }
 
   const root = element('div', undefined, 'mc-chat' + (isInsideDrawer ? ' is-drawer' : ''));
 
@@ -446,9 +452,9 @@ export function createCoachChat({
   const questionInput = element('textarea', undefined, 'mc-input');
   questionInput.rows = 1;
   questionInput.setAttribute('aria-label', cid ? '向军师提问关于 ' + (customerName || '当前客户') : '向军师提问');
-  questionInput.placeholder = cid
-    ? (enablePasteImages ? '问问怎么回复或推进…（支持 Ctrl+V 贴图）' : '问问怎么回复或推进这位客户…')
-    : '输入产品、课程或话术问题…';
+  // 360 宽侧栏只放得下约 12 个字，提示再长会折行被截断。
+  questionInput.placeholder = cid ? '问问怎么回复或推进…' : '输入产品、课程或话术问题…';
+  if (cid && enablePasteImages) questionInput.title = '支持 Ctrl+V 粘贴聊天截图';
 
   // 发送 / 停止 共用一个位置
   const sendStopBtn = element('button', undefined, 'mc-send-btn');
@@ -790,7 +796,7 @@ export function createCoachChat({
             );
             if (!confirmed || signal.aborted || locked || gone || revoked || isContactBlocked() ||
                 msg.stale === true || priceBlocked || !bodyEl.isConnected) return;
-            if (verifyContact && !await verifyContact()) return;
+            if (!await contactConfirmed()) return;
             if (signal.aborted || locked || gone || revoked || isContactBlocked() ||
                 msg.stale === true || !bodyEl.isConnected) return;
             sendBtn.textContent = '正在发送…';
@@ -1303,7 +1309,7 @@ export function createCoachChat({
     if (running || streamCtrl || uploading || locked || gone || revoked || readOnly || isContactBlocked() || !live()) return;
     const token = currentToken();
     if (!token) return;
-    if (verifyContact && !await verifyContact()) return;
+    if (!await contactConfirmed()) return;
     if (!live() || running || streamCtrl || locked || gone || revoked || isContactBlocked()) return;
 
     let json;
@@ -1663,7 +1669,8 @@ export function createCoachChat({
   }
 
   function notifyContextChanged() {
-    if (!live() || revoked) return;
+    // 已锁定时保留最初的原因（例如同事只读），不改写成「不宜主动联系」。
+    if (!live() || revoked || locked) return;
     if (isContactBlocked()) {
       clearAndRevoke('CONTACT_RESTRICTED', '当前不宜主动联系，军师已暂停主动跟进建议。', 'session');
       return;
