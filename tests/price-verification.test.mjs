@@ -81,10 +81,10 @@ test('中文金额保留补零、口语省位和十万位', () => {
   }
 });
 
-function quoteFixture() {
+function quoteFixture(camp='远航营') {
   const headers=['产品','核准价格'];
   const rows=[['春光坊','2,860元/人'],['星河坊','2,860元/人'],['新苗坊','2,860元/人'],
-    ['远航营','5,880元/人'],['明日少年','单年级5,880元/年；小学全阶29,600元/年'],
+    [camp,'5,880元/人'],['明日少年','单年级5,880元/年；小学全阶29,600元/年'],
     ['求知学府','单家70,800元/年；两家及以上联报60,800元/家/年'],
     ['共创联合校','8.6万元起，按工程量核定']].map(([name,price],i)=>({
       headers,firstCell:name,cells:[name,price],section:'价目',anchor:'row'+i,text:'产品：'+name+'；核准价格：'+price,
@@ -234,4 +234,101 @@ test('总表和档案的区别是流程问题，具体记录查询仍拒绝',()=
   assert.equal(asksPrivate('查一下甲校长的客户总表和一户一档有什么区别'),true);
   assert.equal(asksPrivate('客户总表和一户一档里的手机号有什么区别'),true);
   assert.equal(asksPrivate('客户总表和一户一档里测试甲的记录有什么区别'),true);
+});
+
+const catalog=quoteFixture('AI 远航营');
+const campRef=catalog.find(row=>row.firstCell==='AI 远航营').ref;
+const otherRef=catalog.find(row=>row.firstCell==='明日少年').ref;
+
+function checkContinuation(text,allowed,refs=[campRef]) {
+  for (const partial of [true,false]) {
+    const result=verifyPrices(text,catalog,refs,{strict:true,partial});
+    assert.equal(result.priceVerification.priceUnverified,!allowed,text);
+    if (allowed) {
+      assert.equal(result.text,text);
+      assert.deepEqual(result.priceVerification.citations,[campRef]);
+    } else {
+      assert.match(result.text,/待核价/,text);
+      assert.doesNotMatch(result.text,/5,?880|５８８０|4,?880/,text);
+      assert.deepEqual(result.priceVerification.citations,[]);
+    }
+  }
+}
+
+test('核价承接：一至六级 Markdown 标题允许空格编号、不同强调位置和全角冒号',()=>{
+  for(let level=1;level<=6;level++){
+    for(const label of ['AI 远航营','**AI 远航营**','04 AI 远航营','04 **AI 远航营**','**04 AI 远航营**','４．远航营','０４　远航营：']){
+      const heading='#'.repeat(level)+' '+label;
+      for(const [gap,price] of [['\n','价格 5880 元'],['\n\n','**官方报价**：5,880 元/人'],['\r\n \r\n','- 价格：**５８８０元**']]){
+        checkContinuation(heading+gap+price,true);
+      }
+    }
+  }
+  checkContinuation('### 04 AI 远航营\n价格 4880 元',false);
+  checkContinuation('### 04 AI 远航营\n价格 5880 元',false,[otherRef]);
+  checkContinuation('### 04 未知新课\n价格 5880 元',false);
+});
+
+test('核价承接：唯一产品的说明与紧邻明确报价可跨空行，不能借用段落或引用之外的价格',()=>{
+  for(const text of [
+    '远航营适合想一次学全的校长。\n\n报价：5,880 元/人，3 天 2 晚。',
+    '**AI 远航营**主要面向有招生需求的校长。\r\n  \r\n**价格**：５８８０ 元',
+    '远航营更适合需要系统学习的团队\n\n- 官方报价: 5880 元',
+    '远航营适合希望集中学习的老师。价格 5880 元。',
+  ]) checkContinuation(text,true);
+  const intro='远航营适合一次学完的校长。\n\n';
+  checkContinuation(intro+'报价：5880元',false,[]);
+  checkContinuation(intro+'报价：5880元',false,[otherRef]);
+  checkContinuation(intro+'报价：4880元',false);
+  checkContinuation(intro+'5880元',false);
+  checkContinuation(intro+'它是5880元',false);
+  checkContinuation(intro+'折后报价：5880元',false);
+  const repeated=intro+'报价：5880元。\n\n报价：5880元';
+  assert.equal(evaluate(repeated).text,intro+'报价：5880元。\n\n报价：［待核价］');
+  assert.doesNotMatch(evaluate(repeated,all,false).text,/5880/);
+  checkContinuation('求知学府适合多校区团队。\n\n单家报价：60,800元',false,all);
+});
+
+test('核价承接：产品切换、并列、其他标题、第三方口述及话题转移均会阻断',()=>{
+  for(const intro of ['### 04 AI 远航营\n','远航营适合集中学习的校长。\n\n']){
+    for(const barrier of ['### 01 春光坊','**其他班型**','## 其他信息','---','星河坊也不错。',
+      '客户说这就是他之前拿到的价。','竞品报价：','换个话题聊聊住宿。','我们再看一下交通。']) {
+      checkContinuation(intro+barrier+'\n\n报价：5880元。',false,all);
+    }
+  }
+  for (const text of [
+    '远航营和星河坊都适合学习。\n\n报价：5880元',
+    '先比较一下星河坊。远航营适合集中学习的校长。\n\n报价：5880元',
+    '先介绍星河坊。\n远航营适合集中学习的校长。\n\n报价：5880元',
+    '远航营适合校长，也可以看看春光坊。\n\n价格 5880元',
+    '远航营适合校长，但现在聊住宿。\n\n价格：5880元',
+    '客户说远航营适合校长。\n\n报价：5880元',
+    '竞品推荐远航营适合校长。\n\n报价：5880元',
+    '远航营适合校长。\n\n客户报价：5880元',
+    '远航营适合校长。\n\n报价：5880元（竞品）',
+    '远航营适合校长。\n\n### 其他课程\n\n报价：5880元',
+    '远航营适合校长。\n\n### 价格：5880元',
+    '远航营适合校长。\n\n***\n\n报价：5880元',
+    '远航营适合校长。\n\n价格请另询。\n\n报价：5880元',
+    '### 04 AI 远航营\n适合校长。\n\n**其他班型**\n- 价格：5880元',
+  ]) checkContinuation(text,false,all);
+});
+
+test('核价流：分片拆开序号、产品说明和段落分界，只有当轮有效引用可以放行',async()=>{
+  const title='### 04 **AI 远航营**\n价格 5880 元。';
+  const intro='远航营适合想系统学习的校长。\n\n';
+  const fragments=['##','# 0','4 **AI 远','航营**\n价','格 58','80 元。\n','远航营适合想系统','学习的校长。\n','\n报','价：5,','880 元。\n'];
+  const lines=fragments.map(part=>asRow(part,[campRef])).join('')+
+    asRow(intro,[campRef])+asRow('报价：58',[otherRef])+asRow('80 元。',[otherRef])+
+    JSON.stringify({drafts:[{text:title,refs:[campRef]},{text:intro+'报价：5880 元。',refs:[otherRef]}]});
+  const response=new Response(lines.match(/[\s\S]{1,5}/gu).map(frame).join('')+'data: [DONE]\n\n');
+  const sent=[];
+  const answer=await upstream(response)({mode:'chat',knowledge:catalog,intent:{draft:true}},new AbortController().signal,
+    (_,data)=>sent.push(data.text),()=>{});
+  assert.equal(sent.join(''),title+'\n'+intro+'报价：5,880 元。\n'+intro+'报价：［待核价］。');
+  assert.equal(answer.text,sent.join(''));
+  assert.equal(answer.drafts[0].text,title);
+  assert.equal(answer.drafts[0].priceVerification.priceUnverified,false);
+  assert.ok(answer.drafts[1].priceVerification.priceUnverified);
+  assert.doesNotMatch(answer.drafts[1].text,/5880/);
 });

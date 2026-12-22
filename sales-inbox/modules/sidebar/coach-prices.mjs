@@ -257,6 +257,30 @@ function subjectOf(text,lookup) {
   return entry;
 }
 
+// 只在无金额的独立标题中解释“04 产品名”。序号不参与产品定位，也不能代替名称。
+function headingSubject(text,lookup) {
+  const direct=subjectOf(text,lookup);
+  if (direct) return direct;
+  const numbered=text.match(/^\d{1,2}\s+(.+)$/);
+  if (numbered) return subjectOf(numbered[1],lookup);
+}
+
+// 介绍句只能给紧邻的一条显式报价提供产品名。正文中顺带提及某款产品不构成归属。
+function descriptionSubject(text,lookup) {
+  const entry=lookup.subject(text);
+  if (!entry) return;
+  const description=entry.terms.match(/^[:,]?(?:主要|比较|更|很|尤其|特别)?(?:适合|适用于|面向|针对|主打|聚焦|旨在|帮助)(.+)$/);
+  if (!description || /[,、:；;!?]|另外|另一个|其他|其它|别的|换个|换成|再看|转到|改聊|顺便|但是|相比|对比|价格|报价|费用|定金/.test(description[1])) return;
+  return {product:entry.product,terms:'',labelOnly:true};
+}
+
+function acceptsLabel(owner,prefix) {
+  if (!owner || !isPriceLabel(prefix)) return false;
+  if (owner.labelOnly) return /价格|报价|售价|收费|学费|费用|定价/.test(prefix);
+  if (owner.pronounOnly) return pronoun.test(prefix) || /价格|报价|售价|学费/.test(prefix);
+  return !owner.tierOnly || tierPattern.test(prefix);
+}
+
 function termsOf(terms) {
   const tier=terms.match(/(单|一|二|两|三|\d+)\s*人(及以上)?/);
   const count=tier && ({单:1,一:1,二:2,两:2,三:3}[tier[1]] ?? Number(tier[1]));
@@ -316,7 +340,8 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true}={}) {
   const sources=sourcePrices(knowledge,lookup);
   const scoped=knowledge.some(item=>item.managed) || sources.some(price=>price.products.size);
   strict ||= knowledge.some(item=>item.managed);
-  let heading, table, pending='', held, external=false;
+  let heading, table, pending='', held, external=false, lineBreak=false;
+  const paragraphProducts=new Set();
   const pendingRefs=new Set();
 
   function proof(targets,refs,context) {
@@ -380,7 +405,12 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true}={}) {
     const unit={text,refs,plain,offsets,amounts};
     const denied=nonOfficial(line) || (strict || scoped) && /预算/.test(line) ||
       amounts.some(a=>a.from) && lookup(line).size>1;
-    const prior=heading;
+    const markdown=/^#{1,6}\s/.test(line);
+    const prior=markdown ? undefined : heading;
+    // 前一句可能已经提到另一款，不能只按句号后的最后一个名称决定整段归属。
+    if (markdown || lineBreak && !text.trim()) paragraphProducts.clear();
+    lineBreak=text.endsWith('\n');
+    if (line) for (const id of lookup(line)) paragraphProducts.add(id);
     heading=undefined;
     if (line.includes('|')) {
       const cells=line.split('|').map(tidy);
@@ -396,7 +426,8 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true}={}) {
     }
     table=undefined;
     if (!line) {
-      if (prior && !prior.blank) heading={...prior,blank:true};
+      // 句号和换行会分别到达。空行不产生新主体，分隔线、空标题等非空内容仍会断开承接。
+      if (prior && !text.trim()) heading=prior;
       return unit;
     }
     const clean=tidy(line);
@@ -412,17 +443,16 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true}={}) {
     }
     if (!amounts.length) {
       const intro=clean.replace(/^(?:我|这里|优先|建议)?(?:推荐|建议选择|建议选|建议考虑|可以考虑|考虑|选择)\s*/,'');
-      const subject=subjectOf(intro,lookup);
+      const subject=headingSubject(intro,lookup);
       if (subject) heading={...subject,pronounOnly:intro!==clean || /[。！？!?]/.test(plain)};
-      else if (prior && !prior.pronounOnly && /^(?:周期|时长|课时)[:：\s]*[\d一二两三四五六七八九十年月天晚小时课节\s]+$/.test(clean)) heading=prior;
+      else if (prior && !prior.pronounOnly && !prior.labelOnly && /^(?:周期|时长|课时)[:：\s]*[\d一二两三四五六七八九十年月天晚小时课节\s]+$/.test(clean)) heading=prior;
+      else if (paragraphProducts.size===1 && !/[！？!?]/.test(plain)) heading=descriptionSubject(clean,lookup);
       return unit;
     }
     const prefix=tidy(plain.slice(0,amounts[0].start));
-    if (!amounts[0].products.size && prior && isPriceLabel(prefix) &&
-        (!prior.pronounOnly || pronoun.test(prefix) || /价格|报价|售价|学费/.test(prefix)) &&
-        (!prior.tierOnly || tierPattern.test(prefix))) {
+    if (!amounts[0].products.size && acceptsLabel(prior,prefix)) {
       unit.owner=prior;
-      if (!prior.pronounOnly && !lookup(line).size && tierPattern.test(prefix)) heading={...prior,tierOnly:true,blank:false};
+      if (!prior.pronounOnly && !prior.labelOnly && !lookup(line).size && tierPattern.test(prefix)) heading={...prior,tierOnly:true};
     } else if (amounts.length===1 && amounts[0].products.size===1 && tierPattern.test(prefix) &&
                /[；;\n]$/.test(plain) && subjectOf(prefix,lookup)) {
       heading={product:[...amounts[0].products][0],terms:'',tierOnly:true};
@@ -475,7 +505,8 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true}={}) {
       complete(output,requireRefs);
       if (held) output.push(resolve(held));
       held=heading=table=undefined;
-      external=false;
+      external=lineBreak=false;
+      paragraphProducts.clear();
       return output;
     },
   };
