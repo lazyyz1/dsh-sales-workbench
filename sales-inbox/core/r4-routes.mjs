@@ -1,3 +1,4 @@
+import { updateRadar } from '../platform/boss-radar.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
@@ -58,29 +59,7 @@ export function createR4Routes({ setup, sandbox, ai, accounts, wecomLogin, stora
         assertActorCurrent(session?.actor);
         const actorName = session?.person?.name || '管理员';
         const next = await withBrowserWrite(session?.actor, () => storage.transaction(() => {
-          const current = { ...readMap() };
-          const stamp = new Date().toISOString();
-          const validId = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 240;
-          if (body?.action === 'mark') {
-            if (!validId(body.id)) throw new RequestError(400, '缺少有效的预警编号');
-            current[body.id] = { at: stamp, by: actorName, label: String(body.label || '').slice(0, 160) };
-          } else if (body?.action === 'mark-many') {
-            if (!Array.isArray(body.items) || !body.items.length || body.items.length > 200) throw new RequestError(400, '请选择有效的预警项');
-            for (const item of body.items) {
-              if (validId(item?.id)) current[item.id] = { at: stamp, by: actorName, label: String(item.label || '').slice(0, 160) };
-            }
-          } else if (body?.action === 'unmark') {
-            if (!validId(body.id)) throw new RequestError(400, '缺少有效的预警编号');
-            delete current[body.id];
-          } else if (body?.action === 'clear-all') {
-            for (const key of Object.keys(current)) delete current[key];
-          } else {
-            throw new RequestError(400, '请选择有效的雷达处理操作');
-          }
-          const trimmed = Object.fromEntries(Object.entries(current)
-            .sort(([, a], [, b]) => String(b?.at || '').localeCompare(String(a?.at || ''))).slice(0, 500));
-          doc.set(tenant, trimmed);
-          return trimmed;
+          return updateRadar(doc, tenant, body, actorName);
         }));
         return reply(200, { ok: true, count: Object.keys(next).length, handled: next });
       }
