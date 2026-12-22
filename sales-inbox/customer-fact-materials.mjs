@@ -28,12 +28,14 @@ export const rule = contextHash(['facts-v3', groups, instructions]);
 const valid = row => !row.revokedAt && !row.revoked && row.state !== 'revoked' && !row.excluded && (!row.scene || row.scene === '客户沟通');
 const ordered = (a,b) => Date.parse(a.at)-Date.parse(b.at);
 const manual = new Set(['manual','note','sales_note','销售补记']);
+export const seller = t => t.speaker==='销售' || t.role==='销售';
 export function materialTurns(lead, messages, materials) {
   const turns = [];
-  function add(kind, sourceId, evidenceId, index, at, speaker, text, location = {}, revision) {
+  function add(kind, sourceId, evidenceId, index, at, speaker, text, location = {}, revision, role, trusted) {
     if (!sourceId || !text?.trim() || !Number.isFinite(Date.parse(at))) return;
-    const version = contextHash([kind,evidenceId,at,speaker,text,location]);
+    const version = contextHash([kind,evidenceId,at,speaker,text,location,...(role ? [role] : [])]);
     turns.push({ kind, sourceId, evidenceId, index, at, speaker, version, location, revision,
+      ...(role && {role}), ...(trusted && {trusted}),
       confirmed:speaker==='客户', rawText:text, text:redactConversationText(text,text.length) });
   }
   for (const m of messages.filter(valid).sort(ordered)) {
@@ -51,8 +53,12 @@ export function materialTurns(lead, messages, materials) {
       const speaker = md ? 'MD 转述' : r.speakerReviewPending ? '说话人待核对' :
         /^(客户|customer)$/i.test(p.speaker) && (p.side ? p.side==='客户方' && p.primary===true : p.primary!==false) ? '客户' :
         /^(销售|sales|agent)$/i.test(p.speaker) ? '销售' : p.side==='客户方' ? '客户方其他人' : '说话人待核对';
+      // A likely role keeps our own pitch out of the customer's portrait. It never confirms a customer statement.
+      const role = md ? {'我方':'销售','客户方':'客户'}[p.side] :
+        r.speakerReviewPending && ['销售','客户'].includes(p.speaker) ? p.speaker : undefined;
       add(md?'markdown':'recording',r.id,'recording:'+r.id+':'+i,i,r.occurredAt,speaker,p.text,
-        {recordingId:r.id,turnIndex:i,startSec:p.startSec,endSec:p.endSec,speakerId:p.speakerId,name:p.name,side:p.side,primary:p.primary},r.transcriptVersion);
+        {recordingId:r.id,turnIndex:i,startSec:p.startSec,endSec:p.endSec,speakerId:p.speakerId,name:p.name,side:p.side,primary:p.primary},r.transcriptVersion,
+        role,md && p.side==='客户方' && p.primary===true);
     }
   }
   for (const e of lead.events || []) {
@@ -78,7 +84,7 @@ export function segmentsFor(turns) {
       const start=i;
       let size=0;
       while (i<pieces.length && i-start<32 && size+pieces[i].text.length<=8000) size+=pieces[i++].text.length;
-      if (i<pieces.length && i-start>1 && pieces[i-1].speaker==='销售' && pieces[i].speaker!=='销售') i--;
+      if (i<pieces.length && i-start>1 && seller(pieces[i-1]) && !seller(pieces[i])) i--;
       const slice = pieces.slice(Math.max(0,start-1),i).map((t,n)=>({...t,ref:'t'+(n+1)}));
       const hash = contextHash(slice.map(t=>[t.evidenceId,t.at,t.start,t.speaker,t.text,t.location,t.version]));
       result.push({material, start, hash, rows:slice});
@@ -187,6 +193,48 @@ function needsReview(field,assertion,clause,scope,value,cancel) {
 export const sameText = value => String(value ?? '').normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu,'');
 export const sameFact = item => [item.field,sameText(item.value),item.action || ''].join('|');
 
+// One statement quoted at two lengths. Anything that could change its meaning keeps both.
+function nearText(a,b) {
+  const [short,long]=[sameText(a),sameText(b)].sort((x,y)=>x.length-y.length);
+  if (short===long) return true;
+  return short.length>=4 && long.length<=short.length*2.5 && long.includes(short) &&
+    !/[不没别无非未吗谁0-9一二两三四五六七八九十百千万]|如果|要是|以前|原来/.test(long.replace(short,''));
+}
+
+// What a salesperson should look at first. Topics and questions rarely change the next step.
+const reviewOrder=['contact','agreement','decision','budget','concerns','needs','scale','role','region','competitor','annualRevenue','company','customerAction','purchaseClue'];
+const reviewLimit=12;
+
+// Group repeated candidates and mark the few worth checking. Nothing is discarded.
+export function triage(candidates,known=[]) {
+  const groups=[];
+  for (const item of [...candidates].sort((a,b)=>Date.parse(b.at)-Date.parse(a.at) || b.order-a.order)) {
+    const same=(r,other)=>r.field===item.field && (r.action||'')===(item.action||'') && other;
+    if (known.some(r=>same(r,sameText(r.value)===sameText(item.value)))) continue;
+    const group=groups.find(g=>same(g[0],g[0].actor===item.actor && g.every(r=>nearText(r.value,item.value))));
+    if (group) group.push(item); else groups.push([item]);
+  }
+  const rank=g=>reviewOrder.indexOf(g[0].field);
+  const perField=new Map();
+  const key=new Set(groups.filter(g=>{
+    if (rank(g)<0 || ['question','uncertain'].includes(g[0].assertion)) return false;
+    const n=perField.get(g[0].field) || 0;
+    perField.set(g[0].field,n+1);
+    return n<2;
+  }).sort((a,b)=>rank(a)-rank(b)).slice(0,reviewLimit));
+  for (const g of groups) for (const item of g) { item.group=g[0].id; item.minor=!key.has(g); }
+  return {key:key.size,more:groups.length-key.size};
+}
+
+// A header needs a few words, not a transcript. Leave the slot out when no short statement exists.
+export function brief(field,name) {
+  if (field?.state!=='value') return '';
+  if (field.manual) return field.value.replace(/\s+/g,' ').slice(0,24);
+  const values=[field.value,...(field.items || []).map(r=>r.value).reverse()];
+  return values.map(v=>String(v ?? '').replace(/\s+/g,' ').replace(/[。！!，,；;]+$/,'').trim()).find(v=>v && v.length<=16 &&
+    !/[?？；;，,。]|^(?:有|没有|是的?|对|嗯|好)$/.test(v) && (name!=='scale' || /[0-9一二两三四五六七八九十百千万几]/.test(v))) || '';
+}
+
 // These match the whole value only. A sentence with any concrete content is kept.
 const subject='(?:这个|那个|这|那|我(?:们)?(?:这边)?|你们?(?:这个|那个)?|您|好的?|嗯+|哦+|行|就|先|都|也|还|挺|蛮|正在?|现在|回头|稍后|等会儿?|等下|晚点儿?|待会儿?|有空)*';
 const idle=[
@@ -232,14 +280,14 @@ export function extractSegment(segment, output) {
     if (!keys.has(field) || !t || !literal(t.text,quote) || !literal(quote,value) || quote.length>600 || value.length>240 ||
         masked.test(quote) || attack.test(t.text) || excluded.has(assertion)) continue;
     if (assertion==='question' && field!=='inquiry' || assertion==='goal' && numeric.has(field)) continue;
-    const sales=t.speaker==='销售';
+    const sales=seller(t);
     if (sales && !['salesAction','material'].includes(field)) continue;
     const offset=t.text.indexOf(quote);
     const clause=clauseAt(t.text,offset+quote.indexOf(value),value.length);
     const sentence=t.text.slice(0,offset).split(/[。；！？!?\n]/).at(-1)+quote+
       t.text.slice(offset+quote.length).match(/^[^。；！？!?\n]*[？?]?/)[0];
     const question=item.questionRef && rows[i-1];
-    if (item.questionRef && (question?.ref!==item.questionRef || question.speaker!=='销售' || attack.test(question.text))) continue;
+    if (item.questionRef && (question?.ref!==item.questionRef || !seller(question) || attack.test(question.text))) continue;
     const scope=clause+' '+(question?.text||'');
     const visit=field==='agreement' && (visitType(sentence) ||
       (['confirmed','cancelled'].includes(item.visit) && assertion==='statement' && !ambiguousVisit(sentence) ? item.visit : null));
@@ -256,7 +304,7 @@ export function extractSegment(segment, output) {
           restrictions.has(item.restriction) && !ambiguousContact(sentence) && quote.trim()===sentence.trim()) restriction=item.restriction;
       if (restriction==='other' || assertion!=='statement' || item.restriction && item.restriction!==restriction) review=true;
     }
-    const answer=field==='inquiry' && item.answerRef && rows.slice(i+1,i+3).find(r=>r.ref===item.answerRef && r.speaker==='销售' && !attack.test(r.text) && literal(r.text,item.answerQuote) && item.answerQuote.length<=240);
+    const answer=field==='inquiry' && item.answerRef && rows.slice(i+1,i+3).find(r=>r.ref===item.answerRef && seller(r) && !attack.test(r.text) && literal(r.text,item.answerQuote) && item.answerQuote.length<=240);
     const decision=field==='decision' && !cancel && !decider.test(value) && decider.test(sentence);
     const actual=restriction || cancel || decision ? sentence.trim() : numeric.has(field)?qualifiedNumber(clause,value):value;
     if (!cancel && !visit && (!restriction || restriction==='other') && idleTalk(actual)) continue;
@@ -274,7 +322,7 @@ export function extractSegment(segment, output) {
       ...(question && {questionId:question.evidenceId,questionVersion:question.version}),
       ...(answer && {answerId:answer.evidenceId,answerVersion:answer.version,answerQuote:item.answerQuote})};
     const id=contextHash([rule,t.evidenceId,t.version,field,actual,excerpt,info.questionVersion,info.answerVersion]);
-    facts.set(id,{...info,id,confirmed:!review && (t.confirmed||sales)});
+    facts.set(id,{...info,id,confirmed:!review && (t.confirmed || t.speaker==='销售' || !!t.trusted && field!=='contact' && !visit)});
   }
   return [...facts.values()];
 }

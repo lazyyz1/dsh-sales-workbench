@@ -601,8 +601,9 @@
               ...group.fields.map(fv => {
                 const isEditing = editing?.key === fv.key;
                 const isExpanded = Boolean(expandedFields[fv.key]);
-                const visibleEntries = isExpanded ? fv.entries : fv.entries.slice(0, 2);
-                const hiddenPending = fv.entries.slice(2).filter(item => item.kind === 'candidate').length;
+                const shown = profileVisibleCount(fv.entries);
+                const visibleEntries = isExpanded ? fv.entries : fv.entries.slice(0, shown);
+                const hiddenPending = fv.entries.slice(shown).filter(item => item.kind === 'candidate').length;
                 return h('div', { key: fv.key, className: 'sales-facts-field', 'data-field': fv.key },
                   h('div', { className: 'sales-facts-field-head' },
                     h('span', { className: 'sales-facts-field-label' }, fv.label),
@@ -648,8 +649,8 @@
                                 disabled: saving,
                                 onClick: () => void reviewCandidate(entry.item, 'reject'),
                               }))))),
-                        fv.entries.length > 2 && quietButton(
-                          isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - 2) + ' 条' + (hiddenPending ? '（含 ' + hiddenPending + ' 条待核）' : ''),
+                        fv.entries.length > shown && quietButton(
+                          isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - shown) + ' 条' + (hiddenPending ? '（含 ' + hiddenPending + ' 条待核）' : ''),
                           {
                             'aria-expanded': isExpanded,
                             onClick: () => setExpandedFields(cur => ({ ...cur, [fv.key]: !cur[fv.key] })),

@@ -290,10 +290,11 @@ test('只改一段的场景；没有客户发言的客户沟通分段会被标�
   assert.equal(s.row(4).dataset.target, '1');
 });
 
-test('客户本人只在录音核对中出现，MD 文档里隐藏', async () => {
+test('录音和 MD 都能标客户本人，MD 写明不作评级依据', async () => {
   const doc1 = await open();
   doc1.openRow(1);
-  assert.equal(doc1.panel.querySelector('.sp-check').hidden, true);
+  assert.equal(doc1.panel.querySelector('.sp-check').hidden, false);
+  assert.match(doc1.panel.querySelector('.sp-check').textContent, /不作评级依据/);
   const audio = await open({ file: undefined, replies: [preview({ document: false, recordingId: 'rec-1' })], extra: { recordingId: 'rec-1' } });
   audio.openRow(1);
   assert.equal(audio.panel.querySelector('.sp-check').hidden, false);

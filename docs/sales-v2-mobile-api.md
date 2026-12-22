@@ -499,7 +499,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 - 当 `progress.complete=false` 且该字段没有有效新结论时，可沿用有原始依据的旧画像，字段和对应出处标记 `legacy:true`，六项画像和最新速览卡使用同一取值。已撤销、已否定或有冲突待核的相同依据不用于回退。整理完成后缺失的字段保持 unknown。旧画像不会被写回新事实或用于新增定级。
 - 新事实的 assertion 记录断言类别。statement 为本人陈述，qualified 为带保留的陈述，question 为客户问题，goal 为目标计划。缺失或不可靠的类别只进待核。明确改期或取消到访时，agreement 依据可带 `visit=confirmed|cancelled`。`contact` 的 other 和待核项不自动触发联系限制。
 - 依据含 `id,field,value,excerpt,actor,at,origin,sourceId,evidenceId,version,sourceVersion,location,state,eligible`。excerpt 是逐字原话。origin 为 chat、recording、markdown 或 note。定位使用 messageId、recordingId 和从 0 开始的 turnIndex（如有则含 startSec、endSec），或 eventId。offset 是句内 UTF-16 偏移。state 为 confirmed 或 candidate。采纳转述不改变原说话人或定级资格。inquiry 有 answered，可带 answerId 和 answerQuote。联系限制依据的 restriction 可为 stop、allowContact、textOnly、allowCall 或 other。
-- progress 含 total、done、pending、failed（段数，未完成转写按份计）、review（待核依据数）和 complete。未完成时不能显示整理完毕，待核与机器整理进度分开。changes 记录最近一版的字段和依据变化，before、after 为确认状态或 null，人工修改时为字段状态并带 manual 标记。grade 沿用评级视图，矛盾时附一条 reviewHint，含 label、reason 和 evidenceId。
+- progress 含 total、done、pending、failed（段数，未完成转写按份计）、review（重点待核条数）、reviewMore（收起的次要待核条数）和 complete。candidates 每条附 group（重复说法同组）和 minor（是否默认收起），审核一条会处理同组全部待核。未完成时不能显示整理完毕，待核与机器整理进度分开。changes 记录最近一版的字段和依据变化，before、after 为确认状态或 null，人工修改时为字段状态并带 manual 标记。grade 沿用评级视图，矛盾时附一条 reviewHint，含 label、reason 和 evidenceId。
 - 预算和年流水始终按当前主责和显式老板权限过滤。不可见字段返回 `{"restricted":true}`，受影响的响应标注 `restricted: {budget:true,annualRevenue:true}`。列表、标签、候选、理由、变化和错误不能借此还原值。原始证据的访问和查看审计按原契约。短数字仅在财务语境或匹配完整金额时遮挡，保留无关日期、人数和普通描述。
 
 #### 指定客户补跑

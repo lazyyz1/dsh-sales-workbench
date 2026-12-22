@@ -98,6 +98,15 @@ export function profileFieldIsEmpty(field) {
   return true;
 }
 
+// 后端标为次要的待核内容默认收起，排在后面，仍可展开逐条处理。
+function profileIsMinor(entry) {
+  return entry.kind === 'candidate' && entry.item?.minor === true;
+}
+
+export function profileVisibleCount(entries) {
+  return Math.max(1, Math.min(2, entries.filter(entry => !profileIsMinor(entry)).length));
+}
+
 // 同一句话反复提到时只显示最近一条，并注明次数；依据本身仍各自保存，撤销材料互不影响。
 function profileMergeRepeats(entries) {
   const same = entry => String(entry.value).normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu, '') + '|' + (entry.item?.action || '');
@@ -106,7 +115,7 @@ function profileMergeRepeats(entries) {
   for (const entry of entries) {
     const text = same(entry);
     if (entry.kind === 'candidate' && known.has(text)) continue;
-    const key = entry.kind + '|' + (entry.kind === 'candidate' ? entry.item?.actor || '' : '') + '|' + text;
+    const key = entry.kind + '|' + (entry.kind === 'candidate' ? entry.item?.group || (entry.item?.actor || '') + '|' + text : text);
     const first = merged.get(key);
     if (first) first.mentions += 1;
     else merged.set(key, { ...entry, mentions: 1 });
@@ -158,7 +167,8 @@ export function profileEntriesFor(field) {
     });
   }
   dynamic.sort((a, b) => profileTimeValue(b.at) - profileTimeValue(a.at));
-  entries.push(...profileMergeRepeats(dynamic));
+  const merged = profileMergeRepeats(dynamic);
+  entries.push(...merged.filter(entry => !profileIsMinor(entry)), ...merged.filter(profileIsMinor));
   if (!entries.length && field.state === 'value' && typeof field.value === 'string' && field.value.trim()) {
     entries.push({
       id: 'value',
@@ -248,7 +258,9 @@ export function profileProgressSummary(progress) {
     ? (total > 0 ? '已整理完 ' + done + '/' + total + ' 段' : '已整理完')
     : (total > 0 ? '已整理 ' + done + '/' + total + ' 段' : '正在整理中');
   const failedText = failed > 0 ? failed + ' 段没整理成功' : '';
-  const reviewText = review > 0 ? '待核 ' + review + ' 条' : '';
+  const more = Number.isFinite(progress.reviewMore) ? progress.reviewMore : 0;
+  const reviewText = more > 0 ? (review > 0 ? '重点待核 ' + review + ' 条，其余 ' : '次要待核 ') + more + ' 条已收起'
+    : review > 0 ? '待核 ' + review + ' 条' : '';
   return { organizeText, failedText, reviewText, complete };
 }
 

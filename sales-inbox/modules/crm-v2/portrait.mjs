@@ -1,3 +1,5 @@
+import { brief } from '../../customer-fact-materials.mjs';
+
 const mapping = {
   city: ['所在城市', 'region'],
   subject: ['经营科目', 'business'],
@@ -31,7 +33,6 @@ export function projectPortrait(view) {
     fields[key] = { label, value, state, manual, ...(field?.legacy && {legacy:true}), quote: latest?.excerpt ?? null, at: latest?.at ?? null, candidates };
     if (key === 'needDirection') fields[key].category = category(value);
   }
-  const summary = [fields.city, fields.subject, fields.scale].filter(field => field.state === 'value')
-    .map(field => field.value.replace(/[\r\n\u2028\u2029]+/g, ' ')).join(' · ');
+  const summary = ['region','business','scale'].map(name => brief(view.fields?.[name],name)).filter(Boolean).join(' · ');
   return { version: view.version, fields, summary };
 }

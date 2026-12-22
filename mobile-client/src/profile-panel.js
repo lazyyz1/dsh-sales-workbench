@@ -1,4 +1,4 @@
-import { profileChangeList, profileMissingSummary, profileOriginLabel, profilePartitionGroups, profileProgressSummary } from './profile-facts.js';
+import { profileChangeList, profileMissingSummary, profileOriginLabel, profilePartitionGroups, profileProgressSummary, profileVisibleCount } from './profile-facts.js';
 import { actionButton, element } from './ui.js';
 import { chatSheet } from './pages/chat-workspace.js';
 
@@ -213,7 +213,8 @@ export function renderFactsProfilePanel({
         }
 
         const isExpanded = expandedFields.has(fv.key);
-        const visible = isExpanded ? fv.entries : fv.entries.slice(0, 2);
+        const shown = profileVisibleCount(fv.entries);
+        const visible = isExpanded ? fv.entries : fv.entries.slice(0, shown);
         const entryList = element('div', undefined, 'facts-entries');
         for (const entry of visible) {
           const eRow = element('div', undefined, 'facts-entry');
@@ -259,9 +260,9 @@ export function renderFactsProfilePanel({
         }
         fBox.append(entryList);
 
-        if (fv.entries.length > 2 && onToggleField) {
-          const rest = fv.entries.length - 2;
-          const hiddenPending = fv.entries.slice(2).filter(item => item.kind === 'candidate').length;
+        if (fv.entries.length > shown && onToggleField) {
+          const rest = fv.entries.length - shown;
+          const hiddenPending = fv.entries.slice(shown).filter(item => item.kind === 'candidate').length;
           const moreLabel = isExpanded ? '收起' : '展开其余 ' + rest + ' 条' + (hiddenPending ? '（含 ' + hiddenPending + ' 条待核）' : '');
           const moreBtn = actionButton(moreLabel, () => onToggleField(fv.key));
           moreBtn.className = 'action quiet facts-btn facts-more-btn';

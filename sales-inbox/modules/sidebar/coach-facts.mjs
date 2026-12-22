@@ -60,7 +60,7 @@ export function factContext(lead,options,view,question,available,used) {
   function quotation({t,text}) {
     used.add(stamp(t));
     return {at:t.at,text,direction:t.confirmed?'incoming':t.speaker==='销售'?'outgoing':'system',
-      source:t.kind,from:t.speaker,location:t.location,
+      source:t.kind,from:t.role ? t.speaker+'（疑似'+t.role+'）' : t.speaker,location:t.location,
       ...(!t.confirmed && t.speaker!=='销售' && {backgroundOnly:true,notice:'说话人未核对或转述，不能视为客户承诺'})};
   }
   const grade=gradeView?.(lead);

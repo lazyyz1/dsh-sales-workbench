@@ -17,9 +17,11 @@ export function packSpeakers(lines) {
 
 // 仅当 AI 预览清晰分好角色、无未知角色、无存疑段、且客户方仅有一位时提供一键确认。
 export function speakerQuickConfirmModel(preview, lines, { initialIndex = null, staged = null } = {}) {
-  if (!preview || preview.mode !== 'model' || initialIndex != null || staged) return null;
+  // An imported MD already has its sides checked. It still needs one answer: whose words describe the customer.
+  const recheck = preview?.document === true && preview.mode === 'confirmed' && !lines?.some(row => row?.primary);
+  if (!preview || preview.mode !== 'model' && !recheck || initialIndex != null || staged) return null;
   if (!Array.isArray(lines) || !lines.length) return null;
-  const knownSides = new Set(['我方', '客户方', '第三方']);
+  const knownSides = new Set(['我方', '客户方', '第三方', ...(recheck ? ['待确认'] : [])]);
   const byLabel = new Map();
   const parts = [];
   for (let i = 0; i < lines.length; i++) {
@@ -46,7 +48,7 @@ export function speakerQuickConfirmModel(preview, lines, { initialIndex = null, 
   const customerGroups = groups.filter(group => group.side === '客户方');
   if (customerGroups.length !== 1 || customerGroups[0].names.size > 1) return null;
 
-  const roleOf = side => side === '我方' ? '销售' : side === '客户方' ? (preview.document ? '客户' : '客户本人') : side;
+  const roleOf = side => side === '我方' ? '销售' : side === '客户方' ? '客户本人' : side === '待确认' ? '身份待确认' : side;
   const speakers = groups.map(group => {
     const name = group.rows[0].name || group.label;
     const display = name && name !== group.label ? group.label + '（' + name + '）' : group.label;
@@ -563,9 +565,9 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     const name=el('input');name.value=line.name;name.maxLength=80;name.required=true;name.placeholder='例如：王老师';
     const job=el('input');job.value=line.job || '';job.maxLength=30;job.placeholder='选填，例如：机构负责人';
     const primary=el('input');primary.type='checkbox';primary.checked=!!line.primary;
-    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,' 已确认是客户本人（可作评级原话）');
+    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,preview.document?' 已确认是客户本人（只进画像，不作评级依据）':' 已确认是客户本人（可作评级原话）');
     // Documents never count as customer quotes, so the switch only exists for recordings.
-    const adjust=()=>{primaryLabel.hidden=preview.document||side!=='客户方';if(primaryLabel.hidden)primary.checked=false;};
+    const adjust=()=>{primaryLabel.hidden=side!=='客户方';if(primaryLabel.hidden)primary.checked=false;};
     const sideBox=segmented(sides,side,value=>{side=value;adjust();},'所属方');
     const quick=el('div',null,'sp-chips sp-quick');
     const known=new Map();
@@ -655,7 +657,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       when.focus();
       return;
     }
-    const decided=quick && !preview.document ? lines.map(row=>row.side==='客户方' && row.scene==='客户沟通' ? {...row,primary:true} : row) : lines;
+    const decided=quick ? lines.map(row=>row.side==='客户方' && row.scene==='客户沟通' ? {...row,primary:true} : row) : lines;
     const input={...source,action:'confirm',version:preview.version,token:preview.token,...packSpeakers(decided),
       ...(!source.recordingId && {occurredAt:new Date(when.value+':00+08:00').toISOString()}),
       ...(position && {position})};

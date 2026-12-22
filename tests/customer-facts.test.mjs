@@ -10,7 +10,7 @@ import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createCustomerAnalysisQueue } from '../sales-inbox/customer-analysis.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
-import { idleTalk } from '../sales-inbox/customer-fact-materials.mjs';
+import { idleTalk, triage, brief } from '../sales-inbox/customer-fact-materials.mjs';
 import { chatMaterials,materialsCurrent } from '../sales-inbox/modules/sidebar/coach-chat-sources.mjs';
 import { boundedContext,screenAnswer,maxContext } from '../sales-inbox/modules/sidebar/coach-facts.mjs';
 import { filterFinancial,publicArchive } from '../sales-inbox/customer-finance.mjs';
@@ -522,4 +522,66 @@ test('核对说话人后保留人工否定，同一内容只报确认，原话�
   f.messages.push(chat('目前用蓝鲸系统',20));
   await f.run();
   assert.equal(f.view().fields.competitor.value,'蓝鲸系统','另一条新原话重新判断');
+});
+
+test('销售的话不进客户画像，MD 确认本人只进画像不进评级，旧名单自动重整',async t=>{
+  const config={mode:'on',backfill:{customers:[],perDay:1}};
+  const f=setup(t,config);
+  const pend=recording('pend',['我们在杭州','有点贵了','得我老公点头'],{speakerReviewPending:true});
+  pend.transcript.segments[0].speaker='销售';
+  pend.transcript.segments[2].speaker='未知';
+  const md=recording('md',['现在在苏州','我是校长','有点贵了'],{kind:'markdown'});
+  md.transcript.segments.forEach((s,i)=>Object.assign(s,{speaker:i?'未知':'销售',side:i?'客户方':'我方',primary:false}));
+  f.materials.push(pend,md);
+  await f.run();
+  let view=f.view();
+  assert.equal(view.fields.region.value,'');
+  assert.deepEqual(view.fields.region.candidates,[]);
+  assert.equal(view.fields.concerns.candidates.length,2);
+  assert.equal(view.fields.decision.candidates.length,1);
+  assert.equal(view.fields.role.candidates[0].actor,'MD 转述');
+  assert.ok(f.calls.flatMap(c=>c.messages).some(m=>m.from==='销售（未核对）'));
+  md.transcript.segments[1].primary=md.transcript.segments[2].primary=true;
+  await f.run();
+  view=f.view();
+  assert.equal(view.fields.role.value,'校长');
+  assert.equal(view.fields.role.items[0].eligible,false);
+  assert.deepEqual(f.grade.analysisInput(f.lead()).conversation,[]);
+  assert.equal(f.facts.gradeSources(f.lead()).confirmed.size,0);
+
+  config.backfill.customers=[f.id];
+  const tick=createCustomerAnalysisQueue({dossierQueue:f.queue,customerFacts:f.facts,loadLead:f.lead,hasModel:()=>true,retainEvidence(){},analysis:{analyze(){}}});
+  await tick(); f.advance(130000); await tick(); await tick();
+  const before=f.calls.length;
+  await tick();
+  assert.equal(f.calls.length,before);
+  pend.transcript.segments[0].speaker='客户';
+  await tick(); f.advance(130000); await tick();
+  assert.ok(f.calls.length>before);
+  assert.equal(f.view().fields.region.candidates.length,1);
+  const done=f.calls.length;
+  await tick(); f.advance(130000); await tick();
+  assert.equal(f.calls.length,done);
+});
+
+test('待核只突出要紧的几条，长短重复合并，含义相反不合并',()=>{
+  const row=(id,field,value,extra={})=>({id,field,value,actor:'说话人待核对',assertion:'statement',at:at(Number(id)),order:Number(id),...extra});
+  const rows=[row('1','concerns','老师不会用'),row('2','concerns','我怕老师不会用'),row('3','needs','考虑报名'),row('4','needs','不考虑报名'),
+    row('5','scale','学员三百'),row('6','scale','学员三百五'),row('7','focus','视频号'),row('8','inquiry','怎么收费',{assertion:'question'}),
+    row('9','concerns','离得太远'),row('10','concerns','时间排不开'),row('11','role','校长')];
+  assert.deepEqual(triage(rows,[{field:'role',value:'校长'}]),{key:6,more:3});
+  const by=Object.fromEntries(rows.map(r=>[r.id,r]));
+  assert.equal(by[1].group,by[2].group);
+  assert.notEqual(by[3].group,by[4].group);
+  assert.notEqual(by[5].group,by[6].group);
+  assert.deepEqual(rows.filter(r=>r.minor).map(r=>r.id),['1','2','7','8']);
+});
+
+test('顶部摘要只放简短说法，不拼整句原话',()=>{
+  const field=(...values)=>({state:'value',value:values.join('；'),items:values.map(value=>({value}))});
+  assert.equal(brief(field('十堰','有；现在视频的播放量，大概有的能达到两三千')),'十堰');
+  assert.equal(brief(field('有的能播放到七八百，四五百的也有'),'scale'),'');
+  assert.equal(brief(field('学员三百多','老师挺多'),'scale'),'学员三百多');
+  assert.equal(brief({state:'value',manual:true,value:'杭州，两家店'}),'杭州，两家店');
+  assert.equal(brief({state:'unknown',value:''}),'');
 });

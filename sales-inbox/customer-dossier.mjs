@@ -5,6 +5,7 @@ import { contextHash } from './customer-ai-context.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { dossierExtractionRequest, extraDossierFields, retainSupportedFacts, dossierRuleVersion, factClauses, factIdentity,
   factTopic, scaleQuantity, uncertainFact } from './customer-dossier-extraction.mjs';
+import { brief } from './customer-fact-materials.mjs';
 
 export const dossierFields = {
   company: '公司／机构',
@@ -141,10 +142,11 @@ export function withFactPortrait(result,view) {
   if (!result || !view?.progress) return result;
   const {fields:f}=view;
   const list=field=>field.value ? [...new Set(field.items.length?field.items.map(i=>i.value):[field.value])] : [];
+  const headline=[brief(f.company) || brief(f.region),brief(f.business),brief(f.role),brief(f.needs)].filter(Boolean);
   const card={...result.portrait?.card,city:f.region.value,subject:f.business.value,students:f.scale.value,
     role:f.role.value || '未知',want:f.needs.value,interests:list(f.focus),unknowns:list(f.missing),
     questions:f.inquiry.items.map(r=>({q:r.value,answered:r.answered,messageId:r.evidenceId})),
-    headline:[f.company.value || f.region.value,f.business.value,f.role.value,f.needs.value].filter(Boolean).join(' · ').slice(0,80)};
+    headline:headline.length>1 && headline.join(' · ') || result.portrait?.card?.headline || headline[0] || ''};
   return {...result,portrait:{...result.portrait,card,budget:f.budget.value,decisionMaker:f.decision.value,
     needs:list(f.needs),objections:list(f.concerns)}};
 }

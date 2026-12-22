@@ -1,5 +1,6 @@
 import { RequestError } from '../../core/request-error.mjs';
 import { DossierError } from '../../customer-dossier.mjs';
+import { brief } from '../../customer-fact-materials.mjs';
 import { redactFollowupText } from '../../sales-grading.mjs';
 import { fingerprint } from './followup-plan-store.mjs';
 import { customerProfile } from './followup-plan-profile.mjs';
@@ -29,8 +30,8 @@ function snapshot(storage, tenant, lead, dossiers, restriction) {
   try { view = dossiers?.view(lead); } catch { /* Continue to show the verified parts of this profile. */ }
   const result = customerProfile(lead, view && { view: () => view });
   const { profile, profileSources } = result;
-  if (view?.fields) result.profileTopics = [view.fields.business,view.fields.scale]
-    .filter(field => field?.state === 'value' && field.value).map(field => redactFollowupText(field.value,80));
+  if (view?.fields) result.profileTopics = [brief(view.fields.business),brief(view.fields.scale,'scale')]
+    .filter(Boolean).map(value => redactFollowupText(value,80));
   const official = profile.preference;
   const blocked = restriction && restriction !== 'text';
   const textOnly = restriction === 'text' || /只.*(?:微信|文字|短信)|(?:不要|不接|别打).*电话/.test(official);

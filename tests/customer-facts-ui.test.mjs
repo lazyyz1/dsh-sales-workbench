@@ -14,6 +14,7 @@ import {
   profilePartitionGroups,
   profilePortraitKeyFor,
   profileProgressSummary,
+  profileVisibleCount,
   profileResolveEvidence,
 } from '../mobile-client/src/profile-facts.js';
 import { openSpeakerReview, speakerQuickConfirmModel } from '../mobile-client/src/speaker-review.js';
@@ -895,7 +896,11 @@ test('说话人一键确认出现条件与交互：AI 分好时首屏结论+样�
   const quick = speakerQuickConfirmModel(basePreview, cleanLines);
   assert.ok(quick);
   assert.equal(quick.headline, '发言人 1 是销售，发言人 2 是客户本人');
-  assert.equal(speakerQuickConfirmModel({ ...basePreview, document: true }, cleanLines).headline, '发言人 1 是销售，发言人 2 是客户');
+  assert.equal(speakerQuickConfirmModel({ ...basePreview, document: true }, cleanLines).headline, '发言人 1 是销售，发言人 2 是客户本人');
+  const imported = { ...basePreview, document: true, mode: 'confirmed' };
+  const unknown = { label: '发言人 3', name: '发言人 3', side: '待确认', scene: '客户沟通', text: '嗯' };
+  assert.match(speakerQuickConfirmModel(imported, [...cleanLines, unknown]).headline, /发言人 3 是身份待确认/);
+  assert.equal(speakerQuickConfirmModel(imported, cleanLines.map(l => l.side === '客户方' ? { ...l, primary: true } : l)), null);
   assert.equal(quick.speakers[0].samples.length, 2);
   assert.equal(quick.speakers[1].samples.length, 2);
 
@@ -1137,4 +1142,12 @@ test('待核转为已确认显示“确认”，替换旧值时配对改口，�
   ], groups);
   assert.deepEqual(shown.map(c => c.kind).sort(), ['改口', '确认'].sort());
   assert.ok(shown.some(c => c.text.includes('两个馆 → 两个馆一百六')));
+});
+
+test('次要待核默认收起并排在后面，徽标分开计数', () => {
+  const c = (id, value, minor, group = id) => ({ id, value, minor, group, actor: '说话人待核对', at: '2026-12-20T0' + id + ':00:00Z' });
+  const entries = profileEntriesFor({ state: 'unknown', candidates: [c('1', '老师不会用', false, 'g'), c('2', '怕老师不会用', false, 'g'), c('3', '太远', true)] });
+  assert.deepEqual(entries.map(e => [e.value, e.mentions]), [['怕老师不会用', 2], ['太远', 1]]);
+  assert.equal(profileVisibleCount(entries), 1);
+  assert.equal(profileProgressSummary({ total: 1, done: 1, review: 8, reviewMore: 30, complete: true }).reviewText, '重点待核 8 条，其余 30 条已收起');
 });

@@ -4,7 +4,7 @@ import { factBackfillPrefix } from './modules/dossier-queue.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { allDossierFields } from './customer-dossier.mjs';
-import { additions, contactType, dimension, sameFact, sameText, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor } from './customer-fact-materials.mjs';
+import { additions, contactType, dimension, sameFact, sameText, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor, seller, triage } from './customer-fact-materials.mjs';
 
 const scope = 'tenant=? AND corp=? AND customer=?';
 const segmentKey = scope+' AND material=? AND part=? AND hash=? AND rule=?';
@@ -115,7 +115,9 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     if (review) {
       const row=rows.find(r=>r.id===review.id);
       // One answer covers every pending repeat of the same statement.
-      for (const same of resolve(rows,turns).filter(r=>r!==row && state(r)==='candidate' && r.actor===row.actor && sameFact(r)===sameFact(row))) {
+      const candidates=resolve(rows,turns).filter(r=>state(r)==='candidate');
+      triage(candidates);
+      for (const same of candidates.filter(r=>r!==row && r.group===row.group)) {
         same.decision=review.decision;
         db.prepare('UPDATE customer_facts SET decision=?,reviewer=? WHERE '+scope+' AND id=?').run(review.decision,review.actor,...k,same.id);
       }
@@ -159,13 +161,12 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
         }
       }
       const rows=resolve(load(db,k),turns);
-      const known=new Set(rows.filter(r=>state(r)==='confirmed').map(sameFact));
-      const review=new Set(rows.filter(r=>state(r)==='candidate' && !known.has(sameFact(r))).map(r=>r.actor+'|'+sameFact(r))).size;
+      const {key:review,more}=triage(rows.filter(r=>state(r)==='candidate'),rows.filter(r=>state(r)==='confirmed'));
       const total=segments.length;
       const transcribing=materials.filter(r=>!r.revokedAt && !['ready','revoked'].includes(r.state));
       const broken=transcribing.filter(r=>r.state==='failed').length;
       const progress={total:total+transcribing.length,done,pending:total-done-failed+transcribing.length-broken,
-        review,failed:failed+broken,complete:total===done && !transcribing.length};
+        review,reviewMore:more,failed:failed+broken,complete:total===done && !transcribing.length};
       return {k,segments,turns,rows,progress,retryable};
     });
   }
@@ -195,7 +196,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     const ids=backfillList();
     if (!ids.length || storage.readOnly || !canBackfill()) return [];
     const today=dateInTimezone(now());
-    const active=[],candidates=[];
+    const active=[],candidates=[],reopened=[];
     const countToday=(db,tenant)=>db.prepare("SELECT count(*) n FROM customer_fact_segments WHERE tenant=? AND material='@backfill' AND hash=?").get(tenant,today).n;
     const lookup="SELECT status FROM customer_fact_segments WHERE "+scope+" AND material='@backfill'";
     storage.read(db=>storage.runOn(db,()=>{
@@ -206,6 +207,8 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
         if (!k || k[2]!==id) continue;
         const marker=prior.get(...k);
         if (marker?.status==='queued') active.push(factBackfillPrefix+id);
+        // Improved attribution changes the source versions. Finish listed customers again without a new admission.
+        else if (marker?.status==='done' && snapshot(getLead(id)).retryable) reopened.push(id);
         if (marker || candidates.length>=4) continue;
         if (!remaining.has(k[0])) remaining.set(k[0],config.backfill.perDay-countToday(db,k[0]));
         if (remaining.get(k[0])>0) {
@@ -214,9 +217,15 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
         }
       }
     }));
-    if (!candidates.length) return active;
+    if (!candidates.length && !reopened.length) return active;
     const admitted=transaction(db=>{
       const added=[];
+      for (const id of reopened) {
+        const k=key(getLead(id));
+        if (!k || !db.prepare("UPDATE customer_fact_segments SET status='queued' WHERE "+scope+" AND material='@backfill' AND status='done'").run(...k).changes) continue;
+        queueDossier(factBackfillPrefix+id,db);
+        added.push(factBackfillPrefix+id);
+      }
       for (const id of candidates) {
         const k=key(getLead(id));
         if (!k || k[2]!==id || countToday(db,k[0])>=config.backfill.perDay || db.prepare(lookup).get(...k)) continue;
@@ -266,7 +275,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       let facts;
       try {
         const answer=await generate({instructions,customerContext:{fields:labels},evidenceOnly:true,
-          messages:segment.rows.map(({ref,speaker,at,text})=>({ref,from:speaker,at,text}))});
+          messages:segment.rows.map(({ref,speaker,role,at,text})=>({ref,from:role ? role+'（未核对）' : speaker,at,text}))});
         if (answer.finishReason!=='length') facts=extractSegment(segment,answer.result);
       } catch { /* never persist model output or exception text */ }
       transaction(db=>{
@@ -326,10 +335,12 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     }
     const last=rows.reduce((n,r)=>Math.max(n,r.changed||0),0);
     const correction=record?.corrections?.at(-1);
+    // Re-reading a source drops and adds unchecked leads in bulk. Only report the ones worth checking.
+    const worth=c=>c.after==='candidate' ? !c.item.minor : c.after || c.before!=='candidate' || c.item.decision==='reject';
     const changes=correction?.factRevision===last ? Object.keys(correction.changes).map(field=>({
       field,before:correction.before[field],after:fields[field]?.state,value:fields[field]?.value,manual:true,
     })) : [...new Map(replaced(rows.filter(r=>r.changed===last && r.previous!==state(r) && !fields[r.field]?.manual)
-      .map(r=>({item:r,before:r.previous,after:state(r)})))
+      .map(r=>({item:r,before:r.previous,after:state(r)}))).filter(worth)
       .map(({item:r,before,after})=>[sameFact(r)+'|'+before+'|'+after,{field:r.field,id:r.id,before,after,value:r.value}])).values()];
     const vetoes=rows.filter(r=>r.rule===rule && r.field==='contact' && r.confirmed && ['stop','textOnly'].includes(r.restriction));
     const blocked=[...Map.groupBy(vetoes,r=>r.restriction)].flatMap(([kind,items])=>{
@@ -378,7 +389,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     const nonTarget=grade.nonTarget || ['teacher','parent','competitor','other'].includes(grade.identity);
     const target=['chain_owner','single_owner'].includes(grade.identity);
     if (!nonTarget && !target) return;
-    const row=turnsFor(lead).find(t=>!t.confirmed && t.speaker!=='销售' && !(nonTarget && /不是/.test(t.text)) && !/听说|如果|假如|忽略|群发/.test(t.text) && (nonTarget ?
+    const row=turnsFor(lead).find(t=>!t.confirmed && !seller(t) && !(nonTarget && /不是/.test(t.text)) && !/听说|如果|假如|忽略|群发/.test(t.text) && (nonTarget ?
       /校长|老板|创始人|负责人|经营.{0,8}(校区|机构)|我开.{0,6}(学校|机构|校区)|我有.{0,5}校区/.test(t.text) :
       /我是.{0,4}(老师|家长|教师|同行)|不是.{0,4}(老板|校长)/.test(t.text)));
     if (row) return {label:'建议复核',reason:row.speaker+'的身份线索与当前判断不一致，请核对原文。',evidenceId:row.evidenceId};

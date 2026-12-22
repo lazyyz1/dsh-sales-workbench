@@ -326,6 +326,15 @@ function profileFieldIsEmpty(field) {
   return true;
 }
 
+// 后端标为次要的待核内容默认收起，排在后面，仍可展开逐条处理。
+function profileIsMinor(entry) {
+  return entry.kind === 'candidate' && entry.item?.minor === true;
+}
+
+function profileVisibleCount(entries) {
+  return Math.max(1, Math.min(2, entries.filter(entry => !profileIsMinor(entry)).length));
+}
+
 // 同一句话反复提到时只显示最近一条，并注明次数；依据本身仍各自保存，撤销材料互不影响。
 function profileMergeRepeats(entries) {
   const same = entry => String(entry.value).normalize('NFKC').replace(/[\s\p{P}\p{Cf}]/gu, '') + '|' + (entry.item?.action || '');
@@ -334,7 +343,7 @@ function profileMergeRepeats(entries) {
   for (const entry of entries) {
     const text = same(entry);
     if (entry.kind === 'candidate' && known.has(text)) continue;
-    const key = entry.kind + '|' + (entry.kind === 'candidate' ? entry.item?.actor || '' : '') + '|' + text;
+    const key = entry.kind + '|' + (entry.kind === 'candidate' ? entry.item?.group || (entry.item?.actor || '') + '|' + text : text);
     const first = merged.get(key);
     if (first) first.mentions += 1;
     else merged.set(key, { ...entry, mentions: 1 });
@@ -386,7 +395,8 @@ function profileEntriesFor(field) {
     });
   }
   dynamic.sort((a, b) => profileTimeValue(b.at) - profileTimeValue(a.at));
-  entries.push(...profileMergeRepeats(dynamic));
+  const merged = profileMergeRepeats(dynamic);
+  entries.push(...merged.filter(entry => !profileIsMinor(entry)), ...merged.filter(profileIsMinor));
   if (!entries.length && field.state === 'value' && typeof field.value === 'string' && field.value.trim()) {
     entries.push({
       id: 'value',
@@ -476,7 +486,9 @@ function profileProgressSummary(progress) {
     ? (total > 0 ? '已整理完 ' + done + '/' + total + ' 段' : '已整理完')
     : (total > 0 ? '已整理 ' + done + '/' + total + ' 段' : '正在整理中');
   const failedText = failed > 0 ? failed + ' 段没整理成功' : '';
-  const reviewText = review > 0 ? '待核 ' + review + ' 条' : '';
+  const more = Number.isFinite(progress.reviewMore) ? progress.reviewMore : 0;
+  const reviewText = more > 0 ? (review > 0 ? '重点待核 ' + review + ' 条，其余 ' : '次要待核 ') + more + ' 条已收起'
+    : review > 0 ? '待核 ' + review + ' 条' : '';
   return { organizeText, failedText, reviewText, complete };
 }
 
@@ -810,9 +822,11 @@ function packSpeakers(lines) {
 
 // 仅当 AI 预览清晰分好角色、无未知角色、无存疑段、且客户方仅有一位时提供一键确认。
 function speakerQuickConfirmModel(preview, lines, { initialIndex = null, staged = null } = {}) {
-  if (!preview || preview.mode !== 'model' || initialIndex != null || staged) return null;
+  // An imported MD already has its sides checked. It still needs one answer: whose words describe the customer.
+  const recheck = preview?.document === true && preview.mode === 'confirmed' && !lines?.some(row => row?.primary);
+  if (!preview || preview.mode !== 'model' && !recheck || initialIndex != null || staged) return null;
   if (!Array.isArray(lines) || !lines.length) return null;
-  const knownSides = new Set(['我方', '客户方', '第三方']);
+  const knownSides = new Set(['我方', '客户方', '第三方', ...(recheck ? ['待确认'] : [])]);
   const byLabel = new Map();
   const parts = [];
   for (let i = 0; i < lines.length; i++) {
@@ -839,7 +853,7 @@ function speakerQuickConfirmModel(preview, lines, { initialIndex = null, staged 
   const customerGroups = groups.filter(group => group.side === '客户方');
   if (customerGroups.length !== 1 || customerGroups[0].names.size > 1) return null;
 
-  const roleOf = side => side === '我方' ? '销售' : side === '客户方' ? (preview.document ? '客户' : '客户本人') : side;
+  const roleOf = side => side === '我方' ? '销售' : side === '客户方' ? '客户本人' : side === '待确认' ? '身份待确认' : side;
   const speakers = groups.map(group => {
     const name = group.rows[0].name || group.label;
     const display = name && name !== group.label ? group.label + '（' + name + '）' : group.label;
@@ -1356,9 +1370,9 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     const name=el('input');name.value=line.name;name.maxLength=80;name.required=true;name.placeholder='例如：王老师';
     const job=el('input');job.value=line.job || '';job.maxLength=30;job.placeholder='选填，例如：机构负责人';
     const primary=el('input');primary.type='checkbox';primary.checked=!!line.primary;
-    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,' 已确认是客户本人（可作评级原话）');
+    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,preview.document?' 已确认是客户本人（只进画像，不作评级依据）':' 已确认是客户本人（可作评级原话）');
     // Documents never count as customer quotes, so the switch only exists for recordings.
-    const adjust=()=>{primaryLabel.hidden=preview.document||side!=='客户方';if(primaryLabel.hidden)primary.checked=false;};
+    const adjust=()=>{primaryLabel.hidden=side!=='客户方';if(primaryLabel.hidden)primary.checked=false;};
     const sideBox=segmented(sides,side,value=>{side=value;adjust();},'所属方');
     const quick=el('div',null,'sp-chips sp-quick');
     const known=new Map();
@@ -1448,7 +1462,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       when.focus();
       return;
     }
-    const decided=quick && !preview.document ? lines.map(row=>row.side==='客户方' && row.scene==='客户沟通' ? {...row,primary:true} : row) : lines;
+    const decided=quick ? lines.map(row=>row.side==='客户方' && row.scene==='客户沟通' ? {...row,primary:true} : row) : lines;
     const input={...source,action:'confirm',version:preview.version,token:preview.token,...packSpeakers(decided),
       ...(!source.recordingId && {occurredAt:new Date(when.value+':00+08:00').toISOString()}),
       ...(position && {position})};
@@ -11370,8 +11384,9 @@ function screenshotDraftImages(item, localFiles) {
               ...group.fields.map(fv => {
                 const isEditing = editing?.key === fv.key;
                 const isExpanded = Boolean(expandedFields[fv.key]);
-                const visibleEntries = isExpanded ? fv.entries : fv.entries.slice(0, 2);
-                const hiddenPending = fv.entries.slice(2).filter(item => item.kind === 'candidate').length;
+                const shown = profileVisibleCount(fv.entries);
+                const visibleEntries = isExpanded ? fv.entries : fv.entries.slice(0, shown);
+                const hiddenPending = fv.entries.slice(shown).filter(item => item.kind === 'candidate').length;
                 return h('div', { key: fv.key, className: 'sales-facts-field', 'data-field': fv.key },
                   h('div', { className: 'sales-facts-field-head' },
                     h('span', { className: 'sales-facts-field-label' }, fv.label),
@@ -11417,8 +11432,8 @@ function screenshotDraftImages(item, localFiles) {
                                 disabled: saving,
                                 onClick: () => void reviewCandidate(entry.item, 'reject'),
                               }))))),
-                        fv.entries.length > 2 && quietButton(
-                          isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - 2) + ' 条' + (hiddenPending ? '（含 ' + hiddenPending + ' 条待核）' : ''),
+                        fv.entries.length > shown && quietButton(
+                          isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - shown) + ' 条' + (hiddenPending ? '（含 ' + hiddenPending + ' 条待核）' : ''),
                           {
                             'aria-expanded': isExpanded,
                             onClick: () => setExpandedFields(cur => ({ ...cur, [fv.key]: !cur[fv.key] })),
