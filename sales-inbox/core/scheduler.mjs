@@ -35,7 +35,7 @@ export function createScheduler(tasks, { clock = globalThis, logger = console, s
     if (running || stopping) return;
     running = true;
     for (const [name, interval, tick, errorLabel, options] of tasks) {
-      const timer = clock.setInterval(() => {
+      const run = () => {
         if (!running || runningTasks.has(name)) return;
         runningTasks.add(name);
         const work = Promise.resolve().then(() => running && tick(() => !running))
@@ -46,7 +46,9 @@ export function createScheduler(tasks, { clock = globalThis, logger = console, s
             inFlight.delete(work);
           });
         inFlight.add(work);
-      }, interval);
+      };
+      const timer = clock.setInterval(run, interval);
+      if (options?.immediate) queueMicrotask(run);
       if (options?.unref) timer?.unref?.();
       timers.set(name, timer);
     }

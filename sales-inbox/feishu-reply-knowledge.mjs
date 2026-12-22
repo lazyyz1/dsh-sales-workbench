@@ -28,7 +28,7 @@ function xmlText(xml) {
 const blockId = attrs => attrs.match(/(?:^|\s)id="([A-Za-z0-9_-]+)"/)?.[1];
 
 // 先汇总同一 revision 的所有分页，再按 children 顺序遍历。单元格及其子段落只在该行出现一次。
-function flattenBlocks(blocks, append, heading) {
+export function flattenBlocks(blocks, append, heading, full = false, allowTable) {
   const byId = new Map(), children = new Set(), seen = new Set();
   const invalid = () => { throw new Error('飞书知识库文档块不完整'); };
   for (const block of blocks) {
@@ -46,24 +46,28 @@ function flattenBlocks(blocks, append, heading) {
       const ids = block.table.cells?.length ? block.table.cells : block.children;
       if (cell || !Number.isSafeInteger(width) || width < 1 || !ids?.length ||
           ids.length % width || (height && ids.length !== height * width)) invalid();
-      let headers;
+      let headers, skip = false;
       for (let i = 0; i < ids.length; i += width) {
         const row = ids.slice(i, i + width).map(child => {
           const texts = [];
           visit(child, texts);
-          return texts.join(' ');
+          return texts.join(full ? '\n' : ' ');
         });
+        // 先看表头，包括没有数据行的空白模板。即使忽略表格仍遍历块以校验结构。
+        if (!i && allowTable) skip = !allowTable(row);
+        if (skip) continue;
         if (!i && !row.some(value => /[\d,.]+\s*元/.test(value))) { headers = row; continue; }
         if (row.some(Boolean)) append(ids[i], row.map((value, col) =>
-          (headers?.[col] || '第' + (col + 1) + '列') + '：' + value).join('；'), row[0]);
+          (headers?.[col] || '第' + (col + 1) + '列') + '：' + value).join('；'), row[0], headers, row);
       }
       return;
     }
-    const kind = Object.keys(block).find(key => /^(?:heading[1-9]|text|bullet|ordered|quote|code)$/.test(key));
+    const kind = Object.keys(block).find(key => /^(?:heading[1-9]|text|bullet|ordered|quote|code)$/.test(key) ||
+      full && ['callout','todo','equation'].includes(key) && block[key]?.elements);
     const text = (block[kind]?.elements || []).map(item => item.text_run?.content ?? item.equation?.content ?? '').join('').trim();
     if (text) {
       if (cell) cell.push(text);
-      else if (kind.startsWith('heading')) heading(Number(kind.slice(-1)), text);
+      else if (kind.startsWith('heading')) heading(Number(kind.slice(-1)), text, id);
       else append(id, text);
     }
     for (const child of block.children || []) visit(child, cell);
@@ -86,6 +90,7 @@ export function paragraphs(source, doc, wiki) {
     result.push({
       ...(source.key && { slotKey: source.key }), title: source.title, section: sections.filter(Boolean).join(' / ') || '正文',
       url: wiki + source.token + (id ? '#' + id : ''), excerpt: firstCell !== undefined ? text : text.slice(0, 520),
+      ...(firstCell === undefined && text.length > 520 && { paragraphHash:contextHash(text) }),
       revision: doc.revision_id, version, readAt: doc.readAt, products: source.products,
       ...(firstCell !== undefined && { firstCell }),
     });
@@ -112,7 +117,7 @@ export function paragraphs(source, doc, wiki) {
     if (!body) continue;
     if (tag.startsWith('h')) {
       heading(Number(tag.slice(1)), body);
-    } else if (body.length >= 18 && blockId(attrs)) append(blockId(attrs), body);
+    } else if (blockId(attrs) && (body.length >= 18 || /(?:\d|[百千万])\s*元/.test(body))) append(blockId(attrs), body);
   }
   if (!result.length) throw new Error('没有可读取的知识段落');
   return result;
@@ -138,18 +143,33 @@ function matchIndustry(blocks, sources) {
   }
 }
 
-function matchParagraphs(blocks, messages, target, followups, products, portrait, dossier, limit = 3) {
-  const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
+const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
+
+function rowProducts(block, products) {
   // 合并价目行会把“招生获客坊”简写为“招生获客”，只在行首产品栏识别这种写法。
-  const rowProducts = block => {
-    const first = normalize(block.firstCell);
-    return products.filter(product => includes(first, product) || product.aliases.some(alias =>
-      alias.length >= 5 && alias.endsWith('坊') && first.includes(normalize(alias.slice(0, -1)))));
-  };
+  const first = normalize(block.firstCell);
+  return products.filter(product => includes(first, product) || product.aliases.some(alias =>
+    alias.length >= 5 && alias.endsWith('坊') && first.includes(normalize(alias.slice(0, -1)))));
+}
+
+// 检索和历史复核共用相同的价格归属推断，不把整份文档的编号当作单行依据。
+function paragraphCandidate(block, products, index) {
+  const { firstCell, ...item } = block;
+  const row = rowProducts(block, products);
+  const mentioned = products.filter(p => includes(normalize(item.section + ' ' + item.excerpt), p));
+  const owners = row.length ? row : mentioned.length ? mentioned :
+    products.filter(p => item.products.length === 1 && item.products.includes(p.productId));
+  const pricingProducts = owners.map(({ productId, name, aliases }) => ({ productId, name, aliases }));
+  return { ...item, ref: 'K' + (index + 1), pricingProducts, ...(row.length && { productRow: true }),
+    ...(owners.length === 1 && { product: owners[0].name, productId: owners[0].productId }) };
+}
+
+function matchParagraphs(blocks, messages, target, followups, products, portrait, dossier, limit = 3) {
   const anchor = target?.direction === 'incoming' ? target : messages.findLast(item => item.direction === 'incoming' && clean(item.text));
   const focus = normalize(anchor?.text || (messages.length ? '' : followups[0]?.text));
   if (!focus) return [];
-  const earlier = messages.slice(0, anchor ? messages.indexOf(anchor) : messages.length).slice(-8).reverse();
+  const anchorIndex = messages.indexOf(anchor);
+  const earlier = messages.slice(0, anchorIndex < 0 ? messages.length : anchorIndex).slice(-8).reverse();
   const askingPrice = /价格|学费|售价|价钱|多少\s*钱|费用|收费|报价|什么价|团报价?|几个人.{0,5}价/.test(focus);
   const askingProductDetails = askingPrice || /权益|课程|交付/.test(focus);
   const names = products.filter(product => includes(focus, product));
@@ -182,7 +202,7 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
     if (askingProductDetails && names.length !== 1) return 0;
     const dedicated = names.length === 1 && block.products.length === 1 && block.products.includes(names[0].productId);
     const namedSection = names.some(product => includes(heading, product));
-    const row = rowProducts(block);
+    const row = rowProducts(block, products);
     const productRow = row.some(product => names.includes(product));
     if (names.length && row.length && !productRow) return 0;
     const named = dedicated || namedSection || productRow || names.some(product => includes(text, product));
@@ -198,23 +218,60 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
     ...earlier.filter(row => row.direction === 'incoming').map(row => row.text),
     dossier?.business?.value, portrait?.card?.subject, portrait?.card?.role, dossier?.role?.value]);
   const selected = industry ? [...primary.slice(0, limit - 1), industry] : primary.slice(0, limit);
-  return selected.map((block, index) => {
-    const { firstCell, ...item } = block;
-    // 不能把共享文档的所有产品编号当成每一行的归属，也不能用用户问题替代原文。
-    const row = rowProducts(block);
-    const mentioned = products.filter(p => includes(normalize(item.section + ' ' + item.excerpt), p));
-    const owners = row.length ? row : mentioned.length ? mentioned :
-      products.filter(p => item.products.length === 1 && item.products.includes(p.productId));
-    const pricingProducts = owners.map(({ productId, name, aliases }) => ({ productId, name, aliases }));
-    return { ...item, ref: 'K' + (index + 1), pricingProducts, ...(row.length && { productRow: true }),
-      ...(owners.length === 1 && { product: owners[0].name, productId: owners[0].productId }) };
-  });
+  return selected.map((block, index) => paragraphCandidate(block, products, index));
+}
+
+// 军师独用。原回复生成、画像等调用方继续走原来的单产品检索。
+function coachMatches(blocks, products, messages, coach, limit) {
+  const { question, pastedText, screenshots = [], turns = [], suggestionId, intent = {} } = coach;
+  const compact = value => normalize(value).replace(/\s+/g, '');
+  const named = text => products.filter(product => [product.name, ...product.aliases, product.productId]
+    .some(alias => alias && compact(text).includes(compact(alias))));
+  const incoming = messages.filter(row => row.direction === 'incoming').map(row => row.text).reverse();
+  const customer = [pastedText, ...screenshots.slice().reverse(), ...incoming].filter(Boolean);
+  const previous = turns.slice().reverse().flatMap(turn =>
+    [turn.question, turn.products?.join(' '), turn.pastedText, turn.answer].filter(Boolean));
+  const prior = suggestionId ? [...customer, ...previous] : [...previous, ...customer];
+  const retired = retiredProducts.filter(old => !products.some(p => p.productId === old.productId));
+  const mentionsRetired = text => retired.some(p => [p.name,...p.aliases].some(alias => compact(text).includes(compact(alias))));
+  const latest = prior.find(text => named(text).length || mentionsRetired(text));
+  const focus = [question, !question || suggestionId ? customer[0] : '', intent.query].filter(Boolean).join(' ');
+  const explicit = named(question);
+  const all = !explicit.length && (/(?:所有|全部|全套|各个|哪些|所有的|各款|全线|全部的)(?:在售的?|的)?(?:产品|课程|项目|套餐)|价目表|产品清单/.test(question) ||
+    (intent.all && !suggestionId));
+  const inferred = products.filter(p => intent.products?.some(id => id === p.productId || id === p.name));
+  const anchor = named(latest);
+  let names = anchor;
+  if (all) names = products;
+  else if (explicit.length) names = explicit;
+  else if (!latest || !suggestionId && inferred.length && inferred.every(p => anchor.includes(p))) names = inferred;
+  const price = intent.price || /价格|学费|售价|价钱|多少钱|费用|收费|报价|什么价|团报|嫌贵|太贵|几块|多贵|怎么卖/.test(focus);
+  if (price && (mentionsRetired(question) || !explicit.length && !all && mentionsRetired(latest))) {
+    return { candidates:[], products:[] };
+  }
+  const search = text => matchParagraphs(blocks, messages, { direction:'incoming', text }, [], products, null, null, limit);
+  if (!names.length) return { candidates:search(focus), products:[] };
+  // 每款单独召回，逐层交错取样，避免首款的长文档挤占所有名额。归属只从原文推断。
+  const groups = names.map(p => search(p.name + (price ? ' 价格 费用' : ' 产品介绍 ' +
+    (names.length === 1 ? focus : ''))).filter(row => row.pricingProducts.some(owner => owner.productId === p.productId)));
+  const seen = new Set(), candidates = [];
+  const cap = coach.intent ? Math.max(limit, names.length) : limit;
+  function add(item) {
+    if (!item || candidates.length >= cap) return;
+    const key = JSON.stringify([item.url, item.section, item.excerpt, item.version]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ ...item, ref:'K' + (candidates.length + 1) });
+  }
+  for (let i = 0; i < limit; i++) for (const group of groups) add(group[i]);
+  if (!price) search(focus).forEach(add);
+  return { candidates, products:names.map(p => p.productId) };
 }
 
 export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now, targets) {
   const cache = new Map();
   let latestVersion = '';
-  const fetchSources = async ({ messages, target, followups = [], portrait, dossier }, { limit = 3, requireAll = false } = {}) => {
+  const fetchSources = async ({ messages, target, followups = [], portrait, dossier }, { limit = 3, requireAll = false, coach, reviewUrls } = {}) => {
     const legacySources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
     const current = profile?.() || defaultBusinessProfile({ feishu: {
       product: legacySources[0].token,
@@ -243,7 +300,9 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     }
     add('行业速查', strict ? targetScope?.industry : legacySources[2].token, []);
     for (const slot of targetScope?.slots || []) add(slot.title, slot.token, [], slot.key);
-    const configured = [...byDocument.values()];
+    // 历史链接只用来筛选当前允许的文档，绝不按落库 URL 直接请求。
+    const reviewDocs = reviewUrls && new Set([...reviewUrls].map(url => url.split('#')[0]));
+    const configured = [...byDocument.values()].filter(source => !reviewDocs || reviewDocs.has(wiki + source.token));
     const ttl = current.knowledge.ttlSeconds * 1000;
     const docs = await Promise.allSettled(configured.map(async source => {
       const url = wiki + source.token;
@@ -268,30 +327,55 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const read = docs.filter(result => result.status === 'fulfilled');
     if (requireAll && read.length < docs.length) return { candidates: [], status: 'failed' };
     const blocks = read.flatMap(doc => doc.value);
-    const candidates = matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier, limit);
+    if (reviewUrls) {
+      return { candidates:blocks.filter(block => reviewUrls.has(block.url))
+        .map((block, index) => paragraphCandidate(block, current.products, index)) };
+    }
+    const { candidates, products } = coach
+      ? coachMatches(blocks, current.products, messages, coach, limit)
+      : { candidates:matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier, limit) };
     latestVersion = contextHash([current.products, configured.map((source, index) => [source.title, docs[index].status,
       docs[index].value?.map(item => [item.url, item.version])])]);
-    return { readCount: read.length, failedCount: docs.length - read.length, candidates, principles: blocks.filter(item => !item.slotKey && item.title === '销售原则').slice(0, 12),
+    return { readCount: read.length, failedCount: docs.length - read.length, candidates, ...(coach && { products }), principles: blocks.filter(item => !item.slotKey && item.title === '销售原则').slice(0, 12),
       version: latestVersion, status: !configured.length ? 'unconfigured' : !read.length ? 'failed'
         : candidates.length ? 'matched' : 'no-match' };
   };
   return Object.assign(fetchSources, { version: () => latestVersion });
 }
 
-export async function sidebarKnowledge(fetchSources, { messages, pastedText, question }) {
+// K 编号由本轮排序决定，文档 revision 也会因其他段落变动。这里仅核对原段及其报价归属。
+function paragraphStamp(item) {
+  const proof=[item.url, item.title, item.sectionTitle || item.section, item.paragraphHash || item.excerpt,
+    item.productId, item.product, item.pricingProducts, item.productRow];
+  if (item.managed) proof.push(item.quoteFacts);
+  return contextHash(proof);
+}
+
+export async function reviewCoachKnowledge(load, reviewUrls) {
+  if (!reviewUrls.size) return new Map();
+  const { candidates, status, sync } = await load({ messages:[] }, { reviewUrls });
+  if (status === 'failed') return new Map();
+  return new Map(candidates.map(item => [paragraphStamp(item), { ...item, text:item.excerpt, sync }]));
+}
+
+export async function sidebarKnowledge(fetchSources, { messages, pastedText, question, coach }) {
   const recent = messages.slice(-30);
   for (const text of [clean(pastedText), clean(question)]) {
     if (text) recent.push({ direction: 'incoming', text });
   }
   try {
-    const { candidates, status, readCount, failedCount } = await fetchSources({ messages: recent }, { limit: 5 });
+    const { candidates, status, readCount, failedCount, version, products, sync, differences, overview, hit, privateQuery } = await fetchSources(
+      { messages:coach ? messages.slice(-30) : recent }, { limit:5, coach:coach && { ...coach, question, pastedText } });
     const knowledgeStatus = readCount > 0 && failedCount > 0 ? 'partial' : status;
-    const knowledge = candidates.map(({ ref, title, url, excerpt, section, sectionTitle, version, product, productId, pricingProducts, productRow }) => ({
+    const knowledge = candidates.map(({ ref, title, url, excerpt, section, sectionTitle, version, product, productId, pricingProducts, productRow, managed, rule, quoteFacts, priceStale }) => ({
       ref, title, url, text: excerpt, ...((sectionTitle || section) && { sectionTitle: sectionTitle || section }),
+      ...(managed && {managed,rule,quoteFacts,...(priceStale!==undefined && {priceStale})}),
       ...(version != null && { version }), ...(product && { product }), ...(productId && { productId }),
       ...(pricingProducts?.length && { pricingProducts }), ...(productRow && { productRow }),
     }));
-    return { knowledgeStatus, knowledge };
+    return { knowledgeStatus, knowledge, ...(coach && { version, products }),
+      ...(sync && { sync,differences,overview,hit,privateQuery }),
+      ...(coach?.intent && { stamps:candidates.map(item => [item.ref, paragraphStamp(item)]) }) };
   } catch {
     return { knowledgeStatus: 'failed', knowledge: [] };
   }

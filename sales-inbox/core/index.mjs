@@ -62,8 +62,11 @@ import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
-import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute } from '../modules/sidebar/coach-route.mjs';
+import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute } from '../modules/sidebar/coach-route.mjs';
+import { chatSpec, chatReadRoutes } from '../modules/sidebar/coach-chat.mjs';
+import { pruneChat } from '../modules/sidebar/coach-chat-store.mjs';
 import { createCoachModel } from '../modules/sidebar/coach-model.mjs';
+import { createCoachKnowledge } from '../modules/sidebar/knowledge-space.mjs';
 import { createPlanModel } from '../modules/mobile-api/plan-recognition.mjs';
 import { withCustomerStreamAbort } from '../modules/sidebar/customer-streams.mjs';
 import { createTeamRoutes } from './team.mjs';
@@ -368,7 +371,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const aiTableOnly = () => !feishuTargets.legacyEnabled() && !feishuTargets.table('master') &&
     !feishuTargets.table('wecom') && Boolean(feishuTargets.aiTable());
   const masterConfigured = () => reportServices().masterConfigured || aiTableOnly();
-  const checkFeishu = async () => ({ ...await reportServices().checkFeishu(), aiTableOnly: aiTableOnly() });
+  const checkFeishu = async () => ({ ...await reportServices().checkFeishu(), aiTableOnly: aiTableOnly(),
+    ...(!feishuTargets.legacyEnabled() && {coachKnowledge:coachKnowledge.status()}) });
   let followup;
   const customerMaster = new Proxy({}, {
     get: (_, key) => {
@@ -441,6 +445,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onEvidence: (row, db) => queueGradeEvidence(row.customerId, db),
   });
   const loadFeishuReplyKnowledge = createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets);
+  const coachKnowledge = createCoachKnowledge({ storage, now, config:()=>settings.get('feishuTargets'),
+    tenant:()=>settings.get('company')?.tenantKey, application:()=>env.DSH_SALES_FEISHU_APP_ID?.trim(),
+    app:feishuTransport.application });
+  // 军师缺少安全范围时不能退回按环境变量直读文档。其他业务仍走原知识读取器。
+  const loadCoachKnowledge = (...args) => coachKnowledge.load(...args);
+  loadCoachKnowledge.catalog = () => settings.get('feishuTargets') == null ? undefined : coachKnowledge.load.catalog();
   const mobileTenant = () => companyIdentity()?.tenantKey;
   const grayscaleOpenIds = (sourceEnv.DSH_SALES_REDLINE_FEISHU_OPEN_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean);
   const redlineAppId = grayscaleOpenIds.length ? env.DSH_SALES_FEISHU_APP_ID?.trim() : null;
@@ -919,7 +929,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const coachServices = { storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
-    loadKnowledge: loadFeishuReplyKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
+    loadKnowledge: loadCoachKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
+  const customerCoach = { ...coachServices, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
+    readProfile, ratingFor:gradeSuggestions.rating, confirmedBatch:config.confirmedBatch ?? mobileEvidence.confirmedBatch,
+    log:row => logger.info?.(row) };
   const handlers = new Map([
     ...mobileLogin.handlers,
     ...createMobileBossRoutes({ mobileAuth: mobileLogin.mobileAuth, storage, now,
@@ -943,9 +956,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         },{timeoutMs:55000});
       } }),
     [generalCoachRouteSpec.path, createGeneralCoachRoute(coachServices)],
-    [coachRouteSpec.path, createCoachRoute({ ...coachServices, customerAccess, chatWorkspace,
-      dossiers, readRecordings:readMaterials, readProfile, ratingFor: gradeSuggestions.rating,
-      confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, log: row => logger.info?.(row) })],
+    [coachRouteSpec.path, createCoachRoute(customerCoach)],
+    [chatSpec.path, createChatRoute(customerCoach)],
+    ...chatReadRoutes(customerCoach),
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [revokeDealRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],
     [viewAuditRouteSpec.path, createViewAuditRoute({ storage, mobileAuth: mobileLogin.mobileAuth })],
     [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, now,
@@ -1104,6 +1117,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     if (!portraitAcceptance && !stopped()) await followup.prepareNextFolder(stopped);
   }
   const scheduler = createScheduler([
+    ...(!portraitAcceptance && !feishuTargets.legacyEnabled() ? [
+      ['coach-knowledge', 30000, () => !sandbox.settings().enabled && coachKnowledge.sync(),
+        '军师知识库同步失败', {unref:true, immediate:true}],
+    ] : []),
     ...(intakeHostSync ? [['intake-consumer', 30000, intakeHostSync.syncOnce, '进客事件同步失败']] : []),
     ...(journal?.tasks ?? []),
     ...(!portraitAcceptance ? [['office-offboarding', 60000, stopped => botEditable() && offboarding.tick(stopped), '员工离职任务待重试']] : []),
@@ -1139,6 +1156,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         if (at < nextRecordingCleanupAt) return;
         nextRecordingCleanupAt = at + 6 * 3600000;
         if (!storage.readOnly) pruneViewAudit(storage, at);
+        if (!storage.readOnly) pruneChat(storage, at);
         recordings.cleanupRevokedMedia(30);
       }, '已撤销录音物理文件清理失败'],
       ['daily-upload', 60000, stopped => !pauseDaily && daily.tick(stopped), '日报自动上传任务失败'],
@@ -1200,6 +1218,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function quiesce() {
     active = false;
+    coachKnowledge.stop();
     return Promise.all([mobileEvidence.stop(), alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
   }
   function stop() {

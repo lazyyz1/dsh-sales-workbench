@@ -365,10 +365,11 @@ test('SSE streams before EOF and cancels only after the response disconnects', {
       controller.enqueue(Buffer.from('data: first\n\n'));
     } }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
   });
-  for (const path of [coach, general, api + '/customers']) {
-    const res = await send(path, [coach, general].includes(path) ? { method: 'POST', body: payload } : {});
+  const coachPaths = [coach, general, api + '/coach/chat'];
+  for (const path of [...coachPaths, api + '/customers']) {
+    const res = await send(path, coachPaths.includes(path) ? { method: 'POST', body: payload } : {});
     t.after(() => res.destroy());
-    if ([coach, general].includes(path)) assert.equal(body, payload);
+    if (coachPaths.includes(path)) assert.equal(body, payload);
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers['cache-control'], 'no-cache, no-transform');
     assert.equal(res.headers['x-accel-buffering'], 'no');
@@ -382,7 +383,7 @@ test('SSE streams before EOF and cancels only after the response disconnects', {
     await aborted;
     assert.ok(signal.aborted);
   }
-  for (const path of [coach, general]) {
+  for (const path of coachPaths) {
     const res = await send(path, { method: 'POST', body: 'x'.repeat(DEFAULT_LIMITS.coachJsonMaxBytes + 1) });
     const errorBody = JSON.parse(Buffer.concat(await Array.fromAsync(res)).toString());
     assert.equal(res.statusCode, 413);
@@ -569,7 +570,10 @@ test('Caddy preserves streaming, separates screenshot limits and sends WeCom cal
   assert.match(staging, /^DSH_SALES_INTAKE_UPSTREAM=127\.0\.0\.1:18091$/m);
   assert.match(staging, /^DSH_SALES_INTAKE_PORT=18091$/m);
   assert.ok(caddy.includes('import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443}'));
-  assert.match(caddy, /@compressible not path \/sales\/m-api\/sidebar\/coach \/sales\/m-api\/coach\/general\s+encode @compressible zstd gzip/);
+  const office = readFileSync(new URL('../deploy/linux/caddy/hr.Caddyfile', import.meta.url), 'utf8');
+  for (const config of [caddy,office]) {
+    assert.match(config, /@compressible not path \/sales\/m-api\/sidebar\/coach \/sales\/m-api\/coach\/general \/sales\/m-api\/coach\/chat\s+encode @compressible zstd gzip/);
+  }
   assert.doesNotMatch(caddy, /flush_interval\s+-1/);
   assert.match(caddy, /handle \/sales\/m-api\/customers\/\*\/screenshots \{\s+request_body \{\s+max_size 67108864\s+\}\s+import sales_gateway/);
   assert.ok(caddy.indexOf('/screenshots {') < caddy.indexOf('@sales path'));

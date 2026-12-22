@@ -41,6 +41,31 @@ export function ensureSchema(db) {
     (tenant_key,viewer_id,customer_id,resource_type,resource_id,at);
   CREATE INDEX IF NOT EXISTS view_audit_time ON customer_view_audit(at);`);
   ensurePeopleSchema(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS coach_knowledge_snapshot (
+    id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS coach_chat_turns (
+    id INTEGER PRIMARY KEY, scope TEXT NOT NULL, person_id TEXT NOT NULL, binding_id INTEGER,
+    customer_id TEXT, conversation_id TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE,
+    input_hash TEXT NOT NULL, at INTEGER NOT NULL, lease TEXT, body TEXT CHECK(json_valid(body)),
+    CHECK((body IS NULL) = (lease IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS coach_chat_owner ON coach_chat_turns(scope, conversation_id, id);
+  CREATE INDEX IF NOT EXISTS coach_chat_expiry ON coach_chat_turns(at);
+  CREATE INDEX IF NOT EXISTS coach_chat_customer ON coach_chat_turns(customer_id);
+  CREATE INDEX IF NOT EXISTS coach_chat_person ON coach_chat_turns(person_id,binding_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS coach_chat_running ON coach_chat_turns(conversation_id) WHERE body IS NULL;
+  CREATE TRIGGER IF NOT EXISTS coach_chat_transfer AFTER UPDATE ON customers
+  WHEN OLD.owner_id IS NOT NEW.owner_id OR NEW.body->>'$.wecom.removed'=1
+    OR NEW.body->>'$.crmV2.contactRestricted'=1 OR OLD.body->>'$.tenantKey' IS NOT NEW.body->>'$.tenantKey'
+  BEGIN DELETE FROM coach_chat_turns WHERE customer_id=OLD.id; END;
+  CREATE TRIGGER IF NOT EXISTS coach_chat_delete AFTER DELETE ON customers
+  BEGIN DELETE FROM coach_chat_turns WHERE customer_id=OLD.id; END;
+  CREATE TRIGGER IF NOT EXISTS coach_chat_offboard AFTER UPDATE ON people
+  WHEN NEW.status!='active' OR OLD.sales_epoch IS NOT NEW.sales_epoch OR OLD.feishu_tenant IS NOT NEW.feishu_tenant
+  BEGIN DELETE FROM coach_chat_turns WHERE person_id=OLD.id; END;
+  CREATE TRIGGER IF NOT EXISTS coach_chat_person_delete AFTER DELETE ON people
+  BEGIN DELETE FROM coach_chat_turns WHERE person_id=OLD.id; END;`);
   ensureFeishuCardEvents(db);
   ensureFeishuBotEvents(db);
   ensureNotificationMutes(db);

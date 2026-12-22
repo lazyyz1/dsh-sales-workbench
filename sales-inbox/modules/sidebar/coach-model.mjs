@@ -1,21 +1,23 @@
 import { RequestError } from '../../core/request-error.mjs';
 import { invalidOutput } from '../mobile-api/ai-budget.mjs';
 import { containsContact } from '../mobile-api/shared.mjs';
+import { scanTextRedlines } from '../evidence-guard/redline.mjs';
+import { chatInstructions, understandingInstructions, parseUnderstanding } from './coach-chat-intent.mjs';
 
 const draftLimit = 180;
 const customNeed = /高客单|高预算|定制|定做/;
 const objection = /(?<!不)(?:太|嫌|偏|有点|比较|有些|还是)[贵远]|(?:价格|费用|路程|距离)[贵远]|(?:^|[\s，。！？])[贵远](?:了|啊|呀|[，。！？]|$)|价格(?:太|偏)?高|没(?:有)?时间|抽不出(?:时间|空)|再(?:考虑|想想)|考虑考虑/;
 // 从上到下取第一条，避免异议算账覆盖定制或破冰期的报价限制。
 const strategyRules = [
-  { applies: ({ evidence, question, systemTags }) => [...evidence, question, ...systemTags].some(text => customNeed.test(text)),
+  { id:'custom', applies: ({ evidence, question, systemTags }) => [...evidence, question, ...systemTags].some(text => customNeed.test(text)),
     instruction: '高客单或定制诉求：只收集需求，说明会转负责人评估。禁止自行报价，禁止承诺送软件或保证招生。' },
-  { applies: ({ stage, hasCustomerSpeech }) => ['new', 'contacting'].includes(stage) && !hasCustomerSpeech,
+  { id:'discovery', applies: ({ stage, hasCustomerSpeech }) => ['new', 'contacting'].includes(stage) && !hasCustomerSpeech,
     instruction: '未首联或破冰期：只破冰和挖需求，不报价。' },
-  { applies: ({ evidence }) => evidence.some(text => objection.test(text)),
+  { id:'objection', applies: ({ evidence }) => evidence.some(text => objection.test(text)),
     instruction: '客户有异议：认同 → 反问 → 算账/换路径 → 给二选一的具体动作。算账只用已核实的信息。' },
 ];
 
-function strategyFor(context) {
+export function matchingStrategies(context) {
   const incoming = (context.messages ?? []).filter(row => row.direction === 'incoming' && row.text?.trim());
   const notes = [context.pastedText, ...(context.screenshots ?? []), context.latestCall?.summary]
     .filter(Boolean).flatMap(text => text.split(/\r?\n/))
@@ -26,7 +28,17 @@ function strategyFor(context) {
     notes.some(line => /^\s*(?:客户|对方)\s*(?:[:：]|说|表示|提到)\s*\S/.test(line));
   const signals = { evidence, question: context.question, systemTags: context.systemTags ?? [],
     stage: context.stage, hasCustomerSpeech };
-  return strategyRules.find(rule => rule.applies(signals))?.instruction;
+  if (context.mode === 'chat') {
+    const positive = text => text?.replace(/(?:不需要|不要|不做|不是|无需|不用|不考虑|并非|没有)(?:做|用|走|搞)?(?:高客单|高预算|定制|定做)/g, '');
+    signals.evidence = signals.evidence.map(positive);
+    signals.question = positive(signals.question);
+  }
+  return strategyRules.filter(rule => rule.applies(signals)).map(rule => rule.id);
+}
+
+function strategyFor(context) {
+  const [first] = matchingStrategies(context);
+  return strategyRules.find(rule => rule.id === first)?.instruction;
 }
 
 const instructions = [
@@ -106,7 +118,7 @@ function productsOf(item) {
 
 function productLookup(knowledge) {
   const names = new Map();
-  for (const product of knowledge.flatMap(productsOf)) {
+  for (const product of knowledge.find(item => item.catalog)?.catalog ?? knowledge.flatMap(productsOf)) {
     const id = product.productId || product.name;
     for (const alias of [product.name, ...(product.aliases ?? []), product.productId].filter(Boolean)) {
       const name = normalizeProduct(alias);
@@ -128,7 +140,17 @@ function productLookup(knowledge) {
   };
 }
 
-function prices(text, lookup, source) {
+function priceCondition(context, tail) {
+  const clause=context.split(/[，,、\n；。]/).at(-1);
+  const places=clause.match(/(单|一|两|二|三|四|五|\d+)\s*(?:家|所|校区|机构)(及以上)?/);
+  const count=places && ({单:1,一:1,两:2,二:2,三:3,四:4,五:5}[places[1]] ?? Number(places[1]));
+  const group=count ? count+'家'+(places[2] || '') : /联报|合报|团购/.test(clause) ? '联报' : '';
+  const grade=/单年级|一个年级|每年级/.test(clause)?'单年级':/全阶|全年级|全阶段/.test(clause)?'全阶':'';
+  const from=/起步|起报|起价|最低报价/.test(clause) || /^\s*起/.test(tail);
+  return { group,grade,from };
+}
+
+function prices(text, lookup, source, strict = false) {
   const found = [];
   const owners = new Set(productsOf(source ?? {}).map(p => p.productId || p.name));
   if (source && !owners.size) {
@@ -146,6 +168,16 @@ function prices(text, lookup, source) {
     const tail = text.slice(match.index + full.length);
     const context = text.slice(Math.max(previous, match.index - 100), match.index).split(sentenceEnd).at(-1);
     if (!explicit) {
+      // “学员300多”“编号1024”是前置量词。币种、价格标签和按人计费的写法仍须核价。
+      if (strict && !source && !label && !unit &&
+          !/^\s*(?:多?元|多?块|圆|[一每/]\s*[位人个套期节天年月次名科门]|人民币|[¥￥]|[美港]元)/.test(tail)) {
+        const count = context.match(/(?:(?:学员|学生|在校生|老师|教师|员工|校区|班级|校点|门店|粉丝|客户)(?:总?人数|总?数|规模|数量)?|人数|编号|序号|工号|单号|订单号|课程号|批次号)[：:\s为是共达有约近超过大概左右#-]*$/);
+        if (count) {
+          const prefix = context.slice(0,count.index).split(/[，,、]/).at(-1);
+          const priced = /价|费用?|定金|预付|另收|收取|每(?:个|位|名|人)?|金额|优惠|付款|支付|折扣|报名|预算|新老|[新老]$/.test(prefix);
+          if (!priced) continue;
+        }
+      }
       if (/^\s*(?:多|余|[+＋])?\s*(?:人|天|晚|名|个|节|分钟|分成|步|家|次|年|月|日|小时|位|套|期|所|件|课时|校区|学员|学生|粉丝|粉|篇|条|册|本|场|台|户|单|流量|浏览|点击|播放|阅读|关注|用户|客户|%|％)/.test(tail)) continue;
       if (/(?:一共|共计|总计)\s*$/.test(context) && /^\s*一[位名](?:学员|学生|客户)/.test(tail)) continue;
       const stat = !label && context.match(/(?:累计|人数|粉丝|浏览量|播放量|阅读量|用户数|学员数|课时数|销量)[：:\s达共约超]*$/);
@@ -160,7 +192,10 @@ function prices(text, lookup, source) {
     }
     // 输出中省略产品名的裸数字也要核价，知识原文中的裸数字仍须有直接依据。
     if (!explicit && !label && !unit && !/^\s*[一每]\s*[位人个套期节天年月次名科门]/.test(tail) &&
-        !((source ? mentioned : named).size && /^\d{3,}/.test(raw)) &&
+        !(strict && !source && /^\d{1,3},\d{3}/.test(raw)) &&
+        !(source?.managed && owners.size && /^\d/.test(raw) && /价|费用|学费|联报|单家|全阶|年级/.test(context)) &&
+        !(strict && !source && /^\d/.test(raw) && /(?:每(?:人|位|名|个)(?:学员|学生|客户)?|定价|原价|现价|押金|尾款)[：:\s为是约]*$/.test(context)) &&
+        !(((source ? mentioned : named).size || strict && !source) && /^\d{3,}/.test(raw)) &&
         !/^[一二两三四五六七八九十][零〇一二两三四五六七八九十百千]*万/.test(raw) &&
         (source || !/^[一二两三四五六七八九]+千/.test(raw))) continue;
     const cents = scaledAmount(raw, unit) * 100;
@@ -175,14 +210,54 @@ function prices(text, lookup, source) {
     const tier = context.match(/(单|一|二|两|三|\d+)\s*人(及以上)?(?:同报|团报)?(?:[（(]?每人[）)]?)?[：:\s]*$/);
     const count = tier && ({ 单: 1, 一: 1, 二: 2, 两: 2, 三: 3 }[tier[1]] ?? Number(tier[1]));
     found.push({ start: match.index + label.length, end: previous, key: ambiguous ? null : key,
+      ...priceCondition(context,tail),
       products, kind, count, minimum: Boolean(tier?.[2]) });
   }
   return found;
 }
 
-export function verifyPrices(text, knowledge, refs) {
+// 用同一个金额解析器识别问句中的价格指代，数字本身不能充当报价依据。
+export function mentionedAmounts(text) {
+  const amounts=prices(text,()=>new Set(),undefined,true);
+  return new Set(amounts.filter(a=>a.key!==null).map(a=>a.key));
+}
+
+// 只有原文明确的产品及其报价项可作证。算账、对比、假设数字保留作讲解，不能用于核价。
+export function catalogPrices(item, catalog) {
+  if (!item.pricingProducts?.length || !item.official) return [];
+  const source={...item,text:item.excerpt};
+  const amounts=prices(item.excerpt,productLookup([{catalog}]),source);
+  const facts=[];
+  for (const price of amounts) {
+    const before=item.excerpt.slice(0,price.start).split(/[；。\n]/).at(-1);
+    const after=item.excerpt.slice(price.end).split(/[；。\n]/)[0];
+    if (!item.shared && /[两二三23](?:个)?(?:专项)?坊/.test([item.firstCell,before,after].join(' '))) continue;
+    if (!price.key || /算账|收入测算|假设|举例|例如|实收示例|每人实收|模拟|组合价|对比口径|非卖品|不单卖|非单售|示例|[两二三23](?:个)?(?:专项)?坊(?:合计|共计|一起|组合|共|打包)|原价对比|已经下架|已停用/.test(
+      [item.section,item.firstCell,before,after].join(' '))) continue;
+    const {key,group,grade,from,kind,count,minimum}=price;
+    for (const product of price.products) {
+      const tier=[group,grade,count && count+'人'+(minimum?'及以上':''),kind,from && '起步价'].filter(Boolean).join('');
+      facts.push({product,key,group,grade,from,kind,count,minimum,tier,
+        project:from,per:/每家|每校/.test(before)});
+    }
+  }
+  return facts;
+}
+
+function fitsTerms(amount,price,text) {
+  if (!price.managed) return true;
+  if (['定金','预付','总价'].some(label=>(price.kind===label)!==(amount.kind===label))) return false;
+  if (price.conflict || price.grade!==amount.grade || price.from!==amount.from) return false;
+  if (price.group!==amount.group && !(price.group==='联报' && parseInt(amount.group)>=2) &&
+      !(price.group.endsWith('家及以上') && parseInt(amount.group)>=parseInt(price.group))) return false;
+  if (price.per && !/每家|每校|每所/.test(text)) return false;
+  if (price.project && !/按.{0,8}(?:工程量|工作量|项目规模|需求).{0,10}(?:核|评估|确定|报价|计)|(?:工程量|工作量).{0,6}核定/.test(text)) return false;
+  return true;
+}
+
+export function verifyPrices(text, knowledge, refs, { strict = false, partial = false } = {}) {
   const lookup = productLookup(knowledge);
-  const amounts = prices(text, lookup);
+  const amounts = prices(text, lookup, undefined, strict);
   const citations = new Set(), missing = new Set();
   if (amounts.length) {
     const versions = new Map();
@@ -194,24 +269,25 @@ export function verifyPrices(text, knowledge, refs) {
     }
     const sources = knowledge.flatMap(item => {
       const mixed = versions.get(item.url?.split('#')[0])?.size > 1;
+      if (item.managed) return (item.quoteFacts || []).map(fact=>({...fact,managed:true,products:new Set([fact.product]),ref:item.ref,mixed}));
       return prices(item.text || '', lookup, item).map(price => ({ ...price, ref: item.ref, mixed }));
     });
     const scoped = sources.some(price => price.products.size);
     for (const amount of amounts) {
       const [product] = amount.products;
-      const matched = sources.filter(price => !price.mixed && amount.key !== null && price.key === amount.key &&
+      const matched = sources.filter(price => !price.mixed && amount.key !== null && price.key === amount.key && fitsTerms(amount,price,text) &&
         (!price.count || (price.minimum ? amount.count >= price.count : amount.count === price.count && !amount.minimum)) &&
         (!refs || refs.includes(price.ref)) && (!amount.kind || !price.kind || amount.kind === price.kind) &&
-        (product ? price.products.has(product) : !scoped));
+        (product ? price.products.has(product) : !strict && !scoped));
       if (!matched.length) missing.add(amount);
       for (const price of matched) citations.add(price.ref);
     }
   }
   // 草稿按整条核准。诊断和做法没有 refs，只遮住本句无依据的金额。
   if (missing.size) for (const price of amounts.reverse()) {
-    if (refs || missing.has(price)) text = text.slice(0, price.start) + '［待核价］' + text.slice(price.end);
+    if (refs && !partial || missing.has(price)) text = text.slice(0, price.start) + '［待核价］' + text.slice(price.end);
   }
-  return { text, priceVerification: { priceUnverified: missing.size > 0, citations: missing.size ? [] : [...citations] } };
+  return { text, priceVerification: { priceUnverified: missing.size > 0, citations: missing.size && !partial ? [] : [...citations] } };
 }
 
 function parseJson(line) {
@@ -286,6 +362,112 @@ function answerParser(knowledge) {
   };
 }
 
+function understandingParser() {
+  let buffer = '';
+  return {
+    push(text) {
+      buffer += text;
+      if (buffer.length > 4096) throw invalidOutput();
+    },
+    finish() { return parseUnderstanding(parseJson(buffer)); },
+  };
+}
+
+// 只豁免明确禁止的承诺示例（含并列禁语）。同一句里的其他建议仍要单独扫描。
+const promiseExample = String.raw`[“"'‘「]?(?:包赚|稳赚(?:不赔)?|包招生|包回本|保底收益|保证(?:招生|回本|赚钱|招满|收益|效果|通过|业绩))[”"'’」]?`;
+const exampleList = promiseExample + '(?:\\s*(?:、|和|或|以及|，|,)\\s*' + promiseExample + ')*';
+const prohibitedExamples = new RegExp(
+  '(?:不要|不能|禁止|不得|严禁|切勿|避免|不可)(?:向客户|对客户|跟客户|给客户)?(?:说出?|用|写|宣传|承诺|保证|使用|声称)?[：:\\s]*' + exampleList +
+  '|' + exampleList + '(?:这类话|这类承诺|这种表达|等说法)?(?:都|是)?(?:不能说|不可以说|不应使用|禁止的|禁语|违规的|属于违规)', 'gu');
+
+function blockedAdvice(text) {
+  const advice = text.normalize('NFKC').replace(prohibitedExamples,'禁语示例')
+    .replace(/包赚/g,'稳赚').replace(/保底收益/g,'保证收益');
+  return scanTextRedlines(advice).hits.some(hit => hit.level === 'P0');
+}
+
+// 先拼完整句，再按此句引用核价。不能在帧、JSON 行或数字中间放行。
+function chatParser(context, send) {
+  const { knowledge, intent } = context;
+  const draftSources=context.knowledgeSync?.state==='stale' ? knowledge.filter(row=>row.priceStale===false) : knowledge;
+  const allowed = new Set(knowledge.map(item => item.ref));
+  const refs = new Set(), citations = new Set(), pendingRefs = new Set();
+  const drafts = [];
+  let buffer = '', pending = '', answer = '', unverified = false, chars = 0, blockedText = false;
+  const validRefs = list => Array.isArray(list) ? [...new Set(list.filter(ref => allowed.has(ref)))] : [];
+  function screen(text, used, draft = false) {
+    const checked = verifyPrices(text, draft ? draftSources : knowledge, used, { strict:true, partial:!draft });
+    if (checked.text.includes('［待核价］')) checked.priceVerification.priceUnverified = true;
+    return checked;
+  }
+  async function append(text) {
+    await send('delta', { text });
+    answer += text;
+  }
+  async function flush() {
+    if (!pending) return;
+    const used = [...pendingRefs];
+    for (const sentence of pending.split(/(?<=[。！？；\n])/)) {
+      if (!sentence) continue;
+      if (blockedAdvice(sentence)) { blockedText = true; continue; }
+      const { text, priceVerification } = screen(sentence, used);
+      for (const ref of used) refs.add(ref);
+      unverified ||= priceVerification.priceUnverified;
+      for (const ref of priceVerification.citations) citations.add(ref);
+      await append(text);
+    }
+    pending = '';
+    pendingRefs.clear();
+  }
+  function collectDrafts(items) {
+    if (!intent.draft || !Array.isArray(items)) return;
+    for (const item of items) {
+      if (drafts.length === 3) break;
+      if (typeof item?.text !== 'string' || !item.text.trim() || [...item.text].length > 500 ||
+          containsContact(item.text)) continue;
+      const { hits } = scanTextRedlines(item.text);
+      if (hits.some(hit => hit.level === 'P0')) continue;
+      const used = validRefs(item.refs);
+      drafts.push({ id:'D' + (drafts.length + 1), refs:used, ...screen(item.text.trim(),used,true),
+        ...(hits.length && { warnings:hits.map(({ level,category }) => ({ level,category })) }) });
+    }
+  }
+  async function record(line) {
+    if (!line.trim()) return;
+    let row;
+    try { row = JSON.parse(line); }
+    catch {
+      // 外层流仍要求正常 stop / [DONE]。未闭合的 JSON 记录也不能当作完整回答落库。
+      if (/^\s*[\[{]/.test(line) && !/[}\]]\s*,?\s*$/.test(line)) throw invalidOutput();
+      return;
+    }
+    const text = row?.text ?? row?.delta;
+    if (typeof text === 'string' && text.length) {
+      for (const ref of validRefs(row.refs)) pendingRefs.add(ref);
+      pending += text;
+      if (/[。！？；\n]$/.test(pending)) await flush();
+    }
+    collectDrafts(row?.drafts);
+  }
+  return {
+    async push(text) {
+      chars += text.length;
+      if (chars > 96 * 1024) throw invalidOutput();
+      const lines = (buffer + text).split('\n');
+      buffer = lines.pop();
+      for (const line of lines) await record(line);
+    },
+    async finish() {
+      await record(buffer);
+      await flush();
+      if (!answer.trim()) throw blockedText ? blocked() : invalidOutput();
+      return { text:answer, refs:[...refs], drafts, priceVerification:{ priceUnverified:unverified, citations:[...citations] } };
+    },
+  };
+}
+
+const blocked = () => new RequestError(422, '含违规承诺或违规联系内容，已拦截', { code:'DRAFTS_BLOCKED' });
+
 async function readCompletion(body, signal, parser) {
   const stream = body.pipeThrough(new TextDecoderStream('utf-8', { fatal: true }), { signal });
   let pending = '', data = [], dataLength = 0;
@@ -311,7 +493,7 @@ async function readCompletion(body, signal, parser) {
       const choice = frame?.choices?.[0];
       if (choice?.finish_reason && choice.finish_reason !== 'stop') throw invalidOutput();
       const content = choice?.delta?.content;
-      if (typeof content === 'string') parser.push(content);
+      if (typeof content === 'string') await parser.push(content);
     }
   }
   signal.throwIfAborted();
@@ -325,7 +507,15 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox }) {
     signal.throwIfAborted();
     // 普通 JSON 通道会缓冲响应；沙箱拦截时也只传允许记录的字段。
     const general = context.mode === 'general';
-    sandbox.check('model', false, '调用侧边栏模型', general ? {} : { customerId: context.customer.id });
+    const understanding = context.mode === 'understanding';
+    const chat = context.mode === 'chat';
+    if (understanding && ai.view) {
+      const { limit, used } = ai.view().daily;
+      if (limit !== null && limit - used <= 1) return undefined;
+    }
+    const system = understanding ? understandingInstructions : chat ? chatInstructions(context) :
+      general ? generalInstructions : [instructions, context.spaceKnowledge ? null : strategyFor(context)].filter(Boolean).join('\n');
+    sandbox.check('model', false, '调用侧边栏模型', context.customer ? { customerId: context.customer.id } : {});
     const task = ai.admit('deepseek');
     const receipt = { success: false };
     try {
@@ -333,8 +523,8 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox }) {
       const response = await fetchImpl('https://api.deepseek.com/chat/completions', {
         method: 'POST', redirect: 'error', signal,
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
-        body: JSON.stringify({ model, stream: true, temperature: 0.2, max_tokens: 4000, thinking: { type: 'disabled' },
-          messages: [{ role: 'system', content: general ? generalInstructions : [instructions, strategyFor(context)].filter(Boolean).join('\n') },
+        body: JSON.stringify({ model, stream: true, temperature: 0.2, max_tokens: understanding ? 320 : 4000, thinking: { type: 'disabled' },
+          messages: [{ role: 'system', content: system },
             { role: 'user', content: JSON.stringify(context) }] }),
       });
       receipt.status = response.status;
@@ -342,7 +532,9 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox }) {
         await response.body?.cancel();
         throw new Error('模型服务暂不可用');
       }
-      const items = await readCompletion(response.body, signal, general ? answerParser(context.knowledge) : sectionParser(context.knowledge, send));
+      const parser = understanding ? understandingParser() : chat ? chatParser(context, send) :
+        general ? answerParser(context.knowledge) : sectionParser(context.knowledge, send);
+      const items = await readCompletion(response.body, signal, parser);
       receipt.success = true;
       return items;
     } catch (error) {
