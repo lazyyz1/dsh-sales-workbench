@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { coachConversations, fingerprint, changed } from './coach-conversations.mjs';
-import { coachSequence } from '../../call-context.mjs';
+import { batchStampsCurrent, chatMaterials, coachTimeline, latestTranscript, materialsCurrent,
+  referencesCurrent, reviewReferences } from './coach-chat-sources.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
@@ -10,6 +11,10 @@ import { activeStreamsFor } from '../auth/active-streams.mjs';
 import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { crmCardView } from '../crm-v2/view.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
+import { beginChat, previousTurns } from './coach-chat-store.mjs';
+import { asksPrivate } from './knowledge-index.mjs';
+import { canAnswerWithoutLookup } from './coach-chat-intent.mjs';
+import { answerChat, batchesCurrent, parseChat, reviewDraftPrices, whileActive } from './coach-chat.mjs';
 import { verifyPrices } from './coach-model.mjs';
 import { assertSalesTenant, boundedText, fields, invalid, jsonBody, missing, mobileTenantRoute, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 
@@ -52,45 +57,21 @@ function coachPortrait(view) {
     [key, { value: truncate(value, 60), state }]));
 }
 
-function latestTranscript(rows) {
-  for (const row of rows ?? []) {
-    if (row?.revokedAt || row?.state === 'revoked' || !row?.transcript) continue;
-    const { text } = row.transcript;
-    const keyPoints = row.transcript.keyPoints ?? row.keyPoints;
-    const source = [row.transcript.summary, row.summary,
-      Array.isArray(keyPoints) ? keyPoints.filter(point => typeof point === 'string').join('\n') : keyPoints, text]
-      .find(value => typeof value === 'string' && value.trim());
-    if (source) return { occurredAt: row.occurredAt, duration: row.duration, summary: truncate(source.trim(), 600) };
-  }
-}
-
 function screenDrafts(items, knowledge) {
   const safe = [];
   for (const item of items) {
     const { hits } = scanTextRedlines(item.text);
     if (hits.some(hit => hit.level === 'P0')) continue;
     const redline = hits.map(({ level, category }) => ({ level, category }));
-    const checked = verifyPrices(item.text, knowledge, item.refs);
+    const checked = verifyPrices(item.text, knowledge.filter(row=>!row.priceStale), item.refs);
     safe.push({ ...item, ...checked, ...(redline.length && { redline }) });
   }
   if (!safe.length) throw new RequestError(422, '草稿含违规承诺，已拦截，请换个问法', { code: 'DRAFTS_BLOCKED' });
   return safe;
 }
 
-// 即使注入的读取器没有取消接口，也要及时结束等待、释放会话和计时器。
-async function whileActive(signal, work) {
-  signal.throwIfAborted();
-  const stopped = Promise.withResolvers();
-  const abort = () => stopped.reject(signal.reason);
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    const result = await Promise.race([stopped.promise, Promise.resolve().then(() => {
-      signal.throwIfAborted();
-      return work();
-    })]);
-    signal.throwIfAborted();
-    return result;
-  } finally { signal.removeEventListener('abort', abort); }
+export function createChatRoute(options) {
+  return createRoute(options, false, true);
 }
 
 export function createCoachRoute(options) {
@@ -101,14 +82,15 @@ export function createGeneralCoachRoute(options) {
   return createRoute(options, true);
 }
 
-function createRoute({ storage, mobileAuth, customerAccess = createCustomerAccess({ storage }), budget, chatWorkspace, loadKnowledge,
+function createRoute(options, generalOnly, chat = false) {
+  const { storage, mobileAuth, customerAccess = createCustomerAccess({ storage }), budget, chatWorkspace, loadKnowledge,
   generate, dossiers, readRecordings, readProfile, ratingFor, confirmedBatch = () => null, now = Date.now,
-  streams = activeStreamsFor(storage, now), timeoutMs = 60_000, log = () => {} }, general) {
+  streams = activeStreamsFor(storage, now), timeoutMs = 60_000, log = () => {} } = options;
   const begin = coachConversations(storage, now);
   function authenticate(request) {
-    const current = mobileAuth(request, { customer: !general });
+    const current = mobileAuth(request, { customer: !generalOnly });
     const { sessionKind } = current.session;
-    if (sessionKind !== 'sales_wecom' && (general || sessionKind !== 'sales_pc')) {
+    if (sessionKind !== 'sales_wecom' && (generalOnly || sessionKind !== 'sales_pc')) {
       throw new RequestError(403, '请使用销售会话', { code: 'MOBILE_SCOPE_FORBIDDEN' });
     }
     return current;
@@ -116,7 +98,9 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
   return mobileTenantRoute(authenticate, async (request, identity, url) => {
     if (request.method !== 'POST') throw wrongMethod();
     parameters(url.searchParams, []);
-    const input = parseInput(await jsonBody(request, coachRouteSpec.bodyLimit), general);
+    const body = await jsonBody(request, coachRouteSpec.bodyLimit);
+    const input = chat ? parseChat(body) : parseInput(body, generalOnly);
+    const general = generalOnly || chat && !input.customerId;
     const { customerId, corpId, externalId, pastedText = '', question, batchIds = [], contextBatchIds = [],
       preset, generation, requestId } = input;
     function currentLead(streaming = false) {
@@ -145,7 +129,7 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
       : question || presetQuestions[preset] || '';
     if (request.signal.aborted) throw disconnected();
     const started = now();
-    const turn = begin(identity, input);
+    const turn = chat ? beginChat(storage, now, identity, input) : begin(identity, input);
     let registration;
     try { registration = streams.register({ ...identity.session, personId: identity.person.id, customerId }); }
     catch (error) { turn.release(); throw error; }
@@ -153,9 +137,9 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
     const lifetime = AbortSignal.any([request.signal, registration.signal, local.signal]);
     const response = Promise.withResolvers();
     const events = [];
-    let output, heartbeat, cancelled = false, charCount = [...pastedText, ...question].length;
+    let output, heartbeat, watchdog, cancelled = false, charCount = [...pastedText, ...question].length;
     function event(name, data) {
-      events.push([name, data]);
+      if (!chat) events.push([name, data]);
       output.enqueue(encoder.encode('event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'));
     }
     function open(meta) {
@@ -163,41 +147,93 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
         start(controller) { output = controller; },
         cancel() { cancelled = true; local.abort(disconnected()); },
       });
-      event('meta', meta);
+      if (meta) event('meta', meta);
       heartbeat = setInterval(() => output.enqueue(encoder.encode(': heartbeat\n\n')), 15_000);
       response.resolve(new Response(body, { headers: {
         'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no',
       } }));
     }
-    // 通用入口不读取客户、画像、录音或截图，两个入口只共用身份、限额、知识和流控制。
+    // 通用模式不读取客户、画像、录音或截图。
     function materials(lead) {
       if (general) return { sourceVersion:fingerprint(['general',turn.conversationId]), messages:[] };
+      if (chat) return chatMaterials(lead, options);
       const history = chatWorkspace.readMessages(lead);
       let recordings = [];
       try { recordings = readRecordings?.(lead) ?? []; } catch { /* 读取失败时保留通话缺口 */ }
       return { sourceVersion:fingerprint([lead, history, recordings]), history, recordings };
     }
-    function timeline({ history, recordings }) {
-      const sequence = coachSequence(history, recordings);
-      const recent = sequence.messages.slice(-30);
-      const earlier = sequence.messages.slice(0,-30);
-      const centres = earlier.flatMap((m,i) => m.direction === 'system' ? [i] : []).slice(-3);
-      const nearby = earlier.filter((_,i) => centres.some(n => Math.abs(i-n)<=2));
-      const messages = [...nearby,...recent].map(({ at, direction, text }) => ({ at,direction,text }));
-      return { messages, sequence };
-    }
     const requested = new Set([...batchIds, ...contextBatchIds]);
     let prepared, knowledgeVersion;
+    function readBatch(batchId, signal) {
+      return identity.session.bindingId && whileActive(signal, () => confirmedBatch({
+        personId:identity.person.id, bindingId:identity.session.bindingId, customerId, batchId }));
+    }
+    function screenshotTexts(batches) {
+      const screenshots = [], seen = new Set();
+      for (const batch of batches.values()) {
+        const text = batch.evidence ? batch.evidence.filter(row => {
+          if (seen.has(row.id)) return false;
+          seen.add(row.id);
+          return true;
+        }).map(row => row.text).join('\n') : batch.text;
+        if (text) screenshots.push(text);
+        charCount += [...text].length;
+      }
+      return screenshots;
+    }
+    async function prepareChat(signal) {
+      const rows = turn.saved ? [turn.saved] : turn.previousRows;
+      const ids = new Set(requested);
+      for (const row of rows) for (const id of row.batchVersions.keys()) ids.add(id);
+      const batches = new Map(), versions = new Map();
+      for (const id of ids) {
+        const batch = await readBatch(id,signal);
+        if (typeof batch?.text !== 'string' || !batch.text.trim()) {
+          if (requested.has(id) || turn.saved) throw batchUnavailable();
+          continue;
+        }
+        batches.set(id,batch);
+        versions.set(id,fingerprint(batch));
+      }
+      currentLead();
+      const reviewSignal = AbortSignal.any([signal,AbortSignal.timeout(5000)]);
+      const index = await reviewReferences(rows,loadKnowledge,work => whileActive(reviewSignal,work));
+      signal.throwIfAborted();
+      const source = general ? null : chatMaterials(currentLead(),options);
+      const excluded = [];
+      const valid = rows.filter(row => {
+        if (materialsCurrent(row,source) && referencesCurrent(row,index) && batchStampsCurrent(row,versions)) return true;
+        excluded.push(row.answer.messageId);
+        return false;
+      });
+      if (turn.saved && excluded.length) throw changed();
+      const turns = turn.saved ? [] : previousTurns(valid.map(row=>reviewDraftPrices(row,index)));
+      const kept = valid.slice(0,turns.length);
+      const carried = turn.saved ? valid : kept;
+      const active = new Set(requested);
+      for (const row of carried) for (const id of row.batchVersions.keys()) active.add(id);
+      for (const id of batches.keys()) if (!active.has(id)) { batches.delete(id); versions.delete(id); }
+      const materialStamps = turn.saved?.materialStamps ?? source?.materialStamps ?? [];
+      // 流中还要保护本次带入的旧回答，落库时只记本轮直接使用的原始材料。
+      const liveStamps = new Set(materialStamps);
+      for (const row of kept) for (const stamp of row.materialStamps ?? []) liveStamps.add(stamp);
+      const invalidated = excluded.some(id => !rows[0]?.excluded?.includes(id));
+      prepared = { messages:[], ...source, turns, screenshots:screenshotTexts(batches), batchVersions:versions,
+        replay:turn.saved && reviewDraftPrices(turn.saved,index),
+        materialStamps, liveStamps:[...liveStamps], excluded, invalidated,
+        version:fingerprint([turn.conversationId,materialStamps,[...versions]]) };
+      return prepared;
+    }
     async function prepare(deadline) {
       const signal = AbortSignal.any([deadline, lifetime]);
+      if (chat) return prepareChat(signal);
       const source = materials(currentLead());
       const prior = turn.saved ?? turn.previous;
       let invalidated = prior && prior.sourceVersion !== source.sourceVersion;
       const batches = new Map(), batchVersions = new Map();
       const inherited = !invalidated && prior ? prior.batchVersions.keys() : [];
       for (const batchId of new Set([...requested, ...inherited])) {
-        const batch = identity.session.bindingId && await whileActive(signal, () => confirmedBatch({
-          personId: identity.person.id, bindingId: identity.session.bindingId, customerId, batchId }));
+        const batch = await readBatch(batchId,signal);
         if (typeof batch?.text !== 'string' || !batch.text.trim()) {
           if (requested.has(batchId) || turn.saved) throw batchUnavailable();
           invalidated = true;
@@ -209,56 +245,83 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
         }
       }
       if (invalidated && turn.saved) throw changed();
-      const screenshots = [], seen = new Set();
-      for (const [id, batch] of batches) {
-        if (invalidated && !requested.has(id)) { batchVersions.delete(id); continue; }
-        const text = batch.evidence ? batch.evidence.filter(row => {
-          if (seen.has(row.id)) return false;
-          seen.add(row.id);
-          return true;
-        }).map(row => row.text).join('\n') : batch.text;
-        if (text) screenshots.push(text);
-        charCount += [...text].length;
+      if (invalidated) for (const id of batches.keys()) {
+        if (!requested.has(id)) { batchVersions.delete(id); batches.delete(id); }
       }
+      const screenshots = screenshotTexts(batches);
       signal.throwIfAborted();
       const current = currentLead();
       if (requested.size && materials(current).sourceVersion !== source.sourceVersion) throw changed();
-      prepared = { ...source, ...(!general && timeline(source)), screenshots, batchVersions, invalidated,
+      prepared = { ...source, ...(!general && coachTimeline(source.history, source.recordings)), screenshots, batchVersions, invalidated,
         version:fingerprint([source.sourceVersion, [...batchVersions]]),
         turns: !invalidated && turn.previous ? turn.previous.history : [] };
       return prepared;
     }
     async function knowledgeFor(signal) {
-      const result = await whileActive(signal, () => sidebarKnowledge(loadKnowledge, {
-        messages: prepared.messages, pastedText, question:promptQuestion,
+      const result = general && asksPrivate(question) ? {knowledgeStatus:'no-match',knowledge:[],privateQuery:true} :
+        await whileActive(signal, () => sidebarKnowledge(loadKnowledge, {
+        messages:prepared.messages, pastedText, question,
+        coach:{ turns:turn.saved?.searchTurns ?? prepared.turns, screenshots:prepared.screenshots, suggestionId:preset,hasCustomer:!general },
       }));
       knowledgeVersion = fingerprint(result);
       return result;
     }
     // 其他连接提交看 data_version，同一连接的提交看 total_changes()。
     // 只在有写入时重读材料，避免每个模型分块都装载全部录音与聊天。
-    let checkpoint;
+    let checkpoint, checkpointDb;
     function checkedLead() {
       const lead = currentLead(true);
       if (!general) {
-        const stamp = storage.read?.(db => db.prepare(
-          'SELECT data_version || char(58) || total_changes() AS stamp FROM pragma_data_version').get().stamp);
-        if (stamp === undefined || stamp !== checkpoint) {
-          if (materials(lead).sourceVersion !== prepared.sourceVersion) throw changed();
+        const { db, stamp } = storage.read?.(db => ({ db, stamp:db.prepare(
+          'SELECT data_version || char(58) || total_changes() AS stamp FROM pragma_data_version').get().stamp })) ?? {};
+        if (stamp === undefined || db !== checkpointDb || stamp !== checkpoint) {
+          const fresh = materials(lead);
+          if (chat ? !prepared.liveStamps.every(stamp => fresh.available.has(stamp))
+            : fresh.sourceVersion !== prepared.sourceVersion) throw changed();
+          checkpointDb = db;
           checkpoint = stamp;
         }
       }
       return lead;
     }
+    async function checkBatches(signal) {
+      if (!await batchesCurrent(prepared, identity, customerId, confirmedBatch, work => whileActive(signal, work))) throw changed();
+      signal.throwIfAborted();
+      checkedLead();
+    }
+    async function runChat(context, signal) {
+      // 其他进程写入、评级拒联等没有本进程的提交回调，等待上游时也要取消。
+      watchdog = setInterval(() => {
+        try { currentLead(true); }
+        catch (error) { local.abort(error); }
+      }, 1500);
+      const send = (name, data) => {
+        signal.throwIfAborted();
+        if (name === 'delta') return checkBatches(signal).then(() => event(name, data));
+        currentLead(true);
+        event(name, data);
+      };
+      const result = await answerChat({ options, input, prepared, turn, context, signal,
+        send, check:() => checkBatches(signal), open });
+      await checkBatches(signal);
+      return result;
+    }
     async function run(deadline) {
       const signal = AbortSignal.any([deadline, lifetime]);
       const { messages, history, recordings, sequence, screenshots, turns, version, invalidated } = prepared;
-      const { knowledge, knowledgeStatus } = await knowledgeFor(signal);
+      const { knowledge, knowledgeStatus, sync, privateQuery, hit } = chat ? {} : await knowledgeFor(signal);
       const current = checkedLead();
-      const context = { question:promptQuestion, knowledge, turns };
+      const context = { question:promptQuestion, knowledge, turns, ...(sync && {spaceKnowledge:sync}) };
       const meta = { conversationId:turn.conversationId, requestId, contextVersion:version,
-        knowledge:knowledge.map(({ ref, title, url }) => ({ ref, title, url })), knowledgeStatus };
+        knowledge:knowledge?.map(({ ref, title, url }) => ({ ref, title, url })), knowledgeStatus, ...(sync && {knowledgeSync:sync}) };
+      if (chat && general) return runChat(context, signal);
       if (general) {
+        if (privateQuery || hit===false && !canAnswerWithoutLookup(context)) {
+          const text=privateQuery ? '本次可用的知识资料中没有查到。' : '当前可读的知识资料没有命中，请核对资料范围。';
+          open(meta);
+          event('delta',{text});
+          return {refs:[],...verifyPrices(text,[],[])};
+        }
         context.mode = meta.mode = 'general';
         const result = await whileActive(signal, () => generate(context, signal, undefined, () => open(meta)));
         // 等完整引用到齐后核价，跨帧金额也不能以原文提前出站。
@@ -274,13 +337,14 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
       const facts = chatWorkspace.customerFactsCompact(current);
       const customer = crmCardView(current, facts, { now:now() });
       const optional = read => { try { return read(); } catch { return undefined; } };
-      const portrait = optional(() => coachPortrait(dossiers?.view(current)));
-      const latestCall = optional(() => latestTranscript(recordings.filter(row => !sequence.linked.has(row.id))));
-      const products = readProfile?.()?.products?.map(product => product?.name).filter(name => typeof name === 'string' && name.trim());
+      const portrait = chat ? prepared.portrait : optional(() => coachPortrait(dossiers?.view(current)));
+      const latestCall = chat ? prepared.latestCall : optional(() => latestTranscript(recordings.filter(row => !sequence.linked.has(row.id))));
+      const products = !chat && (loadKnowledge.catalog?.() ?? readProfile?.()?.products)?.map(product => product?.name).filter(name => typeof name === 'string' && name.trim());
       Object.assign(context, { customer, messages, pastedText, screenshots,
         hasIncomingChat: facts?.incomingCount > 0 || history.some(row => row.direction === 'incoming' && row.text?.trim()),
         ...(customer.stage && { stage:customer.stage }), grade:customer.grade.grade, systemTags:customer.systemTags,
         ...(portrait && { portrait }), ...(latestCall && { latestCall }), ...(products?.length && { products }) });
+      if (chat) return runChat(context, signal);
       Object.assign(meta, { customerId, generation, ...(invalidated && { invalidatedReason:'context_changed' }),
         ...(missingCalls && { missingCalls }), evidenceCoverage:customer.actionBucket.evidenceCoverage, ...(preset && { preset }) });
       let sentence = '';
@@ -310,6 +374,16 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
       const timeout = setTimeout(() => timer.abort(new RequestError(504, '复核超时', { code:'AI_TIMEOUT' })), timeoutMs);
       try {
         await prepare(timer.signal);
+        if (chat) {
+          const { meta, answer } = prepared.replay;
+          const signal = AbortSignal.any([timer.signal,lifetime]);
+          await checkBatches(signal);
+          open(meta);
+          event('delta', { text:answer.text });
+          event('answer', answer);
+          event('done', {});
+          return;
+        }
         await knowledgeFor(AbortSignal.any([timer.signal,lifetime]));
         checkedLead();
         if (knowledgeVersion !== turn.saved.knowledgeVersion) throw changed();
@@ -328,12 +402,18 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
         const result = await budget.run(identity.actor, run, { timeoutMs, prepare });
         lifetime.throwIfAborted();
         checkedLead();
+        if (chat) {
+          turn.finish(result, checkedLead);
+          event('answer', result.answer);
+          event('done', {});
+          return;
+        }
         event(general ? 'answer' : 'drafts', result);
         event('done', {});
         const answer = events.filter(([name]) => name === 'delta').map(([,data]) => data.text).join('');
         const exchange = { question:promptQuestion, answer:truncate(answer, 2000),
           ...(!general && { pastedText, drafts:result.items.map(item => item.text) }) };
-        turn.finish({ events, knowledgeVersion, sourceVersion:prepared.sourceVersion, batchVersions:prepared.batchVersions,
+        turn.finish({ events, knowledgeVersion, searchTurns:prepared.turns, sourceVersion:prepared.sourceVersion, batchVersions:prepared.batchVersions,
           history:[...prepared.turns,exchange] });
       } catch (cause) {
         let error = cause;
@@ -350,8 +430,9 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
         if (!output) response.reject(error);
         else if (!cancelled) event('error', { code, message:error.message });
       } finally {
-        turn.release();
+        try { turn.release(); } catch { /* 进程异常时由租约过期清理 */ }
         clearInterval(heartbeat);
+        clearInterval(watchdog);
         registration.release();
         if (output && !cancelled) output.close();
         try { log({ customerId, charCount, elapsedMs:now()-started, code }); } catch { /* 日志故障不影响关流。 */ }
@@ -359,5 +440,5 @@ function createRoute({ storage, mobileAuth, customerAccess = createCustomerAcces
     }
     void serve();
     return response.promise;
-  }, general ? undefined : missing);
+  }, generalOnly ? undefined : missing);
 }

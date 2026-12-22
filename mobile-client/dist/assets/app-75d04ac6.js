@@ -82,6 +82,7 @@ const errorMessages = Object.freeze({
   DIRECTION_REQUIRED: '请先选择每条消息的发送方（客户或销售）。',
   HIGH_RISK_REVIEW_REQUIRED: '这批截图存在风险提示，请展开逐条核对后再确认入档。',
   COACH_REQUEST_IN_PROGRESS: 'AI 军师正在处理相同请求，请稍候。',
+  COACH_CONVERSATION_MISMATCH: '当前客户与军师会话不符，请新建会话。',
   DEAL_NOT_FOUND: '找不到对应的成交记录，请刷新核对。',
   MOMENTS_RETIRED: '朋友圈功能已下线。',
 });

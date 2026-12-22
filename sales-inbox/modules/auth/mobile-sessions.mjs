@@ -36,6 +36,12 @@ export function revokeMobilePerson(storage, personId, { bindingId } = {}, reason
   if (!personId || (bindingId !== undefined && !validBinding(bindingId))) throw new TypeError('无效的撤权范围');
   const code = bindingId === undefined ? reason : 'MOBILE_BINDING_REVOKED';
   return storage.transaction(() => {
+    storage.read(db => {
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coach_chat_turns'").get()) {
+        db.prepare('DELETE FROM coach_chat_turns WHERE person_id=? AND (? IS NULL OR binding_id=?)')
+          .run(personId, bindingId ?? null, bindingId ?? null);
+      }
+    });
     // 发码后尚未换出的会话也在撤权范围内，避免恢复岗位后旧码重新生效。
     storage.read(db => db.prepare(`UPDATE mobile_one_time SET payload=json_set(payload, '$.denial', ?)
       WHERE kind='exchange' AND payload->>'$.personId'=? AND (? IS NULL OR payload->>'$.bindingId'=?)

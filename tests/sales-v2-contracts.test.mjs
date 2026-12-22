@@ -62,7 +62,9 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/customers/:id/screenshots/discard sales_wecom']],
     ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer', 'POST /sales/m-api/boss/radar boss_feishu']],
     ['redline', 'A+B', ['GET /sales/m-api/redline/alerts mobile_bearer', 'POST /sales/m-api/redline/alerts/:id/resolve mobile_bearer']],
-    ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom', 'POST /sales/m-api/coach/general sales_wecom']],
+    ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom', 'POST /sales/m-api/coach/general sales_wecom',
+      'POST /sales/m-api/coach/chat sales_wecom', 'GET /sales/m-api/coach/conversations sales_wecom',
+      'GET /sales/m-api/coach/conversations/:id sales_wecom', 'GET /sales/m-api/coach/suggestions sales_wecom']],
     ['handoffsAndMoments', 'B', [
       'GET /sales/m-api/customers/:id/handoffs mobile_bearer', 'POST /sales/m-api/customers/:id/handoffs sales_wecom',
       'POST /sales/m-api/moments/draft sales_wecom',
@@ -83,7 +85,7 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       if (!['intakeEvents', 'wecomCallback'].includes(id) && path !== bossSalesPath) {
         assert.ok(path.startsWith(contracts.MOBILE_API_PREFIX + '/'), path);
       }
-      assert.equal(responseType, id === 'sidebarCoach' ? 'text/event-stream' : undefined);
+      assert.equal(responseType, id === 'sidebarCoach' && method === 'POST' ? 'text/event-stream' : undefined);
       return key + ' ' + auth;
     });
     assert.deepEqual(actual.sort(), operations.sort(), id);
@@ -140,7 +142,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
     'SANDBOX_BLOCKED', 'AI_DISABLED', 'AI_QUOTA_EXCEEDED', 'AI_TIMEOUT', 'AI_OUTPUT_INVALID',
     'AI_UPSTREAM_ERROR', 'MODEL_LIMIT', 'MODEL_PAUSED', 'CLIENT_DISCONNECTED', 'CUSTOMER_ACCESS_REVOKED',
     'DRAFTS_BLOCKED', 'NURTURE_MODE', 'DUPLICATE_CHECKIN', 'CHECKIN_NOT_FOUND',
-    'MOMENTS_RETIRED', 'COACH_REQUEST_IN_PROGRESS',
+    'MOMENTS_RETIRED', 'COACH_REQUEST_IN_PROGRESS', 'COACH_CONVERSATION_MISMATCH',
   ];
   assert.deepEqual(contracts.MOBILE_ERROR_CODES, Object.fromEntries(errors.map(code => [code, code])));
   assert.deepEqual(contracts.CRM_V2_EXTRA_FIELDS, ['schema', 'terminalAt', 'gradeLastCustomerAt', 'contactRestrictionReason']);

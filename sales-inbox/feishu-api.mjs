@@ -193,12 +193,17 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       }
       if (response.ok && code === 0) return body;
       const invalidToken = response.status === 401 || expiredCodes.has(code);
-      const forbidden = response.status === 403 || permissionCodes.has(code);
+      const forbidden = response.status === 403 || permissionCodes.has(code) || Boolean(body?.error?.permission_violations?.length);
       const conflict = response.status === 409 || path.startsWith('/docx/') && revisionCodes.has(code);
       const status = limited ? 429 : invalidToken ? 401 : forbidden ? 403 : conflict ? 409 : 502;
       const reason = limited ? '飞书请求频率过高，请稍后重试。'
         : invalidToken ? '飞书应用访问凭证已失效。' : forbidden ? '飞书应用访问权限不足。' : '飞书开放平台操作失败。';
+      const missingScopes = forbidden && Array.isArray(body?.error?.permission_violations)
+        ? body.error.permission_violations.map(v => v?.subject).filter(s => typeof s === 'string' && /^[a-z][a-z0-9_.:-]{2,90}$/.test(s)) : [];
       throw new FeishuApiError(status, reason + '（飞书错误码 ' + (code ?? response.status) + '）', {
+        ...(missingScopes.length && { missingScopes }),
+        ...(limited && { retrySeconds:Number(response.headers.get('retry-after') || response.headers.get('x-ogw-ratelimit-reset')) || 1 }),
+        ...(response.status === 404 && { missing:true }),
         code: code ?? response.status, invalidToken, forbidden, ...(diagnostic && { diagnostic }),
         definitelyNotSent: limited || invalidToken || forbidden || conflict,
       });
@@ -450,7 +455,10 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
   async function wikiNodes(args) {
     const space = flag(args, '--space-id');
     if (!tokenValue(space)) throw invalidArguments('请配置飞书知识库空间标识。');
-    const data = await request('/wiki/v2/spaces/' + enc(space) + '/nodes?page_size=' + enc(flag(args, '--page-size') || '50'),
+    const parent = flag(args,'--parent-node-token'), cursor = flag(args,'--page-token');
+    const params = new URLSearchParams({ page_size:flag(args,'--page-size') || '50',
+      ...(parent && { parent_node_token:parent }), ...(cursor && { page_token:cursor }) });
+    const data = await request('/wiki/v2/spaces/' + enc(space) + '/nodes?' + params,
       {}, 'wiki:' + space, 'nodes');
     if (!Array.isArray(data.items) || typeof data.has_more !== 'boolean') throw invalidResponse();
     return { nodes: data.items, has_more: data.has_more, ...(data.page_token ? { page_token: data.page_token } : {}) };

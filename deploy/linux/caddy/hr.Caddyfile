@@ -1,7 +1,8 @@
 # Import only for the private HR domain. Set the VPN range before enabling it.
 {$DSH_HR_DOMAIN:hr.example.com} {
 	route {
-		encode zstd gzip
+		@compressible not path /sales/m-api/sidebar/coach /sales/m-api/coach/general /sales/m-api/coach/chat
+		encode @compressible zstd gzip
 		header Strict-Transport-Security "max-age=31536000"
 		@internal path /api/hr /api/hr/* /internal /internal/* /healthz
 		respond @internal 404

@@ -1,0 +1,233 @@
+import { randomUUID } from 'node:crypto';
+import { reply } from '../../core/http.mjs';
+import { RequestError } from '../../core/request-error.mjs';
+import { isContactRestricted } from '../../purchase-grading.mjs';
+import { sidebarKnowledge } from '../../feishu-reply-knowledge.mjs';
+import { batchStampsCurrent, chatMaterials, materialsCurrent, referencesCurrent, reviewReferences } from './coach-chat-sources.mjs';
+import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
+import { assertSalesTenant, boundedText, fields, invalid, missing, mobileTenantRoute, parameters, readSnapshot, wrongMethod } from '../mobile-api/shared.mjs';
+import { fingerprint } from './coach-conversations.mjs';
+import { listChats, readChat } from './coach-chat-store.mjs';
+import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
+import { matchingStrategies, verifyPrices } from './coach-model.mjs';
+import { asksPrivate } from './knowledge-index.mjs';
+
+const base = '/sales/m-api/coach/';
+export const chatSpec = { path:base+'chat', kind:'exact', transport:'web', access:'team', bodyLimit:64*1024 };
+const listSpec = { ...chatSpec, path:base+'conversations' };
+const detailSpec = { ...listSpec, path:listSpec.path+'/:id', matcher:/^\/sales\/m-api\/coach\/conversations\/[\w.-]{1,128}$/ };
+const suggestionSpec = { ...chatSpec, path:base+'suggestions' };
+export const chatSpecs = [chatSpec, listSpec, detailSpec, suggestionSpec];
+
+function customerKey(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(value)) throw invalid();
+  return value;
+}
+
+export function parseChat(body) {
+  fields(body, ['requestId','question','pastedText','conversationId','customerId','batchIds','contextBatchIds','suggestionId','generation']);
+  const { customerId, batchIds = [], contextBatchIds = [], suggestionId, generation, conversationId } = body;
+  const requestId = boundedText(body.requestId, 256);
+  const question = boundedText(body.question === undefined ? '' : body.question, 2000, true);
+  const pastedText = boundedText(body.pastedText === undefined ? '' : body.pastedText, 6000, true);
+  if (customerId !== undefined) customerKey(customerId);
+  if (suggestionId !== undefined) boundedText(suggestionId, 128);
+  if (generation !== undefined && (!Number.isSafeInteger(generation) || generation < 0)) throw invalid();
+  if (!Array.isArray(batchIds) || !Array.isArray(contextBatchIds)) throw invalid();
+  const ids = [...batchIds,...contextBatchIds];
+  if (ids.length && !customerId || !ids.length && !question && !pastedText) throw invalid();
+  for (const id of ids) boundedText(id, 256);
+  return { requestId, question, pastedText, customerId, batchIds, contextBatchIds, suggestionId, generation,
+    conversationId:conversationId === undefined ? undefined : boundedText(conversationId,128) };
+}
+
+const snapshotNote = sync => '\n当前参考的是 '+sync.syncedAt+' 的知识快照，部分资料未能及时刷新，请核实最新口径。';
+
+// 生成完成后，快照可能在下次查看或重试前越过 5 分钟。只改变展示，不覆盖原始回执。
+export function reviewDraftPrices(row,index) {
+  const used=(row.references ?? []).flatMap(([ref,stamp])=>{
+    const source=index.get(stamp);
+    return source ? [{...source,ref}] : [];
+  });
+  const sync=used.find(source=>source.priceStale)?.sync;
+  if (!sync) return row;
+  const fresh=used.filter(source=>!source.priceStale);
+  const drafts=row.answer.drafts.map(draft=>{
+    if (draft.priceVerification.priceUnverified || !draft.priceVerification.citations.length) return draft;
+    return {...draft,...verifyPrices(draft.text,fresh,draft.refs,{strict:true})};
+  });
+  const text=row.answer.text+(row.meta.knowledgeSync?.state==='stale' ? '' : snapshotNote(sync));
+  return {...row,meta:{...row.meta,knowledgeSync:sync},answer:{...row.answer,text,drafts}};
+}
+
+export async function answerChat({ options, input, prepared, turn, context, signal, send, check, open }) {
+  const { generate, loadKnowledge, readProfile, understandingMs = 4500, timeoutMs = 60000 } = options;
+  const { question, pastedText, customerId, suggestionId, generation, requestId } = input;
+  const { messages, screenshots, turns, invalidated, version } = prepared;
+  const products = loadKnowledge.catalog?.() ?? readProfile?.()?.products?.map(({ name, productId, aliases }) => ({ name,productId,aliases })) ?? [];
+  const privateQuery = !customerId && asksPrivate(question || pastedText);
+  Object.assign(context, { mode:'chat', products, suggestionId, pastedText });
+  const status = stage => send('status', { stage });
+  await check();
+  open();
+  status('understanding');
+  const short = AbortSignal.any([signal, AbortSignal.timeout(Math.min(understandingMs, Math.floor(timeoutMs / 4)))]);
+  let model;
+  try {
+    if (!privateQuery) model = await whileActive(short, () => generate(understandingContext(context), short, undefined, () => {}));
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof RequestError && ['MODEL_LIMIT','MODEL_PAUSED','SANDBOX_BLOCKED'].includes(error.code)) throw error;
+  }
+  await check();
+  const intent = resolveIntent(context, model, !model && customerId ? matchingStrategies(context) : []);
+  status('searching');
+  const result = privateQuery ? {knowledge:[],knowledgeStatus:'no-match'} : await whileActive(signal, () => sidebarKnowledge(loadKnowledge, {
+    messages, question, pastedText, coach:{ turns, screenshots, suggestionId, intent,hasCustomer:!!customerId },
+  }));
+  await check();
+  const { knowledge, knowledgeStatus, sync, differences } = result;
+  const missingCalls = messages.filter(m => m.direction === 'system' && /原话未知|未取得转写/.test(m.text)).length;
+  const meta = { conversationId:turn.conversationId, customerId:customerId ?? null, requestId, generation,
+    contextVersion:version, knowledgeStatus, knowledge:knowledge.map(({ ref,title,url }) => ({ ref,title,url })),
+    ...(sync && {knowledgeSync:sync}),
+    ...(missingCalls && { missingCalls }), ...(invalidated && { invalidatedReason:'context_changed' }) };
+  send('meta',meta);
+  status('answering');
+  Object.assign(context, { knowledge, knowledgeStatus, knowledgeSync:sync, intent:{ ...intent, products:result.products || [] } });
+  let answer;
+  const missingFact=result.hit===false && !customerId && !canAnswerWithoutLookup(context);
+  if (privateQuery || result.privateQuery || missingFact || differences?.length) {
+    const refs=[...new Set((differences || []).flat().map(row=>row.ref))];
+    const text=refs.length ? '知识库中同一条件有不同报价，请先核对出处，暂不要对客报价。\n'+
+      differences.map(group=>group.map(row=>row.name+' '+row.tier+' '+row.amount+'元'+(row.project?'（按工程量核定）':'')+' ['+row.ref+']').join('，')).join('\n') :
+      !privateQuery && sync && !['ready','partial','stale'].includes(sync.state) ? '知识库尚未就绪，暂时无法核实，请联系管理员检查同步状态。' :
+      !privateQuery && sync?.state==='partial' ? '本次可读资料中没有查到，部分知识来源暂时无法读取。' : '本次可用的知识资料中没有查到。';
+    await send('delta',{text});
+    answer={text,refs,drafts:[],priceVerification:{priceUnverified:!!refs.length,citations:refs}};
+  } else answer=await whileActive(signal, () => generate(context, signal, send, () => {}));
+  if (sync?.state==='stale' && !result.privateQuery) {
+    const text=snapshotNote(sync);
+    await send('delta',{text});
+    answer={...answer,text:answer.text+text};
+  }
+  const user = { messageId:randomUUID(), role:'user', text:question,
+    attachments:{ pastedChars:[...pastedText].length, screenshotCount:new Set([...input.batchIds,...input.contextBatchIds]).size } };
+  const used = new Set([...answer.refs,...answer.drafts.flatMap(draft => draft.refs)]);
+  const references = (result.stamps ?? []).filter(([ref]) => used.has(ref));
+  return { meta, user, answer:{ messageId:randomUUID(), ...answer }, excluded:prepared.excluded,
+    products:result.products, references, materialStamps:prepared.materialStamps, batchVersions:prepared.batchVersions };
+}
+
+export async function batchesCurrent(row, identity, customerId, confirmedBatch, wait) {
+  for (const [batchId, version] of row.batchVersions) {
+    const batch = await wait(() => confirmedBatch({ personId:identity.person.id, bindingId:identity.session.bindingId, customerId, batchId }));
+    if (!batch || fingerprint(batch) !== version) return false;
+  }
+  return true;
+}
+
+function historyAnswer(row, stale, index) {
+  const { answer, at, meta } = row;
+  const shown = { ...answer, role:'assistant', at, knowledge:meta.knowledge };
+  const knowledgeChanged = !referencesCurrent(row,index);
+  if (!stale && !knowledgeChanged) return {...shown,...reviewDraftPrices(row,index).answer};
+  // 已失效的建议不再提供可操作草稿。无法复核当时知识版本时也不展示旧金额。
+  if (knowledgeChanged) {
+    const remaining = (row.references ?? []).filter(([,stamp]) => index.has(stamp))
+      .map(([ref,stamp]) => ({ ...index.get(stamp),ref }));
+    Object.assign(shown, verifyPrices(answer.text,remaining,answer.priceVerification.citations,{ strict:true, partial:true }));
+    shown.priceVerification.priceUnverified ||= answer.priceVerification.priceUnverified;
+  }
+  return { ...shown, stale:true, drafts:[] };
+}
+
+export function chatReadRoutes(options) {
+  const { storage, mobileAuth, ratingFor, customerAccess = createCustomerAccess({ storage }), now = Date.now,
+    loadKnowledge, confirmedBatch } = options;
+  function authenticate(request) {
+    const identity = mobileAuth(request);
+    if (!['sales_pc','sales_wecom'].includes(identity.session.sessionKind)) {
+      throw new RequestError(403, '请使用销售会话', { code:'MOBILE_SCOPE_FORBIDDEN' });
+    }
+    assertSalesTenant(identity);
+    return identity;
+  }
+  const handler = mobileTenantRoute(authenticate, async (request, identity, url) => {
+    if (request.method !== 'GET') throw wrongMethod();
+    function leadFor(id, hide = true) {
+      const lead = storage.getCustomer(id)?.body;
+      try {
+        if (!lead?.crmV2 || lead.wecom?.removed) throw missing();
+        customerAccess.authorize(lead, identity);
+        if (isContactRestricted(lead, ratingFor?.(lead))) {
+          throw new RequestError(409, '客户已设勿扰，军师不再给主动跟进建议', { code:'CONTACT_RESTRICTED' });
+        }
+        return lead;
+      } catch (error) {
+        if (hide && error instanceof RequestError) return null;
+        throw error;
+      }
+    }
+    if (url.pathname === suggestionSpec.path) {
+      const { customerId } = parameters(url.searchParams,['customerId']);
+      if (!customerId) return reply(200,{ items:suggestions() });
+      return readSnapshot(storage, () => {
+        const lead = leadFor(customerKey(customerId), false);
+        const { history, recordings, portrait } = chatMaterials(lead,options);
+        const items = suggestions({ messages:history.slice(-30), portrait, stage:lead.crmV2.stage,
+          hasIncomingChat:history.some(row => row.direction === 'incoming'), latestCall:recordings.some(row => row.kind !== 'markdown') });
+        return reply(200,{ items });
+      });
+    }
+    if (url.pathname === listSpec.path) {
+      const params = parameters(url.searchParams,['customerId','cursor','limit']);
+      if (params.customerId) customerKey(params.customerId);
+      return readSnapshot(storage, () => reply(200, storage.read(db => listChats(db,now(),identity,params,leadFor))));
+    }
+    if (!detailSpec.matcher.test(url.pathname)) throw missing();
+    parameters(url.searchParams, []);
+    const conversationId = url.pathname.split('/').at(-1);
+    const read = () => readSnapshot(storage, () => {
+      identity = authenticate(request);
+      return storage.read(db => readChat(db,now(),identity,conversationId,leadFor));
+    });
+    const { rows, customerId } = read();
+    const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
+    const wait = work => whileActive(deadline,work);
+    const index = await reviewReferences(rows,loadKnowledge,wait);
+    const versions = new Map();
+    for (const row of rows) {
+      for (const batchId of row.batchVersions.keys()) {
+        if (versions.has(batchId)) continue;
+        const batch = await wait(() => confirmedBatch({ personId:identity.person.id,
+          bindingId:identity.session.bindingId,customerId,batchId })).catch(() => null);
+        versions.set(batchId,batch && fingerprint(batch));
+      }
+    }
+    const { lead, rows:current, ...info } = read();
+    const source = lead && chatMaterials(lead,options);
+    const messages = current.flatMap(row => {
+      const stale = !materialsCurrent(row,source) || !batchStampsCurrent(row,versions);
+      return [{ ...row.user, at:row.at }, historyAnswer(row,stale,index)];
+    });
+    return reply(200, { ...info, messages });
+  });
+  return [listSpec,detailSpec,suggestionSpec].map(spec => [spec.path,handler]);
+}
+
+// 即使注入的读取器没有取消接口，也要及时结束等待、释放会话和计时器。
+export async function whileActive(signal, work) {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers();
+  const abort = () => stopped.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    const result = await Promise.race([stopped.promise, Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return work();
+    })]);
+    signal.throwIfAborted();
+    return result;
+  } finally { signal.removeEventListener('abort', abort); }
+}

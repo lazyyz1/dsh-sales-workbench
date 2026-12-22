@@ -30,7 +30,7 @@ const accountsPath = wecomAccountsRouteSpec.path;
 mobileApi.push({ method: 'GET', path: MOBILE_API_PREFIX + '/boss/board', matcher: /^\/sales\/m-api\/boss\/board$/ });
 mobileApi.push({ method: 'GET', path: accountsPath, matcher: new RegExp('^' + accountsPath + '$') },
   ...['POST', 'PATCH'].map(method => ({ method, path: accountsPath, matcher: wecomAccountPath })));
-const coachPaths = new Set([MOBILE_API_PREFIX + '/sidebar/coach', MOBILE_API_PREFIX + '/coach/general']);
+const coachPaths = new Set([MOBILE_API_PREFIX + '/sidebar/coach', MOBILE_API_PREFIX + '/coach/general', MOBILE_API_PREFIX + '/coach/chat']);
 const screenshotRoute = MOBILE_API_PREFIX + '/customers/:id/screenshots';
 const oauthRoute = /^\/sales\/m-api\/auth\/(wecom|feishu)\/(?:start|callback)$/;
 const oauthOrigins = {
