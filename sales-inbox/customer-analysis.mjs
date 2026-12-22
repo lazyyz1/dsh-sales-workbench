@@ -292,7 +292,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const facts = dossierContext(dossier);
     const purchaseEdits = enablePurchases ? (lead.events || []).filter(item => item.type === 'purchase-fact') : [];
     const profile = readProfile?.();
-    const purchaseFacts = enablePurchases ? purchaseInput(lead, read(gradeFile)[lead.id]) : undefined;
+    const purchaseFacts = enablePurchases ? purchaseInput(lead, read(gradeFile)[lead.id], dateFor(now()), profile) : undefined;
     const kinds = { budget: 'budget', need: 'needs', decision: 'decision' };
     const memory = longTermFacts.filter(item => !kinds[item.kind] || !Object.hasOwn(facts, kinds[item.kind]));
     // The generated grade is an output. Including it in the cache key would immediately invalidate this analysis.

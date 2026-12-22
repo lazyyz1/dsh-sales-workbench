@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { createBusinessProfile, defaultBusinessProfile, retiredProducts, validateBusinessProfile } from '../sales-inbox/business-profile.mjs';
+import { createBusinessProfile, defaultBusinessProfile, legacyProducts, retiredProducts, validateBusinessProfile } from '../sales-inbox/business-profile.mjs';
 import { createWorkbench } from '../sales-inbox/store/index.mjs';
 import { databaseName } from '../sales-inbox/store/schema.mjs';
 import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
@@ -16,7 +16,7 @@ export function migrateProducts(folder, { dryRun = false, env = process.env } = 
   try {
     const current = settings.get('business_profile');
     if (!current) throw new Error('未找到已有业务配置，请核对数据目录');
-    const retiredIds = new Set(retiredProducts.map(row => row.productId));
+    const retiredIds = new Set([...legacyProducts, ...retiredProducts].map(row => row.productId));
     const retired = current.products.filter(row => retiredIds.has(row.productId));
     const retained = current.products.filter(row => !retiredIds.has(row.productId));
     const feishu = settings.get('feishu') || {};
@@ -33,7 +33,7 @@ export function migrateProducts(folder, { dryRun = false, env = process.env } = 
     validateBusinessProfile({ ...current, products });
     const changed = !isDeepStrictEqual(products, current.products);
     if (changed && !dryRun) {
-      // 第 1 版通常动态读取默认配置。迁移须保留库内所有其他已存字段。
+      // 第 1 版的非产品配置通常动态读取默认值。迁移须保留库内所有其他已存字段。
       const writable = createWorkbenchConfig(folder, { env, storage });
       try {
         const profile = createBusinessProfile({ settings: writable, storage, defaults: () => current });

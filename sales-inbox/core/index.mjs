@@ -183,7 +183,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const defaults = () => defaultBusinessProfile({ company: settings.get('company'), feishu: settings.get('feishu'), worker: settings.get('worker') });
   const profile = createBusinessProfile({ settings, storage, defaults, opportunities: () =>
     Object.entries(storage.readFile('sales-grade-suggestions.json', {})).flatMap(([leadId, row]) =>
-      (row.purchases?.items || []).map(item => ({ leadId, opportunityId: item.id, name: item.name }))) });
+      (row.purchases?.items || []).map(item => ({ leadId, opportunityId: item.id, name: item.name, productId: item.productId }))) });
   const readProfile = () => projectionValue([readProfile], profile.read);
   const tableSettings = new Map([
     ['DSH_SALES_FEISHU_LEADS_TABLE', 'leadsTable'], ['DSH_SALES_FEISHU_WECOM_REPORT_TABLE', 'wecomTable'],

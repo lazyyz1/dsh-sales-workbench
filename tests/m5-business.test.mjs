@@ -66,6 +66,53 @@ test('M5 encrypted business defaults, collision preview and four independent per
   }
 });
 
+test('已有第 1 版和后续版四款目录在重启、预览及单改开关时均保留别名和资料节点', t => {
+  const { folder, storage } = fixture(t);
+  const settings = createWorkbenchConfig(folder, { env: { DSH_SALES_CONFIG_KEY: 'f'.repeat(64) }, storage });
+  t.after(() => settings.clear());
+  for (const revision of [1, 6]) {
+    const saved = defaultBusinessProfile({ feishu: { product: 'oldPage', principles: 'oldRules' } });
+    saved.revision = revision;
+    saved.products = saved.products.slice(0, 4);
+    saved.products[2].aliases.push('天工少年');
+    settings.setMany({ business_profile: saved });
+    const profile = createBusinessProfile({ settings, storage, defaults: defaultBusinessProfile,
+      opportunities: () => [{ name: '天工少年' }, { name: '入企' }, { name: '私董会' }] });
+    assert.deepEqual(profile.read().products, saved.products);
+    const preview = profile.update({ action: 'preview-products', products: profile.read().products });
+    assert.deepEqual(preview.opportunities.map(row => row.productId), ['shaoer-xiangmu', null, null]);
+    assert.deepEqual(settings.get('business_profile'), saved);
+    profile.update({ action: 'save', revision, profile: { automation: { ...saved.automation, autoUploadDaily: true } } });
+    assert.deepEqual(settings.get('business_profile').products, saved.products);
+  }
+});
+
+test('客户规则页手动新增三款的空编号仅在明确正名时补齐，预览、碰撞与保存一致', t => {
+  const { folder, storage } = fixture(t);
+  const settings = createWorkbenchConfig(folder, { env: { DSH_SALES_CONFIG_KEY: 'e'.repeat(64) }, storage });
+  t.after(() => settings.clear());
+  const saved = defaultBusinessProfile();
+  const added = saved.products.splice(4).map(row => ({ ...row, productId: '' }));
+  saved.products[2].aliases.push('天工少年');
+  settings.setMany({ business_profile: saved });
+  const profile = createBusinessProfile({ settings, storage, defaults: defaultBusinessProfile,
+    opportunities: () => [{ name: '天工少年' }, { name: '私董会' }, { name: '入企' }] });
+  const products = [...structuredClone(saved.products), ...added];
+  const preview = () => profile.update({ action: 'preview-products', products });
+  const save = () => profile.update({ action: 'save', revision: 1, profile: { products } });
+  assert.equal(preview().aliases.length, 1);
+  assert.throws(save, { status: 409 });
+  products[2].aliases.pop();
+  products.push({ ...added[0], name: '自定义' });
+  assert.throws(preview, { status: 400 });
+  assert.throws(save, { status: 400 });
+  products.pop();
+  const ids = ['tiangong-shaonian', 'xinshijie-xuefu', 'ruqi-lianhexiao'];
+  assert.deepEqual(preview().opportunities.map(item => item.productId), ids);
+  assert.deepEqual(settings.get('business_profile'), saved);
+  assert.deepEqual(save().products.slice(4).map(p => p.productId), ids);
+});
+
 test('M5 Feishu knowledge matches configured aliases, coalesces concurrent reads, expires TTL and switches nodes', async () => {
   let current = now;
   const profile = defaultBusinessProfile();
@@ -118,10 +165,78 @@ test('M5 standardizes product ids without merging separate purchase opportunitie
   assert.equal(items[0].id, historical[0].id);
   assert.notEqual(items[0].id, items[1].id);
   const projection = purchaseProjection(lead, { purchases: { items } }, { today: day, profile, evidence });
-  assert.deepEqual(projection.items.map(row => row.productId), ['private-board', 'private-board']);
+  assert.deepEqual(projection.items.map(row => row.productId), ['xinshijie-xuefu', 'xinshijie-xuefu']);
+  assert.equal(items[0].productId, 'private-board');
+  assert.deepEqual(items.map(row => row.proofs.map(p => p.evidence.id)), [['id-M1', 'id-M2'], ['id-M3']]);
   assert.ok(!profile.products.some(row => row.productId === 'private-board'));
   const picture = { purchases: projection.items, activePurchaseId: historical[0].id };
   assert.match(JSON.stringify(buildFollowupGraphicSpecs({ name: lead.name, picture })), /私董会/);
+});
+
+test('旧商机仅凭原编号也能接续现名、去重和保留人工评级，回放不改变历史证据', () => {
+  const profile = defaultBusinessProfile();
+  for (const [productId, oldName, name, currentId] of [
+    ['private-board', '旧权益', '鑫世界学府', 'xinshijie-xuefu'],
+    ['enterprise-custom', '原方案', 'AI 入企·联合校', 'ruqi-lianhexiao'],
+  ]) {
+    const root = salesText('P1', '我需要' + oldName, 0, '客户');
+    const next = salesText('P2', '我需要' + name, 25, '客户');
+    const evidence = [root, next];
+    const [item] = collectPurchaseEvidence([draft(oldName, root)], [root]);
+    const old = { purchases: { items: [{ ...item, productId }] } };
+    const original = structuredClone(old);
+    const customer = { ...lead, activePurchaseId: item.id, events: [
+      { type: 'purchase-grade', purchaseId: item.id, grade: 'A', mode: 'manual', at: at(2) },
+    ] };
+    const input = { raw: [draft(name, next)], evidence, all: evidence, lead: customer, profile, today: day };
+    const purchases = storePurchases({ ...input, old });
+    const replay = storePurchases({ ...input, old: { purchases } });
+    assert.equal(replay.items.length, 1);
+    assert.equal(replay.items[0].productId, productId);
+    assert.deepEqual(replay.items[0].proofs.map(p => p.evidence.id), ['id-P1', 'id-P2']);
+    const { active } = purchaseProjection(customer, { purchases: replay }, { profile, today: day, evidence });
+    assert.deepEqual([active.id, active.productId, active.effective.grade, active.candidate.grade], [item.id, currentId, 'A', 'B']);
+    assert.deepEqual(old, original);
+  }
+});
+
+test('仅有历史产品编号的商机显示可读名称，能继续接收报价，不能串到其他产品', () => {
+  const profile = defaultBusinessProfile();
+  const root = salesText('T1', '我需要私董会', 0, '客户');
+  const other = salesText('T2', '我需要入企定制', 1, '客户');
+  const evidence = [root, other, salesText('T3', '鑫世界学府报价5万元', 2)];
+  const stored = collectPurchaseEvidence([draft('私董会', root), draft('入企定制', other)], evidence);
+  delete stored[0].name;
+  stored[0].productId = 'private-board';
+  const items = collectPurchaseEvidence([], evidence, stored, evidence, profile.products);
+  const view = purchaseProjection(lead, { purchases: { items } }, { today: day, profile, evidence });
+  assert.deepEqual(view.items.map(item => [item.name, item.quotation?.evidence.id]), [
+    ['鑫世界学府', 'id-T3'], ['入企定制', undefined],
+  ]);
+  assert.equal(stored[0].name, undefined);
+});
+
+test('天工少年按留存原名投影，旧少儿坊编号不回填，少儿坊的否定和报价不串入', () => {
+  const profile = defaultBusinessProfile();
+  const root = salesText('T1', '我需要天工少年', 0, '客户');
+  const other = salesText('T2', '少儿坊暂时不买', 1, '客户');
+  const quote = salesText('T3', '少儿坊报价5万元', 2);
+  const fresh = salesText('T4', '我需要天工少年', 3, '客户');
+  const evidence = [root, other, quote, fresh];
+  const stored = collectPurchaseEvidence([draft('天工少年', root)], [root]);
+  stored[0].productId = 'shaoer-xiangmu';
+  const original = structuredClone(stored);
+  const current = draft('天工少年', fresh);
+  current.signals.push({ kind: 'low', ref: other.ref, quote: other.text });
+  const items = collectPurchaseEvidence([current], evidence, stored, evidence, profile.products);
+  const result = purchaseProjection(lead, { purchases: { items } }, { profile, evidence, today: day });
+  assert.deepEqual(items.map(row => [row.id, row.productId]), [[stored[0].id, 'shaoer-xiangmu']]);
+  assert.deepEqual(items[0].proofs.map(p => p.evidence.id), ['id-T1', 'id-T4']);
+  assert.deepEqual([result.active.productId, result.active.candidate.grade], ['tiangong-shaonian', 'B']);
+  assert.deepEqual(stored, original);
+  const split = collectPurchaseEvidence([draft('少儿坊', other), draft('天工少年', fresh)], evidence, stored, evidence, profile.products);
+  assert.equal(split.length, 2);
+  assert.deepEqual(split[1].proofs.map(p => p.evidence.id), ['id-T2', 'id-T3']);
 });
 
 test('M5 evaluates unknown, valid, expired, withdrawn and accepted quotes at read time with manual locks', () => {

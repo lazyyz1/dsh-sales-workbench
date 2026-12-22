@@ -198,6 +198,37 @@ test('R4 shadows all four judgments and records inferred or explicit verdicts ag
   assert.equal(env.ai.canWrite(date), false);
 });
 
+test('切换四款到七款后，分析沿用商机编号和原话，送入现行产品编号，自动缓存失效', async t => {
+  let profile = defaultBusinessProfile();
+  profile.products = profile.products.slice(0, 4);
+  profile.products[2].aliases.push('天工少年');
+  const env = fixture(t, { enablePurchases: true, readProfile: () => profile, adjust(result, input) {
+    const name = input.customerContext.productCatalog.length === 4 ? '入企定制' : '联合校';
+    const message = input.messages.find(m => m.text.includes(name));
+    const proof = { ref: message.ref, quote: message.text };
+    result.purchaseItems = [{ name, ...proof, signals: [{ ...proof, kind: 'fit' }] }];
+    result.quality = [];
+  } });
+  await env.ingest([...messages, chat('old', '我需要入企定制', '09:04'), chat('current', '我需要联合校', '09:05')]);
+  await env.analysis.analyze(env.lead());
+  const original = env.read('sales-grade-suggestions');
+  const old = env.analysis.rating(env.lead()).active;
+  assert.equal(old.productId, 'enterprise-custom');
+  assert.equal(env.submissions[0].customerContext.productCatalog.length, 4);
+  profile = defaultBusinessProfile();
+  const projected = env.analysis.rating(env.lead()).active;
+  assert.deepEqual([projected.productId, projected.review], ['ruqi-lianhexiao', true]);
+  assert.deepEqual(env.read('sales-grade-suggestions'), original);
+  await env.analysis.analyze(env.lead());
+  const { purchases, productCatalog } = env.submissions[1].customerContext;
+  assert.equal(productCatalog.length, 7);
+  assert.deepEqual([purchases[0].id, purchases[0].name, purchases[0].productId], [old.id, '入企定制', 'ruqi-lianhexiao']);
+  const items = env.read('sales-grade-suggestions')[lead.id].purchases.items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, old.id);
+  assert.deepEqual(items[0].proofs.map(p => p.quote), ['我需要入企定制', '我需要联合校']);
+});
+
 test('M5 caches purchase analysis across midnight and commits good partitions independently', async t => {
   const profile = defaultBusinessProfile();
   let partial = false;
