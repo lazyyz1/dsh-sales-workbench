@@ -312,7 +312,7 @@ function createRoute(options, generalOnly, chat = false) {
       const { messages, history, recordings, sequence, screenshots, turns, version, invalidated } = prepared;
       const { knowledge, knowledgeStatus, sync, privateQuery, hit } = chat ? {} : await knowledgeFor(signal);
       const current = checkedLead();
-      const context = { question:promptQuestion, knowledge, turns, ...(sync && {spaceKnowledge:sync}) };
+      const context = { question:promptQuestion, knowledge, turns, ...(sync && {spaceKnowledge:{state:sync.state}}) };
       const meta = { conversationId:turn.conversationId, requestId, contextVersion:version,
         knowledge:knowledge?.map(({ ref, title, url }) => ({ ref, title, url })), knowledgeStatus, ...(sync && {knowledgeSync:sync}) };
       if (chat && general) return runChat(context, signal);

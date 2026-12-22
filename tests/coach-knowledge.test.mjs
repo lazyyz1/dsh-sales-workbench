@@ -781,3 +781,120 @@ test('真实 Core 七款标题列表、同键重放、跨轮不借产品、旧�
   assert.doesNotMatch(older.messages[1].drafts[0].text,/7,400|3\.6 万|\[K\d+\]/);
   assert.ok(older.messages[1].drafts[0].priceVerification.priceUnverified);
 });
+
+test('快照时间：流、历史、同键重放统一用北京时间，元数据仍保留原 ISO 时刻',async t=>{
+  const {f,mock,start,post,prompts}=chatFixture(t);
+  const iso='2026-12-22T06:32:42.688Z';
+  mock.advance(Date.parse(iso)-mock.now());
+  await start();
+  f.advance(301000);
+  const input={requestId:'clock-stale',customerId:'fixture-owner'};
+  const ask=()=>post('增长营试验报价话术',input);
+  const first=await ask();
+  const count=prompts.length;
+  const id=first.meta.conversationId;
+  const read=async()=>(await f.http('coach/conversations/'+id)).messages[1];
+  function check(text){
+    assert.match(text,/北京时间 12 月 22 日 14:32/);
+    assert.equal(text.match(/知识快照/g)?.length,1);
+    assert.doesNotMatch(text,/T06:32|688Z|待核价/);
+  }
+  assert.equal(first.meta.knowledgeSync.syncedAt,iso);
+  check(first.delta.text);
+  check(first.answer.text);
+  check((await read()).text);
+  // 上个版本已落库的提示也要兼容，避免复核把年份当成价格或者多加一次提示。
+  const old='测试内部说明。\n当前参考的是 '+iso+' 的知识快照，部分资料未能及时刷新，请核实最新口径。';
+  f.write(db=>db.prepare("UPDATE coach_chat_turns SET body=json_set(body,'$.answer.text',?) WHERE conversation_id=?").run(old,id));
+  const replay=await ask();
+  assert.equal(replay.meta.knowledgeSync.syncedAt,iso);
+  check(replay.delta.text);
+  check(replay.answer.text);
+  check((await read()).text);
+  f.advance(301000);
+  const expired=await read();
+  assert.equal(expired.stale,true);
+  check(expired.text);
+  assert.equal(prompts.length,count);
+});
+
+test('快照时间：北京时间跨日、跨年以及午夜 00 点不依赖服务器本地时区',async t=>{
+  const {f,mock,start,post}=chatFixture(t);
+  const iso='2026-12-31T16:07:51.000Z';
+  mock.advance(Date.parse(iso)-mock.now());
+  await start();
+  f.advance(301000);
+  const r=await post('你好');
+  assert.match(r.answer.text,/北京时间 1 月 1 日 00:07/);
+  assert.equal(r.meta.knowledgeSync.syncedAt,iso);
+});
+
+test('常驻规则：无关问法不携带价目表，相关询价、追问和全价保持分档核价',async t=>{
+  const {mock,start,post,prompts}=chatFixture(t);
+  mock.docs.policy.push(header('compliance','合规红线'),para('limit','禁止虚构客户效果。'),
+    header('timing','报价时机'),para('how-to','先判断客户是否主动询价。'));
+  mock.docs.tips.push(para('learning','老师学不会时，先问哪一步有困难。'));
+  // 价目表整列都出现规则用语，入企一行还会与“老师”发生普通关键词重叠。
+  mock.docs.product.find(b=>b.block_id==='c0_2p0').text.elements[0].text_run.content='服务边界';
+  mock.docs.product.find(b=>b.block_id==='c7_2p0').text.elements[0].text_run.content='老师现场辅导，禁止超范围承诺。';
+  await start();
+  for(const question of ['你好','讲师是谁','老师学不会怎么办','发完报价不理我怎么办']){
+    const r=await post(question);
+    assert.ok(r.done);
+    const c=prompts.at(-1);
+    assert.equal(c.mode,'chat',question);
+    const rules=c.knowledge.filter(k=>k.rule).map(k=>k.text).join('\n');
+    assert.match(rules,/升单必须确认目标/);
+    assert.match(rules,/禁止虚构客户效果/);
+    assert.match(rules,/是否主动询价/);
+    assert.doesNotMatch(JSON.stringify(c.knowledge),/36000|按工程量核定|官方报价|入企·联合校/,question);
+    assert.ok(!c.knowledge.some(k=>k.quoteFacts?.length));
+    assert.ok(!r.meta.knowledge.some(k=>k.url.includes('#c7_0')));
+  }
+  const direct=await mock.query('AI 入企多少钱');
+  const item=direct.knowledge.find(k=>k.text.includes('36000元'));
+  assert.ok(item && !item.rule);
+  assert.match(item.text,/起步价36000元，按工程量核定/);
+  good(direct,'入企起步价36000元，按工程量核定。');
+  masked(direct,'入企36000元。');
+  masked(direct,'入企起步价36000元。');
+  const next=await sidebarKnowledge(mock.kb.load,{messages:[],question:'那它多少钱？',coach:{turns:[{question:'想了解入企'}]}});
+  assert.match(texts(next),/按工程量核定/);
+  assert.doesNotMatch(texts(await mock.query('增长营多少钱')),/36000元/);
+  for(const question of ['全部产品分别多少钱','全部价格']){
+    const all=await mock.query(question);
+    assert.equal(all.knowledge.filter(k=>k.quoteFacts?.length).length,7);
+    assert.ok(all.knowledge.filter(k=>k.quoteFacts?.length).every(k=>!k.rule));
+    assert.match(texts(all),/按工程量核定/);
+    assert.match(texts(all),/禁止虚构客户效果/);
+  }
+});
+
+test('产品反查按同行的权益、周期、人群和用途召回，可承接追问，普通身份词不带入报价',async t=>{
+  const f=space(t);
+  f.docs.product=[header('list','课程一览'),...table([
+    ['产品','官方报价','周期','适合谁','包含权益'],
+    ['春光坊','2600元','2 天 2 晚','招生老师、校长','30 天陪练'],
+    ['远航营','5800元','3 天 2 晚','想一次学全的校长','30 天陪练、课件模板'],
+    ['明日少年','单年级5800元','使用期 1 年','想开 AI 编程课的校区','正式课件授权'],
+    ['求知学府','单家72800元','12 个月','多校区校长','私董会、全年复训'],
+    ['共创联合校','8.6万元起，按工程量核定','12 个月','有技术改造需求的机构','技术团队驻校、讲师和老师现场辅导'],
+  ])];
+  await f.kb.sync();
+  const rows=r=>r.knowledge.filter(k=>k.quoteFacts?.length).map(k=>k.pricingProducts[0].name).sort();
+  for (const [q,name] of [
+    ['私董会包含在哪款里','求知学府'],['哪款有正式课件授权','明日少年'],['哪个课是三天两晚的','远航营'],
+    ['多校区校长适合报哪个','求知学府'],['技术团队驻校是哪款','共创联合校'],['想开编程课推荐什么','明日少年'],
+    ['哪些产品有复训','求知学府'],['3天2晚适合谁','远航营'],['驻校是哪款','共创联合校'],
+  ]) {
+    const r=await f.query(q);
+    assert.deepEqual(rows(r),[name],q);
+    assert.ok(r.hit && r.products.length===1,q);
+    const next=await sidebarKnowledge(f.kb.load,{messages:[],question:'那它多少钱？',coach:{turns:[{question:q,products:r.products}]}});
+    assert.deepEqual(rows(next),[name],q);
+  }
+  assert.deepEqual(rows(await f.query('有哪些产品有30天陪练')),['春光坊','远航营']);
+  for (const q of ['你好','讲师是谁','老师学不会怎么办','哪个课是四天两晚的','推荐什么课程给校长']) {
+    assert.deepEqual(rows(await f.query(q)),[],q);
+  }
+});
