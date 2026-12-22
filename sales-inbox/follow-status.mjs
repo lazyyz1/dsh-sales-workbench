@@ -12,7 +12,7 @@ export function followRules(profile) {
   return { newDays: pick(daily.newDays, followStatusDefaults.newDays, 14), waitDays: pick(daily.waitDays, followStatusDefaults.waitDays, 30) };
 }
 
-export function followStatus({ lead, facts = {}, outcome = null, deal = null, outcomeStatus, lastActivityAt, rules = followStatusDefaults, now = Date.now() }) {
+export function followStatus({ lead, facts = {}, outcome = null, deal = null, lastActivityAt, rules = followStatusDefaults, now = Date.now() }) {
   const lastIn = time(facts.lastIncomingAt);
 
   if (lead?.wecom?.removed) return { queueStatus: 'closed', reason: '客户删了好友' };
@@ -28,9 +28,6 @@ export function followStatus({ lead, facts = {}, outcome = null, deal = null, ou
   const spokeAfter = Number.isFinite(said) && Number.isFinite(lastIn) && lastIn > said + 1000;
   if (outcome?.state === 'closed' && !spokeAfter) {
     return { queueStatus: 'closed', reason: '客户说「' + outcome.quote + '」', ai: true };
-  }
-  if (outcome?.state === 'won' && !spokeAfter && !['confirmed', 'dismissed', 'revoked'].includes(outcomeStatus)) {
-    return { queueStatus: 'following', reason: '可能成交了：客户说「' + outcome.quote + '」，在日报里确认一下', ai: true };
   }
   if (outcome?.state === 'later' && !spokeAfter) {
     return { queueStatus: 'reactivate', reason: '客户说「' + outcome.quote + '」' + (outcome.until ? '，' + md(outcome.until + 'T00:00:00') + ' 再联系' : ''),

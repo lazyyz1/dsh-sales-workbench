@@ -80,7 +80,7 @@ function salesFixture(options = {}) {
       body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) } : {}), actor);
     return { status: response.status, ...await response.json() };
   };
-  return { lead, deals, call, daily };
+  return { lead, deals, call, daily, storage };
 }
 
 test('app adapter reads projected fields, writes datetime and rejects malformed response, filter and dates', async () => {
@@ -257,11 +257,10 @@ test('F2 登记后客户换号，原号独立统计成交并在撤销后归零�
   assert.equal(remote.records.get('rec1').fields.成交金额, 0);
 });
 
-test('F2 AI 建议按确认时的号入账，缺少企微号的登记不存快照，旧成交沿用当前号', async () => {
+test('F2 手工成交按确认时的号入账，缺少企微号的登记不存快照，旧成交沿用当前号', async () => {
   const { lead, deals, call } = salesFixture();
-  const suggested = deals.suggest(lead, { state: 'won', quote: '已付款', amount: 100 });
   lead.wecom.memberId = 'second-rep';
-  const confirmed = deals.confirm(oldOwner.id, suggested.id, { date: today }, lead);
+  const confirmed = deals.add(oldOwner.id, lead, { date: today, amount: 100 });
   assert.equal(confirmed.wecomAccountId, 'WA-corp-second%2Drep');
   const unlinked = deals.add(oldOwner.id, { ...lead, wecom: null }, { amount: 30, date: today });
   assert.equal(Object.hasOwn(unlinked, 'wecomAccountId'), false);
@@ -297,22 +296,22 @@ test('deal registration validates Gregorian dates and strict currency and retrie
   assert.equal(deals.summary(oldOwner.id, day).count, 0);
 });
 
-test('transfer routes pending to the current owner, keeps attributed confirmed history visible and checks revoke permission', async () => {
-  const { call, lead, deals } = salesFixture();
+test('transfer keeps retired suggestions hidden, keeps attributed confirmed history visible and checks revoke permission', async () => {
+  const { call, lead, deals, storage } = salesFixture();
+  const dealsForTest = storage.doc('customer-deals');
   const earlier = deals.add(oldOwner.id, lead, { ...dealInput, date: '2026-09-01' });
   const recent = deals.add(oldOwner.id, lead, dealInput);
-  const suggested = deals.suggest(lead, { state: 'won', at: day + 'T16:00:00+08:00', quote: '已付款', evidenceId: 'm-1' });
+  const suggested = { id: 'ai-old', customerId: lead.id, ownerId: oldOwner.id, status: 'suggested', date: day };
+  dealsForTest.set(suggested.id, suggested);
   lead.owner = newOwner;
   const view = actor => call(actor, null, 'view=deals');
   assert.equal((await view(oldOwner.id)).pending.length, 0);
-  assert.equal((await view(newOwner.id)).pending[0].ownerId, newOwner.id);
+  assert.deepEqual((await view(newOwner.id)).pending, []);
   assert.equal((await view(oldOwner.id)).recent[0].id, recent.id);
   assert.equal((await view(newOwner.id)).recent[0].canRevoke, true);
   const confirm = actor => call(actor, { action: 'deal-confirm', dealId: suggested.id, ...dealInput });
-  assert.equal((await confirm(oldOwner.id)).status, 403);
-  const confirmed = await confirm(newOwner.id);
-  assert.equal(confirmed.deal.ownerId, newOwner.id);
-  assert.equal(confirmed.lead.owner.id, newOwner.id);
+  for (const owner of [oldOwner, newOwner]) assert.equal((await confirm(owner.id)).status, 409);
+  assert.equal(deals.get(suggested.id).status, 'suggested');
   const history = await call(newOwner.id, null, 'view=deals&id=' + lead.id);
   assert.equal(history.deals.find(row => row.id === earlier.id).canRevoke, true);
   const revoke = actor => call(actor, { action: 'deal-revoke', dealId: earlier.id, reason: '退款' });
@@ -324,30 +323,24 @@ test('transfer routes pending to the current owner, keeps attributed confirmed h
   assert.equal((await view(oldOwner.id)).recent.find(row => row.id === recent.id).canRevoke, false);
 });
 
-test('evidence IDs dedupe edits and allow repeat purchases, and dismissal and revocation suppress only their evidence', async () => {
-  const { lead, deals, call } = salesFixture();
+test('旧证据、改写或新证据都不生成成交建议，旧确认和驳回不再写入', async () => {
+  const { lead, deals, call, storage } = salesFixture();
   const at = today + 'T13:00:00+08:00';
-  const outcome = { state: 'won', quote: '付了第一单', at, evidenceId: 'message-1' };
-  const first = deals.suggest(lead, outcome);
-  assert.equal((await call(oldOwner.id, { action: 'deal-dismiss', dealId: first.id })).lead.id, lead.id);
-  assert.equal(deals.evidenceMatch(lead.id, outcome).status, 'dismissed');
-  assert.equal(deals.suggest(lead, { ...outcome, quote: '同一条消息改写' }), null);
-  const second = { ...outcome, quote: '付了第二单', evidenceId: 'message-2' };
-  const later = deals.suggest(lead, second);
-  deals.confirm(oldOwner.id, later.id, { ...dealInput, date: today });
-  const third = { ...outcome, quote: '又付了第三单', evidenceId: 'message-3' };
-  assert.ok(deals.suggest(lead, third), 'earlier confirmation does not suppress another evidence ID');
-  deals.revoke(oldOwner.id, later.id, '退款');
-  assert.equal(deals.suggest(lead, second), null);
-  assert.equal(deals.evidenceMatch(lead.id, second).status, 'revoked');
-
-  for (const card of [outcome, second]) {
-    const status = followStatus({ lead, facts: { lastIncomingAt: at }, lastActivityAt: at, outcome: card,
-      outcomeStatus: deals.evidenceMatch(lead.id, card).status, now: now() });
+  const history = { customerId: lead.id, ownerId: oldOwner.id, date: today, status: 'suggested' };
+  storage.doc('customer-deals').set('ai-old', history);
+  const result = await call(oldOwner.id, { action: 'deal-dismiss', dealId: 'ai-old' });
+  assert.equal(result.status, 409);
+  assert.match(result.error, /已下线/);
+  assert.throws(() => deals.confirm(oldOwner.id, 'ai-old', dealInput, lead), { status: 409 });
+  assert.throws(() => deals.dismiss(oldOwner.id, 'ai-old'), { status: 409 });
+  for (const [evidenceId, quote] of [['m1','已付'], ['m1','改写'], ['m2','又付了']]) {
+    const outcome = { state: 'won', quote, at, evidenceId };
+    assert.equal(deals.suggest(lead, outcome), null);
+    const status = followStatus({ lead, facts: { lastIncomingAt: at }, lastActivityAt: at, outcome, now: now() });
     assert.equal(status.queueStatus, 'following');
     assert.doesNotMatch(status.reason, /可能成交/);
   }
-  assert.match(followStatus({ lead, facts: { lastIncomingAt: at }, lastActivityAt: at, outcome: third, now: now() }).reason, /可能成交/);
+  assert.deepEqual(deals.all(), [{ id: 'ai-old', ...history }]);
 });
 
 test('new inbound chat on the deal day reopens follow-up from confirmation time', () => {

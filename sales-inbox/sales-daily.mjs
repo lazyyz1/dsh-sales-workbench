@@ -1,6 +1,7 @@
-import { dailyAccountPreview, dailyStatuses } from './daily-accounts.mjs';
+import { salesCapabilities } from './core/r4-routes.mjs';
+import { dailyAccountId, dailyAccountPreview, dailyStatuses } from './daily-accounts.mjs';
 import { dailyMetrics, dailyPreview, dailyWindow, dealRegistrationTime } from './daily-metrics.mjs';
-import { latestDealState } from './modules/crm-v2/sync.mjs';
+import { executeDealCommand } from './modules/crm-v2/deal-command.mjs';
 import { sabcGradeView } from './modules/crm-v2/legacy-mapping.mjs';
 import { isPipelineProspect } from './modules/crm-v2/view.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
@@ -184,7 +185,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
   };
 }
 
-export function createSalesDaily({ loadLeads, updateLead, transaction = work => work(), peopleFor: listPeople, dailyPeople = () => ({ accounts: new Map() }), gradeSuggestions, communicationReviews, readRecordings,
+export function createSalesDaily({ storage, loadLeads, updateLead, transaction = work => work(), peopleFor: listPeople, dailyPeople = () => ({ accounts: new Map() }), gradeSuggestions, communicationReviews, readRecordings,
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
@@ -264,16 +265,6 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     }
     return { ...lead, events: [{ ...entry, purchaseId: item.id, product: item.name, actor: operatorName(actor, people), actorId: actor, at, version: item.version,
       rulesVersion: purchase.rulesVersion || purchaseRulesVersion }, ...(lead.events || [])] };
-  }
-
-  // 成交确认 / 登记 / 撤销后，同一事务内按最新已确认成交更新客户卡的 crmV2
-  function syncDealCrm(result) {
-    const id = result?.customerId;
-    const target = id && loadLeads().find(item => item.id === id);
-    if (latestDealState(target, deals, now)) {
-      updateLead(id, current => latestDealState(current, deals, now) ?? current);
-    }
-    return result;
   }
 
   function mutate(lead, body, actor, people, at) {
@@ -447,15 +438,50 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     return report;
   }
 
-  function accountReport(date, today, visible, directory = dailyPeople(), companyRollup = !visible) {
+  function accountReport(date, today, visible, directory = dailyPeople(), companyRollup = !visible, dealAccess) {
     const profile = readProfile?.();
     const window = dailyWindow(date, profile);
     const rosterStart = dailyWindow(shiftBusinessDate(date, -29), profile).start;
-    const preview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible, companyRollup,
+    const preview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible, companyRollup, dealAccess,
       receiptIds: dailyUpload?.accountIds?.(date), receipt: dailyUpload?.receipt,
       leads: loadLeads().filter(includeLead), deals: deals?.all(), recordings: readRecordings,
       screenshots: readScreenshots(window.start, window.end), ...readInputs?.(window.start, window.end, rosterStart) });
     return reportWithStatus(preview);
+  }
+
+  function dealDetails(actor, params, date, today, visible) {
+    if (!deals) throw new DailyError(404, '成交记录还没开通');
+    if ([...params.keys()].some(key => !['view', 'date', 'accountId'].includes(key) || params.getAll(key).length !== 1)) {
+      throw new DailyError(400, '查询参数有误');
+    }
+    const accountId = params.get('accountId');
+    if (accountId !== null && !accountId.trim()) throw new DailyError(400, '请选择有效的企微号');
+    const window = dailyWindow(date, readProfile?.());
+    return transaction(() => {
+      assertActorCurrent(actor);
+      const tenant = tenantForDaily?.() ?? actor.tenantId;
+      const directory = dailyPeople();
+      const account = directory.accounts.get(accountId);
+      if ((tenant && actor.tenantId && actor.tenantId !== tenant) ||
+          (accountId && (!visible(accountId, account) || (tenant && account?.tenant && tenant !== account.tenant)))) {
+        throw new DailyError(403, '无权查看该企微号');
+      }
+      const details = [], flags = new Map();
+      const { totals } = dailyAccountPreview({ date, today, window, tenant, directory,
+        leads: loadLeads().filter(dealCustomer), deals: deals.all(),
+        visible: (id, row) => (!accountId || id === accountId) && visible(id, row),
+        dealAccess: actor.customers.access,
+        onDeal(lead, deal, wecomAccountId) {
+          if (!flags.has(lead.id)) flags.set(lead.id, actor.customers.audit(lead, 'detail', 'deals'));
+          details.push({ dealId: deal.id, customerId: lead.id, customerName: lead.name || deal.customerName || '',
+            product: deal.product ?? '', amount: deal.amount, paid: deal.paid ?? 0, date: deal.date ?? '',
+            confirmedAt: dealRegistrationTime(deal), confirmedOwnerName: deal.ownerName || '',
+            currentOwnerName: lead.owner?.name || '', wecomAccountId, readOnly: flags.get(lead.id).readOnly });
+        },
+      });
+      const { sales, payments, saleAmount, paymentAmount } = totals;
+      return { date, accountId, summary: { sales, payments, saleAmount, paymentAmount }, dealDetails: details };
+    });
   }
 
   function reportWithStatus(preview) {
@@ -819,10 +845,10 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           'purchase-repair-preview', 'funnel-facts', 'grade-suggestion'].includes(url.searchParams.get('view'))) {
           actor.customers.audit(loadLeads().find(row => row.id === customerId));
         }
-        if (paused() && ['', 'personnel-preview', 'backfill-preview'].includes(url.searchParams.get('view') || ''))
+        if (paused() && ['', 'personnel-preview', 'deal-details', 'backfill-preview'].includes(url.searchParams.get('view') || ''))
           throw new DailyError(503, '日报已暂停');
         if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion',
-          'purchase-repair-preview', 'funnel-facts', 'deals', 'receipt', 'backfill-preview'].includes(url.searchParams.get('view') || '')) {
+          'purchase-repair-preview', 'funnel-facts', 'deals', 'deal-details', 'receipt', 'backfill-preview'].includes(url.searchParams.get('view') || '')) {
           throw new DailyError(404, '找不到这个日报视图');
         }
         if (url.searchParams.get('view') === 'backfill-preview') {
@@ -840,13 +866,21 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             .sort(([a], [b]) => a.localeCompare(b)).map(([id]) => dailyUpload?.receipt?.(id, date)).find(Boolean) ?? null : null;
           return Response.json({ date, receipt }, { headers: noCache });
         }
-        // 成交：AI 发现的「可能成交」等确认，加上最近 30 天确认过的成交
+        // 旧页面仅保留已确认记录，历史建议不再展示。
         if (url.searchParams.get('view') === 'deals') {
           if (!deals) throw new DailyError(404, '成交记录还没开通');
           const customers = new Map(loadLeads().filter(dealCustomer).map(lead => [lead.id, lead]));
           const leadId = url.searchParams.get('id');
           const projectDeal = row => ({ ...row, canRevoke: canRevokeDeal(actor, row, customers.get(row.customerId)) });
-          const canSee = row => canReadDeal(actor, row, customers.get(row.customerId));
+          const directory = team && !all ? dailyPeople() : null;
+          const canSee = row => {
+            const lead = customers.get(row.customerId);
+            if (!canReadDeal(actor, row, lead)) return false;
+            if (!directory) return true;
+            const accountId = row.wecomAccountId || dailyAccountId(lead?.wecom?.corpId, lead?.wecom?.memberId);
+            const account = directory.accounts.get(accountId);
+            return (!account?.tenant || account.tenant === actor.tenantId) && canReadOwner(actor, account?.employeeId);
+          };
           if (leadId) {
             const lead = customers.get(leadId);
             if (!lead) throw new DailyError(404, '找不到这张客户卡');
@@ -855,14 +889,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             if (!actor.customers && !canReadOwner(actor, lead.owner?.id) && !history.length) throw new DailyError(403, '无权访问当前客户的成交');
             return Response.json({ deals: history }, { headers: noCache });
           }
-          const pending = deals.pending(row => {
-            const lead = customers.get(row.customerId);
-            return lead?.owner?.id && (actor.customers ? actor.customers.access(lead) : canReadOwner(actor, lead.owner.id));
-          }).map(row => {
-            const lead = customers.get(row.customerId);
-            return { ...row, ownerId: lead.owner.id, ownerName: lead.owner.name, canConfirm: mayEditCustomer(lead, actor) };
-          });
-          return Response.json({ pending, recent: deals.recent(canSee).map(projectDeal) }, { headers: noCache });
+          const recent = deals.recent(canSee).map(projectDeal);
+          if (actor.customers) for (const id of new Set(recent.map(row => row.customerId))) {
+            actor.customers.audit(customers.get(id), 'detail', 'deals');
+          }
+          return Response.json({ pending: [], recent }, { headers: noCache });
         }
         if (url.searchParams.get('view') === 'purchase-repair-preview') {
           const lead = masterLead(actor, url.searchParams.get('id'));
@@ -900,13 +931,19 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           });
           return Response.json({ date, events, coverage }, { headers: noCache });
         }
-        const visible = (_id, account) => all || team || account?.employeeId === owner;
-        if (url.searchParams.get('view') === 'personnel-preview') {
-          const today = dateFor(at);
-          const date = url.searchParams.get('date') ?? today;
+        const visible = (_id, account) => all || (team ? canReadOwner(actor, account?.employeeId) : account?.employeeId === owner);
+        const view = url.searchParams.get('view');
+        if (view === 'deal-details' && (!salesCapabilities(actor).viewTeamDealDetails || !actor.customers)) {
+          throw new DailyError(403, '无权查看团队成交明细');
+        }
+        if (view === 'personnel-preview' || view === 'deal-details') {
+          const calendarDay = dateFor(at);
+          const today = Date.parse(at) >= dailyWindow(calendarDay, readProfile?.()).end ? shiftBusinessDate(calendarDay, 1) : calendarDay;
+          const date = url.searchParams.get('date') ?? (view === 'personnel-preview' ? calendarDay : null);
           if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
+          if (view === 'deal-details') return Response.json(dealDetails(actor, url.searchParams, date, today, visible), { headers: noCache });
           const directory = dailyPeople();
-          const report = accountReport(date, today, visible, directory, all);
+          const report = accountReport(date, today, visible, directory, all, actor.customers?.access);
           const { preview, activity, activityTotal } = report;
           const receipt = ownWrites ? activity.find(row => row.receipt && directory.accounts.get(row.id)?.employeeId === owner)?.receipt ?? null : null;
           return Response.json({ ...preview, pending: [], activity, activityTotal, receipt, at, pendingReviews: [], overdueDaily: [],
@@ -920,7 +957,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
         const date = dateFor(at);
-        const report = accountReport(date, date, visible);
+        const report = accountReport(date, date, visible, dailyPeople(), all, actor.customers?.access);
         return Response.json({ date, at, rows: report.activity.map((row, i) => ({ ...row, ...report.preview.rows[i] })),
           total: report.activityTotal, pending: [] }, { headers: noCache });
       }
@@ -940,28 +977,27 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       if (body.id != null && actor.customers && !body.action?.startsWith?.('daily-')) {
         actor.customers.requireCustomer(loadLeads().find(row => row.id === body.id), true);
       }
-      if (['deal-confirm', 'deal-dismiss', 'deal-add', 'deal-revoke'].includes(body.action)) {
+      if (['deal-confirm', 'deal-dismiss'].includes(body.action)) {
+        throw new DailyError(409, '疑似成交建议已下线，请在客户卡登记成交');
+      }
+      if (['deal-add', 'deal-revoke'].includes(body.action)) {
         if (!deals) throw new DailyError(404, '成交记录还没开通');
-        if (amountNotation.has(body) && ['deal-add', 'deal-confirm'].includes(body.action)) {
-          throw new DailyError(400, '成交金额和收款金额请用普通小数填写');
-        }
-        const result = transaction(() => syncDealCrm((() => {
-          const existing = body.action === 'deal-add' ? null : deals.get(String(body.dealId || ''));
-          if (body.action !== 'deal-add' && !existing) throw new DailyError(404, '找不到这笔成交，请刷新');
-          const id = body.action === 'deal-add' ? body.id : existing.customerId;
+        const revoke = body.action === 'deal-revoke';
+        const result = transaction(() => {
+          const id = revoke ? deals.get(String(body.dealId || ''))?.customerId : body.id;
           const lead = loadLeads().find(item => item.id === id && dealCustomer(item));
-          actor.customers?.requireCustomer(lead, true);
-          if (body.action === 'deal-revoke') {
-            if (!canRevokeDeal(actor, existing, lead)) throw new DailyError(403, '无权撤销这笔成交');
-            return deals.revoke(owner, existing.id, body.reason);
-          }
           if (!lead) throw new DailyError(404, '找不到这张客户卡');
-          if (!canReadOwner(actor, lead.owner?.id) || !mayEditCustomer(lead, actor)) {
-            throw new DailyError(403, '请由负责这个客户的销售处理成交');
-          }
-          if (body.action === 'deal-add') return deals.add(owner, lead, body);
-          return body.action === 'deal-confirm' ? deals.confirm(owner, existing.id, body, lead) : deals.dismiss(owner, existing.id);
-        })()));
+          const authorize = current => {
+            assertActorCurrent(actor);
+            actor.customers?.requireCustomer(current, true);
+            if (current.owner?.id !== owner || !mayEditCustomer(current, actor)) throw new DailyError(403, '请由负责这个客户的销售处理成交');
+          };
+          if (!revoke && amountNotation.has(body)) throw new DailyError(400, '成交金额和收款金额请用普通小数填写');
+          const receipt = executeDealCommand({ storage, deals, now, lead, authorize, body, revoke, legacy: true,
+            actor: { id: owner, name: owner }, present: deal => ({ deal }) });
+          if ('conflict' in receipt) throw new RequestError(409, '客户已被更新，请刷新', { code: 'VERSION_CONFLICT' });
+          return receipt.deal;
+        });
         const latest = loadLeads().find(item => item.id === result.customerId && dealCustomer(item));
         const lead = latest && canReadOwner(actor, latest.owner?.id) ? projectCustomer(latest, actor) : null;
         return Response.json({ ok: true, deal: result, lead }, { headers: noCache });

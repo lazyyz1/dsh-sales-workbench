@@ -16,9 +16,11 @@ export function recordQuickNote({ storage, queueDossier, id, identity, body, now
   const tags = new Set(quickTags);
   const { action = tags.has('未接通') ? 'attempt' : 'note' } = body;
   if (!['note', 'attempt', 'connected'].includes(action)) throw invalid();
-  if (action === 'attempt') tags.add('未接通');
+  if (action === 'attempt') {
+    if (tags.has('已接通') || tags.has('挖出痛点') || nextFollowAt !== undefined) throw invalid();
+    tags.add('未接通');
+  } else if (tags.has('未接通')) throw invalid();
   if (action === 'connected') tags.add('已接通');
-  if (tags.has('未接通') && tags.has('已接通')) throw invalid();
   const text = body.text.normalize('NFKC').trim();
   if ((!text && !tags.size) || [...text].length > 2000) throw invalid();
   if (nextFollowAt !== undefined && !validBusinessDate(nextFollowAt)) throw invalid();

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { validBusinessDate } from './business-clock.mjs';
 import { dailyAccountId } from './business-ownership.mjs';
 
-// AI 提取的成交由销售确认，线下成交由销售登记。
+// 仅允许人工登记。历史 AI 行留在原文档中，不再参与确认或撤销。
 const clip = (value, max) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
 const cents = value => {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
@@ -14,8 +14,8 @@ const cents = value => {
 };
 const blank = value => value == null || typeof value === 'string' && !value.trim();
 const dealAccount = lead => lead?.wecom?.corpId && lead.wecom.memberId &&
-  { wecomAccountId: dailyAccountId(lead.wecom.corpId, lead.wecom.memberId) };
-const aiId = (leadId, anchor) => 'ai-' + createHash('sha256').update(leadId + '|' + anchor).digest('hex').slice(0, 24);
+  { wecomAccountId: dailyAccountId(lead.wecom.corpId, lead.wecom.memberId),
+    wecomAccountName: lead.wecom.memberName || lead.wecom.memberId };
 
 export function summarizeConfirmedDeals(rows) {
   let count = 0, payments = 0, amount = 0, paid = 0;
@@ -40,39 +40,19 @@ export function createCustomerDeals({ storage, now = Date.now, dateFor, ErrorTyp
   };
   const get = id => { const row = doc.get(id); return row ? { id, ...row } : null; };
   const timestamp = () => new Date(now()).toISOString();
-  const byDate = (a, b) => b.date.localeCompare(a.date) || (b.confirmedAt || '').localeCompare(a.confirmedAt || '');
+  const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || (b.confirmedAt || '').localeCompare(a.confirmedAt || '');
   // 成交日期和确认时间相同时，优先取后登记的订单（文档按写入顺序读取）。
-  const latestConfirmed = leadId => forLead(leadId).filter(row => row.status === 'confirmed').reverse().sort(byDate)[0] || null;
+  const confirmed = leadId => forLead(leadId).filter(row => row.status === 'confirmed').reverse().sort(byDate);
+  const latestConfirmed = leadId => confirmed(leadId)[0] || null;
   const summary = (ownerId, date) => {
     const { count, amount, paid } = summarizeConfirmedDeals(all().filter(row => row.ownerId === ownerId && row.date === date));
     return { count, amount, paid };
   };
 
-  function evidenceMatch(leadId, outcome) {
-    const quote = clip(outcome?.quote, 80);
-    if (!outcome?.evidenceId && !quote) return null;
-    const fallback = JSON.stringify([outcome.at || '', quote]);
-    const id = aiId(leadId, outcome.evidenceId || fallback);
-    const legacy = get(aiId(leadId, outcome.at || quote));
-    return get(id) || (outcome.evidenceId && get(aiId(leadId, fallback))) ||
-      (legacy?.quote === quote && legacy) || null;
-  }
-
-  function suggest(lead, outcome) {
-    if (!lead?.id || !lead.owner?.id || outcome?.state !== 'won' || (!outcome.evidenceId && !clip(outcome.quote, 80))) return null;
-    if (evidenceMatch(lead.id, outcome)) return null;
-    const quote = clip(outcome.quote, 80);
-    const id = aiId(lead.id, outcome.evidenceId || JSON.stringify([outcome.at || '', quote]));
-    const suggestedAmount = cents(outcome.amount);
-    const row = { customerId: lead.id, customerName: lead.name, ownerId: lead.owner.id, ownerName: lead.owner.name,
-      product: clip(outcome.product, 40), amount: suggestedAmount == null ? null : suggestedAmount / 100, paid: null, quote,
-      ...(outcome.evidenceId && { evidenceId: outcome.evidenceId }),
-      date: (outcome.at && dateFor(outcome.at)) || dateFor(now()), status: 'suggested', source: 'ai', createdAt: timestamp() };
-    doc.set(id, row);
-    return { id, ...row };
-  }
-
-  const pending = visible => all().filter(row => row.status === 'suggested' && visible(row)).sort(byDate);
+  // 兼容旧调用方，但不允许再生成或处理历史建议。
+  const suggest = () => null;
+  const retired = () => fail(409, '疑似成交建议已下线，请直接登记成交');
+  const pending = visible => all().filter(row => row.status === 'suggested' && typeof row.ownerId === 'string' && visible(row.ownerId)).sort(byDate);
   const recent = (visible, days = 30) => {
     const since = dateFor(now() - days * 86400000);
     return all().filter(row => row.status === 'confirmed' && row.date >= since && visible(row)).sort(byDate);
@@ -87,15 +67,6 @@ export function createCustomerDeals({ storage, now = Date.now, dateFor, ErrorTyp
     if (paid > amount) fail(400, '收款金额不能比成交金额大');
     if (!validBusinessDate(date) || date > dateFor(now())) fail(400, '请选有效的成交日期，不能是以后的日子');
     return { amount: amount / 100, paid: paid / 100, date, product: clip(body.product ?? fallback.product, 40) };
-  }
-
-  function confirm(actorName, id, body, lead) {
-    const row = doc.get(id);
-    if (!row || row.status !== 'suggested') fail(404, '这条可能成交已经处理过了，请刷新');
-    const next = { ...row, ...details(body, row), ...(lead && { ownerId: lead.owner?.id, ownerName: lead.owner?.name }),
-      ...dealAccount(lead), status: 'confirmed', confirmedBy: actorName, confirmedAt: timestamp() };
-    doc.set(id, next);
-    return { id, ...next };
   }
 
   function add(actorName, lead, body) {
@@ -118,23 +89,15 @@ export function createCustomerDeals({ storage, now = Date.now, dateFor, ErrorTyp
     return { id, ...row };
   }
 
-  function dismiss(actorName, id) {
-    const row = doc.get(id);
-    if (!row || row.status !== 'suggested') fail(404, '这条可能成交已经处理过了，请刷新');
-    const next = { ...row, status: 'dismissed', dismissedBy: actorName, dismissedAt: timestamp() };
-    doc.set(id, next);
-    return { id, ...next };
-  }
-
   function revoke(actorName, id, reason) {
     const row = doc.get(id);
     if (!row || row.status !== 'confirmed') fail(404, '找不到这笔成交');
-    const revokeReason = clip(reason, 200);
-    if (!revokeReason) fail(400, '请填写撤销成交的理由');
-    const next = { ...row, status: 'revoked', revokedBy: actorName, revokedAt: timestamp(), revokeReason };
+    const revokeReason = typeof reason === 'string' ? reason.trim() : '';
+    if (!revokeReason || [...revokeReason].length > 200) fail(400, '请填写 1 至 200 字的撤销理由');
+    const next = { ...row, status: 'revoked', revokedBy: actorName, revokedAt: timestamp(), revokeReason, revokedReason: revokeReason };
     doc.set(id, next);
     return { id, ...next };
   }
 
-  return { all, get, forLead, latestConfirmed, summary, suggest, evidenceMatch, pending, recent, details, confirm, add, dismiss, revoke };
+  return { all, get, forLead, confirmed, latestConfirmed, summary, suggest, pending, recent, details, confirm: retired, add, dismiss: retired, revoke };
 }

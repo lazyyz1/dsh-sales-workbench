@@ -69,15 +69,15 @@ function bucketOf(item, at, today) {
 }
 
 function legacy(lead) {
-  const day = crmBusinessDate(lead.crmV2.nextFollowAt ?? lead.nextAt);
-  const title = (lead.crmV2.nextStep || lead.nextStep || '').trim();
+  const day = crmBusinessDate(lead.crmV2?.nextFollowAt === undefined ? lead.nextAt : lead.crmV2.nextFollowAt);
+  const title = ((lead.crmV2?.nextStep === undefined ? lead.nextStep : lead.crmV2.nextStep) || '').trim();
   if (!day && !title) return null;
   return { id: 'legacy-' + lead.id, title: title || '旧跟进计划', kind: 'check', day, start: null, end: null,
     leadMinutes: null, version: 1, state: 'open', origin: 'legacy', readOnly: true, reason: '旧计划请在原来的跟进计划入口维护。' };
 }
 
 function restricted(lead) {
-  const crm = lead.crmV2;
+  const crm = lead.crmV2 ?? {};
   if (crm.contactRestricted || lead.grade === 'D') return 'stop';
   if (lead.wecom.removed || lead.queueOverride === 'closed' || lead.stage === '已结束' ||
       ['won','lost'].includes(crm.stage) || ['won','lost'].includes(crm.terminalType)) return 'closed';

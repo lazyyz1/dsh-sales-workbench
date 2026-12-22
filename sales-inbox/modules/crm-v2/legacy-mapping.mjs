@@ -79,14 +79,13 @@ function tagsOf(lead, purchase) {
  * @param {object} [input.chatGrade]     chatGrading.view(lead)；未开启聊天评级时不传
  * @param {object} [input.confirmedDeal] deals.latestConfirmed(lead.id)
  * @param {object} [input.outcome]       最新画像的 portrait.card.outcome
- * @param {string} [input.outcomeStatus] outcome 为 won 时 deals.evidenceMatch(...).status
  * @param {object} [input.purchase]      gradeSuggestions.rating(lead)
  * @param {string} [input.firstOutgoingAt]
  * @param {string} [input.lastIncomingAt] 最新一条客户消息时间
  * @param {string} input.today           业务时区的 YYYY-MM-DD
  * @returns {{ crmV2: object, notes: string[] }} notes 记录有损或需要人工复核的点，写进迁移报告
  */
-export function legacyToCrmV2({ lead, chatGrade, confirmedDeal, outcome, outcomeStatus, purchase, firstOutgoingAt, lastIncomingAt, today }) {
+export function legacyToCrmV2({ lead, chatGrade, confirmedDeal, outcome, purchase, firstOutgoingAt, lastIncomingAt, today }) {
   if (!lead || typeof lead !== 'object') throw new TypeError('lead is required');
   if (!validDay(today)) throw new TypeError('today must be YYYY-MM-DD');
   const notes = [];
@@ -138,7 +137,7 @@ export function legacyToCrmV2({ lead, chatGrade, confirmedDeal, outcome, outcome
     }
   }
 
-  const suggestion = terminalType ? null : aiSuggestion(outcome, outcomeStatus, lastIncomingAt);
+  const suggestion = terminalType ? null : aiSuggestion(outcome, lastIncomingAt);
   // 旧逻辑里 AI 说「不要了」会直接判结束；新规则只留待确认建议
   if (suggestion?.type === 'lost' && !terminalType) notes.push('ai_close_downgraded_to_suggestion');
 

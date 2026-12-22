@@ -27,7 +27,7 @@
 
 每次请求（含重试）先复核当前身份、租户和客户权限，再检查版本或读取回执。查询接受手机 Bearer，服务端在 `viewSnapshot()` 中复用 `customer-access.mjs` 判权。查看同事客户只读，通过 `recordView()` 留痕，同一资源 5 分钟内只记一次。只有当前负责人本人的销售会话可登记或撤销。
 
-**查询**只返回 `confirmed` 记录。顶层 `version` 供撤销防冲突，`summary` 为 `{count, amount, paid, latest}`，无成交时 `latest` 为 `null`、`items` 为空数组。每笔包含 `{id, product, amount, paid, date, confirmedAt, ownerName, wecomAccountName, canRevoke}`。客户端按每笔的 `canRevoke` 展示撤销操作。
+**查询**只返回 `confirmed` 记录，按成交日期、确认时间倒序排列。`latest` 为第一笔明细，金额与收款以整数分求和后换算成元。顶层 `version` 供撤销防冲突，`summary` 为 `{count, amount, paid, latest}`，无成交时 `latest` 为 `null`、`items` 为空数组。每笔包含 `{id, product, amount, paid, date, confirmedAt, ownerName, wecomAccountName, canRevoke}`。客户端按每笔的 `canRevoke` 展示撤销操作。
 
 **登记**仍返回 HTTP 200。服务端在同一事务内确认成交、把 crmV2 更新为 `won` 并保存回执，无需再向 `/crm` 传 `dealId`。
 
@@ -36,7 +36,7 @@
 - 在仍有读写权限的前提下，同一客户、同一键和相同成交字段重试返回首次的成交、客户卡和版本，跨日重试沿用首次成交日期。同键提交不同的有效成交字段返回 409 `DEAL_REQUEST_CONFLICT`。
 - 过渡期保留旧请求的 `suggestionSignature` 和旧回执的 `suggestionResolved` 解析。新入口不传签名，新请求不得采纳历史 `won` 建议。旧日报成交入口与客户卡共用同一业务命令，关闭 `deal-confirm` 和 `deal-dismiss` 建议路径。
 
-**撤销**使用查询返回的 `version` 和所选记录的 `id`（提交为 `dealId`）。每次撤销带独立的 `requestId`，重试沿用原键。`reason` 必填，最多 200 字。成功时返回已撤销记录、更新后的版本、客户卡和同查询结构的汇总。
+**撤销**使用查询返回的 `version` 和所选记录的 `id`（提交为 `dealId`）。每次撤销带独立的 `requestId`，格式同登记。`reason` 去除首尾空白后须为 1–200 个 Unicode 码点。同一客户、同一键、同一成交和相同理由重放首次结果。换成交或理由返回 409 `IDEMPOTENCY_KEY_REUSED`，用新键再次撤销同一笔返回 409 `ALREADY_RESOLVED`。成功时返回已撤销记录、更新后的版本、客户卡和同查询结构的汇总。
 
 | HTTP 状态 | 撤销错误码 |
 |---|---|
@@ -49,10 +49,10 @@
 
 `GET /sales/team-api/session-info`、`GET /sales/team-api/customers?view=bootstrap` 和完整客户数据响应保留原字段，统一由服务端计算顶层 `capabilities`。四个布尔字段为 `viewTeamDaily`、`viewTeamDealDetails`、`backfillAllDaily`、`qualityReview`。切换到销售视角后立即重新计算。旧会话收到 `MOBILE_SESSION_VIEW_CHANGED` 时，刷新会话并重新获取当前视角的权限。
 
-唯一明细入口为 `GET /sales/team-api/daily?view=deal-details&date=YYYY-MM-DD&accountId=xxx`。服务端每次复核 `viewTeamDealDetails` 和团队成员范围，在授权范围内按工作号筛选后再计算明细与汇总。
+唯一明细入口为 `GET /sales/team-api/daily?view=deal-details&date=YYYY-MM-DD&accountId=xxx`。`date` 必填，不能晚于当前业务日。`accountId` 可省略，此时响应中的 `accountId` 为 `null`。服务端每次复核 `viewTeamDealDetails` 和团队成员范围，在授权范围内按工作号筛选后再计算明细与汇总。
 
 - 响应为 `{date, accountId, summary, dealDetails}`。`summary` 含 `{sales, payments, saleAmount, paymentAmount}`，依次为成交单数、收款笔数、成交金额和收款金额。
-- `dealDetails` 每笔含 `{dealId, customerId, customerName, product, amount, paid, date, confirmedAt, confirmedOwnerName, currentOwnerName, wecomAccountId, readOnly}`。按确认时的业绩归属对账，区分确认时和当前负责人。
+- `dealDetails` 每笔含 `{dealId, customerId, customerName, product, amount, paid, date, confirmedAt, confirmedOwnerName, currentOwnerName, wecomAccountId, readOnly}`。按确认时的工作号对账，旧记录缺工作号时沿用客户当前号。区分确认时和当前负责人，同事客户只读并按查询成交同一资源留痕。
 - 只统计已确认成交。按 `dailyWindow()` 取北京时间前一日 22:00（含）至当日 22:00（不含），用 `dealRegistrationTime` 归日，优先 `confirmedAt`，缺失时手工记录沿用 `createdAt`。金额以整数分汇总对账。
 
 ### 手机老板雷达（V3.1）
@@ -104,7 +104,8 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 - 写入使用 `Content-Type: application/json`。请求体上限为 16 KiB（16,384 字节）。`version` 使用详情或最近成功写入返回的整数版本。
 - `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, gradeEvidence, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。设为 `won` 时，`dealId` 必须属于当前客户且状态为 `confirmed`。编号缺失、不存在、属于其他客户或已失效均返回 409 `DEAL_REQUIRED`，客户版本和建议保留。
-- V3.1 手动定级只允许 S/A/B/C。`POST /sales/m-api/customers/:id/crm` 增加可选的 `patch.gradeEvidence`，结构为 `{source, evidenceId, quote, recordingId?, transcriptVersion?, segmentId?}`，`source` 取 `screenshot` 或 `recording`。定为 S/A/B 必须有客户本人原话，服务端按编号回查本客户未撤销的证据，核实原文与发言人。仅提交 `quote`、销售补记或身份不明的录音均不能作为依据。保级继续向 `POST /sales/m-api/customers/:id/crm/confirm-grade` 提交 `{version}`。
+- V3.1 手动定级只允许 S/A/B/C。`POST /sales/m-api/customers/:id/crm` 增加可选的 `patch.gradeEvidence`，结构为 `{source, evidenceId, quote, recordingId?, transcriptVersion?, segmentId?}`，`source` 取 `screenshot` 或 `recording`。截图用入档消息编号，录音用 `recording:<录音编号>:<从零开始的段序号>`，可附当前转写版本、录音编号及同一段序号。原话须为该条客户本人发言的非空子串。当前客户证据已撤销返回 409 `EVIDENCE_REVOKED`，归属、内容、说话人或版本不符返回 400 `INVALID_ARGUMENT`。
+- 定为 S/A/B 必须有客户本人原话。旧客户端省略引用时，服务端优先关联本客户最近的有效截图来信，其次查找人工核验的客户录音段，找不到则拒绝。销售补记、身份不明的录音和内部复盘均不能作为依据。保级继续向 `POST /sales/m-api/customers/:id/crm/confirm-grade` 提交 `{version}`。
 - `decision` 为 `accept` 或 `dismiss`，`signature` 取当前卡片的 `aiPendingSuggestion.signature`。采纳休眠建议可传 `wakeAt`。忽略建议保留原阶段及计划。历史 `won` 建议冻结，成交走独立登记。
 - 通用错误体为 `{error, code?}`。命令有业务码时保留原码；命令只有中文错误说明时读取 `error`。
 

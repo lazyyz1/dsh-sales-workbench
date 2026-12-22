@@ -29,11 +29,11 @@ const suggest = (state, fields = {}, options = {}) => suggestionFromAnalysis({
   ...metadata, outcome: { ...source, state, ...fields }, ...options,
 });
 
-test('画像建议保留三种结论、原话、证据和分析版本', () => {
+test('画像仅建议结束和休眠、原话、证据和分析版本', () => {
   const expected = { ...source, analysisId: metadata.analysisId, signature: metadata.signature, createdAt: at };
   assert.deepEqual(suggest('closed'), { ...expected, type: 'lost', reason: 'refused' });
   assert.deepEqual(suggest('later', { until: '2027-01-05' }), { ...expected, type: 'sleeping', wakeAt: '2027-01-05' });
-  assert.deepEqual(suggest('won', { product: '课程', amount: '399' }), { ...expected, type: 'won', product: '课程', amount: 399 });
+  assert.equal(suggest('won', { product: '课程', amount: '399' }), null);
   assert.equal(suggest('open'), null);
   assert.equal(suggest('closed', {}, { lastIncomingAt: at }), null);
   for (const outcomeStatus of ['confirmed', 'dismissed', 'revoked']) assert.equal(suggest('won', {}, { outcomeStatus }), null);
@@ -45,7 +45,7 @@ test('建议合并按类型和签名幂等，替换和清除各记一次审计',
   assert.deepEqual(initial.audit, [{ at, source: 'ai', changes: { aiPendingSuggestion: [null, first] } }]);
   assert.equal(crm.aiPendingSuggestion, null);
   assert.equal(mergeSuggestion(initial, { ...first, analysisId: 'retry' }, { at }), undefined);
-  const second = suggest('won');
+  const second = suggest('later');
   const replaced = mergeSuggestion(initial, second, { at });
   assert.deepEqual(replaced.audit[0].changes.aiPendingSuggestion, [first, second]);
   assert.equal(mergeSuggestion(replaced, null, metadata), undefined);
@@ -60,7 +60,7 @@ test('已忽略的同类型同签名不再提出，新签名或其他类型仍�
   const card = { ...crm, suggestionDismissed: { type: 'lost', signature: metadata.signature, at, actorId: actor.id } };
   assert.equal(mergeSuggestion(card, suggest('closed'), metadata), undefined);
   assert.equal(mergeSuggestion(card, suggest('closed', {}, { signature: 'new' }), metadata).aiPendingSuggestion.signature, 'new');
-  assert.equal(mergeSuggestion(card, suggest('won'), metadata).aiPendingSuggestion.type, 'won');
+  assert.equal(mergeSuggestion(card, suggest('later'), metadata).aiPendingSuggestion.type, 'sleeping');
 });
 
 test('迁移建议可由带签名的画像接替，审计只保留最近 50 条', () => {
@@ -73,13 +73,14 @@ test('迁移建议可由带签名的画像接替，审计只保留最近 50 条'
   assert.equal(mergeSuggestion(card, null, metadata).aiPendingSuggestion, null);
 });
 
-test('未迁移和已结案不写；休眠客户只接收结束和成交建议', () => {
+test('未迁移和已结案不写；休眠客户只接收结束建议', () => {
   for (const card of [undefined, { terminalType: 'lost' }, { terminalType: 'won' }]) {
     assert.equal(mergeSuggestion(card, suggest('closed'), metadata), undefined);
   }
   const sleeping = { ...crm, stage: 'sleeping', terminalType: 'sleeping', wakeAt: '2027-01-02' };
   assert.equal(mergeSuggestion(sleeping, suggest('later'), metadata), undefined);
-  for (const state of ['closed', 'won']) assert.equal(mergeSuggestion(sleeping, suggest(state), metadata).stage, 'sleeping');
+  assert.equal(mergeSuggestion(sleeping, suggest('closed'), metadata).stage, 'sleeping');
+  assert.equal(mergeSuggestion(sleeping, { type: 'won', ...metadata }, metadata), undefined);
 });
 
 function fixture(t, suggestion, fields = {}) {
@@ -125,8 +126,8 @@ test('采纳休眠使用建议的唤醒日，销售可覆盖；无效日期保�
   }
 });
 
-test('采纳成交需要成交记录编号；休眠客户采纳成交时清掉原唤醒日', t => {
-  const pending = suggest('won');
+test('历史成交建议冻结，即使提供真实成交编号也不采纳或改动休眠安排', t => {
+  const pending = { type: 'won', ...metadata };
   const { resolve, row, deals } = fixture(t, pending, { crmV2: { ...crm, stage: 'sleeping', terminalType: 'sleeping',
     wakeAt: '2027-01-05', aiPendingSuggestion: pending } });
   const before = row();
@@ -134,13 +135,11 @@ test('采纳成交需要成交记录编号；休眠客户采纳成交时清掉�
   const other = deals.add(actor.name, { ...lead, id: 'other' }, data);
   const revoked = deals.add(actor.name, lead, data);
   deals.revoke(actor.name, revoked.id, '取消');
-  for (const dealId of [undefined, ' ', 'missing', other.id, revoked.id]) assert.throws(() => resolve({ dealId }), { status: 409, code: 'DEAL_REQUIRED' });
+  for (const dealId of [undefined, ' ', 'missing', other.id, revoked.id]) assert.throws(() => resolve({ dealId }), { status: 409, code: 'NO_SUGGESTION' });
   assert.deepEqual(row(), before);
   const { id: dealId } = deals.add(actor.name, lead, data);
-  const result = resolve({ dealId });
-  assert.deepEqual([result.crmV2.stage, result.crmV2.wakeAt, result.crmV2.aiPendingSuggestion], ['won', null, null]);
-  assert.equal(result.crmV2.audit[0].dealId, dealId);
-  assert.equal(customerLifecycle(row().body).queueStatus, 'closed');
+  assert.throws(() => resolve({ dealId }), { status: 409, code: 'NO_SUGGESTION' });
+  assert.deepEqual(row(), before);
 });
 
 test('忽略只改建议和审计，保留旧队列与时间线', t => {
@@ -175,7 +174,7 @@ test('统一画像独立提交后写卡；同签名重算不加版本，写卡�
   const dossiers = createCustomerDossiers({ file: join(folder, 'customer-dossiers.json'), readMessages, fieldVersion: 'v1' });
   const independentReader = createWorkbench(folder);
   const observedPortraits = [], warnings = [], dealChecks = [];
-  let state = 'won', failCommit = false;
+  let state = 'later', failCommit = false;
   const { customerAnalysis } = createAnalysisServices({
     storage, folder, dossiers, now, readMessages, getLead: () => row().body, portraitAcceptance: true,
     fieldVersion: 'v1', hasModel: () => true, profileModel: () => 'local-fixture',
@@ -206,8 +205,8 @@ test('统一画像独立提交后写卡；同签名重算不加版本，写卡�
   const analyze = () => customerAnalysis.analyze(row().body, undefined, { force: true });
   const first = await analyze();
   const pending = row().body.crmV2.aiPendingSuggestion;
-  assert.deepEqual([pending.type, pending.signature, pending.analysisId], ['won', first.signature, first.id]);
-  assert.deepEqual(dealChecks, [[id, source.evidenceId]]);
+  assert.deepEqual([pending.type, pending.signature, pending.analysisId], ['sleeping', first.signature, first.id]);
+  assert.deepEqual(dealChecks, []);
   assert.equal(row().body.crmV2.stage, crm.stage);
   assert.equal(row().version, version + 1);
   assert.equal((await customerAnalysis.analyze(row().body)).id, first.id);
@@ -239,7 +238,13 @@ test('统一画像独立提交后写卡；同签名重算不加版本，写卡�
   failCommit = false;
   const fourth = await analyze();
   assert.equal(observedPortraits.at(-1), fourth.id);
-  assert.equal(dealChecks.length, 2);
+  assert.equal(dealChecks.length, 0);
   assert.equal(row().body.crmV2.aiPendingSuggestion, null);
   assert.equal(row().version, version + 2);
+  state = 'won';
+  messages.push({ ...messages[0], id: 'message-3', text: '已付款', at });
+  await analyze();
+  assert.equal(row().version, version + 2);
+  assert.deepEqual(dealChecks, []);
+  assert.equal(row().body.crmV2.aiPendingSuggestion, null);
 });

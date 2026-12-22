@@ -74,9 +74,9 @@ test('AI「以后再说」变成休眠建议，带唤醒日', () => {
     { type: 'sleeping', wakeAt: '2027-01-05', quote: '下个月再看', evidenceId: null, at: outcome.at });
 });
 
-test('AI「可能成交」已确认或已驳回的不再建议', () => {
+test('迁移不再从 AI 结论生成成交建议', () => {
   const outcome = { state: 'won', quote: '钱转了', at: '2026-12-05T08:00:00Z', amount: 100 };
-  assert.equal(map({}, { outcome }).crmV2.aiPendingSuggestion.type, 'won');
+  assert.equal(map({}, { outcome }).crmV2.aiPendingSuggestion, null);
   assert.equal(map({}, { outcome, outcomeStatus: 'dismissed' }).crmV2.aiPendingSuggestion, null);
 });
 

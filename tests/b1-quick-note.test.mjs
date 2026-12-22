@@ -25,9 +25,11 @@ test('旧版未接通和显式尝试均不首联、不完成今日约定，接�
   assert.equal(lead.crmV2.lastAttemptAt, new Date(f.now()).toISOString());
   assert.ok(!lead.crmV2.firstContactAt && !lead.crmV2.lastTouchAt);
   f.advance(1000);
-  const next = await f.http(path, { body: { version: first.version, text: '', action: 'attempt', nextFollowAt: '2026-12-11' } });
+  const body = { version: first.version, text: '', action: 'attempt' };
+  assert.equal((await f.http(path, { body: { ...body, nextFollowAt: '2026-12-11' }, status: 400 })).code, 'INVALID_ARGUMENT');
+  const next = await f.http(path, { body });
   assert.deepEqual(next.customer.events[0].quickTags, ['未接通']);
-  assert.equal(next.customer.nextFollowAt, '2026-12-11');
+  assert.equal(next.customer.nextFollowAt, first.customer.nextFollowAt);
   f.advance(1000);
   const connected = await f.http(path, { body: { version: next.version, text: '', action: 'connected' } });
   assert.deepEqual(connected.customer.events[0].quickTags, ['已接通']);
@@ -45,7 +47,7 @@ test('旧版未接通和显式尝试均不首联、不完成今日约定，接�
   assert.deepEqual([after.nextAt, after.nextStep], ['2026-12-10', '今日回电']);
 });
 
-test('速记动作和标签校验，结案和勿扰不允许尝试时排期', async t => {
+test('速记先校验动作和标签，正常跟进排期仍核查结案和勿扰', async t => {
   const f = fixture(t), { version } = f.customer('lead');
   for (const input of [{ action: null }, { action: 'call' }, { action: 'attempt', quickTags: ['已接通'] },
     { quickTags: ['未接通', '已接通'] }]) {
@@ -56,7 +58,8 @@ test('速记动作和标签校验，结案和勿扰不允许尝试时排期', as
   for (const [id, extra, code] of [['closed', { stage: '已结束' }, 'CUSTOMER_CLOSED'], ['dnd', { grade: 'D' }, 'CONTACT_RESTRICTED']]) {
     const row = f.customer(id, f.seller, extra);
     const body = { version: row.version, text: '', action: 'attempt', nextFollowAt: '2026-12-10' };
-    assert.equal((await f.http('customers/' + id + '/quick-note', { body, status: 409 })).code, code);
+    assert.equal((await f.http('customers/' + id + '/quick-note', { body, status: 400 })).code, 'INVALID_ARGUMENT');
+    assert.equal((await f.http('customers/' + id + '/quick-note', { body: { ...body, action: 'connected' }, status: 409 })).code, code);
     assert.equal(f.storage.getCustomer(id).version, row.version);
   }
 });
@@ -125,7 +128,9 @@ test('速记接受归一后的 2000 个码点或纯标签，拒绝非法字段�
   const first = await f.http(path, { body: { version, text: '　Ａ' + '🙂'.repeat(1999) + ' ' } });
   const event = first.customer.events[0];
   assert.deepEqual([event.text, event.channel, event.source, event.quickTags], [text, '速记', 'note', []]);
-  const tags = ['已核规模', '挖出痛点', '已约时间', '未接通', '嫌贵', '需商量'];
+  const tags = ['已核规模', '挖出痛点', '已约时间', '已接通', '嫌贵', '需商量'];
+  assert.equal((await f.http(path, { body: { version: first.version, text: '', quickTags: ['挖出痛点','未接通'] },
+    status: 400 })).code, 'INVALID_ARGUMENT');
   const next = await f.http(path, { body: { version: first.version, text: '　', quickTags: [...tags, '嫌贵'] } });
   assert.deepEqual(next.customer.events[0].quickTags, tags);
   assert.equal(next.customer.events[0].text, '');
