@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MobileRequestError, createApi, createEventStream } from '../mobile-client/src/api.js';
-import { applyCoachEvent, coachErrorAction, coachRequest, createCoachState, createSseParser, finishCoach,
-  screenshotSelectionError } from '../mobile-client/src/coach-logic.js';
+import { coachChatBuildRequest, coachChatCreateTurn, coachChatFinish, coachChatReduce, coachChatRetryRequest,
+  coachIsEnterSend, coachLockCodes, coachRevokeClearCodes, createSseParser, screenshotSelectionError } from '../mobile-client/src/coach-logic.js';
 import { parseRoute } from '../mobile-client/src/router.js';
 import { connectWecom, signatureUrl, wecomApis, wecomFailure } from '../mobile-client/src/wecom.js';
 
@@ -13,9 +13,11 @@ const events = text => {
   return { out, parser };
 };
 
-test('侧边栏路由', () => {
+test('侧边栏与军师路由', () => {
   assert.equal(parseRoute('/sales/m/sidebar'), 'sidebar');
   assert.equal(parseRoute('/sales/m/sidebar?corpId=a&externalId=b'), 'sidebar');
+  assert.equal(parseRoute('/sales/m/coach'), 'coachHome');
+  assert.equal(parseRoute('/sales/m/coach/extra'), 'missing');
 });
 
 test('SSE 解析：块边界任意切分、CRLF 跨块、注释心跳、多行 data', () => {
@@ -29,46 +31,66 @@ test('SSE 解析：块边界任意切分、CRLF 跨块、注释心跳、多行 d
   assert.equal(parser.pending(), true, '缺最后空行的事件视为未完成');
 });
 
-test('军师事件归并：正常顺序到 done', () => {
-  const state = createCoachState();
-  const feed = (event, data) => applyCoachEvent(state, { event, data: JSON.stringify(data) });
-  feed('meta', { customerId: 'C1', knowledge: [{ ref: 'K1', title: '卖点', url: 'https://x.test/a' }], evidenceCoverage: 'chat', knowledgeStatus: 'matched' });
-  feed('section', { name: 'diagnosis' });
+test('军师对话事件归并：正常顺序到 done，answer 替换 delta，终态后忽略', () => {
+  let state = coachChatCreateTurn({ requestJson: { requestId: 'req-1', customerId: 'C1', generation: 2 }, customerId: 'C1', generation: 2 });
+  const feed = (event, data) => { state = coachChatReduce(state, { event, data: JSON.stringify(data) }); };
+  feed('status', { stage: 'searching' });
+  assert.equal(state.stage, 'searching');
+  feed('meta', { customerId: 'C1', conversationId: 'conv-1', requestId: 'req-1', generation: 2, knowledge: [{ ref: 'K1', title: '卖点', url: 'https://x.test/a' }], knowledgeStatus: 'matched' });
   feed('delta', { text: '预算' });
   feed('delta', { text: '已批' });
-  feed('section', { name: 'approach' });
-  feed('delta', { text: '先发方案' });
-  feed('drafts', { items: [{ id: 'D1', text: '您好', refs: ['K1'] }, { id: 'D2', text: '稍后发您' }] });
+  assert.equal(state.streamingText, '预算已批');
+  feed('answer', { messageId: 'm1', text: '先发方案', refs: ['K1'], drafts: [{ id: 'D1', text: '您好', refs: ['K1'] }, { id: 'D2', text: '稍后发您' }] });
   feed('done', {});
   assert.equal(state.status, 'done');
-  assert.deepEqual(state.text, { diagnosis: '预算已批', approach: '先发方案' });
-  assert.deepEqual(state.drafts, [{ id: 'D1', text: '您好', refs: ['K1'] }, { id: 'D2', text: '稍后发您', refs: [] }]);
+  assert.equal(state.text, '先发方案', '完整 answer 必须替换流式 delta，不能重复追加');
+  assert.deepEqual(state.drafts.map(d => ({ id: d.id, text: d.text, refs: d.refs })), [
+    { id: 'D1', text: '您好', refs: ['K1'] },
+    { id: 'D2', text: '稍后发您', refs: [] },
+  ]);
   feed('delta', { text: '终态后忽略' });
-  assert.equal(state.text.approach, '先发方案');
+  assert.equal(state.text, '先发方案');
 });
 
-test('军师事件归并：错误事件、格式错误与提前结束', () => {
-  const errored = applyCoachEvent(createCoachState(), { event: 'error', data: '{"code":"AI_TIMEOUT","message":"x"}' });
+test('军师对话事件归并：错误事件、格式错误、客户/请求/代次错配与断流', () => {
+  const fresh = (opts = {}) => coachChatCreateTurn({ requestJson: { requestId: 'r1', generation: 1 }, customerId: 'C1', generation: 1, ...opts });
+  const errored = coachChatReduce(fresh(), { event: 'error', data: '{"code":"AI_TIMEOUT","message":"x"}' });
   assert.deepEqual(errored.error, { code: 'AI_TIMEOUT', message: '生成超时，请稍后重试。' });
-  const unknown = applyCoachEvent(createCoachState(), { event: 'error', data: '{"code":"NEW_CODE","message":"服务端说明"}' });
+  const unknown = coachChatReduce(fresh(), { event: 'error', data: '{"code":"NEW_CODE","message":"服务端说明"}' });
   assert.equal(unknown.error.message, '服务端说明');
-  assert.equal(applyCoachEvent(createCoachState(), { event: 'delta', data: '{"text":"无段落"}' }).error.code, 'AI_OUTPUT_INVALID');
-  assert.equal(applyCoachEvent(createCoachState(), { event: 'section', data: '{"name":"other"}' }).error.code, 'AI_OUTPUT_INVALID');
-  assert.equal(applyCoachEvent(createCoachState(), { event: 'meta', data: '{坏' }).error.code, 'AI_OUTPUT_INVALID');
-  assert.equal(finishCoach(createCoachState()).error.code, 'STREAM_INCOMPLETE');
-  const done = createCoachState();
-  applyCoachEvent(done, { event: 'done', data: '{}' });
-  assert.equal(finishCoach(done).status, 'done');
+  assert.equal(coachChatReduce(fresh(), { event: 'delta', data: '{"text":123}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(fresh(), { event: 'status', data: '{"stage":1}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(fresh(), { event: 'meta', data: '{坏' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(fresh(), { event: 'meta', data: '{"customerId":"C2"}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(fresh({ customerId: null }), { event: 'meta', data: '{"customerId":"C1"}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(fresh(), { event: 'meta', data: '{"requestId":"r2"}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(fresh(), { event: 'meta', data: '{"generation":9}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(fresh(), { event: 'done', data: '{}' }).error.code, 'AI_OUTPUT_INVALID', '缺少完整 answer 的 done 必须拒绝');
+  assert.equal(coachChatFinish(fresh()).error.code, 'STREAM_INCOMPLETE', '未收到 done 必须判为断流未完成');
+  const answered = coachChatReduce(fresh(), { event: 'answer', data: '{"messageId":"m1","text":"完整回答","refs":[],"drafts":[]}' });
+  const done = coachChatReduce(answered, { event: 'done', data: '{}' });
+  assert.equal(coachChatFinish(done).status, 'done');
 });
 
-test('请求体：去空白、省略空值、长度按码点限制、batchIds 复制', () => {
+test('请求体：去空白、省略空值、按码点限长、无客户剥离批次、中文选词回车防误发', () => {
   const ids = ['B1'];
-  const { body } = coachRequest({ customerId: 'C1', pastedText: '  聊天  ', question: '  ', batchIds: ids });
-  assert.deepEqual(body, { customerId: 'C1', batchIds: ['B1'], pastedText: '聊天' });
+  const body = coachChatBuildRequest({ customerId: 'C1', pastedText: '  聊天  ', question: '  ', batchIds: ids, generation: 3, requestId: 'r1' });
+  assert.deepEqual(body, { requestId: 'r1', customerId: 'C1', pastedText: '聊天', batchIds: ['B1'], generation: 3 });
   assert.notEqual(body.batchIds, ids);
-  assert.ok(coachRequest({ customerId: 'C1', pastedText: '𠮷'.repeat(6000) }).body);
-  assert.match(coachRequest({ customerId: 'C1', pastedText: '字'.repeat(6001) }).error, /6000/);
-  assert.match(coachRequest({ customerId: 'C1', question: '字'.repeat(301) }).error, /300/);
+  const general = coachChatBuildRequest({ customerId: null, question: '课程介绍', batchIds: ['B1'], contextBatchIds: ['B2'], requestId: 'r2' });
+  assert.deepEqual(general, { requestId: 'r2', question: '课程介绍' }, '无客户模式禁止携带批次');
+  assert.ok(coachChatBuildRequest({ customerId: 'C1', pastedText: '𠮷'.repeat(6000) }));
+  assert.ok(coachChatBuildRequest({ customerId: 'C1', question: '𠮷'.repeat(2000) }));
+  assert.throws(() => coachChatBuildRequest({ customerId: 'C1', pastedText: '字'.repeat(6001) }), /6000/);
+  assert.throws(() => coachChatBuildRequest({ customerId: 'C1', question: '字'.repeat(2001) }), /2000/);
+  assert.throws(() => coachChatBuildRequest({ customerId: 'C1', question: '  ', pastedText: '' }), /请输入问题/);
+  assert.deepEqual(coachChatRetryRequest({ requestJson: body, error: { code: 'STREAM_INCOMPLETE' } }), body);
+  // IME 选词回车防误发
+  assert.equal(coachIsEnterSend({ key: 'Enter' }, false), true);
+  assert.equal(coachIsEnterSend({ key: 'Enter' }, true), false, 'composition 中回车不得误发');
+  assert.equal(coachIsEnterSend({ key: 'Enter', isComposing: true }, false), false);
+  assert.equal(coachIsEnterSend({ key: 'Enter', keyCode: 229 }, false), false);
+  assert.equal(coachIsEnterSend({ key: 'Enter', shiftKey: true }, false), false);
 });
 
 test('截图选择校验与服务端上限一致', () => {
@@ -82,12 +104,14 @@ test('截图选择校验与服务端上限一致', () => {
   assert.match(screenshotSelectionError(Array.from({ length: 4 }, () => file(8 * 1024 * 1024))), /30 MB/);
 });
 
-test('前置错误的界面处理', () => {
-  assert.equal(coachErrorAction('AI_DISABLED'), 'disable');
-  assert.equal(coachErrorAction('BATCH_NOT_CONFIRMED'), 'screenshots');
-  assert.equal(coachErrorAction('AI_QUOTA_EXCEEDED'), 'wait');
-  assert.equal(coachErrorAction('CUSTOMER_NOT_FOUND'), 'missing');
-  assert.equal(coachErrorAction('AI_TIMEOUT'), 'retry');
+test('前置与流内权限锁定错误码集合完整', () => {
+  for (const code of ['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN', 'CONTACT_RESTRICTED', 'READ_ONLY']) {
+    assert.equal(coachLockCodes.has(code), true, code);
+  }
+  for (const code of ['READ_ONLY', 'CONTACT_RESTRICTED', 'MOBILE_SALES_REVOKED', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT']) {
+    assert.equal(coachRevokeClearCodes.has(code), true, code);
+  }
+  assert.equal(coachLockCodes.has('AI_TIMEOUT'), false);
 });
 
 function memorySession(token = 'dsh_m_' + 'a'.repeat(43)) {
@@ -231,10 +255,15 @@ test('入口：客户详情可进 AI 军师（按客户 ID），列表和侧栏�
   // 军师页按客户 ID 读详情，不走企微识别；没有发到聊天。
   const sidebar = read('pages/sidebar.js');
   assert.match(sidebar, /if \(customerId\) \{\s*bridge = \{ sendText: null \};\s*detail = await request\('\/customers\/' \+ encodeURIComponent\(customerId\)/);
-  // 朋友圈已下线，三个页面都不留入口。
-  for (const page of ['pages/customers.js', 'pages/customer.js', 'pages/sidebar.js']) {
-    assert.doesNotMatch(read(page), /朋友圈|发圈|homePath \+ 'moments'/, page);
+  // 朋友圈已下线，各页面都不留入口；对话模块不得用 innerHTML 拼接内容。
+  for (const page of ['pages/customers.js', 'pages/customer.js', 'pages/sidebar.js', 'pages/coach-chat.js', 'pages/coach-page.js', 'pages/coach-sheets.js']) {
+    const code = read(page).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /朋友圈|发圈|homePath \+ 'moments'/, page);
+    assert.doesNotMatch(code, /\binnerHTML\b|\bouterHTML\b|insertAdjacentHTML/, page + ' 不得用 innerHTML 拼接内容');
   }
+  // 客户列表顶部有通用 AI 军师入口（/sales/m/coach），且老板会话在 main.js 被拦截。
+  assert.match(read('pages/customers.js'), /actionLink\('AI 军师', homePath \+ 'coach'\)/);
+  assert.match(read('main.js'), /\['coachHome', 'coach', 'sidebar'\]\.includes\(route\)/);
   // 从详情进入时记录来源，返回用 history.back() 保留详情页位置。
   assert.match(read('router.js'), /from === 'customer' && path === location\.pathname \+ '\/coach'\) state = \{ fromCustomerDetail: true \}/);
 });

@@ -5,7 +5,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { buildClient } from '../scripts/build-client.mjs';
 import { MOBILE_ERROR_CODES } from '../sales-inbox/modules/shared/contracts.mjs';
-import { applyCoachEvent, coachRequest, coachRetryBody, createCoachState } from '../mobile-client/src/coach-logic.js';
+import { coachChatBuildRequest, coachChatCreateTurn, coachChatReduce, coachChatRetryRequest } from '../mobile-client/src/coach-logic.js';
 import { errorMessages } from '../mobile-client/src/errors.js';
 import { momentsPage } from '../mobile-client/src/pages/moments.js';
 import { sidebarPage } from '../mobile-client/src/pages/sidebar.js';
@@ -976,15 +976,21 @@ test('返工 3：批次未确认/证据撤销/参数错保留原对话；COACH_C
   assert.notEqual(afterMismatch.at(-1).conversationId, 'conv-keep');
 });
 
-test('手机端请求和回执：重试沿用编号，内容变化换新编号，高风险字段按契约提交', () => {
-  const build = (requestId, question = '问') => coachRequest({ customerId: 'C', question, requestId, conversationId: 'v', contextBatchIds: ['b'] }).body;
-  const first = build('r1');
-  assert.deepEqual(first, { customerId: 'C', batchIds: [], question: '问', contextBatchIds: ['b'], conversationId: 'v', requestId: 'r1' });
-  assert.equal(coachRetryBody({ body: first, code: 'NETWORK_ERROR' }, build('r2')).requestId, 'r1');
-  assert.equal(coachRetryBody({ body: first, code: 'NETWORK_ERROR' }, build('r2', '换个问题')).requestId, 'r2');
-  assert.equal(coachRetryBody({ body: first, code: undefined }, build('r2')).requestId, 'r2');
-  const state = { ...createCoachState(), expectedRequestId: 'r1' };
-  assert.equal(applyCoachEvent(state, { event: 'meta', data: '{"requestId":"other"}' }).error.code, 'AI_OUTPUT_INVALID');
+test('手机端请求和回执：重试沿用编号，会话错配/键冲突换新编号，高风险字段按契约提交', () => {
+  const first = coachChatBuildRequest({ customerId: 'C', question: '问', requestId: 'r1', conversationId: 'v', contextBatchIds: ['b'], generation: 1 });
+  assert.deepEqual(first, { customerId: 'C', question: '问', contextBatchIds: ['b'], conversationId: 'v', requestId: 'r1', generation: 1 });
+  assert.deepEqual(coachChatRetryRequest({ requestJson: first, error: { code: 'NETWORK_ERROR' } }), first);
+  assert.deepEqual(coachChatRetryRequest({ requestJson: first, error: { code: 'STREAM_INCOMPLETE' } }), first);
+  const reused = coachChatRetryRequest({ requestJson: first, error: { code: 'IDEMPOTENCY_KEY_REUSED' } });
+  assert.notEqual(reused.requestId, 'r1');
+  assert.equal(reused.conversationId, 'v');
+  const mismatch = coachChatRetryRequest({ requestJson: first, error: { code: 'COACH_CONVERSATION_MISMATCH' } });
+  assert.notEqual(mismatch.requestId, 'r1');
+  assert.equal(mismatch.conversationId, undefined);
+  const turn = coachChatCreateTurn({ requestJson: first, customerId: 'C', generation: 1 });
+  assert.equal(coachChatReduce(turn, { event: 'meta', data: '{"requestId":"other"}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(turn, { event: 'meta', data: '{"customerId":"D"}' }).error.code, 'AI_OUTPUT_INVALID');
+  assert.equal(coachChatReduce(turn, { event: 'meta', data: '{"generation":9}' }).error.code, 'AI_OUTPUT_INVALID');
   assert.deepEqual(uploadReceipt({ pendingBatchId: 'a', pendingBatchIds: ['a', 'b'] }).pendingBatchIds, ['a', 'b']);
   assert.deepEqual(uploadReceipt({ status: 'all_reused', coachReuseEligible: false, coachContextBatchIds: ['x'] }).contextBatchIds, []);
   assert.deepEqual(riskConfirmation({ highRisk: true, riskVersion: 2 }), { highRiskConfirmed: true, riskVersion: 2, confirmationSchema: 2 });
@@ -1078,36 +1084,44 @@ test('企微侧栏首屏是军师，客户档案按需打开，返回后保留�
       if (path.startsWith('/wecom/')) return { corpId: 'corp', agentId: 'agent' };
       if (path.endsWith('/followups')) return { serverNow: '2026-12-20T00:00:00Z', canEdit: true, restriction: null, items: [] };
       if (path.endsWith('/portrait')) return {};
+      if (path.startsWith('/coach/suggestions')) return { items: [] };
       return { version: 1, customer: { id: customer, name: '张老师', canEdit: true } };
     },
     openStream: async (path, { json, onChunk }) => {
+      assert.equal(path, '/coach/chat');
       streams.push(json);
-      onChunk(sse([['meta', { customerId: customer, conversationId: 'conv-m', requestId: json.requestId }],
-        ['drafts', { items: [{ id: 1, text: '明天联系您' }] }], ['done', {}]]));
+      onChunk(sse([
+        ['meta', { customerId: customer, conversationId: 'conv-m', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+        ['answer', { messageId: 'm-' + streams.length, text: '先确认客户方便沟通的时间。', refs: [], drafts: [{ id: '1', text: '明天联系您' }] }],
+        ['done', {}],
+      ]));
     },
   });
   await settle();
   assert.equal(archives.length, 0, '首屏不得自动换成客户工作台');
-  assert.match(view.textContent, /想怎么跟进？/);
+  assert.match(view.textContent, /和军师聊聊/);
   assert.doesNotMatch(view.textContent, /发圈|朋友圈/);
-  const question = view.all().find(node => node.tag === 'textarea');
-  question.value = '怎么约时间';
-  question.dispatchEvent(new Event('input'));
+  const questionInput = () => view.all().find(node => node.tag === 'textarea' && node.className === 'mc-input');
+  questionInput().value = '怎么约时间';
+  questionInput().dispatchEvent(new Event('input'));
   view.button('客户档案').click();
   assert.equal(archives.length, 1);
   assert.equal(archives[0].id, customer);
   archives[0].back();
   await settle();
   assert.equal(archives[0].signal.aborted, true);
-  assert.equal(view.all().find(node => node.tag === 'textarea').value, '怎么约时间');
-  for (let i = 0; i < 2; i++) {
-    view.querySelector('form').dispatchEvent(new Event('submit'));
-    await settle();
-  }
+  assert.equal(questionInput().value, '怎么约时间');
+  view.querySelector('form').dispatchEvent(new Event('submit'));
+  await settle();
+  questionInput().value = '再短一点';
+  questionInput().dispatchEvent(new Event('input'));
+  view.querySelector('form').dispatchEvent(new Event('submit'));
+  await settle();
   assert.equal(streams[0].conversationId, undefined);
   assert.equal(streams[1].conversationId, 'conv-m');
   assert.ok(streams[0].requestId && streams[0].requestId !== streams[1].requestId);
-  assert.ok(view.button('开启新对话'));
+  assert.ok(view.all().find(node => node.tag === 'button' && node.attributes['aria-label'] === '新对话'));
+  assert.ok(view.all().find(node => node.tag === 'button' && node.attributes['aria-label'] === '历史对话'));
 });
 
 test('朋友圈旧地址显示下线说明，有返回按钮，不请求接口', t => {
