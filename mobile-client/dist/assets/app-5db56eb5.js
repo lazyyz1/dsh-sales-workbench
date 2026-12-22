@@ -9979,7 +9979,9 @@ function bossPage({ bossRequest, request, person, signal, show, navigate, logout
     drawAlerts();
     try {
       // 契约路径是 /sales/m-api/boss/radar，用手机接口的请求器；bossRequest 指向看板接口，那边没有这个地址。
-      const data = await request('/boss/radar', { method: 'POST', json: { action: next ? 'mark' : 'unmark', id }, signal });
+      // 切换到本周/本月时带上 range，避免只出现在周期视角里的提醒在服务端可见校验中被拒。
+      const radarPath = range === 'today' ? '/boss/radar' : '/boss/radar?' + new URLSearchParams({ range });
+      const data = await request(radarPath, { method: 'POST', json: { action: next ? 'mark' : 'unmark', id }, signal });
       if (signal.aborted) return;
       if (!bossRadarConfirmed(data, id, next)) markProblems.set(id, '没有取得处理回执，请刷新核对。');
       else if (latestBoard) latestBoard = bossMarkAlert(latestBoard, id, next);

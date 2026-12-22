@@ -138,6 +138,27 @@ test('雷达：真实请求器命中契约地址，请求体是 JSON；非老板
   assert.deepEqual(sent.find(row => row.method === 'POST'), { path: '/sales/m-api/boss/radar', method: 'POST',
     body: JSON.stringify({ action: 'mark', id: 'radar:late:p1' }), auth: 'Bearer ' + token });
 
+  const weekCalls = [];
+  const weekDom = fakeDom(t);
+  globalThis.location.search = '?range=week';
+  const weekPage = new AbortController();
+  t.after(() => weekPage.abort());
+  let weekView;
+  bossPage({
+    bossRequest: async () => structuredClone(board),
+    request: async (path, options = {}) => {
+      if (path === '/wecom-accounts') return { accounts: [] };
+      weekCalls.push({ path, method: options.method || 'GET', json: options.json });
+      return { ok: true, count: 1, handled: { 'radar:late:p1': { at: '2026-12-22T02:00:00Z' } } };
+    },
+    person: { name: '林总' }, signal: weekPage.signal, show: node => { weekView = node; }, navigate() {},
+    logout: new weekDom.Node('button'), canMarkRadar: true,
+  });
+  await settle();
+  weekView.byClass('boss-alert').find(node => node.textContent.includes('逾期')).button('标已处理').click();
+  await settle();
+  assert.deepEqual(weekCalls[0], { path: '/boss/radar?range=week', method: 'POST', json: { action: 'mark', id: 'radar:late:p1' } });
+
   const other = await openPage(t, () => assert.fail('不应请求'), { canMarkRadar: false });
   assert.equal(other.view.byClass('boss-alert-mark').length, 0);
   const main = readFileSync(new URL('../mobile-client/src/main.js', import.meta.url), 'utf8');
