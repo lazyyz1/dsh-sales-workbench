@@ -423,16 +423,10 @@
       return { ...current, refresh: () => void reload(), setProfile };
     }
 
-    // 四组客户事实画像（PC 端）：他是谁 / 他要什么 / 卡在哪 / 怎么跟
-    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
-      const [editing, setEditing] = useState(null);
-      const [draftVal, setDraftVal] = useState('');
+    // 画像的修改、还原与待核处理：档案页四组画像和军师页画像栏共用，提交、冲突、重试口径一致。
+    function useCustomerFactsActions({ id, profile, readOnly, allowPortraitEdit, onRefresh, onProfileUpdated, onSaved, onPortraitSaved, onReviewSettled }) {
       const [saving, setSaving] = useState(false);
       const [notice, setNotice] = useState(null);
-      const [expandedFields, setExpandedFields] = useState(() => ({}));
-      const [expandedChanges, setExpandedChanges] = useState(false);
-      const [expandedMissing, setExpandedMissing] = useState(false);
-      const [inspecting, setInspecting] = useState(null);
       const scopeRef = useRef(null);
       const trackerRef = useRef(null);
       if (!trackerRef.current) trackerRef.current = createProfileReviewTracker();
@@ -441,22 +435,13 @@
         const controller = new AbortController();
         scopeRef.current = controller;
         trackerRef.current?.reset();
-        setEditing(null);
-        setDraftVal('');
+        setSaving(false);
         setNotice(null);
-        setExpandedFields({});
-        setExpandedChanges(false);
-        setExpandedMissing(false);
-        setInspecting(null);
         return () => {
           controller.abort();
           trackerRef.current?.reset();
         };
       }, [id]);
-
-      const profile = profileState?.profile || null;
-      const readOnly = profileIsReadOnly({ detail, profile, canEdit: editable });
-      const allowPortraitEdit = !readOnly && canEditPortrait && profileCanEditPortrait({ detail, profile, canEdit: editable });
 
       async function mutatePortraitField(portraitKey, changes, msg) {
         if (!profile?.version || saving || !allowPortraitEdit || !portraitKey) return;
@@ -470,8 +455,7 @@
             signal,
           });
           if (signal?.aborted) return;
-          setEditing(null);
-          setDraftVal('');
+          onPortraitSaved?.();
           setNotice({ text: msg });
           onRefresh?.();
           onSaved?.();
@@ -504,7 +488,7 @@
           if (signal?.aborted) return;
           if (updated?.id && String(updated.id) !== String(id)) return;
           trackerRef.current.complete(version, item.id, decision);
-          setInspecting(null);
+          onReviewSettled?.();
           setNotice({ text: decision === 'accept' ? '已确认该条事实' : '已标记为不对' });
           onProfileUpdated?.(updated);
           onSaved?.();
@@ -512,12 +496,12 @@
           if (signal?.aborted) return;
           if (failure?.status === 409) {
             trackerRef.current.complete(version, item.id, decision);
-            setInspecting(null);
+            onReviewSettled?.();
             onRefresh?.();
             setNotice({ error: true, text: '画像刚有变化，已刷新，请重新核对。' });
           } else if (failure?.status === 403 || failure?.code === 'READ_ONLY') {
             trackerRef.current.reset();
-            setInspecting(null);
+            onReviewSettled?.();
             onRefresh?.();
             setNotice({ error: true, text: failure?.message || '当前为只读模式，无法操作。' });
           } else if (profileIsRetryableError(failure)) {
@@ -534,6 +518,36 @@
           if (!signal?.aborted) setSaving(false);
         }
       }
+
+      return { saving, notice, setNotice, mutatePortraitField, reviewCandidate };
+    }
+
+    // 四组客户事实画像（PC 端）：他是谁 / 他要什么 / 卡在哪 / 怎么跟
+    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
+      const [editing, setEditing] = useState(null);
+      const [draftVal, setDraftVal] = useState('');
+      const [expandedFields, setExpandedFields] = useState(() => ({}));
+      const [expandedChanges, setExpandedChanges] = useState(false);
+      const [expandedMissing, setExpandedMissing] = useState(false);
+      const [inspecting, setInspecting] = useState(null);
+
+      useEffect(() => {
+        setEditing(null);
+        setDraftVal('');
+        setExpandedFields({});
+        setExpandedChanges(false);
+        setExpandedMissing(false);
+        setInspecting(null);
+      }, [id]);
+
+      const profile = profileState?.profile || null;
+      const readOnly = profileIsReadOnly({ detail, profile, canEdit: editable });
+      const allowPortraitEdit = !readOnly && canEditPortrait && profileCanEditPortrait({ detail, profile, canEdit: editable });
+      const { saving, notice, setNotice, mutatePortraitField, reviewCandidate } = useCustomerFactsActions({
+        id, profile, readOnly, allowPortraitEdit, onRefresh, onProfileUpdated, onSaved,
+        onPortraitSaved: () => { setEditing(null); setDraftVal(''); },
+        onReviewSettled: () => setInspecting(null),
+      });
 
       if (profileState?.mode === 'loading') return caption('正在读取客户画像…', { role: 'status' });
       if (profileState?.mode === 'error') {
@@ -1006,6 +1020,8 @@
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
             drawer, setDrawer, personId: tools.personId, personName:tools.personName, onArchiveSettings,
             onOpenCoach: tools.onOpenCoach,
+            coachReturn: tools.coachReturn?.customerId === activeId ? tools.coachReturn : null,
+            onEvidenceShown: tools.onEvidenceShown,
           }) : h('div', { className: 'empty v-empty' },
             h('div', { style: { marginBottom: '10px' } }, visButton('客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'plain mob', 'users')),
             loading || !page && !error ? '读取客户…' : error ? '客户列表未更新，请重试。' : '从列表选择一位客户。'),
@@ -1573,7 +1589,7 @@
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -1669,6 +1685,12 @@
       const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
       const factsProfile = useCustomerFactsProfile(id, profileRevision);
+      // 从军师页点「原文」过来：客户详情就绪后定位一次
+      useEffect(() => {
+        if (!coachReturn?.source || !detail || gone) return;
+        onEvidenceShown?.();
+        locateFactsEvidence(coachReturn.source);
+      }, [coachReturn?.nonce, Boolean(detail), gone]);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
       const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
@@ -2094,7 +2116,7 @@
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
               visPill(crmStages[card.stage] || '跟进中', 'blue')),
           h('div', { className: 'controls' },
-            canUseCoach && !card.contactRestricted && visButton('问 AI 军师', () => triggerCoachFromContext(), 'plain blue', 'sparkles'),
+            canUseCoach && !card.contactRestricted && visButton(coachReturn ? '回到军师' : '问 AI 军师', () => triggerCoachFromContext(), 'plain blue', 'sparkles'),
             editable && visButton('登记成交', () => { openPopup(null); setEditor({ type: 'deal' }); }, 'plain', 'check'),
             wecomCustomerId(id) && visButton('在职交接', () => setTransferOpen(true), 'plain', 'user'),
             h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),

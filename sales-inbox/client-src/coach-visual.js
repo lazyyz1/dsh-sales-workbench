@@ -1,59 +1,213 @@
-    // Match the six fields in the portrait. This counts available context,
-    // never a predicted conversion score or a claim about model inputs.
-    function coachContext(data, card) {
-      const values = { ...data?.profile };
-      if (!Object.hasOwn(values, 'org') && card) values.org = visName(card).organization;
-      const fields = ['city', 'org', 'need', 'worry', 'buyer', 'preference'];
-      const filled = fields.map(key => !!String(values[key] ?? '').trim());
-      const recent = (data?.interactionDays || []).slice().reverse().find(day => day?.customer?.excerpt)?.customer;
-      return { filled, count: filled.filter(Boolean).length, recent, values };
+    // 画像里还空着、适合自然问客户的项目；待办和约定类空着不算缺口。
+    const coachAskableFields = new Set(['role', 'company', 'region', 'business', 'scale', 'annualRevenue',
+      'needs', 'focus', 'concerns', 'budget', 'decision', 'competitor', 'contact']);
+    const coachGapQuestion = label => '请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口';
+
+    // 推荐问题先看这位客户：他本人提过、还没答复的顾虑，再到最影响推进的空缺；其余用服务端给的通用场景补足。
+    function coachProfileQuestions(profile) {
+      if (!profile?.groups) return [];
+      const { groups, missing } = profilePartitionGroups(profile.groups);
+      const list = [];
+      const concern = groups.flatMap(group => group.fields).find(field => field.key === 'concerns')?.entries
+        .find(entry => entry.kind === 'confirmed' && !entry.legacy && entry.item?.actor === '客户' && entry.item?.answered !== true && entry.value);
+      if (concern) {
+        const text = Array.from(String(concern.value)).slice(0, 40).join('');
+        list.push({ id: 'profile:concern', label: '他担心「' + text + '」，怎么回？', why: '他提过的顾虑', local: true,
+          question: '客户的顾虑是「' + text + '」，怎么回应比较自然？帮我拟一条回复。' });
+      }
+      for (const key of ['decision', 'budget', 'needs', 'scale']) {
+        const gap = missing.find(item => item.key === key);
+        if (gap && list.length < 3) {
+          list.push({ id: 'profile:' + key, label: '怎么自然地问到' + gap.label + '？', why: gap.label + '还不知道', local: true,
+            question: coachGapQuestion(gap.label) });
+        }
+      }
+      return list;
     }
 
-    const coachPortraitLabels = [
-      ['city', '城市'],
-      ['org', '机构'],
-      ['need', '需求'],
-      ['worry', '顾虑'],
-      ['buyer', '决策人'],
-      ['preference', '偏好'],
-    ];
+    // 军师页右侧画像栏：与档案页同一份四组画像，一次看一组；待核信息集中在顶部逐条处理。
+    function CoachProfileRail({ id, card, detail, profileState, editable = false, askDisabled = false, onAsk = null, onOpenCustomer, onLocate, onClose }) {
+      const [tab, setTab] = useState('');
+      const [editing, setEditing] = useState('');
+      const [draftVal, setDraftVal] = useState('');
+      const [reviewOpen, setReviewOpen] = useState(false);
+      const [reviewAt, setReviewAt] = useState('');
+      const [withMinor, setWithMinor] = useState(false);
+      const [expanded, setExpanded] = useState({});
+      const [info, setInfo] = useState('');
+      const profile = profileState?.profile || null;
+      const readOnly = profileIsReadOnly({ detail, profile, canEdit: editable });
+      const allowPortraitEdit = !readOnly && profileCanEditPortrait({ detail, profile, canEdit: editable });
+      const { saving, notice, setNotice, mutatePortraitField, reviewCandidate } = useCustomerFactsActions({
+        id, profile, readOnly, allowPortraitEdit,
+        onRefresh: profileState?.refresh,
+        onProfileUpdated: profileState?.setProfile,
+        onPortraitSaved: () => { setEditing(''); setDraftVal(''); },
+      });
 
-    function CoachContextPopover({ data, card, error, onOpenCustomer, onChangeCustomer, onClose }) {
-      const { filled, count, recent, values } = coachContext(data, card);
-      const name = card ? visTitle(card) : '当前客户';
-      return h('section', {
-        id: 'coach-profile-popover',
-        className: 'cx-popover cx-profile-pop',
-        role: 'region',
-        'aria-label': '客户画像与重点',
-        onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onClose?.(); } },
-      },
-      h('div', { className: 'cx-pop-head' },
-        h('div', { className: 'row cut' },
-          visIcon('user', 15),
-          h('strong', { className: 'cut', title: name }, name),
-          card && visGrade(card),
-          h('span', { className: 'cx-micro-wrap', title: '已有内容的画像字段数' },
-            h('span', { className: 'micro6', 'aria-hidden': true },
-              ...filled.map((done, i) => h('i', { key: i, className: done ? '' : 'blank' }))),
-            h('small', null, '画像 ' + (data ? count : '—') + '/6'))),
+      const canLocate = item => Boolean(item && (item.origin || item.evidenceId || item.location) && onLocate);
+      const locate = item => onLocate?.((!item.origin && !item.location && profileFindEvidenceById(profile, item.evidenceId)) || item);
+
+      function factsBody() {
+        const { groups, missing } = profilePartitionGroups(profile.groups);
+        // 只有待核内容或无权查看的，不算已了解
+        const knownCount = groups.flatMap(item => item.fields).filter(field => !field.restricted && field.entries.some(entry => ['confirmed', 'manual'].includes(entry.kind))).length;
+        const gaps = missing.filter(item => coachAskableFields.has(item.key));
+        const tabs = [...profileGroupOrder, ...groups.filter(group => !profileGroupOrder.some(([key]) => key === group.key)).map(group => [group.key, group.title])];
+        const current = tabs.some(([key]) => key === tab) ? tab
+          : ['obstacles', 'needs', 'identity', 'followup'].find(key => groups.some(group => group.key === key)) || 'identity';
+        const group = groups.find(item => item.key === current);
+        const groupGaps = gaps.filter(item => item.groupKey === current);
+
+        const pending = readOnly ? [] : groups.flatMap(item => item.fields.flatMap(field => field.entries
+          .filter(entry => entry.kind === 'candidate' && entry.item?.id)
+          .map(entry => ({ entry, field, minor: entry.item.minor === true }))));
+        const focus = pending.filter(row => !row.minor);
+        const minorCount = pending.length - focus.length;
+        const queue = withMinor || !focus.length ? pending : focus;
+        const at = Math.max(0, queue.findIndex(row => row.entry.id === reviewAt));
+        const row = queue[at];
+        const decide = decision => {
+          // 处理完留在下一条，并把页签带到这条信息所在的组
+          setReviewAt(queue[at + 1]?.entry.id || '');
+          if (decision === 'accept') setTab(row.field.groupKey);
+          void reviewCandidate(row.entry.item, decision);
+        };
+
+        const hint = profile.grade?.reviewHint;
+        const prog = profileProgressSummary(profile.progress);
+        const changes = profileChangeList(profile.changes, profile.groups);
+        const infos = [
+          changes.length > 0 && ['changes', changes.length + ' 处变化', changes.map(item => item.text)],
+          (prog.organizeText || prog.failedText) && ['progress', prog.failedText || prog.organizeText, [prog.organizeText, prog.failedText].filter(Boolean)],
+        ].filter(Boolean);
+        const openInfo = infos.find(([key]) => key === info);
+        let quoted = false;
+
+        const editForm = field => h('form', {
+          className: 'cx-rail-edit',
+          onSubmit: event => {
+            event.preventDefault();
+            const cleaned = draftVal.trim();
+            if (!cleaned) { setNotice({ error: true, text: '内容不能为空；要用回 AI 整理的内容请点「还原」。' }); return; }
+            void mutatePortraitField(field.portraitKey, { value: cleaned }, field.label + '已保存');
+          },
+        },
+        h('input', { type: 'text', value: draftVal, maxLength: 60, autoFocus: true, disabled: saving, 'aria-label': '编辑' + field.label,
+          onChange: event => setDraftVal(event.target.value) }),
         h('div', { className: 'row' },
-          onOpenCustomer && visButton('打开客户档案', onOpenCustomer, 'txt cx-pop-link', 'arrow-up-right'),
-          onChangeCustomer && visButton('换客户', onChangeCustomer, 'txt cx-pop-link'),
-          visTool('x', '收起画像', onClose, 'cx-pop-close'))),
-      recent && h('button', {
-        className: 'cx-quote', type: 'button',
-        onClick: () => onOpenCustomer?.(), title: '打开客户档案查看沟通记录',
-      }, visIcon('quote', 14), h('span', null, recent.excerpt), visIcon('arrow-right', 14)),
-      h('dl', { className: 'cx-portrait-grid' },
-        ...coachPortraitLabels.map(([key, label]) => h('div', { key, className: 'cx-portrait-item' },
-          h('dt', null, label),
-          h('dd', { className: values[key] ? undefined : 'empty', title: values[key] || undefined },
-            String(values[key] ?? '').trim() || '待补充')))),
-      !recent && count === 0 && h('small', { className: 'cx-pop-note' },
-        error ? '画像暂未更新，可附带聊天记录后再提问。'
-          : data ? '画像信息还较少，可在客户档案补充或直接提问。'
-            : '正在读取客户画像…'));
+          visButton('保存', undefined, 'primary', null, { type: 'submit', disabled: saving }),
+          visButton('取消', () => { setEditing(''); setNotice(null); }, 'plain', null, { disabled: saving })));
+
+        const factRow = field => {
+          if (field.restricted) return h('div', { key: field.key, className: 'cx-fact' }, h('dt', null, field.label), h('dd', { className: 'quiet' }, '仅负责人和老板可见'));
+          const known = field.entries.filter(entry => entry.kind !== 'candidate');
+          const waiting = field.entries.length - known.length;
+          const shown = expanded[field.key] ? known : known.slice(0, 2);
+          return h('div', { key: field.key, className: 'cx-fact' },
+            h('dt', null, field.label),
+            h('dd', null,
+              editing === field.key ? editForm(field) : shown.map((entry, index) => {
+                const item = entry.item;
+                const tags = [entry.kind === 'manual' && '人工', entry.kind === 'withdrawn' && '已失效', entry.legacy && '旧画像',
+                  item?.actor && item.actor !== '客户' && item.actor, item?.answered === true && '已答复',
+                  entry.mentions > 1 && '提到 ' + entry.mentions + ' 次'].filter(Boolean);
+                const quote = !quoted && entry.kind === 'confirmed' && !entry.legacy && item?.actor === '客户' && item.excerpt && item.excerpt !== entry.value && canLocate(item);
+                if (quote) quoted = true;
+                return h('div', { key: entry.id, className: 'cx-fact-entry' },
+                  h('div', { className: 'cx-fact-line' },
+                    h('span', { className: 'cx-fact-val', 'data-dim': entry.legacy || entry.kind === 'withdrawn' || undefined }, entry.value || '—'),
+                    ...tags.map(text => h('small', { key: text }, text)),
+                    h('span', { className: 'cx-fact-ops' },
+                      canLocate(item) && visButton('原文', () => locate(item), 'txt', null, { 'aria-label': '查看' + field.label + '原文' }),
+                      index === 0 && allowPortraitEdit && field.portraitKey && visButton('改', () => {
+                        setEditing(field.key); setDraftVal(field.field.value || ''); setNotice(null);
+                      }, 'txt', null, { disabled: saving, 'aria-label': '编辑' + field.label }),
+                      entry.kind === 'manual' && allowPortraitEdit && field.portraitKey && visButton('还原', () => void mutatePortraitField(field.portraitKey, { restore: true }, field.label + '已恢复为 AI 整理的内容'),
+                        'txt', null, { disabled: saving, 'aria-label': '还原' + field.label }))),
+                  quote && h('button', { type: 'button', className: 'cx-rail-quote', title: '看原文', onClick: () => locate(item) }, item.excerpt));
+              }),
+              editing !== field.key && known.length > 2 && visButton(expanded[field.key] ? '收起' : '再看 ' + (known.length - 2) + ' 条',
+                () => setExpanded(cur => ({ ...cur, [field.key]: !cur[field.key] })), 'txt', null, { 'aria-expanded': Boolean(expanded[field.key]) }),
+              editing !== field.key && waiting > 0 && (readOnly
+                ? h('small', null, waiting + ' 条待核')
+                : visButton(waiting + ' 条待核', () => {
+                  const first = field.entries.find(entry => entry.kind === 'candidate');
+                  if (first?.item?.minor) setWithMinor(true);
+                  setReviewAt(first?.id || '');
+                  setReviewOpen(true);
+                }, 'txt cx-wait', null, { 'aria-label': '核对' + field.label }))));
+        };
+
+        return h(Fragment, null,
+          h('div', { className: 'cx-rail-scroll' },
+            hint && h('div', { className: 'cx-rail-note' },
+              h('span', null, h('strong', null, hint.label || '建议复核'), hint.reason && ' ' + hint.reason),
+              canLocate(hint) && visButton('看原文', () => locate(hint), 'txt')),
+            pending.length > 0 && !reviewOpen && h('button', { type: 'button', className: 'cx-rail-note', 'aria-expanded': false, onClick: () => setReviewOpen(true) },
+              h('span', null, focus.length ? focus.length + ' 条信息等你核对' : '还有 ' + minorCount + ' 条次要信息待核'), h('strong', null, '核对')),
+            reviewOpen && row && h('section', { className: 'cx-review', 'aria-label': '核对信息' },
+              h('div', { className: 'line' },
+                h('small', null, '核对 ' + (at + 1) + ' / ' + queue.length),
+                h('div', { className: 'row' },
+                  queue.length > 1 && visButton('下一条', () => setReviewAt(queue[(at + 1) % queue.length].entry.id), 'txt', null, { disabled: saving }),
+                  visButton('收起', () => { setReviewOpen(false); setWithMinor(false); }, 'txt'))),
+              h('p', null, h('span', { className: 'quiet' }, row.field.label + '：'), h('strong', null, row.entry.value || '—')),
+              row.entry.item.excerpt && (canLocate(row.entry.item)
+                ? h('button', { type: 'button', className: 'cx-rail-quote', title: '看原文', onClick: () => locate(row.entry.item) }, row.entry.item.excerpt)
+                : h('p', { className: 'cx-rail-quote' }, row.entry.item.excerpt)),
+              h('small', null, [row.entry.item.actor || '说话人待核对', profileOriginLabel(row.entry.item.origin),
+                row.entry.mentions > 1 && '提到 ' + row.entry.mentions + ' 次，一起处理'].filter(Boolean).join(' · ')),
+              row.entry.item.actor !== '客户' && h('small', null, '点「对」只进画像，不作评级依据。'),
+              h('div', { className: 'line' },
+                !withMinor && focus.length > 0 && minorCount > 0 ? visButton('加上其余 ' + minorCount + ' 条', () => setWithMinor(true), 'txt') : h('span', null),
+                h('div', { className: 'row' },
+                  visButton('不对', () => decide('reject'), '', null, { disabled: saving }),
+                  visButton('对', () => decide('accept'), 'primary', null, { disabled: saving })))),
+            notice && h('div', { className: 'cx-rail-msg', role: notice.error ? 'alert' : 'status', 'data-error': notice.error || undefined },
+              h('span', null, notice.text), notice.retry && visButton('重试', notice.retry, 'txt', null, { disabled: saving })),
+            h('div', { className: 'cx-rail-tabs', role: 'tablist', 'aria-label': '画像分组' },
+              ...tabs.map(([key, title]) => h('button', { key, type: 'button', role: 'tab', 'aria-selected': key === current,
+                onClick: () => { setTab(key); setEditing(''); } }, title))),
+            h('dl', { className: 'cx-facts', role: 'tabpanel' },
+              ...(group?.fields || []).map(factRow),
+              !group && h('p', { className: 'quiet' }, '还没有这方面的信息。'),
+              groupGaps.length > 0 && h('div', { className: 'cx-fact' },
+                h('dt', null, '还不知道'),
+                h('dd', { className: 'cx-gaps' }, ...groupGaps.map(item => onAsk
+                  ? h('button', { key: item.key, type: 'button', disabled: askDisabled, title: '让军师给个自然的问法', onClick: () => onAsk(item.label) }, item.label)
+                  : h('span', { key: item.key, className: 'quiet' }, item.label)))))),
+          h('footer', { className: 'cx-rail-foot' },
+            h('div', { className: 'line' },
+              h('small', null, '已了解 ' + knownCount + ' 项' + (gaps.length ? '，还差 ' + gaps.length + ' 项' : '')),
+              h('div', { className: 'row' }, ...infos.map(([key, label]) => visButton(label, () => setInfo(cur => cur === key ? '' : key), 'txt', null, { key, 'aria-expanded': info === key })))),
+            openInfo && h('ul', null, ...openInfo[2].map((text, index) => h('li', { key: index }, text)))));
+      }
+
+      const summary = String(detail?.portraitSummary || '').trim();
+      return h('aside', { id: 'coach-profile-rail', className: 'cx-rail', 'aria-label': '客户画像',
+        onKeyDown: event => { if (event.key === 'Escape' && editing) { event.stopPropagation(); setEditing(''); } } },
+      h('header', { className: 'cx-rail-head' },
+        h('div', { className: 'row' },
+          h('h2', { className: 'cut', title: visTitle(card) }, visTitle(card)),
+          visGrade(card),
+          visButton('看档案', onOpenCustomer, 'txt push'),
+          visTool('x', '收起画像', onClose, 'plain')),
+        summary && h('p', null, summary)),
+      profileState?.mode === 'facts' && profile?.groups ? factsBody()
+        : h('div', { className: 'cx-rail-scroll' },
+          profileState?.mode === 'legacy' ? h(CrmPortraitGrid, { id, editable: allowPortraitEdit, onAskGap: onAsk && !askDisabled ? onAsk : null })
+            : profileState?.mode === 'error' ? h('div', { className: 'cx-rail-msg', role: 'alert', 'data-error': true },
+              h('span', null, profileState.error?.message || '客户画像加载失败，请重试。'), visButton('重试', () => profileState.refresh?.(), 'txt'))
+              : h('p', { className: 'quiet', role: 'status' }, '正在读取客户画像…')));
+    }
+
+    function CoachCustomerChip({ name, warn = false, onSwap, onRemove }) {
+      return h('span', { className: 'cx-cust-chip', 'data-warn': warn || undefined },
+        h('button', { type: 'button', className: 'cx-cust-main', title: '换客户（会开始新对话）', 'aria-label': '换客户，当前：' + name, onClick: onSwap },
+          h('span', { className: 'cut' }, name), visIcon('chevron-down', 12)),
+        h('button', { type: 'button', className: 'cx-cust-remove', 'aria-label': '移除客户，开始新对话',
+          title: '移除客户（将开始新对话，改为仅查知识库）', onClick: onRemove }, visIcon('x', 12)));
     }
 
     function coachSafeUrl(url) {
@@ -303,6 +457,8 @@
 
     function coachRenderMarkdown(rawText, { streaming = false } = {}) {
       const blocks = coachParseMarkdownBlocks(rawText, { streaming });
+      // 后面还有内容时，开头的一句短话就是结论，加重显示
+      const lead = !streaming && blocks.length > 1 && blocks[0].type === 'paragraph' && blocks[0].lines.length === 1 && v2Length(blocks[0].lines[0]) <= 60 && !/[：:][*_\s]*$/.test(blocks[0].lines[0]);
       return blocks.map((block, bIdx) => {
         if (block.type === 'heading') {
           const tag = block.level <= 2 ? 'h3' : 'h4';
@@ -344,7 +500,7 @@
                     streaming: streaming && block.isLast && rIdx === block.rows.length - 1 && cIdx === row.length - 1,
                   }))))))));
         }
-        return h('p', { key: 'p' + bIdx, className: 'cx-md-p' },
+        return h('p', { key: 'p' + bIdx, className: 'cx-md-p' + (lead && bIdx === 0 ? ' cx-md-lead' : '') },
           ...block.lines.flatMap((line, lIdx) => [
             lIdx > 0 && h('br', { key: 'br' + lIdx }),
             ...coachRenderInline(line, { streaming: streaming && block.isLast && lIdx === block.lines.length - 1 }),
@@ -493,45 +649,35 @@
         ...(Array.isArray(selected.warnings) ? selected.warnings : []),
         ...(Array.isArray(selected.redline) ? selected.redline : []),
       ].map(coachWarningText).filter(Boolean))];
-      const canSwap = list.length > 1 || (canAnotherDraft && !stale);
       const draftCitations = coachResolveCitations(knowledge, selected.refs);
       const showDraftCitations = draftCitations.length > 0 && !coachSameCitations(draftCitations, answerCitations);
 
-      function handleSwap() {
-        setCopyNote('');
-        if (list.length > 1) {
-          setChoice(cur => (cur + 1) % list.length);
-        } else if (canAnotherDraft && !stale) {
-          onAnotherDraft?.();
-        }
-      }
-
       return h('article', { className: 'cx-draft', 'data-stale': stale || undefined, 'aria-label': '回复草稿' },
         h('div', { className: 'cx-draft-head' },
-          h('div', { className: 'row' },
-            h('strong', null, '回复草稿'),
-            list.length > 1 && h('span', { className: 'pill' }, (safeIndex + 1) + ' / ' + list.length),
-            h('small', null, v2Length(draftText) + ' 字')),
+          list.length > 1
+            ? h('div', { className: 'cx-draft-tabs', role: 'tablist', 'aria-label': '回复说法' },
+              ...list.map((item, index) => h('button', { key: item.id || index, type: 'button', role: 'tab', 'aria-selected': index === safeIndex,
+                onClick: () => { setCopyNote(''); setChoice(index); } }, item.label || '说法 ' + (index + 1))))
+            : h('strong', null, '回复草稿'),
           h('div', { className: 'cx-draft-ops' },
             copyNote && h('small', { role: 'status', className: 'cx-copy-note' }, copyNote),
             stale
               ? h('span', { className: 'pill orange' }, '材料已失效 · 不可复制')
               : priceBlocked
                 ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
-                : visButton('复制', async () => setCopyNote(await copyDraft(draftText, bodyRef.current)), 'primary cx-draft-copy', 'copy'),
-            canSwap && visButton('换一条', handleSwap, 'cx-draft-btn', 'refresh', {
-              title: list.length > 1 ? '切换到下一条草稿' : '再生成一条不同角度的草稿',
-            }),
-            !stale && !priceBlocked && canCreatePlan && !booked && visButton('转为计划', () => {
-              onCreatePlan?.(draftText, created => {
-                if (created) setReceipts(cur => ({ ...cur, [draftKey]: created }));
-              });
-            }, 'cx-draft-btn', 'calendar-plus'))),
+                : visButton('复制', async () => setCopyNote(await copyDraft(draftText, bodyRef.current)), 'cx-draft-copy', 'copy'))),
         warnings.length > 0 && h('div', { className: 'sales-redline-warn cx-draft-warn', role: 'alert' },
           glyph('shield', 13),
           h('span', null, '发送前请核对：' + warnings.join('；'))),
         h('p', { ref: bodyRef, className: 'cx-draft-text' }, draftText),
         showDraftCitations && h(CoachCitations, { items: draftCitations }),
+        !stale && (canAnotherDraft || (!priceBlocked && canCreatePlan && !booked)) && h('div', { className: 'cx-draft-foot' },
+          !priceBlocked && canCreatePlan && !booked && visButton('转为计划', () => {
+            onCreatePlan?.(draftText, created => {
+              if (created) setReceipts(cur => ({ ...cur, [draftKey]: created }));
+            });
+          }, 'txt', 'calendar-plus'),
+          canAnotherDraft && visButton('换个角度再写', () => onAnotherDraft?.(), 'txt', 'refresh')),
         booked && h('div', { className: 'cx-saved', role: 'status' },
           h('div', { className: 'line' },
             h('strong', { className: 'row good' }, visIcon('circle-check', 14),
@@ -539,6 +685,34 @@
             onViewPlan && visButton('查看计划', onViewPlan, 'txt', 'arrow-right')),
           h('p', null, booked.title),
           h('small', null, planTime(booked, planData?.serverNow))));
+    }
+
+    function CoachQuotes({ quotes, onLocate }) {
+      if (!quotes.length) return null;
+      return h('div', { className: 'cx-quotes', 'aria-label': '客户原话依据' },
+        h('span', { className: 'cx-quotes-label' }, '他说过'),
+        h('ul', null, ...quotes.map((item, index) => h('li', { key: (item.evidenceId || '') + ':' + index },
+          onLocate
+            ? h('button', { type: 'button', title: '到档案里看原文', onClick: () => onLocate({ ...item, excerpt: item.text }) }, '「' + item.text + '」')
+            : h('span', null, '「' + item.text + '」')))));
+    }
+
+    function CoachNextStep({ text, onCreatePlan, onViewPlan, planData }) {
+      const [receipt, setReceipt] = useState(null);
+      if (!text) return null;
+      // 重新打开对话后本地回执已丢，按标题认出已建的计划，避免重复加入。
+      const title = text.split(/[。\n]/)[0].trim();
+      const booked = receipt
+        ? planData?.items?.find(item => item.id === receipt.id) || receipt
+        : planData?.items?.find(item => item.title === title && item.state !== 'cancel');
+      return h('div', { className: 'cx-next', 'aria-label': '建议的下一步' },
+        h('span', { className: 'cx-quotes-label' }, '下一步'),
+        h('p', null, text),
+        booked
+          ? h('span', { className: 'cx-next-done', role: 'status' },
+            booked.state === 'cancel' ? '计划已取消' : booked.state === 'done' ? '计划已完成' : '已加入计划',
+            onViewPlan && visButton('查看', onViewPlan, 'txt'))
+          : onCreatePlan && visButton('加入计划', () => onCreatePlan(text, created => { if (created) setReceipt(created); }), 'txt', 'calendar-plus'));
     }
 
     function CoachUserBubble({ message }) {
@@ -556,7 +730,7 @@
             : h('p', { className: 'cx-msg-text cx-msg-muted' }, '已发送附带材料')));
     }
 
-    function CoachAssistantBubble({ message, isLatest, liveMediaRevision, customerId, locked, running, planData, onStop, onRetry, onAnotherDraft, onCreatePlan, onViewPlan }) {
+    function CoachAssistantBubble({ message, isLatest, liveMediaRevision, customerId, locked, running, planData, onStop, onRetry, onAnotherDraft, onCreatePlan, onViewPlan, onLocate = null }) {
       const bodyRef = useRef(null);
       const [copyNote, setCopyNote] = useState('');
       // 仅以服务端对该消息的 stale 判定作为锁定依据；仅新增材料时最多轻提示，绝不盲锁草稿
@@ -584,7 +758,6 @@
         : '';
 
       return h('article', { className: 'cx-msg cx-msg-ai', 'aria-label': '军师回答' },
-        h('div', { className: 'cx-ai-avatar', 'aria-hidden': true }, visIcon('sparkles', 15)),
         h('div', { className: 'cx-bubble cx-bubble-ai', 'data-stale': effectiveStale || undefined },
           streaming && h('div', { className: 'cx-stream-bar' },
             h('span', { className: 'row blue', role: 'status' }, h('i', { className: 'ds-spinner' }), stageText),
@@ -596,6 +769,7 @@
             ref: bodyRef,
             className: 'cx-md' + (failed ? ' cx-msg-dim' : ''),
           }, ...coachRenderMarkdown(answerText, { streaming })),
+          done && !effectiveStale && h(CoachQuotes, { quotes: Array.isArray(message.quotes) ? message.quotes : [], onLocate: customerId ? onLocate : null }),
           done && answerText.trim() && h('div', { className: 'cx-answer-bar' },
             answerPriceBlocked
               ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
@@ -613,6 +787,7 @@
             onViewPlan,
             planData,
           }),
+          done && !effectiveStale && customerId && h(CoachNextStep, { key: 'next:' + (message.messageId || message.id), text: message.nextStep || '', onCreatePlan, onViewPlan, planData }),
           done && answerCitations.length > 0 && h(CoachCitations, { items: answerCitations }),
           hasNewMaterial && h('small', { className: 'cx-note-line' },
             visIcon('info-circle', 13), '此后有新沟通材料，如需结合最新内容可继续提问。'),
@@ -632,17 +807,16 @@
         className: 'cx-suggestions' + (compact ? ' cx-suggestions-compact' : ''),
         role: 'region',
         'aria-label': '推荐问题',
+      }, ...items.map(item => h('button', {
+        key: item.id,
+        type: 'button',
+        className: 'cx-sug',
+        disabled,
+        title: item.question,
+        onClick: () => onPick?.(item),
       },
-      !compact && h('small', { className: 'cx-suggestions-title' }, '可以这样问'),
-      h('div', { className: 'cx-suggestions-list' },
-        ...items.map(item => h('button', {
-          key: item.id,
-          type: 'button',
-          className: 'cx-sug-chip',
-          disabled,
-          title: item.question,
-          onClick: () => onPick?.(item),
-        }, item.label || item.question))));
+      h('span', { className: 'cut' }, compact || item.why ? item.label : item.question),
+      !compact && h('small', null, item.why || (item.label === item.question ? '' : item.label)))));
     }
 
     function CoachCustomerPicker({ open, currentId, hasConversation = false, onSelect, onClear, onClose }) {
@@ -969,7 +1143,6 @@
         font-weight: 600;
         color: var(--heading);
       }
-      .cx-topbar-title svg { color: var(--focus); }
       .cx-topbar-actions {
         display: flex;
         align-items: center;
@@ -994,13 +1167,14 @@
         scrollbar-color: var(--line-strong) transparent;
       }
       .cx-stream-inner {
-        max-width: 820px;
+        max-width: 768px;
         width: 100%;
+        min-height: 100%;
         margin: 0 auto;
-        padding: 20px 20px 24px;
+        padding: 24px 24px 28px;
         display: flex;
         flex-direction: column;
-        gap: 16px;
+        gap: 24px;
       }
       .cx-transition {
         align-self: center;
@@ -1014,26 +1188,9 @@
         color: var(--muted);
         font-size: 12px;
       }
-      .cx-empty {
-        margin: 48px auto 16px;
-        max-width: 520px;
-        text-align: center;
-        display: grid;
-        gap: 8px;
-        justify-items: center;
-      }
-      .cx-empty-icon {
-        width: 40px;
-        height: 40px;
-        border-radius: 12px;
-        display: grid;
-        place-items: center;
-        background: var(--blue-soft);
-        color: var(--focus);
-        border: 1px solid var(--blue-stroke);
-      }
-      .cx-empty h2 { font-size: 16px; font-weight: 600; color: var(--heading); }
-      .cx-empty p { font-size: 13px; color: var(--muted); line-height: 1.6; text-wrap: balance; }
+      .cx-empty { margin: auto 0; display: grid; gap: 22px; }
+      .cx-empty h2 { font-size: 20px; font-weight: 600; line-height: 1.4; color: var(--heading); }
+      .cx-empty p { margin-top: 4px; font-size: 13.5px; color: var(--muted); }
       .cx-divider {
         display: flex;
         align-items: center;
@@ -1083,18 +1240,6 @@
       }
       .cx-msg-user { justify-content: flex-end; }
       .cx-msg-ai { justify-content: flex-start; }
-      .cx-ai-avatar {
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        background: var(--blue-soft);
-        border: 1px solid var(--blue-stroke);
-        color: var(--focus);
-        display: grid;
-        place-items: center;
-        flex: none;
-        margin-top: 2px;
-      }
       .cx-bubble {
         min-width: 0;
         border-radius: 14px;
@@ -1104,22 +1249,15 @@
         overflow-wrap: anywhere;
       }
       .cx-bubble-user {
-        max-width: min(76%, 540px);
-        background: var(--blue-soft);
-        border: 1px solid var(--blue-stroke);
-        border-top-right-radius: 4px;
+        max-width: min(80%, 540px);
+        background: var(--surface-hover);
         color: var(--ink);
       }
       .cx-bubble-ai {
-        max-width: min(92%, 700px);
-        flex: 0 1 auto;
-        background: var(--surface);
-        border: 1px solid var(--line);
-        border-top-left-radius: 4px;
+        width: 100%;
+        padding: 0;
+        gap: 14px;
         color: var(--ink);
-      }
-      .cx-bubble-ai[data-stale="true"] {
-        border-color: var(--orange-stroke);
       }
       .cx-msg-att { display: flex; flex-wrap: wrap; gap: 6px; }
       .cx-msg-text {
@@ -1140,6 +1278,7 @@
         min-width: 0;
       }
       .cx-md-p { margin: 0; white-space: pre-wrap; }
+      .cx-md-lead { font-size: 15.5px; font-weight: 600; line-height: 1.6; color: var(--heading); }
       .cx-md-h { margin: 4px 0 0; font-weight: 600; color: var(--heading); line-height: 1.45; }
       .cx-md-h1, .cx-md-h2 { font-size: 14.5px; }
       .cx-md-h3, .cx-md-h4 { font-size: 13.5px; }
@@ -1228,47 +1367,77 @@
         color: var(--warn);
         font-size: 12px;
       }
+      .cx-quotes, .cx-next { display: flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 1.6; }
+      .cx-quotes-label { flex: none; color: var(--muted); }
+      .cx-quotes ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; min-width: 0; }
+      .cx-quotes button {
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        background: none;
+        font: inherit;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        color: var(--ink);
+      }
+      .cx-quotes button:hover { background: none; color: var(--focus); text-decoration: underline; text-underline-offset: 3px; }
+      .cx-next { padding: 10px 0; border-block: 1px solid var(--line); }
+      .cx-next p { flex: 1; min-width: 0; margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+      .cx-next .txt { flex: none; padding-block: 0; }
+      .cx-next-done { flex: none; display: inline-flex; align-items: baseline; gap: 8px; color: var(--ok); }
       .cx-answer-bar {
         display: flex;
         align-items: center;
         gap: 8px;
         flex-wrap: wrap;
       }
-      .cx-copy-answer {
+      .cx-bubble-ai .cx-copy-answer {
         font-size: 12px;
         color: var(--muted);
-        padding: 2px 6px;
+        padding: 2px 0;
       }
       .cx-copy-answer:hover { color: var(--ink); }
 
       /* 回答气泡内的回复草稿卡 */
       .cx-draft {
         display: grid;
-        gap: 9px;
-        padding: 12px 13px;
-        border-radius: 11px;
+        gap: 10px;
+        padding: 0 16px 14px;
+        border-radius: 12px;
         background: var(--card);
-        border: 1px solid var(--blue-stroke);
+        border: 1px solid var(--line-strong);
       }
-      .cx-draft[data-stale="true"] {
-        border-color: var(--line-strong);
-        background: var(--bg);
-      }
+      .cx-draft[data-stale="true"] { background: var(--surface); }
       .cx-draft-head {
+        min-height: 42px;
+        margin: 0 -16px;
+        padding: 0 8px 0 16px;
+        border-bottom: 1px solid var(--line);
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
-        flex-wrap: wrap;
+        gap: 12px;
       }
-      .cx-draft-ops {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
+      .cx-draft-tabs, .cx-rail-tabs { display: flex; gap: 18px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+      .cx-draft-tabs button, .cx-rail-tabs button {
+        flex: none;
+        min-height: 41px;
+        padding: 0;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        background: none;
+        font-size: 13px;
+        font-weight: 400;
+        color: var(--muted);
       }
-      .cx-draft-copy { min-height: 26px; padding: 2px 11px; font-size: 12px; }
-      .cx-draft-btn { min-height: 26px; padding: 2px 9px; font-size: 12px; color: var(--ink); }
+      .cx-draft-tabs button:hover, .cx-rail-tabs button:hover { background: none; color: var(--ink); }
+      .cx-draft-tabs button[aria-selected="true"], .cx-rail-tabs button[aria-selected="true"] { border-bottom-color: var(--blue); color: var(--ink); font-weight: 600; }
+      .cx-draft-ops { flex: none; display: flex; align-items: center; gap: 8px; }
+      .cx-draft-copy { border-color: transparent; }
+      .cx-draft-foot { display: flex; flex-wrap: wrap; gap: 14px; }
+      .cx-draft-foot .txt { padding-inline: 0; }
       .cx-draft-text {
         margin: 0;
         font-size: 14px;
@@ -1364,11 +1533,10 @@
       .cx-dock {
         flex: none;
         background: var(--bg);
-        border-top: 1px solid var(--line-soft);
-        padding: 8px 20px 14px;
+        padding: 0 24px 14px;
       }
       .cx-dock-inner {
-        max-width: 820px;
+        max-width: 720px;
         width: 100%;
         margin: 0 auto;
         display: grid;
@@ -1379,114 +1547,99 @@
       .cx-shot-slot { display: grid; gap: 6px; max-height: min(46dvh, 420px); overflow-y: auto; }
       .cx-shot-slot .sales-soft-card { margin: 0; }
 
-      /* 推荐问题 */
-      .cx-suggestions {
-        display: grid;
-        gap: 6px;
-      }
-      .cx-suggestions-title { color: var(--subtle); font-size: 11.5px; }
-      .cx-suggestions-list {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-      .cx-sug-chip {
-        min-height: 28px;
-        padding: 4px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--line-strong);
-        background: var(--surface);
-        color: var(--ink);
-        font-size: 12px;
+      /* 推荐问题：空白页竖排一问一行，对话中收成输入框上方的小字 */
+      .cx-suggestions { border-top: 1px solid var(--line); }
+      .cx-sug {
+        width: 100%;
+        min-height: 48px;
+        padding: 10px 4px;
+        justify-content: space-between;
+        gap: 16px;
+        border: 0;
+        border-bottom: 1px solid var(--line);
+        border-radius: 0;
+        background: none;
+        font-size: 14px;
         font-weight: 400;
-        white-space: nowrap;
-        max-width: 100%;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        text-align: left;
       }
-      .cx-sug-chip:hover:not(:disabled) {
-        border-color: var(--blue-stroke);
-        background: var(--blue-soft);
-        color: var(--focus);
-      }
-      .cx-suggestions-compact .cx-suggestions-list {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        scrollbar-width: none;
-        padding-bottom: 2px;
-      }
-      .cx-suggestions-compact .cx-suggestions-list::-webkit-scrollbar { display: none; }
-      .cx-suggestions-compact .cx-sug-chip {
-        min-height: 24px;
-        padding: 2px 9px;
-        font-size: 11.5px;
-        flex: none;
-      }
+      .cx-sug:hover:not(:disabled) { background: var(--surface); color: var(--focus); }
+      .cx-sug small { flex: none; }
+      .cx-suggestions-compact { display: flex; gap: 18px; border: 0; overflow-x: auto; scrollbar-width: none; }
+      .cx-suggestions-compact .cx-sug { width: auto; max-width: 260px; flex: none; min-height: 26px; padding: 2px 0; border: 0; font-size: 12.5px; color: var(--muted); }
+      .cx-suggestions-compact .cx-sug:hover:not(:disabled) { background: none; }
 
-      /* 展开画像卡 */
-      .cx-popover {
-        border: 1px solid var(--line-strong);
-        border-radius: 12px;
-        background: var(--card);
-        box-shadow: 0 10px 28px rgba(15, 17, 21, 0.12);
-        padding: 12px 14px;
-        display: grid;
-        gap: 10px;
-        max-height: min(42dvh, 360px);
-        overflow-y: auto;
-      }
-      .cx-pop-head {
+      /* 右侧画像栏 */
+      .cx-main { flex: 1; min-height: 0; display: flex; position: relative; }
+      .cx-main > .cx-body { min-width: 0; }
+      .cx-rail { width: 344px; flex: none; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; overflow-wrap: anywhere; }
+      .cx-shell[data-narrow] .cx-rail { position: absolute; inset: 0 0 0 auto; z-index: 6; width: min(360px, 100%); box-shadow: -12px 0 36px rgba(15, 17, 21, 0.16); }
+      .cx-rail-veil { position: absolute; inset: 0; z-index: 5; background: rgba(15, 17, 21, 0.24); }
+      .cx-rail-head { flex: none; padding: 16px 12px 0 20px; }
+      .cx-rail-head h2 { font-size: 15.5px; }
+      .cx-rail-head .row > :not(h2) { flex: none; }
+      .cx-rail-head p { margin-top: 2px; padding-right: 8px; font-size: 13px; color: var(--muted); }
+      .cx-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px 20px; display: grid; gap: 14px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+      .cx-rail-note {
+        width: 100%;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .cx-pop-link { font-size: 12px; }
-      .cx-pop-close { width: 26px; min-height: 26px; color: var(--muted); }
-      .cx-micro-wrap { display: inline-flex; align-items: center; gap: 5px; }
-      .cx-micro-wrap .micro6 { gap: 2px; }
-      .cx-micro-wrap .micro6 i { width: 4px; height: 10px; }
-      .cx-quote {
-        display: flex;
-        text-align: left;
-        align-items: flex-start;
-        background: var(--surface);
-        white-space: normal;
-        gap: 7px;
-        padding: 8px 10px;
-        border: 1px solid var(--line);
+        gap: 12px;
+        padding: 8px 12px;
+        border: 1px solid var(--orange-stroke);
         border-radius: 8px;
-        color: var(--ink);
+        background: var(--orange-soft);
+        color: var(--warn);
         font-size: 12.5px;
+        font-weight: 400;
+        text-align: left;
+        white-space: normal;
+      }
+      .cx-rail-note:is(button):hover { background: var(--orange-soft); border-color: var(--warn); }
+      .cx-review { display: grid; gap: 9px; padding: 10px 12px 12px; border: 1px solid var(--orange-stroke); border-radius: 10px; background: var(--card); }
+      .cx-rail-quote {
+        justify-self: start;
+        max-width: 100%;
+        min-height: 0;
+        padding: 7px 11px;
+        border: 0;
+        border-radius: 3px 10px 10px 10px;
+        background: var(--surface-hover);
+        color: var(--muted);
+        font-size: 12.5px;
+        font-weight: 400;
         line-height: 1.6;
+        text-align: left;
+        white-space: normal;
       }
-      .cx-quote span {
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
-        flex: 1;
-      }
-      .cx-portrait-grid {
-        margin: 0;
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 8px 12px;
-      }
-      .cx-portrait-item { display: grid; gap: 2px; min-width: 0; }
-      .cx-portrait-item dt { font-size: 11px; color: var(--subtle); }
-      .cx-portrait-item dd {
-        margin: 0;
-        font-size: 12.5px;
-        color: var(--ink);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .cx-portrait-item dd.empty { color: var(--subtle); }
-      .cx-pop-note { color: var(--muted); }
+      .cx-rail-quote:is(button):hover { background: var(--blue-soft); color: var(--focus); }
+      .cx-rail-msg { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--ok); }
+      .cx-rail-msg[data-error] { color: var(--err); }
+      .cx-rail-tabs { justify-content: space-between; border-bottom: 1px solid var(--line); }
+      .cx-rail-tabs button { min-height: 34px; margin-bottom: -1px; }
+      .cx-facts { margin: 0; display: grid; gap: 12px; }
+      .cx-fact { display: grid; grid-template-columns: 66px minmax(0, 1fr); gap: 10px; line-height: 22px; }
+      .cx-fact dt { font-size: 12.5px; color: var(--muted); }
+      .cx-fact dd { margin: 0; min-width: 0; display: grid; gap: 6px; justify-items: start; font-size: 13.5px; }
+      .cx-fact-entry { width: 100%; display: grid; gap: 6px; }
+      .cx-fact-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+      .cx-fact-val { min-width: 0; }
+      .cx-fact-val[data-dim] { color: var(--muted); }
+      .cx-fact-ops { display: inline-flex; gap: 10px; margin-left: auto; opacity: 0; }
+      .cx-fact:is(:hover, :focus-within) .cx-fact-ops { opacity: 1; }
+      .cx-fact .txt { min-height: 22px; padding: 0; }
+      .cx-fact .cx-wait { color: var(--warn); }
+      .cx-rail .cx-gaps { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+      .cx-gaps button { min-height: 22px; padding: 0; border: 0; border-bottom: 1px dashed var(--line-strong); border-radius: 0; background: none; color: var(--focus); font-size: 13px; font-weight: 400; }
+      .cx-gaps button:hover:not(:disabled) { background: none; border-bottom-color: var(--blue); }
+      .cx-rail-edit { width: 100%; display: grid; gap: 6px; }
+      .cx-rail-edit input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); background: var(--card); }
+      .cx-rail-foot { flex: none; padding: 9px 20px; border-top: 1px solid var(--line); }
+      .cx-rail-foot ul { margin: 4px 0; padding: 0; list-style: none; max-height: 30dvh; overflow-y: auto; display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+      @media (hover: none) { .cx-fact-ops { opacity: 1; } }
 
+      /* 粘贴文本抽屉 */
       /* 粘贴文本抽屉 */
       .cx-paste-panel {
         border: 1px solid var(--line-strong);
@@ -1534,53 +1687,13 @@
         gap: 6px;
         flex-wrap: wrap;
       }
-      .cx-cust-chip {
-        display: inline-flex;
-        align-items: center;
-        border-radius: 999px;
-        background: var(--blue-soft);
-        border: 1px solid var(--blue-stroke);
-        color: var(--focus);
-        max-width: 100%;
-      }
-      .cx-cust-chip[data-warn="true"] {
-        background: var(--orange-soft);
-        border-color: var(--orange-stroke);
-        color: var(--warn);
-      }
-      .cx-cust-main {
-        border: 0;
-        background: transparent;
-        color: inherit;
-        min-height: 24px;
-        padding: 2px 6px 2px 9px;
-        font-size: 12px;
-        font-weight: 500;
-        border-radius: 999px 0 0 999px;
-        max-width: 240px;
-      }
-      .cx-cust-main:hover { background: transparent; opacity: .82; }
-      .cx-cust-remove {
-        border: 0;
-        background: transparent;
-        color: inherit;
-        min-height: 24px;
-        width: 24px;
-        padding: 0;
-        border-radius: 0 999px 999px 0;
-      }
-      .cx-cust-remove:hover { background: rgba(128, 128, 128, 0.14); }
-      .cx-cust-pick-btn {
-        min-height: 24px;
-        padding: 2px 9px;
-        border-radius: 999px;
-        font-size: 12px;
-        color: var(--muted);
-        border-style: dashed;
-      }
-      .cx-cust-pick-btn:hover { color: var(--focus); border-color: var(--blue-stroke); background: var(--blue-soft); }
-      .cx-cust-swap { min-height: 24px; padding: 2px 6px; font-size: 11.5px; color: var(--muted); }
-      .cx-cust-swap:hover { color: var(--focus); }
+      .cx-cust-chip { display: inline-flex; align-items: center; min-width: 0; border-radius: 7px; background: var(--blue-soft); color: var(--focus); }
+      .cx-cust-chip[data-warn="true"] { background: var(--orange-soft); color: var(--warn); }
+      .cx-cust-chip button { border: 0; background: none; color: inherit; }
+      .cx-cust-chip button:hover { background: none; opacity: .75; }
+      .cx-cust-main { max-width: 240px; padding: 2px 4px 2px 9px; }
+      .cx-cust-remove { width: 24px; padding: 0; }
+      .cx-cust-pick-btn { color: var(--muted); }
       .cx-att-chip {
         display: inline-flex;
         align-items: center;
@@ -1831,12 +1944,10 @@
 
       @media (max-width: 640px) {
         .cx-topbar { padding: 8px 12px; }
-        .cx-stream-inner { padding: 14px 12px 18px; gap: 12px; }
+        .cx-stream-inner { padding: 16px 12px 20px; gap: 18px; }
         .cx-dock { padding: 8px 12px 12px; }
         .cx-bubble-user { max-width: 88%; }
-        .cx-bubble-ai { max-width: 100%; }
-        .cx-ai-avatar { display: none; }
-        .cx-portrait-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .cx-sug small { display: none; }
         .cx-cust-main { max-width: 170px; }
       }
     `;

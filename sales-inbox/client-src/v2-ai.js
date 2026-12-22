@@ -291,6 +291,7 @@
         .map((item, idx) => ({
           id: item.id != null ? String(item.id) : 'draft-' + (idx + 1),
           text: item.text,
+          ...(typeof item.label === 'string' && item.label.trim() && { label: item.label.trim().slice(0, 12) }),
           refs: Array.isArray(item.refs) ? item.refs : [],
           warnings: Array.isArray(item.warnings) ? item.warnings : [],
           redline: Array.isArray(item.redline) ? item.redline : [],
@@ -332,6 +333,15 @@
         return { ...rest, requestId: coachRequestId() };
       }
       return { ...prev };
+    }
+
+    // 客户原话和下一步均由服务端核对过，这里只挡住格式不对的内容。
+    function coachNormalizeBasis(source) {
+      return {
+        quotes: (Array.isArray(source?.quotes) ? source.quotes : [])
+          .filter(item => typeof item?.text === 'string' && item.text.trim()).slice(0, 2),
+        nextStep: typeof source?.nextStep === 'string' ? source.nextStep.trim() : '',
+      };
     }
 
     function coachChatCreateTurn({ requestJson, customerId = null, generation, mediaRevision = null }) {
@@ -418,6 +428,7 @@
           refs: Array.isArray(payload.refs) ? payload.refs : [],
           ...(Object.hasOwn(payload, 'priceVerification') && { priceVerification: payload.priceVerification }),
           drafts,
+          ...coachNormalizeBasis(payload),
         };
       }
       if (event === 'done') {
@@ -466,6 +477,7 @@
             invalidatedReason: '',
             ...(Object.hasOwn(msg, 'priceVerification') && { priceVerification: msg.priceVerification }),
             drafts: coachNormalizeDrafts(msg.drafts),
+            ...coachNormalizeBasis(msg),
             stale: msg.stale === true,
             error: null,
             at: msg.at || '',
@@ -596,6 +608,8 @@
     function CoachChatPanel({
       customerId = null,
       card = null,
+      facts = null,
+      onRunningChange,
       plan = null,
       canShot = false,
       batches = [],
@@ -607,6 +621,7 @@
       onPasteImages,
       onCreatePlan = null,
       onOpenCustomer,
+      onLocate = null,
       onOpenPicker,
       onRemoveCustomer,
       seedTrigger = null,
@@ -625,7 +640,6 @@
       const [pasted, setPasted] = useState('');
       const [pasteOpen, setPasteOpen] = useState(false);
       const [attachOpen, setAttachOpen] = useState(false);
-      const [profileOpen, setProfileOpen] = useState(false);
       const [suggestions, setSuggestions] = useState([]);
       const [running, setRunning] = useState(false);
       const [notice, setNotice] = useState(null);
@@ -679,7 +693,6 @@
         setPasted('');
         setPasteOpen(false);
         setAttachOpen(false);
-        setProfileOpen(false);
         setNotice(null);
         setBatches?.([]);
         setContextBatches?.([]);
@@ -748,7 +761,6 @@
         setPasted('');
         setPasteOpen(false);
         setAttachOpen(false);
-        setProfileOpen(false);
         setSuggestions([]);
         setRunning(false);
         setNotice(null);
@@ -819,6 +831,12 @@
           void syncConversationStale(conversationId);
         }
       }, [cid, plan?.data?.mediaRevision, staleCheckNonce, conversationId, running, locked, gone, planRevocationError]);
+
+      // 生成中时画像栏的「还不知道」暂不可点
+      useEffect(() => {
+        onRunningChange?.(running);
+        return () => onRunningChange?.(false);
+      }, [running]);
 
       // 拉取推荐问题（按当前客户或通用知识）
       useEffect(() => {
@@ -894,7 +912,6 @@
         setPasted('');
         setPasteOpen(false);
         setAttachOpen(false);
-        setProfileOpen(false);
         setNotice(null);
         setBatches?.([]);
         setContextBatches?.([]);
@@ -1157,6 +1174,14 @@
       const hasInput = Boolean(question.trim() || pasted.trim() || (cid && (batches.length > 0 || contextBatches.length > 0)));
       const disabled = running || Boolean(locked) || Boolean(planRevocationError);
       const hasMessages = messages.length > 0;
+      const asked = new Set(messages.filter(m => m.role === 'user').map(m => m.text));
+      const askList = [...(cid ? coachProfileQuestions(facts) : []), ...suggestions].filter(item => !asked.has(item.question)).slice(0, 3);
+      const suggestionNode = h(CoachSuggestions, {
+        items: askList,
+        compact: hasMessages,
+        disabled,
+        onPick: item => void sendTurn({ overrideQuestion: item.question, suggestionId: item.local ? '' : item.id }),
+      });
       const lastAssistantId = [...messages].reverse().find(m => m.role === 'assistant')?.id || '';
 
       return h('div', { className: 'cx-body', onPaste: handlePaste },
@@ -1181,11 +1206,12 @@
             h('strong', null, '暂不可使用 AI 军师'),
             h('p', null, locked)),
           !locked && !hasMessages && h('div', { className: 'cx-empty' },
-            h('div', { className: 'cx-empty-icon', 'aria-hidden': true }, visIcon('sparkles', 20)),
-            h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '有什么想问的？'),
-            h('p', null, cid
-              ? '已关联客户资料与沟通记录，直接提问、粘贴聊天或上传截图都可以。'
-              : '只查知识库，需要结合客户资料时在下方选择客户。')),
+            h('div', null,
+              h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '有什么想问的？'),
+              h('p', null, cid
+                ? '已带上他的画像和沟通记录，直接问就行。'
+                : '只查知识库，需要结合客户资料时在下方选择客户。')),
+            suggestionNode),
           ...messages.map(msg => msg.role === 'divider'
             ? h('div', { key: msg.id, className: 'cx-divider', role: 'status' }, h('span', null, msg.text))
             : msg.role === 'user'
@@ -1203,6 +1229,7 @@
                 onRetry: target => void sendTurn({ retryMsg: target }),
                 onAnotherDraft: () => void sendTurn({ overrideQuestion: '请换一个角度，重新写一条更自然的回复草稿。' }),
                 onCreatePlan,
+                onLocate: cid ? onLocate : null,
                 onViewPlan: cid ? () => onOpenCustomer?.(cid) : null,
               })))),
 
@@ -1219,20 +1246,7 @@
         !locked && h('div', { className: 'cx-dock' },
           h('div', { className: 'cx-dock-inner' },
             h('div', { className: 'cx-shot-slot' }, screenshotSlot),
-            profileOpen && cid && h(CoachContextPopover, {
-              data: plan?.data,
-              card,
-              error: plan?.error,
-              onOpenCustomer: () => { setProfileOpen(false); onOpenCustomer?.(cid); },
-              onChangeCustomer: () => { setProfileOpen(false); onOpenPicker?.(); },
-              onClose: () => setProfileOpen(false),
-            }),
-            h(CoachSuggestions, {
-              items: suggestions,
-              compact: hasMessages,
-              disabled,
-              onPick: item => void sendTurn({ overrideQuestion: item.question, suggestionId: item.id }),
-            }),
+            hasMessages && suggestionNode,
             pasteOpen && h('div', { className: 'cx-paste-panel' },
               h('div', { className: 'line' },
                 h('strong', { className: 'row' }, visIcon('file-description', 14), '粘贴聊天文本'),
@@ -1255,29 +1269,7 @@
               noValidate: true,
               onSubmit: e => { e.preventDefault(); void sendTurn(); },
             },
-            h('div', { className: 'cx-composer-top' },
-              cid
-                ? h(Fragment, null,
-                  h('span', { className: 'cx-cust-chip' },
-                    h('button', {
-                      type: 'button',
-                      className: 'cx-cust-main',
-                      'aria-expanded': profileOpen,
-                      'aria-controls': 'coach-profile-popover',
-                      title: '点击展开客户画像与重点',
-                      onClick: () => setProfileOpen(cur => !cur),
-                    }, visIcon('user', 13), h('span', { className: 'cut' }, customerName), visIcon(profileOpen ? 'chevron-up' : 'chevron-down', 12)),
-                    h('button', {
-                      type: 'button',
-                      className: 'cx-cust-remove',
-                      'aria-label': '移除客户，开始新对话',
-                      title: '移除客户（将开始新对话，改为仅查知识库）',
-                      onClick: () => { setProfileOpen(false); onRemoveCustomer?.(); },
-                    }, visIcon('x', 12))),
-                  visButton('换客户', () => { setProfileOpen(false); onOpenPicker?.(); }, 'txt cx-cust-swap'))
-                : h(Fragment, null,
-                  visButton('选择客户', () => onOpenPicker?.(), 'cx-cust-pick-btn', 'plus', { 'aria-label': '选择提问客户' }),
-                  h('small', { className: 'quiet' }, '未选客户 · 仅查知识库')),
+            (pasted.trim() || cid && (contextBatches.length > 0 || batches.length > 0)) && h('div', { className: 'cx-composer-top' },
               cid && contextBatches.length > 0 && h('span', { className: 'cx-att-chip' },
                 visIcon('photo', 12),
                 '复用截图 ' + contextBatches.length + ' 批',
@@ -1297,8 +1289,8 @@
               disabled,
               'aria-label': cid ? '向军师提问关于 ' + customerName : '向军师提问',
               placeholder: cid
-                ? '问问怎么回复或推进「' + customerName + '」…（Enter 发送，Shift+Enter 换行，可直接粘贴截图）'
-                : '输入产品、课程或话术问题…（Enter 发送，Shift+Enter 换行）',
+                ? '问问怎么回复或推进…（Enter 发送，可直接粘贴截图）'
+                : '输入产品、课程或话术问题…（Enter 发送）',
               onChange: e => setQuestion(e.target.value),
               onCompositionStart: () => { composingRef.current = true; },
               onCompositionEnd: () => { composingRef.current = false; },
@@ -1311,6 +1303,9 @@
               onPaste: handlePaste,
             }),
             h('div', { className: 'cx-composer-foot' },
+              cid
+                ? h(CoachCustomerChip, { name: customerName, onSwap: () => onOpenPicker?.(), onRemove: () => onRemoveCustomer?.() })
+                : visButton('选择客户', () => onOpenPicker?.(), 'cx-cust-pick-btn', 'plus', { 'aria-label': '选择提问客户' }),
               h('div', { className: 'cx-attach-wrap', ref: attachWrapRef },
                 h('button', {
                   type: 'button',
@@ -1340,7 +1335,7 @@
                 qLen > 1500 && h('small', { className: qLen > coachChatLimits.question ? 'red' : 'quiet' }, qLen + '/' + coachChatLimits.question),
                 running
                   ? visButton('停止', () => streamRef.current?.abort(), 'cx-send-btn', 'player-stop')
-                  : visButton('发送', undefined, 'primary cx-send-btn', 'arrow-up', {
+                  : visButton('发送', undefined, 'primary cx-send-btn', null, {
                     type: 'submit',
                     disabled: disabled || !hasInput || overLimit,
                     title: 'Enter 发送，Shift+Enter 换行',

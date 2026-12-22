@@ -3,6 +3,7 @@ import { coachSequence } from '../../call-context.mjs';
 import { portraitDossierKey, projectPortrait } from '../crm-v2/portrait.mjs';
 import { reviewCoachKnowledge } from '../../feishu-reply-knowledge.mjs';
 import { fingerprint } from './coach-conversations.mjs';
+import { messageQuotes } from './coach-basis.mjs';
 
 // 记录本轮实际送入模型的范围。复核时在全部有效材料中找原件，不能再取一次“最近 30 条”作比较。
 export function coachTimeline(history, recordings) {
@@ -99,7 +100,7 @@ export function chatMaterials(lead, options, question='') {
     }
   }
   const portrait = portraitSources(dossiers?.view(lead), available, used);
-  return { history, recordings, messages, portrait, latestCall, available, materialStamps:[...used] };
+  return { history, recordings, messages, quotable:messageQuotes(selected), portrait, latestCall, available, materialStamps:[...used] };
 }
 
 export function materialsCurrent(row, source) {
