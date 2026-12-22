@@ -5,7 +5,7 @@ import { mobileAudioExtension } from '../mobile-client/src/recording-logic.js';
 import { customerFollowups } from '../mobile-client/src/pages/followup-panel.js';
 import { followupQueue } from '../mobile-client/src/pages/followup-queue.js';
 import { sidebarPage } from '../mobile-client/src/pages/sidebar.js';
-import { applyCoachEvent, coachDraftNeedsPriceCheck, createCoachState, screenshotCoachEligible } from '../mobile-client/src/coach-logic.js';
+import { coachChatCreateTurn, coachChatReduce, coachDraftNeedsPriceCheck, screenshotCoachEligible } from '../mobile-client/src/coach-logic.js';
 
 const now = '2026-12-11T17:00:00.000Z';
 const call = { id: 'planA', customerId: 'A', title: '确认时间', customerName: '张老师', day: '2026-12-12', start: '15:30',
@@ -25,13 +25,13 @@ test('按计划编号去重，保留同一客户的两件事及中国时间窗�
 
 test('手机军师收到未完成的草稿不提供复制、发送或转计划，允许重试', async t=>{
   for(const event of [{event:'meta',data:'{"customerId":"another"}'},{event:'done',data:'{}'},{event:'meta',data:'null'}]) {
-    const state={...createCoachState(),expectedCustomerId:'A'};
-    applyCoachEvent(state,event);
+    const state = coachChatReduce(coachChatCreateTurn({ requestJson: { requestId: 'r1' }, customerId: 'A', generation: 1 }), event);
     assert.equal(state.error?.code,'AI_OUTPUT_INVALID');
   }
   const signal=setupDom(t);
   const id='WECOM-'+'f'.repeat(24);
   let view,count=0;
+  const reqIds=[];
   sidebarPage({
     signal, customerId:id, currentToken:()=> 'test', show:node=>{view=node;},
     request: async path=>{
@@ -39,20 +39,27 @@ test('手机军师收到未完成的草稿不提供复制、发送或转计划�
       if (path.endsWith('/followups')) return {...response,items:[]};
       return {};
     },
-    openStream: async (path,{onChunk})=>{
+    openStream: async (path,{json,onChunk})=>{
+      assert.equal(path,'/coach/chat');
+      reqIds.push(json.requestId);
       count++;
-      onChunk('event: drafts\ndata: {"items":[{"id":"d","text":"草稿内容"}]}\n\n');
+      onChunk('event: meta\ndata: '+JSON.stringify({customerId:id,conversationId:'conv-f',requestId:json.requestId,generation:json.generation,knowledge:[]})+'\n\n');
+      onChunk('event: answer\ndata: {"messageId":"m1","text":"建议先联系","refs":[],"drafts":[{"id":"d","text":"草稿内容"}]}\n\n');
       if (count>1) onChunk('event: done\ndata: {}\n\n');
     },
   });
   await flush();
+  const input = view.all().find(node => node.tag === 'textarea' && node.className === 'mc-input');
+  input.value = '怎么跟进';
+  input.dispatchEvent(new Event('input'));
   view.querySelector('form').dispatchEvent(new Event('submit'));
   await flush();
-  assert.match(view.textContent,/生成未完成/);
+  assert.match(view.textContent,/回答中断了/);
   for(const label of ['复制','发到聊天','转为内部计划']) assert.equal(view.button(label),undefined);
   view.button('重试').click();
   await flush();
   assert.equal(count,2);
+  assert.equal(reqIds[1],reqIds[0],'重试必须沿用原 requestId');
   assert.ok(view.button('复制'));
 });
 
@@ -66,11 +73,16 @@ test('手机军师转计划收到回执后返回可查看状态，客户转勿�
     onProfile:()=>{},onContextReady:fn=>{changed=fn;},
     onNextStep:(text,done)=>{assert.equal(text,'内部核对');receipt=done;},
     request:async path=>path==='/customers/'+id?{customer:{id,name:'客户',canEdit:true},version:1}:{},
-    openStream:async (path,{onChunk})=>{
-      onChunk('event: section\ndata: {"name":"approach"}\n\nevent: delta\ndata: {"text":"内部核对"}\n\nevent: done\ndata: {}\n\n');
+    openStream:async (path,{json,onChunk})=>{
+      assert.equal(path,'/coach/chat');
+      onChunk('event: meta\ndata: '+JSON.stringify({customerId:id,conversationId:'conv-p',requestId:json.requestId,generation:json.generation,knowledge:[]})+'\n\n');
+      onChunk('event: answer\ndata: {"messageId":"m1","text":"建议核对后再发","refs":[],"drafts":[{"id":"d1","text":"内部核对"}]}\n\nevent: done\ndata: {}\n\n');
     },
   });
   await flush();
+  const input = view.all().find(node => node.tag === 'textarea' && node.className === 'mc-input');
+  input.value = '下一步怎么推进';
+  input.dispatchEvent(new Event('input'));
   view.querySelector('form').dispatchEvent(new Event('submit'));
   await flush();
   view.button('转为内部计划').click();
@@ -267,19 +279,32 @@ test('企微贴图成功解锁后才启动一次军师，复制草稿不触发�
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
   t.after(() => { if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard); else delete navigator.clipboard; });
+  const priorAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+  Object.defineProperty(navigator, 'userAgent', { value: 'wxwork', configurable: true });
+  t.after(() => { if (priorAgent) Object.defineProperty(navigator, 'userAgent', priorAgent); else delete navigator.userAgent; });
+  const priorLocation = globalThis.location;
+  const url = new URL('https://mobile.invalid/sales/m/sidebar');
+  globalThis.location = url;
+  t.after(() => { if (priorLocation === undefined) delete globalThis.location; else globalThis.location = priorLocation; });
+  window.ww = {
+    register() {}, getContext: async () => ({ entry: 'single_chat_tools' }),
+    getCurExternalContact: async () => ({ userId: 'current' }),
+  };
   let view;
   sidebarPage({
-    signal, customerId: id, currentToken: () => 'mobile', show: node => { view = node; },
+    signal, url, currentToken: () => 'mobile', show: node => { view = node; },
     request: async (path, options) => {
-      if (options.method === 'POST') posts.push(path);
-      if (path === '/customers/' + id) return { customer: { id, name: '张老师', canEdit: true }, version: 2 };
+      if (options?.method === 'POST') posts.push(path);
+      if (path.startsWith('/wecom/')) return { corpId: 'corp', agentId: 'agent' };
+      if (path.startsWith('/customers/by-external?')) return { customer: { id, name: '张老师', canEdit: true }, version: 2 };
       if (path.split('?')[0].endsWith('/screenshots')) return { customerVersion: 3, insertedCount: 1, batchId: 'batch-a', coachEligible: true };
       if (path.endsWith('/followups')) return { ...response, items: [] };
       return {};
     },
     openStream: async (path, { json, onChunk }) => {
       streams.push({ path, json });
-      onChunk('event: drafts\ndata: {"items":[{"id":"D1","text":"好"},{"id":"D2","text":"报价 3980 元","priceVerification":{"priceUnverified":true,"citations":[]}},{"id":"D3","text":"［待核价］"}]}\n\nevent: done\ndata: {}\n\n');
+      onChunk('event: meta\ndata: ' + JSON.stringify({ customerId: id, conversationId: 'conv-shot', requestId: json.requestId, generation: json.generation, knowledge: [] }) + '\n\n');
+      onChunk('event: answer\ndata: {"messageId":"m1","text":"建议先确认时间","refs":[],"drafts":[{"id":"D1","text":"好"},{"id":"D2","text":"报价 3980 元","priceVerification":{"priceUnverified":true,"citations":[]}},{"id":"D3","text":"［待核价］"}]}\n\nevent: done\ndata: {}\n\n');
     },
   });
   await flush();
@@ -289,13 +314,23 @@ test('企微贴图成功解锁后才启动一次军师，复制草稿不触发�
   image.dispatchEvent(new Event('change'));
   await flush();
   assert.equal(streams.length, 1);
-  assert.equal(streams[0].path, '/sidebar/coach');
+  assert.equal(streams[0].path, '/coach/chat');
   assert.equal(streams[0].json.customerId, id);
-  assert.equal(view.all().filter(node => node.tag === 'button' && node.textContent === '复制').length, 1);
-  assert.equal(view.all().filter(node => node.className === 'redline-warn-bar').length, 2);
+  assert.deepEqual(streams[0].json.batchIds, ['batch-a']);
+  // 第 1 条草稿可复制，复制不触发已发排期
+  assert.ok(view.button('复制'));
   view.button('复制').click();
   await flush();
   assert.doesNotMatch(view.textContent, /顺手排下次跟进|未接通|计入/);
+  // 切到第 2 条（未核价）和第 3 条（［待核价］），均禁止复制/发送/转计划
+  view.button('换一条').click();
+  assert.match(view.textContent, /待核价/);
+  assert.equal(view.button('复制'), undefined);
+  assert.equal(view.button('发到聊天'), undefined);
+  view.button('换一条').click();
+  assert.match(view.textContent, /待核价/);
+  assert.equal(view.button('复制'), undefined);
+  assert.equal(view.button('发到聊天'), undefined);
   const audio = pickers.find(node => node.accept.includes('.m4a'));
   audio.files = [new File(['a'], '昨天.M4A')];
   audio.dispatchEvent(new Event('change'));
@@ -414,10 +449,13 @@ test('逐条保留核价信息，缺依据的金额或占位符均阻止快捷�
     { id: 'g', text: '￥3980.00', priceVerification: { priceUnverified: false, citations: [] } },
     { id: 'h', text: '单价399元', priceVerification: { priceUnverified: false, citations: [{}] } },
   ];
-  const state = applyCoachEvent(createCoachState(), { event: 'drafts', data: JSON.stringify({ items }) });
+  const state = coachChatReduce(
+    coachChatCreateTurn({ requestJson: { requestId: 'r-price' }, customerId: 'A', generation: 1 }),
+    { event: 'answer', data: JSON.stringify({ messageId: 'm-p', text: '报价说明', refs: [], drafts: items.slice(0, 3) }) }
+  );
   assert.deepEqual(state.drafts[1].priceVerification, approved);
   assert.deepEqual(state.drafts[2].priceVerification, unverified);
-  assert.deepEqual(state.drafts.map(coachDraftNeedsPriceCheck), [false, false, true, true, true, true, true, true]);
+  assert.deepEqual(items.map(coachDraftNeedsPriceCheck), [false, false, true, true, true, true, true, true]);
 });
 
 test('模拟企微可发消息场景，未核价草稿不挂发送和复制按钮，正常话术保留两种入口', async t => {
@@ -443,27 +481,35 @@ test('模拟企微可发消息场景，未核价草稿不挂发送和复制按�
       if (path.endsWith('/followups')) return { ...response, items: [] };
       return {};
     },
-    openStream: async (path, { onChunk }) => {
+    openStream: async (path, { json, onChunk }) => {
+      assert.equal(path, '/coach/chat');
       const items = [
         { id: 1, text: '课程具体费用［待核价］' },
         { id: 2, text: '需要核对', priceVerification: { priceUnverified: true, citations: [] } },
         { id: 3, text: '明天回电' },
       ];
-      onChunk('event: drafts\ndata: ' + JSON.stringify({ items }) + '\n\nevent: done\ndata: {}\n\n');
+      onChunk('event: meta\ndata: ' + JSON.stringify({ customerId: id, conversationId: 'conv-w', requestId: json.requestId, generation: json.generation, knowledge: [] }) + '\n\n');
+      onChunk('event: answer\ndata: ' + JSON.stringify({ messageId: 'm-w', text: '建议确认回电时间', refs: [], drafts: items }) + '\n\nevent: done\ndata: {}\n\n');
     },
   });
   await flush();
+  const input = view.all().find(node => node.tag === 'textarea' && node.className === 'mc-input');
+  input.value = '帮我写回复';
+  input.dispatchEvent(new Event('input'));
   view.querySelector('form').dispatchEvent(new Event('submit'));
   await flush();
-  const drafts = view.all().filter(node => node.className === 'detail-card draft-card');
-  assert.equal(drafts.length, 3);
-  for (const draft of drafts.slice(0, 2)) {
-    assert.match(draft.textContent, /待核价/);
-    assert.equal(draft.button('复制'), undefined);
-    assert.equal(draft.button('发到聊天'), undefined);
-  }
-  assert.ok(drafts[2].button('复制'));
-  assert.ok(drafts[2].button('发到聊天'));
+  const draftCard = () => view.all().find(node => node.className === 'mc-draft');
+  assert.match(draftCard().textContent, /待核价/);
+  assert.equal(draftCard().button('复制'), undefined);
+  assert.equal(draftCard().button('发到聊天'), undefined);
+  draftCard().button('换一条').click();
+  assert.match(draftCard().textContent, /待核价/);
+  assert.equal(draftCard().button('复制'), undefined);
+  assert.equal(draftCard().button('发到聊天'), undefined);
+  draftCard().button('换一条').click();
+  assert.match(draftCard().textContent, /明天回电/);
+  assert.ok(draftCard().button('复制'));
+  assert.ok(draftCard().button('发到聊天'));
 });
 
 test('改约后只展示持久化计划一次，去掉待确认和超时提醒，撤权后不再显示编辑操作', async t => {
