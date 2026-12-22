@@ -967,7 +967,8 @@ test('比价咨询即使理解模型没有标记询价仍提供价目，正文�
   assert.doesNotMatch(r.answer.text,/只能转述|不能据此|官方价目未查到|待核价/);
   assert.equal(r.answer.priceVerification.priceUnverified,false);
   assert.match(r.answer.text,/服务|产品/);
-  assert.match(r.answer.drafts[0].text,/3000多/);
+  assert.match(r.answer.drafts[0].text,/待核价/);
+  assert.doesNotMatch(r.answer.drafts[0].text,/3000/);
   await post('客户说别家才3000多，我怎么回？');
   assert.ok(prompts.at(-1).knowledge.some(k=>k.quoteFacts?.length));
 });

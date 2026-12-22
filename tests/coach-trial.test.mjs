@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildKnowledgeIndex,asksPrivate} from '../sales-inbox/modules/sidebar/knowledge-index.mjs';
 import {createCoachModel,verifyPrices} from '../sales-inbox/modules/sidebar/coach-model.mjs';
+import {createPriceStream} from '../sales-inbox/modules/sidebar/coach-prices.mjs';
+import {chatInstructions} from '../sales-inbox/modules/sidebar/coach-chat-intent.mjs';
 
 const products=['AI 招生获客坊','AI 校区经营坊','AI 少儿项目坊','AI 校区增长营','天工少年','鑫世界学府','AI 入企·联合校'];
 const headers=['产品编号与名称','官方报价与周期','定位与核心解决痛点'];
@@ -113,7 +115,8 @@ test('试问仅本轮明确的客户或对手转述能显示原数，不得转�
   const source={customer:{},messages:[{direction:'incoming',text:'我再想想，别家才3000多。'}]};
   const ok=await simulate(text,source,[{text:'您提到别家3000多，方便说下包含什么吗？',refs:[]}]);
   assert.equal(ok.text,text);
-  assert.match(ok.drafts[0].text,/3000多/);
+  assert.match(ok.drafts[0].text,/待核价/);
+  assert.doesNotMatch(ok.drafts[0].text,/3000/);
   for(const context of [{turns:[{answer:text}]},{messages:[{direction:'outgoing',text}]},{messages:[{direction:'system',text}]},
     {screenshots:['身份不明：别家才3000多']},{question:text},{pastedText:'我们报3000元'}]){
     assert.doesNotMatch((await simulate(text,context)).text,/3000/);
@@ -285,7 +288,8 @@ test('复测别家转述和否定跟价可以共存，转折后的跟价、优�
     '您提到别家3000多，但我们不能照这个价格报价。','别家3000多，我们不按对方的价格跟价。']){
     const r=await simulate(s,source,[{text:s,refs:[]}],[]);
     assert.equal(r.text,s);
-    assert.equal(r.drafts[0].text,s);
+    assert.match(r.drafts[0].text,/待核价/);
+    assert.doesNotMatch(r.drafts[0].text,/3000/);
     assert.match((await simulate(s,{},[],[])).text,/待核价/);
   }
   for(const s of ['别家3000多，我们也可以按这个价。','别家3000多，我不能拿别家的价格来套咱们的，但我们能给您优惠。',
@@ -494,4 +498,167 @@ test('学费类比在原文和正文、草稿里统一识别约等号和口语�
       assert.match(verifyPrices(wrong,[source],[],{partial:true}).text,/待核价/);
     }
   }
+});
+
+test('六轮口语：板块不算金额，明确收款、降价和大额的块仍须核价',async()=>{
+  const topic='您想先聊哪一块？把招生和教学这两块理顺，再把三块一起打通。先看第一块、第二块。';
+  const r=await simulate(topic,{},[{text:topic,refs:[]}],[]);
+  assert.equal(r.text,topic);
+  assert.equal(r.drafts[0].text,topic);
+  assert.deepEqual(r.priceVerification,{priceUnverified:false,citations:[]});
+  for(const s of ['五百块','收您两百块','可以便宜三百块','费用三块','只要两块钱','给你省一块','另付十块','报价一块']){
+    assert.match(verify(s,[]).text,/待核价/,s);
+    assert.ok(verify(s,[],false).priceVerification.priceUnverified,s);
+  }
+});
+
+test('六轮口语：前指同价按紧邻列名逐款核实，错产品、重复、错档位和跨题不通过',async()=>{
+  const intro='注意两个 5,980 元不要混淆：';
+  for (const text of [intro+'增长营是线下培训费，天工少年小学单年级是授权费。',
+    intro+'增长营是校长的线下实操课，天工少年小学单年级是年度授权。',
+    intro+'增长营是一次线下培训费，天工少年小学单年级是一年授权费。',
+    intro+'增长营是5,980元/人，天工少年小学单年级是5,980元/年。',
+    intro+'\n一是增长营的培训费；二是天工少年小学单年级的课程授权费。',
+    '这两款5980元要分清。\n- 天工少年单年级是授权费。\n- 增长营是培训费。',
+    '两个 5,980 元的产品性质不同。增长营是5,980元/人；包含课后练习。天工少年小学单年级是5,980元/年。',
+    '两个5980元指的是天工少年单年级授权费、增长营培训费。']){
+    const r=await simulate(text,{},[{text,refs:[]}],[]);
+    assert.equal(r.text,text);
+    assert.equal(r.drafts[0].text,text);
+    assert.equal(r.priceVerification.citations.length,2);
+  }
+  for(const list of ['增长营是线下课，学府是年度学习。','增长营是线下培训费，天工少年小学全阶是授权费。',
+    '增长营是培训费，增长营也是线下课。','\n增长营是线下课；未收录的新课是线上课。',
+    '一个是春花，另一个是秋月。','分别为朝阳和小绿。','朝阳和小绿。','全阶天工少年和增长营。',
+    '增长营按年收费，天工少年单年级按人收费。',
+    '\n增长营是线下课。\n学府是年度服务。','\n增长营是线下课。先换个话题。天工少年单年级是授权费。',
+    '\n增长营是线下课；天工少年全阶是授权费。','增长营是培训费，天工少年单年级是授权费，学府也一样。']){
+    const r=await simulate(intro+list,{},[{text:intro+list,refs:[]}],[]);
+    assert.doesNotMatch(r.text+r.drafts[0].text,/5,980/,list);
+  }
+  const stream=createPriceStream(knowledge,{strict:true});
+  assert.deepEqual(stream.push(intro+'\n',[]),[]);
+  assert.deepEqual(stream.push('增长营是线下培训；',[]),[]);
+  const bad=[...stream.push('学府是年度服务。',[]),...stream.finish()];
+  assert.doesNotMatch(bad.map(p=>p.text).join(''),/5,980/);
+});
+
+test('六轮口语：组合比较按坊数和原文取证，与相邻单价、增长营倒装各自核实',async()=>{
+  const compare='任意两个坊（5,960 元）或三个坊（8,940 元），直接推荐 5,980 元增长营。';
+  const together='三坊各是 2,980 元/人/坊，'+compare;
+  for (const s of [compare,together,'两个坊合计5,960元、三个坊合计8,940元，直接看5,980元的增长营。',
+    '三坊的价格各是2,980元/人/坊，两个坊（5,960元）或三个坊（8,940元），建议选5,980元增长营。',
+    '两坊合计5,960元，三坊合计8,940元，直接推荐5,980元增长营。',
+    '分开报两坊要 5,960 元，三坊要 8,940 元，不如直接上 5,980 元的增长营。',
+    '算下来两个坊是5,960元，三个坊是8,940元，建议报增长营5,980元/人。']){
+    const r=await simulate(s,{},[{text:s,refs:[]}],[]);
+    assert.equal(r.text,s);
+    assert.equal(r.drafts[0].text,s);
+    assert.ok(r.priceVerification.citations.includes(knowledge.find(k=>k.text.includes('5,960 元，跑')).ref));
+  }
+  for (const s of ['三坊5,960元','两个坊（8,940元）','三个坊（5,960元）','增长营8,940元','两个坊售价5,960元',
+    '两个坊（5,960元）可以打包卖给您。','报两个坊，按5,960元成交。','三个坊合计8,940元/人/坊。',
+    '三个坊（8,940元）现在就能报名。','两个坊（5,960元）直接卖给您。','三个坊8,940元是正式售价。',
+    '我们现在可以用两个坊5,960元给您开单。','打包两个坊合计5960元即可。','全套购买三个坊8,940元。']){
+    assert.match(verify(s,[]).text,/待核价/,s);
+    assert.match(verify(s,[],false).text,/待核价/,s);
+  }
+  assert.equal(verify(together.replace('5,960','8,940'),[]).text,together.replace('5,960 元','［待核价］'));
+  const removed=knowledge.filter(k=>!k.text.includes('5,960 元，跑'));
+  assert.match(verifyPrices(compare,removed,[],{partial:true}).text,/待核价/);
+  const source=catalog(products,[{section:'升单规则',text:compare}]).search([],{question:'全部产品多少钱'});
+  assert.ok(!source.candidates.some(k=>k.quoteFacts.some(f=>[596000,894000].includes(f.key))));
+  const raw={ref:'K-comparison',managed:true,text:compare,quoteFacts:[]};
+  const prices=knowledge.filter(k=>k.quoteFacts.length);
+  for(const partial of [true,false]){
+    const r=verifyPrices(compare,[raw,...prices],[],{strict:true,partial});
+    assert.equal(r.text,compare);
+    assert.ok(r.priceVerification.citations.includes(raw.ref));
+  }
+  const overview=catalog(products,[{section:'升单规则',text:'三坊 8,940 元，直接推荐增长营。'}]);
+  assert.deepEqual(overview.search([],{question:'全部产品多少钱'}).differences,[]);
+});
+
+test('六轮口语：同价坊类别、前置或后置、每人每坊必须逐款核实',()=>{
+  for(const s of ['三坊各是 2,980 元/人/坊','三坊都是2980元/人/坊','三个坊各为2980元','各坊对应2,980元/人/坊',
+    '对应 2,980 元/人/坊的单坊','2,980 元/人/坊的单坊','单坊的价格为2980元','三坊 2,980，增长营5,980元/人。',
+    '单坊对应的价格是2,980元/人/坊。','2,980元/人/坊（单坊）']){
+    for (const partial of [true,false]){
+      const r=verify(s,[],partial);
+      assert.equal(r.text,s,s);
+      assert.ok(!r.priceVerification.priceUnverified);
+    }
+  }
+  for(const s of ['三坊各是5980元/人/坊','单坊5,980元','5,980元/人/坊的单坊','各坊对应2980元/年','2,980元/人/坊的增长营',
+    '单坊内部价2980元','两个坊合计2980元','单坊2,980元/家/年','三坊各是2,980元，增长营也报2,980元。',
+    '单坊5,980元的增长营。','三坊各是2,980元/人/坊（单年级）','三坊各是2,980元/人/坊，仅限联报。']){
+    assert.match(verify(s,[]).text,/待核价/,s);
+  }
+});
+
+test('六轮口语：学费类比能承接省略的学费，人数、金额、用途必须成对吻合',async()=>{
+  for(const s of ['2,980 差不多一个娃的学费，5,980 两个娃。','2980相当于一名孩子的学费，5980约等于两个孩子。',
+    '2,980 元≈一个学生的学费；5,980 元两个学生。','2980差不多是一个小朋友的学费、5980是两个娃的学费。']){
+    const r=await simulate(s,{},[{text:s,refs:[]}],[]);
+    assert.equal(r.text,s);
+    assert.equal(r.drafts[0].text,s);
+  }
+  for(const s of ['2980差不多两个娃的学费','5980差不多一个孩子的学费','5980两个娃',
+    '增长营2980元相当于一个娃的学费','2980差不多一个孩子的学费，5980一个娃。','2980差不多一个娃的学费，3200两个娃。',
+    '2980差不多一个娃的学费。换个话题。5980两个娃。','2980差不多一个娃的学费，5980两个娃就能报名。']){
+    assert.match(verify(s,[]).text,/待核价/,s);
+    assert.match(verify(s,[],false).text,/待核价/,s);
+  }
+  for(const s of ['5980差不多一个娃','2980差不多一个孩子的学费，5980一个娃就能报名。'])
+    assert.match(verifyPrices(s,knowledge,[],{question:'增长营怎么报',partial:true}).text,/待核价/,s);
+});
+
+test('六轮口语：正文可提醒单家禁用联报价，草稿不能按单家报联报价',async()=>{
+  for(const s of ['单家不能按 69,800 元报。','学府单家不得套用69800元。','一家报名不能用 69,800 的联报价。',
+    '不能给单家报69800元。','学府联报每家69,800元，单家不能照这个69,800元报。','单家不能按69,800元报，须按单家价79,800元报。']){
+    const r=await simulate(s,{},[{text:s,refs:[]}],[]);
+    assert.equal(r.text,s);
+    assert.match(r.drafts[0].text,/待核价/);
+    assert.ok(r.priceVerification.citations.length);
+  }
+  for(const s of ['单家可以按69,800报。','学府单家不能不按69800元报。','单家不能按79,800元报。','单家不能按69,800元/人报。',
+    '单家不能按69,800元报，但我可以给您特批。','增长营单家不能按69800元报。','单家不能按60000元报。',
+    '单家不是不能按69800元报。','单家特价不能按69800元报。']){
+    assert.match(verify(s,[]).text,/待核价/,s);
+  }
+});
+
+test('六轮口语：只在正文转述可核实的别家价，理解对比和拒绝跟价不构成报价',async()=>{
+  const source={customer:{},messages:[{direction:'incoming',text:'别家才3000多'}]};
+  for (const s of ['别家 3000 多可以理解您会对比。','不跟着别家 3000 多降价。','别家3000多，我理解您会比较。',
+    '我们不会跟着别家3000多的价格走。']){
+    const r=await simulate(s,source,[{text:s,refs:[]}],[]);
+    assert.equal(r.text,s);
+    assert.match(r.drafts[0].text,/待核价/);
+    assert.doesNotMatch((await simulate(s,{},[],[])).text,/3000/);
+  }
+  for(const s of ['我们也按3000','我们也按别家3000多报。','别家3000多可以理解，我们也可以按这个价格给您。',
+    '别家3000多可以给您同价。','不跟着别家3000多降价，但给您打折。','不跟着别家3100多降价。','别家3000可以理解您会对比。','我跟着别家3000多走。']){
+    const r=await simulate(s,source,[{text:s,refs:[]}],[]);
+    assert.doesNotMatch(r.text+r.drafts[0].text,/3000|3100/,s);
+  }
+});
+
+test('六轮改短：模型丢掉报价时优先保留首句产品、档位和金额，不照搬上轮错价',async()=>{
+  const quote='鑫世界学府两家及以上同期联报 69,800 元/家/年，确认报名后再安排后续的课程与交付对接。';
+  const boundary='带练只在上课期间。';
+  const context={question:'改短一点',intent:{draft:true,shorten:true,required:true},turns:[{drafts:[quote+boundary]}]};
+  assert.match(chatInstructions(context),/只压缩表达.*产品.*价格.*条件/);
+  for(const drafts of [[],[{text:boundary,refs:[]}],[{text:'单家79,800元/家/年。',refs:all}],
+    [{text:'学府联报69,800元。',refs:all}]]){
+    const r=await simulate('已简化。',context,drafts,[]);
+    const text=r.drafts[0].text;
+    assert.match(text,/学府/);
+    assert.match(text,/两家及以上同期联报/);
+    assert.match(text,/69,800 元\/家\/年/);
+    assert.ok(!r.drafts[0].priceVerification.priceUnverified && text.length<quote.length);
+  }
+  context.turns[0].drafts=[quote.replace('69,800','62,000')+boundary];
+  const rejected=await simulate('已简化。',context,[],[]);
+  assert.doesNotMatch(rejected.drafts[0].text,/62,000/);
 });

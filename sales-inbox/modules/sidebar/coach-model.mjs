@@ -3,7 +3,7 @@ import { invalidOutput } from '../mobile-api/ai-budget.mjs';
 import { containsContact } from '../mobile-api/shared.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { chatInstructions, understandingInstructions, parseUnderstanding } from './coach-chat-intent.mjs';
-import { createPriceStream, customerAmounts, stripKnowledgeMarkers, usableKnowledge, verifyPrices } from './coach-prices.mjs';
+import { createPriceStream, customerAmounts, openingQuote, stripKnowledgeMarkers, usableKnowledge, verifyPrices } from './coach-prices.mjs';
 export { catalogPrices, mentionedAmounts, verifyPrices } from './coach-prices.mjs';
 
 const draftLimit = 180;
@@ -165,17 +165,18 @@ function readerText(text,hasPrices) {
 }
 
 // 模型漏写时不重试上游。改短优先保留上条里能独立发送的句子，仍走同一套审核。
-function fallbackMessage(context,previous,limit) {
+function fallbackMessage(context,previous,limit,quote) {
   if (previous?.length) {
     const topic=previous.join(' ');
-    if (/远|路程|出行/.test(topic) && /差旅/.test(topic) && /学费/.test(topic)) {
+    if (!quote && /远|路程|出行/.test(topic) && /差旅/.test(topic) && /学费/.test(topic)) {
       const travel='跑这么远值不值，咱们按您校区的学费和差旅费算算？';
       if (travel.length<=limit) return travel;
     }
     const pieces=previous.flatMap(s=>s.split(/(?<=[。？！!?])/)).map(s=>s.trim())
       .filter(s=>s && !s.includes('待核价') && !containsContact(s) && !scanTextRedlines(s).hits.some(h=>h.level==='P0'));
-    for (const piece of pieces) if (piece.length<=limit) return piece;
+    for (const piece of pieces) if (piece.length<=limit && (!quote || quote(piece))) return piece;
     for (const piece of pieces) {
+      if (quote && !quote(piece)) continue;
       const brief=piece.replace(/您方便的话，?|我想先|想先|请问一下|这边|咱们|一下|能不能|方便的话|具体|目前|比较/g,'');
       if (brief && brief.length<=limit) return brief;
       // 长报价只取完整的费用及交付条件，随后仍用本轮引用重新核价。
@@ -206,7 +207,8 @@ function fallbackMessage(context,previous,limit) {
 }
 
 const mainPoints=[/远|路程|差旅|出行|跑一趟/,/\d[\d,]*\s*元|报价|价格/,/[？?]|方便|能否|发一份/];
-function covers(source,message) {
+function covers(source,message,quote) {
+  if (quote) return quote(message);
   const point=mainPoints.find(pattern=>pattern.test(source));
   if (point) return point.test(message);
   for (let i=0;i+1<source.length;i++) if (message.includes(source.slice(i,i+2))) return true;
@@ -217,20 +219,24 @@ function shortenDrafts(context,previous,suggestions,approve) {
   const one=/一条|一句/.test(context.question);
   const limit=Math.max(1,Math.min(100*(one?1:previous.length),Math.floor(previous.join('').length*0.65)));
   const valid=suggestions.filter(d=>!d.priceVerification.priceUnverified);
+  const products=context.knowledge.catalog ?? context.knowledge.find(k=>k.catalog)?.catalog ??
+    context.knowledge.flatMap(k=>k.pricingProducts || []);
+  const quotes=previous.map(s=>openingQuote(s,products));
   const total=valid.map(d=>d.text).join('');
   if (valid.length && valid.length<=previous.length && (!one || valid.length===1) && total.length<=limit &&
       valid.every(d=>d.text.length<=100) &&
-      previous.every(s=>covers(s,total) || valid.length===previous.length && !mainPoints.some(p=>p.test(s)))) return valid;
+      previous.every((s,i)=>covers(s,total,quotes[i]) ||
+        !quotes[i] && valid.length===previous.length && !mainPoints.some(p=>p.test(s)))) return valid;
 
   // 留出后续各条的份额。漏写或超预算时按原来的顺序逐条补，不能用第一条耗光总长。
   const slots=[];
   let left=limit;
   for (const [i,source] of previous.entries()) {
     const share=Math.min(100,Math.floor(left/(previous.length-i)));
-    const match=valid.findIndex(d=>covers(source,d.text));
+    const match=valid.findIndex(d=>covers(source,d.text,quotes[i]));
     const candidate=match<0 ? null : valid.splice(match,1)[0];
     let item=candidate?.text.length<=share ? candidate :
-      approve(fallbackMessage(context,[source],share));
+      approve(fallbackMessage(context,[source],share,quotes[i]));
     if (item?.priceVerification.priceUnverified) item=approve('您想先核对费用还是服务范围？');
     if (!item || item.text.length>share) item=null;
     slots.push({item,candidate});

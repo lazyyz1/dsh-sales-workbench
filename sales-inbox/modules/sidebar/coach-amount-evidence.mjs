@@ -1,7 +1,7 @@
 // 金额相同不代表语义相同。这里的材料永远不进入产品目录、价格冲突或同价产品反查。
 const other=/别家|他家|竞品|同行|竞争对手|其他机构|对方报价/;
 const attribution=/(?:客户|对方|您|他|她)(?:刚才|刚|之前)?(?:说|提到|表示|反馈|报的价|原话|预算|出价|报价|希望|只愿|[:：])/;
-const offer=/我们|咱们|我方|本店|本公司|官方|同价|同样的?价|跟价|给他|可[以按]|也[能可]|也按|按这个|优惠|打折|折扣|折后|[零一二三四五六七八九\d]折|减免|返现|降价|让价|立减|给您报|给你报|售价|定金|成交价|报价为|照着报|就按|按此报|照搬|套用/;
+const offer=/我们|咱们|我方|本店|本公司|官方|同价|同样的?价|跟价|跟着|跟随|按别家|给他|可[以按]|也[能可]|也按|按这个|优惠|打折|折扣|折后|[零一二三四五六七八九\d]折|减免|返现|降价|让价|立减|给您报|给你报|售价|定金|成交价|报价为|照着报|就按|按此报|照搬|套用/;
 // 只排除语义完整的否定分句。转折之后的跟价、双重否定或另外的优惠仍要拦截。
 const refusal=/^(?:不过|但是|但|所以|因此|而)?(?:我们|咱们|我方|我)?(?:也|绝)?(?:不能|不应|不会|不可以|不可|不要|没法|不是|并非|不)(?:据此|直接|随便|私下|擅自|私自|给)?/;
 const matchingPrice=/^(?:照|按|照着|按照|拿|用|把|套用|照搬)(?:这[个种]|那[个种]|别家|他家|对方|竞品|同行)(?:的)?(?:价格|报价|价钱|价位|价|数)(?:直接|来|去)?(?:跟价|报价|报|给您报|套用?|代替|当作|作为)?(?:到|成|在)?(?:我们|咱们|我方)?的?(?:价格|报价|价)?$/;
@@ -39,25 +39,40 @@ export function reportedValues(context,scan) {
   return [...evidence];
 }
 
-export function reportedMatch(reports,amount,prefix,tail,line) {
+// 这里只判断对方报价的拒绝跟价语义，不能放行同句的另一笔钱或转折后的优惠。
+const refusalToMatch=/^(?:我们|我方|咱们|我)?(?:不|不会|不能|不要|不应|不必)(?:跟着|跟随|照着|按|参照)(?:别家|他家|竞品|同行|对方)(?:的|报价|才)*#(?:多|左右|上下)?(?:的)?(?:价格|价位|报价)?(?:走|降价|跟价|报价|打折)$/;
+export function reportedMatch(reports,amount,prefix,tail,line,draft) {
   if (!reports?.length || amount.units.length || amount.from) return false;
-  if (line.split(/[，,。！？!?\n]/).some(clause=>offer.test(clause) && !rejectsPricing(clause))) return false;
   const role=other.test(prefix)?'other':attribution.test(prefix)?'customer':null;
-  return role && reports.includes(role+reportedKey(amount,tail));
+  if (!role || draft && role==='other' || !reports.includes(role+reportedKey(amount,tail))) return false;
+  const marked=line.slice(0,amount.start)+'#'+line.slice(amount.end);
+  return marked.split(/[，,。！？!?\n]/).every(clause=>{
+    const part=clause.replace(/\s/g,'').replace(/可以(?=理解|体谅|明白)/g,'');
+    return !offer.test(part) || rejectsPricing(part) || role==='other' && refusalToMatch.test(part);
+  });
 }
 
+const pupils=/^(\d+|[一二两三四五六七八九十]+)(?:个|名|位)?(?:学生|孩子|娃娃?|小朋友)(?:的)?(学费)?/;
+const analogy=/^(?:≈|约等于|相当于|大约是|差不多(?:是|等于)?|约为|是)/;
+
 // 以数字两侧的指标或算式确认用途。比如 1 个学生与 2 个学生的学费不能互换。
-export function factRole(prefix,tail) {
+export function factRole(prefix,tail,continued=false) {
   const left=prefix.replace(/\s/g,''),right=tail.replace(/\s/g,'');
   const metric=left.match(/(年流水|年营收|年收入|注册资本|营业额|年销售额|年产值|每人实收|人均实收)(?:曾达|曾达到|达到|约为|高达|为|约|是|达|有|[：:])*$/);
   if (metric) return metric[1];
-  const example=right.match(/^(?:≈|约等于|相当于|大约是|差不多(?:是|等于)?|约为)(\d+|[一二两三四五六七八九十]+)个?学生(?:的)?学费/);
-  if (example) {
+  const description=right.replace(analogy,'');
+  const example=description.match(pupils);
+  if (example && (example[2] && description!==right ||
+      continued && /^[，,、；;和而则]*$/.test(left.replace(analogy,'').replace(pupils,'')) &&
+      /^(?:[，,、。；;！？]|$)/.test(description.slice(example[0].length)))) {
     const n=example[1].replace('两','二');
     const count='零一二三四五六七八九十'.indexOf(n);
     return '学生学费'+(count>0?count:n);
   }
-  const compare=left.match(/([二两三23])个(?:专项)?坊(?:合计|共计|组合价|一起|共)?[（(:：]*$/);
+  // 不完整的类比不能退回普通售价核价，即使当前谈的产品恰好有这个价。
+  if (example && (description!==right || continued)) return null;
+  const compare=left.match(/([二两三23])(个)?(?:专项)?坊(合计|共计|组合价|一起|共|就?要|得)?(?:是|为)?([（(:：]*)$/);
+  if (compare && !compare[2] && !compare[3] && !compare[4]) return;
   if (compare) return '组合'+(compare[1].match(/[三3]/)?3:2);
 }
 
@@ -67,8 +82,10 @@ export function factEvidence(knowledge,scan) {
     if (!item.managed || item.stale) continue;
     const text=item.text ?? item.excerpt;
     if (!text) continue;
+    let tuition=false;
     for (const a of scan(text)) {
-      const role=factRole(text.slice(a.prefixStart,a.start),text.slice(a.end));
+      const role=factRole(text.slice(a.prefixStart,a.start),text.slice(a.end),tuition);
+      tuition=role?.startsWith('学生学费') && !!a.key;
       if (!role || !a.key) continue;
       const id=role+':'+a.key;
       if (!evidence.has(id)) evidence.set(id,new Set());
