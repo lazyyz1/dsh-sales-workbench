@@ -398,32 +398,83 @@
       return parts.filter(Boolean).join('\n\n').trim();
     }
 
-    function CoachCitations({ knowledge, refs }) {
+    function coachDocKey(url, name) {
+      if (url) {
+        try {
+          const parsed = new URL(url);
+          parsed.hash = '';
+          return 'url:' + parsed.href;
+        } catch {}
+      }
+      return 'title:' + String(name || '').trim().toLowerCase();
+    }
+
+    function coachResolveCitations(knowledge, refs) {
       const byRef = new Map((Array.isArray(knowledge) ? knowledge : []).map(item => [item.ref, item]));
       const rows = [];
-      const seen = new Set();
+      const seenRef = new Set();
+      const byDoc = new Map();
+      const byNameNoUrl = new Map();
       for (const ref of Array.isArray(refs) ? refs : []) {
-        if (seen.has(ref)) continue;
+        if (seenRef.has(ref)) continue;
+        seenRef.add(ref);
         const source = byRef.get(ref);
         if (!source) continue;
-        seen.add(ref);
-        rows.push([ref, source]);
+        const url = coachSafeUrl(source.url);
+        const name = String(source.title || ref).trim() || ref;
+        const docKey = coachDocKey(url, name);
+        if (byDoc.has(docKey)) continue;
+        const nameKey = name.toLowerCase();
+        if (url && byNameNoUrl.has(nameKey)) {
+          const existing = byNameNoUrl.get(nameKey);
+          existing.url = url;
+          existing.key = docKey;
+          byDoc.set(docKey, existing);
+          byNameNoUrl.delete(nameKey);
+          continue;
+        }
+        if (!url && rows.some(item => item.name.toLowerCase() === nameKey)) continue;
+        const entry = { key: docKey, ref, name, url };
+        byDoc.set(docKey, entry);
+        if (!url) byNameNoUrl.set(nameKey, entry);
+        rows.push(entry);
       }
+      return rows;
+    }
+
+    function coachSameCitations(a, b) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || !a.length) return false;
+      const keys = new Set(b.map(item => item.key));
+      return a.every(item => keys.has(item.key));
+    }
+
+    function coachIsNoKnowledgeFallback(rawText, plainText, { citationsCount = 0, draftsCount = 0 } = {}) {
+      if (citationsCount > 0 || draftsCount > 0) return false;
+      const compact = String(plainText || '').trim();
+      if (!compact || v2Length(compact) > 140) return false;
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming: false });
+      if (blocks.some(block => ['heading', 'ul', 'ol', 'table', 'code'].includes(block.type))) return false;
+      if (/(?:建议先|可以先|先问|先确认|问客户|给客户|发给客户|约客户|邀约|跟进思路|跟进|推荐话术|回复思路|可以这样回|下一步|破冰|约电话|发案例|话术如下)/.test(compact)) {
+        return false;
+      }
+      const kbNotReady = /(?:知识库.{0,12}(?:尚未就绪|未就绪|还没就绪|暂未就绪|未配置|暂未配置|尚未配置|不可用|暂不可用|不可读|暂不可读|读取失败|加载失败|未接入|为空)|(?:尚未|暂未|还未|还没|未)(?:配置|接入|就绪|启用).{0,6}知识库|(?:无法|暂无法|不能)(?:读取|访问|连接).{0,6}知识库)/;
+      const kbNotFound = /(?:没有查到|没查到|未查到|查不到|没有找到|没找到|未找到|找不到|没有检索到|未检索到|没有匹配到|未匹配到|暂无(?:已)?匹配|暂无相关(?:知识|资料|内容|记录|依据)|知识库(?:里|中)?(?:暂无|没有|暂?未收录))/;
+      return kbNotReady.test(compact) || kbNotFound.test(compact);
+    }
+
+    function CoachCitations({ knowledge, refs, items = null }) {
+      const rows = Array.isArray(items) ? items : coachResolveCitations(knowledge, refs);
       if (!rows.length) return null;
       return h('div', { className: 'cx-cites', 'aria-label': '引用来源' },
         h('span', { className: 'cx-cites-label' }, '参考'),
-        h('ul', { className: 'cx-cites-list' }, ...rows.map(([ref, source]) => {
-          const url = coachSafeUrl(source.url);
-          const name = source.title || ref;
-          return h('li', { key: ref },
-            url
-              ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: '打开知识库原文：' + name },
-                name, visIcon('arrow-up-right', 11))
-              : h('span', null, name));
-        })));
+        h('ul', { className: 'cx-cites-list' }, ...rows.map(item => h('li', { key: item.key },
+          item.url
+            ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer', title: '打开知识库原文：' + item.name },
+              item.name, visIcon('arrow-up-right', 11))
+            : h('span', null, item.name)))));
     }
 
-    function CoachDraftCard({ drafts, knowledge, stale = false, canCreatePlan = false, canAnotherDraft = false, onAnotherDraft, onCreatePlan, onViewPlan, planData }) {
+    function CoachDraftCard({ drafts, knowledge, answerCitations = null, stale = false, canCreatePlan = false, canAnotherDraft = false, onAnotherDraft, onCreatePlan, onViewPlan, planData }) {
       const list = (Array.isArray(drafts) ? drafts : []).filter(item => typeof item?.text === 'string' && coachDraftPlainText(item.text).length > 0);
       const [choice, setChoice] = useState(0);
       const [copyNote, setCopyNote] = useState('');
@@ -443,6 +494,8 @@
         ...(Array.isArray(selected.redline) ? selected.redline : []),
       ].map(coachWarningText).filter(Boolean))];
       const canSwap = list.length > 1 || (canAnotherDraft && !stale);
+      const draftCitations = coachResolveCitations(knowledge, selected.refs);
+      const showDraftCitations = draftCitations.length > 0 && !coachSameCitations(draftCitations, answerCitations);
 
       function handleSwap() {
         setCopyNote('');
@@ -478,7 +531,7 @@
           glyph('shield', 13),
           h('span', null, '发送前请核对：' + warnings.join('；'))),
         h('p', { ref: bodyRef, className: 'cx-draft-text' }, draftText),
-        selected.refs?.length > 0 && h(CoachCitations, { knowledge, refs: selected.refs }),
+        showDraftCitations && h(CoachCitations, { items: draftCitations }),
         booked && h('div', { className: 'cx-saved', role: 'status' },
           h('div', { className: 'line' },
             h('strong', { className: 'row good' }, visIcon('circle-check', 14),
@@ -521,8 +574,13 @@
       );
       const stageText = coachStageLabels[message.stage] || '正在思考…';
       const validDrafts = done ? (Array.isArray(message.drafts) ? message.drafts : []).filter(d => typeof d?.text === 'string' && coachDraftPlainText(d.text).length > 0) : [];
+      const answerCitations = done ? coachResolveCitations(message.knowledge, message.refs) : [];
       const knowledgeNote = done && message.knowledgeStatus && message.knowledgeStatus !== 'matched'
-        ? (message.knowledgeStatus === 'partial' ? '仅参考了部分知识库资料，请核对后使用。' : '暂无已匹配的知识库依据，请核对后使用。')
+        ? (message.knowledgeStatus === 'partial'
+          ? '仅参考了部分知识库资料，请核对后使用。'
+          : coachIsNoKnowledgeFallback(answerText, plainAnswerText, { citationsCount: answerCitations.length, draftsCount: validDrafts.length })
+            ? ''
+            : '暂无已匹配的知识库依据，请核对后使用。')
         : '';
 
       return h('article', { className: 'cx-msg cx-msg-ai', 'aria-label': '军师回答' },
@@ -546,6 +604,7 @@
             key: (message.messageId || message.id) + ':' + validDrafts.length,
             drafts: validDrafts,
             knowledge: message.knowledge,
+            answerCitations,
             stale: effectiveStale,
             canCreatePlan: Boolean(customerId && onCreatePlan),
             canAnotherDraft: Boolean(isLatest && !locked && !running && onAnotherDraft),
@@ -554,7 +613,7 @@
             onViewPlan,
             planData,
           }),
-          done && message.refs?.length > 0 && h(CoachCitations, { knowledge: message.knowledge, refs: message.refs }),
+          done && answerCitations.length > 0 && h(CoachCitations, { items: answerCitations }),
           hasNewMaterial && h('small', { className: 'cx-note-line' },
             visIcon('info-circle', 13), '此后有新沟通材料，如需结合最新内容可继续提问。'),
           done && message.invalidatedReason && h('small', { className: 'cx-note-line' },
@@ -1724,9 +1783,13 @@
       .cx-drawer-tabs button { flex: 1; min-height: 28px; font-size: 12px; color: var(--muted); }
       .cx-drawer-tabs button.on { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--focus); font-weight: 600; }
       .cx-drawer-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+      .cx-history-list li { min-width: 0; width: 100%; }
       .cx-history-item {
         width: 100%;
-        display: grid;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
         gap: 5px;
         padding: 9px 10px;
         border: 1px solid var(--line);
@@ -1737,8 +1800,34 @@
       }
       .cx-history-item:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--line-strong); }
       .cx-history-item[data-active="true"] { background: var(--blue-soft); border-color: var(--blue-stroke); }
-      .cx-history-title { font-size: 13px; font-weight: 500; color: var(--ink); }
-      .cx-history-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+      .cx-history-title {
+        display: block;
+        width: 100%;
+        text-align: left;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink);
+      }
+      .cx-history-meta {
+        width: 100%;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .cx-history-meta .pill {
+        max-width: 68%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cx-history-meta small {
+        flex: none;
+        margin-left: auto;
+        white-space: nowrap;
+        text-align: right;
+      }
 
       @media (max-width: 640px) {
         .cx-topbar { padding: 8px 12px; }

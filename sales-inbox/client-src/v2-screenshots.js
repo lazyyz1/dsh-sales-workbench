@@ -259,6 +259,7 @@
         }
         if (draft || loaded.current === ready.pendingBatchId) return;
         loaded.current = ready.pendingBatchId;
+        setNotice(cur => cur?.submitted ? null : cur);
         void loadPending(ready.pendingBatchId, wanted);
       }, [ready?.pendingBatchId, draft?.pendingBatchId, busy]);
       // 识别中的批次从列表里消失又没有变成待核对：多半是识别失败，查一次原因。
@@ -270,27 +271,34 @@
         if (gone && !ready) void loadPending(gone, false);
       }, [running?.pendingBatchId, ready?.pendingBatchId]);
 
-      async function loadPending(id, open) {
+      async function loadPending(id, open, { silent = false } = {}) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted) return;
         try {
           const data = await v2Request(path + '/pending', { signal, timeoutMs: 20000 });
           if (signal.aborted) return;
           const item = (data?.items || []).find(entry => entry.pendingBatchId === id);
-          if (!item) return;
-          if (item.status === 'failed') return setFailed(item);
+          if (!item) {
+            if (!silent) setNotice(cur => cur?.submitted ? null : cur);
+            return;
+          }
+          if (item.status === 'failed') {
+            setNotice(null);
+            return setFailed(item);
+          }
           if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
           const files = shotJobs.originals.get(id);
           const next = { ...item, targetId: lead.id, warnings: shotJobs.warnings.get(id), ...screenshotDraftImages(item, files) };
           const nextRows = shotDraftRows(item.messages);
           pending.current = true;
           shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
+          setFailed(null);
           setDraft(next); setRows(nextRows); setOriginal(null); setExpanded(false);
           if (open) shotJobs.want('');
           if (embedded) setReviewOpen(open);
           setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
         } catch (error) {
-          if (!signal.aborted) setNotice({ error: true, text: error.message });
+          if (!signal.aborted && !silent) setNotice({ error: true, text: error.message });
         }
       }
       // 取消识别中的批次，或清掉识别失败的批次。
@@ -298,7 +306,7 @@
         const signal = scope.current?.signal;
         if (!signal || signal.aborted || !id) return;
         setFailed(null);
-        setNotice({ text });
+        setNotice(text ? { text } : null);
         await v2Request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal }).catch(() => undefined);
         if (!signal.aborted) void shotJobs.kick();
       }
@@ -312,6 +320,7 @@
           text: '这位客户还有一批截图' + (busyJob ? '在识别' : '待核对') + '，处理完再传新的。' });
         if (files.length > pcShotLimits.count) return setNotice({ error: true, text: pcShotError(files) });
         pending.current = true;
+        setFailed(null);
         setBusy('reading');
         setNotice({ text: '正在识别截图，大约需要半分钟…' });
         try {
@@ -347,8 +356,18 @@
           if (result?.status === 'recognizing' && receipt.pendingBatchIds.length) {
             pending.current = false;
             if (embedded) for (const id of receipt.pendingBatchIds) if (receipt.ownsBatch(id)) shotJobs.originals.set(id, ready);
-            void shotJobs.kick(true);
-            say('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+            setNotice({
+              text: ['已提交识别，可以先处理别的客户，识别好了会提醒你核对', ...receipt.warnings].join('。') + '。',
+              error: receipt.warnings.length > 0,
+              submitted: true,
+            });
+            void shotJobs.kick(true).then(() => {
+              if (signal.aborted) return;
+              const liveMine = shotJobs.items().filter(item => item.customerId === lead.id && item.sameBinding !== false);
+              if (!liveMine.some(item => receipt.pendingBatchIds.includes(item.pendingBatchId))) {
+                void loadPending(receipt.pendingBatchIds[0], false, { silent: true });
+              }
+            });
             return true;
           }
           // 没有新图、只有以前上传后还没核对的批次：直接载入第一批，其余的随任务列表依次出现。
@@ -465,6 +484,7 @@
         if (embedded) return notice?.text && caption(notice.text, { role: notice.error ? 'alert' : 'status',
           className: 'minor v-review-hint', 'data-error': notice.error });
         if (compact) {
+          const showNotice = Boolean(notice?.text) && !(hideTrigger && failed) && !(hideTrigger && running && notice?.submitted && !notice?.error);
           return h(Fragment, null,
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
               onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
@@ -477,7 +497,7 @@
             hideTrigger && failed && h('div', { className: 'minor v-review-hint', role: 'alert', 'data-error': true },
               h('span', null, '截图识别没有成功：' + (v2Messages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '') + '。'),
               quietButton('知道了', { onClick: () => void drop(failed.pendingBatchId, '') })),
-            notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
+            showNotice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
         }
         return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '上传聊天截图' },
           h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,

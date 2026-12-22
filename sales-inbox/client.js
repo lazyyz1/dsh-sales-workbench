@@ -5296,32 +5296,83 @@ function screenshotDraftImages(item, localFiles) {
       return parts.filter(Boolean).join('\n\n').trim();
     }
 
-    function CoachCitations({ knowledge, refs }) {
+    function coachDocKey(url, name) {
+      if (url) {
+        try {
+          const parsed = new URL(url);
+          parsed.hash = '';
+          return 'url:' + parsed.href;
+        } catch {}
+      }
+      return 'title:' + String(name || '').trim().toLowerCase();
+    }
+
+    function coachResolveCitations(knowledge, refs) {
       const byRef = new Map((Array.isArray(knowledge) ? knowledge : []).map(item => [item.ref, item]));
       const rows = [];
-      const seen = new Set();
+      const seenRef = new Set();
+      const byDoc = new Map();
+      const byNameNoUrl = new Map();
       for (const ref of Array.isArray(refs) ? refs : []) {
-        if (seen.has(ref)) continue;
+        if (seenRef.has(ref)) continue;
+        seenRef.add(ref);
         const source = byRef.get(ref);
         if (!source) continue;
-        seen.add(ref);
-        rows.push([ref, source]);
+        const url = coachSafeUrl(source.url);
+        const name = String(source.title || ref).trim() || ref;
+        const docKey = coachDocKey(url, name);
+        if (byDoc.has(docKey)) continue;
+        const nameKey = name.toLowerCase();
+        if (url && byNameNoUrl.has(nameKey)) {
+          const existing = byNameNoUrl.get(nameKey);
+          existing.url = url;
+          existing.key = docKey;
+          byDoc.set(docKey, existing);
+          byNameNoUrl.delete(nameKey);
+          continue;
+        }
+        if (!url && rows.some(item => item.name.toLowerCase() === nameKey)) continue;
+        const entry = { key: docKey, ref, name, url };
+        byDoc.set(docKey, entry);
+        if (!url) byNameNoUrl.set(nameKey, entry);
+        rows.push(entry);
       }
+      return rows;
+    }
+
+    function coachSameCitations(a, b) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || !a.length) return false;
+      const keys = new Set(b.map(item => item.key));
+      return a.every(item => keys.has(item.key));
+    }
+
+    function coachIsNoKnowledgeFallback(rawText, plainText, { citationsCount = 0, draftsCount = 0 } = {}) {
+      if (citationsCount > 0 || draftsCount > 0) return false;
+      const compact = String(plainText || '').trim();
+      if (!compact || v2Length(compact) > 140) return false;
+      const blocks = coachParseMarkdownBlocks(rawText, { streaming: false });
+      if (blocks.some(block => ['heading', 'ul', 'ol', 'table', 'code'].includes(block.type))) return false;
+      if (/(?:建议先|可以先|先问|先确认|问客户|给客户|发给客户|约客户|邀约|跟进思路|跟进|推荐话术|回复思路|可以这样回|下一步|破冰|约电话|发案例|话术如下)/.test(compact)) {
+        return false;
+      }
+      const kbNotReady = /(?:知识库.{0,12}(?:尚未就绪|未就绪|还没就绪|暂未就绪|未配置|暂未配置|尚未配置|不可用|暂不可用|不可读|暂不可读|读取失败|加载失败|未接入|为空)|(?:尚未|暂未|还未|还没|未)(?:配置|接入|就绪|启用).{0,6}知识库|(?:无法|暂无法|不能)(?:读取|访问|连接).{0,6}知识库)/;
+      const kbNotFound = /(?:没有查到|没查到|未查到|查不到|没有找到|没找到|未找到|找不到|没有检索到|未检索到|没有匹配到|未匹配到|暂无(?:已)?匹配|暂无相关(?:知识|资料|内容|记录|依据)|知识库(?:里|中)?(?:暂无|没有|暂?未收录))/;
+      return kbNotReady.test(compact) || kbNotFound.test(compact);
+    }
+
+    function CoachCitations({ knowledge, refs, items = null }) {
+      const rows = Array.isArray(items) ? items : coachResolveCitations(knowledge, refs);
       if (!rows.length) return null;
       return h('div', { className: 'cx-cites', 'aria-label': '引用来源' },
         h('span', { className: 'cx-cites-label' }, '参考'),
-        h('ul', { className: 'cx-cites-list' }, ...rows.map(([ref, source]) => {
-          const url = coachSafeUrl(source.url);
-          const name = source.title || ref;
-          return h('li', { key: ref },
-            url
-              ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: '打开知识库原文：' + name },
-                name, visIcon('arrow-up-right', 11))
-              : h('span', null, name));
-        })));
+        h('ul', { className: 'cx-cites-list' }, ...rows.map(item => h('li', { key: item.key },
+          item.url
+            ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer', title: '打开知识库原文：' + item.name },
+              item.name, visIcon('arrow-up-right', 11))
+            : h('span', null, item.name)))));
     }
 
-    function CoachDraftCard({ drafts, knowledge, stale = false, canCreatePlan = false, canAnotherDraft = false, onAnotherDraft, onCreatePlan, onViewPlan, planData }) {
+    function CoachDraftCard({ drafts, knowledge, answerCitations = null, stale = false, canCreatePlan = false, canAnotherDraft = false, onAnotherDraft, onCreatePlan, onViewPlan, planData }) {
       const list = (Array.isArray(drafts) ? drafts : []).filter(item => typeof item?.text === 'string' && coachDraftPlainText(item.text).length > 0);
       const [choice, setChoice] = useState(0);
       const [copyNote, setCopyNote] = useState('');
@@ -5341,6 +5392,8 @@ function screenshotDraftImages(item, localFiles) {
         ...(Array.isArray(selected.redline) ? selected.redline : []),
       ].map(coachWarningText).filter(Boolean))];
       const canSwap = list.length > 1 || (canAnotherDraft && !stale);
+      const draftCitations = coachResolveCitations(knowledge, selected.refs);
+      const showDraftCitations = draftCitations.length > 0 && !coachSameCitations(draftCitations, answerCitations);
 
       function handleSwap() {
         setCopyNote('');
@@ -5376,7 +5429,7 @@ function screenshotDraftImages(item, localFiles) {
           glyph('shield', 13),
           h('span', null, '发送前请核对：' + warnings.join('；'))),
         h('p', { ref: bodyRef, className: 'cx-draft-text' }, draftText),
-        selected.refs?.length > 0 && h(CoachCitations, { knowledge, refs: selected.refs }),
+        showDraftCitations && h(CoachCitations, { items: draftCitations }),
         booked && h('div', { className: 'cx-saved', role: 'status' },
           h('div', { className: 'line' },
             h('strong', { className: 'row good' }, visIcon('circle-check', 14),
@@ -5419,8 +5472,13 @@ function screenshotDraftImages(item, localFiles) {
       );
       const stageText = coachStageLabels[message.stage] || '正在思考…';
       const validDrafts = done ? (Array.isArray(message.drafts) ? message.drafts : []).filter(d => typeof d?.text === 'string' && coachDraftPlainText(d.text).length > 0) : [];
+      const answerCitations = done ? coachResolveCitations(message.knowledge, message.refs) : [];
       const knowledgeNote = done && message.knowledgeStatus && message.knowledgeStatus !== 'matched'
-        ? (message.knowledgeStatus === 'partial' ? '仅参考了部分知识库资料，请核对后使用。' : '暂无已匹配的知识库依据，请核对后使用。')
+        ? (message.knowledgeStatus === 'partial'
+          ? '仅参考了部分知识库资料，请核对后使用。'
+          : coachIsNoKnowledgeFallback(answerText, plainAnswerText, { citationsCount: answerCitations.length, draftsCount: validDrafts.length })
+            ? ''
+            : '暂无已匹配的知识库依据，请核对后使用。')
         : '';
 
       return h('article', { className: 'cx-msg cx-msg-ai', 'aria-label': '军师回答' },
@@ -5444,6 +5502,7 @@ function screenshotDraftImages(item, localFiles) {
             key: (message.messageId || message.id) + ':' + validDrafts.length,
             drafts: validDrafts,
             knowledge: message.knowledge,
+            answerCitations,
             stale: effectiveStale,
             canCreatePlan: Boolean(customerId && onCreatePlan),
             canAnotherDraft: Boolean(isLatest && !locked && !running && onAnotherDraft),
@@ -5452,7 +5511,7 @@ function screenshotDraftImages(item, localFiles) {
             onViewPlan,
             planData,
           }),
-          done && message.refs?.length > 0 && h(CoachCitations, { knowledge: message.knowledge, refs: message.refs }),
+          done && answerCitations.length > 0 && h(CoachCitations, { items: answerCitations }),
           hasNewMaterial && h('small', { className: 'cx-note-line' },
             visIcon('info-circle', 13), '此后有新沟通材料，如需结合最新内容可继续提问。'),
           done && message.invalidatedReason && h('small', { className: 'cx-note-line' },
@@ -6622,9 +6681,13 @@ function screenshotDraftImages(item, localFiles) {
       .cx-drawer-tabs button { flex: 1; min-height: 28px; font-size: 12px; color: var(--muted); }
       .cx-drawer-tabs button.on { background: var(--blue-soft); border-color: var(--blue-stroke); color: var(--focus); font-weight: 600; }
       .cx-drawer-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+      .cx-history-list li { min-width: 0; width: 100%; }
       .cx-history-item {
         width: 100%;
-        display: grid;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
         gap: 5px;
         padding: 9px 10px;
         border: 1px solid var(--line);
@@ -6635,8 +6698,34 @@ function screenshotDraftImages(item, localFiles) {
       }
       .cx-history-item:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--line-strong); }
       .cx-history-item[data-active="true"] { background: var(--blue-soft); border-color: var(--blue-stroke); }
-      .cx-history-title { font-size: 13px; font-weight: 500; color: var(--ink); }
-      .cx-history-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+      .cx-history-title {
+        display: block;
+        width: 100%;
+        text-align: left;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink);
+      }
+      .cx-history-meta {
+        width: 100%;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .cx-history-meta .pill {
+        max-width: 68%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cx-history-meta small {
+        flex: none;
+        margin-left: auto;
+        white-space: nowrap;
+        text-align: right;
+      }
 
       @media (max-width: 640px) {
         .cx-topbar { padding: 8px 12px; }
@@ -8260,6 +8349,7 @@ function screenshotDraftImages(item, localFiles) {
         }
         if (draft || loaded.current === ready.pendingBatchId) return;
         loaded.current = ready.pendingBatchId;
+        setNotice(cur => cur?.submitted ? null : cur);
         void loadPending(ready.pendingBatchId, wanted);
       }, [ready?.pendingBatchId, draft?.pendingBatchId, busy]);
       // 识别中的批次从列表里消失又没有变成待核对：多半是识别失败，查一次原因。
@@ -8271,27 +8361,34 @@ function screenshotDraftImages(item, localFiles) {
         if (gone && !ready) void loadPending(gone, false);
       }, [running?.pendingBatchId, ready?.pendingBatchId]);
 
-      async function loadPending(id, open) {
+      async function loadPending(id, open, { silent = false } = {}) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted) return;
         try {
           const data = await v2Request(path + '/pending', { signal, timeoutMs: 20000 });
           if (signal.aborted) return;
           const item = (data?.items || []).find(entry => entry.pendingBatchId === id);
-          if (!item) return;
-          if (item.status === 'failed') return setFailed(item);
+          if (!item) {
+            if (!silent) setNotice(cur => cur?.submitted ? null : cur);
+            return;
+          }
+          if (item.status === 'failed') {
+            setNotice(null);
+            return setFailed(item);
+          }
           if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
           const files = shotJobs.originals.get(id);
           const next = { ...item, targetId: lead.id, warnings: shotJobs.warnings.get(id), ...screenshotDraftImages(item, files) };
           const nextRows = shotDraftRows(item.messages);
           pending.current = true;
           shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
+          setFailed(null);
           setDraft(next); setRows(nextRows); setOriginal(null); setExpanded(false);
           if (open) shotJobs.want('');
           if (embedded) setReviewOpen(open);
           setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
         } catch (error) {
-          if (!signal.aborted) setNotice({ error: true, text: error.message });
+          if (!signal.aborted && !silent) setNotice({ error: true, text: error.message });
         }
       }
       // 取消识别中的批次，或清掉识别失败的批次。
@@ -8299,7 +8396,7 @@ function screenshotDraftImages(item, localFiles) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted || !id) return;
         setFailed(null);
-        setNotice({ text });
+        setNotice(text ? { text } : null);
         await v2Request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal }).catch(() => undefined);
         if (!signal.aborted) void shotJobs.kick();
       }
@@ -8313,6 +8410,7 @@ function screenshotDraftImages(item, localFiles) {
           text: '这位客户还有一批截图' + (busyJob ? '在识别' : '待核对') + '，处理完再传新的。' });
         if (files.length > pcShotLimits.count) return setNotice({ error: true, text: pcShotError(files) });
         pending.current = true;
+        setFailed(null);
         setBusy('reading');
         setNotice({ text: '正在识别截图，大约需要半分钟…' });
         try {
@@ -8348,8 +8446,18 @@ function screenshotDraftImages(item, localFiles) {
           if (result?.status === 'recognizing' && receipt.pendingBatchIds.length) {
             pending.current = false;
             if (embedded) for (const id of receipt.pendingBatchIds) if (receipt.ownsBatch(id)) shotJobs.originals.set(id, ready);
-            void shotJobs.kick(true);
-            say('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+            setNotice({
+              text: ['已提交识别，可以先处理别的客户，识别好了会提醒你核对', ...receipt.warnings].join('。') + '。',
+              error: receipt.warnings.length > 0,
+              submitted: true,
+            });
+            void shotJobs.kick(true).then(() => {
+              if (signal.aborted) return;
+              const liveMine = shotJobs.items().filter(item => item.customerId === lead.id && item.sameBinding !== false);
+              if (!liveMine.some(item => receipt.pendingBatchIds.includes(item.pendingBatchId))) {
+                void loadPending(receipt.pendingBatchIds[0], false, { silent: true });
+              }
+            });
             return true;
           }
           // 没有新图、只有以前上传后还没核对的批次：直接载入第一批，其余的随任务列表依次出现。
@@ -8466,6 +8574,7 @@ function screenshotDraftImages(item, localFiles) {
         if (embedded) return notice?.text && caption(notice.text, { role: notice.error ? 'alert' : 'status',
           className: 'minor v-review-hint', 'data-error': notice.error });
         if (compact) {
+          const showNotice = Boolean(notice?.text) && !(hideTrigger && failed) && !(hideTrigger && running && notice?.submitted && !notice?.error);
           return h(Fragment, null,
             h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,
               onChange: event => { const files = Array.from(event.target.files || []); event.target.value = ''; void upload(files); } }),
@@ -8478,7 +8587,7 @@ function screenshotDraftImages(item, localFiles) {
             hideTrigger && failed && h('div', { className: 'minor v-review-hint', role: 'alert', 'data-error': true },
               h('span', null, '截图识别没有成功：' + (v2Messages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '') + '。'),
               quietButton('知道了', { onClick: () => void drop(failed.pendingBatchId, '') })),
-            notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
+            showNotice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error, style: { flexBasis: '100%' } }));
         }
         return h('section', { className: 'sales-soft-card sales-shot-import', 'aria-label': '上传聊天截图' },
           h('input', { ref: picker, type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true,

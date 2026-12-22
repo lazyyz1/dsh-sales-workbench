@@ -389,6 +389,130 @@ test('回答安全渲染常用格式、流式半截不闪乱、复制为干净�
   assert.doesNotMatch(bundle, /dangerouslySetInnerHTML|cx-md[\s\S]{0,120}innerHTML/);
 });
 
+test('返工 2-1：同一文档多段落引用只显示一个来源且可点开原文，草稿与回答来源完全相同时不重复列出', () => {
+  const { CoachCitations, CoachDraftCard, CoachAssistantBubble } = load([
+    'CoachCitations', 'CoachDraftCard', 'CoachAssistantBubble',
+  ]);
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) findAll(c, pred, out);
+    return out;
+  };
+  const renderTree = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(renderTree);
+    if (typeof node.tag === 'function') return renderTree(component(node.tag, node.props));
+    return { ...node, children: (node.children || []).map(renderTree) };
+  };
+  const knowledge = [
+    ...Array.from({ length: 7 }, (_, i) => ({
+      ref: 'K' + (i + 1),
+      title: '产品卖点与产品介绍',
+      url: 'https://docs.feishu.cn/wiki/docA#blk' + (i + 1),
+    })),
+    { ref: 'K8', title: '销售原则', url: 'https://docs.feishu.cn/wiki/docB#blk1' },
+    { ref: 'K9', title: '销售原则', url: 'https://docs.feishu.cn/wiki/docB#blk2' },
+    { ref: 'K10', title: '内部备忘', url: '' },
+    { ref: 'K11', title: '内部备忘', url: '' },
+  ];
+  const cites = component(CoachCitations, {
+    knowledge,
+    refs: ['K1', 'K2', 'K3', 'K4', 'K5', 'K6', 'K7', 'K8', 'K9', 'K10', 'K11'],
+  });
+  const items = findAll(cites, n => n.tag === 'li');
+  assert.equal(items.length, 3, '同一文档多段落只显示 1 个来源，不同文档保留各自来源');
+  const links = findAll(cites, n => n.tag === 'a');
+  assert.equal(links.length, 2, '带安全链接的文档仍可点开原文');
+  assert.equal(links[0].props.href, 'https://docs.feishu.cn/wiki/docA#blk1');
+  assert.equal(links[0].props.target, '_blank');
+  assert.equal(links[1].props.href, 'https://docs.feishu.cn/wiki/docB#blk1');
+  assert.equal(text(items[2]), '内部备忘');
+
+  // 草稿与回答引用同一篇文档（哪怕段落编号不同）时不上下重复列出
+  const sameBubble = renderTree(component(CoachAssistantBubble, {
+    message: {
+      id: 'a-same', role: 'assistant', status: 'done',
+      text: '按产品卖点回应客户。',
+      refs: ['K1', 'K2', 'K3', 'K4', 'K5', 'K6', 'K7'],
+      knowledge,
+      knowledgeStatus: 'matched',
+      drafts: [{ id: 'd1', text: '我把课程亮点整理发您参考。', refs: ['K2', 'K6'] }],
+    },
+  }));
+  const sameCiteBlocks = findAll(sameBubble, n => n.props?.className === 'cx-cites');
+  assert.equal(sameCiteBlocks.length, 1, '草稿和回答来源完全相同时只列一次');
+  assert.equal(findAll(sameCiteBlocks[0], n => n.tag === 'li').length, 1);
+
+  // 草稿引用了不同文档时，草稿与回答各自展示其来源
+  const diffBubble = renderTree(component(CoachAssistantBubble, {
+    message: {
+      id: 'a-diff', role: 'assistant', status: 'done',
+      text: '按产品卖点回应客户。',
+      refs: ['K1', 'K2'],
+      knowledge,
+      knowledgeStatus: 'matched',
+      drafts: [{ id: 'd1', text: '我们坚持先了解需求再报价。', refs: ['K8', 'K9'] }],
+    },
+  }));
+  const diffCiteBlocks = findAll(diffBubble, n => n.props?.className === 'cx-cites');
+  assert.equal(diffCiteBlocks.length, 2, '草稿与回答来源不同时各自展示');
+  assert.match(text(diffCiteBlocks[0]), /销售原则/);
+  assert.match(text(diffCiteBlocks[1]), /产品卖点与产品介绍/);
+  assert.equal(findAll(diffCiteBlocks[0], n => n.tag === 'li').length, 1);
+  assert.equal(findAll(diffCiteBlocks[1], n => n.tag === 'li').length, 1);
+});
+
+test('返工 2-2：历史对话列表标题统一左对齐，标签在左、日期在右', () => {
+  const { coachStyles, CoachHistoryDrawer } = load(['coachStyles', 'CoachHistoryDrawer']);
+  const itemRule = coachStyles.match(/\.cx-history-item\s*\{[^}]+\}/)?.[0] || '';
+  assert.match(itemRule, /display:\s*flex/, '覆盖按钮默认 inline-flex');
+  assert.match(itemRule, /flex-direction:\s*column/);
+  assert.match(itemRule, /align-items:\s*stretch/, '覆盖 :where(.sales-visual) button 的 align-items: center，防止短标题居中');
+  assert.match(itemRule, /justify-content:\s*flex-start/, '覆盖按钮默认 justify-content: center');
+  assert.match(itemRule, /text-align:\s*left/);
+  const titleRule = coachStyles.match(/\.cx-history-title\s*\{[^}]+\}/)?.[0] || '';
+  assert.match(titleRule, /width:\s*100%/);
+  assert.match(titleRule, /text-align:\s*left/);
+  const metaRule = coachStyles.match(/\.cx-history-meta\s*\{[^}]+\}/)?.[0] || '';
+  assert.match(metaRule, /width:\s*100%/);
+  assert.match(metaRule, /justify-content:\s*space-between/);
+  const dateRule = coachStyles.match(/\.cx-history-meta small\s*\{[^}]+\}/)?.[0] || '';
+  assert.match(dateRule, /margin-left:\s*auto/);
+  assert.match(dateRule, /text-align:\s*right/);
+  assert.ok(typeof CoachHistoryDrawer === 'function');
+});
+
+test('返工 2-4：仅提示知识库未就绪或未查到且无来源时不重复追加无依据提示，有实质内容但无来源仍提示', () => {
+  const { CoachAssistantBubble } = load(['CoachAssistantBubble']);
+  const render = msg => text(component(CoachAssistantBubble, {
+    message: { id: 'a-kb', role: 'assistant', status: 'done', refs: [], knowledge: [], drafts: [], ...msg },
+  }));
+
+  // 仅提示知识库未就绪 / 没有查到且无来源、无草稿 → 不重复提示
+  for (const sample of [
+    { knowledgeStatus: 'unconfigured', text: '当前知识库尚未就绪，请联系管理员配置后再试。' },
+    { knowledgeStatus: 'failed', text: '知识库暂不可读，请稍后再试。' },
+    { knowledgeStatus: 'no-match', text: '知识库里没有查到相关资料，请换个关键词再试。' },
+    { knowledgeStatus: 'no-match', text: '没有查到与该问题相关的记录。' },
+  ]) {
+    assert.doesNotMatch(render(sample), /暂无已匹配的知识库依据/, '不应重复提示: ' + sample.text);
+  }
+
+  // 真正有内容却没有来源 → 仍要提示
+  for (const sample of [
+    { knowledgeStatus: 'no-match', text: '建议先认同客户对价格的顾虑，再结合校区现状约一次 10 分钟电话。' },
+    { knowledgeStatus: 'no-match', text: '知识库里没有查到具体活动，不过可以按下面步骤推进：\n1. 先确认预算\n2. 发本地案例' },
+    { knowledgeStatus: 'no-match', text: '知识库里没有查到相关活动，先这样回复客户。', drafts: [{ id: 'd1', text: '您好，我先跟负责人确认一下再回复您。' }] },
+  ]) {
+    assert.match(render(sample), /暂无已匹配的知识库依据，请核对后使用/, '有实质内容无来源仍须提示: ' + sample.text);
+  }
+
+  // partial 状态继续保留部分参考提醒
+  assert.match(render({ knowledgeStatus: 'partial', text: '已结合部分课程资料整理建议。' }), /仅参考了部分知识库资料，请核对后使用/);
+});
+
 test('截图按电脑端网关上限检查张数、类型和整包大小', () => {
   const { pcShotError } = load(['pcShotError']);
   const file = (size, type = 'image/png') => ({ size, type });

@@ -327,6 +327,88 @@ test('确认时才判为高风险会自动展开并换用新风险版本，证�
   assert.equal(buttonOf(f.draw(), '保存到聊天记录'), undefined);
 });
 
+test('返工 2-3：截图异步识别失败或完成后不再同时显示绿色「已提交识别」', async t => {
+  // 场景 A：提交识别 → 识别中 → 识别失败，只显示红色失败提示，不再残留「已提交识别」
+  let jobs = [];
+  let pendingItems = [];
+  const triggerUploadRef = {};
+  const f = pc(['ScreenshotImport', 'shotJobs'], path => {
+    if (path.includes('?async=1')) return Response.json({ status: 'recognizing', pendingBatchId: 'b-fail' });
+    if (path.endsWith('/screenshot-jobs')) return Response.json({ items: jobs });
+    if (path.endsWith('/pending')) return Response.json({ items: pendingItems });
+    if (path.endsWith('/discard')) return Response.json({ ok: true });
+    return Response.json({});
+  });
+  t.after(f.dispose);
+  const props = { lead: { id: customer, name: '张校长' }, compact: true, hideTrigger: true, triggerUploadRef };
+  const draw = () => f.draw('ScreenshotImport', props);
+  draw();
+  jobs = [{ pendingBatchId: 'b-fail', customerId: customer, status: 'recognizing', phase: 'running', sameBinding: true }];
+  await triggerUploadRef.current([image('a.png')]);
+  await settle();
+  const runningText = textOf(draw());
+  assert.match(runningText, /截图识别中/);
+  assert.doesNotMatch(runningText, /已提交识别/, '识别中已有状态条时不重复显示绿色已提交提示');
+
+  jobs = [];
+  pendingItems = [{ pendingBatchId: 'b-fail', status: 'failed', code: 'EMPTY_EXTRACTION' }];
+  await f.api.shotJobs.kick();
+  draw();
+  await settle();
+  const failedTree = draw();
+  const failedText = textOf(failedTree);
+  assert.match(failedText, /截图识别没有成功：没有识别到聊天消息/);
+  assert.doesNotMatch(failedText, /已提交识别/, '识别失败后绝不能再显示「已提交识别」');
+
+  // 点「知道了」后完整清空，不留空反馈条
+  buttonOf(failedTree, '知道了').props.onClick();
+  await settle();
+  const clearedTree = draw();
+  assert.doesNotMatch(textOf(clearedTree), /截图识别没有成功|已提交识别/);
+  assert.equal(findAll(clearedTree, n => n.props?.className === 'sales-feedback').length, 0);
+
+  // 场景 B：刚提交就在首次轮询前迅速失败，也能及时展示失败并清掉「已提交识别」
+  const triggerFast = {};
+  const fast = pc(['ScreenshotImport'], path => {
+    if (path.includes('?async=1')) return Response.json({ status: 'recognizing', pendingBatchId: 'b-fast' });
+    if (path.endsWith('/screenshot-jobs')) return Response.json({ items: [] });
+    if (path.endsWith('/pending')) return Response.json({ items: [{ pendingBatchId: 'b-fast', status: 'failed', code: 'VLM_UPSTREAM_ERROR' }] });
+    return Response.json({});
+  });
+  t.after(fast.dispose);
+  const drawFast = () => fast.draw('ScreenshotImport', { lead: { id: customer, name: '张校长' }, compact: true, hideTrigger: true, triggerUploadRef: triggerFast });
+  drawFast();
+  await triggerFast.current([image('fast.png')]);
+  await settle();
+  const fastText = textOf(drawFast());
+  assert.match(fastText, /截图识别没有成功：截图识别服务暂不可用/);
+  assert.doesNotMatch(fastText, /已提交识别/);
+
+  // 场景 C：异步识别完成后进入待核对，不再显示「已提交识别」
+  let okJobs = [];
+  const triggerOk = {};
+  const ok = pc(['ScreenshotImport', 'shotJobs'], path => {
+    if (path.includes('?async=1')) return Response.json({ status: 'recognizing', pendingBatchId: 'b-ok' });
+    if (path.endsWith('/screenshot-jobs')) return Response.json({ items: okJobs });
+    if (path.endsWith('/pending')) return Response.json({ items: [{ pendingBatchId: 'b-ok', status: 'pending_confirmation', messages: [message(0)] }] });
+    return Response.json({});
+  });
+  t.after(ok.dispose);
+  const drawOk = () => ok.draw('ScreenshotImport', { lead: { id: customer, name: '张校长' }, compact: true, hideTrigger: true, triggerUploadRef: triggerOk });
+  drawOk();
+  okJobs = [{ pendingBatchId: 'b-ok', customerId: customer, status: 'recognizing', phase: 'running', sameBinding: true }];
+  await triggerOk.current([image('ok.png')]);
+  await settle();
+  drawOk();
+  okJobs = [{ pendingBatchId: 'b-ok', customerId: customer, status: 'pending_confirmation', sameBinding: true }];
+  await ok.api.shotJobs.kick();
+  drawOk();
+  await settle();
+  const readyText = textOf(drawOk());
+  assert.match(readyText, /确认入档/);
+  assert.doesNotMatch(readyText, /已提交识别/, '识别完成后不再显示「已提交识别」');
+});
+
 test('通话缺转写提醒只在影响回答时显示', () => {
   const f = pc(['CoachAssistantBubble'], () => assert.fail('不应请求'));
   const base = { id: 'a1', role: 'assistant', status: 'done', text: '建议约周四沟通', refs: [], knowledge: [], drafts: [] };
