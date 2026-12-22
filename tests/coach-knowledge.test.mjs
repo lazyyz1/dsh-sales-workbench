@@ -314,6 +314,7 @@ test('核心路由只查本地快照，理解、回答注入动态目录和规�
   assert.match(conflict.answer.text,/核对出处/);
   assert.match(conflict.answer.text,/7400元/);
   assert.match(conflict.answer.text,/7700元/);
+  assert.doesNotMatch(conflict.answer.text,/\[K\d+\]/);
   assert.equal(conflict.answer.refs.length,2);
   assert.equal(conflict.answer.priceVerification.priceUnverified,true);
   assert.deepEqual(conflict.answer.drafts,[]);
@@ -692,4 +693,91 @@ test('知识审查：单页超时不连带屏蔽新鲜价格，目录临时不�
       assert.equal(answer.drafts[1].text,'您习惯哪种沟通方式？');
     }
   }
+});
+
+test('真实 Core 七款标题列表、同键重放、跨轮不借产品、旧入口和过期历史共用核价',async t=>{
+  const modelInputs=[];
+  const text=[
+    '1. **AI 招生获客坊**\n   - 单家 2,100 元',
+    '2. AI 校区经营坊；单家 2,200 元',
+    '3. AI 少儿项目坊\n   - 单家 2,300 元',
+    '4. AI 校区增长营\n   - 单家 7,400 元',
+    '5. 天工少年\n   - 单年级 7,400 元\n   - 小学全阶 14,200 元',
+    '6. 鑫世界学府\n   - 单家 18,300 元\n   - 两家联报 15,600 元',
+    '7. AI 入企·联合校\n   - 3.6 万元起。具体按工程量核定。',
+  ].join('\n');
+  const raw=text.replace('经营坊','经营坊[K2]').replace('4,200 元','4,200 元【K5】');
+  const f=fixture(t,{feishuTargets:settings(),env:{DEEPSEEK_API_KEY:'fixture',DSH_SALES_FEISHU_APP_ID:'fixture',DSH_SALES_FEISHU_APP_SECRET:'fixture'},
+    screenshotFetch:async(url,init)=>{
+      assert.match(url,/deepseek/);
+      const c=JSON.parse(JSON.parse(init.body).messages[1].content);
+      modelInputs.push(c);
+      const refs=(c.knowledge || []).map(item=>item.ref);
+      let lines;
+      if(c.mode==='understanding') lines=[{query:'',products:[],all:true,price:true,draft:true,custom:false,discovery:false,objection:false}];
+      else if(c.mode==='general') lines=[{text:raw,refs}];
+      else if(c.mode==='chat'){
+        if(c.question==='那它呢？') lines=[{text:'单家7400元。',refs},{drafts:[{text:'单家7400元。',refs}]}];
+        else lines=[...raw.match(/[\s\S]{1,7}/gu).map(delta=>({delta,refs})),{drafts:[{text:raw,refs}]}];
+      }else lines=[{section:'diagnosis'},{delta:raw},{section:'approach'},{delta:'单家7400元。'},
+        {drafts:[{text:'增长营[K4]\n单家7400元',refs},{text:'增长营；单家2100元',refs}]}];
+      const s=lines.map(line=>JSON.stringify(line)).join('\n');
+      return new Response(s.match(/[\s\S]{1,35}/gu).map(content=>'data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n').join('')+'data: [DONE]\n\n');
+    }});
+  const mock=space(t,f.storage);
+  mock.docs.manual.push(para('purpose','客户总表用于业务统计，一户一档用于整理单户沟通。'));
+  await mock.kb.sync();
+  f.advance(mock.now()-f.now());
+  f.customer('fixture-menu');
+  const token=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name}).token;
+  async function post(path,body){
+    const route='/sales/m-api/'+path;
+    const response=await f.core.routes.get(route)(new Request('https://offline.example'+route,{method:'POST',
+      headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)}));
+    const wire=await response.text();
+    assert.equal(response.status,200,wire);
+    const parts=wire.trim().split('\n\n').map(block=>{
+      const [name,data]=block.split('\n');return [name.slice(7),JSON.parse(data.slice(6))];
+    });
+    const result=Object.fromEntries(parts);
+    assert.ok(result.done,wire);
+    return {...result,delta:parts.filter(([name])=>name==='delta').map(([,data])=>data.text).join('')};
+  }
+  const body={customerId:'fixture-menu',question:'全部产品多少钱',requestId:'menu'};
+  const first=await post('coach/chat',body);
+  assert.equal(first.delta,text);
+  assert.equal(first.answer.text,text);
+  assert.equal(first.answer.drafts[0].text,text);
+  for(const checked of [first.answer,first.answer.drafts[0]]){
+    assert.ok(!checked.priceVerification.priceUnverified);
+    assert.equal(checked.priceVerification.citations.length,7);
+  }
+  const id=first.meta.conversationId;
+  const replay=await post('coach/chat',body);
+  assert.deepEqual(replay.answer,first.answer);
+  assert.equal(replay.delta,text);
+  const detail=await f.http('coach/conversations/'+id);
+  assert.equal(detail.messages[1].text,text);
+  assert.equal(detail.messages[1].drafts[0].text,text);
+  assert.equal(modelInputs.length,2);
+  const next=await post('coach/chat',{...body,requestId:'menu2',conversationId:id,question:'那它呢？'});
+  assert.ok(modelInputs.at(-1).turns.length);
+  assert.match(next.delta,/待核价/);
+  assert.ok(next.answer.drafts[0].priceVerification.priceUnverified);
+  const legacy=await post('sidebar/coach',{...body,requestId:'legacy'});
+  assert.equal(legacy.delta,text+'单家［待核价］。');
+  assert.equal(legacy.drafts.items[0].text,'增长营\n单家7400元');
+  assert.ok(legacy.drafts.items[1].priceVerification.priceUnverified);
+  const general=await post('coach/general',{question:body.question,requestId:'general'});
+  assert.equal(general.answer.text,text);
+  assert.equal(general.delta,text);
+  const how=await post('coach/chat',{requestId:'policy',question:'客户总表和一户一档有什么区别'});
+  assert.ok(!how.meta.customerId);
+  assert.ok(modelInputs.some(c=>c.question==='客户总表和一户一档有什么区别' && c.mode==='understanding'));
+  assert.ok(modelInputs.at(-1).knowledge.some(k=>k.text.includes('整理单户沟通')));
+  f.advance(301000);
+  const older=await f.http('coach/conversations/'+id);
+  assert.match(older.messages[1].text,/快照/);
+  assert.doesNotMatch(older.messages[1].drafts[0].text,/7,400|3\.6 万|\[K\d+\]/);
+  assert.ok(older.messages[1].drafts[0].priceVerification.priceUnverified);
 });

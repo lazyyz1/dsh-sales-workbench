@@ -15,7 +15,7 @@ import { beginChat, previousTurns } from './coach-chat-store.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 import { canAnswerWithoutLookup } from './coach-chat-intent.mjs';
 import { answerChat, batchesCurrent, parseChat, reviewDraftPrices, whileActive } from './coach-chat.mjs';
-import { verifyPrices } from './coach-model.mjs';
+import { createPriceStream, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { assertSalesTenant, boundedText, fields, invalid, jsonBody, missing, mobileTenantRoute, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 
 export const coachRouteSpec = { path: '/sales/m-api/sidebar/coach', kind: 'exact', transport: 'web', access: 'team', bodyLimit: 64 * 1024 };
@@ -60,10 +60,11 @@ function coachPortrait(view) {
 function screenDrafts(items, knowledge) {
   const safe = [];
   for (const item of items) {
-    const { hits } = scanTextRedlines(item.text);
+    const text=stripKnowledgeMarkers(item.text);
+    const { hits } = scanTextRedlines(text);
     if (hits.some(hit => hit.level === 'P0')) continue;
     const redline = hits.map(({ level, category }) => ({ level, category }));
-    const checked = verifyPrices(item.text, knowledge.filter(row=>!row.priceStale), item.refs);
+    const checked = verifyPrices(text, knowledge.filter(row=>!row.priceStale), item.refs);
     safe.push({ ...item, ...checked, ...(redline.length && { redline }) });
   }
   if (!safe.length) throw new RequestError(422, '草稿含违规承诺，已拦截，请换个问法', { code: 'DRAFTS_BLOCKED' });
@@ -347,10 +348,16 @@ function createRoute(options, generalOnly, chat = false) {
       if (chat) return runChat(context, signal);
       Object.assign(meta, { customerId, generation, ...(invalidated && { invalidatedReason:'context_changed' }),
         ...(missingCalls && { missingCalls }), evidenceCoverage:customer.actionBucket.evidenceCoverage, ...(preset && { preset }) });
-      let sentence = '';
+      const stream=createPriceStream(knowledge);
+      function deliver(chunks) {
+        for (const {text} of chunks) {
+          signal.throwIfAborted();
+          checkedLead();
+          event('delta',{text});
+        }
+      }
       function flush() {
-        if (sentence) event('delta', { text:verifyPrices(sentence, knowledge).text });
-        sentence = '';
+        deliver(stream.finish(false));
       }
       function send(name, data) {
         signal.throwIfAborted();
@@ -359,10 +366,7 @@ function createRoute(options, generalOnly, chat = false) {
           flush();
           return event(name, data);
         }
-        for (const part of data.text.split(/(?<=[。！？；\n])/)) {
-          sentence += part;
-          if (/[。！？；\n]$/.test(part)) flush();
-        }
+        deliver(stream.push(data.text));
       }
       const items = await whileActive(signal, () => generate(context, signal, send, () => open(meta)));
       checkedLead();
