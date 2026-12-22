@@ -26,6 +26,8 @@ const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
     method, path, matcher: new RegExp('^' + path.replace(':id', String.raw`(?=[A-Za-z0-9_.-]{1,128}(?:/|$))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`) + '$'),
   }));
 const accountsPath = wecomAccountsRouteSpec.path;
+// POST /boss/radar 已在 API_CONTRACTS 冻结，手机读入口共用 Bearer 转发。
+mobileApi.push({ method: 'GET', path: MOBILE_API_PREFIX + '/boss/board', matcher: /^\/sales\/m-api\/boss\/board$/ });
 mobileApi.push({ method: 'GET', path: accountsPath, matcher: new RegExp('^' + accountsPath + '$') },
   ...['POST', 'PATCH'].map(method => ({ method, path: accountsPath, matcher: wecomAccountPath })));
 const coachPaths = new Set([MOBILE_API_PREFIX + '/sidebar/coach', MOBILE_API_PREFIX + '/coach/general']);
@@ -365,7 +367,9 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (authorization && mobileBearer && (mobileRoute || url.pathname === bossSalesPath)) {
         requestHeaders.set('authorization', authorization);
       }
-      if (sessions.length && !(salesBoard && mobileBearer)) requestHeaders.set('cookie', sessions.join('; '));
+      if (sessions.length && !(salesBoard && mobileBearer) && !mobileRoute?.path?.startsWith(MOBILE_API_PREFIX + '/boss/')) {
+        requestHeaders.set('cookie', sessions.join('; '));
+      }
       const upload = url.pathname === recordingUploadPath || mobileRecordingUploadPath.test(url.pathname);
       const screenshot = mobileRoute?.path === screenshotRoute;
       const coach = coachPaths.has(url.pathname);

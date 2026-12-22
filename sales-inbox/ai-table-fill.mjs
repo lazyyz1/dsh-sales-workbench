@@ -1,7 +1,8 @@
 // 每日按公司时区补做 AI 分析，每两分钟把已有客户行的字段变化同步到飞书。
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { workbenchFor } from './store/index.mjs';
 import { transferText } from './customer-transfers.mjs';
 import { followStatusLabels } from './follow-status.mjs';
 import { reviewDueText } from './modules/crm-v2/grade-review.mjs';
@@ -29,6 +30,7 @@ const products = [['三天两夜线下营', /三天两夜|线下营|实操营|�
 const clip = (value, max = 500) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const stamp = at => { const n = Date.parse(at); return Number.isFinite(n) ? n : null; };
 const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
+const rowQueues = new WeakMap();
 const emptyIncremental = () => ({ lastRunAt: null, scanned: 0, written: 0, pending: 0, lastError: null });
 function stableHash(input) {
   const json = JSON.stringify(input, (_, value) =>
@@ -58,7 +60,7 @@ export function aiTableUpdateFields(fields, fieldMap, columns, protectedRow) {
   return result;
 }
 
-export function createAiTableFill({ folder, isManagedByIntakeMaster = () => false, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), followStatusOf = () => null, deals = null,
+export function createAiTableFill({ folder, storage = workbenchFor(folder), isManagedByIntakeMaster = () => false, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), followStatusOf = () => null, deals = null,
   logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null, rowsByIntake = false }) {
   const protectedRow = (lead, config) => isWeComCustomerId(lead.id) && (rowsByIntake || isManagedByIntakeMaster(lead, config));
   function mayCreate(lead, config, docs, updateOnly = false) {
@@ -66,10 +68,9 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     const dates = [lead.enteredAt, lead.wecom?.addedAt].filter(Boolean);
     return Boolean(docs.get(lead.id) && dates.length && dates.every(at => Date.parse(at) <= now() - 10 * 60_000));
   }
-  const statePath = join(folder, 'ai-table-fill.json');
-  function readState() {
-    // 在途标记不能因状态文件损坏而被当成空集合。
-    const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
+  const stateDoc = storage.doc('ai-table-fill');
+  function validate(state) {
+    // 在途标记不能因状态损坏而被当成空集合。
     if (!state || typeof state !== 'object' || Array.isArray(state) ||
         (state.pendingWrites !== undefined && (!state.pendingWrites || typeof state.pendingWrites !== 'object' ||
           Array.isArray(state.pendingWrites) || !Object.values(state.pendingWrites).every(Array.isArray)))) {
@@ -77,18 +78,28 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     }
     return state;
   }
-  const writeState = value => {
-    writeFileSync(statePath + '.tmp', JSON.stringify(value, null, 2));
-    renameSync(statePath + '.tmp', statePath);
-  };
+  function legacyState() {
+    const path = join(folder, 'ai-table-fill.json');
+    return existsSync(path) ? validate(JSON.parse(readFileSync(path, 'utf8'))) : {};
+  }
+  // 迁入和标记在一个 SQLite 事务中完成。保留原文件，不再双写。
+  if (!storage.readOnly && !stateDoc.get('state')) {
+    stateDoc.update('state', previous => previous === undefined ? legacyState() : undefined);
+  }
+  const readState = () => validate(stateDoc.get('state') ?? (storage.readOnly ? legacyState() : null));
+  const updateState = mutate => stateDoc.update('state', saved => {
+    const state = validate(saved);
+    mutate(state);
+    return state;
+  });
+  const indexKey = config => 'rows:' + fingerprintTarget(config);
   let running = null;
   let readFailures = 0;
   let retryBasicsAt = 0;
   // 全量分析之间串行；建行锁只覆盖飞书索引读取和建行，不等待模型。
-  let rowQueue = Promise.resolve();
   function withRows(task) {
-    const work = rowQueue.then(task);
-    rowQueue = work.catch(() => {});
+    const work = (rowQueues.get(storage) || Promise.resolve()).then(task);
+    rowQueues.set(storage, work.catch(() => {}));
     return work;
   }
   const omitNulls = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null));
@@ -187,10 +198,15 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
   }
 
   // 记住每位客户在总表里的行，新客播报直接链到这一行
-  let recordIds = { key: '', rows: new Map(), recentCreates: new Map(), missing: new Set(), at: 0 };
+  let recordIds = { key: '', rows: new Map(), missing: new Set(), at: 0 };
   function recordUrl(id) {
     const config = settings();
-    const recordId = config && recordIds.key === targetKey(config) && recordIds.rows.get(id);
+    if (config && recordIds.key !== targetKey(config)) {
+      const index = stateDoc.get(indexKey(config));
+      // 仅恢复链接和刚建行的回执。重启后写入前强制复查远端行号。
+      recordIds = { key: targetKey(config), rows: new Map(index?.rows), missing: new Set(), at: -Infinity };
+    }
+    const recordId = config && recordIds.rows.get(id);
     if (!recordId) return '';
     const url = new URL('https://feishu.cn/base/' + config.base);
     url.searchParams.set('table', config.table);
@@ -229,15 +245,18 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     } while (pageToken);
     if (!stopped()) {
       const key = targetKey(config);
-      const recentCreates = recordIds.key === key ? recordIds.recentCreates : new Map();
-      // 刚确认的建行可能尚未出现在搜索索引中，避免相邻任务重复创建。
-      for (const [id, created] of recentCreates) {
-        if (rows.has(id) || now() - created.at >= 5 * 60000) recentCreates.delete(id);
-        else rows.set(id, created.recordId);
-      }
+      stateDoc.update(indexKey(config), previous => {
+        // 刚确认的建行可能尚未出现在搜索索引中，避免相邻任务重复创建。
+        const recentCreates = new Map(previous?.recentCreates);
+        for (const [id, created] of recentCreates) {
+          if (rows.has(id) || now() - created.at >= 5 * 60000) recentCreates.delete(id);
+          else rows.set(id, created.recordId);
+        }
+        return { rows: [...rows], recentCreates: [...recentCreates] };
+      });
       const missing = recordIds.key === key ? recordIds.missing : new Set();
       for (const id of missing) if (rows.has(id)) missing.delete(id);
-      recordIds = { key, rows, recentCreates, missing, at: now() };
+      recordIds = { key, rows, missing, at: now() };
     }
     return rows;
   }
@@ -287,14 +306,10 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
 
   // 先落盘在途客户编号，断线、回执残缺或进程中断后禁止后台自动重发。
   const pendingKey = config => stableHash([config.tenantKey, config.base, config.table]);
-  function updatePending(config, ids, sending) {
-    const state = readState(), key = pendingKey(config);
-    const pending = state.pendingWrites ??= {};
-    const held = new Set(pending[key]);
-    for (const id of ids) sending ? held.add(id) : held.delete(id);
-    if (held.size) pending[key] = [...held];
-    else delete pending[key];
-    writeState(state);
+  function release(state, key, ids) {
+    const other = (state.pendingWrites[key] || []).filter(id => !ids.includes(id));
+    if (other.length) state.pendingWrites[key] = other;
+    else delete state.pendingWrites[key];
   }
 
   async function writeBatch(app, config, action, records, stopped, { markFields = false, skipDeferred = false, manual = false } = {}) {
@@ -334,54 +349,83 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         }
       }
     }
-    const held = new Set(readState().pendingWrites?.[pendingKey(config)]);
+    const pending = pendingKey(config);
     records = records.map(record => {
       const id = record.id ?? record.fields.客户编号;
       const fields = aiTableUpdateFields(create ? omitNulls(record.fields) : record.fields,
         config.fieldMap, columns, protectedIds.has(id));
       return { id, record_id: record.record_id, fields };
-    }).filter(({ id, fields }) => (manual || !held.has(id)) && Object.keys(fields).length);
+    }).filter(({ fields }) => Object.keys(fields).length);
     if (!records.length || stopped()) return 0;
-    const customerIds = records.map(record => record.id);
+    let held, customerIds;
+    const claim = randomUUID();
+    const claimKey = id => JSON.stringify([pending, id]);
+    updateState(state => {
+      const writes = state.pendingWrites ??= {};
+      const active = state.activeWrites ??= {};
+      held = new Set(writes[pending]);
+      const known = create ? new Map(stateDoc.get(indexKey(config))?.rows) : null;
+      // 手动核对可以解除未知回执，不能抢占另一个进程仍在等待的请求。
+      records = records.filter(({ id }) => (manual || !held.has(id)) && !known?.has(id) &&
+        !(active[claimKey(id)]?.until > now()));
+      customerIds = records.map(record => record.id);
+      for (const id of customerIds) active[claimKey(id)] = { claim, until: now() + 120000 };
+      if (customerIds.length) writes[pending] = [...new Set([...held, ...customerIds])];
+    });
+    if (!records.length) return 0;
+    function finishClaim(state) {
+      if (!customerIds.every(id => state.activeWrites?.[claimKey(id)]?.claim === claim)) {
+        throw new Error('总表写入任务已变化，请重新核对');
+      }
+      for (const id of customerIds) delete state.activeWrites[claimKey(id)];
+    }
     const payload = { records: records.map(({ record_id, fields }) => ({ ...(record_id && { record_id }), fields })) };
-    updatePending(config, customerIds, true);
     let body;
     try {
       body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
-        { method: 'POST', payload });
+        { method: 'POST', payload, retryLimit: 0 });
     } catch (error) {
-      if (error.definitelyNotSent || error.code === 'SANDBOX_BLOCKED') {
-        updatePending(config, customerIds.filter(id => !held.has(id)), false);
-      }
+      updateState(state => {
+        finishClaim(state);
+        if (error.definitelyNotSent || error.code === 'SANDBOX_BLOCKED') {
+          release(state, pending, customerIds.filter(id => !held.has(id)));
+        }
+      });
       throw error;
     }
     const returned = body?.data?.records;
     if ((body?.code !== undefined && body.code !== 0) || !Array.isArray(returned) || returned.length !== records.length ||
         returned.some(item => typeof item?.record_id !== 'string' || !item.record_id.trim())) {
+      updateState(finishClaim);
       throw new Error('客户跟进总表写入批次未获完整确认');
     }
     const ids = new Set(returned.map(item => item.record_id));
     if (ids.size !== records.length || (action === 'batch_update' && records.some(item => !ids.has(item.record_id)))) {
+      updateState(finishClaim);
       throw new Error('客户跟进总表写入批次返回的记录编号有误');
     }
-    if (action === 'batch_create') {
-      for (const [index, record] of records.entries()) {
-        const id = record.id, recordId = returned[index].record_id;
-        recordIds.rows.set(id, recordId);
-        recordIds.recentCreates.set(id, { recordId, at: now() });
+    const key = fingerprintTarget(config);
+    updateState(state => {
+      finishClaim(state);
+      if (create) stateDoc.update(indexKey(config), previous => {
+        const rows = new Map(previous?.rows), recentCreates = new Map(previous?.recentCreates);
+        for (const [i, { id }] of records.entries()) {
+          const recordId = returned[i].record_id;
+          rows.set(id, recordId);
+          recentCreates.set(id, { recordId, at: now() });
+        }
+        return { rows: [...rows], recentCreates: [...recentCreates] };
+      });
+      const marks = state.fingerprintTarget === key ? state.fingerprints || {} : {};
+      for (const [i, record] of records.entries()) {
+        if (markFields) marks[record.id] = fingerprint(record.record_id || returned[i].record_id, record.fields);
+        else delete marks[record.id]; // basics 只写了部分字段，下轮重新核对整行。
       }
-    }
-    const saved = readState(), key = fingerprintTarget(config);
-    const marks = saved.fingerprintTarget === key ? saved.fingerprints || {} : {};
-    for (const [index, record] of records.entries()) {
-      const id = record.id;
-      if (markFields) marks[id] = fingerprint(record.record_id || returned[index].record_id, record.fields);
-      else delete marks[id]; // basics 只写了部分字段，下轮重新核对整行。
-    }
-    const pending = (saved.pendingWrites?.[pendingKey(config)] || []).filter(id => !customerIds.includes(id));
-    if (pending.length) saved.pendingWrites[pendingKey(config)] = pending;
-    else if (saved.pendingWrites) delete saved.pendingWrites[pendingKey(config)];
-    writeState({ ...saved, fingerprintTarget: key, fingerprints: marks, lastWriteTarget: targetKey(config), lastWrite: new Date(now()).toISOString() });
+      release(state, pending, customerIds);
+      Object.assign(state, { fingerprintTarget: key, fingerprints: marks,
+        lastWriteTarget: targetKey(config), lastWrite: new Date(now()).toISOString() });
+    });
+    if (create) for (const [i, { id }] of records.entries()) recordIds.rows.set(id, returned[i].record_id);
     return returned.length;
   }
 
@@ -465,7 +509,9 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       }
       report.finishedAt = new Date(now()).toISOString();
       report.stopped = cancelled();
-      writeState({ ...readState(), ...(reason === 'schedule' && !report.stopped && { lastRunDate: dateFor(started), lastTarget: targetKey(config) }), last: report, lastReportTarget: targetKey(config) });
+      updateState(state => Object.assign(state, {
+        ...(reason === 'schedule' && !report.stopped && { lastRunDate: dateFor(started), lastTarget: targetKey(config) }),
+        last: report, lastReportTarget: targetKey(config) }));
       if (report.failed.length) logger.warn?.('[sales-inbox] 客户跟进总表分析失败', report.failed.length, '位，写入', report.written, '行');
       else if (report.written) logger.info?.('[sales-inbox] 客户跟进总表已更新', report.written, '行');
       return report;
@@ -490,7 +536,9 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       const saved = readState();
       const marks = saved.fingerprintTarget === key ? saved.fingerprints || {} : {};
       const report = { ...emptyIncremental(), lastRunAt: new Date(now()).toISOString() };
-      if (saved.fingerprintTarget !== key) writeState({ ...saved, fingerprintTarget: key, fingerprints: marks });
+      if (saved.fingerprintTarget !== key) updateState(state => {
+        if (state.fingerprintTarget !== key) Object.assign(state, { fingerprintTarget: key, fingerprints: {} });
+      });
       try {
         const docs = followupUrls(), leads = load(), prepared = [];
         const start = Math.max(0, leads.findIndex(lead => lead.id === resumeId));
@@ -554,7 +602,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         report.lastError = clip(error.message, 160);
       }
       report.durationMs = Math.round(now() - Date.parse(report.lastRunAt));
-      writeState({ ...readState(), incrementalTarget: key, incremental: report });
+      updateState(state => Object.assign(state, { incrementalTarget: key, incremental: report }));
       if (report.lastError) logger.warn?.('[sales-inbox] 客户跟进总表增量同步失败', report.lastError, '已写入', report.written, '行');
       else if (report.written) logger.info?.('[sales-inbox] 客户跟进总表增量同步', report.written, '行，待写', report.pending, '行');
       return report;

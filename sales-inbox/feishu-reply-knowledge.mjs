@@ -27,20 +27,76 @@ function xmlText(xml) {
 
 const blockId = attrs => attrs.match(/(?:^|\s)id="([A-Za-z0-9_-]+)"/)?.[1];
 
+// 先汇总同一 revision 的所有分页，再按 children 顺序遍历。单元格及其子段落只在该行出现一次。
+function flattenBlocks(blocks, append, heading) {
+  const byId = new Map(), children = new Set(), seen = new Set();
+  const invalid = () => { throw new Error('飞书知识库文档块不完整'); };
+  for (const block of blocks) {
+    if (!/^[A-Za-z0-9_-]+$/.test(block?.block_id || '') || byId.has(block.block_id)) invalid();
+    byId.set(block.block_id, block);
+    for (const id of block.children || []) children.add(id);
+    for (const id of block.table?.cells || []) children.add(id);
+  }
+  function visit(id, cell) {
+    const block = byId.get(id);
+    if (!block || seen.has(id)) invalid();
+    seen.add(id);
+    if (block.table) {
+      const { column_size: width, row_size: height } = block.table.property || {};
+      const ids = block.table.cells?.length ? block.table.cells : block.children;
+      if (cell || !Number.isSafeInteger(width) || width < 1 || !ids?.length ||
+          ids.length % width || (height && ids.length !== height * width)) invalid();
+      let headers;
+      for (let i = 0; i < ids.length; i += width) {
+        const row = ids.slice(i, i + width).map(child => {
+          const texts = [];
+          visit(child, texts);
+          return texts.join(' ');
+        });
+        if (!i && !row.some(value => /[\d,.]+\s*元/.test(value))) { headers = row; continue; }
+        if (row.some(Boolean)) append(ids[i], row.map((value, col) =>
+          (headers?.[col] || '第' + (col + 1) + '列') + '：' + value).join('；'), row[0]);
+      }
+      return;
+    }
+    const kind = Object.keys(block).find(key => /^(?:heading[1-9]|text|bullet|ordered|quote|code)$/.test(key));
+    const text = (block[kind]?.elements || []).map(item => item.text_run?.content ?? item.equation?.content ?? '').join('').trim();
+    if (text) {
+      if (cell) cell.push(text);
+      else if (kind.startsWith('heading')) heading(Number(kind.slice(-1)), text);
+      else append(id, text);
+    }
+    for (const child of block.children || []) visit(child, cell);
+  }
+  for (const id of byId.keys()) if (!children.has(id)) visit(id);
+  if (seen.size !== byId.size) invalid();
+}
+
 export function paragraphs(source, doc, wiki) {
   const result = [];
   const sections = [];
-  const version = String(doc.revision_id ?? contextHash(doc.content));
+  const blocks = doc.blocks?.items ?? doc.blocks ?? doc.items ?? doc.content?.blocks ??
+    (Array.isArray(doc.content) ? doc.content : null);
+  const version = String(doc.revision_id ?? doc.version ?? contextHash(blocks?.length ? blocks : doc.content));
+  function heading(level, text) {
+    sections.splice(level - 1);
+    sections[level - 1] = text;
+  }
   function append(id, text, firstCell) {
-    if (!id && firstCell === undefined) return;
     result.push({
       ...(source.key && { slotKey: source.key }), title: source.title, section: sections.filter(Boolean).join(' / ') || '正文',
-      url: wiki + source.token + (id ? '#' + id : ''), excerpt: text.slice(0, firstCell !== undefined ? 700 : 520),
+      url: wiki + source.token + (id ? '#' + id : ''), excerpt: firstCell !== undefined ? text : text.slice(0, 520),
       revision: doc.revision_id, version, readAt: doc.readAt, products: source.products,
       ...(firstCell !== undefined && { firstCell }),
     });
   }
-  for (const [, tag, attrs, content] of doc.content.matchAll(/<(table|h[1-6]|p|li|blockquote)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
+  if (Array.isArray(blocks) && blocks.length) flattenBlocks(blocks, append, heading);
+  if (result.length) return result;
+  const raw = typeof doc.content === 'string' ? doc.content : '';
+  if (!/<(?:table|h[1-6]|p|li|blockquote)\b/.test(raw)) {
+    for (const line of raw.split(/\r?\n/)) if (line.trim()) append(null, line.trim(), line.includes('\t') ? line.split('\t')[0] : undefined);
+  }
+  for (const [, tag, attrs, content] of raw.matchAll(/<(table|h[1-6]|p|li|blockquote)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
     if (tag === 'table') {
       let headers;
       for (const [, rowAttrs, row] of content.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/g)) {
@@ -55,10 +111,8 @@ export function paragraphs(source, doc, wiki) {
     const body = xmlText(content);
     if (!body) continue;
     if (tag.startsWith('h')) {
-      const level = Number(tag.slice(1));
-      sections.splice(level - 1);
-      sections[level - 1] = body;
-    } else if (body.length >= 18) append(blockId(attrs), body);
+      heading(Number(tag.slice(1)), body);
+    } else if (body.length >= 18 && blockId(attrs)) append(blockId(attrs), body);
   }
   if (!result.length) throw new Error('没有可读取的知识段落');
   return result;
@@ -197,9 +251,10 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
       let entry = cache.get(key);
       if (!entry || entry.at + ttl <= now()) {
         entry = { at: now(), promise: Promise.resolve().then(() => readFeishu(['docs', '+fetch', '--doc', url,
-          '--doc-format', 'xml', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。')).then(data => {
-          if (typeof data?.document?.content !== 'string') throw new Error('Missing document content');
-          return { ...data.document, readAt: new Date(now()).toISOString() };
+          '--doc-format', 'blocks', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。')).then(data => {
+          const result = data?.data ?? data;
+          const doc = result?.document ?? result;
+          return { ...doc, blocks: doc.blocks ?? result.blocks ?? result.items, readAt: new Date(now()).toISOString() };
         }) };
         cache.set(key, entry);
         if (cache.size > 256) cache.delete(cache.keys().next().value);

@@ -992,6 +992,8 @@ function coverage(input) {
 function safeReceipt(row) {
   return { id: row.id, version: row.version, phase: row.phase, ...(row.phase === 'permission-denied' && { status: row.phase, retryAt: row.due }), issue: row.issue || null, url: row.url || null,
     document: row.document ? { verifiedAt: row.document.verifiedAt, version: row.document.version,
+      ...(row.document.images && { images: Object.fromEntries(Object.entries(row.document.images)
+        .map(([slot, image]) => [slot, { status: image.status }])) }),
       overview: row.document.overview, pages: row.document.pages, rich: Boolean(row.document.rich) } : null,
     table: row.table ? { verifiedAt: row.table.verifiedAt, version: row.table.version } : null,
     tableSkipped: Boolean(row.tableSkipped),

@@ -1,9 +1,10 @@
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { connectionStatus } from '../sales-inbox/status.mjs';
 import { aiTableOutputColumns, createAiTableFill } from '../sales-inbox/ai-table-fill.mjs';
 import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
@@ -61,7 +62,7 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals 
     readRecordings, hasModel, now: () => at, dateFor: () => '2026-11-27', timezoneClock: () => '18:30',
     deals, gradeView, rowsByIntake, followupUrls, isManagedByIntakeMaster, deferred, logger,
     settings: settings || (() => ({ base: 'mockBase', table: 'tblMock', at: '18:30' })) });
-  return { service, requests, rows, folder, state: () => JSON.parse(readFileSync(join(folder, 'ai-table-fill.json'), 'utf8')),
+  return { service, requests, rows, folder, state: () => workbenchFor(folder).doc('ai-table-fill').get('state'),
     advance: minutes => { at += minutes * 60000; } };
 }
 

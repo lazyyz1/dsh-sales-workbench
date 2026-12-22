@@ -509,13 +509,20 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
 
     return reconcile(key, binding, op.owner, parent, target, api, () => active(op, target, parent));
   }
+  const missingImages = op => Object.values(op.document?.images || {}).some(image => image.status !== 'success');
+  function finish(op, table) {
+    const attempts = (op.imageAttempts || 0) + 1;
+    const retry = missingImages(op);
+    hold(op, { ...table, tableIssue: null, phase: retry ? (attempts < 5 ? 'retry' : 'needs-review') : 'synced',
+      issue: retry ? '档案正文已同步，部分配图待补发' : null, imageAttempts: retry ? attempts : 0,
+      due: retry && attempts < 5 ? now() + 15000 * 2 ** attempts : null });
+  }
   async function writeTable(op, api, target, key, binding, content) {
     if (!target.bitableEnabled) {
-      storage.transaction(() => {
-        hold(op, { table: null, tableSkipped: true, phase: 'synced', issue: null, tableIssue: null });
-      });
+      finish(op, { table: null, tableSkipped: true });
       return;
     }
+    if (op.table?.version === op.version) return finish(op, {});
     const useRich = target.renderMode === 'rich-minutes' && typeof api.appendRich === 'function';
     const row = await syncFollowupBitable({
       api, target, customer: op.customerId, url: binding.url,
@@ -527,7 +534,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     active(op, target);
     storage.transaction(() => {
       bindings.set(key, { ...bindings.get(key), row });
-      hold(op, { table: { version: op.version, verifiedAt: date(), recordId: row.id }, tableSkipped: false, phase: 'synced', issue: null, tableIssue: null });
+      finish(op, { table: { version: op.version, verifiedAt: date(), recordId: row.id }, tableSkipped: false });
     });
   }
   async function run(id, { retry = false, manual = false, decision } = {}) {
@@ -586,7 +593,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       let resolvedParent;
       if (existing && aclCooling(existing, op.owner)) {
         binding = existing;
-      } else if (op.document && existing?.owner === op.owner && existing.acl?.status !== 'acl-review-needed') {
+      } else if (op.document && !missingImages(op) && existing?.owner === op.owner && existing.acl?.status !== 'acl-review-needed') {
         binding = existing;
       } else {
         resolvedParent = await parentFor(op, target, api);
@@ -597,10 +604,16 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
         if (decision) throw error(409, '转接后的飞书访问权限待核对');
         return;
       }
-      if (!op.document || decision) {
+      if (!op.document || decision || missingImages(op)) {
         const checked = () => { decision?.assertCurrent?.(); active(op, target, resolvedParent); };
         const useRich = target.renderMode === 'rich-minutes' && typeof api.appendRich === 'function' &&
           (!binding.ledger?.anchors || binding.ledger.rich === true);
+        if (missingImages(op) && !decision) {
+          guard(useRich && target.enableGraphics !== false && op.document.documentId === binding.documentId &&
+            Object.entries(op.document.images).every(([slot, image]) =>
+              image.blockId && image.blockId === binding.ledger?.images?.[slot]?.blockId),
+          409, '档案配图或发布模式已变化，请核对');
+        }
         const rowUrl = target.bitableEnabled ? target.origin + '/base/' + target.base + '?table=' + target.table +
           (binding.row?.id ? '&record=' + binding.row.id : '') : '';
         const workbenchUrl = workbenchUrlFor(op.customerId) || '';
@@ -630,6 +643,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
           return;
         }
         hold(op, { document: { version: op.version, verifiedAt: date(), revision: result.revision, pages: result.pages,
+          ...(result.images && { images: result.images, documentId: binding.documentId }),
           rich: Boolean(result.rich), overview: result.frozen ? 'kept-feishu' : 'synced' },
         url: binding.url, conflict: null, phase: 'partial', issue: null });
       }

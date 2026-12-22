@@ -111,6 +111,7 @@ import { createIntakeHostSync, intakeEventsFetcher } from '../modules/intake-mas
 import { collectSalesBoardV2Signals } from '../platform/boss-board-v2-signals.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
 import { MOBILE_BEARER_PATTERN } from '../modules/shared/contracts.mjs';
+import { createMobileBossRoutes } from '../modules/mobile-api/boss-radar.mjs';
 import { createMobileSpaHandler } from '../modules/mobile-web/spa-handler.mjs';
 import { createWeComContactApi } from '../wecom-contact-api.mjs';
 import { resolveScreenshotVlm, screenshotServiceLabel } from '../modules/merge/screenshot-vlm.mjs';
@@ -536,13 +537,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       rules: followRules(readProfile()), now: now() });
   }
   // 老板关注雷达：跟钱和客户有关的事、没登录的人、企微权限（看板另外再加按人统计的提醒）
-  function bossRadar(scoped, restrictWarnings = false) {
+  function bossRadar(scoped, restrictWarnings = false, mobileAccess) {
     const DAY = 86400000;
     const at = now();
     const days = ms => Math.max(1, Math.floor(ms / DAY));
     const customers = [];
     for (const lead of load()) {
-      if (!scoped(lead.owner?.id) || lead.wecom?.removed) continue;
+      if (!scoped(lead.owner?.id) || lead.wecom?.removed || (mobileAccess && !mobileAccess.access(lead))) continue;
       let last;
       let follow = null;
       try {
@@ -583,7 +584,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return { customers: customers.slice(0, 40), pendingLogin, denied };
   }
   // 每日补做客户分析，增量同步单独调度。
-  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
+  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, storage, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），已绑定档案的老客可补行
     rowsByIntake: sourceEnv.DSH_SALES_TABLE_ROWS_BY_INTAKE === '1',
@@ -748,15 +749,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       companyRollup:query.companyRollup === true && query.scope === 'ALL',
       allowedPersonIds: allowed, scoped, accounts, reviewAllowed, customerFactsCompact: chatWorkspace.customerFactsCompact,
       canReviewOwner: id => canAccessOwner(actor, id, 'quality:review') });
-    return salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null),
+    return salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null, mobileAccess),
       handledRadar: () => storage.doc('boss-radar-handled').get(companyIdentity()?.tenantKey || 'default') || {},
       quality: quality.summaries, profile: readProfile(), reviewAllowed,
       customerDetails: can(actor, 'customers:read'), at, dates, scoped });
   } };
-  const bossBoard = createBossBoard({ registry: () => platform, profile: readProfile, now,
-    people: () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
-      .map(row => ({ personId: row.id, name: row.name,
-        department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })) });
+  const boardPeople = () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
+    .map(row => ({ personId: row.id, name: row.name,
+      department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null }));
+  const bossBoard = createBossBoard({ registry: () => platform, profile: readProfile, now, people: boardPeople });
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
   const mobileRedirect = config.mobileFeishu?.redirect ?? oauth?.mobileRedirect;
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
@@ -846,8 +847,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     platforms,
     publish: (...args) => platform.context('sales').publish(...args) });
   const directoryCallback = createFeishuEventCallback({ now, allowed: botEditable, ingest: payload => {
-    if (isEmployeeDirectoryEvent(payload)) offboarding.feishuEvent(payload);
-    else feishuBot.ingest(payload, 'callback');
+    if (isEmployeeDirectoryEvent(payload)) return offboarding.feishuEvent(payload);
+    return feishuBot.ingest(payload, 'callback');
   }, readConfig() {
     const notify = readSyncConfig().notify;
     const cfg = readBotConfig(notify, { env, tenant: companyIdentity()?.tenantKey, chatIds: [] });
@@ -905,6 +906,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     loadKnowledge: loadFeishuReplyKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
   const handlers = new Map([
     ...mobileLogin.handlers,
+    ...createMobileBossRoutes({ mobileAuth: mobileLogin.mobileAuth, storage, now,
+      explicitBoss: id => Object.hasOwn(officeConfig?.employeeRoles ?? {}, id) &&
+        officeConfig.employeeRoles[id]?.boss === 'boss',
+      readBoard: (actor, range) => withReadProjectionSync(() => {
+        const scope = actor.scopeOf('boss:board');
+        const personIds = boardPeople().map(row => row.personId).filter(id => canAccessOwner(actor, id, 'boss:board'));
+        return salesBoardProvider.read({ range, scope, personIds, companyRollup: scope === 'ALL',
+          asOf: new Date(now()).toISOString(), timezone: readProfile().timezone }, null, null, actor);
+      }) }),
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
     ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant,
       customerAccess, recordingLinks, screenshotLinks, ratingFor: gradeSuggestions.rating, now,recordings,

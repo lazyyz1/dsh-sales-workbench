@@ -26,9 +26,10 @@ export function createFeishuCardCallback({ readConfig, appId, companyIdentity, o
     const { header, event, schema } = data || {};
     const tenant = companyIdentity()?.tenantKey;
     const cfg = readConfig().notify?.cardCallback;
-    if (!tenant || schema !== '2.0' || header?.app_id !== appId() ||
+    if (!tenant || !header?.app_id || schema !== '2.0' || header.app_id !== appId() ||
         header?.tenant_key !== tenant || event?.operator?.tenant_key !== tenant ||
-        (!skipToken && !sameSecret(header?.token, cfg?.verificationToken))) throw new RequestError(403, '飞书回调身份有误');
+        ((!skipToken || (cfg?.verificationToken && header.token !== undefined)) &&
+          !sameSecret(header.token, cfg?.verificationToken))) throw new RequestError(403, '飞书回调身份有误');
     if (header.event_type !== 'card.action.trigger') throw new RequestError(400, '飞书卡片事件有误');
     const value = event.action?.value;
     const messageId = event.context?.open_message_id;
@@ -89,7 +90,7 @@ export function createFeishuCardCallback({ readConfig, appId, companyIdentity, o
       return Response.json({ challenge: data.challenge });
     }
     if (!verified) throw new RequestError(403, '飞书回调身份有误');
-    return Response.json(executeAction(data));
+    return Response.json(await executeAction(data));
   };
   handler.handleWs = data => executeAction(data, { skipToken: true });
   return handler;

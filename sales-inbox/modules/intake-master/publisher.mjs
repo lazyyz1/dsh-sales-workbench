@@ -1,6 +1,6 @@
 import { HARD_CONSTRAINTS } from '../shared/contracts.mjs';
 import { isWeComCustomerId } from '../../wecom-leads.mjs';
-import { INTERNAL_TRANSFER_ADD_WAYS } from './store.mjs';
+import { INTERNAL_TRANSFER_ADD_WAYS, operationKey } from './store.mjs';
 
 const columnSpecs = [
   { key: 'customerId', aliases: ['客户编号'], fallback: '客户编号', type: 1 },
@@ -20,9 +20,10 @@ const ways = { 0: '未知来源', 1: '扫描二维码', 2: '搜索手机号', 3:
   15: '上门服务客服', 16: '获客链接', 17: '定制开发添加', 18: '需求回复添加',
   21: '第三方售前客服', 22: '商务伙伴添加', 24: '接受好友申请', 201: '内部成员共享', 202: '管理员/负责人分配' };
 export function isFeishuWrite(path, method = 'GET') {
-  const endpoint = path.split('?')[0];
-  return (method === 'POST' && /\/(records(?:\/batch_(?:create|update))?|im\/v1\/messages)$/.test(endpoint)) ||
-    (method === 'PUT' && /\/records\/[^/]+$/.test(endpoint));
+  const endpoint = path.split(/[?#]/)[0].replace(/\/+$/, '');
+  method = method.toUpperCase();
+  if (method === 'POST') return /\/(?:tables|fields|records)(?:\/batch_(?:create|update|delete))?$|\/im\/v1\/messages$/.test(endpoint);
+  return ['PUT', 'PATCH', 'DELETE'].includes(method) && /\/(?:tables|fields|records)\/[^/]+$/.test(endpoint);
 }
 
 const way = n => ways[n ?? 0] ?? '企微添加方式 ' + n;
@@ -36,7 +37,7 @@ function recordId(id) {
   return id;
 }
 
-async function ensureTableColumns(feishu, base, table) {
+async function ensureTableColumns(feishu, base, table, store) {
   const basePath = tablePath(base, table);
   const path = basePath + '/fields';
   const present = new Set();
@@ -68,12 +69,16 @@ async function ensureTableColumns(feishu, base, table) {
   const cols = {};
   for (const spec of columnSpecs) {
     const matched = spec.aliases.find(name => present.has(name));
+    const token = operationKey(['field', base, table, spec.fallback]);
     if (matched) {
+      if (!spec.optional) store.releaseCreate(token);
       cols[spec.key] = matched;
     } else if (spec.optional) {
       cols[spec.key] = null;
     } else {
-      await feishu(path, { method: 'POST', payload: { field_name: spec.fallback, type: spec.type } });
+      const { data } = await feishu(path + '?client_token=' + token, { method: 'POST',
+        payload: { field_name: spec.fallback, type: spec.type } }, token);
+      if (data?.field?.field_name !== spec.fallback) throw new Error('飞书建字段回执待核对');
       cols[spec.key] = spec.fallback;
     }
   }
@@ -244,6 +249,7 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
     const key = row.op_key, generation = row.leaseGeneration;
     let firstAttempt = row.first_attempt_at;
     let started = false;
+    let metadata = false;
     async function beforeRequest(write = false) {
       if (await isUniquePublisher(row.corp_id, row.target_key, row.kind) !== true || store.getCorp(row.corp_id)?.status !== 'active') {
         store.deferReceipt(key, generation, '当前实例没有此目标的发布权');
@@ -256,7 +262,8 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
         // markRetry closes the expired window and reconciles the ledger in one transaction.
         throw new Error('飞书幂等窗口已到期');
       }
-      if (write && !started) {
+      // 字段单独占位，不提前消耗客户行和通知的业务幂等窗口。
+      if (write && !metadata && !started) {
         if (!store.markAttemptStarted(key, generation, at)) throw new Error('发布租约已失效');
         firstAttempt ??= at;
         started = true;
@@ -274,10 +281,17 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
       }
       await beforeRequest();
       const client = await createFeishuClient(store.getCorp(row.corp_id), { beforeRequest });
-      const feishu = async (path, options = {}) => {
+      const feishu = async (path, options = {}, createToken) => {
         const write = isFeishuWrite(path, options.method);
+        metadata = write && /\/(?:fields|tables)(?:\?|$)/.test(path);
         await beforeRequest(write && !client.guardsTransport);
-        return client.authorized(path, { ...options, retryLimit: 0 });
+        if (createToken && !store.reserveCreate(createToken)) throw new Error('飞书创建结果待核对，禁止重复创建');
+        try {
+          return await client.authorized(path, { ...options, retryLimit: 0 });
+        } catch (error) {
+          if (createToken && error.definitelyNotSent) store.releaseCreate(createToken);
+          throw error;
+        }
       };
       if (row.kind === 'group_notice') {
         const relation = p.followUserId ? store.getRelation?.(row.corp_id, row.external_userid, p.followUserId) : null;
@@ -296,7 +310,7 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
       const target = JSON.stringify([row.corp_id, row.target_key]);
       let cols = verified.get(target);
       if (!cols) {
-        cols = await ensureTableColumns(feishu, p.base, p.table);
+        cols = await ensureTableColumns(feishu, p.base, p.table, store);
         if (verified.size >= 512) verified.delete(verified.keys().next().value);
         verified.set(target, cols);
       }
@@ -309,7 +323,7 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
               [cols.owner]: p.followNameSnapshot, ...(cols.wecomAccount && { [cols.wecomAccount]: p.followNameSnapshot }),
               [cols.addWay]: way(p.addWay), [cols.stateCode]: p.stateCode || '',
               [cols.enteredAt]: Date.parse(p.enteredAt), [cols.friendStatus]: '正常' } },
-          });
+          }, row.op_key);
           id = recordId(data?.record?.record_id);
         }
       } else {
@@ -328,7 +342,8 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
         } } });
         if (recordId(data?.record?.record_id) !== id) throw new Error('飞书更新回执记录不匹配');
       }
-      store.markPublished(key, generation, { recordId: id });
+      const saved = store.markPublished(key, generation, { recordId: id });
+      if (saved && row.kind === 'bitable_create') store.releaseCreate(row.op_key);
     } catch (error) {
       if (store.markRetry(key, generation, error.message)) {
         logger.warn?.('客资发布延后', row.kind, row.op_key, error.message);

@@ -442,7 +442,7 @@ export function createRichMinutesLedger({ storage, now = Date.now, dateFor = dat
       }
     }
 
-    async function insertRichAt(anchorIndex, payload, pngMap = {}) {
+    async function insertRichAt(anchorIndex, payload) {
       if (!payload.childrenId?.length) return [];
       const { indexes } = sectionIndexes(doc);
       active();
@@ -451,34 +451,75 @@ export function createRichMinutesLedger({ storage, now = Date.now, dateFor = dat
       });
       const relations = new Map((res?.block_id_relations || []).map(rel => [rel.temporary_block_id, rel.block_id]));
       doc = await read();
-      if (payload.images?.length && typeof api.uploadImage === 'function' && typeof api.replaceImage === 'function') {
-        for (const img of payload.images) {
-          const realId = relations.get(img.tempId);
-          const png = pngMap[img.slot];
-          if (!realId || !png?.buffer) continue;
-          try {
-            active();
-            const fileToken = await api.uploadImage(realId, png.fileName, png.buffer);
-            active();
-            await api.replaceImage(binding.documentId, realId, doc.revision, randomUUID(), {
-              fileToken, width: png.width, height: png.height,
-            });
-            doc = await read();
-          } catch {
-            // Keep document publish resilient if image upload fails transiently.
-          }
-        }
-      }
-      return payload.childrenId.map(temp => relations.get(temp)).filter(Boolean);
+      return relations;
     }
 
-    // The first machine-owned range contains the status card, portrait and optional graphics.
-    const graphics = target.enableGraphics !== false ? await generateGraphics(content) : { specs: null, summaryPng: null, journeyPng: null };
-    const overviewPayload = buildRichOverviewBlocks(content, {
+    async function publishImages(graphics) {
+      for (const [slot, image] of Object.entries(ledger.images || {})) {
+        if (image.status === 'success') continue;
+        const block = doc.blocks.find(row => row.id === image.blockId && row.type === 27);
+        const png = graphics[slot + 'Png'];
+        const remote = block?.raw?.image?.token;
+        if (remote && remote === image.fileToken) {
+          image.status = 'success';
+          save();
+          continue;
+        }
+        if (!block || remote || !api.replaceImage || (!image.fileToken && (!png?.buffer || !api.uploadImage))) {
+          image.status = 'failed';
+          save();
+          continue;
+        }
+        if (!image.fileToken) {
+          active();
+          try {
+            image.fileToken = await api.uploadImage(image.blockId, png.fileName, png.buffer);
+          } catch (error) {
+            image.status = 'failed';
+            save();
+            if (error.status === 403 || error.forbidden) throw error;
+            continue;
+          }
+          image.width = png.width;
+          image.height = png.height;
+          save(); // PATCH 失败后复用素材，不再上传。
+        }
+        if (!image.fileToken) {
+          image.status = 'failed';
+          save();
+          continue;
+        }
+        active();
+        try {
+          await api.replaceImage(binding.documentId, image.blockId, doc.revision, image.requestToken,
+            { fileToken: image.fileToken, width: image.width, height: image.height });
+        } catch (error) {
+          image.status = 'failed';
+          save();
+          if ([403, 409].includes(error.status) || error.forbidden) throw error;
+        }
+        // 超时也回读实际绑定，不能覆盖已有人工图片。
+        doc = await read();
+        const actual = doc.blocks.find(row => row.id === image.blockId)?.raw?.image?.token;
+        image.status = actual === image.fileToken ? 'success' : 'failed';
+        if (image.status === 'success') ledger.overview = rangeProofs(doc, 0, 1);
+        save();
+      }
+    }
+
+    const imageInput = contextHash([op.version, content, target.enableGraphics !== false]);
+    const resume = !decision && ledger.imageInput === imageInput && ledger.overviewHash && !ledger.overwrite;
+    if (op.document && !decision && !resume) throw new RequestError(409, '档案版本或配图已变化，请重新核对');
+    const slots = resume ? Object.keys(ledger.images || {}).filter(slot =>
+      ledger.images[slot].status !== 'success' && !ledger.images[slot].fileToken) : ['summary', 'journey'];
+    const graphics = !ledger.frozen && target.enableGraphics !== false && slots.length
+      ? await generateGraphics(content, { slots }) : {};
+    const overviewPayload = !resume && buildRichOverviewBlocks(content, {
       includeSummaryImage: Boolean(graphics.summaryPng?.buffer),
       includeJourneyImage: Boolean(graphics.journeyPng?.buffer),
     });
-    const nextOverviewHash = contextHash([overviewPayload, graphics.specs?.summaryHash || '', graphics.specs?.journeyHash || '']);
+    const nextOverviewHash = resume ? ledger.overviewHash :
+      contextHash([overviewPayload, graphics.specs?.summaryHash || '', graphics.specs?.journeyHash || '']);
 
     let hasConflict = false;
     if (!ledger.frozen) {
@@ -490,7 +531,11 @@ export function createRichMinutesLedger({ storage, now = Date.now, dateFor = dat
           ledger.overview = rangeProofs(doc, 0, 1);
           ledger.overviewHash = null;
           save();
-          await insertRichAt(1, overviewPayload, { summary: graphics.summaryPng, journey: graphics.journeyPng });
+          const relations = await insertRichAt(1, overviewPayload);
+          ledger.imageInput = imageInput;
+          ledger.images = Object.fromEntries(overviewPayload.images.map(({ slot, tempId }) =>
+            [slot, { version: op.version, blockId: relations.get(tempId) || null, status: 'pending',
+              fileToken: null, requestToken: randomUUID() }]));
           ledger.overview = rangeProofs(doc, 0, 1);
           ledger.overviewHash = nextOverviewHash;
           delete ledger.overwrite;
@@ -505,6 +550,18 @@ export function createRichMinutesLedger({ storage, now = Date.now, dateFor = dat
           if (!diverged(doc)) throw err;
           hasConflict = true;
         }
+      }
+    }
+
+    if (!hasConflict && !ledger.frozen && ledger.images && ledger.overviewHash === nextOverviewHash) {
+      if (ledger.imageInput !== imageInput) {
+        ledger.imageInput = imageInput;
+        for (const image of Object.values(ledger.images)) image.version = op.version;
+        save();
+      }
+      await publishImages(graphics);
+      if (resume && op.document?.version === op.version) {
+        return { revision: doc.revision, pages: [], rich: true, images: ledger.images };
       }
     }
 
@@ -588,6 +645,7 @@ export function createRichMinutesLedger({ storage, now = Date.now, dateFor = dat
     doc = await read();
     const conflict = !ledger.frozen && (hasConflict || diverged(doc)) ? buildDiff(doc) : null;
     return { revision: doc.revision, conflict, frozen: Boolean(ledger.frozen), pages: [], rich: true,
+      ...(!ledger.frozen && { images: ledger.images }),
       ...(graphics.degraded && { graphics: { status: 'degraded', reason: graphics.reason } }) };
   };
 }
