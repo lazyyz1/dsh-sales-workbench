@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import { once } from 'node:events';
 import { request } from 'node:http';
@@ -111,7 +109,7 @@ function table(f, { leads, deals, columns, config = {}, error, existing = true }
   } };
   const start = () => createAiTableFill({ folder: f.folder, load: leads, deals, rowsByIntake: true,
     analysis: { latest: () => null }, readMessages: () => [], feishu: () => app, settings: () => settings, now: f.now, logger: {} });
-  return { start, writes, rows, state: () => JSON.parse(readFileSync(join(f.folder, 'ai-table-fill.json'), 'utf8')) };
+  return { start, writes, rows, state: () => f.storage.doc('ai-table-fill').get('state') };
 }
 
 test('移动登记到撤销最后一笔，受保护总表显式清空，已上传日报十列按同一同步键归零', async t => {

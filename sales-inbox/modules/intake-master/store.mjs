@@ -55,7 +55,7 @@ function checkIds(...ids) {
   if (!ids.every(validWeComId)) throw new TypeError('Invalid WeCom identifier');
 }
 
-function operationKey(parts) {
+export function operationKey(parts) {
   // Stable UUID-shaped client_token for retries across process restarts.
   const bytes = createHash('sha256').update(JSON.stringify(parts)).digest().subarray(0, 16);
   bytes[6] = (bytes[6] & 15) | 0x40;
@@ -657,6 +657,10 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   }
 
   return {
+    // 跨租约、跨进程的建字段/建行栅栏。超时后只许查证，不能靠重新领取任务解除。
+    reserveCreate: token => sql('INSERT OR IGNORE INTO master_meta(key,value) VALUES (?,?)')
+      .run('create:' + token, iso(now())).changes > 0,
+    releaseCreate: token => sql('DELETE FROM master_meta WHERE key=?').run('create:' + token),
     hasNoticeReceiptFor: (corpId, externalId, chatId) => readNoticeReceipt(db, corpId, externalId, chatId),
     exportNoticeReceipts: () => sql(noticeReceipts + ' AND awaiting_enrichment=0 ORDER BY rowid').all().map(noticeReceipt),
     setPublisherOwner, isM1UniquePublisher: (id, target) => hasPublisherAuthority(db, id, target), handoffNoticeReceipt, upsertCorp, getCorp, listCorps, getDefaultCorp: () => sql("SELECT * FROM wecom_corps WHERE status='active' ORDER BY rowid LIMIT 1").get(),

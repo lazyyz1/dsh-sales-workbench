@@ -162,8 +162,11 @@ async function rasterizeSvg(svgDoc, outFile, dir, execute) {
   throw missing;
 }
 
-export async function renderFollowupGraphics(snapshot, { execute = exec, platform = process.platform } = {}) {
+export async function renderFollowupGraphics(snapshot, { execute = exec, platform = process.platform,
+  slots = ['summary', 'journey'] } = {}) {
   const specs = buildFollowupGraphicSpecs(snapshot);
+  if (!slots.includes('summary')) specs.summaryCard = null;
+  if (!slots.includes('journey')) specs.journeyFlow = null;
   const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-gfx-'));
   try {
     if (platform !== 'win32') {

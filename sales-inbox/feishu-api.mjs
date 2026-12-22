@@ -472,15 +472,20 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     const { document } = await request(path, {}, resource, 'metadata');
     if (!Number.isInteger(document?.revision_id)) throw invalidResponse();
     let content;
-    if (flag(args, '--doc-format') !== 'xml') {
+    const format = flag(args, '--doc-format');
+    if (format === 'blocks' || format === 'xml') {
+      const blocks = await allPages(path + '/blocks', { page_size: '500', document_revision_id: String(document.revision_id) }, resource, 'blocks');
+      if (format === 'blocks' && blocks.some(block => block?.block_type !== 1 && !block?.page)) {
+        return { document: { document_id: id, revision_id: document.revision_id, blocks } };
+      }
+      if (format === 'xml') content = renderDocumentBlocks(blocks);
+    }
+    if (content === undefined) {
       const data = await request(path + '/raw_content', {}, resource, 'content');
       if (typeof data.content !== 'string') throw invalidResponse();
       const keyword = flag(args, '--keyword');
       content = excerpt(data.content, keyword, Number(flag(args, '--context-after') || 0));
       if (keyword) content = '<fragment mode="keyword" keyword="' + escapeXml(keyword) + '">\n' + content + '\n</fragment>';
-    } else {
-      const blocks = await allPages(path + '/blocks', { page_size: '500', document_revision_id: String(document.revision_id) }, resource, 'blocks');
-      content = renderDocumentBlocks(blocks);
     }
     return { document: { document_id: id, revision_id: document.revision_id, content, reference_map: {} } };
   }
@@ -518,7 +523,10 @@ export function createFeishuTransport({ env = process.env, cli, now = Date.now, 
   return {
     call: (args, errorMessage) => {
       const { app } = client();
-      return app ? app.call(args) : cli(args, errorMessage);
+      if (app) return app.call(args);
+      // CLI 的带锚点文档格式仍为 XML。
+      const format = args.indexOf('--doc-format');
+      return cli(format >= 0 && args[format + 1] === 'blocks' ? args.with(format + 1, 'xml') : args, errorMessage);
     },
     application: () => client().app,
     status,

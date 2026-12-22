@@ -864,7 +864,7 @@ test('column creation failures consume no business window and recover after 55 m
   const f = fixture(t);
   f.record('metadata');
   f.controls.beforeResponse = (path, init) => {
-    if (path.endsWith('/fields') && init.method === 'POST') throw new Error('metadata unavailable');
+    if (path.endsWith('/fields') && init.method === 'POST') throw Object.assign(new Error('metadata unavailable'), { code: 'ECONNREFUSED' });
   };
   await f.drain();
   f.advance(HARD_CONSTRAINTS.feishuIdempotencyWindowMs + 1);
