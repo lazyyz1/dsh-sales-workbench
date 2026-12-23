@@ -772,7 +772,7 @@ function detailRow(label, value, action) {
 }
 
 // 页内确认、提示和输入弹层，电脑端与手机端共用。企微和内嵌窗口会拦掉浏览器自带弹窗，因此不再使用。
-function pageDialog(message, { title = '', input = false, notice = false, value = '', maxLength = 0,
+function pageDialog(message, { title = '', input = false, notice = false, allowEmpty = false, value = '', maxLength = 0,
   okLabel = '', cancelLabel = '取消', signal } = {}) {
   const dismissed = input ? null : false;
   if (signal?.aborted) return Promise.resolve(dismissed);
@@ -802,7 +802,7 @@ function pageDialog(message, { title = '', input = false, notice = false, value 
     const accept = () => {
       if (!input) return finish(true);
       const text = field.value.trim();
-      if (!text) {
+      if (!text && !allowEmpty) {
         problem.textContent = '内容不能为空';
         field.focus();
         return;
@@ -1168,6 +1168,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       item.append(quotes);
       list.append(item);
     }
+    if(preview.document)card.append(el('p',preview.possibleCall?'疑似电话或语音通话，确认本人并核实对话后参与统计。':'通话依据不足，不计电话。确认本人的原话仍可用于评级。','sp-muted'));
     card.append(list);
     const ops=el('div',null,'sp-quick-actions');
     const confirmBtn=button('确认无误',()=>void submit(true),'sp-btn sp-primary sp-quick-confirm');
@@ -1226,7 +1227,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     let host=null;
     if(preview.document){
       const doc=el('div',null,'sp-doc');
-      doc.append(el('b',preview.title||file?.name||'MD 转写'),el('small','仅作背景','sp-tag'));
+      doc.append(el('b',preview.title||file?.name||'MD 转写'),el('small',preview.possibleCall?'疑似电话或语音通话，核对双方及客户本人后判断是否计入通话':'未识别为电话，不计通话','sp-tag'));
       box.append(doc);host=doc;
       if(!source.recordingId){
         const row=el('div',null,'sp-when');
@@ -1442,7 +1443,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     const name=el('input');name.value=line.name;name.maxLength=80;name.required=true;name.placeholder='例如：王老师';
     const job=el('input');job.value=line.job || '';job.maxLength=30;job.placeholder='选填，例如：机构负责人';
     const primary=el('input');primary.type='checkbox';primary.checked=!!line.primary;
-    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,preview.document?' 已确认是客户本人（只进画像，不作评级依据）':' 已确认是客户本人（可作评级原话）');
+    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,preview.document?' 已确认是客户本人（原话可作评级依据，标注来自 MD）':' 已确认是客户本人（可作评级原话）');
     // Documents never count as customer quotes, so the switch only exists for recordings.
     const adjust=()=>{primaryLabel.hidden=side!=='客户方';if(primaryLabel.hidden)primary.checked=false;};
     const sideBox=segmented(sides,side,value=>{side=value;adjust();},'所属方');
@@ -1522,7 +1523,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     return !when.value?'请先填写沟通开始时间':!Number.isFinite(at)?'沟通开始时间无法识别，请重新选择':
       at>Date.now()+120000?'沟通开始时间不能晚于现在':'';
   }
-  // 一键确认时页面已写明「是客户本人」，录音中的唯一客户随之取得原话资格；文档仍只作背景。
+  // 一键确认时页面已写明「是客户本人」，录音和 MD 的本人原话可参与评级。
   async function submit(quick=false){
     if(submitting || !!edit || !preview)return;
     error.textContent='';resolve.hidden=true;
@@ -2681,7 +2682,7 @@ function createCustomerDetail(request, id, signal) {
 }
 
 const gradeMarks = grade => [grade?.reviewDue && '待复核 · 今日待更新', grade?.scale === 'chain' && '连锁',
-  grade?.scale === 'small' && '小校区(封顶B)', grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);
+  grade?.scale === 'small' && '小校区', grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);
 
 
 function avatarInitial(name) {
@@ -6857,7 +6858,7 @@ function riskConfirmation(draft) {
   return draft?.highRisk === true ? { highRiskConfirmed: true, riskVersion: draft.riskVersion, confirmationSchema: 2 } : {};
 }
 
-// 只传截图不计有效沟通；勾了「挖出痛点」才算，由调用方追加说明。
+// 回执只说明新增和去重结果。日报按上传日去重，挖出痛点是额外标签。
 function savedText(result, { painPoint = false } = {}) {
   const dedup = Number(result?.dedupSkippedCount ?? result?.dedupedCount) || 0;
   const skipped = dedup ? '，重复的 ' + dedup + ' 条已跳过' : '';
@@ -7239,14 +7240,14 @@ function reviewScreenshots({ request, path, signal, customerName, draft, onSaved
     const actions = element('div', undefined, 'sheet-actions');
     actions.append(discard, save);
 
-    // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通。
+    // 痛点仅作补充标记，确认新增聊天后按上传日计入有效沟通。
     const painCheckbox = element('input');
     painCheckbox.type = 'checkbox';
     const painLabel = element('label', undefined, 'shot-confirm-check');
     painLabel.append(painCheckbox, element('span', '这批聊天里挖出了客户痛点'));
 
     const foot = element('div', undefined, 'shot-foot');
-    foot.append(callBar, alertNode, painLabel, actions);
+    foot.append(callBar, alertNode, element('small','新增聊天确认后计入上传日的有效沟通，同一客户每天一次。'), painLabel, actions);
     dialog.append(head, confirmBox, legend, strip, list, foot, viewer);
 
     let receipt = null;
@@ -7784,7 +7785,7 @@ function callEntry(row, options) {
   const card = element('li', undefined, 'chat-call');
   const title = element('div', undefined, 'chat-call-heading');
   if(rec.kind==='markdown'){
-    title.append(iconSvg('call',15),element('strong','MD 转写文档'),
+    title.append(iconSvg('call',15),element('strong',rec.phoneTranscript?'MD · 通话转录（按通话去重）':'MD 转写文档 · 未计通话'),
       actionButton('查看转写',()=>options.onTranscript(rec)));
     card.append(title);
     return card;
@@ -8071,6 +8072,15 @@ function profileIsMinor(entry) {
   return entry.kind === 'candidate' && entry.item?.minor === true;
 }
 
+function profileSourcePath(profile,item,offset=0) {
+  const query=new URLSearchParams({evidenceId:item.evidenceId,version:profile.version,offset});
+  return '/customers/'+encodeURIComponent(profile.id)+'/profile?'+query;
+}
+
+function profileCanCorrect(item) {
+  return !!item?.id && !!item.field && item.field!=='contact' && !item.action && !item.visit && !item.legacy;
+}
+
 function profileVisibleCount(entries) {
   return Math.max(1, Math.min(2, entries.filter(entry => !profileIsMinor(entry)).length));
 }
@@ -8114,8 +8124,8 @@ function profileEntriesFor(field) {
     dynamic.push({
       id: item.id || ('c:' + (item.evidenceId || '') + ':' + (item.value || '')),
       kind: 'confirmed',
-      badge: '已确认',
-      value: item.value || item.excerpt || '',
+      badge: item.decision==='accept' ? '已确认' : 'AI 整理',
+      value: item.interpretation || item.value || item.excerpt || '',
       at: item.at || null,
       manual: false,
       legacy: Boolean(item.legacy || field.legacy),
@@ -8126,8 +8136,8 @@ function profileEntriesFor(field) {
     dynamic.push({
       id: item.id || ('p:' + (item.evidenceId || '') + ':' + (item.value || '')),
       kind: 'candidate',
-      badge: '待核',
-      value: item.value || item.excerpt || '',
+      badge: item.tentative ? '待证实' : '待核',
+      value: item.interpretation || item.value || item.excerpt || '',
       at: item.at || null,
       manual: false,
       legacy: Boolean(item.legacy),
@@ -8227,7 +8237,7 @@ function profileProgressSummary(progress) {
     : (total > 0 ? '已整理 ' + done + '/' + total + ' 段' : '正在整理中');
   const failedText = failed > 0 ? failed + ' 段没整理成功' : '';
   const more = Number.isFinite(progress.reviewMore) ? progress.reviewMore : 0;
-  const reviewText = more > 0 ? (review > 0 ? '重点待核 ' + review + ' 条，其余 ' : '次要待核 ') + more + ' 条已收起'
+  const reviewText = more > 0 ? '重点待核 ' + review + ' 条，还有 ' + more + ' 条'
     : review > 0 ? '待核 ' + review + ' 条' : '';
   return { organizeText, failedText, reviewText, complete };
 }
@@ -8576,7 +8586,57 @@ function renderFactsProfileError(error, onRetry) {
   return card;
 }
 
-function openFactsEvidenceSheet({ fieldView, focusEntry = null, readOnly = false, busy = false, signal, formatTime, onReview, onLocate }) {
+function originalButton(parent,profile,item,request,signal) {
+  const panel=element('div',undefined,'facts-ev-quote');
+  panel.hidden=true;
+  let serial=0, blobUrl;
+  const clear=()=>{
+    ++serial;
+    if(blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl=null;
+    panel.replaceChildren();
+  };
+  signal?.addEventListener('abort',clear,{once:true});
+  async function load(offset) {
+    clear();
+    const ticket=serial;
+    panel.textContent='正在读取原文…';
+    try {
+      const data=await request(profileSourcePath(profile,item,offset),{signal});
+      if(signal?.aborted || serial!==ticket) return;
+      panel.replaceChildren();
+      if(data.before)panel.append(actionButton('前五句',()=>load(offset-5)));
+      for(const line of data.rows)panel.append(element(line.hit?'mark':'p',line.speaker+' · '+line.text));
+      if(data.after)panel.append(actionButton('后五句',()=>load(offset+5)));
+      if(data.audio) {
+        const play=actionButton('播放对应录音',async()=>{
+          play.disabled=true;
+          try {
+            const blob=await request.fetchBlob(data.audio.url,{signal,customerId:profile.id,timeoutMs:120000});
+            if(signal?.aborted||serial!==ticket||!panel.isConnected)return;
+            blobUrl=URL.createObjectURL(blob);
+            const audio=element('audio');
+            audio.controls=true;
+            audio.src=blobUrl+'#t='+data.audio.start+(data.audio.end>data.audio.start?','+data.audio.end:'');
+            play.replaceWith(audio);
+            await audio.play().catch(()=>{});
+          } catch {play.textContent='播放失败，请重试'; play.disabled=false;}
+        });
+        panel.append(play);
+      }
+    }catch {if(!signal?.aborted&&serial===ticket)panel.textContent='原文已变更或不可见，请刷新后重试。';}
+  }
+  parent.append(panel);
+  const button=actionButton('看原文',()=>{
+    panel.hidden=!panel.hidden;
+    button.textContent=panel.hidden?'看原文':'收起原文';
+    button.setAttribute('aria-expanded',String(!panel.hidden));
+    if(panel.hidden)clear();else void load(0);
+  });
+  return button;
+}
+
+function openFactsEvidenceSheet({ profile, request, fieldView, focusEntry = null, readOnly = false, busy = false, signal, formatTime, onReview, onLocate }) {
   const sheet = chatSheet(fieldView.label + ' · 依据', signal);
   const body = sheet.body;
   body.classList.add('facts-evidence-sheet');
@@ -8613,7 +8673,7 @@ function openFactsEvidenceSheet({ fieldView, focusEntry = null, readOnly = false
 
     const ops = element('div', undefined, 'facts-ev-ops');
     if (item && (item.origin || item.evidenceId || item.location)) {
-      const locateBtn = actionButton('看原文', () => {
+      const locateBtn = request && item.evidenceId ? originalButton(card,profile,item,request,signal) : actionButton('看原文', () => {
         sheet.close();
         onLocate?.(item);
       });
@@ -8659,7 +8719,7 @@ function renderFactsProfilePanel({
   onRestoreField,
   onAskGap = null,
   onInspectField,
-  onLocateEvidence,
+  onLocateEvidence, request, signal,
 }) {
   const wrap = element('section', undefined, 'detail-card facts-profile');
   wrap.setAttribute('aria-label', '客户画像');
@@ -8786,11 +8846,22 @@ function renderFactsProfilePanel({
             eOps.append(inspectBtn);
           }
           if (entry.item && (entry.item.origin || entry.item.evidenceId || entry.item.location) && onLocateEvidence) {
-            const srcBtn = actionButton('看原文', () => onLocateEvidence(entry.item));
+            const srcBtn = request && entry.item.evidenceId ? originalButton(main,profile,entry.item,request,signal) : actionButton('看原文', () => onLocateEvidence(entry.item));
             srcBtn.className = 'action quiet facts-btn facts-btn-sm';
             eOps.append(srcBtn);
           }
-          if (!readOnly && entry.kind === 'candidate' && entry.item?.id && onReview) {
+          if (!readOnly && profileCanCorrect(entry.item) && onReview) {
+            const apply=correction=>onReview({...entry.item,correction},'correct');
+            if(entry.item.options) {
+              main.append(element('small',entry.item.question));
+              for(const value of entry.item.options)eOps.append(actionButton(value,()=>apply(value)));
+            }
+            eOps.append(actionButton('修正',async()=>{
+              const value=await pagePrompt('修正这条画像，清空可删除',entry.value,{signal,allowEmpty:true,maxLength:240,okLabel:'保存'});
+              if(value!==null&&!signal?.aborted)apply(value.trim());
+            }));
+          }
+          if (!readOnly && entry.kind === 'candidate' && !entry.item?.tentative && entry.item?.id && onReview) {
             const okBtn = actionButton('确认', () => onReview(entry.item, 'accept'));
             okBtn.className = 'action cobalt-soft facts-btn facts-btn-sm';
             okBtn.disabled = busy;
@@ -9022,7 +9093,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     try {
       const updated = await request('/customers/' + encodeURIComponent(id) + '/profile/review', {
         method: 'POST',
-        json: { version, id: item.id, decision, requestId },
+        json: { version, id: item.id, decision, requestId, ...(decision==='correct' && {value:item.correction}) },
         signal,
       });
       if (signal.aborted || ticket !== profileTicket) return;
@@ -9031,7 +9102,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
       factsProfile = updated;
       profileMode = 'facts';
       profileNotice = null;
-      toast(decision === 'accept' ? '已确认该条事实' : '已标记为不对');
+      toast(decision==='correct' ? '画像已修正' : decision === 'accept' ? '已确认该条事实' : '已标记为不对');
       draw();
       void plans.refresh();
       updateCoach?.();
@@ -9877,7 +9948,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     if (profileMode === 'facts' && factsProfile) {
       const canAsk = !readOnly && may('coach') && !customer.contactRestricted && !['stop', 'closed', 'wait'].includes(data?.restriction);
       blocks.push(renderFactsProfilePanel({
-        profile: factsProfile,
+        request, signal: signal, profile: factsProfile,
         readOnly,
         canEditPortrait: profileCanEditPortrait({ detail: model.detail, profile: factsProfile, bossViewer }),
         busy: portraitBusy,
@@ -9897,7 +9968,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
         onRestoreField: (_fieldKey, portraitKey, label) => void mutatePortrait({ [portraitKey]: { restore: true } }, label + '已恢复 AI 提取'),
         onAskGap: canAsk ? askCoachGap : null,
         onInspectField: (fieldView, entry) => openFactsEvidenceSheet({
-          fieldView,
+          request, profile:factsProfile, fieldView,
           focusEntry: entry,
           readOnly,
           busy: portraitBusy,
@@ -12813,7 +12884,7 @@ function sidebarPage(options) {
     if (activeSidebarTab === 'profile' && !archive) draw();
     try {
       const updated = await request('/customers/' + encodeURIComponent(cid) + '/profile/review', {
-        method: 'POST', json: { version, id: item.id, decision, requestId }, signal,
+        method: 'POST', json: { version, id: item.id, decision, requestId, ...(decision==='correct' && {value:item.correction}) }, signal,
       });
       if (signal.aborted || ticket !== profileTicket) return;
       if (updated?.id && String(updated.id) !== String(cid)) return;
@@ -12821,7 +12892,7 @@ function sidebarPage(options) {
       factsProfile = updated;
       profileMode = 'facts';
       profileNotice = null;
-      toast(decision === 'accept' ? '已确认该条事实' : '已标记为不对');
+      toast(decision==='correct' ? '画像已修正' : decision === 'accept' ? '已确认该条事实' : '已标记为不对');
       draw();
       void plans?.refresh?.();
       chatSession?.notifyContextChanged();
@@ -13313,7 +13384,7 @@ function sidebarPage(options) {
         void chatSession?.askQuestion('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口');
       } : null;
       pane.append(renderFactsProfilePanel({
-        profile: factsProfile,
+        request, signal: viewSignal, profile: factsProfile,
         readOnly,
         canEditPortrait: canEditP,
         busy: portraitBusy,
@@ -13342,7 +13413,7 @@ function sidebarPage(options) {
         },
         onAskGap: askGapFn,
         onInspectField: (fieldView, entry) => openFactsEvidenceSheet({
-          fieldView,
+          request, profile:factsProfile, fieldView,
           focusEntry: entry,
           readOnly,
           busy: portraitBusy,

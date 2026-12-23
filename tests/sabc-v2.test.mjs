@@ -15,12 +15,12 @@ const ref = { ref: 'M1', quote: '怎么收费' };
 const model = { grade: 'S', identity: 'chain_owner', scale: 'chain', evidence: [ref], reason: '机构老板问了价格' };
 const conversation = [{ ...ref, from: '客户', text: '怎么收费？' }];
 test('v2 校验身份、规模与客户原话', () => {
-  assert.equal(chatGradeRules.version, 'chat-sabc-v2');
-  for (const identity of ['parent', 'competitor', 'other']) {
+  assert.equal(chatGradeRules.version, 'chat-sabc-v3');
+  for (const identity of ['parent', 'competitor']) {
     const result = validateChatGrade({ ...model, identity, evidence: [] }, conversation);
     assert.deepEqual([result.grade, result.nonTarget], ['C', true]);
   }
-  assert.equal(validateChatGrade({ ...model, identity: 'teacher' }, conversation).grade, 'C');
+  assert.equal(validateChatGrade({ ...model, identity: 'teacher' }, conversation).grade, 'S');
   assert.equal(validateChatGrade({ ...model, grade: 'B' }, conversation).grade, 'B');
   assert.equal(validateChatGrade(model, conversation).scale, 'chain');
   for (const grade of ['S','A','B']) {

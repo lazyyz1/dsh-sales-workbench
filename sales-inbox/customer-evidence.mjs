@@ -69,7 +69,7 @@ export function transcriptSources(recordings = []) {
       source: (recording.kind==='markdown'?'MD 转写（仅背景）':'电话转写')+
         (part.name ? ' · '+redactConversationText([part.name,part.side,part.job,part.primary?'客户本人':''].filter(Boolean).join(' · ')) : ''),
       ...(part.name && {speakerName:part.name,side:part.side,job:part.job}),
-      ...(recording.kind==='markdown' && {document:true,turnIndex:index}), text: redactConversationText(part.text),
+      ...(recording.kind==='markdown' && {document:true,turnIndex:index,primaryVerified:recording.transcript.reviewed===true && part.side==='客户方' && part.primary===true && !part.excluded && (!part.scene || part.scene==='客户沟通')}), text: redactConversationText(part.text),
       recorder: recording.uploadedBy, recordedAt: recording.uploadedAt, businessOwner: recording.businessOwner,
     }] : []);
   });

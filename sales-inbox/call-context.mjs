@@ -42,7 +42,7 @@ export function coachSequence(chats, recordings) {
       });
       const text = turns.join(' / ') || '身份未知：' + (transcript.text || transcript.summary || '');
       if(transcript.reviewed && !turns.length)return [];
-      const provenance=rec.kind==='markdown'?'MD 导入，仅作背景，不能作为客户评级依据。':'';
+      const provenance=rec.kind==='markdown'?'MD 导入，只有核对过的客户本人原话可用于评级。':'';
       return [provenance+redactConversationText(text.length > 1500 ? text.slice(0,650) + '…节选…' + text.slice(-800) : text)];
     });
     return [{ at:slot.at, direction:'system', id:slot.id, text:'【' + callBackground(slot) + '】' +

@@ -41,7 +41,7 @@ export function factContext(lead,options,view,question,available,used) {
     for (const item of r.items) { const same=sameFact(item); latest.delete(same); latest.set(same,item); }
     for (const item of [...latest.values()].slice(-6)) {
       used.add(factStamp(item));
-      longTermFacts.push({field,value:item.value,at:item.at,source:item.actor,...(item.legacy && {legacy:true}),
+      longTermFacts.push({field,value:item.interpretation||item.value,at:item.at,source:item.actor,...(item.legacy && {legacy:true}),
         backgroundOnly:!item.eligible && !item.legacy});
     }
   }

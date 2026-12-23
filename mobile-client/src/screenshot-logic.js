@@ -74,7 +74,7 @@ export function riskConfirmation(draft) {
   return draft?.highRisk === true ? { highRiskConfirmed: true, riskVersion: draft.riskVersion, confirmationSchema: 2 } : {};
 }
 
-// 只传截图不计有效沟通；勾了「挖出痛点」才算，由调用方追加说明。
+// 回执只说明新增和去重结果。日报按上传日去重，挖出痛点是额外标签。
 export function savedText(result, { painPoint = false } = {}) {
   const dedup = Number(result?.dedupSkippedCount ?? result?.dedupedCount) || 0;
   const skipped = dedup ? '，重复的 ' + dedup + ' 条已跳过' : '';

@@ -1,5 +1,5 @@
 import { RequestError } from '../../core/request-error.mjs';
-import { reviewVersion } from '../merge/speaker-store.mjs';
+import { materialRows, reviewVersion } from '../merge/speaker-store.mjs';
 import { fields, invalid, object } from './shared.mjs';
 
 const present = value => typeof value === 'string' && Boolean(value.trim());
@@ -30,10 +30,21 @@ function screenshot(db, scope, input) {
 }
 
 function recording(db, scope, input) {
-  if (!hasTable(db, 'phone_recordings')) return;
   const match = input && /^recording:([\w-]{1,128}):(0|[1-9]\d*)$/.exec(input.evidenceId);
   if (input && (!match || input.recordingId !== undefined && input.recordingId !== match[1] ||
       input.segmentId !== undefined && input.segmentId !== match[2] && input.segmentId !== Number(match[2]))) throw invalid();
+  if (input && (input.source==='markdown')!==match[1].startsWith('md-')) throw invalid();
+  if (!input || match[1].startsWith('md-')) {
+    for (const row of materialRows(db,scope)) {
+      if (input && (match[1]!==row.id || input.transcriptVersion!==undefined && input.transcriptVersion!==row.transcriptVersion)) continue;
+      for (const [i,p] of row.transcript.segments.entries()) {
+        if (input && Number(match[2])!==i || p.excluded || p.side!=='客户方' || p.primary!==true || !present(p.text)) continue;
+        return anchor('markdown','recording:'+row.id+':'+i,p.text,input?.quote,row.transcriptVersion);
+      }
+    }
+    if (input) return;
+  }
+  if (!hasTable(db, 'phone_recordings') || input?.source==='markdown') return;
   const rows = db.prepare('SELECT recording_id,body FROM phone_recordings WHERE tenant=? AND customer_id=? ' +
     (input ? 'AND recording_id=?' : 'ORDER BY occurred_at DESC,rowid DESC'))
     .iterate(scope.tenantId, scope.customerId, ...(input ? [match[1]] : []));
@@ -73,11 +84,11 @@ export function gradeAnchor(db, scope, grade, input) {
   if (input !== undefined) {
     if (!object(input) || !present(input.evidenceId) || !present(input.quote) || !['S','A','B','C'].includes(grade)) throw invalid();
     const keys = ['source', 'evidenceId', 'quote'];
-    if (input.source === 'recording') keys.push('recordingId', 'transcriptVersion', 'segmentId');
+    if (['recording','markdown'].includes(input.source)) keys.push('recordingId', 'transcriptVersion', 'segmentId');
     else if (input.source !== 'screenshot') throw invalid();
     fields(input, keys);
   } else if (!['S','A','B'].includes(grade)) return;
-  const evidence = (input?.source !== 'recording' && screenshot(db, scope, input)) ||
+  const evidence = ((!input || input.source==='screenshot') && screenshot(db, scope, input)) ||
     (input?.source !== 'screenshot' && recording(db, scope, input));
   if (!evidence) throw invalid();
   return evidence;

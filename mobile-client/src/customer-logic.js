@@ -307,4 +307,4 @@ export function createCustomerDetail(request, id, signal) {
 }
 
 export const gradeMarks = grade => [grade?.reviewDue && '待复核 · 今日待更新', grade?.scale === 'chain' && '连锁',
-  grade?.scale === 'small' && '小校区(封顶B)', grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);
+  grade?.scale === 'small' && '小校区', grade?.nonTarget && '非目标', grade?.returning && '回流客户'].filter(Boolean);

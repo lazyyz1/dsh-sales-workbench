@@ -12,12 +12,12 @@ const friday = '2026-12-04T12:00:00+08:00';
 const monday = '2026-12-07T20:00:00+08:00';
 const tuesday = '2026-12-08T20:00:00+08:00';
 
-test('模型校验和旧卡读侧执行身份与规模上限，人工等级保留，读侧纠偏不产生降级事件', () => {
+test('模型校验和旧卡读侧取消职业与规模上限，人工等级保留，读侧纠偏不产生降级事件', () => {
   const quote = '价格我知道了，请问定金怎么付？';
   const conversation = [{ ref: 'M1', from: '客户', text: quote }];
   const raw = { grade: 'S', evidence: [{ ref: 'M1', quote }] };
   for (const [identity, scale, grade, nonTarget] of [
-    ['teacher', 'unknown', 'C', true], ['single_owner', 'small', 'B', false],
+    ['teacher', 'unknown', 'S', false], ['single_owner', 'small', 'S', false],
     ['single_owner', 'single', 'S', false], ['unknown', 'unknown', 'S', false],
   ]) {
     const result = validateChatGrade({ ...raw, identity, scale }, conversation);
@@ -185,9 +185,9 @@ test('列表、目标筛选和详情使用同一身份关，读取旧卡保持�
   const f = fixture(t), id = newCustomer(f, 'teacher');
   const saved = f.storage.updateCustomer(id, lead => ({ ...lead, crmV2: { ...lead.crmV2,
     identity: 'teacher', gradeSource: 'ai', sabcGrade: 'S', nonTarget: false } }));
-  const page = await f.http('customers?grade=C');
-  assert.deepEqual(page.items.map(c => [c.id, c.grade.grade, c.grade.nonTarget]), [[id, 'C', true]]);
-  assert.deepEqual((await f.http('customers?targetOnly=true')).items, []);
+  const page = await f.http('customers?grade=S');
+  assert.deepEqual(page.items.map(c => [c.id, c.grade.grade, c.grade.nonTarget]), [[id, 'S', false]]);
+  assert.deepEqual((await f.http('customers?targetOnly=true')).items.map(c=>c.id),[id]);
   assert.deepEqual((await f.http('customers/' + id)).customer.grade, page.items[0].grade);
   assert.deepEqual(f.storage.getCustomer(id), saved);
 });
@@ -201,5 +201,5 @@ test('列表卡片带只读 systemTags：状态标在前，旧分类标签附后
   const card = crmCardView(lead, null, { now });
   assert.deepEqual(card.systemTags, ['目标客户', '已删', '勿扰', '今日已跟进', '招生难']);
   const fresh = crmCardView({ ...lead, wecom: {}, crmV2: { ...lead.crmV2, contactRestricted: false, lastTouchAt: null, identity: 'teacher', tags: [] } }, null, { now });
-  assert.deepEqual(fresh.systemTags, ['非目标', '未首联']);
+  assert.deepEqual(fresh.systemTags, ['老师', '核实谁拍板、谁付款', '未首联']);
 });

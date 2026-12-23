@@ -103,7 +103,7 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
       productTags: tags.filter(tag => tag.kind === 'product').map(tag => tag.value) };
   }
   const registerDeal = createDealRegistration({ storage, card, now });
-  const profile = createProfileRoute({ storage,dossiers,now,gradeView });
+  const profile = createProfileRoute({ storage,dossiers,now,gradeView,recordingLinks });
   const portrait = createPortraitRoute({ storage, dossiers, queueDossier, now });
 
   function listPage(params, identity) {
@@ -182,7 +182,8 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
       const bucket=actionBucket(crm,row.facts,{now:instant,grade,today});
       const touched=Date.parse(crm.lastTouchAt);
       return {...row,grade,actionBucket:bucket,key:[bucketOrder.indexOf(bucket.bucket),
-        sabcGrades.indexOf(grade.grade),grade.scale==='chain'?0:1,
+        sabcGrades.indexOf(grade.grade),grade.scale==='small'?3:
+          crm.decisionMaker || ['chain_owner','single_owner'].includes(crm.identity) || grade.scale==='chain'?0:crm.identity==='teacher'?1:2,
         bucket.dueDate,Number.isFinite(touched)?touched:null,lead.id]};
     }
     let matches = filtered?.rows ?? eligible;
@@ -306,8 +307,8 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
     if (mutation === '/profile' || mutation === '/profile/review') {
-      parameters(searchParams, []);
-      return profile(request,identity,route[1],mutation.endsWith('/review'));
+      const query=parameters(searchParams, mutation==='/profile'?['evidenceId','offset','version']:[]);
+      return profile(request,identity,route[1],mutation.endsWith('/review'),query);
     }
     if (mutation === '/portrait') {
       parameters(searchParams, []);

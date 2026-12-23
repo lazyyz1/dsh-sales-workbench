@@ -1172,14 +1172,14 @@ test('军师页画像栏：一次一组，重点待核先处理，次要待核�
   assert.doesNotMatch(textOf(tree), /已整理完|无锡/);
   findAll(tree, n => n.tag === 'button' && /等你核对/.test(textOf(n)))[0].props.onClick();
   tree = draw();
-  assert.match(textOf(tree), /核对 1 \/ 1.*和合伙人一起定.*MD 转述.*只进画像，不作评级依据.*加上其余 1 条/);
+  assert.match(textOf(tree), /核对 1 \/ 1.*和合伙人一起定.*MD 转述.*只进画像，不作评级依据.*还有 1 条/);
   buttonOf(tree, '对').props.onClick();
   await settle();
   const review = f.calls.find(call => call.path.endsWith('/profile/review')).json;
   assert.equal(review.id, 'd');
   assert.equal(review.decision, 'accept');
   assert.equal(review.version, 'v1');
-  buttonOf(tree, '加上其余 1 条').props.onClick();
+  buttonOf(tree, '还有 1 条').props.onClick();
   assert.match(textOf(draw()), /核对 1 \/ 2.*无锡/);
 
   // 换到「他是谁」：空缺可以让军师给问法，待办类空着不算缺口
@@ -1188,8 +1188,7 @@ test('军师页画像栏：一次一组，重点待核先处理，次要待核�
   buttonOf(tree, '机构规模').props.onClick();
   assert.deepEqual(asked, ['机构规模']);
   assert.match(textOf(tree), /已了解 2 项，还差 1 项/, '待核和无权查看的不算已了解');
-  findAll(tree, n => n.props?.['aria-label'] === '查看机构所在地原文')[0].props.onClick();
-  assert.deepEqual(located, ['r']);
+  assert.deepEqual(located, [], '查看画像原文不打开客户档案页');
 
   const ro = pc(['CoachProfileRail'], () => assert.fail('只读不应提交'));
   t.after(ro.dispose);

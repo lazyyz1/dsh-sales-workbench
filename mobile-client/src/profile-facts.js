@@ -103,6 +103,15 @@ function profileIsMinor(entry) {
   return entry.kind === 'candidate' && entry.item?.minor === true;
 }
 
+export function profileSourcePath(profile,item,offset=0) {
+  const query=new URLSearchParams({evidenceId:item.evidenceId,version:profile.version,offset});
+  return '/customers/'+encodeURIComponent(profile.id)+'/profile?'+query;
+}
+
+export function profileCanCorrect(item) {
+  return !!item?.id && !!item.field && item.field!=='contact' && !item.action && !item.visit && !item.legacy;
+}
+
 export function profileVisibleCount(entries) {
   return Math.max(1, Math.min(2, entries.filter(entry => !profileIsMinor(entry)).length));
 }
@@ -146,8 +155,8 @@ export function profileEntriesFor(field) {
     dynamic.push({
       id: item.id || ('c:' + (item.evidenceId || '') + ':' + (item.value || '')),
       kind: 'confirmed',
-      badge: '已确认',
-      value: item.value || item.excerpt || '',
+      badge: item.decision==='accept' ? '已确认' : 'AI 整理',
+      value: item.interpretation || item.value || item.excerpt || '',
       at: item.at || null,
       manual: false,
       legacy: Boolean(item.legacy || field.legacy),
@@ -158,8 +167,8 @@ export function profileEntriesFor(field) {
     dynamic.push({
       id: item.id || ('p:' + (item.evidenceId || '') + ':' + (item.value || '')),
       kind: 'candidate',
-      badge: '待核',
-      value: item.value || item.excerpt || '',
+      badge: item.tentative ? '待证实' : '待核',
+      value: item.interpretation || item.value || item.excerpt || '',
       at: item.at || null,
       manual: false,
       legacy: Boolean(item.legacy),
@@ -259,7 +268,7 @@ export function profileProgressSummary(progress) {
     : (total > 0 ? '已整理 ' + done + '/' + total + ' 段' : '正在整理中');
   const failedText = failed > 0 ? failed + ' 段没整理成功' : '';
   const more = Number.isFinite(progress.reviewMore) ? progress.reviewMore : 0;
-  const reviewText = more > 0 ? (review > 0 ? '重点待核 ' + review + ' 条，其余 ' : '次要待核 ') + more + ' 条已收起'
+  const reviewText = more > 0 ? '重点待核 ' + review + ' 条，还有 ' + more + ' 条'
     : review > 0 ? '待核 ' + review + ' 条' : '';
   return { organizeText, failedText, reviewText, complete };
 }

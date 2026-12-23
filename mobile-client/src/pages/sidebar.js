@@ -232,7 +232,7 @@ export function sidebarPage(options) {
     if (activeSidebarTab === 'profile' && !archive) draw();
     try {
       const updated = await request('/customers/' + encodeURIComponent(cid) + '/profile/review', {
-        method: 'POST', json: { version, id: item.id, decision, requestId }, signal,
+        method: 'POST', json: { version, id: item.id, decision, requestId, ...(decision==='correct' && {value:item.correction}) }, signal,
       });
       if (signal.aborted || ticket !== profileTicket) return;
       if (updated?.id && String(updated.id) !== String(cid)) return;
@@ -240,7 +240,7 @@ export function sidebarPage(options) {
       factsProfile = updated;
       profileMode = 'facts';
       profileNotice = null;
-      toast(decision === 'accept' ? '已确认该条事实' : '已标记为不对');
+      toast(decision==='correct' ? '画像已修正' : decision === 'accept' ? '已确认该条事实' : '已标记为不对');
       draw();
       void plans?.refresh?.();
       chatSession?.notifyContextChanged();
@@ -732,7 +732,7 @@ export function sidebarPage(options) {
         void chatSession?.askQuestion('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口');
       } : null;
       pane.append(renderFactsProfilePanel({
-        profile: factsProfile,
+        request, signal: viewSignal, profile: factsProfile,
         readOnly,
         canEditPortrait: canEditP,
         busy: portraitBusy,
@@ -761,7 +761,7 @@ export function sidebarPage(options) {
         },
         onAskGap: askGapFn,
         onInspectField: (fieldView, entry) => openFactsEvidenceSheet({
-          fieldView,
+          request, profile:factsProfile, fieldView,
           focusEntry: entry,
           readOnly,
           busy: portraitBusy,

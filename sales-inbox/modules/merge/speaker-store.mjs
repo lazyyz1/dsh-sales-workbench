@@ -1,3 +1,4 @@
+import { assessCall } from '../../markdown-calls.mjs';
 import { recordArchiveChange } from '../../followup-submissions.mjs';
 import { randomUUID } from 'node:crypto';
 import { invalid, missing } from '../mobile-api/shared.mjs';
@@ -18,13 +19,13 @@ const present = db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcri
 export function materialRows(db,scope,meta=false) {
   if(!scope.tenantId||!scope.corpId||!present(db))return [];
   const query="SELECT m.id,m.occurred_at occurredAt,m.created_at uploadedAt,m.actor uploadedBy,r.version transcriptVersion"+
-    (meta?'':',r.body')+" FROM transcript_materials m JOIN speaker_reviews r ON r.id=m.id AND r.tenant=m.tenant "+
+    (meta?",(r.body->>'$.callFingerprint' IS NOT NULL) AS qualified":',r.body')+" FROM transcript_materials m JOIN speaker_reviews r ON r.id=m.id AND r.tenant=m.tenant "+
     "AND r.corp=m.corp AND r.customer=m.customer WHERE m.tenant=? AND m.corp=? AND m.customer=? "+
     "AND r.version=(SELECT max(version) FROM speaker_reviews WHERE id=m.id AND tenant=m.tenant AND corp=m.corp AND customer=m.customer) "+
     "ORDER BY m.occurred_at DESC";
   return db.prepare(query).all(...keys(scope)).map(({body,...row})=>({
     ...row,customerId:scope.customerId,callId:row.id,kind:'markdown',state:'ready',
-    ...(meta?{recordingId:row.id}:{transcript:externalTranscript(JSON.parse(body).lines,true)})
+    ...(meta?{recordingId:row.id,phoneTranscript:!!row.qualified}:{transcript:externalTranscript(JSON.parse(body).lines,true)})
   }));
 }
 export function reviewVersion(db,scope,id,version) {
@@ -73,6 +74,18 @@ function contactPeople(db,scope,lead) {
   return [...results.values()].slice(-30);
 }
 
+// Only keep the small classification, keyed by the exact scoped preview. No text.
+const previews=new Map();
+function rememberCall(token,result) {
+  const a=result?.callAssessment;
+  const assessment=a && Array.isArray(a.turns) ? {
+    scene:a.scene==='phone'?'phone':'other',confidence:a.confidence==='high'?'high':'low',
+    turns:a.turns.filter(Number.isSafeInteger).slice(0,12)
+  } : null;
+  if (previews.size>=512) previews.delete(previews.keys().next().value);
+  previews.set(token,assessment);
+  return assessment;
+}
 export async function speakerReview({db,scope,input,actor,authorize,storage,analyze,now,commitAudio,link,queue}) {
   const lead=authorize();
   const material=loadSource(db,scope,input);
@@ -82,14 +95,15 @@ export async function speakerReview({db,scope,input,actor,authorize,storage,anal
     const contacts = contactPeople(db,scope,lead);
     let result;
     const confirmed=!!(reviewed||document && id);
-    if(!confirmed && analyze) {
+    if((!confirmed || document && source.callAssessment===null) && analyze) {
       try { result=await analyze(source,lead,contacts); }
       catch { /* keep original turns and allow review offline */ }
     }
     authorize();
     if (id && loadSource(db,scope,input).version!==version)throw changed();
     const proposal = confirmed?{lines:source.lines,mode:'confirmed'}:suggestPeople(source,lead,result);
-    return {...proposal,contacts,recordingId:id,token,version,document,duplicate:!!duplicate,
+    const call=document && (id && source.callAssessment!==null ? source.callAssessment : rememberCall(token,result));
+    return {...proposal,contacts,...(document && {possibleCall:call?.scene==='phone' && call.confidence==='high'}),recordingId:id,token,version,document,duplicate:!!duplicate,
       title:source.title,occurredAt:source.occurredAt};
   }
   if(input.action!=='confirm'||token!==input.token||version!==input.version)throw changed();
@@ -98,6 +112,15 @@ export async function speakerReview({db,scope,input,actor,authorize,storage,anal
   const occurredAt=!id?input.occurredAt:source.occurredAt;
   if(!id && (typeof occurredAt!=='string'||!Number.isFinite(Date.parse(occurredAt))||
       !/(Z|[+-]\d\d:\d\d)$/.test(occurredAt)||Date.parse(occurredAt)>now()+120000))throw invalid();
+  // A restart or load-balanced request may lose the preview. Recheck the same
+  // source, never infer eligibility from editable choices or a client flag.
+  let assessment=document && id ? source.callAssessment : null;
+  if (document && (!id || assessment===null)) {
+    if (!previews.has(token) && analyze) {
+      try { rememberCall(token,await analyze(source,lead,contactPeople(db,scope,lead))); } catch { /* archive only */ }
+    }
+    assessment=previews.get(token) ?? null;
+  }
   return storage.transaction(()=>{
     authorize();
     const fresh=loadSource(db,scope,input);
@@ -106,12 +129,17 @@ export async function speakerReview({db,scope,input,actor,authorize,storage,anal
     if (!id) db.prepare('INSERT INTO transcript_materials VALUES(?,?,?,?,?,?,?,?,?)')
       .run(...keys(scope),recordingId,hash,input.markdown,new Date(occurredAt).toISOString(),stamp,actor);
     const body = {title:source.title,occurredAt:new Date(occurredAt).toISOString(),lines};
+    if (document) {
+      body.callAssessment=assessment;
+      body.callFingerprint=assessCall(lines,body.callAssessment);
+      body.workMemberId=id ? source.workMemberId : lead.wecom?.memberId;
+    }
     db.prepare('INSERT INTO speaker_reviews VALUES(?,?,?,?,?,?,?,?)')
       .run(...keys(scope),recordingId,version+1,actor,stamp,JSON.stringify(body));
     if(document) recordArchiveChange(storage, scope.customerId, 'markdown', recordingId, stamp, { revision:version+1 });
     if(!document)commitAudio(db,rec,version+1,externalTranscript(lines,false),actor);
     if(input.position)link(input.position,recordingId);
     if(document||input.position)queue(scope.customerId,db);
-    return {recordingId,version:version+1,document,turns:lines.length};
+    return {recordingId,version:version+1,document,turns:lines.length,...(document && {phoneTranscript:!!body.callFingerprint})};
   });
 }

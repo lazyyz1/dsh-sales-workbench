@@ -61,7 +61,7 @@ export function screenshotUploadStatus(lead, committedAt, now) {
 // 第一层「系统状态标」：只读，由状态派生，前端不可编辑。旧版无 custom/product 之分的标签（需求、渠道等）原样附在后面，
 // 因为前端收到 systemTags 数组后不再从 tags 里自己派生。
 export function systemTags(lead, crm, grade, bucket) {
-  const labels = [!grade.nonTarget && ['chain_owner', 'single_owner'].includes(crm.identity) && '目标客户', grade.nonTarget && '非目标',
+  const labels = [crm.identity==='teacher' && '老师', crm.identity==='teacher' && isTopProspect(grade) && !crm.contactRestricted && '核实谁拍板、谁付款', !grade.nonTarget && ['chain_owner', 'single_owner'].includes(crm.identity) && '目标客户', grade.nonTarget && '非目标',
     bucket?.reason === 'never_contacted' && '未首联', grade.reviewDue && '待复核', grade.returning && '回流',
     crm.terminalType === 'sleeping' && '休眠', lead.wecom?.removed && '已删', crm.contactRestricted && '勿扰',
     bucket?.touchedToday && '今日已跟进'];

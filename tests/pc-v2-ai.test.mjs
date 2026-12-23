@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { buildClient } from '../scripts/build-client.mjs';
 
 // 电脑端 AI 军师：用最小的假 React 检查结构，纯逻辑直接调用。
-function load(exportsList, { fetch } = {}) {
+function load(exportsList, { fetch, onState = () => {} } = {}) {
   let factory;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };');
@@ -14,7 +14,7 @@ function load(exportsList, { fetch } = {}) {
       [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
   const react = {
     Fragment: 'fragment',
-    useState: value => [typeof value === 'function' ? value() : value, () => {}],
+    useState: value => [typeof value === 'function' ? value() : value, onState],
     useEffect() {},
     useRef: () => ({ current: null }),
     createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
@@ -554,9 +554,9 @@ test('换令牌失败时给出绑定企微的提示，不重试业务接口', as
   assert.deepEqual(urls, ['/sales/team-api/pc-mobile-session']);
 });
 
-test('军师回答带客户原话、下一步和草稿用途名，点原话回档案，材料失效后不再显示', () => {
-  const { CoachAssistantBubble, coachHistoryToMessages } = load(['CoachAssistantBubble', 'coachHistoryToMessages']);
-  const located = [], planned = [];
+test('军师回答带客户原话、下一步和草稿用途名，原话就地展开，材料失效后不再显示', () => {
+  const located = [], planned = [], updates=[];
+  const { CoachAssistantBubble, coachHistoryToMessages } = load(['CoachAssistantBubble', 'coachHistoryToMessages'], {onState:value=>updates.push(value)});
   const quote = { text: '就是怕老师学不会。', origin: 'chat', evidenceId: 'm1', location: { messageId: 'm1' }, at: '2026-12-20T02:00:00Z' };
   const raw = { messageId: 'a1', role: 'assistant', text: '先打消顾虑。', refs: [], quotes: [quote, { text: 3 }], nextStep: '约他看一节试听课',
     drafts: [{ id: 'D1', label: '先打消顾虑', text: '最担心哪一步？', refs: [] }, { id: 'D2', text: '方便聊聊吗？', refs: [] }] };
@@ -567,8 +567,8 @@ test('军师回答带客户原话、下一步和草稿用途名，点原话回�
   const tree = draw();
   assert.match(text(tree), /他说过「就是怕老师学不会。」.*先打消顾虑说法 2.*下一步约他看一节试听课/);
   button(tree, '「就是怕老师学不会。」').props.onClick();
-  assert.equal(located[0].excerpt, quote.text);
-  assert.equal(located[0].evidenceId, 'm1');
+  assert.deepEqual(located, [], '留在当前会话');
+  assert.deepEqual(updates.slice(-3),[true,0,null], '打开原文并清除上一条的页码和内容');
   button(tree, '加入计划').props.onClick();
   assert.deepEqual(planned, ['约他看一节试听课']);
   assert.match(text(draw({}, { items: [{ id: 'p1', title: '约他看一节试听课', state: 'pending' }] })), /已加入计划/, '重开对话仍认得已建的计划');

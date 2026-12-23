@@ -122,8 +122,8 @@ export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio
         }
         const recordings = recordingLinks.list(lead, identity);
         const docs=materialRows(db,{tenantId:tenant,corpId:lead.wecom.corpId,customerId},true);
-        for (const {recordingId,kind,occurredAt,state,transcriptVersion} of docs)
-          recordings.push({recordingId,kind,occurredAt,state,transcriptVersion});
+        for (const {recordingId,kind,occurredAt,state,transcriptVersion,phoneTranscript} of docs)
+          recordings.push({recordingId,kind,occurredAt,state,transcriptVersion,phoneTranscript});
         if (recordings.length) page.recordings = recordings;
         const positions = callPositions(db, { tenantId:tenant, corpId:lead.wecom.corpId, customerId }, recordings);
         if (positions.length) page.positions = positions;

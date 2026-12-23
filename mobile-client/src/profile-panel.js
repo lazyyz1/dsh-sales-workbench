@@ -1,4 +1,5 @@
-import { profileChangeList, profileMissingSummary, profileOriginLabel, profilePartitionGroups, profileProgressSummary, profileVisibleCount } from './profile-facts.js';
+import { pagePrompt } from './page-dialog.js';
+import { profileSourcePath, profileCanCorrect, profileChangeList, profileMissingSummary, profileOriginLabel, profilePartitionGroups, profileProgressSummary, profileVisibleCount } from './profile-facts.js';
 import { actionButton, element } from './ui.js';
 import { chatSheet } from './pages/chat-workspace.js';
 
@@ -32,7 +33,57 @@ export function renderFactsProfileError(error, onRetry) {
   return card;
 }
 
-export function openFactsEvidenceSheet({ fieldView, focusEntry = null, readOnly = false, busy = false, signal, formatTime, onReview, onLocate }) {
+function originalButton(parent,profile,item,request,signal) {
+  const panel=element('div',undefined,'facts-ev-quote');
+  panel.hidden=true;
+  let serial=0, blobUrl;
+  const clear=()=>{
+    ++serial;
+    if(blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl=null;
+    panel.replaceChildren();
+  };
+  signal?.addEventListener('abort',clear,{once:true});
+  async function load(offset) {
+    clear();
+    const ticket=serial;
+    panel.textContent='正在读取原文…';
+    try {
+      const data=await request(profileSourcePath(profile,item,offset),{signal});
+      if(signal?.aborted || serial!==ticket) return;
+      panel.replaceChildren();
+      if(data.before)panel.append(actionButton('前五句',()=>load(offset-5)));
+      for(const line of data.rows)panel.append(element(line.hit?'mark':'p',line.speaker+' · '+line.text));
+      if(data.after)panel.append(actionButton('后五句',()=>load(offset+5)));
+      if(data.audio) {
+        const play=actionButton('播放对应录音',async()=>{
+          play.disabled=true;
+          try {
+            const blob=await request.fetchBlob(data.audio.url,{signal,customerId:profile.id,timeoutMs:120000});
+            if(signal?.aborted||serial!==ticket||!panel.isConnected)return;
+            blobUrl=URL.createObjectURL(blob);
+            const audio=element('audio');
+            audio.controls=true;
+            audio.src=blobUrl+'#t='+data.audio.start+(data.audio.end>data.audio.start?','+data.audio.end:'');
+            play.replaceWith(audio);
+            await audio.play().catch(()=>{});
+          } catch {play.textContent='播放失败，请重试'; play.disabled=false;}
+        });
+        panel.append(play);
+      }
+    }catch {if(!signal?.aborted&&serial===ticket)panel.textContent='原文已变更或不可见，请刷新后重试。';}
+  }
+  parent.append(panel);
+  const button=actionButton('看原文',()=>{
+    panel.hidden=!panel.hidden;
+    button.textContent=panel.hidden?'看原文':'收起原文';
+    button.setAttribute('aria-expanded',String(!panel.hidden));
+    if(panel.hidden)clear();else void load(0);
+  });
+  return button;
+}
+
+export function openFactsEvidenceSheet({ profile, request, fieldView, focusEntry = null, readOnly = false, busy = false, signal, formatTime, onReview, onLocate }) {
   const sheet = chatSheet(fieldView.label + ' · 依据', signal);
   const body = sheet.body;
   body.classList.add('facts-evidence-sheet');
@@ -69,7 +120,7 @@ export function openFactsEvidenceSheet({ fieldView, focusEntry = null, readOnly 
 
     const ops = element('div', undefined, 'facts-ev-ops');
     if (item && (item.origin || item.evidenceId || item.location)) {
-      const locateBtn = actionButton('看原文', () => {
+      const locateBtn = request && item.evidenceId ? originalButton(card,profile,item,request,signal) : actionButton('看原文', () => {
         sheet.close();
         onLocate?.(item);
       });
@@ -115,7 +166,7 @@ export function renderFactsProfilePanel({
   onRestoreField,
   onAskGap = null,
   onInspectField,
-  onLocateEvidence,
+  onLocateEvidence, request, signal,
 }) {
   const wrap = element('section', undefined, 'detail-card facts-profile');
   wrap.setAttribute('aria-label', '客户画像');
@@ -242,11 +293,22 @@ export function renderFactsProfilePanel({
             eOps.append(inspectBtn);
           }
           if (entry.item && (entry.item.origin || entry.item.evidenceId || entry.item.location) && onLocateEvidence) {
-            const srcBtn = actionButton('看原文', () => onLocateEvidence(entry.item));
+            const srcBtn = request && entry.item.evidenceId ? originalButton(main,profile,entry.item,request,signal) : actionButton('看原文', () => onLocateEvidence(entry.item));
             srcBtn.className = 'action quiet facts-btn facts-btn-sm';
             eOps.append(srcBtn);
           }
-          if (!readOnly && entry.kind === 'candidate' && entry.item?.id && onReview) {
+          if (!readOnly && profileCanCorrect(entry.item) && onReview) {
+            const apply=correction=>onReview({...entry.item,correction},'correct');
+            if(entry.item.options) {
+              main.append(element('small',entry.item.question));
+              for(const value of entry.item.options)eOps.append(actionButton(value,()=>apply(value)));
+            }
+            eOps.append(actionButton('修正',async()=>{
+              const value=await pagePrompt('修正这条画像，清空可删除',entry.value,{signal,allowEmpty:true,maxLength:240,okLabel:'保存'});
+              if(value!==null&&!signal?.aborted)apply(value.trim());
+            }));
+          }
+          if (!readOnly && entry.kind === 'candidate' && !entry.item?.tentative && entry.item?.id && onReview) {
             const okBtn = actionButton('确认', () => onReview(entry.item, 'accept'));
             okBtn.className = 'action cobalt-soft facts-btn facts-btn-sm';
             okBtn.disabled = busy;

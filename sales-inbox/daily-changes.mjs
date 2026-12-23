@@ -19,6 +19,10 @@ export function createDailyChanges(storage) {
         ['intake_event_facts', r => stamp(r + '.occurred_at'), null, r => r + ".event_type IN ('added','re_added')"],
         ['confirmed_screenshot_batches', r => r + '.committed_at', null],
       ];
+      if (db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('transcript_materials','speaker_reviews')").get().n===2) {
+        sources.push(['speaker_reviews', r=>stamp('(SELECT created_at FROM transcript_materials m WHERE m.id='+r+'.id AND m.tenant='+r+'.tenant AND m.corp='+r+'.corp AND m.customer='+r+'.customer)'),
+          null, r=>r+".id LIKE 'md-%' AND "+r+".body->'$.callAssessment' IS NOT NULL"]);
+      }
       for (const [table, time, keys, scope] of sources) {
         if (!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(table)) continue;
         // A feature can create its source table after a report was published. Catch
@@ -40,6 +44,21 @@ export function createDailyChanges(storage) {
             BEGIN UPDATE daily_run_windows SET revision=revision+1 WHERE ${condition}; END`);
         }
       }
+      // Audio supersedes a same-minute document even when it was uploaded on
+      // another business day. Recalculate that document's original window too.
+      if (db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('transcript_materials','phone_recordings','speaker_reviews')").get().n===3) {
+        for (const event of ['INSERT','UPDATE','DELETE']) {
+          const ref=event==='DELETE'?'OLD':'NEW';
+          db.exec(`CREATE TRIGGER IF NOT EXISTS daily_md_audio_${event} AFTER ${event} ON phone_recordings
+            BEGIN UPDATE daily_run_windows SET revision=revision+1 WHERE EXISTS (
+              SELECT 1 FROM transcript_materials m JOIN speaker_reviews s ON s.id=m.id AND s.tenant=m.tenant
+              WHERE m.tenant=${ref}.tenant AND m.customer=${ref}.customer_id
+              AND s.body->>'$.callFingerprint' IS NOT NULL
+              AND unixepoch(m.occurred_at)/60=unixepoch(${ref}.body->>'$.occurredAt')/60
+              AND start<=unixepoch(m.created_at,'subsec')*1000 AND end>unixepoch(m.created_at,'subsec')*1000);
+            END`);
+        }
+      }
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customers'").get()) {
         // A relation or quick note can arrive long after the customer. Check both
         // sides of edits so moving or revoking an event also dirties its old day.
@@ -58,6 +77,23 @@ export function createDailyChanges(storage) {
         }
       }
       if (db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('evidence_messages','confirmed_screenshot_batches')").get().n === 2) {
+        // Confirmation may happen after the cutoff. Invalidate the original
+        // upload window as well as the receipt window, without resending a card.
+        if (db.prepare("SELECT 1 FROM pragma_table_info('evidence_messages') WHERE name='observed_at'").get()) {
+          for (const event of ['INSERT','UPDATE','DELETE']) {
+            const ref=event==='DELETE'?'OLD':'NEW';
+            db.exec(`CREATE TRIGGER IF NOT EXISTS daily_shot_upload_${event} AFTER ${event} ON confirmed_screenshot_batches
+              BEGIN UPDATE daily_run_windows SET revision=revision+1 WHERE EXISTS (
+                SELECT 1 FROM evidence_messages e WHERE e.batch_id=${ref}.batch_id AND e.customer_id=${ref}.customer_id
+                  AND e.tenant_key=${ref}.tenant_id AND e.corp_id=${ref}.corp_id
+                  AND ${stamp('e.observed_at')}>=start AND ${stamp('e.observed_at')}<end);
+              END`);
+          }
+          db.exec(`CREATE TRIGGER IF NOT EXISTS daily_uploaded_evidence_revoke AFTER UPDATE OF revoked_at ON evidence_messages
+            WHEN OLD.revoked_at IS NOT NEW.revoked_at AND NEW.source='screenshot_vlm'
+            BEGIN UPDATE daily_run_windows SET revision=revision+1
+              WHERE ${stamp('NEW.observed_at')}>=start AND ${stamp('NEW.observed_at')}<end; END`);
+        }
         db.exec(`CREATE TRIGGER IF NOT EXISTS daily_window_evidence_update
           AFTER UPDATE OF revoked_at,direction ON evidence_messages
           WHEN OLD.revoked_at IS NOT NEW.revoked_at OR OLD.direction IS NOT NEW.direction

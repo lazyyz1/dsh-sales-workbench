@@ -202,7 +202,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const flow = [
       ['added','新加好友',v2Signals.newCustomers,'同一客户每个业务日只计首次有效外部加微，按实际添加时的工作号归属。'],
       ['firstContacted','已首联',v2Signals.firstContacted,'按 CRM 首次联系时间的业务日期，每位客户计一次。'],
-      ['effectiveComm','有效沟通',v2Signals.effectiveComm,'按日报结算窗口统计速记或截图确认标为“挖出痛点”、速记标为“已接通”或上传未撤销通话录音的客户，整个所选期间每位客户计一次。'],
+      ['effectiveComm','有效沟通',v2Signals.effectiveComm,'按上传或保存日统计新增聊天截图、跟进记录、录音和核实的通话转录。同一客户每天最多一次，跨日分别累计。'],
       ['won','成交',won,'按日报结算窗口汇总销售已确认的成交登记单数。'],
     ].map(([key,label,count,definition]) => ({ key,label,count,definition }));
     const rows = list => reviewAllowed ? list : list.map(row => ({ ...row, redlineOpen: null }));
@@ -241,7 +241,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const uploadSuggested = total('uploadSuggested');
     const uploadWeekDone = total('uploadWeekDone');
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
-      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline, saOverdue,
+      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline, saOverdue, saTeachers: total('saTeachers'),
       saHealth: saPipeline ? Math.round((saPipeline - saOverdue) * 100 / saPipeline) / 100 : null,
       uploadSuggested, uploadWeekDone,
       redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? alertCount(redlines) : total('redlineOpen'),

@@ -54,7 +54,7 @@ const speech=[
 function extract([text,field,value,assertion='statement'],override={}) {
   const [s]=segmentsFor(materialTurns({id:'c'},[{id:'m',direction:'incoming',source:'screenshot_vlm',
     at:'2026-12-01T00:00:00Z',text}],[]));
-  return extractSegment(s,{facts:[{ref:'t1',field,value,quote:text,assertion,...override}]});
+  return extractSegment(s,{facts:[{ref:'t1',field,value,quote:text,assertion,...(field==='competitor' && {usage:'active',subject:'customer',category:'peer'}),...override}]});
 }
 
 test('口语 24 句和另外 30 种说法逐条保留，部分陈述和问题共存',()=>{

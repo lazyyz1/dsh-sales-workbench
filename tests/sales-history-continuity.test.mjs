@@ -159,14 +159,14 @@ test('跨工作号交接后同一客户的历史业绩不落到新号，窄范�
   assert.deepEqual([old.wechatAdded,old.communicationConfirmed,old.saleAmount,old.paymentAmount],[1,1,680,100]);
 });
 
-test('同一客户相邻两个业务日分别沟通，调岗后日报按 22 点切日，看板期间客户去重不变', async t=>{
+test('同一客户相邻两个业务日分别沟通，调岗后日报按 22 点切日，看板跨日分别计入', async t=>{
   const f=setup(t);
   const early='2026-12-10T13:59:59.000Z',late='2026-12-10T14:00:00.000Z';
   f.customer('cutoff',{events:[early,late].map(at=>({type:'follow',at,employeeId:f.seller.id,workMemberId:f.seller.name,quickTags:['已接通']}))});
   f.advance(Date.parse(late)-f.now()+12*3600000);
   f.observe('od_other');
   const b=await f.read(undefined,'week');
-  assert.equal(flow(b).effectiveComm,1);
+  assert.equal(flow(b).effectiveComm,2);
   assert.equal(measure(b,'communicationConfirmed'),2);
   assert.equal(flow(await f.read([f.manager.id],'week')).effectiveComm,0);
 });

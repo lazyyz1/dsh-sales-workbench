@@ -1,3 +1,5 @@
+import { legacyArchiveActor } from './followup-events.mjs';
+import { reviewedCalls } from './markdown-calls.mjs';
 import { businessTimezone, instantForDate, shiftBusinessDate } from './business-clock.mjs';
 import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
@@ -17,49 +19,60 @@ export function dailyWindow(date, profile) {
     label: previous + ' ' + cutoff + ' 至 ' + date + ' ' + cutoff, timezone };
 }
 
-// 按确认时间归日；草稿可跨 22:00（21:50 上传、22:05 确认计入次日），但识别出的消息若是旧截图去重回来的则不计。
-const DRAFT_GRACE_MS = 6 * 3600000;
+// Confirmed, new screenshot evidence counts on the upload day, regardless of
+// message direction or the historical chat timestamp. A replay has no new rows.
 function screenshotSource(db) {
-  const columns = new Set(db.prepare("PRAGMA table_info(confirmed_screenshot_batches)").all().map(r => r.name));
-  const hasDrafts = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='pending_screenshot_batches'").get();
-  const owners = ['owner_id','person_id'].filter(key => columns.has(key)).map(key => "nullif(b." + key + ",'')");
-  if (hasDrafts) owners.push("nullif(p.person_id,'')");
-  // Upload observation precedes recognition. A fully deduplicated receipt can only date its own draft.
-  const observed = `(SELECT round(unixepoch(min(e.observed_at),'subsec')*1000) FROM evidence_messages e
-    WHERE e.batch_id=b.batch_id AND e.tenant_key=b.tenant_id AND e.corp_id=b.corp_id AND e.customer_id=b.customer_id)`;
-  const uploaded = hasDrafts ? 'coalesce(' + observed + ',p.created_at)' : observed;
-  return { owner: owners.length ? 'coalesce(' + [...owners,'NULL'].join(',') + ')' : 'NULL',
-    from: `FROM confirmed_screenshot_batches b
-      ${hasDrafts ? 'LEFT JOIN pending_screenshot_batches p ON p.batch_id=b.batch_id AND p.tenant_key=b.tenant_id AND p.corp_id=b.corp_id AND p.customer_id=b.customer_id' : ''}`,
-    active: columns.has('revoked_at') ? 'b.revoked_at IS NULL' : '1',
-    effectiveSince: start => `${uploaded} >= (${start} - ${DRAFT_GRACE_MS}) AND EXISTS (
-        SELECT 1 FROM json_each(b.evidence_ids_json) ref JOIN evidence_messages e ON e.id=ref.value
-        WHERE e.tenant_key=b.tenant_id AND e.corp_id=b.corp_id AND e.customer_id=b.customer_id
-          AND e.direction='incoming' AND e.revoked_at IS NULL)` };
+  const columns = name=>new Set(db.prepare('SELECT name FROM pragma_table_info(?)').all(name).map(r=>r.name));
+  const batches=columns('confirmed_screenshot_batches');
+  const drafts=columns('pending_screenshot_batches');
+  const owners=['owner_id','person_id'].filter(key=>batches.has(key)).map(key=>"nullif(b."+key+",'')");
+  if (drafts.has('person_id')) owners.push("nullif(p.person_id,'')");
+  return {
+    owner:owners.length?'coalesce('+[...owners,'NULL'].join(',')+')':'NULL',
+    joins:drafts.size?'LEFT JOIN pending_screenshot_batches p ON p.batch_id=b.batch_id AND p.tenant_key=b.tenant_id AND p.corp_id=b.corp_id AND p.customer_id=b.customer_id':'',
+    at:"coalesce(round(unixepoch(e.observed_at,'subsec')*1000),b.committed_at)",
+    active:batches.has('revoked_at')?'b.revoked_at IS NULL':'1',
+  };
 }
 
-export function screenshotCustomers(db, tenant, start, end) {
-  if (!tenant || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get()) return [];
-  const source = screenshotSource(db);
+// Each batch is returned once. Old schemas without messages still provide
+// the confirmation timestamps used by upload reminders, but no follow-up credit.
+function screenshotBatches(db, tenant, {start,end}={}) {
+  if (!tenant) return [];
+  const source=screenshotSource(db);
+  const evidence=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='evidence_messages'").get();
+  const join=evidence ? `LEFT JOIN json_each(b.evidence_ids_json) ref
+    LEFT JOIN evidence_messages e ON e.id=ref.value AND e.batch_id=b.batch_id
+      AND e.tenant_key=b.tenant_id AND e.corp_id=b.corp_id AND e.customer_id=b.customer_id
+      AND e.revoked_at IS NULL AND e.source='screenshot_vlm'
+      AND e.direction IN ('incoming','outgoing') AND trim(e.content)<>''
+      AND trim(e.content) NOT IN ('未接通','对方未接听','对方已取消','已取消','未接听','无应答')` : '';
+  const time=evidence ? 'min('+source.at+') FILTER (WHERE e.id IS NOT NULL)' : 'NULL';
+  const range=start!=null?'HAVING uploadedAt>=? AND uploadedAt<?':'';
   return db.prepare(`SELECT b.corp_id AS corpId,b.customer_id AS customerId,b.committed_at AS confirmedAt,
-    ${source.owner} AS ownerId ${source.from} WHERE b.tenant_id=? AND ${source.active}
-    AND b.committed_at>=? AND b.committed_at<? AND ${source.effectiveSince('?')}`).all(tenant,start,end,start);
+    ${time} AS uploadedAt,${source.owner} AS ownerId
+    FROM confirmed_screenshot_batches b ${source.joins} ${join}
+    WHERE b.tenant_id=? AND ${source.active}
+    GROUP BY b.batch_id ${range} ORDER BY uploadedAt,b.batch_id`).all(tenant,...(range?[start,end]:[]));
 }
 
-// One group per customer and corp, retaining receipt ownership for historical handoffs.
-export function boardScreenshotStats(db, tenant, windows, weekStart, at) {
-  const source = screenshotSource(db);
-  const evidence = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='evidence_messages'").get();
-  const effective = evidence ? `w.start IS NOT NULL AND ${source.effectiveSince('w.start')}` : '0';
-  return db.prepare(`WITH windows AS MATERIALIZED (
-      SELECT value->>0 AS start,value->>1 AS end FROM json_each(?))
-    SELECT b.corp_id AS corpId,b.customer_id AS customerId,max(b.committed_at) AS lastAt,
-      max(b.committed_at BETWEEN ? AND ?) AS doneThisWeek,
-      json_group_array(json_object('ownerId',${source.owner},'confirmedAt',b.committed_at)
-        ORDER BY b.committed_at,b.batch_id) FILTER (WHERE ${effective}) AS receipts
-    ${source.from} LEFT JOIN windows w ON b.committed_at>=w.start AND b.committed_at<w.end
-    WHERE b.tenant_id=? AND ${source.active} GROUP BY b.corp_id,b.customer_id`)
-    .all(JSON.stringify(windows.map(w => [w.start,w.end])),weekStart,at,tenant);
+export function screenshotCustomers(db,tenant,start,end) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get()) return [];
+  return screenshotBatches(db,tenant,{start,end});
+}
+
+export function boardScreenshotStats(db,tenant,windows,weekStart,at) {
+  const grouped=new Map();
+  for (const batch of screenshotBatches(db,tenant)) {
+    const {corpId,customerId,confirmedAt,uploadedAt}=batch;
+    const key=JSON.stringify([corpId,customerId]);
+    if (!grouped.has(key)) grouped.set(key,{corpId,customerId,lastAt:0,doneThisWeek:false,receipts:[]});
+    const row=grouped.get(key);
+    row.lastAt=Math.max(row.lastAt,confirmedAt);
+    if (confirmedAt>=weekStart && confirmedAt<=at) row.doneThisWeek=true;
+    if (uploadedAt!=null && windows.some(w=>uploadedAt>=w.start && uploadedAt<w.end)) row.receipts.push(batch);
+  }
+  return [...grouped.values()];
 }
 
 export function windowRecordings(db, tenant, start, end) {
@@ -70,7 +83,12 @@ export function windowRecordings(db, tenant, start, end) {
     FROM phone_recordings WHERE tenant=? AND body->>'$.revokedAt' IS NULL
       AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<?`).all(tenant, start, end);
   const byCustomer = Map.groupBy(recordings, r => r.customerId);
-  return lead => byCustomer.get(lead.id);
+  const docs=Map.groupBy(reviewedCalls(db,tenant,start,end),r=>JSON.stringify([r.corpId,r.customerId]));
+  return lead => {
+    const md=docs.get(JSON.stringify([lead.wecom?.corpId,lead.id]));
+    const rows=byCustomer.get(lead.id);
+    return md ? [...(rows||[]),...md] : rows;
+  };
 }
 
 export function dailyInputs(db, tenant, start, end, rosterStart, options) {
@@ -95,13 +113,29 @@ export function dailyInputs(db, tenant, start, end, rosterStart, options) {
 }
 
 // 同一份客户事件和录音供按人、按号及看板统计。录音按上传时间，不能用通话时间或入档 touch。
-export function effectiveCommunications(lead, recordings, contains = () => true, people) {
+export function effectiveCommunications(lead, recordings, contains = () => true, people, screenshots) {
   const result = [];
   for (const event of lead.events ?? []) {
-    if (!Array.isArray(event?.quickTags) || event.type === 'attempt' || event.revokedAt ||
-        !(event.quickTags.includes('挖出痛点') || event.quickTags.includes('已接通')) || !contains(event.at)) continue;
-    const ownerId = people && !people.has(event.employeeId) ? businessOwnerAt(lead, event.at) : event.employeeId;
-    result.push({ ownerId, at: event.at, member:event.workMemberId || communicationMember(lead,ownerId,event.at) });
+    const tags=Array.isArray(event.quickTags)?event.quickTags:[];
+    if (event.revokedAt || event.type==='attempt' || tags.includes('未接通') || event.actor===legacyArchiveActor) continue;
+    // Screenshot pain points are saved alongside the batch. Use its live evidence
+    // so revocation and late confirmation cannot create a second activity.
+    if (event.source==='screenshot' && event.sourceId && event.type==='follow') continue;
+    const follow=event.type==='follow' && (event.text?.trim() || tags.length);
+    if (!follow && !tags.includes('挖出痛点') && !tags.includes('已接通')) continue;
+    const at=event.recordedAt || event.at;
+    if (!contains(at)) continue;
+    const actor=event.employeeId || event.recordedBy;
+    const ownerId = !actor || people && !people.has(actor) ? businessOwnerAt(lead,at) : actor;
+    result.push({ ownerId, at, member:event.workMemberId || communicationMember(lead,ownerId,at) });
+  }
+  for (const shot of screenshots ?? []) {
+    const time=shot.uploadedAt ?? shot.confirmedAt;
+    if (shot.customerId!==lead.id || shot.corpId!==lead.wecom?.corpId || !Number.isFinite(time)) continue;
+    const at=new Date(time).toISOString();
+    if (!contains(at)) continue;
+    const ownerId=shot.ownerId || businessOwnerAt(lead,at);
+    result.push({ownerId,at,member:communicationMember(lead,ownerId,at)});
   }
   for (const call of recordings?.(lead) ?? []) {
     if (!call.revokedAt && contains(call.uploadedAt)) {
@@ -115,7 +149,7 @@ export function effectiveCommunications(lead, recordings, contains = () => true,
 
 export const dealRegistrationTime = row => row.confirmedAt || (row.source === 'manual' && row.createdAt);
 
-export function dailyPreview({ date, today, window, people, leads, recordings, tenant, friends = [], deals, acquisition }) {
+export function dailyPreview({ date, today, window, people, leads, recordings, screenshots=[], tenant, friends = [], deals, acquisition }) {
   const contains = value => {
     if (!value) return false;
     const at = new Date(value).getTime();
@@ -125,6 +159,7 @@ export function dailyPreview({ date, today, window, people, leads, recordings, t
     wechatAdded: 0, communicationConfirmed: 0, phoneCalls: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0,
     appointmentConfirmed: 0, diagnosisConfirmed: 0, newLeads: 0 }));
   const byId = new Map(rows.map(row => [row.id, row]));
+  const byCustomer=Map.groupBy(screenshots,s=>s.customerId);
   const included = new Map(leads.map(lead => [lead.id, lead]));
   const customers = new Map(people.map(p => [p.id, new Set()]));
   // 同日跨人重加只归首条可见接待事实。即便事实不在人员范围内，也不能回退到首次添加重复归账。
@@ -146,9 +181,10 @@ export function dailyPreview({ date, today, window, people, leads, recordings, t
       owner.wechatAdded++;
       if (result.winner) (owner.acquisitionRefs ??= []).push(result.winner.ref);
     }
-    for (const { ownerId, recording } of effectiveCommunications(lead, recordings, contains, byId)) {
+    const activity=effectiveCommunications(lead,recordings,contains,byId,byCustomer.get(lead.id)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+    for (const [index,{ownerId,recording}] of activity.entries()) {
       if (!byId.has(ownerId)) continue;
-      customers.get(ownerId).add(lead.id);
+      if (!index) customers.get(ownerId).add(lead.id);
       if (recording) byId.get(ownerId).phoneCalls++;
     }
   }

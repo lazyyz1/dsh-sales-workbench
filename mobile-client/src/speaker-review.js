@@ -291,6 +291,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
       item.append(quotes);
       list.append(item);
     }
+    if(preview.document)card.append(el('p',preview.possibleCall?'疑似电话或语音通话，确认本人并核实对话后参与统计。':'通话依据不足，不计电话。确认本人的原话仍可用于评级。','sp-muted'));
     card.append(list);
     const ops=el('div',null,'sp-quick-actions');
     const confirmBtn=button('确认无误',()=>void submit(true),'sp-btn sp-primary sp-quick-confirm');
@@ -349,7 +350,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     let host=null;
     if(preview.document){
       const doc=el('div',null,'sp-doc');
-      doc.append(el('b',preview.title||file?.name||'MD 转写'),el('small','仅作背景','sp-tag'));
+      doc.append(el('b',preview.title||file?.name||'MD 转写'),el('small',preview.possibleCall?'疑似电话或语音通话，核对双方及客户本人后判断是否计入通话':'未识别为电话，不计通话','sp-tag'));
       box.append(doc);host=doc;
       if(!source.recordingId){
         const row=el('div',null,'sp-when');
@@ -565,7 +566,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     const name=el('input');name.value=line.name;name.maxLength=80;name.required=true;name.placeholder='例如：王老师';
     const job=el('input');job.value=line.job || '';job.maxLength=30;job.placeholder='选填，例如：机构负责人';
     const primary=el('input');primary.type='checkbox';primary.checked=!!line.primary;
-    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,preview.document?' 已确认是客户本人（只进画像，不作评级依据）':' 已确认是客户本人（可作评级原话）');
+    const primaryLabel=el('label',null,'sp-check');primaryLabel.append(primary,preview.document?' 已确认是客户本人（原话可作评级依据，标注来自 MD）':' 已确认是客户本人（可作评级原话）');
     // Documents never count as customer quotes, so the switch only exists for recordings.
     const adjust=()=>{primaryLabel.hidden=side!=='客户方';if(primaryLabel.hidden)primary.checked=false;};
     const sideBox=segmented(sides,side,value=>{side=value;adjust();},'所属方');
@@ -645,7 +646,7 @@ export function openSpeakerReview({id,request,signal,file,recordingId,onSaved,po
     return !when.value?'请先填写沟通开始时间':!Number.isFinite(at)?'沟通开始时间无法识别，请重新选择':
       at>Date.now()+120000?'沟通开始时间不能晚于现在':'';
   }
-  // 一键确认时页面已写明「是客户本人」，录音中的唯一客户随之取得原话资格；文档仍只作背景。
+  // 一键确认时页面已写明「是客户本人」，录音和 MD 的本人原话可参与评级。
   async function submit(quick=false){
     if(submitting || !!edit || !preview)return;
     error.textContent='';resolve.hidden=true;

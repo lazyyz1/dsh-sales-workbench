@@ -141,7 +141,7 @@
         : status === 409 && ['VERSION_CONFLICT', 'NO_SUGGESTION', 'SUGGESTION_CHANGED'].includes(code) ? 'refresh' : 'message';
     const crmDefaultBucket = counts => Object.keys(crmBuckets).find(key => counts?.[key] > 0) || 'P0_URGENT';
     const crmGradeMarks = grade => [grade?.reviewDue && ['待复核 · 今日待更新', 'warn'], grade?.scale === 'chain' && ['连锁', ''],
-      grade?.scale === 'small' && ['小校区(封顶B)', ''], grade?.nonTarget && ['非目标', ''], grade?.returning && ['回流客户', '']]
+      grade?.scale === 'small' && ['小校区', ''], grade?.nonTarget && ['非目标', ''], grade?.returning && ['回流客户', '']]
       .filter(Boolean).map(([label, tone]) => h('span', { key: label, className: 'sales-meta-flag', 'data-tone': tone || undefined }, label));
 
     function crmListQuery(filters, page) {
@@ -482,14 +482,14 @@
         try {
           const updated = await v2Request('/customers/' + encodeURIComponent(id) + '/profile/review', {
             method: 'POST',
-            json: { version, id: item.id, decision, requestId },
+            json: { version, id: item.id, decision, requestId, ...(decision==='correct' && {value:item.correction}) },
             signal,
           });
           if (signal?.aborted) return;
           if (updated?.id && String(updated.id) !== String(id)) return;
           trackerRef.current.complete(version, item.id, decision);
           onReviewSettled?.();
-          setNotice({ text: decision === 'accept' ? '已确认该条事实' : '已标记为不对' });
+          setNotice({ text: decision==='correct' ? '画像已修正' : decision === 'accept' ? '已确认该条事实' : '已标记为不对' });
           onProfileUpdated?.(updated);
           onSaved?.();
         } catch (failure) {
@@ -523,6 +523,49 @@
     }
 
     // 四组客户事实画像（PC 端）：他是谁 / 他要什么 / 卡在哪 / 怎么跟
+    function ProfileOriginal({ profile, item, label='看原文', quote=false }) {
+      const [open,setOpen]=useState(false);
+      const [offset,setOffset]=useState(0);
+      const [data,setData]=useState(null);
+      const key=profileSourcePath(profile,item,offset);
+      useEffect(()=>{
+        if (!open) return;
+        const controller=new AbortController();
+        const options={signal:controller.signal};
+        const request=profile.version ? v2Request(key,options) :
+          v2Request('/customers/'+encodeURIComponent(profile.id)+'/profile',options)
+            .then(current=>v2Request(profileSourcePath(current,item,offset),options));
+        request.then(value=>{
+          if (!profile.version && !offset && !value.rows?.some(row=>row.hit && row.text.includes(item.text))) throw Error('原话已更新');
+          if (!controller.signal.aborted) setData({key,...value});
+        }).catch(()=>{ if (!controller.signal.aborted) setData({key,error:true}); });
+        return ()=>controller.abort();
+      },[key,open]);
+      const page=data?.key===key?data:null;
+      const audio=page?.audio;
+      return h(Fragment,null,
+        h('button',{type:'button',className:quote?'cx-rail-quote':'sales-button quiet txt','aria-expanded':open,
+          onClick:()=>{ setOpen(!open); setOffset(0); setData(null); }},open?'收起原文':label),
+        open && h('div',{className:'sales-facts-ev-quote',style:{width:'100%',flexBasis:'100%',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},
+          !page?'正在读取原文…':page.error?'原文已变更或不可见，请刷新后重试。':h(Fragment,null,
+            page.before && quietButton('前五句',{onClick:()=>setOffset(offset-5)}),
+            ...page.rows.map((line,index)=>h(line.hit?'mark':'div',{key:index,style:{display:'block',margin:'4px 0'}},line.speaker+' · '+line.text)),
+            page.after && quietButton('后五句',{onClick:()=>setOffset(offset+5)}),
+            audio && h('audio',{controls:true,preload:'none',style:{width:'100%'},'aria-label':'播放对应录音',
+              src:pcRecordingUrl(profile.id,audio.id)+'#t='+audio.start+(audio.end>audio.start?','+audio.end:'')}))));
+    }
+
+    function FactCorrection({item,busy,review}) {
+      if (!profileCanCorrect(item)) return null;
+      const apply=value=>review({...item,correction:value},'correct');
+      return h(Fragment,null,
+        item.options && h('span',null,item.question,...item.options.map(value=>quietButton(value,{key:value,disabled:busy,onClick:()=>apply(value)}))),
+        quietButton('修正',{disabled:busy,onClick:async()=>{
+          const value=await pagePrompt('修正这条画像，清空可删除',item.value,{allowEmpty:true,maxLength:240,okLabel:'保存'});
+          if (value!==null) apply(value.trim());
+        }}));
+    }
+
     function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
       const [editing, setEditing] = useState(null);
       const [draftVal, setDraftVal] = useState('');
@@ -650,10 +693,9 @@
                               'aria-label': '查看' + fv.label + '依据',
                               onClick: () => setInspecting({ fieldView: fv, focusEntry: entry }),
                             }),
-                            entry.item && (entry.item.origin || entry.item.evidenceId || entry.item.location) && onLocateEvidence && quietButton('看原文', {
-                              onClick: () => onLocateEvidence(entry.item),
-                            }),
-                            !readOnly && entry.kind === 'candidate' && entry.item?.id && h(Fragment, null,
+                            entry.item?.evidenceId && h(ProfileOriginal,{profile,item:entry.item}),
+                            !readOnly && h(FactCorrection,{item:entry.item,busy:saving,review:reviewCandidate}),
+                            !readOnly && entry.kind === 'candidate' && !entry.item?.tentative && entry.item?.id && h(Fragment, null,
                               button('确认', {
                                 className: 'sales-button sales-ai-accept',
                                 disabled: saving,
@@ -717,9 +759,7 @@
                 item?.questionText && h('div', { className: 'sales-facts-ev-meta' }, '对应提问：' + item.questionText),
                 item?.answerQuote && h('div', { className: 'sales-facts-ev-meta' }, '已答复：' + item.answerQuote),
                 h('div', { className: 'sales-actions', style: { gap: '6px' } },
-                  item && (item.origin || item.evidenceId || item.location) && onLocateEvidence && quietButton('看原文', {
-                    onClick: () => { setInspecting(null); onLocateEvidence(item); },
-                  }),
+                  item?.evidenceId && h(ProfileOriginal,{profile,item}),
                   !readOnly && entry.kind === 'candidate' && item?.id && h(Fragment, null,
                     button('确认', { className: 'sales-button sales-ai-accept', disabled: saving, onClick: () => void reviewCandidate(item, 'accept') }),
                     quietButton('不对', { disabled: saving, onClick: () => void reviewCandidate(item, 'reject') }))));
@@ -2074,7 +2114,8 @@
                 onChange: event => setNoteNextDate(event.target.value),
               }))));
       const gradeReviewHint = factsProfile.profile?.grade?.reviewHint || card.grade?.reviewHint || null;
-      const gradeReviewHintButton = gradeReviewHint && h('button', {
+      const gradeReviewHintButton = gradeReviewHint && factsProfile.profile && gradeReviewHint.evidenceId ?
+        h('div',{className:'sales-facts-grade-hint'}, gradeReviewHint.reason, h(ProfileOriginal,{profile:factsProfile.profile,item:gradeReviewHint})) : gradeReviewHint && h('button', {
         type: 'button',
         className: 'sales-facts-grade-hint',
         'aria-label': (gradeReviewHint.label || '建议复核') + (gradeReviewHint.reason ? '：' + gradeReviewHint.reason : '') + '，点开看原文',

@@ -377,7 +377,7 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
     crmV2: { ...lead.crmV2, stage: 'contacting', sabcGrade: 'A', nextFollowAt: '2026-12-01' } }));
   const second = evidenceCustomer(f, 'second').id;
   f.storage.updateCustomer(second, lead => ({ ...lead, firstContacted: false,
-    crmV2: { ...lead.crmV2, stage: 'new', sabcGrade: 'S' } }));
+    crmV2: { ...lead.crmV2, stage: 'new', sabcGrade: 'S', identity:'teacher' } }));
   f.storage.transaction(() => f.storage.read(db => {
     createAccountHealthMonitor(db);
     const at = new Date(f.now()).toISOString();
@@ -429,7 +429,7 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
     // 逾期客户今天刚确认截图入档 → 今日已跟进，不再计入逾期。
-    p0Urgent: 1, p1Overdue: 0, saPipeline: 2, saOverdue: 0, saHealth: 1, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
+    p0Urgent: 1, p1Overdue: 0, saPipeline: 2, saTeachers: 1, saOverdue: 0, saHealth: 1, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
 });
 
 test('手机与 PC 证据分页保留历史来源，详情时间线和画像不透出证据枚举，聊天沿用原来源', async t => {

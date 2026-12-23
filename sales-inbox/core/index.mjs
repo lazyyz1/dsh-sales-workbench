@@ -345,12 +345,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const customerFacts = createCustomerFacts({storage, config:config.customerFacts, getLead, now, logger,
     tenantFor:()=>companyIdentity()?.tenantKey, readMessages:analysisMessages,
     readMaterials:factMaterials, canBackfill:()=>!pauseAi && !portraitAcceptance && !sandbox.settings().enabled,
-    generate:input=>generateCustomerAnalysis(input,modelOptions()), queueDossier:dossierQueue.queueDossier});
+    generate:input=>generateCustomerAnalysis(input,modelOptions()),
+    verify:input=>generateFollowupNotes(input,modelOptions()), queueDossier:dossierQueue.queueDossier});
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   const chatGrading = createChatGrading({ storage, customerFacts, load, getLead,
-    readMessages: analysisMessages, readRecordings, hasModel: () => !pauseAi && hasModel(), now,
+    readMessages: analysisMessages, readRecordings:readMaterials, hasModel: () => !pauseAi && hasModel(), now,
     deferStandalone: lead => {
       const job = dossierQueue.dossierJob(lead.id);
       return customerAnalysis.isRunning(lead.id) || Boolean(job && (!job.issue || job.issue==='客户材料正在分段整理') && /^(WECOM-|local-wecom-)/.test(lead.id));

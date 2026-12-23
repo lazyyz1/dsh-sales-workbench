@@ -318,7 +318,7 @@
       return [
         ['新加好友',count('wechatAdded','位'),'本期新增客户','users'],
         ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle'],
-        ['通话录音',count('phoneCalls','通'),'本期已计入','phone-call'],
+        ['打电话',count('phoneCalls','通'),'本期已计入','phone-call'],
         ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check'],
       ];
     }
@@ -598,7 +598,7 @@
                 h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
             : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
         allowBackfill && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
-        caption('有效沟通取日报服务按客户去重的结果。截图已保存只表示材料入档。电话按录音计，成交与收款按登记时间计。'));
+        caption('有效沟通按上传或保存日统计，新增聊天截图、跟进记录、录音或核实的通话转录，同一客户每天计一次。打电话只按录音和核实的通话转录去重计次。成交按确认时间计。'));
     }
 
     function teamAlerts({ ledger, report, onSettings, onReports }) {

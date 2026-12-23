@@ -485,6 +485,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     let outcome = 'failed';
     try {
       let grading = chatGrading?.analysisInput(lead);
+      if (grading?.requested && grading.conversation.some(r=>r.ref.startsWith('D'))) grading=undefined;
       if (grading?.requested && dossiers.customerFacts?.enabled(lead)) {
         // Mixed materials go through the existing standalone grading queue. A valid
         // citation alone cannot guarantee the model ignored an MD identity claim.
@@ -509,7 +510,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
         (window.evidence.some(item=>item.timelineOrder != null) ?
           '\n通话与聊天已按核对位置排列，按先后理解上下文。通话背景、销售转述、身份不明的内容不能当客户原话，缺少转写时不得推断约定。' : '') +
         (qualityContext ? '\n\n' + qualityInstructions : '') +
-        (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,identity,scale,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
+        (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,identity,scale,purpose,decisionMaker,decisionRef,decisionQuote,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
       answer = await generate({ instructions, messages: window.messages,
         customerContext: { ...customerContext, ...(snapshot.profile && enablePurchases && {
           productCatalog: snapshot.profile.products.map(({ productId, name, aliases }) => ({ productId, name, aliases })),

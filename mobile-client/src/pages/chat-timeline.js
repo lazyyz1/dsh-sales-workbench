@@ -30,7 +30,7 @@ function callEntry(row, options) {
   const card = element('li', undefined, 'chat-call');
   const title = element('div', undefined, 'chat-call-heading');
   if(rec.kind==='markdown'){
-    title.append(iconSvg('call',15),element('strong','MD 转写文档'),
+    title.append(iconSvg('call',15),element('strong',rec.phoneTranscript?'MD · 通话转录（按通话去重）':'MD 转写文档 · 未计通话'),
       actionButton('查看转写',()=>options.onTranscript(rec)));
     card.append(title);
     return card;

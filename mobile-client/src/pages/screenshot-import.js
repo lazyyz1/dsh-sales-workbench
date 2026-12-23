@@ -381,14 +381,14 @@ export function reviewScreenshots({ request, path, signal, customerName, draft, 
     const actions = element('div', undefined, 'sheet-actions');
     actions.append(discard, save);
 
-    // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通。
+    // 痛点仅作补充标记，确认新增聊天后按上传日计入有效沟通。
     const painCheckbox = element('input');
     painCheckbox.type = 'checkbox';
     const painLabel = element('label', undefined, 'shot-confirm-check');
     painLabel.append(painCheckbox, element('span', '这批聊天里挖出了客户痛点'));
 
     const foot = element('div', undefined, 'shot-foot');
-    foot.append(callBar, alertNode, painLabel, actions);
+    foot.append(callBar, alertNode, element('small','新增聊天确认后计入上传日的有效沟通，同一客户每天一次。'), painLabel, actions);
     dialog.append(head, confirmBox, legend, strip, list, foot, viewer);
 
     let receipt = null;

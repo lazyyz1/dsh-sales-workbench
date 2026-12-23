@@ -321,7 +321,7 @@
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
         } else if (rec?.kind==='markdown') {
           content.push(h('div',{...props,className:'internal call-position'},
-            h('div',{className:'call-line'},visIcon('file'),h('b',null,'MD 转写文档'),visualTime(rec.occurredAt),
+            h('div',{className:'call-line'},visIcon('file'),h('b',null,rec.phoneTranscript?'MD · 通话转录（按通话去重）':'MD 转写文档 · 未计通话'),visualTime(rec.occurredAt),
               h('button',{type:'button',className:'txt',onClick:()=>onTranscript(rec)},'查看转写'))));
         } else if (rec) {
           const audio = audioUrls[rec.recordingId];
