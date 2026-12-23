@@ -125,7 +125,7 @@ test('V2 snapshot, four date-scoped flows, communication and deal boundaries', a
   assert.deepEqual(values(board.v2Funnel.stages),{ new: 1,contacting: 2,proposal: 1,appointed: 1,won: 1 });
   assert.deepEqual(board.v2Funnel.stages.map(s => s.label),['未首联','沟通中','方案报价','已约时间','已成交']);
   assert.deepEqual(board.v2Funnel.closed,{ sleeping: 1,lost: 1 });
-  assert.deepEqual(values(board.v2Funnel.flow),{ added: 3,firstContacted: 7,effectiveComm: 2,won: 2 });
+  assert.deepEqual(values(board.v2Funnel.flow),{ added: 3,firstContacted: 7,effectiveComm: 3,won: 2 });
   assert.ok(board.v2Funnel.flow.every(s => s.definition));
   const leads = f.storage.listCustomers().map(r => r.body).filter(l => l.tenantKey === tenant);
   const window = dailyWindow(date);
@@ -134,7 +134,7 @@ test('V2 snapshot, four date-scoped flows, communication and deal boundaries', a
   assert.equal(values(board.v2Funnel.flow).effectiveComm,daily.totals.communicationConfirmed);
   assert.equal(values(board.v2Funnel.flow).won,daily.totals.sales);
   const week = await f.board(f.team,{ range: 'week' });
-  assert.deepEqual(values(week.v2Funnel.flow),{ added: 3,firstContacted: 8,effectiveComm: 2,won: 3 });
+  assert.deepEqual(values(week.v2Funnel.flow),{ added: 3,firstContacted: 8,effectiveComm: 5,won: 3 });
   assert.deepEqual(week.v2Funnel.stages,board.v2Funnel.stages);
 });
 
@@ -157,7 +157,7 @@ test('account and sales matrices reconcile with summary, period flow and health'
     .map(({corpId,userId,displayName}) => ({corpId,userId,displayName})));
   assert.equal(rep.accounts.length,2);
   assert.equal(rep.health,'danger');
-  assert.equal(rep.effectiveComm,2);
+  assert.equal(rep.effectiveComm,3);
   assert.equal(summary.riskyAccounts,2);
   assert.equal(rows.filter(a => ['warning','danger'].includes(a.health)).length,summary.riskyAccounts);
   for (const key of ['newCustomers','deletedByCustomer','p0Urgent','p1Overdue','saPipeline','saOverdue','uploadWeekDone','uploadSuggested','redlineOpen']) {
@@ -290,7 +290,7 @@ test('有效沟通按经办人和历史负责人归属，录音优先业务归�
   const window = dailyWindow(date);
   const daily = storage.read(db => dailyPreview({ window, date, today: date, people: [seller, manager],
     leads: storage.listCustomers().map(r => r.body), ...dailyInputs(db, tenant, window.start, window.end) }));
-  assert.deepEqual(daily.rows.map(r => [r.communicationConfirmed, r.phoneCalls]), [[1, 0], [3, 1]]);
+  assert.deepEqual(daily.rows.map(r => [r.communicationConfirmed, r.phoneCalls]), [[0, 0], [3, 1]]);
   assert.equal(daily.totals.communicationConfirmed, 3);
   const signals = collectSalesBoardV2Signals({ storage, accounts, tenantKey: tenant, at: f.now(),
     dates: [date, '2026-12-08'], scoped: () => true, reviewAllowed: false });
@@ -309,7 +309,7 @@ test('team, explicit roster, review scopes and tenant keep rows and metadata sco
   assert.equal(narrow.byWecomAccount.find(a => a.corpId === 'wwSecond').deputyId,null);
   assert.equal(narrow.v2Summary.newCustomers,2);
   assert.equal(narrow.v2Summary.redlineOpen,2);
-  assert.equal(narrow.bySales[0].effectiveComm,2);
+  assert.equal(narrow.bySales[0].effectiveComm,3);
   const partialReview = await f.board({ ...f.team,scopeOf: p => p === 'quality:review' ? 'SELF' : 'TEAM' });
   assert.equal(partialReview.v2Summary.redlineOpen,1);
   assert.equal(partialReview.byWecomAccount.find(a => a.corpId === 'wwSecond').redlineOpen,0);
@@ -467,7 +467,7 @@ test('V2 aggregation loads customer cards once and groups each fact source once 
     const grouped = queries.filter(q => q.includes('FROM ' + table) && q.includes('GROUP BY'));
     assert.equal(grouped.length,1,table);
   }
-  assert.equal(signals.effectiveComm,2);
+  assert.equal(signals.effectiveComm,3);
 });
 
 test('sales department HTTP response includes zero-activity accounts and both matrices', async t => {

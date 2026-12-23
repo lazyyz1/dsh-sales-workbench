@@ -5533,7 +5533,7 @@ function screenshotDraftImages(item, localFiles) {
                 h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
             : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
         allowBackfill && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
-        caption('有效沟通取日报服务按客户去重的结果。截图已保存只表示材料入档。电话按录音计，成交与收款按登记时间计。'));
+        caption('有效沟通按上传或保存日统计，新增聊天截图、跟进记录、录音或核实的通话转录，同一客户每天计一次。打电话只按录音和核实的通话转录去重计次。成交按确认时间计。'));
     }
 
     function teamAlerts({ ledger, report, onSettings, onReports }) {
@@ -9646,7 +9646,7 @@ function screenshotDraftImages(item, localFiles) {
           quietButton('批量添加录音',{disabled:locked,onClick:()=>batch()})),
         h('ol', { className: 'sales-shot-rows' }, ...shotBubbleRows()),
         unknown > 0 && caption('有 ' + unknown + ' 条没认出是谁说的，请点「客户说的」或「我方说的」。', { className: 'sales-warning' }),
-        // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通；只传截图不计。
+        h('small', { className:'quiet' }, '新增聊天截图确认后计入上传日的有效沟通，同一客户每天一次。'),
         h('label', { className: 'sales-nset-ctrl', style: { fontSize: '12px', color: 'var(--muted)', cursor: 'pointer' } },
           h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.painPoint), disabled: busy === 'saving',
             onChange: event => { const checked = event.target.checked; setDraft(current => current && { ...current, painPoint: checked }); } }),

@@ -294,7 +294,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 - 入口可每 3 秒刷新摘要，有任务消失时按需查客户批次以区分失败、放弃和已确认。摘要跨本人仍有效的企微绑定，`sameBinding:false` 需切回上传绑定才能查看内容、确认或放弃。接口只给有权限的销售会话，客户易主、绑定失效或撤权后不可继续查原批次。不会返回内部路径或模型原始响应。
 - `recognizing` 有 `phase`（`queued` 排队、`running` 至少一段在运行或正在合并、`retrying` 余段均在退避）、`attempts`（本批单段已开始尝试次数的最大值）。退避时还有最早的 `retryAt`。
 - `pending_confirmation` 有 `expiresAt`。客户接口附带原同步协议的 `confirmationSchema:2, partnerTitle, customerName, mismatchWarning, mismatchReason, duplicateImages, alreadyUploaded, messages`，有名称风险时带 `code:"SCREENSHOT_MISMATCH"`。客户核对名为识别完成时的姓名。每条消息含 `index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence`，已传过的图可有 `alreadyUploaded:true`。图片与重复图下标从 0 开始，按上传原顺序。修改或删除部分消息后仍用原始 `index` 提交 `sourceIndex`。部署前的旧草稿无法还原批内重复图清单时返回空数组。
-- `failed` 仅在客户接口显示，带 `code, attempts, expiresAt` 和最后的进度，保留 24 小时供查看。永久错误或单段重试耗尽后整批终止，不生成缺段的草稿，销售可重新上传。模型输出格式错误为 `AI_OUTPUT_INVALID`，仅整批合并后仍无有效文字消息才返回 `EMPTY_EXTRACTION`。原图或段不可用为 `MEDIA_NOT_FOUND`，模型错误码见下表。放弃、确认或过期后不再列出。仅上传及识别均不入证据、不触发军师、不计有效沟通。
+- `failed` 仅在客户接口显示，带 `code, attempts, expiresAt` 和最后的进度，保留 24 小时供查看。永久错误或单段重试耗尽后整批终止，不生成缺段的草稿，销售可重新上传。模型输出格式错误为 `AI_OUTPUT_INVALID`，仅整批合并后仍无有效文字消息才返回 `EMPTY_EXTRACTION`。原图或段不可用为 `MEDIA_NOT_FOUND`，模型错误码见下表。放弃、确认或过期后不再列出。仅上传及识别均不入证据、不触发军师、不计有效沟通。确认有新增聊天后按该批上传时间计有效沟通，不需要勾选痛点。与速记、粘贴、录音和核实的通话转录按同客户同业务日去重。截图不计电话。
 - 需要新任务且队列已满时返回 429 `SCREENSHOT_QUEUE_FULL`。原有上传频控仍返回 429 `RATE_LIMITED`。参数错误为 400 `INVALID_ARGUMENT`。他人客户的未确认批次不可读写，返回 403 `READ_ONLY`。未进入待核对阶段时确认返回 404。
 
 ### 红线列表与原因

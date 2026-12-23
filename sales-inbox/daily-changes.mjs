@@ -77,6 +77,23 @@ export function createDailyChanges(storage) {
         }
       }
       if (db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('evidence_messages','confirmed_screenshot_batches')").get().n === 2) {
+        // Confirmation may happen after the cutoff. Invalidate the original
+        // upload window as well as the receipt window, without resending a card.
+        if (db.prepare("SELECT 1 FROM pragma_table_info('evidence_messages') WHERE name='observed_at'").get()) {
+          for (const event of ['INSERT','UPDATE','DELETE']) {
+            const ref=event==='DELETE'?'OLD':'NEW';
+            db.exec(`CREATE TRIGGER IF NOT EXISTS daily_shot_upload_${event} AFTER ${event} ON confirmed_screenshot_batches
+              BEGIN UPDATE daily_run_windows SET revision=revision+1 WHERE EXISTS (
+                SELECT 1 FROM evidence_messages e WHERE e.batch_id=${ref}.batch_id AND e.customer_id=${ref}.customer_id
+                  AND e.tenant_key=${ref}.tenant_id AND e.corp_id=${ref}.corp_id
+                  AND ${stamp('e.observed_at')}>=start AND ${stamp('e.observed_at')}<end);
+              END`);
+          }
+          db.exec(`CREATE TRIGGER IF NOT EXISTS daily_uploaded_evidence_revoke AFTER UPDATE OF revoked_at ON evidence_messages
+            WHEN OLD.revoked_at IS NOT NEW.revoked_at AND NEW.source='screenshot_vlm'
+            BEGIN UPDATE daily_run_windows SET revision=revision+1
+              WHERE ${stamp('NEW.observed_at')}>=start AND ${stamp('NEW.observed_at')}<end; END`);
+        }
         db.exec(`CREATE TRIGGER IF NOT EXISTS daily_window_evidence_update
           AFTER UPDATE OF revoked_at,direction ON evidence_messages
           WHEN OLD.revoked_at IS NOT NEW.revoked_at OR OLD.direction IS NOT NEW.direction

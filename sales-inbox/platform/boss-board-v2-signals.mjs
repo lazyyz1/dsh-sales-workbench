@@ -18,17 +18,16 @@ const accountKey = (corp, user) => corp && user ? JSON.stringify([corp,user]) : 
 const byName = (a,b) => a.localeCompare(b, 'zh-CN');
 const healthOrder = ['healthy','warning','danger'];
 
-// 沿用所选期间按客户去重的口径，归给期间内第一条可见的有效沟通。
-function effectiveOwner(lead, recordings, contains, known, eligible, windows) {
-  let first;
-  const days = new Set();
-  for (const { ownerId, at, member } of effectiveCommunications(lead, recordings, contains, known)) {
-    if (!eligible(ownerId, member, at)) continue;
-    const time = new Date(at).getTime();
-    days.add(windows.findIndex(window => time >= window.start && time < window.end));
-    if (!first || time < first.time) first = { time, ownerId, member };
+// Attribute the first eligible follow-up independently on each business day.
+function effectiveOwners(lead, recordings, contains, known, eligible, windows, shots) {
+  const first=new Map();
+  for (const {ownerId,at,member} of effectiveCommunications(lead,recordings,contains,known,shots)) {
+    if (!eligible(ownerId,member,at)) continue;
+    const time=Date.parse(at);
+    const day=windows.findIndex(w=>time>=w.start && time<w.end);
+    if (day>=0 && (!first.has(day)||time<first.get(day).time)) first.set(day,{time,ownerId,member});
   }
-  return first && { ...first, days:days.size };
+  return first.values();
 }
 
 function canonicalContact(lead) {
@@ -125,7 +124,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const time = new Date(value).getTime();
       return windows.some(w => time >= w.start && time < w.end);
     };
-    const batches = tables.has('confirmed_screenshot_batches') && sales.size ? Map.groupBy(
+    const batches = tables.has('confirmed_screenshot_batches') && (sales.size || includeUnclaimed) ? Map.groupBy(
       boardScreenshotStats(db, tenantKey, windows, instantForDate(monday), at),
       b => b.customerId) : new Map();
     let legacyMetricsEnabled = ['intake_event_facts','account_health','redline_alerts'].some(t => tables.has(t));
@@ -252,10 +251,9 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
             waiting.has(lead.id) || lead.tenantKey === tenantKey))) {
           const eligible = (owner,member,at) => sales.has(owner) ||
             historic({owner,corp,member,ms:Date.parse(at)});
-          const contact = effectiveOwner(lead, recordings, contains, known, eligible, windows);
-          if (contact) {
+          for (const contact of effectiveOwners(lead,recordings,contains,known,eligible,windows,batches.get(lead.id)?.find(b=>b.corpId===corp)?.receipts)) {
             add(accountKey(corp,contact.member), contact.ownerId, 'effectiveComm');
-            dailyCommunications += contact.days;
+            dailyCommunications++;
           }
           const at = lead.crmV2?.firstContactAt;
           if (selectedDates.has(crmBusinessDate(at))) {

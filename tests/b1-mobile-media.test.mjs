@@ -147,7 +147,7 @@ test('接收音频期间转交客户，提交前重新验权并清理暂存文�
   for (const dir of readdirSync(base)) assert.deepEqual(readdirSync(join(base, dir)), []);
 });
 
-test('有效沟通按人、企微号和看板一致，22 点切日，期间按客户去重', async t => {
+test('有效沟通按人、企微号和看板一致，22 点切日，按客户每天去重', async t => {
   const { f } = screenshotFixture(t), { seller, storage, accounts } = f;
   const today = '2026-12-10', tomorrow = '2026-12-11', tenant = 'tenant';
   const board = dates => collectSalesBoardV2Signals({ storage, accounts, tenantKey: tenant, at: f.now(), dates,
@@ -168,12 +168,12 @@ test('有效沟通按人、企微号和看板一致，22 点切日，期间按�
   }
   const photo = customer(f, 'photo'), bearer = token(f);
   await confirm(f, photo, await screenshot(f, photo, bearer, [png]));
-  assert.equal(check(today, 0).uploadWeekDone, 1);
+  assert.equal(check(today, 1).uploadWeekDone, 1);
   const note = (id, body) => f.http('customers/' + id + '/quick-note', {
     body: { text: '', version: storage.getCustomer(id).version, ...body } });
   await note(photo, { text: '已发消息' });
   await note(photo, { quickTags: ['未接通'] });
-  check(today, 0);
+  check(today, 1);
   const { pendingBatchId } = await screenshot(f, photo, bearer, [second]);
   await f.http('customers/' + photo + '/screenshots/confirm', { body: { pendingBatchId, painPoint: true } });
   check(today, 1);
@@ -199,7 +199,7 @@ test('有效沟通按人、企微号和看板一致，22 点切日，期间按�
   await note(call, { quickTags: ['挖出痛点'] });
   check(today, 4, 1);
   check(tomorrow, 1);
-  assert.equal(board([today, tomorrow]).effectiveComm, 4);
+  assert.equal(board([today, tomorrow]).effectiveComm, 5);
 });
 
 test('C03 确认回执只按新增客户发言、当前军师权限和勿扰状态给出资格，纯重复仍有版本', async t => {

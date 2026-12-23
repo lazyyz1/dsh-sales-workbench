@@ -147,3 +147,47 @@ test('规模简答承接前一句的单位，不把每月新增当作现有学�
     }
   }
 });
+
+test('二次复核只筛除错误候选，保留联系限制和撤回，不得凭模型新增事实',async()=>{
+  const {verifyAutomaticFacts}=await import('../sales-inbox/customer-fact-materials.mjs');
+  const facts=[{confirmed:true,field:'business',value:'合成科目'},{confirmed:true,field:'focus',value:'不明事项'},
+    {confirmed:true,field:'decision',value:'需确认'},{confirmed:false,field:'role',level:'ask'},
+    {confirmed:true,field:'contact',restriction:'stop'},{confirmed:true,field:'agreement',action:'withdraw'}];
+  const kept=await verifyAutomaticFacts(facts,[],async ({context})=>{
+    assert.deepEqual(context.candidates.map(c=>c.field),['business','focus','decision']);
+    return {result:{keep:[0],facts:[{field:'budget',value:'伪造'}]}};
+  });
+  assert.deepEqual(kept.map(f=>f.field),['business','decision','role','contact','agreement']);
+  assert.equal(kept[1].confirmed,false);
+  assert.equal(kept[1].level,'ask');
+  assert.equal(kept[2].confirmed,false);
+  assert.equal(kept[3].restriction,'stop');
+  await assert.rejects(verifyAutomaticFacts(facts,[],async()=>({result:{keep:[8]}})));
+});
+
+test('系统状态、领取口令、已完成待办、临时到访的地名不能直接入画像',()=>{
+  for(const [field,text,value] of [
+    ['agreement','对方已取消','对方已取消'],['agreement','听课','听课'],
+    ['customerAction','已经预约好了','已经预约好了'],['region','刚来广州','广州'],
+    ['region','北京某某视频号名片','北京'],['focus','1','1'],['role','我是校区','校区']
+  ]) {
+    const [segment]=segmentsFor(materialTurns(lead,[{id:'a',direction:'incoming',at:stamp,text}],[]));
+    const rows=extractSegment(segment,{facts:[{ref:'t1',field,value,quote:text,assertion:'statement',level:'sure',subject:'customer'}]});
+    assert.ok(!rows.some(r=>r.confirmed&&!r.action),field);
+  }
+});
+
+test('复核通过仍要核对原文语境，个人所在地、表情后孤立科目和无对象计划留作待证实',async()=>{
+  const {verifyAutomaticFacts}=await import('../sales-inbox/customer-fact-materials.mjs');
+  for(const [field,prompt,quote,expected] of [
+    ['region','你刚到哪里？','宁波',false],['region','校区开在哪儿？','宁波',true],
+    ['business','[微笑]','美术',false],['business','教的什么科目？','美术',true],
+    ['focus','您的目标呢？','后期想扩大',false],['focus','您的目标呢？','扩大招生规模',true],
+  ]) {
+    const messages=[{from:'销售',text:prompt},{from:'客户',text:quote}];
+    const items=[{confirmed:true,evidenceId:'m2',field,value:quote,excerpt:quote}];
+    const [r]=await verifyAutomaticFacts(items,messages,async()=>({result:{keep:[0]}}),messages.map((m,i)=>({...m,evidenceId:'m'+(i+1)})));
+    assert.equal(r.confirmed,expected);
+    if(!expected) assert.equal(r.level,'tentative');
+  }
+});

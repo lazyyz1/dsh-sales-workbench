@@ -4,7 +4,7 @@ import { factBackfillPrefix } from './modules/dossier-queue.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { allDossierFields } from './customer-dossier.mjs';
-import { additions, contactType, dimension, sameFact, sameText, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor, seller, triage, misfiled, fieldHints } from './customer-fact-materials.mjs';
+import { verifyAutomaticFacts, additions, contactType, dimension, sameFact, sameText, visitType, extractSegment, groups, instructions, materialTurns, rule, segmentsFor, seller, triage, misfiled, fieldHints } from './customer-fact-materials.mjs';
 
 const scope = 'tenant=? AND corp=? AND customer=?';
 const segmentKey = scope+' AND material=? AND part=? AND hash=? AND rule=?';
@@ -91,7 +91,7 @@ function communicationControls(turns,rows,blocked) {
 }
 
 export function createCustomerFacts({storage, config={}, tenantFor, readMessages, readMaterials, getLead,
-  generate, now=Date.now, queueDossier, logger, canBackfill=()=>true}) {
+  generate, verify, now=Date.now, queueDossier, logger, canBackfill=()=>true}) {
   function key(lead) {
     if (!lead?.id || !['on','shadow'].includes(config.mode) || !lead.owner?.id ||
         config.owners!==undefined && !Array.isArray(config.owners) ||
@@ -268,7 +268,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
           return;
         }
         db.prepare("UPDATE customer_fact_segments SET attempts=attempts+1,status='running',lease=?,due=? WHERE "+segmentKey)
-          .run(lease,now()+180000,...args);
+          .run(lease,now()+(verify?240000:180000),...args);
         return previous.attempts+1;
       });
       if (!attempt) continue;
@@ -278,9 +278,12 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
         if (!currentLead) continue;
         const prior=snapshot(currentLead).rows.filter(r=>state(r)==='confirmed' && Date.parse(r.at)<=Date.parse(segment.rows[0].at))
           .slice(-24).map(r=>[r.field,r.value.slice(0,160)]);
-        const answer=await generate({instructions,customerContext:{fields:{...labels,...fieldHints},prior},evidenceOnly:true,
-          messages:segment.rows.map(({ref,speaker,role,at,text,reviewed,trusted})=>({ref,from:reviewed ? trusted?'MD 客户本人':role==='客户'?'MD 客户方其他人':role==='销售'?'MD 我方':'MD 身份待确认' : role ? role+'（未核对）' : speaker,at,text}))});
-        if (answer.finishReason!=='length') facts=extractSegment(segment,answer.result);
+        const messages=segment.rows.map(({ref,speaker,role,at,text,reviewed,trusted})=>({ref,from:reviewed ? trusted?'MD 客户本人':role==='客户'?'MD 客户方其他人':role==='销售'?'MD 我方':'MD 身份待确认' : role ? role+'（未核对）' : speaker,at,text}));
+        const answer=await generate({instructions,customerContext:{fields:{...labels,...fieldHints},prior},evidenceOnly:true,messages});
+        if (answer.finishReason!=='length') {
+          const extracted=extractSegment(segment,answer.result);
+          facts=verify ? await verifyAutomaticFacts(extracted,messages,verify,segment.rows) : extracted;
+        }
       } catch { /* never persist model output or exception text */ }
       transaction(db=>{
         const current=fresh();

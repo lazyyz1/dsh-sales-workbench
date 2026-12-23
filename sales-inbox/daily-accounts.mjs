@@ -79,7 +79,7 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
 }
 
 export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible, companyRollup = !visible,
-  acquisition, recordings, tenant, focusFor, deals = [], receiptIds, receipt, dealAccess, onDeal }) {
+  acquisition, recordings, screenshots=[], tenant, focusFor, deals = [], receiptIds, receipt, dealAccess, onDeal }) {
   const acquisitions = emptyAcquisitions();
   const operators = new Map();
   const inDay = value => {
@@ -101,6 +101,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       newLeads: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 });
     return groups.get(id);
   }
+  const shots=Map.groupBy(screenshots,s=>s.customerId);
   const focus={saPipeline:0,saTeachers:0};
   for (const lead of new Map(leads.map(lead => [lead.id, lead])).values()) {
     const rawId = dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId);
@@ -151,7 +152,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       const recent = originalId(r);
       if (recent !== otherDailyAccountId && inScope(recent)) rowFor(recent, recent === id ? name : r.member);
     }
-    const communications = effectiveCommunications(lead, recordings, inDay).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+    const communications = effectiveCommunications(lead, recordings, inDay, undefined, shots.get(lead.id)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
     for (const [index,event] of communications.entries()) {
       const workId = originalId({corp:lead.wecom?.corpId,member:event.member});
       if (!inScope(workId)) continue;

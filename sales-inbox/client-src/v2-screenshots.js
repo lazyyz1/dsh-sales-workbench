@@ -623,7 +623,7 @@
           quietButton('批量添加录音',{disabled:locked,onClick:()=>batch()})),
         h('ol', { className: 'sales-shot-rows' }, ...shotBubbleRows()),
         unknown > 0 && caption('有 ' + unknown + ' 条没认出是谁说的，请点「客户说的」或「我方说的」。', { className: 'sales-warning' }),
-        // 勾选后随确认一起记一次「挖出痛点」，计入当天有效沟通；只传截图不计。
+        h('small', { className:'quiet' }, '新增聊天截图确认后计入上传日的有效沟通，同一客户每天一次。'),
         h('label', { className: 'sales-nset-ctrl', style: { fontSize: '12px', color: 'var(--muted)', cursor: 'pointer' } },
           h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.painPoint), disabled: busy === 'saving',
             onChange: event => { const checked = event.target.checked; setDraft(current => current && { ...current, painPoint: checked }); } }),

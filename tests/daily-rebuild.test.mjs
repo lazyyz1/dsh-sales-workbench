@@ -145,7 +145,7 @@ test('22:00 starts the next report for friends, recording uploads and deal regis
   assert.equal(dailyWindow(day, { timezone: 'UTC' }).end, Date.parse(day + 'T22:00Z'));
 });
 
-test('confirmed screenshots count by confirm time, allow drafts spanning the cutoff, skip stale deduplicated messages, require customer speech', t => {
+test('新增聊天截图按上传日计有效沟通，销售单方跟进也算，跨日确认不重复，排除撤销和复用', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   ensureEvidenceSchema(db);
@@ -171,8 +171,18 @@ test('confirmed screenshots count by confirm time, allow drafts spanning the cut
   batch('g','six',start,start,'incoming',{ tenant:'other' });
   batch('h','seven',start-7*3600000,start,'incoming');
   const screenshots = screenshotCustomers(db, 't', start, end);
-  assert.deepEqual(screenshots.map(r => [r.customerId,r.ownerId]), [['one','p0'],['one','p0'],['three','p0']]);
-  assert.equal(preview({ screenshots, leads: [accountLead('one',people[0])] }).totals.communicationConfirmed, 0);
+  assert.deepEqual(screenshots.map(r => [r.customerId,r.ownerId]), [['one','p0'],['two','p0'],['four','p0']]);
+  const leads=['one','two','three','four','five','six','seven'].map(id=>accountLead(id,people[0]));
+  const totals=preview({screenshots,leads}).totals;
+  assert.deepEqual([totals.communicationConfirmed,totals.phoneCalls],[3,0]);
+  assert.equal(dailyPreview({screenshots,leads,people,window}).totals.communicationConfirmed,3);
+  batch('repeat','one',end+1,end+2,'incoming',{reference:'a'});
+  assert.deepEqual(screenshotCustomers(db,'t',end,end+86400000),[]);
+  batch('next','one',end+3,end+4,'outgoing');
+  const tomorrow={start:end,end:end+86400000};
+  const inputs={leads,window:tomorrow,screenshots:screenshotCustomers(db,'t',tomorrow.start,tomorrow.end)};
+  assert.equal(preview(inputs).totals.communicationConfirmed,1);
+  assert.equal(dailyPreview({...inputs,people}).totals.phoneCalls,0);
 });
 
 function ledger() {
@@ -561,7 +571,7 @@ test('22 点紫卡按痛点、接通或通话录音去重，成交按确认时�
   const card = dailyGroupCard(day, preview(), target);
   assert.equal(card.header.template, 'purple');
   assert.equal(card.elements.at(-1).elements[0].content,
-    '有效沟通按时段内标了「挖出痛点」、速记「已接通」、上传录音或核实的电话及语音通话 MD 去重计客户（只传截图不算），同一通话不重复计 MD，成交按确认时间计。');
+    '有效沟通按上传或保存日统计，新增聊天截图、跟进记录、录音或核实的通话转录，同一客户每天计一次。打电话只按录音和核实的通话转录去重计次。成交按确认时间计。');
 });
 
 test('速记和截图痛点事件的新增、跨日更正和撤销在原事务内刷新对应窗口', t => {
@@ -591,4 +601,22 @@ test('速记和截图痛点事件的新增、跨日更正和撤销在原事务�
   ack();
   set([{ ...pain, revokedAt: instant(tomorrow, '11:00') }]);
   assert.deepEqual(changes.dirty(), [tomorrow]);
+});
+
+test('普通速记、粘贴、截图按日合并，未接通不计，次日新记录另计且电话数仍为零',()=>{
+  const {start,end}=window;
+  const iso=ms=>new Date(ms).toISOString();
+  const lead=accountLead('mix',people[0]);
+  lead.events=[
+    {type:'follow',source:'note',text:'已回复咨询',employeeId:'p0',at:iso(start)},
+    {type:'follow',source:'paste',text:'补充跟进',employeeId:'p0',at:iso(end-1)},
+    {type:'follow',source:'paste',text:'第二天继续',employeeId:'p0',at:iso(end)},
+    {type:'attempt',quickTags:['未接通'],at:iso(end+86400000)},
+  ];
+  const screenshots=[{customerId:lead.id,corpId:'corp',ownerId:'p0',uploadedAt:start+100}];
+  for(const [i,expected] of [1,1,0].entries()) {
+    const params={leads:[lead],screenshots,people,window:{start:start+i*86400000,end:end+i*86400000}};
+    for(const {totals} of [dailyPreview(params),preview(params)])
+      assert.deepEqual([totals.communicationConfirmed,totals.phoneCalls],[expected,0]);
+  }
 });
