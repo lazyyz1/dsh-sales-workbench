@@ -179,7 +179,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     try {
       const updated = await request('/customers/' + encodeURIComponent(id) + '/profile/review', {
         method: 'POST',
-        json: { version, id: item.id, decision, requestId },
+        json: { version, id: item.id, decision, requestId, ...(decision==='correct' && {value:item.correction}) },
         signal,
       });
       if (signal.aborted || ticket !== profileTicket) return;
@@ -188,7 +188,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       factsProfile = updated;
       profileMode = 'facts';
       profileNotice = null;
-      toast(decision === 'accept' ? '已确认该条事实' : '已标记为不对');
+      toast(decision==='correct' ? '画像已修正' : decision === 'accept' ? '已确认该条事实' : '已标记为不对');
       draw();
       void plans.refresh();
       updateCoach?.();
@@ -1034,7 +1034,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     if (profileMode === 'facts' && factsProfile) {
       const canAsk = !readOnly && may('coach') && !customer.contactRestricted && !['stop', 'closed', 'wait'].includes(data?.restriction);
       blocks.push(renderFactsProfilePanel({
-        profile: factsProfile,
+        request, signal: signal, profile: factsProfile,
         readOnly,
         canEditPortrait: profileCanEditPortrait({ detail: model.detail, profile: factsProfile, bossViewer }),
         busy: portraitBusy,
@@ -1054,7 +1054,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
         onRestoreField: (_fieldKey, portraitKey, label) => void mutatePortrait({ [portraitKey]: { restore: true } }, label + '已恢复 AI 提取'),
         onAskGap: canAsk ? askCoachGap : null,
         onInspectField: (fieldView, entry) => openFactsEvidenceSheet({
-          fieldView,
+          request, profile:factsProfile, fieldView,
           focusEntry: entry,
           readOnly,
           busy: portraitBusy,

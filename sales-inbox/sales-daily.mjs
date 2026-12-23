@@ -443,7 +443,9 @@ export function createSalesDaily({ storage, loadLeads, updateLead, transaction =
     const profile = readProfile?.();
     const window = dailyWindow(date, profile);
     const rosterStart = dailyWindow(shiftBusinessDate(date, -29), profile).start;
+    const focusAt=Math.min(now(),window.end-1);
     const preview = dailyAccountPreview({ date, today, window, rosterStart, directory, visible, companyRollup, dealAccess,
+      focusFor: date===today || date===shiftBusinessDate(today,-1) ? lead=>lead.crmV2 && isPipelineProspect(lead,sabcGradeView(lead.crmV2,focusAt)) : undefined,
       receiptIds: dailyUpload?.accountIds?.(date), receipt: dailyUpload?.receipt,
       leads: loadLeads().filter(includeLead), deals: deals?.all(), recordings: readRecordings,
       screenshots: readScreenshots(window.start, window.end), ...readInputs?.(window.start, window.end, rosterStart) });

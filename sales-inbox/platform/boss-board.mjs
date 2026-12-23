@@ -241,7 +241,7 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const uploadSuggested = total('uploadSuggested');
     const uploadWeekDone = total('uploadWeekDone');
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
-      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline, saOverdue,
+      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline, saOverdue, saTeachers: total('saTeachers'),
       saHealth: saPipeline ? Math.round((saPipeline - saOverdue) * 100 / saPipeline) / 100 : null,
       uploadSuggested, uploadWeekDone,
       redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? alertCount(redlines) : total('redlineOpen'),

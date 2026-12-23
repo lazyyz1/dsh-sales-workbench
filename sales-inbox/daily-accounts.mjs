@@ -79,7 +79,7 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
 }
 
 export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible, companyRollup = !visible,
-  acquisition, recordings, tenant, deals = [], receiptIds, receipt, dealAccess, onDeal }) {
+  acquisition, recordings, tenant, focusFor, deals = [], receiptIds, receipt, dealAccess, onDeal }) {
   const acquisitions = emptyAcquisitions();
   const operators = new Map();
   const inDay = value => {
@@ -101,6 +101,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       newLeads: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 });
     return groups.get(id);
   }
+  const focus={saPipeline:0,saTeachers:0};
   for (const lead of new Map(leads.map(lead => [lead.id, lead])).values()) {
     const rawId = dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId);
     const account = directory.accounts.get(rawId);
@@ -124,6 +125,10 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     }
     // 明细请求复用上述分组与分币累加，不需要读取录音、获客或其他日报来源。
     if (onDeal) continue;
+    if (inScope(id) && focusFor?.(lead)) {
+      focus.saPipeline++;
+      if (lead.crmV2.identity==='teacher') focus.saTeachers++;
+    }
     const result = customerAcquisitions(lead, acquisition, window, date);
     const originalId = r => {
       const key = dailyAccountId(r.corp, r.member);
@@ -177,6 +182,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
   for (const row of rows) row.acquisitionRefs?.sort();
   const totals = Object.fromEntries([...dailyMetrics.map(m => m.id), 'payments', 'newLeads', 'appointmentConfirmed',
     'diagnosisConfirmed'].map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]));
+  if (focusFor) Object.assign(totals,focus);
   for (const row of [...rows, totals]) {
     row.saleAmount /= 100;
     row.paymentAmount /= 100;

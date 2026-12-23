@@ -19,15 +19,12 @@ export function reviewStart(at, since = process.env.DSH_SALES_SABC_V2_SINCE) {
 }
 
 function gradeBeforeReview(crm) {
-  const grade = crm.sabcGrade || 'pending';
-  if (crm.gradeSource === 'manual') return grade;
-  if (crm.identity === 'teacher') return 'C';
-  return crm.scale === 'small' && ['S', 'A'].includes(grade) ? 'B' : grade;
+  return crm.sabcGrade || 'pending';
 }
 
 export function gradeReview(crm = {}, now = Date.now()) {
   const grade = gradeBeforeReview(crm);
-  const view = { grade, nonTarget: Boolean(crm.nonTarget || crm.gradeSource !== 'manual' && crm.identity === 'teacher'), scale: crm.scale || 'unknown',
+  const view = { grade, nonTarget: Boolean(crm.nonTarget && (crm.identity !== 'teacher' || crm.excludedPurpose)), scale: crm.scale || 'unknown',
     reviewDue: false, autoDowngraded: Boolean(crm.autoDowngraded), returning: Boolean(!['won','lost'].includes(crm.terminalType) && (crm.gradeReturnReason || crm.gradeSuggestion?.returning)),
     decayed: crm.gradeDowngradeReason || '' };
   const anchor = reviewStart(crm.gradeReviewAt || crm.gradeLastCustomerAt);

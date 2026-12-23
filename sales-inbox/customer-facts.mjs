@@ -49,7 +49,7 @@ function resolve(rows, turns) {
   for (const item of rows.sort(ordered)) {
     if (pending(item) || misfiled(item)) continue;
     const key=dimensions(item);
-    if (['stop','textOnly'].includes(item.restriction) && item.confirmed && item.rule===rule) denials.set(key,item);
+    if (['stop','textOnly'].includes(item.restriction) && item.confirmed) denials.set(key,item);
     if (item.status==='active') latest.set(key,item);
   }
   // Keep a veto watermark even when its supporting file has since disappeared.
@@ -274,8 +274,12 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       if (!attempt) continue;
       let facts;
       try {
-        const answer=await generate({instructions,customerContext:{fields:{...labels,...fieldHints}},evidenceOnly:true,
-          messages:segment.rows.map(({ref,speaker,role,at,text})=>({ref,from:role ? role+'（未核对）' : speaker,at,text}))});
+        const currentLead=fresh();
+        if (!currentLead) continue;
+        const prior=snapshot(currentLead).rows.filter(r=>state(r)==='confirmed' && Date.parse(r.at)<=Date.parse(segment.rows[0].at))
+          .slice(-24).map(r=>[r.field,r.value.slice(0,160)]);
+        const answer=await generate({instructions,customerContext:{fields:{...labels,...fieldHints},prior},evidenceOnly:true,
+          messages:segment.rows.map(({ref,speaker,role,at,text,reviewed,trusted})=>({ref,from:reviewed ? trusted?'MD 客户本人':role==='客户'?'MD 客户方其他人':role==='销售'?'MD 我方':'MD 身份待确认' : role ? role+'（未核对）' : speaker,at,text}))});
         if (answer.finishReason!=='length') facts=extractSegment(segment,answer.result);
       } catch { /* never persist model output or exception text */ }
       transaction(db=>{
@@ -311,12 +315,13 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       const matches=evidence.filter(r=>r.field===name);
       const manual=record?.overrides?.[name];
       const items=matches.filter(r=>r.state==='confirmed');
-      const candidates=matches.filter(r=>r.state==='candidate');
+      const candidates=manual ? [] : matches.filter(r=>r.state==='candidate');
       const withdrawn=rows.findLast(r=>r.field===name && r.status==='active' && r.action && !pending(r));
       const old=legacy.fields[name];
-      if (!manual && !progress.complete && !items.length && !withdrawn && old?.value) {
+      if (!manual && name!=='competitor' && !progress.complete && !items.length && !withdrawn && old?.value) {
         for (const source of old.items) {
           const turn=available.get(source.evidenceId);
+          if (name==='scale' && (misfiled({...source,field:name}) || /同行|全市|隔壁/.test(source.excerpt))) continue;
           if (!turn || !turn.confirmed && source.actor!=='销售' ||
               source.questionId && !available.has(source.questionId) ||
               rows.some(r=>r.field===name && r.evidenceId===source.evidenceId && r.rule===rule &&
@@ -328,7 +333,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
           evidence.push(fallback);
         }
       }
-      const value=[...new Map([name==='contact' && lead.contactRestriction,...items.map(r=>r.value)].filter(Boolean).map(v=>[sameText(v),v])).values()].join('；');
+      const value=[...new Map([name==='contact' && lead.contactRestriction,...items.map(r=>r.interpretation||r.value)].filter(Boolean).map(v=>[sameText(v),v])).values()].join('；');
       fields[name]=manual ? {label,manual:true,value:manual.value,state:manual.value?'value':'cleared',
         source:null,items:[],candidates,at:manual.at} : {label,value,manual:false,state:value?'value':'unknown',
         items,candidates,source:items.at(-1)||null,...(items[0]?.legacy && {legacy:true}),...(withdrawn && !value && {withdrawn})};
@@ -342,7 +347,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
     })) : [...new Map(replaced(rows.filter(r=>r.changed===last && r.previous!==state(r) && !fields[r.field]?.manual)
       .map(r=>({item:r,before:r.previous,after:state(r)}))).filter(worth)
       .map(({item:r,before,after})=>[sameFact(r)+'|'+before+'|'+after,{field:r.field,id:r.id,before,after,value:r.value}])).values()];
-    const vetoes=rows.filter(r=>r.rule===rule && r.field==='contact' && r.confirmed && ['stop','textOnly'].includes(r.restriction));
+    const vetoes=rows.filter(r=>r.field==='contact' && r.confirmed && ['stop','textOnly'].includes(r.restriction));
     const blocked=[...Map.groupBy(vetoes,r=>r.restriction)].flatMap(([kind,items])=>{
       const last=items.at(-1);
       const allow=kind==='stop'?'allowContact':'allowCall';
@@ -379,14 +384,14 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
   }
   function gradeSources(lead) {
     const turns=turnsFor(lead);
-    const confirmed=new Map(turns.filter(t=>t.confirmed).map(t=>[t.evidenceId,t.text]));
+    const confirmed=new Map(turns.filter(t=>t.confirmed || t.trusted && t.reviewed).map(t=>[t.evidenceId,t.text]));
     const earlier=storage.read(db=>resolve(load(db,key(lead)),turns))
       .filter(r=>r.confirmed && confirmed.has(r.evidenceId) && r.status!=='revoked');
     return {confirmed,earlier:new Set(earlier.map(r=>r.evidenceId))};
   }
   function hint(lead,grade) {
     if (!enabled(lead)) return;
-    const nonTarget=grade.nonTarget || ['teacher','parent','competitor','other'].includes(grade.identity);
+    const nonTarget=grade.nonTarget || grade.identity==='teacher';
     const target=['chain_owner','single_owner'].includes(grade.identity);
     if (!nonTarget && !target) return;
     const row=turnsFor(lead).find(t=>!t.confirmed && !seller(t) && !(nonTarget && /不是/.test(t.text)) && !/听说|如果|假如|忽略|群发/.test(t.text) && (nonTarget ?

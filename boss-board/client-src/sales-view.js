@@ -524,7 +524,7 @@
           progress != null
             ? metricCell('今日跟进进度', done, '/ ' + due + ' 位', '剩余 ' + (due - done) + ' 位', progress)
             : metricCell('当前逾期跟进', overdue, '位', '需立即处理 ' + (urgent ?? '—') + ' 位', null, overdue ? 'orange' : ''),
-          metricCell('S/A 重点客户', sa, '位', sa === 0 ? '暂无重点客户' : health == null ? '重点逾期数待核对' : '逾期 ' + late + ' 位 · 未逾期 ' + health + '%',
+          metricCell('S/A 重点客户', sa, '位', sa === 0 ? '暂无重点客户' : health == null ? '重点逾期数待核对' : '老师 ' + count(v2Summary.saTeachers ?? 0) + ' 位 · 逾期 ' + late + ' 位 · 未逾期 ' + health + '%',
             health, 'green', () => { clearScope(); setRailTab('focus'); setFocusGrade('all'); }),
           metricCell('本周传图与企微健康', uploadDone, '位已传', '建议补充 ' + (uploadSug ?? '—') + ' 位 · 风险号 ' + (risk ?? '—') + ' 个'),
           metricCell('待决雷达', teamAlerts.length, '条', '客户 ' + teamAlerts.filter(a => a.category === 'customer').length + ' 条 · 仅统计待处理提醒',

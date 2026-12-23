@@ -561,7 +561,7 @@ test('22 点紫卡按痛点、接通或通话录音去重，成交按确认时�
   const card = dailyGroupCard(day, preview(), target);
   assert.equal(card.header.template, 'purple');
   assert.equal(card.elements.at(-1).elements[0].content,
-    '有效沟通按时段内标了「挖出痛点」、速记「已接通」或上传通话录音去重计客户（只传截图不算），电话按上传录音计，成交按确认时间计。');
+    '有效沟通按时段内标了「挖出痛点」、速记「已接通」、上传录音或核实的电话及语音通话 MD 去重计客户（只传截图不算），同一通话不重复计 MD，成交按确认时间计。');
 });
 
 test('速记和截图痛点事件的新增、跨日更正和撤销在原事务内刷新对应窗口', t => {

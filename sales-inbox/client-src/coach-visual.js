@@ -46,7 +46,7 @@
       });
 
       const canLocate = item => Boolean(item && (item.origin || item.evidenceId || item.location) && onLocate);
-      const locate = item => onLocate?.((!item.origin && !item.location && profileFindEvidenceById(profile, item.evidenceId)) || item);
+      // Original evidence is read inline using the customer profile route.
 
       function factsBody() {
         const { groups, missing } = profilePartitionGroups(profile.groups);
@@ -60,8 +60,9 @@
         const groupGaps = gaps.filter(item => item.groupKey === current);
 
         const pending = readOnly ? [] : groups.flatMap(item => item.fields.flatMap(field => field.entries
-          .filter(entry => entry.kind === 'candidate' && entry.item?.id)
+          .filter(entry => entry.kind === 'candidate' && entry.item?.id && !entry.item.tentative)
           .map(entry => ({ entry, field, minor: entry.item.minor === true }))));
+        pending.sort((a,b)=>(a.entry.item.priority??99)-(b.entry.item.priority??99));
         const focus = pending.filter(row => !row.minor);
         const minorCount = pending.length - focus.length;
         const queue = withMinor || !focus.length ? pending : focus;
@@ -101,7 +102,7 @@
 
         const factRow = field => {
           if (field.restricted) return h('div', { key: field.key, className: 'cx-fact' }, h('dt', null, field.label), h('dd', { className: 'quiet' }, '仅负责人和老板可见'));
-          const known = field.entries.filter(entry => entry.kind !== 'candidate');
+          const known = field.entries.filter(entry => entry.kind !== 'candidate' || entry.item?.tentative);
           const waiting = field.entries.length - known.length;
           const shown = expanded[field.key] ? known : known.slice(0, 2);
           return h('div', { key: field.key, className: 'cx-fact' },
@@ -109,7 +110,7 @@
             h('dd', null,
               editing === field.key ? editForm(field) : shown.map((entry, index) => {
                 const item = entry.item;
-                const tags = [entry.kind === 'manual' && '人工', entry.kind === 'withdrawn' && '已失效', entry.legacy && '旧画像',
+                const tags = [entry.kind === 'manual' && '人工', entry.kind==='confirmed' && !entry.legacy && entry.badge, item?.tentative && '待证实', entry.kind === 'withdrawn' && '已失效', entry.legacy && '旧画像',
                   item?.actor && item.actor !== '客户' && item.actor, item?.answered === true && '已答复',
                   entry.mentions > 1 && '提到 ' + entry.mentions + ' 次'].filter(Boolean);
                 const quote = !quoted && entry.kind === 'confirmed' && !entry.legacy && item?.actor === '客户' && item.excerpt && item.excerpt !== entry.value && canLocate(item);
@@ -119,20 +120,21 @@
                     h('span', { className: 'cx-fact-val', 'data-dim': entry.legacy || entry.kind === 'withdrawn' || undefined }, entry.value || '—'),
                     ...tags.map(text => h('small', { key: text }, text)),
                     h('span', { className: 'cx-fact-ops' },
-                      canLocate(item) && visButton('原文', () => locate(item), 'txt', null, { 'aria-label': '查看' + field.label + '原文' }),
+                      item?.evidenceId && !quote && h(ProfileOriginal,{profile,item,label:'原文',key:item.evidenceId}),
+                      !readOnly && h(FactCorrection,{item,busy:saving,review:reviewCandidate}),
                       index === 0 && allowPortraitEdit && field.portraitKey && visButton('改', () => {
                         setEditing(field.key); setDraftVal(field.field.value || ''); setNotice(null);
                       }, 'txt', null, { disabled: saving, 'aria-label': '编辑' + field.label }),
                       entry.kind === 'manual' && allowPortraitEdit && field.portraitKey && visButton('还原', () => void mutatePortraitField(field.portraitKey, { restore: true }, field.label + '已恢复为 AI 整理的内容'),
                         'txt', null, { disabled: saving, 'aria-label': '还原' + field.label }))),
-                  quote && h('button', { type: 'button', className: 'cx-rail-quote', title: '看原文', onClick: () => locate(item) }, item.excerpt));
+                  quote && h(ProfileOriginal,{profile,item,label:item.excerpt,quote:true}));
               }),
               editing !== field.key && known.length > 2 && visButton(expanded[field.key] ? '收起' : '再看 ' + (known.length - 2) + ' 条',
                 () => setExpanded(cur => ({ ...cur, [field.key]: !cur[field.key] })), 'txt', null, { 'aria-expanded': Boolean(expanded[field.key]) }),
               editing !== field.key && waiting > 0 && (readOnly
                 ? h('small', null, waiting + ' 条待核')
                 : visButton(waiting + ' 条待核', () => {
-                  const first = field.entries.find(entry => entry.kind === 'candidate');
+                  const first = field.entries.find(entry => entry.kind === 'candidate' && !entry.item?.tentative);
                   if (first?.item?.minor) setWithMinor(true);
                   setReviewAt(first?.id || '');
                   setReviewOpen(true);
@@ -143,7 +145,7 @@
           h('div', { className: 'cx-rail-scroll' },
             hint && h('div', { className: 'cx-rail-note' },
               h('span', null, h('strong', null, hint.label || '建议复核'), hint.reason && ' ' + hint.reason),
-              canLocate(hint) && visButton('看原文', () => locate(hint), 'txt')),
+              hint.evidenceId && h(ProfileOriginal,{profile,item:hint})),
             pending.length > 0 && !reviewOpen && h('button', { type: 'button', className: 'cx-rail-note', 'aria-expanded': false, onClick: () => setReviewOpen(true) },
               h('span', null, focus.length ? focus.length + ' 条信息等你核对' : '还有 ' + minorCount + ' 条次要信息待核'), h('strong', null, '核对')),
             reviewOpen && row && h('section', { className: 'cx-review', 'aria-label': '核对信息' },
@@ -153,14 +155,13 @@
                   queue.length > 1 && visButton('下一条', () => setReviewAt(queue[(at + 1) % queue.length].entry.id), 'txt', null, { disabled: saving }),
                   visButton('收起', () => { setReviewOpen(false); setWithMinor(false); }, 'txt'))),
               h('p', null, h('span', { className: 'quiet' }, row.field.label + '：'), h('strong', null, row.entry.value || '—')),
-              row.entry.item.excerpt && (canLocate(row.entry.item)
-                ? h('button', { type: 'button', className: 'cx-rail-quote', title: '看原文', onClick: () => locate(row.entry.item) }, row.entry.item.excerpt)
-                : h('p', { className: 'cx-rail-quote' }, row.entry.item.excerpt)),
+              row.entry.item.evidenceId && h(ProfileOriginal,{profile,item:row.entry.item,label:row.entry.item.excerpt||'看原文',quote:true}),
+              h(FactCorrection,{item:row.entry.item,busy:saving,review:reviewCandidate}),
               h('small', null, [row.entry.item.actor || '说话人待核对', profileOriginLabel(row.entry.item.origin),
                 row.entry.mentions > 1 && '提到 ' + row.entry.mentions + ' 次，一起处理'].filter(Boolean).join(' · ')),
               row.entry.item.actor !== '客户' && h('small', null, '点「对」只进画像，不作评级依据。'),
               h('div', { className: 'line' },
-                !withMinor && focus.length > 0 && minorCount > 0 ? visButton('加上其余 ' + minorCount + ' 条', () => setWithMinor(true), 'txt') : h('span', null),
+                !withMinor && focus.length > 0 && minorCount > 0 ? visButton('还有 ' + minorCount + ' 条', () => setWithMinor(true), 'txt') : h('span', null),
                 h('div', { className: 'row' },
                   visButton('不对', () => decide('reject'), '', null, { disabled: saving }),
                   visButton('对', () => decide('accept'), 'primary', null, { disabled: saving })))),
@@ -1626,8 +1627,8 @@
       .cx-fact-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
       .cx-fact-val { min-width: 0; }
       .cx-fact-val[data-dim] { color: var(--muted); }
-      .cx-fact-ops { display: inline-flex; gap: 10px; margin-left: auto; opacity: 0; }
-      .cx-fact:is(:hover, :focus-within) .cx-fact-ops { opacity: 1; }
+      .cx-fact-ops { display: inline-flex; flex-wrap: wrap; max-width:100%; gap: 10px; margin-left: auto; opacity: 0; }
+      .cx-fact-ops:has([aria-expanded=true]), .cx-fact:is(:hover, :focus-within) .cx-fact-ops { opacity: 1; }
       .cx-fact .txt { min-height: 22px; padding: 0; }
       .cx-fact .cx-wait { color: var(--warn); }
       .cx-rail .cx-gaps { display: flex; flex-wrap: wrap; gap: 2px 14px; }

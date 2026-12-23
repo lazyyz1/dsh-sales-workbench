@@ -73,7 +73,8 @@ export const speakerInstructions = [
   '结合自我介绍、称呼、上下文、客户和负责人提示辨认人物。不要从顺序、编号或嗯嗯等短句猜身份。名字不确定保留原标签，所属方不确定用待确认。',
   '同一个人被分成多个标签时推荐相同的姓名。判断客户已经离开、开始内部复盘或无关闲聊的分界，恢复沟通也要标记。标号是从1开始的原文段号。',
   'suspect 只填疑似错认的发言段号（正整数数组），不要填人名。job 是简短的职务提示，证据不足时填空。',
-  '只输出 JSON {"people":[{"label":"原标签","name":"姓名","side":"我方/客户方/第三方/待确认","job":"身份或空","reason":"不超过30字的依据"}],"boundaries":[{"start":1,"scene":"内部复盘"}],"suspect":[]}。scene仅客户沟通、内部复盘、无关内容。示例数字不是答案，无证据请返回空数组。'
+  'callAssessment 判断材料是否为真实销售与客户的电话或微信、企微等双向语音通话逐字转录（均填 phone），不含单条语音留言。结合来电或接听场景、前后呼应的业务问答、口语和上下文。仅有标题、时间戳、问候、格式或提到电话不够。聊天、线下面谈、会议、纪要、演练、模板、编造及无法确认一律 other 或 unknown。仅能明确判断电话时填 phone 和 high，turns 给出证明通话的双方原文段号，至少各一段。',
+  '只输出 JSON {"callAssessment":{"scene":"phone|other|unknown","confidence":"high|low","turns":[]},"people":[{"label":"原标签","name":"姓名","side":"我方/客户方/第三方/待确认","job":"身份或空","reason":"不超过30字的依据"}],"boundaries":[{"start":1,"scene":"内部复盘"}],"suspect":[]}。scene仅客户沟通、内部复盘、无关内容。示例数字不是答案，无证据请返回空数组。'
 ].join('\n');
 
 export function speakerPrompt(source,lead) {
@@ -91,9 +92,9 @@ export function speakerPrompt(source,lead) {
   for(const [i,r] of source.lines.entries()){
     if (i%step && i>12 && i<source.lines.length-12 && !anchors.has(i))continue;
     if (turns.length>=480)break;
-    turns.push({n:i+1,label:r.label,text:redactConversationText(r.text).slice(0,128)});
+    turns.push({n:i+1,label:r.label,...(Number.isFinite(r.startSec) && {startSec:r.startSec}),text:redactConversationText(r.text).slice(0,128)});
   }
-  return {labels,customerName:lead.name,salesName:lead.owner?.name,turns};
+  return {labels,title:redactConversationText(source.title||''),customerName:lead.name,salesName:lead.owner?.name,turns};
 }
 
 export function suggestPeople(source,lead,result) {

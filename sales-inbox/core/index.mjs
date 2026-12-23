@@ -350,7 +350,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   const chatGrading = createChatGrading({ storage, customerFacts, load, getLead,
-    readMessages: analysisMessages, readRecordings, hasModel: () => !pauseAi && hasModel(), now,
+    readMessages: analysisMessages, readRecordings:readMaterials, hasModel: () => !pauseAi && hasModel(), now,
     deferStandalone: lead => {
       const job = dossierQueue.dossierJob(lead.id);
       return customerAnalysis.isRunning(lead.id) || Boolean(job && (!job.issue || job.issue==='客户材料正在分段整理') && /^(WECOM-|local-wecom-)/.test(lead.id));

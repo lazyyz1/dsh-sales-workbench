@@ -13,7 +13,7 @@ import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquis
 
 const stageLabels = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', won: '已成交' };
 const counters = () => ({ customers: 0, newCustomers: 0, deletedByCustomer: 0, firstContacted: 0,
-  effectiveComm: 0, p0Urgent: 0, p1Overdue: 0, saPipeline: 0, saOverdue: 0, uploadWeekDone: 0, uploadSuggested: 0, redlineOpen: 0 });
+  effectiveComm: 0, p0Urgent: 0, p1Overdue: 0, saPipeline: 0, saTeachers: 0, saOverdue: 0, uploadWeekDone: 0, uploadSuggested: 0, redlineOpen: 0 });
 const accountKey = (corp, user) => corp && user ? JSON.stringify([corp,user]) : null;
 const byName = (a,b) => a.localeCompare(b, 'zh-CN');
 const healthOrder = ['healthy','warning','danger'];
@@ -154,6 +154,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       if (isPipelineProspect(lead, grade) && (!mobileAccess || mobileAccess.access(lead))) {
         saPipelineIds?.add(lead.id);
         add(key,owner,'saPipeline');
+        if (crm.identity==='teacher') add(key,owner,'saTeachers');
         if (bucket === 'P1_OVERDUE') add(key,owner,'saOverdue');
       }
       if (screenshotUploadStatus(lead,batch?.lastAt,at).suggested) add(key,owner,'uploadSuggested');

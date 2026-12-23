@@ -110,12 +110,13 @@ export function dailyGroupCard(date, { rows, totals, window }, target) {
     subtitle: plain(window.label + ' · ' + rows.filter(row => row.id !== otherDailyAccountId).length + ' 个号') },
     elements: [
       { tag: 'div', text: plain('团队合计\n新加好友 ' + totals.wechatAdded + ' · 有效沟通 ' + totals.communicationConfirmed +
-        ' · 打电话 ' + totals.phoneCalls + ' · 成交 ' + totals.sales + ' 单\n成交金额 ' + money(totals.saleAmount) + ' / 收款 ' + money(totals.paymentAmount)) },
+        ' · 打电话 ' + totals.phoneCalls + ' · 成交 ' + totals.sales + ' 单\n成交金额 ' + money(totals.saleAmount) + ' / 收款 ' + money(totals.paymentAmount) +
+        (totals.saPipeline==null?'':'\n跟进中 S/A '+totals.saPipeline+' 位，其中老师 '+totals.saTeachers+' 位')) },
       ...(active.length ? [{ tag: 'table', page_size: 10, columns: columns.map(([name, display_name]) =>
         ({ name, display_name, data_type: 'text', width: 'auto' })), rows: active }] : []),
       ...(idle.length ? [{ tag: 'note', elements: [plain('今日无数据：' + idle.join('、'))] }] : []),
       { tag: 'action', actions: [{ tag: 'button', type: 'primary', text: plain('打开人员日报表'), url: target }] },
-      { tag: 'note', elements: [plain('有效沟通按时段内标了「挖出痛点」、速记「已接通」或上传通话录音去重计客户（只传截图不算），电话按上传录音计，成交按确认时间计。')] },
+      { tag: 'note', elements: [plain('有效沟通按时段内标了「挖出痛点」、速记「已接通」、上传录音或核实的电话及语音通话 MD 去重计客户（只传截图不算），同一通话不重复计 MD，成交按确认时间计。')] },
     ] };
 }
 
@@ -228,6 +229,8 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
         times.push(...effectiveCommunications(lead));
         for (const relation of lead.wecom?.relations ?? []) times.push({ at: relation.enteredAt });
       }
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_materials'").get())
+        times.push(...db.prepare('SELECT DISTINCT created_at AS at FROM transcript_materials WHERE tenant=?').all(tenant));
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='confirmed_screenshot_batches'").get())
         times.push(...db.prepare('SELECT DISTINCT committed_at AS at FROM confirmed_screenshot_batches WHERE tenant_id=?').all(tenant));
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='intake_event_facts'").get())

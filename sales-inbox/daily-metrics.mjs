@@ -1,3 +1,4 @@
+import { reviewedCalls } from './markdown-calls.mjs';
 import { businessTimezone, instantForDate, shiftBusinessDate } from './business-clock.mjs';
 import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
@@ -70,7 +71,12 @@ export function windowRecordings(db, tenant, start, end) {
     FROM phone_recordings WHERE tenant=? AND body->>'$.revokedAt' IS NULL
       AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<?`).all(tenant, start, end);
   const byCustomer = Map.groupBy(recordings, r => r.customerId);
-  return lead => byCustomer.get(lead.id);
+  const docs=Map.groupBy(reviewedCalls(db,tenant,start,end),r=>JSON.stringify([r.corpId,r.customerId]));
+  return lead => {
+    const md=docs.get(JSON.stringify([lead.wecom?.corpId,lead.id]));
+    const rows=byCustomer.get(lead.id);
+    return md ? [...(rows||[]),...md] : rows;
+  };
 }
 
 export function dailyInputs(db, tenant, start, end, rosterStart, options) {

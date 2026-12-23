@@ -105,8 +105,8 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 - 写入使用 `Content-Type: application/json`。请求体上限为 16 KiB（16,384 字节）。`version` 使用详情或最近成功写入返回的整数版本。
 - `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, gradeEvidence, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。设为 `won` 时，`dealId` 必须属于当前客户且状态为 `confirmed`。编号缺失、不存在、属于其他客户或已失效均返回 409 `DEAL_REQUIRED`，客户版本和建议保留。
-- V3.1 手动定级只允许 S/A/B/C。`POST /sales/m-api/customers/:id/crm` 增加可选的 `patch.gradeEvidence`，结构为 `{source, evidenceId, quote, recordingId?, transcriptVersion?, segmentId?}`，`source` 取 `screenshot` 或 `recording`。截图用入档消息编号，录音用 `recording:<录音编号>:<从零开始的段序号>`，可附当前转写版本、录音编号及同一段序号。原话须为该条客户本人发言的非空子串。当前客户证据已撤销返回 409 `EVIDENCE_REVOKED`，归属、内容、说话人或版本不符返回 400 `INVALID_ARGUMENT`。
-- 定为 S/A/B 必须有客户本人原话。旧客户端省略引用时，服务端优先关联本客户最近的有效截图来信，其次查找人工核验的客户录音段，找不到则拒绝。销售补记、身份不明的录音和内部复盘均不能作为依据。保级继续向 `POST /sales/m-api/customers/:id/crm/confirm-grade` 提交 `{version}`。
+- V3.1 手动定级只允许 S/A/B/C。`POST /sales/m-api/customers/:id/crm` 增加可选的 `patch.gradeEvidence`，结构为 `{source, evidenceId, quote, recordingId?, transcriptVersion?, segmentId?}`，`source` 取 `screenshot`、`markdown` 或 `recording`。截图用入档消息编号，录音用 `recording:<录音编号>:<从零开始的段序号>`，可附当前转写版本、录音编号及同一段序号。原话须为该条客户本人发言的非空子串。当前客户证据已撤销返回 409 `EVIDENCE_REVOKED`，归属、内容、说话人或版本不符返回 400 `INVALID_ARGUMENT`。
+- 定为 S/A/B 必须有客户本人原话。旧客户端省略引用时，服务端优先关联本客户最近的有效截图来信，其次查找人工核验的客户 MD 段和录音段，找不到则拒绝。销售补记、身份不明的录音和内部复盘均不能作为依据。保级继续向 `POST /sales/m-api/customers/:id/crm/confirm-grade` 提交 `{version}`。
 - `decision` 为 `accept` 或 `dismiss`，`signature` 取当前卡片的 `aiPendingSuggestion.signature`。采纳休眠建议可传 `wakeAt`。忽略建议保留原阶段及计划。历史 `won` 建议冻结，成交走独立登记。
 - 通用错误体为 `{error, code?}`。命令有业务码时保留原码；命令只有中文错误说明时读取 `error`。
 
@@ -378,7 +378,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 - 预览返回 `token,version,recordingId?,document,title,occurredAt,mode,lines,contacts,duplicate`。mode 为 model、rules 或 confirmed。新材料优先按上下文初判，模型不可用时按原标签预分组并提示核实。核对过的材料复用人工版本。每段包含 label、text、name、side、job、primary、scene，以及可用的时间、判断理由或疑点。用户可以选用本次或同客户已有的身份，手填姓名和职务也可。未能确认的人允许保留待确认。
 - `action=confirm` 带上原预览的 token、version、原材料（新文档的 markdown 或已有材料的 recordingId）、`choices` 和 `indices`。choices 每项依次为姓名、所属方、场景、是否客户本人、职务。所属方只认我方、客户方、第三方、待确认。场景为客户沟通、内部复盘、无关内容。indices 按原文次序逐段引用 choices 的零起始下标。服务端重新解析原文，禁止把客户端编辑内容当原话。新文档须明确带时区的 occurredAt，时间不明时由销售核对。
 - 新文档可附加 `position`，指定已有通话的 id、version，或手动位置的 anchor、side、channel 和 version=0。关联与入档在同一事务内完成。冲突时整体回滚。跨客户拒绝，过期版本返回 409 `TRANSCRIPT_CHANGED`。回执含 recordingId、version、document 和 turns。
-- MD 直接进入确认流程，不新建录音文件或 ASR 任务，不计打电话或有效沟通，不充当 S/A/B 评级原话。同一客户同文档复用材料编号。证据列表用 `kind=markdown` 表示文档，不返回音频地址。新录音识别到三个以上独立说话人编号时，返回 `speakerReviewPending`，核对前暂不将该段转写作为客户分析依据。已有录音可从转写窗口发起核对，原音和时间轴保留。核对历史及人工修正按版本保存。
+- MD 直接进入确认流程，不新建录音文件或 ASR 任务，预览用 `possibleCall` 提示电话或双向语音通话，确认回执及证据列表的 `phoneTranscript` 表示符合通话条件，实际次数按业务日去重。服务端只采用模型对原文的判断和核对后的双方对话，不接收客户端自报通话资格。已核对的客户本人原话可用于 S/A/B，使用 `source=markdown` 和 `recording:md-文档编号:段序号`。同一客户同文档复用材料编号。证据列表用 `kind=markdown` 表示文档，不返回音频地址。新录音识别到三个以上独立说话人编号时，返回 `speakerReviewPending`，核对前暂不将该段转写作为客户分析依据。已有录音可从转写窗口发起核对，原音和时间轴保留。核对历史及人工修正按版本保存。
 
 ## 速记、画像、录音与媒体
 
@@ -482,10 +482,10 @@ for (const { file, image, part, parts, top, height } of slices) {
 
 | 方法和路径 | 请求 | 成功结果 |
 |---|---|---|
-| `GET /customers/:id/profile` | 无参数 | 200，当前画像，查看同事客户按详情留痕 |
+| `GET /customers/:id/profile` | 可选 `evidenceId,version,offset` | 200，当前画像，查看同事客户按详情留痕 |
 | `POST /customers/:id/profile/review` | `{version,id,decision,requestId}` | 200，操作后的当前画像 |
 
-`version` 是画像版本字符串，与客户卡整数版本分开。POST 的 `id` 是候选依据编号。仅当前负责人销售会话允许处理，`decision` 为 `accept` 或 `reject`。每次操作生成唯一 `requestId`，上限 128 字符。同客户同操作者重放相同请求返回当前投影，不重复操作。服务端在写入事务重查权限、材料版本、说话人和原话。只读返回 403 `READ_ONLY`。版本变化、候选已失效或请求号与原操作不符返回 409 `VERSION_CONFLICT`，刷新后重新核对。参数错误返回 400 `INVALID_ARGUMENT`。
+`version` 是画像版本字符串，与客户卡整数版本分开。带 evidenceId 查询时须附 version，offset 为 5 的整数倍，默认 0。返回 rows（speaker、text、at、hit）、before、after 及可选 audio（id、url、start、end）。在当前位置展示上下文，原音使用现有短期授权链接。POST 的 `id` 是依据编号。仅当前负责人销售会话允许处理，`decision` 为 `accept` 或 `reject`。修正单条时传 `correct` 和 `value`（最多 240 字，空串删除该条），保留该项其余已确认值并形成字段级人工覆盖。联系限制、到访、撤回和旧画像沿用原有核验入口。每次操作生成唯一 `requestId`，上限 128 字符。同客户同操作者重放相同请求返回当前投影，不重复操作。服务端在写入事务重查权限、材料版本、说话人和原话。只读返回 403 `READ_ONLY`。版本变化、候选已失效或请求号与原操作不符返回 409 `VERSION_CONFLICT`，刷新后重新核对。参数错误返回 400 `INVALID_ARGUMENT`。
 
 响应含 `id,version,groups,progress,changes,grade`。四组均为字段键到字段对象的映射。
 
@@ -500,7 +500,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 - 当 `progress.complete=false` 且该字段没有有效新结论时，可沿用有原始依据的旧画像，字段和对应出处标记 `legacy:true`，六项画像和最新速览卡使用同一取值。已撤销、已否定或有冲突待核的相同依据不用于回退。整理完成后缺失的字段保持 unknown。旧画像不会被写回新事实或用于新增定级。
 - 新事实的 assertion 记录断言类别。statement 为本人陈述，qualified 为带保留的陈述，question 为客户问题，goal 为目标计划。缺失或不可靠的类别只进待核。明确改期或取消到访时，agreement 依据可带 `visit=confirmed|cancelled`。`contact` 的 other 和待核项不自动触发联系限制。
 - 依据含 `id,field,value,excerpt,actor,at,origin,sourceId,evidenceId,version,sourceVersion,location,state,eligible`。excerpt 是逐字原话。origin 为 chat、recording、markdown 或 note。定位使用 messageId、recordingId 和从 0 开始的 turnIndex（如有则含 startSec、endSec），或 eventId。offset 是句内 UTF-16 偏移。state 为 confirmed 或 candidate。采纳转述不改变原说话人或定级资格。inquiry 有 answered，可带 answerId 和 answerQuote。联系限制依据的 restriction 可为 stop、allowContact、textOnly、allowCall 或 other。
-- progress 含 total、done、pending、failed（段数，未完成转写按份计）、review（重点待核条数）、reviewMore（收起的次要待核条数）和 complete。candidates 每条附 group（重复说法同组）和 minor（是否默认收起），审核一条会处理同组全部待核。未完成时不能显示整理完毕，待核与机器整理进度分开。changes 记录最近一版的字段和依据变化，before、after 为确认状态或 null，人工修改时为字段状态并带 manual 标记。grade 沿用评级视图，矛盾时附一条 reviewHint，含 label、reason 和 evidenceId。
+- progress 含 total、done、pending、failed（段数，未完成转写按份计）、review（重点待核条数）、reviewMore（前三条以外的待核条数）和 complete。candidates 每条附 group（重复说法同组）和 minor（是否默认收起），审核一条会处理同组全部待核。priority 为核实顺序，tentative 表示仅作待证实线索，question 和 options 可用于身份及决策核实，interpretation 为有依据的语境说明。未完成时不能显示整理完毕，待核与机器整理进度分开。changes 记录最近一版的字段和依据变化，before、after 为确认状态或 null，人工修改时为字段状态并带 manual 标记。grade 沿用评级视图，矛盾时附一条 reviewHint，含 label、reason 和 evidenceId。
 - 预算和年流水始终按当前主责和显式老板权限过滤。不可见字段返回 `{"restricted":true}`，受影响的响应标注 `restricted: {budget:true,annualRevenue:true}`。列表、标签、候选、理由、变化和错误不能借此还原值。原始证据的访问和查看审计按原契约。短数字仅在财务语境或匹配完整金额时遮挡，保留无关日期、人数和普通描述。
 
 #### 指定客户补跑

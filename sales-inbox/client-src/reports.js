@@ -318,7 +318,7 @@
       return [
         ['新加好友',count('wechatAdded','位'),'本期新增客户','users'],
         ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle'],
-        ['通话录音',count('phoneCalls','通'),'本期已计入','phone-call'],
+        ['打电话',count('phoneCalls','通'),'本期已计入','phone-call'],
         ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check'],
       ];
     }

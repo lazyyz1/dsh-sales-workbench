@@ -79,7 +79,7 @@ test('截图保存提示兼容 dedupSkippedCount 与 dedupedCount，错误表含
   assert.equal(bucketReasons.contact_restricted, '客户已设勿扰');
   assert.equal(bucketReasons.touched_today, '今日已跟进');
   assert.equal(Object.hasOwn(bucketReasons, 'awaiting_reply'), false);
-  assert.ok(gradeMarks({ scale: 'small' }).includes('小校区(封顶B)'));
+  assert.ok(gradeMarks({ scale: 'small' }).includes('小校区'));
 });
 
 test('PC 工作台支持企微工作号筛选、工作日推算、自定义标签、30秒速记与只读态保护', () => {

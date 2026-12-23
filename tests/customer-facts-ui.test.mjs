@@ -490,7 +490,7 @@ test('手机端四组组件：四组渲染、最新 2 条与展开、受限/lega
   const panel = renderPanel();
   const full = panel.textContent;
   for (const text of ['他是谁', '他要什么', '卡在哪', '怎么跟', '已整理 3/5 段', '2 段没整理成功', '待核 2 条',
-    '这次变了什么', '改口', '机构所在地：杭州 → 苏州', '旧画像', '人工', '已确认', '待核', '仅负责人和老板可见', '销售转述', '还缺：']) {
+    '这次变了什么', '改口', '机构所在地：杭州 → 苏州', '旧画像', '人工', 'AI 整理', '待核', '仅负责人和老板可见', '销售转述', '还缺：']) {
     assert.ok(full.includes(text), '应包含：' + text);
   }
   assert.doesNotMatch(full, /已整理完/);
@@ -582,6 +582,13 @@ test('手机端客户页：待核确认+网络重试复用 requestId+409 刷新�
       };
     }
     if (path === '/customers/' + cid + '/profile') return structuredClone(profile);
+    if (path.startsWith('/customers/' + cid + '/profile?')) {
+      const params=new URLSearchParams(path.split('?')[1]);
+      const id=params.get('evidenceId');
+      if (id==='msg-10') throw Error('已撤回');
+      const text=id==='ev-note-1'?'听说无锡也在筹备':params.get('offset')==='-5'?'更早的发言':'现在搬到苏州园区';
+      return {before:id==='msg-30',rows:[{text,hit:true,speaker:'客户'}]};
+    }
     if (path === '/customers/' + cid + '/profile/review') {
       if (reviewMode === 'network-fail-once') {
         reviewMode = 'accept-ok';
@@ -681,28 +688,20 @@ test('手机端客户页：待核确认+网络重试复用 requestId+409 刷新�
   assert.match(regionEntries[0].textContent, /无锡/);
   regionEntries[0].button('看原文').click();
   await settle();
-  const spottedNote = view.querySelector('[data-note-id="ev-note-1"]');
-  assert.ok(spottedNote && spottedNote.className.includes('spotlight'), 'note 应定位并高亮对应速记');
-
-  // 测试 chat 原文分页定位（苏州来自 msg-30，在第二页 cursor=p2）
-  view.querySelector('[aria-label="画像与计划"]').click();
-  await settle();
-  const drawer2 = body.querySelectorAll('dialog').find(d => d.open && d.querySelector('.facts-profile'));
-  const suzhouEntry = drawer2.querySelector('[data-field="region"]').querySelectorAll('.facts-entry')[1];
-  assert.match(suzhouEntry.textContent, /苏州/);
+  assert.ok(drawer.open);
+  assert.match(regionEntries[0].textContent,/听说无锡也在筹备/);
+  regionEntries[0].button('收起原文').click();
+  const suzhouEntry=regionEntries[1];
   suzhouEntry.button('看原文').click();
-  await settle(); await settle();
-  assert.ok(calls.some(c => c.path.includes('cursor=p2')));
-  const spotted = view.querySelector('[data-evidence-id="msg-30"]');
-  assert.ok(spotted && spotted.className.includes('spotlight'));
-
-  // 测试缺失原文不报错并友好提示
-  view.querySelector('[aria-label="画像与计划"]').click();
   await settle();
-  const drawer3 = body.querySelectorAll('dialog').find(d => d.open && d.querySelector('.facts-profile'));
-  drawer3.querySelector('[data-field="role"]').button('看原文').click();
-  await settle(); await settle();
-  assert.match(notice.textContent, /已不存在|已撤回/);
+  assert.match(suzhouEntry.textContent,/现在搬到苏州园区/);
+  suzhouEntry.button('前五句').click();
+  await settle();
+  assert.match(suzhouEntry.textContent,/更早的发言/);
+  drawer.querySelector('[data-field="role"]').button('看原文').click();
+  await settle();
+  assert.match(drawer.textContent,/原文已变更或不可见/);
+  assert.ok(drawer.open);
 
   // 测试 404 回退到旧 6 维画像，以及 5xx 不回退
   const ctrl404 = new AbortController();
@@ -1149,5 +1148,5 @@ test('次要待核默认收起并排在后面，徽标分开计数', () => {
   const entries = profileEntriesFor({ state: 'unknown', candidates: [c('1', '老师不会用', false, 'g'), c('2', '怕老师不会用', false, 'g'), c('3', '太远', true)] });
   assert.deepEqual(entries.map(e => [e.value, e.mentions]), [['怕老师不会用', 2], ['太远', 1]]);
   assert.equal(profileVisibleCount(entries), 1);
-  assert.equal(profileProgressSummary({ total: 1, done: 1, review: 8, reviewMore: 30, complete: true }).reviewText, '重点待核 8 条，其余 30 条已收起');
+  assert.equal(profileProgressSummary({ total: 1, done: 1, review: 8, reviewMore: 30, complete: true }).reviewText, '重点待核 8 条，还有 30 条');
 });

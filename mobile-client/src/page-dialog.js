@@ -1,5 +1,5 @@
 // 页内确认、提示和输入弹层，电脑端与手机端共用。企微和内嵌窗口会拦掉浏览器自带弹窗，因此不再使用。
-export function pageDialog(message, { title = '', input = false, notice = false, value = '', maxLength = 0,
+export function pageDialog(message, { title = '', input = false, notice = false, allowEmpty = false, value = '', maxLength = 0,
   okLabel = '', cancelLabel = '取消', signal } = {}) {
   const dismissed = input ? null : false;
   if (signal?.aborted) return Promise.resolve(dismissed);
@@ -29,7 +29,7 @@ export function pageDialog(message, { title = '', input = false, notice = false,
     const accept = () => {
       if (!input) return finish(true);
       const text = field.value.trim();
-      if (!text) {
+      if (!text && !allowEmpty) {
         problem.textContent = '内容不能为空';
         field.focus();
         return;
