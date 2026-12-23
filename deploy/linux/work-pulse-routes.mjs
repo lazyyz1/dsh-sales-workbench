@@ -16,7 +16,7 @@ export function publicPath(raw) {
   try { decoded = decodeURIComponent(path); } catch { return null; }
   if (/%(?:2f|5c|25)/i.test(path) || /[\\\x00-\x1f\x7f]/.test(decoded) ||
       decoded.split('/').some(part => ['.', '..', 'internal'].includes(part))) return null;
-  if (decoded !== path && /^\/(?:work-pulse|office-|sales(?:\/|$)|hr-|boss-board|api(?:\/|$))/.test(decoded)) return null;
+  if (decoded !== path && /^\/(?:work-pulse|office-|sales(?:\/|$)|hr-|boss-board|media(?:\/|$)|api(?:\/|$))/.test(decoded)) return null;
   return path;
 }
 

@@ -61,3 +61,9 @@ V4 分级管理按企业和员工稳定身份授权。调出部门只撤销部�
 - `core.json` 可设置 `offboarding.reconcileAt`，默认 `02:30`，按工作台业务时区执行。管理员可用 `POST /office-api/admin/settings {"reconcileAt":"03:15"}` 修改，已保存值优先；企微继承模式可单独修改。离职页签展示上次成功时间。其数据来自 `GET /office-api/admin/offboarding` 的 `settings.reconcileAt`、`settings.timezone`、`lastReconciledAt`、`lastAttemptAt` 和 `reconcileStatus`。未记录成功时返回 null，失败后保留上次成功时间并按原机制重试。
 
 销售、HR、老板看板与 Work Pulse 的真实租户权限、回调域白名单和平台接替结果需在部署环境确认。
+
+### 新媒体独立入口
+
+办公端 `GET /office-api/media-entry` 只返回当前员工的入口可见性。真实访问时重新核验。子域会话与办公登录的绑定、返回菜单和失效通知遵循[新媒体接入契约](MEDIA-PLUGIN-MOUNT.md)。
+
+在持久开关模式下，手工授权默认关闭。若经确认单独开启，只有销售超管的管理会话可以在 `GET /office-api/admin/employees` 读取 `pluginStates.media` 的 `employmentEpoch`、`grantVersion`、`roles`，并通过同源 `POST /office-api/admin/roles` 提交相同的两项版本、`employeeId`、`plugin: "media"` 与完整角色数组。空数组撤销，版本冲突返回 409。该授权不能授予销售、人事或老板看板资格。媒体业务及财务权限另行管理。

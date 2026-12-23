@@ -1,0 +1,4 @@
+#!/bin/sh
+# Site-owned adapter. The media release must never replace this file.
+set -eu
+exec /usr/bin/node /opt/dsh-sales-workbench/deploy/linux/office-media-control.mjs disable

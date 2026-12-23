@@ -783,7 +783,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   }
   async function refreshProfile(person, options) {
     try { return await readProfile(person, options); }
-    catch { return metadata.get('profile:' + person.id); }
+    catch { return options?.requireFresh ? undefined : metadata.get('profile:' + person.id); }
   }
   async function revokePulse(job) {
     if (!platforms.revokeWorkPulse || job.pulse?.doneAt || !currentTerm(job)) return;

@@ -22,6 +22,7 @@ import { acquireSchedulerLease } from './core/scheduler.mjs';
 import { bridgePrefix } from './work-pulse-bridge/index.mjs';
 import { assembleWorkJournal, journalPath } from '../integrations/work-journal/host.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
+import { serviceGate, principalPath, authorityPath, sessionPath, mediaGeneration, isMediaHotDisabled } from './core/external-proof.mjs';
 import { directoryEventPath } from './core/offboarding.mjs';
 
 export { readServiceConfig } from './service-config.mjs';
@@ -77,6 +78,11 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     throw new Error('Work Pulse bridge requires a dedicated token');
   }
   const isPulse = authorizer(pulseToken);
+  let mediaGate;
+  if (salesEnabled && env.OFFICE_MEDIA_ENABLED === 'true') {
+    try { mediaGate = serviceGate(env, [proxyToken, audioToken, bridgeToken, pulseToken, env.WORK_PULSE_PROXY_TOKEN]); }
+    catch { logger.error('[office] media service authentication unavailable'); }
+  }
   const doubaoAsr = salesEnabled && createDoubaoAsr({
     apiKey: env.DSH_SALES_DOUBAO_ASR_KEY, origin: options.gateway?.origin, fetchImpl: fetchImpl || fetch,
   });
@@ -115,6 +121,28 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
+    const probe = path === '/internal/office/v1/media/ready';
+    if (path === principalPath || path === authorityPath || path === sessionPath || probe) {
+      const principal = path === principalPath;
+      if (trustedTeam || !['127.0.0.1','localhost'].includes(new URL(request.url).hostname) ||
+          ['origin','sec-fetch-site','x-sales-proxy-auth', ...principal ? [] : ['cookie']].some(name => request.headers.has(name)))
+        return reply(403, { status: 'INVALID' });
+      if (!mediaGate) return reply(503, { status: 'UNAVAILABLE' });
+      const service = request.headers.get('x-office-service');
+      const gatewayCall = principal || probe || (path === sessionPath && service === 'office-gateway');
+      if ((path === sessionPath && service === 'media-worker') || !mediaGate(request, gatewayCall)) return reply(401, { status: 'INVALID' });
+      if (probe && request.method === 'GET') {
+        const status = core.health();
+        return reply(core.office.mediaReady() && status.storage.status === 'ready' && status.scheduler.running ? 200 : 503,
+          { active:!isMediaHotDisabled(env), generation:mediaGeneration(env) });
+      }
+      if (request.method !== (principal ? 'GET' : 'POST')) return reply(405, { status: 'INVALID' });
+      if (!principal && request.headers.get('content-type')?.split(';')[0] !== 'application/json')
+        return reply(415, { status: 'INVALID' });
+      if (probe) return reply(405, { status:'INVALID' });
+      if (path === sessionPath) return core.office.mediaSession(request);
+      return principal ? core.office.mediaPrincipal(request) : core.office.authorityCheck(request);
+    }
     if (path.startsWith(bridgePrefix)) {
       if (!core.workPulseBridge || trustedTeam || !['127.0.0.1', 'localhost'].includes(new URL(request.url).hostname) ||
           ['cookie', 'origin', 'sec-fetch-site', 'sec-fetch-dest', 'x-sales-proxy-auth'].some(name => request.headers.has(name))) {
@@ -214,6 +242,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   return {
     origin: 'http://127.0.0.1:' + actualPort,
     health: core.health,
+    replayOfficeEvent: eventId => core.externalDelivery?.replay(eventId),
     stop() {
       return stopping ??= (async () => {
         const results = await Promise.allSettled([core.quiesce(), close(gateway), close(server)]);

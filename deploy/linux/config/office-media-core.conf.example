@@ -1,0 +1,24 @@
+# Core unit drop-in. Preserve descriptor names/PID across exec into Node.
+# Install only after provisioning separate root:root 0600 regular files,
+# with no employee-readable copies. Do not add these credentials to core.env.
+[Service]
+Environment=OFFICE_MEDIA_ENABLED=false
+Environment=OFFICE_MEDIA_ORIGIN=http://127.0.0.1:3460
+Environment=OFFICE_MEDIA_DEPARTMENT_IDS=
+Environment=OFFICE_MEDIA_DEPT_CACHE_TTL_MS=86400000
+Environment=OFFICE_MEDIA_SUPER_ADMIN_UNRESTRICTED=false
+Environment=OFFICE_MEDIA_ADMIN_ENTRY=true
+Environment=OFFICE_MEDIA_MANUAL_GRANTS=false
+# Set to true only with a peer implementing the session revocation receipt contract.
+Environment=OFFICE_MEDIA_SESSION_EVENTS=false
+Environment=OFFICE_MEDIA_STATE_FILE=/etc/dsh-office-media/state
+Environment=OFFICE_MEDIA_KILL_FILE=/run/dsh-office/media-disabled
+Environment=OFFICE_MEDIA_EVENT_KID=event-01
+Environment=OFFICE_MEDIA_EVENT_KEY_FILE=credential:media-events
+Environment=OFFICE_MEDIA_PRINCIPAL_FILE=credential:media-principal
+Environment=OFFICE_MEDIA_API_AUTHORITY_FILE=credential:media-api
+Environment=OFFICE_MEDIA_WORKER_AUTHORITY_FILE=credential:media-worker
+OpenFile=/etc/office-private/events.pem:media-events:read-only,graceful
+OpenFile=/etc/office-private/principal:media-principal:read-only,graceful
+OpenFile=/etc/office-private/api:media-api:read-only,graceful
+OpenFile=/etc/office-private/worker:media-worker:read-only,graceful

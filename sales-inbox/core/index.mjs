@@ -26,6 +26,8 @@ import { createFeishuServices, resolveDailyTarget } from './feishu.mjs';
 import { RequestError } from './request-error.mjs';
 import { createWeComEnvironment } from './wecom-environment.mjs';
 import { createAccountServices, createAccountsRoute } from './accounts.mjs';
+import { externalGrants } from './external-grants.mjs';
+import { createExternalDelivery } from './external-outbox.mjs';
 import { createOfficeApi } from './office-api.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
 import { isTopProspect } from '../modules/crm-v2/grade-review.mjs';
@@ -1233,6 +1235,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     recordings.resume();
     daemon.start();
     scheduler.start();
+    externalDelivery?.start();
     const services = [...(config.alertDeliveryServices ?? [])];
     if (onRedlineAlert) services.push({ retryPendingAlerts: mobileEvidence.services().redline.retryPendingAlerts });
     if (services.length) alertDelivery = startAlertDeliveryLoop({
@@ -1247,7 +1250,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   function quiesce() {
     active = false;
     coachKnowledge.stop();
-    return Promise.all([mobileEvidence.stop(), alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
+    return Promise.all([externalDelivery?.stop(), mobileEvidence.stop(), alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
   }
   function stop() {
     return stopping ??= (async () => {
@@ -1362,14 +1365,42 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const hrRoles = config.createHrRoles?.({ database: sourceEnv.HR_WORKBENCH_NODE_DB, getApp: officeApp, tenant: tenantId,
     currentPerson: id => accounts.directory?.get(id), fetchImpl, now, logger });
-  const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+  const mediaDeptIds = [
+    ...(Array.isArray(config.office?.externalPlugins?.media?.allowedDepartmentIds)
+      ? config.office.externalPlugins.media.allowedDepartmentIds : []),
+    ...String(sourceEnv.OFFICE_MEDIA_DEPARTMENT_IDS || '').split(',').map(s => s.trim()).filter(Boolean),
+  ];
+  const mediaSuperAdminUnrestricted = config.office?.externalPlugins?.media?.superAdminUnrestricted === true ||
+    sourceEnv.OFFICE_MEDIA_SUPER_ADMIN_UNRESTRICTED === 'true';
+  const departmentCacheTtlMs = config.office?.externalPlugins?.media?.departmentCacheTtlMs ??
+    (sourceEnv.OFFICE_MEDIA_DEPT_CACHE_TTL_MS ? Number(sourceEnv.OFFICE_MEDIA_DEPT_CACHE_TTL_MS) : undefined);
+  let external;
+  if (sourceEnv.OFFICE_MEDIA_ENABLED === 'true' && !storage.readOnly) {
+    try {
+      external = externalGrants(storage, now, {
+        env: sourceEnv, trackSessions: true, allowedDepartmentIds: mediaDeptIds,
+        adminEntry: sourceEnv.OFFICE_MEDIA_ADMIN_ENTRY === 'true',
+        explicitBoss: person => officeConfig?.employeeRoles?.[person.id]?.boss === 'boss',
+        superAdminUnrestricted: mediaSuperAdminUnrestricted, departmentCacheTtlMs
+      });
+    } catch { logger.error('[office] media storage unavailable'); }
+  }
+  let externalDelivery;
+  if (external) {
+    try {
+      externalDelivery = createExternalDelivery({ storage, env: sourceEnv, now,
+        reconcile: () => office.reconcileMedia(),
+        alert: config.onOfficeDeliveryAlert ?? (detail => logger.error('[office] external delivery', detail)) });
+    } catch { external = undefined; logger.error('[office] external delivery disabled, check signer configuration'); }
+  }
+  const office = createOfficeApi({ external, env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     readSyncConfig, claimFetch: fetchImpl,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },
     hrRoles, offboarding, followup, customerAccess, publish: (...args) => platform.context('sales').publish(...args), officeConfig: config.office,
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
   return { routes, start, stop, quiesce, health, triggerCustomerFacts:id=>customerFacts.configured && customerFacts.trigger(id), syncIntakeOnce: intakeHostSync?.syncOnce,
-    office, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
+    office, externalDelivery, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, crmV2Migration };
