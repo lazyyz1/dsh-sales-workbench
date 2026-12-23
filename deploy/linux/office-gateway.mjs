@@ -9,11 +9,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
 import { prepareOfficePanels } from './office-panels.mjs';
+import { prepareOfficeExternalPanels } from './office-external-panels.mjs';
 import { prepareOfficeSidebar } from './office-sidebar.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
 import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createHrSigner, hrIdentityHeader } from '../../plugins/dsh-hr-workbench/office-proof.mjs';
+import { externalWeb } from '../../sales-inbox/core/external-web.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +44,7 @@ function cookieValue(header, name) {
 }
 
 function pluginForPath(path, params) {
+  if (/^\/media(?:\/|$)/.test(path)) return 'media';
   const panel = path === '/' ? params.get('panel') : null;
   if (/^\/(?:hr-workbench|hr-archive)(?:\/|$)/.test(path) || panel?.startsWith('hr-')) return 'hr';
   if (/^\/(?:boss-board(?:-static)?|api\/boss-board|sales\/team-api\/boss-board(?:-sales)?)(?:\/|$)/.test(path)) return 'boss';
@@ -74,6 +77,7 @@ function readOfficeOrigin(raw) {
 
 function workbenchForNext({ pathname, searchParams }) {
   if (pathname === '/office-admin') return 'company';
+  if (/^\/media(?:\/|$)/.test(pathname) && !/^\/media\/(?:api|internal|healthz|readyz)(?:\/|$)/.test(pathname)) return 'media';
   if (['/sales', '/sales/team', '/hr-workbench', '/boss-board', '/work-pulse', '/work-pulse/'].includes(pathname) ||
       pathname === '/' || pathname.startsWith('/hr-archive/')) return pluginForPath(pathname, searchParams);
   return null;
@@ -259,6 +263,18 @@ export async function prepareUserProfile({
       console.warn('[office-gateway] 销售侧栏二级目录适配失败，本次启动使用 Harness 原生侧栏。');
     }
   }
+  let externalPanelsDigest = '';
+  if (plugins?.includes('media')) {
+    try {
+      const ext = prepareOfficeExternalPanels(profile, personId, plugins);
+      if (ext.enabled) {
+        patchContent += ext.patchBlock;
+        externalPanelsDigest = ext.outputSha256;
+      }
+    } catch {
+      console.warn('[office-gateway] 外部插件侧栏入口适配失败，本次启动不影响原工作台。');
+    }
+  }
   writeFileSync(join(profile, 'cordis.patch.yml'), patchContent, { mode: 0o600 });
 
   const bundles = [
@@ -276,20 +292,25 @@ export async function prepareUserProfile({
     const linuxDir = dirname(prepareScript);
     const harnessPkgStat = fileStamp(join(linuxDir, 'harness/package.json'));
     const sidebarScriptStat = fileStamp(join(linuxDir, 'office-sidebar.mjs'));
+    const externalPanelsScriptStat = fileStamp(join(linuxDir, 'office-external-panels.mjs'));
     const stamp = JSON.stringify({
       isAdmin: Boolean(isAdmin),
       repoRoot: resolve(repoRoot),
       patchHash: createHash('sha256').update(patchContent).digest('hex'),
       ...(sidebarPatchDigest ? { sidebarPatchDigest } : {}),
+      ...(externalPanelsDigest ? { externalPanelsDigest } : {}),
       prepareScriptStat,
       ...(sidebarScriptStat ? { sidebarScriptStat } : {}),
+      ...(externalPanelsScriptStat ? { externalPanelsScriptStat } : {}),
       harnessPkgStat,
     });
     const stampFile = join(profile, '.profile-stamp');
     const current = existsSync(join(profile, 'package.json')) && existsSync(stampFile) &&
       readFileSync(stampFile, 'utf8') === stamp && (!harnessPkgStat || profileIsCurrent(profile, linuxDir, env));
     if (!current) {
-      await execFileAsync(nodePath, [prepareScript, profile], { env: { ...env, DSH_HOME: dshHome } });
+      await execFileAsync(nodePath, [prepareScript, profile], {
+        env: { ...harnessEnvironment(env, plugins), DSH_HOME: dshHome },
+      });
       const staged = stampFile + '.' + randomUUID();
       writeFileSync(staged, stamp, { mode: 0o600, flag: 'wx' });
       renameSync(staged, stampFile);
@@ -304,6 +325,19 @@ export function renderLoginPage(nextPath = '/') {
   const plugin = workbenchForNext(new URL(target, 'https://localhost')) || '';
   return lobbyTemplate.replace('__OFFICE_NEXT__', () => encodeURIComponent(target))
     .replace('__OFFICE_NEXT_PLUGIN__', () => plugin);
+}
+
+// Both profile preparation and the final Harness receive only runtime inputs.
+// The sales proxy credential is required by plugin-proxy and cannot issue media identities.
+export function harnessEnvironment(env, plugins = []) {
+  const names = ['PATH','Path','HOME','USER','LANG','LC_ALL','TZ','TEMP','TMP','TMPDIR','SystemRoot',
+    'DSH_OFFICE_DEFAULT_MODEL','DSH_OFFICE_SIDEBAR_SUBMENU','DSH_SALES_CORE_PROXY_TOKEN','DEEPSEEK_API_KEY','DSH_SALES_ASR_API_KEY'];
+  if (plugins.includes('hr') || plugins.includes('boss'))
+    names.push('HR_WORKBENCH_NODE_DB','HR_WORKBENCH_IDENTITY_MAP','HR_ATTENDANCE_WORKDAYS');
+  if (plugins.includes('hr')) names.push('HR_AI_WORKSPACE','HR_AI_KNOWLEDGE_SCOPES','HR_AI_RECRUITMENT_LINK',
+    'HR_AI_COMPANY_PROFILE_URL','HR_CLOUD_SYNC_CONFIG','HR_CLOUD_NODE_CONFIG','HR_CLOUD_GRANT_REDIRECT_URI',
+    'HR_MORNING_REPORT_CONFIG','HR_WORKBENCH_KEY_FILE','HR_WORKBENCH_PUBLIC_ORIGIN');
+  return Object.fromEntries(names.filter(name => typeof env[name] === 'string').map(name => [name, env[name]]));
 }
 
 export function createHarnessPool({
@@ -373,13 +407,7 @@ export function createHarnessPool({
 
   async function startInstance({ personId, isAdmin, plugins, feishuIdentity, boardTenant }, identityKey) {
     evictIfNeeded();
-    const instanceEnv = { ...env };
-    delete instanceEnv.DSH_OFFICE_HR_USER;
-    delete instanceEnv.DSH_OFFICE_HR_TENANT;
-    delete instanceEnv.DSH_OFFICE_HR_BOARD_ONLY;
-    delete instanceEnv.DSH_OFFICE_HR_PUBLIC_KEY;
-    delete instanceEnv.DSH_OFFICE_HR_EMPLOYEE;
-    delete instanceEnv.HR_LOGIN_FEISHU_APP_SECRET;
+    const instanceEnv = harnessEnvironment(env, plugins);
     if (feishuIdentity) {
       instanceEnv.DSH_OFFICE_HR_TENANT = feishuIdentity.tenant;
       instanceEnv.DSH_OFFICE_HR_USER = feishuIdentity.user;
@@ -392,14 +420,7 @@ export function createHarnessPool({
         instanceEnv.DSH_OFFICE_HR_BOARD_ONLY = '1';
         if (boardTenant) instanceEnv.DSH_OFFICE_HR_TENANT = boardTenant;
       }
-      const boardConfig = ['HR_WORKBENCH_NODE_DB', 'HR_WORKBENCH_IDENTITY_MAP', 'HR_ATTENDANCE_WORKDAYS'];
-      for (const key of Object.keys(instanceEnv)) {
-        if (key.startsWith('HR_') && !(board && boardConfig.includes(key))) delete instanceEnv[key];
-      }
     }
-    delete instanceEnv.DSH_OFFICE_COOKIE_SECRET;
-    for (const key of ['WORK_PULSE_PROXY_TOKEN', 'WORK_PULSE_SALES_BRIDGE_TOKEN', 'DSH_SALES_WORK_PULSE_BRIDGE_TOKEN',
-      'WORK_PULSE_INTERNAL_TOKEN', 'DSH_BOSS_BOARD_WORK_PULSE_PRIVATE_KEY']) delete instanceEnv[key];
     const { dshHome, workspace } = await prepareProfileImpl({
       personId, isAdmin, plugins, usersRoot, workspacesRoot, repoRoot, nodePath, env: instanceEnv,
       restrictedWorkspace: plugins && !plugins.includes('hr') ? env.HR_AI_WORKSPACE : undefined,
@@ -522,6 +543,7 @@ export function createOfficeGateway({
   officePublicOrigin,
   fetchImpl = fetch,
   logger = console,
+  env = process.env,
   sessionCheckIntervalMs = 3000,
   sessionGraceMs = 10 * 60_000,
   now = Date.now,
@@ -532,6 +554,7 @@ export function createOfficeGateway({
   if (coreParsed && !coreProxyToken) throw new Error('请配置办公入口的核心服务身份');
   const hrSigner = createHrSigner();
 
+  const media = externalWeb({ env, coreUrl, officeOrigin: officeOrigin?.origin, fetchImpl, now, logger });
   const sessionChecks = new Map();
   // 核心短暂无响应时沿用最近一次确认有效的会话，避免把正在使用的员工踢回登录页。
   // 只有核心明确答复会话无效（401/403 或身份不合规）才视为未登录；退出时立即清除。
@@ -539,7 +562,10 @@ export function createOfficeGateway({
   const employeeToken = rawCookie => cookieValue(rawCookie, 'sales_workbench');
   function forgetSession(rawCookie) {
     const token = employeeToken(rawCookie);
-    if (token) lastGoodSessions.delete(token);
+    if (token) {
+      media.forget?.(token);
+      lastGoodSessions.delete(token);
+    }
   }
   function verifySession(rawCookie) {
     const token = employeeToken(rawCookie);
@@ -593,9 +619,11 @@ export function createOfficeGateway({
       return { personId: 'hr-' + session.personId, isAdmin: false, plugins: session.pluginRoles['work-journal'] ? ['hr', 'work-journal'] : ['hr'],
         feishuIdentity: { tenant: session.tenantId, user: session.feishuUserId, employeeId: session.personId, publicKey: hrSigner.publicKey } };
     }
-    const plugins = ['sales', 'boss', 'work-journal'].filter(id => session.pluginRoles?.[id]);
-    return plugins.length ? { personId: session.personId, isAdmin: isHarnessAdmin(session.pluginRoles), plugins,
-      ...(plugins.includes('boss') && session.tenantId && { boardTenant: session.tenantId }) } : null;
+    const nativePlugins = ['sales', 'boss', 'work-journal'].filter(id => session.pluginRoles?.[id]);
+    if (!nativePlugins.length) return null;
+    const plugins = [...nativePlugins, ...(session.pluginRoles?.media ? ['media'] : [])];
+    return { personId: session.personId, isAdmin: isHarnessAdmin(session.pluginRoles), plugins,
+      ...(nativePlugins.includes('boss') && session.tenantId && { boardTenant: session.tenantId }) };
   }
 
   function profileForPath(session, plugin, cookies) {
@@ -668,6 +696,12 @@ export function createOfficeGateway({
         return errorReply(res, path.startsWith('/work-pulse/api/') ? 401 : 503, 'OFFICE_LOGIN_REQUIRED',
           '请通过公司工作台进入工作脉搏');
       }
+      if (/^\/media(?:\/|$)/.test(path)) {
+        const next = sanitizeNextPath(req.url);
+        return await media.route(req, res, path, cookieValue(req.headers.cookie, 'sales_workbench'),
+          '/office-login?next=' + encodeURIComponent(next === '/' ? '/media' : next));
+      }
+      if (/^\/(?:healthz|readyz|internal)(?:\/|$)/.test(path)) { res.writeHead(404); return res.end(); }
       if (await pulseRoute(req, res, path)) return;
       const parsed = new URL(req.url || '/', `https://${publicHost || req.headers.host || 'localhost'}`);
       const pathname = parsed.pathname;
@@ -776,6 +810,7 @@ export function createOfficeGateway({
       if (legacySalesPage) return redirect(res, salesWorkbenchPath(parsed.searchParams));
       const identity = profileForPath(session, plugin, cookies);
       if (!identity && !plugin && pathname === '/' && req.method === 'GET') {
+        if (session.pluginRoles?.media) return redirect(res, '/media');
         if (isOfficeAdmin(session.pluginRoles)) return redirect(res, '/office-admin');
         if (workPulseCoreUrl && workPulseProxyToken && session.pluginRoles['work-pulse']) return redirect(res, '/work-pulse');
       }
@@ -802,6 +837,7 @@ export function createOfficeGateway({
   server.on('upgrade', async (req, socket, head) => {
     try {
       const path = publicPath(req.url);
+      if (path && /^\/media(?:\/|$)/.test(path)) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       if (!coreParsed || path === null || /^\/(?:work-pulse|office-api|office-admin|office-login)(?:\/|$)/.test(path)) return socket.destroy();
       const cookies = req.headers.cookie;
       const requestProfile = session => {

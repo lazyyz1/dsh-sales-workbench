@@ -4,11 +4,12 @@
 		@compressible not path /sales/m-api/sidebar/coach /sales/m-api/coach/general /sales/m-api/coach/chat
 		encode @compressible zstd gzip
 		header Strict-Transport-Security "max-age=31536000"
-		@internal path /api/hr /api/hr/* /internal /internal/* /healthz
+		@internal path /api/hr /api/hr/* /internal /internal/* /healthz /readyz
 		respond @internal 404
 
 		@vpn remote_ip {$DSH_HR_ALLOWED_CIDR:192.0.2.0/24}
 		handle @vpn {
+			import office-media.Caddyfile
 			@recordings path /sales/team-api/recordings-upload /sales/m-api/customers/*/recordings
 			handle @recordings {
 				request_body {

@@ -2,12 +2,16 @@ export const offboardingActions = Object.freeze({ session: 'revoke-session',
   accounts: 'unbind-wecom', customers: 'transfer-customers', inheritance: 'wecom-inherit' });
 const { session, accounts, customers, inheritance } = offboardingActions;
 
+export const mediaRoles = ['member', 'access_admin', 'board_reader'];
+
 // 岗位卡同时定义登录入口、额外步骤和旧角色到岗位角色的映射。
 export const officePlugins = [
   { id: 'sales', name: '销售', description: '跟进客户、查看会话和销售日报', entry: '/?sales-entry=workbench', status: 'ready',
     access: { admin: ['admin', 'super_admin'], manager: ['manager', 'owner', 'sales_manager', 'boss'], sales: ['sales', 'sales_rep'] },
     steps: [], roles: ['admin', 'manager', 'sales'],
     offboard: [session, accounts, customers, inheritance] },
+  { id: 'media', name: '新媒体工作台', description: '拍剪排期、投流数据与一视频一档复盘', entry: '/media', status: 'ready',
+    runtime: 'external-web', access: {}, steps: [], roles: mediaRoles, offboard: [session] },
   { id: 'hr', name: '人事', description: '维护员工档案、考勤和人事任务', entry: '/?panel=hr-workbench', status: 'ready',
     roleSource: 'access_accounts', access: {}, steps: [], roles: ['admin', 'reviewer', 'staff'], offboard: [session] },
   { id: 'boss', name: '老板看板', description: '按权限查看各部门经营数据', entry: '/boss-board', status: 'ready',
@@ -31,8 +35,9 @@ export function employeeOffboardActions(roles, hasSalesAssets) {
   return [...new Set([session, ...cards.flatMap(plugin => plugin.offboard)])];
 }
 
-export function publicPlugins() {
-  return officePlugins.map(({ id, name, description, status, steps }) => ({ id, name, description, status, steps }));
+export function publicPlugins(mediaEnabled = false) {
+  return officePlugins.filter(plugin => plugin.id !== 'media' || mediaEnabled === true)
+    .map(({ id, name, description, status, steps }) => ({ id, name, description, status, steps }));
 }
 
 export function configuredOfficeRoles(person, officeConfig) {
@@ -52,6 +57,7 @@ export function pluginRolesFor(person, assignedRoles, officeConfig = {}, hrRole)
        officeConfig.employeeRoles?.[person.id]?.boss !== 'boss')) delete configured.boss;
   const roles = {};
   for (const plugin of officePlugins) {
+    if (plugin.runtime === 'external-web') continue;
     if (plugin.status !== 'ready' || plugin.id === 'work-journal' && officeConfig.workJournalAvailable !== true) continue;
     if (plugin.roleSource === 'access_accounts') {
       if (plugin.roles.includes(hrRole)) roles[plugin.id] = hrRole;
@@ -69,8 +75,9 @@ export function pluginRolesFor(person, assignedRoles, officeConfig = {}, hrRole)
   return roles;
 }
 
-export function allowedPlugins(roles) {
-  return officePlugins.filter(plugin => plugin.status === 'ready' && plugin.roles.includes(roles?.[plugin.id]))
+export function allowedPlugins(roles, mediaEnabled = false) {
+  return officePlugins.filter(plugin => plugin.status === 'ready' && (plugin.id === 'media'
+    ? mediaEnabled === true && roles?.media === 'member' : plugin.roles.includes(roles?.[plugin.id])))
     .map(({ id, name, entry, status }) => ({ id, name, entry, status }));
 }
 

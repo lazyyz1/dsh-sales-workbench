@@ -63,6 +63,9 @@
 		handle @office_pages {
 			redir * https://{$DSH_OFFICE_DOMAIN}{uri} 302
 		}
+		# Office-only routes. Never proxy the external media API or its probes from the sales domain.
+		@private path /healthz /readyz /internal /internal/* /media /media/*
+		respond @private 404
 		@hr path /api/hr /api/hr/*
 		handle @hr {
 			respond 404

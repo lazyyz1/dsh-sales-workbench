@@ -1,0 +1,11 @@
+# Gateway unit drop-in for a service manager with OpenFile support.
+# root:root 0600 regular files in a root:root 0700 directory outside Harness.
+# Do not grant the service user or employees read permission on those paths.
+[Service]
+Environment=OFFICE_MEDIA_ENABLED=false
+Environment=OFFICE_MEDIA_ORIGIN=http://127.0.0.1:3460
+Environment=OFFICE_MEDIA_EXCHANGE_KID=exchange-01
+Environment=OFFICE_MEDIA_EXCHANGE_KEY_FILE=credential:media-exchange
+Environment=OFFICE_MEDIA_PRINCIPAL_FILE=credential:media-principal
+OpenFile=/etc/office-private/exchange.pem:media-exchange:read-only
+OpenFile=/etc/office-private/principal:media-principal:read-only
