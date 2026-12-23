@@ -4,6 +4,7 @@ import { dateInTimezone, shiftBusinessDate, validBusinessDate, validClockTime } 
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { validWeComId } from '../../wecom-leads.mjs';
+import { followupPool } from '../../followup-pool.mjs';
 import { authorizeWrite, boundedText, invalid, jsonBody, missing, parameters, readOnly, readSnapshot, wrongMethod } from './shared.mjs';
 import { customerFlags } from './customer-access.mjs';
 import { recordView } from './view-audit.mjs';
@@ -84,7 +85,9 @@ function ownItems(storage, identity, at, skipId, visit) {
   const scope = identity.customerAccess.snapshot(identity);
   const leads = [];
   const viewers = new Set();
+  const inPool = followupPool(storage);
   for (const { body: lead } of storage.listCustomers({ ownerId: realActorId })) {
+    if (!inPool(lead)) continue;
     if (!lead.crmV2 || lead.id === skipId || lead.owner?.id !== realActorId) continue;
     const access = scope.access(lead);
     if (!access) continue;

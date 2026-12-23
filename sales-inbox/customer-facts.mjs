@@ -1,4 +1,5 @@
 import { dateInTimezone } from './business-clock.mjs';
+import { followupPool } from './followup-pool.mjs';
 import { isWeComCustomerId, isLocalWeComCustomerId } from './wecom-leads.mjs';
 import { factBackfillPrefix } from './modules/dossier-queue.mjs';
 import { randomUUID } from 'node:crypto';
@@ -207,6 +208,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
   function scheduleBackfill() {
     const ids=backfillList();
     if (!ids.length || storage.readOnly || !canBackfill()) return [];
+    const inPool = followupPool(storage);
     const today=dateInTimezone(now());
     const active=[],candidates=[],reopened=[];
     const countToday=(db,tenant)=>db.prepare("SELECT count(*) n FROM customer_fact_segments WHERE tenant=? AND material='@backfill' AND hash=?").get(tenant,today).n;
@@ -215,7 +217,9 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       const prior=db.prepare(lookup);
       const remaining=new Map();
       for (const id of ids) {
-        const k=key(getLead(id));
+        const lead = getLead(id);
+        if (!inPool(lead)) continue;
+        const k=key(lead);
         if (!k || k[2]!==id) continue;
         const marker=prior.get(...k);
         if (marker?.status==='queued') active.push(factBackfillPrefix+id);

@@ -1,4 +1,5 @@
 import { waitingCustomers } from '../wecom-takeovers.mjs';
+import { followupPool } from '../followup-pool.mjs';
 import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { boardScreenshotStats, dailyWindow, dealRegistrationTime, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
@@ -129,7 +130,9 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       b => b.customerId) : new Map();
     let legacyMetricsEnabled = ['intake_event_facts','account_health','redline_alerts'].some(t => tables.has(t));
     const cards = tables.has('customers') && sales.size ? storage.listCustomers({ ownerIds: authorizedIds }) : [];
+    const inPool = followupPool(storage);
     for (const { body: lead } of cards) {
+      if (!inPool(lead)) continue;
       const owner = lead.owner?.id;
       if (!sales.has(owner) || !isMasterCustomer(lead) || (lead.tenantKey && lead.tenantKey !== tenantKey)) continue;
       const wecom = lead.wecom;
@@ -265,8 +268,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
             if (eligible(deal.ownerId,communicationMember(lead,deal.ownerId,time),time)) confirmed.push(deal);
           }
         }
-        if (waiting.has(lead.id)) acquisitions.takeoverHeld++;
-        else if (includeUnclaimed && !conflicts.has(lead.id) && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
+        if (inPool(lead) && waiting.has(lead.id)) acquisitions.takeoverHeld++;
+        else if (inPool(lead) && includeUnclaimed && !conflicts.has(lead.id) && (queued.has(lead.id) || lead.owner?.id?.startsWith('unclaimed-') &&
             visible.has(accountKey(lead.wecom?.corpId,lead.wecom?.memberId)))) acquisitions.unclaimedHeld++;
         for (const [index, window] of windows.entries()) {
           const result = customerAcquisitions(lead, source, window, sortedDates[index]);

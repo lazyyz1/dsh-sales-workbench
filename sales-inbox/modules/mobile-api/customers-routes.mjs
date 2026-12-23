@@ -1,4 +1,5 @@
 import { filterFinancial } from '../../customer-finance.mjs';
+import { followupPool } from '../../followup-pool.mjs';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -135,8 +136,10 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
       : storage.listCustomers({ ownerId: mine ? actor.realActorId : ownerId });
     const eligible = [];
     const withArchive = archived && archivedCustomers();
+    const inPool = followupPool(storage);
     const matchesTag = tag && tagFilter(tag, readProfile?.().products ?? []);
     for (const { body, version } of rows) {
+      if (!inPool(body)) continue;
       const access = directory.access(body);
       if (!access || (mine && body.owner?.id !== actor.realActorId) || ownerId && ownerId !== body.owner?.id) continue;
       // 计划、重点名单只看已升级的客户；普通列表照常展示旧客户（只读投影）。

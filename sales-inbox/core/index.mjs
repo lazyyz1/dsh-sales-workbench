@@ -21,6 +21,7 @@ import { projectionValue, withReadProjection, withReadProjectionSync } from '../
 import { createFeishuReplyKnowledge } from '../feishu-reply-knowledge.mjs';
 import { FeishuApiError } from '../feishu-api.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
+import { followupPool } from '../followup-pool.mjs';
 import { createSalesTeam } from '../sales-accounts.mjs';
 import { createFeishuServices, resolveDailyTarget } from './feishu.mjs';
 import { RequestError } from './request-error.mjs';
@@ -295,6 +296,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const readOnlyResponse = request => storage.readOnly && request?.method !== 'GET'
     ? Response.json({ error: storage.unavailable().message }, { status: 503, headers: { 'cache-control': 'no-store' } }) : null;
   const load = ownerId => leadServices.load(ownerId);
+  const activeLeads = ownerId => load(ownerId).filter(followupPool(storage));
   const getLead = id => leadServices.getLead(id);
   const updateLead = (id, mutate) => leadServices.updateLead(id, mutate);
   const peopleFor = (leads, options) => leadServices.peopleFor(leads, options);
@@ -350,7 +352,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
-  const chatGrading = createChatGrading({ storage, customerFacts, load, getLead,
+  const chatGrading = createChatGrading({ storage, customerFacts, load: activeLeads, getLead,
     readMessages: analysisMessages, readRecordings:readMaterials, hasModel: () => !pauseAi && hasModel(), now,
     deferStandalone: lead => {
       const job = dossierQueue.dossierJob(lead.id);
@@ -426,7 +428,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     .filter(person => person.sales_removed || ['disabled','dismissed','placeholder'].includes(person.status));
   const notificationLeads = () => {
     const excluded = new Set(dismissedMembers().map(person => person.id));
-    return load().filter(lead => !lead.owner?.id?.startsWith('unclaimed-') && !excluded.has(lead.owner?.id));
+    return activeLeads().filter(lead => !lead.owner?.id?.startsWith('unclaimed-') && !excluded.has(lead.owner?.id));
   };
   function contactPermissionWarnings(at) {
     const corpId = readSyncConfig().corpId;
@@ -511,7 +513,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const chatWorkspace = createChatWorkspace({
     readRecordings:readMaterials, evidenceMessages: mobileEvidence.screenshotMessages,
     folder,
-    loadLeads: load,
+    loadLeads: activeLeads,
     getLead: id => {
       const lead = leadServices.getLead(id, { direct: true });
       return lead && leadServices.withOwnerName(lead);
@@ -571,7 +573,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const at = now();
     const days = ms => Math.max(1, Math.floor(ms / DAY));
     const customers = [];
-    for (const lead of load()) {
+    for (const lead of activeLeads()) {
       if (!scoped(lead.owner?.id) || lead.wecom?.removed || (mobileAccess && !mobileAccess.access(lead))) continue;
       let last;
       let follow = null;
@@ -616,7 +618,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const publicationPortrait=(lead,result)=>withFactPortrait(result,customerFacts.publish(lead) && dossiers.view(lead));
   const tableAnalysis={...customerAnalysis,latest:lead=>publicationPortrait(lead,customerAnalysis.latest(lead)),
     analyze:async (lead,...args)=>publicationPortrait(lead,await customerAnalysis.analyze(lead,...args))};
-  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, storage, load: () => load(), analysis: tableAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
+  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, storage, load: () => activeLeads(), analysis: tableAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），已绑定档案的老客可补行
     rowsByIntake: sourceEnv.DSH_SALES_TABLE_ROWS_BY_INTAKE === '1',
@@ -667,7 +669,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load: notificationLeads,
     getLead: id => {
       const lead = getLead(id);
-      return lead && !['disabled', 'dismissed', 'placeholder'].includes(accounts.directory?.get(lead.owner?.id)?.status) ? lead : undefined;
+      return lead && followupPool(storage)(lead) && !['disabled', 'dismissed', 'placeholder'].includes(accounts.directory?.get(lead.owner?.id)?.status) ? lead : undefined;
     }, peopleFor,
     includeDailyLead, readWeComSyncState, gatewayConfig, env, now, fetchImpl,
     sandbox,
@@ -688,7 +690,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   feishuBot = createFeishuBot({ gradeOf: lead => {
     const rating = chatGrading.view(lead);
     return rating.nonTarget ? 'C' : rating.grade;
-  }, storage, accounts, load, daily, onCard: payload => cardCallback.handleWs(payload),
+  }, storage, accounts, load: activeLeads, daily, onCard: payload => cardCallback.handleWs(payload),
     onDirectory: payload => offboarding.feishuEvent(payload),
     loginUrl: () => { const origin = workbenchOrigin(); return origin ? origin + '/sales' : ''; },
     readConfig() {
@@ -756,17 +758,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel:()=>!pauseAi && hasModel(), model: () => profileModel(env),
       generate: input => generateFollowupNotes(input, modelOptions()) }) : undefined), canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
-    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead),
+    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => activeLeads(), gradeFor: lead => chatGrading.view(lead),
     analysisFor: lead => tableAnalysis.latest(lead) || null });
   const configuredCorps = () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])];
   const explicitBoss = id => Object.hasOwn(officeConfig?.employeeRoles ?? {}, id) &&
     officeConfig.employeeRoles[id]?.boss === 'boss';
   const customerAccess = createCustomerAccess({ storage, now, configuredCorps, explicitBoss });
   function ownedLeadsFor(actor) {
-    if (actor?.customers) return load().filter(lead => actor.customers.access(lead));
+    if (actor?.customers) return activeLeads().filter(lead => actor.customers.access(lead));
     const id = actorId(actor);
     const self = typeof actor === 'string' ? id !== 'manager' : actor?.dataScope === 'SELF';
-    return id ? load(self ? id : undefined)
+    return id ? activeLeads(self ? id : undefined)
       .filter(lead => isMasterCustomer(lead) && canReadOwner(actor, lead.owner?.id)) : [];
   }
   async function knowledge(actor) {
@@ -1352,7 +1354,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         deals: deals.all(), recordings, dateFor })
         .filter(e => people.has(e.personId));
     },
-    plansFor: id => load(id).filter(lead => !lead.tenantKey || lead.tenantKey === tenantId()).flatMap(lead => followup.workPulsePlans(lead)),
+    plansFor: id => activeLeads(id).filter(lead => !lead.tenantKey || lead.tenantKey === tenantId()).flatMap(lead => followup.workPulsePlans(lead)),
     applyPlan: followup.applyWorkPulsePlanUpdate, checkPlanOwner: followup.workPulsePlanOwner,
     readDevices: pulseDevices?.devices, saveDevices: pulseDevices?.save,
     attachDaily(person, date, fields, options) {

@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { salesRosterStatus } from '../sales-role.mjs';
 import { storeLead, WorkbenchStorageError } from '../store/index.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
+import { followupPool } from '../followup-pool.mjs';
 import { manualGradeLocked } from '../sales-grading.mjs';
 import { salesCustomerCard } from '../sales-daily.mjs';
 import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
@@ -226,6 +227,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
     return leads.map(lead => forViewer(applyChatGrade(lead, projectCustomerBase(lead, actor, compact)),lead,actor));
   }
   function payload(leads, lead = null) {
+    leads = leads.filter(followupPool(storage));
     const owners = new Map();
     for (const item of leads) {
       if (item.owner) owners.set(item.owner.id, item.owner);
