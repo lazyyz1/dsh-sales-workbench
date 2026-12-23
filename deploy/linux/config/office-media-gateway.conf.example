@@ -4,6 +4,8 @@
 [Service]
 Environment=OFFICE_MEDIA_ENABLED=false
 Environment=OFFICE_MEDIA_ORIGIN=http://127.0.0.1:3460
+Environment=OFFICE_MEDIA_PUBLIC_ORIGIN=https://media.ipcontenthub.com
+Environment=OFFICE_MEDIA_KILL_FILE=/run/dsh-office/media-disabled
 Environment=OFFICE_MEDIA_EXCHANGE_KID=exchange-01
 Environment=OFFICE_MEDIA_EXCHANGE_KEY_FILE=credential:media-exchange
 Environment=OFFICE_MEDIA_PRINCIPAL_FILE=credential:media-principal

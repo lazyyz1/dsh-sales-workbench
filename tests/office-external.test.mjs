@@ -154,39 +154,135 @@ test('办公媒体模板默认关闭，签名与服务文件分区，公网不�
   }
 });
 
-test('老板权限规则：新媒体部门免审批自动进入、销售管理员即超级管理员无限制、普通销售严禁进入', t => {
+test('老板权限规则 7 类身份全矩阵：仅销售超管与有效主部门放行，兼职销售/独立公司管理员/过期缓存/旧任期全拒绝', t => {
   const { storage, directory } = fixture(t);
-  const mediaStaff = directory.login({ appId:'cli_test', userId:'media_u1', name:'新媒体小李',
-    tenantKey:'test-tenant', openId:'ou_media_1' }, undefined, { unassigned:true });
-  const salesRep = directory.login({ appId:'cli_test', userId:'sales_u1', name:'普通销售小张',
-    tenantKey:'test-tenant', openId:'ou_sales_1' }, undefined, { unassigned:true });
-  const salesAdmin = directory.login({ appId:'cli_test', userId:'admin_u1', name:'销售超管老段',
-    tenantKey:'test-tenant', openId:'ou_admin_1' }, undefined, { unassigned:true });
+  let clockMs = Date.parse('2026-12-23T10:00:00.000Z');
+  const nowFn = () => clockMs;
+  const freshAt = new Date(clockMs - 3600_000).toISOString();
+  const staleAt = new Date(clockMs - 25 * 3600_000).toISOString();
+  const makeUser = (userId, name) => directory.login({ appId:'cli_test', userId, name,
+    tenantKey:'test-tenant', openId:'ou_' + userId }, undefined, { unassigned:true });
 
-  storage.doc('office-directory-state').set('profile:' + mediaStaff.id, { primaryDepartmentId: 'dept_media', departmentIds: ['dept_media'] });
-  storage.doc('office-directory-state').set('profile:' + salesRep.id, { primaryDepartmentId: 'dept_sales', departmentIds: ['dept_sales'] });
+  const salesSuper = makeUser('sales_super', '销售超级管理员');
+  const salesMgr = makeUser('sales_mgr', '分级销售管理员');
+  const salesRep = makeUser('sales_rep', '普通销售');
+  const mediaPrimary = makeUser('media_primary', '新媒体主部门员工');
+  const partTimeSales = makeUser('part_time_sales', '兼职新媒体销售');
+  const companyAdmin = makeUser('company_admin', '独立公司管理员');
+  const staleCacheUser = makeUser('stale_cache', '部门缓存过期员工');
+  const rehiredUser = makeUser('rehired_user', '复职任期不匹配员工');
 
-  const grants = externalGrants(storage, Date.now, {
+  const dirState = storage.doc('office-directory-state');
+  dirState.set('profile:' + mediaPrimary.id, { epoch: 0, primaryDepartmentId: 'dept_media', departmentIds: ['dept_media'], checkedAt: freshAt });
+  dirState.set('profile:' + salesRep.id, { epoch: 0, primaryDepartmentId: 'dept_sales', departmentIds: ['dept_sales'], checkedAt: freshAt });
+  dirState.set('profile:' + partTimeSales.id, { epoch: 0, primaryDepartmentId: 'dept_sales', departmentIds: ['dept_sales', 'dept_media'], checkedAt: freshAt });
+  dirState.set('profile:' + staleCacheUser.id, { epoch: 0, primaryDepartmentId: 'dept_media', departmentIds: ['dept_media'], checkedAt: staleAt });
+  // Simulate offboard -> rehire (epoch bumps from 0 to >0) while directory cache still has old epoch 0
+  directory.offboard(rehiredUser.id, null, 'offboarding-revoke', { source: 'feishu-event' });
+  directory.login({ appId:'cli_test', userId:'rehired_user', name:'复职任期不匹配员工', tenantKey:'test-tenant', openId:'ou_rehired_user' }, undefined, { unassigned:true });
+  const rehiredFresh = directory.get(rehiredUser.id);
+  dirState.set('profile:' + rehiredUser.id, { epoch: 0, primaryDepartmentId: 'dept_media', departmentIds: ['dept_media'], checkedAt: freshAt });
+
+  const grants = externalGrants(storage, nowFn, {
     allowedDepartmentIds: ['dept_media'],
     superAdminUnrestricted: true,
+    departmentCacheTtlMs: 24 * 3600_000,
   });
 
-  // 1. 新媒体部门成员无需单独审批即可直接获得 member
-  assert.deepEqual(grants.read(mediaStaff, {}).roles, ['member']);
-  assert.equal(grants.read(mediaStaff, {}).grantVersion, 1);
-  // 2. 销售管理员 = 超级管理员，所有插件不受限制
-  assert.deepEqual(grants.read(salesAdmin, { sales: 'admin' }).roles, ['member', 'access_admin']);
-  assert.ok(grants.principal(salesAdmin, { key: 'sess-1' }, { sales: 'admin' }));
-  // 3. 普通非新媒体销售人员禁止进入
+  // 1. 销售超级管理员 → 允许并带 access_admin
+  assert.deepEqual(grants.read(salesSuper, { sales: 'admin', company: 'sales_admin' }).roles, ['member', 'access_admin']);
+  assert.ok(grants.principal(salesSuper, { key: 'sess-super' }, { sales: 'admin' }));
+  // 2. 分级销售管理员 → 拒绝
+  assert.deepEqual(grants.read(salesMgr, { sales: 'manager', company: 'sales_delegate' }).roles, []);
+  // 3. 普通销售 → 拒绝
   assert.deepEqual(grants.read(salesRep, { sales: 'sales' }).roles, []);
-  assert.equal(grants.principal(salesRep, { key: 'sess-2' }, { sales: 'sales' }), null);
-  // 4. 管理员可手动撤销单个部门成员（显式撤销优先于部门自动授权）
-  grants.assign(mediaStaff, salesAdmin.id, { employmentEpoch: 0, grantVersion: 1, roles: [] }, {});
-  assert.deepEqual(grants.read(mediaStaff, {}).roles, []);
-  // 5. 离职后立即吊销
-  directory.offboard(salesAdmin.id, null, 'offboarding-revoke', { source: 'feishu-event' });
-  const departed = directory.get(salesAdmin.id);
-  assert.deepEqual(grants.read(departed, { sales: 'admin' }).roles, []);
+  // 4. 新媒体主部门员工（任期匹配 + 缓存新鲜）→ 自动放行
+  assert.deepEqual(grants.read(mediaPrimary, {}).roles, ['member']);
+  assert.equal(grants.read(mediaPrimary, {}).grantVersion, 1);
+  // 5. 兼职新媒体部门的销售（主部门是销售）→ 拒绝
+  assert.deepEqual(grants.read(partTimeSales, { sales: 'sales' }).roles, []);
+  // 6. 独立公司管理员（无 sales:admin）→ 不默认授予
+  assert.deepEqual(grants.read(companyAdmin, { company: 'admin' }).roles, []);
+  // 7. 部门缓存过期（>24h）→ 拒绝
+  assert.deepEqual(grants.read(staleCacheUser, {}).roles, []);
+  // 8. 复职员工旧任期缓存（epoch 不匹配）→ 拒绝
+  assert.deepEqual(grants.read(rehiredFresh, {}).roles, []);
+
+  // 显式撤销仍优先于主部门自动授权，且离职立即吊销
+  grants.assign(mediaPrimary, salesSuper.id, { employmentEpoch: 0, grantVersion: 1, roles: [] }, {});
+  assert.deepEqual(grants.read(mediaPrimary, {}).roles, []);
+  directory.offboard(salesSuper.id, null, 'offboarding-revoke', { source: 'feishu-event' });
+  assert.deepEqual(grants.read(directory.get(salesSuper.id), { sales: 'admin' }).roles, []);
+});
+
+test('一级零重启热熔断 + 独立子域名 SSO 单次票据跳转（销售零中断、撤权队列停写）', async t => {
+  const { root, env, storage, person, directory } = fixture(t);
+  const { clearMediaHotDisableCache, isMediaHotDisabled } = await import('../sales-inbox/core/external-proof.mjs');
+  const { externalWeb } = await import('../sales-inbox/core/external-web.mjs');
+  const { enqueueDeparture } = await import('../sales-inbox/core/external-grants.mjs');
+
+  const killFile = join(root, 'media-disabled');
+  const subEnv = {
+    ...env,
+    OFFICE_MEDIA_ENABLED: 'true',
+    OFFICE_MEDIA_PUBLIC_ORIGIN: 'https://media.ipcontenthub.com',
+    OFFICE_MEDIA_KILL_FILE: killFile,
+  };
+  clearMediaHotDisableCache();
+  assert.equal(isMediaHotDisabled(subEnv), false);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const web = externalWeb({
+    env: subEnv,
+    coreUrl: 'http://127.0.0.1:3093',
+    officeOrigin: 'https://office.ipcontenthub.com',
+    now: Date.now,
+    logger: { error() {} },
+    fetchImpl: async url => {
+      if (String(url).includes('/internal/office/v1/media/principal')) {
+        return Response.json({
+          schemaVersion: 1, tenantId: 'test-tenant', personId: person.id, employmentEpoch: 0,
+          employmentStatus: 'active', pluginId: 'media', grantVersion: 1, pluginRoles: ['member'],
+          sessionId: 'sess-sub-1', sessionVersion: 1, issuedAt: nowSec, expiresAt: nowSec + 60, requestId: 'req-1',
+        });
+      }
+      if (String(url).includes('/internal/media/v1/session-exchange')) {
+        return Response.json({ token: 't'.repeat(43), expiresAt: Date.now() + 60000, authzVersion: 1, ssoTicket: 'S'.repeat(43) });
+      }
+      throw new Error('Unexpected fetch: ' + url);
+    },
+  });
+
+  const callGateway = async (method, path) => {
+    const out = { status: 0, headers: {}, body: '' };
+    const res = {
+      writeHead(status, headers) { out.status = status; out.headers = headers; },
+      end(chunk) { out.body = String(chunk || ''); },
+    };
+    await web.route({ method, url: path, headers: { accept: 'text/html' } }, res, path, 'a'.repeat(32), '/office-login?next=%2Fmedia');
+    return out;
+  };
+
+  // 1. Subdomain mode: GET /media redirects to https://media.ipcontenthub.com/media/sso/consume?ticket=...
+  const sso = await callGateway('GET', '/media');
+  assert.equal(sso.status, 302);
+  assert.equal(sso.headers.location, 'https://media.ipcontenthub.com/media/sso/consume?ticket=' + 'S'.repeat(43));
+  // 2. Subdomain mode: /media/api/v1/* on office origin is strictly 404 (isolated to media subdomain)
+  const apiOnOffice = await callGateway('GET', '/media/api/v1/me');
+  assert.equal(apiOnOffice.status, 404);
+
+  // 3. Tier-1 zero-restart hot kill: write kill file -> immediate 503 AND halt outbox writes!
+  writeFileSync(killFile, 'disabled\n');
+  clearMediaHotDisableCache();
+  assert.equal(isMediaHotDisabled(subEnv), true);
+  const killed = await callGateway('GET', '/media');
+  assert.equal(killed.status, 503);
+
+  const beforeOutbox = storage.read(db => db.prepare('SELECT count(*) n FROM office_external_outbox').get().n);
+  storage.read(db => enqueueDeparture(db, person, new Date().toISOString(), subEnv));
+  const afterOutbox = storage.read(db => db.prepare('SELECT count(*) n FROM office_external_outbox').get().n);
+  assert.equal(afterOutbox, beforeOutbox);
+  clearMediaHotDisableCache();
 });
 
 test('三插件侧边栏适配独立注册（零改动 office-sidebar.mjs），保留 V3.1 侧栏开关并禁止循环跳回', async t => {

@@ -5,7 +5,9 @@
 Environment=OFFICE_MEDIA_ENABLED=false
 Environment=OFFICE_MEDIA_ORIGIN=http://127.0.0.1:3460
 Environment=OFFICE_MEDIA_DEPARTMENT_IDS=
+Environment=OFFICE_MEDIA_DEPT_CACHE_TTL_MS=86400000
 Environment=OFFICE_MEDIA_SUPER_ADMIN_UNRESTRICTED=true
+Environment=OFFICE_MEDIA_KILL_FILE=/run/dsh-office/media-disabled
 Environment=OFFICE_MEDIA_EVENT_KID=event-01
 Environment=OFFICE_MEDIA_EVENT_KEY_FILE=credential:media-events
 Environment=OFFICE_MEDIA_PRINCIPAL_FILE=credential:media-principal

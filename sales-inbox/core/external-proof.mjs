@@ -1,5 +1,5 @@
 import { createHash, createPrivateKey, randomUUID, sign, timingSafeEqual } from 'node:crypto';
-import { openSync, closeSync, constants, readFileSync, fstatSync } from 'node:fs';
+import { openSync, closeSync, constants, readFileSync, fstatSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -8,6 +8,39 @@ export const authorityPath = '/internal/office/v1/authority-check';
 export const exchangePath = '/internal/media/v1/session-exchange';
 export const grantPath = '/internal/media/v1/grant-changes';
 export const revokePath = '/internal/media/v1/employment-revocations';
+
+const killCache = new Map();
+export function clearMediaHotDisableCache() { killCache.clear(); }
+// Tier-1 zero-restart hot kill-switch: creating/writing OFFICE_MEDIA_KILL_FILE takes effect within <=800ms
+// across Core, Gateway, and offboarding outbox without restarting sales services.
+export function isMediaHotDisabled(env = process.env, now = Date.now) {
+  const file = env?.OFFICE_MEDIA_KILL_FILE;
+  if (!file) return false;
+  const ts = typeof now === 'function' ? now() : Number(now);
+  const hit = killCache.get(file);
+  if (hit && ts - hit.at < 800) return hit.disabled;
+  let disabled = false;
+  try {
+    const info = statSync(file, { throwIfNoEntry: false });
+    if (info) {
+      if (!info.isFile() || info.size > 4096) disabled = true;
+      else disabled = readFileSync(file, 'utf8').trim().toLowerCase() !== 'enabled';
+    }
+  } catch {
+    disabled = true;
+  }
+  killCache.set(file, { at: ts, disabled });
+  return disabled;
+}
+
+export function publicMediaOrigin(raw, allowLoopback = false) {
+  if (!raw) return null;
+  const url = URL.parse(raw);
+  const validProto = url && (url.protocol === 'https:' || (allowLoopback && url.protocol === 'http:' && url.hostname === '127.0.0.1'));
+  if (!validProto || url.username || url.password || url.search || url.hash || raw !== url.origin)
+    throw new Error('Expected HTTPS media public origin');
+  return url.origin;
+}
 
 export function mediaOrigin(raw) {
   const url = URL.parse(raw);

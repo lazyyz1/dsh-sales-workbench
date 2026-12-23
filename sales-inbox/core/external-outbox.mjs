@@ -1,4 +1,4 @@
-import { createExternalSigner, mediaOrigin, grantPath, revokePath } from './external-proof.mjs';
+import { createExternalSigner, isMediaHotDisabled, mediaOrigin, grantPath, revokePath } from './external-proof.mjs';
 
 const statuses = new Set(['applied', 'ignored_stale_epoch', 'already_converged', 'ignored_stale_grant']);
 
@@ -54,7 +54,7 @@ export function createExternalDelivery({ storage, env, now = Date.now, fetchImpl
     }
   }
   function tick() {
-    if (stopping) return;
+    if (stopping || isMediaHotDisabled(env, now)) return;
     return pending ??= drain().finally(() => { pending = null; });
   }
   return {

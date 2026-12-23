@@ -1371,8 +1371,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   ];
   const mediaSuperAdminUnrestricted = config.office?.externalPlugins?.media?.superAdminUnrestricted === true ||
     sourceEnv.OFFICE_MEDIA_SUPER_ADMIN_UNRESTRICTED === 'true';
+  const departmentCacheTtlMs = config.office?.externalPlugins?.media?.departmentCacheTtlMs ??
+    (sourceEnv.OFFICE_MEDIA_DEPT_CACHE_TTL_MS ? Number(sourceEnv.OFFICE_MEDIA_DEPT_CACHE_TTL_MS) : undefined);
   const external = sourceEnv.OFFICE_MEDIA_ENABLED === 'true' && !storage.readOnly
-    ? externalGrants(storage, now, { allowedDepartmentIds: mediaDeptIds, superAdminUnrestricted: mediaSuperAdminUnrestricted })
+    ? externalGrants(storage, now, { allowedDepartmentIds: mediaDeptIds, superAdminUnrestricted: mediaSuperAdminUnrestricted, departmentCacheTtlMs })
     : undefined;
   let externalDelivery;
   if (external) {
@@ -1381,7 +1383,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         alert: config.onOfficeDeliveryAlert ?? (detail => logger.error('[office] external delivery', detail)) });
     } catch { logger.error('[office] external delivery disabled, check signer configuration'); }
   }
-  const office = createOfficeApi({ external, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+  const office = createOfficeApi({ external, env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     readSyncConfig, claimFetch: fetchImpl,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },

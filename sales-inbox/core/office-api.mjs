@@ -11,6 +11,7 @@ import { RequestError } from './request-error.mjs';
 import { staffQrPng } from './staff-qr.mjs';
 import { feishuAuthorization, feishuUserInfo } from './feishu-oauth.mjs';
 import { salesHandover } from './sales-handover.mjs';
+import { isMediaHotDisabled } from './external-proof.mjs';
 
 const methods = new Map([
   ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
@@ -33,18 +34,19 @@ const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系�
 
 export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity,
   offboarding, followup, customerAccess, publish, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
-  external, salesEnabled = true, now = Date.now, logger = console }) {
+  external, env = process.env, salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
+  const mediaLive = () => Boolean(external) && !isMediaHotDisabled(env, now);
   const accountView = row => ({ ...showAccount(row), bindingStatus: row.bindingStatus,
     ...accountHistory(storage,tenant(),row.corpId,row.userId),
     restriction: row.status === 'active' ? addRestriction(storage, tenant(), row.corpId, row.userId, now()) : null });
-  const pluginAvailable = plugin => plugin.id === 'media' ? !!external
+  const pluginAvailable = plugin => plugin.id === 'media' ? mediaLive()
     : plugin.id === 'work-pulse' ? workPulseAvailable
     : plugin.id === 'work-journal' ? workJournalAvailable : plugin.id !== 'sales' || salesEnabled;
   const entryPlugin = id => officePlugins.find(plugin => plugin.id === id && plugin.status === 'ready' && pluginAvailable(plugin));
-  const canManageMedia = roles => external?.superAdminUnrestricted === true ? isHarnessAdmin(roles) : roles?.company === 'admin';
+  const canManageMedia = roles => external?.superAdminUnrestricted === true ? roles?.sales === 'admin' : roles?.company === 'admin';
   function baseRolesFor(person) {
     const hrRole = person?.status === 'active' && person.feishu_tenant === tenant() ? hrRoles?.role(person) : null;
     const roles = accounts.officeRolesFor(person, workJournalAvailable ? { ...officeConfig, workJournalAvailable } : officeConfig, hrRole);
@@ -56,7 +58,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
   }
   function rolesFor(person) {
     const roles = baseRolesFor(person);
-    if (external && person && person.feishu_tenant === tenant() && external.read(person, roles).roles.includes('member')) {
+    if (mediaLive() && person && person.feishu_tenant === tenant() && external.read(person, roles).roles.includes('member')) {
       roles.media = 'member';
     }
     return roles;
@@ -126,7 +128,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const person = localPerson(session?.person.id);
     if (!person || person.status !== 'active') throw new RequestError(401, '请先用公司飞书登录');
     const roles = rolesFor(session.salesRevoked ? { ...person, sales_removed: 1 } : person);
-    const plugins = allowedPlugins(roles, !!external).filter(pluginAvailable);
+    const plugins = allowedPlugins(roles, mediaLive()).filter(pluginAvailable);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => plugin.steps);
     return { employee: profile(person), roles, plugins, pendingSteps, wecomExempt:wecomExempt(person,roles),
@@ -136,7 +138,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       })) };
   }
   async function mediaPrincipal(request) {
-    if (!external || storage.readOnly) return reply(503, { status: 'UNAVAILABLE' });
+    if (!mediaLive() || storage.readOnly) return reply(503, { status: 'UNAVAILABLE' });
     const session = await resolveSession(request.headers.get('cookie'));
     if (!session) return errorReply(401, '请先登录公司工作台');
     const person = localPerson(accounts.currentSession(session));
@@ -147,6 +149,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
   }
   async function authorityCheck(request) {
     if (!external || storage.readOnly) return reply(503, { status: 'UNAVAILABLE' });
+    if (isMediaHotDisabled(env, now)) return reply(200, { status: 'INVALID' });
     try {
       const input = await readBody(request, 2048);
       const person = localPerson(input?.personId);
@@ -255,7 +258,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     try {
       const authorize = person => rolesFor(person)[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED');
       const prepare = async (person, identity) => {
-        await offboarding?.refreshProfile(person, { force: Boolean(salesEnabled && accounts.salesPolicy?.policy(tenant()).departments.length) });
+        await offboarding?.refreshProfile(person, {
+          force: Boolean(salesEnabled && accounts.salesPolicy?.policy(tenant()).departments.length) ||
+            Boolean(mediaLive() && external?.hasDepartmentPolicy),
+        });
         const current = localPerson(person.id);
         if (current?.status !== 'active') return errorReply(403, '该员工已离职，请联系管理员', 'EMPLOYEE_DISABLED');
         if (hrRoles && identity.name) {
@@ -357,7 +363,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       if (!salesEnabled && (path.startsWith('wecom/') || path.startsWith('admin/unclaimed') ||
           path === 'admin/offboarding/wecom-confirm' || path === 'admin/offboarding/account' || path === 'admin/offboarding/successor')) return errorReply(404, '找不到此操作');
       if (methods.get(path) !== request.method) return errorReply(405, '操作方式不支持');
-      if (path === 'plugins') return reply(200, { plugins: publicPlugins(!!external)
+      if (path === 'plugins') return reply(200, { plugins: publicPlugins(mediaLive())
         .filter(plugin => workJournalAvailable || plugin.id !== 'work-journal')
         .map(plugin => pluginAvailable(plugin) ? plugin : { ...plugin, status: 'soon' }) });
       if (storage.readOnly || !directory) return errorReply(503, '员工数据库暂不可用');
@@ -654,7 +660,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         });
       }
       if (path === 'admin/roles' && body.plugin === 'media') {
-        if (!external || !canManageMedia(data.roles)) return errorReply(403, '需要超级管理员身份');
+        if (!mediaLive() || !canManageMedia(data.roles)) return errorReply(403, '需要销售超级管理员身份');
         if (request.headers.get('origin') !== url.origin) return errorReply(403, '请在公司工作台内操作');
         const person = localPerson(body.employeeId);
         if (!person) return errorReply(404, '找不到本公司的员工');
@@ -677,7 +683,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           for (const plugin of officePlugins.filter(row => row.status === 'ready' &&
             (row.id !== 'work-journal' || workJournalAvailable))) {
             if (plugin.id === 'media') {
-              if (external && canManageMedia(data.roles)) pluginStates.media = external.read(person, baseRolesFor(person));
+              if (mediaLive() && canManageMedia(data.roles)) pluginStates.media = external.read(person, baseRolesFor(person));
               continue;
             }
             const role = roles[plugin.id] || null;

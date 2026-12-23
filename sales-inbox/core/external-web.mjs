@@ -1,6 +1,6 @@
 import { pipeline } from 'node:stream/promises';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createExternalSigner, digest, exchangePath, mediaOrigin, principalPath, serviceSecret } from './external-proof.mjs';
+import { createExternalSigner, digest, exchangePath, isMediaHotDisabled, mediaOrigin, principalPath, publicMediaOrigin, serviceSecret } from './external-proof.mjs';
 
 const base = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
   'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" };
@@ -22,9 +22,12 @@ const jsonBodyLimit = (method, url) => method === 'POST' ? textLimits.find(([re]
 
 export function externalWeb({ env, coreUrl, officeOrigin, fetchImpl, now, logger }) {
   if (env.OFFICE_MEDIA_ENABLED !== 'true') return { route: (_, res) => failure(res, 404) };
-  let origin, credential, issue;
+  let origin, credential, issue, publicOrigin = null;
   try {
     origin = mediaOrigin(env.OFFICE_MEDIA_ORIGIN);
+    if (env.OFFICE_MEDIA_PUBLIC_ORIGIN) {
+      publicOrigin = publicMediaOrigin(env.OFFICE_MEDIA_PUBLIC_ORIGIN, env.OFFICE_MEDIA_ALLOW_LOOPBACK_PUBLIC === '1');
+    }
     if (!officeOrigin || !['127.0.0.1','localhost'].includes(new URL(coreUrl).hostname)) throw new Error();
     credential = serviceSecret(env.OFFICE_MEDIA_PRINCIPAL_FILE);
     issue = createExternalSigner(env, 'exchange');
@@ -37,6 +40,15 @@ export function externalWeb({ env, coreUrl, officeOrigin, fetchImpl, now, logger
   function evict(key) {
     clearTimeout(exchanges.get(key)?.timer);
     exchanges.delete(key);
+  }
+  function evictAll() {
+    for (const k of [...exchanges.keys()]) evict(k);
+    for (const set of active.values()) {
+      for (const req of set) {
+        req.revoked = true;
+        req.stream?.abort();
+      }
+    }
   }
   function forget(token) {
     const key = digest(token);
@@ -96,6 +108,10 @@ export function externalWeb({ env, coreUrl, officeOrigin, fetchImpl, now, logger
   }
 
   async function route(req, res, path, token, loginHref) {
+    if (isMediaHotDisabled(env, now)) {
+      evictAll();
+      return failure(res, 503);
+    }
     function login() {
       if (req.method === 'GET' && !path.startsWith('/media/api/') && req.headers.accept?.includes('text/html')) {
         res.writeHead(401, { ...base, 'content-type': 'text/html; charset=utf-8' });
@@ -110,6 +126,37 @@ export function externalWeb({ env, coreUrl, officeOrigin, fetchImpl, now, logger
     if (!active.has(key)) active.set(key, new Set());
     active.get(key).add(request);
     try {
+      // Independent subdomain SSO handoff mode (e.g. https://media.ipcontenthub.com):
+      // Office Gateway NEVER proxies /media/api/* or HTML assets on the office origin; it only
+      // verifies the office Feishu session, requests a 30s single-use SSO ticket from media-api,
+      // and redirects top-level to media.ipcontenthub.com/media/sso/consume?ticket=...
+      if (publicOrigin) {
+        if (path.startsWith('/media/api/') || path.startsWith('/media/assets/') || req.method !== 'GET') {
+          return failure(res, 404);
+        }
+        const { p, status } = await resolve(token);
+        if (status === 401 || request.revoked) return login();
+        if (status !== 200) return failure(res, status);
+        const body = JSON.stringify(p);
+        const response = await call(origin + exchangePath, {
+          method: 'POST',
+          body,
+          headers: { 'content-type': 'application/json', 'x-office-assertion': issue(exchangePath, body) },
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          return failure(res, response.status === 403 ? 403 : 503);
+        }
+        const exchanged = await response.json();
+        if (request.revoked) return login();
+        const ticket = exchanged?.ssoTicket;
+        if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(ticket)) return failure(res, 503);
+        res.writeHead(302, {
+          ...base,
+          location: publicOrigin + '/media/sso/consume?ticket=' + encodeURIComponent(ticket),
+        });
+        return res.end();
+      }
       const write = writeMethods.has(req.method);
       const part = req.method === 'PUT' && /^\/media\/api\/v1\/uploads\/sessions\/[a-f0-9-]{36}\/parts\/[1-9]\d{0,4}\/[a-f0-9-]{36}$/.test(req.url);
       const playback = ['GET','HEAD'].includes(req.method) && /^\/media\/api\/v1\/playback\/[a-f0-9-]{36}$/.test(req.url);

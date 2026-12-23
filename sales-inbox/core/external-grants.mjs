@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { RequestError } from './request-error.mjs';
-import { isHarnessAdmin, mediaRoles } from '../plugins-registry.mjs';
+import { mediaRoles } from '../plugins-registry.mjs';
+import { isMediaHotDisabled } from './external-proof.mjs';
 
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value);
 const natural = value => Number.isSafeInteger(value) && value >= 0;
+const DEFAULT_DEPT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Role changes append a new version. The current term is defined by the company
 // lifecycle, including epoch zero for the original hire.
@@ -42,7 +44,9 @@ function enqueue(db, person, epoch, at, fields) {
 
 // Called inside directory.offboard, including when a previously enabled
 // installation has since disabled routing. Never perform I/O to a remote here.
-export function enqueueDeparture(db, person, at) {
+// When Tier-1 hot kill-switch is active, stop appending new media outbox rows immediately.
+export function enqueueDeparture(db, person, at, env = process.env) {
+  if (isMediaHotDisabled(env)) return;
   if (!person.feishu_tenant || person.status !== 'active' ||
       !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='office_external_grants'").get()) return;
   const { employmentEpoch } = access(db, person);
@@ -56,14 +60,25 @@ export function externalGrants(storage, now, options = {}) {
       .map(id => String(id || '').trim()).filter(Boolean),
   );
   const superAdminUnrestricted = options.superAdminUnrestricted === true;
+  const rawTtl = Number(options.departmentCacheTtlMs);
+  const deptCacheTtlMs = Number.isSafeInteger(rawTtl) && rawTtl >= 60_000 && rawTtl <= 7 * 86400_000
+    ? rawTtl : DEFAULT_DEPT_CACHE_TTL_MS;
 
-  function inAllowedDepartment(person) {
+  // Strict Feishu primary department check:
+  // 1) ONLY primaryDepartmentId (never secondary/part-time departmentIds)
+  // 2) MUST match current employmentEpoch (prevents rehired/stale-epoch leak)
+  // 3) MUST have a valid non-expired checkedAt within deptCacheTtlMs
+  function inAllowedDepartment(person, employmentEpoch) {
     if (!allowedDepts.size || !person?.id) return false;
     const cached = storage.doc('office-directory-state').get('profile:' + person.id);
-    if (!cached) return false;
-    if (cached.primaryDepartmentId && allowedDepts.has(String(cached.primaryDepartmentId))) return true;
-    if (Array.isArray(cached.departmentIds) && cached.departmentIds.some(id => allowedDepts.has(String(id)))) return true;
-    return false;
+    if (!cached || typeof cached !== 'object') return false;
+    if (!Number.isSafeInteger(cached.epoch) || cached.epoch !== employmentEpoch) return false;
+    const checkedMs = typeof cached.checkedAt === 'string' ? Date.parse(cached.checkedAt) : NaN;
+    const currentMs = now();
+    if (!Number.isFinite(checkedMs) || checkedMs > currentMs + 60_000 || currentMs - checkedMs > deptCacheTtlMs) {
+      return false;
+    }
+    return Boolean(cached.primaryDepartmentId && allowedDepts.has(String(cached.primaryDepartmentId)));
   }
 
   function resolveEffective(db, person, baseRoles = {}) {
@@ -74,14 +89,17 @@ export function externalGrants(storage, now, options = {}) {
       WHERE tenant=? AND person=? AND plugin='media' AND epoch=? ORDER BY version DESC LIMIT 1`)
       .get(person.feishu_tenant, person.id, raw.employmentEpoch);
     if (hasCurrentGrant) return raw;
-    if (superAdminUnrestricted && isHarnessAdmin(baseRoles)) {
+    // Boss rule: ONLY Sales Super Admin (roles.sales === 'admin') is unrestricted Super Admin.
+    // Independent company admins (roles.company === 'admin' without sales === 'admin') and
+    // delegated sales managers (roles.sales === 'manager') are NEVER auto-granted.
+    if (superAdminUnrestricted && baseRoles?.sales === 'admin') {
       return {
         ...raw,
         grantVersion: Math.max(raw.grantVersion, 1),
         roles: ['member', 'access_admin'],
       };
     }
-    if (inAllowedDepartment(person)) {
+    if (inAllowedDepartment(person, raw.employmentEpoch)) {
       return {
         ...raw,
         grantVersion: Math.max(raw.grantVersion, 1),
@@ -151,5 +169,5 @@ export function externalGrants(storage, now, options = {}) {
     return input.employmentEpoch === current.employmentEpoch && input.grantVersion === current.grantVersion &&
       current.roles.includes('member');
   }
-  return { read, assign, principal, check, logout, superAdminUnrestricted };
+  return { read, assign, principal, check, logout, superAdminUnrestricted, hasDepartmentPolicy: allowedDepts.size > 0 };
 }
