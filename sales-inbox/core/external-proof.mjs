@@ -8,6 +8,7 @@ export const authorityPath = '/internal/office/v1/authority-check';
 export const exchangePath = '/internal/media/v1/session-exchange';
 export const grantPath = '/internal/media/v1/grant-changes';
 export const revokePath = '/internal/media/v1/employment-revocations';
+export const sessionRevokePath = '/internal/media/v1/session-revocations';
 
 const killCache = new Map();
 export function clearMediaHotDisableCache() { killCache.clear(); }
@@ -111,7 +112,7 @@ export function createExternalSigner(env, purpose) {
   const privateKey = createPrivateKey(secretFile(env[prefix + 'KEY_FILE']));
   if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error('Expected Ed25519');
   return (path, body) => {
-    if (exchange ? path !== exchangePath : ![grantPath, revokePath].includes(path)) throw new Error('Wrong signing path');
+    if (exchange ? path !== exchangePath : ![grantPath, revokePath, sessionRevokePath].includes(path)) throw new Error('Wrong signing path');
     const { tenantId, personId, employmentEpoch, sessionId, sessionVersion, pluginRoles, grantVersion } = JSON.parse(body);
     const iat = Math.floor(Date.now() / 1000);
     const input = encode({ alg: 'EdDSA', kid }) + '.' + encode({

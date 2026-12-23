@@ -34,7 +34,7 @@ const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系�
 
 export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity,
   offboarding, followup, customerAccess, publish, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
-  external, env = process.env, salesEnabled = true, now = Date.now, logger = console }) {
+  external, onExternalEvent, env = process.env, salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
@@ -381,7 +381,9 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       const session = await resolveSession(request.headers.get('cookie'));
       if (path === 'logout') {
         const revoke = () => accounts.logout(session, url.protocol === 'https:');
-        const response = external && session ? external.logout(localPerson(session.person.id), revoke) : revoke();
+        const person = session ? localPerson(session.person.id) : null;
+        const response = external && person ? external.logout(person, revoke, baseRolesFor(person)) : revoke();
+        if (external && person) Promise.resolve().then(() => onExternalEvent?.()).catch(() => {});
         if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(url.origin));
         return response;
       }

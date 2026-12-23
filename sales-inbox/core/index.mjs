@@ -1383,7 +1383,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         alert: config.onOfficeDeliveryAlert ?? (detail => logger.error('[office] external delivery', detail)) });
     } catch { logger.error('[office] external delivery disabled, check signer configuration'); }
   }
-  const office = createOfficeApi({ external, env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+  const office = createOfficeApi({ external, onExternalEvent: () => externalDelivery?.tick(), env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     readSyncConfig, claimFetch: fetchImpl,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },

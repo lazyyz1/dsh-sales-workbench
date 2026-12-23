@@ -1,4 +1,4 @@
-import { createExternalSigner, isMediaHotDisabled, mediaOrigin, grantPath, revokePath } from './external-proof.mjs';
+import { createExternalSigner, mediaOrigin, grantPath, revokePath, sessionRevokePath } from './external-proof.mjs';
 
 const statuses = new Set(['applied', 'ignored_stale_epoch', 'already_converged', 'ignored_stale_grant']);
 
@@ -15,7 +15,9 @@ export function createExternalDelivery({ storage, env, now = Date.now, fetchImpl
   }
   async function deliver(row) {
     const event = JSON.parse(row.payload);
-    const path = event.eventType === 'office.employment-revoked' ? revokePath : grantPath;
+    const path = event.eventType === 'office.employment-revoked' ? revokePath
+      : event.eventType === 'office.session-revoked' ? sessionRevokePath
+      : grantPath;
     let failure = 'unavailable';
     try {
       const result = await fetchImpl(origin + path, {
@@ -54,7 +56,7 @@ export function createExternalDelivery({ storage, env, now = Date.now, fetchImpl
     }
   }
   function tick() {
-    if (stopping || isMediaHotDisabled(env, now)) return;
+    if (stopping) return;
     return pending ??= drain().finally(() => { pending = null; });
   }
   return {

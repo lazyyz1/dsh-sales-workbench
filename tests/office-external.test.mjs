@@ -271,7 +271,7 @@ test('一级零重启热熔断 + 独立子域名 SSO 单次票据跳转（销售
   const apiOnOffice = await callGateway('GET', '/media/api/v1/me');
   assert.equal(apiOnOffice.status, 404);
 
-  // 3. Tier-1 zero-restart hot kill: write kill file -> immediate 503 AND halt outbox writes!
+  // 3. Tier-1 zero-restart hot kill: write kill file -> immediate 503 on /media, while offboarding revocations STILL enqueue (N2/P1)!
   writeFileSync(killFile, 'disabled\n');
   clearMediaHotDisableCache();
   assert.equal(isMediaHotDisabled(subEnv), true);
@@ -279,9 +279,27 @@ test('一级零重启热熔断 + 独立子域名 SSO 单次票据跳转（销售
   assert.equal(killed.status, 503);
 
   const beforeOutbox = storage.read(db => db.prepare('SELECT count(*) n FROM office_external_outbox').get().n);
-  storage.read(db => enqueueDeparture(db, person, new Date().toISOString(), subEnv));
+  storage.transaction(() => storage.read(db => enqueueDeparture(db, person, new Date().toISOString())));
   const afterOutbox = storage.read(db => db.prepare('SELECT count(*) n FROM office_external_outbox').get().n);
-  assert.equal(afterOutbox, beforeOutbox);
+  assert.equal(afterOutbox, beforeOutbox + 1);
+
+  // 4. N1 unified logout push + N3 officeNav per-user navigation flags
+  const freshAt = new Date().toISOString();
+  const dirState = storage.doc('office-directory-state');
+  dirState.set('profile:' + person.id, { epoch: 0, primaryDepartmentId: 'dept_media', departmentIds: ['dept_media'], checkedAt: freshAt });
+  const grants = externalGrants(storage, Date.now, { allowedDepartmentIds: ['dept_media'], superAdminUnrestricted: true });
+  const purePrincipal = grants.principal(person, { key: 'k-pure' }, {});
+  assert.deepEqual(purePrincipal.officeNav, { sales: false, bossBoard: false });
+  const bossPrincipal = grants.principal(person, { key: 'k-boss' }, { sales: 'admin', boss: 'boss' });
+  assert.deepEqual(bossPrincipal.officeNav, { sales: true, bossBoard: true });
+
+  const preLogout = storage.read(db => db.prepare('SELECT count(*) n FROM office_external_outbox').get().n);
+  grants.logout(person, () => ({ ok: true }), {});
+  const postLogout = storage.read(db => db.prepare('SELECT count(*) n FROM office_external_outbox').get().n);
+  assert.equal(postLogout, preLogout + 1);
+  const lastEv = JSON.parse(storage.read(db => db.prepare('SELECT payload FROM office_external_outbox ORDER BY rowid DESC LIMIT 1').get().payload));
+  assert.equal(lastEv.eventType, 'office.session-revoked');
+  assert.equal(lastEv.sessionVersion, 2);
   clearMediaHotDisableCache();
 });
 

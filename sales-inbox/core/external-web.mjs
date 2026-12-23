@@ -72,14 +72,17 @@ export function externalWeb({ env, coreUrl, officeOrigin, fetchImpl, now, logger
       return { status: [401,403].includes(response.status) ? response.status : 503 };
     }
     const p = await response.json();
-    if (Object.keys(p).length !== 13 || p.schemaVersion !== 1 || p.pluginId !== 'media' || p.employmentStatus !== 'active' ||
+    const hasNav = Object.hasOwn(p, 'officeNav');
+    const validNav = !hasNav || (p.officeNav && typeof p.officeNav === 'object' && Object.keys(p.officeNav).length === 2 &&
+      typeof p.officeNav.sales === 'boolean' && typeof p.officeNav.bossBoard === 'boolean');
+    if (Object.keys(p).length !== (hasNav ? 14 : 13) || !validNav || p.schemaVersion !== 1 || p.pluginId !== 'media' || p.employmentStatus !== 'active' ||
         !Array.isArray(p.pluginRoles) || !p.pluginRoles.includes('member') ||
         p.pluginRoles.some(role => !['member','access_admin','board_reader'].includes(role)) ||
         new Set(p.pluginRoles).size !== p.pluginRoles.length ||
         ![p.tenantId,p.personId,p.sessionId,p.requestId].every(v => typeof v === 'string' && /^[\w.:-]{1,128}$/.test(v)) ||
         ![p.employmentEpoch,p.grantVersion,p.sessionVersion,p.issuedAt,p.expiresAt].every(v => Number.isSafeInteger(v) && v >= 0) ||
         p.issuedAt > now() / 1000 || p.expiresAt <= now() / 1000) return { status: 503 };
-    const binding = JSON.stringify([p.tenantId,p.personId,p.sessionId,p.sessionVersion,p.employmentEpoch,p.grantVersion,p.pluginRoles]);
+    const binding = JSON.stringify([p.tenantId,p.personId,p.sessionId,p.sessionVersion,p.employmentEpoch,p.grantVersion,p.pluginRoles, ...(hasNav ? [p.officeNav] : [])]);
     return { status: 200, p, binding, csrf: createHmac('sha256', csrfKey).update(binding).digest('base64url') };
   }
 

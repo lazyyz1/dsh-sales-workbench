@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { RequestError } from './request-error.mjs';
 import { mediaRoles } from '../plugins-registry.mjs';
-import { isMediaHotDisabled } from './external-proof.mjs';
 
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value);
 const natural = value => Number.isSafeInteger(value) && value >= 0;
@@ -44,9 +43,8 @@ function enqueue(db, person, epoch, at, fields) {
 
 // Called inside directory.offboard, including when a previously enabled
 // installation has since disabled routing. Never perform I/O to a remote here.
-// When Tier-1 hot kill-switch is active, stop appending new media outbox rows immediately.
-export function enqueueDeparture(db, person, at, env = process.env) {
-  if (isMediaHotDisabled(env)) return;
+// Always record departure revocations even during Tier-1 cutoff so recovery never resurrects a departed user.
+export function enqueueDeparture(db, person, at) {
   if (!person.feishu_tenant || person.status !== 'active' ||
       !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='office_external_grants'").get()) return;
   const { employmentEpoch } = access(db, person);
@@ -115,11 +113,37 @@ export function externalGrants(storage, now, options = {}) {
   };
   // The v1 projection uses one version floor per employee. Other live office
   // sessions transparently exchange again after a logout.
-  function logout(person, revoke) {
+  // Unified logout also enqueues office.session-revoked so independent subdomain
+  // media sessions are immediately revoked (even for auto-granted department/super-admin users).
+  const sessionFloorDoc = () => storage.doc('office-external-session-floor');
+  function sessionVersionOf(db, person) {
+    const raw = access(db, person);
+    const floor = sessionFloorDoc().get(person.feishu_tenant + ':' + person.id);
+    const floorVal = floor && floor.epoch === raw.employmentEpoch && Number.isSafeInteger(floor.version) ? floor.version : 1;
+    return Math.max(raw.sessionVersion, floorVal);
+  }
+  function logout(person, revoke, baseRoles = {}) {
     return storage.transaction(() => {
-      const version = storage.read(db => access(db, person).grantVersion);
-      if (version) storage.read(db => db.prepare(`UPDATE office_external_grants SET session_version=session_version+1
-        WHERE tenant=? AND person=? AND plugin='media' AND version=?`).run(person.feishu_tenant, person.id, version));
+      if (person && person.feishu_tenant) {
+        storage.read(db => {
+          const raw = access(db, person);
+          const effective = resolveEffective(db, person, baseRoles);
+          const nextVer = sessionVersionOf(db, person) + 1;
+          if (raw.grantVersion) {
+            db.prepare(`UPDATE office_external_grants SET session_version=?
+              WHERE tenant=? AND person=? AND plugin='media' AND version=?`)
+              .run(nextVer, person.feishu_tenant, person.id, raw.grantVersion);
+          }
+          if (raw.grantVersion || effective.roles.includes('member')) {
+            sessionFloorDoc().set(person.feishu_tenant + ':' + person.id, { epoch: raw.employmentEpoch, version: nextVer });
+            enqueue(db, person, raw.employmentEpoch, new Date(now()).toISOString(), {
+              eventType: 'office.session-revoked',
+              sessionVersion: nextVer,
+              reason: 'office_logout',
+            });
+          }
+        });
+      }
       return revoke();
     });
   }
@@ -149,15 +173,19 @@ export function externalGrants(storage, now, options = {}) {
     }));
   }
   function principal(person, session, baseRoles = {}) {
-    const { employmentEpoch, grantVersion, roles, sessionVersion } = storage.read(db => resolveEffective(db, person, baseRoles));
+    const { employmentEpoch, grantVersion, roles, sessionVersion } = storage.read(db => {
+      const eff = resolveEffective(db, person, baseRoles);
+      return { ...eff, sessionVersion: sessionVersionOf(db, person) };
+    });
     if (!roles.includes('member')) return null;
     const issuedAt = Math.floor(now() / 1000);
     // Each live office login has a unique, non-reusable key. Logout, expiry
     // and eviction revoke this session ID via activeTeamLogin/currentSession.
     const sessionId = createHash('sha256').update('external:media:' + session.key).digest('hex');
+    const officeNav = { sales: Boolean(baseRoles?.sales), bossBoard: Boolean(baseRoles?.boss) };
     return { schemaVersion: 1, tenantId: person.feishu_tenant, personId: person.id, employmentEpoch,
       employmentStatus: 'active', pluginId: 'media', grantVersion, pluginRoles: roles, sessionId, sessionVersion,
-      issuedAt, expiresAt: issuedAt + 60, requestId: randomUUID() };
+      issuedAt, expiresAt: issuedAt + 60, requestId: randomUUID(), officeNav };
   }
   function check(input, person, baseRoles = {}) {
     if (!input || typeof input !== 'object' || Object.keys(input).length !== 6 ||
