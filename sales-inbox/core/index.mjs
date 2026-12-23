@@ -849,7 +849,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     available: () => config.mobileAi?.enabled === true && !pauseAi && !sandbox.settings().enabled && hasModel() });
   const mobileCustomers = createMobileCustomersRoutes({ gradeView:chatGrading.view, storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
     queueMaterial: (id,db)=>{ dossierQueue.queueDossier(id,db); customerFacts.request(id,db); },
-    archiveState:followup.archiveState,
+    archiveState:followup.archiveState, archivedCustomers:followup.archivedCustomers,
     planModel,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     activeSalesMembers: accounts.activeSalesMembers,

@@ -341,13 +341,16 @@ function chatParser(context, send) {
       ...(hits.length && {warnings:hits.map(({level,category})=>({level,category}))})};
   }
   function collectDrafts(items) {
-    if (!intent.draft || !Array.isArray(items)) return;
+    if (!intent.draft && !intent.tips || !Array.isArray(items)) return;
     for (const item of items) {
       if (proposed.length === 3 || !previous && proposed.length && /一条/.test(context.question)) break;
       if (typeof item?.text !== 'string') continue;
       const text=stripKnowledgeMarkers(item.text).trim();
+      const refs=validRefs(item.refs);
+      // 销售没要话术时，附带的参考话术必须有本轮知识依据。
+      if (!intent.draft && !refs.length) continue;
       if (text && [...text].length<=500 && !containsContact(text) && !scanTextRedlines(text).hits.some(h=>h.level==='P0'))
-        proposed.push({text,refs:validRefs(item.refs),label:draftLabel(item.label)});
+        proposed.push({text,refs,label:draftLabel(item.label)});
     }
   }
   async function record(line) {

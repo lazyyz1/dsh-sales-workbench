@@ -950,7 +950,7 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   view.button('选择客户').click();
   await settle();
   const picker1 = body.querySelector('dialog');
-  assert.ok(reqLog.some(p => p.startsWith('/customers?scope=mine&planBucket=all&q=')));
+  assert.ok(reqLog.some(p => p.startsWith('/customers?scope=mine&planBucket=all&archived=1&q=')));
   picker1.all().find(n => n.tag === 'button' && /勿扰校长/.test(n.textContent)).click();
   await settle();
   assert.match(view.textContent, /客户已设勿扰/);

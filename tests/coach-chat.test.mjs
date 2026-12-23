@@ -883,3 +883,35 @@ test('二次复测学费类比自动补证随回执保存，只撤销相关段�
   assert.ok(old.stale && !old.drafts.length);
   assert.doesNotMatch(old.text,/2980|5980/);
 });
+
+test('客户没有画像和沟通记录时照常检索知识库回答并附有依据的话术，有材料的客户和寒暄不附',async t=>{
+  let purpose='lookup';
+  const f=setup(t,c=>c.mode==='understanding'?{...plan,purpose}:
+    {text:'增长营适合想做招生的校区。',refs:['K1'],drafts:[{label:'介绍产品',text:'您好，增长营主要帮校区做招生，您现在最想解决哪块？',refs:['K1']},
+      {label:'没有依据',text:'这句没有知识依据。',refs:[]}]});
+  const blank=withKnowledge(f,{chatWorkspace:{readMessages:()=>[],customerFactsCompact:()=>({incomingCount:0})}});
+  const ask=(api,requestId,body)=>api.post({requestId,question:'招生增长营适合什么客户',...body}).then(events);
+  const last=()=>f.prompts.at(-1);
+  const r=await ask(blank,'a',{customerId:f.id});
+  assert.equal(r.meta.knowledgeStatus,'matched');
+  assert.ok(last().context.knowledge.length && last().context.noProfile);
+  assert.match(last().system,/还没有画像和沟通记录.*不得因缺少画像而拒答/);
+  assert.match(r.answer.text,/增长营/);
+  assert.deepEqual(r.answer.drafts.map(d=>d.label),['介绍产品']);
+  assert.ok(r.answer.drafts[0].refs.length);
+  // 不选客户同样附话术，但不会提到某位客户没有画像。
+  const general=await ask(blank,'b',{});
+  assert.equal(general.answer.drafts.length,1);
+  assert.doesNotMatch(last().system,/还没有画像和沟通记录/);
+  assert.equal((await ask(blank,'c',{customerId:f.id,question:'招生增长营适合什么客户，不要话术'})).answer.drafts.length,0);
+  const known=await ask(withKnowledge(f),'d',{customerId:f.id});
+  assert.equal(last().context.noProfile,undefined);
+  assert.equal(known.answer.drafts.length,0);
+  purpose='social';
+  assert.equal((await ask(blank,'e',{customerId:f.id,question:'你好'})).answer.drafts.length,0);
+});
+
+test('没有材料的客户，推荐问题包含产品价格',async t=>{
+  const f=setup(t);
+  assert.deepEqual((await f.get('suggestions?customerId='+f.id)).items.map(x=>x.id),['icebreak','catalog','pain_call','compare']);
+});

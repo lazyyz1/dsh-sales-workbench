@@ -10,7 +10,7 @@
 
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
-| `GET /sales/m-api/customers` | 可选 `scope, planBucket, sort, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, cursor, limit, asOf` | `{asOf, counts, planCounts?, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，403 `MOBILE_BOARD_FORBIDDEN` |
+| `GET /sales/m-api/customers` | 可选 `scope, planBucket, sort, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, archived, cursor, limit, asOf` | `{asOf, counts, planCounts?, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，403 `MOBILE_BOARD_FORBIDDEN` |
 | `GET /sales/m-api/customers/by-external` | 必填 `corpId, externalId`，按 `weComCustomerId` 定位 | `Detail` | 400 `INVALID_ARGUMENT`，404 `CUSTOMER_NOT_FOUND` |
 | `GET /sales/m-api/customers/:id` | 路径中的客户 ID | `Detail` | 404 `CUSTOMER_NOT_FOUND` |
 | `POST /sales/m-api/customers/:id/crm` | `{version, patch}` | `{version, customer: Card}` | 400 字段或组合无效，404 超出范围，409 版本或业务冲突，413 体积超限 |
@@ -80,6 +80,7 @@
 证据分页使用独立游标，见下方「证据、截图与红线」。
 
 - `scope` 默认 `mine`，只列本人负责的客户；`scope=all` 列同公司全部客户，他人客户只读。`ownerId`、`wecomAccount`（`corpId:userId`）、`tag`、`targetOnly` 进一步筛选。
+- `archived=1` 只列已在当前飞书档案目录生成客户档案的客户，排序、搜索和分页照常。未配置档案目录时返回空名单。省略或传 `0` 不筛选。电脑端和手机端军师的「选择客户」固定传 `archived=1`。
 - `planBucket` 取 `all / late / today / wait / done / stop`，按跟进计划分组，返回 `planCounts`，卡片另带 `planBucket, planSummary, organization, wecomAccount`。计划冲突按本人全部安排计算，不受搜索和工作号筛选影响。`scope=all` 时，查看他人的计划会留痕。
 - 计划列表的 `enteredAt` 取客户卡原始入池时间，与详情同源。缺失或无效时返回 `null`，电脑端显示“添加时间未记录”。转交、跟进和补录不重置该时间。
 - `sort` 仅与 `planBucket` 一起使用。电脑端默认传 `uncontacted`，将 `actionBucket.reason=never_contacted` 且未受停联、结案或暂缓限制的客户按添加时间从新到旧排在前面，其余沿用计划顺序。`newest / oldest` 按添加时间降序或升序，时间未知排在对应组末尾，同一时刻按客户编号排序。`plan` 按原跟进计划顺序排列。省略参数保留原接口行为。筛选后先排序再分页，切换排序时从第一页重新读取。

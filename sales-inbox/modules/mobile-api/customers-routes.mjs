@@ -34,8 +34,8 @@ const badCursor = () => new RequestError(400, '分页已失效，请刷新列表
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 function listQuery(params) {
-  const { scope = 'mine', focus, planBucket, sort, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, limit = '20', asOf, cursor } =
-    parameters(params, ['scope', 'focus', 'planBucket', 'sort', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'limit', 'asOf', 'cursor']);
+  const { scope = 'mine', focus, planBucket, sort, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, archived, limit = '20', asOf, cursor } =
+    parameters(params, ['scope', 'focus', 'planBucket', 'sort', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'archived', 'limit', 'asOf', 'cursor']);
   if (sort !== undefined && (!planBucket || !['uncontacted', 'newest', 'oldest', 'plan'].includes(sort))) throw invalid();
   if (focus !== undefined && focus !== 'saPipeline' || planBucket !== undefined && (!planBuckets.includes(planBucket) || focus)) throw invalid();
   if (!['mine', 'all'].includes(scope) || (bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
@@ -44,8 +44,8 @@ function listQuery(params) {
   if (ownerId !== undefined && !validWeComId(ownerId) || wecomAccount !== undefined &&
       (wecomAccount.split(':').length !== 2 || !wecomAccount.split(':').every(validWeComId)) ||
       tag !== undefined && (!tag.trim() || [...tag].length > 20) ||
-      targetOnly !== undefined && !['true','false','1','0'].includes(targetOnly)) throw invalid();
-  return { scope: focus ? 'all' : scope, focus, planBucket, sort, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly,
+      [targetOnly, archived].some(flag => flag !== undefined && !['true','false','1','0'].includes(flag))) throw invalid();
+  return { scope: focus ? 'all' : scope, focus, planBucket, sort, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, archived: ['true','1'].includes(archived),
     q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
 }
 
@@ -83,7 +83,7 @@ function compareKeys(a, b) {
 }
 
 export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
-  customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState }) {
+  customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState, archivedCustomers = () => new Set() }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier });
@@ -110,7 +110,7 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
     identity.actor.assertCurrent();
     const tenant = identity.workspaceTenant?.();
     if (!tenant || tenant !== identity.actor.tenantId) throw missing();
-    const { scope, focus, planBucket, sort, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, limit, cursor, asOf: requested } = listQuery(params);
+    const { scope, focus, planBucket, sort, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, archived, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
     // 只有看板会话在验票和 assertCurrent 时按显式看板岗位复核，销售会话可能带旧版 boss 角色。
@@ -124,6 +124,7 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
     if (focus) keys.push(focus);
     if (planBucket) keys.push('followup-cards-v1', planBucket);
     if (sort) keys.push(sort);
+    if (archived) keys.push('archived');
     const query = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
@@ -133,6 +134,7 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
       ? storage.listCustomers({ ownerIds: activeSalesMembers(tenant).map(p => p.id).filter(id => !ownerId || id === ownerId) })
       : storage.listCustomers({ ownerId: mine ? actor.realActorId : ownerId });
     const eligible = [];
+    const withArchive = archived && archivedCustomers();
     const matchesTag = tag && tagFilter(tag, readProfile?.().products ?? []);
     for (const { body, version } of rows) {
       const access = directory.access(body);
@@ -142,7 +144,7 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
       const lead = forDisplay(body, instant);
       if (q && !planBucket && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
       // 计划分组要看到本人全部安排才能算冲突，所以筛选只决定是否返回，不决定是否参与计算。
-      let matchesFilters = (!stage || stage === lead.crmV2.stage) &&
+      let matchesFilters = (!withArchive || withArchive.has(lead.id)) && (!stage || stage === lead.crmV2.stage) &&
         (!wecomAccount || wecomAccount === lead.wecom.corpId + ':' + lead.wecom.memberId) &&
         (!matchesTag || filterFinancial(lead.crmV2,access).tags?.some(matchesTag));
       if (matchesFilters && (focus || grade || ['true', '1'].includes(targetOnly))) {

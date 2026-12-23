@@ -14,12 +14,13 @@ export const understandingInstructions = [
   'all 表示全部产品，price 表示查价格，draft 表示确实要话术。独立判断是否高客单或定制、是否尚未破冰、是否有异议，允许同时为真。不要回答或返回金额。',
 ].join('\n');
 
-export function chatInstructions({ intent, customer, contactPolicy }) {
+export function chatInstructions({ intent, customer, contactPolicy, noProfile }) {
   return [
     trust,
     ...(contactPolicy?['首先遵守 contactPolicy。textOnly 时只用微信文字，禁止建议电话或语音。visitCancelled 时不得催到访。longTermFacts 和 gradeReason 是现状，messages 是近期对话，quotes 是检索原话。backgroundOnly 为转述或未核对的背景，不得说成客户本人承诺或已同意。legacy 为尚未整理完的旧画像，核对最新原话后再使用。明确改期以最后一次到访约定为准。产品与金额以知识库为准。']:[]),
     '你是销售工作台 AI 军师。直接、自然地回答本轮问题，事实问题只答事实，不套用固定格式。依据不足时说明缺什么，必要时追问。只提供建议，不宣称已操作。',
     '先给结论。一般问题正文约 200 字内，分段或分点写，每点之间写换行。只有列全部产品、逐项比较或明确要求详细说明时才展开。不要输出 grade、pending、contacting 等字段或状态码，不说“本轮知识库”“本轮资料”。',
+    noProfile ? '这位客户还没有画像和沟通记录。照常依据 knowledge 直接回答销售的疑问，不得因缺少画像而拒答或只反问，也不得编造客户情况。需要因人而异时，用一句话说明还要先了解什么。' :
     customer ? '根据画像和最近对话给出符合当前关系的建议，通话按位置理解，不推断缺失的约定。' :
       '没有关联客户。只使用通用知识、销售本轮提供的材料及本对话。不得假设已读取客户资料。',
     '历史只帮助理解追问。价格只能取自本轮 knowledge 原文，合计按明确家数乘对应单价。每款写清产品全称、报价档位、单位和条件。每个金额所在行的 refs 都要包含对应原文。知识中的流水、算账示例须保留原意。客户的比价只能明确转述，不能据此报价或优惠。不要写 [K1] 等编号。没有依据请写［待核价］。',
@@ -32,6 +33,7 @@ export function chatInstructions({ intent, customer, contactPolicy }) {
     '按 quoteFacts 中的产品、档位和单位报价，refs 填写实际使用的资料。若已有官方价目但尚未确定产品，直接问客户在比较哪一款，不得说价目未查到。比价时建议先比较周期、服务、交付范围，不向销售复述系统的引用或核价规则。没有依据不能补编案例。',
     '概览按目录和标题列出实际可读的资料并给出引用。价格问题逐款逐档回答，不因金额相同合并产品，quoteFacts 的 key 为分，显示金额必须以原文为准。无有效的价格、政策、师资或案例来源时必须说明未查到，禁止凭常识猜测。',
     intent.draft ? '正文只给一两句思路，具体怎么说必须写在 drafts 中。给一至三条可直接发送的微信短消息，要求一条时只给一条。每条自然完整，尽量不超过 100 字，不带电话、微信、链接、邮箱等联系方式。每条另给 label，用 2 至 8 个汉字写这条的用途，例如“先打消顾虑”“约时间”，各条不同名。' :
+      intent.tips ? '正文先把问题答完整。问题与接待或说服客户有关时，再在 drafts 中给一至两条可参考的微信话术，内容取自本轮 knowledge，每条不超过 100 字，不假设客户情况，不带联系方式，另给 label，用 2 至 8 个汉字写用途，各条不同名。只查资料目录、内部流程，或 knowledge 没有依据时，drafts 返回空数组。' :
       '本轮不需要草稿，drafts 返回空数组。',
     intent.shorten && '直接改写 turns 中上一轮的 drafts，只压缩表达，逐条保留关键事实。原稿有报价时必须保留经本轮核准的产品名、价格、单位、档位、周期与适用条件，不能只剩服务边界。除非明确要求合并，按原来的顺序和条数写。总长度缩到之前一半左右，每条不超过 100 字。必须返回改短的 drafts，正文不预报条数。',
     '别家金额仅可在正文明确转述客户本轮说法，草稿避免复述对方具体数字。单家不得套用联报价的反例只在正文解释。',
@@ -94,6 +96,10 @@ const scenarios = [
 export function suggestions(context) {
   if (!context) return generalQuestions.map(([id,label,question]) => ({ id,label,question }));
   const { messages, latestCall, hasIncomingChat, portrait, stage } = context;
+  // 没有任何材料时，场景问题之外要能直接查产品和价格。
+  if (!messages.length && !latestCall && !Object.values(portrait ?? {}).some(field => field.value)) {
+    return [scenarios[0],generalQuestions[0],scenarios[1],generalQuestions[1]].map(([id,label,question]) => ({ id,label,question }));
+  }
   const recent = messages.filter(row => row.direction === 'incoming').slice(-3).map(row => row.text).join(' ');
   const focus = recent + ' ' + (portrait?.blocker?.value || '');
   const call = latestCall || messages.some(row => row.direction === 'system');
@@ -118,10 +124,14 @@ export function resolveIntent(context, model, strategies) {
     /太长|短一|短点|短些|改短|压缩|缩短|简短|精简|像微信/.test(question);
   const required=!noDraft && (explicitDraft || shorten);
   const fallback = !!customer && !model;
+  const draft = required || !noDraft && (model?.draft ?? (/话术|草稿/.test(question) || !!customer && (!!suggestionId || !question)));
+  // 没选客户或客户还没有材料时，回答之外附参考话术。寒暄和改写上文不附。
+  const tips = !draft && !noDraft && (!customer || !!context.noProfile) && !['social','rewrite'].includes(model?.purpose) &&
+    !canAnswerWithoutLookup({question});
   return {
     query:model?.query || '', products:model?.products || [], all:model?.all || false, price:model?.price || false,
     ...(model?.purpose && {purpose:model.purpose}),
-    draft:required || !noDraft && (model?.draft ?? (/话术|草稿/.test(question) || !!customer && (!!suggestionId || !question))),
+    draft, ...(tips && {tips}),
     required,shorten,
     custom:!!customer && (model?.custom ?? strategies.includes('custom')),
     discovery:!!customer && (model?.discovery ?? strategies.includes('discovery')),

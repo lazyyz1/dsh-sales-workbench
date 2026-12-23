@@ -320,3 +320,36 @@ test('搜索和切换工作号不消除本人跨工作号冲突，不计算他�
   assert.equal((await f.http(queue+'?wecomAccount=wwTest:seller')).items[0].conflictCount,2);
   assert.deepEqual((await f.http('customers?wecomAccount=wwTest:seller')).items.map(card=>card.id),['alpha']);
 });
+
+test('archived=1 只列当前目标下已生成档案的本人客户，分页、搜索和权限不变，缺省不筛选',async t=>{
+  const f=fixture(t,{cloud:true,feishuTargets:{tenantKey:'tenant',followup:{enabled:true,auto:true,parents:{fixture:'sellerNode'},space:'100',
+    rootNode:'root',allowSalesSelfSelect:false,bitableEnabled:false}}});
+  for (const id of ['a','b','c','plain','stale']) f.customer(id);
+  f.customer('other',f.manager);
+  const [target]=f.core.followup.folderScope();
+  assert.ok(target);
+  const bindings=f.storage.doc('customer-followup-bindings');
+  for (const id of ['a','b','c','other']) bindings.set(id+'|'+target,{documentId:'doc-'+id,nodeToken:'node-'+id});
+  bindings.set('stale|old-target',{documentId:'doc-stale',nodeToken:'node-stale'});
+  const url=list+'all&archived=1';
+  const all=await f.http(url);
+  assert.deepEqual(all.items.map(c=>c.id).sort(),['a','b','c']);
+  assert.equal(all.planCounts.all,3);
+  const first=await f.http(url+'&limit=2');
+  const next=await f.http(url+'&limit=2&cursor='+first.nextCursor);
+  assert.deepEqual([...first.items,...next.items].map(c=>c.id).sort(),['a','b','c']);
+  assert.equal(next.nextCursor,null);
+  // 游标不能换筛选条件续用。
+  await f.http(list+'all&limit=2&cursor='+first.nextCursor,{status:400});
+  assert.deepEqual((await f.http(url+'&q=plain')).items,[]);
+  assert.deepEqual((await f.http('customers?archived=true')).items.map(c=>c.id).sort(),['a','b','c']);
+  for (const path of [list+'all',list+'all&archived=0']) assert.equal((await f.http(path)).items.length,5);
+  assert.deepEqual((await f.http(url,{who:f.manager})).items.map(c=>c.id),['other']);
+  await f.http(list+'all&archived=yes',{status:400});
+});
+
+test('没有配置档案目标时 archived=1 返回空名单',async t=>{
+  const f=fixture(t);
+  f.customer('a');
+  assert.deepEqual((await f.http(list+'all&archived=1')).items,[]);
+});

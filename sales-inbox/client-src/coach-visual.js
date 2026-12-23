@@ -847,7 +847,7 @@
         setError('');
         const run = async () => {
           try {
-            const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim() });
+            const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', archived: '1', q: query.trim() });
             const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
             if (ctrl.signal.aborted) return;
             setItems(Array.isArray(res?.items) ? res.items : []);
@@ -879,7 +879,7 @@
         moreRef.current = ctrl;
         setLoadingMore(true);
         try {
-          const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim(), cursor: nextCursor });
+          const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', archived: '1', q: query.trim(), cursor: nextCursor });
           if (asOf) params.set('asOf', asOf);
           const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
           if (ctrl.signal.aborted) return;
@@ -944,7 +944,7 @@
         visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
       !error && loading && h('div', { className: 'cx-picker-state', role: 'status' }, '正在查找客户…'),
       !error && !loading && !items.length && h('div', { className: 'cx-picker-state' },
-        query.trim() ? '没有找到匹配的客户。' : '你名下还没有客户，可直接提问查知识库。'),
+        query.trim() ? '没有找到匹配的客户，这里只列已生成档案的客户。' : '还没有已生成档案的客户。上传聊天截图、录音或写跟进记录，生成档案后会显示在这里。'),
       !error && items.length > 0 && h('ul', { className: 'cx-picker-list', role: 'listbox', 'aria-label': '客户列表' },
         ...items.map((item, idx) => h('li', { key: item.id, role: 'option', 'aria-selected': item.id === currentId },
           h('button', {

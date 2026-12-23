@@ -894,6 +894,11 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const target = readTarget();
     return Boolean(target && bindings.get(boundKey(customer, target)));
   }
+  // 列表筛选一次取全，不逐户查绑定。
+  function boundCustomers() {
+    const target = readTarget(), suffix = target && '|' + target.id;
+    return new Set(target ? bindings.entries().filter(([key]) => key.endsWith(suffix)).map(([key]) => key.slice(0, -suffix.length)) : []);
+  }
   async function retryAcl(id, authorized, confirmation) {
     guard(id && isBound(id) && canWrite() && !storage.readOnly && transport() && !running.has(id),409,'档案不可用或正在核验');
     const target = readTarget(), owner = ownerFor(id);
@@ -903,7 +908,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     await tickAcl(id, authorized, confirmation);
     return aclStatus(id,ownerFor(id));
   }
-  return { run, bind, aclStatus, isBound, permissionDeniedCount, needsMigration, tickAcl, retryAcl, migrateOwnerDocuments, syncLinkBackfill, async tick() {
+  return { run, bind, aclStatus, isBound, boundCustomers, permissionDeniedCount, needsMigration, tickAcl, retryAcl, migrateOwnerDocuments, syncLinkBackfill, async tick() {
     const target = readTarget();
     if (!target || !canWrite() || storage.readOnly) return;
     if (!autoPublish()) return;
