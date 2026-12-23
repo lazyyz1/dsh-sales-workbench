@@ -25,10 +25,11 @@ export function createProfileRoute({storage,dossiers,now,gradeView,recordingLink
       if (!access || !facts?.enabled(lead)) throw missing();
       if (review) {
         authorizeWrite(lead,identity);
+        const receipts=storage.doc('profile-correction-receipts');
+        const key=contextHash([identity.actor.tenantId,id,input.actor,input.requestId]);
         if (input.decision==='correct') {
           const current=dossiers.view(lead);
-          const receipts=storage.doc('profile-correction-receipts');
-          const key=contextHash([identity.actor.tenantId,id,input.actor,input.requestId]);
+          if (facts.reviewedRequest(lead,input)) return versionConflict(current.version);
           const signature=contextHash([input.version,input.id,input.value]);
           const receipt=receipts.get(key);
           if (receipt && receipt.signature!==signature) return versionConflict(current.version);
@@ -44,7 +45,7 @@ export function createProfileRoute({storage,dossiers,now,gradeView,recordingLink
             dossiers.edit(lead,input.actor,{version:current.version,changes:{[fact.field]:{value}}});
             receipts.set(key,{signature});
           }
-        } else if (!facts.review(lead,input,dossiers.view)) return versionConflict(dossiers.view(lead).version);
+        } else if (receipts.get(key) || !facts.review(lead,input,dossiers.view)) return versionConflict(dossiers.view(lead).version);
       } else recordView(storage,identity,id,access,'detail','',now());
       const {fields:values,version,progress,changes}=dossiers.view(lead);
       if (query.evidenceId===undefined && Object.keys(query).length) throw invalid();
@@ -57,7 +58,8 @@ export function createProfileRoute({storage,dossiers,now,gradeView,recordingLink
         if (!target) throw missing();
         const linked=Object.values(values).some(field=>[...field.items,...field.candidates,field.withdrawn]
           .some(row=>row?.evidenceId===target.evidenceId));
-        if (!linked && gradeView?.(lead)?.reviewHint?.evidenceId!==target.evidenceId) throw missing();
+        // The coach can also cite a verified customer turn with no portrait entry.
+        if (!linked && !target.confirmed && gradeView?.(lead)?.reviewHint?.evidenceId!==target.evidenceId) throw missing();
         const same=turns.filter(t=>t.kind===target.kind && (t.kind==='chat' || t.sourceId===target.sourceId));
         const index=same.indexOf(target), center=index+offset;
         const rows=same.slice(Math.max(0,center-2),Math.max(0,center+3)).map(t=>({

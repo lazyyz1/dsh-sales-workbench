@@ -249,6 +249,7 @@ test('新画像实际路由、同事留痕、老板、转交、版本、幂等�
   const body={id:item.id,version:view.version,decision:'accept',requestId:'first'};
   const accepted=await f.http(path+'/review',{body});
   assert.equal(accepted.groups.identity.region.value,'杭州');
+  await f.http(path+'/review',{status:409,body:{...body,decision:'correct',value:'苏州',version:accepted.version}});
   assert.deepEqual(await f.http(path+'/review',{body}),accepted);
   await f.http(path+'/review',{body:{...body,requestId:'second'},status:409});
   const reject={...body,decision:'reject',id:view.groups.obstacles.budget.candidates[0].id,requestId:'reject',version:accepted.version};
@@ -646,8 +647,41 @@ test('画像原文在当前客户内读取，修正可重试，重新整理保�
   const corrected=await f.http(path+'/review',{body});
   assert.equal(corrected.groups.identity.region.value,'苏州');
   assert.equal(corrected.groups.identity.region.manual,true);
+  await f.http(path+'/review',{status:409,body:{...body,decision:'accept',value:undefined,version:corrected.version}});
   assert.deepEqual(await f.http(path+'/review',{body}),corrected);
   await f.http(url,{status:409});
   await f.run();
   assert.equal((await f.http(path)).groups.identity.region.value,'苏州');
+});
+
+test('规则换代保留旧画像、待核和旧任务，分段失败不切换，全部成功才整户发布',async t=>{
+  const f=setup(t);
+  const previous='738afe563c56dc922e6ad3b09925be780504f860cb000d7a3f1f72ebe90a6470';
+  f.messages.push(chat('我们在杭州',0),chat('有点贵了',1));
+  f.materials.push(recording('pending',['我现在主要是客资少'],{speakerReviewPending:true}));
+  await f.run();
+  f.facts.trigger(f.id);
+  f.write(db=>{
+    db.prepare("UPDATE customer_fact_segments SET rule=?").run(previous);
+    db.prepare("UPDATE customer_facts SET rule=?,id='prior-'||id").run(previous);
+  });
+  const view=()=>f.view();
+  assert.equal(view().fields.region.value,'杭州');
+  assert.ok(view().fields.region.items[0].id.startsWith('prior-'));
+  assert.equal(view().fields.needs.candidates.length,1);
+  await f.facts.organize(f.lead(),{queued:true,limit:1});
+  assert.equal(view().progress.done,1);
+  assert.ok(view().fields.region.items[0].id.startsWith('prior-'));
+  const bad=f.build(()=>{throw Error('offline')});
+  await bad.organize(f.lead(),{queued:true});
+  assert.equal(view().progress.failed,1);
+  assert.ok(view().fields.region.items[0].id.startsWith('prior-'));
+  f.messages[1].revokedAt=at(20);
+  assert.equal(view().fields.concerns.value,'');
+  f.advance(90000);
+  await f.facts.organize(f.lead(),{queued:true,limit:4});
+  assert.equal(view().progress.complete,true);
+  assert.equal(view().fields.region.value,'杭州');
+  assert.ok(!view().fields.region.items[0].id.startsWith('prior-'));
+  assert.equal(f.storage.read(db=>db.prepare("SELECT count(*) AS n FROM customer_fact_segments WHERE material='@request'").get().n),0);
 });

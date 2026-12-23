@@ -34,14 +34,23 @@ function replaced(changes) {
   return [...result,...gone.filter(c=>!used.has(c))];
 }
 
-function resolve(rows, turns) {
+// The rule that populated the live store before the 2026-12-23 rollout.
+// Keep its verified projection readable until every replacement segment succeeds.
+const priorRule='738afe563c56dc922e6ad3b09925be780504f860cb000d7a3f1f72ebe90a6470';
+function servingRule(db,k,rows) {
+  if (!rows.some(r=>r.rule===priorRule)) return rule;
+  return db.prepare("SELECT 1 FROM customer_fact_segments WHERE "+scope+" AND material='@published' AND rule=? AND status='done'")
+    .get(...k,rule) ? rule : priorRule;
+}
+
+function resolve(rows, turns, activeRule) {
   const byId = new Map(turns.map((t,order)=>[t.evidenceId,{...t,order}]));
   const latest = new Map(), denials = new Map();
   for (const item of rows) {
     const t=byId.get(item.evidenceId);
     item.order=t?.order ?? -1;
     item.sourceVersion=t?.revision ?? item.version;
-    item.status=item.decision==='reject' || item.rule!==rule || !t || t.version!==item.version ||
+    item.status=item.decision==='reject' || item.rule!==activeRule || !t || t.version!==item.version ||
       t.rawText.slice(item.location.offset,item.location.offset+item.excerpt.length)!==item.excerpt ||
       item.questionId && byId.get(item.questionId)?.version!==item.questionVersion ||
       item.answerId && byId.get(item.answerId)?.version!==item.answerVersion ? 'revoked':'active';
@@ -109,13 +118,14 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
   }
   function reconcile(db,k,turns,add=[],review) {
     const rows=load(db,k);
+    const activeRule=servingRule(db,k,rows);
     const before=new Map(rows.map(r=>[r.id,state(r)]));
     const statuses=new Map(rows.map(r=>[r.id,r.status]));
     const revision=1+rows.reduce((n,r)=>Math.max(n,r.changed||0),0);
     if (review) {
       const row=rows.find(r=>r.id===review.id);
       // One answer covers every pending repeat of the same statement.
-      const candidates=resolve(rows,turns).filter(r=>state(r)==='candidate');
+      const candidates=resolve(rows,turns,activeRule).filter(r=>state(r)==='candidate');
       triage(candidates);
       for (const same of candidates.filter(r=>r!==row && r.group===row.group)) {
         same.decision=review.decision;
@@ -138,7 +148,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       rows.push({...item,rule,decision});
     }
     const update=db.prepare('UPDATE customer_facts SET status=?,changed=?,previous=? WHERE '+scope+' AND id=?');
-    for (const r of resolve(rows,turns)) {
+    for (const r of resolve(rows,turns,activeRule)) {
       if (statuses.get(r.id)!==r.status || before.get(r.id)!==state(r)) update.run(r.status,revision,before.get(r.id)??null,...k,r.id);
     }
   }
@@ -160,14 +170,16 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
           if (s.saved?.status!=='failed' || s.saved.attempts<maxAttempts) retryable++;
         }
       }
-      const rows=resolve(load(db,k),turns);
+      const stored=load(db,k);
+      const activeRule=servingRule(db,k,stored);
+      const rows=resolve(stored,turns,activeRule);
       const {key:review,more}=triage(rows.filter(r=>state(r)==='candidate'),rows.filter(r=>state(r)==='confirmed'));
       const total=segments.length;
       const transcribing=materials.filter(r=>!r.revokedAt && !['ready','revoked'].includes(r.state));
       const broken=transcribing.filter(r=>r.state==='failed').length;
       const progress={total:total+transcribing.length,done,pending:total-done-failed+transcribing.length-broken,
         review,reviewMore:more,failed:failed+broken,complete:total===done && !transcribing.length};
-      return {k,segments,turns,rows,progress,retryable};
+      return {k,segments,turns,rows,progress,retryable,activeRule};
     });
   }
   function request(id,db) {
@@ -243,7 +255,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
   async function organize(lead,{limit=2,queued=false,backfill=false}={}) {
     const k=key(lead);
     if (!k) return;
-    const ticket=storage.read(db=>db.prepare("SELECT lease FROM customer_fact_segments WHERE "+scope+" AND material='@request' AND rule=?").get(...k,rule));
+    const ticket=storage.read(db=>db.prepare("SELECT lease FROM customer_fact_segments WHERE "+scope+" AND material='@request' AND rule IN (?,?) ORDER BY rule=? DESC LIMIT 1").get(...k,rule,priorRule,rule));
     if (backfill && (!canBackfill() || !backfillList().includes(lead.id) || !storage.read(db=>db.prepare(
       "SELECT 1 FROM customer_fact_segments WHERE "+scope+" AND material='@backfill' AND status='queued'").get(...k)))) return;
     if (queued && !backfill && !ticket) return;
@@ -300,8 +312,16 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       const current=fresh();
       if (!current) return;
       const turns=turnsFor(current);
+      const {progress,retryable,activeRule}=snapshot(current,turns);
+      if (activeRule===priorRule && progress.complete && !progress.failed) {
+        // Reconcile late rejections made while a replacement was still staging.
+        const all=load(db,k), rejected=all.filter(r=>r.decision==='reject');
+        for (const item of all) if (item.rule===rule && !item.decision && rejected.some(r=>reissued(r,item))) {
+          db.prepare("UPDATE customer_facts SET decision='reject' WHERE "+scope+" AND id=?").run(...k,item.id);
+        }
+        db.prepare("INSERT INTO customer_fact_segments(tenant,corp,customer,material,part,hash,rule,status) VALUES(?,?,?,'@published',0,'',?,'done')").run(...k,rule);
+      }
       reconcile(db,k,turns);
-      const {progress,retryable}=snapshot(current,turns);
       if (backfill && !retryable) db.prepare("UPDATE customer_fact_segments SET status=? WHERE "+scope+" AND material='@backfill'").run(progress.failed?'failed':'done',...k);
       if (!backfill && ticket && !retryable) db.prepare("DELETE FROM customer_fact_segments WHERE "+scope+" AND material='@request' AND lease=?").run(...k,ticket.lease);
       return {...progress,retryable};
@@ -309,7 +329,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
   }
   function project(lead,legacy,record) {
     if (!enabled(lead)) return legacy;
-    const {rows,progress,turns,segments}=snapshot(lead);
+    const {rows,progress,turns,segments,activeRule}=snapshot(lead);
     const fields={};
     const available=new Map(turns.map(t=>[t.evidenceId,t]));
     const evidence=rows.filter(visible).map(({previous,changed,rule,order,...r})=>({...r,
@@ -321,14 +341,13 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       const candidates=manual ? [] : matches.filter(r=>r.state==='candidate');
       const withdrawn=rows.findLast(r=>r.field===name && r.status==='active' && r.action && !pending(r));
       const old=legacy.fields[name];
-      if (!manual && name!=='competitor' && !progress.complete && !items.length && !withdrawn && old?.value) {
+      if (activeRule===rule && !manual && name!=='competitor' && !progress.complete && !items.length && !withdrawn && old?.value) {
         for (const source of old.items) {
           const turn=available.get(source.evidenceId);
           if (name==='scale' && (misfiled({...source,field:name}) || /同行|全市|隔壁/.test(source.excerpt))) continue;
           if (!turn || !turn.confirmed && source.actor!=='销售' ||
               source.questionId && !available.has(source.questionId) ||
-              rows.some(r=>r.field===name && r.evidenceId===source.evidenceId && r.rule===rule &&
-                (r.version===turn.version || r.decision==='reject'))) continue;
+              rows.some(r=>r.field===name && r.evidenceId===source.evidenceId && (r.rule===rule && r.version===turn.version || r.decision==='reject'))) continue;
           if (name==='contact' && !['stop','textOnly'].includes(contactType(turn.text))) continue;
           const fallback={...source,legacy:true,state:'confirmed',confirmed:true,eligible:false,
             origin:turn.kind,sourceId:turn.sourceId,sourceVersion:turn.version,location:turn.location};
@@ -373,11 +392,14 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
         state:progress.complete?'complete':progress.failed?'failed':'organizing'},
       activities,latest:activities[0]||null};
   }
+  function reviewedRequest(lead,input) {
+    return storage.read(db=>db.prepare('SELECT id,decision,request_version FROM customer_facts WHERE '+scope+' AND reviewer=? AND request_id=?')
+      .get(...key(lead),input.actor,input.requestId));
+  }
   function review(lead,input,view) {
     const k=key(lead);
     return transaction(db=>{
-      const saved=db.prepare('SELECT id,decision,request_version FROM customer_facts WHERE '+scope+' AND reviewer=? AND request_id=?')
-        .get(...k,input.actor,input.requestId);
+      const saved=reviewedRequest(lead,input);
       if (saved) return saved.id===input.id && saved.decision===input.decision && saved.request_version===input.version;
       const current=view(lead);
       if (input.version!==current.version || !current.evidence.some(r=>r.id===input.id && r.state==='candidate')) return false;
@@ -388,7 +410,10 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
   function gradeSources(lead) {
     const turns=turnsFor(lead);
     const confirmed=new Map(turns.filter(t=>t.confirmed || t.trusted && t.reviewed).map(t=>[t.evidenceId,t.text]));
-    const earlier=storage.read(db=>resolve(load(db,key(lead)),turns))
+    const earlier=storage.read(db=>{
+      const k=key(lead), rows=load(db,k);
+      return resolve(rows,turns,servingRule(db,k,rows));
+    })
       .filter(r=>r.confirmed && confirmed.has(r.evidenceId) && r.status!=='revoked');
     return {confirmed,earlier:new Set(earlier.map(r=>r.evidenceId))};
   }
@@ -402,6 +427,6 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
       /我是.{0,4}(老师|家长|教师|同行)|不是.{0,4}(老板|校长)/.test(t.text)));
     if (row) return {label:'建议复核',reason:row.speaker+'的身份线索与当前判断不一致，请核对原文。',evidenceId:row.evidenceId};
   }
-  return {scheduleBackfill,gradeSources,hint,configured:['on','shadow'].includes(config.mode),enabled,project,request,trigger,organize,review,turnsFor, snapshot,groups,
+  return {scheduleBackfill,gradeSources,hint,configured:['on','shadow'].includes(config.mode),enabled,project,request,trigger,organize,review,reviewedRequest,turnsFor, snapshot,groups,
     publish:lead=>enabled(lead) && config.feishu===true};
 }

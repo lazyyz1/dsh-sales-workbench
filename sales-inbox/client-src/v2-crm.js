@@ -531,7 +531,12 @@
       useEffect(()=>{
         if (!open) return;
         const controller=new AbortController();
-        v2Request(key,{signal:controller.signal}).then(value=>{
+        const options={signal:controller.signal};
+        const request=profile.version ? v2Request(key,options) :
+          v2Request('/customers/'+encodeURIComponent(profile.id)+'/profile',options)
+            .then(current=>v2Request(profileSourcePath(current,item,offset),options));
+        request.then(value=>{
+          if (!profile.version && !offset && !value.rows?.some(row=>row.hit && row.text.includes(item.text))) throw Error('原话已更新');
           if (!controller.signal.aborted) setData({key,...value});
         }).catch(()=>{ if (!controller.signal.aborted) setData({key,error:true}); });
         return ()=>controller.abort();

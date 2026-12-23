@@ -688,13 +688,13 @@
           h('small', null, planTime(booked, planData?.serverNow))));
     }
 
-    function CoachQuotes({ quotes, onLocate }) {
+    function CoachQuotes({ quotes, customerId }) {
       if (!quotes.length) return null;
       return h('div', { className: 'cx-quotes', 'aria-label': '客户原话依据' },
         h('span', { className: 'cx-quotes-label' }, '他说过'),
         h('ul', null, ...quotes.map((item, index) => h('li', { key: (item.evidenceId || '') + ':' + index },
-          onLocate
-            ? h('button', { type: 'button', title: '到档案里看原文', onClick: () => onLocate({ ...item, excerpt: item.text }) }, '「' + item.text + '」')
+          customerId && item.evidenceId
+            ? h(ProfileOriginal,{profile:{id:customerId},item,label:'「'+item.text+'」',quote:true})
             : h('span', null, '「' + item.text + '」')))));
     }
 
@@ -770,7 +770,7 @@
             ref: bodyRef,
             className: 'cx-md' + (failed ? ' cx-msg-dim' : ''),
           }, ...coachRenderMarkdown(answerText, { streaming })),
-          done && !effectiveStale && h(CoachQuotes, { quotes: Array.isArray(message.quotes) ? message.quotes : [], onLocate: customerId ? onLocate : null }),
+          done && !effectiveStale && h(CoachQuotes, { quotes: Array.isArray(message.quotes) ? message.quotes : [], customerId }),
           done && answerText.trim() && h('div', { className: 'cx-answer-bar' },
             answerPriceBlocked
               ? h('span', { className: 'pill orange' }, '待核价 · 暂停复制')
