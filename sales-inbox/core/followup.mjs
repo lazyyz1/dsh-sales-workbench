@@ -582,6 +582,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       return { progress, departmentException:state?.departmentException, authorized:state?.authorized, status:state?.status || (publisher.isBound(id) ? 'bound' : 'unbound'),claimVersion:state?.claimVersion,
           checks:state?.checks, organizationReadable:state?.organizationReadable, at:state?.at, issues:state?.issues ?? [] };
     },
+    archivedCustomers: () => publisher.boundCustomers(),
     syncLinkBackfill: customerId => publisher.syncLinkBackfill(customerId),
     model: () => followupConfig()?.model || env.DSH_SALES_FOLLOWUP_MODEL || '',
     heartbeat(ready) { heartbeat = { ready, at: now() }; },

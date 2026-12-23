@@ -266,7 +266,7 @@ export function openCoachHistorySheet({
 
 /**
  * 可搜索的客户选择器（仅用于通用入口 /sales/m/coach）：
- * 查询 /customers?scope=mine&planBucket=all&q=，支持分页与键盘操作。
+ * 查询 /customers?scope=mine&planBucket=all&archived=1&q=，支持分页与键盘操作。
  */
 export function openCoachCustomerPicker({
   request,
@@ -349,7 +349,7 @@ export function openCoachCustomerPicker({
       return;
     }
     if (!items.length) {
-      listWrap.append(element('div', query.trim() ? '没有找到匹配的客户。' : '你名下还没有客户，可直接提问查知识库。', 'mc-sheet-state'));
+      listWrap.append(element('div', query.trim() ? '没有找到匹配的客户，这里只列已生成档案的客户。' : '还没有已生成档案的客户。上传聊天截图、录音或写跟进记录，生成档案后会显示在这里。', 'mc-sheet-state'));
       return;
     }
     const safeIdx = Math.min(activeIdx, items.length - 1);
@@ -398,7 +398,7 @@ export function openCoachCustomerPicker({
     errorText = '';
     render();
     try {
-      const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim() });
+      const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', archived: '1', q: query.trim() });
       const res = await request('/customers?' + params.toString(), { signal: ctrl.signal });
       if (ctrl.signal.aborted || sheetSignal.aborted) return;
       items = Array.isArray(res?.items) ? res.items : [];
@@ -435,7 +435,7 @@ export function openCoachCustomerPicker({
     loadingMore = true;
     render();
     try {
-      const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim(), cursor: nextCursor });
+      const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', archived: '1', q: query.trim(), cursor: nextCursor });
       if (asOf) params.set('asOf', asOf);
       const res = await request('/customers?' + params.toString(), { signal: ctrl.signal });
       if (ctrl.signal.aborted || sheetSignal.aborted) return;

@@ -334,7 +334,7 @@ test('独立军师：档案带过来的客户不依赖前 50 列表即可显示�
   assert.equal(session?.props?.card?.name, '王校长', '从档案带过来的客户直接通过详情显示，不受列表长度限制');
 
   const emptyPicker = await (await runHost('', () => Response.json({ items: [] }))).picker();
-  assert.match(textOf(emptyPicker), /名下还没有客户/);
+  assert.match(textOf(emptyPicker), /还没有已生成档案的客户/);
 
   const errorPicker = await (await runHost('', () => Response.json({ error: '读取失败' }, { status: 500 }))).picker();
   assert.match(textOf(errorPicker), /读取失败/);

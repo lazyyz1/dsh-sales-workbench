@@ -1175,7 +1175,10 @@
       const disabled = running || Boolean(locked) || Boolean(planRevocationError);
       const hasMessages = messages.length > 0;
       const asked = new Set(messages.filter(m => m.role === 'user').map(m => m.text));
-      const askList = [...(cid ? coachProfileQuestions(facts) : []), ...suggestions].filter(item => !asked.has(item.question)).slice(0, 3);
+      // 画像读到了但一项内容都没有：如实说明，推荐问题留出位置给知识库和破冰。
+      const blankProfile = Boolean(cid && facts?.groups && !profilePartitionGroups(facts.groups).groups.length);
+      const profileAsks = cid ? coachProfileQuestions(facts) : [];
+      const askList = [...(blankProfile ? profileAsks.slice(0, 1) : profileAsks), ...suggestions].filter(item => !asked.has(item.question)).slice(0, 3);
       const suggestionNode = h(CoachSuggestions, {
         items: askList,
         compact: hasMessages,
@@ -1209,7 +1212,9 @@
             h('div', null,
               h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '有什么想问的？'),
               h('p', null, cid
-                ? '已带上他的画像和沟通记录，直接问就行。'
+                ? blankProfile
+                  ? '他还没有画像。军师会按知识库回答，并给出可参考的话术。'
+                  : '已带上他的画像和沟通记录，直接问就行。'
                 : '只查知识库，需要结合客户资料时在下方选择客户。')),
             suggestionNode),
           ...messages.map(msg => msg.role === 'divider'

@@ -6556,7 +6556,7 @@ function screenshotDraftImages(item, localFiles) {
         setError('');
         const run = async () => {
           try {
-            const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim() });
+            const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', archived: '1', q: query.trim() });
             const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
             if (ctrl.signal.aborted) return;
             setItems(Array.isArray(res?.items) ? res.items : []);
@@ -6588,7 +6588,7 @@ function screenshotDraftImages(item, localFiles) {
         moreRef.current = ctrl;
         setLoadingMore(true);
         try {
-          const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', q: query.trim(), cursor: nextCursor });
+          const params = new URLSearchParams({ scope: 'mine', planBucket: 'all', archived: '1', q: query.trim(), cursor: nextCursor });
           if (asOf) params.set('asOf', asOf);
           const res = await v2Request('/customers?' + params.toString(), { signal: ctrl.signal });
           if (ctrl.signal.aborted) return;
@@ -6653,7 +6653,7 @@ function screenshotDraftImages(item, localFiles) {
         visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
       !error && loading && h('div', { className: 'cx-picker-state', role: 'status' }, '正在查找客户…'),
       !error && !loading && !items.length && h('div', { className: 'cx-picker-state' },
-        query.trim() ? '没有找到匹配的客户。' : '你名下还没有客户，可直接提问查知识库。'),
+        query.trim() ? '没有找到匹配的客户，这里只列已生成档案的客户。' : '还没有已生成档案的客户。上传聊天截图、录音或写跟进记录，生成档案后会显示在这里。'),
       !error && items.length > 0 && h('ul', { className: 'cx-picker-list', role: 'listbox', 'aria-label': '客户列表' },
         ...items.map((item, idx) => h('li', { key: item.id, role: 'option', 'aria-selected': item.id === currentId },
           h('button', {
@@ -8837,7 +8837,10 @@ function screenshotDraftImages(item, localFiles) {
       const disabled = running || Boolean(locked) || Boolean(planRevocationError);
       const hasMessages = messages.length > 0;
       const asked = new Set(messages.filter(m => m.role === 'user').map(m => m.text));
-      const askList = [...(cid ? coachProfileQuestions(facts) : []), ...suggestions].filter(item => !asked.has(item.question)).slice(0, 3);
+      // 画像读到了但一项内容都没有：如实说明，推荐问题留出位置给知识库和破冰。
+      const blankProfile = Boolean(cid && facts?.groups && !profilePartitionGroups(facts.groups).groups.length);
+      const profileAsks = cid ? coachProfileQuestions(facts) : [];
+      const askList = [...(blankProfile ? profileAsks.slice(0, 1) : profileAsks), ...suggestions].filter(item => !asked.has(item.question)).slice(0, 3);
       const suggestionNode = h(CoachSuggestions, {
         items: askList,
         compact: hasMessages,
@@ -8871,7 +8874,9 @@ function screenshotDraftImages(item, localFiles) {
             h('div', null,
               h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '有什么想问的？'),
               h('p', null, cid
-                ? '已带上他的画像和沟通记录，直接问就行。'
+                ? blankProfile
+                  ? '他还没有画像。军师会按知识库回答，并给出可参考的话术。'
+                  : '已带上他的画像和沟通记录，直接问就行。'
                 : '只查知识库，需要结合客户资料时在下方选择客户。')),
             suggestionNode),
           ...messages.map(msg => msg.role === 'divider'

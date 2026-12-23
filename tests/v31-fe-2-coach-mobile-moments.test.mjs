@@ -564,7 +564,7 @@ test('历史对话抽屉与客户选择器：分页、打开恢复会话、404 �
   assert.equal(picked[0].conversationId, 'conv-old');
   assert.equal(picked[0].messages[1].stale, true);
 
-  // 2. 客户选择器按 /customers?scope=mine&planBucket=all&q= 搜索
+  // 2. 客户选择器按 /customers?scope=mine&planBucket=all&archived=1&q= 搜索，只列已生成档案的客户
   const chosen = [];
   const p = pc(['CoachCustomerPicker'], path => {
     if (path.includes('q=%E7%8E%8B')) {
@@ -582,7 +582,7 @@ test('历史对话抽屉与客户选择器：分页、打开恢复会话、404 �
   drawP();
   await settle(220);
   const pTree2 = drawP();
-  assert.ok(p.calls.some(c => c.path === '/customers?scope=mine&planBucket=all&q=%E7%8E%8B'), '必须按约定接口搜索客户');
+  assert.ok(p.calls.some(c => c.path === '/customers?scope=mine&planBucket=all&archived=1&q=%E7%8E%8B'), '必须按约定接口搜索客户');
   findAll(pTree2, n => n.tag === 'button' && /王校长/.test(textOf(n)))[0].props.onClick();
   assert.equal(chosen[0].id, 'WECOM-wang00000000000000000000');
 

@@ -95,7 +95,10 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const { messages, screenshots, turns, invalidated, version } = prepared;
   const products = loadKnowledge.catalog?.() ?? readProfile?.()?.products?.map(({ name, productId, aliases }) => ({ name,productId,aliases })) ?? [];
   const privateQuery = !customerId && asksPrivate(question || pastedText);
-  Object.assign(context, { mode:'chat', products, suggestionId, pastedText });
+  // 没有任何客户材料时照常查知识库，提示模型不要因缺画像拒答，并附上参考话术。
+  const noProfile = !!customerId && !messages.length && !screenshots.length && !pastedText && !prepared.latestCall &&
+    !prepared.layers?.longTermFacts.length && !Object.values(prepared.portrait ?? {}).some(field => field.value);
+  Object.assign(context, { mode:'chat', products, suggestionId, pastedText, ...(noProfile && {noProfile}) });
   const status = stage => send('status', { stage });
   await check();
   open();
