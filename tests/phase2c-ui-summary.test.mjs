@@ -98,6 +98,17 @@ test('2C summary clears visible totals on refresh failure or revocation, and off
   }
 });
 
+test('3C 看板撤回独立入口时清空数字，允许按原周期重新打开，不自动改用旧数据', async () => {
+  const page = fixture([snapshot('week'), 404], '?range=week');
+  await flush();
+  assert.match(page.board.textContent, /新增客户18/);
+  page.refresh.events.click();
+  await flush();
+  assert.doesNotMatch(page.board.textContent, /新增客户18/);
+  assert.equal(page.requests.length, 2);
+  assert.ok(page.board.children[0].children.some(n => n.href === '/boss-board?range=week'));
+});
+
 test('兄弟窗口退登后看板立刻隐藏数据，复验期间不得被旧响应重新填充', async () => {
   let channel, finish;
   const page = fixture([snapshot(), () => new Promise(resolve => { finish = resolve; }), 401], '', class {

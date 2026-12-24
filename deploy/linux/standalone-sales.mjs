@@ -30,8 +30,8 @@ export function salesDesktopPath(path, params) {
 }
 
 export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken }) {
-  const forward = createWorkbenchProxy(coreUrl, coreProxyToken, fetchImpl);
-  return async (req, res, url) => {
+  const forward = createWorkbenchProxy(coreUrl, coreProxyToken, fetchImpl, { cancelReads: true });
+  return async (req, res, url, checkPilot) => {
     const { pathname:path, searchParams:params } = url;
     const method = req.method;
     // Existing office panels may still open the original V1 document in a same-origin iframe.
@@ -53,7 +53,12 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     const bearer = route?.mobile ? req.headers.authorization : undefined;
     if (route?.mobile && !MOBILE_BEARER_PATTERN.test(bearer || ''))
       return fail(res,401,'MOBILE_SESSION_INVALID','请刷新工作台');
-    const current = cookie ? await checkCoreSession(cookie,{ desktop:true, bearer }) : {status:'invalid'};
+    // A tab may close during authorization, before a business request has started.
+    if (res.destroyed) return;
+    const controller = new AbortController();
+    res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+    const current = cookie ? await checkCoreSession(cookie,{ desktop:true, bearer, signal:controller.signal }) : {status:'invalid'};
+    if (res.destroyed) return;
     if (current.status === 'unavailable') return fail(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对销售资格');
     if (current.status !== 'ok') {
       if (current.denied) return fail(res,403,current.code || 'PLUGIN_DENIED','当前登录无销售访问权限');
@@ -65,6 +70,7 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       return fail(res,403,'PLUGIN_DENIED','缺少销售入口权限');
     if (req.headers['x-sales-employee-id'] !== undefined && req.headers['x-sales-employee-id'] !== identity.personId)
       return fail(res,403,'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
+    if (checkPilot && !checkPilot(identity)) return;
 
     if (page && params.get('bind') === '1')
       return redirect(res, '/office-login?step=wecom&next=' + encodeURIComponent(salesWorkbenchPath(params)));
@@ -90,14 +96,16 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       if (route.screenshot && Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes)
         return fail(res,413,'BODY_TOO_LARGE','截图请求过大');
     }
-    const controller = new AbortController();
-    res.once('close', () => { if (!res.writableEnded) controller.abort(); });
     const request = new Request(url, { method:frame ? 'GET' : method, headers, signal:controller.signal,
       ...(writing && {body:uploadStream(req),duplex:'half'}) });
     // Never pass a Harness service credential or privileged request mode to the business API.
     const upstream = await forward({ path,access:'team' },request,false);
     if (route.upload && !req.complete) await discardRecordingTail(req, res);
     else if (!req.complete) req.resume();
+    if (res.destroyed) {
+      await upstream.body?.cancel().catch(() => {});
+      return;
+    }
     const safe = { ...noStore };
     for (const field of ['content-type','content-security-policy','etag','vary','accept-ranges','content-range',
       'x-customer-read-only','x-customer-can-edit','retry-after']) {
@@ -115,6 +123,10 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       return res.end();
     }
     if (safe['x-accel-buffering']) res.flushHeaders();
-    await pipeline(Readable.fromWeb(upstream.body),res);
+    try { await pipeline(Readable.fromWeb(upstream.body),res); }
+    catch (error) {
+      // A normal browser cancellation may interrupt an SSE response mid-event.
+      if (!controller.signal.aborted || (error.code !== 'ERR_STREAM_PREMATURE_CLOSE' && error.name !== 'AbortError')) throw error;
+    }
   };
 }

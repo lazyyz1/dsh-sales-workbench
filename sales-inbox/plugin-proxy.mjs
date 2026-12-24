@@ -7,7 +7,8 @@ import { disabledCollectorPaths, disabledCollectorReply } from './core/disabled-
 import { mobileRecordingPath, mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
-export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 600000 } = {}) {
+export function createWorkbenchProxy(address, token, fetchImpl = fetch,
+  { responseTimeout = 95000, uploadTimeout = 600000, cancelReads = false } = {}) {
   const base = new URL(address);
   const port = Number(base.port);
   if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(base.hostname) ||
@@ -77,12 +78,13 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
       upload ? uploadTimeout : screenshot ? Math.min(uploadTimeout, 145000) : responseTimeout);
     try {
       const method = request?.method || spec.methods[0];
+      const followClient = mobile || (cancelReads && (method === 'GET' || method === 'HEAD'));
       let result;
       try {
         result = await fetchImpl(target, {
           method, headers, redirect: 'manual',
           ...(request?.body ? { body: request.body, duplex: 'half' } : {}),
-          signal: mobile && request ? AbortSignal.any([controller.signal, request.signal]) : controller.signal,
+          signal: followClient && request ? AbortSignal.any([controller.signal, request.signal]) : controller.signal,
         });
       } finally { clearTimeout(timer); }
       if (!staticPath || result.status !== 200 || !acceptsGzip(request?.headers.get('accept-encoding') || '')) return result;

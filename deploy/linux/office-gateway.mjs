@@ -19,6 +19,8 @@ import { externalWeb } from '../../sales-inbox/core/external-web.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 import { serveSummary, summaryRoute } from './standalone-board.mjs';
 import { createStandaloneSales, salesDesktopPath } from './standalone-sales.mjs';
+import { normalizeStandaloneRollout } from './standalone-rollout.mjs';
+import { readStandaloneRollout } from './standalone-rollout-file.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
@@ -366,14 +368,17 @@ export function createHarnessPool({
   const publicHost = configuredHost || officeOrigin?.host;
   const instances = new Map();
   const starting = new Map();
+  const shutdownSignal = new AbortController();
+  if (!Number.isSafeInteger(maxInstances) || maxInstances < 1) throw new Error('个人实例数量上限无效');
 
-  function exchangeTokenForCookie(port, token) {
+  function exchangeTokenForCookie(port, token, signal) {
     return new Promise((resolveCookie, rejectCookie) => {
       const req = http.request({
         hostname: '127.0.0.1',
         port,
         method: 'GET',
         path: `/?token=${encodeURIComponent(token)}`,
+        signal,
         headers: publicHost ? { host: publicHost } : {},
       }, res => {
         res.resume();
@@ -398,20 +403,25 @@ export function createHarnessPool({
   }
 
   function evictIfNeeded() {
-    while (instances.size >= maxInstances) {
+    // Concurrent arrivals during a rollback must also count the cold starts.
+    while (instances.size + starting.size >= maxInstances) {
       let oldestId = null;
       let oldestAt = Infinity;
       for (const [id, entry] of instances) {
+        if (entry.writes > 0) continue;
         if (entry.lastUsedAt < oldestAt) { oldestAt = entry.lastUsedAt; oldestId = id; }
       }
-      if (!oldestId) break;
+      if (!oldestId) throw Object.assign(new Error('原工作台繁忙，请稍后重试'), {code:'HARNESS_POOL_BUSY'});
       stopInstance(oldestId, 'lru-evict');
     }
   }
 
   async function startInstance({ personId, isAdmin, plugins, feishuIdentity, boardTenant }, identityKey) {
-    evictIfNeeded();
     const instanceEnv = mediaConfigured(env) ? harnessEnvironment(env,plugins) : { ...env };
+    // Personal profiles and plugins have no need for the company-wide roster.
+    for (const key of Object.keys(instanceEnv)) {
+      if (/^DSH_OFFICE_STANDALONE_ROLLOUT(?:_FILE)?$/i.test(key)) delete instanceEnv[key];
+    }
     delete instanceEnv.DSH_OFFICE_HR_USER;
     delete instanceEnv.DSH_OFFICE_HR_TENANT;
     delete instanceEnv.DSH_OFFICE_HR_BOARD_ONLY;
@@ -459,6 +469,7 @@ export function createHarnessPool({
       DSH_SALES_PREPARE_HOST: '0',
     };
 
+    shutdownSignal.signal.throwIfAborted();
     logger.log(`[office-gateway] spawning harness for ${personId} (admin=${isAdmin})`);
     const child = spawnImpl(nodePath, args, {
       cwd: workspace,
@@ -466,20 +477,47 @@ export function createHarnessPool({
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
+    const signal = AbortSignal.any([shutdownSignal.signal, AbortSignal.timeout(startupTimeoutMs)]);
+    const cancel = () => {
+      if (child.exitCode == null && child.signalCode == null && !child.killed) {
+        try { child.kill('SIGTERM'); } catch { /* already stopped */ }
+      }
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    let session;
+    try {
+      session = await connectInstance(child, signal);
+      signal.throwIfAborted();
+      if (child.exitCode != null || child.signalCode != null) throw new Error('Harness exited during login');
+    } catch (error) {
+      if (!signal.aborted) cancel();
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+    const entry = { personId, isAdmin, identityKey, ...session, child, writes:0, lastUsedAt: now(), startedAt: now() };
+    instances.set(personId, entry);
+    child.once('exit', () => {
+      if (instances.get(personId) === entry) instances.delete(personId);
+    });
+    logger.log(`[office-gateway] harness ready for ${personId} on 127.0.0.1:${entry.port}`);
+    return entry;
+  }
+
+  async function connectInstance(child, signal) {
     const { port, token } = await new Promise((resolveReady, rejectReady) => {
       let buffer = '';
-      let settled = false;
+      const abort = () => finish(rejectReady, signal.reason);
       const finish = (fn, val) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+        child.stdout?.off('data', onData);
+        child.stderr?.off('data', onData);
+        child.off('error', failed);
+        child.off('exit', exited);
         fn(val);
       };
-      const timer = setTimeout(() => {
-        try { child.kill('SIGTERM'); } catch {}
-        finish(rejectReady, new Error(`Harness startup timed out for ${personId}`));
-      }, startupTimeoutMs);
-
+      const failed = err => finish(rejectReady, err);
+      const exited = (code, sig) => failed(new Error(`Harness exited before ready (code=${code}, signal=${sig})`));
       const onData = chunk => {
         const text = chunk.toString('utf8');
         buffer = (buffer + text).slice(-8192);
@@ -490,23 +528,15 @@ export function createHarnessPool({
       };
       child.stdout?.on('data', onData);
       child.stderr?.on('data', onData);
-      child.once('error', err => finish(rejectReady, err));
-      child.once('exit', (code, signal) => {
-        finish(rejectReady, new Error(`Harness exited before ready (code=${code}, signal=${signal}): ${buffer.slice(-400)}`));
-      });
+      child.once('error', failed);
+      child.once('exit', exited);
+      signal.addEventListener('abort', abort, { once:true });
     });
-
-    const authCookie = await exchangeTokenForCookie(port, token);
-    const entry = { personId, isAdmin, identityKey, port, authCookie, child, lastUsedAt: now(), startedAt: now() };
-    instances.set(personId, entry);
-    child.once('exit', () => {
-      if (instances.get(personId) === entry) instances.delete(personId);
-    });
-    logger.log(`[office-gateway] harness ready for ${personId} on 127.0.0.1:${port}`);
-    return entry;
+    return { port, authCookie:await exchangeTokenForCookie(port, token, signal) };
   }
 
   async function ensure(identity) {
+    shutdownSignal.signal.throwIfAborted();
     const { personId, isAdmin, plugins, feishuIdentity, boardTenant } = identity;
     const identityKey = JSON.stringify([isAdmin, plugins, feishuIdentity, boardTenant]);
     const existing = instances.get(personId);
@@ -519,6 +549,7 @@ export function createHarnessPool({
       const pending = await starting.get(personId);
       return pending.identityKey === identityKey ? pending : ensure(identity);
     }
+    evictIfNeeded();
     const promise = startInstance(identity, identityKey).finally(() => starting.delete(personId));
     starting.set(personId, promise);
     return promise;
@@ -527,7 +558,7 @@ export function createHarnessPool({
   function reapIdle() {
     const cutoff = now() - idleTimeoutMs;
     for (const [id, entry] of instances) {
-      if (entry.lastUsedAt < cutoff) stopInstance(id, 'idle');
+      if (!entry.writes && entry.lastUsedAt < cutoff) stopInstance(id, 'idle');
     }
   }
 
@@ -535,12 +566,17 @@ export function createHarnessPool({
   reaper.unref?.();
 
   function shutdown() {
+    shutdownSignal.abort();
     clearInterval(reaper);
     for (const id of [...instances.keys()]) stopInstance(id, 'shutdown');
   }
 
   return {
     ensure,
+    trackWrite(entry, upstream) {
+      entry.writes++;
+      upstream.once('close', () => { entry.writes--; });
+    },
     reapIdle,
     shutdown,
     stats: () => ({
@@ -554,6 +590,7 @@ export function createHarnessPool({
 export function createOfficeGateway({
   standaloneBossBoard = false,
   standaloneSales = false,
+  standaloneRollout,
   coreUrl,
   coreProxyToken,
   workPulseCoreUrl,
@@ -607,10 +644,11 @@ export function createOfficeGateway({
     return sessionChecks.get(rawCookie);
   }
 
-  async function checkCoreSession(rawCookie, { desktop = false, bearer } = {}) {
+  async function checkCoreSession(rawCookie, { desktop = false, bearer, signal } = {}) {
     try {
+      const deadline = AbortSignal.timeout(5000);
       const res = await fetchImpl(`${coreUrl.replace(/\/$/, '')}/internal/office-session`, {
-        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
+        method: 'GET', redirect: 'error', signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         headers: {
           authorization: `Bearer ${coreProxyToken}`,
           cookie: rawCookie,
@@ -635,7 +673,8 @@ export function createOfficeGateway({
         data.personId.startsWith('P-') && data.pluginRoles && typeof data.pluginRoles === 'object'
         ? { status: 'ok', data } : { status: 'invalid' };
     } catch (err) {
-      logger.warn('[office-gateway] session check failed:', err.message);
+      if (!signal?.aborted) logger.warn('[office-gateway] session check failed',
+        err?.name === 'TimeoutError' ? 'timeout' : 'unavailable');
       return { status: 'unavailable' };
     }
   }
@@ -644,6 +683,38 @@ export function createOfficeGateway({
   const desktop = standaloneSales === true && coreParsed && createStandaloneSales({
     coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken,
   });
+  const rollout = standaloneRollout === undefined ? readStandaloneRollout(env) : standaloneRollout;
+
+  // The two switches are independent. Never select a host from a request
+  // parameter, a bearer, or the legacy ten-minute session grace cache.
+  function rolloutTarget(url, plugin, transfer) {
+    if (desktop && (transfer || (plugin !== 'boss' && salesDesktopPath(url.pathname, url.searchParams)))) return 'sales';
+    if (standaloneBossBoard === true && summaryRoute(url.pathname)) return 'boss';
+    return null;
+  }
+
+  function pilotIncludes({ tenantId, personId }, target) {
+    if (!tenantId || typeof tenantId !== 'string') return null;
+    try {
+      const snapshot = normalizeStandaloneRollout(typeof rollout === 'function' ? rollout() : rollout);
+      return tenantId === snapshot.tenantId && snapshot[target].includes(personId);
+    } catch {
+      // A missing or damaged configured list cannot mean "everyone" or "legacy".
+      return null;
+    }
+  }
+
+  async function checkRollout(cookies, target, signal) {
+    const token = employeeToken(cookies);
+    if (!token) return { status:'invalid' };
+    const checked = await checkCoreSession('sales_workbench=' + token, { signal });
+    if (checked.status !== 'ok') return checked;
+    const selected = pilotIncludes(checked.data, target);
+    return selected === null ? { status:'unavailable' } : { ...checked, selected };
+  }
+
+  const noPilot = res => errorReply(res, 503, 'UPSTREAM_UNAVAILABLE', '暂时无法核对工作台入口，请稍后重试');
+  const switched = res => errorReply(res, 403, 'PLUGIN_DENIED', '销售入口已切换，请刷新工作台', { standaloneDisabled:true });
 
   function profile(session, hr = false) {
     if (hr) {
@@ -664,7 +735,7 @@ export function createOfficeGateway({
     return profile(session) || (!plugin ? profile(session, true) : null);
   }
 
-  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, responseCookies, hrSession }) {
+  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, responseCookies, hrSession, instance }) {
     const headers = { ...req.headers };
     delete headers[hrIdentityHeader];
     if (hrSession) headers[hrIdentityHeader] = hrSigner.issue(hrSession, req.headers.cookie, req.method, req.url);
@@ -723,6 +794,7 @@ export function createOfficeGateway({
         res.destroy();
       }
     });
+    if (instance && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) pool.trackWrite?.(instance, upstream);
     req.pipe(upstream);
   }
 
@@ -816,7 +888,48 @@ export function createOfficeGateway({
         return res.end();
       }
 
-      if (pathname.startsWith('/office-api/') || pathname === SALES_LOGOUT && req.method === 'POST' ||
+      const plugin = pluginForPath(pathname, parsed.searchParams);
+      const salesLogout = pathname === SALES_LOGOUT && req.method === 'POST';
+      const guard = req.headers['x-sales-employee-id'];
+      const transfer = pathname === '/office-api/wecom/transfers' && guard !== undefined;
+      const target = salesLogout ? null : rolloutTarget(parsed, plugin, transfer);
+      const salesFrame = parsed.searchParams.get('standalone') === '1';
+      // Guarded requests are never eligible for the legacy proxy. The normal
+      // desktop check verifies the cookie and (for mobile API routes) the PC
+      // bearer together. Reuse that proof only inside this single request.
+      if (target === 'sales' && !transfer && rollout !== undefined && (guard !== undefined || salesFrame)) {
+        return await desktop(req, res, parsed, identity => {
+          const selected = pilotIncludes(identity, 'sales');
+          if (selected === null) noPilot(res);
+          else if (!selected) switched(res);
+          return selected;
+        });
+      }
+      let pilot;
+      if (target && rollout !== undefined) {
+        const request = new AbortController();
+        const cancel = () => request.abort();
+        res.once('close', cancel);
+        try { pilot = await checkRollout(cookies, target, request.signal); }
+        finally { res.off('close', cancel); }
+        if (res.destroyed) return;
+        if (pilot.status === 'unavailable') return noPilot(res);
+        if (pilot.status !== 'ok') {
+          forgetSession(cookies);
+          if (req.method === 'GET' && ['/', '/sales', '/sales/team', '/boss-board'].includes(pathname))
+            return redirect(res, '/office-login?next=' + encodeURIComponent(sanitizeNextPath(req.url)));
+          return errorReply(res,401,'LOGIN_REQUIRED','请先通过公司飞书登录');
+        }
+      }
+      const independent = target && (!pilot || pilot.selected);
+      // After a rollback an already-open independent frame must not submit
+      // its pending work via the legacy proxy. A clean navigation still works.
+      if (!salesLogout && !independent && (transfer || (plugin === 'sales' && (guard !== undefined || salesFrame)))) {
+        if (pilot && (!pilot.data.pluginRoles.sales || (guard !== undefined && guard !== pilot.data.personId)))
+          return errorReply(res,403,'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
+        return switched(res);
+      }
+      if (pathname.startsWith('/office-api/') || salesLogout ||
           ['/sales/wecom-return', '/sales/feishu-return'].includes(pathname) && req.method === 'GET' ||
           pathname === '/sales/callback/feishu-directory' && req.method === 'POST') {
         if (req.method === 'POST' && (req.headers['sec-fetch-site'] === 'cross-site' ||
@@ -835,17 +948,16 @@ export function createOfficeGateway({
         return;
       }
 
-      const plugin = pluginForPath(pathname, parsed.searchParams);
-      if (desktop && plugin !== 'boss' && salesDesktopPath(pathname, parsed.searchParams)) {
+      if (target === 'sales' && independent) {
         return await desktop(req, res, parsed);
       }
-      if (!desktop && ['/sales/team-static/standalone.js','/sales/team-static/standalone.css'].includes(pathname))
+      if (['/sales/team-static/standalone.js','/sales/team-static/standalone.css'].includes(pathname))
         return errorReply(res,404,'NOT_FOUND','此入口未启用');
       if (summaryRoute(pathname)) {
-        if (standaloneBossBoard === true) {
+        if (independent) {
           const token = employeeToken(cookies);
           const result = await serveSummary(req,res,{ url:parsed, cookie:token ? 'sales_workbench=' + token : '',
-            checkCoreSession, coreUrl, coreProxyToken, fetchImpl });
+            checkCoreSession, coreUrl, coreProxyToken, fetchImpl, verifiedSession:pilot });
           if (result !== 'hr') return;
         } else if (pathname !== '/boss-board') return errorReply(res,404,'NOT_FOUND','此入口未启用');
       }
@@ -858,7 +970,7 @@ export function createOfficeGateway({
       if (hrCheck?.status === 'unavailable')
         return errorReply(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对人事岗位，请稍后重试');
       if (hrCheck?.status === 'invalid') forgetSession(cookies);
-      const session = plugin === 'hr' ? hrCheck?.data : await resolveSession(cookies);
+      const session = pilot ? pilot.data : plugin === 'hr' ? hrCheck?.data : await resolveSession(cookies);
       if (!session) {
         if (pathname === '/' && req.method === 'GET' && !plugin) return redirect(res, '/office-login');
         if (req.method === 'GET' && (pathname === '/office-admin' || pathname === '/' && plugin || document)) {
@@ -895,13 +1007,15 @@ export function createOfficeGateway({
       const instance = await pool.ensure(identity);
       const switchTo = plugin === 'sales' || plugin === 'boss' ? plugin : hr ? 'hr' : null;
       proxyHttp(req, res, {
-        host: '127.0.0.1', port: instance.port, forwardHost: host,
+        instance, host: '127.0.0.1', port: instance.port, forwardHost: host,
         cookieHeader: mergeAuthCookie(cookies, instance.authCookie),
         hrSession: hr && (pathname === '/hr-workbench' || pathname.startsWith('/hr-archive/api/')) ? session : undefined,
         responseCookies: switchTo && (pathname === '/' || pathname === '/hr-workbench' || pathname === '/boss-board')
           ? [officeCookie('office_workspace', switchTo, HR_COOKIE_AGE)] : undefined,
       });
     } catch (err) {
+      if (err.code === 'HARNESS_POOL_BUSY' && !res.headersSent)
+        return errorReply(res, 503, 'UPSTREAM_UNAVAILABLE', '原工作台繁忙，请稍后重试');
       logger.error('[office-gateway] request error:', err);
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
@@ -914,17 +1028,26 @@ export function createOfficeGateway({
     try {
       const path = publicPath(req.url);
       if (path && /^\/media(?:\/|$)/.test(path)) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      if (!coreParsed || path === null || (standaloneBossBoard && summaryRoute(path)) ||
-          (desktop && salesDesktopPath(path, new URL(req.url,'https://localhost').searchParams)) ||
+      if (!coreParsed || path === null ||
           /^\/(?:work-pulse|office-api|office-admin|office-login)(?:\/|$)/.test(path)) return socket.destroy();
+      const url = new URL(req.url, 'https://localhost');
+      const plugin = pluginForPath(path, url.searchParams);
+      const target = desktop && salesDesktopPath(path, url.searchParams) ? 'sales' : rolloutTarget(url, plugin);
+      if ((target && rollout === undefined) ||
+          (plugin === 'sales' && (req.headers['x-sales-employee-id'] !== undefined || url.searchParams.get('standalone') === '1')))
+        return socket.destroy();
       const cookies = req.headers.cookie;
+      const checkSocket = async () => {
+        if (!target) return resolveSession(cookies);
+        const pilot = await checkRollout(cookies, target);
+        return pilot.selected ? null : pilot.data;
+      };
       const requestProfile = session => {
         if (!session) return null;
-        const plugin = pluginForPath(path, new URL(req.url, 'https://localhost').searchParams);
         if (plugin && !session.pluginRoles[plugin]) return null;
         return profileForPath(session, plugin, cookies);
       };
-      const session = await resolveSession(cookies);
+      const session = await checkSocket();
       const identity = requestProfile(session);
       if (!identity) {
         socket.end(`HTTP/1.1 ${session ? '403 Forbidden' : '401 Unauthorized'}\r\nConnection: close\r\n\r\n`);
@@ -962,7 +1085,7 @@ export function createOfficeGateway({
         if (checking) return;
         checking = true;
         try {
-          if (JSON.stringify(requestProfile(await resolveSession(cookies))) !== JSON.stringify(identity)) socket.destroy();
+          if (JSON.stringify(requestProfile(await checkSocket())) !== JSON.stringify(identity)) socket.destroy();
         } catch { socket.destroy(); }
         finally { checking = false; }
       }, sessionCheckIntervalMs);
@@ -1013,6 +1136,7 @@ async function main() {
   const server = createOfficeGateway({
     standaloneBossBoard: process.env.DSH_OFFICE_STANDALONE_BOSS_BOARD === '1',
     standaloneSales: process.env.DSH_OFFICE_STANDALONE_SALES === '1',
+    standaloneRollout: readStandaloneRollout(process.env),
     coreUrl,
     coreProxyToken,
     workPulseCoreUrl,

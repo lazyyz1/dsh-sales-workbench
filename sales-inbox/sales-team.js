@@ -26,7 +26,7 @@ function createOfficeFrame() {
   const employee = element?.dataset.salesEmployee;
   const life = new AbortController();
   let generation = 0, reset;
-  function stop(expired = false) {
+  function stop(expired = false, entryChanged = false) {
     if (life.signal.aborted) return;
     life.abort();
     reset?.();
@@ -39,7 +39,7 @@ function createOfficeFrame() {
     if (expired) {
       notify('当前登录已变化，请从公司工作台重新进入。', true);
       if (element) parent.postMessage({ version: 1, type: 'SALES_LOGOUT', generation,
-        requestId: 'expired-' + Date.now() }, location.origin);
+        requestId: (entryChanged ? 'expired-entry-' : 'expired-') + Date.now() }, location.origin);
     }
   }
   function current() {
@@ -64,7 +64,10 @@ function createOfficeFrame() {
     const response = await fetch(url, { ...init, headers, signal, redirect:'error', credentials:'same-origin', cache:'no-store' });
     current();
     if ([401,403,503].includes(response.status)) {
-      const code = (await response.clone().json().catch(() => null))?.code;
+      const failure = await response.clone().json().catch(() => null);
+      const code = failure?.code;
+      if (response.status === 403 && code === 'PLUGIN_DENIED' && failure.standaloneDisabled === true)
+        stop(true, true);
       if ((response.status === 401 && code !== 'MOBILE_SESSION_EXPIRED') ||
           ['MOBILE_ACCESS_REVOKED','MOBILE_PERSON_INACTIVE','MOBILE_SALES_REVOKED','MOBILE_CREDENTIAL_REVOKED',
             'MOBILE_BINDING_REVOKED','MOBILE_SESSION_VIEW_CHANGED','MOBILE_LOGOUT','SALES_ACCESS_REVOKED',

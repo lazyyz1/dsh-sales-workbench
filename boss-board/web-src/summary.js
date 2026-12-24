@@ -202,6 +202,15 @@
       });
       if (active !== controller) return;
       if (!response.ok) {
+        if (response.status === 404) {
+          clear();
+          const panel = message('看板入口已更新', '请重新打开看板，核对当前可用的内容。');
+          const link = el('a', '', '重新打开看板');
+          link.href = '/boss-board?range=' + range;
+          panel.append(link);
+          board.append(panel);
+          return;
+        }
         if (response.status !== 401 && response.status !== 403) throw new Error();
         clear();
         board.append(response.status === 401

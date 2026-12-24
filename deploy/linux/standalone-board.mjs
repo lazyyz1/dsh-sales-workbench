@@ -19,7 +19,7 @@ const headers = {
 };
 
 // Only the company cookie crosses to Core. Never use a cached office session for this view.
-export async function serveSummary(req, res, { url, cookie, checkCoreSession, coreUrl, coreProxyToken, fetchImpl }) {
+export async function serveSummary(req, res, { url, cookie, checkCoreSession, coreUrl, coreProxyToken, fetchImpl, verifiedSession }) {
   const { pathname, searchParams } = url;
   const fail = (status, message) => {
     res.writeHead(status, { ...headers, 'content-type':'application/json; charset=utf-8' });
@@ -29,7 +29,11 @@ export async function serveSummary(req, res, { url, cookie, checkCoreSession, co
   if (pathname === api && ([...searchParams.keys()].some(key => key !== 'range') ||
       searchParams.getAll('range').length > 1 ||
       !['today','week','month'].includes(searchParams.get('range') ?? 'today'))) return fail(400,'请选择今天、本周或本月');
-  const session = cookie ? await checkCoreSession(cookie) : { status:'invalid' };
+  if (res.destroyed) return;
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+  const session = verifiedSession ?? (cookie ? await checkCoreSession(cookie, { signal: controller.signal }) : { status:'invalid' });
+  if (res.destroyed) return;
   if (session.status === 'unavailable') return fail(503,'暂时无法核对看板权限，请稍后重试');
   if (session.status !== 'ok') {
     if (pathname === page && req.method === 'GET') {
@@ -53,7 +57,7 @@ export async function serveSummary(req, res, { url, cookie, checkCoreSession, co
   target.searchParams.set('range',searchParams.get('range') ?? 'today');
   try {
     const response = await fetchImpl(target,{ headers:{ cookie, authorization:'Bearer ' + coreProxyToken },
-      signal:AbortSignal.timeout(8000), redirect:'error' });
+      signal:AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]), redirect:'error' });
     if (!response.ok) {
       await response.body?.cancel?.();
       if (response.status === 401 || response.status === 403) return fail(response.status,'看板权限已变化');
@@ -66,6 +70,7 @@ export async function serveSummary(req, res, { url, cookie, checkCoreSession, co
     res.writeHead(200,{...headers,'content-type':'application/json; charset=utf-8'});
     return res.end(JSON.stringify(result));
   } catch {
+    if (res.destroyed) return;
     return fail(503,'看板汇总暂不可用');
   }
 }

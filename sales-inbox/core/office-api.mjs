@@ -222,7 +222,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
             identity.person.id !== person.id || identity.actor.tenantId !== tenant())
           return errorReply(403, '请使用当前电脑登录会话', 'MOBILE_ACCESS_REVOKED');
       }
-      return reply(200, { personId:person.id, pluginRoles:{ sales:session.pluginRoles.sales },
+      return reply(200, { personId:person.id, tenantId:person.feishu_tenant, pluginRoles:{ sales:session.pluginRoles.sales },
         desktopVerified:true, pcVerified:bearer !== null });
     }
     const data = context(session);

@@ -53,7 +53,7 @@ async function shell(t, initial, { caps = rights, channels = false } = {}) {
     const { generation, requestId, module } = request;
     message({ type:'SALES_NAVIGATED', generation, requestId, module, ok:true });
   }
-  return { node, location, sent, ready, ack, events, timers, frame:()=>frame,
+  return { node, location, sent, ready, ack, message, events, timers, frame:()=>frame,
     changeAccount() { profile = { ...profile, person:{ id:'P-B' } }; },
     expire() { profile = null; },
     visible(value) { document.hidden = !value; events.visibilitychange(); },
@@ -129,6 +129,21 @@ test('3B 后台窗口等待握手不超时，恢复前台必须重新核对员�
   assert.equal(page.frame(), null);
   assert.equal(page.node('workspace').hidden, true);
   assert.match(page.node('notice').textContent, /员工已变化/);
+});
+
+test('3C 独立销售页收到入口回退后关闭旧内页，留在原网址供用户刷新', async t => {
+  const page = await shell(t, '?sales-entry=workbench');
+  await page.ready('customers');
+  const href = page.location.href;
+  const generation = page.sent.find(msg => msg.type === 'SALES_HOST_ACK').generation;
+  page.message({ type:'SALES_LOGOUT', generation:generation-1, requestId:'expired-entry-122' });
+  assert.ok(page.frame());
+  page.message({ type:'SALES_LOGOUT', generation, requestId:'expired-entry-123' });
+  assert.equal(page.frame(), null);
+  assert.equal(page.node('workspace').hidden, true);
+  assert.match(page.node('notice').textContent, /入口已切换/);
+  assert.equal(page.node('retry').hidden, false);
+  assert.equal(page.location.href, href);
 });
 
 test('3B 公司退出广播只触发复验，旧销售窗口清屏，已重新登录的窗口保留原页', async t => {

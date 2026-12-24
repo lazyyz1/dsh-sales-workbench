@@ -157,6 +157,13 @@ function start() {
     location.replace('/office-logout');
   }
 
+  // Only the entry changed. Never revoke the shared company login, replay a
+  // write or reload a page automatically when a rollout is withdrawn.
+  function entryChanged() {
+    stop('销售入口已切换，请重新加载。若刚提交过跟进，请先核对保存结果。', true);
+    byId('login').hidden = true;
+  }
+
   function modulePath(module) {
     return '/?sales-entry=' + (module === 'settings' ? 'setup' : 'workbench') + '#' + hashes[module];
   }
@@ -236,9 +243,11 @@ function start() {
         credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: current.signal,
         headers: { accept: 'application/json', ...(identity && { 'X-Sales-Employee-ID': identity.id }) },
       });
-      const next = response.ok && salesIdentity(await response.json());
+      const data = response.ok || response.status === 403 ? await response.json().catch(() => null) : null;
+      const next = response.ok && salesIdentity(data);
       if (stopped || request !== current || document.hidden) return;
       if (response.status === 401) return stop('登录已失效，请使用公司飞书账号重新登录。');
+      if (response.status === 403 && data?.standaloneDisabled === true) return entryChanged();
       if (response.status === 403 || (response.ok && !next)) return stop('当前账号没有销售权限，或登录身份已变化。');
       if (!next) throw new Error();
       if (identity && identity.id !== next.id) return stop('登录员工已变化，请重新进入工作台。');
@@ -277,7 +286,10 @@ function start() {
     const msg = event.data;
     if (!validMessage(msg)) return;
     if (msg.type === 'SALES_LOGOUT' && msg.requestId.startsWith('expired-') &&
-        (msg.generation === 0 || msg.generation === generation)) return stop('登录状态已变化，请重新进入工作台。');
+        (msg.generation === 0 || msg.generation === generation)) {
+      if (msg.requestId.startsWith('expired-entry-')) return entryChanged();
+      return stop('登录状态已变化，请重新进入工作台。');
+    }
     if (msg.type === 'SALES_READY') {
       if (msg.generation && msg.generation !== generation) return;
       if (!msg.salesAccess) return stop('当前账号没有销售权限。');

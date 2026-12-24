@@ -123,6 +123,18 @@ test('派生票明确到期可续签一次，撤权、员工变化与上游失�
   }
 });
 
+test('3C 灰度回退时内页清除旧请求，不重试写入，不发起公司登出', async () => {
+  const f = await mount();
+  f.bridge.acknowledge(3, f.client.v2ResetSession);
+  f.handlers.push(() => token('initial'), () => answer(403, { code:'PLUGIN_DENIED', standaloneDisabled:true }));
+  await assert.rejects(f.client.v2Request('/customers/test/quick-note', { method:'POST', json:{version:1} }));
+  assert.equal(f.result.released, 1);
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0].msg.requestId, /^expired-entry-/);
+  assert.equal(f.calls.filter(c => c.url.pathname.endsWith('/quick-note')).length, 1);
+  assert.equal(f.calls.some(c => c.url.pathname.includes('logout')), false);
+});
+
 test('换员工和页面卸载时在途票据不能填回，独立内页退出不重复请求公司登出',async()=>{
   for(const end of ['switch','pagehide','logout']){
     const f=await mount();
