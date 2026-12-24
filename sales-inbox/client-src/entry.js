@@ -1,8 +1,11 @@
 (() => {
+const browserSalesFetch = (...args) => fetch(...args);
 const bundle = {
   id: 'dsh-sales-inbox',
   factory(require, options) {
     const teamMode = options?.team === true;
+    const officeSalesFrame = teamMode && window[Symbol.for('dsh-sales-inbox.web-frame')];
+    const fetch = officeSalesFrame?.fetch ?? browserSalesFetch;
     const teamApi = '/sales/team-api/';
     function checkSession(response) {
       if (teamMode && response.status === 401) options.onSessionExpired();

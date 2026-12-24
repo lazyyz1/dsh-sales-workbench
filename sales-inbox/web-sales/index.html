@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>销售工作台</title>
+  <link rel="stylesheet" href="/sales/team-static/standalone.css">
+  <script type="module" src="/sales/team-static/standalone.js"></script>
+</head>
+<body>
+  <div id="checking" role="status">
+    <p id="notice">正在核对销售工作台权限…</p>
+    <button type="button" id="retry" hidden>重新加载</button>
+    <a href="/office-login" id="login" hidden>使用飞书重新登录</a>
+  </div>
+  <div id="workspace" hidden>
+    <header>
+      <button type="button" id="open" aria-label="打开销售目录" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg>
+      </button>
+      <strong id="module-title">销售工作台</strong>
+    </header>
+    <div id="shade" hidden></div>
+    <aside id="sidebar" aria-label="公司工作台">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <strong>公司工作台</strong>
+        <button id="close" type="button" aria-label="收起销售目录">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg>
+        </button>
+      </div>
+      <nav aria-label="工作台导航">
+        <button type="button" id="sales" aria-expanded="true" aria-controls="modules">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M9 9v11"/></svg>
+          销售
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+        <div id="modules" role="group" aria-label="销售工作台目录"></div>
+        <a href="/boss-board" id="boss" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
+          老板看板
+        </a>
+      </nav>
+      <footer>
+        <div class="identity">
+          <span id="avatar" aria-hidden="true"></span>
+          <div><strong id="name"></strong><small id="role"></small></div>
+        </div>
+        <div class="account-actions">
+          <a href="/office-login">切换岗位</a>
+          <a href="/office-logout" id="logout">退出登录</a>
+        </div>
+      </footer>
+    </aside>
+    <main id="content" aria-label="销售工作台内容"></main>
+  </div>
+</body>
+</html>

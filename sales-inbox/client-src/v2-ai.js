@@ -675,6 +675,10 @@
       const live = () => !scopeRef.current?.signal.aborted;
 
       function clearAndRevoke(code, message, kind) {
+        if (kind === 'session' && officeSalesFrame && v2Revocation(code) === 'session') {
+          officeSalesFrame.stop(true);
+          return;
+        }
         streamRef.current?.abort();
         streamRef.current = null;
         sugCtrlRef.current?.abort();

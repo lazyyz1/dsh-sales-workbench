@@ -1,8 +1,11 @@
 (() => {
+const browserSalesFetch = (...args) => fetch(...args);
 const bundle = {
   id: 'dsh-sales-inbox',
   factory(require, options) {
     const teamMode = options?.team === true;
+    const officeSalesFrame = teamMode && window[Symbol.for('dsh-sales-inbox.web-frame')];
+    const fetch = officeSalesFrame?.fetch ?? browserSalesFetch;
     const teamApi = '/sales/team-api/';
     function checkSession(response) {
       if (teamMode && response.status === 401) options.onSessionExpired();
@@ -4130,6 +4133,10 @@ function screenshotDraftImages(item, localFiles) {
         .sales-visual .afoot .plain { padding-inline: 4px; }
       }
       .sales-visual .afoot .plain:first-of-type { margin-left: auto; }
+      ${officeSalesFrame ? `
+      .sales-visual .afoot.line { gap: 3px; padding-inline: 9px; flex-wrap: wrap; }
+      .sales-visual .afoot [role="status"] { white-space: nowrap; }
+      ` : ''}
       .sales-visual .card h2 { font-size: 13px; }
       .sales-visual .entry.mine .bubble { background: var(--blue-soft); }
       @media(max-width:745px) {
@@ -8348,6 +8355,10 @@ function screenshotDraftImages(item, localFiles) {
       const live = () => !scopeRef.current?.signal.aborted;
 
       function clearAndRevoke(code, message, kind) {
+        if (kind === 'session' && officeSalesFrame && v2Revocation(code) === 'session') {
+          officeSalesFrame.stop(true);
+          return;
+        }
         streamRef.current?.abort();
         streamRef.current = null;
         sugCtrlRef.current?.abort();
@@ -11964,7 +11975,10 @@ function screenshotDraftImages(item, localFiles) {
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             receptionState: tools.receptionState, onReception: tools.onAccounts,
             onPendingCall: openPendingCalls,
-            onShotJob: job => { if (!job.call) shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); } }),
+            onShotJob: tools.canQueryShots === false ? null : job => {
+              if (!job.call) shotJobs.want(job.pendingBatchId);
+              setDrawer(''); open(job.customerId);
+            } }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
@@ -14901,7 +14915,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
                 remove: () => { patch({ files: current.current.files.filter(row => row.key !== item.key) }); setReport(''); },
               }))),
               h('textarea', { rows: 2, maxLength: 500, 'aria-label': '内部跟进记录', 'data-v-memo': true,
-                disabled: saving, value: draft.text, placeholder: '记下跟进内容，或粘贴截图、拖入录音…',
+                disabled: saving, value: draft.text, placeholder: canShot && canRecord ? '记下跟进内容，或粘贴截图、拖入录音…'
+                  : canShot ? '记下跟进内容，或粘贴截图…' : canRecord ? '记下跟进内容，或拖入录音…' : '记下跟进内容…',
                 onChange: event => patch({ text: event.target.value }), onKeyDown: event => {
                   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
                       !event.nativeEvent?.isComposing && !event.isComposing && event.keyCode !== 229) {
@@ -17196,6 +17211,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
       const standaloneTeamWeb = teamMode && (() => { try { return window.top === window; } catch { return true; } })();
       const openStandaloneBoard = () => {
+        if (officeSalesFrame) { officeSalesFrame.open('/boss-board'); return true; }
         try {
           if (window.top && window.top !== window && window.top.location.origin === window.location.origin) {
             window.top.location.hash = '#boss-board';
@@ -17301,6 +17317,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             acked = true;
             clearTimeout(timeout);
             hostGenerationRef.current = msg.generation;
+            officeSalesFrame?.acknowledge(msg.generation, v2ResetSession);
             setHostSubmenuActive(msg.submenuAvailable === true);
             // P1-06: ACK 到达后立即补发当前最新权限快照，关闭「ACK 到达前角色已降级」的时序缺口
             const latest = navStateLatest.current;
@@ -17604,10 +17621,16 @@ function callPendingList({request,signal,onSelect,customerId}) {
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
               receptionState: data?.receptionState,
+              canQueryShots: !officeSalesFrame || (data?.receptionState
+                ? data.receptionState === 'ready' : data?.wecomBindingStatus === 'verified'),
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
               onAccount: data?.receptionState ? null : setWecomAccount, onTheme: cycleTheme,
               onSettings: () => showSettings(''), onAccounts: data?.receptionState
-                ? () => window.location.assign('/office-login?step=wecom&next=' + encodeURIComponent('/?sales-entry=workbench' + window.location.hash))
+                ? () => {
+                  const href = '/office-login?step=wecom&next=' + encodeURIComponent('/?sales-entry=workbench' + window.location.hash);
+                  if (officeSalesFrame) officeSalesFrame.open(href);
+                  else window.location.assign(href);
+                }
                 : () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
               onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,

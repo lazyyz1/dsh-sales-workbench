@@ -679,7 +679,8 @@
                 remove: () => { patch({ files: current.current.files.filter(row => row.key !== item.key) }); setReport(''); },
               }))),
               h('textarea', { rows: 2, maxLength: 500, 'aria-label': '内部跟进记录', 'data-v-memo': true,
-                disabled: saving, value: draft.text, placeholder: '记下跟进内容，或粘贴截图、拖入录音…',
+                disabled: saving, value: draft.text, placeholder: canShot && canRecord ? '记下跟进内容，或粘贴截图、拖入录音…'
+                  : canShot ? '记下跟进内容，或粘贴截图…' : canRecord ? '记下跟进内容，或拖入录音…' : '记下跟进内容…',
                 onChange: event => patch({ text: event.target.value }), onKeyDown: event => {
                   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
                       !event.nativeEvent?.isComposing && !event.isComposing && event.keyCode !== 229) {

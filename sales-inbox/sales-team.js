@@ -1,3 +1,7 @@
+// The workbench CSP permits same-origin modules, not inline scripts.
+try {
+  if (localStorage.getItem('dsh_sales_theme_v2') === 'dark') document.documentElement.dataset.theme = 'dark';
+} catch { /* Continue with the default theme when storage is disabled. */ }
 const app = document.querySelector('#app');
 const loginTemplate = document.querySelector('#sales-login-template');
 const feedback = document.querySelector('#feedback');
@@ -10,6 +14,73 @@ let pollTimer;
 let busy = false;
 let scanSerial = 0;
 
+// The office shell supplies its own authenticated identity. Never show a second
+// login or let an old frame silently switch to another employee's new cookie.
+const independent = new URLSearchParams(location.search).get('standalone') === '1';
+const webFrame = independent ? createOfficeFrame() : null;
+if (webFrame) window[Symbol.for('dsh-sales-inbox.web-frame')] = webFrame;
+
+function createOfficeFrame() {
+  const parent = window.parent;
+  const element = parent !== window && parent === window.top && window.frameElement;
+  const employee = element?.dataset.salesEmployee;
+  const life = new AbortController();
+  let generation = 0, reset;
+  function stop(expired = false) {
+    if (life.signal.aborted) return;
+    life.abort();
+    reset?.();
+    clearTimeout(pollTimer);
+    const release = releaseWorkbench;
+    releaseWorkbench = undefined;
+    release?.();
+    app.replaceChildren();
+    document.body.dataset.salesScreen = 'loading';
+    if (expired) {
+      notify('当前登录已变化，请从公司工作台重新进入。', true);
+      if (element) parent.postMessage({ version: 1, type: 'SALES_LOGOUT', generation,
+        requestId: 'expired-' + Date.now() }, location.origin);
+    }
+  }
+  function current() {
+    if (!employee || !element?.isConnected || window.frameElement !== element ||
+        element.dataset.salesEmployee !== employee || life.signal.aborted) {
+      stop(true);
+      throw new Error('当前工作台已失效');
+    }
+  }
+  function open(path) {
+    current();
+    parent.location.assign(path);
+  }
+  async function guardedFetch(path, init = {}) {
+    current();
+    const url = new URL(path, location.href);
+    if (url.origin !== location.origin || !(/^\/sales\/(?:team-api|m-api)\//.test(url.pathname) ||
+        url.pathname === '/office-api/wecom/transfers')) throw new Error('仅允许当前工作台的业务请求');
+    const headers = new Headers(init.headers);
+    headers.set('X-Sales-Employee-ID', employee);
+    const signal = init.signal ? AbortSignal.any([life.signal, init.signal]) : life.signal;
+    const response = await fetch(url, { ...init, headers, signal, redirect:'error', credentials:'same-origin', cache:'no-store' });
+    current();
+    if ([401,403,503].includes(response.status)) {
+      const code = (await response.clone().json().catch(() => null))?.code;
+      if ((response.status === 401 && code !== 'MOBILE_SESSION_EXPIRED') ||
+          ['MOBILE_ACCESS_REVOKED','MOBILE_PERSON_INACTIVE','MOBILE_SALES_REVOKED','MOBILE_CREDENTIAL_REVOKED',
+            'MOBILE_BINDING_REVOKED','MOBILE_SESSION_VIEW_CHANGED','MOBILE_LOGOUT','SALES_ACCESS_REVOKED',
+            'PLUGIN_DENIED','UPSTREAM_UNAVAILABLE','LOGIN_REQUIRED'].includes(code)) stop(true);
+      current();
+    }
+    return response;
+  }
+  window.addEventListener('offline', () => stop(true), { once:true });
+  window.addEventListener('pagehide', () => stop(), { once:true });
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  return Object.freeze({ employee, current, stop, open, fetch:guardedFetch,
+    acknowledge(value, clear) { generation = value; reset = clear; },
+    get closed() { return life.signal.aborted; } });
+}
+
 function notify(message = '', error = false) {
   feedback.textContent = message;
   feedback.hidden = !message;
@@ -17,7 +88,7 @@ function notify(message = '', error = false) {
 }
 
 async function request(path, body) {
-  const response = await fetch(endpoint + path, {
+  const response = await (webFrame?.fetch ?? fetch)(endpoint + path, {
     cache:'no-store', signal:AbortSignal.timeout(30000),
     ...(body ? { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) } : {}),
   });
@@ -34,6 +105,7 @@ async function request(path, body) {
 }
 
 function showLogin() {
+  if (webFrame) return webFrame.stop(true);
   scanSerial++;
   clearTimeout(pollTimer);
   releaseWorkbench?.();
@@ -74,12 +146,13 @@ async function offerFirstSetup(force = false) {
 
 async function openWorkbench(data) {
   const { mountSalesWorkbench } = await import('/sales/team-static/sales-team-renderer.js');
+  webFrame?.current();
   clearTimeout(pollTimer);
   releaseWorkbench?.();
   app.replaceChildren();
   document.body.dataset.salesScreen = 'workbench';
   releaseWorkbench = await mountSalesWorkbench(app, data, {
-    onLogout: () => void run(async () => {
+    onLogout: () => webFrame ? webFrame.stop() : void run(async () => {
       await request('logout', {});
       showLogin();
     }),
@@ -89,6 +162,8 @@ async function openWorkbench(data) {
       notify('登录已过期，请重新扫码。');
     },
   });
+  if (webFrame?.closed) { releaseWorkbench?.(); releaseWorkbench = undefined; return; }
+  if (webFrame) return;
   if (!data.receptionState && data.wecomBindingStatus === 'pending-verify') {
     notify(data.wecomMessage);
     async function checkBinding() {
@@ -109,6 +184,10 @@ async function openWorkbench(data) {
 async function enterWorkbench() {
   const params = new URLSearchParams(window.location.search);
   const data = await request('customers?view=bootstrap');
+  if (webFrame) {
+    if (data?.person?.id !== webFrame.employee || data.salesAccess !== true || data.boardOnly) return webFrame.stop(true);
+    return openWorkbench(data);
+  }
   if (data.receptionState) return openWorkbench(data);
   const setup = data.wecomSetup;
   if (data.boardOnly && params.get('bind') !== '1') {
@@ -317,11 +396,14 @@ app.addEventListener('click', event => {
   });
   if (action === 'switch-feishu') void run(async () => { await request('logout', {}); showLogin(); });
 });
-window.addEventListener('sales-binding-required', () => void run(async () => showWeCom(await request('wecom-status'))));
+window.addEventListener('sales-binding-required', () => {
+  if (webFrame) return webFrame.open('/office-login?step=wecom&next=' + encodeURIComponent('/?sales-entry=workbench' + location.hash));
+  void run(async () => showWeCom(await request('wecom-status')));
+});
 
 try {
   await enterWorkbench();
 } catch (error) {
   showLogin();
-  if (error.status !== 401) notify(error.message, true);
+  if (!webFrame && error.status !== 401) notify(error.message, true);
 }

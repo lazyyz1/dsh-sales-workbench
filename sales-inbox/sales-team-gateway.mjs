@@ -141,6 +141,24 @@ const salesPaths = new Map([
   ['/sales/team-api/notify-settings', ['GET', 'POST']],
   ['/sales/team-api/people', ['GET', 'POST']],
 ]);
+
+// The office desktop may reuse published sales routes, never the manager,
+// callback, mobile login, ingestion or board transports.
+export function desktopSalesRoute(path, method) {
+  if (path === '/sales/team' || path.startsWith('/sales/team-static/') || path.startsWith('/sales/team-api/')) {
+    if (!salesPaths.get(path)?.includes(method) || disabledCollectorPaths.team.includes(path) ||
+        /^\/sales\/team-api\/(?:feishu-|boss-|logout$)/.test(path)) return null;
+    return { mobile:false, upload:path === recordingUploadPath };
+  }
+  if (!path.startsWith('/sales/m-api/') || /^\/sales\/m-api\/(?:auth|boss|wecom)\//.test(path)) return null;
+  const match = mobileApi.find(row => row.method === method && row.matcher.test(path));
+  // These existing desktop operations are implemented by the customer prefix handler.
+  const plan = /^\/sales\/m-api\/customers\/[A-Za-z0-9_.-]{1,128}\/followups\/(availability|recognize|profile)$/.exec(path);
+  if (!match && !(method === 'GET' && path === '/sales/m-api/tags/suggestions') &&
+      !(plan && method === (plan[1] === 'availability' ? 'GET' : 'POST'))) return null;
+  return { mobile:true, upload:mobileRecordingUploadPath.test(path), screenshot:match?.path === screenshotRoute };
+}
+
 const responseHeaders = {
   'cache-control': 'no-store',
   'referrer-policy': 'no-referrer',

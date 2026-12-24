@@ -34,7 +34,7 @@ const showAccount = ({ corpId, userId, name, primary, status }) => ({ corpId, us
 const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
-export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity,
+export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity, verifyDesktop,
   offboarding, followup, customerAccess, publish, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
   salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
@@ -162,6 +162,20 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
   async function internalSession(request) {
     const session = await resolveSession(request.headers.get('cookie'));
     if (!session) return errorReply(401, '请先用公司飞书登录');
+    if (request.headers.get('x-office-sales-check') === '1') {
+      const person = localPerson(session.person.id);
+      if (!salesEnabled || session.salesRevoked || person?.status !== 'active' || !session.pluginRoles?.sales)
+        return errorReply(403, '销售资格已变化，请重新登录', 'SALES_ACCESS_REVOKED');
+      const bearer = request.headers.get('x-office-pc-bearer');
+      if (bearer !== null) {
+        const identity = verifyDesktop(new Request(request.url, { headers:{authorization:bearer} }));
+        if (identity.session.origin !== 'pc' || identity.session.pcSessionKey !== session.key ||
+            identity.person.id !== person.id || identity.actor.tenantId !== tenant())
+          return errorReply(403, '请使用当前电脑登录会话', 'MOBILE_ACCESS_REVOKED');
+      }
+      return reply(200, { personId:person.id, pluginRoles:{ sales:session.pluginRoles.sales },
+        desktopVerified:true, pcVerified:bearer !== null });
+    }
     const data = context(session);
     const employmentEpoch = storage.read(db => db.prepare("SELECT coalesce(max(id), 0) AS epoch FROM people_events WHERE person_id = ? AND type = 'enable'")
       .get(data.employee.id).epoch);
@@ -375,6 +389,9 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       if (path === 'wecom/finish') return await wecomLogin.officeFinish(request, id => Boolean(rolesFor(localPerson(id)).sales),
         resolveSession, (id,task,profile)=>offboarding.verifyAccount(id,task,profile));
       const session = await resolveSession(request.headers.get('cookie'));
+      if (path === 'wecom/transfers' && request.headers.has('x-sales-employee-id') &&
+          request.headers.get('x-sales-employee-id') !== session?.person.id)
+        return errorReply(403,'登录员工已变化，请重新登录','MOBILE_ACCESS_REVOKED');
       if (path === 'logout') {
         const response = accounts.logout(session, url.protocol === 'https:');
         if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(url.origin));

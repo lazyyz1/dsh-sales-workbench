@@ -135,7 +135,12 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (!trustedTeam && path === '/internal/office-session') {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
-      return core.office.internalSession(request);
+      try { return await core.office.internalSession(request); }
+      catch (error) {
+        if (error instanceof RequestError && [401,403].includes(error.status))
+          return reply(error.status, {code:error.code || 'LOGIN_REQUIRED',error:'请重新核对工作台身份'});
+        throw error;
+      }
     }
     if (!trustedTeam && path.startsWith(journalPath) && core.journal) return core.journal.handle(request);
     if (!trustedTeam && path.startsWith('/office-api/')) return core.office.handle(request);

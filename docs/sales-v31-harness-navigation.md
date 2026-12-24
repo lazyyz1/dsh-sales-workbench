@@ -2,6 +2,15 @@
 
 > 本文件独立存放 Harness 侧边栏与销售工作台 iframe 之间的前端宿主导航协议。为避免 [tests/mobile-client.test.mjs](../tests/mobile-client.test.mjs) 将 `docs/sales-v2-*.md` 中的全大写下划线标识符误判为业务错误码，本协议不写入 `docs/sales-v2-*.md`。
 
+## 2C-2 独立销售入口（本地验收，默认关闭）
+
+办公网关启用 `DSH_OFFICE_STANDALONE_SALES=1` 时，`/?sales-entry=workbench` 直接显示销售目录，复用现有团队页和 V1 消息协议，无需启动个人 Harness。关闭开关后，原工作台继续承接入口。此开关与独立老板看板分开，均不改变岗位授权。下文的 Harness 侧栏补丁仅适用于原宿主。
+
+- 从 `/sales`、`/sales/team` 或旧销售面板进入时保留客户、红线和设置目标。单独的 URL 片段不会发到服务端，独立页书签应包含 `?sales-entry=workbench` 或 `?sales-entry=setup`。原宿主的同源内嵌页仍可打开 `/sales/team?desktop=1`。
+- 独立目录只挂载一个同源业务页 `/sales/team?desktop=1&standalone=1`。目录与内页分别使用服务端返回的权限，只有两者都允许才显示团队日报、红线处置。普通销售可打开 AI 军师、客户档案和账号与设置。成交沿用客户卡入口。
+- 消息只接受指定窗口、同源、当前页面代次和允许字段。初次握手、重新可见和前台每 30 秒重新核对身份和岗位。退出、换人、撤权或身份无法核实时卸载业务页。重新打开时通过公司登录恢复合法目标。
+- 同名业务接口仍由 Core 处理。入口与派生票据的校验见[公司员工身份](office-feishu-identity.md)。默认查看本人的客户，全部客户、查看记录和写入资格继续按[销售规则](sales-sop-rules.md)执行。
+
 ## 1. 架构定位与唯一真实面板
 
 - 销售工作台在 DeepSeek Harness 中保持**唯一真实面板 ID `sales-mine`**，不拆分为多个独立面板 ID，不创建多个并存 iframe。

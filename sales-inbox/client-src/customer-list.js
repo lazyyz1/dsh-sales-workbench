@@ -681,6 +681,7 @@
 
       const standaloneTeamWeb = teamMode && (() => { try { return window.top === window; } catch { return true; } })();
       const openStandaloneBoard = () => {
+        if (officeSalesFrame) { officeSalesFrame.open('/boss-board'); return true; }
         try {
           if (window.top && window.top !== window && window.top.location.origin === window.location.origin) {
             window.top.location.hash = '#boss-board';
@@ -786,6 +787,7 @@
             acked = true;
             clearTimeout(timeout);
             hostGenerationRef.current = msg.generation;
+            officeSalesFrame?.acknowledge(msg.generation, v2ResetSession);
             setHostSubmenuActive(msg.submenuAvailable === true);
             // P1-06: ACK 到达后立即补发当前最新权限快照，关闭「ACK 到达前角色已降级」的时序缺口
             const latest = navStateLatest.current;
@@ -1089,10 +1091,16 @@
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
               receptionState: data?.receptionState,
+              canQueryShots: !officeSalesFrame || (data?.receptionState
+                ? data.receptionState === 'ready' : data?.wecomBindingStatus === 'verified'),
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
               onAccount: data?.receptionState ? null : setWecomAccount, onTheme: cycleTheme,
               onSettings: () => showSettings(''), onAccounts: data?.receptionState
-                ? () => window.location.assign('/office-login?step=wecom&next=' + encodeURIComponent('/?sales-entry=workbench' + window.location.hash))
+                ? () => {
+                  const href = '/office-login?step=wecom&next=' + encodeURIComponent('/?sales-entry=workbench' + window.location.hash);
+                  if (officeSalesFrame) officeSalesFrame.open(href);
+                  else window.location.assign(href);
+                }
                 : () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
               onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,

@@ -380,6 +380,10 @@
         .sales-visual .afoot .plain { padding-inline: 4px; }
       }
       .sales-visual .afoot .plain:first-of-type { margin-left: auto; }
+      ${officeSalesFrame ? `
+      .sales-visual .afoot.line { gap: 3px; padding-inline: 9px; flex-wrap: wrap; }
+      .sales-visual .afoot [role="status"] { white-space: nowrap; }
+      ` : ''}
       .sales-visual .card h2 { font-size: 13px; }
       .sales-visual .entry.mine .bubble { background: var(--blue-soft); }
       @media(max-width:745px) {

@@ -1372,6 +1372,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hrRoles = config.createHrRoles?.({ database: sourceEnv.HR_WORKBENCH_NODE_DB, getApp: officeApp, tenant: tenantId,
     currentPerson: id => accounts.directory?.get(id), fetchImpl, now, logger });
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+    verifyDesktop: request => mobileLogin.mobileAuth(request),
     readSyncConfig, claimFetch: fetchImpl,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },

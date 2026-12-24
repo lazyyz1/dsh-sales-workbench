@@ -16,6 +16,7 @@ import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createHrSigner, hrIdentityHeader } from '../../plugins/dsh-hr-workbench/office-proof.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 import { serveSummary, summaryRoute } from './standalone-board.mjs';
+import { createStandaloneSales, salesDesktopPath } from './standalone-sales.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
@@ -515,6 +516,7 @@ export function createHarnessPool({
 
 export function createOfficeGateway({
   standaloneBossBoard = false,
+  standaloneSales = false,
   coreUrl,
   coreProxyToken,
   workPulseCoreUrl,
@@ -563,16 +565,25 @@ export function createOfficeGateway({
     return sessionChecks.get(rawCookie);
   }
 
-  async function checkCoreSession(rawCookie) {
+  async function checkCoreSession(rawCookie, { desktop = false, bearer } = {}) {
     try {
       const res = await fetchImpl(`${coreUrl.replace(/\/$/, '')}/internal/office-session`, {
         method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
         headers: {
           authorization: `Bearer ${coreProxyToken}`,
           cookie: rawCookie,
+          ...(desktop && { 'x-office-sales-check':'1' }),
+          ...(desktop && bearer && { 'x-office-pc-bearer':bearer }),
         },
       });
       if (!res.ok) {
+        if (desktop && [401,403].includes(res.status)) {
+          const data = await res.json().catch(() => ({}));
+          return { status:'invalid', denied:res.status === 403,
+            code:['MOBILE_SESSION_EXPIRED','MOBILE_ACCESS_REVOKED','MOBILE_SESSION_INVALID','SALES_ACCESS_REVOKED',
+              'MOBILE_BINDING_REVOKED','MOBILE_SALES_REVOKED','MOBILE_SESSION_VIEW_CHANGED'].includes(data.code)
+              ? data.code : undefined };
+        }
         await res.body?.cancel?.().catch(() => {});
         return { status: [401, 403].includes(res.status) ? 'invalid' : 'unavailable' };
       }
@@ -588,6 +599,9 @@ export function createOfficeGateway({
   }
 
   const resolveSession = verifySession;
+  const desktop = standaloneSales === true && coreParsed && createStandaloneSales({
+    coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken,
+  });
 
   function profile(session, hr = false) {
     if (hr) {
@@ -738,6 +752,8 @@ export function createOfficeGateway({
         }
         // 办公接口只接收浏览器会话，核心对每个管理操作重新鉴权。
         for (const key of Object.keys(req.headers)) {
+          // Only a stale-page guard. Core still derives the actor exclusively from the cookie.
+          if (desktop && pathname === '/office-api/wecom/transfers' && key === 'x-sales-employee-id') continue;
           if (key === 'authorization' || key.startsWith('x-sales-') || key.startsWith('x-forwarded-')) delete req.headers[key];
         }
         if (['/office-api/logout', SALES_LOGOUT].includes(pathname)) forgetSession(cookies);
@@ -747,6 +763,11 @@ export function createOfficeGateway({
       }
 
       const plugin = pluginForPath(pathname, parsed.searchParams);
+      if (desktop && plugin !== 'boss' && salesDesktopPath(pathname, parsed.searchParams)) {
+        return await desktop(req, res, parsed);
+      }
+      if (!desktop && ['/sales/team-static/standalone.js','/sales/team-static/standalone.css'].includes(pathname))
+        return errorReply(res,404,'NOT_FOUND','此入口未启用');
       if (summaryRoute(pathname)) {
         if (standaloneBossBoard === true) {
           const token = employeeToken(cookies);
@@ -813,6 +834,7 @@ export function createOfficeGateway({
     try {
       const path = publicPath(req.url);
       if (!coreParsed || path === null || (standaloneBossBoard && summaryRoute(path)) ||
+          (desktop && salesDesktopPath(path, new URL(req.url,'https://localhost').searchParams)) ||
           /^\/(?:work-pulse|office-api|office-admin|office-login)(?:\/|$)/.test(path)) return socket.destroy();
       const cookies = req.headers.cookie;
       const requestProfile = session => {
@@ -909,6 +931,7 @@ async function main() {
 
   const server = createOfficeGateway({
     standaloneBossBoard: process.env.DSH_OFFICE_STANDALONE_BOSS_BOARD === '1',
+    standaloneSales: process.env.DSH_OFFICE_STANDALONE_SALES === '1',
     coreUrl,
     coreProxyToken,
     workPulseCoreUrl,

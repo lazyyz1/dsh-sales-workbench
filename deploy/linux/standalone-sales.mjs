@@ -1,0 +1,119 @@
+import { readFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { desktopSalesRoute } from '../../sales-inbox/sales-team-gateway.mjs';
+import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
+import { DEFAULT_LIMITS, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
+import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
+import { uploadStream } from '../../sales-inbox/node-http.mjs';
+
+const files = new Map([
+  ['/', ['index.html', 'text/html']],
+  ['/sales/team-static/standalone.js', ['standalone.js', 'text/javascript']],
+  ['/sales/team-static/standalone.css', ['standalone.css', 'text/css']],
+]);
+const noStore = { 'cache-control':'private, no-store', 'x-content-type-options':'nosniff',
+  'referrer-policy':'no-referrer', 'cross-origin-resource-policy':'same-origin' };
+const shellCsp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+const fail = (res, status, code, error) => {
+  res.writeHead(status,{ ...noStore,'content-type':'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ code, error }));
+};
+const redirect = (res, location) => { res.writeHead(302,{ ...noStore,location }); res.end(); };
+
+export function salesDesktopPath(path, params) {
+  if (path === '/') return params.has('panel')
+    ? ['sales-mine','sales-archive','sales'].includes(params.get('panel'))
+    : params.has('sales-entry') || params.has('customer') || params.has('quality');
+  return path === '/sales' || path === '/sales/team' || /^\/sales\/(team-api|team-static|m-api|api)(\/|$)/.test(path) ||
+    /^\/api\/sales(\/|$)/.test(path);
+}
+
+export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken }) {
+  const forward = createWorkbenchProxy(coreUrl, coreProxyToken, fetchImpl);
+  return async (req, res, url) => {
+    const { pathname:path, searchParams:params } = url;
+    const method = req.method;
+    // Existing office panels may still open the original V1 document in a same-origin iframe.
+    const legacyFrame = req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin';
+    const frame = path === '/sales/team' && params.get('desktop') === '1' && (params.get('standalone') === '1' || legacyFrame);
+    const page = path === '/' || path === '/sales' || (path === '/sales/team' && !frame);
+    const file = files.get(path);
+    const route = page || file ? null : desktopSalesRoute(path, method);
+    if (!page && !file && !route) return fail(res,404,'NOT_FOUND','此销售入口不可用');
+    if ((page || file || frame) && !['GET','HEAD'].includes(method))
+      return fail(res,405,'METHOD_NOT_ALLOWED','仅支持读取');
+    const writing = method === 'POST' || method === 'PATCH';
+    if (req.headers.origin && req.headers.origin !== url.origin ||
+        (writing && req.headers.origin !== url.origin) ||
+        (!page && req.headers['sec-fetch-site'] === 'cross-site'))
+      return fail(res,403,'INVALID_ORIGIN','请在公司工作台内操作');
+    const token = employeeToken(req.headers.cookie);
+    const cookie = token && 'sales_workbench=' + token;
+    const bearer = route?.mobile ? req.headers.authorization : undefined;
+    if (route?.mobile && !MOBILE_BEARER_PATTERN.test(bearer || ''))
+      return fail(res,401,'MOBILE_SESSION_INVALID','请刷新工作台');
+    const current = cookie ? await checkCoreSession(cookie,{ desktop:true, bearer }) : {status:'invalid'};
+    if (current.status === 'unavailable') return fail(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对销售资格');
+    if (current.status !== 'ok') {
+      if (current.denied) return fail(res,403,current.code || 'PLUGIN_DENIED','当前登录无销售访问权限');
+      if (page && method === 'GET') return redirect(res, '/office-login?next=' + encodeURIComponent(salesWorkbenchPath(params)));
+      return fail(res,401,current.code || 'LOGIN_REQUIRED','请先通过公司飞书登录');
+    }
+    const identity = current.data;
+    if (!identity.desktopVerified || !identity.pluginRoles.sales || (route?.mobile && !identity.pcVerified))
+      return fail(res,403,'PLUGIN_DENIED','缺少销售入口权限');
+    if (req.headers['x-sales-employee-id'] !== undefined && req.headers['x-sales-employee-id'] !== identity.personId)
+      return fail(res,403,'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
+
+    if (page && params.get('bind') === '1')
+      return redirect(res, '/office-login?step=wecom&next=' + encodeURIComponent(salesWorkbenchPath(params)));
+    if (page && path !== '/') return redirect(res,salesWorkbenchPath(params));
+    if (file) {
+      const [name,type] = file;
+      const bytes = readFileSync(new URL('../../sales-inbox/web-sales/' + name,import.meta.url));
+      res.writeHead(200,{ ...noStore,'content-type':type+'; charset=utf-8','content-security-policy':shellCsp });
+      return res.end(method === 'HEAD' ? undefined : bytes);
+    }
+
+    const headers = new Headers({ cookie });
+    if (bearer) headers.set('authorization',bearer);
+    if (writing) headers.set('origin',url.origin);
+    for (const key of ['accept','content-type','range','if-none-match','accept-encoding','sec-fetch-dest',
+      'sec-fetch-site','content-encoding','x-sales-recording-metadata']) {
+      if (req.headers[key]) headers.set(key,req.headers[key]);
+    }
+    if (writing && !route.upload) {
+      const type = req.headers['content-type'] || '';
+      if (!(route.screenshot ? /^multipart\/form-data\s*;/i : /^application\/json(?:\s*;|$)/i).test(type))
+        return fail(res,415,'INVALID_CONTENT_TYPE','提交格式有误');
+      if (route.screenshot && Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes)
+        return fail(res,413,'BODY_TOO_LARGE','截图请求过大');
+    }
+    const controller = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+    const request = new Request(url, { method:frame ? 'GET' : method, headers, signal:controller.signal,
+      ...(writing && {body:uploadStream(req),duplex:'half'}) });
+    // Never pass a Harness service credential or privileged request mode to the business API.
+    const upstream = await forward({ path,access:'team' },request,false);
+    if (!req.complete) req.resume();
+    const safe = { ...noStore };
+    for (const field of ['content-type','content-security-policy','etag','vary','accept-ranges','content-range',
+      'x-customer-read-only','x-customer-can-edit','retry-after']) {
+      if (upstream.headers.has(field)) safe[field] = upstream.headers.get(field);
+    }
+    if (path.startsWith('/sales/team-static/') && upstream.headers.get('content-encoding') === 'gzip')
+      safe['content-encoding'] = 'gzip';
+    if (safe['content-type']?.startsWith('text/event-stream')) {
+      safe['x-accel-buffering'] = 'no';
+      safe['cache-control'] = 'no-store, no-transform';
+    }
+    res.writeHead(upstream.status,safe);
+    if (!upstream.body || method === 'HEAD') {
+      await upstream.body?.cancel();
+      return res.end();
+    }
+    if (safe['x-accel-buffering']) res.flushHeaders();
+    await pipeline(Readable.fromWeb(upstream.body),res);
+  };
+}

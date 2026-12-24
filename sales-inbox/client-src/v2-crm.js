@@ -1053,7 +1053,10 @@
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             receptionState: tools.receptionState, onReception: tools.onAccounts,
             onPendingCall: openPendingCalls,
-            onShotJob: job => { if (!job.call) shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); } }),
+            onShotJob: tools.canQueryShots === false ? null : job => {
+              if (!job.call) shotJobs.want(job.pendingBatchId);
+              setDrawer(''); open(job.customerId);
+            } }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
