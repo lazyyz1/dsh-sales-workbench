@@ -107,7 +107,9 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { validWeComId } from '../wecom-leads.mjs';
 import { publicHttpsOrigin, requestPeer } from './trusted-web.mjs';
 import { createBusinessProfile, defaultBusinessProfile } from '../business-profile.mjs';
-import { dateInTimezone, instantForDate } from '../business-clock.mjs';
+import { dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
+import { dailyWindow } from '../daily-metrics.mjs';
+import { collectSalesCohort } from '../platform/sales-cohort.mjs';
 import { createBehaviorQuality } from '../behavior-quality.mjs';
 import { communicationSourcesByDate } from '../customer-evidence.mjs';
 import { followRules, followStatus } from '../follow-status.mjs';
@@ -1301,7 +1303,35 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       } })),
     readSalesBoard(query, actor) {
       if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) throw new RequestError(403, '没有销售看板权限');
-      return withReadProjection(() => salesBoardProvider.read(query, null, null, actor));
+      return withReadProjection(() => {
+        const board = salesBoardProvider.read(query, null, null, actor);
+        if (!actor.includeSalesCohort || query.range !== 'today' || query.scope !== 'ALL' ||
+            actor.boardSummaryOnly || board.status !== 'ok') return board;
+        actor.assertCurrent();
+        const person = accounts.directory.get(actor.realActorId);
+        if (!explicitBoss(actor.realActorId) || !person || !accounts.officeRolesFor(person).sales) return board;
+        // Period flow and current stock are separate from the prior intake batch.
+        board.operations = {
+          firstContacted:board.v2Funnel?.flow.find(item => item.key === 'firstContacted')?.count,
+          saOverdue:board.v2Summary?.saOverdue,
+        };
+        try {
+          const at = Date.parse(query.asOf);
+          const profile = readProfile();
+          const today = dateInTimezone(at, profile.timezone);
+          // After the cutoff the business day named for today's date has just closed.
+          const date = at >= dailyWindow(today, profile).end ? today : shiftBusinessDate(today, -1);
+          board.cohort = collectSalesCohort({ storage, tenantKey:companyIdentity()?.tenantKey,
+            date, at, profile, accounts, configuredCorps:configuredCorps(), customerAccess, actor, explicitBoss,
+            ratingFor:gradeSuggestions.rating });
+        } catch (error) {
+          if (error?.status === 401 || error?.status === 403) throw error;
+          logger.warn?.('[sales-cohort] 无法核对进线批次，原看板指标保留');
+          board.cohort = { schemaVersion:1, status:'unavailable' };
+        }
+        actor.assertCurrent();
+        return board;
+      });
     },
     profile: readProfile,
     people: () => accounts.members()
@@ -1340,6 +1370,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       }
       if (!actor || (new URL(request.url).pathname === bossSalesPath && !can(actor, 'sales:board:read'))) {
         return reply(403, { error: '你没有老板看板岗位权限，请联系管理员', code: 'PLUGIN_DENIED' });
+      }
+      if (sourceEnv.DSH_SALES_COHORT === '1' && new URL(request.url).pathname === bossBoardSummaryPath &&
+          !actor.boardSummaryOnly && !signedIn.salesRevoked && signedIn.pluginRoles?.sales) {
+        return Object.freeze({ ...actor, includeSalesCohort:true });
       }
       return actor;
     },

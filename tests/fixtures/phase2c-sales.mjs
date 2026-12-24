@@ -30,7 +30,7 @@ async function stop(server) {
 // The only network destinations are the ephemeral HTTP listeners below. Even
 // browser requests for the simulated public origin are fulfilled via loopback.
 export async function createSalesFixture(t, { standaloneSales = true, standaloneBossBoard = false, standaloneRollout,
-  customerFacts = { mode:'on' }, createPool, startAt } = {}) {
+  customerFacts = { mode:'on' }, createPool, startAt, cohortEnabled = false, salesBoss = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'phase2c-sales-'));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   const storage = initializeWorkbench(folder);
@@ -61,6 +61,7 @@ export async function createSalesFixture(t, { standaloneSales = true, standalone
       office.employeeRoles[id] = role === 'none' ? {} : role === 'boss' ? { boss:'boss' } :
         { sales:role === 'admin' ? 'admin' : 'sales' };
     }
+    if (salesBoss) office.employeeRoles[people.admin].boss = 'boss';
     office.singleReception.employeeIds.push(people.seller, people.unbound);
     for (const role of ['seller','peer']) accounts.directory.bind(people[role], { corpId, userId:role, name:names[role]+'接待' });
     const cookieFor = role => accounts.loginCompanyFeishu(identity(role), { tenantKey }).headers.get('set-cookie').split(';')[0];
@@ -111,7 +112,8 @@ export async function createSalesFixture(t, { standaloneSales = true, standalone
     service = await startWorkbenchServer({ dataDir:folder, clock:{now, setInterval, clearInterval},
       config:{ port:0, proxyToken, prepareHost:false, syncDaemon:false, cloud:true, office, customerFacts,
         mobileAi:{enabled:true}, screenshotVlm:{apiBaseUrl:'https://offline.invalid', apiKey:'synthetic',model:'fixture'},
-        env:{ DSH_SALES_CONFIG_KEY:randomBytes(32).toString('hex'), DSH_OFFICE_PUBLIC_ORIGIN:origin, DEEPSEEK_API_KEY:'synthetic' },
+        env:{ DSH_SALES_CONFIG_KEY:randomBytes(32).toString('hex'), DSH_OFFICE_PUBLIC_ORIGIN:origin, DEEPSEEK_API_KEY:'synthetic',
+          ...(cohortEnabled && { DSH_SALES_COHORT:'1' }) },
         createFeishuLogin:options=>({...createSalesFeishuLogin({...options,getApp:()=>({id:appId,secret:'synthetic'}),renderQr:()=>''}),teamAppId:()=>appId}) },
       fetch:mockFetch });
     let legacy;

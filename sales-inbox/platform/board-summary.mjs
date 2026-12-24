@@ -42,6 +42,27 @@ function timing(board) {
     asOf:iso(board.asOf), period:{ from:day(board.period?.from), to:day(board.period?.to) } };
 }
 
+// This allowlist is applied both inside Core and again at the office gateway.
+// Invalid counts, a stale batch or an invalid interval must never become zero.
+function cohortSummary(value, asOf) {
+  const missing = { schemaVersion:1, status:'unavailable' };
+  if (value?.schemaVersion !== 1 || !['ok','partial'].includes(value.status)) return missing;
+  const date = day(value.date), start = iso(value.window?.start), end = iso(value.window?.end);
+  const at = iso(value.asOf);
+  if (!date || !at || !start || !end || at !== asOf ||
+      end !== date + 'T14:00:00.000Z' || Date.parse(end)-Date.parse(start) !== 86400000 ||
+      at < end || Date.parse(at)-Date.parse(end) >= 86400000) return missing;
+  const fields = ['total','first','unknownFirst','followed','attemptOnly','noEvidence',
+    'timePending','transferred','restricted','closed','outOfPool','unassigned','actionable'];
+  const counts = numeric(value, fields);
+  if (Object.keys(counts).length !== fields.length ||
+      Object.values(counts).some(n => !Number.isSafeInteger(n) || n < 0 || n > counts.total) ||
+      counts.followed + counts.attemptOnly + counts.noEvidence + counts.timePending !== counts.total ||
+      counts.first + counts.unknownFirst > counts.total ||
+      counts.actionable > counts.noEvidence + counts.attemptOnly) return missing;
+  return { schemaVersion:1, status:value.status, date, window:{ start,end }, asOf:at, ...counts };
+}
+
 export function summaryDepartment(board) {
   const department = board.department === 'hr' ? 'hr' : 'sales';
   const status = ['ok','delayed','unconfigured','disabled','forbidden'].includes(board.status) ? board.status : 'delayed';
@@ -58,6 +79,12 @@ export function summaryDepartment(board) {
   const result = { schemaVersion:1, boardSummaryOnly:true, department, label:department === 'hr' ? '人事' : '销售',
     ...timing(board), status, watermark:iso(board.watermark), metrics, members:[], alerts:[], sections:[] };
   if (department === 'sales' && available) {
+    if (board.department === 'sales' && status === 'ok' && board.range === 'today' && board.cohort != null) {
+      result.cohort = cohortSummary(board.cohort, result.asOf);
+      if (board.operations) result.operations = Object.fromEntries(
+        ['firstContacted','saOverdue'].map(key => [key,
+          Number.isSafeInteger(board.operations[key]) && board.operations[key] >= 0 ? board.operations[key] : null]));
+    }
     result.acquisitions = numeric(board.acquisitions,
       ['actual','daily','first','held','unclaimedHeld','takeoverHeld','conflictHeld','unclaimed','former','pending','unknownFirst']);
     result.v2Summary = numeric(board.v2Summary,

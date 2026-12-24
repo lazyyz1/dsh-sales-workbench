@@ -23,6 +23,7 @@
   const activity = [
     ['sales.newLeads', '新增线索', '条'],
     ['sales.funnel.wechatAdded', '新加好友', '项'],
+    ['ops.firstContacted', '本期已首联', '位'],
     ['sales.funnel.appointmentConfirmed', '预约', '项'],
     ['sales.funnel.diagnosisConfirmed', '完成诊断', '项'],
     ['sales.funnel.payments', '付款', '项'],
@@ -30,6 +31,7 @@
   const priorities = [
     ['v2_p0_urgent', '需要立即联系', '位'],
     ['v2_p1_overdue', '逾期跟进', '位'],
+    ['ops.saOverdue', '其中 S/A 逾期', '位'],
     ['v2_redline_open', '待处置红线', '条'],
     ['v2_risky_accounts', '风险企微账号', '个'],
   ];
@@ -101,6 +103,42 @@
     return section;
   }
 
+  // Only the four evidence buckets partition this batch. The remaining
+  // counts overlap, and neither today's totals nor the plan count is a base.
+  function cohortSummary(sales) {
+    const c = sales?.cohort;
+    if (range !== 'today' || sales?.status !== 'ok' || !c) return null;
+    const title = '上个业务日进线';
+    const unavailable = () => el('p', 'panel cohort-unavailable', title + '跟踪暂不可用，请稍后刷新。');
+    if (c.schemaVersion !== 1 || !['ok', 'partial'].includes(c.status)) return unavailable();
+    const [start, end, asOf] = [c.window?.start, c.window?.end, c.asOf].map(value =>
+      typeof value === 'string' ? Date.parse(value) : NaN);
+    if (!(start < end && end <= asOf)) return unavailable();
+    const groups = [
+      ['followed', '有跟进依据', '位'], ['attemptOnly', '仅尝试联系', '位'],
+      ['noEvidence', '暂无跟进依据', '位'], ['timePending', '时间待核', '位'],
+    ];
+    const details = [
+      ['actionable', '可复核'], ['first', '首次新客'], ['unknownFirst', '首获待核'],
+      ['transferred', '已转交'], ['restricted', '勿扰'], ['closed', '已结案'],
+      ['outOfPool', '已移出跟进池'], ['unassigned', '待分配'],
+    ];
+    if (!Number.isSafeInteger(c.total) || c.total < 0 ||
+        [...groups, ...details].some(([key]) => !Number.isSafeInteger(c[key]) || c[key] < 0 || c[key] > c.total) ||
+        groups.reduce((sum, [key]) => sum + c[key], 0) !== c.total) return unavailable();
+    const values = new Map(groups.map(([key]) => [key, {value:c[key]}]));
+    const caption = clock.format(start) + ' 至 ' + clock.format(end) + ' 进线，跟进截至 ' + clock.format(asOf) + '（北京）';
+    const section = panel(values, title + ' · ' + counts.format(c.total) + ' 位', groups, 'figures', caption);
+    section.className += ' cohort';
+    const notes = el('p', 'note pending');
+    if (c.status === 'partial') notes.append(el('strong', '', '数据不全，仅供参考'));
+    for (const [key, label] of details) {
+      if (c[key] || key === 'actionable') notes.append(el('span', '', label + ' ' + counts.format(c[key]) + ' 位'));
+    }
+    section.append(notes, el('p', 'note', '以上补充状态可重叠。暂无跟进依据不代表销售未联系。'));
+    return section;
+  }
+
   function panel(values, title, items, style, caption = '') {
     const rows = items.filter(([id]) => values.has(id));
     if (!rows.length) return null;
@@ -151,9 +189,17 @@
     const dept = id => data.departments.find(item => item?.department === id && item.status !== 'forbidden');
     const sales = dept('sales'), people = dept('hr');
     const values = metrics(sales);
+    if (range === 'today' && sales?.status === 'ok' && sales.operations) {
+      for (const name of ['firstContacted','saOverdue']) {
+        const value = sales.operations[name];
+        values.set('ops.' + name, { value:Number.isSafeInteger(value) && value >= 0 ? value : null });
+      }
+    }
     const sections = [];
     const first = panel(values, '销售概览', keyFigures, 'kpi', '业务日按北京时间 22 点切换');
     if (first) sections.push(first);
+    const cohort = cohortSummary(sales);
+    if (cohort) sections.push(cohort);
     const pair = el('div', 'pair');
     const chart = panel(values, '本期销售活动', activity, 'chart');
     const list = panel(values, '跟进与风险', priorities, 'list', '当前待处理');
