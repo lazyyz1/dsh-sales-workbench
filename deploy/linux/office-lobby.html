@@ -834,7 +834,17 @@
         if (!signal.aborted) return pickRole(me);
       } catch (error) {
         if (signal.aborted) return;
-        if (error.status === 401) return pickRole();
+        if (error.status === 401) {
+          // Only a confirmed missing session triggers a cross-tab recheck.
+          if (typeof BroadcastChannel === 'function') {
+            try {
+              const channel = new BroadcastChannel('dsh-office-session-v1');
+              try { channel.postMessage({ type: 'OFFICE_LOGOUT', at: Date.now() }); }
+              finally { channel.close(); }
+            } catch { /* Other tabs still revalidate on their own. */ }
+          }
+          return pickRole();
+        }
         show('未能确认登录状态',subtitle(networkText(error)),el('button',{type:'button',class:'primary',onclick:boot},'重试'));
       }
     }

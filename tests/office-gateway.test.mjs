@@ -24,6 +24,32 @@ function close(server) {
   return new Promise(resolve => server.close(() => resolve()));
 }
 
+test('3B 原入口关闭浏览器后释放个人实例的事件流，不遗留上游订阅', async t => {
+  const disconnected = Promise.withResolvers();
+  const instance = http.createServer((_req, res) => {
+    res.once('close', disconnected.resolve);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(': connected\n\n');
+  });
+  const port = await listen(instance);
+  const gateway = createOfficeGateway({
+    coreUrl: 'http://127.0.0.1:3093', coreProxyToken: 'fixture',
+    fetchImpl: async () => Response.json({ personId:'P-fixture', pluginRoles:{ sales:'sales' } }),
+    pool: { ensure: async () => ({ port, authCookie:'fixture=local' }) },
+  });
+  const edge = await listen(gateway);
+  t.after(() => {
+    for (const server of [gateway, instance]) { server.closeAllConnections(); server.close(); }
+  });
+  const response = await fetch('http://127.0.0.1:' + edge + '/plugins/events', {
+    headers: { cookie: 'sales_workbench=fixture' }, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, 200);
+  await response.body.cancel();
+  const timeout = setTimeout(() => disconnected.reject(Error('事件流仍在运行')), 2000);
+  try { await disconnected.promise; } finally { clearTimeout(timeout); }
+});
+
 test('buildUserCordisPatch disables shell/plugin-manager for employees and configures unified DeepSeek key', () => {
   const emp = buildUserCordisPatch({ isAdmin: false, hasDeepSeekKey: true });
   assert.match(emp, /id: llm-pi-ai[\s\S]*apiKeyEnv: 'DEEPSEEK_API_KEY'/);

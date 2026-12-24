@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { desktopSalesRoute } from '../../sales-inbox/sales-team-gateway.mjs';
+import { desktopSalesRoute, discardRecordingTail } from '../../sales-inbox/sales-team-gateway.mjs';
 import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
 import { DEFAULT_LIMITS, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
@@ -96,7 +96,8 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       ...(writing && {body:uploadStream(req),duplex:'half'}) });
     // Never pass a Harness service credential or privileged request mode to the business API.
     const upstream = await forward({ path,access:'team' },request,false);
-    if (!req.complete) req.resume();
+    if (route.upload && !req.complete) await discardRecordingTail(req, res);
+    else if (!req.complete) req.resume();
     const safe = { ...noStore };
     for (const field of ['content-type','content-security-policy','etag','vary','accept-ranges','content-range',
       'x-customer-read-only','x-customer-can-edit','retry-after']) {

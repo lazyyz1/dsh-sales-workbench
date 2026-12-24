@@ -31,7 +31,7 @@ class Element {
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function fixture(replies, search = '') {
+function fixture(replies, search = '', BroadcastChannel) {
   const el = new Element(), win = new Element();
   const buttons = ['today', 'week', 'month'].map(range => Object.assign(new Element(), { dataset: { range } }));
   const ids = Object.fromEntries(['board', 'logout', 'status', 'period', 'refresh'].map(k => [k, new Element()]));
@@ -47,7 +47,7 @@ function fixture(replies, search = '') {
   };
   runInNewContext(script, {
     document: el, window: win, location: { search }, history: { replaceState() {} },
-    URLSearchParams, fetch, AbortController,
+    URLSearchParams, fetch, AbortController, BroadcastChannel,
     setTimeout(fn, ms) { const job = { fn, ms }; scheduled.add(job); return job; },
     clearTimeout(job) { scheduled.delete(job); },
   });
@@ -96,6 +96,28 @@ test('2C summary clears visible totals on refresh failure or revocation, and off
     const links = page.board.children[0].children.filter(n => n.href);
     assert.deepEqual(links.map(n => n.href), error === 401 ? ['/office-login?next=%2Fboss-board'] : []);
   }
+});
+
+test('兄弟窗口退登后看板立刻隐藏数据，复验期间不得被旧响应重新填充', async () => {
+  let channel, finish;
+  const page = fixture([snapshot(), () => new Promise(resolve => { finish = resolve; }), 401], '', class {
+    constructor(name) { assert.equal(name, 'dsh-office-session-v1'); channel = this; }
+    close() { this.closed = true; }
+  });
+  await flush();
+  assert.match(page.board.textContent, /新增客户18/);
+  channel.onmessage({data:{ type:'OTHER' }});
+  assert.equal(page.requests.length, 1);
+  [...page.scheduled].find(job => job.ms === 30000).fn();
+  channel.onmessage({data:{ type:'OFFICE_LOGOUT', at:Date.now() }});
+  assert.doesNotMatch(page.board.textContent, /新增客户18/);
+  assert.equal(page.requests[1].options.signal.aborted, true);
+  finish({ok:true, json:() => snapshot()});
+  await flush();
+  assert.match(page.board.textContent, /重新登录/);
+  assert.doesNotMatch(page.board.textContent, /新增客户18/);
+  page.win.events.pagehide();
+  assert.equal(channel.closed, true);
 });
 
 test('2C summary ignores stale reads, hides on tab exit and rechecks before showing again', async () => {

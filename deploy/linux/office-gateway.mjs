@@ -701,7 +701,20 @@ export function createOfficeGateway({
       upRes.pipe(res);
     });
 
+    // A tab can close during a read or leave a long-lived event stream.
+    // Cancel that read only; a submitted business operation must still settle.
+    let cancelledRead = false;
+    if (req.method === 'GET') {
+      const cancelRead = () => {
+        if (res.writableFinished || upstream.destroyed) return;
+        cancelledRead = true;
+        upstream.destroy();
+      };
+      if (res.destroyed) cancelRead();
+      else res.once('close', cancelRead);
+    }
     upstream.on('error', err => {
+      if (cancelledRead) return;
       logger.warn('[office-gateway] proxy error:', err.message);
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
@@ -740,6 +753,13 @@ export function createOfficeGateway({
       if (await pulseRoute(req, res, path)) return;
       const parsed = new URL(req.url || '/', `https://${publicHost || req.headers.host || 'localhost'}`);
       const pathname = parsed.pathname;
+
+      // A browser may fetch the icon separately. It needs no personal instance.
+      if ((desktop || standaloneBossBoard) && pathname === '/favicon.ico' &&
+          (req.method === 'GET' || req.method === 'HEAD')) {
+        res.writeHead(204, { 'cache-control': 'no-store' });
+        return res.end();
+      }
 
       const cookies = req.headers.cookie || '';
       const host = publicHost || req.headers.host;

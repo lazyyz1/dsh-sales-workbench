@@ -29,11 +29,12 @@ async function stop(server) {
 
 // The only network destinations are the ephemeral HTTP listeners below. Even
 // browser requests for the simulated public origin are fulfilled via loopback.
-export async function createSalesFixture(t, { standaloneSales = true, customerFacts = { mode:'on' } } = {}) {
+export async function createSalesFixture(t, { standaloneSales = true, standaloneBossBoard = false,
+  customerFacts = { mode:'on' }, createPool, startAt } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'phase2c-sales-'));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   const storage = initializeWorkbench(folder);
-  let clock = Date.now(), down = false, service, gateway, harness, closed = false;
+  let clock = startAt ?? Date.now(), down = false, service, gateway, harness, customPool, closed = false;
   const now = () => clock;
   const advance = ms => { clock += ms; };
   const stats = { harness:0, external:0, mockLogin:0, model:0, screenshots:0, checks:0 };
@@ -42,8 +43,11 @@ export async function createSalesFixture(t, { standaloneSales = true, customerFa
     closed = true;
     await stop(gateway);
     await stop(harness);
-    try { await service?.stop(); }
-    finally { storage.close(); rmSync(folder, { recursive:true, force:true }); }
+    try { await customPool?.shutdown?.(); }
+    finally {
+      try { await service?.stop(); }
+      finally { storage.close(); rmSync(folder, { recursive:true, force:true }); }
+    }
   };
   t?.after(close);
   try {
@@ -111,12 +115,14 @@ export async function createSalesFixture(t, { standaloneSales = true, customerFa
         createFeishuLogin:options=>({...createSalesFeishuLogin({...options,getApp:()=>({id:appId,secret:'synthetic'}),renderQr:()=>''}),teamAppId:()=>appId}) },
       fetch:mockFetch });
     let legacy;
-    if (!standaloneSales) {
+    if (createPool) {
+      customPool = await createPool({ coreUrl:service.origin, coreProxyToken:proxyToken, origin, folder });
+    } else if (!standaloneSales) {
       harness = createServer((req, res) => res.end('legacy-sales-fixture'));
       legacy = new URL(await listen(harness));
     }
     gateway = createOfficeGateway({ coreUrl:service.origin, coreProxyToken:proxyToken,
-      publicHost:new URL(origin).host, standaloneSales, now,
+      publicHost:new URL(origin).host, standaloneSales, standaloneBossBoard, now,
       fetchImpl:(url,init)=>{
         const target = new URL(url);
         if (target.origin !== service.origin) { stats.external++; throw Error('Unexpected gateway target'); }
@@ -124,7 +130,7 @@ export async function createSalesFixture(t, { standaloneSales = true, customerFa
         if (down) return Response.json({}, {status:503});
         return fetch(target, { ...init, redirect:'manual' });
       },
-      pool:{ensure(){
+      pool:customPool ?? {ensure(){
         stats.harness++;
         if (!legacy) throw new Error('Standalone sales must not start Harness');
         return { port:Number(legacy.port), authCookie:'harness=fixture' };

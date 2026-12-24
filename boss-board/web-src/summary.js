@@ -234,8 +234,28 @@
   });
   refresh.addEventListener('click', () => load());
   document.getElementById('logout').addEventListener('click', clear);
-  window.addEventListener('pagehide', clear);
-  window.addEventListener('pageshow', event => { if (event.persisted) load(); });
+  // A notification only hides the numbers and triggers a fresh server check.
+  let channel;
+  function watchSession() {
+    if (channel || typeof BroadcastChannel !== 'function') return;
+    try {
+      channel = new BroadcastChannel('dsh-office-session-v1');
+      channel.onmessage = ({ data }) => {
+        if (data?.type !== 'OFFICE_LOGOUT') return;
+        clear();
+        if (!document.hidden) load();
+      };
+    } catch { /* Keep the periodic and visibility checks. */ }
+  }
+  window.addEventListener('pagehide', () => {
+    channel?.close();
+    channel = null;
+    clear();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) { watchSession(); load(); }
+  });
   document.addEventListener('visibilitychange', () => document.hidden ? clear() : load());
+  watchSession();
   load();
 })();

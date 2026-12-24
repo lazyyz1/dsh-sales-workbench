@@ -177,6 +177,8 @@ test('2ABC 同一批员工在新旧入口的岗位、接待状态和汇总一致
   const fresh = await f.gateway();
   const observed = await fresh.send(bootstrap, dual);
   const totals = checkSummary(await fresh.send(summary + '?range=week', dual));
+  // Chrome asks for this separately from the document, including on history changes.
+  await fresh.send('/favicon.ico', dual, 204);
   await fresh.send(sales, neither, 403);
   await fresh.send(summary, neither, 403);
   await fresh.send(sales, boss, 403);
@@ -190,6 +192,10 @@ test('2ABC 同一批员工在新旧入口的岗位、接待状态和汇总一致
   assert.equal(fresh.instances(), 0);
   for (const [saleOn, boardOn] of [[false,true],[true,false],[false,false]]) {
     const route = await f.gateway(saleOn, boardOn);
+    if (saleOn || boardOn) {
+      await route.send('/favicon.ico?v=1', dual, 204);
+      assert.equal(route.instances(), 0);
+    }
     await route.send(bootstrap, neither, 403);
     assert.deepEqual(await route.send(bootstrap, dual), observed);
     const countAfterSale = route.instances();

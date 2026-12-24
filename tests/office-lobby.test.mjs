@@ -28,7 +28,7 @@ function elements(node) {
   return typeof node === 'string' ? [] : [node, ...node.children.flatMap(elements)];
 }
 
-async function openPage(path, reply, storage = new Map(), userAgent = '') {
+async function openPage(path, reply, storage = new Map(), userAgent = '', BroadcastChannel) {
   const url = new URL(path, origin);
   const html = renderLoginPage(url.searchParams.get('next') || '/');
   const attributes = /data-next="([^"]*)" data-next-plugin="([^"]*)"/.exec(html);
@@ -41,7 +41,7 @@ async function openPage(path, reply, storage = new Map(), userAgent = '') {
   location.replace = target => navigations.push(new URL(target, origin).href);
   location.assign = location.replace;
   runInNewContext(/<script>([\s\S]+)<\/script>/.exec(html)[1], {
-    location, URL, URLSearchParams, AbortController,
+    location, URL, URLSearchParams, AbortController, BroadcastChannel,
     navigator: { userAgent },
     localStorage: {
       getItem: key => storage.get('local:' + key) ?? null,
@@ -75,6 +75,25 @@ async function openPage(path, reply, storage = new Map(), userAgent = '') {
     async poll() { await timers.shift()(); await setImmediate(); },
   };
 }
+
+test('只有登录页确认公司会话已失效时才通知同源窗口复核，不广播身份或凭据', async () => {
+  const messages = [];
+  let closed = 0;
+  class Channel {
+    constructor(name) { this.name = name; }
+    postMessage(data) { messages.push([this.name, data]); }
+    close() { closed++; }
+  }
+  for (const status of [503, 200, 401]) {
+    await openPage('/office-login', () => Response.json({ employee, plugins: [sales] }, { status }), new Map(), '', Channel);
+    assert.equal(messages.length, status === 401 ? 1 : 0);
+  }
+  assert.equal(messages[0][0], 'dsh-office-session-v1');
+  assert.deepEqual(Object.keys(messages[0][1]).sort(), ['at', 'type']);
+  assert.equal(messages[0][1].type, 'OFFICE_LOGOUT');
+  assert.ok(Number.isFinite(messages[0][1].at));
+  assert.equal(closed, 1);
+});
 
 test('安卓微信同页飞书授权，原窗口被销毁后也能回到原岗位和客户书签', async () => {
   const ua = 'Mozilla/5.0 (Linux; Android 13; wv) Mobile MicroMessenger/8.0.56';

@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 import { Readable, Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { uploadStream } from './node-http.mjs';
-import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
+import { recordingPath, recordingUploadPath, recordingMediaPath, maxRecordingBytes } from './recording-media.mjs';
 import { asrSourcePath } from './doubao-asr.mjs';
 import { mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
@@ -166,6 +166,39 @@ const responseHeaders = {
   'x-robots-tag': 'noindex, nofollow',
   'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 };
+
+// A client can still be sending its last chunks when Core rejects an upload.
+// Drain before closing or reusing the connection, otherwise Windows may surface
+// ECONNRESET instead of the HTTP error. Never buffer or retry the upload.
+export async function discardRecordingTail(req, res) {
+  if (req.complete || req.destroyed) return;
+  if (Number(req.headers['content-length']) > maxRecordingBytes) {
+    res.shouldKeepAlive = false;
+    return;
+  }
+  // uploadStream's async iterator can leave a readable listener installed,
+  // so resume() alone cannot switch the request back to flowing mode.
+  const limit = new AbortController();
+  const signal = AbortSignal.any([limit.signal, AbortSignal.timeout(1000)]);
+  let remaining = maxRecordingBytes;
+  const drain = () => {
+    let chunk;
+    while (!signal.aborted && (chunk = req.read()) !== null) {
+      remaining -= chunk.length;
+      if (remaining < 0) limit.abort();
+    }
+  };
+  req.on('readable', drain);
+  try {
+    drain();
+    await finished(req, { cleanup: true, signal });
+  } catch {
+    // A stopped client cannot delay the original rejection indefinitely.
+    res.shouldKeepAlive = false;
+  } finally {
+    req.off('readable', drain);
+  }
+}
 
 function cloudflarePeers(subnets) {
   if (!Array.isArray(subnets) || !subnets.length) return null;
@@ -453,7 +486,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         res.shouldKeepAlive = false;
         return reply(res, 413, '提交内容过长', 'BODY_TOO_LARGE');
       }
-      if (upload && !req.complete) req.resume();
+      if (upload && !req.complete) await discardRecordingTail(req, res);
       if (isWecomReturn && result.status === 303) {
         const target = URL.parse(result.headers.get('location') || '');
         if (target && [config.origin.origin, ...officeOrigins].includes(target.origin) &&

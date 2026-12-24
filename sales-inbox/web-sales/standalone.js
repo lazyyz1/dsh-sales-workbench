@@ -104,6 +104,7 @@ function start() {
   const narrow = matchMedia('(max-width:850px)');
   let frame, identity, generation = 0, request, ready = false, stopped = false;
   let granted = [], selection = '', pending, handshakeTimer, pollTimer, waiting;
+  let sessionChanges;
   const buttons = new Map();
 
   function drawer(open) {
@@ -133,6 +134,7 @@ function start() {
 
   function stop(text, retry = false) {
     stopped = true;
+    sessionChanges?.close();
     clearTimeout(pollTimer);
     request?.abort();
     resetFrame();
@@ -155,10 +157,15 @@ function start() {
     location.replace('/office-logout');
   }
 
-  function navigate(module, params = {}) {
+  function modulePath(module) {
+    return '/?sales-entry=' + (module === 'settings' ? 'setup' : 'workbench') + '#' + hashes[module];
+  }
+
+  function navigate(module, params = {}, next) {
     if (!ready || !granted.includes(module) || stopped) return;
-    pending = { requestId: crypto.randomUUID(), module, params };
-    send('SALES_NAVIGATE', pending);
+    const requestId = crypto.randomUUID();
+    pending = { requestId, module, next };
+    send('SALES_NAVIGATE', { requestId, module, params });
     drawer(false);
   }
 
@@ -167,10 +174,7 @@ function start() {
     if (selection !== module) {
       selection = module;
       const route = salesRoute(new URL(location.href), granted);
-      if (route.module !== module) {
-        const entry = module === 'settings' ? 'setup' : 'workbench';
-        history.replaceState(null, '', '/?sales-entry=' + entry + '#' + hashes[module]);
-      }
+      if (route.module !== module) history.replaceState(null, '', modulePath(module));
     }
     for (const [key, button] of buttons) {
       if (key === module) {
@@ -192,9 +196,15 @@ function start() {
     activate(granted.includes(msg.module) ? msg.module : 'customers');
   }
 
-  function mount() {
+  function watchHandshake() {
+    clearTimeout(handshakeTimer);
+    if (frame && !ready && !document.hidden) {
+      handshakeTimer = setTimeout(() => stop('工作台未能完成加载，请检查连接后重试。', true), 30000);
+    }
+  }
+
+  function mount(route = salesRoute(new URL(location.href), menuFor(identity))) {
     resetFrame();
-    const route = salesRoute(new URL(location.href), menuFor(identity));
     if (route.bind) return location.replace('/office-login?step=wecom&next=' + encodeURIComponent(route.next));
     if (route.board && identity.boss) return location.replace('/boss-board');
     checking('正在打开销售工作台…');
@@ -204,7 +214,7 @@ function start() {
     frame.dataset.salesEmployee = identity.id;
     frame.src = route.frame;
     content.replaceChildren(frame);
-    handshakeTimer = setTimeout(() => stop('工作台未能完成加载，请检查连接后重试。', true), 30000);
+    watchHandshake();
   }
 
   function show() {
@@ -244,10 +254,13 @@ function start() {
         waiting = null;
         clearTimeout(handshakeTimer);
         ready = true;
+        // The iframe may reload with its initial setup/quality query even after
+        // navigation. Restore the host target only inside the new permission set.
+        const route = salesRoute(new URL(location.href), menuFor(identity, msg.capabilities));
         sync(msg);
         send('SALES_HOST_ACK', { submenuAvailable: true, activeModule: selection });
-        const route = salesRoute(new URL(location.href), granted);
-        if (!route.master && (route.params.scope || route.params.planBucket || route.params.date)) navigate(route.module, route.params);
+        if (!route.master && (route.module !== msg.module || route.params.scope || route.params.planBucket || route.params.date))
+          navigate(route.module, route.params, route.next);
       }
       show();
       pollTimer = setTimeout(verify, 30000);
@@ -282,7 +295,12 @@ function start() {
       if (!msg.salesAccess) return stop('销售资格已变化，请重新登录。');
       sync(msg);
     } else if (msg.type === 'SALES_NAVIGATED' && pending?.requestId === msg.requestId) {
-      if (msg.ok && pending.module === msg.module) activate(msg.module);
+      if (msg.ok && pending.module === msg.module && granted.includes(msg.module)) {
+        // A report and its master table share a menu item, but have distinct reload targets.
+        const next = pending.next || (salesRoute(new URL(location.href), granted).master && modulePath(msg.module));
+        if (next) history.replaceState(null, '', next);
+        activate(msg.module);
+      }
       pending = null;
     }
   });
@@ -319,18 +337,33 @@ function start() {
   byId('retry').addEventListener('click', () => location.reload());
   window.addEventListener('hashchange', () => {
     if (stopped || !identity) return;
-    const route = salesRoute(new URL(location.href), granted);
-    if (!ready || route.master || route.bind || route.board) mount();
-    else navigate(route.module, route.params);
+    // On a same-document jump, the old URL's setup/quality query belongs to the previous page.
+    const target = location.hash ? new URL(location.hash, location.origin) : new URL(location.href);
+    const route = salesRoute(target, ready ? granted : menuFor(identity));
+    if (!ready || route.master || route.bind || route.board) {
+      if (!route.bind && !route.board) history.replaceState(null, '', route.next);
+      mount(route);
+    } else navigate(route.module, route.params, route.next);
   });
   document.addEventListener('visibilitychange', () => {
     if (stopped) return;
+    watchHandshake();
     if (document.hidden) {
       clearTimeout(pollTimer);
       request?.abort();
       checking('正在核对销售工作台权限…');
     } else void verify();
   });
+  // The login page can notify other windows of a logout. Only the current server
+  // session decides whether this page should close or resume with its drafts.
+  try {
+    sessionChanges = new BroadcastChannel('dsh-office-session-v1');
+    sessionChanges.onmessage = ({ data }) => {
+      if (stopped || data?.type !== 'OFFICE_LOGOUT' || !Number.isFinite(data.at)) return;
+      checking('正在核对销售工作台权限…');
+      void verify();
+    };
+  } catch { /* Browser storage policies may disallow cross-window notifications. */ }
   window.addEventListener('pagehide', () => stop('页面已关闭。'));
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
   void verify();
