@@ -1094,16 +1094,18 @@ const reviewLabels = {
       };
       const title = row.salesDelegate ? '免去销售管理员' : '任命销售管理员';
       const changeManager = async () => {
-        if (await confirmBox(title + ' · ' + row.name + '？', row.salesDelegate ?
-          '保留普通销售资格、客户和工作号。原销售会话失效，需重新登录。' :
-          '可管理普通销售、团队日报、企微交接与档案审批。无权更改部门、系统和人事权限。需重新登录，调出主部门后自动免任。', title))
+        const impact = ' 原销售会话将失效。客户和接待号不变。重新登录后，仍有权查看的本人军师历史按原 30 天期限保留。';
+        if (await confirmBox(title + ' · ' + row.name + '？', (row.salesDelegate ?
+          '保留普通销售资格，收回销售管理权限。' :
+          '可管理普通销售、团队日报、企微交接与档案审批。无权更改部门、系统和人事权限。调出主部门后自动免任。') + impact, title))
           act('/office-api/admin/sales-manager',{employeeId:row.id,action:row.salesDelegate?'remove':'appoint',
             version:row.salesAccessVersion},'已更新管理资格，请通知该员工重新登录。');
       };
       const action = (kind, text) => el('button',{class:'btn quiet','data-action':kind,onclick:async () => {
         if (await confirmBox(text + ' · ' + row.name + '？', kind === 'grant' ?
           '此员工将能查看同公司的全部客户，仅能修改本人负责的客户。不会认领历史客户。' :
-          '授权变化立即生效，保留账号绑定和客户归属。恢复按规则时将重新使用部门或独立岗位。',text))
+          kind === 'deny' ? '立即停止销售访问，原销售会话失效，清理本人军师历史。保留工作号和客户归属，不发起离职交接。' :
+          '重新按部门或独立岗位判断，保留账号绑定和客户归属。如果失去销售资格，旧销售会话和本人军师历史会失效。',text))
           act('/office-api/admin/sales-access',{ employeeId:row.id, action:kind, version:row.salesAccessVersion },'已更新销售权限。');
       }},text);
       return el('div',{class:'ops'},el('small',{class:'muted'},'销售 · ' + (sources[row.salesSource] || '待核对')),
@@ -1263,12 +1265,14 @@ const reviewLabels = {
             el('div', { class: 'person-cell' },
               el('span', { class: 'avatar', 'aria-hidden': 'true' }, [...(row.name || '?')][0]),
               el('div', {}, el('div', { class: 'person-name' }, row.name), el('div', { class: 'muted' }, row.department || '部门待核实')))),
-          el('td', { 'data-l': '公司状态' }, statusDot(row.status)),
+          el('td', { 'data-l': '公司状态' }, statusDot(row.status),
+            row.departmentCheckedAt && el('div',{class:'muted'},'组织核验 '+when(row.departmentCheckedAt))),
           el('td', { 'data-l': '岗位与权限' }, el('div', { class: 'chips' }, Object.entries(row.roles || {}).filter(
             ([plugin, role]) => plugin !== 'company' || role === 'admin').map(([plugin, role]) =>
             el('span', { class: 'chip', 'data-plugin':plugin }, plugin === 'hr' ? hrRoleLabels[role] :
               (pluginNames[plugin] || plugin) + (plugin === 'sales' ? ' · ' + salesLabel(row) : ''))),
             row.pluginStates?.sales?.status === 'removed' ? el('span', { class: 'chip' }, '已移出销售') : null,
+            row.boardSummaryOnly && el('span',{class:'muted'},'老板重新登录后仅可看经营汇总'),
             !Object.keys(row.roles || {}).length && row.pluginStates?.sales?.status !== 'removed' ? el('span', { class: 'muted' }, '无有效岗位') : null,
             state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null),
             state.salesPolicy && salesControls(row),

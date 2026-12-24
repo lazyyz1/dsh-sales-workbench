@@ -71,8 +71,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
   const pluginAvailable = plugin => plugin.id === 'work-pulse' ? workPulseAvailable
     : plugin.id === 'work-journal' ? workJournalAvailable : plugin.id !== 'sales' || salesEnabled;
   const entryPlugin = id => officePlugins.find(plugin => plugin.id === id && plugin.status === 'ready' && pluginAvailable(plugin));
-  function rolesFor(person) {
-    const hrRole = person?.status === 'active' && person.feishu_tenant === tenant() ? hrRoles?.role(person) : null;
+  function rolesFor(person, includeHr = true) {
+    const hrRole = includeHr && person?.status === 'active' && person.feishu_tenant === tenant() ? hrRoles?.role(person) : null;
     const roles = accounts.officeRolesFor(person, workJournalAvailable ? { ...officeConfig, workJournalAvailable } : officeConfig, hrRole);
     if (!salesEnabled) {
       delete roles.sales;
@@ -95,8 +95,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
   }
   const transfers = corp => salesHandover({ storage,rolesFor,localPerson,now,tenant:tenant(),corp,offboarding,publish });
   const accessVersion = person => createHash('sha256').update(JSON.stringify([tenant(),person.id,person.status,
-    person.sales_epoch,person.sales_removed,rolesFor(person).sales,accounts.salesPolicy.decision(person,officeConfig).source,
+    person.sales_epoch,person.sales_removed,rolesFor(person,false).sales,accounts.salesPolicy.decision(person,officeConfig).source,
     storage.doc('office-sales-grants').get(person.id)?.departmentId,
+    storage.doc('office-sales-grants').get(person.id)?.enabled,
+    storage.doc('office-directory-state').get('profile:' + person.id)?.primaryDepartmentId,
     accounts.salesPolicy.policy(tenant()).version])).digest('hex');
   function bindingSetup() {
     const cfg=wecomLoginConfig?.() || {};
@@ -145,10 +147,12 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const person = localPerson(session?.person.id);
     if (!person || person.status !== 'active') throw new RequestError(401, '请先用公司飞书登录');
     const roles = rolesFor(session.salesRevoked ? { ...person, sales_removed: 1 } : person);
+    if (session.boardReauthRequired) delete roles.boss;
     const plugins = allowedPlugins(roles).filter(pluginAvailable);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => plugin.steps);
     return { employee: profile(person), roles, plugins, pendingSteps, wecomExempt:wecomExempt(person,roles),
+      ...(roles.boss === 'boss' && accounts.boardSummaryOnly?.(person) && { boardSummaryOnly: true }),
       ...(roles.sales && reception(person)),
       salesManagement:salesManagement(roles,session),
       wecomAccounts: directory.wecomAccounts(person.id).map(row => ({ ...accountView(row),
@@ -162,6 +166,9 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const employmentEpoch = storage.read(db => db.prepare("SELECT coalesce(max(id), 0) AS epoch FROM people_events WHERE person_id = ? AND type = 'enable'")
       .get(data.employee.id).epoch);
     return reply(200, { ...data, personId: data.employee.id, isAdmin: isHarnessAdmin(data.roles),
+      ...(data.roles.boss === 'boss' && !session.salesView &&
+        Object.hasOwn(officeConfig.employeeRoles ?? {}, data.employee.id) &&
+        officeConfig.employeeRoles[data.employee.id]?.boss === 'boss' && { explicitBoard: true }),
       pluginRoles: data.roles, roles: session.roles ?? [session.role], tenantId: tenant(), employmentEpoch,
       feishuUserId: localPerson(data.employee.id).feishu_user_id });
   }
@@ -690,11 +697,13 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         return reply(200, directory.confirmReception(...args, body.preview, body.reason));
       }
       if (path === 'admin/employees') {
+        const canAssignHr = data.roles.company === 'admin';
+        const canSeeReception = data.salesManagement.manageSales;
         const employees = accounts.members().filter(person => person.feishu_tenant === tenant()).map(person => {
-          const roles = rolesFor(person);
+          const roles = rolesFor(person, canAssignHr);
           const pluginStates = {};
           for (const plugin of officePlugins.filter(row => row.status === 'ready' &&
-            (row.id !== 'work-journal' || workJournalAvailable))) {
+            (row.id !== 'hr' || canAssignHr) && (row.id !== 'work-journal' || workJournalAvailable))) {
             const role = roles[plugin.id] || null;
             const status = person.status === 'disabled' ? 'disabled' : plugin.id === 'sales' && person.sales_removed ? 'removed' : role ? 'active' : 'unassigned';
             pluginStates[plugin.id] = { status, role };
@@ -702,16 +711,18 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           const cached = storage.doc('office-directory-state').get('profile:' + person.id);
           const decision = accounts.salesPolicy.decision(person, officeConfig);
           return { ...profile(person), status: person.status, roles, pluginStates, wecomExempt:wecomExempt(person,roles),
-            ...(roles.sales && reception(person)),
+            ...(canSeeReception && roles.sales && reception(person)),
+            ...(accounts.boardSummaryOnly?.(person) && { boardSummaryOnly:true }),
+            departmentCheckedAt: cached?.checkedAt || null,
             salesAccessVersion:accessVersion(person),
             salesSource: decision.source, managerEligible:decision.eligible, salesDelegate:isSalesDelegate(roles),
             canUseDepartment:data.salesManagement.manageManagers && decision.canUseDepartment,
             primaryDepartmentId: cached?.primaryDepartmentId || null, departmentNames: cached?.departmentNames || {},
-            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(a => ({
+            wecomAccounts: !canSeeReception ? [] : directory.wecomAccounts(person.id, { includeUnbound: true }).map(a => ({
               ...accountView(a), ...(singleReception(officeConfig, person) && { method: a.method })
             })) };
         });
-        return reply(200, { employees, wecomCorpId:wecomLoginConfig?.()?.corpId, salesPolicy: accounts.salesPolicy.policy(tenant()),
+        return reply(200, { employees, ...(canSeeReception && {wecomCorpId:wecomLoginConfig?.()?.corpId}), salesPolicy: accounts.salesPolicy.policy(tenant()),
           salesSetup:{binding:bindingSetup(), ...(pilot() && { singleReception:true }),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
             salesSuperAdmins:employees.filter(p=>p.status==='active' && p.roles.sales==='admin').length},
           unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });

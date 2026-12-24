@@ -28,7 +28,8 @@ const publicPerson = ({ id, name }) => ({ id, name });
 
 export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false, publish, tenantKey, claimDatabase }) {
   const directory = storage.readOnly ? null : createPeople(storage, now, office, publish, tenantKey, claimDatabase);
-  const salesPolicy = createSalesPolicy({ storage, directory, office, now });
+  const salesPolicy = createSalesPolicy({ storage, directory, office, now,
+    mobileCredentialEpoch: id => credentialEpoch(id, { mobile: true }) });
   const records = storage.doc('sales-accounts');
   const sessionLimits = storage.doc('sales-session-limits');
   const memberNames = storage.doc('collector-member-names');
@@ -54,18 +55,36 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     const role = officeRolesFor(person).boss;
     return role === 'boss' ? ['boss'] : role === 'hr' ? ['hr_admin'] : [];
   }
+  function boardSummaryOnly(person) {
+    return Boolean(person?.status === 'active' && person.sales_removed && !person.placeholder && !person.roster_dismissed &&
+      person.feishu_tenant && (!tenantKey || tenantKey() === person.feishu_tenant) &&
+      (!office?.salesGovernance || governedSales(office, person.feishu_tenant)) &&
+      Object.hasOwn(office?.employeeRoles ?? {}, person.id) && office.employeeRoles[person.id]?.boss === 'boss');
+  }
   function boardActorFor(session) {
     const role = !session.salesView && session.configuredBoardRole;
     if (role !== 'boss' && role !== 'hr') return null;
     const id = session.person.id;
     const permission = role === 'hr' ? 'hr_admin' : 'boss';
-    return actorContext(id, permission, () => {
+    const person = directory.get(id);
+    const summary = role === 'boss' && boardSummaryOnly(person);
+    if (!person || person.status !== 'active' || person.feishu_tenant !== session.identity.tenantKey ||
+        !boardRolesFor(person).includes(permission)) return null;
+    if (role === 'boss' && (person.sales_removed && !summary || session.boardReauthRequired ||
+        (session.salesEpoch ?? 0) !== person.sales_epoch)) return null;
+    const actor = actorContext(id, permission, () => {
       currentSession(session);
-      if (!boardRolesFor(directory.get(id)).includes(permission)) {
+      const current = directory.get(id);
+      if (!boardRolesFor(current).includes(permission) || current.feishu_tenant !== session.identity.tenantKey ||
+          (role === 'boss' && (person.sales_epoch !== current.sales_epoch || summary !== boardSummaryOnly(current)))) {
         throw new RequestError(403, '看板权限已撤销', { code: 'PLUGIN_DENIED' });
       }
       return id;
     }, { tenantId: session.identity.tenantKey });
+    if (!summary) return actor;
+    const permissions = Object.freeze(['boss:board', 'sales:board:read']);
+    return Object.freeze({ ...actor, boardSummaryOnly: true, permissions,
+      scopeOf: permission => permissions.includes(permission) ? actor.scopeOf(permission) : undefined });
   }
   const list = ({ includeCustomers = true, includeDismissed = false, tenantId } = {}) => {
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
@@ -160,12 +179,16 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       }
       const salesRevoked = Boolean(person.sales_removed || (session.salesEpoch ?? 0) !== person.sales_epoch);
       const pluginRoles = office && officeRolesFor(person);
+      const boardReauthRequired = pluginRoles?.boss === 'boss' &&
+        ((session.salesEpoch ?? 0) !== person.sales_epoch || person.sales_removed && !boardSummaryOnly(person));
       if (pluginRoles && salesRevoked) {
         delete pluginRoles.sales;
+        if (boardReauthRequired) delete pluginRoles.boss;
         if (['sales_admin','sales_delegate'].includes(pluginRoles.company)) delete pluginRoles.company;
       }
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
         salesEpoch: session.salesEpoch ?? 0, salesRevoked,
+        ...(boardReauthRequired && { boardReauthRequired: true }),
         ...accessFor(salesRevoked && governedSales(office,tenantKey) ? { ...person, sales_removed:1 } : person), ...(office && { pluginRoles,
           configuredBoardRole: pluginRoles.boss }),
         ...(session.salesView === true && { salesView: true }),
@@ -327,7 +350,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+  return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, boardSummaryOnly, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     singleReception: person => singleReception(office, person), receptionState: person => receptionState(office, person),
     protectedReception: person => receptionProtected(office, person),
     protectedReceptionState: person => protectedReceptionState(office, person),
@@ -387,7 +410,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       return bossBoard(request, boardActor);
     }
     if (endpoint === 'boss-radar' && r4) {
-      if (!can(boardActor, 'sales:board:read')) return json({ error: '需要老板看板权限', code: 'BOSS_BOARD_REQUIRED' }, 403);
+      if (boardActor?.boardSummaryOnly || !can(boardActor, 'sales:board:read')) return json({ error: '需要老板看板权限', code: 'BOSS_BOARD_REQUIRED' }, 403);
       return r4.handle(endpoint, request, { ...session, actor: boardActor });
     }
     if (endpoint === 'hr-people-map') {

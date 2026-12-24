@@ -14,7 +14,9 @@ function fixture(t) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-role-'));
   t.after(() => rmSync(folder, { force: true, recursive: true }));
   const storage = initializeWorkbench(folder);
-  const accounts = createSalesAccounts({ storage, office: { feishuRoles: { [company.tenantKey]: { seller: { boss: 'boss' } } } } });
+  const office = { employeeRoles:{}, workJournalAvailable:true,
+    feishuRoles: { [company.tenantKey]: { seller: { boss: 'boss' } } } };
+  const accounts = createSalesAccounts({ storage, office });
   function person(userId, roles) {
     const identity = { ...company, appId, userId, name: userId, openId: 'ou_' + userId };
     const employee = accounts.directory.login(identity);
@@ -24,11 +26,11 @@ function fixture(t) {
     const session = cookie => accounts.teamSession(cookie, appId, company.tenantKey);
     return { ...employee, signin, session };
   }
-  return { storage, accounts, directory: accounts.directory, person };
+  return { storage, accounts, directory: accounts.directory, person, office };
 }
 
 test('移出销售只撤销销售授权和采集凭据，转交客户后原公司会话仍可进入独立岗位', t => {
-  const { accounts, directory, storage, person } = fixture(t);
+  const { accounts, directory, storage, person, office } = fixture(t);
   const admin = person('负责人', ['admin']);
   const staff = person('seller', ['sales_rep', 'boss']);
   const manager = person('manager', ['sales_manager']);
@@ -50,10 +52,20 @@ test('移出销售只撤销销售授权和采集凭据，转交客户后原公�
   assert.equal(storage.getCustomer('customer').body.events[0].reason, '销售岗位移除交接');
   assert.throws(() => accounts.currentSalesSession(before), { status: 403 });
   assert.equal(accounts.currentSession(staff.session(cookie)), staff.id);
-  assert.equal(staff.session(cookie).pluginRoles.boss, 'boss');
+  assert.equal(staff.session(cookie).pluginRoles['work-journal'], 'employee');
+  assert.equal(staff.session(cookie).pluginRoles.boss, undefined);
+  assert.equal(accounts.boardActorFor(before), null);
+  // A legacy role cannot establish the independent board grant after removal.
+  assert.equal(accounts.boardActorFor(staff.session(staff.signin())), null);
+  office.employeeRoles[staff.id] = { boss:'boss' };
+  assert.equal(accounts.boardActorFor(staff.session(cookie)), null);
+  const board = accounts.boardActorFor(staff.session(staff.signin()));
+  assert.equal(board.boardSummaryOnly, true);
+  assert.equal(board.permissions.includes('customers:read'), false);
   assert.equal(staff.session(cookie).pluginRoles.sales, undefined);
   assert.deepEqual(storage.doc('office-offboarding').entries(), []);
   directory.manage(staff.id, admin.id, 'enable');
+  assert.throws(() => board.assertCurrent(), { status:403 });
   assert.equal(staff.session(cookie).salesRevoked, true);
   assert.equal(accounts.currentSalesSession(staff.session(staff.signin())), staff.id);
 });

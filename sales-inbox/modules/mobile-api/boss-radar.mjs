@@ -2,6 +2,7 @@ import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { can, withBrowserWrite } from '../../platform/authorization.mjs';
 import { updateRadar } from '../../platform/boss-radar.mjs';
+import { summaryDepartment } from '../../platform/board-summary.mjs';
 import { MOBILE_BEARER_PATTERN } from '../shared/contracts.mjs';
 import { assertSalesTenant, fields, invalid, jsonBody, parameters, readSnapshot, wrongMethod } from './shared.mjs';
 
@@ -35,10 +36,12 @@ export function createMobileBossRoutes({ mobileAuth, storage, readBoard, explici
     if (spec === mobileBoard) return readSnapshot(storage, () => {
       identity.actor.assertCurrent();
       const board = readBoard(identity.actor, range);
+      if (identity.actor.boardSummaryOnly) return reply(200, summaryDepartment({ ...board, department:'sales', range }));
       const visible = new Set(board.alerts.map(row => row.id));
       return reply(200, { ...board, handled: scopedMap(doc.get(identity.actor.tenantId) || {}, visible) });
     });
 
+    if (identity.actor.boardSummaryOnly) throw new RequestError(403, '经营汇总只读', { code:'MOBILE_SCOPE_FORBIDDEN' });
     const body = await jsonBody(request, spec.bodyLimit);
     fields(body, ['action', 'id']);
     if (!['mark', 'unmark'].includes(body.action) || typeof body.id !== 'string' ||

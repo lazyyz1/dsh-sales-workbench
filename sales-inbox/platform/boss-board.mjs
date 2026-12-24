@@ -4,9 +4,9 @@ import { dateInTimezone, shiftBusinessDate } from '../business-clock.mjs';
 import { reply } from '../core/http.mjs';
 import { qualityCategories } from '../business-profile.mjs';
 import { attendanceStates } from './department-http-provider.mjs';
+import { summaryBoard, summaryDepartment, bossBoardPath, bossSalesPath } from './board-summary.mjs';
 
-export const bossBoardPath = '/api/boss-board/v1';
-export const bossSalesPath = bossBoardPath + '/departments/sales';
+export { bossBoardPath, bossSalesPath };
 const departments = { sales: '销售', hr: '人事', am: '客户经理', production: '拍剪' };
 const statuses = ['ok', 'delayed', 'unconfigured', 'forbidden'];
 const scalar = value => typeof value === 'string' ? value.slice(0, 120) : '';
@@ -59,6 +59,8 @@ export function createBossBoard({ registry, profile, now, people }) {
     if (!can(actor, 'boss:board')) return reply(403, { error: '没有老板看板权限' });
     if (request.method !== 'GET') return reply(405, { error: '看板只支持读取' });
     const url = new URL(request.url);
+    if (actor.boardSummaryOnly && (url.searchParams.getAll('range').length > 1 ||
+        [...url.searchParams.keys()].some(key => key !== 'range'))) return reply(403, { error:'仅可查看经营汇总' });
     const range = url.searchParams.get('range') || 'today';
     if (!['today', 'week', 'month'].includes(range)) return reply(400, { error: '请选择今天、本周或本月' });
     const timezone = profile().timezone;
@@ -83,6 +85,12 @@ export function createBossBoard({ registry, profile, now, people }) {
     function overlayAttendance(salesBoard, hrBoard) {
       const attendance = new Map(hrBoard?.members.map(row => [row.personId, row.attendance]));
       salesBoard.members = salesBoard.members.map(row => ({ ...row, attendance: attendance.get(row.personId) || 'unknown' }));
+    }
+    if (actor.boardSummaryOnly) {
+      const sales = await loadDepartment('sales');
+      assertActorCurrent(actor);
+      return reply(200, [bossSalesPath, '/sales/team-api/boss-board-sales'].includes(url.pathname)
+        ? summaryDepartment(sales) : summaryBoard(query, [sales]));
     }
     if ([bossSalesPath, '/sales/team-api/boss-board-sales'].includes(url.pathname)) {
       const salesBoard = await loadDepartment('sales');

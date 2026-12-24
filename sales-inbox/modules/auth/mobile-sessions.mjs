@@ -89,8 +89,9 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
   function authorize(personId, identity, assertCurrent, issuing = false) {
     const person = accounts.directory.get(personId);
     if (person?.status !== 'active') deny(403, 'MOBILE_PERSON_INACTIVE', '员工未在职或已停用');
-    if (person.sales_removed) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位已撤销');
     const boss = identity.sessionKind === 'boss_feishu';
+    const summary = boss && !identity.salesView && person.sales_removed && accounts.boardSummaryOnly?.(person);
+    if (person.sales_removed && !summary) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位已撤销');
     const pcOnly = identity.origin === 'pc' && identity.sessionKind === 'sales_pc';
     const feishuSales = !identity.origin && identity.sessionKind === 'sales_feishu';
     if (!boss && !pcOnly && !feishuSales && identity.sessionKind !== 'sales_wecom') invalid();
@@ -99,8 +100,10 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       tenantId: person.feishu_tenant, teamIds: accounts.directory.access(personId).teamIds,
       teamsFor: id => accounts.directory.access(id).teamIds,
     });
+    const boardPermission = p => p === 'boss:board' || p === 'sales:board:read';
     const actor = boss ? Object.freeze({ ...baseActor, sessionKind: identity.sessionKind,
-      permissions: Object.freeze(baseActor.permissions.filter(p => p !== 'customers:write')) }) : baseActor;
+      ...(summary && { boardSummaryOnly:true, scopeOf: p => boardPermission(p) ? baseActor.scopeOf(p) : undefined }),
+      permissions: Object.freeze(baseActor.permissions.filter(p => summary ? boardPermission(p) : p !== 'customers:write')) }) : baseActor;
     let binding;
     if (boss) {
       if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
@@ -130,13 +133,15 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       deny(400, 'MOBILE_SESSION_ARGUMENT', '手机会话类型或参数无效');
     }
     const identity = { sessionKind, bindingId, corpId, userId, ...(pc && { origin: 'pc', salesView: Boolean(options.salesView) }) };
-    const { salesEpoch, credentialEpoch, binding } = authorize(personId, identity, undefined, true);
-    return { ...identity, ...binding, salesEpoch, credentialEpoch };
+    const { salesEpoch, credentialEpoch, binding, actor } = authorize(personId, identity, undefined, true);
+    return { ...identity, ...binding, salesEpoch, credentialEpoch, ...(actor.boardSummaryOnly && { boardSummaryOnly:true }) };
   }
 
   function checkEpochs(saved, current) {
     if (saved.salesEpoch !== current.salesEpoch) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位授权已变化');
     if (saved.credentialEpoch !== current.credentialEpoch) deny(403, 'MOBILE_CREDENTIAL_REVOKED', '登录凭据已撤销');
+    if (Boolean(saved.boardSummaryOnly) !== Boolean(current.boardSummaryOnly))
+      deny(403, 'MOBILE_ACCESS_REVOKED', '看板范围已变化，请重新登录');
   }
 
   // 后台任务不保存登录令牌，也不延长会话。每次执行重新读取人员、岗位、绑定和撤权版本。
@@ -157,12 +162,14 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       if (pc) {
         const parent = accounts.activeTeamLogin(personId, options.pcSessionKey);
         if (!parent || Boolean(parent.session.salesView) !== grant.salesView ||
+            (grant.boardSummaryOnly && (parent.session.salesEpoch ?? 0) !== grant.salesEpoch) ||
             typeof options.parentToken !== 'string' || hash(options.parentToken) !== options.pcSessionKey) invalid();
         // The random HttpOnly parent cookie is the HMAC key. Neither bearer is stored in SQLite.
         const derive = salt => 'dsh_m_' + createHmac('sha256', options.parentToken).update('pc-mobile-v1:' + salt).digest('base64url');
         const reusable = parent.account.mobileSessions?.find(s => s.pcSessionKey === options.pcSessionKey &&
           // 剩余不足 10 分钟就新签：电脑端在剩 2 分钟时会来换票，复用快到期的票只会让它反复来换
-          s.nonce && s.expiresAt - issuedAt > 10 * 60_000 && Object.keys(grant).every(k => s[k] === grant[k]));
+          s.nonce && s.expiresAt - issuedAt > 10 * 60_000 && s.boardSummaryOnly === grant.boardSummaryOnly &&
+          Object.keys(grant).every(k => s[k] === grant[k]));
         if (reusable) return { token: derive(reusable.nonce), expiresAt: reusable.expiresAt };
         const limits = storage.doc('pc-mobile-issuance');
         limits.update(personId, previous => {
@@ -206,7 +213,8 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     if (!(session.expiresAt > now())) deny(401, 'MOBILE_SESSION_EXPIRED', '手机会话已过期');
     if (session.origin === 'pc') {
       const parent = accounts.activeTeamLogin(personId, session.pcSessionKey);
-      if (!parent || Boolean(session.salesView) !== Boolean(parent.session.salesView)) invalid();
+      if (!parent || Boolean(session.salesView) !== Boolean(parent.session.salesView) ||
+          (session.boardSummaryOnly && (parent.session.salesEpoch ?? 0) !== session.salesEpoch)) invalid();
     }
     const { person, actor, salesEpoch, credentialEpoch } = authorize(personId, session, () => {
       const current = inspect(key);
@@ -216,7 +224,7 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       }
       return personId;
     });
-    checkEpochs(session, { salesEpoch, credentialEpoch });
+    checkEpochs(session, { salesEpoch, credentialEpoch, boardSummaryOnly:actor.boardSummaryOnly });
     return { person, session, actor };
   }
 

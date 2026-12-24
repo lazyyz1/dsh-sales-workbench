@@ -15,6 +15,7 @@ import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createHrSigner, hrIdentityHeader } from '../../plugins/dsh-hr-workbench/office-proof.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
+import { serveSummary, summaryRoute } from './standalone-board.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
@@ -513,6 +514,7 @@ export function createHarnessPool({
 }
 
 export function createOfficeGateway({
+  standaloneBossBoard = false,
   coreUrl,
   coreProxyToken,
   workPulseCoreUrl,
@@ -745,6 +747,14 @@ export function createOfficeGateway({
       }
 
       const plugin = pluginForPath(pathname, parsed.searchParams);
+      if (summaryRoute(pathname)) {
+        if (standaloneBossBoard === true) {
+          const token = employeeToken(cookies);
+          const result = await serveSummary(req,res,{ url:parsed, cookie:token ? 'sales_workbench=' + token : '',
+            checkCoreSession, coreUrl, coreProxyToken, fetchImpl });
+          if (result !== 'hr') return;
+        } else if (pathname !== '/boss-board') return errorReply(res,404,'NOT_FOUND','此入口未启用');
+      }
       const document = isDocumentRequest(req);
       const legacySalesPage = document && (pathname === '/sales/team' || pathname === '/sales');
       const salesLanding = plugin === 'sales' && (legacySalesPage || pathname === '/' && req.method === 'GET');
@@ -802,7 +812,8 @@ export function createOfficeGateway({
   server.on('upgrade', async (req, socket, head) => {
     try {
       const path = publicPath(req.url);
-      if (!coreParsed || path === null || /^\/(?:work-pulse|office-api|office-admin|office-login)(?:\/|$)/.test(path)) return socket.destroy();
+      if (!coreParsed || path === null || (standaloneBossBoard && summaryRoute(path)) ||
+          /^\/(?:work-pulse|office-api|office-admin|office-login)(?:\/|$)/.test(path)) return socket.destroy();
       const cookies = req.headers.cookie;
       const requestProfile = session => {
         if (!session) return null;
@@ -897,6 +908,7 @@ async function main() {
   });
 
   const server = createOfficeGateway({
+    standaloneBossBoard: process.env.DSH_OFFICE_STANDALONE_BOSS_BOARD === '1',
     coreUrl,
     coreProxyToken,
     workPulseCoreUrl,

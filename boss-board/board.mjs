@@ -1,11 +1,13 @@
 import { attendanceStates, boardStatuses, metricIdPattern } from './contract.mjs';
 import { resolveDrilldown } from './drilldowns.mjs';
 import { canAccessOwner, canActor } from './registry.mjs';
+import { summaryBoard, summaryDepartment, bossBoardSummaryPath } from './summary.mjs';
 
 export const bossBoardApiPath = '/api/boss-board/v1';
 export const bossBoardViewApiPath = '/api/boss-board/v1/board';
 export const bossBoardDepartmentsApiPath = '/api/boss-board/v1/departments';
 export const bossBoardSalesApiPath = '/api/boss-board/v1/departments/sales';
+export { bossBoardSummaryPath };
 export const bossBoardApiPaths = Object.freeze([bossBoardApiPath, bossBoardViewApiPath, bossBoardDepartmentsApiPath, bossBoardSalesApiPath]);
 
 const scalar = value => typeof value === 'string' ? value.slice(0, 120) : '';
@@ -206,6 +208,11 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
     if (request.method !== 'GET') return jsonReply(405, { error: '看板只支持读取' });
     const url = new URL(request.url);
     const reg = typeof registry === 'function' ? registry() : registry;
+    const summary = actor.boardSummaryOnly || url.pathname === bossBoardSummaryPath;
+    if (summary && (!canActor(actor, 'sales:board:read') ||
+        url.searchParams.getAll('range').length > 1 || [...url.searchParams.keys()].some(key => key !== 'range')))
+      return jsonReply(403, { error: '此入口只支持经营汇总' });
+    if (summary && url.pathname === bossBoardDepartmentsApiPath) return jsonReply(403, { error: '无部门详情权限' });
 
     // Lightweight health/status endpoint (zero snapshot fan-out)
     if (url.pathname === bossBoardDepartmentsApiPath) {
@@ -263,11 +270,19 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
     if ([bossBoardSalesApiPath, '/sales/team-api/boss-board-sales'].includes(url.pathname)) {
       const salesBoard = await loadDepartment('sales');
       actor?.assertCurrent?.();
+      if (summary) return jsonReply(200, summaryDepartment(salesBoard));
       const cachedHr = reg.cachedAttendance(snapshot, actor);
       overlayAttendance(salesBoard, cachedHr, actor);
       return jsonReply(200, salesBoard);
     }
 
+    if (summary) {
+      const ids = ['sales', 'hr'].filter(id => canActor(actor, id + ':board:read') &&
+        (id === 'sales' || reg.departmentMeta(id).configured));
+      const boards = await Promise.all(ids.map(loadDepartment));
+      actor.assertCurrent?.();
+      return jsonReply(200, summaryBoard(query, boards));
+    }
     const ids = reg.listDepartmentIds();
     const results = await Promise.all(ids.map(loadDepartment));
     actor?.assertCurrent?.();

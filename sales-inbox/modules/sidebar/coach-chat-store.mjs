@@ -1,17 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { RequestError } from '../../core/request-error.mjs';
 import { invalid, missing } from '../mobile-api/shared.mjs';
-import { changed, fingerprint } from './coach-conversations.mjs';
+import { changed, fingerprint, owner, retention } from './coach-chat-scope.mjs';
 
-const retention = 30 * 86_400_000;
 const leaseMs = 90_000;
 const busy = () => new RequestError(409, '本轮军师正在回答，请稍后重试', { code:'COACH_REQUEST_IN_PROGRESS' });
 const mismatch = () => new RequestError(409, '请为当前客户或通用问答新建会话', { code:'COACH_CONVERSATION_MISMATCH' });
-
-function owner({ person, actor, session }) {
-  return fingerprint([actor.tenantId, person.id, session.sessionKind, session.bindingId ?? null,
-    session.salesEpoch, session.credentialEpoch]);
-}
 
 export function pruneChat(storage, now) {
   storage.transaction(() => storage.read(db => {

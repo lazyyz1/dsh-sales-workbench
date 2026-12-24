@@ -182,6 +182,12 @@ function startMobile() {
     });
     logout.classList.add('quiet');
     if (active.sessionKind === 'boss_feishu') {
+      if (active.boardSummaryOnly) {
+        const range = url.searchParams.get('range');
+        const target = homePath + 'boss' + (['week','month'].includes(range) ? '?range=' + range : '');
+        if (currentPath() !== target) return navigate(target, true);
+        return bossPage({ bossRequest, person: active.person, signal, show: showBoss, navigate, logout, summaryOnly:true });
+      }
       if (route === 'redline') {
         const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath + 'boss', true);
         return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });

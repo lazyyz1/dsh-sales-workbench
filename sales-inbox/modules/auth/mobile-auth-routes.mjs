@@ -3,6 +3,7 @@ import { actorContext, can } from '../../core/authorization.mjs';
 import { feishuAuthorization, feishuUserInfo } from '../../core/feishu-oauth.mjs';
 import { readBody, reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
+import { bossSalesPath } from '../../platform/board-summary.mjs';
 import { MOBILE_BEARER_PATTERN } from '../shared/contracts.mjs';
 import { createMobileSessions } from './mobile-sessions.mjs';
 import { createOneTime, mobileExchangeLocation, safeMobileNext } from './one-time.mjs';
@@ -27,6 +28,15 @@ function bearer(request) {
 
 export function mobileAuth(request, { sessions, sessionKind, wecomRequired, customer, companyIdentity, ownerTenantFor }) {
   const current = sessions.verify(bearer(request));
+  if (current.actor.boardSummaryOnly) {
+    const { pathname, searchParams } = new URL(request.url);
+    const tenant = companyIdentity?.()?.tenantKey;
+    if (customer || wecomRequired || request.method !== 'GET' ||
+        (pathname !== bossSalesPath && pathname !== '/sales/m-api/boss/board') ||
+        [...searchParams.keys()].some(key => key !== 'range') || searchParams.getAll('range').length > 1 ||
+        !tenant || tenant !== current.actor.tenantId)
+      throw new RequestError(403, '当前会话仅可查看经营汇总', { code: 'MOBILE_SCOPE_FORBIDDEN' });
+  }
   if (customer && current.session.sessionKind === 'boss_feishu') sessions.requireSalesRole(current.person);
   if (wecomRequired && !current.session.bindingId && (current.session.sessionKind === 'sales_feishu' ||
       !current.person.wecomAccounts?.some(row => row.bindingStatus === 'verified'))) {
@@ -94,8 +104,14 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     return storage.transaction(() => {
       const personId = accounts.currentSession(teamSession);
       const person = accounts.directory.get(personId);
-      if (person.sales_removed || (teamSession.salesEpoch ?? 0) !== person.sales_epoch) {
+      const summary = person.sales_removed && !teamSession.salesView && accounts.boardSummaryOnly?.(person);
+      if ((person.sales_removed && !summary) || (teamSession.salesEpoch ?? 0) !== person.sales_epoch) {
         throw new RequestError(403, '销售岗位授权已变化', { code: 'MOBILE_SALES_REVOKED' });
+      }
+      if (summary) {
+        const sessionKind = 'boss_feishu';
+        return { ...sessions.issue(personId, { sessionKind, origin: 'pc', pcSessionKey: teamSession.key, parentToken }),
+          sessionKind, boardSummaryOnly: true };
       }
       const binding = salesBinding(person);
       const boardActor = actorContext(personId, accounts.boardRolesFor(person));
@@ -160,7 +176,10 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
             companyIdentity()?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
         if (flow.purpose === 'bind') once.peekBindTicket(flow.ticket, flow.bindGuard);
         const candidate = accounts.identifyCompanyFeishu(identity, companyIdentity(), flow.epoch, { unassigned: true });
-        if (candidate?.status !== 'active' || candidate.sales_removed) throw new RequestError(403, '员工授权已变化');
+        if (candidate?.status !== 'active' || (candidate.sales_removed &&
+            (flow.purpose !== 'workbench' || !accounts.boardSummaryOnly?.(candidate)))) {
+          throw new RequestError(403, '员工授权已变化');
+        }
         await refreshSalesProfile(candidate);
       }
       let destination = flow.next;
@@ -169,7 +188,13 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
         const company = companyIdentity();
         if (app().id !== flow.appId || company?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
         const person = accounts.identifyCompanyFeishu(identity, company, flow.epoch, { mobile: true });
-        if (person?.status !== 'active' || person.sales_removed) throw new RequestError(403, '员工授权已变化');
+        if (person?.status !== 'active') throw new RequestError(403, '员工授权已变化');
+        if (person.sales_removed) {
+          if (flow.purpose === 'bind' || !accounts.boardSummaryOnly?.(person)) throw new RequestError(403, '员工授权已变化');
+          // Do not carry a sales deep link, customer selector or old view into a summary-only login.
+          destination = '/sales/m/boss';
+          return once.issueExchangeCode({ personId:person.id, sessionKind:'boss_feishu', next:destination });
+        }
         // A legacy WeCom-first ticket has no initiating Feishu session. During the pilot it
         // may continue the login, but only the authenticated reception flow can bind a number.
         const firstLogin = flow.purpose === 'bind' && accounts.singleReception?.(person);

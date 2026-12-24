@@ -17,7 +17,7 @@ import { createSiliconFlowTranscription } from './siliconflow-asr.mjs';
 import { createDoubaoAsr } from './doubao-asr.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
-import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath } from '../boss-board/board.mjs';
+import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath, bossBoardSummaryPath } from '../boss-board/board.mjs';
 import { acquireSchedulerLease } from './core/scheduler.mjs';
 import { bridgePrefix } from './work-pulse-bridge/index.mjs';
 import { assembleWorkJournal, journalPath } from '../integrations/work-journal/host.mjs';
@@ -123,6 +123,13 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       return isPulse(request) ? core.workPulseBridge(request) : reply(401, { error: '需要 Work Pulse 服务身份' });
     }
     if (pulseToken && isPulse(request)) return reply(403, { error: '此凭据仅可用于内部服务桥' });
+    if (!trustedTeam && path === '/internal/boss-board/summary' && bossBoard) {
+      if (!isHarness(request)) return reply(401, { error:'需要办公网关身份' });
+      if (request.method !== 'GET') return reply(405, { error:'只允许读取经营汇总' });
+      const target = new URL(request.url);
+      target.pathname = bossBoardSummaryPath;
+      return bossBoard.handleWeb(new Request(target, { headers:{ cookie:request.headers.get('cookie') || '' } }));
+    }
     if (bossBoard && (trustedTeam ? bossWeb(path) : [bossBoardApiPath, bossBoardSalesApiPath].includes(path))) return bossBoard.handleWeb(request);
     if (salesEnabled && !trustedTeam && path === '/internal/intake/directory-event') return core.handleIntakeDirectoryEvent(request);
     if (!trustedTeam && path === '/internal/office-session') {

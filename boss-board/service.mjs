@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   bossBoardApiPaths,
+  bossBoardSummaryPath,
   createStandaloneBossBoard,
 } from './board.mjs';
 import { createHttpDepartmentProvider } from './http-provider.mjs';
@@ -137,7 +138,8 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
       if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
       return staticFiles.get(url.pathname)(request);
     }
-    if (url.pathname !== '/boss-board' && !bossBoardApiPaths.includes(url.pathname)) return jsonResponse(404, { error: '找不到此操作' });
+    if (url.pathname !== '/boss-board' && url.pathname !== bossBoardSummaryPath &&
+        !bossBoardApiPaths.includes(url.pathname)) return jsonResponse(404, { error: '找不到此操作' });
     const host = getHost();
     if (!host || (isHarnessManager && !host.resolveTeamActor)) return jsonResponse(503, { status: 'unconfigured', error: '老板看板服务尚未连接' });
     // All transports, including Harness, must resolve the current employee before accessing the board.

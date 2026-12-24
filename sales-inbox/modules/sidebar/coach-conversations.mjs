@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { changed, fingerprint } from './coach-chat-scope.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { invalid } from '../mobile-api/shared.mjs';
 
-export const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export { changed, fingerprint };
 const busy = () => new RequestError(409, '本轮军师正在回答，请稍后重试', { code:'COACH_REQUEST_IN_PROGRESS' });
-export const changed = () => new RequestError(409, '参考资料已变化，请重新提问', { code:'VERSION_CONFLICT' });
 
 // 单个 Core 内共享两个入口的幂等键。仅保留最近的已核价输出，不把聊天内容写进请求日志或文档库。
 const stores = new WeakMap();

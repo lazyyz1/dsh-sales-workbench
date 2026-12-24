@@ -14,6 +14,8 @@ import { defaultBusinessProfile } from '../sales-inbox/business-profile.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { ensureSchema, connect } from '../sales-inbox/store/schema.mjs';
 import { createWorkbench } from '../sales-inbox/store/index.mjs';
+import { createOneTime } from '../sales-inbox/modules/auth/one-time.mjs';
+import { fingerprint } from '../sales-inbox/modules/sidebar/coach-conversations.mjs';
 
 const base = '/sales/m-api/coach/';
 const frame = content => 'data: ' + JSON.stringify({ choices:[{ delta:{ content } }] }) + '\n\n';
@@ -66,6 +68,74 @@ async function denied(response,status,code) {
   assert.equal(response.status,status);
   assert.equal((await response.json()).code,code);
 }
+
+function managerFixture(f, person = f.seller, pilot = false) {
+  const policy = f.accounts.salesPolicy;
+  const tenant = person.feishu_tenant;
+  f.office.salesGovernance = { tenantKey:tenant };
+  f.office.employeeRoles[f.admin.id] = { sales:'admin' };
+  if (pilot) f.office.singleReception = { enabled:true, employeeIds:[person.id] };
+  const department = 'od_sales';
+  f.write(db => db.prepare("UPDATE people_access SET roles='[]' WHERE person_id=?").run(person.id));
+  policy.setPolicy(tenant, f.admin.id, { version:0, departments:[department] }, f.office);
+  const current = () => f.directory.get(person.id);
+  policy.observe(current(), department);
+  const change = action => policy.changeManager(current(), f.admin.id, action, f.office);
+  const rows = () => f.storage.read(db => db.prepare('SELECT * FROM coach_chat_turns WHERE person_id=? ORDER BY id').all(person.id));
+  return { current, policy, change, rows };
+}
+
+for (const pilot of [false, true]) test('军师历史：单独任免管理职责会撤旧票，原会话可读可续聊，重放不重复扣额 ' + pilot,async t=>{
+  const f = setup(t,c=>c.mode==='understanding'?plan:basic);
+  const { current, change, rows } = managerFixture(f, f.seller, pilot);
+  const old = f.token();
+  const once = createOneTime({storage:f.storage,accounts:f.accounts,sessions:f.sessions,now:f.now});
+  const pending = once.issueExchangeCode({ personId:f.seller.id,sessionKind:'sales_wecom',corpId:f.corp,userId:f.seller.name });
+  const body = {customerId:f.id,requestId:'one',question:'如何跟进？'};
+  const first = await events(await f.post(body));
+  const id = first.meta.conversationId;
+  await events(await f.post({requestId:'general',question:'怎么回复？'}));
+  const other = await events(await f.post({requestId:'another',question:'仅同事可见'},f.manager));
+  const before = rows();
+  assert.equal(before.length,2);
+  assert.equal((await f.get('conversations')).items.length,2);
+  f.advance(1000);
+  change('appoint');
+  assert.equal(current().sales_epoch,1);
+  assert.equal(f.accounts.officeRolesFor(current()).sales,'manager');
+  assert.throws(()=>f.sessions.verify(old),{code:'MOBILE_SALES_REVOKED'});
+  assert.throws(()=>once.exchange(pending),{code:'MOBILE_SALES_REVOKED'});
+  assert.equal(rows().length,2);
+  assert.notEqual(rows()[0].scope,before[0].scope);
+  assert.deepEqual((await f.get('conversations?customerId='+f.id)).items.map(x=>x.conversationId),[id]);
+  const path='conversations/'+id;
+  const firstRead = await f.get(path);
+  assert.equal(firstRead.messages[1].messageId,first.answer.messageId);
+  const used=f.used();
+  assert.deepEqual((await events(await f.post(body))).answer,first.answer);
+  assert.equal(f.used(),used);
+  await denied(await f.post({...body,question:'另一请求'}),409,'IDEMPOTENCY_KEY_REUSED');
+  const second = await events(await f.post({customerId:f.id,conversationId:id,question:'然后呢',requestId:'two'}));
+  assert.equal(f.prompts.at(-1).context.turns.length,1);
+  const previous = f.token();
+  change('remove');
+  assert.equal(current().sales_epoch,2);
+  assert.equal(f.accounts.officeRolesFor(current()).sales,'sales');
+  assert.throws(()=>f.sessions.verify(previous),{code:'MOBILE_SALES_REVOKED'});
+  assert.equal(rows().length,3);
+  assert.equal(rows()[0].at,before[0].at);
+  assert.equal(rows()[0].body,before[0].body);
+  assert.equal(rows()[0].id,before[0].id);
+  assert.equal((await f.get(path)).messages[3].messageId,second.answer.messageId);
+  assert.equal((await f.get('conversations')).items.length,2);
+  await f.get(path,{who:f.manager,status:404});
+  await f.get('conversations/'+other.meta.conversationId,{status:404});
+  assert.equal((await f.get('conversations',{who:f.manager})).items.length,1);
+  f.advance(30*86400000-1000);
+  assert.equal((await f.get(path)).messages.length,2);
+  f.advance(1000);
+  await f.get(path,{status:404});
+});
 
 test('core 新接口按轮计费、逐次结算、校验长度和跨模式，超过六轮可追问和重放',async t=>{
   const f = setup(t,c=>c.mode==='understanding'?plan:basic);
@@ -914,4 +984,190 @@ test('客户没有画像和沟通记录时照常检索知识库回答并附有�
 test('没有材料的客户，推荐问题包含产品价格',async t=>{
   const f=setup(t);
   assert.deepEqual((await f.get('suggestions?customerId='+f.id)).items.map(x=>x.id),['icebreak','catalog','pain_call','compare']);
+});
+
+test('军师历史：免职后原引用、原材料及截图逐轮复核，失效草稿和旧报价不能回放',async t=>{
+  let batch={text:'客户：想问一下价格。'};
+  const f=setup(t,c=>c.mode==='understanding'?{...plan,price:true}:
+    {text:'招生坊单人7800元。',refs:['K1'],drafts:[{text:'招生坊单人7800元。',refs:['K1']}]});
+  const {change}=managerFixture(f);
+  change('appoint');
+  const api=withKnowledge(f,{confirmedBatch:()=>batch});
+  const request={requestId:'saved',question:'招生坊多少钱？',customerId:f.id,batchIds:['shot']};
+  const result=await events(await api.post(request));
+  const detail=async()=> (await api.detail(result.meta.conversationId)).messages[1];
+  assert.match((await detail()).text,/7800/);
+  change('remove');
+  assert.match((await detail()).text,/7800/);
+  api.change('7800 元','7980 元');
+  const stale=await detail();
+  assert.equal(stale.stale,true);
+  assert.doesNotMatch(stale.text,/7800/);
+  assert.deepEqual(stale.drafts,[]);
+  await denied(await api.post(request),409,'VERSION_CONFLICT');
+  batch=null;
+  await denied(await api.post(request),409,'BATCH_NOT_CONFIRMED');
+  assert.deepEqual((await detail()).drafts,[]);
+});
+
+test('军师历史：任免不放宽客户归属、勿扰、工作号、部门失权和复职边界',async t=>{
+  const f=setup(t,c=>c.mode==='understanding'?plan:basic);
+  const {change,current,policy,rows}=managerFixture(f);
+  const chat=async requestId=>(await events(await f.post({requestId,customerId:f.id,question:'怎么回复'}))).meta.conversationId;
+  const first=await chat('first');
+  change('appoint');
+  const original=f.storage.getCustomer(f.id).body;
+  const coworker=await events(await f.post({requestId:'colleague',customerId:'colleague',question:'怎么回复'},f.manager));
+  await f.get('conversations/'+coworker.meta.conversationId,{status:404});
+  await denied(await f.post({requestId:'not-own',customerId:'colleague',question:'怎么回复'}),403,'READ_ONLY');
+  f.change({owner:{id:f.manager.id,name:f.manager.name}});
+  f.change({owner:original.owner});
+  await f.get('conversations/'+first,{status:404});
+  const second=await chat('second');
+  change('remove');
+  f.change({crmV2:{...original.crmV2,contactRestricted:true}});
+  await f.get('conversations/'+second,{status:404});
+  assert.equal(rows().length,0);
+  f.change({crmV2:original.crmV2});
+  await chat('third');
+  f.directory.bind(f.seller.id,{corpId:f.corp,userId:'second'});
+  change('appoint');
+  const alt=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:'second'}).token;
+  const read=token=>f.core.routes.get(base+'conversations')(f.request('conversations',undefined,token));
+  assert.deepEqual((await (await read(alt)).json()).items,[]);
+  f.directory.unbindWecom(f.seller.id,f.seller.name,f.corp);
+  assert.equal(rows().length,0);
+  const compose=async key=>{
+    const token=f.sessions.issue(f.seller.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:'second'}).token;
+    await events(await f.core.routes.get(base+'chat')(f.request('chat',{requestId:key,question:'如何提问'},token)));
+    return token;
+  };
+  const old=await compose('fourth');
+  policy.observe(current(),'od_other');
+  assert.throws(()=>f.sessions.verify(old),{status:403});
+  assert.equal(rows().length,0);
+  policy.observe(current(),'od_sales');
+  const active=await compose('fifth');
+  f.directory.offboard(f.seller.id,null,'offboarding-revoke',{source:'feishu-event'});
+  assert.throws(()=>f.sessions.verify(active),{status:403});
+  assert.equal(rows().length,0);
+  f.directory.restoreEmployment(f.seller.id,'feishu-event');
+  policy.observe(current(),'od_sales');
+  assert.equal(rows().length,0);
+  assert.throws(()=>f.sessions.verify(active),{status:403});
+});
+
+test('军师历史：任命中断在途回答，旧租约不能完成或覆盖已保留轮次',async t=>{
+  const gate=Promise.withResolvers(),started=Promise.withResolvers();
+  const f=setup(t,c=>{
+    if(c.mode==='understanding')return plan;
+    if(c.question==='挂起的问题'){started.resolve();return gate.promise;}
+    return basic;
+  });
+  const {change,rows}=managerFixture(f);
+  const {meta}=await events(await f.post({question:'原始问题',requestId:'first'}));
+  const request={question:'挂起的问题',requestId:'pending',conversationId:meta.conversationId};
+  const response=await f.post(request);
+  await started.promise;
+  assert.equal(rows().length,2);
+  change('appoint');
+  gate.resolve(basic);
+  const result=await events(response);
+  assert.ok(result.error && !result.answer && !result.delta);
+  assert.equal(rows().length,1);
+  assert.equal(rows()[0].lease,null);
+  assert.equal((await f.get('conversations/'+meta.conversationId)).messages.length,2);
+});
+
+test('军师历史：已有库任免迁移失败整体回滚，再次初始化无结构变更或重复轮次',async t=>{
+  const f=setup(t,c=>c.mode==='understanding'?plan:basic);
+  const {change,rows,current}=managerFixture(f);
+  const body={customerId:f.id,question:'怎么回复',requestId:'old'};
+  const first=await events(await f.post(body));
+  const before=rows(),token=f.token();
+  const schema=()=>f.storage.read(db=>db.prepare("SELECT sql FROM sqlite_schema WHERE name LIKE 'coach_chat_%' ORDER BY name").all());
+  const ddl=schema();
+  f.write(db=>db.exec("CREATE TRIGGER fail_restore BEFORE INSERT ON coach_chat_turns BEGIN SELECT RAISE(ABORT,'模拟恢复失败'); END"));
+  assert.throws(()=>change('appoint'),/模拟恢复失败/);
+  assert.equal(f.accounts.officeRolesFor(current()).sales,'sales');
+  assert.equal(current().sales_epoch,0);
+  assert.equal(f.sessions.verify(token).person.id,f.seller.id);
+  assert.deepEqual(rows(),before);
+  f.write(db=>db.exec('DROP TRIGGER fail_restore'));
+  change('appoint');
+  const db=connect(f.storage.filename);
+  try {
+    ensureSchema(db);
+    assert.equal(db.prepare('PRAGMA quick_check').get().quick_check,'ok');
+    assert.equal(db.prepare('SELECT count(*) n FROM coach_chat_turns').get().n,1);
+  } finally { db.close(); }
+  assert.deepEqual(schema(),ddl);
+  const reopened=createWorkbench(f.folder,null,{sqlite:true});
+  t.after(()=>reopened.close());
+  const history=await withKnowledge(f,{storage:reopened}).detail(first.meta.conversationId);
+  assert.equal(history.messages[1].messageId,first.answer.messageId);
+  f.write(db=>db.prepare('UPDATE people SET sales_epoch=sales_epoch+1 WHERE id=?').run(f.seller.id));
+  assert.equal(rows().length,0);
+});
+
+test('军师历史：无号电脑和手机按原入口保留，首次核验不将两种历史合并到工作号',async t=>{
+  const f=setup(t,c=>c.mode==='understanding'?plan:basic);
+  const login={appId:'app',tenantKey:'tenant',openId:'ou_trial',userId:'trial',name:'试点'};
+  const person=f.directory.login(login,null,{unassigned:true});
+  const {change,rows}=managerFixture(f,person,true);
+  const pc=()=>{
+    const cookie=f.accounts.loginCompanyFeishu(login,login).headers.get('set-cookie').split(';')[0];
+    const session=f.accounts.teamSession(cookie,login.appId,login.tenantKey);
+    return f.core.mobileLogin.issuePcSession(session,cookie.split('=')[1]).token;
+  };
+  const phone=()=>f.sessions.issue(person.id,{sessionKind:'sales_feishu'}).token;
+  const post=async (id,bearer)=>events(await f.core.routes.get(base+'chat')(f.request('chat',{question:id,requestId:id},bearer)));
+  const list=async token=>(await (await f.core.routes.get(base+'conversations')(f.request('conversations',undefined,token))).json()).items;
+  const pcOld=pc(), mobileOld=phone();
+  await post('电脑问题',pcOld);
+  await post('手机问题',mobileOld);
+  change('appoint');
+  assert.throws(()=>f.sessions.verify(pcOld),{status:403});
+  assert.throws(()=>f.sessions.verify(mobileOld),{status:403});
+  assert.deepEqual((await list(pc())).map(row=>row.title),['电脑问题']);
+  assert.deepEqual((await list(phone())).map(row=>row.title),['手机问题']);
+  f.directory.bind(person.id,{corpId:f.corp,userId:'trial'});
+  const bound=f.sessions.issue(person.id,{sessionKind:'sales_wecom',corpId:f.corp,userId:'trial'}).token;
+  assert.deepEqual(await list(bound),[]);
+  assert.equal(rows().length,2);
+  await post('核验后的问题',bound);
+  change('remove');
+  assert.equal(rows().length,3);
+  assert.deepEqual((await list(pc())).map(row=>row.title),['核验后的问题']);
+});
+
+test('军师历史：任免只能续接原租户、本人当前销售任期和凭据版本中可核验的记录',async t=>{
+  const f=setup(t,c=>c.mode==='understanding'?plan:basic);
+  const {change,current,rows}=managerFixture(f);
+  const id=current().id;
+  f.write(db=>db.prepare("INSERT INTO people_events(person_id,type,at,detail) VALUES (?,'test-revocation',?,?)")
+    .run(id,new Date(f.now()).toISOString(),JSON.stringify({credentialsRevoked:true})));
+  const valid=await events(await f.post({question:'本人可读',requestId:'valid'}));
+  const row=rows()[0];
+  const epoch=f.accounts.credentialEpoch(id,{mobile:true});
+  assert.ok(epoch>0);
+  const forge=(key,tenant,sales,credentials,binding=row.binding_id)=>{
+    const scope=fingerprint([tenant,id,'sales_wecom',row.binding_id,sales,credentials]);
+    const payload=JSON.parse(row.body);
+    Object.assign(payload.meta,{conversationId:key,requestId:key});
+    payload.user.text='不可见';
+    f.write(db=>db.prepare(`INSERT INTO coach_chat_turns(scope,person_id,binding_id,conversation_id,
+      request_key,input_hash,at,body) VALUES(?,?,?,?,?,?,?,?)`).run(scope,id,binding,key,
+      fingerprint([scope,key]),row.input_hash,row.at,JSON.stringify(payload)));
+  };
+  forge('different-tenant','other',0,epoch);
+  forge('different-credential','tenant',0,0);
+  forge('different-epoch','tenant',99,epoch);
+  forge('wrong-binding','tenant',0,epoch,row.binding_id+111);
+  assert.equal(rows().length,5);
+  change('appoint');
+  assert.equal(rows().length,1);
+  assert.deepEqual((await f.get('conversations')).items.map(item=>item.conversationId),[valid.meta.conversationId]);
+  for(const key of ['different-tenant','different-credential','different-epoch','wrong-binding'])
+    await f.get('conversations/'+key,{status:404});
 });

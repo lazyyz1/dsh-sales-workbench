@@ -15331,7 +15331,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
               onClick: async () => await askConfirm('将「' + person.name + '」移出销售名单？通讯录同步会保留此设置。名下客户仍会保留，管理员可另行转交。') &&
                 void save({ action: 'dismiss', id: person.id }) }),
             person.id !== currentPersonId && quietButton('移出销售岗位', { disabled: working,
-              onClick: async () => await askConfirm('移出「' + person.name + '」的销售岗位？将解除企微绑定，并按原岗位规则交接客户。若是员工离职后保留原号，请取消，在飞书确认离职后到「公司管理 → 企微工作号」指定接管人。') &&
+              onClick: async () => await askConfirm('移出「' + person.name + '」的销售岗位？将撤销销售会话、清理本人军师历史、解除企微绑定并按原规则交接客户。仍在职且单独获授老板权限的人重新登录后仅可看经营汇总。若离职后保留原号，请取消，在飞书确认离职后到「公司管理 → 企微工作号」指定接管人。') &&
                 void save({ action: 'disable', id: person.id }) })),
           !person.receptionState && person.status === 'active' && h('details', { className: 'sales-nset-disclosure', style: { borderBottom: 0, padding: '4px 0 0' } },
             h('summary', { style: { fontSize: '12px', color: 'var(--subtle)' } }, person.wecomBound ? '换绑企微账号' : '手动绑定企微账号'),

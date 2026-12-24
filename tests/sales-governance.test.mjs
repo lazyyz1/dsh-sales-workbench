@@ -53,6 +53,18 @@ function setup(t,employee) {
   return {ids,office,accounts,directory,get,roles,login,session,request,root,row,manage,policy,enable,storage,gate};
 }
 
+test('2B 主部门变化后旧任命版本失效，员工页显示最近核验时间',async t=>{
+  const f=setup(t);await f.enable();
+  const before=await f.row(4);
+  const checkedAt='2026-12-24T07:00:00.000Z';
+  f.storage.doc('office-directory-state').set('profile:'+f.ids[4],{checkedAt,primaryDepartmentId:'od_another'});
+  const after=await f.row(4);
+  assert.equal(after.departmentCheckedAt,checkedAt);
+  assert.notEqual(before.salesAccessVersion,after.salesAccessVersion);
+  assert.equal((await f.manage(4,'appoint',f.root,before.salesAccessVersion)).status,409);
+  assert.equal(f.roles(4).sales,'sales');
+});
+
 test('主部门预览直接读取飞书，兼职和人工停用不新增，保存后立即生效且保留独立岗位',async t=>{
   const f=setup(t,async id=>({
     status:{is_resigned:false,is_activated:true},department_ids:[dept,'od_other'],

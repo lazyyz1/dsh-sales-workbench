@@ -93,6 +93,7 @@ export function createOneTime({ storage, accounts, sessions, now = Date.now }) {
       const person = accounts.directory.get(grant.personId);
       const receptionState = grant.sessionKind !== 'boss_feishu' && accounts.receptionState?.(person);
       return { ...issued, sessionKind: grant.sessionKind, person: { id: person.id, name: person.name },
+        ...(grant.boardSummaryOnly && { boardSummaryOnly: true }),
         ...(receptionState && receptionState !== 'disabled' && { receptionState }) };
     });
     if (result instanceof RequestError) throw result;

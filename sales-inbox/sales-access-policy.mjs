@@ -2,6 +2,7 @@ import { configuredOfficeRoles, isSalesDelegate, pluginRolesFor } from './plugin
 import { RequestError } from './core/request-error.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { auditPerson } from './people.mjs';
+import { carryManagerChats } from './modules/sidebar/coach-chat-scope.mjs';
 
 const validDepartment = id => typeof id === 'string' && /^od[-_][\w-]{1,128}$/.test(id);
 const salesRoles = new Set(['super_admin','admin','owner','manager','sales','sales_manager','sales_rep']);
@@ -18,7 +19,7 @@ export function verifiedDepartment(user) {
   return id && ids.includes(id) && (validDepartment(id) || id === '0') ? id : null;
 }
 
-export function createSalesPolicy({ storage, directory, office, now }) {
+export function createSalesPolicy({ storage, directory, office, now, mobileCredentialEpoch }) {
   const rules = storage.doc('office-sales-departments');
   const exceptions = storage.doc('office-sales-exceptions');
   const grants = storage.doc('office-sales-grants');
@@ -175,12 +176,14 @@ export function createSalesPolicy({ storage, directory, office, now }) {
       if (!before.eligible || isSalesDelegate(before.plugins) !== (action === 'remove'))
         throw new RequestError(409, '请核对当前管理员身份和主部门授权');
       const epoch = current.sales_epoch + 1;
-      db.prepare('UPDATE people SET sales_epoch=? WHERE id=?').run(epoch,current.id);
-      revokeMobilePerson(storage, current.id, {}, 'MOBILE_SALES_REVOKED');
-      if (action === 'remove') managers.delete(current.id);
-      else managers.set(current.id, {tenant:current.feishu_tenant, user:current.feishu_user_id,
-        department:grants.get(current.id).departmentId, epoch, actor, at:time()});
-      auditPerson(db, current.id, actor, 'sales-manager', time(), {action, epoch});
+      carryManagerChats(db, current, mobileCredentialEpoch(current.id), epoch, now(), () => {
+        db.prepare('UPDATE people SET sales_epoch=? WHERE id=?').run(epoch,current.id);
+        revokeMobilePerson(storage, current.id, {}, 'MOBILE_SALES_REVOKED');
+        if (action === 'remove') managers.delete(current.id);
+        else managers.set(current.id, {tenant:current.feishu_tenant, user:current.feishu_user_id,
+          department:grants.get(current.id).departmentId, epoch, actor, at:time()});
+        auditPerson(db, current.id, actor, 'sales-manager', time(), {action, epoch});
+      });
     });
   }
   return { policy, validatePolicy, setPolicy, observe, override, resolve, decision, projection, useDepartment, changeManager };

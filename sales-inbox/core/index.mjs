@@ -117,6 +117,7 @@ import { DailyError } from '../sales-daily.mjs';
 import { createIntakeHostSync, intakeEventsFetcher } from '../modules/intake-master/host-sync.mjs';
 import { collectSalesBoardV2Signals } from '../platform/boss-board-v2-signals.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
+import { bossBoardSummaryPath } from '../platform/board-summary.mjs';
 import { MOBILE_BEARER_PATTERN } from '../modules/shared/contracts.mjs';
 import { createMobileBossRoutes } from '../modules/mobile-api/boss-radar.mjs';
 import { createMobileSpaHandler } from '../modules/mobile-web/spa-handler.mjs';
@@ -793,7 +794,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const reviewAllowed = can(actor, 'quality:review');
     const fullDirectory = ['boss:board','sales:board:read'].every(permission =>
       (actor.scopeOf?.(permission) ?? actor.dataScope) === 'ALL');
-    const mobileAccess = actor.sessionKind === 'boss_feishu' && customerAccess.snapshot({
+    const mobileAccess = !actor.boardSummaryOnly && actor.sessionKind === 'boss_feishu' && customerAccess.snapshot({
       actor, session: { sessionKind: actor.sessionKind }, workspaceTenant: mobileTenant,
       ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant,
     });
@@ -802,7 +803,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       companyRollup:query.companyRollup === true && query.scope === 'ALL',
       allowedPersonIds: allowed, scoped, accounts, reviewAllowed, customerFactsCompact: chatWorkspace.customerFactsCompact,
       canReviewOwner: id => canAccessOwner(actor, id, 'quality:review') });
-    return salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null, mobileAccess),
+    return salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: actor.boardSummaryOnly ? null : scoped => bossRadar(scoped, allowed !== null, mobileAccess),
       handledRadar: () => storage.doc('boss-radar-handled').get(companyIdentity()?.tenantKey || 'default') || {},
       quality: quality.summaries, profile: readProfile(), reviewAllowed,
       customerDetails: can(actor, 'customers:read'), at, dates, scoped });
@@ -1316,6 +1317,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
           await actor.assertCurrent?.();
           const person = accounts.directory?.get(actor.realActorId);
           if (person?.feishu_tenant !== tenantKey || !accounts.boardRolesFor(person).includes('boss') ||
+              (person.sales_removed && (!accounts.boardSummaryOnly(person) || !actor.boardSummaryOnly)) ||
               !can(actor, 'boss:board') || !can(actor, 'sales:board:read')) {
             return reply(403, { error: '没有销售看板权限', code: 'FORBIDDEN_SCOPE' });
           }
@@ -1329,6 +1331,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
       if (!signedIn) return reply(401, { error: '请用公司的飞书账号扫码登录' });
       const actor = accounts.boardActorFor(signedIn);
+      if (new URL(request.url).pathname === bossBoardSummaryPath &&
+          (!actor || signedIn.configuredBoardRole !== 'boss' || !explicitBoss(signedIn.person.id))) {
+        return reply(403, { error:'仅限本公司明确授权的老板', code:'PLUGIN_DENIED' });
+      }
       if (!actor || (new URL(request.url).pathname === bossSalesPath && !can(actor, 'sales:board:read'))) {
         return reply(403, { error: '你没有老板看板岗位权限，请联系管理员', code: 'PLUGIN_DENIED' });
       }

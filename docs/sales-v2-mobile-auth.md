@@ -66,6 +66,14 @@
 
 `GET /api/boss-board/v1/departments/sales` 支持 B 签发的 `boss_feishu` Bearer。核心按当前公司租户复核员工身份、会话和 `boss:board`、`sales:board:read` 两项权限。无效会话返回 401，岗位或权限被撤销返回 403。显式配置的 `resolveMobileActor` 优先。
 
+### 移出销售后重新登录的只读经营汇总
+
+- 适用于同一公司仍在职、已移出销售且在 `office.employeeRoles` 中按内部员工 ID 单独授权 `boss` 的员工。旧岗位、兼容的飞书映射、仅人事授权、跨公司、离职、占位及移除名单的身份均不能据此获得汇总权限。未移出销售的原看板身份沿用原有范围。
+- 移出销售时旧销售票、老板票、尚未兑换的交换码和电脑派生票全部失效。移出前发起的飞书回调、移出前的电脑父会话不可签出新看板票。重新通过飞书 `purpose=boss` 或 `purpose=workbench` 登录只返回 `/sales/m/boss`，忽略原客户链接和筛选。企微绑定回调不适用。
+- 换码响应和电脑派生响应均为 `sessionKind: "boss_feishu"`，新增 `boardSummaryOnly: true`。服务端在签发、换码、每次验票及异步复验时重新检查岗位、版本与原始范围。电脑派生票还须校验父会话。客户端不能通过移除标记扩权。恢复销售岗位后，汇总票也不得直接升级。
+- 此票仅允许读取 `GET /api/boss-board/v1/departments/sales` 和 `GET /sales/m-api/boss/board` 的经营指标，以及主动登出。汇总接口只接受单个 `range=today|week|month` 参数，缺省为今天。返回白名单数字、固定指标文案和时间范围，不含成员明细、客户、提醒、原件、企微号、个体出勤和处理回执。
+- 客户列表（含 `focus=saPipeline`）、客户明细、录音、截图、军师、红线、工作号、雷达写入和其他业务请求均拒绝。企微和手机飞书销售会话仍要求当前销售资格。通过旧链接打开手机端时，只读票仅进入汇总页面。
+
 从 `sales-inbox/modules/auth/mobile-sessions.mjs` 导入 `createMobileSessions({ storage, accounts, now = Date.now, ttlMs = 43200000 })`。`accounts` 使用同一工作台的 `createSalesAccounts` 实例，沿用该实例的 Office 岗位配置。`ttlMs` 是正整数毫秒数。
 
 | 方法 | 参数和返回值 |
@@ -93,7 +101,7 @@
 Token 由 `dsh_m_` 加 32 个随机字节的 base64url 编码组成。签发只返回一次原串，数据库仅保存其 SHA-256 十六进制摘要。默认有效期 12 小时，校验不续期。
 
 1. 校验 token 格式，通过手机索引定位员工，并在同一 SQLite 快照内核对文档记录。到达 `expiresAt` 即过期。
-2. 两类会话都要求人员在职、`sales_removed=0`，且签发时的 `salesEpoch` 和 `credentialEpoch` 与当前手机授权版本一致。
+2. 均要求人员在职，签发时的 `salesEpoch` 和 `credentialEpoch` 与当前手机授权版本一致。除上述重新登录的只读经营汇总票外，均要求 `sales_removed=0`。汇总标记与当前授权范围不再匹配时拒绝请求。
 3. 企微必须匹配签发时的绑定行 ID、员工 ID、企业 ID、成员 ID，行状态须为 `active` 且核验状态为 `verified`。同一企微号解绑后重新绑定会获得新的绑定行 ID。
 4. 飞书看板只认 `core.json` 里 `office.employeeRoles` 显式配置的 `boss` 角色，每次请求都复核。旧的 admin、manager、owner 角色不会自动获得看板，撤销配置后旧会话即时失效（403 `MOBILE_BOARD_FORBIDDEN`）。
 5. 管理员单号解绑、换绑、最后一个未验证号重选会使原有 PC 凭据版本递增。新审计事件以 `mobileBindingOnly: true` 标记该范围。`accounts.credentialEpoch(id)` 沿用 PC 语义，`accounts.credentialEpoch(id, { mobile: true })` 只计员工级凭据撤销。其他已验证绑定继续使用签发时的原始版本。
@@ -103,7 +111,7 @@ Token 由 `dsh_m_` 加 32 个随机字节的 base64url 编码组成。签发只�
 | 入口或事件 | 手机会话与流 | PC 会话 |
 | --- | --- | --- |
 | 飞书确认离职，员工级 `revocation.revoke`（包括角色、权限、停用等类型） | 全部撤销 | 沿用员工级凭据清除 |
-| `salesRole.remove` 移出销售 | 全部撤销，包括飞书手机看板 | 保留公司会话，销售权限按原版本校验 |
+| `salesRole.remove` 移出销售 | 全部旧票撤销，包括手机看板。当前显式老板可重新登录只读汇总 | 保留其他独立岗位，原销售及老板派生权限失效，看板须重新登录 |
 | 普通角色实际变更、首次设团队管理员 | 全部撤销 | 沿用原角色校验；从显式授权角色重设时仍清除 PC 会话 |
 | 自助单号解绑、通讯录删除、释放非唯一未验证号、核验降级 | 只撤销对应绑定 | 保留 |
 | 管理员解绑或换绑主号、最后一个未验证号重选 | 只撤销释放的绑定，保留其他有效绑定和飞书手机看板 | 依原行为清除该员工 PC 会话 |

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>经营汇总 · 老板看板</title>
+  <link rel="stylesheet" href="/boss-board-static/summary.css">
+  <script defer src="/boss-board-static/summary.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <span class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>老板看板</span>
+      <span class="read-only">只读</span>
+      <a href="/office-logout" id="logout">退出登录</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="toolbar">
+      <div>
+        <h1>经营汇总</h1>
+        <p id="period"></p>
+      </div>
+      <div class="actions">
+        <div class="ranges" role="group" aria-label="统计周期">
+          <button type="button" data-range="today">今天</button>
+          <button type="button" data-range="week">本周</button>
+          <button type="button" data-range="month">本月</button>
+        </div>
+        <button type="button" id="refresh">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/></svg>
+          刷新
+        </button>
+      </div>
+    </div>
+    <div id="board" aria-busy="true">
+      <p class="message">正在读取汇总… <a href="/boss-board">重新加载</a></p>
+    </div>
+    <p role="status" id="status"></p>
+  </main>
+</body>
+</html>

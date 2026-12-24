@@ -31,6 +31,7 @@ export function createSession(storage, now = Date.now) {
       if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
       const { token, expiresAt, sessionKind, person, receptionState } = data;
       try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name },
+        ...(sessionKind === 'boss_feishu' && data.boardSummaryOnly === true && { boardSummaryOnly:true }),
         ...(['missing', 'conflict', 'ready'].includes(receptionState) && { receptionState }) })); }
       catch (error) { throw storageUnavailable(error); }
     },

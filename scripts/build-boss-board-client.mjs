@@ -17,8 +17,15 @@ export function buildBossWebEntry() {
   return [...files, 'web-src/mount.js'].map(file => normalize(readFileSync(new URL(file, root), 'utf8'))).join('\n;\n');
 }
 
+// Core and the separately packaged board plugin cannot import one another.
+export function buildBoardSummary() {
+  return '// Generated from sales-inbox/platform/board-summary.mjs. Do not edit.\n' +
+    normalize(readFileSync(new URL('../sales-inbox/platform/board-summary.mjs', root), 'utf8'));
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  for (const [file, generated] of [['client.js', buildBossBoardClient()], ['web-entry.js', buildBossWebEntry()]]) {
+  for (const [file, generated] of [['client.js', buildBossBoardClient()], ['web-entry.js', buildBossWebEntry()],
+    ['summary.mjs', buildBoardSummary()]]) {
     const output = new URL(file, root);
     if (process.argv.includes('--check')) {
       if (normalize(readFileSync(output, 'utf8')) !== generated) {

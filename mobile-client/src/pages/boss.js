@@ -79,13 +79,13 @@ function bossAlertRow(alert, names, { mark, problem, openCustomer }) {
   return row;
 }
 
-export function bossPage({ bossRequest, request, person, signal, show, navigate, logout, canMarkRadar = false }) {
+export function bossPage({ bossRequest, request, person, signal, show, navigate, logout, canMarkRadar = false, summaryOnly = false }) {
   const range = bossRangeFrom(location.search);
   const redlineLink = actionLink('红线处置', homePath + 'redline');
   redlineLink.classList.add('nav-link');
   const workbenchLink = actionLink('真实工作台', homePath + '?from=boss&view=workbench');
   workbenchLink.classList.add('nav-link');
-  show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
+  const display = state => summaryOnly ? show(state, logout) : show(state, workbenchLink, redlineLink, logout);
 
   let latestBoard = null;
   let accountsFailed=false, received='';
@@ -160,7 +160,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     state.className = 'crm-page boss-page';
     state.querySelector('h1').after(tabs());
     state.append(actionButton('重试', load));
-    show(state, workbenchLink, redlineLink, logout);
+    display(state);
   }
 
   function buildRingRow(metricById) {
@@ -300,6 +300,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
   }
 
   function draw(board) {
+    if (board.boardSummaryOnly === true) summaryOnly = true;
     latestBoard = board;
     const note = bossStatusNote(board);
     if (note?.tone === 'blocked') return blocked(note.title, note.text);
@@ -313,9 +314,10 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     const openWorkbench = actionButton('', () => navigate(homePath + '?from=boss&view=workbench'));
     openWorkbench.classList.add('boss-drill-btn');
     openWorkbench.append(iconSvg('eye', 13), element('span', '查真实工作台'));
-    head.append(openWorkbench);
+    if (!summaryOnly) head.append(openWorkbench);
 
     main.append(head,tabs());
+    if (summaryOnly) main.append(element('p', '当前仅可查看经营汇总，不能打开客户明细或处理提醒。', 'boss-foot'));
     const syncLine=element('div',undefined,'mc-line');
     syncLine.append(element('small','读取于 '+received,'detail-meta'),actionButton('刷新',load));
     main.append(syncLine);
@@ -324,10 +326,10 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       const summary = element('section',undefined,'mc-acq');
       for (const [name,key,unit] of [['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']]) {
         const cell = element('div');
-        cell.append(element('small',name),element('strong',String(a[key])),element('small',unit));
+        cell.append(element('small',name),element('strong',Number.isFinite(a[key]) ? String(a[key]) : '—'),element('small',unit));
         summary.append(cell);
       }
-      summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 归属冲突 '+(a.conflictHeld || 0)+' 位 · 原号待接管 '+(a.takeoverHeld || 0)+' 位 · 原销售新增 '+(a.former || 0)+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
+      if (!summaryOnly) summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 归属冲突 '+(a.conflictHeld || 0)+' 位 · 原号待接管 '+(a.takeoverHeld || 0)+' 位 · 原销售新增 '+(a.former || 0)+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
       main.append(summary);
     }
     if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
@@ -357,7 +359,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     const ringRow = buildRingRow(metricById);
     if (ringRow) {
       main.append(ringRow);
-      main.append(actionLink('查看 S/A 逾期名单', homePath + '?from=boss&focus=saPipeline&bucket=P1_OVERDUE'));
+      if (!summaryOnly) main.append(actionLink('查看 S/A 逾期名单', homePath + '?from=boss&focus=saPipeline&bucket=P1_OVERDUE'));
     }
 
     if (tiles.length) {
@@ -370,7 +372,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
         if (tile.note) card.append(element('small', tile.note, 'boss-stat-note'));
         const drillTarget = tile.id === 'v2_sa_pipeline' && !Number.isSafeInteger(board.v2Summary?.saOverdue)
           ? null : bossTileDrillTargets[tile.id];
-        if (drillTarget && typeof navigate === 'function') {
+        if (!summaryOnly && drillTarget && typeof navigate === 'function') {
           card.setAttribute('role', 'button');
           card.setAttribute('tabindex', '0');
           card.addEventListener('click', () => navigate(drillTarget));
@@ -421,6 +423,7 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       main.append(stageSec);
     }
 
+    if (summaryOnly) return display(main);
     const wecomMatrix = buildWecomMatrix(board);
     if (wecomMatrix) main.append(wecomMatrix);
 
@@ -443,14 +446,14 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       main.classList.add('has-boss-dock');
       main.append(bossBottomDock('boss', navigate));
     }
-    show(main, workbenchLink, redlineLink, logout);
+    display(main);
   }
 
   async function load() {
     latestBoard=null;
     markProblems.clear();
-    readAccounts();
-    show(loading('正在读取销售汇总…'), workbenchLink, redlineLink, logout);
+    if (!summaryOnly) readAccounts();
+    display(loading('正在读取销售汇总…'));
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
       if (signal.aborted) return;

@@ -428,6 +428,11 @@ test('公司管理员可给明确的员工分配原人事账号，角色撤销�
   assert.deepEqual(await (await f.request('admin/roles', values, admin.session)).json(), values);
   assert.equal((await f.signIn('seller', 'hr')).data.next.step, null);
   assert.equal((await f.request('admin/roles', { ...values, role: 'reviewer' }, admin.session)).status, 200);
+  const salesRoster = await (await f.request('admin/employees',undefined,chief.session)).json();
+  const salesRow = salesRoster.employees.find(row=>row.id===employeeId);
+  assert.equal(salesRow.roles.hr,undefined);
+  assert.equal(salesRow.pluginStates.hr,undefined);
+  assert.deepEqual(salesRoster.unboundHrAccounts,[]);
   assert.equal((await (await f.request('me', undefined, seller.session)).json()).roles.hr, 'reviewer');
   f.accounts.directory.manage(employeeId, admin.data.employee.id, 'disable');
   const entered = await f.request('enter', { plugin: 'hr' }, seller.session);
