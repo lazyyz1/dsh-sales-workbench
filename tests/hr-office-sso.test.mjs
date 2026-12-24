@@ -71,15 +71,16 @@ test('公司会话经网关直进真实人事插件，旧 cookie 和未验签的
   const api = new Map()
   const hr = http.createServer((req, res) => api.get('/hr-archive/api')(req, res))
   const port = await listen(hr)
-  let revokeDuringWrite = false, invalid = false, checks = 0
+  let revokeDuringWrite = false, invalid = false, checks = 0, unavailable = false
+  const roles = { ...employee.pluginRoles }
   const core = http.createServer((req, res) => {
     assert.equal(req.url, '/internal/office-session')
     assert.equal(req.headers.authorization, 'Bearer core-token')
     const signed = req.headers.cookie === cookie && !invalid
     checks++
     if (revokeDuringWrite) invalid = true
-    res.writeHead(signed ? 200 : 401, { 'content-type': 'application/json' })
-    res.end(JSON.stringify(signed ? employee : {}))
+    res.writeHead(unavailable ? 503 : signed ? 200 : 401, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(signed ? { ...employee, pluginRoles:roles } : {}))
   })
   const coreUrl = 'http://127.0.0.1:' + await listen(core)
   const env = { DSH_SALES_CORE_URL: coreUrl, DSH_SALES_CORE_PROXY_TOKEN: 'core-token',
@@ -121,6 +122,26 @@ test('公司会话经网关直进真实人事插件，旧 cookie 和未验签的
   assert.equal((await post(local, accessPath, forged)).status, 401)
   assert.equal((await post(gate, '/hr-archive/api/workbench/auth/feishu/start')).status, 410)
   assert.equal((await post(gate, '/hr-archive/api/workbench/access')).status, 403)
+  const sensitive = () => fetch(gate + '/hr-archive/api/employees/excel/export-sensitive', {
+    headers, method:'POST', body:JSON.stringify({confirmed:true,purpose:'合成导出验收'})
+  })
+  // Prime the old gateway cache via a non-HR route and then interrupt Core.
+  await (await fetch(gate + '/office-admin', {headers})).arrayBuffer()
+  unavailable = true
+  assert.equal((await fetch(gate + sessionPath,{headers})).status,503)
+  assert.equal((await sensitive()).status,503)
+  unavailable = false
+  assert.equal((await post(gate, '/hr-archive/api/employees/excel/export-sensitive')).status,422)
+  const sheet = await sensitive()
+  assert.equal(sheet.status,200)
+  assert.equal(Buffer.from(await sheet.arrayBuffer()).subarray(0,2).toString(),'PK')
+  db.exec("UPDATE access_accounts SET role='staff', revision=revision+1 WHERE actor_id='hr-maintainer'")
+  assert.equal((await sensitive()).status,403)
+  roles.hr = 'staff'
+  assert.equal((await sensitive()).status,403)
+  delete roles.hr
+  assert.equal((await sensitive()).status,403)
+  roles.hr = 'staff'
   const checked = checks
   revokeDuringWrite = true
   assert.equal((await post(gate, accessPath)).status, 401)

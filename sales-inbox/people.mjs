@@ -1,5 +1,6 @@
 import { endReservations } from './wecom-takeovers.mjs';
 import { createRevocationService } from './core/revocation.mjs';
+import { enqueueDeparture } from './core/external-grants.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { createEmployeeAccounts, ensureEmployeeAccounts, publicAccount } from './employee-wecom-accounts.mjs';
 import { receptionProtected } from './single-reception.mjs';
@@ -243,6 +244,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
         storage.doc('office-sales-managers').delete(id);
         storage.doc('office-sales-grants').delete(id);
         accounts.releaseAll(db, id, '员工离职');
+        enqueueDeparture(db, person, time);
         db.prepare("UPDATE people SET status = 'disabled', company_departure_source=?, updated_at = ? WHERE id = ?").run(detail.source, time, id);
       });
     });

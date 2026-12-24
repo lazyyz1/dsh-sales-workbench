@@ -70,7 +70,8 @@ export function createSalesRoleService({ storage, now, directory, accounts, offi
     if (!pending) return;
     const person = directory.get(id);
     if (!person?.sales_removed || person.status !== 'active') return handoffs.delete(id);
-    const customers = pending.customerIds.map(key => storage.getCustomer(key)).filter(row => row?.owner_id === id);
+    const customers = pending.customerIds.map(key => storage.getCustomer(key)).filter(row => row?.owner_id === id &&
+      (row.body.tenantKey == null || row.body.tenantKey === person.feishu_tenant));
     if (!customers.length) return handoffs.delete(id);
     const candidateRole = row => row?.feishu_tenant && row.feishu_tenant === person.feishu_tenant && activeRole(row);
     const savedLeader = storage.doc('office-directory-state').get('leader:' + id);
@@ -102,7 +103,8 @@ export function createSalesRoleService({ storage, now, directory, accounts, offi
     db.prepare('UPDATE people SET sales_removed=1, sales_epoch=sales_epoch+1, updated_at=? WHERE id=?').run(at, person.id);
     revokeMobilePerson(storage, person.id, {}, 'MOBILE_SALES_REVOKED');
     accounts.releaseAll(db, person.id, '销售岗位停用');
-    const customerIds = storage.listCustomers({ ownerId: person.id }).map(row => row.id);
+    const customerIds = storage.listCustomers({ ownerId: person.id })
+      .filter(row => row.body.tenantKey == null || row.body.tenantKey === person.feishu_tenant).map(row => row.id);
     audit(db, person.id, actorId, 'sales-disable', at, { customerIds, salesCredentialsRevoked: true });
     if (customerIds.length) {
       handoffs.set(person.id, { actorId, customerIds });

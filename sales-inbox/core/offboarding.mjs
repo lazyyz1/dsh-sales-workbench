@@ -726,7 +726,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return { rows, assertCurrent, apply };
   }
 
-  async function readProfile(person, { force = false } = {}) {
+  async function readProfile(person, { force = false, requireFresh = false } = {}) {
     if (!person || person.status !== 'active' || person.feishu_tenant !== tenant()) return;
     const key = 'profile:' + person.id;
     const previous = metadata.get(key) || {};
@@ -742,7 +742,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     const current = () => metadata.get(revisionKey) === revision && person.feishu_tenant === tenant() &&
       (employment(person.id)?.id ?? 0) === epoch;
     const user = await platforms.employee(id, type, tenant());
-    if (!current()) return metadata.get(key);
+    if (!current()) return requireFresh ? undefined : metadata.get(key);
     const leader = lookup(user.leader_user_id, type);
     if (user.deleted || user.status?.is_resigned === true) {
       detect(person, 'feishu-reconcile', { observedEpoch: epoch, leaderId: leader?.id || leaderFor(person.id)?.id, leaderKnown: true });
@@ -763,13 +763,14 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (name) departmentNames[dept] = name;
     }
     const primaryDepartmentId = verifiedDepartment(user);
-    const profile = { epoch, primaryDepartmentId, departmentIds, departmentNames, department: Object.values(departmentNames).join('、') || previous.department || '',
+    const inactive = user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true;
+    const profile = { epoch, primaryDepartmentId, departmentIds, departmentNames, ...(inactive && { inactive }),
+      department: Object.values(departmentNames).join('、') || previous.department || '',
       leaderId: user.leader_user_id === undefined ? previous.leaderId : leader?.id || null, checkedAt: iso(now()) };
     return storage.transaction(() => {
-      if (!current() || directory.get(person.id)?.status !== 'active') return metadata.get(key);
+      if (!current() || directory.get(person.id)?.status !== 'active') return requireFresh ? undefined : metadata.get(key);
       if (user.leader_user_id !== undefined) metadata.set('leader:' + person.id, { id: leader?.id || null, epoch });
       if (!companyOnly && ruleVersion === accounts.salesPolicy?.policy(tenant()).version) {
-        const inactive = user.status?.is_frozen === true || user.status?.is_activated === false || user.status?.is_exited === true;
         const check = departmentChecks.get(person.id);
         const sameAccess = directory.get(person.id).sales_epoch === person.sales_epoch;
         accounts.salesPolicy?.observe(person, primaryDepartmentId, inactive);
@@ -783,7 +784,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   }
   async function refreshProfile(person, options) {
     try { return await readProfile(person, options); }
-    catch { return metadata.get('profile:' + person.id); }
+    catch { return options?.requireFresh ? undefined : metadata.get('profile:' + person.id); }
   }
   async function revokePulse(job) {
     if (!platforms.revokeWorkPulse || job.pulse?.doneAt || !currentTerm(job)) return;

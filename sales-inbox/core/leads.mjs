@@ -108,10 +108,31 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
     return storage.transaction(() => {
       accounts.requireAdmin(session);
       if (typeof id !== 'string') throw new RequestError(400, '请选择接手人员');
+      const tenant = session.identity?.tenantKey;
       const person = accounts.directory.get(id);
-      if (person?.status !== 'active' || !person.wecom_user_id) throw new RequestError(409, '请选择已绑定企微的在职人员');
+      if (tenant && person?.feishu_tenant !== tenant) throw new RequestError(404, '找不到本公司员工');
+      if (person?.status !== 'active' || !person.wecom_user_id || person.sales_removed ||
+          (accounts.officeRolesFor && (!accounts.officeRolesFor(person).sales || person.wecom_binding_status !== 'verified')) ||
+          accounts.protectedReceptionState?.(person) === 'conflict') {
+        throw new RequestError(409, '请选择已核验接待号且具有销售资格的在职人员');
+      }
+      // The legacy roster also contains local-only archive rows. For tenant-scoped cards
+      // use the same per-request company proof as the customer API, before any handoff.
+      const checkSource = lead => {
+        if (!tenant) return;
+        const source = lead.owner?.id && accounts.directory.get(lead.owner.id);
+        if ((lead.tenantKey != null && lead.tenantKey !== tenant) ||
+            (source?.feishu_tenant && source.feishu_tenant !== tenant) ||
+            ((lead.wecom?.corpId || accounts.governed?.(tenant)) && !session.customers?.access(lead))) {
+          throw new RequestError(404, '找不到此客户');
+        }
+        if (lead.owner?.id?.startsWith('unclaimed-') || source?.placeholder)
+          throw new RequestError(409, '待分配客户须经接待核验后逐户处理');
+      };
       if (action === 'transfer-all') {
         const previous = typeof fromId === 'string' && accounts.directory.get(fromId);
+        if (tenant && previous?.feishu_tenant !== tenant && !accounts.localPending?.(previous, tenant))
+          throw new RequestError(404, '找不到本公司员工');
         if (!previous || (!previous.sales_removed && !['disabled', 'dismissed'].includes(previous.status))) {
           throw new RequestError(409, '仅可批量转交已离职或已移出人员的客户');
         }
@@ -128,10 +149,12 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
             if (row?.owner_id === batch.successorId && last?.reason === '销售岗位移除交接' && last.fromOwner?.id === fromId) customers.push(row);
           }
         }
+        for (const row of customers) checkSource(projectLead(row.body));
         return transferCustomerBatch({ storage, rows: customers, person, actor: session.person, now, publish, project: projectLead });
       }
       const lead = getLead(customerId);
       if (!lead?.owner?.id) throw new RequestError(404, '找不到此客户');
+      checkSource(lead);
       return lead.owner.id === id ? lead : handoffCustomer({ storage, lead, person, actor: session.person, now, publish, project: projectLead });
     });
   }

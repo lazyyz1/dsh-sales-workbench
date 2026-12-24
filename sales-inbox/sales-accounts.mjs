@@ -86,9 +86,16 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return Object.freeze({ ...actor, boardSummaryOnly: true, permissions,
       scopeOf: permission => permissions.includes(permission) ? actor.scopeOf(permission) : undefined });
   }
-  const list = ({ includeCustomers = true, includeDismissed = false, tenantId } = {}) => {
-    const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
-    return members({ includeDismissed }).filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
+  // Keep legacy, never-logged-in roster rows only in an unambiguous single-company installation.
+  const localPending = (row, tenant) => !row?.feishu_tenant && !row?.feishu_open_id &&
+    (row?.status === 'pending-login' || row?.status === 'dismissed') &&
+    !governedSales(office, tenant) && !storage.read(db => db.prepare(
+      'SELECT 1 FROM people WHERE feishu_tenant IS NOT NULL AND feishu_tenant<>? LIMIT 1').get(tenant));
+  const list = ({ includeCustomers = true, includeDismissed = false, tenantId, includeLegacy = false } = {}) => {
+    const counts = includeCustomers ? Map.groupBy(storage.listCustomers().filter(row => tenantId === undefined ||
+      row.body.tenantKey == null || row.body.tenantKey === tenantId), row => row.owner_id) : null;
+    return members({ includeDismissed }).filter(row => tenantId === undefined || row.feishu_tenant === tenantId ||
+      (includeLegacy && localPending(row, tenantId)))
       .map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: salesRosterStatus(row),
       ...(singleReception(office, row) && { receptionState: receptionState(office, row) }),
       feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
@@ -304,11 +311,14 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return transaction(() => {
       const actor = requirePermission(session, ['access', 'role', 'dismiss', 'restore'].includes(action) ? 'roles:manage' : 'people:manage');
       const target = directory.get(id);
+      const tenant = directory.get(actor).feishu_tenant;
+      if (!target || !tenant || (target.feishu_tenant !== tenant &&
+          !(['dismiss','restore'].includes(action) && localPending(target, tenant)))) {
+        throw new RequestError(404, '找不到本公司员工');
+      }
       if (receptionProtected(office, target) && ['rebind', 'confirm-wecom', 'unbind'].includes(action))
         throw new RequestError(409, '请由本人核验接待号，换号请在员工与权限中处理');
-      if (governedSales(office, directory.get(actor).feishu_tenant)) {
-        if (!target || target.feishu_tenant !== office.salesGovernance.tenantKey)
-          throw new RequestError(404, '找不到本公司员工');
+      if (governedSales(office, tenant)) {
         if (['access','role'].includes(action))
           throw new RequestError(403, '请在员工与权限中管理销售资格，不能从销售入口修改跨岗位权限');
       }
@@ -350,7 +360,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, boardSummaryOnly, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+  return { list, members, localPending, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, boardSummaryOnly, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     singleReception: person => singleReception(office, person), receptionState: person => receptionState(office, person),
     protectedReception: person => receptionProtected(office, person),
     protectedReceptionState: person => protectedReceptionState(office, person),
@@ -441,8 +451,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       }
     }
     const assertCurrent = () => {
-      if (accounts.currentSalesSession) accounts.currentSalesSession(signedIn);
-      else actor.assertCurrent();
+      return accounts.currentSalesSession ? accounts.currentSalesSession(signedIn) : actor.assertCurrent();
     };
     const customers = customersFor?.(actor);
     const businessActor = Object.freeze({ ...actor, assertCurrent, ...(customers && { customers }) });
@@ -489,7 +498,8 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       const includeCustomers = actor.dataScope === 'ALL';
       // 业务线（B 端 / C 端）决定新客提醒和日报发到哪个群，只有超级管理员能改
       const linesEditable = Boolean(businessLines) && can(actor, 'settings:manage');
-      const peopleView = () => ({ people: accounts.list({ includeCustomers, includeDismissed: can(actor, 'roles:manage') })
+      const peopleView = () => ({ people: accounts.list({ includeCustomers, tenantId: actor.tenantId,
+        includeDismissed: can(actor, 'roles:manage'), includeLegacy: true })
         .map(person => businessLines ? { ...person, businessLine: businessLines.lineOf(person.id) } : person),
       rolesEditable: can(actor, 'roles:manage') && !accounts.governed?.(actor.tenantId), linesEditable });
       if (request.method === 'GET') return json(peopleView());
@@ -498,11 +508,11 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       const body = await request.json();
       if (body.action === 'transfer' || body.action === 'transfer-all') {
         if (!includeCustomers) return json({ error: '无权转交客户' }, 403);
-        transferCustomer(session, body);
+        transferCustomer({ ...session, customers }, body);
       } else if (body.action === 'business-line') {
         if (!linesEditable) return json({ error: '只有超级管理员能设置业务线' }, 403);
         accounts.requirePermission(session, 'settings:manage');
-        if (!accounts.list({ includeCustomers: false }).some(person => person.id === body.id)) return json({ error: '找不到这位人员' }, 404);
+        if (!accounts.list({ includeCustomers: false, tenantId: actor.tenantId }).some(person => person.id === body.id)) return json({ error: '找不到这位人员' }, 404);
         businessLines.setLine(body.id, body.line ?? '');
       } else {
         const value = body.action === 'rebind' ? await wecomLogin.verifyMember(body.userId) :
@@ -594,7 +604,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
         return json({ lead: customers ? { ...lead, ...customers.audit(lead) } : lead });
       }
       // 被老板移交走的客户：原来的销售还能看到转给了谁、以前聊到哪
-      const transferredAwayFrom = id => (ownedLeadsFor?.('manager') || []).flatMap(lead => {
+      const transferredAwayFrom = id => (ownedLeadsFor?.(businessActor) || []).flatMap(lead => {
         if (!id || lead.owner?.id === id || (customers && !customers.access(lead))) return [];
         const last = customerTransfers(lead).filter(row => row.from?.id === id).at(-1);
         if (!last) return [];

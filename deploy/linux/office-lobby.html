@@ -407,6 +407,9 @@
     }
 
     function enterRole(plugin, next, destination = plugin === nextPlugin && requested, identity) {
+      if (plugin === 'media' && destination && (!/^\/media(?:\/|$)/.test(destination.pathname) ||
+          /^\/media\/(?:api|internal|healthz|readyz)(?:\/|$)/.test(destination.pathname) ||
+          /%|\/\//.test(destination.pathname))) destination = null;
       const target = destination || localTarget(next?.entry);
       if (plugin === 'sales' && target?.searchParams.get('bind') === '1') return wecom(target);
       if (plugin === 'sales' && identity?.receptionState === 'missing' && identity.employee?.id) {
@@ -541,7 +544,9 @@
         el('button', { type: 'button', class: 'primary', onclick: () => feishu(plugin, direct) }, direct ? '重新登录' : '重新获取二维码'));
       (async () => {
         try {
-          const started = await api('/office-api/login/start', { plugin: plugin.id, ...(direct && { mobile: true }) }, signal);
+          const started = await api('/office-api/login/start', { plugin: plugin.id, ...(direct && { mobile: true }),
+            ...(direct && plugin.id === 'media' && nextPlugin === 'media' && requested &&
+              { next: requested.pathname + requested.search + requested.hash }) }, signal);
           if (signal.aborted) return;
           if (direct && started.mode === 'redirect') {
             const url = new URL(started.url);

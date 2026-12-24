@@ -1196,6 +1196,30 @@ const reviewLabels = {
         }))))];
     }
 
+    const mediaLabels = { member: '进入工作台', access_admin: '准入管理', board_reader: '看板阅读' };
+    function editMediaRole(row) {
+      const { roles, employmentEpoch, grantVersion } = row.pluginStates.media;
+      const fields = Object.keys(mediaLabels).map(value => el('input', { type:'checkbox', value, checked:roles.includes(value) }));
+      const errorText = el('p', { role:'alert' });
+      const save = el('button', { class:'btn primary', onclick:async () => {
+        save.disabled = true;
+        try {
+          await api('/office-api/admin/roles', { employeeId:row.id, plugin:'media', employmentEpoch, grantVersion,
+            roles:fields.filter(field => field.checked).map(field => field.value) });
+          dialog.close();
+          notice('已更新' + row.name + '的新媒体权限。');
+          await load();
+        } catch (error) { errorText.textContent = error.message; save.disabled = false; }
+      } }, '保存');
+      const dialog = el('dialog', {}, el('h2', {}, '设置新媒体权限'),
+        el('p', { class:'dlg-sub' }, row.name + ' · 新媒体部门成员与超级管理员默认可进，此处可做个人微调或撤销。'),
+        fields.map(field => el('label', { class:'nset-row' }, mediaLabels[field.value], field)), errorText,
+        el('div', { class:'ops' }, el('button', { class:'btn', onclick:() => dialog.close() }, '取消'), save));
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
     function editHrRole(row) {
       const role = el('select', { 'aria-label': '人事角色' },
         el('option', { value: '' }, '无权限'), Object.entries(hrRoleLabels).map(([value, name]) =>
@@ -1274,6 +1298,9 @@ const reviewLabels = {
             row.pluginStates?.sales?.status === 'removed' ? el('span', { class: 'chip' }, '已移出销售') : null,
             row.boardSummaryOnly && el('span',{class:'muted'},'老板重新登录后仅可看经营汇总'),
             !Object.keys(row.roles || {}).length && row.pluginStates?.sales?.status !== 'removed' ? el('span', { class: 'muted' }, '无有效岗位') : null,
+            row.status === 'active' && row.pluginStates?.media ? el('button',
+              { class:'btn quiet', onclick:() => editMediaRole(row) }, '新媒体权限 · ' +
+              (row.pluginStates.media.roles.map(role => mediaLabels[role]).join('、') || '未授予')) : null,
             state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null),
             state.salesPolicy && salesControls(row),
             row.receptionState && state.rights?.manageManagers && row.id!==state.actor &&
