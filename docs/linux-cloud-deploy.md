@@ -14,6 +14,14 @@
 
 ## 安装与配置
 
+### 已运行环境的升级检查
+
+- 主工作台与独立 M1 分开升级。独立进线的工作目录和启动脚本在 `/opt/dsh-sales-intake`，可写数据目录为 `/var/lib/dsh-sales/intake`。仓库通用进线单元使用主工作台路径，不能直接覆盖独立单元。核对服务实际启动路径、写入范围和数据源后再发布。
+- 保留 Core 的跟进池服务覆盖配置和 `DSH_SALES_FOLLOWUP_HOLD_FILE` 指向的受保护名单。名单和凭据不进仓库。升级前核对程序支持、配置及读取权限，避免历史客户误入日常跟进。
+- 线上 Caddy 主配置额外引入 `hr.Caddyfile`。保留人事入口，对照路由后做增量更新。备份程序单独维护，主应用更新不能替换备份服务覆盖配置。
+
+### 基础安装
+
 1. 准备 Linux、Node.js 24、FFmpeg 和 ffprobe。若希望 Linux 云端飞书跟进纪要同样自动生成全景档案与跟进脉络 PNG 配图，另安装轻量矢量渲染器与中文字体：`sudo apt-get install -y librsvg2-bin fonts-noto-cjk`（未安装时自动安全降级为结构化文本）。部署审核后的源码到 `/opt/dsh-sales-workbench`，发布目录由 root 所有且服务账号只读。需要 Harness 时，在准备发布目录时运行 `npm ci --prefix runtime` 和 `npm install --prefix deploy/linux/harness --ignore-scripts --no-package-lock`。
 2. 创建无登录权限的系统用户及组 `dsh-sales`。代理模式另建 `dsh-harness` 用户及组。把 `deploy/linux/systemd/` 下对应的单元安装到 `/etc/systemd/system/`。
 3. 从 `deploy/linux/config/` 安装 `core.json.example` 和 `core.env.example` 为 `/etc/dsh-sales/core.json` 和 `core.env`。JSON 需允许 `dsh-sales` 读取。有秘密的环境文件由 root 持有并设为 `0600`，由 systemd 注入。填写 HTTPS 域名、反代凭据与飞书 OAuth。Core 的代理令牌和反代密钥各用 `openssl rand -hex 32` 独立生成。代理模式安装 `harness.env`，与 Core 使用相同代理令牌。进程内模式使用 `core.env`。
@@ -117,7 +125,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 
 ## 备份、回滚与 HR 隔离
 
-- 日常备份：数据盘挂在 `/var/lib/dsh-sales`、备份盘挂在 `/backup` 后，安装 `deploy/linux/systemd/dsh-sales-backup.service` 与 `.timer` 并执行 `systemctl enable --now dsh-sales-backup.timer`。每晚 03:30 在线快照全部 SQLite（含人事库），连同其他数据文件和 `/etc/dsh-sales` 写到 `/backup/dsh-sales/<时间>/`，保留 14 天，不用停服务。备份和原数据在同一台机器上，只防误删和库损坏，不防整机故障；需要异地副本时再加云硬盘快照或对象存储。
+- 日常备份由 `dsh-sales-backup.timer` 于北京时间 03:30 加最多 10 分钟随机延迟触发。12 月 23 日起采用[独立备份程序和只报告模式](../deploy/linux/backup/README.md)。重装时先核对备份盘、数据盘和服务覆盖配置。旧版 `dsh-backup.sh` 带有自动清理逻辑，观察期不得单独运行，也不得只安装旧服务模板而遗漏覆盖配置。备份和原数据仍在同一台机器，需要单独核验异机副本。
 - 在维护窗口冻结业务附件与两库写入。运行 `node deploy/linux/migration/backup.mjs DATA_DIR NEW_BACKUP_DIR`。工具持有调度锁并用 SQLite 备份 API 生成快照。用 `verify.mjs` 复核完整性。按保留周期加密存储快照、独立密钥与附件，并定期演练恢复。
 - 回滚前停止目标入口及调度器，封存切换后的新增数据。回切前一发布目录时一并切回对应数据目录及密钥。回切 Windows 时从已验证的源快照与原密钥启动，再对账切换期间的新增数据。保持单边写入，检查进线、客户列表、日报和老板看板。
 - 仍使用独立 HR 服务时，由单独的账号、端口、数据目录与签名密钥提供人事摘要。Boss Board 通过 `boss-board-departments.json` 接入，限制签发者、接收方、租户和角色。销售反代的 `/api/hr/*` 固定返回 404。 [部门 HTTP 合约](department-plugin-contract.md)
