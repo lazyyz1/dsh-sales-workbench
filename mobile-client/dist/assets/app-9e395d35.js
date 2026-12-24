@@ -246,7 +246,9 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
     const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
       const response = await fetchImpl(base + path, {
-        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error', credentials: 'omit',
+        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error',
+        // Only this browser-bound start needs to accept its WeCom OAuth flow cookie.
+        credentials: method === 'POST' && path.split('?')[0] === '/auth/wecom/start' ? 'same-origin' : 'omit',
       });
       if (response.status === 204) return null;
       const raw = await response.text();
@@ -404,7 +406,7 @@ function createSession(storage, now = Date.now) {
   const getItem = () => { try { return storage.getItem(sessionKey); } catch (error) { throw storageUnavailable(error); } };
   function valid(data) {
     return typeof data?.token === 'string' && data.token && Number.isFinite(data.expiresAt) && data.expiresAt > now()
-      && ['sales_wecom', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
+      && ['sales_wecom', 'sales_feishu', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
   }
   return {
     clear,
@@ -420,8 +422,9 @@ function createSession(storage, now = Date.now) {
     },
     save(data) {
       if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
-      const { token, expiresAt, sessionKind, person } = data;
-      try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } })); }
+      const { token, expiresAt, sessionKind, person, receptionState } = data;
+      try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name },
+        ...(['missing', 'conflict', 'ready'].includes(receptionState) && { receptionState }) })); }
       catch (error) { throw storageUnavailable(error); }
     },
   };
@@ -468,7 +471,7 @@ function returnPath(value) {
   if (url.pathname === '/sales/m') url.pathname = homePath;
   if (!url.pathname.startsWith(homePath) || ['login', 'bind'].includes(parseRoute(url.pathname))) return homePath;
   // 一次性凭据只用于本次认证，不带入下一轮登录地址。
-  for (const key of ['ticket', 'code']) if (url.searchParams.has(key)) url.searchParams.delete(key);
+  for (const key of ['ticket', 'code', 'verify']) if (url.searchParams.has(key)) url.searchParams.delete(key);
   return url.pathname + url.search + url.hash;
 }
 
@@ -480,7 +483,7 @@ function authStart(provider, value) {
   if (provider === 'bind') return '/sales/m-api/auth/feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket: value });
   const query = new URLSearchParams();
   if (provider === 'feishu') query.set('purpose', 'boss');
-  // 飞书里统一入口：服务端按真实权限分流，绑了企微的销售回到要看的客户，其他人进汇总
+  // 统一入口按当前飞书岗位和接待状态分流，保留授权内的客户地址。
   if (provider === 'workbench') query.set('purpose', 'workbench');
   query.set('next', returnPath(value));
   return '/sales/m-api/auth/' + (provider === 'workbench' ? 'feishu' : provider) + '/start?' + query;
@@ -3284,7 +3287,50 @@ function paintShotFlags(results, items) {
   }
 }
 
-function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss' }) {
+function receptionPrompt({ active, request, currentToken, signal }) {
+  const conflict = active.receptionState === 'conflict';
+  const panel = element('details', undefined, 'mc-limits reception-notice');
+  const summary = element('summary', conflict ? '接待号待核实' : '核验接待号');
+  const note = element('p', conflict ? '接待号存在冲突，请联系销售管理员。已有客户可照常跟进。'
+    : '请用本人企业微信核验接待号。确认后，新客户会自动分到你名下。暂不核验也可跟进已有客户。', 'detail-meta');
+  const actions = element('div', undefined, 'inline-actions');
+  const fallback = element('p', conflict ? '管理员处理完成后，请重新登录。' : '手机授权不便时，可在电脑工作台扫码核验。', 'detail-meta');
+  fallback.setAttribute('role', 'status');
+  const hideKey = 'reception-later:' + active.person.id;
+  try { panel.open = sessionStorage.getItem(hideKey) !== '1'; } catch { panel.open = true; }
+  const later = actionButton('稍后', () => {
+    panel.open = false;
+    try { sessionStorage.setItem(hideKey, '1'); } catch { /* Private browsing can disable storage. */ }
+  });
+  const next = () => returnPath(location.pathname + location.search + location.hash);
+  if (!conflict) {
+    const start = actionButton('核验接待号', async () => {
+      if (start.disabled || currentToken() !== active.token) return;
+      start.disabled = true;
+      try {
+        const result = await request('/auth/wecom/start?' + new URLSearchParams({ next: next() }),
+          { method: 'POST', json: {}, signal, token: active.token });
+        if (signal.aborted || currentToken() !== active.token) return;
+        const dest = new URL(result.url);
+        if (dest.origin !== 'https://open.weixin.qq.com' || dest.pathname !== '/connect/oauth2/authorize') throw new Error();
+        location.assign(dest.href);
+      } catch (error) {
+        if (!signal.aborted) fallback.textContent = (error.message || '未能打开企业微信。') + '请改在电脑工作台扫码。';
+      } finally { start.disabled = false; }
+    });
+    start.classList.add('primary');
+    actions.append(start);
+  }
+  actions.append(later);
+  const refresh = actionLink('重新用飞书登录', authStart('workbench', next()));
+  refresh.addEventListener('click', () => { refresh.href = authStart('workbench', next()); });
+  actions.append(refresh);
+  panel.append(summary, note, actions, fallback);
+  return panel;
+}
+
+function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss', active, currentToken }) {
+  const pilot = !bossViewer && Boolean(active?.receptionState);
   const main = emptyState('客户列表');
   main.className = 'crm-page';
   const readonlySlot = element('div');
@@ -3298,6 +3344,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
   const fromBoss = bossViewer;
+  if (pilot) delete filters.wecomAccount;
   if (!fromBoss) delete filters.focus;
   if (fromBoss || filters.ownerId) { delete filters.planBucket; if (filters.scope !== 'all') delete filters.scope; }
   else if (!filters.bucket && !filters.planBucket) {
@@ -3359,15 +3406,18 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
   const limitPanel = element('details',undefined,'mc-limits');
   limitPanel.hidden = true;
   // 销售列表的工作号筛选收进「筛选」，不再单独占一行。
-  if (!bossViewer) panel.append(accountBar, limitPanel);
+  if (!bossViewer) {
+    if (!pilot) panel.append(accountBar);
+    panel.append(limitPanel);
+  }
   panel.append(drawerOps);
 
   function showLimits() {
-    const editable = accounts.filter(a => a.canEditRestriction);
+    const editable = accounts.filter(a => a.canEditRestriction && (!pilot || a.ownerId === active.person.id));
     if (bossViewer || !editable.length) return;
     limitPanel.hidden = false;
     const due = editable.filter(a => a.restriction?.reminder);
-    limitPanel.replaceChildren(element('summary','我的企微账号' + (due.length ? ' · ' + due.length + ' 条限加提醒' : '')),
+    limitPanel.replaceChildren(element('summary',(pilot ? '接待号限加' : '我的企微账号') + (due.length ? ' · ' + due.length + ' 条限加提醒' : '')),
       element('p','限加只影响新增好友。按北京时间填写，日期与时刻可留空。','detail-meta'));
     for (const account of editable) {
       const saved = account.restriction;
@@ -3375,8 +3425,8 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
       group.open = !!saved?.reminder;
       const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
       group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));
-      if (account.previousNames?.length) group.append(element('small','曾用名 · '+account.previousNames.join('、')));
-      if (account.lastSyncedAt) group.append(element('small','同步于 '+new Date(account.lastSyncedAt).toLocaleString('zh-CN')));
+      if (!pilot && account.previousNames?.length) group.append(element('small','曾用名 · '+account.previousNames.join('、')));
+      if (!pilot && account.lastSyncedAt) group.append(element('small','同步于 '+new Date(account.lastSyncedAt).toLocaleString('zh-CN')));
       const field = (type, label, value) => {
         const wrap = element('label',label), input = element('input');
         input.type = type;
@@ -3435,6 +3485,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
     if (heading) headBar.append(heading);
     headBar.append(coachEntry);
     main.prepend(headBar);
+    if (active?.sessionKind === 'sales_feishu') main.append(receptionPrompt({ active, request, currentToken, signal }));
     searchRow.append(panel);
     const controls = element('section', undefined, 'list-controls');
     controls.setAttribute('aria-label', '搜索与分组');
@@ -3502,7 +3553,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
 
   function drawAccounts() {
     drawSummary();
-    if (!accounts.length) {
+    if (pilot || !accounts.length) {
       accountBar.hidden = true;
       return;
     }
@@ -3760,7 +3811,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
   }, { passive: true });
 
   // 非阻塞拉取动态企微工作号（老后端不存在此接口时静默降级）。
-  request('/wecom-accounts', { signal })
+  if (!pilot || active.receptionState === 'ready') request('/wecom-accounts', { signal })
     .then(data => {
       if (signal.aborted || !Array.isArray(data?.accounts)) return;
       accounts = data.accounts;
@@ -3778,7 +3829,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
   if (fromBoss) show(main, redline);
   else show(main, actionButton('待补录音', () => callPendingList({ request, signal,
     onSelect: slot => void openPendingCall(slot, request, signal, () => reset(false)) })), redline);
-  if (tray) {
+  if (tray && active?.sessionKind !== 'sales_feishu') {
     const stop = shotJobs.subscribe(items => { tray.draw(items); paintShotFlags(results, items); });
     signal.addEventListener('abort', stop, { once: true });
     shotJobs.start();
@@ -8968,7 +9019,7 @@ function customerTimeline(events, customer, viewer) {
   return section;
 }
 
-function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back, person, bossViewer = false, coachDrawer, inWecom = false }) {
+function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back, person, bossViewer = false, coachDrawer, inWecom = false, receptionState }) {
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
@@ -10203,6 +10254,9 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     notes.replaceChildren(actionButton('画像与计划', () => openView('profile')));
     if (!isReadOnly) {
       if (may('quickNote')) notes.append(actionButton('速记与标签', openQuickNote));
+      if (receptionState === 'missing' || receptionState === 'conflict') {
+        notes.append(actionLink('上传截图前请核验接待号', homePath));
+      }
       for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));
     }
     if (inWecom) {
@@ -15204,7 +15258,7 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   if (alert.reason && alert.reason !== category) {
     details.append(detailRow('命中说明', alert.reason));
   }
-  const canOpenCustomer = (sessionKind === 'sales_wecom' || sessionKind === 'boss_feishu') && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
+  const canOpenCustomer = ['sales_wecom','sales_feishu','boss_feishu'].includes(sessionKind) && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
   const customerHref = homePath + 'c/' + encodeURIComponent(alert.customerId || '') + (sessionKind === 'boss_feishu' ? '?from=boss' : '');
   const customerDisplay = alert.customerName?.trim() || alert.customerId || '—';
   const customerRow = canOpenCustomer
@@ -15518,11 +15572,12 @@ function startMobile() {
       // 不自动跳授权，点一下再走，避免授权失败时来回跳。
       const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
       show(authState(loggedOut ? '已退出登录' : '登录销售工作台',
-        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '使用公司飞书账号，按已开通的权限进入工作台。',
+        customerLink ? '用公司飞书登录，核对销售权限后打开客户。' : '使用公司飞书账号，按已开通的权限进入工作台。',
         actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true)));
     } else {
-      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '销售请使用工作用的企业微信。老板看板仅对已授权的管理员开放。',
-        actionLink('企业微信登录', wecom, true), actionLink('管理员用飞书登录', authStart('feishu', next))));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '使用公司飞书进入销售工作台。老板看板需要单独授权。',
+        actionLink('用飞书登录', authStart('workbench', next), true), actionLink('企业微信登录', wecom),
+        actionLink('飞书登录老板看板', authStart('feishu', next))));
     }
   }
   function bind(ticket, url) {
@@ -15534,8 +15589,31 @@ function startMobile() {
       show(authState('缺少绑定凭证', '请重新从企业微信进入。', actionLink('重新登录', loginPath(homePath), true)));
       return;
     }
-    show(authState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信',
+    show(authState('确认公司身份', '先用公司飞书确认身份。如工作台提示核验接待号，请按提示完成。',
       actionLink('用飞书确认身份', authStart('bind', ticket), true)));
+  }
+  async function verifyReception(url, signal) {
+    const tickets = url.searchParams.getAll('verify');
+    history.replaceState(null, '', homePath);
+    const active = session.read();
+    try {
+      if (active?.sessionKind !== 'sales_feishu' || tickets.length !== 1) throw new Error('请回到发起核验的手机页面。');
+      show(loading('正在核验接待号…'));
+      const result = await request('/auth/wecom/verify', { method: 'POST', json: { ticket: tickets[0] }, token: active.token, signal });
+      if (signal.aborted || currentToken() !== active.token) return;
+      if (result.session?.person?.id !== active.person.id || result.session?.sessionKind !== 'sales_wecom') {
+        throw new Error('当前登录员工已变化。');
+      }
+      session.save(result.session);
+      navigate(returnPath(result.next), true);
+      toast('接待号已核验，以后直接用飞书登录。');
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure(error);
+      const reason = error.code === 'BIND_TICKET_INVALID' ? '请在原手机页面重新核验。' : error.message;
+      show(emptyState('接待号核验未完成', reason + '可在电脑端用企业微信扫码，完成后在手机重新用飞书登录。'),
+        actionLink('返回工作台', homePath, true), actionLink('重新用飞书登录', authStart('workbench', homePath)));
+    }
   }
   function home(active, signal, route, url) {
     const logout = actionButton('退出登录', async () => {
@@ -15592,6 +15670,9 @@ function startMobile() {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
       return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
+    if (route === 'sidebar' && active.sessionKind === 'sales_feishu') {
+      return show(emptyState('请先核验接待号', '完成核验后，请从企业微信会话重新打开侧栏。'), actionLink('返回工作台', homePath, true));
+    }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, noteDrafts, coachDrafts, renderWorkbench: customerPage });
     if (route === 'coachHome') {
       const back = () => history.state?.fromCoachParent ? history.back() : navigate(homePath, true);
@@ -15612,9 +15693,10 @@ function startMobile() {
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
       const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, coachDrafts, ...options });
-      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer, noteDrafts });
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer, noteDrafts,
+        receptionState: active.receptionState });
     }
-    customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
+    customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss', active, currentToken });
   }
 
   async function render() {
@@ -15623,6 +15705,7 @@ function startMobile() {
     const { signal } = page;
     const url = new URL(location.href);
     try {
+      if (parseRoute(url.pathname) === 'bind' && url.searchParams.has('verify')) return await verifyReception(url, signal);
       if (url.searchParams.has('code')) {
         show(loading('正在确认登录身份…'));
         // 换码期间地址里已没有 code：用标记挡住 storage 事件引起的重绘，否则会中途取消已被服务端消费的换码。
@@ -15639,7 +15722,7 @@ function startMobile() {
         noteDrafts.clear(); noteDrafts = new Map(); coachDrafts.clear(); coachDrafts = new Map(); draftSession = active?.token || null;
         // 截图识别状态跟着会话走：换账号、退出时清空；老板会话不查。
         shotJobs.bind(null);
-        if (active && active.sessionKind !== 'boss_feishu') shotJobs.bind(request);
+        if (active?.sessionKind === 'sales_wecom') shotJobs.bind(request);
       }
       if (route === 'login') {
         const next = returnPath(url.searchParams.get('next'));

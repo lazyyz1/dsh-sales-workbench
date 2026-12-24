@@ -43,6 +43,10 @@ async function openPage(path, reply, storage = new Map(), userAgent = '') {
   runInNewContext(/<script>([\s\S]+)<\/script>/.exec(html)[1], {
     location, URL, URLSearchParams, AbortController,
     navigator: { userAgent },
+    localStorage: {
+      getItem: key => storage.get('local:' + key) ?? null,
+      setItem: (key,value) => storage.set('local:' + key,value),
+    },
     history: { replaceState(_state, _title, path) { replacements.push(path); } },
     sessionStorage: {
       getItem: key => storage.get(key) ?? null,
@@ -149,6 +153,24 @@ test('登录后不提供未获授权的老板入口，原书签不能代替岗�
   assert.equal(page.button('老板看板'),undefined);
   await page.click('进入工作台');
   assert.deepEqual(page.navigations,[origin+sales.entry]);
+});
+
+test('一人一号首次提示可以跳过，同一浏览器再次登录直达原销售书签', async()=>{
+  const storage=new Map();
+  const start=()=>openPage('/office-login?next='+encodeURIComponent(sales.entry+'#sales-mine'), path=>{
+    assert.ok(['/office-api/me','/office-api/enter'].includes(path));
+    return Response.json({ employee,plugins:[sales],receptionState:'missing', next:{entry:sales.entry} });
+  },storage);
+  const first=await start();
+  assert.equal(first.button('我的企微账号'),undefined);
+  await first.click('进入工作台');
+  assert.ok(first.button('核验接待号'));
+  assert.equal(first.button('再绑定一个企微号'),undefined);
+  await first.click('稍后，进入工作台');
+  assert.deepEqual(first.navigations,[origin+sales.entry+'#sales-mine']);
+  const again=await start();
+  await again.click('进入工作台');
+  assert.deepEqual(again.navigations,first.navigations);
 });
 
 test('身份服务故障不按未登录降级，保留只读状态重试',async()=>{

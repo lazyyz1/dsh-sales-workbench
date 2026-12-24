@@ -35,7 +35,8 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       'GET /sales/callback/wecom wecom_signature', 'POST /sales/callback/wecom wecom_signature',
       'GET /sales/callback/wecom/:corpId wecom_signature', 'POST /sales/callback/wecom/:corpId wecom_signature',
     ]],
-    ['wecomOAuth', 'A+B', ['GET /sales/m-api/auth/wecom/start public', 'GET /sales/m-api/auth/wecom/callback wecom_oauth_state']],
+    ['wecomOAuth', 'A+B', ['GET /sales/m-api/auth/wecom/start public', 'GET /sales/m-api/auth/wecom/callback wecom_oauth_state',
+      'POST /sales/m-api/auth/wecom/start sales_feishu', 'POST /sales/m-api/auth/wecom/verify sales_feishu']],
     ['feishuOAuth', 'B', ['GET /sales/m-api/auth/feishu/start public', 'GET /sales/m-api/auth/feishu/callback feishu_oauth_state']],
     ['mobileSession', 'B', ['POST /sales/m-api/auth/exchange exchange_code', 'POST /sales/m-api/auth/logout mobile_bearer']],
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
@@ -126,7 +127,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
     singleDeleteRate: 0.15, singleDeleteMinCount: 5, customerPageSize: 20, customerMaxPageSize: 50,
     evidencePageSize: 50, evidenceMaxPageSize: 200, coachDailyLimitPerPerson: 30,
   });
-  assert.deepEqual(contracts.SESSION_KINDS, { SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu', SALES_PC: 'sales_pc' });
+  assert.deepEqual(contracts.SESSION_KINDS, { SALES_WECOM: 'sales_wecom', SALES_FEISHU: 'sales_feishu', BOSS_FEISHU: 'boss_feishu', SALES_PC: 'sales_pc' });
   const errors = [
     'UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
     'READ_ONLY', 'RATE_LIMITED',

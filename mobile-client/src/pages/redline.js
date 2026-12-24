@@ -132,7 +132,7 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   if (alert.reason && alert.reason !== category) {
     details.append(detailRow('命中说明', alert.reason));
   }
-  const canOpenCustomer = (sessionKind === 'sales_wecom' || sessionKind === 'boss_feishu') && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
+  const canOpenCustomer = ['sales_wecom','sales_feishu','boss_feishu'].includes(sessionKind) && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
   const customerHref = homePath + 'c/' + encodeURIComponent(alert.customerId || '') + (sessionKind === 'boss_feishu' ? '?from=boss' : '');
   const customerDisplay = alert.customerName?.trim() || alert.customerId || '—';
   const customerRow = canOpenCustomer

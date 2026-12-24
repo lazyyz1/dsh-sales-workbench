@@ -13,7 +13,7 @@ export function createSession(storage, now = Date.now) {
   const getItem = () => { try { return storage.getItem(sessionKey); } catch (error) { throw storageUnavailable(error); } };
   function valid(data) {
     return typeof data?.token === 'string' && data.token && Number.isFinite(data.expiresAt) && data.expiresAt > now()
-      && ['sales_wecom', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
+      && ['sales_wecom', 'sales_feishu', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
   }
   return {
     clear,
@@ -29,8 +29,9 @@ export function createSession(storage, now = Date.now) {
     },
     save(data) {
       if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
-      const { token, expiresAt, sessionKind, person } = data;
-      try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } })); }
+      const { token, expiresAt, sessionKind, person, receptionState } = data;
+      try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name },
+        ...(['missing', 'conflict', 'ready'].includes(receptionState) && { receptionState }) })); }
       catch (error) { throw storageUnavailable(error); }
     },
   };

@@ -26,7 +26,7 @@ export function returnPath(value) {
   if (url.pathname === '/sales/m') url.pathname = homePath;
   if (!url.pathname.startsWith(homePath) || ['login', 'bind'].includes(parseRoute(url.pathname))) return homePath;
   // 一次性凭据只用于本次认证，不带入下一轮登录地址。
-  for (const key of ['ticket', 'code']) if (url.searchParams.has(key)) url.searchParams.delete(key);
+  for (const key of ['ticket', 'code', 'verify']) if (url.searchParams.has(key)) url.searchParams.delete(key);
   return url.pathname + url.search + url.hash;
 }
 
@@ -38,7 +38,7 @@ export function authStart(provider, value) {
   if (provider === 'bind') return '/sales/m-api/auth/feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket: value });
   const query = new URLSearchParams();
   if (provider === 'feishu') query.set('purpose', 'boss');
-  // 飞书里统一入口：服务端按真实权限分流，绑了企微的销售回到要看的客户，其他人进汇总
+  // 统一入口按当前飞书岗位和接待状态分流，保留授权内的客户地址。
   if (provider === 'workbench') query.set('purpose', 'workbench');
   query.set('next', returnPath(value));
   return '/sales/m-api/auth/' + (provider === 'workbench' ? 'feishu' : provider) + '/start?' + query;

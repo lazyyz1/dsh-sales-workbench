@@ -6,6 +6,8 @@ import { actorContext } from './authorization.mjs';
 import { auditPerson } from '../people.mjs';
 import { publicPlugins, allowedPlugins, officePlugins, isHarnessAdmin, isOfficeAdmin, isSalesDelegate } from '../plugins-registry.mjs';
 import { governedSales } from '../sales-access-policy.mjs';
+import { singleReception, receptionState, receptionPilot, receptionProtected, receptionProtectedTenant } from '../single-reception.mjs';
+import { followupPool } from '../followup-pool.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 import { staffQrPng } from './staff-qr.mjs';
@@ -16,6 +18,7 @@ const methods = new Map([
   ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
     'admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
+    'admin/reception/preview', 'admin/reception/confirm',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
     'admin/sales-policy', 'admin/sales-policy/preview', 'admin/sales-access', 'admin/sales-manager', 'wecom/restriction', 'admin/wecom-restriction',
     'admin/offboarding/account','wecom/accept','admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry',
@@ -37,6 +40,31 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
+  const pilot = () => salesEnabled && receptionPilot(officeConfig, tenant());
+  const reception = person => singleReception(officeConfig, person)
+    ? { receptionState: receptionState(officeConfig, person) } : {};
+  function pendingCustomers(corp, company, actor, session, role) {
+    if (!customerAccess) return new Map();
+    const scope = customerAccess.snapshot({
+      actor: actorContext(actor, role, () => accounts.currentSalesSession(session), { tenantId: company }),
+      session: { sessionKind: 'sales_pc' }, workspaceTenant: tenant,
+      ownerTenantFor: id => directory.get(id)?.feishu_tenant,
+    });
+    const inPool = followupPool(storage);
+    const rows = storage.read(db => db.prepare(`SELECT u.user_id,c.id,c.body
+      FROM unclaimed_wecom_accounts u JOIN customers c ON c.owner_id=u.owner_key
+      WHERE u.corp_id=? AND (u.tenant_key IS NULL OR u.tenant_key=?)
+        AND (c.body->>'$.tenantKey' IS NULL OR c.body->>'$.tenantKey'=?)
+        AND c.body->>'$.wecom.corpId'=u.corp_id AND c.body->>'$.wecom.memberId'=u.user_id
+      ORDER BY c.body->>'$.enteredAt' DESC, c.id`).all(corp,company,company));
+    return Map.groupBy(rows.flatMap(row => {
+      const card = JSON.parse(row.body);
+      if (card.id !== row.id || !scope.access(card)) return [];
+      return [{ userId: row.user_id, suffix: row.id.slice(-8), enteredAt: card.enteredAt,
+        restricted: Boolean(card.crmV2?.contactRestricted), inPool: inPool(card),
+        review: Boolean(card.wecom?.transferReview || card.wecom?.pendingInheritance || card.wecom?.removed) }];
+    }), row => row.userId);
+  }
   const accountView = row => ({ ...showAccount(row), bindingStatus: row.bindingStatus,
     ...accountHistory(storage,tenant(),row.corpId,row.userId),
     restriction: row.status === 'active' ? addRestriction(storage, tenant(), row.corpId, row.userId, now()) : null });
@@ -121,9 +149,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => plugin.steps);
     return { employee: profile(person), roles, plugins, pendingSteps, wecomExempt:wecomExempt(person,roles),
+      ...(roles.sales && reception(person)),
       salesManagement:salesManagement(roles,session),
       wecomAccounts: directory.wecomAccounts(person.id).map(row => ({ ...accountView(row),
-        ...(roles.sales && includeImpact && unbindImpact(person.id,row)),
+        ...(roles.sales && includeImpact && !singleReception(officeConfig, person) && unbindImpact(person.id,row)),
       })) };
   }
   async function internalSession(request) {
@@ -255,6 +284,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           response = reply(200, { state: 'denied', error: denied(flow.plugin), code: 'PLUGIN_DENIED' });
         } else {
           response = reply(200, { state: 'ok', employee: profile(person), ...(flow.mobile && { plugin: flow.plugin.id }),
+            ...(flow.plugin.id === 'sales' && reception(person)),
             next: { step: flow.plugin.steps[0] || null, entry: flow.plugin.entry } });
           response.headers.append('set-cookie', cookie);
           if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(new URL(request.url).origin));
@@ -368,10 +398,16 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         if (plugin.id === 'hr' && !data.roles.hr) await hrRoles?.migrate(localPerson(actor));
         const current = context(await resolveSession(request.headers.get('cookie')));
         if (!current.roles[plugin.id]) return errorReply(403, denied(plugin), 'PLUGIN_DENIED');
-        return reply(200, { employee: current.employee, next: { step: plugin.steps.find(step => current.pendingSteps.includes(step)) || null, entry: plugin.entry } });
+        return reply(200, { employee: current.employee, ...(plugin.id === 'sales' && reception(localPerson(actor))),
+          next: { step: plugin.steps.find(step => current.pendingSteps.includes(step)) || null, entry: plugin.entry } });
       }
       if (path.startsWith('wecom/')) {
         if (!data.roles.sales) return errorReply(403, '你没有销售岗位权限，请联系管理员');
+        if (officeConfig.singleReception?.guardOnly && receptionProtected(officeConfig, localPerson(actor)) &&
+            ['wecom/start', 'wecom/unbind', 'wecom/accept', 'wecom/primary'].includes(path))
+          return errorReply(409, '正在复核接待关系，暂时不能更改');
+        if (data.receptionState && ['wecom/primary','wecom/unbind'].includes(path))
+          return errorReply(409, '接待号变动请联系销售管理员');
         if (path === 'wecom/transfers') {
           const company=tenant(), corp=wecomLoginConfig()?.corpId;
           if (!corp || !customerAccess || !offboarding) return errorReply(409,'请先配置企微客户联系');
@@ -387,6 +423,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           return reply(200,await transfers(corp).handle(actor,body,check));
         }
         if (path === 'wecom/start') {
+          if (data.receptionState && !body.takeover && data.receptionState !== 'missing')
+            return errorReply(409, '请先核对当前接待状态，不能添加第二个工作号');
           let task;
           if (body.takeover) {
             const available = offboarding.takeoversFor(accounts.currentSalesSession(session));
@@ -627,6 +665,30 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         if (!hrRoles) return errorReply(503, '尚未配置人事权限数据库');
         return reply(200, hrRoles.assign(person, { role: body.role, actorId: body.actorId }, localPerson(actor)));
       }
+      if (path.startsWith('admin/reception/')) {
+        const corp = wecomLoginConfig?.()?.corpId;
+        const check = () => {
+          accounts.currentSalesSession(session);
+          const target = localPerson(body.employeeId);
+          if (!pilot() || !context(session).salesManagement.manageManagers ||
+              !singleReception(officeConfig, target) || actor === target.id || !rolesFor(target).sales)
+            throw new RequestError(403, '仅销售超管可处理其他试点员工的接待号');
+          if (!corp || corp !== wecomLoginConfig()?.corpId || (body.keepUserId !== null &&
+              (typeof body.keepUserId !== 'string' || !target.wecomAccounts.some(a => a.corpId === corp &&
+                a.userId === body.keepUserId && a.method === 'scan' && a.bindingStatus === 'verified'))))
+            throw new RequestError(409, '工作号已变化或未由本人核验');
+        };
+        check();
+        const args = [body.employeeId, actor, corp, body.keepUserId];
+        if (path.endsWith('/preview')) return reply(200, directory.previewReception(...args));
+        if (body.keepUserId !== null) {
+          const member = await wecomLogin.verifyMember(body.keepUserId);
+          if (member.corpId !== corp || member.userId !== body.keepUserId)
+            throw new RequestError(409, '未能核实保留的企微成员');
+          check();
+        }
+        return reply(200, directory.confirmReception(...args, body.preview, body.reason));
+      }
       if (path === 'admin/employees') {
         const employees = accounts.members().filter(person => person.feishu_tenant === tenant()).map(person => {
           const roles = rolesFor(person);
@@ -640,27 +702,46 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           const cached = storage.doc('office-directory-state').get('profile:' + person.id);
           const decision = accounts.salesPolicy.decision(person, officeConfig);
           return { ...profile(person), status: person.status, roles, pluginStates, wecomExempt:wecomExempt(person,roles),
+            ...(roles.sales && reception(person)),
             salesAccessVersion:accessVersion(person),
             salesSource: decision.source, managerEligible:decision.eligible, salesDelegate:isSalesDelegate(roles),
             canUseDepartment:data.salesManagement.manageManagers && decision.canUseDepartment,
             primaryDepartmentId: cached?.primaryDepartmentId || null, departmentNames: cached?.departmentNames || {},
-            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(accountView) };
+            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(a => ({
+              ...accountView(a), ...(singleReception(officeConfig, person) && { method: a.method })
+            })) };
         });
         return reply(200, { employees, wecomCorpId:wecomLoginConfig?.()?.corpId, salesPolicy: accounts.salesPolicy.policy(tenant()),
-          salesSetup:{binding:bindingSetup(),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
+          salesSetup:{binding:bindingSetup(), ...(pilot() && { singleReception:true }),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
             salesSuperAdmins:employees.filter(p=>p.status==='active' && p.roles.sales==='admin').length},
           unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }
       if (path.startsWith('admin/unclaimed')) {
         const corp = wecomLoginConfig().corpId;
+        if (!pilot() && receptionProtectedTenant(officeConfig, tenant()) && path !== 'admin/unclaimed')
+          return errorReply(409, '正在复核接待关系，暂时不能分配客户');
+        if (pilot() && path !== 'admin/unclaimed') {
+          if (!data.salesManagement.manageManagers) return errorReply(403, '仅销售超管可处理待分配客户');
+          if (path.endsWith('/preview') && body.selective !== true ||
+              path.endsWith('/assign') && (!Array.isArray(body.selected) || !body.selected.length))
+            return errorReply(400, '请逐户预览并选择待分配客户');
+        }
         if (path === 'admin/unclaimed') {
           const includeIgnored = url.searchParams.get('includeIgnored') === '1';
-          return reply(200, { accounts: directory.unclaimed(corp || '', { includeIgnored, tenant: tenant() }).map(({ ignored, ...row }) => includeIgnored ? { ...row, ignored } : row) });
+          const pending = pilot() && data.salesManagement.manageManagers &&
+            storage.transaction(() => pendingCustomers(corp || '', tenant(), actor, session, data.roles.sales));
+          return reply(200, { ...(pilot() && { singleReception:true }),
+            accounts: directory.unclaimed(corp || '', { includeIgnored, tenant: tenant() })
+              .filter(row => !pilot() || row.customerCount > 0)
+              .map(({ ignored, ...row }) => ({ ...row, ...(includeIgnored && { ignored }),
+                ...(pending && { customers: pending.get(row.userId) || [] }) })) });
         }
         if (!corp) return errorReply(409, '请先配置企业微信企业身份');
         if (!body.userId || typeof body.userId !== 'string') return errorReply(400, '请选择企微账号');
         if (path.endsWith('/preview') || path.endsWith('/assign')) {
           if (!rolesFor(localPerson(body.employeeId)).sales) return errorReply(400, '请选择本公司在职销售员工');
+          if (pilot() && receptionState(officeConfig, localPerson(body.employeeId)) === 'conflict')
+            return errorReply(409, '请先处理员工的接待号冲突');
           const previewing = path.endsWith('/preview'), company = tenant();
           const args = [corp, body.userId, body.employeeId, actor];
           const pending = directory.pendingClaimChecks(...args, previewing ? undefined : body.preview ?? null);
@@ -671,6 +752,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
             // No SQLite transaction spans the network. Re-check the session and roles
             // before rebuilding the scope and validating the preview in the write transaction.
             if (accounts.currentSession(session) !== actor || !isOfficeAdmin(context(session).roles) ||
+                (pilot() && !context(session).salesManagement.manageManagers) ||
                 company !== tenant() || corp !== wecomLoginConfig()?.corpId || config.secret !== readSyncConfig()?.secret ||
                 !rolesFor(localPerson(body.employeeId)).sales)
               throw new RequestError(403, '管理权限或企业配置已变化，请刷新');

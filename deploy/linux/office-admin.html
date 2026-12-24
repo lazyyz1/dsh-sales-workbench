@@ -528,7 +528,7 @@
       <div class="tabs" role="tablist">
         <button role="tab" data-tab="offboarding" aria-selected="true">离职交接<span class="count" id="c-off" hidden></span></button>
         <button role="tab" data-tab="takeovers" aria-selected="false">企微工作号<span class="count" id="c-take" hidden></span></button>
-        <button role="tab" data-tab="unclaimed" aria-selected="false">未认领企微号<span class="count" id="c-unc" hidden></span></button>
+        <button role="tab" data-tab="unclaimed" aria-selected="false"><span id="pending-label">未认领企微号</span><span class="count" id="c-unc" hidden></span></button>
         <button role="tab" data-tab="employees" aria-selected="false">员工与权限</button>
       </div>
       <div class="tab-tools" id="tab-tools"></div>
@@ -596,6 +596,7 @@
     }
     function notice(text, ok = true) {
       noticeBox.replaceChildren(el('p', { class: 'notice ' + (ok ? 'ok' : 'err'), role: 'status' }, text));
+      if (!ok && state.singleReception) noticeBox.scrollIntoView?.({ block:'center' });
       clearTimeout(notice.timer);
       notice.timer = setTimeout(() => noticeBox.replaceChildren(), 6000);
     }
@@ -1130,14 +1131,26 @@ const reviewLabels = {
           el('button',{class:'btn primary',onclick:()=>save('limit')},'保存限加期限')));
       presentDialog(dialog);
     }
+    function customerLabel(item) {
+      return '尾号 ' + item.suffix + (item.enteredAt ? '　' + when(item.enteredAt) : '') +
+        (item.inPool === false ? '　已移出日常池' : '') + (item.restricted ? '　勿扰' : '') +
+        (item.review ? '　接待关系待核' : '');
+    }
+
     function unclaimedView() {
       const rows = state.unclaimed.filter(row => state.showIgnored || !row.ignored);
+      const pilot = state.singleReception;
+      if (pilot && !rows.length) return [el('div',{class:'empty'},'暂无待分配客户。')];
       if (!rows.length) return [el('div', { class: 'empty' }, '没有未认领的企微账号。企微通讯录里新出现、尚未绑定员工的号会出现在这里。')];
       return [el('div', { class: 'scroll' }, el('table', { class: 'stack' },
-        el('thead', {}, el('tr', {}, ['企微账号', '名下客户', '发现时间', '指派给员工'].map(text => el('th', {}, text)))),
+        el('thead', {}, el('tr', {}, (pilot ? ['接待号','待分配客户','待核原因','处理'] :
+          ['企微账号', '名下客户', '发现时间', '指派给员工']).map(text => el('th', {}, text)))),
         el('tbody', {}, rows.map(row => {
           const picker = staffSelect(row.customerOnly ? '' : row.boundEmployeeId || '');
-          const claimable = row.customerOnly || row.verified;
+          const conflict = pilot && state.employees.some(e=>e.id===row.boundEmployeeId && e.receptionState==='conflict');
+          const claimable = (row.customerOnly || row.verified) && !conflict && (!pilot || state.rights?.manageManagers);
+          const reason = row.ignored ? '已忽略' : conflict ? '接待号冲突' : row.customerOnly ? '停用期间新客' :
+            row.verified ? '待逐户复核' : '待本人核验';
           picker.disabled = !row.customerOnly;
           return el('tr', {},
             el('td', { 'data-l': '企微账号' },
@@ -1146,11 +1159,14 @@ const reviewLabels = {
                 el('div', {}, el('div', { class: 'person-name' }, row.name || row.userId), el('div', { class: 'muted' }, row.userId),
                   row.previousNames?.length ? el('small',{},'曾用名 · '+row.previousNames.join('、')) : null,
                   row.lastSyncedAt && el('small',{},'同步于 '+when(row.lastSyncedAt))))),
-            el('td', { 'data-l': '名下客户', class: 'num' }, (row.customerCount || 0) + ' 位'),
-            el('td', { 'data-l': '发现时间' }, when(row.discoveredAt)),
-            el('td', { 'data-l': '指派给员工' }, row.ignored ? el('div', { class: 'ops' }, dotStatus('已忽略', ''),
+            el('td', { 'data-l': pilot ? '待分配客户' : '名下客户', class: 'num' }, pilot && row.customers?.length
+              ? el('details',{},el('summary',{},row.customerCount+' 位，查看明细'),
+                el('div',{style:'max-height:220px;overflow:auto'},row.customers.map(item=>el('p',{class:'muted'},customerLabel(item)))))
+              : (row.customerCount || 0) + ' 位'),
+            el('td', { 'data-l': pilot ? '待核原因' : '发现时间' }, pilot ? reason : when(row.discoveredAt)),
+            el('td', { 'data-l': '指派给员工' }, pilot && !state.rights?.manageManagers ? '由销售超管核对' : row.ignored ? el('div', { class: 'ops' }, dotStatus('已忽略', ''),
               el('button', { class: 'btn', onclick: () => act('/office-api/admin/unclaimed/restore', { userId: row.userId }, '已恢复，可以重新指派。') }, '恢复')) : el('div', { class: 'ops' },
-              claimable ? picker : el('span',{class:'muted'},'请先由销售本人扫码核验'),
+              claimable ? picker : el('span',{class:'muted'},conflict?'请先到员工与权限复核':'请先由销售本人扫码核验'),
               claimable && el('button', { class: 'btn primary', disabled:!!failed.employees, onclick: async () => {
                 const name = (picker.selectedOptions[0]?.textContent || '').split(' · ')[0];
                 if (!picker.value) return notice('请先选择员工。', false);
@@ -1163,15 +1179,15 @@ const reviewLabels = {
                   const selected=()=>choices.filter(c=>c.checked).map(c=>c.value);
                   const fields=el('div',{onchange:()=>{counter.textContent='已选 '+selected().length+' 位，每批最多 100 位';}},
                     totals([['可选',p.eligible],['排除待核',p.excluded,p.excluded>0],['保留原分配',p.assigned]]),counter,
-                    el('div',{style:'max-height:28vh;overflow:auto'},p.choices.map((item,i)=>el('label',{class:'switch-label',style:'display:flex;padding:7px'},choices[i],'客户尾号 '+item.suffix))));
+                    el('div',{style:'max-height:28vh;overflow:auto'},p.choices.map((item,i)=>el('label',{class:'switch-label',style:'display:flex;padding:7px'},choices[i],'客户'+customerLabel(item)))));
                   if (!await confirmBox('选择「'+p.name+'」的客户','仅处理勾选的客户。绑定、原档案位置及历史获客保持不变。','核对选择',fields)) return;
                   const keys=selected();
                   if (!keys.length || keys.length>100) return notice('本次未提交，请选择 1 至 100 位客户。',false);
                   if (await confirmBox('将 '+keys.length+' 位客户指派给'+name+'？','其余 '+(p.eligible-keys.length)+' 位继续待认领。预览五分钟内有效，档案权限单独核验。','确认指派'))
                     act('/office-api/admin/unclaimed/assign', { userId:row.userId,employeeId,preview:p.preview,selected:keys }, '已指派 '+keys.length+' 位客户。');
                 } catch (error) { notice(error.message,false); }
-              } }, row.customerOnly ? '仅分配新客' : '指派'),
-              !row.boundEmployeeId && el('button', { class: 'btn quiet', onclick: async () => {
+              } }, pilot ? '逐户预览' : row.customerOnly ? '仅分配新客' : '指派'),
+              !pilot && !row.boundEmployeeId && el('button', { class: 'btn quiet', onclick: async () => {
                 if (await confirmBox('忽略「' + (row.name || row.userId) + '」？', '忽略后这个号不会出现在名单和日报里，通讯录同步也不会再把它加回来。', '忽略'))
                   act('/office-api/admin/unclaimed/ignore', { userId: row.userId }, '已忽略。');
               } }, '忽略'))));
@@ -1208,6 +1224,26 @@ const reviewLabels = {
       dialog.showModal();
     }
 
+    async function reviewReception(row, accounts) {
+      const select = el('select',{'aria-label':'接待号处理方式'},
+        el('option',{value:''},'请选择处理方式'),
+        accounts.length > 1 ? accounts.filter(a=>a.method==='scan' && a.bindingStatus==='verified')
+          .map(a=>el('option',{value:a.userId},'仅保留 '+a.name+'（尾号 '+a.userId.slice(-4)+'）')) : [],
+        el('option',{value:':pause'},'结束当前接待，等待本人重新核验'));
+      if (!await confirmBox('核对 '+row.name+' 的接待号','请先确认接待号的实际使用人。预览不会改变绑定。','预览影响',select)) return;
+      if (!select.value) return notice('请选择处理方式。',false);
+      const change={employeeId:row.id,keepUserId:select.value===':pause'?null:select.value};
+      try {
+        const p=await api('/office-api/admin/reception/preview',change);
+        const info='将结束 '+p.retireCount+' 个接待号并撤销相关会话。涉及客户 '+p.customers+' 位、档案 '+p.archives+
+          ' 份、军师记录 '+p.coachTurns+' 条、在途截图 '+p.pendingScreenshots+' 批。客户主责和历史业绩保留。';
+        if (p.blocked) return notice(info+' 存在待保护的记录，已阻止提交。',false);
+        const reason=el('input',{type:'text',maxlength:200,placeholder:'填写本人核实情况和变更原因','aria-label':'变更原因'});
+        if (!await confirmBox(row.name+' · '+(p.keepName?'仅保留 '+p.keepName:'结束当前接待'), info,'确认变更',reason)) return;
+        if (!reason.value.trim()) return notice('未填原因，本次未提交。',false);
+        await act('/office-api/admin/reception/confirm',{...change,preview:p.preview,reason:reason.value.trim()},'接待号已更新，原客户保持不变。');
+      } catch (error) { notice(error.message,false); }
+    }
     function employeesView() {
       const rows = visibleEmployees();
       const setup=state.salesSetup;
@@ -1235,11 +1271,15 @@ const reviewLabels = {
             row.pluginStates?.sales?.status === 'removed' ? el('span', { class: 'chip' }, '已移出销售') : null,
             !Object.keys(row.roles || {}).length && row.pluginStates?.sales?.status !== 'removed' ? el('span', { class: 'muted' }, '无有效岗位') : null,
             state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn quiet', onclick: () => editHrRole(row) }, '人事权限') : null),
-            state.salesPolicy && salesControls(row)),
+            state.salesPolicy && salesControls(row),
+            row.receptionState && state.rights?.manageManagers && row.id!==state.actor &&
+              row.wecomAccounts?.some(a=>a.status==='active') && el('button',{class:'btn quiet',
+                onclick:()=>reviewReception(row,row.wecomAccounts.filter(a=>a.status==='active'))},
+                row.receptionState==='conflict'?'复核接待号':'接待号变更')),
           el('td', { 'data-l': '企微工作号' }, el('div', { class: 'chips' }, (row.wecomAccounts || []).filter(a => a.status !== 'unbound').length
             ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('button', { class: 'account-edit',
               title: a.userId, disabled:a.bindingStatus !== 'verified', onclick:()=>editLimit(a) },
-              el('b',{},(a.name || a.userId) + (a.primary ? ' · 主号' : '')),
+              el('b',{},(a.name || a.userId) + (a.primary && !row.receptionState ? ' · 主号' : '')),
               el('small',{class:a.restriction?.reminder?'flag':''},'尾号 '+a.userId.slice(-6)+' · '+
                 (a.restriction?.label || (a.bindingStatus === 'verified' ? '登记限加' : '待核验'))),
               a.previousNames?.length ? el('small',{},'曾用名 · '+a.previousNames.join('、')) : null,
@@ -1270,9 +1310,14 @@ const reviewLabels = {
       const unclaimed = state.unclaimed.filter(r => !r.ignored);
       const staff = activeStaff();
       const team = staff.filter(row => !row.wecomExempt);
-      const bound = team.filter(row => row.wecomAccounts?.some(a => a.status === 'active' && a.bindingStatus === 'verified')).length;
+      const bound = team.filter(row => row.receptionState ? row.receptionState==='ready' :
+        row.wecomAccounts?.some(a => a.status === 'active' && a.bindingStatus === 'verified')).length;
+      const pilot = state.singleReception;
+      const pendingLabel = document.getElementById('pending-label');
+      if (pendingLabel) pendingLabel.textContent=pilot?'待分配客户':'未认领企微号';
+      const pendingCount = pilot ? unclaimed.reduce((n,row)=>n+row.customerCount,0) : unclaimed.length;
       const pendingAccounts=off.reduce((n,item)=>n+(item.pendingAccounts || 0),0);
-      for (const [id,value] of [['c-take',pendingAccounts],['c-off',failed.offboarding ? null : open],['c-unc',failed.unclaimed ? null : unclaimed.length]]) {
+      for (const [id,value] of [['c-take',pendingAccounts],['c-off',failed.offboarding ? null : open],['c-unc',failed.unclaimed ? null : pendingCount]]) {
         const badge = document.getElementById(id);
         badge.hidden = !value;
         badge.textContent = value ?? '';
@@ -1304,8 +1349,8 @@ const reviewLabels = {
         metric('offboarding','待处理离职交接',alerts ? 'r' : open ? 'a' : 'g',open + ' 位',
           alerts ? alerts + ' 位企微交接失败 · 需处理' : off.length ? '已完成 ' + (off.length-open) + ' 位' : '暂无交接记录',
           ring(off.length-open,off.length,'已完成')),
-        metric('unclaimed','待认领企微号',unclaimed.length ? 'a' : 'g',unclaimed.length + ' 个',
-          !unclaimed.length ? '暂无待指派账号' : customerCount == null ? '客户数量待核对' : '涉及 ' + customerCount + ' 位客户',
+        metric('unclaimed',pilot?'待分配客户':'待认领企微号',unclaimed.length ? 'a' : 'g',pendingCount + (pilot?' 位':' 个'),
+          pilot ? '按接待号逐户核对' : !unclaimed.length ? '暂无待指派账号' : customerCount == null ? '客户数量待核对' : '涉及 ' + customerCount + ' 位客户',
           accounts.length && customerCount ? el('span',{class:'admin-bars','aria-hidden':'true'},
             accounts.slice(0,7).map(n => el('i',{style:'height:'+Math.max(3,Math.round(38*n/Math.max(1,...accounts.slice(0,7))))+'px'}))) : null),
         metric('employees','接待企微绑定',bound < team.length ? 'a' : 'g',bound + ' / ' + team.length + ' 位',
@@ -1401,6 +1446,7 @@ const reviewLabels = {
       state.salesPolicy = current.employees?.salesPolicy;
       state.wecomCorpId = current.employees?.wecomCorpId;
       state.salesSetup = current.employees?.salesSetup;
+      state.singleReception = Boolean(state.salesSetup?.singleReception || current.unclaimed?.singleReception);
       state.employees = current.employees?.employees || [];
       state.unboundHrAccounts = current.employees?.unboundHrAccounts || [];
       state.unclaimed = current.unclaimed?.accounts || [];

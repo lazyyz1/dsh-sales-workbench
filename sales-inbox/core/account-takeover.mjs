@@ -88,7 +88,8 @@ export function createAccountTakeover({storage,directory,now,publish,eligible,jo
       validCard(job,g,r) && responsibility(job,r)==='waiting');
     const {slot,incoming} = queue(job,g);
     const rows = [...old,...incoming];
-    const verified = g.proof?.until>now() && g.proof.epoch===person.sales_epoch;
+    const verified = g.proof?.until>now() && g.proof.epoch===person.sales_epoch &&
+      g.proof.receptionRevision===directory.receptionRevision(person.id);
     const name = verified ? g.proof.name : g.name;
     const view = {employeeId:job.id,id:g.takeoverId,version:g.revision,corpId:g.corpId,userId:g.userId,
       name, ...(name!==g.name && {previousName:g.name}),
@@ -118,7 +119,8 @@ export function createAccountTakeover({storage,directory,now,publish,eligible,jo
       const person=directory.get(personId);
       if (!eligible(person,job.id) || profile.corpId!==g.corpId || profile.userId!==g.userId)
         throw conflict('扫码的工作号与所指定的接管账号不符，请切换企微账号');
-      g.proof={id:randomUUID(),until:now()+proofLifetime,epoch:person.sales_epoch,name:profile.name || g.name};
+      g.proof={id:randomUUID(),until:now()+proofLifetime,epoch:person.sales_epoch,
+        receptionRevision:directory.receptionRevision(person.id),name:profile.name || g.name};
       g.revision=randomUUID();
       audit(job.id,personId,'work-account-verified',{batch:key,account:g.takeoverId});
     });

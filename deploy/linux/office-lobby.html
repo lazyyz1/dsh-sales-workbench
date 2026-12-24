@@ -406,9 +406,18 @@
       location.replace(target.href);
     }
 
-    function enterRole(plugin, next, destination = plugin === nextPlugin && requested) {
+    function enterRole(plugin, next, destination = plugin === nextPlugin && requested, identity) {
       const target = destination || localTarget(next?.entry);
       if (plugin === 'sales' && target?.searchParams.get('bind') === '1') return wecom(target);
+      if (plugin === 'sales' && identity?.receptionState === 'missing' && identity.employee?.id) {
+        try {
+          const key = 'reception-notice:' + identity.employee.id;
+          if (!localStorage.getItem(key)) {
+            localStorage.setItem(key, '1');
+            return wecom(target);
+          }
+        } catch { /* The workbench also exposes the verification action. */ }
+      }
       enter(target);
     }
 
@@ -448,8 +457,8 @@
         start.textContent = '正在核对权限…';
         for (const node of options) node.disabled = true;
         try {
-          const { next } = await api('/office-api/enter',{plugin:target.id},signal);
-          if (!signal.aborted) enterRole(target.id,next);
+          const result = await api('/office-api/enter',{plugin:target.id},signal);
+          if (!signal.aborted) enterRole(target.id,result.next,undefined,result);
         } catch (error) {
           if (signal.aborted) return;
           if (error.status === 401) return feishu(target);
@@ -481,7 +490,10 @@
         plugin.description ? el('small',{},plugin.description) : null)));
       const due = me?.wecomAccounts?.filter(a => a.restriction?.reminder).length || 0;
       const foot = me && el('div',{class:'foot'},
-        allowed.has('sales') && el('button',{type:'button',class:'text-button',onclick:()=>wecom()},'我的企微账号' + (me?.takeovers?.length ? ' · '+me.takeovers.length+' 个待接管':'') + (due ? ' · ' + due + ' 条限加提醒' : '')),
+        allowed.has('sales') && (me.receptionState !== 'exempt' || me.takeovers?.length) &&
+          el('button',{type:'button',class:'text-button',onclick:()=>wecom()},
+            (me.receptionState ? (me.receptionState === 'missing' ? '核验接待号' : '接待状态') : '我的企微账号') +
+            (me?.takeovers?.length ? ' · '+me.takeovers.length+' 个待接管':'') + (due ? ' · ' + due + ' 条限加提醒' : '')),
         allowed.has('sales') && el('button',{type:'button',class:'text-button',onclick:()=>transfers()},'客户交接'+(me?.pendingTransfers?' · '+me.pendingTransfers+' 位待接手':'')),
         el('button',{type:'button',class:'text-button',onclick:logout},'退出登录'));
       const missing = me && nextPlugin && !allowed.has(nextPlugin);
@@ -509,7 +521,7 @@
         if (signal.aborted) return;
         if (result.state !== 'ok') throw new Error(chinese(result.error, '未能完成飞书登录，请重试。'));
         const target = saved && saved.plugin === result.plugin && localTarget(saved.target);
-        enterRole(result.plugin, result.next, target || null);
+        enterRole(result.plugin, result.next, target || null, result);
       } catch (error) {
         if (signal.aborted) return;
         show('登录未完成', subtitle(networkText(error)),
@@ -560,7 +572,7 @@
               if (result.state === 'expired') return fail('二维码已过期');
               if (result.state === 'denied') return fail(chinese(result.error, '你没有这个岗位的权限，请联系管理员'));
               if (result.state !== 'ok') return fail(chinese(result.error, '登录没有完成，请重试'));
-              enterRole(plugin.id, result.next);
+              enterRole(plugin.id, result.next, undefined, result);
             } catch (error) { if (!signal.aborted) fail(networkText(error)); }
           };
           timer = setTimeout(poll, (started.interval || 3) * 1000);
@@ -571,7 +583,7 @@
     async function wecom(destination, notice) {
       const signal = stop();
       step(2,true);
-      show('绑定企业微信',progress('正在读取企微工作号…'));
+      show('接待状态',progress('正在读取企微工作号…'));
       let me;
       try { me = await api('/office-api/me',undefined,signal); if (signal.aborted) return; } catch (error) {
         if (signal.aborted) return;
@@ -610,6 +622,31 @@
           el('button',{class:'primary',type:'button',disabled:!task.verified && me.wecomBindingEnabled===false,onclick:task.verified?accept:e=>startWecom(e,target,me.employee.id,reference)},
             task.verified?'确认接管 '+task.count+' 位客户':'扫码核验原号'));
       });
+      if (me.receptionState) {
+        const state = me.receptionState;
+        const missing = state === 'missing' && !takeovers.length;
+        const row = state === 'ready' && accounts[0];
+        const proceed = () => {
+          target.searchParams.delete('bind');
+          enter(target);
+        };
+        if (row && notice?.text === '绑定成功。' && !takeovers.length) return proceed();
+        const hint = takeovers.length ? '请核对接手范围后再确认。' :
+          missing ? '用企业微信确认你的接待号。确认后，新客户会自动进入我的客户。已有客户不会随扫码转移。' :
+          row ? '已核验接待号：' + (row.name || '尾号 ' + row.userId.slice(-4)) :
+          state === 'exempt' ? '当前岗位无需核验接待号。' : '接待号需要复核，请联系销售管理员。已有客户仍可按原权限查看。';
+        return show(takeovers.length ? '核对接管任务' : missing ? '核验接待号' : '接待状态',
+          subtitle((who ? who + '，' : '') + hint),
+          notice && el('p',{class:'notice'+(notice.error?' error':''),role:'status'},notice.text),
+          ...takeovers,
+          missing && me.wecomBindingEnabled === false && el('p',{class:'notice'},'暂时无法核验，可稍后再试。'),
+          missing && el('button',{type:'button',class:'primary',disabled:me.wecomBindingEnabled===false,
+            onclick:e=>startWecom(e,target,me.employee.id)},'核验接待号'),
+          row && el('button',{type:'button',class:'secondary',onclick:()=>editLimit(row,target)},row.restriction?.label || '登记限加好友'),
+          el('button',{type:'button',class:missing?'secondary':'primary',onclick:proceed},missing?'稍后，进入工作台':'进入销售工作台'),
+          el('button',{type:'button',class:'text-button',onclick:()=>transfers()},'客户交接'),
+          el('button',{type:'button',class:'text-button',onclick:logout},'退出登录'));
+      }
       const list = accounts.length ? el('div', { class: 'accounts' }, accounts.map(row => el('div', { class: 'account',
         'data-limit':String(!!row.restriction && row.restriction.status !== 'normal') },
         el('span', { class: 'account-orb', 'aria-hidden': 'true' },[...(row.name || row.userId)][0]),
@@ -645,7 +682,7 @@
     async function transfers(search='',notice='') {
       const signal=stop();
       const call=(action,body={})=>api('/office-api/wecom/transfers',{action,...body},signal);
-      const back=el('button',{type:'button',class:'text-button',onclick:()=>wecom()},'返回我的企微账号');
+      const back=el('button',{type:'button',class:'text-button',onclick:()=>wecom()},'返回接待状态');
       const status=el('p',{class:'notice',role:'status'},notice);
       show('客户交接',progress('正在核对客户和工作号…'));
       function button(label,run,style='secondary') {

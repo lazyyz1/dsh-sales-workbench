@@ -10344,7 +10344,7 @@ function screenshotDraftImages(item, localFiles) {
             h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
     }
 
-    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDeals, onReports, onMaster, masterName,
+    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDeals, onReports, onMaster, masterName, receptionState,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const callScope = useRef(null);
@@ -10379,7 +10379,9 @@ function screenshotDraftImages(item, localFiles) {
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
           h('span', { className: 'sep desk' }),
-          visButton(h(Fragment, null, h('span', { className: 'cut' }, name), visIcon('chevron-down')), () => setMenu('accounts'),
+          receptionState && ['missing','conflict'].includes(receptionState) && visButton(
+            receptionState === 'missing' ? '核验接待号' : '接待号待复核', onAccounts, 'plain', 'brand-wechat'),
+          !receptionState && visButton(h(Fragment, null, h('span', { className: 'cut' }, name), visIcon('chevron-down')), () => setMenu('accounts'),
             'desk v-account', 'brand-wechat', { 'aria-label': '按接待企微号筛选', title: name }),
           visTool('calendar-event', '我的安排', onQueue, 'mob'),
           visTool(theme === 'dark' ? 'sun' : 'moon', '切换亮暗主题', onTheme),
@@ -10394,11 +10396,11 @@ function screenshotDraftImages(item, localFiles) {
                 return visButton(accountName(a) + ' · ' + a.userId, pick(id), 'opt', account === id ? 'check' : 'brand-wechat', { key: id });
               }))
             : h(Fragment, null, choice('我的计划', onQueue, 'calendar-event'),
-              onAccounts && choice('我的企微账号', onAccounts, 'brand-wechat'),
+              onAccounts && receptionState !== 'exempt' && choice(receptionState ? '接待状态与交接' : '我的企微账号', onAccounts, 'brand-wechat'),
               choice('成交管理', onDeals, 'history'),
               onMaster && choice(masterName, onMaster, 'file-description'),
               onReports && choice('团队日报', onReports, 'calendar-event'),
-              visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
+              !receptionState && visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
               choice('快捷命令', onCommand, 'search'), choice('刷新数据', onRefresh, 'refresh', busy),
               onQuality && choice('红线复核', onQuality, 'shield-check'),
               onAdmin && choice('老板看板', onAdmin, 'arrow-up-right'),
@@ -10511,7 +10513,7 @@ function screenshotDraftImages(item, localFiles) {
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
-      account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null }) {
+      account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
@@ -10528,6 +10530,10 @@ function screenshotDraftImages(item, localFiles) {
             visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
             visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
           (accounts.length > 0 || onShotJob || onPendingCall) && h('div', { className: 'v-list-tools' },
+            receptionState && receptionState !== 'exempt' && onReception && visButton(
+              receptionState === 'missing' ? '核验接待号' : receptionState === 'conflict' ? '接待号待复核' :
+              accounts.some(a => a.canEditRestriction && a.restriction?.reminder) ? '限加提醒' : '接待与交接',
+              onReception, 'plain', 'brand-wechat'),
             accounts.length > 0 && onAccount && h('select', {
               'aria-label': '按接待企微号筛选',
               value: account,
@@ -11956,6 +11962,7 @@ function screenshotDraftImages(item, localFiles) {
             onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', sort:'uncontacted' }),
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
+            receptionState: tools.receptionState, onReception: tools.onAccounts,
             onPendingCall: openPendingCalls,
             onShotJob: job => { if (!job.call) shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); } }),
           activeId ? h(CrmStatusPanel, {
@@ -15316,9 +15323,9 @@ function callPendingList({request,signal,onSelect,customerId}) {
                 option('', '默认群'), option('b', 'B 端'), option('c', 'C 端')))
                 : person.businessLine && h('span', { className: 'sales-nset-sub' }, '业务线 ' + (person.businessLine === 'b' ? 'B 端' : 'C 端'))))),
           (person.status === 'active' || person.id !== currentPersonId) && h('div', { className: 'sales-nset-member-controls' },
-            person.status === 'active' && person.wecomBindingStatus === 'pending-verify' && quietButton('手动确认企微', { disabled: working,
+            !person.receptionState && person.status === 'active' && person.wecomBindingStatus === 'pending-verify' && quietButton('手动确认企微', { disabled: working,
               onClick: async () => await askConfirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),
-            person.status === 'active' && person.wecomBound && quietButton('解绑企微', { disabled: working,
+            !person.receptionState && person.status === 'active' && person.wecomBound && quietButton('解绑企微', { disabled: working,
               onClick: async () => await askConfirm('解绑将撤回原登录和设备权限，继续吗？') && void save({ action: 'unbind', id: person.id }) }),
             person.id !== currentPersonId && person.status === 'pending-login' && !person.feishuBound && rolesEditable && quietButton('移出销售名单', { disabled: working,
               onClick: async () => await askConfirm('将「' + person.name + '」移出销售名单？通讯录同步会保留此设置。名下客户仍会保留，管理员可另行转交。') &&
@@ -15326,7 +15333,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             person.id !== currentPersonId && quietButton('移出销售岗位', { disabled: working,
               onClick: async () => await askConfirm('移出「' + person.name + '」的销售岗位？将解除企微绑定，并按原岗位规则交接客户。若是员工离职后保留原号，请取消，在飞书确认离职后到「公司管理 → 企微工作号」指定接管人。') &&
                 void save({ action: 'disable', id: person.id }) })),
-          person.status === 'active' && h('details', { className: 'sales-nset-disclosure', style: { borderBottom: 0, padding: '4px 0 0' } },
+          !person.receptionState && person.status === 'active' && h('details', { className: 'sales-nset-disclosure', style: { borderBottom: 0, padding: '4px 0 0' } },
             h('summary', { style: { fontSize: '12px', color: 'var(--subtle)' } }, person.wecomBound ? '换绑企微账号' : '手动绑定企微账号'),
             h('form', { className: 'sales-nset-inline-form', style: { paddingTop: '6px' }, onSubmit: async event => {
               event.preventDefault();
@@ -17072,7 +17079,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
       const settingsSections = [
         salesAccess && teamMode && ['my-followup-location', '我的飞书目录', '我的', 'folder', '你名下客户的跟进档案，存到飞书知识库的哪个目录。'],
-        salesAccess && !teamAccounts && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
+        salesAccess && !teamAccounts && !data?.receptionState && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
         companySetup && ['connect', '连接状态', '公司', 'plug', '查看企业微信、同步器和飞书运行状态，点击任一服务进去配置或检测。'],
         (companySetup || readOnlyCompany) && ['business', '客户规则', '公司', 'sliders', '产品、客户分级、客户状态和日报时间怎么算。'],
         (companySetup || readOnlyCompany) && ['ai', 'AI 与跟进档案', '公司', 'sparkle', 'AI 的判断要不要人工确认，客户跟进档案存到飞书哪里。'],
@@ -17147,12 +17154,12 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
 
-      const showSelfOnboarding = teamMode && tab === 'onboarding';
+      const showSelfOnboarding = teamMode && tab === 'onboarding' && !data?.receptionState;
       const [enteredFor, setEnteredFor] = useState(null);
       const entered = Boolean(enteredFor && enteredFor === data?.person?.id);
-      const onboarding = useOnboarding(salesAccess && teamMode && Boolean(data?.person) && !temporarySalesView &&
+      const onboarding = useOnboarding(!data?.receptionState && salesAccess && teamMode && Boolean(data?.person) && !temporarySalesView &&
         (!manager || showSelfOnboarding || entered), data?.person?.id);
-      const onboardingPending = salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0 &&
+      const onboardingPending = !data?.receptionState && salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0 &&
         !(entered && onboarding.canEnterWorkbench) &&
         data?.wecomBindingStatus !== 'verified' && !onboarding.steps?.some(step => step.id === 'wecom' && step.status === 'verified');
 
@@ -17515,12 +17522,13 @@ function callPendingList({request,signal,onSelect,customerId}) {
               companySetup && h(WecomAccountsManager),
               peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync }),
               companySetup && h(ViewAuditPanel),
-              !companySetup && salesAccess && h(OwnSalesAccount, { data }))
+              !companySetup && salesAccess && !data?.receptionState && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel)
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : null;
         };
-        const section = sectionAlias[settingsSection] || settingsSection || '';
+        const requested = sectionAlias[settingsSection] || settingsSection || '';
+        const section = requested === 'accounts' && data?.receptionState && !teamAccounts ? '' : requested;
         return h(Modal, { title: '设置', variant: 'settings', onClose: closeSettings },
           setupError && caption(setupError, { role: 'alert' }),
           h(SetupWizard, {
@@ -17595,9 +17603,12 @@ function callPendingList({request,signal,onSelect,customerId}) {
             onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
+              receptionState: data?.receptionState,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
-              onAccount: setWecomAccount, onTheme: cycleTheme,
-              onSettings: () => showSettings(''), onAccounts: () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
+              onAccount: data?.receptionState ? null : setWecomAccount, onTheme: cycleTheme,
+              onSettings: () => showSettings(''), onAccounts: data?.receptionState
+                ? () => window.location.assign('/office-login?step=wecom&next=' + encodeURIComponent('/?sales-entry=workbench' + window.location.hash))
+                : () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
               onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && canViewRedline && data?.person ? () => go('redline') : null,

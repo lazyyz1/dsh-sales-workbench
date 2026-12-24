@@ -29,7 +29,9 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
     const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
       const response = await fetchImpl(base + path, {
-        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error', credentials: 'omit',
+        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error',
+        // Only this browser-bound start needs to accept its WeCom OAuth flow cookie.
+        credentials: method === 'POST' && path.split('?')[0] === '/auth/wecom/start' ? 'same-origin' : 'omit',
       });
       if (response.status === 204) return null;
       const raw = await response.text();

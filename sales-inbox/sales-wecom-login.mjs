@@ -60,6 +60,9 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
   }
 
   const selectionConfigured = cfg => /^ww[A-Za-z0-9]+$/.test(cfg.corpId || '') && Boolean(cfg.secret);
+  const subject = session => ({ id: session.person.id, feishu_tenant: session.identity?.tenantKey });
+  const pilot = session => accounts.singleReception?.(subject(session));
+  const protectedSession = session => accounts.protectedReception?.(subject(session));
   const canSelect = session => session.method === 'feishu' && ['todo', 'mismatch'].includes(status(session).bindingStatus);
 
   function status(session) {
@@ -70,10 +73,11 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const profile = flow?.profile;
     const isLinked = Boolean(linked?.userId && (!cfg.corpId || linked.corpId === cfg.corpId));
     const bindingStatus = isLinked ? linked.bindingStatus || 'verified' : 'todo';
+    const locked = protectedSession(session);
     return {
-      enabled: cfg.enabled, required: true, hasFeishu: session.method === 'feishu',
+      enabled: cfg.enabled, required: !locked, hasFeishu: session.method === 'feishu',
       feishuName: session.person.name,
-      linked: isLinked, bindingStatus, selectionEnabled: selectionConfigured(cfg),
+      linked: isLinked, bindingStatus, selectionEnabled: !locked && selectionConfigured(cfg),
       wecomName: isLinked ? linked.name : undefined,
       message: bindingStatus === 'mismatch' ? wecomMismatchMessage : bindingStatus === 'pending-verify'
         ? '已绑定，待管理员核验。' : '',
@@ -148,6 +152,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
   }
 
   async function selectionProfiles(session) {
+    if (protectedSession(session)) throw new RequestError(403, '请从工作台使用本人企业微信核验接待号');
     if (!canSelect(session)) throw new RequestError(409, '此账号已有企微绑定，请联系管理员');
     const cfg = getConfig();
     if (!selectionConfigured(cfg)) throw new RequestError(503, '请联系管理员配置企微客户联系');
@@ -158,6 +163,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     if (cfg.corpId !== current.corpId || cfg.secret !== current.secret || cfg.agentSecret !== current.agentSecret) {
       throw new RequestError(409, '企微配置已更新，请重新选择');
     }
+    if (protectedSession(session)) throw new RequestError(403, '请从工作台使用本人企业微信核验接待号');
     return profiles;
   }
 
@@ -184,6 +190,9 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     sweep();
     const cfg = getConfig();
     if (session.method !== 'feishu') return reply({ error: '请先使用公司飞书扫码登录' }, 401);
+    const single = pilot(session);
+    if (protectedSession(session) && (!single || !officeOrigin)) return reply({ error: '当前入口不能调整接待号' }, 403);
+    if (single) accounts.currentSalesSession(session);
     if (!cfg.enabled) return reply({ error: '企业微信应用还未配置网页登录回调域' }, 503);
     if (!officeOrigin && session.account.wecom?.corpId === cfg.corpId && status(session).bindingStatus !== 'mismatch') return reply(status(session));
     for (const [id, flow] of flows) if (flow.sessionKey === session.key) flows.delete(id);
@@ -192,6 +201,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const expiresAt = now() + stateLife;
     const browserKey = officeOrigin && randomBytes(24).toString('base64url');
     flows.set(state, { sessionKey: session.key, corpId: cfg.corpId, agentId: cfg.agentId,
+      ...(single && { receptionRevision: accounts.directory.receptionRevision(session.person.id) }),
       ...(officeOrigin && { officeOrigin, session, browserKey, takeover }),
       redirectUrl: cfg.redirectUrl, expiresAt });
     const url = new URL('https://open.work.weixin.qq.com/wwopen/sso/qrConnect');
@@ -245,6 +255,16 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
       if (/(?:^|;\s*)sales_workbench=/.test(cookies) && (await resolveSession(cookies))?.key !== flow.sessionKey) {
         throw new RequestError(403, '登录员工已变更，请重新发起绑定');
       }
+      // On a cross-site return the Strict login cookie can be absent. The one-use
+      // browser proof and the original live Feishu session must both still match.
+      if (flow.receptionRevision !== undefined || protectedSession(flow.session)) {
+        const config = getConfig();
+        const personId = accounts.currentSalesSession(flow.session);
+        if (!pilot(flow.session) || flow.receptionRevision !== accounts.directory.receptionRevision(personId) ||
+            now() >= flow.expiresAt || !config.enabled || flow.corpId !== config.corpId ||
+            flow.agentId !== config.agentId || flow.redirectUrl !== config.redirectUrl)
+          throw new RequestError(409, '接待号、登录或公司配置已变化，请重新核验');
+      }
       if (!sessionAllowed(flow.session.person.id)) throw new RequestError(403, '你没有销售岗位权限，请联系管理员');
       if (flow.takeover) verifyAccount(accounts.currentSalesSession(flow.session),flow.takeover,flow.profile);
       else accounts.linkWeCom(flow.session, flow.profile);
@@ -285,6 +305,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
   function confirm(session) {
     sweep();
     if (session.method !== 'feishu') return reply({ error: '请先使用公司飞书扫码登录' }, 401);
+    if (protectedSession(session)) return reply({ error: '当前入口不能调整接待号' }, 403);
     const [id, flow] = Array.from(flows.entries()).find(([, item]) => !item.officeOrigin && item.sessionKey === session.key) || [];
     const cfg = getConfig();
     if (!flow?.profile || !cfg.enabled || flow.corpId !== cfg.corpId ||

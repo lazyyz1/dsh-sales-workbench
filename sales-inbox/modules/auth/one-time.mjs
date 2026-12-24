@@ -90,8 +90,10 @@ export function createOneTime({ storage, accounts, sessions, now = Date.now }) {
         if (error instanceof RequestError && error.status === 403) return error;
         throw error;
       }
-      const { id, name } = accounts.directory.get(grant.personId);
-      return { ...issued, sessionKind: grant.sessionKind, person: { id, name } };
+      const person = accounts.directory.get(grant.personId);
+      const receptionState = grant.sessionKind !== 'boss_feishu' && accounts.receptionState?.(person);
+      return { ...issued, sessionKind: grant.sessionKind, person: { id: person.id, name: person.name },
+        ...(receptionState && receptionState !== 'disabled' && { receptionState }) };
     });
     if (result instanceof RequestError) throw result;
     return result;
@@ -111,6 +113,8 @@ export function createOneTime({ storage, accounts, sessions, now = Date.now }) {
   }
 
   return { issueExchangeCode, issueBindTicket, exchange, startWecomFlow, consumeWecomFlow,
+    issueReceptionTicket: payload => storage.transaction(() => save('reception', payload)),
+    consumeReceptionTicket: ticket => lookup('reception', ticket, true),
     peekBindTicket: (ticket, bindGuard) => {
       const payload = lookup('bind', ticket, false);
       verifyBindGuard(payload, bindGuard);

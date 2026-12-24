@@ -10,8 +10,26 @@
 | --- | --- | --- | --- |
 | `POST /sales/m-api/auth/exchange` | JSON `{ code }` | 200 `{ token, expiresAt, sessionKind, person: { id, name } }` | 401 `EXCHANGE_CODE_INVALID`（错误、过期、已消费或传入绑定票），身份复核失败见文末 403 错误码，JSON 损坏 400，正文过长 413 |
 | `POST /sales/m-api/auth/logout` | `Authorization: Bearer dsh_m_…` | 204 空正文；提交后按 token 哈希断流，重复登出幂等 | 缺少或格式错误的 Bearer 为 401 `MOBILE_SESSION_INVALID` |
-| `GET /sales/m-api/auth/feishu/start` | `purpose=boss&next=…` 或 `purpose=bind&ticket=…` | 302 到飞书授权页，同时设置流程 Cookie | 400 非法 purpose，401 绑定票无效，429 流程已满，503 配置缺失、回调地址无效或存储只读 |
-| `GET /sales/m-api/auth/feishu/callback` | 飞书的 `state`、授权 `code` 和发起浏览器的流程 Cookie | 303 到站内 `next` 并写入查询参数 `code`。两种 purpose 分别换出 `boss_feishu` 和 `sales_wecom` | 400 流程无效、过期、重复或用户取消，401 绑定票失效，403 租户、人员或岗位核验失败，409 绑定冲突，410 等待飞书期间流程过期，502 飞书接口失败，500 内部异常 |
+| `GET /sales/m-api/auth/feishu/start` | `purpose=workbench&next=…`、`purpose=boss&next=…` 或 `purpose=bind&ticket=…` | 302 到飞书授权页，同时设置流程 Cookie | 400 非法 purpose，401 绑定票无效，429 流程已满，503 配置缺失、回调地址无效或存储只读 |
+| `GET /sales/m-api/auth/feishu/callback` | 飞书的 `state`、授权 `code` 和发起浏览器的流程 Cookie | 303 到站内 `next` 并写入一次性交换码 `code`，服务端按入口和有效岗位签发对应会话 | 400 流程无效、过期、重复或用户取消，401 绑定票失效，403 租户、人员或岗位核验失败，409 绑定冲突，410 等待飞书期间流程过期，502 飞书接口失败，500 内部异常 |
+
+### 一人一号试点与手机首次核验
+
+试点由 `office.singleReception` 控制，默认关闭，仅对分级管理租户内明确列入的员工生效。飞书登录与工作号身份独立判断。普通浏览器和飞书内可选飞书工作台登录，企微原登录和侧栏保留。
+
+- `purpose=workbench` 先判断销售岗位。已核验唯一接待号签发 `sales_wecom`。需要首次核验或旧关系冲突的试点销售签发 `sales_feishu`，保留授权内原目标。该会话仅用于手机，绑定字段为空，不能签企微 JS-SDK、发起截图任务或访问老板专用接口。本人已有客户的普通跟进和计划沿用当前客户权限判定。电脑无号销售继续使用 `sales_pc`。
+- `purpose=boss` 只校验看板授权。免接待的无号双岗超管仍走原看板分支，未获授权不能签发看板票。非试点员工沿用原分流。试点工作台销售换码响应增加 `receptionState`，取值为 `missing`、`conflict`、`ready`，不作为服务端授权依据。
+- 企微旧入口 `purpose=bind` 对非试点员工保持兼容。对试点人员只完成飞书身份确认，不能直接用旧绑定票写入关系，接待号不一致时拒绝。未核验员工可稍后办理，冲突时由现有销售管理员核实。回退时若 `enabled=false` 且 `guardOnly=true`，保护名单内员工不能从旧入口写入新绑定，未完成的核验票也不可继续提交。
+
+| 手机核验请求 | 要求 | 结果 |
+| --- | --- | --- |
+| `POST /sales/m-api/auth/wecom/start?next=…` | 登录本人的 `sales_feishu` Bearer，接待状态必须为 `missing`，同源请求接受流程 Cookie | 200 JSON `{ url }`。只跳转到企微授权页，5 分钟内从原浏览器返回 |
+| `GET /sales/m-api/auth/wecom/callback` | 原流程 Cookie、state、企微 code、当前企业与应用匹配，企微成员已激活 | 303 到 `/sales/m/bind-feishu?verify=…`。此时没有写入绑定，也不会换到其他人的会话 |
+| `POST /sales/m-api/auth/wecom/verify` | 原发起 Bearer 和 JSON `{ ticket }`，ticket 为回跳 verify 值 | 200 JSON `{ session, next }`。同一事务内核验并绑定，签发新的 `sales_wecom`，注销原发起票，返回原站内地址 |
+
+核验票以摘要保存到 `mobile_one_time`，独立类型 `reception`，有效 60 秒。客户端先从地址栏清掉核验票。完成时复核原 token 摘要、员工、公司、企微企业、应用、公开地址、接待变更版本及当前任职和销售凭据。过期、错票或换会话返回 401，撤权或错误入口返回 403，身份冲突返回 409。没有成功绑定时不转移存量客户。成功后只从当前生效时间开始记录。手机无法回到原浏览器时，回工作台继续使用已有权限，或在电脑端完成本人企微扫码后，再从手机飞书重新登录。
+
+保护性回退期间，名单内冲突账号不再签发或接受旧企微主号票。未核验或冲突的销售从手机工作台入口登录返回 403，不自动转成老板会话。显式看板入口仍独立校验资格，电脑端仍可按原销售资格进入。
 
 ### 企微网页授权（B 已接入 core）
 
@@ -40,7 +58,7 @@
 
 每个 core 实例最多保留 64 个飞书流程，5 分钟到期自动清理，重启后须重新 start。网关需让同一流程的 start 和 callback 到达同一实例，并保留公开请求的协议和主机。流程 Cookie 为 `sales_mobile_feishu_flow`，属性为 `Path=/sales/m-api/auth/feishu; HttpOnly; SameSite=Lax`，HTTPS 请求附加 `Secure`。回调同时匹配 state 和 Cookie，并校验 S256 PKCE、应用、公司租户及已有员工身份。网络换取身份完成后才进入写事务。看板授权沿用任务 03 的 `sales:board:read` 判断。
 
-后续接口调用已绑定工作台实例的 `core.mobileAuth(request, { sessionKind } = {})`，返回 `{ person, session, actor, workspaceTenant, ownerTenantFor }`。`workspaceTenant()` 读取工作台当前租户，`ownerTenantFor(ownerId)` 从人员目录读取负责人的飞书租户。独立装配时可从 `mobile-auth-routes.mjs` 导入 `mobileAuth(request, { sessions, sessionKind, companyIdentity, ownerTenantFor })`。缺少负责人租户证明的无租户卡不可访问。该入口只读 Authorization 头，每次调用 `verify`。省略 `sessionKind` 允许两类会话，传入 `'sales_wecom'` 或 `'boss_feishu'` 时，类型不符抛 403 `MOBILE_SESSION_KIND_FORBIDDEN`。
+后续接口调用已绑定工作台实例的 `core.mobileAuth(request, { sessionKind } = {})`，返回 `{ person, session, actor, workspaceTenant, ownerTenantFor }`。`workspaceTenant()` 读取工作台当前租户，`ownerTenantFor(ownerId)` 从人员目录读取负责人的飞书租户。独立装配时可从 `mobile-auth-routes.mjs` 导入 `mobileAuth(request, { sessions, sessionKind, companyIdentity, ownerTenantFor })`。缺少负责人租户证明的无租户卡不可访问。该入口只读 Authorization 头，每次调用 `verify`。省略 `sessionKind` 时业务入口再按操作校验会话。指定类型与当前会话不符时抛 403 `MOBILE_SESSION_KIND_FORBIDDEN`。
 
 销售业务入口在访问客户或检索知识前核对当前租户。租户缺失或与员工租户不符，客户资源和军师返回 404 `CUSTOMER_NOT_FOUND`，朋友圈草稿和企微签名返回 403 `MOBILE_SCOPE_FORBIDDEN`。
 

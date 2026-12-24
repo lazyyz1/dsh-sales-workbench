@@ -2,6 +2,7 @@ import { endReservations } from './wecom-takeovers.mjs';
 import { createRevocationService } from './core/revocation.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { createEmployeeAccounts, ensureEmployeeAccounts, publicAccount } from './employee-wecom-accounts.mjs';
+import { receptionProtected } from './single-reception.mjs';
 import { randomUUID } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
@@ -92,8 +93,9 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
   const revocation = createRevocationService(storage, now, auditPerson);
   const at = () => new Date(now()).toISOString();
   // 名单状态与任职状态独立。移出期间收到的企微离职事件，在恢复名单时仍然有效。
-  const accounts = createEmployeeAccounts({ storage, now, get, tenantKey, claimDatabase, audit: auditPerson,
+  const accounts = createEmployeeAccounts({ storage, now, get, tenantKey, claimDatabase, office, audit: auditPerson,
     canReceive: person => Boolean(salesRole.activeRole(person)),
+    isSalesAdmin: person => salesRole.activeRole(person) === 'admin',
     legacyOwner: (corpId, userId) => resolvePerson({ legacyOwnerId: weComOwnerId(corpId, userId) }) });
   function rosterPerson(row, groupedAccounts) {
     if (!row) return row;
@@ -174,12 +176,17 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
     }));
   }
 
+  function requireLegacyBinding(person) {
+    if (receptionProtected(office, person)) throw new RequestError(403, '请由员工本人核验接待号，旧版操作已停用');
+  }
+
   function bind(id, identity, { actorId = id, admin = false, bindingStatus = 'verified' } = {}) {
     if (!admin) return accounts.add(id, identity, { actorId, bindingStatus });
     // 旧人员管理的换绑会替换主账号，新版指派则保留其他账号。
     return storage.transaction(() => {
       const current = get(id);
       if (current?.status !== 'active') throw new RequestError(409, '人员已停用或不在名单');
+      requireLegacyBinding(current);
       revocation.revoke(current, actorId, 'rebind', identity, db => {
         accounts.releasePrimary(db, id, '管理员换绑');
         accounts.add(id, identity, { admin: true, actorId, bindingStatus });
@@ -193,6 +200,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
     const time = at();
     storage.transaction(() => storage.read(db => {
       const person = get(id);
+      if (status === 'verified') requireLegacyBinding(person);
       const account = detail.userId ? person?.wecomAccounts.find(row => row.userId === detail.userId && row.corpId === detail.corpId) : person?.wecomAccounts[0];
       if (!account) throw new RequestError(409, '请先绑定企业微信');
       if (account.bindingStatus === status) return;
@@ -211,6 +219,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
 
   function releaseUnverifiedBinding(person) {
     return storage.transaction(() => storage.read(db => {
+      requireLegacyBinding(get(person.id));
       const detail = { corpId: person.wecom_corp_id, userId: person.wecom_user_id };
       const release = () => accounts.releaseUnverified(db, person.id, detail.corpId, detail.userId);
       if (accounts.wecomAccounts(person.id).length === 1) {
@@ -294,6 +303,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
         storage.doc('sales-role-handoffs').delete(id);
         auditPerson(db, id, actorId, 'sales-enable', time);
       } else if (action === 'unbind') {
+        requireLegacyBinding(current);
         revocation.revoke(current, actorId, 'unbind', { corpId: current.wecom_corp_id, userId: current.wecom_user_id }, () => {
           accounts.releasePrimary(db, id, '管理员解绑');
         }, current.wecomAccounts[0]);
@@ -317,5 +327,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
   }
   return { get, list, access, resolvePerson, bindingOwner, feishuOpenIdFor, feishuUnionIdFor, leadOwner,
     forWeCom, login, bind, manage, offboard, restoreEmployment, retrySalesHandoffs: salesRole.retry, removeDirectoryAccount, setBindingStatus, releaseUnverifiedBinding, wecomAccounts,
+    receptionRevision: accounts.receptionRevision, previewReception: accounts.previewReception,
+    confirmReception: accounts.confirmReception,
     primaryWecom, unbindWecom, unclaimed, pendingClaimChecks: accounts.pendingClaimChecks, previewClaim: accounts.previewClaim, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
 }

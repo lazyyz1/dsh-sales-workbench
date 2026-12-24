@@ -1051,6 +1051,7 @@
             onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', sort:'uncontacted' }),
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
+            receptionState: tools.receptionState, onReception: tools.onAccounts,
             onPendingCall: openPendingCalls,
             onShotJob: job => { if (!job.call) shotJobs.want(job.pendingBatchId); setDrawer(''); open(job.customerId); } }),
           activeId ? h(CrmStatusPanel, {

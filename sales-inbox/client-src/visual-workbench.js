@@ -104,7 +104,7 @@
             h('button', { type: 'submit', className: 'primary', disabled: busy || changed || !ready }, busy ? '保存中…' : '保存修改'))));
     }
 
-    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDeals, onReports, onMaster, masterName,
+    function VisualTop({ theme, onTheme, account, accounts, onAccount, onAccounts, onDeals, onReports, onMaster, masterName, receptionState,
       onCommand, onSettings, onRefresh, onAdmin, onQuality, switchView, viewMode, busy, onQueue, onList, onHome, temporary, activity, onShotJob }) {
       const [menu, setMenu] = useState('');
       const callScope = useRef(null);
@@ -139,7 +139,9 @@
           visButton(h(Fragment, null, h('span', { className: 'desk' }, '更多工具'), visIcon('info-circle')),
             () => setMenu('tools'), 'plain quiet', null, { 'aria-label': '工作台工具' }),
           h('span', { className: 'sep desk' }),
-          visButton(h(Fragment, null, h('span', { className: 'cut' }, name), visIcon('chevron-down')), () => setMenu('accounts'),
+          receptionState && ['missing','conflict'].includes(receptionState) && visButton(
+            receptionState === 'missing' ? '核验接待号' : '接待号待复核', onAccounts, 'plain', 'brand-wechat'),
+          !receptionState && visButton(h(Fragment, null, h('span', { className: 'cut' }, name), visIcon('chevron-down')), () => setMenu('accounts'),
             'desk v-account', 'brand-wechat', { 'aria-label': '按接待企微号筛选', title: name }),
           visTool('calendar-event', '我的安排', onQueue, 'mob'),
           visTool(theme === 'dark' ? 'sun' : 'moon', '切换亮暗主题', onTheme),
@@ -154,11 +156,11 @@
                 return visButton(accountName(a) + ' · ' + a.userId, pick(id), 'opt', account === id ? 'check' : 'brand-wechat', { key: id });
               }))
             : h(Fragment, null, choice('我的计划', onQueue, 'calendar-event'),
-              onAccounts && choice('我的企微账号', onAccounts, 'brand-wechat'),
+              onAccounts && receptionState !== 'exempt' && choice(receptionState ? '接待状态与交接' : '我的企微账号', onAccounts, 'brand-wechat'),
               choice('成交管理', onDeals, 'history'),
               onMaster && choice(masterName, onMaster, 'file-description'),
               onReports && choice('团队日报', onReports, 'calendar-event'),
-              visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
+              !receptionState && visButton('工作号 · ' + name, () => setMenu('accounts'), 'opt', 'brand-wechat'),
               choice('快捷命令', onCommand, 'search'), choice('刷新数据', onRefresh, 'refresh', busy),
               onQuality && choice('红线复核', onQuality, 'shield-check'),
               onAdmin && choice('老板看板', onAdmin, 'arrow-up-right'),
@@ -271,7 +273,7 @@
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
-      account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null }) {
+      account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
@@ -288,6 +290,10 @@
             visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
             visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
           (accounts.length > 0 || onShotJob || onPendingCall) && h('div', { className: 'v-list-tools' },
+            receptionState && receptionState !== 'exempt' && onReception && visButton(
+              receptionState === 'missing' ? '核验接待号' : receptionState === 'conflict' ? '接待号待复核' :
+              accounts.some(a => a.canEditRestriction && a.restriction?.reminder) ? '限加提醒' : '接待与交接',
+              onReception, 'plain', 'brand-wechat'),
             accounts.length > 0 && onAccount && h('select', {
               'aria-label': '按接待企微号筛选',
               value: account,

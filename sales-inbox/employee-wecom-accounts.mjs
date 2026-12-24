@@ -1,4 +1,6 @@
 import { claimEvidence } from './modules/intake-master/claim-evidence.mjs';
+import { singleReception, receptionState, receptionPilot, receptionProtected, receptionProtectedTenant } from './single-reception.mjs';
+import { followupPool } from './followup-pool.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { weComCustomerId, validWeComId } from './wecom-leads.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -73,9 +75,17 @@ export function ensureEmployeeAccounts(db) {
   }
 }
 
-export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, tenantKey, canReceive, claimDatabase }) {
+export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, tenantKey, canReceive, claimDatabase, office, isSalesAdmin }) {
   const timestamp = () => new Date(now()).toISOString();
   const write = fn => storage.transaction(() => storage.read(fn));
+  const legacyOperation = () => new RequestError(403, '仅支持本人核验接待号，换号请联系销售管理员');
+  function receptionRevision(id) {
+    if (!singleReception(office, get(id))) return undefined;
+    return storage.read(db => db.prepare(`SELECT coalesce(max(id),0) AS revision FROM people_events
+      WHERE person_id=? AND type IN ('bind','unbind','rebind','wecom-unbind','wecom-directory-unbind',
+        'wecom-verified','wecom-mismatch','wecom-reselect','wecom-primary','reception-retire',
+        'sales-authorization','sales-manager','sales-disable','sales-enable','offboarding-revoke','enable')`).get(id).revision);
+  }
   function wecomAccounts(id, { includeUnbound = false } = {}) {
     return storage.read(db => db.prepare(`SELECT * FROM employee_wecom_accounts WHERE employee_id=? AND (status='active' OR ?)
       ORDER BY (status='active') DESC,is_primary DESC,id DESC`).all(id, Number(includeUnbound)).map(publicAccount));
@@ -128,19 +138,19 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     });
   }
 
-  function leadOwner(corpId, userId, name) {
+  function leadOwner(corpId, userId, name, { defer = false } = {}) {
     return write(db => {
       const owner = bindingOwner(corpId, userId);
       const account = owner?.wecomAccounts.find(row => row.corpId === corpId && row.userId === userId);
       const tenant = tenantKey?.();
       if (owner && tenant && owner.feishu_tenant !== tenant) throw new RequestError(409,'企微接待人不属于当前公司');
       const verified = account?.bindingStatus === 'verified';
-      if (verified && canReceive(owner)) return owner;
+      if (verified && canReceive(owner) && !defer) return owner;
       const pending = pendingTakeover(storage,corpId,userId);
       if (pending && tenant && pending.tenant !== tenant) throw new RequestError(409,'工作号公司不一致');
       const queuedOwner = discover(db, corpId, userId, account?.name || name);
       if (pending) queuedOwner.takeoverId = pending.takeoverId;
-      if (verified && tenant) {
+      if (verified && tenant && !defer) {
         const binding = db.prepare("SELECT id FROM employee_wecom_accounts WHERE corp_id=? AND user_id=? AND status='active'").get(corpId,userId);
         queuedOwner.pausedBindingId = binding.id;
       }
@@ -158,17 +168,30 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       const employee = get(id);
       if (employee?.status !== 'active' || employee.sales_removed) throw new RequestError(409, '人员已停用或已移出销售岗位');
       if (!validId(corpId) || !validId(userId)) throw new RequestError(400, '企微账号标识无效');
+      const single = singleReception(office, employee);
+      if (!single && receptionProtected(office, employee)) throw legacyOperation();
+      if (single) {
+        if (admin || actorId !== id || bindingStatus !== 'verified') throw legacyOperation();
+        if (!canReceive(employee) || (tenantKey && tenantKey() !== employee.feishu_tenant))
+          throw new RequestError(403, '销售资格或公司已变化，请重新登录');
+        if (employee.wecomAccounts.length &&
+            (receptionState(office, employee) !== 'ready' ||
+             employee.wecom_corp_id !== corpId || employee.wecom_user_id !== userId))
+          throw new RequestError(409, '已有接待号或历史关系待核实，请联系销售管理员');
+      }
       requireFreeAccount(storage,corpId,userId);
       const linked = bindingOwner(corpId, userId);
       const history = db.prepare('SELECT 1 FROM employee_wecom_accounts WHERE corp_id = ? AND user_id = ? LIMIT 1').get(corpId, userId);
       const previous = !history && legacyOwner(corpId, userId);
       const reserved = linked || (previous?.status === 'active' && previous);
-      if (reserved && reserved.id !== id) throw new RequestError(409, '此企微账号已被' + reserved.name + '绑定，请联系管理员');
+      if (reserved && reserved.id !== id) throw new RequestError(409, single || receptionProtected(office, reserved)
+        ? '该接待号已被使用，请联系销售管理员' : '此企微账号已被' + reserved.name + '绑定，请联系管理员');
 
       const slot = queued(db, corpId, userId);
       if (slot ? slot.ignored : previous?.roster_dismissed) throw new RequestError(409, '此企微账号已忽略，请联系管理员恢复');
       if (slot?.tenant_key && slot.tenant_key !== employee.feishu_tenant)
         throw new RequestError(409, '此企微账号的公司归属不一致');
+      if (single && linked) return id;
       if (!linked) {
         const label = name || slot?.name || userId;
         const primary = Number(employee.wecomAccounts.length === 0);
@@ -180,7 +203,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
           .run(corpId, userId);
       }
       if (bindingStatus === 'verified') {
-        if (!employee.wecomAccounts.some(row => row.primary && row.bindingStatus === 'verified')) {
+        if (!single && !employee.wecomAccounts.some(row => row.primary && row.bindingStatus === 'verified')) {
           primaryWecom(id, userId, corpId);
         }
         if (!slot && previous?.placeholder) discover(db, corpId, userId, name);
@@ -198,6 +221,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
 
   function primaryWecom(id, userId, corpId) {
     return write(db => {
+      if (receptionProtected(office, get(id))) throw legacyOperation();
       const account = choose(id, userId, corpId);
       if (account.primary) return;
       if (account.bindingStatus !== 'verified') throw new RequestError(409, '请先验证企微账号');
@@ -251,11 +275,74 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
 
   function unbindWecom(id, userId, corpId) {
     return write(db => {
+      if (receptionProtected(office, get(id))) throw legacyOperation();
       const account = choose(id, userId, corpId);
       if (wecomAccounts(id).length === 1) throw new RequestError(409, '最后一个企微账号不能解绑');
       release(db, id, account, '员工自行解绑');
       replaceReleasedPrimary(db, id, account);
       audit(db, id, id, 'wecom-unbind', timestamp(), { corpId: account.corpId, userId });
+    });
+  }
+
+  // A migration may retire confirmed old bindings, never assign an unverified new one.
+  // The preview is read-only. Rebuild its entire scope under the write transaction.
+  function receptionScope(db, id, actorId, corpId, keepUserId, expiresAt) {
+    if (!validId(corpId) || (keepUserId !== null && !validId(keepUserId)))
+      throw new RequestError(400, '请明确选择保留的接待号或暂停全部接待');
+    const employee = get(id), actor = get(actorId);
+    const tenant = tenantKey?.() || actor?.feishu_tenant;
+    if (!tenant || actorId === id || actor?.feishu_tenant !== tenant || employee?.feishu_tenant !== tenant ||
+        !singleReception(office, employee) || !isSalesAdmin(actor) || !canReceive(employee))
+      throw new RequestError(403, '仅销售超级管理员可处理本公司其他试点销售的接待号');
+    const accounts = db.prepare(`SELECT id,corp_id,user_id,name,binding_status,method,is_primary,bound_at
+      FROM employee_wecom_accounts WHERE employee_id=? AND status='active' ORDER BY id`).all(id);
+    const keep = accounts.find(row => row.user_id === keepUserId);
+    const retire = accounts.filter(row => row !== keep);
+    if (!retire.length || accounts.some(row => row.corp_id !== corpId || pendingTakeover(storage, corpId, row.user_id)) ||
+        (keepUserId !== null && (keep?.binding_status !== 'verified' || keep.method !== 'scan')))
+      throw new RequestError(409, '工作号范围已变化或存在交接，请核对本人扫码记录');
+    const refs = db.prepare(`SELECT id,version FROM customers WHERE owner_id=?
+      AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?)
+      AND body->>'$.wecom.corpId'=? AND body->>'$.wecom.memberId' IN (SELECT value FROM json_each(?))
+      ORDER BY id`).all(id, tenant, corpId, JSON.stringify(retire.map(row => row.user_id)));
+    const archives = db.prepare(`SELECT key,version FROM documents WHERE namespace='customer-followup-bindings'
+      AND substr(key,1,instr(key,'|')-1) IN (SELECT value FROM json_each(?)) ORDER BY key`)
+      .all(JSON.stringify(refs.map(row => row.id)));
+    const bindingIds = JSON.stringify(retire.map(row => String(row.id)));
+    const count = (table, condition, ...args) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)
+      ? db.prepare(`SELECT count(*) n FROM ${table} WHERE person_id=?
+          AND CAST(binding_id AS TEXT) IN (SELECT value FROM json_each(?)) AND ${condition}`).get(id, bindingIds, ...args).n : 0;
+    const coachTurns = count('coach_chat_turns', '1');
+    const pendingScreenshots = count('screenshot_jobs', "state!='failed'") +
+      count('pending_screenshot_batches', 'confirmed_at IS NULL AND expires_at>?', now());
+    const view = { expiresAt, keepName: keep?.name || '', retireCount: retire.length, customers: refs.length,
+      archives: archives.length, coachTurns, pendingScreenshots, blocked: Boolean(coachTurns || pendingScreenshots) };
+    const signature = createHmac('sha256', previewSecret).update(JSON.stringify([
+      'reception', tenant, actorId, actor.sales_epoch, id, employee.sales_epoch, receptionRevision(id),
+      corpId, keepUserId, accounts, refs, archives, view,
+    ])).digest('hex');
+    return { retire, keep, view: { ...view, preview: expiresAt + '.' + signature } };
+  }
+
+  function previewReception(id, actorId, corpId, keepUserId) {
+    return storage.read(db => receptionScope(db, id, actorId, corpId, keepUserId, now() + 300000).view);
+  }
+
+  function confirmReception(id, actorId, corpId, keepUserId, preview, reason) {
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 200)
+      throw new RequestError(400, '请填写核实原因，最多 200 字');
+    return write(db => {
+      if (typeof preview !== 'string' || !/^\d+\.[a-f0-9]{64}$/.test(preview) || now() >= Number(preview.split('.')[0]))
+        throw new RequestError(409, '请重新预览接待号调整范围');
+      const { retire, keep, view } = receptionScope(db, id, actorId, corpId, keepUserId, Number(preview.split('.')[0]));
+      if (view.preview !== preview || now() >= view.expiresAt) throw new RequestError(409, '接待号或影响范围已变化，请重新预览');
+      // release() also revokes access to the old account and would clear its coach turns.
+      if (view.blocked) throw new RequestError(409, '旧号有军师记录或未完成的截图，请先核实，未调整接待号');
+      for (const row of retire) release(db, id, { corpId, userId: row.user_id }, '接待号调整');
+      if (keep) db.prepare("UPDATE employee_wecom_accounts SET is_primary=1 WHERE id=? AND status='active'").run(keep.id);
+      audit(db, id, actorId, 'reception-retire', timestamp(), { corpId, keepUserId, reason: reason.trim(),
+        retiredIds: retire.map(row => row.id), customers: view.customers, archives: view.archives });
+      return { ok: true, retired: retire.length, customers: view.customers, archives: view.archives };
     });
   }
 
@@ -297,12 +384,18 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
         slot.tenant_key && slot.tenant_key !== tenant) throw new RequestError(404, '找不到本公司的待认领工作号');
     if (slot.ignored || employee.status !== 'active' || employee.sales_removed || actor.status !== 'active')
       throw new RequestError(409, '员工或企微号状态已变化');
+    const pilot = receptionPilot(office, tenant);
+    if (receptionProtectedTenant(office, tenant) && (!pilot || !isSalesAdmin(actor)))
+      throw new RequestError(403, '请由销售超级管理员在接待号试点期间处理待分配客户');
+    if (pilot && !selective && !details?.pending) throw new RequestError(400, '请逐户预览并勾选待分配客户');
     const binding = db.prepare(`SELECT id,employee_id,binding_status FROM employee_wecom_accounts
       WHERE corp_id=? AND user_id=? AND status='active'`).get(corpId, userId);
     const customerOnly = pausedQueue(slot,tenant,binding);
     if (customerOnly && !canReceive(employee)) throw new RequestError(409, '请选择本公司有销售资格的接手人');
     if (!customerOnly && (!binding || binding.employee_id !== id || binding.binding_status !== 'verified'))
       throw new RequestError(409, '请先由本人核验并绑定此企微工作号，再预览认领');
+    if (pilot && (!canReceive(employee) || (!customerOnly && receptionState(office, employee) === 'conflict')))
+      throw new RequestError(409, '请核实接待号与销售资格后再分配客户');
     const candidates = storage.listCustomers({ ownerId: slot.owner_key }).filter(({body}) => body.tenantKey == null || body.tenantKey === tenant);
     if (db.prepare(`SELECT 1 FROM people WHERE id=? AND (placeholder=0 OR feishu_tenant IS NOT NULL)`).get(slot.owner_key))
       throw new RequestError(409, '队列与真实员工身份冲突，请先核对');
@@ -331,12 +424,15 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     const dossiers = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customer_dossier_jobs'").get() ?
       db.prepare('SELECT lead,generation FROM customer_dossier_jobs WHERE lead IN (SELECT value FROM json_each(?)) ORDER BY lead')
         .all(customerIds) : [];
+    const inPool = selective && pilot && followupPool(storage);
     const version = createHmac('sha256', previewSecret).update(JSON.stringify([tenant,corpId,userId,id,actorId,until,selective,
       employee.sales_epoch,slot,binding,customerOnly,rows.map(r => proof.get(r.body.wecom.externalId)).sort(),
-      candidates.map(r => [r.body.id,r.version]).sort(),assigned,tasks,dossiers])).digest('hex');
+      candidates.map(r => [r.body.id,r.version]).sort(),assigned,tasks,dossiers,
+      ...(inPool ? [rows.filter(r => !inPool(r.body)).map(r => r.body.id).sort()] : [])])).digest('hex');
     const choices = selective ? rows.map(({body}) => ({
       key:createHmac('sha256',previewSecret).update(version + ':' + body.id).digest('hex').slice(0,24),
       suffix:body.id.slice(-8),
+      ...(pilot && { enteredAt: body.enteredAt ?? null, inPool: inPool(body), restricted: Boolean(body.crmV2?.contactRestricted) }),
     })) : undefined;
     return { slot, rows, proof, actor, employee, linkedId:binding.employee_id, view: { corpId, userId, name: slot.name, employeeId: id, employeeName: employee.name,
       ...(selective && {choices}),
@@ -363,6 +459,8 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
         throw new RequestError(409, '请先预览认领范围');
       const receipts = storage.doc('wecom-claim-receipts');
       const selective = selected !== undefined;
+      if (!selective && receptionProtectedTenant(office, tenantKey?.() || get(actorId)?.feishu_tenant))
+        throw new RequestError(400, '请逐户勾选待分配客户');
       if (selective && (!Array.isArray(selected) || !selected.length || selected.length > 100 ||
           selected.some(x => typeof x!=='string' || !/^[a-f0-9]{24}$/.test(x)) || new Set(selected).size!==selected.length))
         throw new RequestError(400,'请选择 1 至 100 位不同客户');
@@ -415,6 +513,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
 
   return {
     wecomAccounts, bindingOwner, forWeCom, leadOwner, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, clearEmptyQueue, pendingClaimChecks, previewClaim,
+    receptionRevision, previewReception, confirmReception,
     primaryWecom, unbindWecom, unclaimed, assignUnclaimed,
     ignoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, true),
     restoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, false),

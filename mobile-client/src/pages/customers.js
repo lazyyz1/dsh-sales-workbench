@@ -4,7 +4,7 @@ import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from 
 import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, iconSvg, readOnlyBanner } from '../ui.js';
 import { followupKinds } from '../followups.js';
 import { followupQueue } from './followup-queue.js';
-import { homePath } from '../router.js';
+import { authStart, homePath, returnPath } from '../router.js';
 import { shotJobs, shotProgressText } from '../shot-jobs.js';
 
 export function mobilePlanLine(card) {
@@ -152,7 +152,50 @@ export function paintShotFlags(results, items) {
   }
 }
 
-export function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss' }) {
+export function receptionPrompt({ active, request, currentToken, signal }) {
+  const conflict = active.receptionState === 'conflict';
+  const panel = element('details', undefined, 'mc-limits reception-notice');
+  const summary = element('summary', conflict ? '接待号待核实' : '核验接待号');
+  const note = element('p', conflict ? '接待号存在冲突，请联系销售管理员。已有客户可照常跟进。'
+    : '请用本人企业微信核验接待号。确认后，新客户会自动分到你名下。暂不核验也可跟进已有客户。', 'detail-meta');
+  const actions = element('div', undefined, 'inline-actions');
+  const fallback = element('p', conflict ? '管理员处理完成后，请重新登录。' : '手机授权不便时，可在电脑工作台扫码核验。', 'detail-meta');
+  fallback.setAttribute('role', 'status');
+  const hideKey = 'reception-later:' + active.person.id;
+  try { panel.open = sessionStorage.getItem(hideKey) !== '1'; } catch { panel.open = true; }
+  const later = actionButton('稍后', () => {
+    panel.open = false;
+    try { sessionStorage.setItem(hideKey, '1'); } catch { /* Private browsing can disable storage. */ }
+  });
+  const next = () => returnPath(location.pathname + location.search + location.hash);
+  if (!conflict) {
+    const start = actionButton('核验接待号', async () => {
+      if (start.disabled || currentToken() !== active.token) return;
+      start.disabled = true;
+      try {
+        const result = await request('/auth/wecom/start?' + new URLSearchParams({ next: next() }),
+          { method: 'POST', json: {}, signal, token: active.token });
+        if (signal.aborted || currentToken() !== active.token) return;
+        const dest = new URL(result.url);
+        if (dest.origin !== 'https://open.weixin.qq.com' || dest.pathname !== '/connect/oauth2/authorize') throw new Error();
+        location.assign(dest.href);
+      } catch (error) {
+        if (!signal.aborted) fallback.textContent = (error.message || '未能打开企业微信。') + '请改在电脑工作台扫码。';
+      } finally { start.disabled = false; }
+    });
+    start.classList.add('primary');
+    actions.append(start);
+  }
+  actions.append(later);
+  const refresh = actionLink('重新用飞书登录', authStart('workbench', next()));
+  refresh.addEventListener('click', () => { refresh.href = authStart('workbench', next()); });
+  actions.append(refresh);
+  panel.append(summary, note, actions, fallback);
+  return panel;
+}
+
+export function customersPage({ request, signal, show, logout, navigate, bossViewer = false, bossReturnHref = homePath + 'boss', active, currentToken }) {
+  const pilot = !bossViewer && Boolean(active?.receptionState);
   const main = emptyState('客户列表');
   main.className = 'crm-page';
   const readonlySlot = element('div');
@@ -166,6 +209,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   tabs.setAttribute('aria-label', '待办分组');
   const filters = readFilters(location.search);
   const fromBoss = bossViewer;
+  if (pilot) delete filters.wecomAccount;
   if (!fromBoss) delete filters.focus;
   if (fromBoss || filters.ownerId) { delete filters.planBucket; if (filters.scope !== 'all') delete filters.scope; }
   else if (!filters.bucket && !filters.planBucket) {
@@ -227,15 +271,18 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   const limitPanel = element('details',undefined,'mc-limits');
   limitPanel.hidden = true;
   // 销售列表的工作号筛选收进「筛选」，不再单独占一行。
-  if (!bossViewer) panel.append(accountBar, limitPanel);
+  if (!bossViewer) {
+    if (!pilot) panel.append(accountBar);
+    panel.append(limitPanel);
+  }
   panel.append(drawerOps);
 
   function showLimits() {
-    const editable = accounts.filter(a => a.canEditRestriction);
+    const editable = accounts.filter(a => a.canEditRestriction && (!pilot || a.ownerId === active.person.id));
     if (bossViewer || !editable.length) return;
     limitPanel.hidden = false;
     const due = editable.filter(a => a.restriction?.reminder);
-    limitPanel.replaceChildren(element('summary','我的企微账号' + (due.length ? ' · ' + due.length + ' 条限加提醒' : '')),
+    limitPanel.replaceChildren(element('summary',(pilot ? '接待号限加' : '我的企微账号') + (due.length ? ' · ' + due.length + ' 条限加提醒' : '')),
       element('p','限加只影响新增好友。按北京时间填写，日期与时刻可留空。','detail-meta'));
     for (const account of editable) {
       const saved = account.restriction;
@@ -243,8 +290,8 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
       group.open = !!saved?.reminder;
       const name = (account.displayName || account.name) + ' · ' + account.userId.slice(-6);
       group.append(element('summary',name + ' · ' + (saved?.label || '登记限加')));
-      if (account.previousNames?.length) group.append(element('small','曾用名 · '+account.previousNames.join('、')));
-      if (account.lastSyncedAt) group.append(element('small','同步于 '+new Date(account.lastSyncedAt).toLocaleString('zh-CN')));
+      if (!pilot && account.previousNames?.length) group.append(element('small','曾用名 · '+account.previousNames.join('、')));
+      if (!pilot && account.lastSyncedAt) group.append(element('small','同步于 '+new Date(account.lastSyncedAt).toLocaleString('zh-CN')));
       const field = (type, label, value) => {
         const wrap = element('label',label), input = element('input');
         input.type = type;
@@ -303,6 +350,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     if (heading) headBar.append(heading);
     headBar.append(coachEntry);
     main.prepend(headBar);
+    if (active?.sessionKind === 'sales_feishu') main.append(receptionPrompt({ active, request, currentToken, signal }));
     searchRow.append(panel);
     const controls = element('section', undefined, 'list-controls');
     controls.setAttribute('aria-label', '搜索与分组');
@@ -370,7 +418,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
 
   function drawAccounts() {
     drawSummary();
-    if (!accounts.length) {
+    if (pilot || !accounts.length) {
       accountBar.hidden = true;
       return;
     }
@@ -628,7 +676,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   }, { passive: true });
 
   // 非阻塞拉取动态企微工作号（老后端不存在此接口时静默降级）。
-  request('/wecom-accounts', { signal })
+  if (!pilot || active.receptionState === 'ready') request('/wecom-accounts', { signal })
     .then(data => {
       if (signal.aborted || !Array.isArray(data?.accounts)) return;
       accounts = data.accounts;
@@ -646,7 +694,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
   if (fromBoss) show(main, redline);
   else show(main, actionButton('待补录音', () => callPendingList({ request, signal,
     onSelect: slot => void openPendingCall(slot, request, signal, () => reset(false)) })), redline);
-  if (tray) {
+  if (tray && active?.sessionKind !== 'sales_feishu') {
     const stop = shotJobs.subscribe(items => { tray.draw(items); paintShotFlags(results, items); });
     signal.addEventListener('abort', stop, { once: true });
     shotJobs.start();

@@ -28,8 +28,8 @@ function bearer(request) {
 export function mobileAuth(request, { sessions, sessionKind, wecomRequired, customer, companyIdentity, ownerTenantFor }) {
   const current = sessions.verify(bearer(request));
   if (customer && current.session.sessionKind === 'boss_feishu') sessions.requireSalesRole(current.person);
-  if (wecomRequired && !current.session.bindingId &&
-      !current.person.wecomAccounts?.some(row => row.bindingStatus === 'verified')) {
+  if (wecomRequired && !current.session.bindingId && (current.session.sessionKind === 'sales_feishu' ||
+      !current.person.wecomAccounts?.some(row => row.bindingStatus === 'verified'))) {
     throw new RequestError(409, '请先绑定企业微信工作账号', { code: 'WECOM_BINDING_REQUIRED' });
   }
   if (sessionKind !== undefined && current.session.sessionKind !== sessionKind) {
@@ -51,13 +51,15 @@ function readNamedCookie(request, name) {
   return cookies.length === 1 ? cookies[0].slice(name.length + 1) : '';
 }
 
-export function failure(status, code, workbench = false) {
+export function failure(status, code, workbench = false, wecomCallback = false) {
   const showCode = code === 'WECOM_AGENT_CHANGED' || code === 'SANDBOX_BLOCKED' ||
     (status === 409 && typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code));
   const detail = showCode ? '<p>' + code + '</p>' : '';
   const response = reply(status, '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>手机登录</title>' +
     (workbench ? '<p>未能进入手机工作台。请联系管理员核对岗位授权。</p><a href="/sales/m/login?logged_out=1">退出登录流程</a>' :
-      '<p>未能完成手机登录。请返回工作台重新发起授权。</p>') + detail + '</html>', 'text/html; charset=utf-8');
+      '<p>未能完成手机登录。请返回工作台重新发起授权。</p>') +
+    (wecomCallback ? '<p>接待号核验未完成时，可在电脑工作台用企业微信扫码，再回手机用飞书登录。</p><a href="/sales/m/">返回工作台</a>' : '') +
+    detail + '</html>', 'text/html; charset=utf-8');
   response.headers.set('content-security-policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   return response;
 }
@@ -74,8 +76,13 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
   const callback = callbackUrl(settings?.mobileRedirect);
   const app = () => getApp?.() || { id: settings?.appId, secret: settings?.appSecret };
   const flows = new Map();
+  const protectedState = person => accounts.protectedReceptionState?.(person) ?? accounts.receptionState?.(person) ?? 'disabled';
+  const pendingReception = person => Boolean(accounts.officeRolesFor(person).sales) &&
+    ['missing', 'conflict'].includes(protectedState(person));
   function salesBinding(person) {
     if (!accounts.officeRolesFor(person).sales) return null;
+    const state = protectedState(person);
+    if (!['disabled', 'ready'].includes(state)) return null;
     const rows = person.wecomAccounts.filter(row => row.status === 'active' && row.bindingStatus === 'verified');
     if (rows.length <= 1) return rows[0];
     const primary = rows.find(row => row.primary && row.corpId === person.wecom_corp_id && row.userId === person.wecom_user_id);
@@ -93,7 +100,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
       const binding = salesBinding(person);
       const boardActor = actorContext(personId, accounts.boardRolesFor(person));
       const board = !teamSession.salesView && can(boardActor, 'boss:board') && can(boardActor, 'sales:board:read');
-      const sessionKind = binding ? 'sales_wecom' : board ? 'boss_feishu' : 'sales_pc';
+      const sessionKind = binding ? 'sales_wecom' : board && !pendingReception(person) ? 'boss_feishu' : 'sales_pc';
       return { ...sessions.issue(personId, { sessionKind, corpId: binding?.corpId,
         userId: binding?.userId, origin: 'pc', pcSessionKey: teamSession.key, parentToken, salesView: teamSession.salesView }), sessionKind };
     });
@@ -163,9 +170,23 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
         if (app().id !== flow.appId || company?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
         const person = accounts.identifyCompanyFeishu(identity, company, flow.epoch, { mobile: true });
         if (person?.status !== 'active' || person.sales_removed) throw new RequestError(403, '员工授权已变化');
-        if (flow.purpose === 'workbench') {
+        // A legacy WeCom-first ticket has no initiating Feishu session. During the pilot it
+        // may continue the login, but only the authenticated reception flow can bind a number.
+        const firstLogin = flow.purpose === 'bind' && accounts.singleReception?.(person);
+        if (flow.purpose === 'bind' && !firstLogin && accounts.protectedReception?.(person)) {
+          throw new RequestError(403, '试点已暂停，请联系销售管理员');
+        }
+        if (flow.purpose === 'workbench' || firstLogin) {
+          const original = firstLogin && once.consumeBindTicket(flow.ticket, flow.bindGuard);
           const binding = salesBinding(person);
+          if (original && binding && (binding.corpId !== original.corpId || binding.userId !== original.userId)) {
+            throw new RequestError(409, '当前企微身份与接待号不一致', { code: 'VERSION_CONFLICT' });
+          }
           if (binding) return once.issueExchangeCode({ personId: person.id, sessionKind: 'sales_wecom', corpId: binding.corpId, userId: binding.userId, next: destination });
+          if (pendingReception(person)) {
+            if (!accounts.singleReception?.(person)) throw new RequestError(403, '接待核验已暂停，请联系销售管理员');
+            return once.issueExchangeCode({ personId: person.id, sessionKind: 'sales_feishu', next: destination });
+          }
           const path = new URL(destination, callback).pathname;
           destination = path === '/sales/m/' ? destination : '/sales/m/?notice=boss-only';
           return once.issueExchangeCode({ personId: person.id, sessionKind: 'boss_feishu', next: destination });
@@ -183,6 +204,32 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     response.headers.append('set-cookie', flowHeader('', 0, url.protocol === 'https:'));
     if (flow.purpose === 'bind') response.headers.append('set-cookie', flowHeader('', 0, url.protocol === 'https:', bindCookie));
     return response;
+  }
+
+  function receptionGuard(request) {
+    const { person, session } = mobileAuth(request, { sessions, sessionKind: 'sales_feishu' });
+    const tenant = companyIdentity()?.tenantKey;
+    if (!tenant || tenant !== person.feishu_tenant || accounts.receptionState?.(person) !== 'missing') {
+      throw new RequestError(409, '接待状态已变化，请重新用飞书登录', { code: 'VERSION_CONFLICT' });
+    }
+    return { tenant, personId: person.id, tokenHash: session.tokenHash,
+      revision: accounts.directory.receptionRevision(person.id) };
+  }
+
+  function confirmReception(request, ticket, config) {
+    return storage.transaction(() => {
+      const proof = once.consumeReceptionTicket(ticket);
+      const current = receptionGuard(request);
+      if (Object.keys(current).some(k => proof[k] !== current[k]) || !config ||
+          proof.corpId !== config.corpId || proof.agentId !== String(config.agentId) || proof.origin !== config.origin) {
+        throw new RequestError(401, '请回到发起核验的手机页面重新操作', { code: 'BIND_TICKET_INVALID' });
+      }
+      const { personId, corpId, userId, next } = proof;
+      accounts.directory.bind(personId, { corpId, userId, name: proof.name }, { bindingStatus: 'verified' });
+      const session = once.exchange(once.issueExchangeCode({ personId, sessionKind: 'sales_wecom', corpId, userId, next }));
+      sessions.revoke(bearer(request));
+      return { session, next };
+    });
   }
 
   async function handle(request) {
@@ -207,6 +254,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     authorizeSalesTask: sessions.authorizeSalesTask,
     startWecomFlow: once.startWecomFlow, consumeWecomFlow: once.consumeWecomFlow,
     issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
+    receptionGuard, issueReceptionTicket: once.issueReceptionTicket, confirmReception,
     mobileAuth: (request, options = {}) => mobileAuth(request, { ...options, sessions, companyIdentity,
       ownerTenantFor: id => accounts.directory?.get(id)?.feishu_tenant }) };
 }

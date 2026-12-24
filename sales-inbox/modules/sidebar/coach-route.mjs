@@ -94,7 +94,7 @@ function createRoute(options, generalOnly, chat = false) {
   function authenticate(request) {
     const current = mobileAuth(request, { customer: !generalOnly });
     const { sessionKind } = current.session;
-    if (sessionKind !== 'sales_wecom' && (generalOnly || sessionKind !== 'sales_pc')) {
+    if (sessionKind !== 'sales_wecom' && (generalOnly || !['sales_pc', 'sales_feishu'].includes(sessionKind))) {
       throw new RequestError(403, '请使用销售会话', { code: 'MOBILE_SCOPE_FORBIDDEN' });
     }
     return current;

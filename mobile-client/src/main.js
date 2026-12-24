@@ -121,11 +121,12 @@ function startMobile() {
       // 不自动跳授权，点一下再走，避免授权失败时来回跳。
       const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
       show(authState(loggedOut ? '已退出登录' : '登录销售工作台',
-        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '使用公司飞书账号，按已开通的权限进入工作台。',
+        customerLink ? '用公司飞书登录，核对销售权限后打开客户。' : '使用公司飞书账号，按已开通的权限进入工作台。',
         actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true)));
     } else {
-      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '销售请使用工作用的企业微信。老板看板仅对已授权的管理员开放。',
-        actionLink('企业微信登录', wecom, true), actionLink('管理员用飞书登录', authStart('feishu', next))));
+      show(authState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '使用公司飞书进入销售工作台。老板看板需要单独授权。',
+        actionLink('用飞书登录', authStart('workbench', next), true), actionLink('企业微信登录', wecom),
+        actionLink('飞书登录老板看板', authStart('feishu', next))));
     }
   }
   function bind(ticket, url) {
@@ -137,8 +138,31 @@ function startMobile() {
       show(authState('缺少绑定凭证', '请重新从企业微信进入。', actionLink('重新登录', loginPath(homePath), true)));
       return;
     }
-    show(authState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信',
+    show(authState('确认公司身份', '先用公司飞书确认身份。如工作台提示核验接待号，请按提示完成。',
       actionLink('用飞书确认身份', authStart('bind', ticket), true)));
+  }
+  async function verifyReception(url, signal) {
+    const tickets = url.searchParams.getAll('verify');
+    history.replaceState(null, '', homePath);
+    const active = session.read();
+    try {
+      if (active?.sessionKind !== 'sales_feishu' || tickets.length !== 1) throw new Error('请回到发起核验的手机页面。');
+      show(loading('正在核验接待号…'));
+      const result = await request('/auth/wecom/verify', { method: 'POST', json: { ticket: tickets[0] }, token: active.token, signal });
+      if (signal.aborted || currentToken() !== active.token) return;
+      if (result.session?.person?.id !== active.person.id || result.session?.sessionKind !== 'sales_wecom') {
+        throw new Error('当前登录员工已变化。');
+      }
+      session.save(result.session);
+      navigate(returnPath(result.next), true);
+      toast('接待号已核验，以后直接用飞书登录。');
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure(error);
+      const reason = error.code === 'BIND_TICKET_INVALID' ? '请在原手机页面重新核验。' : error.message;
+      show(emptyState('接待号核验未完成', reason + '可在电脑端用企业微信扫码，完成后在手机重新用飞书登录。'),
+        actionLink('返回工作台', homePath, true), actionLink('重新用飞书登录', authStart('workbench', homePath)));
+    }
   }
   function home(active, signal, route, url) {
     const logout = actionButton('退出登录', async () => {
@@ -195,6 +219,9 @@ function startMobile() {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
       return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
+    if (route === 'sidebar' && active.sessionKind === 'sales_feishu') {
+      return show(emptyState('请先核验接待号', '完成核验后，请从企业微信会话重新打开侧栏。'), actionLink('返回工作台', homePath, true));
+    }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, noteDrafts, coachDrafts, renderWorkbench: customerPage });
     if (route === 'coachHome') {
       const back = () => history.state?.fromCoachParent ? history.back() : navigate(homePath, true);
@@ -215,9 +242,10 @@ function startMobile() {
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
       const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, coachDrafts, ...options });
-      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer, noteDrafts });
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer, noteDrafts,
+        receptionState: active.receptionState });
     }
-    customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
+    customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss', active, currentToken });
   }
 
   async function render() {
@@ -226,6 +254,7 @@ function startMobile() {
     const { signal } = page;
     const url = new URL(location.href);
     try {
+      if (parseRoute(url.pathname) === 'bind' && url.searchParams.has('verify')) return await verifyReception(url, signal);
       if (url.searchParams.has('code')) {
         show(loading('正在确认登录身份…'));
         // 换码期间地址里已没有 code：用标记挡住 storage 事件引起的重绘，否则会中途取消已被服务端消费的换码。
@@ -242,7 +271,7 @@ function startMobile() {
         noteDrafts.clear(); noteDrafts = new Map(); coachDrafts.clear(); coachDrafts = new Map(); draftSession = active?.token || null;
         // 截图识别状态跟着会话走：换账号、退出时清空；老板会话不查。
         shotJobs.bind(null);
-        if (active && active.sessionKind !== 'boss_feishu') shotJobs.bind(request);
+        if (active?.sessionKind === 'sales_wecom') shotJobs.bind(request);
       }
       if (route === 'login') {
         const next = returnPath(url.searchParams.get('next'));

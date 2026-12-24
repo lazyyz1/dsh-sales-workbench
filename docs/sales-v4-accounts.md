@@ -4,6 +4,30 @@
 
 ## 公司管理
 
+### 飞书登录和单接待号试点（默认关闭）
+
+工作台配置 `office.singleReception`，不修改独立进线服务。仅在已配置 `salesGovernance.tenantKey` 的本公司中生效。配置本身不授予销售资格。
+
+| 参数 | 约定 |
+|---|---|
+| `enabled` | 布尔值。未配置试点或关闭且未设保护模式时沿用原流程。 |
+| `employeeIds` | 内部员工编号数组，启用时不能为空，不能重复。只允许明确列出的员工进入新流程。 |
+| `retained` | 可选。已独立复核的历史关系按 `employeeId`、`corpId`、`userId`、`boundAt` 四项精确匹配，每人最多一条。仅适用于唯一的在用已核验号，不能消除多号冲突或覆盖下一任期。 |
+| `guardOnly` | 可选布尔值。安全回退使用 `enabled=false`、`guardOnly=true`，保留原员工名单。受保护员工停止新增和切换工作号，新增自动分配转待核，暂停本公司待分配写入，离职和原有撤权继续生效。两个开关不能同时开启。不要通过清空名单回退。 |
+
+试点员工的办公登录回执、进入销售页、`GET /office-api/me`、员工目录及销售客户初始化结果可包含 `receptionState`。无此字段时兼容原入口。状态为 `missing` 时可稍后核验，`ready` 表示唯一且来源可信，`conflict` 表示存在多号、未核验或未确认的历史关系，`exempt` 为未指定接待职责、没有工作号的显式销售超管兼老板。接待状态不能替代岗位或客户权限。
+
+电脑首次核验使用 `POST /office-api/wecom/start` 和原回调、完成路径。回到同一浏览器后复核原会话、任职、接待关系版本、公司与应用。已在用的其他号、手动选人、解绑和改主号写入均不允许。正式接管沿用独立验证和确认步骤。手机见 [手机登录协议](sales-v2-mobile-auth.md)。
+
+| 接口 | 只对已核准范围开放的行为 |
+|---|---|
+| POST `/office-api/admin/reception/preview` | 同公司销售超管处理其他试点销售。传 `employeeId` 和显式 `keepUserId`，保留号必须为在用、本人扫码且已核验的号。明确传 null 表示结束现有接待关系，漏传拒绝。返回 `preview`、`expiresAt`、`keepName`、`retireCount`、`customers`、`archives`、`coachTurns`、`pendingScreenshots` 和 `blocked`。 |
+| POST `/office-api/admin/reception/confirm` | 附带原预览参数、五分钟有效的 `preview` 和 1 至 200 字 `reason`。有保留号时先向企微复核成员，再检查会话、权限与影响范围。交接锁、旧号关联军师记录或在途截图会阻止办理。返回 `ok`、`retired`、`customers`、`archives`。不转客户、不迁档、不重算。 |
+| GET `/office-api/admin/unclaimed` | 试点期间本公司管理端按客户处理。返回 `singleReception=true`，仅列有客户的接待号。超管可看客户编号后八位、时间、在池、勿扰和接待异常提示。此处是待核摘要，不能代替资格预览。 |
+| POST `/office-api/admin/unclaimed/preview` 与 `/assign` | 启用任一员工试点后，本公司分配统一由现有销售超管逐户操作。预览须 `selective=true`，可选项增加 `enteredAt`、`inPool`、`restricted`。提交须携带原预览和 1 至 100 个唯一选择键。原接待关系验证、正式接管及停用期间新客规则继续生效。 |
+
+工作台只对新建的试点客户卡执行额外检查。实际加微时与当前指向同一有效绑定、销售资格仍在、接待成员一致且为明确外部添加时才自动分配。冲突时保留待分配记录及原进线事实。已有客户主责、原有归属时段、进线水位与已结日报不随核验重写。
+
 ### 销售分级管理（V4 集成版）
 
 独立配置 `office.salesGovernance.tenantKey` 指明适用的公司。未配置的环境沿用旧的公司管理员授权规则。分级模式通过 `office.employeeRoles` 的工作台员工稳定键配置销售超级管理员 `sales: "admin"`，老板看板需另配 `boss: "boss"`。不能按姓名、简称或历史默认岗位推断超管和看板权限。保留至少一位显式销售超管。原有公司管理员的人事授权独立核验，销售管理身份不能用旧岗位接口改派人事或其他跨插件岗位。

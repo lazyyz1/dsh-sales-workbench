@@ -92,7 +92,8 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     if (person.sales_removed) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位已撤销');
     const boss = identity.sessionKind === 'boss_feishu';
     const pcOnly = identity.origin === 'pc' && identity.sessionKind === 'sales_pc';
-    if (!boss && !pcOnly && identity.sessionKind !== 'sales_wecom') invalid();
+    const feishuSales = !identity.origin && identity.sessionKind === 'sales_feishu';
+    if (!boss && !pcOnly && !feishuSales && identity.sessionKind !== 'sales_wecom') invalid();
     const roles = identity.salesView ? ['sales'] : boss ? accounts.boardRolesFor(person) : accounts.rolesFor(person);
     const baseActor = actorContext(personId, roles, assertCurrent, {
       tenantId: person.feishu_tenant, teamIds: accounts.directory.access(personId).teamIds,
@@ -105,7 +106,16 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
     } else {
       requireSalesRole(person);
-      if (!pcOnly) binding = verifiedBinding(personId, identity, issuing);
+      const state = accounts.receptionState?.(person) ?? 'disabled';
+      if (feishuSales) {
+        // A phone without a verified reception number has no corporate, member or binding claim.
+        if (state === 'disabled' || state === 'exempt' || (issuing && !['missing', 'conflict'].includes(state))) {
+          deny(403, 'MOBILE_ACCESS_REVOKED', '接待资格已变化，请重新用飞书登录');
+        }
+      } else if (!pcOnly) {
+        if (!['disabled', 'ready'].includes(accounts.protectedReceptionState?.(person) ?? state)) bindingRevoked();
+        binding = verifiedBinding(personId, identity, issuing);
+      }
     }
     const credentialEpoch = accounts.credentialEpoch(personId, { mobile: true });
     return { person, actor, binding, salesEpoch: person.sales_epoch, credentialEpoch };
@@ -114,7 +124,8 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
   function issuanceGrant(personId, options) {
     const { sessionKind, bindingId = null, corpId = null, userId = null } = options ?? {};
     const pc = options?.origin === 'pc';
-    if (typeof personId !== 'string' || !personId || !(['sales_wecom', 'boss_feishu'].includes(sessionKind) || pc && sessionKind === 'sales_pc') ||
+    if (typeof personId !== 'string' || !personId || !(['sales_wecom', 'boss_feishu'].includes(sessionKind) ||
+        pc && sessionKind === 'sales_pc' || !pc && sessionKind === 'sales_feishu') ||
         (sessionKind !== 'sales_wecom' && [bindingId, corpId, userId].some(v => v !== null))) {
       deny(400, 'MOBILE_SESSION_ARGUMENT', '手机会话类型或参数无效');
     }

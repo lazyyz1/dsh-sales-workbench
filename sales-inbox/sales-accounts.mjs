@@ -9,6 +9,7 @@ import { actorContext, can, canReadOwner, canWriteOwner, withBrowserWrite } from
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { customerTransfers } from './customer-transfers.mjs';
 import { createSalesPolicy, governedSales } from './sales-access-policy.mjs';
+import { singleReception, receptionState, receptionProtected, protectedReceptionState } from './single-reception.mjs';
 import { salesRosterStatus } from './sales-role.mjs';
 import { revokeMobilePerson, revokePcMobileSessions } from './modules/auth/mobile-sessions.mjs';
 import { customerFlags } from './modules/mobile-api/customer-access.mjs';
@@ -70,6 +71,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
     return members({ includeDismissed }).filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
       .map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: salesRosterStatus(row),
+      ...(singleReception(office, row) && { receptionState: receptionState(office, row) }),
       feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
       wecomUserId: row.wecom_user_id, wecomName: memberName(row), wecomBindingStatus: wecomBindingStatus(row),
       ...(wecomBindingStatus(row) === 'mismatch' && { wecomMessage: wecomMismatchMessage }),
@@ -279,6 +281,8 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return transaction(() => {
       const actor = requirePermission(session, ['access', 'role', 'dismiss', 'restore'].includes(action) ? 'roles:manage' : 'people:manage');
       const target = directory.get(id);
+      if (receptionProtected(office, target) && ['rebind', 'confirm-wecom', 'unbind'].includes(action))
+        throw new RequestError(409, '请由本人核验接待号，换号请在员工与权限中处理');
       if (governedSales(office, directory.get(actor).feishu_tenant)) {
         if (!target || target.feishu_tenant !== office.salesGovernance.tenantKey)
           throw new RequestError(404, '找不到本公司员工');
@@ -324,6 +328,9 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
   return { list, members, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+    singleReception: person => singleReception(office, person), receptionState: person => receptionState(office, person),
+    protectedReception: person => receptionProtected(office, person),
+    protectedReceptionState: person => protectedReceptionState(office, person),
     salesPolicy, governed: tenant => governedSales(office, tenant), salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
@@ -402,6 +409,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
     }
     if (signedIn.salesRevoked) return json({ error: '销售岗位授权已撤销，请联系管理员或重新登录', code: 'SALES_ACCESS_REVOKED' }, 403);
     const setup = wecomLogin?.status(session);
+    const reception = accounts.receptionState?.(accounts.directory.get(session.person.id));
     if (session.pluginRoles && !session.pluginRoles.sales) {
       // 旧入口仍允许公司管理员与老板执行其既有的后台操作，客资读取始终受销售岗位控制。
       const management = ['people', 'notify-settings', 'notification-status', 'setup', 'team-login', 'session-info'];
@@ -509,6 +517,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       const settingsAdmin = can(actor, 'settings:manage');
       const role = salesAccess ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
       return json({ ...r4?.sessionInfo(role), capabilities: salesCapabilities(actor, session.pluginRoles),
+        ...(salesAccess && reception && reception !== 'disabled' && { receptionState: reception }),
         bootstrap: true, boardOnly, wecomOptional: true, wecomSetup: setup,
         wecomBindingStatus: setup?.bindingStatus, wecomMessage: setup?.message,
         person: { ...session.person, role, feishuBound: true, capabilities: { viewTeam: Boolean(salesAccess && manager), uploadDaily } },
@@ -582,6 +591,7 @@ export function createSalesTeam({ accounts, issuePcSession, customersFor, leadsF
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
         capabilities: salesCapabilities(actor, session.pluginRoles),
         ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
+        ...(reception && reception !== 'disabled' && { receptionState: reception }),
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
         person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         businessTimezone: timezone?.(),

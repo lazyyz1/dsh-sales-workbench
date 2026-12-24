@@ -564,7 +564,7 @@
 
       const settingsSections = [
         salesAccess && teamMode && ['my-followup-location', '我的飞书目录', '我的', 'folder', '你名下客户的跟进档案，存到飞书知识库的哪个目录。'],
-        salesAccess && !teamAccounts && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
+        salesAccess && !teamAccounts && !data?.receptionState && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
         companySetup && ['connect', '连接状态', '公司', 'plug', '查看企业微信、同步器和飞书运行状态，点击任一服务进去配置或检测。'],
         (companySetup || readOnlyCompany) && ['business', '客户规则', '公司', 'sliders', '产品、客户分级、客户状态和日报时间怎么算。'],
         (companySetup || readOnlyCompany) && ['ai', 'AI 与跟进档案', '公司', 'sparkle', 'AI 的判断要不要人工确认，客户跟进档案存到飞书哪里。'],
@@ -639,12 +639,12 @@
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
 
-      const showSelfOnboarding = teamMode && tab === 'onboarding';
+      const showSelfOnboarding = teamMode && tab === 'onboarding' && !data?.receptionState;
       const [enteredFor, setEnteredFor] = useState(null);
       const entered = Boolean(enteredFor && enteredFor === data?.person?.id);
-      const onboarding = useOnboarding(salesAccess && teamMode && Boolean(data?.person) && !temporarySalesView &&
+      const onboarding = useOnboarding(!data?.receptionState && salesAccess && teamMode && Boolean(data?.person) && !temporarySalesView &&
         (!manager || showSelfOnboarding || entered), data?.person?.id);
-      const onboardingPending = salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0 &&
+      const onboardingPending = !data?.receptionState && salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0 &&
         !(entered && onboarding.canEnterWorkbench) &&
         data?.wecomBindingStatus !== 'verified' && !onboarding.steps?.some(step => step.id === 'wecom' && step.status === 'verified');
 
@@ -1007,12 +1007,13 @@
               companySetup && h(WecomAccountsManager),
               peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync }),
               companySetup && h(ViewAuditPanel),
-              !companySetup && salesAccess && h(OwnSalesAccount, { data }))
+              !companySetup && salesAccess && !data?.receptionState && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel)
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : null;
         };
-        const section = sectionAlias[settingsSection] || settingsSection || '';
+        const requested = sectionAlias[settingsSection] || settingsSection || '';
+        const section = requested === 'accounts' && data?.receptionState && !teamAccounts ? '' : requested;
         return h(Modal, { title: '设置', variant: 'settings', onClose: closeSettings },
           setupError && caption(setupError, { role: 'alert' }),
           h(SetupWizard, {
@@ -1087,9 +1088,12 @@
             onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
+              receptionState: data?.receptionState,
               temporary: temporarySalesView ? data.person.name + ' · 销售视角' : null,
-              onAccount: setWecomAccount, onTheme: cycleTheme,
-              onSettings: () => showSettings(''), onAccounts: () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
+              onAccount: data?.receptionState ? null : setWecomAccount, onTheme: cycleTheme,
+              onSettings: () => showSettings(''), onAccounts: data?.receptionState
+                ? () => window.location.assign('/office-login?step=wecom&next=' + encodeURIComponent('/?sales-entry=workbench' + window.location.hash))
+                : () => showSettings('accounts'), onRefresh: () => void chatSync(), busy,
               onCommand: () => { setCmdkQuery(''); setCmdkIdx(0); setCmdkOpen(true); },
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && canViewRedline && data?.person ? () => go('redline') : null,

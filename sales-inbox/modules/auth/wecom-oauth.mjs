@@ -74,7 +74,7 @@ export function createWeComCredentials({ getCorpConfig, fetchImpl, now }) {
   return { app, api };
 }
 
-export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, lookupBinding, issueBindTicket, consumeFlow,
+export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, lookupBinding, issueBindTicket, issueReceptionTicket, consumeFlow,
   issueExchangeCode, publicOrigin, callbackPath = '/sales/m-api/auth/wecom/callback', now = Date.now } = {}) {
   if (typeof consumeFlow !== 'function') throw new TypeError('consumeFlow is required');
   const origin = URL.parse(publicOrigin);
@@ -111,6 +111,13 @@ export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, looku
     if (!validWeComId(wecomUserId)) throw new Error('Missing WeCom member identity');
     const binding = await lookupBinding(corpId, wecomUserId);
     const claims = { corpId, wecomUserId, next: target.pathname + target.search + target.hash };
+    if (flow.reception) {
+      // Never exchange another employee's verified WeCom login on a verification request.
+      const profile = await api('user/get', { access_token: await app(corpId).accessToken(), userid: wecomUserId });
+      if (profile.userid !== wecomUserId || profile.status !== 1) throw new Error('Inactive WeCom member');
+      const ticket = await issueReceptionTicket({ ...claims, binding, name: String(profile.name || '').trim().slice(0, 100) });
+      return { matched: false, redirectTo: MOBILE_BASE_PATH + '/bind-feishu?verify=' + encodeURIComponent(ticket) };
+    }
     if (binding?.status === 'active' && binding.binding_status === 'verified') {
       const personId = binding.personId ?? binding.employee_id;
       const bindingId = normalizeBindingId(binding.bindingId ?? binding.id);

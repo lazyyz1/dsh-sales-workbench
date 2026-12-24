@@ -20,6 +20,21 @@ export function readServiceConfig(file, processEnv = process.env) {
     if (!roles.some(row => row?.sales === 'admin') || roles.some(row => row?.company === 'sales_delegate'))
       throw new Error('请明确配置销售超级管理员，普通管理员须由超级管理员任命');
   }
+  if (config.office?.singleReception !== undefined) {
+    const trial = config.office.singleReception;
+    const ids = trial?.employeeIds;
+    if (typeof trial?.enabled !== 'boolean' || !Array.isArray(ids) ||
+        (trial.guardOnly !== undefined && typeof trial.guardOnly !== 'boolean') || (trial.enabled && trial.guardOnly) ||
+        ids.some(id => typeof id !== 'string' || !/^P-[A-Za-z0-9_-]{1,120}$/.test(id)) ||
+        new Set(ids).size !== ids.length || ((trial.enabled || trial.guardOnly) && (!ids.length || !config.office.salesGovernance?.tenantKey)))
+      throw new Error('一人一号试点须指定分级管理租户和不重复的员工编号');
+    if (trial.retained !== undefined && (!Array.isArray(trial.retained) ||
+        trial.retained.some(row => !ids.includes(row?.employeeId) ||
+          ![row.corpId, row.userId].every(v => typeof v === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(v)) ||
+          typeof row.boundAt !== 'string' || !Number.isFinite(Date.parse(row.boundAt))) ||
+        new Set(trial.retained.map(row => row.employeeId)).size !== trial.retained.length))
+      throw new Error('沿用的接待关系须逐人指定唯一的企业、成员和原绑定时间');
+  }
   if (config.offboarding?.wecomInherit !== undefined && !['confirm', 'auto'].includes(config.offboarding.wecomInherit)) {
     throw new Error('offboarding.wecomInherit 须为 confirm 或 auto');
   }

@@ -54,7 +54,7 @@ export function customerTimeline(events, customer, viewer) {
   return section;
 }
 
-export function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back, person, bossViewer = false, coachDrawer, inWecom = false }) {
+export function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back, person, bossViewer = false, coachDrawer, inWecom = false, receptionState }) {
   const scope = new AbortController();
   const signal = scope.signal;
   if (pageSignal.aborted) scope.abort();
@@ -1289,6 +1289,9 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     notes.replaceChildren(actionButton('画像与计划', () => openView('profile')));
     if (!isReadOnly) {
       if (may('quickNote')) notes.append(actionButton('速记与标签', openQuickNote));
+      if (receptionState === 'missing' || receptionState === 'conflict') {
+        notes.append(actionLink('上传截图前请核验接待号', homePath));
+      }
       for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));
     }
     if (inWecom) {

@@ -28,6 +28,7 @@ import { RequestError } from './request-error.mjs';
 import { createWeComEnvironment } from './wecom-environment.mjs';
 import { createAccountServices, createAccountsRoute } from './accounts.mjs';
 import { createOfficeApi } from './office-api.mjs';
+import { receptionIntakeStorage } from './reception-intake.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
 import { isTopProspect } from '../modules/crm-v2/grade-review.mjs';
 import { createChatGrading } from '../chat-grading.mjs';
@@ -1134,7 +1135,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   let nextRecordingCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.automatic();
   const intakeHostSync = eventFeed
-    ? createIntakeHostSync({ storage, deals, now, tenantKey: () => companyIdentity()?.tenantKey,
+    ? createIntakeHostSync({ storage: receptionIntakeStorage(storage, accounts, officeConfig), deals, now, tenantKey: () => companyIdentity()?.tenantKey,
       configuredCorps: () => [...configuredCorps(), readSyncConfig().corpId, ...(masterConfig.ownedCorpIds ?? [])],
       resolveOwner: (...args) => accounts.directory.leadOwner(...args),
       fetchEvents: masterConfig.fetchEvents ?? intakeEventsFetcher(masterConfig, fetchImpl),

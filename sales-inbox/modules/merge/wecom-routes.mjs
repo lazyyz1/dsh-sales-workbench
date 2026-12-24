@@ -7,17 +7,20 @@ import { safeMobileNext } from '../auth/one-time.mjs';
 import { createWeComMobileOAuth } from '../auth/wecom-oauth.mjs';
 import { SESSION_KINDS } from '../shared/contracts.mjs';
 import { createWeComJsSdkSigner } from '../sidebar-ai/jssdk-sign.mjs';
-import { assertSalesTenant, invalid, parameters, tenantForbidden, wrongMethod } from '../mobile-api/shared.mjs';
+import { assertSalesTenant, fields, invalid, jsonBody, parameters, tenantForbidden, wrongMethod } from '../mobile-api/shared.mjs';
 
 const root = '/sales/m-api/auth/wecom';
-const start = root + '/start', callback = root + '/callback';
+const start = root + '/start', callback = root + '/callback', verify = root + '/verify';
 const sign = '/sales/m-api/wecom/jssdk-sign';
 const cookieName = 'sales_mobile_wecom_flow';
 const bindCookieName = 'sales_mobile_oauth';
 const feishuAuthRoot = '/sales/m-api/auth/feishu';
 const lifetime = 300;
 const sales = SESSION_KINDS.SALES_WECOM;
-export const wecomRouteSpecs = [start, callback, sign].map(path => ({ path, methods: ['GET'], kind: 'exact', transport: 'web', access: 'team' }));
+export const wecomRouteSpecs = [start, callback, verify, sign].map(path => ({
+  path, methods: path === start ? ['GET','POST'] : path === verify ? ['POST'] : ['GET'],
+  kind: 'exact', transport: 'web', access: 'team',
+}));
 
 function cookie(value, maxAge, secure) {
   return cookieName + '=' + value + '; Path=' + root + '; HttpOnly; SameSite=Lax; Max-Age=' + maxAge + (secure ? '; Secure' : '');
@@ -94,6 +97,15 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
         assertFlowCurrent();
         return mobileLogin.issueExchangeCode({ personId, bindingId: Number(bindingId), corpId, userId: wecomUserId, next, sessionKind: sales });
       },
+      issueReceptionTicket({ corpId, wecomUserId, next, binding, name }) {
+        assertFlowCurrent();
+        const { flow } = context.getStore();
+        if (binding?.status === 'active' && binding.personId !== flow.reception.personId) {
+          throw new RequestError(409, '请核实接待号归属', { code: 'VERSION_CONFLICT' });
+        }
+        return mobileLogin.issueReceptionTicket({ ...flow.reception, corpId, userId: wecomUserId, name,
+          next, origin: flow.origin, agentId: flow.agentId });
+      },
       issueBindTicket({ corpId, wecomUserId, next }) {
         assertFlowCurrent();
         const bindGuard = randomBytes(32).toString('base64url');
@@ -108,10 +120,11 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
   async function oauthRoute(request) {
     const url = new URL(request.url);
     const finish = url.pathname === callback;
+    const reception = request.method === 'POST' && url.pathname === start;
     const secure = url.protocol === 'https:';
     let response;
     try {
-      if (request.method !== 'GET') throw wrongMethod();
+      if (!reception && request.method !== 'GET') throw wrongMethod();
       const origin = workbenchOrigin();
       if (!origin || storage.readOnly) throw new RequestError(503, '企微授权暂不可用');
       const { oauth } = services(origin);
@@ -123,8 +136,10 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
         try { location = oauth.buildAuthorizeUrl({ corpId, state }); }
         catch { throw new RequestError(503, '企微应用未配置'); }
         const agentId = new URL(location).searchParams.get('agentid');
-        const key = mobileLogin.startWecomFlow({ flowId: state, state, origin, corpId, agentId, next: safeMobileNext(next) }, lifetime * 1000);
-        response = redirect(302, location);
+        const guard = reception && mobileLogin.receptionGuard(request);
+        const key = mobileLogin.startWecomFlow({ flowId: state, state, origin, corpId, agentId, next: safeMobileNext(next),
+          ...(guard && { reception: guard }) }, lifetime * 1000);
+        response = reception ? reply(200, { url: location }) : redirect(302, location);
         response.headers.set('set-cookie', cookie(key, lifetime, secure));
       } else {
         if (url.searchParams.getAll('state').length !== 1) throw invalid();
@@ -136,10 +151,27 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
         if (store.bindGuard) response.headers.append('set-cookie', bindCookie(store.bindGuard, 60, secure));
       }
     } catch (error) {
-      response = failure(error.status ?? (error.code?.startsWith('ERR_SQLITE') ? 500 : error instanceof TypeError ? 400 : 502), error.code);
+      if (reception) return verificationError(error);
+      response = failure(error.status ?? (error.code?.startsWith('ERR_SQLITE') ? 500 : error instanceof TypeError ? 400 : 502), error.code,
+        false, finish);
     }
     if (finish) response.headers.append('set-cookie', cookie('', 0, secure));
     return response;
+  }
+  function verificationError(error) {
+    if (!(error instanceof RequestError)) throw error;
+    return reply(error.status, { error: '未能核验接待号，请返回原页面重试或在电脑端扫码。', code: error.code });
+  }
+  async function confirm(request) {
+    try {
+      if (request.method !== 'POST') throw wrongMethod();
+      if (storage.readOnly) throw new RequestError(503, '暂时无法核验');
+      const body = await jsonBody(request);
+      fields(body, ['ticket']);
+      const config = getCorpConfig(wecomLoginConfig().corpId);
+      return reply(200, mobileLogin.confirmReception(request, body.ticket, { corpId: config?.corpId,
+        agentId: config?.agentId, origin: workbenchOrigin() }));
+    } catch (error) { return verificationError(error); }
   }
   async function signature(request) {
     try {
@@ -161,5 +193,5 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
         code: error.code ?? (status === 400 ? 'INVALID_ARGUMENT' : 'WECOM_UPSTREAM_ERROR') });
     }
   }
-  return [[start, oauthRoute], [callback, oauthRoute], [sign, signature]];
+  return [[start, oauthRoute], [callback, oauthRoute], [verify, confirm], [sign, signature]];
 }

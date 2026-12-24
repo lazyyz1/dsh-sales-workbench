@@ -89,7 +89,7 @@ async function openWorkbench(data) {
       notify('登录已过期，请重新扫码。');
     },
   });
-  if (data.wecomBindingStatus === 'pending-verify') {
+  if (!data.receptionState && data.wecomBindingStatus === 'pending-verify') {
     notify(data.wecomMessage);
     async function checkBinding() {
       if (document.body.dataset.salesScreen !== 'workbench') return;
@@ -109,6 +109,7 @@ async function openWorkbench(data) {
 async function enterWorkbench() {
   const params = new URLSearchParams(window.location.search);
   const data = await request('customers?view=bootstrap');
+  if (data.receptionState) return openWorkbench(data);
   const setup = data.wecomSetup;
   if (data.boardOnly && params.get('bind') !== '1') {
     await openWorkbench(data);

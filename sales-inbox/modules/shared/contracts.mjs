@@ -20,7 +20,7 @@ export const MOBILE_BASE_PATH = '/sales/m';
 export const MOBILE_API_PREFIX = '/sales/m-api';
 export const MOBILE_TOKEN_PREFIX = 'dsh_m_';
 export const MOBILE_BEARER_PATTERN = Object.freeze(/^[Bb][Ee][Aa][Rr][Ee][Rr] dsh_m_[A-Za-z0-9_-]{43}$/);
-export const SESSION_KINDS = Object.freeze({ SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu', SALES_PC: 'sales_pc' });
+export const SESSION_KINDS = Object.freeze({ SALES_WECOM: 'sales_wecom', SALES_FEISHU: 'sales_feishu', BOSS_FEISHU: 'boss_feishu', SALES_PC: 'sales_pc' });
 export const MOBILE_ERROR_CODES = Object.freeze({
   UNAUTHORIZED: 'UNAUTHORIZED',
   SESSION_REVOKED: 'SESSION_REVOKED',
@@ -143,7 +143,9 @@ export const API_CONTRACTS = Object.freeze([
     route('GET', wecomEventPath, 'wecom_signature'), route('POST', wecomEventPath, 'wecom_signature'),
     route('GET', wecomEventPath + '/:corpId', 'wecom_signature'), route('POST', wecomEventPath + '/:corpId', 'wecom_signature')),
   group('wecomOAuth', 'A+B',
-    route('GET', mobile('/auth/wecom/start'), 'public'), route('GET', mobile('/auth/wecom/callback'), 'wecom_oauth_state')),
+    route('GET', mobile('/auth/wecom/start'), 'public'), route('GET', mobile('/auth/wecom/callback'), 'wecom_oauth_state'),
+    route('POST', mobile('/auth/wecom/start'), SESSION_KINDS.SALES_FEISHU),
+    route('POST', mobile('/auth/wecom/verify'), SESSION_KINDS.SALES_FEISHU)),
   group('feishuOAuth', 'B',
     route('GET', mobile('/auth/feishu/start'), 'public'), route('GET', mobile('/auth/feishu/callback'), 'feishu_oauth_state')),
   group('mobileSession', 'B',

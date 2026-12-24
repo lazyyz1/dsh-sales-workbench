@@ -204,7 +204,7 @@ export function chatReadRoutes(options) {
     loadKnowledge, confirmedBatch } = options;
   function authenticate(request) {
     const identity = mobileAuth(request);
-    if (!['sales_pc','sales_wecom'].includes(identity.session.sessionKind)) {
+    if (!['sales_pc','sales_wecom','sales_feishu'].includes(identity.session.sessionKind)) {
       throw new RequestError(403, '请使用销售会话', { code:'MOBILE_SCOPE_FORBIDDEN' });
     }
     assertSalesTenant(identity);
