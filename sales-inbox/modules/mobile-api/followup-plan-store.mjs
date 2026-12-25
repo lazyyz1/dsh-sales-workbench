@@ -26,7 +26,7 @@ export function planStore(storage, tenant, lead, actorId, body) {
 }
 
 // 先用调用方已授权的客户列表约束 SQL。一次读一个集合，不逐客读取材料、档案或调用模型。
-export function planInputs(db, tenant, leads, interactionSince = null) {
+export function planInputs(db, tenant, leads, interactionSince = null, ratingFor) {
   const inputs = new Map(leads.map(lead => [lead.id, { lead, saved: [], messages: [], recordings: [] }]));
   if (!inputs.size) return inputs;
   const keys = JSON.stringify(leads.map(lead => keyFor(tenant, lead)));
@@ -42,6 +42,16 @@ export function planInputs(db, tenant, leads, interactionSince = null) {
   }
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(t => t.name));
   const ids = JSON.stringify([...inputs.keys()]);
+  // Keep the bulk schedule path cheap: only customers with saved purchase evidence
+  // need the full server projection (including corrections and renewed consent).
+  if (ratingFor && tables.has('documents')) {
+    const saved = new Set(db.prepare(`SELECT key FROM documents WHERE namespace='sales-grade-suggestions'
+      AND key IN (SELECT value FROM json_each(?)) AND json_array_length(body,'$.purchases.items')>0`)
+      .all(ids).map(row=>row.key));
+    for (const data of inputs.values()) {
+      if (saved.has(data.lead.id) || data.lead.activePurchaseId) data.rating = ratingFor(data.lead);
+    }
+  }
   if (tables.has('evidence_messages')) {
     const timed = db.prepare("SELECT 1 FROM pragma_table_info('evidence_messages') WHERE name='time_estimated'").get();
     // 通过企微企业、客户联合索引确定范围，旧证据只保留引用、联系限制、改约和取消。

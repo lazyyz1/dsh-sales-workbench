@@ -1,3 +1,4 @@
+import { explicitPlanLimit } from '../../plan-contact.mjs';
 import { contactPolicy } from '../../customer-ai-context.mjs';
 import { contactType, sameFact } from '../../customer-fact-materials.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -50,8 +51,14 @@ export function factContext(lead,options,view,question,available,used) {
   const manual=view.fields.contact.manual ? view.fields.contact.value : '';
   const formal=[lead.contactRestriction,manual].filter(Boolean);
   const policy=contactPolicy(lead.contactRestriction,{value:manual,correction:view.contactCorrection});
-  const guard={limits:[...new Set([...formal,...view.contactLimits])],
-    textOnly:policy.calls || channel?.kind==='textOnly' || formal.some(v=>contactType(v)==='textOnly'),
+  // A product name before “不要电话联系” can prevent the generic fact parser
+  // from recognizing the limit. Only use confirmed customer speech, never a note.
+  const limited = turns.findLast(turn => turn.confirmed && turn.kind !== 'markdown' &&
+    turn.text.split(/(?<=[。；;！？!?])/u).some(part => explicitPlanLimit(part).textOnly));
+  const extraLimit = limited && (!channel || Date.parse(limited.at) > Date.parse(channel.at));
+  if (extraLimit) used.add(stamp(limited));
+  const guard={limits:[...new Set([...formal,...view.contactLimits,...(extraLimit ? ['仅文字联系'] : [])])],
+    textOnly:Boolean(extraLimit) || policy.calls || channel?.kind==='textOnly' || formal.some(v=>contactType(v)==='textOnly'),
     stopped:policy.stopped || permission?.kind==='stop' || formal.some(v=>contactType(v)==='stop'),
     visitCancelled:visit?.kind==='cancelled',...(visit && {visit:visit.value})};
   const controlStamp=fingerprint(['policy',guard]);

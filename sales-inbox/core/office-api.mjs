@@ -78,7 +78,11 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     ? env.OFFICE_MEDIA_MANUAL_GRANTS === 'true' && roles?.sales === 'admin'
     : external?.superAdminUnrestricted === true ? roles?.sales === 'admin' : roles?.company === 'admin';
   function baseRolesFor(person, includeHr = true) {
-    const hrRole = includeHr && person?.status === 'active' && person.feishu_tenant === tenant() ? hrRoles?.role(person) : null;
+    let hrRole = null;
+    if (includeHr && person?.status === 'active' && person.feishu_tenant === tenant()) {
+      try { hrRole = hrRoles?.role(person); }
+      catch { logger.warn?.('[office] 人事角色未能核实，本次不授予人事访问'); }
+    }
     const roles = accounts.officeRolesFor(person, workJournalAvailable ? { ...officeConfig, workJournalAvailable } : officeConfig, hrRole);
     if (!salesEnabled) {
       delete roles.sales;
@@ -158,10 +162,11 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       return { ownedCustomers:customers.length, unbindImpact:{tasks:related.length-files,files,version} };
     });
   }
-  function context(session, includeImpact = false) {
+  function context(session, includeImpact = false, salesOnly = false) {
     const person = localPerson(session?.person.id);
     if (!person || person.status !== 'active') throw new RequestError(401, '请先用公司飞书登录');
-    const roles = rolesFor(session.salesRevoked ? { ...person, sales_removed: 1 } : person);
+    const subject = session.salesRevoked ? { ...person, sales_removed: 1 } : person;
+    const roles = salesOnly ? baseRolesFor(subject,false) : rolesFor(subject);
     if (session.boardReauthRequired) delete roles.boss;
     const plugins = allowedPlugins(roles, mediaLive()).filter(pluginAvailable);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
@@ -225,7 +230,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       return reply(200, { personId:person.id, tenantId:person.feishu_tenant, pluginRoles:{ sales:session.pluginRoles.sales },
         desktopVerified:true, pcVerified:bearer !== null });
     }
-    const data = context(session);
+    const data = context(session, false, request.headers.get('x-office-view') === 'sales');
     const employmentEpoch = storage.read(db => db.prepare("SELECT coalesce(max(id), 0) AS epoch FROM people_events WHERE person_id = ? AND type = 'enable'")
       .get(data.employee.id).epoch);
     return reply(200, { ...data, personId: data.employee.id, isAdmin: isHarnessAdmin(data.roles),
@@ -321,7 +326,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     if (flow.busy) return reply(200, { state: 'waiting' });
     flow.busy = true;
     try {
-      const authorize = person => rolesFor(person)[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED');
+      const salesLogin = flow.plugin.id === 'sales';
+      const authorize = person => (salesLogin ? baseRolesFor(person,false) : rolesFor(person))[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED');
       const prepare = async (person, identity) => {
         const requireFresh = Boolean(flow.plugin.id === 'media' && mediaLive() && external?.hasDepartmentPolicy &&
           env.OFFICE_MEDIA_STATE_FILE);
@@ -333,11 +339,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         if (requireFresh && !profile) return errorReply(403,'暂时无法核实新媒体岗位，请稍后重试','PLUGIN_DENIED');
         const current = localPerson(person.id);
         if (current?.status !== 'active') return errorReply(403, '该员工已离职，请联系管理员', 'EMPLOYEE_DISABLED');
-        if (hrRoles && identity.name) {
+        if (flow.plugin.id === 'hr' && hrRoles && identity.name) {
           try { await hrRoles.migrate(current, identity.name); }
           catch (error) {
-            if (flow.plugin.id === 'hr') return errorReply(error.status || 503, '暂时无法核实人事权限，请联系公司管理员', 'HR_VERIFICATION_UNAVAILABLE');
-            logger.warn?.('[公司工作台] 人事身份未能核实', error.code || error.name);
+            return errorReply(error.status || 503, '暂时无法核实人事权限，请联系公司管理员', 'HR_VERIFICATION_UNAVAILABLE');
           }
         }
       };
@@ -360,7 +365,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         const person = localPerson(session.person.id);
         if (!person || person.status !== 'active') return reply(200, { state: 'denied', error: '该员工已停用，请联系管理员', code: 'EMPLOYEE_DISABLED' });
         accounts.currentSession(session);
-        if (!context(session).roles[flow.plugin.id]) {
+        if (!context(session, false, salesLogin).roles[flow.plugin.id]) {
           accounts.logout(session, secure);
           response = reply(200, { state: 'denied', error: denied(flow.plugin), code: 'PLUGIN_DENIED' });
         } else {
@@ -382,7 +387,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     const company = tenant(), policy = accounts.salesPolicy;
     function check() {
       accounts.currentSession(session);
-      const rights = salesManagement(rolesFor(localPerson(actor)), session);
+      const rights = salesManagement(baseRolesFor(localPerson(actor),false), session);
       if (tenant() !== company || !rights.manageDepartments || session.salesView)
         throw new RequestError(403, '没有销售部门授权权限');
       if (rights.governed) accounts.currentSalesSession(session);
@@ -446,7 +451,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         if (!body || typeof body !== 'object' || Array.isArray(body)) return errorReply(400, '提交内容格式有误');
       }
       if (path.startsWith('login/')) return await login(path, request, body);
-      if (path === 'wecom/finish') return await wecomLogin.officeFinish(request, id => Boolean(rolesFor(localPerson(id)).sales),
+      if (path === 'wecom/finish') return await wecomLogin.officeFinish(request, id => Boolean(baseRolesFor(localPerson(id),false).sales),
         resolveSession, (id,task,profile)=>offboarding.verifyAccount(id,task,profile));
       const session = await resolveSession(request.headers.get('cookie'));
       if (path === 'media-entry') {
@@ -471,7 +476,9 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(url.origin));
         return response;
       }
-      const data = context(session,path === 'me');
+      const salesOnly = path.startsWith('wecom/') || (path.startsWith('admin/') && !['admin/employees','admin/roles'].includes(path)) ||
+        (path === 'enter' && body.plugin === 'sales') || (path === 'me' && request.headers.get('x-office-view') === 'sales');
+      const data = context(session, path === 'me', salesOnly);
       if (path === 'me') {
         if (data.roles.sales) {
           data.wecomBindingEnabled=bindingSetup().enabled;
@@ -493,8 +500,11 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       if (path === 'enter') {
         const plugin = entryPlugin(body.plugin);
         if (!plugin) return errorReply(400, '请选择已开放的岗位');
-        if (plugin.id === 'hr' && !data.roles.hr) await hrRoles?.migrate(localPerson(actor));
-        const current = context(await resolveSession(request.headers.get('cookie')));
+        if (plugin.id === 'hr' && !data.roles.hr) {
+          try { await hrRoles?.migrate(localPerson(actor)); }
+          catch { return errorReply(503,'暂时无法核实人事权限','HR_VERIFICATION_UNAVAILABLE'); }
+        }
+        const current = context(await resolveSession(request.headers.get('cookie')), false, salesOnly);
         if (!current.roles[plugin.id]) return errorReply(403, denied(plugin), 'PLUGIN_DENIED');
         return reply(200, { employee: current.employee, ...(plugin.id === 'sales' && reception(localPerson(actor))),
           next: { step: plugin.steps.find(step => current.pendingSteps.includes(step)) || null, entry: plugin.entry } });
@@ -511,7 +521,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           if (!corp || !customerAccess || !offboarding) return errorReply(409,'请先配置企微客户联系');
           const check=()=>{
             accounts.currentSalesSession(session);
-            const role=rolesFor(localPerson(actor)).sales;
+            const role=baseRolesFor(localPerson(actor),false).sales;
             if (!role || role!==data.roles.sales || tenant()!==company || wecomLoginConfig()?.corpId!==corp)
               throw new RequestError(403,'销售资格已变化，请重新登录');
             const scope=customerAccess.snapshot({ actor:actorContext(actor,role,check,{tenantId:company}),
@@ -560,7 +570,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         const company = tenant();
         const check = () => {
           accounts.currentSession(session);
-          const roles = rolesFor(localPerson(actor));
+          const roles = baseRolesFor(localPerson(actor),false);
           if (!salesEnabled || tenant() !== company || !isOfficeAdmin(roles) ||
               (data.roles.sales && data.roles.sales !== roles.sales)) throw new RequestError(403,'管理权限已变化');
           if (data.roles.sales) accounts.currentSalesSession(session);
@@ -577,7 +587,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           if (!followup?.employeeFolder || session.salesView) throw new RequestError(403,'请使用具备销售资格的管理会话');
           const rows = new Map();
           for (const p of accounts.members()) {
-            if (p.feishu_tenant!==company || p.status!=='active' || !rolesFor(p).sales) continue;
+            if (p.feishu_tenant!==company || p.status!=='active' || !baseRolesFor(p,false).sales) continue;
             const person=localPerson(p.id);
             rows.set(p.id,{employeeId:p.id,name:p.name,version:folderVersion(person),
               folder:followup.employeeFolder(p.id).state,customers:0,archived:0,review:0,eligible:0,pending:0,overdue:0,failed:0,
@@ -608,7 +618,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
           const authorize = () => {
             check();
             const person=localPerson(body.employeeId);
-            if (session.salesView || !person || person.status!=='active' || !rolesFor(person).sales ||
+            if (session.salesView || !person || person.status!=='active' || !baseRolesFor(person,false).sales ||
                 body.version!==folderVersion(person)) throw new RequestError(409,'销售资格、员工或目录已变化，请刷新核对');
           };
           authorize();
@@ -685,7 +695,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         const authorized = () => {
           check();
           accounts.currentSalesSession(session);
-          if (!rolesFor(localPerson(actor)).sales || !holder || !rolesFor(localPerson(holder.id)).sales ||
+          if (!baseRolesFor(localPerson(actor),false).sales || !holder || !baseRolesFor(localPerson(holder.id),false).sales ||
               storage.getCustomer(card.id)?.body.owner?.id !== holder.id || !freshScope().access(storage.getCustomer(card.id)?.body))
             throw new RequestError(409,'请先核实当前负责人和销售资格');
         };
@@ -720,7 +730,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       if (path === 'admin/sales-access' && body.action === 'department') {
         const check = () => {
           accounts.currentSalesSession(session);
-          if (!salesManagement(rolesFor(localPerson(actor)),session).manageManagers)
+          if (!salesManagement(baseRolesFor(localPerson(actor),false),session).manageManagers)
             throw new RequestError(403, '仅销售超级管理员可切换销售资格来源');
           const person = localPerson(body.employeeId);
           if (!person || body.version !== accessVersion(person) || !accounts.salesPolicy.decision(person,officeConfig).canUseDepartment)
@@ -739,7 +749,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       if (path === 'admin/sales-access' || path === 'admin/sales-manager') {
         return storage.transaction(() => {
           accounts.currentSession(session);
-          const rights = salesManagement(rolesFor(localPerson(actor)),session);
+          const rights = salesManagement(baseRolesFor(localPerson(actor),false),session);
           const manager = path === 'admin/sales-manager';
           const allowed = manager ? rights.manageManagers : rights.manageSales;
           if (!allowed) return errorReply(403, '没有此项销售授权权限');
@@ -775,8 +785,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         const check = () => {
           accounts.currentSalesSession(session);
           const target = localPerson(body.employeeId);
-          if (!pilot() || !context(session).salesManagement.manageManagers ||
-              !singleReception(officeConfig, target) || actor === target.id || !rolesFor(target).sales)
+          if (!pilot() || !context(session,false,true).salesManagement.manageManagers ||
+              !singleReception(officeConfig, target) || actor === target.id || !baseRolesFor(target,false).sales)
             throw new RequestError(403, '仅销售超管可处理其他试点员工的接待号');
           if (!corp || corp !== wecomLoginConfig()?.corpId || (body.keepUserId !== null &&
               (typeof body.keepUserId !== 'string' || !target.wecomAccounts.some(a => a.corpId === corp &&
@@ -852,7 +862,7 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
         if (!corp) return errorReply(409, '请先配置企业微信企业身份');
         if (!body.userId || typeof body.userId !== 'string') return errorReply(400, '请选择企微账号');
         if (path.endsWith('/preview') || path.endsWith('/assign')) {
-          if (!rolesFor(localPerson(body.employeeId)).sales) return errorReply(400, '请选择本公司在职销售员工');
+          if (!baseRolesFor(localPerson(body.employeeId),false).sales) return errorReply(400, '请选择本公司在职销售员工');
           if (pilot() && receptionState(officeConfig, localPerson(body.employeeId)) === 'conflict')
             return errorReply(409, '请先处理员工的接待号冲突');
           const previewing = path.endsWith('/preview'), company = tenant();
@@ -864,10 +874,10 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
             verified = await verifyClaimDetails(pending, corp, body.userId, config, claimFetch, request.signal);
             // No SQLite transaction spans the network. Re-check the session and roles
             // before rebuilding the scope and validating the preview in the write transaction.
-            if (accounts.currentSession(session) !== actor || !isOfficeAdmin(context(session).roles) ||
-                (pilot() && !context(session).salesManagement.manageManagers) ||
+            if (accounts.currentSession(session) !== actor || !isOfficeAdmin(context(session,false,true).roles) ||
+                (pilot() && !context(session,false,true).salesManagement.manageManagers) ||
                 company !== tenant() || corp !== wecomLoginConfig()?.corpId || config.secret !== readSyncConfig()?.secret ||
-                !rolesFor(localPerson(body.employeeId)).sales)
+                !baseRolesFor(localPerson(body.employeeId),false).sales)
               throw new RequestError(403, '管理权限或企业配置已变化，请刷新');
           }
           if (previewing) return reply(200, directory.previewClaim(...args, body.selective===true, verified));
@@ -883,11 +893,11 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       }
       if (!localPerson(body.employeeId)) return errorReply(404, '找不到本公司的员工');
       if (path === 'admin/offboarding/account') {
-        if (!rolesFor(localPerson(body.successorId)).sales) return errorReply(400,'请选择本公司在职销售员工');
+        if (!baseRolesFor(localPerson(body.successorId),false).sales) return errorReply(400,'请选择本公司在职销售员工');
         return reply(200,offboarding.assignAccount(body.employeeId,body,actor));
       }
       if (path.endsWith('/successor')) {
-        if (!rolesFor(localPerson(body.successorId)).sales) return errorReply(400, '请选择本公司在职销售员工');
+        if (!baseRolesFor(localPerson(body.successorId),false).sales) return errorReply(400, '请选择本公司在职销售员工');
         return reply(200, await offboarding.changeSuccessor(body.employeeId, body.successorId, actor));
       }
       return reply(200, path.endsWith('/retry') ? await offboarding.retry(body.employeeId, actor) : await offboarding.confirm(body.employeeId, actor));

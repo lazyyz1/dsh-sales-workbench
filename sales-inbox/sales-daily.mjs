@@ -14,6 +14,7 @@ import { AppointmentReviewError } from './appointment-review.mjs';
 import { DiagnosisReviewError } from './diagnosis-review.mjs';
 import { CustomerMasterError, isMasterCustomer } from './customer-master.mjs';
 import { DossierError } from './customer-dossier.mjs';
+import { planPermission } from './plan-contact.mjs';
 import { purchaseEditableFields, purchaseGrades, purchasePlanApplies, purchaseRepairPreview, purchaseRulesVersion } from './purchase-grading.mjs';
 import { DailyUploadError } from './daily-upload.mjs';
 import { SandboxBlocked } from './sandbox.mjs';
@@ -324,16 +325,23 @@ export function createSalesDaily({ storage, loadLeads, updateLead, transaction =
       const oldGrade = lead.grade || '';
       const planChanged = nextStep !== (lead.nextStep || '') || nextAt !== (lead.nextAt || '');
       if (planChanged && (nextStep || nextAt)) {
-        if (purchase?.active) {
-          next.nextPurchaseId = purchase.active.id;
-          next.nextOutreachChannel = clean(body.outreachChannel) || purchase.active.restriction.allowance?.channel;
-        }
+        const target = body.purchaseId ?? purchase?.active?.id;
+        const channel = clean(body.outreachChannel) || purchase?.active?.restriction?.allowance?.channel;
+        const permission = planPermission(next, purchase, { title:nextStep, day:nextAt, purchaseId:target, channel });
+        if (permission.code) throw new RequestError(409, permission.message, { code:permission.code });
+        next.nextPurchaseId = permission.purchaseId;
+        next.nextOutreachChannel = channel || (permission.channel === 'phone' ? '电话' :
+          permission.channel === 'wecom_text' ? '微信' : null);
         if (!purchasePlanApplies({ ...next, nextAt, nextStep }, purchase)) {
           throw new DailyError(409, '安排主动触达需确认购买事项、客户许可的渠道及日期');
         }
       }
       if (grade && !grades.includes(grade)) throw new DailyError(400, '等级请选择 S、A、B 或 C');
       if (gradeReason.length > 200) throw new DailyError(400, '分级理由最多 200 字');
+      if (planChanged && !nextStep && !nextAt) {
+        delete next.nextPurchaseId;
+        delete next.nextOutreachChannel;
+      }
       if (planChanged && (nextStep.length > 240 || Boolean(nextStep) !== Boolean(nextAt) || (nextAt && !validDate(nextAt)))) {
         throw new DailyError(400, '下一步和日期可一起填写或清空，内容最多 240 字');
       }

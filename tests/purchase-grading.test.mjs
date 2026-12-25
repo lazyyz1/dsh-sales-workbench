@@ -46,7 +46,8 @@ test('G02 人工 B 与 AI S 各有来源', () => {
   assert.equal(result.active.effective.grade, 'B');
   assert.equal(result.active.effective.source, 'manual');
   assert.equal(result.active.candidate.grade, 'S');
-  assert.match(result.active.candidate.quality, /六项/);
+  assert.equal(result.active.candidate.quality, '依据很充分');
+  assert.equal(result.active.candidate.satisfied.length, 6);
 });
 test('G03 课程 B 与工作台 A 分开，允许内部工作并拒绝未选事项的主动排期', async () => {
   const classes = [['fit', 'AI课程需要帮助提升工具使用能力'], ['interest', 'AI课程想先比较课程内容'], ['budget', 'AI课程预算2万']];
@@ -177,7 +178,9 @@ test('G23 拒绝电话保留评级和文字渠道', () => {
   const result = project([...initialPurchaseMessages, ['channel', '销售工作台不要电话联系']]);
   assert.equal(grade(result), 'A');
   assert.equal(result.active.restriction.status, 'open');
-  assert.match(result.active.candidate.nextAction, /允许的渠道/);
+  assert.match(result.active.candidate.nextAction, /只用客户同意的方式联系/);
+  assert.equal(purchasePlanApplies({...lead,nextStep:'打电话确认'}, result),false);
+  assert.equal(purchasePlanApplies({...lead,nextStep:'微信文字确认'}, result),true);
 });
 test('G24 只拒绝课程推荐不会关闭另一个工作台事项', () => {
   const classes = [['fit', 'AI课程需要提高课堂效率'], ['stop', 'AI课程别再推荐']];
@@ -186,6 +189,23 @@ test('G24 只拒绝课程推荐不会关闭另一个工作台事项', () => {
   assert.equal(itemFor(result, course).restriction.status, 'stopped');
   assert.equal(itemFor(result).restriction.status, 'open');
 });
+test('旧计划保存重验实际渠道和产品，拒绝电话不影响合法文字，不能选 B 推 A', async () => {
+  const schedule = async (rating, nextStep, extra={}) => {
+    const service = createSalesDaily({loadLeads:()=>[lead],peopleFor:()=>[lead.owner],
+      updateLead:(_,fn)=>fn(lead),gradeSuggestions:{rating:()=>rating},now:()=>Date.parse(at)});
+    return service(new Request('https://fixture.test/daily',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:lead.id,action:'plan',nextAt:today,nextStep,...extra})}),lead.owner.id);
+  };
+  const textOnly=project([...initialPurchaseMessages,['channel','销售工作台不要电话联系']]);
+  assert.equal((await schedule(textOnly,'打电话核实',{outreachChannel:'微信'})).status,409);
+  assert.equal((await schedule(textOnly,'发微信文字确认')).status,200);
+  const classes=[['fit','AI课程需要提高课堂效率'],['stop','AI课程别再推荐']];
+  const both=project([...initialPurchaseMessages,...classes],{groups:[{name:workbenchProduct,entries:initialPurchaseMessages},{name:course,entries:classes}]});
+  const selected=purchaseProjection({...lead,activePurchaseId:itemFor(both).id},both.stored,{today,evidence:source([...initialPurchaseMessages,...classes])});
+  assert.equal((await schedule(selected,'通过微信主动推介AI课程')).status,409);
+  assert.equal((await schedule(selected,'发微信确认销售工作台方案')).status,200);
+});
+
 test('G25 客户重新问问题不会恢复长期主动触达', () => {
   const result = project([...full, ...stopped, ['progress', '销售工作台请问能提供结构说明吗？']]);
   assert.equal(result.canFollow, false);
@@ -276,7 +296,9 @@ test('G37 人工 C 及旧系统 C 可看差异，来源不会被自动覆盖', (
 });
 test('G38 证据完整性与数量独立，重复弱证据不会抬高评级或重复入库', () => {
   const result = project(full);
-  assert.equal(result.active.candidate.quality, '六项依据完整');
+  assert.equal(result.active.candidate.quality, '依据很充分');
+  assert.deepEqual(result.active.candidate.satisfied.map(item => item.kind).sort(),
+    ['buy','decision','fit','funds','planAccepted','quoteAccepted']);
   const evidence = source([['interest', '销售工作台想看看'], ['interest', '销售工作台想看看']]);
   const raw = responsesFor({ messages: evidence }, [{ name: workbenchProduct, entries: [['interest', evidence[0].text]] }]);
   raw[0].signals.push(raw[0].signals[0]);

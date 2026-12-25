@@ -14,7 +14,11 @@ import { prepareOfficeSidebar } from './office-sidebar.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
 import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
-import { createHrSigner, hrIdentityHeader } from '../../plugins/dsh-hr-workbench/office-proof.mjs';
+import { createRequire } from 'node:module';
+
+// Always strip the incoming identity, even when no HR adapter is installed.
+const hrIdentityHeader = 'x-office-hr-identity';
+const requireAdapter = createRequire(import.meta.url);
 import { externalWeb } from '../../sales-inbox/core/external-web.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 import { serveSummary, summaryRoute } from './standalone-board.mjs';
@@ -609,7 +613,7 @@ export function createOfficeGateway({
   const officeOrigin = readOfficeOrigin(officePublicOrigin);
   if (!coreParsed && !workPulseCoreUrl) throw new Error('请配置办公入口的核心服务');
   if (coreParsed && !coreProxyToken) throw new Error('请配置办公入口的核心服务身份');
-  const hrSigner = createHrSigner();
+  let hrSigner;
 
   const media = externalWeb({ env, coreUrl, officeOrigin: officeOrigin?.origin, fetchImpl, now, logger });
   const sessionChecks = new Map();
@@ -624,11 +628,12 @@ export function createOfficeGateway({
       lastGoodSessions.delete(token);
     }
   }
-  function verifySession(rawCookie) {
+  function verifySession(rawCookie, salesOnly = false) {
     const token = employeeToken(rawCookie);
     if (!token) return null;
-    if (!sessionChecks.has(rawCookie)) {
-      sessionChecks.set(rawCookie, checkCoreSession(rawCookie).then(result => {
+    const checkKey = JSON.stringify([rawCookie,salesOnly]);
+    if (!sessionChecks.has(checkKey)) {
+      sessionChecks.set(checkKey, checkCoreSession(rawCookie, {salesOnly}).then(result => {
         if (result.status === 'ok') {
           lastGoodSessions.delete(token);
           lastGoodSessions.set(token, { data: result.data, at: now() });
@@ -639,12 +644,12 @@ export function createOfficeGateway({
         if (result.status === 'unavailable' && known && now() - known.at <= sessionGraceMs) return known.data;
         if (result.status === 'invalid' || known) lastGoodSessions.delete(token);
         return null;
-      }).finally(() => sessionChecks.delete(rawCookie)));
+      }).finally(() => sessionChecks.delete(checkKey)));
     }
-    return sessionChecks.get(rawCookie);
+    return sessionChecks.get(checkKey);
   }
 
-  async function checkCoreSession(rawCookie, { desktop = false, bearer, signal } = {}) {
+  async function checkCoreSession(rawCookie, { desktop = false, salesOnly = false, bearer, signal } = {}) {
     try {
       const deadline = AbortSignal.timeout(5000);
       const res = await fetchImpl(`${coreUrl.replace(/\/$/, '')}/internal/office-session`, {
@@ -653,6 +658,7 @@ export function createOfficeGateway({
           authorization: `Bearer ${coreProxyToken}`,
           cookie: rawCookie,
           ...(desktop && { 'x-office-sales-check':'1' }),
+          ...(salesOnly && { 'x-office-view':'sales' }),
           ...(desktop && bearer && { 'x-office-pc-bearer':bearer }),
         },
       });
@@ -707,7 +713,7 @@ export function createOfficeGateway({
   async function checkRollout(cookies, target, signal) {
     const token = employeeToken(cookies);
     if (!token) return { status:'invalid' };
-    const checked = await checkCoreSession('sales_workbench=' + token, { signal });
+    const checked = await checkCoreSession('sales_workbench=' + token, { signal, salesOnly:target === 'sales' });
     if (checked.status !== 'ok') return checked;
     const selected = pilotIncludes(checked.data, target);
     return selected === null ? { status:'unavailable' } : { ...checked, selected };
@@ -719,6 +725,11 @@ export function createOfficeGateway({
   function profile(session, hr = false) {
     if (hr) {
       if (!session.pluginRoles?.hr || !session.feishuUserId || !session.tenantId || !session.employee?.name) return null;
+      if (!hrSigner) {
+        const adapter = requireAdapter('../../plugins/dsh-hr-workbench/office-proof.mjs');
+        if (adapter.hrIdentityHeader !== hrIdentityHeader) throw new Error('人事身份协议不匹配');
+        hrSigner = adapter.createHrSigner();
+      }
       return { personId: 'hr-' + session.personId, isAdmin: false, plugins: session.pluginRoles['work-journal'] ? ['hr', 'work-journal'] : ['hr'],
         feishuIdentity: { tenant: session.tenantId, user: session.feishuUserId, employeeId: session.personId, publicKey: hrSigner.publicKey } };
     }
@@ -970,7 +981,7 @@ export function createOfficeGateway({
       if (hrCheck?.status === 'unavailable')
         return errorReply(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对人事岗位，请稍后重试');
       if (hrCheck?.status === 'invalid') forgetSession(cookies);
-      const session = pilot ? pilot.data : plugin === 'hr' ? hrCheck?.data : await resolveSession(cookies);
+      const session = pilot ? pilot.data : plugin === 'hr' ? hrCheck?.data : await resolveSession(cookies, plugin === 'sales');
       if (!session) {
         if (pathname === '/' && req.method === 'GET' && !plugin) return redirect(res, '/office-login');
         if (req.method === 'GET' && (pathname === '/office-admin' || pathname === '/' && plugin || document)) {
@@ -1038,7 +1049,7 @@ export function createOfficeGateway({
         return socket.destroy();
       const cookies = req.headers.cookie;
       const checkSocket = async () => {
-        if (!target) return resolveSession(cookies);
+        if (!target) return resolveSession(cookies, plugin === 'sales');
         const pilot = await checkRollout(cookies, target);
         return pilot.selected ? null : pilot.data;
       };

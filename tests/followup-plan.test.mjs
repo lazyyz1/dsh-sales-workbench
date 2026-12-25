@@ -4,6 +4,8 @@ import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { fixture } from './fixtures/b1-mobile.mjs';
+import { storePurchases } from '../sales-inbox/purchase-grading.mjs';
+import { initialPurchaseMessages, responsesFor, workbenchProduct, course } from './fixtures/purchase-acceptance.mjs';
 
 const queue = 'customers/followups';
 const detail = id => 'customers/' + id + '/followups';
@@ -261,6 +263,82 @@ test('超过建议窗口的限制和依据不失效，手动暂停不会随限�
   f.advance(31 * 86400000);
   assert.equal((await f.http(queue)).counts.review,0);
   assert.equal((await f.http(queue)).counts.late,1);
+});
+
+test('购买事项随计划保存并贯穿队列、状态变更、重放，拒绝事项不阻断另一产品', async t => {
+  const f=fixture(t);
+  const {id,append}=sourced(f,'multi');
+  const classes=[['fit','AI课程需要提高课堂效率'],['stop','AI课程别再推荐']];
+  const evidence=[...initialPurchaseMessages,...classes].map(([,text],i)=>({
+    ref:'M'+i,evidenceId:'e'+i,text,at:new Date(f.now()-10000+i*1000).toISOString(),from:'客户',source:'企微聊天'
+  }));
+  const raw=responsesFor({messages:evidence},[{name:workbenchProduct,entries:initialPurchaseMessages},{name:course,entries:classes}]);
+  const purchases=storePurchases({raw,evidence,all:evidence,lead:f.storage.getCustomer(id).body,
+    signature:'multi',at:new Date(f.now()).toISOString(),today,auto:false});
+  f.storage.doc('sales-grade-suggestions').set(id,{purchases});
+  const page=await f.http(detail(id));
+  assert.equal(page.purchases.length,2);
+  const note={version:page.customerVersion,text:'已记录情况',idempotencyKey:'no-outreach'};
+  const path='customers/'+id+'/quick-note';
+  assert.equal((await f.http(path,{body:{...note,nextFollowAt:today},status:409})).code,'PURCHASE_SELECTION_REQUIRED');
+  await f.http(path,{body:note});
+  await f.http(path,{body:note});
+  const work=page.purchases.find(p=>p.name===workbenchProduct).id;
+  const denied=page.purchases.find(p=>p.name===course).id;
+  const promote={kind:'message',actionType:'outreach',channel:'wecom_text',title:'发微信推介AI课程'};
+  assert.equal((await submit(f,id,create('missing',promote),409)).code,'PURCHASE_SELECTION_REQUIRED');
+  assert.equal((await submit(f,id,create('mismatch',{...promote,purchaseId:work}),409)).code,'PURCHASE_TARGET_MISMATCH');
+  await submit(f,id,create('stop',{...promote,purchaseId:denied}),409);
+  await submit(f,id,create('fake',{...promote,kind:'check',actionType:'internal_verify',channel:null}),409);
+  await submit(f,id,create('wrong',{...promote,purchaseId:'foreign'}),409);
+  await submit(f,id,create('weird',{...promote,actionType:'external'}),400);
+  const cmd=create('ok',{...promote,purchaseId:work,title:'发微信确认销售工作台'});
+  const task=created(await submit(f,id,cmd));
+  assert.equal(task.purchaseId,work);
+  assert.equal(task.channel,'wecom_text');
+  assert.equal((await submit(f,id,cmd)).replayed,true);
+  assert.equal((await submit(f,id,{...cmd,purchaseId:denied},409)).code,'IDEMPOTENCY_KEY_REUSED');
+  await submit(f,id,change(task,'edit','edit',{...promote,day:today}),409);
+  const paused=created(await submit(f,id,change(task,'p','pause')));
+  append('stopWork','销售工作台别再推荐');
+  await submit(f,id,change(paused,'resume','resume'),409);
+  assert.equal((await f.http(queue)).counts.active,0);
+});
+
+test('仅文字客户不得把回电藏在资料计划，工作号与同事只读边界不变',async t=>{
+  const f=fixture(t);
+  const {id,append}=sourced(f,'only-text');
+  const task=created(await submit(f,id,create('a')));
+  const retry=created(await submit(f,id,change(task,'missed','result',{result:'miss'})));
+  append('only-text-1','销售工作台不要电话联系');
+  const latest=itemById(await f.http(detail(id)),retry.id);
+  assert.equal(latest.state,'hold');
+  await submit(f,id,change(latest,'again','retry',{kind:'call',title:'回电',day:today}),409);
+  await submit(f,id,create('paper',{kind:'paper',title:'发送资料，然后致电客户'}),409);
+  const current=await f.http(detail(id),{who:f.manager});
+  assert.equal(current.canEdit,false);
+  assert.equal(current.purchases,undefined);
+  assert.equal((await f.http(detail(id),{who:f.manager,body:create('other'),status:403})).code,'READ_ONLY');
+});
+
+test('拒绝电话联系应同步阻断已有计划、提醒以及伪装成文字的回电，允许核实与否定提示', async t=>{
+  const f=fixture(t);
+  const {id,append}=sourced(f,'text-only');
+  const previous=created(await submit(f,id,create('prior')));
+  append('no-phone','销售工作台不要电话联系');
+  const page=await f.http(detail(id));
+  const {version}=f.storage.getCustomer(id);
+  const legacy=await f.http('customers/'+id+'/crm',{body:{version,patch:{nextStep:'打电话确认',nextFollowAt:today}},status:409});
+  assert.equal(legacy.code,'CONTACT_CHANNEL_BLOCKED');
+  assert.equal(page.restriction,'text');
+  assert.equal(itemById(page,previous.id).state,'hold');
+  assert.equal((await f.http(queue)).counts.active,0);
+  assert.equal((await submit(f,id,create('again'),409)).code,'CONTACT_RESTRICTED');
+  await submit(f,id,create('false-message',{kind:'message',title:'打电话核实'}),409);
+  await submit(f,id,create('fake-check',{kind:'check',title:'致电客户',actionType:'internal_verify',channel:null}),409);
+  await submit(f,id,create('verify',{kind:'check',title:'内部核实订单',actionType:'internal_verify',channel:null}));
+  await submit(f,id,create('valid',{kind:'message',title:'不打电话，微信文字答复',actionType:'outreach',channel:'wecom_text'}));
+  await submit(f,id,create('unknown',{purchaseId:'foreign'}),409);
 });
 
 test('仅文字限制只拦电话，CRM 睡眠和勿扰不接受新任务，旧计划不进入活跃计数', async t => {

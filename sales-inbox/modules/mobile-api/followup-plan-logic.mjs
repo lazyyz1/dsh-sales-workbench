@@ -1,3 +1,4 @@
+import { channelLimited, planPermission } from '../../plan-contact.mjs';
 import { randomUUID } from 'node:crypto';
 import { crmBusinessDate, dateInTimezone, validBusinessDate, validClockTime } from '../../business-clock.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -38,7 +39,12 @@ export function validateCommand(body) {
     names.push('id','version');
   }
   if (action === 'result') names.push('result');
-  if (['create','edit','accept','retry'].includes(action)) names.push('kind','title','day','start','end','leadMinutes');
+  if (['create','edit','accept','retry'].includes(action)) {
+    names.push('kind','title','day','start','end','leadMinutes','purchaseId','actionType','channel');
+    if (body.purchaseId != null && (typeof body.purchaseId !== 'string' || !/^[a-zA-Z0-9_.-]{1,128}$/.test(body.purchaseId))) throw invalid();
+    if (body.actionType !== undefined && !['internal_verify','outreach'].includes(body.actionType)) throw invalid();
+    if (body.channel != null && !['phone','wecom_text'].includes(body.channel)) throw invalid();
+  }
   fields(body, names);
   if (body.reason !== undefined) boundedText(body.reason, 240, true);
 }
@@ -73,6 +79,7 @@ function legacy(lead) {
   const title = ((lead.crmV2?.nextStep === undefined ? lead.nextStep : lead.crmV2.nextStep) || '').trim();
   if (!day && !title) return null;
   return { id: 'legacy-' + lead.id, title: title || '旧跟进计划', kind: 'check', day, start: null, end: null,
+    actionType:'outreach', purchaseId:lead.nextPurchaseId ?? null, channel:lead.nextOutreachChannel ?? null,
     leadMinutes: null, version: 1, state: 'open', origin: 'legacy', readOnly: true, reason: '旧计划请在原来的跟进计划入口维护。' };
 }
 
@@ -103,7 +110,11 @@ export function projectPlans(input, at, today = dateInTimezone(at)) {
   const { lead, saved, messages, recordings } = input;
   const customerId = lead.id;
   const candidates = suggestPlans({ customerId, messages, recordings, now: at });
-  const restriction = restricted(lead) || candidates.restriction;
+  const restriction = restricted(lead) || (input.rating?.globalStop && !input.rating?.canProactiveOutreach ? 'stop' : null) ||
+    candidates.restriction ||
+    (channelLimited(lead, input.rating?.items?.length === 1 ? input.rating.active : null) ? 'text' : null);
+  const permission = plan => planPermission(lead, input.rating, plan,
+    { textOnly:restriction==='text', refused:candidates.refused });
   const resolved = new Set(saved.flatMap(item => [item.id,item.actionKey].filter(Boolean)));
   const pending = candidates.items.filter(item => {
     if (resolved.has(item.id) || item.actionKey && resolved.has(item.actionKey)) return false;
@@ -141,11 +152,16 @@ export function projectPlans(input, at, today = dateInTimezone(at)) {
     }
     if (!finished(item)) {
       let code = blockFor(restriction, item.kind);
+      const decision = permission(item);
+      if (!code && decision.code && item.change !== 'cancel') {
+        code = 'permission';
+        item.blockedReason = decision.message;
+      }
       if (!code && changes.has(item.id)) code = 'change';
       if (!code) code = item.holdCode ?? (item.state === 'hold' ? 'manual' : null);
       if (code) {
         item.holdCode = code;
-        item.blockedReason = blockReasons[code];
+        item.blockedReason ??= blockReasons[code];
         if (item.state !== 'review') item.state = 'hold';
       }
     }
@@ -160,7 +176,7 @@ export function projectPlans(input, at, today = dateInTimezone(at)) {
     }
     return item;
   });
-  return { restriction, restrictionSource: candidates.restrictionSource, items, pending };
+  return { restriction, restrictionSource: candidates.restrictionSource, items, pending, permission };
 }
 
 // 仅持久化人工动作；读到建议不会产生任何数据库写入或通知。
@@ -188,9 +204,15 @@ export function applyAction(input, projection, body, actorId, at) {
     if ((state === 'review') !== (action === 'ignore')) throw invalid();
     next.state = 'cancel';
   } else {
+    if (shown?.holdCode === 'permission') {
+      const decision = projection.permission(current);
+      if (decision.code) conflict(decision.message,decision.code);
+    }
     if (shown?.holdCode && blockFor(restriction, shown.kind)) conflict(shown.blockedReason, 'CONTACT_RESTRICTED');
     if (action === 'resume') {
       if (state !== 'hold') conflict('只有暂停的计划可以恢复。');
+      const decision = projection.permission(current);
+      if (decision.code) conflict(decision.message,decision.code);
       next.state = current.pausedState ?? (current.state === 'retry' ? 'retry' : 'open');
       delete next.pausedState;
       if (shown.holdCode === 'source') {
@@ -221,6 +243,15 @@ export function applyAction(input, projection, body, actorId, at) {
         next.originalSchedule = { day: current.day, start: current.start, end: current.end };
       }
       if (blockFor(restriction, plan.kind)) conflict(blockReasons[restriction], 'CONTACT_RESTRICTED');
+      if (!(action === 'accept' && current.change === 'cancel')) {
+        const purchaseId = body.purchaseId === undefined ? current?.purchaseId : body.purchaseId;
+        const decision = projection.permission({ ...plan, purchaseId, actionType:body.actionType, channel:body.channel });
+        if (decision.code) conflict(decision.message,decision.code);
+        Object.assign(next, decision, {
+          permissionVersion: fingerprint([decision, input.rating?.evidenceVersion,
+            input.rating?.items?.find(p => p.id === decision.purchaseId)?.version, restriction, projection.restrictionSource?.sourceVersion]),
+        });
+      }
       if (current?.origin === 'evidence' && action !== 'retry' && !body.reason?.trim() &&
           ['day','start','end'].some(key => (current[key] ?? null) !== plan[key])) throw invalid();
       if (items.some(item => item.origin === 'legacy' && item.title === plan.title && item.day === plan.day && !plan.start)) {

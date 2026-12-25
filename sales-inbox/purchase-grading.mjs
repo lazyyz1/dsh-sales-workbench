@@ -1,4 +1,5 @@
 import { contextHash } from './customer-ai-context.mjs';
+import { planPermission } from './plan-contact.mjs';
 import { historicalProduct } from './business-profile.mjs';
 
 export const purchaseRulesVersion = 'purchase-intent-2026-11-25-v2';
@@ -474,7 +475,7 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
   const halted = Boolean(globalStop || legacy?.grade === 'D' || (active ? !active.permittedOutreach || active.restriction.status === 'stopped' : false));
   const allowed = Boolean(active?.permittedOutreach && active.restriction.allowance && currentPermission &&
     !newerRefusal && !(active.restriction.allowance.channel === '电话' && noCalls));
-  const canProactiveOutreach = halted ? allowed : true;
+  const canProactiveOutreach = (!items.length || Boolean(active)) && (!halted || allowed);
   return { items, active, legacy, globalStop, rulesVersion: profile?.grading.ruleVersion || purchaseRulesVersion, at: saved?.at || null,
     evidenceVersion: saved?.evidenceVersion || null,
     canReply: true, canRecordInternalWork: true, canProactiveOutreach,
@@ -492,13 +493,14 @@ export function isContactRestricted(lead, rating) {
 }
 
 export function purchasePlanApplies(lead, rating) {
-  if (!rating) return lead.grade !== 'D' && !stop.test(lead.contactRestriction || '');
-  if (!rating.canProactiveOutreach) return false;
-  // 没有被限制过：销售自己定的计划照常生效；被限制后放行的，计划要对上客户允许的时间和方式。
-  if (!rating.active?.restriction?.allowance) return lead.grade !== 'D' && !stop.test(lead.contactRestriction || '');
-  return Boolean(outreachPlanMatches(lead, {
-    ...rating.active?.restriction.allowance, purchaseId: rating.active?.id,
-  }));
+  if (!rating) return lead.grade !== 'D' && !stop.test(lead.contactRestriction || '') &&
+    !planPermission(lead,null,{title:lead.nextStep,channel:lead.nextOutreachChannel}).code;
+  if (!rating.active?.restriction?.allowance && stop.test(lead.contactRestriction || '')) return false;
+  if (rating.active?.restriction?.allowance && !outreachPlanMatches(lead, {
+    ...rating.active.restriction.allowance, purchaseId: rating.active.id,
+  })) return false;
+  return !planPermission(lead,rating,{title:lead.nextStep, day:lead.nextAt,
+    purchaseId:lead.nextPurchaseId, channel:lead.nextOutreachChannel}).code;
 }
 
 export function outreachPlanMatches(lead, allowance) {

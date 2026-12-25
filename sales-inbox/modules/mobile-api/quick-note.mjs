@@ -9,7 +9,7 @@ import { fields, invalid } from './shared.mjs';
 const allowedTags = new Set(['已核规模', '挖出痛点', '已约时间', '未接通', '已接通', '嫌贵', '需商量']);
 
 // 调用方已在客户写事务内验权。重试先查回执，避免首次写入后版本或业务日期变化。
-export function recordQuickNote({ storage, queueDossier, id, identity, body, now, version, detail }) {
+export function recordQuickNote({ storage, queueDossier, id, identity, body, now, version, detail, checkSchedule }) {
   fields(body, ['version', 'text', 'quickTags', 'source', 'nextFollowAt', 'action', 'idempotencyKey']);
   const { source = 'note', quickTags = [], nextFollowAt, idempotencyKey } = body;
   if (typeof body.text !== 'string' || !['note', 'paste'].includes(source) ||
@@ -59,6 +59,9 @@ export function recordQuickNote({ storage, queueDossier, id, identity, body, now
     // 与 crm-v2/command.mjs 一致：结案客户、勿扰客户不能排下次跟进（记录本身仍允许）。
     if (nextFollowAt !== undefined && crm.terminalType) throw new RequestError(409, '客户已结案，重新激活后才能安排跟进', { code: 'CUSTOMER_CLOSED' });
     if (nextFollowAt !== undefined && crm.contactRestricted) throw new RequestError(409, '客户已设勿扰，不能安排主动跟进', { code: 'CONTACT_RESTRICTED' });
+    // A saved note is historical evidence. Only the optional future appointment
+    // is subject to outreach checks, after idempotency and version validation.
+    if (nextFollowAt !== undefined) checkSchedule?.(crm.nextStep, nextFollowAt);
     const updated = action === 'attempt'
       ? { ...lead, events: [event, ...(lead.events ?? [])], crmV2: { ...crm, lastAttemptAt: at } }
       : touchedCustomer(lead, 'quick-note', event);

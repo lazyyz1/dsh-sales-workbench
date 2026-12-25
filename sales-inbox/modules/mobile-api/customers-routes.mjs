@@ -16,6 +16,8 @@ import { crmTagPatch, displayTags, tagFilter } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
 import { createFollowupPlans } from './followup-plan.mjs';
+import { planInputs } from './followup-plan-store.mjs';
+import { projectPlans } from './followup-plan-logic.mjs';
 import { createFollowupTranscript } from './followup-transcript.mjs';
 import { customerPlanList, planBuckets, planPage } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
@@ -83,11 +85,11 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState, archivedCustomers = () => new Set() }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
-  const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier });
+  const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier, ratingFor });
   const transcript = createFollowupTranscript({ storage, now, recordings });
   const command = createCrmCommand({ storage, deals, now });
   // Project unconverted records for reads only. Authorization always uses the stored row.
@@ -157,7 +159,7 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
       }
       if (planBucket || matchesFilters) eligible.push({ lead, version, access, matchesFilters });
     }
-    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket) : null;
+    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket, ratingFor) : null;
     // 只为可能未首联的新客核实历史外发消息。复用客户卡的首联判断，未接通仍可优先。
     if (sort === 'uncontacted' && !bucket) {
       for (const row of filtered.rows) {
@@ -266,7 +268,15 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
       // 存储层先判版本，必须先验权才能向调用方暴露当前版本。
       authorize(row?.body);
       if (!Number.isSafeInteger(body.version) || body.version < 0) throw invalid();
-      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version,
+      function checkSchedule(title, day) {
+        const plans = storage.read(db => planInputs(db, actor.tenantId, [row.body], null, ratingFor).get(id));
+        const projection = projectPlans(plans, now());
+        const decision = projection.permission({title, day, actionType:'outreach'});
+        if (decision.code) throw new RequestError(409, decision.message, {code:decision.code});
+        if (projection.restriction === 'stop' || projection.restriction === 'wait')
+          throw new RequestError(409,'请先核实客户联系许可',{code:'CONTACT_RESTRICTED'});
+      }
+      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version, checkSchedule,
         detail: updated => detailBody(updated, customerAccess.snapshot(identity).access(updated.body), identity) });
       if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
           row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&
@@ -281,6 +291,11 @@ export function createMobileCustomersRoutes({ gradeView, queueMaterial, storage,
         const { patch, tagGroups } = crmTagPatch(body, readProfile, row.body.crmV2?.tags ?? []);
         if (typeof patch.dealId === 'string' && !patch.dealId.trim()) patch.dealId = null;
         const { gradeEvidence, ...changes } = patch;
+        // The older CRM editor can also schedule outreach. Check it after ownership
+        // and version verification, before any update to the lead or its audit trail.
+        if (changes.nextStep || changes.nextFollowAt) {
+          checkSchedule(changes.nextStep ?? row.body.crmV2.nextStep, changes.nextFollowAt ?? row.body.crmV2.nextFollowAt);
+        }
         const evidence = storage.read(db => gradeAnchor(db, {
           tenantId: actor.tenantId, corpId: row.body.wecom.corpId, customerId: id,
         }, changes.sabcGrade, gradeEvidence));

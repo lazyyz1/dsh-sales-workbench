@@ -80,7 +80,7 @@ function fixture(t, pilot = true) {
   const remove=()=>directory.manage(id,admin.id,'disable');
   const restore=()=>directory.manage(id,admin.id,'enable');
   const auth=(token,path=bossSalesPath,body)=>mobile.mobileAuth(request(path,token,body));
-  return {storage,accounts,directory,admin,office,id,company,profile,sessions,mobile,begin,finish,code,exchange,login,pc,remove,restore,auth,http};
+  return {now,storage,accounts,directory,admin,office,id,company,profile,sessions,mobile,begin,finish,code,exchange,login,pc,remove,restore,auth,http};
 }
 
 for (const pilot of [false,true]) test('2B-1 双岗移出销售，全部旧票失效，重登只能查看汇总，试点 '+pilot, async t=>{
@@ -189,11 +189,18 @@ test('2B-1 纯老板保持原专用下钻，移出后的只读标记由服务端
   f.remove();
   const restricted=await f.login();
   const values=new Map();
-  const cache=createSession({getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)});
+  let clock = f.now();
+  const cache=createSession({getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}, () => clock);
   cache.save(restricted);
   assert.equal(cache.read().boardSummaryOnly,true);
   cache.save(regular);
   assert.equal(cache.read().boardSummaryOnly,undefined);
+  clock = regular.expiresAt - 1;
+  assert.equal(cache.read().token,regular.token);
+  clock++;
+  assert.equal(cache.read(),null);
+  assert.equal(values.size,0);
+  assert.throws(()=>cache.save(regular),/已到期/);
 });
 
 test('2B-1 核心接入和独立看板均只返回经营数字，真实路由拦截明细、媒体、军师和写入', async t=>{

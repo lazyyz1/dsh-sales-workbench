@@ -439,6 +439,13 @@ for (const { file, image, part, parts, top, height } of slices) {
 | `GET /customers/:id/followups/transcript` | `recordingId`，可选 `offset, version` | `{recordingId, state, version, occurredAt, duration, lines, total, nextOffset, pageSize, pageStarts, asrConfigured, canRetry}`，`duration` 为录音秒数，未知时为 null |
 | `POST /customers/:id/followups/transcript` | `{recordingId, version, action: "retry"}` | 重新排队后的录音状态 |
 
+#### MVP 步骤 1 · 计划联系许可（本地候选，尚未上线）
+
+- 在原 `POST /customers/:id/followups` 的 create、edit、accept、retry 请求中增加可选 `purchaseId`（本客户事项编号或 null）、`actionType`（internal_verify 或 outreach）、`channel`（phone、wecom_text 或 null）。仍保留四个 kind。内部核实仅用 check 和空渠道，不能在标题中夹带推介或回电。不以此绕过全面勿扰。补录已发生事实仍用原跟进记录入口。
+- GET 单户详情只向有写权的本人返回多事项的 `purchases:[{id,name}]` 和 `activePurchaseId`。兼容未传新字段的客户端，先保留已有计划目标或取有效已选事项、唯一事项。多事项未选禁止具体主动联系。无购买记录的普通客户仍按现有计划处理。保存时记录服务端判定的目标、动作、渠道和 permissionVersion。选择事项不改变客户全局主事项或评级。
+- 409 `PURCHASE_SELECTION_REQUIRED` 请先确认本次要跟进的购买事项。409 `PURCHASE_TARGET_MISMATCH` 计划内容与所选事项不符，请核对。409 `CONTACT_CHANNEL_BLOCKED` 客户未允许这种联系方式，请核实渠道。原有勿扰或限制沿用 `CONTACT_RESTRICTED`。非法枚举 400 `INVALID_ARGUMENT`。同键更改任一字段仍拒绝，所有权和授权始终优先复核。
+- 已存计划动态重判。新拒绝使相应项目暂停，禁止提醒及直接恢复，保留取消和历史记录。解除限制仍需有效的客户本人依据，限定许可须匹配事项、日期和渠道。不改 22 点、有效沟通、未接通和电话数规则。
+
 - **队列**：`bucket` 默认 `active`，另可取 `conflict` 或单个分组 `late / soon / later / free / review / retry / future / hold / done`。`kind` 取 `call / paper / message / check`。`limit` 为 1–50，默认 20。`q` 最多 40 个码点。`wecomAccount` 是 `corpId:userId`。`time` 只能和 `bucket=active` 一起用，按今天某个开始时间筛选。`visible` 是逗号分隔的客户 ID（最多 50 个），传了以后额外返回 `summaryByCustomer`。计划的顺序或版本变化后，旧游标返回 400 `CURSOR_INVALID`，从第一页重读。
 - **写入**：`action` 取 `create / edit / accept / ignore / cancel / result / retry / pause / resume`，`requestId` 为 1–128 个字母、数字、下划线或短横线。除 `create` 外都要带计划的 `id` 和 `version`。`create / edit / accept / retry` 可带 `kind, title, day, start, end, leadMinutes`：`title` 最多 120 个码点，`day` 不能早于今天，`leadMinutes` 为 0–1440。`result` 带 `result`，可选值随 `kind` 变化：`call` 取 `talked / miss / partial`，`paper` 和 `message` 取 `sent / partial`，`check` 取 `checked / partial`。可选 `reason` 最多 240 个码点。同一个 `requestId` 内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。
 - **识别**：`sentence` 识别一句话（最多 2000 个码点），`recent` 识别最近 14 天的沟通。客户暂停主动跟进时返回 409 `CONTACT_RESTRICTED`。识别期间沟通材料或计划有变化、或者跨了日，返回 409，前端要提示重新识别。识别结果只是候选，要销售核对后再用 `create` 或 `accept` 写入。

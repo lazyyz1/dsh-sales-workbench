@@ -52,6 +52,16 @@ function setup(t,config={mode:'on'},options={}) {
     run:()=>facts.organize(lead(),{limit:4})};
 }
 
+test('客户带产品名称拒电话时，军师不能建议回电，后续明确允许才恢复',t=>{
+  const f=setup(t);
+  f.messages.push(chat('销售工作台不要电话联系',1));
+  const first=f.coach('下一步');
+  assert.equal(first.guard.textOnly,true);
+  assert.equal(screenAnswer(first,{text:'建议直接打电话。',drafts:[{text:'我给您打个电话。'}]}).drafts.length,0);
+  f.messages.push(chat('现在可以打电话',2));
+  assert.equal(f.coach('下一步').guard.textOnly,false);
+});
+
 test('军师可引用的原话只含客户本人，下一步遵守联系限制',t=>{
   const f=setup(t);
   f.messages.push(chat('我们在杭州开了两个校区',0),chat('以后别打电话，发微信就行',1));

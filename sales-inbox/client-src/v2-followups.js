@@ -149,6 +149,7 @@
 
     function planInitial(item, retry, today, restriction) {
       return {
+        purchaseId: item?.purchaseId || '',
         title: retry ? '核对后续安排 · ' + item.title.slice(0, 95) : item?.title || '',
         kind: retry ? 'check' : item?.kind || (restriction === 'text' ? 'message' : 'call'),
         day: retry ? crmAddBusinessDays(today, 1) : item?.day || today,
@@ -223,6 +224,7 @@
       const enabled = create && data.recognition?.available;
       const blank = () => {
         const initial = planInitial(item, action === 'retry', today, restriction);
+        initial.purchaseId ||= data.activePurchaseId || '';
         if (create && data.profileEdit?.selected?.channel === '微信文字优先') initial.kind = 'message';
         return initial;
       };
@@ -294,6 +296,12 @@
         try {
           if (restriction === 'text' && values.kind === 'call') throw new Error('客户只允许文字沟通，请改用其他动作。');
           const fields = planFields(values, today, item, action === 'retry');
+          if (data.purchases?.length) {
+            fields.purchaseId = values.purchaseId || null;
+            if (values.kind !== 'check') fields.actionType = 'outreach';
+            if (values.kind === 'message') fields.channel = 'wecom_text';
+            if (values.kind === 'call') fields.channel = 'phone';
+          }
           if (active?.anchor) fields.anchor = active.anchor;
           setProblem('');
           onSave(action, item, fields, remaining);
@@ -354,6 +362,9 @@
                 setProblem('');
               },'txt','calendar-event',{disabled:unavailable})),
           item && caption('原安排 · ' + planTime(item, data.serverNow) + '　' + item.title),
+          data.purchases?.length > 1 && field('purchaseId', '购买事项',
+            Object.fromEntries([['', '请选择购买事项'], ...data.purchases.map(p => [p.id,p.name])]),
+            { value: values.purchaseId ?? '' }),
           field('title', '具体事项', 'text', { required: true, maxLength: 120, placeholder: '可直接填写，例如回电确认试听日期' }),
           h('div', { className: 'sales-plan-fields' }, field('kind', '跟进动作', kinds),
             field('day', '计划日期（北京时间）', 'date', { min: today, required: true })),
@@ -496,7 +507,8 @@
           onChanged();
         } catch (failure) {
           if (signal.aborted) return;
-          setNote({ bad: true, text: failure.code === 'PLAN_SOURCE_CHANGED' ? failure.message :
+          const specific = ['PLAN_SOURCE_CHANGED','PURCHASE_SELECTION_REQUIRED','PURCHASE_TARGET_MISMATCH','CONTACT_CHANNEL_BLOCKED'].includes(failure.code);
+          setNote({ bad: true, text: specific ? failure.message :
             failure.status === 409 ? '任务已变化，请核对最新版本。' :
             failure.code === 'REQUEST_TIMEOUT' || failure.code === 'NETWORK_ERROR'
               ? '结果暂不确定，将重新读取。请先核实，重试同一操作不会重复入账。' : failure.message });

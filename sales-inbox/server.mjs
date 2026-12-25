@@ -4,7 +4,6 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readServiceConfig } from './service-config.mjs';
-import { createHrRoles } from '../integrations/hr-workbench/roles.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { routeFor } from './core/routes.mjs';
@@ -102,6 +101,12 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   try {
     const createCore = salesEnabled ? (await import('./core/index.mjs')).createWorkbenchCore
       : (await import('../integrations/work-journal/company-core.mjs')).createCompanyCore;
+    // A sales-only installation does not need the HR plugin or its database.
+    let createHrRoles;
+    if (env.HR_WORKBENCH_NODE_DB) {
+      try { ({ createHrRoles } = await import('../integrations/hr-workbench/roles.mjs')); }
+      catch { logger.warn?.('[office] 人事模块暂不可用，未开放人事权限'); }
+    }
     core = createCore({
       dataDir, clock, fetch: fetchImpl, logger,
       config: { ...options, createHrRoles, createWorkJournal: assembleWorkJournal, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe, doubaoAsr,

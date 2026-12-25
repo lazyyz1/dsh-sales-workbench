@@ -81,7 +81,7 @@ function toDraft(item, sources, now, restriction) {
 function filtered(items, projection) {
   const result = [];
   for (const draft of items) {
-    if (!draft || draft.kind === 'call' && projection.restriction === 'text' || result.some(it => samePlan(it,draft))) continue;
+    if (!draft || projection.permission?.(draft).code || draft.kind === 'call' && projection.restriction === 'text' || result.some(it => samePlan(it,draft))) continue;
     const duplicate = projection.items.find(it => !['done','cancel'].includes(it.state) && !it.holdCode && samePlan(it,draft));
     result.push({ ...draft, ...(duplicate && { existingId: duplicate.id }) });
   }
@@ -95,11 +95,11 @@ export async function recognizePlan({ request, actor, input, projection, note, a
     const local = noteDrafts(note.text, new Date(at).toISOString(), at, { explicit: true });
     if (local.length) {
       const items = filtered(local, projection);
-      return { engine: 'rule', items, message: items.length ? '按输入提取，可继续修改' : '客户仅接受文字，请改用其他动作。' };
+      return { engine: 'rule', items, message: items.length ? '按输入提取，可继续修改' : projection.restriction === 'text' ? '客户仅接受文字，请改用其他动作。' : '请先核对购买事项和允许的联系方式。' };
     }
     if (unsafePlanIntent(note.text)) return { engine: 'none', items: [], message: '可能是拒绝、条件或已发生的事，请手动核对。' };
   } else {
-    const pending = projection.pending.filter(task => !task.holdCode && !task.change && task.kind !== 'check');
+    const pending = projection.pending.filter(task => !projection.permission?.(task).code && !task.holdCode && !task.change && task.kind !== 'check');
     if (pending.length) return { engine: 'review', items: pending.slice(0,4).map(({id, title, kind, day, start, end, leadMinutes, quote}) =>
       ({ existingId: id, title, kind, day, start, end, leadMinutes, quote })), message: '已有待确认的安排，可直接修改后采纳。' };
   }
@@ -132,7 +132,7 @@ export function currentPlanHint(input, projection, model, at) {
         !Number.isFinite(generated) || generated > at || generated < at - 7 * 86400000 ||
         !result.signature || result.signature !== model.signature(lead)) return;
     const title = safeText(result.nextAction || '',110);
-    if (!title || /[¥￥]|元|保证|承诺|已隐藏|直接发送|自动发送/.test(title) ||
+    if (!title || projection.permission?.({kind:'check',title}).code || /[¥￥]|元|保证|承诺|已隐藏|直接发送|自动发送/.test(title) ||
         scanTextRedlines(title).hits.length || projection.items.some(row=>Date.parse(row.updatedAt) >= generated)) return;
     const row = evidenceRows(lead.id,input.messages,input.recordings).reverse().find(entry =>
       entry.timed && entry.direction === 'incoming' && result.evidence.includes(entry.sourceId) &&

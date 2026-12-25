@@ -9,6 +9,24 @@ const shot = (content, overrides = {}) => ({ id: 'shot1', customerId: 'c', conte
 const run = (messages, options) => suggestPlans({ customerId: 'c', messages, now, ...options });
 const time = row => [row.kind, row.day, row.start, row.end, row.leadMinutes];
 
+test('确切拒电话约束计划，临时不便、转述、问句和待核时间不能变为永久限制', () => {
+  for (const line of ['销售工作台不要电话联系','请别再给我打电话','只接受文字'])
+    assert.equal(run([shot(line)]).restriction,'text',line);
+  for (const line of ['我今天不方便打电话','朋友说不要电话联系','现在开会别打电话','不要打电话给他','是不是不要打电话？'])
+    assert.equal(run([shot(line)]).restriction,null,line);
+  assert.equal(run([shot('不要电话联系',{timeEstimated:1})]).restriction,null);
+  assert.equal(run([shot('请不要再联系我。资料能退款吗？')]).restriction,'stop');
+  assert.equal(run([shot('今天在开会。以后不要电话联系。')]).restriction,'text');
+  assert.equal(run([shot('请别再给我推荐AI课程')]).refused.includes('ai课程'),true);
+  const blocked=shot('销售工作台不要电话联系');
+  const later=shot('现在可以打电话',{id:'replied',occurredAt:'2026-12-12T06:56:00Z'});
+  assert.equal(run([blocked,{...later,direction:'outgoing'}]).restriction,'text');
+  assert.equal(run([blocked,{...later,timeEstimated:1}]).restriction,'text');
+  assert.equal(run([blocked,{...later,occurredAt:at}]).restriction,'text');
+  assert.equal(run([later,blocked]).restriction,null);
+  assert.equal(run([shot('请不要再联系我'),later]).restriction,'stop');
+});
+
 test('同一截图的资料和回电分别待采纳，未定时资料不借电话时间，引用可追溯', () => {
   const text = '麻烦把四校区的试点排期表发我一份，先给教务主任看看。今天 15:30 到 16:00 之间给我打电话，确认一下老师时间。';
   const { items } = run([shot(text)]);

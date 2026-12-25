@@ -96,7 +96,7 @@ function ownItems(storage, identity, at, skipId, visit) {
   }
   const items = [];
   const today = dateInTimezone(at);
-  const inputs = storage.read(db => planInputs(db, tenantId, leads));
+  const inputs = storage.read(db => planInputs(db, tenantId, leads, null, identity.ratingFor));
   for (const input of inputs.values()) {
     const current = queueItems(input, at, today);
     visit?.(input.lead, current);
@@ -173,7 +173,7 @@ function detail(storage, identity, id, body, at, dossiers, planModel) {
     validateCommand(body);
   }
   recordView(storage, identity, id, access, 'detail', 'followups', at);
-  const input = storage.read(db => planInputs(db, actor.tenantId, [lead], interactionStart(at)).get(id));
+  const input = storage.read(db => planInputs(db, actor.tenantId, [lead], interactionStart(at), identity.ratingFor).get(id));
   let projection = projectPlans(input, at);
   let result;
   if (body) {
@@ -203,6 +203,10 @@ function detail(storage, identity, id, body, at, dossiers, planModel) {
   const guidance = model ? currentPlanHint(input,projection,planModel,at) : null;
   return reply(200, filterFinancial({ items, restriction, restrictionSource, canEdit, wecomAccountName: access.access.wecomAccountName, serverNow: stamp(at),
     customerVersion: record.version, mediaRevision,
+    ...(canEdit && self && input.rating?.items?.length > 1 && {
+      purchases: input.rating.items.map(({id,name})=>({id,name})),
+      activePurchaseId:input.rating.active?.id ?? null,
+    }),
     nextChangeAt: reminders(items, at).nextChangeAt, ...result,
     ...(canEdit && { recognition: { available:true, model }, availability:self, ...(guidance && {guidance}) }),
     interactionDays: interactionDays(input, at), ...workbenchProfile(storage, actor.tenantId, lead, dossiers, restriction, canEdit) },access));
@@ -217,18 +221,19 @@ function recognitionSnapshot(storage, identity, id, at, dossiers) {
   if (!mayReadPlans(actor, lead, access)) throw missing();
   if (!canWrite(identity, access)) throw Object.assign(readOnly(), { customerFlags: customerFlags(access) });
   authorizeWrite(lead, identity, '/followups');
-  const input = storage.read(db => planInputs(db, actor.tenantId, [lead]).get(id));
+  const input = storage.read(db => planInputs(db, actor.tenantId, [lead], null, identity.ratingFor).get(id));
   const projection = projectPlans(input,at);
   if (projection.restriction && projection.restriction !== 'text') {
     throw new RequestError(409, '当前客户已暂停主动跟进。', { code: 'CONTACT_RESTRICTED' });
   }
   const profile = workbenchProfile(storage,actor.tenantId,lead,dossiers,projection.restriction,false).profile;
-  const key = fingerprint([actor.tenantId, lead.owner?.id, row.version, profile, input.saved, input.messages, input.recordings]);
+  const key = fingerprint([actor.tenantId, lead.owner?.id, row.version, profile, input.saved, input.messages, input.recordings, input.rating?.items.map(i=>i.version), input.rating?.active?.id]);
   return { input, projection, profile, key };
 }
 
-export function createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier }) {
+export function createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier, ratingFor }) {
   return async (request, identity, params, id, operation) => {
+    identity = { ...identity, ratingFor };
     if (!id) {
       if (request.method !== 'GET') throw wrongMethod();
       return queue(storage, identity, params, cursors, now());
@@ -260,7 +265,7 @@ export function createFollowupPlans({ storage, now, cursors, dossiers, planModel
         const access = identity.customerAccess.snapshot(identity).access(lead);
         if (!mayReadPlans(identity.actor,lead,access)) throw missing();
         if (!canWrite(identity,access)) throw Object.assign(readOnly(), { customerFlags: customerFlags(access) });
-        const input = storage.read(db => planInputs(db,identity.actor.tenantId,[lead]).get(id));
+        const input = storage.read(db => planInputs(db,identity.actor.tenantId,[lead],null,identity.ratingFor).get(id));
         const { restriction } = projectPlans(input,at);
         return reply(200,editWorkbenchProfile({storage, identity, lead, dossiers, queueDossier, restriction, body, at}));
       });

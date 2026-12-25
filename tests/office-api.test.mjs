@@ -39,7 +39,7 @@ function hrDatabase(folder) {
   return database;
 }
 
-function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom, claim) {
+function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom, claim, otherRoles) {
   const folder = mkdtempSync(join(tmpdir(), 'office-api-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   let at = Date.now();
@@ -84,12 +84,12 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom,
     tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, wecom, department: async () => '同名部门' } });
   const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
     claimFetch:claim?.fetch, readSyncConfig:wxConfig, followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
-    companyIdentity, storage, hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
+    companyIdentity, storage, hrRoles:otherRoles ?? hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
       seller: { sales: 'sales', ...(workPulseAvailable !== undefined && { 'work-pulse': 'employee' }) },
       admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' }, operator: {company:'admin'},
     } } } });
-  const request = (path, body, cookies) => api.handle(new Request(office + '/office-api/' + path, {
-    method: body === undefined ? 'GET' : 'POST', headers: { origin: office, cookie: cookies || '', 'content-type': 'application/json' },
+  const request = (path, body, cookies, headers = {}) => api.handle(new Request(office + '/office-api/' + path, {
+    method: body === undefined ? 'GET' : 'POST', headers: { origin: office, cookie: cookies || '', 'content-type': 'application/json', ...headers },
     ...(body !== undefined && { body: JSON.stringify(body) }),
   }));
   async function signIn(id, plugin) {
@@ -113,6 +113,26 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom,
   }
   return { accounts, storage, request, signIn, person, api, wecomLogin, offboarding, now, advance: ms => { at += ms; } };
 }
+
+test('销售登录、选岗和专用会话不触碰人事，两个在用工作号保持有效', async t => {
+  const reads = [];
+  const broken = { role() { reads.push('role'); throw Error('offline'); },
+    async migrate() { reads.push('migrate'); throw Error('offline'); } };
+  const f = fixture(t,true,undefined,undefined,undefined,undefined,undefined,broken);
+  const {data,session} = await f.signIn('seller','sales');
+  assert.equal(data.state,'ok');
+  const person = f.person('seller');
+  for (const userId of ['wx01','wx02']) f.accounts.directory.bind(person.id,{corpId,userId,name:userId});
+  assert.equal((await f.request('enter',{plugin:'sales'},session)).status,200);
+  const me = await f.request('me',undefined,session,{'x-office-view':'sales'});
+  assert.equal(me.status,200);
+  assert.equal((await me.json()).wecomAccounts.length,2);
+  assert.deepEqual(reads,[]);
+  const lobby = await f.request('me',undefined,session);
+  assert.equal(lobby.status,200);
+  assert.equal((await lobby.json()).roles.hr,undefined);
+  assert.equal((await f.request('enter',{plugin:'hr'},session)).status,503);
+});
 
 async function activePair(t) {
   let follows = ['wxA','wxB'], result = 1, takeoverAt;

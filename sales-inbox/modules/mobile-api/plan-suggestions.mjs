@@ -1,3 +1,5 @@
+import { explicitPlanLimit } from '../../plan-contact.mjs';
+import { contactType } from '../../customer-fact-materials.mjs';
 import { createHash } from 'node:crypto';
 import { dateInTimezone, shiftBusinessDate, validBusinessDate, validClockTime } from '../../business-clock.mjs';
 
@@ -128,7 +130,8 @@ const movedCallback = text => /(?:今天|现在|这次|下午|上午)(?:先)?(?:
 export function mayChangePlan(raw) {
   if (typeof raw !== 'string') return false;
   const text = normalize(raw);
-  return movedCallback(text) || [stop, wait, textOnly, cancelCall, cancelPaper, reschedule].some(pattern => pattern.test(text));
+  const limit = explicitPlanLimit(text);
+  return Boolean(limit.target || limit.textOnly) || contactType(text) === 'allowCall' || movedCallback(text) || [stop, wait, textOnly, cancelCall, cancelPaper, reschedule].some(pattern => pattern.test(text));
 }
 
 // Split coordinated actions without copying the call's time onto a prerequisite document.
@@ -218,6 +221,7 @@ export function suggestPlans({ customerId, messages = [], recordings = [], now, 
   const rows = evidenceRows(customerId, messages, recordings);
   let restriction = contactRestricted === 'closed' ? 'closed' : contactRestricted ? 'stop' : null;
   let restrictionSource = null;
+  const refused = new Set();
   const candidates = new Map();
   for (const row of rows) {
     const { sourceId, sourceType, sourceVersion, sourceAt, direction } = row;
@@ -228,9 +232,22 @@ export function suggestPlans({ customerId, messages = [], recordings = [], now, 
     if (!utterance) continue;
     const movedCall = movedCallback(utterance);
     if (incoming && reliable) {
+      // Only a later, unambiguous customer statement can lift a channel restriction.
+      if (restriction === 'text' && contactType(utterance) === 'allowCall' &&
+          Date.parse(sourceAt) > Date.parse(restrictionSource?.sourceAt)) {
+        restriction = null;
+        restrictionSource = null;
+      }
+      // A question or a temporary difficulty in another sentence cannot cancel a refusal.
+      let onlyText = false;
+      for (const phrase of utterance.split(/(?<=[。；;！？!?])/u).filter(Boolean)) {
+        const limit = explicitPlanLimit(phrase);
+        if (limit.target) refused.add(limit.target);
+        if (!limit.uncertain && (limit.textOnly || textOnly.test(phrase))) onlyText = true;
+      }
       const mode = stop.test(utterance) ? 'stop' : wait.test(utterance) ? 'wait' :
-        textOnly.test(utterance) && !movedCall ? 'text' : null;
-      if (mode && (!restriction || rank[mode] > rank[restriction])) {
+        onlyText && !movedCall ? 'text' : null;
+      if (mode && (!restriction || rank[mode] >= rank[restriction])) {
         restriction = mode;
         restrictionSource = { ...source, quote: row.text.trim().slice(0, 200) };
       }
@@ -299,5 +316,5 @@ export function suggestPlans({ customerId, messages = [], recordings = [], now, 
   // Suppression by contact preference or supersession does not revoke the underlying source.
   const all = [...candidates.values()];
   adjacentTimes(rows,all,instant);
-  return { items: visibleCandidates(all, restriction), restriction, restrictionSource, sourceIds: all.map(item => item.id) };
+  return { items: visibleCandidates(all, restriction), restriction, restrictionSource, refused:[...refused], sourceIds: all.map(item => item.id) };
 }

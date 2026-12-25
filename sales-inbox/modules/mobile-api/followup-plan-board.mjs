@@ -79,10 +79,10 @@ const stages = { new: '新客户', contacting: '跟进中', proposal: '方案沟
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 // 客户列表始终先按宿主授权，再批量读计划。关键词、客户分组在分页前计算，禁止逐客读取画像。
-export function customerPlanList(storage, identity, rows, at, q, planBucket) {
+export function customerPlanList(storage, identity, rows, at, q, planBucket, ratingFor) {
   const today = dateInTimezone(at);
   const allowed = rows.filter(({lead,access}) => mayReadPlans(identity.actor,lead,access));
-  const inputs = storage.read(db => planInputs(db, identity.actor.tenantId, allowed.map(row => row.lead)));
+  const inputs = storage.read(db => planInputs(db, identity.actor.tenantId, allowed.map(row => row.lead), null, ratingFor));
   const corrections = storage.read(db => correctedOrganizations(db,allowed.map(row => row.lead.id)));
   const planCounts = Object.fromEntries(planBuckets.map(key => [key, 0]));
   const runs = new Map(), selected = [];

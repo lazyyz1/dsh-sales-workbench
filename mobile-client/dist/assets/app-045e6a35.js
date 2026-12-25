@@ -34,6 +34,9 @@ const errorMessages = Object.freeze({
   CRM_NOT_MIGRATED: '客户尚未迁移，请联系管理员。',
   DEAL_REQUIRED: '请先登记成交。',
   DEAL_REQUEST_CONFLICT: '此次登记与已有成交记录不一致，请刷新核对。',
+  PURCHASE_SELECTION_REQUIRED: '请先确认本次要跟进的购买事项。',
+  PURCHASE_TARGET_MISMATCH: '计划内容与所选事项不符，请核对。',
+  CONTACT_CHANNEL_BLOCKED: '客户未允许这种联系方式，请核实渠道。',
   CONTACT_RESTRICTED: '此客户限制联系，暂时不能安排跟进。',
   NO_SUGGESTION: '当前没有待处理的建议。',
   SUGGESTION_CHANGED: '建议已变化，请刷新后确认。',
@@ -5267,6 +5270,8 @@ function followupEditor(task, intent, data, save, back, opts) {
   const kinds = { ...followupKinds };
   if (data.restriction === 'text') delete kinds.call;
   const kind = choiceSelect(kinds, retry ? 'check' : task?.kind || (data.restriction === 'text' || data.profileEdit?.selected?.channel === '微信文字优先' ? 'message' : 'call'));
+  const purchase = data.purchases?.length > 1 ? choiceSelect(Object.fromEntries(data.purchases.map(p => [p.id,p.name])),
+    task?.purchaseId || data.activePurchaseId || '', '请选择购买事项') : null;
   const day = element('input');
   Object.assign(day, { type: 'date', min: today, required: true, value: retry ? addBusinessDays(today, 1) : task?.day && task.day >= today ? task.day : today });
   const start = element('input'), end = element('input');
@@ -5485,6 +5490,7 @@ function followupEditor(task, intent, data, save, back, opts) {
     form.append(preview);
   }
   if (task?.timeQuote) form.append(element('small', '相邻消息 · ' + task.timeQuote, 'fu-note'));
+  if (purchase) form.append(label('购买事项', purchase));
   form.append(label('下一步', title), fields, quickDays, overlap,
     label('站内提醒', lead), reminder, element('small', '仅在工作台打开时提醒', 'fu-note'));
   if (task) form.append(label('调整依据',reason));
@@ -5501,6 +5507,10 @@ function followupEditor(task, intent, data, save, back, opts) {
     if (!end.disabled && end.value && end.value <= start.value) return toast('结束时间要晚于开始时间');
     void save({
       kind: kind.value, title: title.value.trim(), day: day.value || null,
+      ...(purchase && { purchaseId:purchase.value || null,
+        ...(kind.value !== 'check' && {actionType:'outreach'}),
+        ...(kind.value === 'call' && {channel:'phone'}),
+        ...(kind.value === 'message' && {channel:'wecom_text'}) }),
       start: start.disabled ? null : start.value || null, end: end.disabled ? null : end.value || null,
       leadMinutes: lead.disabled || !lead.value ? null : Number(lead.value), ...(reason.value.trim() && { reason: reason.value.trim() }),
       ...(choices[picked]?.anchor && { anchor: choices[picked].anchor }),
@@ -5630,6 +5640,10 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
         toast('当前计划已不可操作，请刷新客户');
       } else if (error.status === 409) {
         pending = null;
+        if (editing && ['PURCHASE_SELECTION_REQUIRED','PURCHASE_TARGET_MISMATCH','CONTACT_CHANNEL_BLOCKED'].includes(error.code)) {
+          status.textContent = error.message;
+          return;
+        }
         if (editing) return freezeEditor();
         editing = false;
         content.replaceChildren();
