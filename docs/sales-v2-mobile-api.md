@@ -81,7 +81,7 @@
 
 期限使用北京时间，支持精确到分钟、仅日期和空字符串。仅日期在该日进入到期待核，不推定解封时刻。延期沿用 `limit` 并提交最新版本，确认恢复使用 `restore`。响应为最新 `restriction`。状态包括 `normal`、`undated`、`limited` 和 `due`。同一人重试相同提交返回原结果，旧版本有冲突返回 409 `VERSION_CONFLICT`。非法日期返回 400 `INVALID_ARGUMENT`。限加不改变登录、老客跟进或实际进线记录。
 
-## 电脑销售本人新客待核对（步骤 2 查询与步骤 3 卡片，本地候选，默认关闭）
+## 电脑销售本人新客待核对（步骤 2 查询与步骤 3 卡片，默认关闭，线上已对 7 个销售账号开放）
 
 A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的安排”。先读[电脑派生会话提示](sales-v2-mobile-auth.md)。卡片按当前主责跨工作号展示，默认前三位，在卡内展开。点击时重新读取名单，仍可办理才由原选客逻辑打开，原详情继续复验权限。保留原搜索条件和工作号过滤。只查看不算完成，未接通仍属尝试，不添加手工完成或外发操作。
 
@@ -459,7 +459,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 | `GET /customers/:id/followups/transcript` | `recordingId`，可选 `offset, version` | `{recordingId, state, version, occurredAt, duration, lines, total, nextOffset, pageSize, pageStarts, asrConfigured, canRetry}`，`duration` 为录音秒数，未知时为 null |
 | `POST /customers/:id/followups/transcript` | `{recordingId, version, action: "retry"}` | 重新排队后的录音状态 |
 
-#### MVP 步骤 1 · 计划联系许可（本地候选，尚未上线）
+#### MVP 步骤 1 · 计划联系许可（已随 14038fd 上线）
 
 - 在原 `POST /customers/:id/followups` 的 create、edit、accept、retry 请求中增加可选 `purchaseId`（本客户事项编号或 null）、`actionType`（internal_verify 或 outreach）、`channel`（phone、wecom_text 或 null）。仍保留四个 kind。内部核实仅用 check 和空渠道，不能在标题中夹带推介或回电。不以此绕过全面勿扰。补录已发生事实仍用原跟进记录入口。
 - GET 单户详情只向有写权的本人返回多事项的 `purchases:[{id,name}]` 和 `activePurchaseId`。兼容未传新字段的客户端，先保留已有计划目标或取有效已选事项、唯一事项。多事项未选禁止具体主动联系。无购买记录的普通客户仍按现有计划处理。保存时记录服务端判定的目标、动作、渠道和 permissionVersion。选择事项不改变客户全局主事项或评级。
