@@ -1116,7 +1116,9 @@
         width: 100%;
         display: flex;
         flex-direction: column;
-        background: var(--bg);
+        padding: 8px 10px 10px;
+        gap: 10px;
+        background: var(--ui-canvas, var(--bg));
         color: var(--ink);
         position: relative;
         overflow: hidden;
@@ -1124,9 +1126,11 @@
       .cx-topbar {
         flex: none;
         min-height: 50px;
-        padding: 8px 20px;
-        border-bottom: 1px solid var(--line);
-        background: var(--bg);
+        padding: 8px 18px;
+        border: 1px solid var(--ui-hairline, var(--line));
+        border-radius: var(--ui-r-island, 16px);
+        background: var(--ui-surface, var(--bg));
+        box-shadow: var(--ui-shadow, none);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1138,10 +1142,12 @@
         gap: 8px;
         min-width: 0;
       }
+      .cx-topbar-title > svg { color: var(--ui-ai-accent, var(--purple)); }
       .cx-topbar-title h1 {
         margin: 0;
         font-size: 15.5px;
         font-weight: 600;
+        letter-spacing: -.01em;
         color: var(--heading);
       }
       .cx-topbar-actions {
@@ -1158,6 +1164,10 @@
         flex-direction: column;
         position: relative;
         overflow: hidden;
+        background: var(--ui-surface, var(--bg));
+        border: 1px solid var(--ui-hairline, var(--line));
+        border-radius: var(--ui-r-island, 16px);
+        box-shadow: var(--ui-shadow, none);
       }
       .cx-stream {
         flex: 1;
@@ -1405,16 +1415,19 @@
         display: grid;
         gap: 10px;
         padding: 0 16px 14px;
-        border-radius: 12px;
+        border-radius: 14px;
         background: var(--card);
-        border: 1px solid var(--line-strong);
+        border: 1px solid var(--ui-ai-stroke, var(--line-strong));
+        box-shadow: 0 6px 18px -12px rgba(94, 84, 232, .22);
       }
-      .cx-draft[data-stale="true"] { background: var(--surface); }
+      .cx-draft[data-stale="true"] { background: var(--surface); border-color: var(--line); box-shadow: none; }
       .cx-draft-head {
         min-height: 42px;
         margin: 0 -16px;
         padding: 0 8px 0 16px;
         border-bottom: 1px solid var(--line);
+        background: color-mix(in srgb, var(--ui-ai-soft, var(--purple-soft)) 45%, var(--card));
+        border-radius: 14px 14px 0 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1434,7 +1447,7 @@
         color: var(--muted);
       }
       .cx-draft-tabs button:hover, .cx-rail-tabs button:hover { background: none; color: var(--ink); }
-      .cx-draft-tabs button[aria-selected="true"], .cx-rail-tabs button[aria-selected="true"] { border-bottom-color: var(--blue); color: var(--ink); font-weight: 600; }
+      .cx-draft-tabs button[aria-selected="true"], .cx-rail-tabs button[aria-selected="true"] { border-bottom-color: var(--ui-ai-accent, var(--blue)); color: var(--ui-ai-accent, var(--ink)); font-weight: 600; }
       .cx-draft-ops { flex: none; display: flex; align-items: center; gap: 8px; }
       .cx-draft-copy { border-color: transparent; }
       .cx-draft-foot { display: flex; flex-wrap: wrap; gap: 14px; }
@@ -1570,11 +1583,18 @@
       .cx-suggestions-compact .cx-sug { width: auto; max-width: 260px; flex: none; min-height: 26px; padding: 2px 0; border: 0; font-size: 12.5px; color: var(--muted); }
       .cx-suggestions-compact .cx-sug:hover:not(:disabled) { background: none; }
 
-      /* 右侧画像栏 */
-      .cx-main { flex: 1; min-height: 0; display: flex; position: relative; }
+      /* 右侧画像栏（独立浮岛） */
+      .cx-main { flex: 1; min-height: 0; display: flex; gap: 10px; position: relative; }
       .cx-main > .cx-body { min-width: 0; }
-      .cx-rail { width: 344px; flex: none; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; overflow-wrap: anywhere; }
-      .cx-shell[data-narrow] .cx-rail { position: absolute; inset: 0 0 0 auto; z-index: 6; width: min(360px, 100%); box-shadow: -12px 0 36px rgba(15, 17, 21, 0.16); }
+      .cx-rail {
+        width: 344px; flex: none; min-height: 0;
+        border: 1px solid var(--ui-hairline, var(--line));
+        border-radius: var(--ui-r-island, 16px);
+        background: var(--ui-surface, var(--bg));
+        box-shadow: var(--ui-shadow, none);
+        display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere;
+      }
+      .cx-shell[data-narrow] .cx-rail { position: absolute; inset: 0 0 0 auto; z-index: 6; width: min(360px, 100%); box-shadow: var(--ui-shadow-popover, -12px 0 36px rgba(15, 17, 21, 0.16)); }
       .cx-rail-veil { position: absolute; inset: 0; z-index: 5; background: rgba(15, 17, 21, 0.24); }
       .cx-rail-head { flex: none; padding: 16px 12px 0 20px; }
       .cx-rail-head h2 { font-size: 15.5px; }
@@ -1667,16 +1687,17 @@
       /* 统一输入框 */
       .cx-composer {
         border: 1px solid var(--line-strong);
-        border-radius: 14px;
+        border-radius: 15px;
         background: var(--card);
-        padding: 8px 10px 8px 12px;
+        padding: 9px 11px 9px 13px;
         display: grid;
         gap: 6px;
-        box-shadow: 0 2px 10px rgba(15, 17, 21, 0.04);
+        box-shadow: var(--composer-shadow, 0 2px 10px rgba(15, 17, 21, 0.04));
+        transition: border-color .16s ease, box-shadow .18s ease;
       }
       .cx-composer:focus-within {
-        border-color: var(--blue);
-        box-shadow: 0 0 0 3px var(--blue-soft);
+        border-color: var(--ui-ai-accent, var(--blue));
+        box-shadow: 0 0 0 3px var(--ui-ai-soft, var(--blue-soft)), var(--composer-shadow, 0 2px 10px rgba(15, 17, 21, 0.04));
       }
       .cx-composer[data-disabled="true"] {
         background: var(--surface);
@@ -1944,6 +1965,8 @@
       }
 
       @media (max-width: 640px) {
+        .cx-shell { padding: 4px; gap: 6px; }
+        .cx-topbar, .cx-body, .cx-rail { border-radius: 12px; }
         .cx-topbar { padding: 8px 12px; }
         .cx-stream-inner { padding: 16px 12px 20px; gap: 18px; }
         .cx-dock { padding: 8px 12px 12px; }

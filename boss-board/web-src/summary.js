@@ -130,6 +130,19 @@
     const caption = clock.format(start) + ' 至 ' + clock.format(end) + ' 进线，跟进截至 ' + clock.format(asOf) + '（北京）';
     const section = panel(values, title + ' · ' + counts.format(c.total) + ' 位', groups, 'figures', caption);
     section.className += ' cohort';
+    if (c.total > 0) {
+      const bar = el('div', 'cohort-bar');
+      bar.setAttribute('aria-hidden', 'true');
+      for (const [key] of groups) {
+        if (!c[key]) continue;
+        const seg = el('i');
+        seg.dataset.bucket = key;
+        if (seg.style) seg.style.flex = String(c[key]);
+        bar.append(seg);
+      }
+      if (typeof section.insertBefore === 'function' && section.children.length > 1) section.insertBefore(bar, section.children[1]);
+      else section.append(bar);
+    }
     const notes = el('p', 'note pending');
     if (c.status === 'partial') notes.append(el('strong', '', '数据不全，仅供参考'));
     for (const [key, label] of details) {

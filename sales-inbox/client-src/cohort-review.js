@@ -164,11 +164,20 @@
         setFolded(false);
         setPicked(null);
       }, [day]);
-      if (!view || v2Token?.cohortReviewFor !== owner) return null;
-      const ok = view.status === 'ok';
-      const items = view.items || [];
-      const selected = picked?.day === day && picked?.id === activeId;
+      const ok = view?.status === 'ok';
+      const items = view?.items || [];
       const compact = folded && items.length > 0;
+      const openPopover = Boolean(view && v2Token?.cohortReviewFor === owner && !compact && items.length > 0);
+      useEffect(() => {
+        if (!openPopover || typeof window === 'undefined') return;
+        const onKey = event => { if (event.key === 'Escape') setFolded(true); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [openPopover]);
+      if (!view || v2Token?.cohortReviewFor !== owner) return null;
+      const selected = picked?.day === day && picked?.id === activeId;
+      const clear = ok && !items.length;
+      const partial = !ok;
       const refresh = () => void reader.current?.refresh();
       const action = (text, icon, run, extra = {}) => visButton(text, run, 'review-action', icon, extra);
       function toggle() {
@@ -185,30 +194,45 @@
       }
       const message = ok ? '本批暂无待核对客户' : view.status === 'partial'
         ? '进线资料还不完整，暂时无法确认待核对人数。' : '暂时无法读取名单，请稍后重试。';
-      return h('section', { className: 'cohort-review' + (compact ? ' compact' : ''), 'aria-label': '上个业务日新客待核对' },
+      const miniAvatars = items.slice(0, 3).map(item => h('i', { key: item.customerId }, Array.from(item.customerName)[0]));
+      const ticks = Array.from({ length: 15 }, (_, idx) => h('i', {
+        key: idx,
+        className: idx === 7 ? 'hot' : idx % 4 === 0 ? 'mid' : undefined,
+      }));
+      const stateClass = clear ? ' is-clear' : partial ? ' is-partial' : '';
+      return h('div', { className: 'cohort-review-sky' },
+        h('section', {
+          className: 'cohort-review' + (compact ? ' compact' : '') + stateClass,
+          'aria-label': '上个业务日新客待核对',
+        },
         h('div', { className: 'review-head' },
-          h('div', { className: 'review-title' }, visIcon('list-check', 19), '上个业务日新客待核对',
+          h('div', { className: 'review-title' },
+            h('span', { className: 'review-orb', 'aria-hidden': true }),
+            '上个业务日新客待核对',
             ok && h('span', { className: 'review-count', 'aria-live': 'polite' }, view.actionable + ' 位')),
+          items.length > 0 && h('span', { className: 'review-avatars', 'aria-hidden': true }, ...miniAvatars),
           ok && h('span', { className: 'review-meta' },
-            Number(day.slice(5, 7)) + ' 月 ' + Number(day.slice(8)) + ' 日批次　截至 ' + clock(view.asOf)),
+            Number(day.slice(5, 7)) + ' 月 ' + Number(day.slice(8)) + ' 日批次 · 截至 ' + clock(view.asOf)),
           compact && selected && !items.some(item => item.customerId === picked.id) &&
             h('span', { className: 'review-note', role: 'status' }, '当前客户已移出待核对名单'),
+          !items.length && h('span', { className: 'review-inline-msg', role: 'status' }, message),
           h('div', { className: 'review-actions' },
             ok && action('刷新', 'refresh', refresh, { 'aria-label': '刷新名单' }),
+            !ok && action('重试', 'refresh', refresh),
             items.length > 0 && action(compact ? selected ? '返回名单' : '展开名单' : '收起',
               compact ? 'chevron-down' : 'chevron-up', toggle, { 'aria-expanded': !compact }))),
-        !items.length ? h('div', { className: 'review-message', role: 'status' },
-          visIcon(ok ? 'circle-check' : 'info-circle'), message, !ok && action('重试', 'refresh', refresh))
-          : !compact && h(Fragment, null,
-            h('div', { className: 'review-items' }, (expanded ? items : items.slice(0, 3)).map(item =>
-              h('button', { type: 'button', key: item.customerId, className: 'review-person',
-                onClick: () => pick(item.customerId), 'aria-label': '查看客户 ' + item.customerName + '，' + reviewReasons[item.reason] },
-                h('span', { className: 'review-avatar', 'aria-hidden': true }, Array.from(item.customerName)[0]),
-                h('span', { className: 'review-text' }, h('strong', { title: item.customerName }, item.customerName),
-                  h('span', null, reviewReasons[item.reason])),
-                h('span', { className: 'review-link' }, '查看客户', visIcon('chevron-right', 14))))),
-            h('div', { className: 'review-foot' },
-              h('span', null, visIcon('info-circle', 14), '仅根据已提交的材料判断。请先核对原记录，避免重复联系。'),
+        items.length > 0 && !compact && h('div', { className: 'review-popover' },
+          h('div', { className: 'review-items' }, (expanded ? items : items.slice(0, 3)).map(item =>
+            h('button', { type: 'button', key: item.customerId, className: 'review-person',
+              onClick: () => pick(item.customerId), 'aria-label': '查看客户 ' + item.customerName + '，' + reviewReasons[item.reason] },
+              h('span', { className: 'review-avatar', 'aria-hidden': true }, Array.from(item.customerName)[0]),
+              h('span', { className: 'review-text' }, h('strong', { title: item.customerName }, item.customerName),
+                h('span', null, reviewReasons[item.reason])),
+              h('span', { className: 'review-link' }, '查看客户', visIcon('chevron-right', 14))))),
+          h('div', { className: 'review-foot' },
+            h('span', null, visIcon('info-circle', 14), '仅根据已提交的材料判断。请先核对原记录，避免重复联系。'),
+            h('div', { className: 'review-foot-r' },
+              h('span', { className: 'review-ruler', 'aria-hidden': true }, ...ticks),
               items.length > 3 && action(expanded ? '只看前 3 位' : '展开其余 ' + (items.length - 3) + ' 位',
-                expanded ? 'chevron-up' : 'chevron-down', () => setExpanded(v => !v), { 'aria-expanded': expanded }))));
+                expanded ? 'chevron-up' : 'chevron-down', () => setExpanded(v => !v), { 'aria-expanded': expanded }))))));
     }

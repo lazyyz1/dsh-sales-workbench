@@ -2623,75 +2623,110 @@ function screenshotDraftImages(item, localFiles) {
       /* Generated from scripts/office-theme.css */
       /* Shared defaults. The sales client scopes these to .sales-native inside its host. */
       .sales-native {
-        --ui-bg: #fff;
-        --ui-surface: #f8f9fb;
-        --ui-recessed: var(--ui-surface);
-        --ui-hover: #f3f5f8;
-        --ui-rail-bg: var(--ui-bg);
-        --ui-nav-bg: var(--ui-rail-bg);
-        --ui-ink: #111318;
-        --ui-heading: #1c1f26;
-        --ui-muted: #5c6370;
-        --ui-subtle: #8b93a2;
-        --ui-line: #eaecef;
-        --ui-line-strong: #d9dde5;
-        --ui-accent: #205ed2;
-        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 8%, transparent);
+        --ui-canvas: #f3f3ef;
+        --ui-bg: #ffffff;
+        --ui-surface: #f8f8f6;
+        --ui-recessed: #f1f1ec;
+        --ui-hover: rgba(20, 22, 26, .048);
+        --ui-rail-bg: rgba(255, 255, 255, .86);
+        --ui-nav-bg: transparent;
+        --ui-glass: rgba(255, 255, 255, .86);
+        --ui-glass-strong: rgba(255, 255, 255, .95);
+        --ui-ink: #14161a;
+        --ui-heading: #14161a;
+        --ui-muted: #6c727f;
+        --ui-subtle: #9aa0ad;
+        --ui-line: rgba(20, 22, 26, .072);
+        --ui-line-strong: rgba(20, 22, 26, .13);
+        --ui-accent: #e04f26;
+        --ui-accent-deep: #c53e18;
+        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 8.5%, transparent);
         --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 22%, transparent);
-        --ui-on-accent: #fff;
+        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 26%, transparent);
+        --ui-on-accent: #ffffff;
         --ui-focus: var(--ui-accent);
-        --ui-action-bg: var(--ui-ink);
-        --ui-action-fg: var(--ui-bg);
-        --ui-success: #18a058;
-        --ui-success-soft: rgba(24, 160, 88, .08);
-        --ui-danger: #e5484d;
-        --ui-danger-soft: rgba(229, 72, 77, .08);
-        --ui-warning: #d97706;
-        --ui-warning-text: #ab5a03;
-        --ui-success-text: #107946;
-        --ui-danger-text: #ce313e;
-        --ui-scrim: #13182040;
-        --ui-backdrop: rgba(17, 19, 24, .28);
-        --ui-shadow: 0 2px 10px rgba(17, 19, 24, .04);
-        --ui-login-shadow: 0 15px 44px -28px #19294645;
-        --ui-qr-bg: #fff;
+        --ui-action-bg: var(--ui-accent);
+        --ui-action-fg: var(--ui-on-accent);
+        --ui-ai-accent: #5e54e8;
+        --ui-ai-soft: rgba(94, 84, 232, .085);
+        --ui-ai-stroke: rgba(94, 84, 232, .22);
+        --ui-boss-accent: #1f4b99;
+        --ui-boss-soft: rgba(31, 75, 153, .085);
+        --ui-boss-stroke: rgba(31, 75, 153, .22);
+        --ui-success: #15803d;
+        --ui-success-soft: rgba(21, 128, 61, .09);
+        --ui-danger: #d93025;
+        --ui-danger-soft: rgba(217, 48, 37, .09);
+        --ui-warning: #b45309;
+        --ui-warning-text: #a14b08;
+        --ui-success-text: #15803d;
+        --ui-danger-text: #c92a22;
+        --ui-scrim: rgba(20, 22, 26, .16);
+        --ui-backdrop: rgba(20, 22, 26, .24);
+        --ui-shadow: 0 1px 1px rgba(20, 22, 26, .025), 0 8px 24px -12px rgba(20, 22, 26, .09);
+        --ui-shadow-pill: 0 2px 6px rgba(20, 22, 26, .06), 0 12px 30px -8px rgba(20, 22, 26, .15), inset 0 1px 0 rgba(255, 255, 255, .92);
+        --ui-shadow-popover: 0 4px 12px rgba(20, 22, 26, .06), 0 28px 60px -16px rgba(20, 22, 26, .2), inset 0 1px 0 rgba(255, 255, 255, .95);
+        --ui-login-shadow: 0 4px 14px rgba(20, 22, 26, .05), 0 24px 56px -18px rgba(20, 22, 26, .16);
+        --ui-qr-bg: #ffffff;
+        --ui-r-island: 16px;
+        --ui-spring: cubic-bezier(.32, 1.18, .45, 1);
+        --ui-smooth: cubic-bezier(.22, 1, .36, 1);
       }
       .sales-native[data-theme="dark"] {
-        --ui-bg: #0b0c0e;
-        --ui-surface: #111317;
-        --ui-recessed: #16181d;
-        --ui-hover: #1e2128;
-        --ui-ink: #f3f4f6;
-        --ui-heading: #e4e6eb;
+        --ui-canvas: #0b0c0f;
+        --ui-bg: #13151b;
+        --ui-surface: #191c24;
+        --ui-recessed: #1e222c;
+        --ui-hover: rgba(255, 255, 255, .065);
+        --ui-rail-bg: rgba(19, 21, 27, .9);
+        --ui-nav-bg: transparent;
+        --ui-glass: rgba(19, 21, 27, .88);
+        --ui-glass-strong: rgba(25, 28, 36, .95);
+        --ui-ink: #f1f3f7;
+        --ui-heading: #f6f7fa;
         --ui-muted: #98a0ad;
         --ui-subtle: #6d7482;
-        --ui-line: #1e2128;
-        --ui-line-strong: #2b303a;
-        --ui-accent: #5c9dff;
-        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 12%, transparent);
-        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 28%, transparent);
-        --ui-on-accent: #0b0c0e;
-        --ui-focus: #82b1ff;
-        --ui-success: #30c472;
-        --ui-success-soft: rgba(48, 196, 114, .12);
+        --ui-line: rgba(255, 255, 255, .08);
+        --ui-line-strong: rgba(255, 255, 255, .14);
+        --ui-accent: #f26d43;
+        --ui-accent-deep: #d9552c;
+        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 14%, transparent);
+        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 30%, transparent);
+        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 32%, transparent);
+        --ui-on-accent: #ffffff;
+        --ui-focus: #ff8a65;
+        --ui-action-bg: var(--ui-accent);
+        --ui-action-fg: #ffffff;
+        --ui-ai-accent: #8c84ff;
+        --ui-ai-soft: rgba(140, 132, 255, .14);
+        --ui-ai-stroke: rgba(140, 132, 255, .3);
+        --ui-boss-accent: #6c9eff;
+        --ui-boss-soft: rgba(108, 158, 255, .14);
+        --ui-boss-stroke: rgba(108, 158, 255, .3);
+        --ui-success: #34d399;
+        --ui-success-soft: rgba(52, 211, 153, .13);
         --ui-danger: #f87171;
         --ui-danger-soft: rgba(248, 113, 113, .13);
-        --ui-warning: #f59e0b;
-        --ui-warning-text: #fcb44c;
-        --ui-success-text: #52d794;
-        --ui-danger-text: #fc8686;
+        --ui-warning: #fbbf24;
+        --ui-warning-text: #fcd34d;
+        --ui-success-text: #6ee7b7;
+        --ui-danger-text: #fca5a5;
         --ui-backdrop: rgba(0, 0, 0, .56);
-        --ui-shadow: none;
+        --ui-shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 12px 32px rgba(0, 0, 0, .38);
+        --ui-shadow-pill: 0 2px 8px rgba(0, 0, 0, .35), 0 14px 32px rgba(0, 0, 0, .48), inset 0 1px 0 rgba(255, 255, 255, .08);
+        --ui-shadow-popover: 0 12px 44px rgba(0, 0, 0, .58), inset 0 1px 0 rgba(255, 255, 255, .08);
       }
       /* Preserve selected states in older embedded browsers. */
       @supports not (color: color-mix(in srgb, red, transparent)) {
         .sales-native {
-          --ui-accent-soft: rgba(32, 94, 210, .08);
-          --ui-accent-stroke: rgba(32, 94, 210, .22);
+          --ui-accent-soft: rgba(224, 79, 38, .085);
+          --ui-accent-stroke: rgba(224, 79, 38, .22);
+          --ui-accent-glow: rgba(224, 79, 38, .26);
         }
         .sales-native[data-theme="dark"] {
-          --ui-accent-soft: rgba(92, 157, 255, .12);
-          --ui-accent-stroke: rgba(92, 157, 255, .28);
+          --ui-accent-soft: rgba(242, 109, 67, .14);
+          --ui-accent-stroke: rgba(242, 109, 67, .3);
+          --ui-accent-glow: rgba(242, 109, 67, .32);
         }
       }
       /* End office theme */
@@ -2821,7 +2856,7 @@ function screenshotDraftImages(item, localFiles) {
         min-height: 100%;
         display: flex;
         flex-direction: column;
-        background: var(--bg);
+        background: var(--ui-canvas);
       }
 
       /* Single-Row 48px Attio Sticky Command Topbar (Exact Boss Board Twin) */
@@ -3825,66 +3860,166 @@ function screenshotDraftImages(item, localFiles) {
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
 
-      /* 本人待核对。只占用工作区顶端，不覆盖到期提醒、客户队列或编辑框。 */
+      /* 本人待核对 · 零挤压悬浮灵动浮岛。仅占顶部极轻浮标位，展开列表悬空浮层，不挤压下方三栏高度。 */
+      @keyframes v10-orb-pulse {
+        0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ui-accent, var(--blue)) 42%, transparent); transform: scale(1); }
+        50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--ui-accent, var(--blue)) 0%, transparent); transform: scale(1.06); }
+      }
+      .sales-visual .cohort-review-sky {
+        flex: none;
+        display: flex;
+        justify-content: center;
+        padding: 8px 12px 0;
+        position: relative;
+        z-index: 25;
+      }
       .sales-visual .cohort-review {
-        flex: none; margin: 12px 15px; overflow: hidden; border: 1px solid var(--blue-stroke);
-        border-radius: 11px; background: var(--bg); color: var(--heading); font-size: 13px;
+        position: relative;
+        overflow: visible;
+        max-width: 100%;
+        border: 1px solid var(--ui-hairline-strong, var(--blue-stroke));
+        border-radius: var(--ui-r-pill, 999px);
+        background: color-mix(in srgb, var(--ui-surface, var(--bg)) 92%, transparent);
+        backdrop-filter: blur(20px) saturate(1.35);
+        -webkit-backdrop-filter: blur(20px) saturate(1.35);
+        box-shadow: var(--ui-shadow-island, 0 8px 24px -10px rgba(20, 22, 26, .16));
+        color: var(--heading);
+        font-size: 12.5px;
+        transition: box-shadow .22s var(--ui-spring, ease), border-color .18s ease;
       }
-      .sales-visual .cohort-review.compact { margin-block: 8px; }
-      .cohort-review :is(.review-head,.review-title,.review-actions,.review-person,.review-foot,.review-link,.review-message,.review-foot>span) {
-        display: flex; align-items: center; gap: 8px;
+      .sales-visual .cohort-review:hover {
+        border-color: color-mix(in srgb, var(--ui-accent, var(--blue)) 32%, var(--line-strong));
       }
-      .cohort-review .review-head { min-height: 42px; padding: 5px 17px; flex-wrap: wrap; gap: 5px 15px; background: linear-gradient(100deg,var(--blue-soft),var(--bg)); }
-      .cohort-review:not(.compact) .review-head { border-bottom: 1px solid var(--line); }
-      .cohort-review .review-title { font-weight: 650; font-size: 15px; white-space: nowrap; }
-      .cohort-review :is(.review-title>svg,.review-note,.review-message>svg,.review-link) { color: var(--focus); }
-      .cohort-review .review-count { font-size: 13px; color: var(--focus); background: var(--blue-soft); padding: 1px 9px; border-radius: 6px; }
-      .cohort-review :is(.review-meta,.review-foot,.review-note) { font-size: 12px; }
-      .cohort-review :is(.review-meta,.review-foot,.review-message,.review-text>span) { color: var(--quiet); }
-      .cohort-review .review-actions { margin-left: auto; gap: 3px; }
-      .cohort-review .review-action { gap: 5px; border: none; background: transparent; color: var(--focus); padding: 5px 7px; font-size: 12.5px; }
+      .sales-visual .cohort-review.is-clear {
+        border-color: var(--green-stroke);
+      }
+      .sales-visual .cohort-review.is-partial {
+        border-color: var(--orange-stroke);
+      }
+      .cohort-review :is(.review-head,.review-title,.review-actions,.review-person,.review-foot,.review-foot-r,.review-link,.review-inline-msg,.review-foot>span) {
+        display: flex; align-items: center; gap: 7px;
+      }
+      .cohort-review .review-head {
+        min-height: 36px;
+        padding: 4px 8px 4px 13px;
+        flex-wrap: wrap;
+        gap: 4px 10px;
+      }
+      .cohort-review .review-title { font-weight: 650; font-size: 13px; white-space: nowrap; letter-spacing: -.01em; }
+      .cohort-review .review-orb {
+        width: 8px; height: 8px; border-radius: 50%; flex: none;
+        background: var(--ui-accent, var(--blue));
+        animation: v10-orb-pulse 2.4s ease-in-out infinite;
+      }
+      .cohort-review.is-clear .review-orb { background: var(--green); animation: none; }
+      .cohort-review.is-partial .review-orb { background: var(--orange); animation: none; }
+      .cohort-review :is(.review-note,.review-link) { color: var(--focus); }
+      .cohort-review .review-count {
+        font-size: 12px; font-weight: 650;
+        color: var(--ui-on-accent, #fff);
+        background: var(--ui-accent, var(--blue));
+        padding: 1px 8px; border-radius: 999px; line-height: 18px;
+      }
+      .cohort-review.is-clear .review-count {
+        background: var(--green-soft); color: var(--ok); border: 1px solid var(--green-stroke);
+      }
+      .cohort-review .review-avatars { display: inline-flex; align-items: center; margin-left: -2px; }
+      .cohort-review .review-avatars i {
+        width: 21px; height: 21px; border-radius: 50%; font-style: normal;
+        display: grid; place-items: center; font-size: 10.5px; font-weight: 650;
+        color: var(--focus); background: var(--blue-soft);
+        border: 1.5px solid var(--bg); margin-left: -5px;
+      }
+      .cohort-review .review-avatars i:first-child { margin-left: 0; }
+      .cohort-review :is(.review-meta,.review-foot,.review-note,.review-inline-msg) { font-size: 12px; }
+      .cohort-review :is(.review-meta,.review-foot,.review-inline-msg,.review-text>span) { color: var(--quiet); }
+      .cohort-review.is-partial .review-inline-msg { color: var(--warn); }
+      .cohort-review .review-actions { margin-left: 2px; gap: 2px; }
+      .cohort-review .review-action {
+        gap: 4px; border: 0; background: transparent; color: var(--focus);
+        padding: 3px 8px; min-height: 26px; font-size: 12px; border-radius: 999px;
+      }
       .cohort-review .review-actions button { color: var(--quiet); }
-      .cohort-review .review-items { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); max-height: min(30vh,294px); overflow: auto; scrollbar-width: thin; }
-      .cohort-review button.review-person {
-        position: relative; gap: 11px; justify-content: flex-start; text-align: left; color: inherit;
-        border: 0; border-radius: 0; min-width: 0; padding: 11px 16px; white-space: normal; font-weight: 400;
+      .sales-visual .cohort-review .review-actions button:last-child {
+        background: var(--blue-soft); color: var(--focus); font-weight: 600;
       }
       .sales-visual .cohort-review button:hover { color: var(--focus); background: var(--blue-soft); }
       .sales-visual .cohort-review button:focus-visible { outline-offset: -2px; }
+      .cohort-review .review-popover {
+        position: absolute;
+        top: calc(100% + 7px);
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(680px, calc(100vw - 32px));
+        z-index: 30;
+        border: 1px solid var(--ui-hairline-strong, var(--line-strong));
+        border-radius: var(--ui-r-island, 16px);
+        background: color-mix(in srgb, var(--ui-surface, var(--bg)) 96%, transparent);
+        backdrop-filter: blur(26px) saturate(1.4);
+        -webkit-backdrop-filter: blur(26px) saturate(1.4);
+        box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .24));
+        overflow: hidden;
+      }
+      .cohort-review .review-items {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        max-height: min(34vh, 286px);
+        overflow: auto;
+        scrollbar-width: thin;
+      }
+      .cohort-review button.review-person {
+        position: relative; gap: 9px; justify-content: flex-start; text-align: left; color: inherit;
+        border: 0; border-radius: 0; min-width: 0; padding: 11px 13px; white-space: normal; font-weight: 400;
+        background: transparent;
+      }
       .cohort-review .review-person:nth-child(n+4) { border-top: 1px solid var(--line); }
-      .cohort-review .review-person:not(:nth-child(3n+1))::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 1px; background: var(--line-strong); }
+      .cohort-review .review-person:not(:nth-child(3n+1))::before { content: ''; position: absolute; left: 0; top: 13px; bottom: 13px; width: 1px; background: var(--line); }
       .cohort-review .review-text { flex: 1; min-width: 0; }
-      .cohort-review .review-text strong { display: block; font-size: 14px; line-height: 21px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .cohort-review .review-text>span { display: block; font-size: 12.5px; line-height: 20px; margin-top: 2px; }
-      .cohort-review .review-avatar { display: grid; flex: none; width: 34px; height: 34px; place-items: center; color: var(--focus); background: var(--blue-soft); font-size: 14px; font-weight: 600; border-radius: 10px; }
-      .cohort-review .review-link { flex: none; gap: 2px; font-size: 12.5px; }
-      .cohort-review .review-foot { justify-content: space-between; padding: 3px 16px 4px; min-height: 34px; border-top: 1px solid var(--line); background: var(--surface); }
-      .cohort-review .review-message { padding: 10px 17px; }
+      .cohort-review .review-text strong { display: block; font-size: 13.5px; line-height: 20px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cohort-review .review-text>span { display: block; font-size: 12px; line-height: 18px; margin-top: 2px; }
+      .cohort-review .review-avatar {
+        display: grid; flex: none; width: 32px; height: 32px; place-items: center;
+        color: var(--focus); background: var(--blue-soft); font-size: 13px; font-weight: 650; border-radius: 10px;
+      }
+      .cohort-review .review-link { flex: none; gap: 2px; font-size: 12px; font-weight: 500; }
+      .cohort-review .review-foot {
+        justify-content: space-between;
+        padding: 6px 14px;
+        min-height: 36px;
+        border-top: 1px solid var(--line);
+        background: color-mix(in srgb, var(--surface) 88%, transparent);
+      }
+      .cohort-review .review-foot-r { flex: none; gap: 10px; }
+      .cohort-review .review-ruler { display: inline-flex; align-items: center; gap: 3px; height: 14px; }
+      .cohort-review .review-ruler i { display: block; width: 1.5px; height: 6px; border-radius: 2px; background: var(--line-strong); }
+      .cohort-review .review-ruler i.mid { height: 10px; background: var(--subtle); }
+      .cohort-review .review-ruler i.hot { height: 14px; width: 2px; background: var(--ui-accent, var(--blue)); }
       .cohort-review svg { flex: none; }
       @media(max-width:1100px) {
         .cohort-review button.review-person { padding: 9px 10px; gap: 7px; }
-        .cohort-review .review-avatar { display: none; }
+        .cohort-review .review-avatar, .cohort-review .review-ruler { display: none; }
       }
       @media(max-height:770px), (max-width:900px) {
-        .sales-visual .cohort-review { margin: 6px 10px; }
-        .cohort-review .review-head { min-height: 35px; padding: 2px 10px; }
+        .sales-visual .cohort-review-sky { padding: 6px 8px 0; }
+        .cohort-review .review-head { min-height: 32px; padding: 2px 7px 2px 10px; }
         .cohort-review button.review-person { padding-block: 7px; }
-        .cohort-review .review-foot { padding: 0 10px; min-height: 29px; }
+        .cohort-review .review-foot { padding: 4px 10px; min-height: 30px; }
       }
       @media(max-width:900px) {
-        .cohort-review .review-items { grid-template-columns: 1fr; max-height: min(24vh,180px); }
+        .cohort-review .review-popover { width: min(520px, calc(100vw - 20px)); }
+        .cohort-review .review-items { grid-template-columns: 1fr; max-height: min(28vh, 210px); }
         .cohort-review .review-person::before { display: none; }
         .cohort-review .review-person + .review-person { border-top: 1px solid var(--line); }
         .cohort-review .review-text { display: flex; flex-wrap: wrap; column-gap: 10px; }
         .cohort-review .review-text strong { max-width: 100%; }
-        .cohort-review .review-meta { order: 3; }
+        .cohort-review .review-meta, .cohort-review .review-avatars { display: none; }
         .cohort-review .review-note { display: none; }
       }
       @media(max-width:600px), (max-height:610px) {
-        .cohort-review .review-title { font-size: 13px; gap: 4px; }
-        .cohort-review .review-head { gap: 2px 4px; }
-        .cohort-review .review-action { padding-inline: 3px; }
-        .cohort-review .review-items { max-height: 18vh; }
+        .cohort-review .review-title { font-size: 12.5px; gap: 5px; }
+        .cohort-review .review-head { gap: 2px 5px; }
+        .cohort-review .review-action { padding-inline: 5px; }
+        .cohort-review .review-items { max-height: 22vh; }
         .cohort-review .review-foot { font-size: 11px; }
         .cohort-review .review-actions button svg, .cohort-review .review-foot svg { display: none; }
       }
@@ -3911,7 +4046,7 @@ function screenshotDraftImages(item, localFiles) {
       @media(pointer:coarse){.sales-visual .call-gap { opacity:1; min-height:32px; margin-block:-4px; }}
 
       .sales-visual {
-        font-size: 13px; line-height: 1.54; background: var(--bg); color: var(--ink);
+        font-size: 13px; line-height: 1.54; background: var(--ui-canvas, var(--bg)); color: var(--ink);
         font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
         display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative;
       }
@@ -4007,8 +4142,36 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .good { color: var(--ok); }
       .sales-visual .red { color: var(--err); }
       .sales-visual .orange { color: var(--warn); }
-      .sales-visual .primary { background: var(--cta-bg); color: var(--cta-fg); border-color: transparent; }
-      .sales-visual .primary:hover { background: var(--cta-bg); opacity: .86; }
+      .sales-visual .primary {
+        background: var(--ui-accent-grad, var(--cta-bg));
+        color: var(--cta-fg);
+        border-color: transparent;
+        box-shadow: var(--ui-shadow-cta, none);
+        transition: transform .15s ease, box-shadow .18s ease, opacity .15s ease;
+      }
+      .sales-visual .primary:hover { background: var(--ui-accent-grad, var(--cta-bg)); opacity: .94; transform: translateY(-0.5px); }
+      .sales-visual .v-ai-btn {
+        color: var(--ui-ai-accent, var(--purple));
+        background: var(--ui-ai-soft, var(--purple-soft));
+        border-color: var(--ui-ai-stroke, var(--purple-stroke));
+        font-weight: 600;
+      }
+      .sales-visual .v-ai-btn:hover { background: color-mix(in srgb, var(--ui-ai-accent, var(--purple)) 16%, transparent); }
+      .sales-visual .v-dossier-toggle[aria-expanded="true"] {
+        background: var(--surface);
+        border-color: var(--line);
+        color: var(--heading);
+      }
+      .sales-visual button.v-stage-pill {
+        min-height: 22px;
+        padding: 1px 8px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+      .sales-visual button.v-stage-pill:hover {
+        background: color-mix(in srgb, var(--ui-accent, var(--blue)) 18%, transparent);
+      }
       .sales-visual .plain, .sales-visual .ico, .sales-visual .txt { background: none; border-color: transparent; }
       .sales-visual .ico { width: 29px; padding: 0; flex: none; }
       .sales-visual .txt { padding: 2px 4px; color: var(--focus); min-height: 24px; }
@@ -4031,9 +4194,136 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .tabs button.on { color: var(--ink); font-weight: 600; }
       .sales-visual .tabs button.on:after { position: absolute; content: ""; height: 2px; bottom: -1px; left: 3px; right: 3px; background: var(--ink); border-radius: 2px; }
       .sales-visual .tabs button:not(.on):hover { color: var(--ink); }
-      .sales-visual .container { display: grid; min-height: 0; flex: 1; grid-template-columns: var(--left,296px) minmax(0,1fr); position: relative; }
-      .sales-visual .container.hideR { grid-template-columns: var(--left,296px) minmax(0,1fr); }
-      .sales-visual .hideR aside { display: none; }
+      .sales-visual .container {
+        display: grid; min-height: 0; flex: 1;
+        padding: 8px 10px 10px;
+        gap: 10px;
+        grid-template-columns: var(--left, 260px) minmax(0, 1fr) 316px;
+        position: relative;
+      }
+      .sales-visual .container.hideR { grid-template-columns: var(--left, 260px) minmax(0, 1fr); }
+      .sales-visual .hideR aside.dossier-island { display: none; }
+      /* 第三浮岛：核心情报归纳 */
+      .sales-visual .dossier-island {
+        border-left: 0;
+        background: var(--ui-surface, var(--bg));
+      }
+      .sales-visual .dos-head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 46px;
+        padding: 8px 12px 8px 15px;
+        border-bottom: 1px solid var(--line);
+      }
+      .sales-visual .dos-head strong { font-size: 13.5px; letter-spacing: -.01em; color: var(--heading); }
+      .sales-visual .dos-scroll { padding: 12px 13px 16px; display: flex; flex-direction: column; gap: 12px; }
+      .sales-visual .dos-block {
+        display: flex; flex-direction: column; gap: 8px;
+        padding: 11px 12px;
+        border-radius: var(--ui-r-card, 12px);
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+      .sales-visual .dos-summary-block {
+        background: color-mix(in srgb, var(--orange-soft) 55%, var(--bg));
+        border-color: var(--orange-stroke);
+      }
+      .sales-visual .dos-ai-block {
+        background: linear-gradient(145deg, var(--ui-ai-soft, var(--purple-soft)), var(--bg));
+        border-color: var(--ui-ai-stroke, var(--purple-stroke));
+      }
+      .sales-visual .dos-label {
+        display: flex; align-items: center; justify-content: space-between;
+        font-size: 11.5px; font-weight: 650; color: var(--muted); letter-spacing: .02em;
+      }
+      .sales-visual .dos-label > span { display: inline-flex; align-items: center; gap: 6px; }
+      .sales-visual .dos-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--subtle); }
+      .sales-visual .dos-dot.accent { background: var(--ui-accent, var(--blue)); }
+      .sales-visual .dos-dot.warn { background: var(--orange); }
+      .sales-visual .dos-dot.ai { background: var(--ui-ai-accent, var(--purple)); }
+      .sales-visual .dossier-island .sales-ctx-strip {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+      }
+      .sales-visual .dossier-island .sales-ctx-chip {
+        display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+        padding: 7px 9px;
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        min-width: 0;
+      }
+      .sales-visual .dossier-island .sales-ctx-k { font-size: 11px; color: var(--muted); }
+      .sales-visual .dossier-island .sales-ctx-btn,
+      .sales-visual .dossier-island .sales-ctx-val {
+        font-size: 12.5px; font-weight: 600; color: var(--heading);
+        max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere;
+        padding: 0; min-height: 0; border: 0; background: transparent;
+      }
+      .sales-visual .dossier-island .sales-ctx-btn:hover { color: var(--focus); background: transparent; }
+      .sales-visual .dossier-island .journey {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 5px;
+        margin-top: 2px;
+        max-width: none;
+      }
+      .sales-visual .dossier-island .journey button {
+        width: 100%;
+        min-height: 28px;
+        padding: 4px 8px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--bg);
+        justify-content: flex-start;
+        gap: 6px;
+        font-size: 11.5px;
+      }
+      .sales-visual .dossier-island .journey button:after { display: none; }
+      .sales-visual .dossier-island .journey button.here {
+        border-color: var(--blue-stroke);
+        background: var(--blue-soft);
+        color: var(--focus);
+      }
+      .sales-visual .dossier-island .journey button.past {
+        border-color: var(--green-stroke);
+        background: color-mix(in srgb, var(--green-soft) 55%, var(--bg));
+      }
+      .sales-visual .sales-facts-missing-toggle {
+        white-space: normal;
+        justify-content: flex-start;
+        align-items: flex-start;
+        text-align: left;
+        width: 100%;
+        height: auto;
+        min-height: 34px;
+        padding: 7px 10px;
+        line-height: 1.5;
+        border-radius: 9px;
+      }
+      .sales-visual .dossier-island .card { margin-bottom: 0; padding: 10px 11px; border-radius: 10px; }
+      .sales-visual .v-ai-cta {
+        width: 100%;
+        min-height: 38px;
+        padding: 8px 12px;
+        border-radius: 11px;
+        border: 1px solid var(--ui-ai-stroke, var(--purple-stroke));
+        background: var(--ui-ai-accent, var(--purple));
+        color: #fff;
+        font-weight: 600;
+        font-size: 13px;
+        letter-spacing: .01em;
+        box-shadow: 0 8px 18px -10px color-mix(in srgb, var(--ui-ai-accent, var(--purple)) 72%, transparent);
+      }
+      .sales-visual .v-ai-cta:hover { background: var(--ui-ai-accent, var(--purple)); opacity: .92; }
       .sales-visual .v-list-tools { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
       .sales-visual .v-list-tools select { flex: 1; height: 28px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); font-size: 12px; color: var(--ink); }
       .sales-visual .v-exposed-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
@@ -4053,41 +4343,64 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .v-profile-tab { padding: 16px 22px; display: flex; flex-direction: column; gap: 14px; }
       .sales-visual .v-transfer-list { display: flex; flex-direction: column; gap: 8px; }
       .sales-visual .v-transfer-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); display: flex; flex-direction: column; gap: 6px; }
-      .sales-visual .col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); position: relative; }
+      .sales-visual .col {
+        display: flex; flex-direction: column; min-height: 0; min-width: 0;
+        background: var(--ui-surface, var(--bg));
+        border: 1px solid var(--ui-hairline, var(--line));
+        border-radius: var(--ui-r-island, 16px);
+        box-shadow: var(--ui-shadow, none);
+        overflow: hidden;
+        position: relative;
+      }
       .sales-visual .scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; flex: 1; }
-      .sales-visual .customers { border-right: 1px solid var(--line); }
-      .sales-visual .leftTop { padding: 14px 13px 0; border-bottom: 1px solid var(--line); }
-      .sales-visual .seg { display: flex; padding: 3px; background: var(--well); border: 1px solid var(--line); border-radius: 8px; gap: 2px; margin-bottom: 12px; }
-      .sales-visual .seg button { border: 0; flex: 1; background: none; color: var(--muted); line-height: 18px; min-height: 25px; padding: 2px 6px; }
+      .sales-visual .customers { border-right: 0; }
+      .sales-visual .leftTop { padding: 13px 13px 0; border-bottom: 1px solid var(--line); }
+      .sales-visual .seg { display: flex; padding: 3px; background: var(--well); border: 1px solid var(--line); border-radius: 10px; gap: 2px; margin-bottom: 10px; }
+      .sales-visual .seg button { border: 0; flex: 1; background: none; color: var(--muted); line-height: 18px; min-height: 26px; padding: 2px 6px; border-radius: 7px; }
       .sales-visual .seg .on { background: var(--pill-active-bg); color: var(--ink); box-shadow: var(--pill-active-shadow); font-weight: 600; }
-      .sales-visual .search { border: 1px solid var(--line-strong); height: 32px; font-size: 12px; color: var(--muted); padding: 0 9px; border-radius: 7px; gap: 6px; }
-      .sales-visual .search:focus-within { border-color: var(--blue); }
+      .sales-visual .search { border: 1px solid var(--line-strong); height: 33px; font-size: 12px; color: var(--muted); padding: 0 10px; border-radius: 10px; gap: 6px; background: var(--surface); }
+      .sales-visual .search:focus-within { border-color: var(--blue); background: var(--bg); box-shadow: 0 0 0 3px var(--blue-soft); }
       .sales-visual .search input { flex: 1; outline: none; color: var(--ink); width: 100%; }
       .sales-visual .search kbd { font: 11px inherit; color: var(--muted); white-space: nowrap; font-size: 10px; }
-      .sales-visual .leftTop .tabs { height: 40px; gap: 0; justify-content: space-between; }
+      .sales-visual .leftTop .tabs { height: 39px; gap: 0; justify-content: space-between; }
       .sales-visual .leftTop .tabs button { font-size: 12px; padding: 0 3px; }
-      .sales-visual .person { display: flex; align-items: flex-start; white-space: normal; padding: 14px; border: 0; border-radius: 0; border-bottom: 1px solid var(--line-soft); width: 100%; gap: 10px; text-align: left; }
-      .sales-visual .person.on { background: var(--blue-soft); box-shadow: inset 3px 0 var(--blue); }
+      .sales-visual .v-people { padding: 6px; }
+      .sales-visual .person {
+        display: flex; align-items: flex-start; white-space: normal;
+        padding: 10px 11px; margin-bottom: 3px;
+        border: 1px solid transparent; border-radius: 11px;
+        width: 100%; gap: 10px; text-align: left;
+        transition: background .14s ease, border-color .14s ease;
+      }
+      .sales-visual .person:hover { background: var(--surface); }
+      .sales-visual .person.on {
+        background: var(--blue-soft);
+        border-color: var(--blue-stroke);
+        box-shadow: inset 3px 0 0 var(--blue);
+      }
       .sales-visual .person .name { gap: 6px; }
       .sales-visual .person b { font-size: 13px; }
       .sales-visual .person .detail { font-weight: 400; margin: 3px 0; color: var(--heading); }
       .sales-visual .person small { font-size: 11.5px; font-weight: 400; }
-      .sales-visual .avatar { height: 31px; width: 31px; border-radius: 9px; background: var(--well); color: var(--muted); justify-content: center; flex: none; font-size: 13px; font-weight: 600; }
-      .sales-visual .on .avatar { background: var(--blue-soft); color: var(--focus); }
-      .sales-visual .afoot { border-top: 1px solid var(--line); padding: 7px 13px; font-size: 12px; color: var(--muted); }
+      .sales-visual .avatar { height: 31px; width: 31px; border-radius: 10px; background: var(--well); color: var(--muted); justify-content: center; flex: none; font-size: 13px; font-weight: 600; }
+      .sales-visual .on .avatar { background: var(--bg); color: var(--focus); border: 1px solid var(--blue-stroke); }
+      .sales-visual .afoot { border-top: 1px solid var(--line); padding: 7px 13px; font-size: 12px; color: var(--muted); background: var(--surface); }
       .sales-visual .sash { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; z-index: 2; }
       .sales-visual .sash:hover { background: var(--blue-soft); }
       .sales-visual .customers .sash { right: -4px; }
       .sales-visual aside .sash { left: -4px; }
-      .sales-visual .chatTop { padding: 16px 21px 0; border-bottom: 1px solid var(--line); }
+      .sales-visual .chatTop { padding: 14px 20px 0; border-bottom: 1px solid var(--line); }
       .sales-visual .chatTop .row.meta { margin-top: 4px; font-size: 12px; color: var(--muted); gap: 8px; }
-      .sales-visual .chatTop .tabs { height: 39px; margin-top: 5px; }
-      .sales-visual .chatTop .tabs button { font-size: 12px; padding: 0 2px; }
+      .sales-visual .chatTop .tabs { height: 37px; margin-top: 5px; }
+      .sales-visual .chatTop .tabs button { font-size: 12.5px; padding: 0 3px; }
       .sales-visual .chatTop .tabs button.on:after, .sales-visual aside .tabs .on:after { background: var(--blue); left: 0; right: 0; }
       .sales-visual .chatTop .tabs button.on { color: var(--focus); }
-      .sales-visual .chatTop .name { gap: 8px; }
-      .sales-visual .chatTop .line { gap: 5px; }
-      .sales-visual .chatTop h1 { letter-spacing: -.2px; }
+      .sales-visual .chatTop .name { gap: 8px; flex: 1 1 200px; min-width: 0; }
+      .sales-visual .chatTop > .line:first-child { flex-wrap: wrap; gap: 6px 10px; }
+      .sales-visual .chatTop .controls { gap: 5px; flex-wrap: wrap; }
+      .sales-visual .chatTop .controls button { padding: 3px 8px; gap: 4px; font-size: 12px; border-radius: 8px; }
+      .sales-visual .chatTop .line { gap: 6px; }
+      .sales-visual .chatTop h1 { letter-spacing: -.02em; }
       .sales-visual .v-flow { padding: 12px 22px 16px; display: flex; flex-direction: column; gap: 15px; }
       .sales-visual .v-flow>* { flex: none; }
       .sales-visual .v-latest-day { display: flex; flex-direction: column; min-height: 100%; gap: inherit; }
@@ -4105,22 +4418,22 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .who .txt:hover { color: var(--focus); }
       .sales-visual .bubble { padding: 9px 13px; color: var(--heading); font-size: 14px; line-height: 1.65; border: 1px solid var(--line); background: var(--surface); border-radius: 2px 10px 10px 10px; overflow-wrap: anywhere; white-space: pre-line; }
       .sales-visual .mine .bubble { border-color: var(--blue-stroke); background: var(--blue-soft); border-radius: 10px 2px 10px 10px; }
-      .sales-visual .callout { width: min(90%,465px); margin: 1px auto; border: 1px solid var(--line); padding: 11px 13px; border-radius: 10px; background: var(--bg); }
+      .sales-visual .callout { width: min(92%, 480px); margin: 2px auto; border: 1px solid var(--ui-hairline-strong, var(--line)); padding: 11px 14px; border-radius: 13px; background: var(--surface); box-shadow: 0 4px 14px -8px rgba(20, 22, 26, .12); }
       .sales-visual .sound { height: 23px; display: flex; align-items: center; gap: 2px; overflow: hidden; max-width: 170px; padding: 0 4px; }
-      .sales-visual .sound i { flex: 1; min-width: 1px; border-radius: 2px; background: var(--blue); opacity: .63; }
+      .sales-visual .sound i { flex: 1; min-width: 1px; border-radius: 2px; background: var(--blue); opacity: .72; }
       .sales-visual .callout summary { display: flex; align-items: center; gap: 7px; list-style: none; font-size: 12px; }
       .sales-visual .callout summary::marker { content: ""; }
       .sales-visual .callout summary>svg { color: var(--blue); }
       .sales-visual .callout .minor { margin-top: 7px; }
       .sales-visual .callout[open] .trans { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
-      .sales-visual .internal { margin: 0 25px; background: var(--surface); padding: 9px 13px; border-left: 2px solid var(--line-strong); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .sales-visual .internal { margin: 0 22px; background: var(--surface); padding: 9px 13px; border-radius: 10px; border: 1px solid var(--line); border-left: 3px solid var(--blue-stroke); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
       .sales-visual .internal svg { width: 14px; }
-      .sales-visual .inputArea { padding: 4px 19px 15px; }
-      .sales-visual .quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 9px; }
-      .sales-visual .quick button { font-size: 12px; min-height: 25px; padding: 2px 8px; color: var(--quiet); border-color: var(--line); }
+      .sales-visual .inputArea { padding: 6px 18px 14px; }
+      .sales-visual .quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+      .sales-visual .quick button { font-size: 12px; min-height: 25px; padding: 2px 9px; color: var(--quiet); border-color: var(--line); border-radius: 999px; }
       .sales-visual .quick button.on { background: var(--blue-soft); color: var(--focus); border-color: var(--blue-stroke); }
-      .sales-visual .box { border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--composer-shadow); background: var(--bg); }
-      .sales-visual .box:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+      .sales-visual .box { border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--composer-shadow); background: var(--bg); transition: border-color .16s ease, box-shadow .18s ease; }
+      .sales-visual .box:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft), var(--composer-shadow); }
       .sales-visual .box textarea { display: block; width: 100%; min-height: 54px; max-height: 104px; resize: none; padding: 12px 14px 4px; outline: none; line-height: 1.55; font-size: 14px; }
       .sales-visual .composeFoot { padding: 7px 10px 9px; gap: 3px; flex-wrap: wrap; }
       .sales-visual .composeFoot small { margin-left: 6px; font-size: 11.5px; gap: 4px; }
@@ -4163,35 +4476,36 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .rin { display: none; }
       .sales-visual .mob, .sales-visual .narrow { display: none; }
       .sales-visual .scrim { display: none; }
-      @media(max-width:1250px) {
-        .sales-visual .container { grid-template-columns: var(--left,256px) minmax(0,1fr); }
+      @media(max-width:1200px) {
+        .sales-visual .container { grid-template-columns: var(--left, 246px) minmax(0, 1fr) 292px; gap: 8px; padding: 8px; }
+        .sales-visual .container.hideR { grid-template-columns: var(--left, 246px) minmax(0, 1fr); }
         .sales-visual .top { padding: 0 11px; gap: 8px; }
         .sales-visual .top .tabs { gap: 11px; }
         .sales-visual .v-flow { padding: 11px 15px; gap: 12px; }
         .sales-visual .inputArea { padding-inline: 14px; }
         .sales-visual .chatTop { padding: 12px 15px 0; }
         .sales-visual .rs { padding: 10px; }
-        .sales-visual .person { padding: 12px 11px; }
+        .sales-visual .person { padding: 10px; }
         .sales-visual .card { padding: 12px; }
         .sales-visual .wide { display: none; }
         .sales-visual .bubble { font-size: 13.5px; }
       }
       @media(max-height:820px) {
         .sales-visual .v-flow { gap: 10px; padding-block: 9px; }
-        .sales-visual .person { padding-block: 10px; }
+        .sales-visual .person { padding-block: 9px; }
         .sales-visual .card { padding: 12px; }
-        .sales-visual .chatTop { padding-top: 11px; }
-        .sales-visual .inputArea { padding-bottom: 11px; }
+        .sales-visual .chatTop { padding-top: 10px; }
+        .sales-visual .inputArea { padding-bottom: 10px; }
         .sales-visual .box textarea { min-height: 45px; padding-top: 9px; }
         .sales-visual .callout { padding-block: 9px; }
       }
-      @media(max-width:1070px) {
-        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: 252px minmax(0,1fr); }
+      @media(max-width:1160px) {
+        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: 248px minmax(0, 1fr); }
         .sales-visual aside.col { display: none; }
-        .sales-visual .container.showR aside { display: flex; position: absolute; inset: 0 0 0 auto; width: min(354px,94%); z-index: 6; }
+        .sales-visual .container.showR aside.col { display: flex; position: absolute; inset: 8px 8px 8px auto; width: min(354px, 92%); z-index: 8; box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .24)); }
         .sales-visual .narrow { display: inline-flex; }
         .sales-visual .sash, .sales-visual .top .sep { display: none; }
-        .sales-visual .container.showR .scrim { display: block; position: absolute; inset: 0; z-index: 5; background: var(--ui-scrim); }
+        .sales-visual .container.showR .scrim { display: block; position: absolute; inset: 0; z-index: 6; background: var(--ui-scrim); }
         .sales-visual .top .controls { gap: 2px; }
       }
       @media(max-width:810px) {
@@ -4203,9 +4517,10 @@ function screenshotDraftImages(item, localFiles) {
         .sales-visual .controls { gap: 2px; }
       }
       @media(max-width:745px) {
-        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: minmax(0,1fr); }
+        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: minmax(0,1fr); padding: 4px; gap: 0; }
+        .sales-visual .col { border-radius: 12px; }
         .sales-visual .customers { display: none; }
-        .sales-visual .container.showL .customers { display: flex; position: absolute; inset: 0 auto 0 0; z-index: 6; width: min(340px,94%); }
+        .sales-visual .container.showL .customers { display: flex; position: absolute; inset: 4px auto 4px 4px; z-index: 8; width: min(340px,92%); box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .24)); }
         .sales-visual .container.showL .scrim { display: block; position: absolute; inset: 0; z-index: 5; background: var(--ui-scrim); }
         .sales-visual .mob { display: inline-flex; }
         .sales-visual .desk { display: none!important; }
@@ -6974,7 +7289,9 @@ function screenshotDraftImages(item, localFiles) {
         width: 100%;
         display: flex;
         flex-direction: column;
-        background: var(--bg);
+        padding: 8px 10px 10px;
+        gap: 10px;
+        background: var(--ui-canvas, var(--bg));
         color: var(--ink);
         position: relative;
         overflow: hidden;
@@ -6982,9 +7299,11 @@ function screenshotDraftImages(item, localFiles) {
       .cx-topbar {
         flex: none;
         min-height: 50px;
-        padding: 8px 20px;
-        border-bottom: 1px solid var(--line);
-        background: var(--bg);
+        padding: 8px 18px;
+        border: 1px solid var(--ui-hairline, var(--line));
+        border-radius: var(--ui-r-island, 16px);
+        background: var(--ui-surface, var(--bg));
+        box-shadow: var(--ui-shadow, none);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -6996,10 +7315,12 @@ function screenshotDraftImages(item, localFiles) {
         gap: 8px;
         min-width: 0;
       }
+      .cx-topbar-title > svg { color: var(--ui-ai-accent, var(--purple)); }
       .cx-topbar-title h1 {
         margin: 0;
         font-size: 15.5px;
         font-weight: 600;
+        letter-spacing: -.01em;
         color: var(--heading);
       }
       .cx-topbar-actions {
@@ -7016,6 +7337,10 @@ function screenshotDraftImages(item, localFiles) {
         flex-direction: column;
         position: relative;
         overflow: hidden;
+        background: var(--ui-surface, var(--bg));
+        border: 1px solid var(--ui-hairline, var(--line));
+        border-radius: var(--ui-r-island, 16px);
+        box-shadow: var(--ui-shadow, none);
       }
       .cx-stream {
         flex: 1;
@@ -7263,16 +7588,19 @@ function screenshotDraftImages(item, localFiles) {
         display: grid;
         gap: 10px;
         padding: 0 16px 14px;
-        border-radius: 12px;
+        border-radius: 14px;
         background: var(--card);
-        border: 1px solid var(--line-strong);
+        border: 1px solid var(--ui-ai-stroke, var(--line-strong));
+        box-shadow: 0 6px 18px -12px rgba(94, 84, 232, .22);
       }
-      .cx-draft[data-stale="true"] { background: var(--surface); }
+      .cx-draft[data-stale="true"] { background: var(--surface); border-color: var(--line); box-shadow: none; }
       .cx-draft-head {
         min-height: 42px;
         margin: 0 -16px;
         padding: 0 8px 0 16px;
         border-bottom: 1px solid var(--line);
+        background: color-mix(in srgb, var(--ui-ai-soft, var(--purple-soft)) 45%, var(--card));
+        border-radius: 14px 14px 0 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -7292,7 +7620,7 @@ function screenshotDraftImages(item, localFiles) {
         color: var(--muted);
       }
       .cx-draft-tabs button:hover, .cx-rail-tabs button:hover { background: none; color: var(--ink); }
-      .cx-draft-tabs button[aria-selected="true"], .cx-rail-tabs button[aria-selected="true"] { border-bottom-color: var(--blue); color: var(--ink); font-weight: 600; }
+      .cx-draft-tabs button[aria-selected="true"], .cx-rail-tabs button[aria-selected="true"] { border-bottom-color: var(--ui-ai-accent, var(--blue)); color: var(--ui-ai-accent, var(--ink)); font-weight: 600; }
       .cx-draft-ops { flex: none; display: flex; align-items: center; gap: 8px; }
       .cx-draft-copy { border-color: transparent; }
       .cx-draft-foot { display: flex; flex-wrap: wrap; gap: 14px; }
@@ -7428,11 +7756,18 @@ function screenshotDraftImages(item, localFiles) {
       .cx-suggestions-compact .cx-sug { width: auto; max-width: 260px; flex: none; min-height: 26px; padding: 2px 0; border: 0; font-size: 12.5px; color: var(--muted); }
       .cx-suggestions-compact .cx-sug:hover:not(:disabled) { background: none; }
 
-      /* 右侧画像栏 */
-      .cx-main { flex: 1; min-height: 0; display: flex; position: relative; }
+      /* 右侧画像栏（独立浮岛） */
+      .cx-main { flex: 1; min-height: 0; display: flex; gap: 10px; position: relative; }
       .cx-main > .cx-body { min-width: 0; }
-      .cx-rail { width: 344px; flex: none; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; overflow-wrap: anywhere; }
-      .cx-shell[data-narrow] .cx-rail { position: absolute; inset: 0 0 0 auto; z-index: 6; width: min(360px, 100%); box-shadow: -12px 0 36px rgba(15, 17, 21, 0.16); }
+      .cx-rail {
+        width: 344px; flex: none; min-height: 0;
+        border: 1px solid var(--ui-hairline, var(--line));
+        border-radius: var(--ui-r-island, 16px);
+        background: var(--ui-surface, var(--bg));
+        box-shadow: var(--ui-shadow, none);
+        display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere;
+      }
+      .cx-shell[data-narrow] .cx-rail { position: absolute; inset: 0 0 0 auto; z-index: 6; width: min(360px, 100%); box-shadow: var(--ui-shadow-popover, -12px 0 36px rgba(15, 17, 21, 0.16)); }
       .cx-rail-veil { position: absolute; inset: 0; z-index: 5; background: rgba(15, 17, 21, 0.24); }
       .cx-rail-head { flex: none; padding: 16px 12px 0 20px; }
       .cx-rail-head h2 { font-size: 15.5px; }
@@ -7525,16 +7860,17 @@ function screenshotDraftImages(item, localFiles) {
       /* 统一输入框 */
       .cx-composer {
         border: 1px solid var(--line-strong);
-        border-radius: 14px;
+        border-radius: 15px;
         background: var(--card);
-        padding: 8px 10px 8px 12px;
+        padding: 9px 11px 9px 13px;
         display: grid;
         gap: 6px;
-        box-shadow: 0 2px 10px rgba(15, 17, 21, 0.04);
+        box-shadow: var(--composer-shadow, 0 2px 10px rgba(15, 17, 21, 0.04));
+        transition: border-color .16s ease, box-shadow .18s ease;
       }
       .cx-composer:focus-within {
-        border-color: var(--blue);
-        box-shadow: 0 0 0 3px var(--blue-soft);
+        border-color: var(--ui-ai-accent, var(--blue));
+        box-shadow: 0 0 0 3px var(--ui-ai-soft, var(--blue-soft)), var(--composer-shadow, 0 2px 10px rgba(15, 17, 21, 0.04));
       }
       .cx-composer[data-disabled="true"] {
         background: var(--surface);
@@ -7802,6 +8138,8 @@ function screenshotDraftImages(item, localFiles) {
       }
 
       @media (max-width: 640px) {
+        .cx-shell { padding: 4px; gap: 6px; }
+        .cx-topbar, .cx-body, .cx-rail { border-radius: 12px; }
         .cx-topbar { padding: 8px 12px; }
         .cx-stream-inner { padding: 16px 12px 20px; gap: 18px; }
         .cx-dock { padding: 8px 12px 12px; }
@@ -11095,11 +11433,20 @@ function screenshotDraftImages(item, localFiles) {
         setFolded(false);
         setPicked(null);
       }, [day]);
-      if (!view || v2Token?.cohortReviewFor !== owner) return null;
-      const ok = view.status === 'ok';
-      const items = view.items || [];
-      const selected = picked?.day === day && picked?.id === activeId;
+      const ok = view?.status === 'ok';
+      const items = view?.items || [];
       const compact = folded && items.length > 0;
+      const openPopover = Boolean(view && v2Token?.cohortReviewFor === owner && !compact && items.length > 0);
+      useEffect(() => {
+        if (!openPopover || typeof window === 'undefined') return;
+        const onKey = event => { if (event.key === 'Escape') setFolded(true); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [openPopover]);
+      if (!view || v2Token?.cohortReviewFor !== owner) return null;
+      const selected = picked?.day === day && picked?.id === activeId;
+      const clear = ok && !items.length;
+      const partial = !ok;
       const refresh = () => void reader.current?.refresh();
       const action = (text, icon, run, extra = {}) => visButton(text, run, 'review-action', icon, extra);
       function toggle() {
@@ -11116,32 +11463,47 @@ function screenshotDraftImages(item, localFiles) {
       }
       const message = ok ? '本批暂无待核对客户' : view.status === 'partial'
         ? '进线资料还不完整，暂时无法确认待核对人数。' : '暂时无法读取名单，请稍后重试。';
-      return h('section', { className: 'cohort-review' + (compact ? ' compact' : ''), 'aria-label': '上个业务日新客待核对' },
+      const miniAvatars = items.slice(0, 3).map(item => h('i', { key: item.customerId }, Array.from(item.customerName)[0]));
+      const ticks = Array.from({ length: 15 }, (_, idx) => h('i', {
+        key: idx,
+        className: idx === 7 ? 'hot' : idx % 4 === 0 ? 'mid' : undefined,
+      }));
+      const stateClass = clear ? ' is-clear' : partial ? ' is-partial' : '';
+      return h('div', { className: 'cohort-review-sky' },
+        h('section', {
+          className: 'cohort-review' + (compact ? ' compact' : '') + stateClass,
+          'aria-label': '上个业务日新客待核对',
+        },
         h('div', { className: 'review-head' },
-          h('div', { className: 'review-title' }, visIcon('list-check', 19), '上个业务日新客待核对',
+          h('div', { className: 'review-title' },
+            h('span', { className: 'review-orb', 'aria-hidden': true }),
+            '上个业务日新客待核对',
             ok && h('span', { className: 'review-count', 'aria-live': 'polite' }, view.actionable + ' 位')),
+          items.length > 0 && h('span', { className: 'review-avatars', 'aria-hidden': true }, ...miniAvatars),
           ok && h('span', { className: 'review-meta' },
-            Number(day.slice(5, 7)) + ' 月 ' + Number(day.slice(8)) + ' 日批次　截至 ' + clock(view.asOf)),
+            Number(day.slice(5, 7)) + ' 月 ' + Number(day.slice(8)) + ' 日批次 · 截至 ' + clock(view.asOf)),
           compact && selected && !items.some(item => item.customerId === picked.id) &&
             h('span', { className: 'review-note', role: 'status' }, '当前客户已移出待核对名单'),
+          !items.length && h('span', { className: 'review-inline-msg', role: 'status' }, message),
           h('div', { className: 'review-actions' },
             ok && action('刷新', 'refresh', refresh, { 'aria-label': '刷新名单' }),
+            !ok && action('重试', 'refresh', refresh),
             items.length > 0 && action(compact ? selected ? '返回名单' : '展开名单' : '收起',
               compact ? 'chevron-down' : 'chevron-up', toggle, { 'aria-expanded': !compact }))),
-        !items.length ? h('div', { className: 'review-message', role: 'status' },
-          visIcon(ok ? 'circle-check' : 'info-circle'), message, !ok && action('重试', 'refresh', refresh))
-          : !compact && h(Fragment, null,
-            h('div', { className: 'review-items' }, (expanded ? items : items.slice(0, 3)).map(item =>
-              h('button', { type: 'button', key: item.customerId, className: 'review-person',
-                onClick: () => pick(item.customerId), 'aria-label': '查看客户 ' + item.customerName + '，' + reviewReasons[item.reason] },
-                h('span', { className: 'review-avatar', 'aria-hidden': true }, Array.from(item.customerName)[0]),
-                h('span', { className: 'review-text' }, h('strong', { title: item.customerName }, item.customerName),
-                  h('span', null, reviewReasons[item.reason])),
-                h('span', { className: 'review-link' }, '查看客户', visIcon('chevron-right', 14))))),
-            h('div', { className: 'review-foot' },
-              h('span', null, visIcon('info-circle', 14), '仅根据已提交的材料判断。请先核对原记录，避免重复联系。'),
+        items.length > 0 && !compact && h('div', { className: 'review-popover' },
+          h('div', { className: 'review-items' }, (expanded ? items : items.slice(0, 3)).map(item =>
+            h('button', { type: 'button', key: item.customerId, className: 'review-person',
+              onClick: () => pick(item.customerId), 'aria-label': '查看客户 ' + item.customerName + '，' + reviewReasons[item.reason] },
+              h('span', { className: 'review-avatar', 'aria-hidden': true }, Array.from(item.customerName)[0]),
+              h('span', { className: 'review-text' }, h('strong', { title: item.customerName }, item.customerName),
+                h('span', null, reviewReasons[item.reason])),
+              h('span', { className: 'review-link' }, '查看客户', visIcon('chevron-right', 14))))),
+          h('div', { className: 'review-foot' },
+            h('span', null, visIcon('info-circle', 14), '仅根据已提交的材料判断。请先核对原记录，避免重复联系。'),
+            h('div', { className: 'review-foot-r' },
+              h('span', { className: 'review-ruler', 'aria-hidden': true }, ...ticks),
               items.length > 3 && action(expanded ? '只看前 3 位' : '展开其余 ' + (items.length - 3) + ' 位',
-                expanded ? 'chevron-up' : 'chevron-down', () => setExpanded(v => !v), { 'aria-expanded': expanded }))));
+                expanded ? 'chevron-up' : 'chevron-down', () => setExpanded(v => !v), { 'aria-expanded': expanded }))))));
     }
     // Sales archive and master-table receipts are different resources. Only
     // the followup endpoint can attest to a verified customer document.
@@ -12111,8 +12473,8 @@ function screenshotDraftImages(item, localFiles) {
         setTaskFocus(task || null);
         setSelectedId(id);
         onSelectCustomer?.(id);
-        // P2-01: 两栏重构后任务落在主栏 profile 标签内，不再启用已下线的旧右栏遮罩 showR
-        setDrawer('');
+        // 切客户时保留桌面端用户手动收起情报栏的偏好，仅收起窄屏抽屉遮罩
+        setDrawer(cur => cur === 'hideR' ? 'hideR' : '');
       }
       function resetScroll() {
         const list = shell.current?.querySelector('.v-people');
@@ -13452,43 +13814,81 @@ function screenshotDraftImages(item, localFiles) {
           onLocateEvidence: locateFactsEvidence,
         });
       };
+      const inspectorHidden = drawer === 'hideR';
+      const toggleInspector = () => setDrawer?.(cur => {
+        if (typeof window !== 'undefined' && window.innerWidth <= 1160) return cur === 'showR' ? '' : 'showR';
+        return cur === 'hideR' ? '' : 'hideR';
+      });
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
           h('div', { className: 'name' },
             setDrawer && visTool('users', '客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'mob'),
             h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
-            !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰') :
-              visPill(crmStages[card.stage] || '跟进中', 'blue')),
+            !editable ? visPill('只读') : h(Fragment, null,
+              h('button', {
+                type: 'button',
+                className: 'pill blue v-stage-pill',
+                disabled: busy,
+                'aria-label': '编辑阶段',
+                title: '点击切换客户阶段',
+                onClick: () => { openPopup(null); setEditor(cur => cur?.type === 'stage' ? null : { type: 'stage' }); },
+              }, crmStages[card.stage] || '跟进中'),
+              card.contactRestricted && visPill('勿扰', 'red'))),
           h('div', { className: 'controls' },
-            canUseCoach && !card.contactRestricted && visButton(coachReturn ? '回到军师' : '问 AI 军师', () => triggerCoachFromContext(), 'plain blue', 'sparkles'),
+            canUseCoach && !card.contactRestricted && visButton(coachReturn ? '回到军师' : '问 AI 军师', () => triggerCoachFromContext(), 'plain v-ai-btn', 'sparkles'),
             editable && visButton('登记成交', () => { openPopup(null); setEditor({ type: 'deal' }); }, 'plain', 'check'),
             wecomCustomerId(id) && visButton('在职交接', () => setTransferOpen(true), 'plain', 'user'),
             h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
+            setDrawer && visButton(inspectorHidden ? '展开情报' : '情报栏', toggleInspector, 'plain v-dossier-toggle', 'layout-sidebar-right', {
+              'aria-expanded': !inspectorHidden,
+              title: inspectorHidden ? '展开右侧核心情报归纳' : '收起右侧核心情报归纳',
+            }),
             tools)),
         h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
           i > 0 && h('span', null, '·'), h('span', { className: 'cut', title: text }, text)))),
-        detail.portraitSummary && h('p', { className: 'fine', style: { marginTop: '4px' } }, detail.portraitSummary),
-        h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
-          contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
-          contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
-            h(Fragment, null,
-              gradeReviewHintButton,
-              editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
-                disabled: busy,
-                onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
-              }))),
-          contextChip('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || ''), null),
-          contextChip('下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
-            ? (card.wakeAt ? ' · 唤醒 ' + card.wakeAt : '')
-            : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
-          card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
-          ...crmGradeMarks(card.grade)),
-        h(VisualStages, { card, reached: plan.data?.reachedStages, onShow: key => openPopup({ title: '阶段与评级', stage: key }) }),
         h('div', { className: 'line' },
           h('div', { className: 'tabs', role: 'tablist', 'aria-label': '客户档案内容切换' },
             ...[['chat', '聊天与录音'], ['profile', '画像与计划'], ['deals', '成交记录'], ['files', '附件']].map(([key, title]) =>
               visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
                 { key, role: 'tab', 'aria-selected': centerFeed === key })))));
+      const dossierIsland = h('aside', { className: 'dossier-island col', 'aria-label': '核心情报归纳' },
+        h('div', { className: 'dos-head' },
+          h('strong', null, '核心情报归纳'),
+          h('div', { className: 'row' },
+            !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰', 'red') : visPill('可跟进', 'green'),
+            setDrawer && visTool('x', '收起情报栏', () => setDrawer(typeof window !== 'undefined' && window.innerWidth <= 1160 ? '' : 'hideR'), 'plain'))),
+        h('div', { className: 'scroll dos-scroll' },
+          h('section', { className: 'dos-block' },
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '推进阶段与状态')),
+            h(VisualStages, { card, reached: plan.data?.reachedStages, onShow: key => openPopup({ title: '阶段与评级', stage: key }) }),
+            h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
+              contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
+              contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
+                h(Fragment, null,
+                  gradeReviewHintButton,
+                  editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
+                    disabled: busy,
+                    onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
+                  }))),
+              contextChip('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || ''), null),
+              contextChip('下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
+                ? (card.wakeAt ? ' · 唤醒 ' + card.wakeAt : '')
+                : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
+              card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
+              ...crmGradeMarks(card.grade))),
+          detail.portraitSummary && h('section', { className: 'dos-block dos-summary-block' },
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot warn' }), '客户摘要')),
+            h('p', { className: 'fine' }, detail.portraitSummary)),
+          centerFeed !== 'profile' && h('section', { className: 'dos-block' },
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '跟进计划')),
+            h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
+              onMaterial: item => openPopup({ title: '准备资料', material: item }) })),
+          centerFeed !== 'profile' && h('section', { className: 'dos-block' },
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), '四组事实画像')),
+            renderProfileSection(true)),
+          canUseCoach && !card.contactRestricted && h('section', { className: 'dos-block dos-ai-block' },
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), 'AI 军师')),
+            visButton(coachReturn ? '回到军师对话 →' : '进入 AI 军师出核价草稿 →', () => triggerCoachFromContext(), 'v-ai-cta', 'sparkles'))));
       const modal = (title, contents) => popup?.recording
         ? h(Modal, { title, variant:'transcript', onClose:()=>openPopup(null) }, contents)
         : h(Modal, { title, variant: popup?.fact ? 'plan-edit' : undefined, onClose: () => openPopup(null) },
@@ -13609,6 +14009,7 @@ function screenshotDraftImages(item, localFiles) {
                       h('span', null, ev.text || '—'));
                   }))
                   : caption('暂无跟进动态。'))),
+        dossierIsland,
         transferOpen && h(CustomerTransferModal, {
           id, customerName: shortName, canOffer: editable,
           onClose: () => setTransferOpen(false),

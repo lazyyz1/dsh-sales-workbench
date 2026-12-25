@@ -100,7 +100,7 @@ test('FE-1B · 客户档案两栏布局：移除顶部日程轴/命令栏/7日�
     states: [{ version: 4, canEdit: true, readOnly: false, customer: wonCard }],
   });
   const wonView = render({ tag: WonPanel, props: { id: wonCard.id, canEdit: true }, children: [] });
-  assert.equal(findAll(wonView, n => n.tag === 'aside').length, 0);
+  assert.equal(findAll(wonView, n => n.tag === 'aside' && n.props?.className === 'dossier-island col').length, 1, '渲染可折叠的核心情报归纳浮岛');
   assert.doesNotMatch(text(wonView), /近 7 天互动/);
   assert.match(text(wonView), /聊天与录音.*画像与计划.*成交记录.*附件/);
   assert.ok(findAll(wonView, n => n.tag === 'button' && text(n) === '登记成交').length >= 1, '已成交客户仍支持继续登记多笔成交');
