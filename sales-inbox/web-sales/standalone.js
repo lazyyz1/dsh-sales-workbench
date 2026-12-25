@@ -343,7 +343,24 @@ function start() {
   byId('open').addEventListener('click', () => drawer(true));
   byId('close').addEventListener('click', () => drawer(false));
   byId('shade').addEventListener('click', () => drawer(false));
-  narrow.addEventListener('change', () => drawer(false));
+  const toggle = byId('nav-toggle');
+  function collapseNav(collapsed) {
+    if (!toggle) return;
+    host.classList.toggle('nav-collapsed', collapsed);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.title = collapsed ? '展开侧栏' : '收起侧栏';
+    toggle.setAttribute('aria-label', toggle.title);
+  }
+  if (toggle) {
+    toggle.addEventListener('click', () => {
+      if (!narrow.matches) collapseNav(!host.classList.contains('nav-collapsed'));
+    });
+    toggle.hidden = false;
+  }
+  narrow.addEventListener('change', () => {
+    collapseNav(false);
+    drawer(false);
+  });
   window.addEventListener('keydown', e => { if (e.key === 'Escape') drawer(false); });
   byId('logout').addEventListener('click', e => { e.preventDefault(); logout(); });
   byId('retry').addEventListener('click', () => location.reload());

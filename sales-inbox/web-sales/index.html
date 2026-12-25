@@ -25,11 +25,14 @@
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <strong>公司工作台</strong>
+        <button id="nav-toggle" hidden type="button" aria-label="收起侧栏" title="收起侧栏" aria-expanded="true" aria-controls="navigation account">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16M16 9l-3 3 3 3"/></svg>
+        </button>
         <button id="close" type="button" aria-label="收起销售目录">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5"/></svg>
         </button>
       </div>
-      <nav aria-label="工作台导航">
+      <nav id="navigation" aria-label="工作台导航">
         <button type="button" id="sales" aria-expanded="true" aria-controls="modules">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M9 9v11"/></svg>
           销售
@@ -41,7 +44,7 @@
           老板看板
         </a>
       </nav>
-      <footer>
+      <footer id="account">
         <div class="identity">
           <span id="avatar" aria-hidden="true"></span>
           <div><strong id="name"></strong><small id="role"></small></div>

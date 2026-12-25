@@ -1,0 +1,73 @@
+/* Shared defaults. The sales client scopes these to .sales-native inside its host. */
+:root {
+  --ui-bg: #fff;
+  --ui-surface: #f8f9fb;
+  --ui-recessed: var(--ui-surface);
+  --ui-hover: #f3f5f8;
+  --ui-rail-bg: var(--ui-bg);
+  --ui-nav-bg: var(--ui-rail-bg);
+  --ui-ink: #111318;
+  --ui-heading: #1c1f26;
+  --ui-muted: #5c6370;
+  --ui-subtle: #8b93a2;
+  --ui-line: #eaecef;
+  --ui-line-strong: #d9dde5;
+  --ui-accent: #205ed2;
+  --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 8%, transparent);
+  --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  --ui-on-accent: #fff;
+  --ui-focus: var(--ui-accent);
+  --ui-action-bg: var(--ui-ink);
+  --ui-action-fg: var(--ui-bg);
+  --ui-success: #18a058;
+  --ui-success-soft: rgba(24, 160, 88, .08);
+  --ui-danger: #e5484d;
+  --ui-danger-soft: rgba(229, 72, 77, .08);
+  --ui-warning: #d97706;
+  --ui-warning-text: #ab5a03;
+  --ui-success-text: #107946;
+  --ui-danger-text: #ce313e;
+  --ui-scrim: #13182040;
+  --ui-backdrop: rgba(17, 19, 24, .28);
+  --ui-shadow: 0 2px 10px rgba(17, 19, 24, .04);
+  --ui-login-shadow: 0 15px 44px -28px #19294645;
+  --ui-qr-bg: #fff;
+}
+:root[data-theme="dark"] {
+  --ui-bg: #0b0c0e;
+  --ui-surface: #111317;
+  --ui-recessed: #16181d;
+  --ui-hover: #1e2128;
+  --ui-ink: #f3f4f6;
+  --ui-heading: #e4e6eb;
+  --ui-muted: #98a0ad;
+  --ui-subtle: #6d7482;
+  --ui-line: #1e2128;
+  --ui-line-strong: #2b303a;
+  --ui-accent: #5c9dff;
+  --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 28%, transparent);
+  --ui-on-accent: #0b0c0e;
+  --ui-focus: #82b1ff;
+  --ui-success: #30c472;
+  --ui-success-soft: rgba(48, 196, 114, .12);
+  --ui-danger: #f87171;
+  --ui-danger-soft: rgba(248, 113, 113, .13);
+  --ui-warning: #f59e0b;
+  --ui-warning-text: #fcb44c;
+  --ui-success-text: #52d794;
+  --ui-danger-text: #fc8686;
+  --ui-backdrop: rgba(0, 0, 0, .56);
+  --ui-shadow: none;
+}
+/* Preserve selected states in older embedded browsers. */
+@supports not (color: color-mix(in srgb, red, transparent)) {
+  :root {
+    --ui-accent-soft: rgba(32, 94, 210, .08);
+    --ui-accent-stroke: rgba(32, 94, 210, .22);
+  }
+  :root[data-theme="dark"] {
+    --ui-accent-soft: rgba(92, 157, 255, .12);
+    --ui-accent-stroke: rgba(92, 157, 255, .28);
+  }
+}

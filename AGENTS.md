@@ -12,7 +12,7 @@
 ## 分工、界面演进与分支
 
 - 2026-12-13 起，销售工作台的前端、后端、联调和发布由同一个开发组负责。
-- **现有外壳与后期方向**。独立销售入口和只读老板入口已有本地候选及隔离证据，不能据此认定线上已全面剥离 Harness。保留原入口、左侧多级目录和已定稿的白底、细线、单蓝。本期界面只改已确认的右侧内容。后续独立办公外壳与跨部门统一设计规范另行评审，不因存在独立入口就重做导航或扩展本期范围。
+- **界面演进**。独立销售入口和只读老板入口已有本地候选及隔离证据，不能据此认定线上已全面剥离 Harness。颜色和组件样式复用语义化 CSS 变量，不限定配色、目录形态或宿主外观。保留原入口、导航功能和日程，新方案确认后按页替换。跨部门统一设计另行评审。
 - **改版与灰度纪律**：大幅视觉风格升级或新增操作交互须先出原型确认定稿，再按页落地；新旧入口并存灰度期间，修改外壳、路由或静态资源不得破坏按人灰度切换、在途业务保护和一键回退路径。
 - `main` 只在部署后同步主工作台。实际版本按部署记录与环境核验，独立进线 M1 单独发布。
 - 日常开发从 `integration/sales-rebuild` 开 `feat/*` 分支，合入后删除。不要在 `main` 上开发或解决冲突。
@@ -27,6 +27,7 @@
 
   | 脚本 | 源码 | 产物 |
   |---|---|---|
+  | `node scripts/build-office-theme.mjs` | `scripts/office-theme.css` | 同步独立销售、只读看板、两处登录页和销售基础样式的变量块，随后重建电脑端 |
   | `node scripts/build-client.mjs` | `sales-inbox/client-src/` | `sales-inbox/client.js` |
   | `node scripts/build-mobile-client.mjs` | `mobile-client/src/` | `mobile-client/dist/` |
   | `node scripts/build-boss-board-client.mjs` | `boss-board/client-src/`、`boss-board/web-src/` | `boss-board/client.js`、`boss-board/web-entry.js` |

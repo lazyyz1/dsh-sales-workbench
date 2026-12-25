@@ -29,7 +29,7 @@ function run(args) {
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
-for (const script of ['build-client', 'build-mobile-client', 'build-boss-board-client']) {
+for (const script of ['build-office-theme', 'build-client', 'build-mobile-client', 'build-boss-board-client']) {
   run(['scripts/' + script + '.mjs', '--check']);
 }
 run(['--input-type=module', '-e',
