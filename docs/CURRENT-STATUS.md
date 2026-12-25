@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-25 18:10 复核。主工作台运行 `14038fd`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-25 18:43 复核。主工作台运行 `55f5ea3`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`14038fd`**（2026-12-25 18:09，7 个现有销售账号同步开放独立销售入口、V10 和电脑本人新客待核对卡） | 四组客户画像已上线并全员开启（`customerFacts`）。电脑端 AI 军师页已按定稿改版。电脑、手机与企微侧栏对话式军师、知识库全库检索和默认七款产品目录已上线。沿用 V3.1：保留 06 现行目录独立查重、提交即建档、人工列保护及跨负责人续办。总表增量状态已对账至 SQLite |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`55f5ea3`**（2026-12-25 18:43，电脑端客户列表改为「全部 / 已上传 / 未上传」分组与行状态胶囊，延续 7 账号独立销售入口、V10 与待核对卡） | 四组客户画像已上线并全员开启（`customerFacts`）。电脑端 AI 军师页已按定稿改版。电脑、手机与企微侧栏对话式军师、知识库全库检索和默认七款产品目录已上线。沿用 V3.1：保留 06 现行目录独立查重、提交即建档、人工列保护及跨负责人续办。总表增量状态已对账至 SQLite |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `14038fd`，`integration/sales-rebuild` 另含发布记录和契约状态更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `55f5ea3`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,13 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-25 18:43 · 主工作台 55f5ea3，客户列表改为「全部 / 已上传 / 未上传」分组
+
+- 生产程序由 `14038fdbc5a62b21851c1a16e966d51bbbe610dc` 切至 `55f5ea35d2e444c4b070ae7d2c0e576c0c219ca3`。`GET /sales/m-api/customers` 新增可选 `uploadState`（`all / uploaded / unuploaded`）与跨分页精确 `uploadCounts`，按「已确认聊天截图、未撤销通话录音、已保存 MD 转录、粘贴聊天」四类材料判定已上传（不含手写速记、未接通与待确认截图）；电脑端红框分组改为「全部 / 已上传 / 未上传」并在客户行展示上传状态胶囊，原 `planBucket / planCounts` 完整保留兼容手机端与既有契约。
+- 北京时间 18:42:42 进入维护窗口，18:43:05 完成切换与校验，总耗时约 22.86 秒。仅重启 Core 与网关，M1、Caddy 与全部线上配置/名单/drop-in 原样保持未变动。
+- 切换恢复点为 `/backup/dsh-sales/20261225-184242`（5 库 + 独立静态归档 `sales-static-1223-v1`，`verify_set` 与 `deleted=0` 均通过）。旧程序留存于 `/opt/dsh-sales-workbench-prev-14038fd-55f5ea3`，发布包留档于 `/backup/sales-release-55f5ea3`。回退时保留发布后新增数据与授权，严禁覆盖生产库。
+- 候选目录在云端 Linux Node 24.18.0（`dsh-sales`）完成四项构建检查、`verify.mjs --checks` 与 41 项专项全绿。切换后公网核验：`/office-login` 200、`/?sales-entry=workbench` 302、`/sales/m-api/customers` 401、`/sales/m-api/customers/cohort-review/mine` 401、`/api/boss-board/v1/summary?range=today` 404；Core 存储 `ready`、调度运行、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`；M1 与主库水位一致（835/835）；Core 与网关错误日志均为 0。
 
 ### 2026-12-25 · 主工作台 14038fd，现有销售账号全部开放
 
