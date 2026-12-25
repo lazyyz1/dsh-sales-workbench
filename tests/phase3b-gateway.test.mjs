@@ -1,10 +1,31 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
+import { request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { createSalesFixture } from './fixtures/phase2c-sales.mjs';
+
+test('Core 提前拒绝录音时限时收尾，未完成的上传连接不再接受签票', async t => {
+  let origin;
+  await createSalesFixture(t, { createPool:({coreUrl}) => {
+    origin = coreUrl;
+    return { shutdown:async () => {} };
+  } });
+  for (const path of ['/sales/m-api/customers/example/recordings','/sales/team-api/recordings-upload']) {
+    const result = await new Promise((resolve,reject) => {
+      const req = httpRequest(new URL(path,origin), {method:'POST',headers:{connection:'keep-alive'},
+        signal:AbortSignal.timeout(5000)}, res => {
+        res.once('end', () => { resolve([res.statusCode,res.headers.connection]); req.destroy(); });
+        res.on('error',reject).resume();
+      });
+      req.once('error',reject);
+      req.write(Buffer.alloc(1024));
+    });
+    assert.deepEqual(result,[401,'close']);
+  }
+});
 
 test('旧 TLS 网关在录音请求体停止发送时仍会限时返回原拒绝结果', async t => {
   const certificate = fileURLToPath(new URL('./fixtures/standalone-loopback-tls.json', import.meta.url));

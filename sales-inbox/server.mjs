@@ -8,7 +8,9 @@ import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { routeFor } from './core/routes.mjs';
 import { localRequest, trustedHarnessOrigins, writeResponse } from './node-http.mjs';
-import { createSalesGateway } from './sales-team-gateway.mjs';
+import { createSalesGateway, discardRecordingTail } from './sales-team-gateway.mjs';
+import { recordingUploadPath } from './recording-media.mjs';
+import { mobileRecordingUploadPath } from './modules/mobile-api/recording-links.mjs';
 import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
 import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
@@ -216,15 +218,25 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   const trustedOrigins = trustedHarnessOrigins(options.env || process.env);
   const server = createServer({ headersTimeout: 8000, requestTimeout: 605000 }, async (req, res) => {
+    // The proxy may reuse this socket for a PC ticket immediately after a
+    // rejected upload. Finish the inbound message or retire the socket first.
+    const path = req.url.split('?', 1)[0];
+    const respond = async result => {
+      if (req.method === 'POST' && !req.complete &&
+          (path === recordingUploadPath || mobileRecordingUploadPath.test(path))) {
+        await discardRecordingTail(req, res);
+      }
+      await writeResponse(res, result, req.method);
+    };
     try {
       const request = localRequest(req, 'http:', trustedOrigins, res);
-      await writeResponse(res, await dispatch(request), req.method);
+      await respond(await dispatch(request));
     } catch (error) {
       if (!(error instanceof RequestError)) logger.error('[sales-inbox] 独立入口请求失败', error.code || error.name);
       if (!res.headersSent && !res.destroyed) {
         const officeRequest = req.url?.startsWith('/office-api/');
-        await writeResponse(res, reply(error.status ?? 500, { error: error instanceof RequestError ? error.message : '工作台暂不可用',
-          ...(officeRequest && { code: error.code || (error.status === 403 ? 'ACCESS_DENIED' : 'OFFICE_REQUEST_FAILED') }) }), req.method);
+        await respond(reply(error.status ?? 500, { error: error instanceof RequestError ? error.message : '工作台暂不可用',
+          ...(officeRequest && { code: error.code || (error.status === 403 ? 'ACCESS_DENIED' : 'OFFICE_REQUEST_FAILED') }) }));
       }
     }
   });
