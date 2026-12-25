@@ -542,3 +542,6 @@ for (const { file, image, part, parts, top, height } of slices) {
 Core 配置 `customerFacts.backfill` 默认为 `{"customers":[],"perDay":0}`。仅在 on 或 shadow、命中负责人范围、且允许调用模型时，已有客户分析队列按白名单补跑。customers 使用完整工作台客户 ID 数组，支持标准 WECOM 编号和 local-wecom 编号，重复项只记一次。perDay 是每租户北京时间自然日首次入队的客户数上限，须为正安全整数。名单缺失、为空、包含无效编号，或限额为零、负数、小数、字符串时均不跑。配置不增加 HTTP 入口。
 
 入队记录与任务同时落库。重启沿用原任务，跨日续做不重复占用新名额。关闭或移出范围后停止领取，正常新提交不占补跑名额。补跑复用分段租约与重试规则，不触发旧综合分析、自动重评或飞书发布，日志仅记本轮入队数量。
+
+### 2026-12-25 截图与录音自动整理
+启用服务端截图自动入档开关后，新 async=1 截图仍返回 202，满足 SOP 的批次可以从 recognizing 直接入档并退出任务列表。服务端内部回执 filing 为 automatic-double-read。任务消失本身不代表成功，可刷新客户证据核实。同步入口及高风险确认契约不变。启用服务端录音自动整理开关后，画像的 actor 可为“客户方（录音自动整理）”，eligible 为 false。两个开关默认关闭，具体环境变量名见 `docs/sales-sop-rules.md`。

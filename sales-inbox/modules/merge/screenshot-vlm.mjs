@@ -54,7 +54,8 @@ export function createScreenshotVlm({ screenshotVlm = {}, mobileAi, modelOptions
     const started = performance.now();
     let retryAfter, responseReceived = false;
     try {
-      const content = [{ type: 'text', text: instruction }, { type: 'image_url',
+      const content = [{ type: 'text', text: instruction + (metrics?.independentReview ?
+        ' 独立核对原图，再加顶层布尔字段 safe。仅当明确是标题完整的单聊、每条气泡文字和左右方向清晰完整、无群聊、转发、引用、浮窗、拼接、遮挡和不明说话人时 safe 为 true。逐字检查数字和否定词，不能确定时必须 false。' : '') }, { type: 'image_url',
         image_url: { url: 'data:' + mimeType + ';base64,' + buffer.toString('base64') } }];
       const response = await withinSignal(fetchImpl(url, { method: 'POST', redirect: 'error', signal: deadline,
         headers: { authorization: 'Bearer ' + apiKey, 'content-type': 'application/json' },
@@ -77,6 +78,7 @@ export function createScreenshotVlm({ screenshotVlm = {}, mobileAi, modelOptions
       catch { result = null; }
       deadline.throwIfAborted();
       const parsed = extractSegment(result);
+      if (metrics?.independentReview) parsed.safe = result.safe === true;
       screenshot.messageCount = parsed.messages.length;
       receipt.success = true;
       return parsed;

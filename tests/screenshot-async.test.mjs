@@ -916,3 +916,25 @@ test('06 独立模式从真实截图确认走到档案任务，不读取旧目�
   assert.equal(svc.source.files.entries().length,1);
   assert.equal(svc.source.tasks.entries().length,1);
 });
+
+for (const scenario of ['一致','姓名冲突','方向不同','数字不同','不安全','复核失败','无标题','两张一致','混图','开关关闭']) {
+  test('自动入档独立复读 '+scenario,async t=>{
+    const f=setup(t,async(_, {body})=>{
+      const review=JSON.parse(body).messages[0].content[0].text.includes('独立核对原图');
+      if (review && scenario==='复核失败') return new Response('',{status:503});
+      const title=scenario==='姓名冲突'?'其他人':scenario==='无标题'||scenario==='混图'&&readByte(body)===2?'':'客户';
+      const direction=review&&scenario==='方向不同'?'o':'i';
+      const text=review&&scenario==='数字不同'?'我们有50名学生':'我们有15名学生';
+      return Response.json({choices:[{message:{content:JSON.stringify({t:title,m:[[direction,text]],safe:scenario!=='不安全'})}}]});
+    },{autoFile:scenario!=='开关关闭'});
+    const lead=f.lead('file');
+    const {pendingBatchId}=await f.upload(lead,{files:['两张一致','混图'].includes(scenario)?[1,2]:[1]});
+    await until(()=>drafts(f).length);
+    const row=drafts(f)[0];
+    assert.equal(row.batch_id,pendingBatchId);
+    const accepted=['一致','两张一致'].includes(scenario);
+    assert.equal(!!row.confirmed_at,accepted);
+    if (accepted) assert.equal(JSON.parse(row.payload_json).receipt.filing,'automatic-double-read');
+    assert.equal(f.storage.read(db=>db.prepare('SELECT count(*) n FROM confirmed_screenshot_batches').get().n),Number(accepted));
+  });
+}
