@@ -120,9 +120,9 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       safe['cache-control'] = 'no-store, no-transform';
     }
     if (frame && upstream.status === 200 && method === 'GET' && safe['content-type']?.startsWith('text/html')) {
-      await upstream.arrayBuffer(); // Consume the small authorized template before reusing the Core socket.
+      const page = await upstream.text();
       res.writeHead(200,safe);
-      return res.end(salesDocument(ui?.selected(identity,'sales')));
+      return res.end(salesDocument(page,ui?.selected(identity,'sales')));
     }
     res.writeHead(upstream.status,safe);
     if (!upstream.body || method === 'HEAD') {

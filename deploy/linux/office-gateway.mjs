@@ -757,6 +757,7 @@ export function createOfficeGateway({
     if (salesPage !== undefined) {
       delete headers['if-none-match'];
       delete headers['if-modified-since'];
+      headers['accept-encoding'] = 'identity';
     }
     if (hrSession) headers[hrIdentityHeader] = hrSigner.issue(hrSession, req.headers.cookie, req.method, req.url);
     if (forwardHost) headers.host = forwardHost;
@@ -790,14 +791,25 @@ export function createOfficeGateway({
       if (cookies.length) outHeaders['set-cookie'] = cookies;
       // Only substitute the authorized document. Preserve the original CSP,
       // redirects, error bodies and cookies. Never rewrite a business response.
-      if (salesPage !== undefined && upRes.statusCode === 200 &&
+      if (salesPage !== undefined && upRes.statusCode === 200 && !outHeaders['content-encoding'] &&
           /^text\/html\b/i.test(outHeaders['content-type'] || '')) {
-        upRes.resume();
-        for (const key of ['content-length','content-encoding','transfer-encoding','etag','last-modified'])
-          delete outHeaders[key];
-        outHeaders['cache-control'] = 'private, no-store';
-        res.writeHead(200,outHeaders);
-        return res.end(salesPage);
+        try {
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of upRes) {
+            size += chunk.length;
+            if (size > 256 * 1024) throw new Error('Unexpected sales frame size');
+            chunks.push(chunk);
+          }
+          const page = salesDocument(Buffer.concat(chunks).toString('utf8'), salesPage);
+          for (const key of ['content-length','transfer-encoding','etag','last-modified']) delete outHeaders[key];
+          outHeaders['cache-control'] = 'private, no-store';
+          res.writeHead(200,outHeaders);
+          return res.end(page);
+        } catch {
+          if (!res.destroyed && !res.headersSent) return errorReply(res,502,'UPSTREAM_UNAVAILABLE','无法读取销售页面');
+          return res.destroy();
+        }
       }
       res.writeHead(upRes.statusCode || 502, outHeaders);
       upRes.pipe(res);
@@ -1053,7 +1065,7 @@ export function createOfficeGateway({
         const proof = ui.configured && (pilot || await checkCoreSession(cookies, {salesOnly:true}));
         const current = proof?.status === 'ok' && proof.data.personId === session.personId &&
           proof.data.tenantId === session.tenantId && proof.data.pluginRoles.sales;
-        salesPage = salesDocument(current && ui.selected(proof.data,'sales'));
+        salesPage = Boolean(current && ui.selected(proof.data,'sales'));
       }
       const instance = await pool.ensure(identity);
       const switchTo = plugin === 'sales' || plugin === 'boss' ? plugin : hr ? 'hr' : null;

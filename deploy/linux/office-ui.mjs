@@ -26,14 +26,8 @@ export function classicDocument(html, css) {
 
 // A single document selects both the CSS and the component tree. Never
 // replace the document in a live iframe while a draft or upload is in flight.
-let salesPages;
-export function salesDocument(v10) {
-  if (!salesPages) {
-    const page = read('../../sales-inbox/sales-team.html');
-    salesPages = {
-      classic:classicDocument(page, '../../sales-inbox/sales-team-classic.css'),
-      modern:page.replace('<html ', '<html data-office-ui="v10" '),
-    };
-  }
-  return v10 ? salesPages.modern : salesPages.classic;
+export function salesDocument(page, v10) {
+  if (!page.includes('href="/sales/team-static/workbench.js"')) return page;
+  return v10 ? page.replace('<html ', '<html data-office-ui="v10" ')
+    : classicDocument(page, '../../sales-inbox/sales-team-classic.css');
 }
