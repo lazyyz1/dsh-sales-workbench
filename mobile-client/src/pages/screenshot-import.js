@@ -32,7 +32,7 @@ export async function sendScreenshots({ request, path, files, signal }) {
   if (result?.status === 'recognizing' && result.pendingBatchId) {
     if (receipt.ownsBatch(result.pendingBatchId)) shotJobs.originals.set(result.pendingBatchId, ready);
     void shotJobs.kick();
-    say('已提交识别，可以先处理别的客户，识别好了会提醒你核对');
+    say('已提交识别，可以先处理别的客户。需要核对时会提醒你');
   } else if (receipt.allReused) {
     say('已复用历史已核对截图（无需重复识别）');
   } else if (result?.status === 'pending_confirmation' && !Array.isArray(result.messages)) {

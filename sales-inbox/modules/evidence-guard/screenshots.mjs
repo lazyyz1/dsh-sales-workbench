@@ -702,7 +702,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return { batch, authorized, at };
   }
 
-  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, includeAnchors, coachEligible, highRiskConfirmed, riskVersion, ...identity }) {
+  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, includeAnchors, coachEligible, highRiskConfirmed, riskVersion, ...identity }, automatic = false) {
     const input = batchContext(customerId, pendingBatchId, identity);
     const { context, personId, bindingId } = input;
     const requestHash = confirmationHash(messages, confirmationSchema, painPoint, highRiskConfirmed, riskVersion);
@@ -734,7 +734,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       queueDossier?.(customerId, db, event);
       // 人工标记以确认时间归日，即使整批复用也保留。
       if (painPoint === true) recordPainPoint?.(customerId, { ...event, employeeId: input.actor.realActorId ?? personId });
-      const receipt = { status: 'committed', batchId: pendingBatchId, customerId,
+      const receipt = { status: 'committed', ...(automatic === true && { filing: 'automatic-double-read' }), batchId: pendingBatchId, customerId,
         insertedCount: result.inserted, dedupedCount: result.deduped, dedupSkippedCount: result.deduped,
         customerVersion: customerVersion?.(customerId) ?? null, coachEligible: Boolean(coachEligible?.(result.incoming)) };
       if (includeAnchors === true) receipt.messageAnchors = result.evidenceIds;

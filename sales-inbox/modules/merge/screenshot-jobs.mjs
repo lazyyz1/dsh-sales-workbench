@@ -68,6 +68,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
     const { bindingId, corpId, userId, salesEpoch, credentialEpoch, salesView } = session;
     const grant = { bindingId, corpId, userId, salesEpoch, credentialEpoch, salesView };
     const original = titleFingerprint(customer);
+    const autoFile = background && (config?.autoFile === true || process.env.DSH_AUTO_SCREENSHOTS === '1');
     const { batch, summary } = await screenshots.prepare({ ...actor, customer, files,
       admit(id) {
         signal.throwIfAborted();
@@ -103,7 +104,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
         db.prepare(`INSERT INTO screenshot_jobs(batch_id,tenant_key,corp_id,customer_id,person_id,binding_id,
           created_at,available_at,state,image_count,input_json) VALUES(?,?,?,?,?,?,?,?,'queued',?,?)`)
           .run(batchId, tenantKey, batch.corpId, customerId, actor.personId, String(bindingId), at, available,
-            batch.hashes.length, JSON.stringify({ batch, original, grant }));
+            batch.hashes.length, JSON.stringify({ batch, original, grant, autoFile }));
         screenshots.index.queued(batch);
         enqueueSegments(batch, available);
       });
@@ -177,7 +178,8 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
 
   async function run(job, signal) {
     const { batch_id: id, ordinal, attempt } = job, waiter = waiters.get(id);
-    const { batch, original, grant } = JSON.parse(job.input_json);
+    const { batch, original, grant, autoFile } = JSON.parse(job.input_json);
+    const automatic = autoFile && !waiter && (config?.autoFile === true || process.env.DSH_AUTO_SCREENSHOTS === '1');
     function verify() {
       signal.throwIfAborted();
       const actor = waiter?.actor ?? resolveActor(job.person_id, grant);
@@ -190,12 +192,24 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
         const { slot, part, parts } = batch.segments[ordinal];
         const image = await screenshots.loadSegment(batch, ordinal);
         readSnapshot(storage, verify);
-        const result = await parse(image, signal, {
+        const metrics = {
           batchId: id, batchStartedAt: batch.at, originalCount: batch.hashes.length, originalBytes: batch.originalBytes,
           segmentCount: batch.segments.length, segmentIndex: ordinal, imageIndex: batch.indices[slot], part, parts,
           attempt, queueMs: Math.max(0, now() - job.available_at),
-        });
+        };
+        const result = await parse(image, signal, metrics);
         readSnapshot(storage, verify);
+        // Never infer the missing title of a second image from the first image.
+        if (automatic && parts === 1 && result.title && result.messages.length &&
+            result.messages.every(row => !row.cut && row.direction !== 'unknown' &&
+              (row.confidence == null || row.confidence >= .98) && !/引用消息|聊天记录|转发自|撤回了一条/.test(row.content))) {
+          try {
+            const second = await parse(image, signal, { ...metrics, independentReview: true });
+            result.checked = second.safe && result.title === second.title &&
+              JSON.stringify(result.messages) === JSON.stringify(second.messages);
+          } catch { result.checked = false; }
+          readSnapshot(storage, verify);
+        }
         if (!settleSegment(id, ordinal, result)) return;
       }
       readSnapshot(storage, verify);
@@ -208,6 +222,17 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
         if (!claimed.changes) throw cancelled();
         return { actor, customer: reviewScreenshot(db, customer, original, actor) };
       });
+      // A failure after staging must never destroy the pending batch or its media.
+      if (automatic && !result.highRisk && !result.alreadyUploaded && !batch.duplicateImages.length &&
+          result.status === 'pending_confirmation' && results.length === batch.originalSlots.length &&
+          results.every(r => r.checked === true && r.title === results[0].title)) {
+        try {
+          const { actor, customer } = readSnapshot(storage, verify);
+          const fresh = reviewScreenshot(db, customer, original, actor);
+          if (!fresh.ambiguousName && !fresh.titlesChanged)
+            await screenshots.confirm({ ...actor, customerId: batch.customerId, pendingBatchId: id }, true);
+        } catch { if (!signal.aborted) process.emitWarning('截图自动入档未完成，请查看原批次'); }
+      }
       waiter?.resolve(result);
     } catch (error) {
       // 放弃、同批永久失败或停服中断，均不能再写回。

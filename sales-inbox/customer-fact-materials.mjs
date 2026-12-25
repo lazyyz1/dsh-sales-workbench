@@ -80,6 +80,22 @@ const valid = row => !row.revokedAt && !row.revoked && row.state !== 'revoked' &
 const ordered = (a,b) => Date.parse(a.at)-Date.parse(b.at);
 const manual = new Set(['manual','note','sales_note','销售补记']);
 export const seller = t => t.speaker==='销售' || t.role==='销售';
+// This permits organization facts only. It never grants verified-speaker status.
+export function stablePair(parts) {
+  const roles=new Map(), counts=new Map();
+  let switches=0, last;
+  for (const p of parts) {
+    if (!p || !valid(p) || !p.speakerId || !['客户','销售'].includes(p.speaker) ||
+        /内部复盘|挂电话了|模拟演练|扮演客户|换个人接|转接一下/.test(p.text)) return false;
+    if (roles.has(p.speakerId) && roles.get(p.speakerId)!==p.speaker) return false;
+    roles.set(p.speakerId,p.speaker);
+    counts.set(p.speaker,(counts.get(p.speaker)||0)+1);
+    if (last && last!==p.speaker) switches++;
+    last=p.speaker;
+  }
+  return roles.size===2 && counts.size===2 && switches>=3 && [...counts.values()].every(n=>n>=2);
+}
+
 export function materialTurns(lead, messages, materials) {
   const turns = [];
   function add(kind, sourceId, evidenceId, index, at, speaker, text, location = {}, revision, role, trusted, reviewed) {
@@ -99,6 +115,7 @@ export function materialTurns(lead, messages, materials) {
         r.tenant && lead.tenantKey && r.tenant!==lead.tenantKey || r.corpId && r.corpId!==lead.wecom?.corpId) continue;
     const md = r.kind==='markdown';
     const parts = r.transcript.segments?.length ? r.transcript.segments : [{text:r.transcript.text}];
+    const paired=!md && r.autoOrganization === true && r.speakerReviewPending && stablePair(parts);
     for (const [i,p] of parts.entries()) {
       if (!p || !valid(p)) continue;
       const speaker = md ? 'MD 转述' : r.speakerReviewPending ? '说话人待核对' :
@@ -108,7 +125,7 @@ export function materialTurns(lead, messages, materials) {
       const role = md ? {'我方':'销售','客户方':'客户'}[p.side] :
         r.speakerReviewPending && ['销售','客户'].includes(p.speaker) ? p.speaker : undefined;
       add(md?'markdown':'recording',r.id,'recording:'+r.id+':'+i,i,r.occurredAt,speaker,p.text,
-        {recordingId:r.id,turnIndex:i,startSec:p.startSec,endSec:p.endSec,speakerId:p.speakerId,name:p.name,side:p.side,primary:p.primary},r.transcriptVersion,
+        {...(paired && p.speaker==='客户' && {autoOrganization:true}),recordingId:r.id,turnIndex:i,startSec:p.startSec,endSec:p.endSec,speakerId:p.speakerId,name:p.name,side:p.side,primary:p.primary},r.transcriptVersion,
         role,md && p.side==='客户方' && p.primary===true,md && r.transcript.reviewed===true);
     }
   }
@@ -388,9 +405,11 @@ export function extractSegment(segment, output) {
     // An unchecked label may be wrong. Keep a possible contact restriction for review.
     if (sales && !['salesAction','material',...(t.speaker==='销售' ? [] : ['contact'])].includes(field)) continue;
     const offset=t.text.indexOf(quote);
-    const clause=clauseAt(t.text,offset+quote.indexOf(value),value.length);
+    const statementEnd=t.location?.autoOrganization && /[。；！？!?]$/.test(quote);
+    const source=statementEnd?t.text.slice(0,offset+quote.length):t.text;
+    const clause=clauseAt(source,offset+quote.indexOf(value),value.length);
     const sentence=t.text.slice(0,offset).split(/[。；！？!?\n]/).at(-1)+quote+
-      t.text.slice(offset+quote.length).match(/^[^。；！？!?\n]*[？?]?/)[0];
+      source.slice(offset+quote.length).match(/^[^。；！？!?\n]*[？?]?/)[0];
     const countedUnit=/校区|教学点|分校|学员|学生|孩子|老师|员工|助教|教练|画室|机构/;
     const shortScale=field==='scale' && !countedUnit.test(clause) && clause.length<=18;
     const previous=rows[i-1];
@@ -458,7 +477,13 @@ export function extractSegment(segment, output) {
     const id=contextHash([rule,t.evidenceId,t.version,field,actual,excerpt,info.questionVersion,info.answerVersion,interpretation]);
     const organizationFact=t.reviewed && t.role==='客户' && level==='sure' && item.subject==='customer' &&
       !['role','customerName','contact','agreement','decision','budget','customerAction','purchaseClue'].includes(field);
-    const confirmed=!review && (t.confirmed || t.speaker==='销售' || organizationFact ||
+    const autoOrganization=t.kind==='recording' && t.location?.autoOrganization && t.role==='客户' &&
+      level==='sure' && item.subject==='customer' && assertion==='statement' && !item.action && !cancel &&
+      ['region','business','scale'].includes(field) && /我(们|校|这边|家)|咱们|本校/.test(sentence) &&
+      !/不|没|以前|曾经|目标|打算|假如|如果|计划|(?<!主)要是|明年|去年|想要|准备|预计|比如|举例|别人|同行|听说|朋友|合作方|隔壁|曾有|之前|原来|打个比方|累计|希望|争取|将达到|争取达到|打算招|预计招|想招|要招|拟招|每年|新增|招生目标|[?？]|可能|将来|希望|争取|未来|打比方/.test(sentence) &&
+      (field!=='scale' || /[0-9一二三四五六七八九十百千万两]+[多余来]?(?:个|位|名|家|所)?(?:学员|学生|孩子|老师|员工|校区|分校)/.test(clause));
+    if (autoOrganization && !review) info.actor='客户方（录音自动整理）';
+    const confirmed=!review && (autoOrganization || t.confirmed || t.speaker==='销售' || organizationFact ||
       !!t.trusted && field!=='contact' && !visit);
     facts.set(id,{...info,id,confirmed});
   }

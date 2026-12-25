@@ -357,7 +357,7 @@
             pending.current = false;
             if (embedded) for (const id of receipt.pendingBatchIds) if (receipt.ownsBatch(id)) shotJobs.originals.set(id, ready);
             setNotice({
-              text: ['已提交识别，可以先处理别的客户，识别好了会提醒你核对', ...receipt.warnings].join('。') + '。',
+              text: ['已提交识别，可以先处理别的客户。需要核对时会提醒你', ...receipt.warnings].join('。') + '。',
               error: receipt.warnings.length > 0,
               submitted: true,
             });

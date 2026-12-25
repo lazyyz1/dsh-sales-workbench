@@ -345,6 +345,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       for (const row of calls) {
         const by=editor.get(row.id,row.transcriptVersion)?.editor;
         if (!by || by==='system') row.speakerReviewPending=true;
+        if (by==='system' && process.env.DSH_AUTO_CALL_FACTS==='1') row.autoOrganization=true;
       }
     });
     return materialsFor(lead,calls);
