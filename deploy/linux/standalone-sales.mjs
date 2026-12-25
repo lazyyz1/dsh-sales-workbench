@@ -1,3 +1,4 @@
+import { salesDocument } from './office-ui.mjs';
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -29,7 +30,7 @@ export function salesDesktopPath(path, params) {
     /^\/api\/sales(\/|$)/.test(path);
 }
 
-export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken }) {
+export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken, ui }) {
   const forward = createWorkbenchProxy(coreUrl, coreProxyToken, fetchImpl, { cancelReads: true });
   return async (req, res, url, checkPilot) => {
     const { pathname:path, searchParams:params } = url;
@@ -76,7 +77,8 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       return redirect(res, '/office-login?step=wecom&next=' + encodeURIComponent(salesWorkbenchPath(params)));
     if (page && path !== '/') return redirect(res,salesWorkbenchPath(params));
     if (file) {
-      const [name,type] = file;
+      const [asset,type] = file;
+      const name = asset === 'standalone.css' && !ui?.selected(identity,'sales') ? 'standalone-classic.css' : asset;
       const bytes = readFileSync(new URL('../../sales-inbox/web-sales/' + name,import.meta.url));
       res.writeHead(200,{ ...noStore,'content-type':type+'; charset=utf-8','content-security-policy':shellCsp });
       return res.end(method === 'HEAD' ? undefined : bytes);
@@ -116,6 +118,11 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     if (safe['content-type']?.startsWith('text/event-stream')) {
       safe['x-accel-buffering'] = 'no';
       safe['cache-control'] = 'no-store, no-transform';
+    }
+    if (frame && upstream.status === 200 && method === 'GET' && safe['content-type']?.startsWith('text/html')) {
+      await upstream.arrayBuffer(); // Consume the small authorized template before reusing the Core socket.
+      res.writeHead(200,safe);
+      return res.end(salesDocument(ui?.selected(identity,'sales')));
     }
     res.writeHead(upstream.status,safe);
     if (!upstream.body || method === 'HEAD') {

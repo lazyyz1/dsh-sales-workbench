@@ -10,8 +10,10 @@ const path = '/sales/m-api/customers/cohort-review/mine';
 const startAt = Date.parse('2026-12-24T13:59:00Z');
 async function exercise(standalone, enabled) {
   const name = !enabled ? 'off' : standalone ? 'standalone' : 'legacy';
+  let modern = true;
   const keys = ['mine2','third','fourth','fifth','sixth'];
   const f = await createSalesFixture(null, {standaloneSales:standalone, standaloneBossBoard:true, startAt,
+    v10Rollout:()=>({tenantId:'synthetic-sales',sales:modern?[f.people.seller]:[]}),
     salesBoss:true, cohortEnabled:true, reviewEnabled:enabled, intakeMaster:feed(keys), multiAccount:standalone,
     createPool:standalone ? undefined : args=>harness(args,()=>{}),
   });
@@ -57,7 +59,29 @@ async function exercise(standalone, enabled) {
     };
     await input.waitFor();
     await frame.getByText('我的安排',{exact:false}).first().waitFor();
+    const layout = async (target, expected) => {
+      await target.locator('textarea:visible').first().waitFor();
+      assert.equal(await target.locator('html').getAttribute('data-office-ui'), expected?'v10':null);
+      assert.equal(await target.locator('.dossier-island').count(),expected?1:0);
+      if (enabled) {
+        await target.locator('.cohort-review').waitFor();
+        assert.equal(await target.locator('.cohort-review-sky').count(),expected?1:0);
+      }
+    };
+    await layout(frame,true);
     await input.fill('原客户未保存的草稿');
+    // Change only the visual roster, leaving the host, ticket and card untouched.
+    modern=false;
+    const other=await context.newPage();
+    other.setDefaultTimeout(12000);
+    await other.goto(page.url(),{waitUntil:'domcontentloaded',timeout:65000});
+    await layout(other.frameLocator('iframe[src*="/sales/team"]').first(),false);
+    await other.screenshot({path:join(output,name+'-classic.png')});
+    await other.close();
+    modern=true;
+    await layout(frame,true);
+    assert.equal(await input.inputValue(),'原客户未保存的草稿');
+    assert.equal(writes.length,0);
     if(!enabled) {
       await frame.locator('.person').filter({hasText:'周老师'}).click();
       await frame.locator('.chatTop h1').filter({hasText:'周老师'}).waitFor();
@@ -72,14 +96,21 @@ async function exercise(standalone, enabled) {
         const toggle = page.locator('#nav-toggle');
         const sidebar = page.locator('#sidebar');
         const original = await page.locator('iframe[src*="/sales/team"]').first().elementHandle();
+        const settled = () => sidebar.evaluate(async node => {
+          const container = node.closest('#workspace');
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          await Promise.all(container.getAnimations().map(a=>a.finished));
+        });
         const expanded = (await sidebar.boundingBox()).width;
         await toggle.click();
         assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+        await settled();
         assert.ok((await sidebar.boundingBox()).width < expanded);
         assert.equal(await page.locator('#navigation').isVisible(), false);
         await page.screenshot({path:join(output,'standalone-collapsed.png')});
         await toggle.press('Enter');
         assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+        await settled();
         assert.equal((await sidebar.boundingBox()).width, expanded);
         await toggle.click();
         await page.setViewportSize({width:850,height:920});

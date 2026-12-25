@@ -4,6 +4,8 @@ const bundle = {
   id: 'dsh-sales-inbox',
   factory(require, options) {
     const teamMode = options?.team === true;
+    // Pinned for this document's lifetime. A roster edit must not remount a live form.
+    const v10Ui = window.document?.documentElement?.dataset?.officeUi === 'v10';
     const officeSalesFrame = teamMode && window[Symbol.for('dsh-sales-inbox.web-frame')];
     const fetch = officeSalesFrame?.fetch ?? browserSalesFetch;
     const teamApi = '/sales/team-api/';

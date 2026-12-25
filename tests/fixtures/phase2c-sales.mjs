@@ -29,7 +29,7 @@ async function stop(server) {
 
 // The only network destinations are the ephemeral HTTP listeners below. Even
 // browser requests for the simulated public origin are fulfilled via loopback.
-export async function createSalesFixture(t, { standaloneSales = true, standaloneBossBoard = false, standaloneRollout,
+export async function createSalesFixture(t, { standaloneSales = true, standaloneBossBoard = false, standaloneRollout, v10Rollout,
   customerFacts = { mode:'on' }, createPool, startAt, cohortEnabled = false, reviewEnabled = false, reviewEmployees, intakeMaster, multiAccount = false, salesBoss = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'phase2c-sales-'));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
@@ -132,7 +132,7 @@ export async function createSalesFixture(t, { standaloneSales = true, standalone
       legacy = new URL(await listen(harness));
     }
     gateway = createOfficeGateway({ coreUrl:service.origin, coreProxyToken:proxyToken,
-      publicHost:new URL(origin).host, standaloneSales, standaloneBossBoard, standaloneRollout, now,
+      publicHost:new URL(origin).host, standaloneSales, standaloneBossBoard, standaloneRollout, v10Rollout, now,
       fetchImpl:(url,init)=>{
         const target = new URL(url);
         if (target.origin !== service.origin) { stats.external++; throw Error('Unexpected gateway target'); }

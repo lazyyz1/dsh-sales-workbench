@@ -25,6 +25,7 @@ import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 import { serveSummary, summaryRoute } from './standalone-board.mjs';
 import { createStandaloneSales, salesDesktopPath } from './standalone-sales.mjs';
 import { normalizeStandaloneRollout } from './standalone-rollout.mjs';
+import { classicDocument, officeUiSelector, salesDocument } from './office-ui.mjs';
 import { readStandaloneRollout } from './standalone-rollout-file.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -330,10 +331,11 @@ export async function prepareUserProfile({
   return { dshHome, profile, workspace };
 }
 
-export function renderLoginPage(nextPath = '/') {
+const classicLobby = classicDocument(lobbyTemplate, './office-lobby-classic.css');
+export function renderLoginPage(nextPath = '/', modern = false) {
   const target = sanitizeNextPath(nextPath);
   const plugin = workbenchForNext(new URL(target, 'https://localhost')) || '';
-  return lobbyTemplate.replace('__OFFICE_NEXT__', () => encodeURIComponent(target))
+  return (modern ? lobbyTemplate : classicLobby).replace('__OFFICE_NEXT__', () => encodeURIComponent(target))
     .replace('__OFFICE_NEXT_PLUGIN__', () => plugin);
 }
 
@@ -425,7 +427,7 @@ export function createHarnessPool({
     const instanceEnv = mediaConfigured(env) ? harnessEnvironment(env,plugins) : { ...env };
     // Personal profiles and plugins have no need for the company-wide roster.
     for (const key of Object.keys(instanceEnv)) {
-      if (/^DSH_OFFICE_STANDALONE_ROLLOUT(?:_FILE)?$/i.test(key)) delete instanceEnv[key];
+      if (/^DSH_OFFICE_(?:STANDALONE|V10)_ROLLOUT(?:_FILE)?$/i.test(key)) delete instanceEnv[key];
     }
     delete instanceEnv.DSH_OFFICE_HR_USER;
     delete instanceEnv.DSH_OFFICE_HR_TENANT;
@@ -596,6 +598,7 @@ export function createOfficeGateway({
   standaloneBossBoard = false,
   standaloneSales = false,
   standaloneRollout,
+  v10Rollout,
   coreUrl,
   coreProxyToken,
   workPulseCoreUrl,
@@ -687,8 +690,9 @@ export function createOfficeGateway({
   }
 
   const resolveSession = verifySession;
+  const ui = officeUiSelector(env, v10Rollout);
   const desktop = standaloneSales === true && coreParsed && createStandaloneSales({
-    coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken,
+    coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken, ui,
   });
   const rollout = standaloneRollout === undefined ? readStandaloneRollout(env) : standaloneRollout;
 
@@ -747,9 +751,13 @@ export function createOfficeGateway({
     return profile(session) || (!plugin ? profile(session, true) : null);
   }
 
-  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, responseCookies, hrSession, instance }) {
+  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, responseCookies, hrSession, instance, salesPage }) {
     const headers = { ...req.headers };
     delete headers[hrIdentityHeader];
+    if (salesPage !== undefined) {
+      delete headers['if-none-match'];
+      delete headers['if-modified-since'];
+    }
     if (hrSession) headers[hrIdentityHeader] = hrSigner.issue(hrSession, req.headers.cookie, req.method, req.url);
     if (forwardHost) headers.host = forwardHost;
     if (cookieHeader !== undefined) {
@@ -780,6 +788,17 @@ export function createOfficeGateway({
       }
       const cookies = [...(outHeaders['set-cookie'] || []), ...(responseCookies || [])];
       if (cookies.length) outHeaders['set-cookie'] = cookies;
+      // Only substitute the authorized document. Preserve the original CSP,
+      // redirects, error bodies and cookies. Never rewrite a business response.
+      if (salesPage !== undefined && upRes.statusCode === 200 &&
+          /^text\/html\b/i.test(outHeaders['content-type'] || '')) {
+        upRes.resume();
+        for (const key of ['content-length','content-encoding','transfer-encoding','etag','last-modified'])
+          delete outHeaders[key];
+        outHeaders['cache-control'] = 'private, no-store';
+        res.writeHead(200,outHeaders);
+        return res.end(salesPage);
+      }
       res.writeHead(upRes.statusCode || 502, outHeaders);
       upRes.pipe(res);
     });
@@ -870,9 +889,15 @@ export function createOfficeGateway({
         'hr_harness_session=; Path=/hr-archive/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
         `hr_feishu_scan=; Path=${HR_AUTH}; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
       ];
-      const lobby = () => {
+      const lobby = async () => {
+        const token = ui.configured && employeeToken(cookies);
+        const checked = token && await checkCoreSession('sales_workbench=' + token);
+        const identity = checked?.status === 'ok' && checked.data;
+        const modern = Boolean(identity && (
+          (identity.pluginRoles.sales && ui.selected(identity, 'sales')) ||
+          (identity.explicitBoard && ui.selected(identity, 'boss'))));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(renderLoginPage(parsed.searchParams.get('next') || '/'));
+        res.end(renderLoginPage(parsed.searchParams.get('next') || '/', modern));
       };
       if (pathname === '/office-login' && req.method === 'GET') return lobby();
       if (pathname === HR_AUTH + '/login' && req.method === 'GET') {
@@ -976,7 +1001,7 @@ export function createOfficeGateway({
         if (independent) {
           const token = employeeToken(cookies);
           const result = await serveSummary(req,res,{ url:parsed, cookie:token ? 'sales_workbench=' + token : '',
-            checkCoreSession, coreUrl, coreProxyToken, fetchImpl, verifiedSession:pilot });
+            checkCoreSession, coreUrl, coreProxyToken, fetchImpl, verifiedSession:pilot, ui });
           if (result !== 'hr') return;
         } else if (pathname !== '/boss-board') return errorReply(res,404,'NOT_FOUND','此入口未启用');
       }
@@ -1023,10 +1048,17 @@ export function createOfficeGateway({
       }
       if (!identity) return errorReply(res, 403, 'PLUGIN_DENIED', '当前账号没有此工作台的权限');
       const hr = identity.plugins.includes('hr');
+      let salesPage;
+      if (pathname === '/sales/team' && req.method === 'GET') {
+        const proof = ui.configured && (pilot || await checkCoreSession(cookies, {salesOnly:true}));
+        const current = proof?.status === 'ok' && proof.data.personId === session.personId &&
+          proof.data.tenantId === session.tenantId && proof.data.pluginRoles.sales;
+        salesPage = salesDocument(current && ui.selected(proof.data,'sales'));
+      }
       const instance = await pool.ensure(identity);
       const switchTo = plugin === 'sales' || plugin === 'boss' ? plugin : hr ? 'hr' : null;
       proxyHttp(req, res, {
-        instance, host: '127.0.0.1', port: instance.port, forwardHost: host,
+        instance, salesPage, host: '127.0.0.1', port: instance.port, forwardHost: host,
         cookieHeader: mergeAuthCookie(cookies, instance.authCookie),
         hrSession: hr && (pathname === '/hr-workbench' || pathname.startsWith('/hr-archive/api/')) ? session : undefined,
         responseCookies: switchTo && (pathname === '/' || pathname === '/hr-workbench' || pathname === '/boss-board')

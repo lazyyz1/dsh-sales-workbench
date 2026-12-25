@@ -20,6 +20,7 @@ function loadClient(exportsList, { href = 'https://office.example/sales/team', f
     clearTimeout() {},
     fetch,
     window: {
+      document:{documentElement:{dataset:{officeUi:"v10"}}},
       location: new URL(href),
       addEventListener() {},
       removeEventListener() {},

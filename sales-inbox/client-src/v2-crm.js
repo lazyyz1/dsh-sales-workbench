@@ -826,7 +826,7 @@
         setSelectedId(id);
         onSelectCustomer?.(id);
         // 切客户时保留桌面端用户手动收起情报栏的偏好，仅收起窄屏抽屉遮罩
-        setDrawer(cur => cur === 'hideR' ? 'hideR' : '');
+        setDrawer(cur => v10Ui && cur === 'hideR' ? 'hideR' : '');
       }
       function resetScroll() {
         const list = shell.current?.querySelector('.v-people');
@@ -2171,12 +2171,30 @@
         if (typeof window !== 'undefined' && window.innerWidth <= 1160) return cur === 'showR' ? '' : 'showR';
         return cur === 'hideR' ? '' : 'hideR';
       });
+      const stageOverview = h(Fragment, null,
+        h(VisualStages, { card, reached: plan.data?.reachedStages, onShow: key => openPopup({ title: '阶段与评级', stage: key }) }),
+        h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
+          contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
+          contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
+            h(Fragment, null,
+              gradeReviewHintButton,
+              editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
+                disabled: busy,
+                onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
+              }))),
+          contextChip('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || ''), null),
+          contextChip('下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
+            ? (card.wakeAt ? ' · 唤醒 ' + card.wakeAt : '')
+            : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
+          card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
+          ...crmGradeMarks(card.grade)));
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
           h('div', { className: 'name' },
             setDrawer && visTool('users', '客户列表', () => setDrawer(cur => cur === 'showL' ? '' : 'showL'), 'mob'),
             h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
-            !editable ? visPill('只读') : h(Fragment, null,
+            !editable ? visPill('只读') : !v10Ui ? (card.contactRestricted ? visPill('勿扰') :
+              visPill(crmStages[card.stage] || '跟进中', 'blue')) : h(Fragment, null,
               h('button', {
                 type: 'button',
                 className: 'pill blue v-stage-pill',
@@ -2187,23 +2205,25 @@
               }, crmStages[card.stage] || '跟进中'),
               card.contactRestricted && visPill('勿扰', 'red'))),
           h('div', { className: 'controls' },
-            canUseCoach && !card.contactRestricted && visButton(coachReturn ? '回到军师' : '问 AI 军师', () => triggerCoachFromContext(), 'plain v-ai-btn', 'sparkles'),
+            canUseCoach && !card.contactRestricted && visButton(coachReturn ? '回到军师' : '问 AI 军师', () => triggerCoachFromContext(), v10Ui ? 'plain v-ai-btn' : 'plain blue', 'sparkles'),
             editable && visButton('登记成交', () => { openPopup(null); setEditor({ type: 'deal' }); }, 'plain', 'check'),
             wecomCustomerId(id) && visButton('在职交接', () => setTransferOpen(true), 'plain', 'user'),
             h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
-            setDrawer && visButton(inspectorHidden ? '展开情报' : '情报栏', toggleInspector, 'plain v-dossier-toggle', 'layout-sidebar-right', {
+            v10Ui && setDrawer && visButton(inspectorHidden ? '展开情报' : '情报栏', toggleInspector, 'plain v-dossier-toggle', 'layout-sidebar-right', {
               'aria-expanded': !inspectorHidden,
               title: inspectorHidden ? '展开右侧核心情报归纳' : '收起右侧核心情报归纳',
             }),
             tools)),
         h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
           i > 0 && h('span', null, '·'), h('span', { className: 'cut', title: text }, text)))),
+        !v10Ui && detail.portraitSummary && h('p', { className: 'fine', style: { marginTop: '4px' } }, detail.portraitSummary),
+        !v10Ui && stageOverview,
         h('div', { className: 'line' },
           h('div', { className: 'tabs', role: 'tablist', 'aria-label': '客户档案内容切换' },
             ...[['chat', '聊天与录音'], ['profile', '画像与计划'], ['deals', '成交记录'], ['files', '附件']].map(([key, title]) =>
               visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
                 { key, role: 'tab', 'aria-selected': centerFeed === key })))));
-      const dossierIsland = h('aside', { className: 'dossier-island col', 'aria-label': '核心情报归纳' },
+      const dossierIsland = v10Ui && h('aside', { className: 'dossier-island col', 'aria-label': '核心情报归纳' },
         h('div', { className: 'dos-head' },
           h('strong', null, '核心情报归纳'),
           h('div', { className: 'row' },
@@ -2212,22 +2232,7 @@
         h('div', { className: 'scroll dos-scroll' },
           h('section', { className: 'dos-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '推进阶段与状态')),
-            h(VisualStages, { card, reached: plan.data?.reachedStages, onShow: key => openPopup({ title: '阶段与评级', stage: key }) }),
-            h('div', { className: 'sales-ctx-strip', 'aria-label': '客户状态速览' },
-              contextChip('阶段', crmStages[card.stage] || card.stage, 'stage'),
-              contextChip('评级', (crmGrades[card.grade?.grade] || '待评估') + (card.grade?.decayed ? ' · 已降级' : ''), 'grade',
-                h(Fragment, null,
-                  gradeReviewHintButton,
-                  editable && !card.terminalType && /^[SABC]$/.test(card.grade?.grade || '') && quietButton('确认等级不变', {
-                    disabled: busy,
-                    onClick: () => void run(() => write('crm/confirm-grade', {}), '已确认等级').catch(failure => setNotice({ error: true, text: failure.message })),
-                  }))),
-              contextChip('待办分组', (crmBuckets[bucket.bucket] || '—') + ' · ' + (crmReasons[bucket.reason] || bucket.reason || ''), null),
-              contextChip('下一步', (card.nextStep?.trim() || '未安排') + (card.stage === 'sleeping'
-                ? (card.wakeAt ? ' · 唤醒 ' + card.wakeAt : '')
-                : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
-              card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
-              ...crmGradeMarks(card.grade))),
+            stageOverview),
           detail.portraitSummary && h('section', { className: 'dos-block dos-summary-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot warn' }), '客户摘要')),
             h('p', { className: 'fine' }, detail.portraitSummary)),

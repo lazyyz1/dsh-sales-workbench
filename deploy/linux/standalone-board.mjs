@@ -19,7 +19,7 @@ const headers = {
 };
 
 // Only the company cookie crosses to Core. Never use a cached office session for this view.
-export async function serveSummary(req, res, { url, cookie, checkCoreSession, coreUrl, coreProxyToken, fetchImpl, verifiedSession }) {
+export async function serveSummary(req, res, { url, cookie, checkCoreSession, coreUrl, coreProxyToken, fetchImpl, verifiedSession, ui }) {
   const { pathname, searchParams } = url;
   const fail = (status, message) => {
     res.writeHead(status, { ...headers, 'content-type':'application/json; charset=utf-8' });
@@ -48,7 +48,9 @@ export async function serveSummary(req, res, { url, cookie, checkCoreSession, co
   if (session.data.pluginRoles.boss !== 'boss' || session.data.explicitBoard !== true)
     return fail(403,'没有独立老板看板权限');
   if (files.has(pathname)) {
-    const [file,type] = files.get(pathname);
+    const [asset,type] = files.get(pathname);
+    const file = asset === 'web-src/summary.css' && !ui?.selected(session.data,'boss')
+      ? 'web-src/summary-classic.css' : asset;
     const bytes = readFileSync(new URL('../../boss-board/' + file, import.meta.url));
     res.writeHead(200,{ ...headers, 'content-type':type + '; charset=utf-8' });
     return res.end(req.method === 'HEAD' ? undefined : bytes);
