@@ -6,6 +6,8 @@
 |---|---|
 | **[CURRENT-STATUS.md](CURRENT-STATUS.md)** | 线上实际版本、服务、开关、待办和已下线功能。**先读这份** |
 | **[sales-sop-rules.md](sales-sop-rules.md)** | 销售业务规则：目标客户、评级、跟进、勿扰、有效沟通、日报、权限 |
+| **[程序、模型 API、工作流与 Harness 选型及成本控制](sales-ai-routing.md)** | 开发 AI 功能前查阅。含知识库直返、模型分档、智能体调用条件、成本核算、源码与验收用例 |
+| [独立销售入口与 Harness 导航](sales-v31-harness-navigation.md) | 员工灰度、入口回退与多级菜单协议 |
 | **[sales-v4-accounts.md](sales-v4-accounts.md)** | 分级权限、主部门授权、工作号核验、离职接管、在职交接和档案审批 |
 | **[sales-v4-intake.md](sales-v4-intake.md)** | M1 分步接入、公司和个人历史归属、隔离试算、冻结与回退 |
 | [sales-v2-mobile-api.md](sales-v2-mobile-api.md) | 客户列表、详情、写入、证据、截图、红线接口（测试会读，不要改路径） |

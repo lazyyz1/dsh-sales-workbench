@@ -12,6 +12,8 @@
 
 ## 当前版本与需求
 
+新增知识查询、聊单、经营问答或智能体功能时，先查[程序、模型 API、工作流与 Harness 选型及成本控制](docs/sales-ai-routing.md)。
+
 V4 已通过 [PR #47](https://github.com/lazyyz1/dsh-sales-workbench/pull/47) 合入 `integration/sales-rebuild`。工作台已完成第一阶段发布，独立 M1 和销售主部门授权仍分步启用。检查线上版本和开关请以 [CURRENT-STATUS.md](docs/CURRENT-STATUS.md) 及目标环境核验结果为准。
 
 - [销售业务规则](docs/sales-sop-rules.md) 记录业务口径、数据范围和未确认事项。
