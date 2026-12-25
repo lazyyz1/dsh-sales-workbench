@@ -108,7 +108,7 @@ import { validWeComId } from '../wecom-leads.mjs';
 import { publicHttpsOrigin, requestPeer } from './trusted-web.mjs';
 import { createBusinessProfile, defaultBusinessProfile } from '../business-profile.mjs';
 import { dateInTimezone, instantForDate } from '../business-clock.mjs';
-import { collectSalesCohort, collectMyCohort, lastCompletedDate, observeCohortSync } from '../platform/sales-cohort.mjs';
+import { collectSalesCohort, collectMyCohort, cohortReviewEnabled, lastCompletedDate, observeCohortSync } from '../platform/sales-cohort.mjs';
 import { createBehaviorQuality } from '../behavior-quality.mjs';
 import { communicationSourcesByDate } from '../customer-evidence.mjs';
 import { followRules, followStatus } from '../follow-status.mjs';
@@ -821,7 +821,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     refreshSalesProfile: person => offboarding.refreshProfile(person, { force: true }),
     settings: { ...oauth, mobileRedirect }, officeCallback: url => office.mobileCallback(url) });
   const salesTeam = accounts && createSalesTeam({
-    issuePcSession: mobileLogin.issuePcSession,
+    issuePcSession(session, parentToken) {
+      const issued = mobileLogin.issuePcSession(session, parentToken);
+      if (!['sales_pc','sales_wecom'].includes(issued.sessionKind) ||
+          !cohortReviewEnabled(sourceEnv, session.person.id)) return issued;
+      // UI hint only. The read still checks this ticket, its parent and live ownership.
+      return { ...issued, cohortReviewFor: session.person.id };
+    },
     customersFor: actor => customerAccess.forTeam(actor, mobileTenant, id => accounts.directory.get(id)?.feishu_tenant),
     accounts, daily, chatWorkspace, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
     readOnlyResponse, notifySettings, businessLines, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),

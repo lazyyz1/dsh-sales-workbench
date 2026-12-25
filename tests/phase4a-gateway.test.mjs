@@ -1,6 +1,6 @@
 import { request } from 'node:http';
 import { desktopSalesRoute } from '../sales-inbox/sales-team-gateway.mjs';
-import { prefixHash } from '../sales-inbox/modules/intake-master/schema.mjs';
+import { feed } from './fixtures/cohort-feed.mjs';
 import { weComCustomerId } from '../sales-inbox/customer-keys.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,23 +19,6 @@ async function read(f, role = 'admin', range = 'today') {
   return sales(await response.json());
 }
 
-function feed(keys=['mine','mine2','peer','restricted']) {
-  const entry='2026-12-23T06:00:00Z';
-  const events = [];
-  for (const externalId of ['begin',...keys,'end']) {
-    const seq=events.length+1, eventKey='evt-'+externalId;
-    const occurredAt=externalId==='begin'?'2026-12-21T07:00:00Z':externalId==='end'?'2026-12-24T13:55:00Z':entry;
-    events.push({seq,eventKey,eventVersion:2,corpId:'wwSynthetic',externalId,followUserId:externalId==='peer'?'peer':'seller',
-      occurredAt,createdAt:occurredAt,enteredAt:occurredAt,relationEpoch:1,addWay:1,timeProvisional:false,
-      type:occurredAt===entry?'added':'profile_updated',stateChanged:occurredAt===entry,
-      prefixHash:prefixHash(events.at(-1)?.prefixHash??'',seq,eventKey)});
-  }
-  return {ownedCorpIds:['wwSynthetic'], fetchEvents:async ({afterSeq})=>({
-    instanceEpoch:'fixture',watermark:events.length,checkpointSeq:afterSeq,checkpointEventKey:events[afterSeq-1]?.eventKey,
-    checkpointPrefixHash:events[afterSeq-1]?.prefixHash,events:events.slice(afterSeq),
-  })};
-}
-
 async function batch(f) {
   await f.poll();
   const after='2026-12-24T01:30:00Z', before='2026-12-21T07:00:00Z';
@@ -50,6 +33,7 @@ test('4A 独立看板经网关到 Core：同批四类互斥，跟进后重算，
   const f = await createSalesFixture(t, settings);
   await batch(f);
   assert.equal((await (await requestFor(f))()).status,404);
+  assert.equal((await f.issue()).cohortReviewFor,undefined);
   const original = f.storage.listCustomers();
   const first = await read(f);
   assert.equal(first.status, 'ok');
@@ -122,6 +106,9 @@ async function review(send) {
 test('本人核对只认电脑销售父会话，拒绝越权、参数、失效旧票和未放行人员',async t=>{
   const f=await createSalesFixture(t,{...settings,reviewEnabled:true,reviewEmployees:p=>p.seller+','+p.unbound});
   await batch(f);
+  assert.equal((await f.issue()).cohortReviewFor,f.people.seller);
+  assert.equal((await f.issue(f.cookies.unbound)).cohortReviewFor,f.people.unbound);
+  assert.equal((await f.issue(f.cookies.peer)).cohortReviewFor,undefined);
   const send=await requestFor(f);
   for (const key of ['ownerId','scope','tenant','date','asOf','other']) {
     const r=await send('?'+key+'=all');

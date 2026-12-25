@@ -1,5 +1,70 @@
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+
+      /* 本人待核对。只占用工作区顶端，不覆盖到期提醒、客户队列或编辑框。 */
+      .sales-visual .cohort-review {
+        flex: none; margin: 12px 15px; overflow: hidden; border: 1px solid var(--blue-stroke);
+        border-radius: 11px; background: var(--bg); color: var(--heading); font-size: 13px;
+      }
+      .sales-visual .cohort-review.compact { margin-block: 8px; }
+      .cohort-review :is(.review-head,.review-title,.review-actions,.review-person,.review-foot,.review-link,.review-message,.review-foot>span) {
+        display: flex; align-items: center; gap: 8px;
+      }
+      .cohort-review .review-head { min-height: 42px; padding: 5px 17px; flex-wrap: wrap; gap: 5px 15px; background: linear-gradient(100deg,var(--blue-soft),var(--bg)); }
+      .cohort-review:not(.compact) .review-head { border-bottom: 1px solid var(--line); }
+      .cohort-review .review-title { font-weight: 650; font-size: 15px; white-space: nowrap; }
+      .cohort-review :is(.review-title>svg,.review-note,.review-message>svg,.review-link) { color: var(--focus); }
+      .cohort-review .review-count { font-size: 13px; color: var(--focus); background: var(--blue-soft); padding: 1px 9px; border-radius: 6px; }
+      .cohort-review :is(.review-meta,.review-foot,.review-note) { font-size: 12px; }
+      .cohort-review :is(.review-meta,.review-foot,.review-message,.review-text>span) { color: var(--quiet); }
+      .cohort-review .review-actions { margin-left: auto; gap: 3px; }
+      .cohort-review .review-action { gap: 5px; border: none; background: transparent; color: var(--focus); padding: 5px 7px; font-size: 12.5px; }
+      .cohort-review .review-actions button { color: var(--quiet); }
+      .cohort-review .review-items { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); max-height: min(30vh,294px); overflow: auto; scrollbar-width: thin; }
+      .cohort-review button.review-person {
+        position: relative; gap: 11px; justify-content: flex-start; text-align: left; color: inherit;
+        border: 0; border-radius: 0; min-width: 0; padding: 11px 16px; white-space: normal; font-weight: 400;
+      }
+      .sales-visual .cohort-review button:hover { color: var(--focus); background: var(--blue-soft); }
+      .sales-visual .cohort-review button:focus-visible { outline-offset: -2px; }
+      .cohort-review .review-person:nth-child(n+4) { border-top: 1px solid var(--line); }
+      .cohort-review .review-person:not(:nth-child(3n+1))::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 1px; background: var(--line-strong); }
+      .cohort-review .review-text { flex: 1; min-width: 0; }
+      .cohort-review .review-text strong { display: block; font-size: 14px; line-height: 21px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cohort-review .review-text>span { display: block; font-size: 12.5px; line-height: 20px; margin-top: 2px; }
+      .cohort-review .review-avatar { display: grid; flex: none; width: 34px; height: 34px; place-items: center; color: var(--focus); background: var(--blue-soft); font-size: 14px; font-weight: 600; border-radius: 10px; }
+      .cohort-review .review-link { flex: none; gap: 2px; font-size: 12.5px; }
+      .cohort-review .review-foot { justify-content: space-between; padding: 3px 16px 4px; min-height: 34px; border-top: 1px solid var(--line); background: var(--surface); }
+      .cohort-review .review-message { padding: 10px 17px; }
+      .cohort-review svg { flex: none; }
+      @media(max-width:1100px) {
+        .cohort-review button.review-person { padding: 9px 10px; gap: 7px; }
+        .cohort-review .review-avatar { display: none; }
+      }
+      @media(max-height:770px), (max-width:900px) {
+        .sales-visual .cohort-review { margin: 6px 10px; }
+        .cohort-review .review-head { min-height: 35px; padding: 2px 10px; }
+        .cohort-review button.review-person { padding-block: 7px; }
+        .cohort-review .review-foot { padding: 0 10px; min-height: 29px; }
+      }
+      @media(max-width:900px) {
+        .cohort-review .review-items { grid-template-columns: 1fr; max-height: min(24vh,180px); }
+        .cohort-review .review-person::before { display: none; }
+        .cohort-review .review-person + .review-person { border-top: 1px solid var(--line); }
+        .cohort-review .review-text { display: flex; flex-wrap: wrap; column-gap: 10px; }
+        .cohort-review .review-text strong { max-width: 100%; }
+        .cohort-review .review-meta { order: 3; }
+        .cohort-review .review-note { display: none; }
+      }
+      @media(max-width:600px), (max-height:610px) {
+        .cohort-review .review-title { font-size: 13px; gap: 4px; }
+        .cohort-review .review-head { gap: 2px 4px; }
+        .cohort-review .review-action { padding-inline: 3px; }
+        .cohort-review .review-items { max-height: 18vh; }
+        .cohort-review .review-foot { font-size: 11px; }
+        .cohort-review .review-actions button svg, .cohort-review .review-foot svg { display: none; }
+      }
+
       /* 通话补录 */
       dialog.call-edit { box-sizing:border-box; width:min(430px,94vw); max-height:85dvh; margin:auto; padding:18px; overflow:auto; border:1px solid var(--line,#dce1e9); border-radius:14px; color:var(--ink,#243040); background:var(--bg,#fff); font:14px/1.55 system-ui,sans-serif; overflow-wrap:anywhere; }
       dialog.call-edit::backdrop { background:#13223752; }

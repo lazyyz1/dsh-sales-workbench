@@ -1047,6 +1047,10 @@
           onPick: item => { setQueue(null); open(item.customerId, item); },
         }),
         filtersNode,
+        !sessionRevoked && tools.personId && h(CohortReview, {
+          owner: tools.personId, revision: JSON.stringify([wecomAccount, revision, planRevision]),
+          activeId, onOpen: open,
+        }),
         h('div', { className: 'container ' + drawer },
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
@@ -1743,6 +1747,9 @@
       const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
       const editableRef = useRef(liveEditable);
       editableRef.current = liveEditable;
+      useEffect(() => {
+        if (gone || revokedWrite) invalidateReview();
+      }, [gone, revokedWrite]);
       // P0-07 / R-03: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
       useEffect(() => {
         if (!liveEditable) {
@@ -1754,6 +1761,9 @@
         if (!next || gone || busy || noteBusy || editor) return;
         const prior = lastProjection.current;
         lastProjection.current = next;
+        if (prior && (prior.mediaRevision !== next.mediaRevision || (prior.canEdit && next.canEdit === false))) {
+          invalidateReview();
+        }
         if (prior && prior.mediaRevision !== next.mediaRevision) {
           setJump(null);
           setEvidenceRevision(n => n + 1);

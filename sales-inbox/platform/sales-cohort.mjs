@@ -243,6 +243,12 @@ export function collectSalesCohort(options) {
   return result;
 }
 
+export function cohortReviewEnabled(env, personId) {
+  const ids=env.DSH_SALES_COHORT_REVIEW_EMPLOYEES?.split(',').map(s=>s.trim());
+  return env.DSH_SALES_COHORT_REVIEW==='1' && Boolean(personId) &&
+    (!ids || (ids.includes(personId) && ids.every(id=>/^P-[A-Za-z0-9_-]{1,120}$/.test(id))));
+}
+
 export function collectMyCohort(identity, env, getOptions) {
   const {session,actor,person}=identity;
   function check() {
@@ -252,10 +258,7 @@ export function collectMyCohort(identity, env, getOptions) {
         !person?.id || person.id!==actor.realActorId || person.feishu_tenant!==actor.tenantId ||
         !can(actor,'customers:read') || !can(actor,'customers:write'))
       throw new RequestError(403,'仅限本人电脑销售会话',{code:'MOBILE_SCOPE_FORBIDDEN'});
-    const ids=env.DSH_SALES_COHORT_REVIEW_EMPLOYEES?.split(',').map(s=>s.trim());
-    if (env.DSH_SALES_COHORT_REVIEW!=='1' ||
-        (ids && (!ids.includes(person.id) || ids.some(id=>!/^P-[A-Za-z0-9_-]{1,120}$/.test(id)))))
-      throw missing();
+    if (!cohortReviewEnabled(env, person.id)) throw missing();
   }
   check();
   const options=getOptions();

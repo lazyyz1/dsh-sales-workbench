@@ -71,10 +71,12 @@
     let v2Token = null;
     let v2TokenRead = null;
     let v2SessionGeneration = 0;
+    const v2SessionListeners = new Set();
     function v2ResetSession() {
       v2SessionGeneration += 1;
       v2Token = null;
       v2TokenRead = null;
+      for (const notify of v2SessionListeners) notify();
     }
     const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_EXPIRED']);
     function v2Session(force = false, expectedGeneration = v2SessionGeneration) {
@@ -96,7 +98,9 @@
         if (generation !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (!response.ok || typeof data.token !== 'string') throw v2Error(data.code, response.status, data.error);
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
-        v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000 };
+        v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
+          cohortReviewFor: data.cohortReviewFor };
+        for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
         if (v2TokenRead?.promise === promise) v2TokenRead = null;
@@ -105,7 +109,7 @@
       return promise;
     }
 
-    async function v2Fetch(path, init, signal, timeoutMs) {
+    async function v2Fetch(path, init, signal, timeoutMs, reviewOwner) {
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
@@ -120,6 +124,8 @@
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (reviewOwner && v2Token?.cohortReviewFor !== reviewOwner)
+            throw v2Error('MOBILE_ACCESS_REVOKED', 403);
           const headers = new Headers(init.headers);
           headers.set('authorization', 'Bearer ' + token);
           const response = await fetch(v2Base + path, { ...init, headers, signal: controller.signal, redirect: 'error' });
@@ -149,10 +155,10 @@
       }
     }
 
-    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000 } = {}) {
+    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner } = {}) {
       const headers = { accept: 'application/json', ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
-        signal, timeoutMs);
+        signal, timeoutMs, reviewOwner);
       try {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (response.status === 204) return null;

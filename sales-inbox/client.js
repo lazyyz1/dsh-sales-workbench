@@ -3753,6 +3753,71 @@ function screenshotDraftImages(item, localFiles) {
     `;
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+
+      /* 本人待核对。只占用工作区顶端，不覆盖到期提醒、客户队列或编辑框。 */
+      .sales-visual .cohort-review {
+        flex: none; margin: 12px 15px; overflow: hidden; border: 1px solid var(--blue-stroke);
+        border-radius: 11px; background: var(--bg); color: var(--heading); font-size: 13px;
+      }
+      .sales-visual .cohort-review.compact { margin-block: 8px; }
+      .cohort-review :is(.review-head,.review-title,.review-actions,.review-person,.review-foot,.review-link,.review-message,.review-foot>span) {
+        display: flex; align-items: center; gap: 8px;
+      }
+      .cohort-review .review-head { min-height: 42px; padding: 5px 17px; flex-wrap: wrap; gap: 5px 15px; background: linear-gradient(100deg,var(--blue-soft),var(--bg)); }
+      .cohort-review:not(.compact) .review-head { border-bottom: 1px solid var(--line); }
+      .cohort-review .review-title { font-weight: 650; font-size: 15px; white-space: nowrap; }
+      .cohort-review :is(.review-title>svg,.review-note,.review-message>svg,.review-link) { color: var(--focus); }
+      .cohort-review .review-count { font-size: 13px; color: var(--focus); background: var(--blue-soft); padding: 1px 9px; border-radius: 6px; }
+      .cohort-review :is(.review-meta,.review-foot,.review-note) { font-size: 12px; }
+      .cohort-review :is(.review-meta,.review-foot,.review-message,.review-text>span) { color: var(--quiet); }
+      .cohort-review .review-actions { margin-left: auto; gap: 3px; }
+      .cohort-review .review-action { gap: 5px; border: none; background: transparent; color: var(--focus); padding: 5px 7px; font-size: 12.5px; }
+      .cohort-review .review-actions button { color: var(--quiet); }
+      .cohort-review .review-items { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); max-height: min(30vh,294px); overflow: auto; scrollbar-width: thin; }
+      .cohort-review button.review-person {
+        position: relative; gap: 11px; justify-content: flex-start; text-align: left; color: inherit;
+        border: 0; border-radius: 0; min-width: 0; padding: 11px 16px; white-space: normal; font-weight: 400;
+      }
+      .sales-visual .cohort-review button:hover { color: var(--focus); background: var(--blue-soft); }
+      .sales-visual .cohort-review button:focus-visible { outline-offset: -2px; }
+      .cohort-review .review-person:nth-child(n+4) { border-top: 1px solid var(--line); }
+      .cohort-review .review-person:not(:nth-child(3n+1))::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 1px; background: var(--line-strong); }
+      .cohort-review .review-text { flex: 1; min-width: 0; }
+      .cohort-review .review-text strong { display: block; font-size: 14px; line-height: 21px; font-weight: 620; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cohort-review .review-text>span { display: block; font-size: 12.5px; line-height: 20px; margin-top: 2px; }
+      .cohort-review .review-avatar { display: grid; flex: none; width: 34px; height: 34px; place-items: center; color: var(--focus); background: var(--blue-soft); font-size: 14px; font-weight: 600; border-radius: 10px; }
+      .cohort-review .review-link { flex: none; gap: 2px; font-size: 12.5px; }
+      .cohort-review .review-foot { justify-content: space-between; padding: 3px 16px 4px; min-height: 34px; border-top: 1px solid var(--line); background: var(--surface); }
+      .cohort-review .review-message { padding: 10px 17px; }
+      .cohort-review svg { flex: none; }
+      @media(max-width:1100px) {
+        .cohort-review button.review-person { padding: 9px 10px; gap: 7px; }
+        .cohort-review .review-avatar { display: none; }
+      }
+      @media(max-height:770px), (max-width:900px) {
+        .sales-visual .cohort-review { margin: 6px 10px; }
+        .cohort-review .review-head { min-height: 35px; padding: 2px 10px; }
+        .cohort-review button.review-person { padding-block: 7px; }
+        .cohort-review .review-foot { padding: 0 10px; min-height: 29px; }
+      }
+      @media(max-width:900px) {
+        .cohort-review .review-items { grid-template-columns: 1fr; max-height: min(24vh,180px); }
+        .cohort-review .review-person::before { display: none; }
+        .cohort-review .review-person + .review-person { border-top: 1px solid var(--line); }
+        .cohort-review .review-text { display: flex; flex-wrap: wrap; column-gap: 10px; }
+        .cohort-review .review-text strong { max-width: 100%; }
+        .cohort-review .review-meta { order: 3; }
+        .cohort-review .review-note { display: none; }
+      }
+      @media(max-width:600px), (max-height:610px) {
+        .cohort-review .review-title { font-size: 13px; gap: 4px; }
+        .cohort-review .review-head { gap: 2px 4px; }
+        .cohort-review .review-action { padding-inline: 3px; }
+        .cohort-review .review-items { max-height: 18vh; }
+        .cohort-review .review-foot { font-size: 11px; }
+        .cohort-review .review-actions button svg, .cohort-review .review-foot svg { display: none; }
+      }
+
       /* 通话补录 */
       dialog.call-edit { box-sizing:border-box; width:min(430px,94vw); max-height:85dvh; margin:auto; padding:18px; overflow:auto; border:1px solid var(--line,#dce1e9); border-radius:14px; color:var(--ink,#243040); background:var(--bg,#fff); font:14px/1.55 system-ui,sans-serif; overflow-wrap:anywhere; }
       dialog.call-edit::backdrop { background:#13223752; }
@@ -7751,10 +7816,12 @@ function screenshotDraftImages(item, localFiles) {
     let v2Token = null;
     let v2TokenRead = null;
     let v2SessionGeneration = 0;
+    const v2SessionListeners = new Set();
     function v2ResetSession() {
       v2SessionGeneration += 1;
       v2Token = null;
       v2TokenRead = null;
+      for (const notify of v2SessionListeners) notify();
     }
     const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_EXPIRED']);
     function v2Session(force = false, expectedGeneration = v2SessionGeneration) {
@@ -7776,7 +7843,9 @@ function screenshotDraftImages(item, localFiles) {
         if (generation !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (!response.ok || typeof data.token !== 'string') throw v2Error(data.code, response.status, data.error);
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
-        v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000 };
+        v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
+          cohortReviewFor: data.cohortReviewFor };
+        for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
         if (v2TokenRead?.promise === promise) v2TokenRead = null;
@@ -7785,7 +7854,7 @@ function screenshotDraftImages(item, localFiles) {
       return promise;
     }
 
-    async function v2Fetch(path, init, signal, timeoutMs) {
+    async function v2Fetch(path, init, signal, timeoutMs, reviewOwner) {
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
@@ -7800,6 +7869,8 @@ function screenshotDraftImages(item, localFiles) {
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (reviewOwner && v2Token?.cohortReviewFor !== reviewOwner)
+            throw v2Error('MOBILE_ACCESS_REVOKED', 403);
           const headers = new Headers(init.headers);
           headers.set('authorization', 'Bearer ' + token);
           const response = await fetch(v2Base + path, { ...init, headers, signal: controller.signal, redirect: 'error' });
@@ -7829,10 +7900,10 @@ function screenshotDraftImages(item, localFiles) {
       }
     }
 
-    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000 } = {}) {
+    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner } = {}) {
       const headers = { accept: 'application/json', ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
-        signal, timeoutMs);
+        signal, timeoutMs, reviewOwner);
       try {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
         if (response.status === 204) return null;
@@ -10791,6 +10862,220 @@ function screenshotDraftImages(item, localFiles) {
           onEdit: next => { setPicked(null); edit(next); },
           onAction: async (...args) => { await perform(...args); setPicked(null); } })));
     }
+
+    // The server owns batch selection, ordering, purchase restrictions and evidence.
+    const reviewReasons = {
+      attemptOnly: '仅有未接通记录',
+      noEvidence: '暂未看到进线后的跟进依据',
+      verifyTarget: '核实事项',
+    };
+    function reviewSnapshot(data) {
+      const unavailable = { status: 'unavailable' };
+      if (data?.schemaVersion !== 1) return unavailable;
+      const { businessDate, asOf, total, followed, actionable, items } = data;
+      if (typeof asOf !== 'string' || !Number.isFinite(Date.parse(asOf))) return unavailable;
+      // Beijing 22:00 is 14:00 UTC. Only check consistency, never ask for a client-selected date.
+      const completed = new Date(Date.parse(asOf) - 14 * 3600000);
+      if (completed.toISOString().slice(0, 10) !== businessDate) return unavailable;
+      const batch = { businessDate, asOf, nextCutoff: Date.parse(businessDate + 'T14:00:00Z') + 86400000 };
+      if (data.status === 'partial' || data.status === 'unavailable') return { ...batch, status: data.status };
+      if (data.status !== 'ok' || ![total, followed, actionable].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          followed + actionable > total || !Array.isArray(items) || actionable !== items.length) return unavailable;
+      const ids = new Set();
+      for (const item of items) {
+        if (typeof item?.customerId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(item.customerId) ||
+            ids.has(item.customerId) || typeof item.customerName !== 'string' || !item.customerName.trim() ||
+            typeof item.reason !== 'string' || !Object.hasOwn(reviewReasons, item.reason)) return unavailable;
+        ids.add(item.customerId);
+      }
+      return { ...batch, status: 'ok', items, actionable };
+    }
+
+    // Only mounted review cards subscribe. Detail revocation never depends on a DOM event.
+    const reviewInvalidations = new Set();
+    function invalidateReview() {
+      for (const fn of reviewInvalidations) fn();
+    }
+
+    function watchReview(owner, show, request = v2Request) {
+      let current, timer, cutoff, enabled = false, closed = false, newest = -Infinity;
+      const allowed = () => owner && v2Token?.cohortReviewFor === owner;
+      function cancel() {
+        clearTimeout(timer);
+        current?.abort();
+        current = null;
+      }
+      function clear(value = null) {
+        cancel();
+        clearTimeout(cutoff);
+        show(value);
+      }
+      function schedule(delay) {
+        clearTimeout(timer);
+        timer = setTimeout(() => read(), delay);
+      }
+      function session() {
+        if (closed) return;
+        if (!allowed()) {
+          enabled = false;
+          clear();
+        } else if (!enabled) {
+          enabled = true;
+          void read();
+        }
+      }
+      function offline() {
+        clear(enabled ? { status: 'unavailable' } : null);
+      }
+      function hide() { clear(); }
+      function invalidate() {
+        if (!enabled) return;
+        clear();
+        wake();
+      }
+      function wake() {
+        if (document.hidden) return hide();
+        if (!enabled) return;
+        cancel();
+        schedule(80);
+      }
+      async function read(pick) {
+        if (closed || !enabled || !allowed() || document.hidden) return;
+        if (navigator.onLine === false) return offline();
+        cancel();
+        const controller = current = new AbortController();
+        const started = Date.now();
+        const valid = () => !closed && current === controller && !controller.signal.aborted &&
+          allowed() && !document.hidden;
+        try {
+          const data = await request('/customers/cohort-review/mine', {
+            signal: controller.signal, reviewOwner: owner, timeoutMs: 10000,
+          });
+          if (!valid()) return;
+          const view = reviewSnapshot(data);
+          if (view.nextCutoff) {
+            const at = Date.parse(view.asOf);
+            const remaining = view.nextCutoff - at - Math.max(0, Date.now() - started);
+            if (at < newest || remaining <= 0) {
+              clear({ status: 'unavailable' });
+              schedule(at < newest ? 30000 : 500);
+              return;
+            }
+            newest = at;
+            clearTimeout(cutoff);
+            cutoff = setTimeout(() => {
+              newest = view.nextCutoff;
+              clear();
+              void read();
+            }, remaining);
+          }
+          show(view);
+          schedule(60000);
+          // A transfer may have happened while the tab was open. Only pick a
+          // still-actionable customer, then let the existing detail route authorize again.
+          if (pick && view.items?.some(item => item.customerId === pick.id)) pick.open();
+        } catch (error) {
+          if (!valid()) return;
+          if ([401, 403, 404, 405].includes(error.status) || v2Revocation(error.code)) {
+            enabled = false;
+            clear();
+          } else {
+            clear({ status: 'unavailable' });
+            schedule(60000);
+          }
+        }
+      }
+      v2SessionListeners.add(session);
+      reviewInvalidations.add(invalidate);
+      const events = [[window,'focus',wake], [window,'pageshow',wake], [window,'pagehide',hide],
+        [window,'online',wake], [window,'offline',offline], [document,'visibilitychange',wake],
+        [window,'sales-account-changed',invalidate], [window,'sales-customer-updated',invalidate]];
+      for (const [target, name, fn] of events) target.addEventListener(name, fn);
+      session();
+      return {
+        refresh: read,
+        close() {
+          closed = true;
+          cancel();
+          clearTimeout(cutoff);
+          v2SessionListeners.delete(session);
+          reviewInvalidations.delete(invalidate);
+          for (const [target, name, fn] of events) target.removeEventListener(name, fn);
+        },
+      };
+    }
+
+    function CohortReview({ owner, revision, activeId, onOpen }) {
+      const [result, setResult] = useState(null);
+      const [folded, setFolded] = useState(false);
+      const [expanded, setExpanded] = useState(false);
+      const [picked, setPicked] = useState(null);
+      const reader = useRef(null);
+      const active = useRef(activeId);
+      active.current = activeId;
+      useEffect(() => {
+        const watch = watchReview(owner, view => setResult(view && { owner, revision, view }));
+        reader.current = watch;
+        return () => { watch.close(); reader.current = null; };
+      }, [owner, revision]);
+      const view = result?.owner === owner && result.revision === revision ? result.view : null;
+      const day = view?.businessDate;
+      const lastDay = useRef(null);
+      useEffect(() => {
+        if (!day || lastDay.current === day) return;
+        lastDay.current = day;
+        setExpanded(false);
+        setFolded(false);
+        setPicked(null);
+      }, [day]);
+      if (!view || v2Token?.cohortReviewFor !== owner) return null;
+      const ok = view.status === 'ok';
+      const items = view.items || [];
+      const selected = picked?.day === day && picked?.id === activeId;
+      const compact = folded && items.length > 0;
+      const refresh = () => void reader.current?.refresh();
+      const action = (text, icon, run, extra = {}) => visButton(text, run, 'review-action', icon, extra);
+      function toggle() {
+        if (compact) refresh();
+        setFolded(!compact);
+      }
+      function pick(id) {
+        void reader.current?.refresh({ id, open() {
+          if (active.current !== activeId) return;
+          setPicked({ id, day });
+          setFolded(true);
+          onOpen(id);
+        } });
+      }
+      const message = ok ? '本批暂无待核对客户' : view.status === 'partial'
+        ? '进线资料还不完整，暂时无法确认待核对人数。' : '暂时无法读取名单，请稍后重试。';
+      return h('section', { className: 'cohort-review' + (compact ? ' compact' : ''), 'aria-label': '上个业务日新客待核对' },
+        h('div', { className: 'review-head' },
+          h('div', { className: 'review-title' }, visIcon('list-check', 19), '上个业务日新客待核对',
+            ok && h('span', { className: 'review-count', 'aria-live': 'polite' }, view.actionable + ' 位')),
+          ok && h('span', { className: 'review-meta' },
+            Number(day.slice(5, 7)) + ' 月 ' + Number(day.slice(8)) + ' 日批次　截至 ' + clock(view.asOf)),
+          compact && selected && !items.some(item => item.customerId === picked.id) &&
+            h('span', { className: 'review-note', role: 'status' }, '当前客户已移出待核对名单'),
+          h('div', { className: 'review-actions' },
+            ok && action('刷新', 'refresh', refresh, { 'aria-label': '刷新名单' }),
+            items.length > 0 && action(compact ? selected ? '返回名单' : '展开名单' : '收起',
+              compact ? 'chevron-down' : 'chevron-up', toggle, { 'aria-expanded': !compact }))),
+        !items.length ? h('div', { className: 'review-message', role: 'status' },
+          visIcon(ok ? 'circle-check' : 'info-circle'), message, !ok && action('重试', 'refresh', refresh))
+          : !compact && h(Fragment, null,
+            h('div', { className: 'review-items' }, (expanded ? items : items.slice(0, 3)).map(item =>
+              h('button', { type: 'button', key: item.customerId, className: 'review-person',
+                onClick: () => pick(item.customerId), 'aria-label': '查看客户 ' + item.customerName + '，' + reviewReasons[item.reason] },
+                h('span', { className: 'review-avatar', 'aria-hidden': true }, Array.from(item.customerName)[0]),
+                h('span', { className: 'review-text' }, h('strong', { title: item.customerName }, item.customerName),
+                  h('span', null, reviewReasons[item.reason])),
+                h('span', { className: 'review-link' }, '查看客户', visIcon('chevron-right', 14))))),
+            h('div', { className: 'review-foot' },
+              h('span', null, visIcon('info-circle', 14), '仅根据已提交的材料判断。请先核对原记录，避免重复联系。'),
+              items.length > 3 && action(expanded ? '只看前 3 位' : '展开其余 ' + (items.length - 3) + ' 位',
+                expanded ? 'chevron-up' : 'chevron-down', () => setExpanded(v => !v), { 'aria-expanded': expanded }))));
+    }
     // Sales archive and master-table receipts are different resources. Only
     // the followup endpoint can attest to a verified customer document.
     function archivePresentation(record, id, editable) {
@@ -11981,6 +12266,10 @@ function screenshotDraftImages(item, localFiles) {
           onPick: item => { setQueue(null); open(item.customerId, item); },
         }),
         filtersNode,
+        !sessionRevoked && tools.personId && h(CohortReview, {
+          owner: tools.personId, revision: JSON.stringify([wecomAccount, revision, planRevision]),
+          activeId, onOpen: open,
+        }),
         h('div', { className: 'container ' + drawer },
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
@@ -12677,6 +12966,9 @@ function screenshotDraftImages(item, localFiles) {
       const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
       const editableRef = useRef(liveEditable);
       editableRef.current = liveEditable;
+      useEffect(() => {
+        if (gone || revokedWrite) invalidateReview();
+      }, [gone, revokedWrite]);
       // P0-07 / R-03: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
       useEffect(() => {
         if (!liveEditable) {
@@ -12688,6 +12980,9 @@ function screenshotDraftImages(item, localFiles) {
         if (!next || gone || busy || noteBusy || editor) return;
         const prior = lastProjection.current;
         lastProjection.current = next;
+        if (prior && (prior.mediaRevision !== next.mediaRevision || (prior.canEdit && next.canEdit === false))) {
+          invalidateReview();
+        }
         if (prior && prior.mediaRevision !== next.mediaRevision) {
           setJump(null);
           setEvidenceRevision(n => n + 1);

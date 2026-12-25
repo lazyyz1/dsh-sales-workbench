@@ -30,7 +30,7 @@ async function stop(server) {
 // The only network destinations are the ephemeral HTTP listeners below. Even
 // browser requests for the simulated public origin are fulfilled via loopback.
 export async function createSalesFixture(t, { standaloneSales = true, standaloneBossBoard = false, standaloneRollout,
-  customerFacts = { mode:'on' }, createPool, startAt, cohortEnabled = false, reviewEnabled = false, reviewEmployees, intakeMaster, salesBoss = false } = {}) {
+  customerFacts = { mode:'on' }, createPool, startAt, cohortEnabled = false, reviewEnabled = false, reviewEmployees, intakeMaster, multiAccount = false, salesBoss = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'phase2c-sales-'));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   const storage = initializeWorkbench(folder);
@@ -62,8 +62,10 @@ export async function createSalesFixture(t, { standaloneSales = true, standalone
         { sales:role === 'admin' ? 'admin' : 'sales' };
     }
     if (salesBoss) office.employeeRoles[people.admin].boss = 'boss';
-    office.singleReception.employeeIds.push(people.seller, people.unbound);
+    office.singleReception.employeeIds.push(people.unbound);
+    if (!multiAccount) office.singleReception.employeeIds.push(people.seller);
     for (const role of ['seller','peer']) accounts.directory.bind(people[role], { corpId, userId:role, name:names[role]+'接待' });
+    if (multiAccount) accounts.directory.bind(people.seller, { corpId, userId:'seller2', name:'第二工作号' });
     const cookieFor = role => accounts.loginCompanyFeishu(identity(role), { tenantKey }).headers.get('set-cookie').split(';')[0];
     const cookies = Object.fromEntries(Object.keys(names).map(role=>[role, cookieFor(role)]));
     const ids = {};
