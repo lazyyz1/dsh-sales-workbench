@@ -149,8 +149,9 @@
 
     function crmListQuery(filters, page) {
       const query = new URLSearchParams();
-      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket', 'sort']) {
-        if (filters[key] && filters[key] !== 'ALL') query.set(key, filters[key]);
+      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket', 'uploadState', 'sort']) {
+        if (!filters[key] || filters[key] === 'ALL' || (key === 'uploadState' && filters[key] === 'all')) continue;
+        query.set(key, filters[key]);
       }
       if (page) { query.set('asOf', page.asOf); query.set('cursor', page.nextCursor); }
       return query;
@@ -163,9 +164,13 @@
       try {
         data = await read();
       } catch (error) {
-        // A legacy host may reject the plan filters. Preserve the account,
+        // A legacy host may reject the plan/upload filters. Preserve the account,
         // search and CRM filters. Never retry an access or unrelated error.
         if (signal.aborted || !query.planBucket || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+        if (query.uploadState && query.uploadState !== 'all') {
+          delete query.uploadState;
+          return crmReadFirst(query, request, signal);
+        }
         if (query.sort) {
           delete query.sort;
           return crmReadFirst(query, request, signal);
@@ -252,7 +257,11 @@
           h('div', { className: 'line' }, h('small', { className: 'cut' }, captionText),
             h('small', { className: 'cut' }, card.wecomAccountName || card.ownerName || '')),
           card.enteredAt !== undefined && h('div', { className: 'line v-entered' },
-            h('small', null, added), uncontacted && time !== '未联系' && h('small', { className: 'blue' }, '未联系'))));
+            h('small', null, added),
+            h('span', { className: 'row' },
+              uncontacted && time !== '未联系' && h('small', { className: 'blue' }, '未联系'),
+              card.uploadState && h('span', { className: 'pill ' + (card.uploadState === 'uploaded' ? 'green' : 'orange') },
+                card.uploadState === 'uploaded' ? '已上传' : '未上传')))));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
@@ -775,6 +784,7 @@
       const [filters, setFilters] = useState({
         scope: navParams?.scope || 'mine',
         planBucket: navParams?.planBucket || 'all',
+        uploadState: 'all',
         sort: 'uncontacted',
         stage: '',
         grade: '',
@@ -911,7 +921,7 @@
         const value = Array.from(search).slice(0, 40).join('');
         if (value === filters.q) return;
         const timer = setTimeout(() => void first({ ...filters, bucket: 'ALL',
-          planBucket: legacy ? undefined : 'all', q: value, wecomAccount }), 280);
+          planBucket: legacy ? undefined : 'all', uploadState: legacy ? undefined : 'all', q: value, wecomAccount }), 280);
         return () => clearTimeout(timer);
       }, [search, filters, legacy, wecomAccount]);
 
@@ -1000,6 +1010,7 @@
         const next = { ...filters, ...change };
         if (legacy) {
           delete next.planBucket;
+          delete next.uploadState;
           delete next.sort;
           if (!next.scope) delete next.scope;
         }
@@ -1032,7 +1043,7 @@
           h('label', null, '已加载列表内筛选', h('select', { value: sopFilter, onChange: e => setSopFilter(e.target.value) },
             h('option', { value: '' }, '全部'), h('option', { value: 'ai' }, 'AI 待确认'), h('option', { value: 'upload' }, '建议传图'))),
           h('div', { className: 'row' }, quietButton('重置', { onClick: () => {
-            setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
+            setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', uploadState: 'all', stage: '', grade: '', q: '' });
           } }), button('完成', { onClick: () => setFilterOpen(false) }))));
       return h('section', { className: 'sales-visual', ref: shell },
         scheduleData?.due?.first && h('div', { className: 'sales-plan-alert', role: 'status' },
@@ -1055,7 +1066,7 @@
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
-            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', sort:'uncontacted' }),
+            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', uploadState:'all', sort:'uncontacted' }),
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             receptionState: tools.receptionState, onReception: tools.onAccounts,

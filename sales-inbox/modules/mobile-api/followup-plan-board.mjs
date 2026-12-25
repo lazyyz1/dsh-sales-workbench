@@ -6,6 +6,7 @@ import { organization } from './followup-plan-profile.mjs';
 import { correctedOrganizations } from './plan-profile-edit.mjs';
 
 export const planBuckets = ['all', 'late', 'today', 'wait', 'done', 'stop'];
+export const uploadStates = ['all', 'uploaded', 'unuploaded'];
 export const accountKey = lead => lead.wecom.corpId + ':' + lead.wecom.memberId;
 // 同公司有销售资格即可读（customer-access 已判定）；未升级的旧客户没有计划。
 export const mayReadPlans = (actor, lead, access) => Boolean(access && lead?.crmV2);
@@ -78,14 +79,59 @@ export function summaries(items, visibleAuthorized, today) {
 const stages = { new: '新客户', contacting: '跟进中', proposal: '方案沟通', appointed: '已预约', sleeping: '休眠', lost: '已结束', won: '已成交' };
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
-// 客户列表始终先按宿主授权，再批量读计划。关键词、客户分组在分页前计算，禁止逐客读取画像。
-export function customerPlanList(storage, identity, rows, at, q, planBucket, ratingFor) {
+const hasPastedChat = lead => Array.isArray(lead?.events) && lead.events.some(ev =>
+  !ev?.revokedAt && ev?.source === 'paste' && ev?.type !== 'attempt' && !ev?.quickTags?.includes('未接通'));
+
+// 单次批量核对四类已上传材料：已确认聊天截图、通话录音、已核 MD 转录、粘贴聊天（不含仅手写速记/未接通）。
+export function uploadedCustomerIds(storage, tenantId, leads) {
+  const uploaded = new Set();
+  if (!Array.isArray(leads) || !leads.length) return uploaded;
+  const pending = [];
+  for (const lead of leads) {
+    if (!lead?.id) continue;
+    if (hasPastedChat(lead)) uploaded.add(lead.id);
+    else pending.push(lead);
+  }
+  if (!pending.length || !tenantId || (storage.readOnly && !storage.sqlite)) return uploaded;
+  storage.read(db => {
+    const tables = new Set(db.prepare(
+      "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('evidence_messages','phone_recordings','transcript_materials','speaker_reviews')"
+    ).all().map(r => r.name));
+    const corpPairs = pending.filter(l => l.wecom?.corpId).map(l => [l.wecom.corpId, l.id]);
+    if (corpPairs.length && tables.has('evidence_messages')) {
+      for (const row of db.prepare(
+        "SELECT DISTINCT customer_id FROM evidence_messages WHERE tenant_key=? AND source='screenshot_vlm' AND revoked_at IS NULL " +
+        "AND (corp_id,customer_id) IN (SELECT value->>0,value->>1 FROM json_each(?))"
+      ).iterate(tenantId, JSON.stringify(corpPairs))) uploaded.add(row.customer_id);
+    }
+    const needAudio = pending.filter(l => !uploaded.has(l.id));
+    if (needAudio.length && tables.has('phone_recordings')) {
+      for (const row of db.prepare(
+        "SELECT DISTINCT customer_id FROM phone_recordings WHERE tenant=? AND customer_id IN (SELECT value FROM json_each(?)) " +
+        "AND json_extract(body,'$.revokedAt') IS NULL"
+      ).iterate(tenantId, JSON.stringify(needAudio.map(l => l.id)))) uploaded.add(row.customer_id);
+    }
+    const needMd = pending.filter(l => !uploaded.has(l.id) && l.wecom?.corpId);
+    if (needMd.length && tables.has('transcript_materials') && tables.has('speaker_reviews')) {
+      for (const row of db.prepare(
+        "SELECT DISTINCT m.customer FROM transcript_materials m WHERE m.tenant=? " +
+        "AND (m.corp,m.customer) IN (SELECT value->>0,value->>1 FROM json_each(?)) " +
+        "AND EXISTS (SELECT 1 FROM speaker_reviews r WHERE r.tenant=m.tenant AND r.corp=m.corp AND r.customer=m.customer AND r.id=m.id)"
+      ).iterate(tenantId, JSON.stringify(needMd.map(l => [l.wecom.corpId, l.id])))) uploaded.add(row.customer);
+    }
+  });
+  return uploaded;
+}
+
+// 客户列表始终先按宿主授权，再批量读计划。关键词、客户分组与上传状态在分页前计算，禁止逐客读取画像。
+export function customerPlanList(storage, identity, rows, at, q, planBucket, ratingFor, uploadState = 'all') {
   const today = dateInTimezone(at);
   const allowed = rows.filter(({lead,access}) => mayReadPlans(identity.actor,lead,access));
   const inputs = storage.read(db => planInputs(db, identity.actor.tenantId, allowed.map(row => row.lead), null, ratingFor));
   const corrections = storage.read(db => correctedOrganizations(db,allowed.map(row => row.lead.id)));
   const planCounts = Object.fromEntries(planBuckets.map(key => [key, 0]));
-  const runs = new Map(), selected = [];
+  const uploadCounts = Object.fromEntries(uploadStates.map(key => [key, 0]));
+  const runs = new Map(), matched = [], selected = [];
   for (const row of allowed) {
     const { lead, access } = row;
     const { items, restriction } = queueItems(inputs.get(lead.id), at, today);
@@ -100,19 +146,29 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket, rat
     const work = accountKey(lead);
     if (q && ![lead.name, lead.wecom.name, lead.wecom.remark, lead.owner?.name, org, access.access.wecomAccountName, work,
       stages[lead.crmV2.stage], ...items.map(item => item.title)].some(value => normalize(value).includes(q))) continue;
-    const group = taskGroup(items, restriction, today);
+    matched.push({ row, items, restriction, org, work, group: taskGroup(items, restriction, today) });
+  }
+  const uploaded = uploadedCustomerIds(storage, identity.actor.tenantId, matched.map(item => item.row.lead));
+  for (const { row, items, restriction, org, work, group } of matched) {
+    const { lead } = row;
+    const hasUploadedMaterial = uploaded.has(lead.id);
+    const state = hasUploadedMaterial ? 'uploaded' : 'unuploaded';
     planCounts.all++;
     if (group) planCounts[group]++;
+    uploadCounts.all++;
+    uploadCounts[state]++;
     if (planBucket !== 'all' && planBucket !== group) continue;
+    if (uploadState !== 'all' && uploadState !== state) continue;
     const entered = timestampMs(lead.enteredAt);
     selected.push({ ...row, items, extra: {
       enteredAt: Number.isFinite(entered) ? lead.enteredAt : null,
       organization: org, wecomAccount: work, planBucket: group, planRestriction: restriction,
+      uploadState: state, hasUploadedMaterial,
     } });
   }
   for (const tasks of runs.values()) addConflicts(tasks);
   for (const row of selected) row.extra.planSummary = summary(row.items, today);
-  return { rows: selected, planCounts };
+  return { rows: selected, planCounts, uploadCounts };
 }
 
 // 排序在整组内完成，同一时刻按客户编号稳定翻页。默认保留旧客户端的计划顺序。

@@ -4534,11 +4534,12 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .ropad { padding: 14px 19px; border-top: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 12px; }
       .sales-visual .overlayDrop { position: absolute; inset: 0; pointer-events: none; background: var(--blue-soft); backdrop-filter: blur(5px); border: 2px dashed var(--blue); display: grid; place-items: center; z-index: 5; }
       .sales-visual .overlayDrop b { background: var(--bg); font-size: 15px; padding: 16px 22px; border-radius: 12px; }
-      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 0; }
-      .sales-visual .v-groups button { font-size: 12px; padding: 0 3px; }
+      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 4px; }
+      .sales-visual .v-groups button { flex: 1; font-size: 12.5px; padding: 0 4px; }
       .sales-visual .v-customer-sort { flex: none; padding: 2px 13px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
       .sales-visual .v-customer-sort select { color: var(--ink); background: var(--bg); height: 28px; text-align: right; }
-      .sales-visual .person .v-entered { margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered { margin-top: 3px; gap: 6px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered .pill { font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 999px; }
       .sales-visual .ctaNext { display: none; }
       .sales-visual .person .name b { font-size: 13.5px; }
       .sales-visual .alert { color: var(--err); }
@@ -4933,11 +4934,12 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .ropad { padding: 14px 19px; border-top: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 12px; }
       .sales-visual .overlayDrop { position: absolute; inset: 0; pointer-events: none; background: var(--blue-soft); backdrop-filter: blur(5px); border: 2px dashed var(--blue); display: grid; place-items: center; z-index: 5; }
       .sales-visual .overlayDrop b { background: var(--bg); font-size: 15px; padding: 16px 22px; border-radius: 12px; }
-      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 0; }
-      .sales-visual .v-groups button { font-size: 12px; padding: 0 3px; }
+      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 4px; }
+      .sales-visual .v-groups button { flex: 1; font-size: 12.5px; padding: 0 4px; }
       .sales-visual .v-customer-sort { flex: none; padding: 2px 13px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
       .sales-visual .v-customer-sort select { color: var(--ink); background: var(--bg); height: 28px; text-align: right; }
-      .sales-visual .person .v-entered { margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered { margin-top: 3px; gap: 6px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered .pill { font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 999px; }
       .sales-visual .ctaNext { display: none; }
       .sales-visual .person .name b { font-size: 13.5px; }
       .sales-visual .alert { color: var(--err); }
@@ -11669,7 +11671,7 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
-    const visPrimaryGroupOrder = ['all', 'late', 'today', 'wait'];
+    const visUploadTabs = [['all', '全部'], ['uploaded', '已上传'], ['unuploaded', '未上传']];
 
     function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, request }) {
       const [queue, setQueue] = useState(null);
@@ -11696,15 +11698,19 @@ function screenshotDraftImages(item, localFiles) {
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
+      const uploadTotals = !legacy && page?.uploadCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
       for (const job of useShotJobs()) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
       const group = filters.planBucket || 'all';
-      const filter = key => onChange({ planBucket: key, bucket: 'ALL' });
-      const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
+      const uploadState = filters.uploadState || 'all';
+      const pickUpload = key => onChange({ planBucket: 'all', uploadState: key, bucket: 'ALL' });
+      const toggleStop = () => onChange({ planBucket: group === 'stop' ? 'all' : 'stop', uploadState: 'all', bucket: 'ALL' });
+      const scope = value => onChange({ scope: value, planBucket: 'all', uploadState: 'all', bucket: 'ALL' });
       const pressed = ok => ({ 'aria-pressed': ok, disabled: loading });
       const outside = selected && selected === currentLabel?.id && !items.some(c => c.id === selected);
       const accountName = v => v.displayName || v.name || v.userId;
+      const footerTotal = group === 'stop' ? totals?.stop : (uploadTotals?.[uploadState] ?? totals?.[group]);
       return h('nav', { className: 'customers col', 'aria-label': '客户列表' },
         h('div', { className: 'leftTop', style: { border: 0 } },
           h('div', { className: 'seg' },
@@ -11736,11 +11742,14 @@ function screenshotDraftImages(item, localFiles) {
             visTool('adjustments-horizontal', '更多筛选', showFilters, 'filter'))),
         legacy ? h('div', { className:'line v-groups',role:'status' },
           h('small',null,'计划分组暂不可用'),
-          visButton('重试分组',onRetryGrouping,'txt','refresh',{disabled:loading,title:'重新读取我的客户与计划分组'}))
+          visButton('重试分组',onRetryGrouping,'txt','refresh',{disabled:loading,title:'重新读取我的客户与分组'}))
         : h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
-          ...visPrimaryGroupOrder.map(k =>
-            visButton(visGroups[k] + ' ' + (totals?.[k] ?? '—'), () => filter(k),
-              group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
+          ...visUploadTabs.map(([k, label]) => {
+            const count = uploadTotals?.[k] ?? (k === 'all' ? totals?.all : undefined);
+            const active = group !== 'stop' && uploadState === k;
+            return visButton(label + ' ' + (count ?? '—'), () => pickUpload(k),
+              active ? 'on' : '', null, { 'aria-pressed': active, disabled: loading || (k !== 'all' && !uploadTotals), key: k });
+          })),
         !legacy && filters.sort && h('label', { className: 'line v-customer-sort' }, '排序',
           h('select', { 'aria-label': '客户排序', value: filters.sort, disabled: loading,
             onChange: e => onChange({ sort: e.target.value }) },
@@ -11756,8 +11765,8 @@ function screenshotDraftImages(item, localFiles) {
             plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
         h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
-          totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),
-          totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
+          footerTotal != null ? footerTotal + ' 位客户' : '已载入 ' + items.length + ' 位'),
+          totals && visButton('勿扰 ' + totals.stop, toggleStop, group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
           showAgenda && visButton('我的安排' + (Number.isSafeInteger(agendaCount) && agendaCount > 0 ? ' ' + agendaCount : ''),
             showAgenda, 'plain quiet', 'calendar-time', { title: '打开我的跟进安排与到期提醒队列' })),
@@ -12505,8 +12514,9 @@ function screenshotDraftImages(item, localFiles) {
 
     function crmListQuery(filters, page) {
       const query = new URLSearchParams();
-      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket', 'sort']) {
-        if (filters[key] && filters[key] !== 'ALL') query.set(key, filters[key]);
+      for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'scope', 'planBucket', 'uploadState', 'sort']) {
+        if (!filters[key] || filters[key] === 'ALL' || (key === 'uploadState' && filters[key] === 'all')) continue;
+        query.set(key, filters[key]);
       }
       if (page) { query.set('asOf', page.asOf); query.set('cursor', page.nextCursor); }
       return query;
@@ -12519,9 +12529,13 @@ function screenshotDraftImages(item, localFiles) {
       try {
         data = await read();
       } catch (error) {
-        // A legacy host may reject the plan filters. Preserve the account,
+        // A legacy host may reject the plan/upload filters. Preserve the account,
         // search and CRM filters. Never retry an access or unrelated error.
         if (signal.aborted || !query.planBucket || error.status !== 400 || error.code !== 'INVALID_ARGUMENT') throw error;
+        if (query.uploadState && query.uploadState !== 'all') {
+          delete query.uploadState;
+          return crmReadFirst(query, request, signal);
+        }
         if (query.sort) {
           delete query.sort;
           return crmReadFirst(query, request, signal);
@@ -12608,7 +12622,11 @@ function screenshotDraftImages(item, localFiles) {
           h('div', { className: 'line' }, h('small', { className: 'cut' }, captionText),
             h('small', { className: 'cut' }, card.wecomAccountName || card.ownerName || '')),
           card.enteredAt !== undefined && h('div', { className: 'line v-entered' },
-            h('small', null, added), uncontacted && time !== '未联系' && h('small', { className: 'blue' }, '未联系'))));
+            h('small', null, added),
+            h('span', { className: 'row' },
+              uncontacted && time !== '未联系' && h('small', { className: 'blue' }, '未联系'),
+              card.uploadState && h('span', { className: 'pill ' + (card.uploadState === 'uploaded' ? 'green' : 'orange') },
+                card.uploadState === 'uploaded' ? '已上传' : '未上传')))));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
@@ -13131,6 +13149,7 @@ function screenshotDraftImages(item, localFiles) {
       const [filters, setFilters] = useState({
         scope: navParams?.scope || 'mine',
         planBucket: navParams?.planBucket || 'all',
+        uploadState: 'all',
         sort: 'uncontacted',
         stage: '',
         grade: '',
@@ -13267,7 +13286,7 @@ function screenshotDraftImages(item, localFiles) {
         const value = Array.from(search).slice(0, 40).join('');
         if (value === filters.q) return;
         const timer = setTimeout(() => void first({ ...filters, bucket: 'ALL',
-          planBucket: legacy ? undefined : 'all', q: value, wecomAccount }), 280);
+          planBucket: legacy ? undefined : 'all', uploadState: legacy ? undefined : 'all', q: value, wecomAccount }), 280);
         return () => clearTimeout(timer);
       }, [search, filters, legacy, wecomAccount]);
 
@@ -13356,6 +13375,7 @@ function screenshotDraftImages(item, localFiles) {
         const next = { ...filters, ...change };
         if (legacy) {
           delete next.planBucket;
+          delete next.uploadState;
           delete next.sort;
           if (!next.scope) delete next.scope;
         }
@@ -13388,7 +13408,7 @@ function screenshotDraftImages(item, localFiles) {
           h('label', null, '已加载列表内筛选', h('select', { value: sopFilter, onChange: e => setSopFilter(e.target.value) },
             h('option', { value: '' }, '全部'), h('option', { value: 'ai' }, 'AI 待确认'), h('option', { value: 'upload' }, '建议传图'))),
           h('div', { className: 'row' }, quietButton('重置', { onClick: () => {
-            setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', stage: '', grade: '', q: '' });
+            setSopFilter(''); setSearch(''); refilter({ bucket: 'ALL', planBucket: 'all', uploadState: 'all', stage: '', grade: '', q: '' });
           } }), button('完成', { onClick: () => setFilterOpen(false) }))));
       return h('section', { className: 'sales-visual', ref: shell },
         scheduleData?.due?.first && h('div', { className: 'sales-plan-alert', role: 'status' },
@@ -13411,7 +13431,7 @@ function screenshotDraftImages(item, localFiles) {
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
-            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', sort:'uncontacted' }),
+            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', uploadState:'all', sort:'uncontacted' }),
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             receptionState: tools.receptionState, onReception: tools.onAccounts,

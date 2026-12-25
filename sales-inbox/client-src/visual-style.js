@@ -591,11 +591,12 @@
       .sales-visual .ropad { padding: 14px 19px; border-top: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 12px; }
       .sales-visual .overlayDrop { position: absolute; inset: 0; pointer-events: none; background: var(--blue-soft); backdrop-filter: blur(5px); border: 2px dashed var(--blue); display: grid; place-items: center; z-index: 5; }
       .sales-visual .overlayDrop b { background: var(--bg); font-size: 15px; padding: 16px 22px; border-radius: 12px; }
-      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 0; }
-      .sales-visual .v-groups button { font-size: 12px; padding: 0 3px; }
+      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 4px; }
+      .sales-visual .v-groups button { flex: 1; font-size: 12.5px; padding: 0 4px; }
       .sales-visual .v-customer-sort { flex: none; padding: 2px 13px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
       .sales-visual .v-customer-sort select { color: var(--ink); background: var(--bg); height: 28px; text-align: right; }
-      .sales-visual .person .v-entered { margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered { margin-top: 3px; gap: 6px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered .pill { font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 999px; }
       .sales-visual .ctaNext { display: none; }
       .sales-visual .person .name b { font-size: 13.5px; }
       .sales-visual .alert { color: var(--err); }
@@ -990,11 +991,12 @@
       .sales-visual .ropad { padding: 14px 19px; border-top: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 12px; }
       .sales-visual .overlayDrop { position: absolute; inset: 0; pointer-events: none; background: var(--blue-soft); backdrop-filter: blur(5px); border: 2px dashed var(--blue); display: grid; place-items: center; z-index: 5; }
       .sales-visual .overlayDrop b { background: var(--bg); font-size: 15px; padding: 16px 22px; border-radius: 12px; }
-      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 0; }
-      .sales-visual .v-groups button { font-size: 12px; padding: 0 3px; }
+      .sales-visual .v-groups { height: 40px; justify-content: space-between; padding: 0 13px; border-bottom: 1px solid var(--line); gap: 4px; }
+      .sales-visual .v-groups button { flex: 1; font-size: 12.5px; padding: 0 4px; }
       .sales-visual .v-customer-sort { flex: none; padding: 2px 13px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
       .sales-visual .v-customer-sort select { color: var(--ink); background: var(--bg); height: 28px; text-align: right; }
-      .sales-visual .person .v-entered { margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered { margin-top: 3px; gap: 6px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered .pill { font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 999px; }
       .sales-visual .ctaNext { display: none; }
       .sales-visual .person .name b { font-size: 13.5px; }
       .sales-visual .alert { color: var(--err); }

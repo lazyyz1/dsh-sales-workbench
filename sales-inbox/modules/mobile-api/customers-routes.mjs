@@ -20,7 +20,7 @@ import { createFollowupPlans } from './followup-plan.mjs';
 import { planInputs } from './followup-plan-store.mjs';
 import { projectPlans } from './followup-plan-logic.mjs';
 import { createFollowupTranscript } from './followup-transcript.mjs';
-import { customerPlanList, planBuckets, planPage } from './followup-plan-board.mjs';
+import { customerPlanList, planBuckets, planPage, uploadedCustomerIds, uploadStates } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { gradeAnchor } from './grade-evidence.mjs';
 import { createProfileRoute } from './customer-profile.mjs';
@@ -38,10 +38,11 @@ const badCursor = () => new RequestError(400, '分页已失效，请刷新列表
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
 
 function listQuery(params) {
-  const { scope = 'mine', focus, planBucket, sort, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, archived, limit = '20', asOf, cursor } =
-    parameters(params, ['scope', 'focus', 'planBucket', 'sort', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'archived', 'limit', 'asOf', 'cursor']);
+  const { scope = 'mine', focus, planBucket, uploadState, sort, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, archived, limit = '20', asOf, cursor } =
+    parameters(params, ['scope', 'focus', 'planBucket', 'uploadState', 'sort', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'archived', 'limit', 'asOf', 'cursor']);
   if (sort !== undefined && (!planBucket || !['uncontacted', 'newest', 'oldest', 'plan'].includes(sort))) throw invalid();
   if (focus !== undefined && focus !== 'saPipeline' || planBucket !== undefined && (!planBuckets.includes(planBucket) || focus)) throw invalid();
+  if (uploadState !== undefined && !uploadStates.includes(uploadState)) throw invalid();
   if (!['mine', 'all'].includes(scope) || (bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
       (grade && !sabcGrades.includes(grade)) || Array.from(q).length > 40 ||
       !/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))) throw invalid();
@@ -49,7 +50,7 @@ function listQuery(params) {
       (wecomAccount.split(':').length !== 2 || !wecomAccount.split(':').every(validWeComId)) ||
       tag !== undefined && (!tag.trim() || [...tag].length > 20) ||
       [targetOnly, archived].some(flag => flag !== undefined && !['true','false','1','0'].includes(flag))) throw invalid();
-  return { scope: focus ? 'all' : scope, focus, planBucket, sort, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, archived: ['true','1'].includes(archived),
+  return { scope: focus ? 'all' : scope, focus, planBucket, uploadState: uploadState ?? 'all', sort, bucket, stage, grade, ownerId, wecomAccount, tag, targetOnly, archived: ['true','1'].includes(archived),
     q: normalize(q), limit: Math.min(Number(limit), 50), asOf, cursor };
 }
 
@@ -114,7 +115,7 @@ export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor
     identity.actor.assertCurrent();
     const tenant = identity.workspaceTenant?.();
     if (!tenant || tenant !== identity.actor.tenantId) throw missing();
-    const { scope, focus, planBucket, sort, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, archived, limit, cursor, asOf: requested } = listQuery(params);
+    const { scope, focus, planBucket, uploadState, sort, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, archived, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
     // 只有看板会话在验票和 assertCurrent 时按显式看板岗位复核，销售会话可能带旧版 boss 角色。
@@ -127,6 +128,7 @@ export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor
       bucket, stage, grade, q, limit, ownerId, wecomAccount, tag, targetOnly];
     if (focus) keys.push(focus);
     if (planBucket) keys.push('followup-cards-v1', planBucket);
+    if (uploadState !== 'all') keys.push('upload-state-v1', uploadState);
     if (sort) keys.push(sort);
     if (archived) keys.push('archived');
     const query = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
@@ -160,7 +162,22 @@ export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor
       }
       if (planBucket || matchesFilters) eligible.push({ lead, version, access, matchesFilters });
     }
-    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket, ratingFor) : null;
+    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket, ratingFor, uploadState) : null;
+    let uploadCounts = filtered?.uploadCounts;
+    let fallbackRows = eligible;
+    if (!filtered) {
+      const uploaded = uploadedCustomerIds(storage, tenant, eligible.map(row => row.lead));
+      uploadCounts = { all: 0, uploaded: 0, unuploaded: 0 };
+      fallbackRows = [];
+      for (const row of eligible) {
+        const hasUploadedMaterial = uploaded.has(row.lead.id);
+        const state = hasUploadedMaterial ? 'uploaded' : 'unuploaded';
+        uploadCounts.all++;
+        uploadCounts[state]++;
+        if (uploadState !== 'all' && uploadState !== state) continue;
+        fallbackRows.push({ ...row, extra: { ...(row.extra ?? {}), uploadState: state, hasUploadedMaterial } });
+      }
+    }
     // 只为可能未首联的新客核实历史外发消息。复用客户卡的首联判断，未接通仍可优先。
     if (sort === 'uncontacted' && !bucket) {
       for (const row of filtered.rows) {
@@ -192,7 +209,7 @@ export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor
           crm.decisionMaker || ['chain_owner','single_owner'].includes(crm.identity) || grade.scale==='chain'?0:crm.identity==='teacher'?1:2,
         bucket.dueDate,Number.isFinite(touched)?touched:null,lead.id]};
     }
-    let matches = filtered?.rows ?? eligible;
+    let matches = filtered?.rows ?? fallbackRows;
     let counts, page, last;
     const today=dateInTimezone(instant);
     // 排序、计数与分页先完成，再为本页读取截图和最近消息。
@@ -217,7 +234,7 @@ export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor
     page=page.map(listCard);
     // 跨人查看计划要留痕；普通列表只是名单，打开详情时再记。
     if (filtered && !mine) for (const { customer, access } of page) recordView(storage, identity, customer.id, access, 'detail', 'followups', time);
-    return { asOf, counts, planCounts: filtered?.planCounts, items: page.map(row => filterFinancial(row.customer,row.access)), query, last };
+    return { asOf, counts, planCounts: filtered?.planCounts, uploadCounts, items: page.map(row => filterFinancial(row.customer,row.access)), query, last };
   }
 
   function detail(id, identity, externalId, corpId) {
@@ -367,8 +384,8 @@ export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor
     if (!suffix) return withReadProjectionSync(() => {
       const list = () => listPage(searchParams, identity);
       const crossView = searchParams.has('planBucket') && searchParams.get('scope') !== 'mine';
-      const { asOf, counts, planCounts, items, query, last } = crossView ? storage.transaction(list) : readSnapshot(storage, list);
-      return reply(200, { asOf, counts, planCounts, items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
+      const { asOf, counts, planCounts, uploadCounts, items, query, last } = crossView ? storage.transaction(list) : readSnapshot(storage, list);
+      return reply(200, { asOf, counts, planCounts, uploadCounts, items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
     });
     if (suffix === '/by-external') {
       const { corpId, externalId } = parameters(searchParams, ['corpId', 'externalId']);

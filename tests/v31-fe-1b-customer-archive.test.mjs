@@ -64,9 +64,12 @@ test('FE-1B · 客户档案两栏布局：移除顶部日程轴/命令栏/7日�
   const list = render({
     tag: VisualList,
     props: {
-      page: { planCounts: { all: 12, late: 2, today: 4, wait: 6, done: 3, stop: 1 } },
+      page: {
+        planCounts: { all: 12, late: 2, today: 4, wait: 6, done: 3, stop: 1 },
+        uploadCounts: { all: 12, uploaded: 5, unuploaded: 7 },
+      },
       items: [],
-      filters: { scope: 'mine', planBucket: 'all', sort: 'uncontacted' },
+      filters: { scope: 'mine', planBucket: 'all', uploadState: 'all', sort: 'uncontacted' },
       drafts: new Set(),
       accounts: [{ corpId: 'ww1', userId: 'u1', displayName: '销售一号' }],
       account: '',
@@ -77,7 +80,7 @@ test('FE-1B · 客户档案两栏布局：移除顶部日程轴/命令栏/7日�
   });
   const groupNav = findAll(list, n => n.props?.['aria-label'] === '客户分组')[0];
   const groupLabels = findAll(groupNav, n => n.tag === 'button').map(text);
-  assert.deepEqual(groupLabels, ['全部 12', '逾期 2', '今天 4', '等待 6']);
+  assert.deepEqual(groupLabels, ['全部 12', '已上传 5', '未上传 7']);
   assert.match(text(list), /勿扰 1/);
   assert.match(text(list), /销售一号/);
 

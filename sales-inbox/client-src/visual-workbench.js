@@ -248,7 +248,7 @@
     }
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
-    const visPrimaryGroupOrder = ['all', 'late', 'today', 'wait'];
+    const visUploadTabs = [['all', '全部'], ['uploaded', '已上传'], ['unuploaded', '未上传']];
 
     function VisualSchedule({ activeId, visible, account, revision, onPick, onSummary, onActivity, request }) {
       const [queue, setQueue] = useState(null);
@@ -275,15 +275,19 @@
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
+      const uploadTotals = !legacy && page?.uploadCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
       for (const job of useShotJobs()) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
       const group = filters.planBucket || 'all';
-      const filter = key => onChange({ planBucket: key, bucket: 'ALL' });
-      const scope = value => onChange({ scope: value, planBucket: 'all', bucket: 'ALL' });
+      const uploadState = filters.uploadState || 'all';
+      const pickUpload = key => onChange({ planBucket: 'all', uploadState: key, bucket: 'ALL' });
+      const toggleStop = () => onChange({ planBucket: group === 'stop' ? 'all' : 'stop', uploadState: 'all', bucket: 'ALL' });
+      const scope = value => onChange({ scope: value, planBucket: 'all', uploadState: 'all', bucket: 'ALL' });
       const pressed = ok => ({ 'aria-pressed': ok, disabled: loading });
       const outside = selected && selected === currentLabel?.id && !items.some(c => c.id === selected);
       const accountName = v => v.displayName || v.name || v.userId;
+      const footerTotal = group === 'stop' ? totals?.stop : (uploadTotals?.[uploadState] ?? totals?.[group]);
       return h('nav', { className: 'customers col', 'aria-label': '客户列表' },
         h('div', { className: 'leftTop', style: { border: 0 } },
           h('div', { className: 'seg' },
@@ -315,11 +319,14 @@
             visTool('adjustments-horizontal', '更多筛选', showFilters, 'filter'))),
         legacy ? h('div', { className:'line v-groups',role:'status' },
           h('small',null,'计划分组暂不可用'),
-          visButton('重试分组',onRetryGrouping,'txt','refresh',{disabled:loading,title:'重新读取我的客户与计划分组'}))
+          visButton('重试分组',onRetryGrouping,'txt','refresh',{disabled:loading,title:'重新读取我的客户与分组'}))
         : h('div', { className: 'tabs v-groups', 'aria-label': '客户分组' },
-          ...visPrimaryGroupOrder.map(k =>
-            visButton(visGroups[k] + ' ' + (totals?.[k] ?? '—'), () => filter(k),
-              group === k ? 'on' : '', null, { ...pressed(group === k), key: k }))),
+          ...visUploadTabs.map(([k, label]) => {
+            const count = uploadTotals?.[k] ?? (k === 'all' ? totals?.all : undefined);
+            const active = group !== 'stop' && uploadState === k;
+            return visButton(label + ' ' + (count ?? '—'), () => pickUpload(k),
+              active ? 'on' : '', null, { 'aria-pressed': active, disabled: loading || (k !== 'all' && !uploadTotals), key: k });
+          })),
         !legacy && filters.sort && h('label', { className: 'line v-customer-sort' }, '排序',
           h('select', { 'aria-label': '客户排序', value: filters.sort, disabled: loading,
             onChange: e => onChange({ sort: e.target.value }) },
@@ -335,8 +342,8 @@
             plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
         h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
-          totals?.[group] != null ? totals[group] + ' 位客户' : '已载入 ' + items.length + ' 位'),
-          totals && visButton('勿扰 ' + totals.stop, () => filter('stop'), group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
+          footerTotal != null ? footerTotal + ' 位客户' : '已载入 ' + items.length + ' 位'),
+          totals && visButton('勿扰 ' + totals.stop, toggleStop, group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
           showAgenda && visButton('我的安排' + (Number.isSafeInteger(agendaCount) && agendaCount > 0 ? ' ' + agendaCount : ''),
             showAgenda, 'plain quiet', 'calendar-time', { title: '打开我的跟进安排与到期提醒队列' })),
