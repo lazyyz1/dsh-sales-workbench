@@ -110,7 +110,7 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 - `planBucket` 取 `all / late / today / wait / done / stop`，按跟进计划分组，返回 `planCounts`，卡片另带 `planBucket, planSummary, organization, wecomAccount`。计划冲突按本人全部安排计算，不受搜索和工作号筛选影响。`scope=all` 时，查看他人的计划会留痕。
 - `uploadState` 取 `all / uploaded / unuploaded`（默认 `all`），按客户是否已有有效上传材料筛选，并返回跨分页精确统计 `uploadCounts: {all, uploaded, unuploaded}`，卡片另带 `uploadState` 与 `hasUploadedMaterial`。有效上传材料包含已确认的聊天截图、未撤销的通话录音、已确认保存的 MD 转录或粘贴聊天（不含仅手写速记、未接通尝试与待确认截图批次）。`uploadState` 纳入翻页游标签名。
 - 计划列表的 `enteredAt` 取客户卡原始入池时间，与详情同源。缺失或无效时返回 `null`，电脑端显示“添加时间未记录”。转交、跟进和补录不重置该时间。
-- `sort` 仅与 `planBucket` 一起使用。电脑端默认传 `uncontacted`，将 `actionBucket.reason=never_contacted` 且未受停联、结案或暂缓限制的客户按添加时间从新到旧排在前面，其余沿用计划顺序。`newest / oldest` 按添加时间降序或升序，时间未知排在对应组末尾，同一时刻按客户编号排序。`plan` 按原跟进计划顺序排列。省略参数保留原接口行为。筛选后先排序再分页，切换排序时从第一页重新读取。
+- `sort` 仅与 `planBucket` 一起使用。电脑端默认传 `newest`（最新添加优先），另支持 `unuploaded`（未上传优先，组内按添加时间倒序）、`grade`（按 S/A/B/C/待分级从高到低，同级按添加时间倒序）、`oldest`（添加时间升序），并兼容保留 `uncontacted` 与 `plan`。时间未知排在对应组末尾，同一时刻按客户编号排序。省略参数保留原接口行为。筛选后先排序再分页，切换排序时从第一页重新读取。
 - `focus=saPipeline` 只给看板会话（`boss_feishu` 且显式配置看板角色），返回在职销售名下的 S/A 重点客户，叠加 `bucket=P1_OVERDUE` 为其中逾期的客户。其他会话返回 403 `MOBILE_BOARD_FORBIDDEN`。`focus` 不能和 `planBucket` 同时用。
 - 未迁移的旧客户在普通列表里只读展示，不进计划分组和重点名单。
 - `stage` 支持 `new / contacting / proposal / appointed / sleeping / lost / won`。`grade` 支持 `S / A / B / C / pending`，取 `sabcGradeView` 的显示等级，包括 AI 等级的时间衰减。`q` 最长 40 个 Unicode 码点，在客户称呼、企微名称和企微备注中查找子串，忽略空白和大小写。

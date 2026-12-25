@@ -144,6 +144,17 @@ test('客户上传态分组：四类有效上传材料归已上传，手写速�
   assert.deepEqual(plainUp.uploadCounts, { all: 8, uploaded: 4, unuploaded: 4 });
   assert.equal(plainUp.items.length, 4);
 
+  // 验证 sort=unuploaded（未上传在前且组内按最新添加倒序）与 sort=grade（按 S→A→B→C→待分级）
+  const unupFirst = await f.http('customers?scope=mine&planBucket=all&sort=unuploaded');
+  assert.deepEqual(unupFirst.items.slice(0, 4).map(c => c.uploadState), ['unuploaded', 'unuploaded', 'unuploaded', 'unuploaded']);
+  assert.deepEqual(unupFirst.items.slice(4).map(c => c.uploadState), ['uploaded', 'uploaded', 'uploaded', 'uploaded']);
+  assert.equal(unupFirst.items[0].id, revokedCust.id);
+  f.storage.updateCustomer(shotCust.id, l => ({ ...l, crmV2: { ...l.crmV2, sabcGrade: 'A', gradeSource: 'manual' } }));
+  f.storage.updateCustomer(blankCust.id, l => ({ ...l, crmV2: { ...l.crmV2, sabcGrade: 'S', gradeSource: 'manual' } }));
+  const byGrade = await f.http('customers?scope=mine&planBucket=all&sort=grade');
+  assert.equal(byGrade.items[0].id, blankCust.id);
+  assert.equal(byGrade.items[1].id, shotCust.id);
+
   // 非法 uploadState 返回 400 INVALID_ARGUMENT
   const badState = await f.http('customers?scope=mine&planBucket=all&uploadState=invalid', { status: 400 });
   assert.equal(badState.code, 'INVALID_ARGUMENT');

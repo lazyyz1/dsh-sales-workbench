@@ -1,4 +1,5 @@
 import { dateInTimezone } from '../../business-clock.mjs';
+import { sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
 import { timestampMs } from '../shared/contracts.mjs';
 import { addConflicts, comparePlans, projectPlans } from './followup-plan-logic.mjs';
 import { fingerprint, planInputs } from './followup-plan-store.mjs';
@@ -7,6 +8,7 @@ import { correctedOrganizations } from './plan-profile-edit.mjs';
 
 export const planBuckets = ['all', 'late', 'today', 'wait', 'done', 'stop'];
 export const uploadStates = ['all', 'uploaded', 'unuploaded'];
+export const planSorts = ['uncontacted', 'newest', 'oldest', 'plan', 'unuploaded', 'grade'];
 export const accountKey = lead => lead.wecom.corpId + ':' + lead.wecom.memberId;
 // 同公司有销售资格即可读（customer-access 已判定）；未升级的旧客户没有计划。
 export const mayReadPlans = (actor, lead, access) => Boolean(access && lead?.crmV2);
@@ -160,7 +162,8 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket, rat
     if (planBucket !== 'all' && planBucket !== group) continue;
     if (uploadState !== 'all' && uploadState !== state) continue;
     const entered = timestampMs(lead.enteredAt);
-    selected.push({ ...row, items, extra: {
+    const gradeIdx = sabcGrades.indexOf(sabcGradeView(lead.crmV2, at).grade);
+    selected.push({ ...row, items, gradeRank: gradeIdx >= 0 ? gradeIdx : sabcGrades.length, extra: {
       enteredAt: Number.isFinite(entered) ? lead.enteredAt : null,
       organization: org, wecomAccount: work, planBucket: group, planRestriction: restriction,
       uploadState: state, hasUploadedMaterial,
@@ -175,12 +178,21 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket, rat
 const rank = new Map(['late','today','wait','done',null,'stop'].map((key,index) => [key,index]));
 export function planPage(rows, cursor, limit, sort = 'plan') {
   for (const row of rows) {
-    const { planBucket, planSummary, planRestriction, enteredAt } = row.extra;
+    const { planBucket, planSummary, planRestriction, enteredAt, hasUploadedMaterial } = row.extra;
+    const ms = timestampMs(enteredAt);
+    const timeKey = Number.isFinite(ms) ? (sort === 'oldest' ? ms : -ms) : Number.MAX_SAFE_INTEGER;
+    if (sort === 'unuploaded') {
+      row.order = [hasUploadedMaterial ? 1 : 0, timeKey, row.lead.id];
+      continue;
+    }
+    if (sort === 'grade') {
+      row.order = [row.gradeRank ?? sabcGrades.length, timeKey, row.lead.id];
+      continue;
+    }
     const priority = sort === 'uncontacted' && row.actionBucket?.reason === 'never_contacted' &&
       !['closed', 'stop', 'wait'].includes(planRestriction);
     if (priority || sort === 'newest' || sort === 'oldest') {
-      const ms = timestampMs(enteredAt);
-      row.order = [0, Number.isFinite(ms) ? (sort === 'oldest' ? ms : -ms) : Number.MAX_SAFE_INTEGER, row.lead.id];
+      row.order = [0, timeKey, row.lead.id];
       continue;
     }
     const { day, start } = planSummary.first ?? {};

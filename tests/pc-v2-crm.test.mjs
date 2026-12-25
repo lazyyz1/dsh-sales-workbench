@@ -56,16 +56,29 @@ test('6 维客户画像组件按后端精确 6 键渲染摘要、原文引用与
   }
 });
 
-test('待办行显示分组、原因、下一步和提醒标记', () => {
+test('极简客户行只展示称呼、等级、紧凑添加时间与上传/勿扰/只读状态，不展示旧跟进噪点', () => {
   const { CrmRow } = load(['CrmRow']);
-  const row = text(component(CrmRow, { card, onOpen() {} }));
-  for (const label of ['李老师', 'A 级', '跟进中', '今天需跟进', '下一步 · 发报价单', 'AI 建议待确认', '已降级', '今天到期', '下次 12/10']) {
+  const now = '2026-12-10T08:00:00Z';
+  const row = text(component(CrmRow, {
+    card: { ...card, enteredAt: '2026-12-09T03:05:00Z', uploadState: 'uploaded', ownerName: '沈岚' },
+    now,
+    onOpen() {},
+  }));
+  for (const label of ['李老师', 'A 级', '12-09 11:05', '已上传']) {
     assert.ok(row.includes(label), label);
   }
-  const pending = text(component(CrmRow, { card: { ...card, grade: { grade: 'pending' }, aiPendingSuggestion: null,
-    actionBucket: { ...card.actionBucket, bucket: 'P1_DUE' } }, onOpen() {} }));
-  assert.match(pending, /待分级/);
-  assert.match(pending, /今天到期/);
+  assert.doesNotMatch(row, /未联系|跟进中|新客户|今天需跟进|下一步|建议待确认|今天到期|沈岚/);
+
+  const multi = text(component(CrmRow, {
+    card: { ...card, enteredAt: '2025-11-09T04:07:00Z', grade: { grade: 'pending' }, uploadState: 'unuploaded', wecomAccountName: '二号工作号' },
+    now,
+    showSource: true,
+    onOpen() {},
+  }));
+  assert.match(multi, /待分级/);
+  assert.match(multi, /2025-11-09/);
+  assert.match(multi, /二号工作号/);
+  assert.match(multi, /未上传/);
 });
 
 test('客户状态卡显示 AI 建议、状态行、编辑入口和最近动态，只读时不显示编辑', () => {

@@ -4538,8 +4538,18 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .v-groups button { flex: 1; font-size: 12.5px; padding: 0 4px; }
       .sales-visual .v-customer-sort { flex: none; padding: 2px 13px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
       .sales-visual .v-customer-sort select { color: var(--ink); background: var(--bg); height: 28px; text-align: right; }
-      .sales-visual .person .v-entered { margin-top: 3px; gap: 6px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered { margin-top: 4px; gap: 6px; font-variant-numeric: tabular-nums; }
       .sales-visual .person .v-entered .pill { font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 999px; }
+      .sales-visual .person .v-person-body { display: flex; flex-direction: column; min-width: 0; }
+      .sales-visual .person .name { gap: 6px; align-items: center; }
+      .sales-visual .person .name .pill { flex: none; }
+      .sales-visual .person .v-row-left { min-width: 0; flex: 1; gap: 4px; }
+      .sales-visual .person .v-added { white-space: nowrap; flex: none; color: var(--muted); }
+      .sales-visual .person .v-owner { color: var(--muted); }
+      .sales-visual .person .v-row-badges { flex: none; gap: 5px; }
+      .sales-visual .person .v-flag { font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+      .sales-visual .person .v-ro-tag { display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--muted); flex: none; white-space: nowrap; }
+      .sales-visual .person .v-ro-tag svg { width: 11px; height: 11px; }
       .sales-visual .ctaNext { display: none; }
       .sales-visual .person .name b { font-size: 13.5px; }
       .sales-visual .alert { color: var(--err); }
@@ -4938,8 +4948,18 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .v-groups button { flex: 1; font-size: 12.5px; padding: 0 4px; }
       .sales-visual .v-customer-sort { flex: none; padding: 2px 13px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
       .sales-visual .v-customer-sort select { color: var(--ink); background: var(--bg); height: 28px; text-align: right; }
-      .sales-visual .person .v-entered { margin-top: 3px; gap: 6px; font-variant-numeric: tabular-nums; }
+      .sales-visual .person .v-entered { margin-top: 4px; gap: 6px; font-variant-numeric: tabular-nums; }
       .sales-visual .person .v-entered .pill { font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 999px; }
+      .sales-visual .person .v-person-body { display: flex; flex-direction: column; min-width: 0; }
+      .sales-visual .person .name { gap: 6px; align-items: center; }
+      .sales-visual .person .name .pill { flex: none; }
+      .sales-visual .person .v-row-left { min-width: 0; flex: 1; gap: 4px; }
+      .sales-visual .person .v-added { white-space: nowrap; flex: none; color: var(--muted); }
+      .sales-visual .person .v-owner { color: var(--muted); }
+      .sales-visual .person .v-row-badges { flex: none; gap: 5px; }
+      .sales-visual .person .v-flag { font-size: 10.5px; font-weight: 600; white-space: nowrap; }
+      .sales-visual .person .v-ro-tag { display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--muted); flex: none; white-space: nowrap; }
+      .sales-visual .person .v-ro-tag svg { width: 11px; height: 11px; }
       .sales-visual .ctaNext { display: none; }
       .sales-visual .person .name b { font-size: 13.5px; }
       .sales-visual .alert { color: var(--err); }
@@ -11710,6 +11730,7 @@ function screenshotDraftImages(item, localFiles) {
       const pressed = ok => ({ 'aria-pressed': ok, disabled: loading });
       const outside = selected && selected === currentLabel?.id && !items.some(c => c.id === selected);
       const accountName = v => v.displayName || v.name || v.userId;
+      const showSource = filters.scope !== 'mine' || (accounts.length > 1 && !account);
       const footerTotal = group === 'stop' ? totals?.stop : (uploadTotals?.[uploadState] ?? totals?.[group]);
       return h('nav', { className: 'customers col', 'aria-label': '客户列表' },
         h('div', { className: 'leftTop', style: { border: 0 } },
@@ -11753,16 +11774,16 @@ function screenshotDraftImages(item, localFiles) {
         !legacy && filters.sort && h('label', { className: 'line v-customer-sort' }, '排序',
           h('select', { 'aria-label': '客户排序', value: filters.sort, disabled: loading,
             onChange: e => onChange({ sort: e.target.value }) },
-            h('option', { value: 'uncontacted' }, '最新未联系优先'),
-            h('option', { value: 'newest' }, '添加时间从新到旧'),
-            h('option', { value: 'oldest' }, '添加时间从旧到新'),
-            h('option', { value: 'plan' }, '跟进计划优先'))),
+            h('option', { value: 'newest' }, '最新添加优先'),
+            h('option', { value: 'unuploaded' }, '未上传优先'),
+            h('option', { value: 'grade' }, '按等级从高到低'),
+            h('option', { value: 'oldest' }, '最早添加优先'))),
         h('div', { className: 'scroll v-people','aria-busy':loading },
           error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
           !error && !items.length && (loading || !page ? h(ReadStatus,{text:'正在读取客户列表…'}) : h('div',{className:'empty'},'没有匹配的客户')),
           !error && outside && h('div', { className: 'fine v-outside cut', title: currentLabel.name }, '当前查看 · ' + currentLabel.name + '（列表外）'),
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
-            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), onOpen })),
+            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), showSource, onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
         h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
           footerTotal != null ? footerTotal + ' 位客户' : '已载入 ' + items.length + ' 位'),
@@ -12572,61 +12593,43 @@ function screenshotDraftImages(item, localFiles) {
       return task ? planBuckets[task.bucket] || '待处理' : '';
     }
 
-    function CrmRow({ card, selected, onOpen, plan, draft, now, shot }) {
-      const { bucket, reason, dueDate } = card.actionBucket || {};
-      const date = dueDate || card.nextFollowAt;
+    function crmAddedShort(value, now = Date.now()) {
+      const full = crmStamp(value);
+      if (full === '未记录') return '添加时间未记录';
+      const curYear = crmToday(now).slice(0, 4);
+      return full.slice(0, 4) === curYear ? full.slice(5) : full.slice(0, 10);
+    }
+
+    function CrmRow({ card, selected, onOpen, draft, now, shot, showSource = false }) {
       const { name, organization } = visName(card);
-      const next = plan?.first;
-      const actions = plan?.actions || [];
       const readonly = card.readOnly || card.canEdit === false;
       const stopped = card.contactRestricted || card.planBucket === 'stop';
-      const closed = card.planRestriction === 'closed' || ['won','lost'].includes(card.terminalType);
-      const uncontacted = reason === 'never_contacted' && !stopped && !closed && card.planRestriction !== 'wait';
-      const entered = crmStamp(card.enteredAt);
-      const added = entered === '未记录' ? '添加时间未记录' : '添加 ' + entered;
-      const stage = crmStages[card.stage] || '';
-      const meta = [!uncontacted && (crmReasons[reason] || reason), card.nextStep?.trim() && '下一步 · ' + card.nextStep.trim()].filter(Boolean).join(' · ');
-      const oldTime = uncontacted ? '未联系' : bucket === 'P1_DUE' ? '今天到期' : crmBuckets[bucket] || '待确认';
-      const state = next?.bucket || card.planBucket;
-      const time = readonly ? '只读' : stopped ? '勿扰' : closed ? '已结案' : crmTaskTime(next, state, now) || oldTime;
-      const reminders = [stage, (card.gradeSuggestion || card.aiPendingSuggestion) && 'AI 建议待确认',
-        card.grade?.decayed && '已降级', !next && crmDateOk(date) && '下次 ' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8)),
-      ].filter(Boolean);
-      const captionText = [organization, !plan && reminders.join(' · ')].filter(Boolean).join(' · ') || stage;
-      const tone = readonly || stopped || closed ? 'quiet' : state === 'late' ? 'red' :
-        state === 'done' ? 'good' : uncontacted || ['soon', 'later', 'today'].includes(state) ? 'blue' : 'quiet';
-      const title = [visTitle(card), card.enteredAt && added, meta, ...reminders, next?.title].filter(Boolean).join(' · ');
+      const fullStamp = crmStamp(card.enteredAt);
+      const addedFull = fullStamp === '未记录' ? '添加时间未记录' : '添加 ' + fullStamp;
+      const addedShort = crmAddedShort(card.enteredAt, now);
+      const sourceLabel = (showSource || readonly) ? (readonly ? (card.ownerName || card.wecomAccountName) : (card.wecomAccountName || card.ownerName)) : '';
+      const statusPill = stopped ? visPill('勿扰', 'red')
+        : card.uploadState === 'uploaded' ? visPill('已上传', 'green')
+        : card.uploadState === 'unuploaded' ? visPill('未上传', 'orange') : null;
+      const title = [visTitle(card), organization && !visTitle(card).includes(organization) && organization,
+        card.enteredAt && addedFull, card.ownerName, card.wecomAccountName].filter(Boolean).join(' · ');
       return h('button', { type: 'button', className: 'person' + (selected ? ' on' : ''),
         title, 'aria-pressed': selected, onClick: () => onOpen(card.id) },
         h('span', { className: 'avatar' }, [...name][0]),
-        h('div', { className: 'grow' },
-          h('div', { className: 'name' }, h('b', { className: 'cut' }, name), visGrade(card),
-            h('span', { className: 'push rowTime ' + tone },
-              readonly ? visIcon('lock') : state === 'done' ? visIcon('circle-check') : null, time)),
-          (!uncontacted || readonly || draft || shot || meta || actions.length > 0) && h('div', { className: 'detail cut jobRow' },
-            draft && h('span', { className: 'orange' }, '草稿'),
-            shot && h('span', { className: shot === 'pending_confirmation' ? 'orange' : 'muted' },
-              shot === 'pending_confirmation' ? '截图待核对' : '截图识别中'),
-            readonly || stopped || closed
-              ? h('span', { className: 'row muted' }, visIcon(stopped ? 'bell-off' : 'lock'),
-                  stopped ? '暂停主动联系' : closed ? stage || '已结案' : (card.ownerName || '同事') + '负责')
-              : !actions.length ? h('span', { className: 'cut' }, meta || (uncontacted ? '' : '暂未安排'))
-              : actions.map((a, i) => {
-                  const [label, icon] = visActions[a.kind] || visActions.check;
-                  const done = a.state === 'done';
-                  return h(Fragment, { key: a.id }, i > 0 && visIcon('arrow-right'),
-                    h('span', { className: 'jobP' + (done ? ' good' : a.bucket === 'late' ? ' red' : '') },
-                      visIcon(done ? 'circle-check' : icon), done ? a.kind === 'paper' ? '已发' : '已完成' : label),
-                    actions.length === 1 && a.title !== label && h('span', { className: 'cut quiet' }, a.title));
-                })),
-          h('div', { className: 'line' }, h('small', { className: 'cut' }, captionText),
-            h('small', { className: 'cut' }, card.wecomAccountName || card.ownerName || '')),
-          card.enteredAt !== undefined && h('div', { className: 'line v-entered' },
-            h('small', null, added),
-            h('span', { className: 'row' },
-              uncontacted && time !== '未联系' && h('small', { className: 'blue' }, '未联系'),
-              card.uploadState && h('span', { className: 'pill ' + (card.uploadState === 'uploaded' ? 'green' : 'orange') },
-                card.uploadState === 'uploaded' ? '已上传' : '未上传')))));
+        h('div', { className: 'grow v-person-body' },
+          h('div', { className: 'name' },
+            h('b', { className: 'cut grow' }, name),
+            readonly && h('span', { className: 'v-ro-tag' }, visIcon('lock'), '只读'),
+            visGrade(card)),
+          h('div', { className: 'line v-entered' },
+            h('span', { className: 'row v-row-left' },
+              h('small', { className: 'v-added', title: addedFull }, addedShort),
+              sourceLabel && h('small', { className: 'cut v-owner' }, '· ' + sourceLabel)),
+            h('span', { className: 'row v-row-badges' },
+              draft && h('span', { className: 'v-flag orange' }, '草稿'),
+              shot && h('span', { className: 'v-flag ' + (shot === 'pending_confirmation' ? 'orange' : 'muted') },
+                shot === 'pending_confirmation' ? '待核图' : '识图中'),
+              statusPill))));
     }
 
     // 实时 6 维可编辑客户画像（对接 Batch 2 GET/POST /sales/m-api/customers/:id/portrait，空缺项可一键让 AI 军师帮问）
@@ -13150,7 +13153,7 @@ function screenshotDraftImages(item, localFiles) {
         scope: navParams?.scope || 'mine',
         planBucket: navParams?.planBucket || 'all',
         uploadState: 'all',
-        sort: 'uncontacted',
+        sort: 'newest',
         stage: '',
         grade: '',
         q: '',
@@ -13431,7 +13434,7 @@ function screenshotDraftImages(item, localFiles) {
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
-            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', uploadState:'all', sort:'uncontacted' }),
+            onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', uploadState:'all', sort:'newest' }),
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             receptionState: tools.receptionState, onReception: tools.onAccounts,

@@ -54,12 +54,12 @@ const buttons = node => flat(node).filter(it => it.type === 'button');
 const find = (node, label) => buttons(node).find(it => words(it) === label);
 
 test('PC · 排序切换只改顺序，加载更多沿用筛选；旧服务保留原分组和可见范围', async () => {
-  const filters = {scope:'all', planBucket:'late', sort:'uncontacted', q:'校区', wecomAccount:'ww:alpha'};
+  const filters = {scope:'all', planBucket:'all', sort:'newest', q:'校区', wecomAccount:'ww:alpha'};
   let change;
-  const view = ui.VisualList({page:{planCounts:{late:0}},items:[],filters,drafts:new Set(),onChange:value=>{change=value;}});
+  const view = ui.VisualList({page:{planCounts:{all:0},uploadCounts:{all:0,uploaded:0,unuploaded:0}},items:[],filters,drafts:new Set(),onChange:value=>{change=value;}});
   const menu = flat(view).find(n=>n.props?.['aria-label']==='客户排序');
-  assert.equal(menu.props.value,'uncontacted');
-  assert.deepEqual(menu.children.map(n=>n.props.value),['uncontacted','newest','oldest','plan']);
+  assert.equal(menu.props.value,'newest');
+  assert.deepEqual(menu.children.map(n=>n.props.value),['newest','unuploaded','grade','oldest']);
   menu.props.onChange({target:{value:'oldest'}});
   assert.deepEqual({...change},{sort:'oldest'});
   const query = ui.crmListQuery({...filters,...change},{asOf:serverNow,nextCursor:'more'});
@@ -68,25 +68,27 @@ test('PC · 排序切换只改顺序，加载更多沿用筛选；旧服务保�
     const params = new URL(path,'http://localhost').searchParams;
     if (params.has('sort')) throw Object.assign(Error(),{status:400,code:'INVALID_ARGUMENT'});
     assert.equal(params.get('scope'),'all');
-    assert.equal(params.get('planBucket'),'late');
-    return {items:[],planCounts:{late:0}};
+    assert.equal(params.get('planBucket'),'all');
+    return {items:[],planCounts:{all:0}};
   },new AbortController().signal);
   assert.equal(result.legacy,false);
   assert.equal(result.query.sort,undefined);
 });
 
-test('PC · 北京时间标记添加日期，未联系不与等我回重复，有计划仍显示逾期', () => {
-  const card = {name:'李老师',stage:'new',enteredAt:'2026-12-09T16:05:00Z',
+test('PC · 极简客户行按北京时间单行展示添加时间，勿扰与只读状态清晰不重复噪点', () => {
+  const card = {name:'李老师',stage:'new',enteredAt:'2026-12-09T16:05:00Z',uploadState:'unuploaded',
     actionBucket:{bucket:'P0_URGENT',reason:'never_contacted'}};
-  const label = words(ui.CrmRow({card}));
-  assert.match(label,/添加 2026-12-10 00:05/);
-  assert.equal(label.match(/未联系/g)?.length,1);
-  assert.doesNotMatch(label,/等我回|尚未首联/);
-  const scheduled = words(ui.CrmRow({card,plan:{first:{...call,bucket:'late'},actions:[call]},now:serverNow}));
-  assert.match(scheduled,/逾期.*未联系/);
-  const stopped = words(ui.CrmRow({card:{...card,enteredAt:null,planBucket:'stop'}}));
-  assert.match(stopped,/勿扰.*添加时间未记录/);
+  const label = words(ui.CrmRow({card,now:serverNow}));
+  assert.match(label,/12-10 00:05/);
+  assert.match(label,/未上传/);
+  assert.doesNotMatch(label,/未联系|等我回|尚未首联|跟进中|新客户/);
+  const stopped = words(ui.CrmRow({card:{...card,enteredAt:null,planBucket:'stop'},now:serverNow}));
+  assert.match(stopped,/添加时间未记录/);
+  assert.match(stopped,/勿扰/);
   assert.doesNotMatch(stopped,/未联系/);
+  const readOnly = words(ui.CrmRow({card:{...card,readOnly:true,ownerName:'王同事'},now:serverNow}));
+  assert.match(readOnly,/只读/);
+  assert.match(readOnly,/王同事/);
 });
 
 test('PC · 只对明确的不支持参数重试旧查询，保留工作号、评级和检索条件', async () => {

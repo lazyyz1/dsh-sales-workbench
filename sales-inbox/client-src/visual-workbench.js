@@ -287,6 +287,7 @@
       const pressed = ok => ({ 'aria-pressed': ok, disabled: loading });
       const outside = selected && selected === currentLabel?.id && !items.some(c => c.id === selected);
       const accountName = v => v.displayName || v.name || v.userId;
+      const showSource = filters.scope !== 'mine' || (accounts.length > 1 && !account);
       const footerTotal = group === 'stop' ? totals?.stop : (uploadTotals?.[uploadState] ?? totals?.[group]);
       return h('nav', { className: 'customers col', 'aria-label': '客户列表' },
         h('div', { className: 'leftTop', style: { border: 0 } },
@@ -330,16 +331,16 @@
         !legacy && filters.sort && h('label', { className: 'line v-customer-sort' }, '排序',
           h('select', { 'aria-label': '客户排序', value: filters.sort, disabled: loading,
             onChange: e => onChange({ sort: e.target.value }) },
-            h('option', { value: 'uncontacted' }, '最新未联系优先'),
-            h('option', { value: 'newest' }, '添加时间从新到旧'),
-            h('option', { value: 'oldest' }, '添加时间从旧到新'),
-            h('option', { value: 'plan' }, '跟进计划优先'))),
+            h('option', { value: 'newest' }, '最新添加优先'),
+            h('option', { value: 'unuploaded' }, '未上传优先'),
+            h('option', { value: 'grade' }, '按等级从高到低'),
+            h('option', { value: 'oldest' }, '最早添加优先'))),
         h('div', { className: 'scroll v-people','aria-busy':loading },
           error && h('div', { className: 'empty', role: 'alert' }, error, visButton('重试', () => onChange({}))),
           !error && !items.length && (loading || !page ? h(ReadStatus,{text:'正在读取客户列表…'}) : h('div',{className:'empty'},'没有匹配的客户')),
           !error && outside && h('div', { className: 'fine v-outside cut', title: currentLabel.name }, '当前查看 · ' + currentLabel.name + '（列表外）'),
           ...items.map(card => h(CrmRow, { key: card.id, card, selected: selected === card.id, now: now || page.asOf,
-            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), onOpen })),
+            plan: summaries?.[card.id] || card.planSummary, draft: drafts.has(card.id), shot: shots.get(card.id), showSource, onOpen })),
           page?.nextCursor && visButton(loading ? '加载中…' : '加载更多', more, 'v-next txt', null, { disabled: loading })),
         h('div', { className: 'afoot line' }, h('span', {role:'status'}, loading ? '正在读取…' : !page ? '未更新' :
           footerTotal != null ? footerTotal + ' 位客户' : '已载入 ' + items.length + ' 位'),

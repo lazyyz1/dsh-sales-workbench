@@ -20,7 +20,7 @@ import { createFollowupPlans } from './followup-plan.mjs';
 import { planInputs } from './followup-plan-store.mjs';
 import { projectPlans } from './followup-plan-logic.mjs';
 import { createFollowupTranscript } from './followup-transcript.mjs';
-import { customerPlanList, planBuckets, planPage, uploadedCustomerIds, uploadStates } from './followup-plan-board.mjs';
+import { customerPlanList, planBuckets, planPage, planSorts, uploadedCustomerIds, uploadStates } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { gradeAnchor } from './grade-evidence.mjs';
 import { createProfileRoute } from './customer-profile.mjs';
@@ -40,7 +40,7 @@ const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase(
 function listQuery(params) {
   const { scope = 'mine', focus, planBucket, uploadState, sort, bucket = '', stage = '', grade = '', q = '', ownerId, wecomAccount, tag, targetOnly, archived, limit = '20', asOf, cursor } =
     parameters(params, ['scope', 'focus', 'planBucket', 'uploadState', 'sort', 'bucket', 'stage', 'grade', 'q', 'ownerId', 'wecomAccount', 'tag', 'targetOnly', 'archived', 'limit', 'asOf', 'cursor']);
-  if (sort !== undefined && (!planBucket || !['uncontacted', 'newest', 'oldest', 'plan'].includes(sort))) throw invalid();
+  if (sort !== undefined && (!planBucket || !planSorts.includes(sort))) throw invalid();
   if (focus !== undefined && focus !== 'saPipeline' || planBucket !== undefined && (!planBuckets.includes(planBucket) || focus)) throw invalid();
   if (uploadState !== undefined && !uploadStates.includes(uploadState)) throw invalid();
   if (!['mine', 'all'].includes(scope) || (bucket && !bucketOrder.includes(bucket) && bucket !== 'GRADE_UPDATE') || (stage && !crmStages.includes(stage)) ||
