@@ -11,7 +11,8 @@ import { createCustomerAccess } from '../sales-inbox/modules/mobile-api/customer
 import { ensureEvidenceSchema } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { setupSpeakerStore } from '../sales-inbox/modules/merge/speaker-store.mjs';
 import { collectSalesBoardV2Signals } from '../sales-inbox/platform/boss-board-v2-signals.mjs';
-import { collectSalesCohort } from '../sales-inbox/platform/sales-cohort.mjs';
+import { actorContext } from '../sales-inbox/platform/authorization.mjs';
+import { collectSalesCohort, collectMyCohort, observeCohortSync } from '../sales-inbox/platform/sales-cohort.mjs';
 
 const tenantKey = 'cohort-test', corp = 'wwFixture', appId = 'cli_fixture';
 const date = '2026-12-23', at = Date.parse('2026-12-24T10:00:00+08:00');
@@ -44,6 +45,11 @@ function fixture(t, feed = true) {
   const write = fn => storage.transaction(()=>storage.read(fn));
   write(db => {
     ensureEvidenceSchema(db);
+    db.exec(`CREATE TABLE intake_consumer_state(source_key TEXT, instance_epoch TEXT,last_seq INTEGER,last_event_key TEXT,last_prefix_hash TEXT);
+      INSERT INTO intake_consumer_state VALUES ('default','local',1,'checkpoint','prefix');
+      CREATE TABLE intake_consumed_events(seq INTEGER,event_key TEXT);
+      INSERT INTO intake_consumed_events VALUES(1,'checkpoint')`);
+    options.checkpoint={...db.prepare('SELECT * FROM intake_consumer_state').get(),observed:at};
     if (feed) db.exec(`CREATE TABLE intake_event_facts(event_key TEXT PRIMARY KEY, tenant_key TEXT, corp_id TEXT,
       customer_id TEXT, follow_userid TEXT, owner_id TEXT, event_type TEXT, occurred_at TEXT, business_date TEXT,
       acquisition_kind TEXT, relation_epoch INTEGER, state_changed INTEGER);`);
@@ -205,4 +211,101 @@ test('4A 可信事件覆盖业务日才展示真实零，跨业务日新证据�
   assert.equal(f.read().noEvidence,1);
   f.storage.updateCustomer(id,lead=>({...lead,events:[note()]}));
   assert.equal(f.read().followed,1);
+});
+
+function mine(f, options={}, overrides={}) {
+  const {accounts}=f.options;
+  const identity={actor:actorContext(f.seller,['sales'],()=>f.seller,{tenantId:tenantKey}),
+    session:{origin:'pc',pcSessionKey:'parent',sessionKind:'sales_pc'},
+    person:accounts.directory.get(f.seller), workspaceTenant:()=>tenantKey,
+    ownerTenantFor:id=>accounts.directory.get(id)?.feishu_tenant,...overrides};
+  return collectMyCohort(identity,{DSH_SALES_COHORT_REVIEW:'1'},()=>({...f.options,...options}));
+}
+
+test('同批多事项按目标压制，未选仅核实、拒电话保留文字、全面禁止优先',t=>{
+  const f=fixture(t);
+  const a={id:'A',name:'课程'},b={id:'B',name:'工作台'};
+  const rating={items:[a,b],active:null,canProactiveOutreach:false};
+  const options={ratingFor:()=>rating};
+  const id=f.customer('two');
+  const plans=f.storage.doc('a-followup-plans-v1'), key=JSON.stringify([tenantKey,corp,id]);
+  const task=(id,purchaseId,day,state='open')=>({id,purchaseId,day,state,origin:'manual',version:1,
+    title:'发资料',kind:'message',actionType:'outreach',channel:'wecom_text'});
+  const later=task('later','A','2026-12-25'), due=task('now','B','2026-12-24');
+  function check(tasks,reason) {
+    plans.set(key,tasks);
+    const data=mine(f,options);
+    assert.equal(data.items[0]?.reason,reason);
+    assert.equal(data.actionable,reason?1:0);
+    assert.equal(data.actionable,f.read(options).actionable);
+  }
+  check([],'verifyTarget');
+  check([{...due,purchaseId:null}],'verifyTarget');
+  check([later]);
+  check([later,{...due,purchaseId:'A'}]);
+  check([later,due],'noEvidence');
+  check([{...later,state:'hold'},due],'noEvidence');
+  rating.active=a;
+  a.permittedOutreach=false;
+  a.restriction={status:'stopped'};
+  check([later,due],'noEvidence');
+  check([later]);
+  rating.globalStop=true;
+  check([later,due]);
+  rating.globalStop=false;
+  rating.active=b;
+  rating.canProactiveOutreach=true;
+  b.restriction={status:'open',channel:{evidence:{at:earlier}}};
+  check([{...due,kind:'call',channel:'phone'},due],'noEvidence');
+  f.storage.updateCustomer(id,l=>({...l,contactRestriction:'只接受文字，不要打电话'}));
+  check([due],'noEvidence');
+  check([{...due,kind:'call',channel:'phone'},due],'noEvidence');
+  f.storage.updateCustomer(id,l=>({...l,crmV2:{...l.crmV2,contactRestricted:true}}));
+  check([due]);
+});
+
+test('本人同户跨号只计一次，转交待核不进入名单，主责变更与返回前失权按最新状态处理',t=>{
+  const f=fixture(t);
+  const {accounts}=f.options;
+  accounts.directory.bind(f.seller,{corpId:corp,userId:'second'});
+  assert.equal(accounts.directory.get(f.seller).wecomAccounts.filter(a=>a.status==='active').length,2);
+  const first=f.customer('zzz',{time:'2026-12-22T14:00:00Z'});
+  f.fact(first,entry,{member:'second'});
+  f.customer('aaa');
+  f.customer('right',{time:'2026-12-23T14:00:00Z'});
+  f.customer('elsewhere',{owner:f.next});
+  f.customer('foreign',{tenant:'different'});
+  const data=mine(f);
+  assert.equal(data.total,2);
+  assert.equal(data.items[0].customerId,first);
+  f.storage.updateCustomer(first,l=>({...l,wecom:{...l.wecom,transferReview:{reason:'unverified'}}}));
+  assert.equal(mine(f).actionable,1);
+  assert.equal(f.read().actionable,2);
+  for(const session of [{sessionKind:'boss_feishu',origin:'pc',pcSessionKey:'parent'},
+    {sessionKind:'sales_wecom',origin:'pc',pcSessionKey:'parent'},
+    {sessionKind:'sales_pc',origin:'pc'}, {sessionKind:'sales_wecom',bindingId:1}])
+    assert.throws(()=>mine(f,{},{session}),{status:403});
+  let checked=0;
+  const actor=actorContext(f.seller,['sales'],()=>{if (++checked>1) throw Error('权限变化');},{tenantId:tenantKey});
+  assert.throws(()=>mine(f,{},{actor}),/权限变化/);
+});
+
+test('进线同步失败、在途或未启动不沿用成功水位，恢复后重新对账',async t=>{
+  const f=fixture(t), checkpoint=f.options.checkpoint;
+  f.customer('target');
+  let fail=false;
+  const sync=observeCohortSync({async syncOnce(){if(fail) throw Error('断流');return checkpoint;}},()=>at);
+  const query=()=>mine(f,{checkpoint:sync.checkpoint()});
+  assert.equal(query().total,null);
+  await sync.syncOnce();
+  assert.equal(query().total,1);
+  fail=true;
+  const pending=sync.syncOnce();
+  assert.equal(query().total,null);
+  await assert.rejects(pending,/断流/);
+  assert.equal(query().total,null);
+  fail=false;
+  await sync.syncOnce();
+  assert.equal(query().total,1);
+  assert.equal(mine(f,{checkpoint:{...checkpoint,last_seq:2}}).total,null);
 });

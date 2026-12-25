@@ -40,7 +40,7 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
     ['feishuOAuth', 'B', ['GET /sales/m-api/auth/feishu/start public', 'GET /sales/m-api/auth/feishu/callback feishu_oauth_state']],
     ['mobileSession', 'B', ['POST /sales/m-api/auth/exchange exchange_code', 'POST /sales/m-api/auth/logout mobile_bearer']],
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
-    ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
+    ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'GET /sales/m-api/customers/cohort-review/mine mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
     ['followupPlan', 'A', ['GET /sales/m-api/customers/followups mobile_bearer',
       'GET /sales/m-api/customers/:id/followups mobile_bearer', 'POST /sales/m-api/customers/:id/followups sales_wecom',
       'GET /sales/m-api/customers/:id/followups/transcript mobile_bearer', 'POST /sales/m-api/customers/:id/followups/transcript sales_wecom']],

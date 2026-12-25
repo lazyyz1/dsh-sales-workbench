@@ -83,6 +83,8 @@ function deletionCounts(db, tenant, dates, ids, verified) {
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
   accounts, reviewAllowed, canReviewOwner, customerFactsCompact, profile, fullDirectory = allowedPersonIds == null,
   configuredCorps = [], mobileAccess, companyRollup = false, includeReplay = false, onCohortWinner }) {
+  // The cohort observer only needs the original acquisition selection and its scope.
+  const cohortOnly = typeof onCohortWinner === 'function';
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
   return storage.read(db => {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
@@ -120,12 +122,12 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const monday = shiftBusinessDate(today, -(new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7);
     const sortedDates = [...selectedDates].sort();
     const windows = sortedDates.map(date => dailyWindow(date, profile));
-    const recordings = windows.length && (sales.size || includeUnclaimed) ? windowRecordings(db, tenantKey, windows[0].start, windows.at(-1).end) : null;
+    const recordings = !cohortOnly && windows.length && (sales.size || includeUnclaimed) ? windowRecordings(db, tenantKey, windows[0].start, windows.at(-1).end) : null;
     const contains = value => {
       const time = new Date(value).getTime();
       return windows.some(w => time >= w.start && time < w.end);
     };
-    const batches = tables.has('confirmed_screenshot_batches') && (sales.size || includeUnclaimed) ? Map.groupBy(
+    const batches = !cohortOnly && tables.has('confirmed_screenshot_batches') && (sales.size || includeUnclaimed) ? Map.groupBy(
       boardScreenshotStats(db, tenantKey, windows, instantForDate(monday), at),
       b => b.customerId) : new Map();
     let legacyMetricsEnabled = ['intake_event_facts','account_health','redline_alerts'].some(t => tables.has(t));
@@ -139,6 +141,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const key = accountKey(wecom?.corpId,wecom?.memberId);
       customerAccounts.set(lead.id, { key, corpId: wecom?.corpId });
       add(key,owner,'customers');
+      if (cohortOnly) continue;
       const groups = batches.get(lead.id) ?? [];
       const batch = groups.find(b => b.corpId === wecom?.corpId);
       if (batch?.doneThisWeek) add(key,owner,'uploadWeekDone');
@@ -168,7 +171,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const visible = visibleAccounts(directory, sales, includeUnclaimed);
     let companyTotals;
     const hasFacts = tables.has('intake_event_facts');
-    if (sales.size && hasFacts) {
+    if (!cohortOnly && sales.size && hasFacts) {
       for (const r of deletionCounts(db,tenantKey,dates,ids,verified))
         add(accountKey(r.corp_id,r.follow_userid),r.ownerId,'deletedByCustomer',r.n);
     }
@@ -225,7 +228,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       // A known actor outside the current roster must not fall back to the new holder.
       const known = tables.has('people') ? new Map(db.prepare(
         'SELECT id,feishu_tenant,placeholder FROM people').all().map(p=>[p.id,p])) : sales;
-      const deals = includeUnclaimed && tables.has('documents') ? Map.groupBy(
+      const deals = !cohortOnly && includeUnclaimed && tables.has('documents') ? Map.groupBy(
         storage.doc('customer-deals').entries().map(([,deal])=>deal)
           .filter(deal=>deal.status==='confirmed' && contains(dealRegistrationTime(deal))), d=>d.customerId) : null;
       const confirmed = [];
@@ -250,8 +253,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
           return r.paused || visible.has(accountKey(r.corp, r.member)) ||
             (canonicalContact(lead) && source.companyAccount(r.corp,r.member));
         };
-        if (currentCards.has(lead.id) || (includeUnclaimed && (historical.has(lead.id) ||
-            waiting.has(lead.id) || lead.tenantKey === tenantKey))) {
+        if (!cohortOnly && (currentCards.has(lead.id) || (includeUnclaimed && (historical.has(lead.id) ||
+            waiting.has(lead.id) || lead.tenantKey === tenantKey)))) {
           const eligible = (owner,member,at) => sales.has(owner) ||
             historic({owner,corp,member,ms:Date.parse(at)});
           for (const contact of effectiveOwners(lead,recordings,contains,known,eligible,windows,batches.get(lead.id)?.find(b=>b.corpId===corp)?.receipts)) {
@@ -279,6 +282,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
           if (w && visibleAdd(w)) {
             // Internal observer only. Never attach individual winners to the board response.
             onCohortWinner?.(lead, result, { conflict, waiting:waiting.has(lead.id), queued:queued.has(lead.id) });
+            if (cohortOnly) continue;
             const account = accountKey(w.corp, w.member);
             if (!conflict && historic(w)) acquisitions.former++;
             const owner = conflict ? null : w.owner;
@@ -294,6 +298,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
           sales:money.count, payments:money.payments };
       }
     }
+    if (cohortOnly) return { acquisitions, allowedPersonIds:authorizedIds };
     const redlineAlerts = [];
     if (reviewAllowed && tables.has('redline_alerts') && sales.size) {
       const reviewIds = JSON.stringify([...authorizedIds].filter(id => canReviewOwner(id)));

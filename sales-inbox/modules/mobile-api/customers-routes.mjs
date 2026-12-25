@@ -1,3 +1,4 @@
+import { COHORT_REVIEW_PATH } from '../shared/contracts.mjs';
 import { filterFinancial } from '../../customer-finance.mjs';
 import { followupPool } from '../../followup-pool.mjs';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -85,7 +86,7 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState, archivedCustomers = () => new Set() }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
@@ -313,9 +314,16 @@ export function createMobileCustomersRoutes({ gradeView, ratingFor, queueMateria
     const boardList = request.method === 'GET' && url.pathname === root && url.searchParams.has('focus');
     return { ...mobileAuth(request, { customer: !boardList }), customerAccess };
   };
-  return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
+  const handle = mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
+    if (pathname === COHORT_REVIEW_PATH) {
+      if (request.method !== 'GET') throw wrongMethod();
+      parameters(searchParams, []);
+      if (request.body || Number(request.headers.get('content-length')) > 0 || request.headers.has('transfer-encoding')) throw invalid();
+      if (!cohortReview) throw missing();
+      return reply(200, withReadProjectionSync(() => cohortReview(identity, request)));
+    }
     const transcriptPath = /^\/([A-Za-z0-9_.-]{1,128})\/followups\/transcript$/.exec(suffix);
     if (transcriptPath) return transcript(request,identity,searchParams,transcriptPath[1]);
     // A 侧独立跟单接口。沿用宿主鉴权和前缀路由，保留 B 侧 CRM 原处理器。
@@ -383,4 +391,10 @@ export function createMobileCustomersRoutes({ gradeView, ratingFor, queueMateria
     if (mutation) return write(route[1], identity, await jsonBody(request), mutation);
     return viewSnapshot(storage, () => detail(route[1], identity));
   }, missing);
+  return async request => {
+    const response = await handle(request);
+    if (new URL(request.url).pathname === COHORT_REVIEW_PATH)
+      response.headers.set('Cache-Control','private, no-store');
+    return response;
+  };
 }

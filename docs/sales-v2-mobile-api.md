@@ -81,6 +81,22 @@
 
 期限使用北京时间，支持精确到分钟、仅日期和空字符串。仅日期在该日进入到期待核，不推定解封时刻。延期沿用 `limit` 并提交最新版本，确认恢复使用 `restore`。响应为最新 `restriction`。状态包括 `normal`、`undated`、`limited` 和 `due`。同一人重试相同提交返回原结果，旧版本有冲突返回 409 `VERSION_CONFLICT`。非法日期返回 400 `INVALID_ARGUMENT`。限加不改变登录、老客跟进或实际进线记录。
 
+## 电脑销售本人新客待核对（步骤 2 本地候选，默认关闭）
+
+`GET /sales/m-api/customers/cohort-review/mine` 仅复用移动 API 的 Bearer 传输。请求无正文，不接受任何查询参数。单段 `/customers/cohort-review` 仍按客户编号解析。员工、公司、观察时刻和日期均由服务端确定。
+
+- 必须是电脑父会话派生的 `sales_pc` 或有当前有效绑定的电脑 `sales_wecom`。新旧入口均要求当前电脑登录 Cookie 匹配派生票的父会话。按原会话和客户权限逐次核验，返回前再核对授权。本人按员工主责跨工作号去重，不能从老板身份、手机票或同事详情权限取得名单。不得记录同事查看行为。
+- 本人查询独立于老板 4A 开关，默认关闭。启用及试点名单配置见[账号与同批进线契约](sales-v4-accounts.md)。
+- 成功返回 200，响应 `Cache-Control: private, no-store`。未登录 401，权限不足 403，关闭、未放行或工作台租户不符 404，携带参数或正文 400 `INVALID_ARGUMENT`，非 GET 拒绝。独立入口无法核实授权返回 503。失权、切换登录或请求失败时清空旧结果，不从缓存恢复。
+
+```json
+{"schemaVersion":1,"businessDate":"2026-12-23","asOf":"2026-12-24T01:00:00.000Z","status":"ok","total":5,"followed":1,"actionable":1,"items":[{"customerId":"C002","customerName":"乙","reason":"attemptOnly"}]}
+```
+
+`businessDate` 对应 [4A 同批进线](sales-v4-accounts.md) 的 date，asOf 为 UTC。total 是本人当前主责且合法可读的批次户数，含合法可见但不宜联系的历史户。followed 为其中有进线后跟进依据的户数。actionable 等于 items 长度，仅含可办理且适合核对的客户。按进线时间升序，同刻按客户编号升序，不分页、不截断。reason 限 `attemptOnly`（仅有未接通记录）、`noEvidence`（暂未看到进线后的跟进依据）、`verifyTarget`（仅核实事项）。不返回原文、财务字段、工作号、他人身份和管理链接。
+
+只有 status 为 ok 时计数有效。partial 表示覆盖不足，unavailable 表示暂不可用。二者均返回 total、followed、actionable 为 null 且 items 为空数组，不能提示已完成。点击、阅读与计划不计沟通，原卡变更后重新查询。
+
 ## 列表与翻页
 
 证据分页使用独立游标，见下方「证据、截图与红线」。

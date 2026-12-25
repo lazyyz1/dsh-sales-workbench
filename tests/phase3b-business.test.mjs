@@ -58,11 +58,16 @@ async function contact(f, role) {
 
 async function exercise(t,standaloneSales) {
   const counters = {pluginRequests:0};
-  const f = await createSalesFixture(t,{standaloneSales,
+  const f = await createSalesFixture(t,{standaloneSales,reviewEnabled:true,
     createPool:standaloneSales ? undefined : options=>salesPlugin(options,counters),
     startAt:Date.parse('2026-12-24T21:59:00+08:00')});
   const a = await contact(f,'seller'), b = await contact(f,'peer'), admin = await contact(f,'admin');
   const {mine,mine2,restricted,foreign} = f.ids;
+  const oldTab = await f.send(customers+'/cohort-review/mine', f.cookies.peer, undefined, {token:(await f.issue()).token});
+  assert.equal(oldTab.status,403,'切换登录后，旧页派生票不得读取此前的名单');
+  const empty = await a.json(customers+'/cohort-review/mine');
+  assert.equal(empty.status,'unavailable');
+  assert.deepEqual([empty.total,empty.followed,empty.actionable,empty.items],[null,null,null,[]]);
   const own = customers+'/'+mine;
   const card = ()=>f.storage.getCustomer(mine).body;
   const initial = card().crmV2;

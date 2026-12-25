@@ -37,7 +37,7 @@ export function assessCall(lines, assessment) {
   return createHash('sha256').update(clean(text)).digest('hex');
 }
 
-export function reviewedCalls(db,tenant,start,end) {
+export function reviewedCalls(db,tenant,start,end,customerIds) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_materials'").get()) return [];
   // Earliest accepted copy wins even across reporting windows. Do not project
   // pre-rollout documents into settled reports when someone edits the speaker.
@@ -47,6 +47,7 @@ export function reviewedCalls(db,tenant,start,end) {
     FROM transcript_materials m JOIN speaker_reviews r
       ON r.id=m.id AND r.tenant=m.tenant AND r.corp=m.corp AND r.customer=m.customer
     WHERE m.tenant=? AND r.body->>'$.callFingerprint' IS NOT NULL
+      ${customerIds ? 'AND m.customer IN (SELECT value FROM json_each(?))' : ''}
       AND r.version=(SELECT max(version) FROM speaker_reviews WHERE tenant=m.tenant AND corp=m.corp AND customer=m.customer AND id=m.id)
     ), ranked AS (
       SELECT *,row_number() OVER (PARTITION BY corpId,customerId,fingerprint ORDER BY uploadedAt,seq) AS copy,
@@ -56,5 +57,5 @@ export function reviewedCalls(db,tenant,start,end) {
       AND unixepoch(uploadedAt,'subsec')*1000<? AND NOT EXISTS (
         SELECT 1 FROM phone_recordings p WHERE p.tenant=? AND p.customer_id=d.customerId AND p.body->>'$.revokedAt' IS NULL
           AND (p.body->>'$.corpId' IS NULL OR p.body->>'$.corpId'=d.corpId)
-          AND unixepoch(p.body->>'$.occurredAt')/60=unixepoch(d.occurredAt)/60)`).all(tenant,start,end,tenant);
+          AND unixepoch(p.body->>'$.occurredAt')/60=unixepoch(d.occurredAt)/60)`).all(tenant,...(customerIds ? [JSON.stringify(customerIds)] : []),start,end,tenant);
 }

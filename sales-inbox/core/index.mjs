@@ -22,7 +22,7 @@ import { createFeishuReplyKnowledge } from '../feishu-reply-knowledge.mjs';
 import { FeishuApiError } from '../feishu-api.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { followupPool } from '../followup-pool.mjs';
-import { createSalesTeam } from '../sales-accounts.mjs';
+import { createSalesTeam, matchesDesktopLogin } from '../sales-accounts.mjs';
 import { createFeishuServices, resolveDailyTarget } from './feishu.mjs';
 import { RequestError } from './request-error.mjs';
 import { createWeComEnvironment } from './wecom-environment.mjs';
@@ -107,9 +107,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { validWeComId } from '../wecom-leads.mjs';
 import { publicHttpsOrigin, requestPeer } from './trusted-web.mjs';
 import { createBusinessProfile, defaultBusinessProfile } from '../business-profile.mjs';
-import { dateInTimezone, instantForDate, shiftBusinessDate } from '../business-clock.mjs';
-import { dailyWindow } from '../daily-metrics.mjs';
-import { collectSalesCohort } from '../platform/sales-cohort.mjs';
+import { dateInTimezone, instantForDate } from '../business-clock.mjs';
+import { collectSalesCohort, collectMyCohort, lastCompletedDate, observeCohortSync } from '../platform/sales-cohort.mjs';
 import { createBehaviorQuality } from '../behavior-quality.mjs';
 import { communicationSourcesByDate } from '../customer-evidence.mjs';
 import { followRules, followStatus } from '../follow-status.mjs';
@@ -856,7 +855,19 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const planModel = createPlanModel({ modelOptions, budget: mobileAiBudget,
     latest: lead => customerAnalysis.latest(lead), signature: lead => customerAnalysis.signature(lead),
     available: () => config.mobileAi?.enabled === true && !pauseAi && !sandbox.settings().enabled && hasModel() });
-  const mobileCustomers = createMobileCustomersRoutes({ ratingFor:gradeSuggestions.rating, gradeView:chatGrading.view, storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
+  function cohortOptions(at) {
+    const profile = readProfile();
+    return { storage, tenantKey:companyIdentity()?.tenantKey, at, profile, date:lastCompletedDate(at,profile),
+      accounts, configuredCorps:configuredCorps(), customerAccess, ratingFor:gradeSuggestions.rating,
+      checkpoint:cohortSync.checkpoint() };
+  }
+  const mobileCustomers = createMobileCustomersRoutes({
+    cohortReview(identity, request) {
+      if (!matchesDesktopLogin(request.headers.get('cookie'), identity.session))
+        throw new RequestError(403, '请使用当前电脑登录会话', {code:'MOBILE_ACCESS_REVOKED'});
+      return collectMyCohort(identity, sourceEnv, () => cohortOptions(now()));
+    },
+    ratingFor:gradeSuggestions.rating, gradeView:chatGrading.view, storage, dossiers, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
     queueMaterial: (id,db)=>{ dossierQueue.queueDossier(id,db); customerFacts.request(id,db); },
     archiveState:followup.archiveState, archivedCustomers:followup.archivedCustomers,
     planModel,
@@ -1146,6 +1157,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       fetchEvents: masterConfig.fetchEvents ?? intakeEventsFetcher(masterConfig, fetchImpl),
       accountHealth: masterConfig.accountHealth ?? config.accountHealth,
       onError: error => logger.warn('[sales-inbox] 账号健康告警待重试', error.message) }) : null;
+  const cohortSync = observeCohortSync(intakeHostSync, now);
   async function runFollowup(stopped) {
     if (sandbox.settings().enabled && !portraitAcceptance) return;
     await followup.tick({stopped,manualOnly:portraitAcceptance});
@@ -1157,7 +1169,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       ['coach-knowledge', 30000, () => !sandbox.settings().enabled && coachKnowledge.sync(),
         '军师知识库同步失败', {unref:true, immediate:true}],
     ] : []),
-    ...(intakeHostSync ? [['intake-consumer', 30000, intakeHostSync.syncOnce, '进客事件同步失败']] : []),
+    ...(intakeHostSync ? [['intake-consumer', 30000, cohortSync.syncOnce, '进客事件同步失败']] : []),
     ...(journal?.tasks ?? []),
     ...(!portraitAcceptance ? [['office-offboarding', 60000, stopped => botEditable() && offboarding.tick(stopped), '员工离职任务待重试']] : []),
     ...(config.workPulseBridge && !portraitAcceptance ? [['work-pulse-attachments', 60000, async stopped => {
@@ -1316,14 +1328,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
           saOverdue:board.v2Summary?.saOverdue,
         };
         try {
-          const at = Date.parse(query.asOf);
-          const profile = readProfile();
-          const today = dateInTimezone(at, profile.timezone);
-          // After the cutoff the business day named for today's date has just closed.
-          const date = at >= dailyWindow(today, profile).end ? today : shiftBusinessDate(today, -1);
-          board.cohort = collectSalesCohort({ storage, tenantKey:companyIdentity()?.tenantKey,
-            date, at, profile, accounts, configuredCorps:configuredCorps(), customerAccess, actor, explicitBoss,
-            ratingFor:gradeSuggestions.rating });
+          board.cohort = collectSalesCohort({ ...cohortOptions(Date.parse(query.asOf)), actor, explicitBoss });
         } catch (error) {
           if (error?.status === 401 || error?.status === 403) throw error;
           logger.warn?.('[sales-cohort] 无法核对进线批次，原看板指标保留');
@@ -1443,7 +1448,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       origins: trustedHarnessOrigins(sourceEnv).map(url => url.origin) },
     hrRoles, offboarding, followup, customerAccess, publish: (...args) => platform.context('sales').publish(...args), officeConfig: config.office,
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
-  return { routes, start, stop, quiesce, health, triggerCustomerFacts:id=>customerFacts.configured && customerFacts.trigger(id), syncIntakeOnce: intakeHostSync?.syncOnce,
+  return { routes, start, stop, quiesce, health, triggerCustomerFacts:id=>customerFacts.configured && customerFacts.trigger(id), syncIntakeOnce: cohortSync.syncOnce,
     office, externalDelivery, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),

@@ -75,15 +75,16 @@ export function boardScreenshotStats(db,tenant,windows,weekStart,at) {
   return [...grouped.values()];
 }
 
-export function windowRecordings(db, tenant, start, end) {
+export function windowRecordings(db, tenant, start, end, customerIds) {
   if (!tenant || !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='phone_recordings'").get()) return () => [];
+  const filter = customerIds ? 'AND customer_id IN (SELECT value FROM json_each(?))' : '';
   const recordings = db.prepare(`SELECT customer_id AS customerId,
     body->>'$.workMemberId' AS workMemberId, body->>'$.occurredAt' AS occurredAt,
     body->>'$.businessOwner' AS businessOwner, body->>'$.uploadedBy' AS uploadedBy, body->>'$.uploadedAt' AS uploadedAt
     FROM phone_recordings WHERE tenant=? AND body->>'$.revokedAt' IS NULL
-      AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<?`).all(tenant, start, end);
+      AND unixepoch(body->>'$.uploadedAt','subsec')*1000>=? AND unixepoch(body->>'$.uploadedAt','subsec')*1000<? ${filter}`).all(tenant, start, end, ...(customerIds ? [JSON.stringify(customerIds)] : []));
   const byCustomer = Map.groupBy(recordings, r => r.customerId);
-  const docs=Map.groupBy(reviewedCalls(db,tenant,start,end),r=>JSON.stringify([r.corpId,r.customerId]));
+  const docs=Map.groupBy(reviewedCalls(db,tenant,start,end,customerIds),r=>JSON.stringify([r.corpId,r.customerId]));
   return lead => {
     const md=docs.get(JSON.stringify([lead.wecom?.corpId,lead.id]));
     const rows=byCustomer.get(lead.id);

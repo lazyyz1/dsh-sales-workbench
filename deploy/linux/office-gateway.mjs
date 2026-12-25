@@ -13,6 +13,7 @@ import { prepareOfficeExternalPanels } from './office-external-panels.mjs';
 import { prepareOfficeSidebar } from './office-sidebar.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
 import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
+import { COHORT_REVIEW_PATH } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createRequire } from 'node:module';
 
@@ -836,6 +837,13 @@ export function createOfficeGateway({
       if (await pulseRoute(req, res, path)) return;
       const parsed = new URL(req.url || '/', `https://${publicHost || req.headers.host || 'localhost'}`);
       const pathname = parsed.pathname;
+
+      // Reject a body before either desktop proxy can strip it from a GET.
+      if (pathname === COHORT_REVIEW_PATH) {
+        if (req.method !== 'GET') return errorReply(res,405,'METHOD_NOT_ALLOWED','仅支持读取');
+        if (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
+          return errorReply(res,400,'INVALID_ARGUMENT','此查询不接收请求体');
+      }
 
       // A browser may fetch the icon separately. It needs no personal instance.
       if ((desktop || standaloneBossBoard) && pathname === '/favicon.ico' &&

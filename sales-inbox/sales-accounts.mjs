@@ -24,6 +24,13 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const noCache = { 'cache-control': 'no-store' };
 const teamToken = rawCookie => (rawCookie || '').split(';').map(value => value.trim())
   .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+// Mobile verification already checks the live parent. Also bind a desktop
+// request to the cookie currently in the browser, without touching the session.
+export function matchesDesktopLogin(rawCookie, session) {
+  const token = teamToken(rawCookie);
+  return session.origin === 'pc' && /^[A-Za-z0-9_-]{32}$/.test(token || '') && hash(token) === session.pcSessionKey;
+}
+
 const publicPerson = ({ id, name }) => ({ id, name });
 
 export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false, publish, tenantKey, claimDatabase }) {

@@ -1,10 +1,11 @@
 import { can } from './authorization.mjs';
 import { collectSalesBoardV2Signals } from './boss-board-v2-signals.mjs';
 import { dailyWindow, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
-import { dateInTimezone, instantForDate, validBusinessDate } from '../business-clock.mjs';
+import { dateInTimezone, instantForDate, shiftBusinessDate, validBusinessDate } from '../business-clock.mjs';
 import { RequestError } from '../core/request-error.mjs';
 import { followupPool } from '../followup-pool.mjs';
 import { isContactRestricted, purchasePlanApplies } from '../purchase-grading.mjs';
+import { readSnapshot, missing } from '../modules/mobile-api/shared.mjs';
 import { planInputs } from '../modules/mobile-api/followup-plan-store.mjs';
 import { projectPlans } from '../modules/mobile-api/followup-plan-logic.mjs';
 
@@ -73,61 +74,140 @@ function evidenceState(lead, entered, at, calls, shots) {
   return uncertain ? 'timePending' : attempted ? 'attemptOnly' : 'noEvidence';
 }
 
-function readCohort(db, options, window) {
+export function lastCompletedDate(at, profile) {
+  const today = dateInTimezone(at, profile.timezone);
+  return at >= dailyWindow(today, profile).end ? today : shiftBusinessDate(today,-1);
+}
+
+// Observe the existing strict consumer. Never poll, advance or reset a cursor on a read.
+export function observeCohortSync(host, now) {
+  let latest, generation=0;
+  return {
+    syncOnce:!host ? undefined : async () => {
+      const id=++generation;
+      latest=null;
+      const state=await host.syncOnce();
+      if (id===generation) latest={...state, observed:now()};
+      return state;
+    },
+    checkpoint:() => latest ?? null,
+  };
+}
+
+function continuous(db,tables,checkpoint,at) {
+  if (tables.has('intake_pauses') && db.prepare('SELECT 1 FROM intake_pauses WHERE resumed_at IS NULL').get()) return false;
+  if (!checkpoint || !tables.has('intake_consumer_state') || !tables.has('intake_consumed_events') ||
+      !(at-checkpoint.observed >= 0 && at-checkpoint.observed <= 90_000)) return false;
+  const current=db.prepare("SELECT * FROM intake_consumer_state WHERE source_key='default'").get();
+  if (!current?.instance_epoch || !current.last_prefix_hash || !current.last_event_key ||
+      ['instance_epoch','last_seq','last_event_key','last_prefix_hash'].some(k=>current[k]!==checkpoint[k])) return false;
+  const receipt=db.prepare('SELECT seq FROM intake_consumed_events WHERE event_key=?').get(current.last_event_key);
+  if (receipt?.seq!==current.last_seq) return false;
+  const range=db.prepare('SELECT min(seq) first, max(seq) last, count(*) total, count(DISTINCT seq) n FROM intake_consumed_events').get();
+  return range.first===1 && range.last===current.last_seq && range.n===range.total && range.n===current.last_seq;
+}
+
+// Hold and future bookings suppress only their own target. A second target
+// needs a real due plan, never an inferred permission to contact the customer.
+function reviewReason(state, plan, rating, at, today) {
+  if (!['attemptOnly','noEvidence'].includes(state) || !plan ||
+      (plan.restriction && plan.restriction!=='text')) return null;
+  const targets=rating?.items ?? [];
+  const key=p=>p.purchaseId ?? (targets.length===1 ? targets[0].id : null);
+  const held=new Set(), due=[];
+  let ambiguous=false;
+  for (const item of plan.items) {
+    if (item.state==='hold') {
+      const code=item.holdCode==='permission' && plan.permission(item).code;
+      // A rejected call does not freeze a permitted text plan for the same target.
+      if (item.holdCode==='text' || code==='CONTACT_CHANNEL_BLOCKED') continue;
+      if (code==='PURCHASE_SELECTION_REQUIRED') ambiguous=true;
+      else held.add(key(item));
+    }
+    if (!['open','retry'].includes(item.state)) continue;
+    if (item.day>today || (item.day===today && item.start && instantForDate(item.day,item.start)>at))
+      held.add(key(item));
+    else due.push(item);
+  }
+  if (due.some(p=>!held.has(key(p)) && (targets.length<=1 || key(p)) &&
+      plan.permission(p).actionType==='outreach')) return state;
+  if (held.size) return null;
+  if (targets.length>1 && (ambiguous || !rating.active)) {
+    return targets.some(t=>!plan.permission({purchaseId:t.id,kind:'message',channel:'wecom_text',day:today}).code)
+      ? 'verifyTarget' : null;
+  }
+  const allowance=rating?.active?.restriction?.allowance;
+  const decision=plan.permission({kind:allowance?.channel==='电话'?'call':'message',
+    channel:allowance?.channel ?? 'wecom_text', day:today, purchaseId:rating?.active?.id ?? null});
+  return decision.code ? null : state;
+}
+
+function personalResult(meta,status,totals,items=[]) {
+  const ready=status==='ok';
+  return {schemaVersion:1,businessDate:meta.date,asOf:meta.asOf,status,
+    total:ready?totals.total:null,followed:ready?totals.followed:null,
+    actionable:ready?items.length:null,items:ready?items:[]};
+}
+
+function readCohort(db, options, window, identity) {
   const {storage, actor, tenantKey, date, at, profile, accounts, configuredCorps, customerAccess, ratingFor} = options;
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
   const meta = {schemaVersion:1, date, asOf:iso(at), window:{start:iso(window.start), end:iso(window.end)}};
-  const unavailable = () => ({...meta,status:'unavailable',...counts(null)});
-  const directory = customerAccess.snapshot({
+  const unavailable = () => identity ? personalResult(meta,'unavailable') : {...meta,status:'unavailable',...counts(null)};
+  const directory = customerAccess.snapshot(identity ?? {
     actor, session:{sessionKind:'boss_feishu'}, workspaceTenant:() => tenantKey,
     ownerTenantFor:id => accounts.directory.get(id)?.feishu_tenant,
   });
   const rows = [];
-  let partial = false;
-  // Reuse the board's same-day winner *after* visibility and historical
-  // ownership checks. Never filter the denominator by today's follow-up pool.
+  let partial = false, winners=0;
   const signals = collectSalesBoardV2Signals({
     storage, tenantKey, at, dates:[date], profile, accounts, configuredCorps,
     scoped:() => true, fullDirectory:true, companyRollup:true, reviewAllowed:false,
     onCohortWinner(lead, result, flags) {
-      if (result.winner.ms > at || !directory.access(lead)) { partial = true; return; }
+      if (result.winner.ms > at || directory.companyProof(lead).decision!=='keep') { partial = true; return; }
+      winners++;
       if (result.winner.legacy) partial = true;
-      rows.push({lead, result, flags});
+      if (identity && lead.owner?.id!==identity.actor.realActorId) return;
+      const access=directory.access(lead);
+      if (!access || (identity && access.access.relation!=='owner')) return;
+      rows.push({lead, result, flags, editable:!identity || access.canEdit});
     },
   });
   if (!signals) return unavailable();
-  // An empty or missing feed is not independent proof that nothing happened.
   const coverage = tables.has('intake_event_facts') && db.prepare(`SELECT
       min(round(unixepoch(occurred_at,'subsec')*1000)) earliest,
       max(round(unixepoch(occurred_at,'subsec')*1000)) latest
     FROM intake_event_facts WHERE tenant_key=? AND round(unixepoch(occurred_at,'subsec')*1000)<=?`).get(tenantKey,at);
   if (!coverage || coverage.earliest === null || coverage.earliest > window.start ||
-      coverage.latest < Math.min(window.end, at) || signals.acquisitions.pending) partial = true;
-  if (!rows.length && partial) return unavailable();
+      coverage.latest < Math.min(window.end, at) || signals.acquisitions.pending ||
+      !continuous(db,tables,options.checkpoint,at)) partial = true;
+  if ((identity && coverage?.earliest == null) || (!winners && partial)) return unavailable();
+  if (identity && partial) return personalResult(meta,'partial');
+  if (identity) rows.sort((a,b)=>a.result.winner.ms-b.result.winner.ms ||
+    (a.lead.id<b.lead.id?-1:a.lead.id>b.lead.id?1:0));
 
   const leads = rows.map(row => row.lead);
   const plans = planInputs(db, tenantKey, leads.filter(lead => lead.crmV2));
-  const calls = windowRecordings(db, tenantKey, window.start, at + 1);
+  const calls = windowRecordings(db, tenantKey, window.start, at + 1, leads.map(l=>l.id));
   const shots = screenshotTimes(db,tables,tenantKey,leads,window.start,at);
   const inPool = followupPool(storage);
-  const nowDay = dateInTimezone(at);
-  const totals = counts(0);
-  for (const {lead, result, flags} of rows) {
+  const nowDay = dateInTimezone(at,profile.timezone);
+  const totals = counts(0), items=[];
+  for (const {lead, result, flags, editable} of rows) {
     const {winner} = result;
     const current = lead.owner?.id;
     const unassigned = flags.waiting || flags.queued || flags.conflict || !signals.allowedPersonIds.has(current);
     const transferred = !unassigned && winner.owner && !winner.owner.startsWith('unclaimed-') && winner.owner !== current;
     const state = evidenceState(lead,winner.ms,at,calls,shots.get(lead.id));
-    const plan = lead.crmV2 && projectPlans(plans.get(lead.id), at, nowDay);
-    const restriction = plan?.restriction;
     const rating = ratingFor?.(lead);
-    const restricted = restriction === 'stop' || isContactRestricted(lead, rating) || !purchasePlanApplies(lead, null);
+    const plan = lead.crmV2 && projectPlans({...plans.get(lead.id),rating}, at, nowDay);
+    const restriction = plan?.restriction;
+    const globalBlock = !purchasePlanApplies({grade:lead.grade,contactRestriction:lead.contactRestriction}, null) &&
+      !rating?.active?.restriction?.allowance;
+    const restricted = restriction === 'stop' || isContactRestricted(lead, rating) || !purchasePlanApplies(lead,null);
     const closed = restriction === 'closed' || lead.wecom.removed || lead.queueOverride === 'closed' ||
       lead.stage === '已结束' || ['won','lost'].includes(lead.crmV2?.terminalType) || ['won','lost'].includes(lead.crmV2?.stage);
     const excluded = !inPool(lead);
-    const later = plan?.items.some(item => item.state === 'hold' ||
-      (['open','retry'].includes(item.state) && (item.day > nowDay ||
-        (item.day === nowDay && item.start && instantForDate(item.day,item.start) > at))));
     totals.total++;
     totals.first += Number(result.first);
     totals.unknownFirst += Number(result.unknownFirst);
@@ -137,26 +217,50 @@ function readCohort(db, options, window) {
     if (closed) totals.closed++;
     if (unassigned) totals.unassigned++;
     if (excluded) totals.outOfPool++;
-    if (plan && !unassigned && !closed && !restricted && !excluded && !restriction && !later &&
-        purchasePlanApplies(lead, rating) &&
-        ['attemptOnly','noEvidence'].includes(state)) totals.actionable++;
+    if (!editable || globalBlock || unassigned || lead.wecom.transferReview || closed || excluded) continue;
+    const reason=reviewReason(state,plan,rating,at,nowDay);
+    if (!reason) continue;
+    totals.actionable++;
+    if (identity) items.push({customerId:lead.id,customerName:lead.name || lead.id,reason});
   }
+  if (identity) return personalResult(meta,'ok',totals,items);
   return { ...meta, status:partial ? 'partial' : 'ok', ...totals };
 }
 
-export function collectSalesCohort(options) {
+function snapshot(options, identity) {
   const { storage, date, at, profile } = options;
-  authorize(options);
   if (!validBusinessDate(date) || !Number.isFinite(at))
     throw new RequestError(400, '请选择有效业务日', {code:'INVALID_ARGUMENT'});
   const window = dailyWindow(date, profile);
   if (window.start > at) throw new RequestError(400, '不支持未来业务日', {code:'INVALID_ARGUMENT'});
-  const result = storage.read(db => storage.runOn(db, () => {
-    if (db.isTransaction) return readCohort(db, options, window);
-    db.exec('BEGIN');
-    try { return readCohort(db, options, window); }
-    finally { db.exec('ROLLBACK'); }
-  }));
+  return readSnapshot(storage,()=>storage.read(db=>readCohort(db,options,window,identity)));
+}
+
+export function collectSalesCohort(options) {
   authorize(options);
+  const result = snapshot(options);
+  authorize(options);
+  return result;
+}
+
+export function collectMyCohort(identity, env, getOptions) {
+  const {session,actor,person}=identity;
+  function check() {
+    actor.assertCurrent();
+    if (session.origin!=='pc' || !session.pcSessionKey || actor.boardSummaryOnly ||
+        !(session.sessionKind==='sales_pc' || session.sessionKind==='sales_wecom' && session.bindingId) ||
+        !person?.id || person.id!==actor.realActorId || person.feishu_tenant!==actor.tenantId ||
+        !can(actor,'customers:read') || !can(actor,'customers:write'))
+      throw new RequestError(403,'仅限本人电脑销售会话',{code:'MOBILE_SCOPE_FORBIDDEN'});
+    const ids=env.DSH_SALES_COHORT_REVIEW_EMPLOYEES?.split(',').map(s=>s.trim());
+    if (env.DSH_SALES_COHORT_REVIEW!=='1' ||
+        (ids && (!ids.includes(person.id) || ids.some(id=>!/^P-[A-Za-z0-9_-]{1,120}$/.test(id)))))
+      throw missing();
+  }
+  check();
+  const options=getOptions();
+  if (!options.tenantKey || options.tenantKey!==actor.tenantId) throw missing();
+  const result=snapshot(options,identity);
+  check();
   return result;
 }

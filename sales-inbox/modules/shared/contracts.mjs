@@ -134,6 +134,7 @@ export const DEFAULT_LIMITS = Object.freeze({
 });
 
 const mobile = path => MOBILE_API_PREFIX + path;
+export const COHORT_REVIEW_PATH = mobile('/customers/cohort-review/mine');
 const customer = mobile('/customers/:id');
 const route = (method, path, auth, options) => Object.freeze({ method, path, auth, ...options });
 const group = (id, owner, ...routes) => Object.freeze({ id, owner, routes: Object.freeze(routes) });
@@ -154,7 +155,8 @@ export const API_CONTRACTS = Object.freeze([
   group('mobileSession', 'B',
     route('POST', mobile('/auth/exchange'), 'exchange_code'), route('POST', mobile('/auth/logout'), 'mobile_bearer')),
   group('wecomJsSdk', 'A', route('GET', mobile('/wecom/jssdk-sign'), sales)),
-  group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
+  group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'),
+    route('GET', COHORT_REVIEW_PATH, 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
   // A 侧独立扩展，现有网关与宿主路由共用此声明。
   group('followupPlan', 'A', route('GET', mobile('/customers/followups'), 'mobile_bearer'),
     route('GET', customer + '/followups', 'mobile_bearer'), route('POST', customer + '/followups', sales),

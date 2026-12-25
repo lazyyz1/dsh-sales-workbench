@@ -1,3 +1,7 @@
+import { request } from 'node:http';
+import { desktopSalesRoute } from '../sales-inbox/sales-team-gateway.mjs';
+import { prefixHash } from '../sales-inbox/modules/intake-master/schema.mjs';
+import { weComCustomerId } from '../sales-inbox/customer-keys.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { summaryDepartment } from '../sales-inbox/platform/board-summary.mjs';
@@ -6,7 +10,7 @@ import { createSalesFixture } from './fixtures/phase2c-sales.mjs';
 
 const startAt = Date.parse('2026-12-24T13:59:00Z');
 const summaryPath = '/api/boss-board/v1/summary';
-const settings = { standaloneBossBoard:true, startAt, salesBoss:true, cohortEnabled:true };
+const settings = { intakeMaster:feed(), standaloneBossBoard:true, startAt, salesBoss:true, cohortEnabled:true };
 const sales = data => data.departments.find(row => row.department === 'sales');
 
 async function read(f, role = 'admin', range = 'today') {
@@ -15,31 +19,37 @@ async function read(f, role = 'admin', range = 'today') {
   return sales(await response.json());
 }
 
-function batch(f) {
-  const { storage, ids, people } = f;
-  const keys = ['mine','mine2','peer','restricted'];
-  storage.transaction(() => storage.read(db => {
-    // Only a synthetic copy of the host's consumed facts, never an intake worker.
-    db.exec(`CREATE TABLE intake_event_facts(event_key TEXT PRIMARY KEY, tenant_key TEXT, corp_id TEXT,
-      customer_id TEXT, follow_userid TEXT, owner_id TEXT, event_type TEXT, occurred_at TEXT, business_date TEXT,
-      acquisition_kind TEXT, relation_epoch INTEGER, state_changed INTEGER)`);
-    const add = db.prepare('INSERT INTO intake_event_facts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
-    const entry = '2026-12-23T06:00:00Z', after = '2026-12-24T01:30:00Z', before = '2026-12-21T07:00:00Z';
-    for (const [key,time] of [['begin',before],['end','2026-12-24T13:58:00Z']])
-      add.run(key,'synthetic-sales','wwSynthetic',key,'seller',people.seller,'profile_updated',time,time.slice(0,10),'external',1,1);
-    for (const key of keys) {
-      const id = ids[key], member = key === 'peer' ? 'peer' : 'seller';
-      const events = key === 'restricted' ? [] : [{id:'internal-'+key, type:key === 'mine2' ? 'attempt' : 'follow',
-        source:'note',at:after,recordedAt:after,occurredAt:key === 'peer' ? before : after,text:'hidden-note'}];
-      storage.updateCustomer(id, lead => ({...lead,enteredAt:entry,events,wecom:{...lead.wecom,addWay:1}}));
-      add.run(key,'synthetic-sales','wwSynthetic',id,member,people[member],'added',entry,'2026-12-23','external',1,1);
-    }
-  }));
+function feed(keys=['mine','mine2','peer','restricted']) {
+  const entry='2026-12-23T06:00:00Z';
+  const events = [];
+  for (const externalId of ['begin',...keys,'end']) {
+    const seq=events.length+1, eventKey='evt-'+externalId;
+    const occurredAt=externalId==='begin'?'2026-12-21T07:00:00Z':externalId==='end'?'2026-12-24T13:55:00Z':entry;
+    events.push({seq,eventKey,eventVersion:2,corpId:'wwSynthetic',externalId,followUserId:externalId==='peer'?'peer':'seller',
+      occurredAt,createdAt:occurredAt,enteredAt:occurredAt,relationEpoch:1,addWay:1,timeProvisional:false,
+      type:occurredAt===entry?'added':'profile_updated',stateChanged:occurredAt===entry,
+      prefixHash:prefixHash(events.at(-1)?.prefixHash??'',seq,eventKey)});
+  }
+  return {ownedCorpIds:['wwSynthetic'], fetchEvents:async ({afterSeq})=>({
+    instanceEpoch:'fixture',watermark:events.length,checkpointSeq:afterSeq,checkpointEventKey:events[afterSeq-1]?.eventKey,
+    checkpointPrefixHash:events[afterSeq-1]?.prefixHash,events:events.slice(afterSeq),
+  })};
+}
+
+async function batch(f) {
+  await f.poll();
+  const after='2026-12-24T01:30:00Z', before='2026-12-21T07:00:00Z';
+  for (const key of ['mine','mine2','peer','restricted']) {
+    const events = key === 'restricted' ? [] : [{id:'internal-'+key, type:key === 'mine2' ? 'attempt' : 'follow',
+      source:'note',at:after,recordedAt:after,occurredAt:key === 'peer' ? before : after,text:'hidden-note'}];
+    f.storage.updateCustomer(f.ids[key], lead => ({...lead,enteredAt:'2026-12-23T06:00:00Z',events,wecom:{...lead.wecom,addWay:1}}));
+  }
 }
 
 test('4A 独立看板经网关到 Core：同批四类互斥，跟进后重算，22 点换批，权限和旧视图保持隔离',async t => {
   const f = await createSalesFixture(t, settings);
-  batch(f);
+  await batch(f);
+  assert.equal((await (await requestFor(f))()).status,404);
   const original = f.storage.listCustomers();
   const first = await read(f);
   assert.equal(first.status, 'ok');
@@ -73,7 +83,7 @@ test('4A 独立看板经网关到 Core：同批四类互斥，跟进后重算，
 
 test('4A 默认关闭，原汇总字段和原登录方式不变',async t=>{
   const f=await createSalesFixture(t,{...settings,cohortEnabled:false});
-  batch(f);
+  await batch(f);
   const result = await read(f);
   assert.equal(Object.hasOwn(result,'cohort'),false);
   assert.equal(Object.hasOwn(result,'operations'),false);
@@ -93,4 +103,135 @@ test('4A 双重投影只保留受控计数，时间错误、负数、分母不�
   }
   for (const changed of [{department:'hr'},{department:'foreign'},{status:'forbidden'},{range:'week'}])
     assert.equal(summaryDepartment({...src,...changed}).cohort,undefined);
+});
+
+
+const minePath='/sales/m-api/customers/cohort-review/mine';
+async function requestFor(f,role='seller') {
+  const cookie=f.cookies[role], {token}=await f.issue(cookie);
+  return (suffix='',params={})=>f.send(minePath+suffix,cookie,undefined,{token,...params});
+}
+async function review(send) {
+  const response=await send();
+  const text=await response.text();
+  assert.equal(response.status,200,text);
+  assert.match(response.headers.get('cache-control'),/private, no-store/);
+  return JSON.parse(text);
+}
+
+test('本人核对只认电脑销售父会话，拒绝越权、参数、失效旧票和未放行人员',async t=>{
+  const f=await createSalesFixture(t,{...settings,reviewEnabled:true,reviewEmployees:p=>p.seller+','+p.unbound});
+  await batch(f);
+  const send=await requestFor(f);
+  for (const key of ['ownerId','scope','tenant','date','asOf','other']) {
+    const r=await send('?'+key+'=all');
+    assert.equal(r.status,400);
+    assert.equal((await r.json()).code,'INVALID_ARGUMENT');
+  }
+  assert.equal((await f.send(minePath)).status,401);
+  assert.equal((await send('',{token:f.mobileToken()})).status,403);
+  assert.equal((await (await requestFor(f,'peer'))()).status,404);
+  assert.equal((await review(await requestFor(f,'unbound'))).actionable,0);
+  assert.equal((await send('',{method:'POST'})).status,405);
+  assert.equal(desktopSalesRoute(minePath,'GET').mobile,true);
+  assert.equal(desktopSalesRoute(minePath+'/other','GET'),null);
+  assert.equal(desktopSalesRoute('/sales/m-api/customers/cohort-review','GET').mobile,true);
+  const status=await new Promise((resolve,reject)=>{
+    const req=request(new URL(minePath,f.root),{method:'GET',headers:{'content-length':2}},res=>{
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error',reject);
+    req.end('{}');
+  });
+  assert.equal(status,400);
+  f.offline(true);
+  assert.equal((await send()).status,503);
+  f.offline(false);
+  assert.equal((await send('',{headers:{'x-sales-employee-id':f.people.peer}})).status,403);
+  f.revoke();
+  assert.ok([401,403].includes((await send()).status));
+});
+
+test('本人核对独立于老板开关，覆盖不全、暂停、失联或已知积压不能报零',async t=>{
+  const intakeMaster=feed();
+  const f=await createSalesFixture(t,{...settings,startAt:startAt-120000,intakeMaster,cohortEnabled:false,reviewEnabled:true});
+  const send=await requestFor(f);
+  const masked=async ()=>{
+    const data=await review(send);
+    assert.ok(['partial','unavailable'].includes(data.status));
+    assert.deepEqual([data.total,data.followed,data.actionable,data.items],[null,null,null,[]]);
+  };
+  await masked();
+  await batch(f);
+  assert.equal((await review(send)).actionable,1);
+  assert.equal((await read(f)).cohort,undefined);
+  const write=sql=>f.storage.transaction(()=>f.storage.read(db=>db.exec(sql)));
+  write("CREATE TABLE intake_pauses(resumed_at TEXT); INSERT INTO intake_pauses VALUES(NULL)");
+  await masked();
+  write("DELETE FROM intake_pauses");
+  f.advance(91000);
+  await masked();
+  await f.poll();
+  assert.equal((await review(send)).actionable,1);
+  write("DELETE FROM intake_consumed_events WHERE seq=2");
+  await masked();
+});
+
+test('独立入口六户同批对账、转交、速记及撤销、切日，个人不出他人资料且无查看留痕',async t=>{
+  const f=await createSalesFixture(t,{...settings,reviewEnabled:true,
+    intakeMaster:feed(['mine','mine2','plan','past','restricted','transfer'])});
+  const {storage,ids,people}=f;
+  for(const key of ['plan','past','transfer']) {
+    const lead=storage.getCustomer(ids.mine).body;
+    const id=weComCustomerId('wwSynthetic',key);
+    ids[key]=id;
+    storage.insertCustomer({...lead,id,name:key,wecom:{...lead.wecom,externalId:key},
+      owner:{id:key==='transfer'?people.peer:people.seller},crmV2:{...lead.crmV2,nextFollowAt:key==='plan'?'2026-12-25':null}});
+  }
+  storage.transaction(()=>storage.read(db=>db.exec("UPDATE employee_wecom_accounts SET bound_at='2026-12-20T00:00:00Z'")));
+  await f.poll();
+  const after='2026-12-24T01:30:00Z';
+  storage.updateCustomer(ids.mine2,l=>({...l,events:[{id:'miss',text:'未接通',type:'attempt',source:'note',at:after,recordedAt:after}]}));
+  storage.transaction(()=>storage.read(db=>{
+    for(const key of ['mine','past']) {
+      db.prepare(`INSERT INTO evidence_messages
+        (id,tenant_key,corp_id,customer_id,direction,content,source,batch_id,occurred_at,observed_at,time_estimated)
+        VALUES (?,'synthetic-sales','wwSynthetic',?,'outgoing','私密材料','screenshot_vlm',?,?,?,0)`)
+        .run(key,ids[key],key,key==='mine'?after:'2026-12-21T10:00:00Z',after);
+      db.prepare(`INSERT INTO confirmed_screenshot_batches
+        (batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at) VALUES(?,'synthetic-sales','wwSynthetic',?,?,?)`)
+        .run(key,ids[key],JSON.stringify([key]),Date.parse(after));
+    }
+  }));
+  const a=await requestFor(f), b=await requestFor(f,'peer');
+  async function compare(done) {
+    const c=(await read(f)).cohort;
+    assert.deepEqual([c.status,c.total,c.followed,c.attemptOnly,c.noEvidence,c.timePending,c.actionable,c.transferred],
+      ['ok',6,1+done,1-done,3,1,2-done,1],JSON.stringify(c));
+    const left=await review(a),right=await review(b);
+    assert.deepEqual(left,{schemaVersion:1,businessDate:c.date,asOf:c.asOf,status:'ok',total:5,followed:1+done,actionable:1-done,
+      items:done?[]:[{customerId:ids.mine2,customerName:'周老师',reason:'attemptOnly'}]});
+    assert.deepEqual(right.items,[{customerId:ids.transfer,customerName:'transfer',reason:'noEvidence'}]);
+    assert.equal(left.actionable+right.actionable,c.actionable);
+  }
+  const before=storage.listCustomers();
+  await compare(0);
+  assert.deepEqual(storage.listCustomers(),before);
+  const result=await f.send('/sales/m-api/customers/'+ids.mine2+'/quick-note',f.cookies.seller,
+    {text:'确认跟进安排',version:storage.getCustomer(ids.mine2).version,idempotencyKey:'mvp2-note'},{token:(await f.issue()).token});
+  assert.equal(result.status,200,await result.text());
+  await compare(1);
+  storage.updateCustomer(ids.mine2,l=>({...l,events:[...l.events.map(e=>e.type==='attempt'?e:{...e,revokedAt:after}),
+    {type:'follow',id:'backup',source:'note',text:'第二份依据',at:after,recordedAt:after}]}));
+  await compare(1);
+  storage.updateCustomer(ids.mine2,l=>({...l,events:l.events.map(e=>e.type==='attempt'?e:{...e,revokedAt:after})}));
+  await compare(0);
+  storage.updateCustomer(ids.transfer,l=>({...l,owner:{id:people.seller}}));
+  assert.equal((await review(b)).actionable,0);
+  assert.deepEqual((await review(a)).items.map(i=>i.customerId),[ids.transfer,ids.mine2].sort());
+  f.advance(60000);
+  assert.equal((await review(a)).businessDate,'2026-12-24');
+  assert.equal(storage.read(db=>db.prepare('SELECT count(*) n FROM customer_view_audit').get().n),0);
+  assert.deepEqual([f.stats.external,f.stats.harness,f.stats.model],[0,0,0]);
 });
