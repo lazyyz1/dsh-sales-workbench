@@ -1,3 +1,5 @@
+import { dispositionEnabled } from '../merge/auto-filing-policy.mjs';
+import { setDisposition, waivedDispositions } from '../disposition/index.mjs';
 import { COHORT_REVIEW_PATH } from '../shared/contracts.mjs';
 import { filterFinancial } from '../../customer-finance.mjs';
 import { followupPool } from '../../followup-pool.mjs';
@@ -87,7 +89,7 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState, archivedCustomers = () => new Set() }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
@@ -162,7 +164,10 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
       }
       if (planBucket || matchesFilters) eligible.push({ lead, version, access, matchesFilters });
     }
-    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket, ratingFor, uploadState) : null;
+    const dispositions = dispositionEnabled(sourceEnv, actor.realActorId)
+      ? storage.read(db => waivedDispositions(db, tenant, eligible.map(row => row.lead))) : null;
+    const filtered = planBucket ? customerPlanList(storage, identity, eligible, time, q, planBucket, ratingFor, uploadState, dispositions) : null;
+    let waived = filtered?.waived ?? 0;
     let uploadCounts = filtered?.uploadCounts;
     let fallbackRows = eligible;
     if (!filtered) {
@@ -174,6 +179,7 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
         const state = hasUploadedMaterial ? 'uploaded' : 'unuploaded';
         uploadCounts.all++;
         uploadCounts[state]++;
+        if (!hasUploadedMaterial && dispositions?.has(row.lead.id)) waived++;
         if (uploadState !== 'all' && uploadState !== state) continue;
         fallbackRows.push({ ...row, extra: { ...(row.extra ?? {}), uploadState: state, hasUploadedMaterial } });
       }
@@ -192,6 +198,7 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
       const facts = row.facts ?? customerFactsCompact(lead);
       const customer = { ...card(lead, instant, facts), ...extra, version, ...customerFlags(access),
         ownerName: access.access.ownerName, wecomAccountName: access.access.wecomAccountName };
+      if (dispositions) customer.disposition = dispositions.get(lead.id) ?? null;
       customer.lastUploadedAt = customer.screenshotUpload.lastUploadedAt;
       return { customer, access };
     }
@@ -234,7 +241,8 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
     page=page.map(listCard);
     // 跨人查看计划要留痕；普通列表只是名单，打开详情时再记。
     if (filtered && !mine) for (const { customer, access } of page) recordView(storage, identity, customer.id, access, 'detail', 'followups', time);
-    return { asOf, counts, planCounts: filtered?.planCounts, uploadCounts, items: page.map(row => filterFinancial(row.customer,row.access)), query, last };
+    const dispositionCounts = dispositions ? { waived, pendingUnuploaded: uploadCounts.unuploaded - waived } : undefined;
+    return { asOf, counts, planCounts: filtered?.planCounts, uploadCounts, dispositionCounts, items: page.map(row => filterFinancial(row.customer,row.access)), query, last };
   }
 
   function detail(id, identity, externalId, corpId) {
@@ -252,6 +260,8 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
     const flags = customerFlags(result);
     const lead = forDisplay(row.body, now());
     const customer = card(lead);
+    if (identity && dispositionEnabled(sourceEnv, identity.actor.realActorId))
+      customer.disposition = storage.read(db => waivedDispositions(db, identity.actor.tenantId, [row.body]).get(lead.id) ?? null);
     const events = timeline(lead);
     if (identity && screenshotLinks) {
       events.push(...screenshotLinks.events(lead, identity));
@@ -294,7 +304,7 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
         if (projection.restriction === 'stop' || projection.restriction === 'wait')
           throw new RequestError(409,'请先核实客户联系许可',{code:'CONTACT_RESTRICTED'});
       }
-      if (mutation === '/quick-note') return recordQuickNote({ enqueuePrivateReview, storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version, checkSchedule,
+      if (mutation === '/quick-note') return recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version, checkSchedule,
         detail: updated => detailBody(updated, customerAccess.snapshot(identity).access(updated.body), identity) });
       if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
           row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&
@@ -341,6 +351,15 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
       if (!cohortReview) throw missing();
       return reply(200, withReadProjectionSync(() => cohortReview(identity, request)));
     }
+    const disposition = /^\/([A-Za-z0-9_.-]{1,128})\/disposition$/.exec(suffix);
+    if (disposition) {
+      if (!dispositionEnabled(sourceEnv, identity.actor.realActorId)) throw missing();
+      if (request.method !== 'POST') throw wrongMethod();
+      parameters(searchParams, []);
+      const id = disposition[1];
+      authorizeWrite(storage.getCustomer(id)?.body, identity, '/disposition');
+      return reply(200, setDisposition({ storage, sourceEnv, identity, id, body: await jsonBody(request), ratingFor, now }));
+    }
     const transcriptPath = /^\/([A-Za-z0-9_.-]{1,128})\/followups\/transcript$/.exec(suffix);
     if (transcriptPath) return transcript(request,identity,searchParams,transcriptPath[1]);
     // A 侧独立跟单接口。沿用宿主鉴权和前缀路由，保留 B 侧 CRM 原处理器。
@@ -384,8 +403,8 @@ export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview
     if (!suffix) return withReadProjectionSync(() => {
       const list = () => listPage(searchParams, identity);
       const crossView = searchParams.has('planBucket') && searchParams.get('scope') !== 'mine';
-      const { asOf, counts, planCounts, uploadCounts, items, query, last } = crossView ? storage.transaction(list) : readSnapshot(storage, list);
-      return reply(200, { asOf, counts, planCounts, uploadCounts, items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
+      const { asOf, counts, planCounts, uploadCounts, dispositionCounts, items, query, last } = crossView ? storage.transaction(list) : readSnapshot(storage, list);
+      return reply(200, { asOf, counts, planCounts, uploadCounts, ...(dispositionCounts && { dispositionCounts }), items, nextCursor: last ? cursors.encode(asOf, query, last) : null });
     });
     if (suffix === '/by-external') {
       const { corpId, externalId } = parameters(searchParams, ['corpId', 'externalId']);

@@ -1,3 +1,4 @@
+import { autoResumeDisposition } from '../disposition/index.mjs';
 import { createScreenshotIndex } from './screenshot-index.mjs';
 import { screenshotCall } from '../../customer-media.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -394,7 +395,7 @@ export function restoreScreenshotDraft(row, { includeCut = false } = {}) {
     alreadyUploaded: meta.alreadyUploaded ?? rows.some(message => message.alreadyUploaded), expiresAt: row.expires_at, rows, includeCut }) };
 }
 
-export function createScreenshotService({ enqueuePrivateReview, db, evidenceStore, parseWithVlm, assertCanWrite, canRead, storageDir, requireAutomaticGuard = false, limits = DEFAULT_LIMITS,
+export function createScreenshotService({ sourceEnv, enqueuePrivateReview, db, evidenceStore, parseWithVlm, assertCanWrite, canRead, storageDir, requireAutomaticGuard = false, limits = DEFAULT_LIMITS,
   rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, recordPainPoint, customerVersion, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
@@ -781,6 +782,7 @@ export function createScreenshotService({ enqueuePrivateReview, db, evidenceStor
         ...(hashes.length > 1 || imageSlots.includes(null) ? { imageSlots } : {}), requestHash, receipt };
       db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')
         .run(at, JSON.stringify(payload), pendingBatchId);
+      if (result.inserted > 0) autoResumeDisposition(db, { ...context, sourceEnv, actorId:personId, reason:'new_screenshot', at });
       if (result.inserted > 0) enqueuePrivateReview?.(db, { kind:'screenshot', sourceId:pendingBatchId,
         customerId, ownerId:personId, bindingId });
       return { result, rows, receipt };

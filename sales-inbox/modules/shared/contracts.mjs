@@ -173,6 +173,7 @@ export const API_CONTRACTS = Object.freeze([
     route('POST', customer + '/crm/confirm-grade', sales),
     route('POST', customer + '/crm/suggestion', sales),
     route('POST', customer + '/quick-note', sales),
+    route('POST', customer + '/disposition', sales),
     route('GET', customer + '/deals', 'mobile_bearer'),
     route('POST', customer + '/deals', sales),
     route('POST', customer + '/deals/revoke', sales)),

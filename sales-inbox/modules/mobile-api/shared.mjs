@@ -63,9 +63,9 @@ export function customerTenant(lead, ownerTenantFor) {
   return typeof id === 'string' && id ? ownerTenantFor?.(id) : undefined;
 }
 
-export function authorizeWrite(lead, identity) {
+export function authorizeWrite(lead, identity, operation) {
   assertActorCurrent(identity.actor);
-  identity.customerAccess.authorize(lead, identity);
+  identity.customerAccess.authorize(lead, identity, operation);
 }
 
 export function parameters(params, allowed) {

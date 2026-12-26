@@ -462,7 +462,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     });
   }
   const enqueuePrivateReview = (db, trigger) => privateReviews.enqueuePrivateReview(db,trigger);
-  const recordings = createRecordings({ enqueuePrivateReview, storage, folder, getLead, now, logger,
+  const recordings = createRecordings({ sourceEnv, enqueuePrivateReview, storage, folder, getLead, now, logger,
     tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
     canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     transcribe: config.transcribe, bridge: config.audioBridge, doubaoAsr: config.doubaoAsr,
@@ -898,7 +898,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       checkpoint:cohortSync.checkpoint() };
   }
   const mobileCustomers = createMobileCustomersRoutes({
-    enqueuePrivateReview,
+    sourceEnv, enqueuePrivateReview,
     cohortReview(identity, request) {
       if (!matchesDesktopLogin(request.headers.get('cookie'), identity.session))
         throw new RequestError(403, '请使用当前电脑登录会话', {code:'MOBILE_ACCESS_REVOKED'});

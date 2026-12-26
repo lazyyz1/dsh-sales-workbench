@@ -13,6 +13,20 @@ export function parseEmployeeAllowlist(raw) {
   return employees;
 }
 
+export function dispositionEnabled(env, personId) {
+  if (env?.DSH_SALES_DISPOSITION !== '1' || typeof personId !== 'string' || !employeeId.test(personId)) return false;
+  const list = env.DSH_SALES_DISPOSITION_EMPLOYEES;
+  return list === undefined || parseEmployeeAllowlist(list)?.has(personId) === true;
+}
+
+export function dispositionShadowEnabled(env) {
+  return env?.DSH_SALES_DISPOSITION === '1' && env?.DSH_SALES_DISPOSITION_SHADOW === '1';
+}
+
+export function dispositionApplyEnabled(env) {
+  return env?.DSH_SALES_DISPOSITION === '1' && env?.DSH_SALES_DISPOSITION_APPLY === '1';
+}
+
 export function materialFocusEnabled(env, personId) {
   if (env?.DSH_SALES_MATERIAL_FOCUS !== '1' || typeof personId !== 'string' || !personId.trim()) return false;
   const list = env.DSH_SALES_MATERIAL_FOCUS_EMPLOYEES;

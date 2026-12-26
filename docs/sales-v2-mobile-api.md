@@ -16,7 +16,7 @@
 
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
-| `GET /sales/m-api/customers` | 可选 `scope, planBucket, uploadState, sort, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, archived, cursor, limit, asOf` | `{asOf, counts, planCounts?, uploadCounts, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，403 `MOBILE_BOARD_FORBIDDEN` |
+| `GET /sales/m-api/customers` | 可选 `scope, planBucket, uploadState, sort, focus, bucket, stage, grade, q, ownerId, wecomAccount, tag, targetOnly, archived, cursor, limit, asOf` | `{asOf, counts, planCounts?, uploadCounts, dispositionCounts?, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，403 `MOBILE_BOARD_FORBIDDEN` |
 | `GET /sales/m-api/customers/by-external` | 必填 `corpId, externalId`，按 `weComCustomerId` 定位 | `Detail` | 400 `INVALID_ARGUMENT`，404 `CUSTOMER_NOT_FOUND` |
 | `GET /sales/m-api/customers/:id` | 路径中的客户 ID | `Detail` | 404 `CUSTOMER_NOT_FOUND` |
 | `POST /sales/m-api/customers/:id/crm` | `{version, patch}` | `{version, customer: Card}` | 400 字段或组合无效，404 超出范围，409 版本或业务冲突，413 体积超限 |
@@ -127,6 +127,16 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 `Card` 沿用 `crmCardView`，字段包括 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 包含展示等级、降级原因、待复核和回流等标记。`actionBucket` 含 `bucket, reason, dueDate, touchedToday, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。完整 reason 和优先级以 `sales-inbox/modules/crm-v2/view.mjs` 为准。列表卡片另带 `version, canEdit, readOnly, access, ownerName, wecomAccountName`。
 
 `Detail` 结构为 `{version, canEdit, readOnly, access, capabilities, portraitSummary, customer, evidenceCoverage}`。`access` 为 `{relation: owner|colleague, readOnlyReason, ownerName, wecomAccountName, actions}`，前端按 `actions` 里的 `quickNote, portrait, crm, uploadScreenshot, confirmScreenshot, uploadRecording, coach, handoffSave` 决定显示哪些操作。`capabilities.quickNoteAction: 1` 表示速记支持 `action: note|attempt|connected` 和 `idempotencyKey`。查看他人客户会写查看记录。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。
+
+## 本次无需上传（P2-A 本地候选）
+
+`POST /sales/m-api/customers/:id/disposition` 无查询参数，使用 JSON。沿用销售写入鉴权，只有当前负责人本人可办。未开放或无权读取该户返回 404，同事写入返回 403 `READ_ONLY`，老板会话不可写。会话失效、撤权沿用原认证错误。
+
+- 标记传 `{action:"waive", reasonCode, note?, expectedVersion?, idempotencyKey?}`。原因仅限 `wrong_contact`、`non_buyer`、`duplicate_intake`、`no_need_now`。备注最多 500 字符。已结案或勿扰分别返回 409 `CUSTOMER_CLOSED`、`CONTACT_RESTRICTED`。
+- 撤销传 `{action:"resume", expectedVersion?, idempotencyKey?}`。无有效标记时不重复写入。成功返回 200 `{status, version, disposition}`，状态为 `waived` 或 `resumed`，当前周期从无处置时为 `null`、版本为 0。版本只属于本次进线及主责关系下的处置，独立于客户版本。
+- `expectedVersion` 为可选非负整数，实际变更前检查，冲突返回 409 `VERSION_CONFLICT`。幂等键非空且最多 128 字符，同租户、本人、客户和键在 24 小时内重放同一请求返回原回执，内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。参数非法返回 400 `INVALID_ARGUMENT`。
+- 对已开放的读取人，客户详情的 `customer.disposition` 及列表卡片的 `disposition` 仅展示当前周期、当前主责的有效标记 `{status:"waived", reasonCode, note, markedAt, markedBy, version}`，其余为 `null`。时间为 Unix 毫秒，标记人为员工编号。自动恢复条件见[销售 SOP](sales-sop-rules.md)。
+- 列表另带 `dispositionCounts: {waived, pendingUnuploaded}`。普通与计划列表均按原上传计数的跨页范围统计，`waived` 只计未上传中的有效标记，`pendingUnuploaded = uploadCounts.unuploaded - waived`。原上传数、筛选、排序和游标不变。未开放时省略上述新增字段。
 
 ## 写入与错误处理
 

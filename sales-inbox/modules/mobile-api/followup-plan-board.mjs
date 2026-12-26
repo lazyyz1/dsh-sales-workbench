@@ -126,13 +126,14 @@ export function uploadedCustomerIds(storage, tenantId, leads) {
 }
 
 // 客户列表始终先按宿主授权，再批量读计划。关键词、客户分组与上传状态在分页前计算，禁止逐客读取画像。
-export function customerPlanList(storage, identity, rows, at, q, planBucket, ratingFor, uploadState = 'all') {
+export function customerPlanList(storage, identity, rows, at, q, planBucket, ratingFor, uploadState = 'all', dispositions) {
   const today = dateInTimezone(at);
   const allowed = rows.filter(({lead,access}) => mayReadPlans(identity.actor,lead,access));
   const inputs = storage.read(db => planInputs(db, identity.actor.tenantId, allowed.map(row => row.lead), null, ratingFor));
   const corrections = storage.read(db => correctedOrganizations(db,allowed.map(row => row.lead.id)));
   const planCounts = Object.fromEntries(planBuckets.map(key => [key, 0]));
   const uploadCounts = Object.fromEntries(uploadStates.map(key => [key, 0]));
+  let waived = 0;
   const runs = new Map(), matched = [], selected = [];
   for (const row of allowed) {
     const { lead, access } = row;
@@ -159,6 +160,7 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket, rat
     if (group) planCounts[group]++;
     uploadCounts.all++;
     uploadCounts[state]++;
+    if (!hasUploadedMaterial && dispositions?.has(lead.id)) waived++;
     if (planBucket !== 'all' && planBucket !== group) continue;
     if (uploadState !== 'all' && uploadState !== state) continue;
     const entered = timestampMs(lead.enteredAt);
@@ -171,7 +173,7 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket, rat
   }
   for (const tasks of runs.values()) addConflicts(tasks);
   for (const row of selected) row.extra.planSummary = summary(row.items, today);
-  return { rows: selected, planCounts, uploadCounts };
+  return { rows: selected, planCounts, uploadCounts, ...(dispositions && { waived }) };
 }
 
 // 排序在整组内完成，同一时刻按客户编号稳定翻页。默认保留旧客户端的计划顺序。

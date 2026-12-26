@@ -43,7 +43,7 @@ export function createMobileEvidence({ enqueuePrivateReview, storage, folder, te
     setupSpeakerStore(db);
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
-    const screenshots = createScreenshotService({ enqueuePrivateReview, db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
+    const screenshots = createScreenshotService({ sourceEnv: env, enqueuePrivateReview, db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
       requireAutomaticGuard: true,
       queueDossier(id, connection, event) {
         if (event) storage.runOn(connection, () => recordArchiveChange(storage, id, 'screenshot', event.sourceId, event.at));

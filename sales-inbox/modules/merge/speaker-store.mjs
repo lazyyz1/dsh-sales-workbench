@@ -1,3 +1,4 @@
+import { autoResumeDisposition } from '../disposition/index.mjs';
 import { installSourceTriggers } from '../private-review/schema.mjs';
 import { assessCall } from '../../markdown-calls.mjs';
 import { recordArchiveChange } from '../../followup-submissions.mjs';
@@ -88,7 +89,7 @@ function rememberCall(token,result) {
   previews.set(token,assessment);
   return assessment;
 }
-export async function speakerReview({db,scope,input,actor,enqueuePrivateReview,bindingId,authorize,storage,analyze,now,commitAudio,link,queue}) {
+export async function speakerReview({sourceEnv,db,scope,input,actor,enqueuePrivateReview,bindingId,authorize,storage,analyze,now,commitAudio,link,queue}) {
   const lead=authorize();
   const material=loadSource(db,scope,input);
   const {id,hash,version,document,source,rec,reviewed,duplicate}=material;
@@ -142,6 +143,8 @@ export async function speakerReview({db,scope,input,actor,enqueuePrivateReview,b
     if(!document)commitAudio(db,rec,version+1,externalTranscript(lines,false),actor);
     if(input.position)link(input.position,recordingId);
     if(document||input.position)queue(scope.customerId,db);
+    if (document && !id) autoResumeDisposition(db, { sourceEnv, tenantKey:scope.tenantId, corpId:scope.corpId,
+      customerId:scope.customerId, actorId:actor, reason:'new_markdown', at:Date.parse(stamp) });
     enqueuePrivateReview?.(db,{ kind:document?'markdown':'recording',sourceId:recordingId,
       customerId:scope.customerId,ownerId:actor,bindingId });
     return {recordingId,version:version+1,document,turns:lines.length,...(document && {phoneTranscript:!!body.callFingerprint})};
