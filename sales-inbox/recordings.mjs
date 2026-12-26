@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertActorCurrent, actorId, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
+import { installTacticSourceTriggers } from './modules/tactics/schema.mjs';
 import { installSourceTriggers } from './modules/private-review/schema.mjs';
 import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { validBusinessTime } from './business-facts.mjs';
@@ -74,6 +75,7 @@ export function createRecordings({ enqueuePrivateReview, storage, folder, getLea
       );
     `);
       installSourceTriggers(db,'audio');
+      installTacticSourceTriggers(db,'audio');
     }));
   }
   init();

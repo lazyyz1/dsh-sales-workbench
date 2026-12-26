@@ -134,6 +134,7 @@ export const DEFAULT_LIMITS = Object.freeze({
 });
 
 const mobile = path => MOBILE_API_PREFIX + path;
+export const TACTIC_CASES_PATH = mobile('/tactics/cases');
 export const COHORT_REVIEW_PATH = mobile('/customers/cohort-review/mine');
 export const OVERNIGHT_CARD_PATH = mobile('/overnight-card/mine');
 export const MATERIAL_FOCUS_PATH = mobile('/material-focus/mine');
@@ -176,6 +177,10 @@ export const API_CONTRACTS = Object.freeze([
     route('GET', customer + '/deals', 'mobile_bearer'),
     route('POST', customer + '/deals', sales),
     route('POST', customer + '/deals/revoke', sales)),
+  group('tacticCases', 'B', route('GET', TACTIC_CASES_PATH, 'mobile_bearer'),
+    route('POST', TACTIC_CASES_PATH, 'mobile_bearer'),
+    route('POST', TACTIC_CASES_PATH + '/:id/approve', 'mobile_bearer'),
+    route('POST', TACTIC_CASES_PATH + '/:id/revoke', 'mobile_bearer')),
   group('evidence', 'A', route('GET', customer + '/evidence', 'mobile_bearer'), route('GET', customer + '/recording-media', 'signed_mobile_bearer'),
     route('GET', customer + '/screenshot-media', 'signed_mobile_bearer'), route('POST', customer + '/recordings', sales),
     route('POST', customer + '/speaker-review', sales),

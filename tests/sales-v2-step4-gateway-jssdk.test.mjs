@@ -76,9 +76,9 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
     if (init.body && !(init.body instanceof Buffer)) for await (const chunk of init.body) void chunk;
     return new Response('ok');
   });
-  async function check(path, method, status, auth = bearer) {
+  async function check(path, method, status, auth = bearer, cookie) {
     const before = calls.length;
-    const res = await send(path, { method, headers: { authorization: auth,
+    const res = await send(path, { method, headers: { authorization: auth, ...(cookie && {cookie}),
       ...(path.endsWith('/screenshots') && { 'content-type': 'multipart/form-data; boundary=a' }) }, body: method === 'POST' ? '{}' : undefined });
     res.resume();
     assert.equal(res.statusCode, status, method + ' ' + path);
@@ -97,7 +97,10 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   }
   for (const { routes } of API_CONTRACTS) {
     for (const { path, method } of routes.filter(r => r.path.startsWith(api + '/') || r.path === bossSalesPath)) {
-      await check(path.replace(':id', 'WECOM-123'), method, 200);
+      // The overnight endpoint additionally requires the desktop parent cookie.
+      const overnight = path === api + '/overnight-card/mine';
+      if (overnight) await check(path, method, 403);
+      await check(path.replace(':id', 'WECOM-123'), method, 200, bearer, overnight && 'sales_workbench=' + 'a'.repeat(32));
       assert.equal(calls.at(-1).headers.get('authorization'), bearer);
     }
   }

@@ -1,3 +1,4 @@
+import { installTacticSourceTriggers } from '../tactics/schema.mjs';
 import { installSourceTriggers } from '../private-review/schema.mjs';
 import { assessCall } from '../../markdown-calls.mjs';
 import { recordArchiveChange } from '../../followup-submissions.mjs';
@@ -15,6 +16,7 @@ export function setupSpeakerStore(db) {
     "tenant TEXT NOT NULL,corp TEXT NOT NULL,customer TEXT NOT NULL,id TEXT NOT NULL,version INTEGER NOT NULL,"+
     "actor TEXT NOT NULL,at TEXT NOT NULL,body TEXT NOT NULL, PRIMARY KEY(tenant,corp,customer,id,version))");
   installSourceTriggers(db,'speaker');
+  installTacticSourceTriggers(db,'speaker');
 }
 const keys = scope=>[scope.tenantId,scope.corpId,scope.customerId];
 const present = db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_materials'").get();

@@ -25,7 +25,7 @@ test('WeCom IDs reuse the existing functions and the relation key preserves all 
   }
 });
 
-test('16 API groups expose the exact method/path pairs, owners, authentication and coach transport', () => {
+test('17 API groups expose the exact method/path pairs, owners, authentication and coach transport', () => {
   assert.equal(contracts.MOBILE_BASE_PATH, '/sales/m');
   assert.equal(contracts.MOBILE_API_PREFIX, '/sales/m-api');
   assert.equal(bossSalesPath, '/api/boss-board/v1/departments/sales');
@@ -56,6 +56,8 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/customers/:id/deals/revoke sales_wecom',
       'POST /sales/m-api/customers/:id/quick-note sales_wecom',
     ]],
+    ['tacticCases', 'B', ['GET /sales/m-api/tactics/cases mobile_bearer', 'POST /sales/m-api/tactics/cases mobile_bearer',
+      'POST /sales/m-api/tactics/cases/:id/approve mobile_bearer', 'POST /sales/m-api/tactics/cases/:id/revoke mobile_bearer']],
     ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence mobile_bearer', 'GET /sales/m-api/customers/:id/recording-media signed_mobile_bearer',
       'GET /sales/m-api/overnight-card/mine mobile_bearer',
       'GET /sales/m-api/material-focus/mine mobile_bearer',
@@ -77,7 +79,7 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/moments/checkin/:id/undo sales_wecom', 'POST /sales/m-api/moments/nurture sales_wecom',
     ]],
   ];
-  assert.equal(contracts.API_CONTRACTS.length, 16);
+  assert.equal(contracts.API_CONTRACTS.length, 17);
   const seen = new Set();
   for (const [id, owner, operations] of expected) {
     const group = contracts.API_CONTRACTS.find(item => item.id === id);

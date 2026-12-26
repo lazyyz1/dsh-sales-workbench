@@ -241,6 +241,22 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
 
+## 精选案例审核（P1.5-B 本地候选，默认关闭）
+
+须同时启用官方核价来源隔离和精选案例库。任一关闭返回 404。沿用手机工作台 Bearer 和工作台租户校验，仅同租户有效员工且明确具有 `boss`、`admin`、`platform_admin`、`sales_manager` 之一可办理。配置审核名单时还须在名单内。普通销售、只读汇总身份和跨租户操作均拒绝。响应禁止缓存。
+
+| 方法和路径 | 请求与结果 |
+|---|---|
+| `GET /sales/m-api/tactics/cases` | 仅接受可选非负整数 `offset`，默认 0。按更新时间倒序、案例编号升序，每页 20 条，返回 `{items,nextOffset}`，末页游标为 null。四态均可查。 |
+| `POST /sales/m-api/tactics/cases` | 新建不传编号和版本。整案更新须传 `caseId,expectedVersion`，替换全部来源与招式并退回草稿。 |
+| `POST /sales/m-api/tactics/cases/:caseId/approve` | 传 `{expectedVersion}`。仅草稿可通过，重新核验所有原件、客户归属及脱敏内容。每租户最多 100 个已审案例。 |
+| `POST /sales/m-api/tactics/cases/:caseId/revoke` | 传 `{expectedVersion,reason?}`，可选脱敏原因 1 至 200 字。同步下架所有招式。已撤销案例不可修改或重审。 |
+
+- 写入使用 JSON，不接受查询参数或调用方指定的身份、租户、审核状态。成功返回 `{caseId,version,status}`。编号由服务端生成，初始版本为 1。状态为 `draft`、`approved`、`stale`、`revoked`。列表另含 `updatedAt,staleReason`，有效且脱敏通过时附摘要、场景标签和带 `tacticId` 的招式。列表不含原件、客户与成交引用或操作人。
+- 保存须传 `redactedSummary`（1 至 1000 字）、`atoms`（1 至 10 条）。可传 `scenarioTags`（最多 16 个）、`sourceCustomerRef`、`sourceDealRef`、`sourceVersion` 及 `sources: [{sourceType,sourceId,sourceVersion?}]`。客户与成交引用自动纳入来源，同一案例限一户、至多一笔成交，合计 1 至 32 个来源。类型为 `customer`、`deal`、`screenshot_batch`、`evidence_message`、`recording`、`speaker_review`、`paste_note`。粘贴事件须能从同案来源定位客户。原件版本可省略，服务端按来源类型取当前版本。
+- 每条招式须有 `tacticText`（1 至 600 字），可传 `productId,actorTier,objectionTag,scenarioTag,forbiddenUse,manualRank`。产品默认通用，层级默认 `all`，标签和产品编号各最多 64 字，禁用说明最多 300 字，人工序号为 0 至 10000 的整数，默认 100。禁止姓名、联系方式、标识、价格、未经核准承诺与最高级别红线话术。
+- 无效会话 401 或 403，权限或来源归属不符 403 `FORBIDDEN_SCOPE`，参数或脱敏不合格 400 `INVALID_ARGUMENT`，版本冲突、状态不允许、审批来源失效或容量已满 409 `VERSION_CONFLICT`。没有对外召回或发布接口。
+
 ## 电脑销售本人隔夜重点复盘（P1-E 本地候选，默认关闭）
 
 `GET /sales/m-api/overnight-card/mine` 无查询参数、无正文，响应 `Cache-Control: no-store`。只接受电脑登录 Cookie 及同一父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。读前及返回前复验本人、父会话、租户、读写资格和[隔夜卡放行条件](sales-sop-rules.md)。只读本人当前可编辑客户的快照，不留同事查看记录，不调模型、不生成或更新私评。
