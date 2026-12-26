@@ -1,3 +1,4 @@
+import { ensurePrivateReviewSchema } from '../modules/private-review/schema.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureFeishuCardEvents } from './feishu-card-events.mjs';
 import { ensureFeishuBotEvents } from './feishu-bot-events.mjs';
@@ -41,6 +42,7 @@ export function ensureSchema(db) {
     (tenant_key,viewer_id,customer_id,resource_type,resource_id,at);
   CREATE INDEX IF NOT EXISTS view_audit_time ON customer_view_audit(at);`);
   ensurePeopleSchema(db);
+  ensurePrivateReviewSchema(db);
   db.exec(`CREATE TABLE IF NOT EXISTS coach_knowledge_snapshot (
     id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))
   )`);

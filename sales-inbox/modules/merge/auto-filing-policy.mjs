@@ -19,6 +19,31 @@ export function materialFocusEnabled(env, personId) {
   return list === undefined || parseEmployeeAllowlist(list)?.has(personId) === true;
 }
 
+export function privateReviewEnabled(env, personId) {
+  if (env?.DSH_SALES_PRIVATE_REVIEW !== '1' || typeof personId !== 'string' || !employeeId.test(personId)) return false;
+  const list = env.DSH_SALES_PRIVATE_REVIEW_EMPLOYEES;
+  return list === undefined || parseEmployeeAllowlist(list)?.has(personId) === true;
+}
+
+function limit(raw, fallback) {
+  if (raw === undefined) return fallback;
+  return typeof raw === 'string' && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0;
+}
+
+export function privateReviewLimits(env = {}) {
+  return {
+    privateReviewDailyLimit: limit(env.DSH_SALES_PRIVATE_REVIEW_DAILY_LIMIT, 12),
+    privateReviewCustomerDailyLimit: limit(env.DSH_SALES_PRIVATE_REVIEW_CUSTOMER_DAILY_LIMIT, 3),
+  };
+}
+
+export function privateReviewWindows(env = {}) {
+  const debounce = limit(env.DSH_SALES_PRIVATE_REVIEW_DEBOUNCE_MS, 45000);
+  const debounceMs = debounce >= 30000 && debounce <= 60000 ? debounce : 45000;
+  const merge = limit(env.DSH_SALES_PRIVATE_REVIEW_MERGE_WINDOW_MS, 300000);
+  return { debounceMs, mergeWindowMs: merge >= debounceMs && merge <= 3600000 ? merge : 300000 };
+}
+
 export function parseSinceMs(raw) {
   if (typeof raw !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(raw)) return NaN;

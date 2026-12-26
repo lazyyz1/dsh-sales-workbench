@@ -241,6 +241,14 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
 
+## 电脑销售本人私人复盘（P1-B 本地候选，默认关闭）
+
+`GET /sales/m-api/customers/:id/private-review` 只接受无查询参数、无正文的请求，响应 `Cache-Control: no-store`。须同时携带当前电脑登录 Cookie 与该父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。按[私人复盘规则](sales-sop-rules.md)在读取和返回时核验本人主责、任期、公司、编辑资格、绑定与材料版本。无同事查看留痕，不触发生成或公共档案发布。
+
+成功返回 `{ schemaVersion: 1, status }`。状态为 `none`、`queued`、`running`、`ready` 或 `insufficient`，仅后两种带 `payload`。无有效版本、材料撤销、任务过时或失败时只返回 `none`，不回退到旧正文。不返回依赖、租约、内部错误和他人身份。
+
+参数或正文返回 400 `INVALID_ARGUMENT`，非 GET 返回 405 `METHOD_NOT_ALLOWED`。手机、老板、父会话不符或同事访问返回 403 `MOBILE_SCOPE_FORBIDDEN`，勿扰返回 409 `CONTACT_RESTRICTED`。开关关闭或不在名单内返回 404 `CUSTOMER_NOT_FOUND`。失效票据沿用会话错误。
+
 ## 电脑销售本人今日材料待核（P1-A 本地候选，默认关闭）
 
 `GET /sales/m-api/material-focus/mine` 无参数、无正文，响应 `Cache-Control: no-store`。仅限当前电脑父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom`。请求与返回时复验本人、父会话、租户、客户读写资格和[材料开关](sales-sop-rules.md)。只读同一快照中本人当前主责且可编辑的客户，不产生同事查看记录，不调用模型。

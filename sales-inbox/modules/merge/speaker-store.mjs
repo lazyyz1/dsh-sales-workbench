@@ -1,3 +1,4 @@
+import { installSourceTriggers } from '../private-review/schema.mjs';
 import { assessCall } from '../../markdown-calls.mjs';
 import { recordArchiveChange } from '../../followup-submissions.mjs';
 import { randomUUID } from 'node:crypto';
@@ -13,6 +14,7 @@ export function setupSpeakerStore(db) {
     "CREATE TABLE IF NOT EXISTS speaker_reviews ("+
     "tenant TEXT NOT NULL,corp TEXT NOT NULL,customer TEXT NOT NULL,id TEXT NOT NULL,version INTEGER NOT NULL,"+
     "actor TEXT NOT NULL,at TEXT NOT NULL,body TEXT NOT NULL, PRIMARY KEY(tenant,corp,customer,id,version))");
+  installSourceTriggers(db,'speaker');
 }
 const keys = scope=>[scope.tenantId,scope.corpId,scope.customerId];
 const present = db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_materials'").get();
@@ -86,7 +88,7 @@ function rememberCall(token,result) {
   previews.set(token,assessment);
   return assessment;
 }
-export async function speakerReview({db,scope,input,actor,authorize,storage,analyze,now,commitAudio,link,queue}) {
+export async function speakerReview({db,scope,input,actor,enqueuePrivateReview,bindingId,authorize,storage,analyze,now,commitAudio,link,queue}) {
   const lead=authorize();
   const material=loadSource(db,scope,input);
   const {id,hash,version,document,source,rec,reviewed,duplicate}=material;
@@ -140,6 +142,8 @@ export async function speakerReview({db,scope,input,actor,authorize,storage,anal
     if(!document)commitAudio(db,rec,version+1,externalTranscript(lines,false),actor);
     if(input.position)link(input.position,recordingId);
     if(document||input.position)queue(scope.customerId,db);
+    enqueuePrivateReview?.(db,{ kind:document?'markdown':'recording',sourceId:recordingId,
+      customerId:scope.customerId,ownerId:actor,bindingId });
     return {recordingId,version:version+1,document,turns:lines.length,...(document && {phoneTranscript:!!body.callFingerprint})};
   });
 }

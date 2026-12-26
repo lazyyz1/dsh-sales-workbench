@@ -67,7 +67,8 @@ import { checkPromisesFromRedlines } from '../modules/merge/callbacks.mjs';
 import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
-import { materialFocusEnabled } from '../modules/merge/auto-filing-policy.mjs';
+import { createPrivateReviews } from '../modules/private-review/index.mjs';
+import { materialFocusEnabled, privateReviewLimits } from '../modules/merge/auto-filing-policy.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute } from '../modules/sidebar/coach-route.mjs';
@@ -459,7 +460,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (lead) chatGrading.inspect(lead, undefined, now());
     });
   }
-  const recordings = createRecordings({ storage, folder, getLead, now, logger,
+  const enqueuePrivateReview = (db, trigger) => privateReviews.enqueuePrivateReview(db,trigger);
+  const recordings = createRecordings({ enqueuePrivateReview, storage, folder, getLead, now, logger,
     tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
     canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     transcribe: config.transcribe, bridge: config.audioBridge, doubaoAsr: config.doubaoAsr,
@@ -515,7 +517,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const configuredDelivery = redlineDelivery?.isEnabled ? redlineDelivery : null;
   const onRedlineAlert = config.redlineOnAlert ?? configuredDelivery?.onAlert;
   const uploadFeedback = sourceEnv.DSH_SALES_UPLOAD_FEEDBACK === '1' || config.screenshotVlm?.uploadFeedback === true;
-  const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, env: sourceEnv,
+  const mobileEvidence = createMobileEvidence({ enqueuePrivateReview, storage, folder, tenantKey: mobileTenant, now, env: sourceEnv,
     screenshotVlm: config.screenshotVlm, uploadFeedback,
     resolveSalesTask: (person, grant) => ({ ...mobileLogin.authorizeSalesTask(person, grant), customerAccess,
       ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant }),
@@ -828,6 +830,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
     refreshSalesProfile: person => offboarding.refreshProfile(person, { force: true }),
     settings: { ...oauth, mobileRedirect }, officeCallback: url => office.mobileCallback(url) });
+  const privateReviews = createPrivateReviews({ storage, accounts, customerAccess, workspaceTenant:mobileTenant,
+    mobileAuth:mobileLogin.mobileAuth, ratingFor:gradeSuggestions.rating, sourceEnv, now, logger });
   const salesTeam = accounts && createSalesTeam({
     issuePcSession(session, parentToken) {
       const issued = mobileLogin.issuePcSession(session, parentToken);
@@ -868,7 +872,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const recordingLinks = createRecordingLinks({ storage, now, recordings, signingKey: settings.recordingSigningKey });
   const screenshotLinks = createScreenshotLinks({ storage, now, directory: join(folder, 'sales-screenshots'), signingKey: settings.screenshotSigningKey });
-  const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
+  const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now,
+    ...privateReviewLimits(sourceEnv),
+    privateReviewAvailable: () => !pauseAi && sourceEnv.DSH_SALES_PAUSE_AI !== '1' &&
+      sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && !sandbox.settings().enabled });
   const planModel = createPlanModel({ modelOptions, budget: mobileAiBudget,
     latest: lead => customerAnalysis.latest(lead), signature: lead => customerAnalysis.signature(lead),
     available: () => config.mobileAi?.enabled === true && !pauseAi && !sandbox.settings().enabled && hasModel() });
@@ -879,6 +886,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       checkpoint:cohortSync.checkpoint() };
   }
   const mobileCustomers = createMobileCustomersRoutes({
+    enqueuePrivateReview,
     cohortReview(identity, request) {
       if (!matchesDesktopLogin(request.headers.get('cookie'), identity.session))
         throw new RequestError(403, '请使用当前电脑登录会话', {code:'MOBILE_ACCESS_REVOKED'});
@@ -1009,7 +1017,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
           asOf: new Date(now()).toISOString(), timezone: readProfile().timezone }, null, null, actor);
       }) }),
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
-    ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant,
+    ...createEvidenceRoutes({ privateReviews, mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant,
       sourceEnv, matchesDesktopLogin,
       customerAccess, recordingLinks, screenshotLinks, ratingFor: gradeSuggestions.rating, now,recordings,
       async analyzeSpeakers(actor,source,lead,contacts,signal) {

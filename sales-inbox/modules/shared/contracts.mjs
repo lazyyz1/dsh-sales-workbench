@@ -137,6 +137,8 @@ const mobile = path => MOBILE_API_PREFIX + path;
 export const COHORT_REVIEW_PATH = mobile('/customers/cohort-review/mine');
 export const MATERIAL_FOCUS_PATH = mobile('/material-focus/mine');
 const customer = mobile('/customers/:id');
+export const PRIVATE_REVIEW_PATH = customer + '/private-review';
+export const PRIVATE_REVIEW_PATTERN = Object.freeze(new RegExp('^' + PRIVATE_REVIEW_PATH.replace(':id','[A-Za-z0-9_.-]{1,128}') + '$'));
 const route = (method, path, auth, options) => Object.freeze({ method, path, auth, ...options });
 const group = (id, owner, ...routes) => Object.freeze({ id, owner, routes: Object.freeze(routes) });
 const sales = SESSION_KINDS.SALES_WECOM;
@@ -177,6 +179,7 @@ export const API_CONTRACTS = Object.freeze([
     route('GET', customer + '/screenshot-media', 'signed_mobile_bearer'), route('POST', customer + '/recordings', sales),
     route('POST', customer + '/speaker-review', sales),
     route('GET', MATERIAL_FOCUS_PATH, 'mobile_bearer'),
+    route('GET', PRIVATE_REVIEW_PATH, 'mobile_bearer'),
     route('POST', customer + '/call-positions', sales), route('GET', mobile('/pending-calls'), sales)),
   group('screenshots', 'A', route('POST', customer + '/screenshots', sales), route('POST', customer + '/screenshots/confirm', sales),
     route('GET', customer + '/screenshots/pending', sales), route('GET', mobile('/screenshot-jobs'), sales),

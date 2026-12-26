@@ -17,7 +17,7 @@ import { disabledCollector } from './collector/protocol.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 import { wecomAccountPath, wecomAccountsRouteSpec } from './modules/mobile-api/wecom-accounts-routes.mjs';
-import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN } from './modules/shared/contracts.mjs';
+import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN, PRIVATE_REVIEW_PATTERN } from './modules/shared/contracts.mjs';
 
 const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_BASE_PATH + '/');
 const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
@@ -369,6 +369,11 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const callbackEnabled = url.pathname === feishuCallbackPath &&
         (typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback);
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
+      if (PRIVATE_REVIEW_PATTERN.test(url.pathname)) {
+        if (req.method !== 'GET') return reply(res,405,'仅支持读取','METHOD_NOT_ALLOWED');
+        if (url.search || Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
+          return reply(res,400,'此查询不接收参数或请求体','INVALID_ARGUMENT');
+      }
       const mobileRoute = url.pathname.startsWith(MOBILE_API_PREFIX + '/') &&
         mobileApi.find(route => route.method === req.method && route.matcher.test(url.pathname));
       const oauthProvider = oauthRoute.exec(url.pathname)?.[1];

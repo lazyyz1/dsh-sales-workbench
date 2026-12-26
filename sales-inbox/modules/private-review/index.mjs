@@ -1,0 +1,179 @@
+import { randomUUID } from 'node:crypto';
+import { immediate } from '../../store/schema.mjs';
+import { privateReviewEnabled, privateReviewWindows } from '../merge/auto-filing-policy.mjs';
+import { createReviewAccess } from './access.mjs';
+import { currentMaterials, digest, materialSources, reviewKey } from './materials.mjs';
+
+const live = "status IN ('queued','running','ready','insufficient')";
+const kinds = new Map([['paste','paste_note'],['screenshot','screenshot_batch'],
+  ['recording','recording'],['markdown','markdown']]);
+
+function retire(db,id,now,reason,expectedKey = null) {
+  db.prepare(`UPDATE sales_private_reviews SET status=?,lease=NULL,lease_expires_at=NULL,
+    payload_json=NULL,invalidated_reason=?,invalidated_at=?,updated_at=? WHERE id=? AND ${live}
+    AND (? IS NULL OR idempotency_key=?)`)
+    .run(reason === 'superseded' ? 'stale' : 'invalidated',reason,now,now,id,expectedKey,expectedKey);
+  return false;
+}
+
+function enqueue(db, trigger, access, env, now) {
+  const { lead, fields } = access.forTrigger(db,trigger);
+  const sources = materialSources(db,fields,lead);
+  if (!sources.some(([kind,id]) => kind === kinds.get(trigger.kind) && id === trigger.sourceId)) return null;
+  const material_version_hash = digest(sources);
+  const key = reviewKey({ ...fields, material_version_hash });
+  const prior = db.prepare(`SELECT id,status FROM sales_private_reviews WHERE idempotency_key=?`).get(key);
+  if (prior) return ['queued','running','ready','insufficient'].includes(prior.status) ? prior.id : null;
+
+  const { debounceMs, mergeWindowMs } = privateReviewWindows(env);
+  const previous = db.prepare(`SELECT * FROM sales_private_reviews WHERE tenant_key=? AND corp_id=?
+    AND customer_id=? AND owner_person_id=? AND purchase_id=? AND ${live}`)
+    .all(fields.tenant_key,fields.corp_id,fields.customer_id,fields.owner_person_id,fields.purchase_id);
+  const merge = previous.find(row => row.status === 'queued' && !row.attempts &&
+    now <= row.window_start_at + mergeWindowMs && Object.keys(fields).every(k => row[k] === fields[k]));
+  for (const row of previous) if (row !== merge) retire(db,row.id,now,'superseded');
+  const id = merge?.id ?? randomUUID();
+  const start = merge?.window_start_at ?? now;
+  const changes = { material_version_hash, idempotency_key:key, trigger_kind:trigger.kind,
+    trigger_source_id:trigger.sourceId, trigger_at:now, due_at:Math.min(now + debounceMs,start + mergeWindowMs), updated_at:now };
+  if (merge) {
+    db.prepare(`UPDATE sales_private_reviews SET ${Object.keys(changes).map(k => k+'=?')} WHERE id=? AND status='queued'`)
+      .run(...Object.values(changes),id);
+    db.prepare('DELETE FROM sales_private_review_sources WHERE review_id=?').run(id);
+  } else {
+    const row = { id,...fields,...changes,status:'queued',window_start_at:start,created_at:now };
+    db.prepare(`INSERT INTO sales_private_reviews (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`)
+      .run(...Object.values(row));
+  }
+  const insert = db.prepare(`INSERT INTO sales_private_review_sources
+    (review_id,tenant_key,corp_id,customer_id,source_kind,source_id,source_version,occurred_at,uploaded_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  for (const source of sources) insert.run(id,fields.tenant_key,fields.corp_id,fields.customer_id,...source);
+  return id;
+}
+
+function valid(db,row,{ fields,lead }) {
+  return Object.keys(fields).every(k => fields[k] === row[k]) && reviewKey(row) === row.idempotency_key &&
+    currentMaterials(db,row,lead);
+}
+
+export function createPrivateReviews(options) {
+  const { storage, sourceEnv, now:clock = Date.now, logger = console } = options;
+  const access = createReviewAccess(options);
+  const write = fn => storage.transaction(() => storage.read(fn));
+
+  function enqueuePrivateReview(db,trigger) {
+    // Restore the old queue item and its dependencies together on any partial failure.
+    function save() {
+      db.exec('SAVEPOINT enqueue_private_review');
+      try {
+        return storage.runOn(db,() => enqueue(db,trigger,access,sourceEnv,clock()));
+      } catch (error) {
+        db.exec('ROLLBACK TO enqueue_private_review');
+        throw error;
+      } finally {
+        db.exec('RELEASE enqueue_private_review');
+      }
+    }
+    try {
+      if (!privateReviewEnabled(sourceEnv,trigger.ownerId)) return null;
+      return db.isTransaction ? save() : immediate(db,save);
+    } catch (error) {
+      try { logger.warn?.('[sales-inbox] 私人复盘未入队',error.code ?? error.name); } catch { /* log only */ }
+      return null;
+    }
+  }
+
+  function claimDuePrivateReview(now = clock(), { leaseMs = 60000, maxAttempts = 3 } = {}) {
+    if (![leaseMs,maxAttempts].every(n => Number.isSafeInteger(n) && n > 0)) throw new RangeError('无效租约或重试次数');
+    return write(db => {
+      const due = "((status='queued' AND due_at<=?) OR (status='running' AND lease_expires_at<=?))";
+      db.prepare(`UPDATE sales_private_reviews SET status='failed',lease=NULL,lease_expires_at=NULL,
+        last_error='attempt_limit',updated_at=? WHERE ${due} AND attempts>=?`).run(now,now,now,maxAttempts);
+      const row = db.prepare(`SELECT * FROM sales_private_reviews WHERE ${due} ORDER BY due_at,id LIMIT 1`).get(now,now);
+      if (!row) return null;
+      if (!privateReviewEnabled(sourceEnv,row.owner_person_id)) {
+        retire(db,row.id,now,'disabled');
+        return null;
+      }
+      return db.prepare(`UPDATE sales_private_reviews SET status='running',lease=?,lease_expires_at=?,
+        attempts=attempts+1,updated_at=? WHERE id=? RETURNING *`).get(randomUUID(),now+leaseMs,now,row.id);
+    });
+  }
+
+  // Workers carry only the lease and version. Interactive callers may also require a live desktop login.
+  function completePrivateReview({ reviewId,lease,expectedIdempotencyKey,status,payload,verifyLive,now:at }) {
+    if (!['ready','insufficient'].includes(status)) return false;
+    if (!reviewId || !lease || !expectedIdempotencyKey) return false;
+    return write(db => {
+      const now = at ?? clock();
+      const row = db.prepare(`SELECT * FROM sales_private_reviews WHERE id=? AND status='running'
+        AND lease=? AND lease_expires_at>? AND idempotency_key=?`).get(reviewId,lease,now,expectedIdempotencyKey);
+      if (!row) return false;
+      try {
+        const current = access.forCommit(db,row);
+        if (!valid(db,row,current)) return retire(db,row.id,now,'version_changed');
+        if (verifyLive !== undefined) {
+          if (typeof verifyLive !== 'function' || verifyLive.constructor?.name === 'AsyncFunction')
+            return retire(db,row.id,now,'invalid_session');
+          const request = verifyLive(Object.freeze({ ...row }));
+          if (typeof request?.then === 'function') {
+            Promise.resolve(request).catch(() => {});
+            return retire(db,row.id,now,'invalid_session');
+          }
+          if (!(request instanceof Request)) return retire(db,row.id,now,'invalid_session');
+          if (!valid(db,row,access.desktop(db,request,row.customer_id))) return retire(db,row.id,now,'version_changed');
+        }
+      } catch {
+        return retire(db,row.id,now,'access_changed');
+      }
+      const json = JSON.stringify(payload ?? null);
+      return db.prepare(`UPDATE sales_private_reviews SET status=?,payload_json=?,updated_at=?,last_error=NULL,
+        lease=NULL,lease_expires_at=NULL WHERE id=? AND status='running' AND lease=? AND lease_expires_at>?
+        AND idempotency_key=?`).run(status,json,now,reviewId,lease,now,expectedIdempotencyKey).changes === 1;
+    });
+  }
+
+  function failPrivateReview({ reviewId,lease,error,retryAfterMs = 60000,maxAttempts = 3,now = clock() }) {
+    if (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0 || !Number.isSafeInteger(maxAttempts) || maxAttempts < 1)
+      throw new RangeError('无效退避或重试次数');
+    const code = /^[A-Z][A-Z0-9_]{0,63}$/.test(error?.code ?? '') ? error.code : 'worker_error';
+    return write(db => db.prepare(`UPDATE sales_private_reviews SET
+      status=CASE WHEN attempts>=? THEN 'failed' ELSE 'queued' END, due_at=?,updated_at=?,
+      lease=NULL,lease_expires_at=NULL,last_error=? WHERE id=? AND status='running' AND lease=? AND lease_expires_at>?`)
+      .run(maxAttempts,now+retryAfterMs,now,code,reviewId,lease,now).changes === 1);
+  }
+
+  function readPrivateReview(request,customerId) {
+    const none = { schemaVersion:1,status:'none' };
+    let stale;
+    function read(db) {
+      const current = access.desktop(db,request,customerId);
+      const { tenant_key,corp_id,owner_person_id } = current.fields;
+      const row = db.prepare(`SELECT * FROM sales_private_reviews WHERE tenant_key=? AND corp_id=? AND customer_id=?
+        AND owner_person_id=? AND ${live} ORDER BY updated_at DESC,rowid DESC LIMIT 1`)
+        .get(tenant_key,corp_id,customerId,owner_person_id);
+      const usable = row && valid(db,row,current);
+      const result = usable ? { schemaVersion:1,status:row.status,
+        ...(['ready','insufficient'].includes(row.status) && { payload:JSON.parse(row.payload_json) }) } : none;
+      const latest = access.desktop(db,request,customerId);
+      if (row && (!usable || !valid(db,row,latest))) {
+        stale = row;
+        return none;
+      }
+      return result;
+    }
+    const result = storage.read(db => {
+      const snapshot = () => storage.runOn(db,() => read(db));
+      if (db.isTransaction) return snapshot();
+      db.exec('BEGIN');
+      try { return snapshot(); } finally { db.exec('END'); }
+    });
+    // A queued row can absorb new material under the same id after the snapshot ends.
+    if (stale && !storage.readOnly)
+      write(db => retire(db,stale.id,clock(),'version_changed',stale.idempotency_key));
+    return result;
+  }
+
+  return { enqueuePrivateReview,claimDuePrivateReview,completePrivateReview,failPrivateReview,readPrivateReview };
+}

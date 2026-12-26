@@ -7,7 +7,7 @@ import { customerFlags } from '../mobile-api/customer-access.mjs';
 import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
 import { assertSalesTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
-import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, MOBILE_API_PREFIX, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
+import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, PRIVATE_REVIEW_PATH, MOBILE_API_PREFIX, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
 import { collectMaterialFocus, pendingCallSlots } from './material-focus.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
@@ -21,6 +21,7 @@ const evidence = operation('customers/:id/evidence', 'GET');
 const speakers = operation('customers/:id/speaker-review','POST','application/json',DEFAULT_LIMITS.speakerReviewMaxBytes);
 const changeCall = operation('customers/:id/call-positions', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const pendingCalls = operation('pending-calls', 'GET');
+const privateReview = operation(PRIVATE_REVIEW_PATH, 'GET');
 const materialFocus = operation(MATERIAL_FOCUS_PATH, 'GET');
 const upload = operation('customers/:id/screenshots', 'POST', 'multipart/form-data', DEFAULT_LIMITS.screenshotRequestMaxBytes);
 const pendingShots = operation('customers/:id/screenshots/pending', 'GET');
@@ -29,7 +30,7 @@ const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'applicat
 const discard = operation('customers/:id/screenshots/discard', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const alerts = operation('redline/alerts', 'GET');
 const resolve = operation('redline/alerts/:id/resolve', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
-export const evidenceRouteSpecs = [evidence, speakers, changeCall, pendingCalls, materialFocus, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
+export const evidenceRouteSpecs = [evidence, speakers, changeCall, pendingCalls, materialFocus, privateReview, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
 
 function pageLimit(value) {
   if (value === undefined) return undefined;
@@ -37,13 +38,19 @@ function pageLimit(value) {
   return Number(value);
 }
 
-export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now,
+export function createEvidenceRoutes({ privateReviews, mobile, analyzeSpeakers, recordings:audio, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now,
   sourceEnv, matchesDesktopLogin }) {
   async function handle(spec, request) {
     const url = new URL(request.url);
     const match = spec.matcher.exec(url.pathname);
     if (!match) throw missing();
     if (!spec.methods.includes(request.method)) throw wrongMethod();
+    if (spec === privateReview) {
+      parameters(url.searchParams, []);
+      if (request.body || Number(request.headers.get('content-length')) > 0 || request.headers.has('transfer-encoding'))
+        throw invalid();
+      return privateReviews.readPrivateReview(request,match[1]);
+    }
     const review = spec === alerts || spec === resolve;
     const identity = { ...mobileAuth(request, { customer: !review && spec !== materialFocus }), customerAccess };
     if (spec === materialFocus) {
@@ -154,6 +161,7 @@ export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio
       if(!['preview','confirm'].includes(input.action))throw invalid();
       if(input.position) fields(input.position,['id','version','anchor','side','channel']);
       return speakerReview({db,scope,input,actor:actor.realActorId,storage,now,
+        enqueuePrivateReview:privateReviews?.enqueuePrivateReview,bindingId:actor.bindingId,
         authorize(){
           assertSalesTenant(identity);
           return mobile.assertCanWrite(db,actor,scope);

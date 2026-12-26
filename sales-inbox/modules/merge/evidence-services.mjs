@@ -18,7 +18,7 @@ export function evidenceActor({ actor, person, session, ownerTenantFor, customer
     bindingId: session.bindingId, sessionEpoch: session.credentialEpoch, expiresAt: session.expiresAt };
 }
 
-export function createMobileEvidence({ storage, folder, tenantKey, env, screenshotVlm, uploadFeedback, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
+export function createMobileEvidence({ enqueuePrivateReview, storage, folder, tenantKey, env, screenshotVlm, uploadFeedback, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
   queueDossier, onRedlineAlert, onRedlineResolve, reviewOwnerForCard, resolveSalesTask }) {
   const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
   let pool;
@@ -43,7 +43,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, env, screensh
     setupSpeakerStore(db);
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
-    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
+    const screenshots = createScreenshotService({ enqueuePrivateReview, db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
       requireAutomaticGuard: true,
       queueDossier(id, connection, event) {
         if (event) storage.runOn(connection, () => recordArchiveChange(storage, id, 'screenshot', event.sourceId, event.at));

@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { desktopSalesRoute, discardRecordingTail } from '../../sales-inbox/sales-team-gateway.mjs';
 import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
-import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
+import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, PRIVATE_REVIEW_PATTERN, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { uploadStream } from '../../sales-inbox/node-http.mjs';
 
@@ -35,6 +35,12 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
   return async (req, res, url, checkPilot) => {
     const { pathname:path, searchParams:params } = url;
     const method = req.method;
+    const privateReview = PRIVATE_REVIEW_PATTERN.test(path);
+    if (privateReview) {
+      if (method !== 'GET') return fail(res,405,'METHOD_NOT_ALLOWED','仅支持读取');
+      if (url.search || Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
+        return fail(res,400,'INVALID_ARGUMENT','此查询不接收参数或请求体');
+    }
     // Existing office panels may still open the original V1 document in a same-origin iframe.
     const legacyFrame = req.headers['sec-fetch-dest'] === 'iframe' && req.headers['sec-fetch-site'] === 'same-origin';
     const frame = path === '/sales/team' && params.get('desktop') === '1' && (params.get('standalone') === '1' || legacyFrame);
@@ -54,6 +60,7 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     const bearer = route?.mobile ? req.headers.authorization : undefined;
     if (route?.mobile && !MOBILE_BEARER_PATTERN.test(bearer || ''))
       return fail(res,401,'MOBILE_SESSION_INVALID','请刷新工作台');
+    if (privateReview && !cookie) return fail(res,403,'MOBILE_SCOPE_FORBIDDEN','仅限本人电脑销售会话');
     // A tab may close during authorization, before a business request has started.
     if (res.destroyed) return;
     const controller = new AbortController();
@@ -62,7 +69,7 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     if (res.destroyed) return;
     if (current.status === 'unavailable') return fail(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对销售资格');
     if (current.status !== 'ok') {
-      if (path === MATERIAL_FOCUS_PATH && current.denied && current.code === 'MOBILE_ACCESS_REVOKED')
+      if (current.denied && (privateReview || path === MATERIAL_FOCUS_PATH && current.code === 'MOBILE_ACCESS_REVOKED'))
         return fail(res,403,'MOBILE_SCOPE_FORBIDDEN','仅限本人电脑销售会话');
       if (current.denied) return fail(res,403,current.code || 'PLUGIN_DENIED','当前登录无销售访问权限');
       if (page && method === 'GET') return redirect(res, '/office-login?next=' + encodeURIComponent(salesWorkbenchPath(params)));
@@ -70,9 +77,9 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     }
     const identity = current.data;
     if (!identity.desktopVerified || !identity.pluginRoles.sales || (route?.mobile && !identity.pcVerified))
-      return fail(res,403,'PLUGIN_DENIED','缺少销售入口权限');
+      return fail(res,403,privateReview ? 'MOBILE_SCOPE_FORBIDDEN' : 'PLUGIN_DENIED','缺少销售入口权限');
     if (req.headers['x-sales-employee-id'] !== undefined && req.headers['x-sales-employee-id'] !== identity.personId)
-      return fail(res,403,path === MATERIAL_FOCUS_PATH ? 'MOBILE_SCOPE_FORBIDDEN' : 'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
+      return fail(res,403,privateReview || path === MATERIAL_FOCUS_PATH ? 'MOBILE_SCOPE_FORBIDDEN' : 'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
     if (checkPilot && !checkPilot(identity)) return;
 
     if (page && params.get('bind') === '1')

@@ -87,7 +87,7 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ enqueuePrivateReview, cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState, archivedCustomers = () => new Set() }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
@@ -294,7 +294,7 @@ export function createMobileCustomersRoutes({ cohortReview, gradeView, ratingFor
         if (projection.restriction === 'stop' || projection.restriction === 'wait')
           throw new RequestError(409,'请先核实客户联系许可',{code:'CONTACT_RESTRICTED'});
       }
-      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version, checkSchedule,
+      if (mutation === '/quick-note') return recordQuickNote({ enqueuePrivateReview, storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version, checkSchedule,
         detail: updated => detailBody(updated, customerAccess.snapshot(identity).access(updated.body), identity) });
       if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
           row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&

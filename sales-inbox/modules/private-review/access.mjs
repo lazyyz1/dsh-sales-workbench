@@ -1,0 +1,75 @@
+import { actorContext, can } from '../../platform/authorization.mjs';
+import { matchesDesktopLogin } from '../../sales-accounts.mjs';
+import { customerTransfers } from '../../customer-transfers.mjs';
+import { isContactRestricted } from '../../purchase-grading.mjs';
+import { RequestError } from '../../core/request-error.mjs';
+import { assertSalesTenant, missing, tenantForbidden } from '../mobile-api/shared.mjs';
+import { privateReviewEnabled } from '../merge/auto-filing-policy.mjs';
+import { digest } from './materials.mjs';
+
+const forbidden = () => new RequestError(403,'仅限本人电脑销售会话',{ code:'MOBILE_SCOPE_FORBIDDEN' });
+
+function bindingVersion(db, owner, session, bindingId) {
+  const bindings = db.prepare(`SELECT id,corp_id,user_id,bound_at,is_primary FROM employee_wecom_accounts
+    WHERE employee_id=? AND status='active' AND binding_status='verified'`).all(owner);
+  if (!bindings.length && !bindingId && (!session || session.sessionKind === 'sales_pc')) return 'unbound';
+  const binding = bindingId ? bindings.find(b => String(b.id) === String(bindingId)) :
+    bindings.length === 1 ? bindings[0] : bindings.find(b => b.is_primary);
+  if (!binding || session && (session.sessionKind !== 'sales_wecom' || session.corpId !== binding.corp_id ||
+      session.userId !== binding.user_id)) throw forbidden();
+  return binding.id + ':' + digest([owner,binding.corp_id,binding.user_id,binding.bound_at,binding.is_primary]);
+}
+
+export function createReviewAccess({ storage, accounts, customerAccess, workspaceTenant, ratingFor, sourceEnv, mobileAuth }) {
+  const ownerTenantFor = id => accounts.directory.get(id)?.feishu_tenant;
+  function scope(db, customerId, personId, identity, bindingId) {
+    const person = accounts.directory.get(personId);
+    if (person?.status !== 'active' || person.sales_removed || person.roster_dismissed ||
+        !person.feishu_tenant || person.feishu_tenant !== workspaceTenant() ||
+        !accounts.officeRolesFor(person).sales) throw forbidden();
+    // A binding-only revocation can preserve other mobile tickets but revokes desktop credentials.
+    const credential = accounts.credentialEpoch(personId);
+    if (!Number.isSafeInteger(credential) || !Number.isSafeInteger(person.sales_epoch)) throw forbidden();
+    const session = identity?.session;
+    if (session && (session.credentialEpoch !== accounts.credentialEpoch(personId,{mobile:true}) || session.salesEpoch !== person.sales_epoch ||
+        identity.actor.tenantId !== person.feishu_tenant)) throw forbidden();
+    const lead = storage.getCustomer(customerId)?.body;
+    if (!lead || lead.owner?.id !== personId || lead.wecom?.removed) throw forbidden();
+    // Background triggers and commits check current sales rights without issuing a ticket.
+    const access = identity ? customerAccess.snapshot(identity) : customerAccess.forTeam(
+      actorContext(personId,accounts.rolesFor(person),undefined,{ tenantId:person.feishu_tenant }),
+      workspaceTenant,ownerTenantFor);
+    if (!access.access(lead)?.canEdit) throw forbidden();
+    const rating = ratingFor?.(lead);
+    if (isContactRestricted(lead,rating))
+      throw new RequestError(409,'客户已设勿扰',{code:'CONTACT_RESTRICTED'});
+    if (lead.queueOverride === 'closed' || lead.stage === '已结束' || lead.crmV2.terminalType ||
+        ['won','lost'].includes(lead.crmV2.stage)) throw missing();
+    return { lead, fields:{
+      tenant_key:person.feishu_tenant, corp_id:lead.wecom.corpId, owner_person_id:personId,
+      creator_person_id:personId, employment_epoch:JSON.stringify([person.sales_epoch, credential]),
+      customer_id:customerId, owner_relation_version:digest([personId,customerTransfers(lead)]),
+      binding_version:bindingVersion(db,personId,session,bindingId),
+      purchase_id:rating?.active?.id ?? '', prompt_version:'1', rule_version:'1', knowledge_version:'1',
+    } };
+  }
+  function desktop(db, request, customerId) {
+    const identity = mobileAuth(request);
+    const { actor, person, session } = identity;
+    actor.assertCurrent();
+    assertSalesTenant(identity,tenantForbidden);
+    if (session.origin !== 'pc' || !session.pcSessionKey || actor.boardSummaryOnly || session.boardSummaryOnly ||
+        !(session.sessionKind === 'sales_pc' && !session.bindingId || session.sessionKind === 'sales_wecom' && session.bindingId) ||
+        !matchesDesktopLogin(request.headers.get('cookie'),session) ||
+        !person?.id || actor.realActorId !== person.id || person.feishu_tenant !== actor.tenantId ||
+        !can(actor,'customers:read') || !can(actor,'customers:write')) throw forbidden();
+    if (!privateReviewEnabled(sourceEnv,person.id)) throw missing();
+    return scope(db,customerId,person.id,identity,session.bindingId);
+  }
+  function forCommit(db,row) {
+    if (!privateReviewEnabled(sourceEnv,row.owner_person_id)) throw missing();
+    const expectedBindingId = row.binding_version === 'unbound' ? null : row.binding_version.split(':')[0];
+    return scope(db,row.customer_id,row.owner_person_id,null,expectedBindingId);
+  }
+  return { desktop, forCommit, forTrigger:(db,t) => scope(db,t.customerId,t.ownerId,null,t.bindingId) };
+}

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertActorCurrent, actorId, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
+import { installSourceTriggers } from './modules/private-review/schema.mjs';
 import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { validBusinessTime } from './business-facts.mjs';
 import { readBody, reply } from './core/http.mjs';
@@ -42,7 +43,7 @@ export function normalizeTranscript(value, duration, { strict = false } = {}) {
   return { segments, text: segments.map(item => item.text).join('\n') };
 }
 
-export function createRecordings({ storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
+export function createRecordings({ enqueuePrivateReview, storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
   transcribe, cloud, diarize, doubaoAsr, bridge = false, onUploaded = () => {}, onEvidence = () => {}, maxBytes, logger }) {
   let active;
   const pending = new Set();
@@ -55,7 +56,8 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
   const save = (db, row) => db.prepare('UPDATE phone_recordings SET body = ? WHERE recording_id = ?').run(JSON.stringify(row), row.id);
   function init() {
     if (storage.readOnly) return;
-    storage.transaction(() => storage.read(db => db.exec(`
+    storage.transaction(() => storage.read(db => {
+      db.exec(`
       CREATE TABLE IF NOT EXISTS phone_recordings (
         recording_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, tenant TEXT NOT NULL, content_hash TEXT NOT NULL,
         occurred_at TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(tenant, customer_id, content_hash, occurred_at)
@@ -70,7 +72,9 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       CREATE TABLE IF NOT EXISTS audio_transcript_versions (
         recording_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(recording_id, version)
       );
-    `)));
+    `);
+      installSourceTriggers(db,'audio');
+    }));
   }
   init();
   const doubao = createDoubaoJobs({ provider: doubaoAsr, storage, now, canWrite, resolveTask, getLead, tenantFor, fileFor, logger });
@@ -103,7 +107,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       ...(includeText && !row.revokedAt && { transcript }) };
   };
   const stamp = () => new Date(now()).toISOString();
-  function saveTranscript(db, row, version, transcript, editor) {
+  function saveTranscript(db, row, version, transcript, editor, speakerConfirmation = false) {
     db.prepare('INSERT INTO audio_transcript_versions VALUES (?, ?, ?)').run(row.id, version,
       JSON.stringify({ ...transcript, at: stamp(), editor }));
     // More than two diarized voices need a human check before attribution to a customer.
@@ -114,6 +118,8 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     save(db, next);
     storage.runOn(db, () => recordArchiveChange(storage, row.customerId, 'recording', row.id, stamp(), { revision: version, refresh:true }));
     onEvidence(next, db);
+    if (!speakerConfirmation) enqueuePrivateReview?.(db, { kind:'recording', sourceId:row.id,
+      customerId:row.customerId, ownerId:editor === 'system' ? row.uploadedBy : editor });
     return next;
   }
   async function upload(request, actor, tenant, mobile) {
@@ -514,7 +520,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
   }
   function commitSpeakers(db,row,version,transcript,editor) {
     if (!canWrite() || storage.readOnly) fail(503,'当前工作台处于录音只读模式');
-    return saveTranscript(db,row,version,transcript,editor);
+    return saveTranscript(db,row,version,transcript,editor,true);
   }
   return { handle, rowsFor, commitSpeakers, customerMedia, retryForCustomer, asrConfigured, asrSource: doubao?.source, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
     workerCount,
