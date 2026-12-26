@@ -61,6 +61,22 @@ function cohortSummary(value, asOf) {
       counts.followed + counts.attemptOnly + counts.noEvidence + counts.timePending !== counts.total ||
       counts.first + counts.unknownFirst > counts.total ||
       counts.actionable > counts.noEvidence + counts.attemptOnly) return missing;
+  if (Object.hasOwn(value, 'actionableRuleVersion')) {
+    const version = value.actionableRuleVersion;
+    if (version !== 'legacy-v1' && version !== 'disposition-v1') return missing;
+    counts.actionableRuleVersion = version;
+  }
+  if (Object.hasOwn(value, 'waived')) {
+    const n = value.waived;
+    if (!counts.actionableRuleVersion || !Number.isSafeInteger(n) || n < 0 || n > counts.total) return missing;
+    counts.waived = n;
+  }
+  if (Object.hasOwn(value, 'shadowActionable')) {
+    const n = value.shadowActionable;
+    if (counts.actionableRuleVersion !== 'legacy-v1' || !Number.isSafeInteger(n) || n < 0 || n > counts.actionable)
+      return missing;
+    counts.shadowActionable = n;
+  }
   return { schemaVersion:1, status:value.status, date, window:{ start,end }, asOf:at, ...counts };
 }
 

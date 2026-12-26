@@ -240,6 +240,7 @@
               h('small', { className: 'v-added', title: addedFull }, addedShort),
               sourceLabel && h('small', { className: 'cut v-owner' }, '· ' + sourceLabel)),
             h('span', { className: 'row v-row-badges' },
+              v2Token?.disposition === true && card.disposition?.status === 'waived' && visPill('无需上传'),
               draft && h('span', { className: 'v-flag orange' }, '草稿'),
               shot && h('span', { className: 'v-flag ' + (shot === 'pending_confirmation' ? 'orange' : 'muted') },
                 shot === 'pending_confirmation' ? '待核图' : '识图中'),
@@ -760,6 +761,113 @@
             }))));
     }
 
+    const dispositionReasons = {
+      wrong_contact: '加错好友', non_buyer: '非购买目的',
+      duplicate_intake: '重复或错误进线', no_need_now: '暂无需求',
+    };
+
+    function CustomerDisposition({ detail, onSaved, onRefresh, onRevoked, onWarning }) {
+      const card = detail.customer;
+      const { id, disposition, dispositionVersion: expectedVersion } = card;
+      const marked = disposition?.status === 'waived';
+      const closed = ['won', 'lost'].includes(card.stage) || ['won', 'lost'].includes(card.terminalType);
+      const restricted = card.contactRestricted || card.planBucket === 'stop';
+      // 未迁移客户的 CRM 只读。处置版本只由服务端对具备独立写权的本人下发。
+      const owner = detail.access?.relation === 'owner';
+      const writable = owner && !closed && !restricted && Number.isSafeInteger(expectedVersion) && expectedVersion >= 0;
+      const [open, setOpen] = useState(false);
+      const [reason, setReason] = useState('');
+      const [note, setNote] = useState('');
+      const [saving, setSaving] = useState(false);
+      const [error, setError] = useState('');
+      const pending = useRef(null);
+      const receipt = useRef(null);
+      const active = useRef(false);
+      const generation = v2SessionGeneration;
+      function clear() {
+        pending.current?.abort();
+        pending.current = receipt.current = null;
+        setOpen(false);
+        setReason('');
+        setNote('');
+        setError('');
+        setSaving(false);
+      }
+      useEffect(() => {
+        active.current = true;
+        const check = () => {
+          if (generation !== v2SessionGeneration || v2Token?.disposition !== true) clear();
+        };
+        v2SessionListeners.add(check);
+        window.addEventListener('pagehide', clear);
+        return () => {
+          active.current = false;
+          pending.current?.abort();
+          v2SessionListeners.delete(check);
+          window.removeEventListener('pagehide', clear);
+        };
+      }, [id, generation]);
+      if (v2Token?.disposition !== true || (!writable && !marked)) return null;
+
+      async function submit(event) {
+        event.preventDefault();
+        if (!active.current || !writable || pending.current || generation !== v2SessionGeneration || v2Token?.disposition !== true ||
+            (!marked && (!open || !Object.hasOwn(dispositionReasons, reason)))) return;
+        const controller = new AbortController();
+        pending.current = controller;
+        setSaving(true);
+        setError('');
+        try {
+          const body = marked ? { action:'resume', expectedVersion }
+            : { action:'waive', reasonCode:reason, note:note.trim(), expectedVersion };
+          const key = JSON.stringify(body);
+          if (receipt.current?.key !== key) receipt.current = { key, value:crypto.randomUUID() };
+          const result = await v2Request('/customers/' + encodeURIComponent(id) + '/disposition', {
+            method:'POST', json:{ ...body, idempotencyKey:receipt.current.value }, signal:controller.signal,
+          });
+          if (controller.signal.aborted || generation !== v2SessionGeneration) return;
+          clear();
+          onSaved(result);
+        } catch (failure) {
+          if (controller.signal.aborted || generation !== v2SessionGeneration) return;
+          if (failure.status === 404 || failure.code === 'MOBILE_SCOPE_FORBIDDEN') {
+            invalidateDispositionHint();
+            onWarning('处置功能或客户权限已变化，请核对刷新后的资料。');
+            void onRefresh();
+          } else if (onRevoked(failure)) {
+            clear();
+            onWarning('客户权限已变化，无法保存处置。');
+          } else if (failure.status === 409) {
+            onWarning(failure.code === 'VERSION_CONFLICT' ? '处置已更新，请核对最新状态。' : failure.message);
+            void onRefresh();
+          } else setError(failure.message || '保存失败，请稍后重试。');
+        } finally {
+          if (pending.current === controller) {
+            pending.current = null;
+            setSaving(false);
+          }
+        }
+      }
+
+      const message = error && h('span', { role:'alert' }, error);
+      if (marked) return h('div', { className:'v-disposition row' },
+        h('strong', null, '本次无需上传 · ' + (dispositionReasons[disposition.reasonCode] || '已标记')),
+        owner && disposition.note && h('span', { className:'v-disposition-note' }, disposition.note),
+        writable && visButton(saving ? '撤销中…' : '撤销无需上传', submit, 'plain', null, { disabled:saving }), message);
+      if (!open) return visButton('本次无需上传', () => setOpen(true), 'plain v-disposition-open');
+      return h('form', { className:'v-disposition', onSubmit:submit, 'aria-label':'本次无需上传' },
+        h('fieldset', { disabled:saving },
+          h('legend', null, '本次无需上传的原因'),
+          ...Object.entries(dispositionReasons).map(([code, label]) =>
+            h('label', { key:code }, h('input', { type:'radio', name:'dispositionReason', value:code,
+              checked:reason === code, onChange:() => setReason(code), required:true }), label))),
+        h('textarea', { value:note, rows:2, maxLength:500, disabled:saving, 'aria-label':'处置备注',
+          placeholder:'备注（选填，最多 500 字）', onChange:e => setNote(e.target.value) }),
+        h('div', { className:'row' },
+          h('button', { type:'submit', disabled:saving || !reason }, saving ? '保存中…' : '确认无需上传'),
+          visButton('取消', clear, 'plain', null, { disabled:saving }), message));
+    }
+
     function notifyCustomerUpdated(id) {
       if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function')
         window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
@@ -1104,8 +1212,12 @@
           if (!controller.signal.aborted && Array.isArray(data?.accounts)) onSyncAccounts?.(data.accounts);
         }).catch(() => {});
         void syncAccounts();
-        window.addEventListener('sales-account-changed', syncAccounts);
-        return () => { window.removeEventListener('sales-account-changed', syncAccounts); controller.abort(); };
+        const accountChanged = () => {
+          invalidateDispositionHint();
+          return syncAccounts();
+        };
+        window.addEventListener('sales-account-changed', accountChanged);
+        return () => { window.removeEventListener('sales-account-changed', accountChanged); controller.abort(); };
       }, [revision]);
       useEffect(() => {
         const value = Array.from(search).slice(0, 40).join('');
@@ -1279,7 +1391,10 @@
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
             onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', uploadState:'all', sort:'newest' }),
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
-            account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
+            account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount && (value => {
+              if (value !== wecomAccount) invalidateDispositionHint();
+              tools.onAccount(value);
+            }),
             receptionState: tools.receptionState, onReception: tools.onAccounts,
             focusOwner: sessionRevoked ? null : tools.personId, focusRevision: [revision, planRevision],
             onPendingCall: openPendingCalls,
@@ -1289,6 +1404,7 @@
             } }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
+            wecomAccount,
             materialJump: materialJump?.customerId === activeId ? materialJump : null,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
             onPlanChanged: changed, onChanged: changed, onGone: releaseGoneCustomer,
@@ -1864,7 +1980,7 @@
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onGone, onArchiveSettings, focusTask, materialJump, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
+    function CrmStatusPanel({ id, wecomAccount, canEdit, onChanged, onGone, onArchiveSettings, focusTask, materialJump, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -1959,6 +2075,7 @@
       }, [focusTask]);
       const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
+      const showDisposition = useV2UiFlag('disposition') && v2Token?.disposition === true;
       const factsProfile = useCustomerFactsProfile(id, profileRevision);
       useEffect(() => {
         if (materialJump && mayWrite && !gone && v2Token?.materialFocus)
@@ -1971,7 +2088,7 @@
         locateFactsEvidence(coachReturn.source);
       }, [coachReturn?.nonce, Boolean(detail), gone]);
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
-        onChanged: () => onPlanChanged?.(), ready: !!detail && !gone });
+        onChanged: () => onPlanChanged?.(), ready: !!detail && !gone && detail.capabilities?.followups !== false });
       const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
       const editableRef = useRef(liveEditable);
       editableRef.current = liveEditable;
@@ -2447,6 +2564,19 @@
             tools)),
         h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
           i > 0 && h('span', null, '·'), h('span', { className: 'cut', title: text }, text)))),
+        showDisposition && !revokedWrite && card.id === id && h(CustomerDisposition, {
+          key: JSON.stringify([id, personId, wecomAccount, detail.access?.relation, card.dispositionVersion, v2SessionGeneration]),
+          detail, onRefresh: load, onRevoked: handleWriteRevocation,
+          onWarning: text => setNotice({ error:true, text }),
+          onSaved: result => {
+            setNotice(null);
+            setDetail(current => current && { ...current, customer: { ...current.customer,
+              disposition: result.disposition, dispositionVersion: result.version } });
+            onChanged?.();
+            notifyCustomerUpdated(id);
+            void load();
+          },
+        }),
         !v10Ui && detail.portraitSummary && h('p', { className: 'fine', style: { marginTop: '4px' } }, detail.portraitSummary),
         !v10Ui && stageOverview,
         h('div', { className: 'line' },

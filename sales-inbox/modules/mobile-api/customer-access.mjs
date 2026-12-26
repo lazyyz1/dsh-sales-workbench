@@ -50,11 +50,13 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], expl
     return { access, companyProof, viewed };
   }
 
-  function authorize(lead, identity) {
+  function authorize(lead, identity, operation) {
     const result = snapshot(identity).access(lead);
     if (!result) throw missing();
     if (result.canEdit) return;
     if (result.writable) {
+      // 处置独立存表，不写客户 CRM，未迁移客户仍须通过本人写权核验。
+      if (operation === '/disposition') return;
       throw new RequestError(409, '客户数据还没升级，请稍后再试', { code: 'CRM_NOT_MIGRATED' });
     }
     throw Object.assign(readOnly(), { customerFlags: customerFlags(result) });

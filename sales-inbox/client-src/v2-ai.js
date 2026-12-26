@@ -92,8 +92,16 @@
     }
     function v2ResetSession() {
       v2SessionGeneration += 1;
+      if (v2Token) v2Token.disposition = false;
       v2Token = null;
       v2TokenRead = null;
+      for (const notify of v2SessionListeners) notify();
+    }
+    // 同一员工切换接待号时重新取提示，保留其它在途操作的会话代次。
+    function invalidateDispositionHint() {
+      if (v2Token?.disposition !== true) return;
+      v2Token.disposition = false;
+      v2Token.refreshDisposition = true;
       for (const notify of v2SessionListeners) notify();
     }
     const v2RetryableSessionCodes = new Set(['MOBILE_SESSION_EXPIRED']);
@@ -101,7 +109,8 @@
       if (expectedGeneration !== v2SessionGeneration) {
         return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
       }
-      if (!force && v2Token && v2Token.expiresAt - Date.now() > 120000) return Promise.resolve(v2Token.token);
+      if (!force && v2Token && !v2Token.refreshDisposition && v2Token.expiresAt - Date.now() > 120000)
+        return Promise.resolve(v2Token.token);
       if (force) { clearPrivateReview(); v2Token = null; }
       if (v2TokenRead && v2TokenRead.generation === expectedGeneration) return v2TokenRead.promise;
       const generation = expectedGeneration;
@@ -122,6 +131,7 @@
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
           mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true,
+          disposition: data.disposition === true,
           overnightCard: data.overnightCard === true, privateReview: data.privateReview === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
@@ -151,6 +161,9 @@
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (init.method === 'POST' && /^\/customers\/[^/]+\/disposition$/.test(path) &&
+              (controller.signal.aborted || v2Token?.disposition !== true))
+            throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (overnightRead && (controller.signal.aborted || v2Token?.overnightCard !== true))
             throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (privateRead && (controller.signal.aborted || v2Token?.privateReview !== true))

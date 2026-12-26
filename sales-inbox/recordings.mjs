@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { assertActorCurrent, actorId, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
 import { installTacticSourceTriggers } from './modules/tactics/schema.mjs';
 import { installSourceTriggers } from './modules/private-review/schema.mjs';
+import { autoResumeDisposition } from './modules/disposition/index.mjs';
 import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
 import { validBusinessTime } from './business-facts.mjs';
 import { readBody, reply } from './core/http.mjs';
@@ -44,7 +45,7 @@ export function normalizeTranscript(value, duration, { strict = false } = {}) {
   return { segments, text: segments.map(item => item.text).join('\n') };
 }
 
-export function createRecordings({ enqueuePrivateReview, storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
+export function createRecordings({ sourceEnv, enqueuePrivateReview, storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
   transcribe, cloud, diarize, doubaoAsr, bridge = false, onUploaded = () => {}, onEvidence = () => {}, maxBytes, logger }) {
   let active;
   const pending = new Set();
@@ -211,6 +212,9 @@ export function createRecordings({ enqueuePrivateReview, storage, folder, getLea
         try { linkSync(staged.file, fileFor(row)); } catch (error) { if (error.code !== 'EEXIST') throw error; }
         storage.runOn(db, () => recordArchiveChange(storage, customerId, 'recording', row.id, row.uploadedAt));
         onUploaded(row, db);
+        autoResumeDisposition(db, { sourceEnv, tenantKey:tenant, corpId:lead.wecom?.corpId,
+          customerId, actorId:row.uploadedBy, reason:'new_recording', at:Date.parse(row.uploadedAt),
+          recording:mobile ? undefined : { id:row.id, sha256 } });
         return { row, duplicate: false, version: mobile && storage.getCustomer(customerId).version };
       }));
       const status = result.duplicate ? 200 : 202;

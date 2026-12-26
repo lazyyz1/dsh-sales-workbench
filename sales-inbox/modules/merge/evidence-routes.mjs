@@ -162,7 +162,7 @@ export function createEvidenceRoutes({ privateReviews, mobile, analyzeSpeakers, 
       fields(input,['action','recordingId','markdown','version','token','choices','indices','occurredAt','position']);
       if(!['preview','confirm'].includes(input.action))throw invalid();
       if(input.position) fields(input.position,['id','version','anchor','side','channel']);
-      return speakerReview({db,scope,input,actor:actor.realActorId,storage,now,
+      return speakerReview({sourceEnv,db,scope,input,actor:actor.realActorId,storage,now,
         enqueuePrivateReview:privateReviews?.enqueuePrivateReview,bindingId:actor.bindingId,
         authorize(){
           assertSalesTenant(identity);

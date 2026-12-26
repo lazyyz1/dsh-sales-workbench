@@ -123,6 +123,7 @@
       ['transferred', '已转交'], ['restricted', '勿扰'], ['closed', '已结案'],
       ['outOfPool', '已移出跟进池'], ['unassigned', '待分配'],
     ];
+    if (c.waived !== undefined) details.push(['waived', '本次无需上传']);
     if (!Number.isSafeInteger(c.total) || c.total < 0 ||
         [...groups, ...details].some(([key]) => !Number.isSafeInteger(c[key]) || c[key] < 0 || c[key] > c.total) ||
         groups.reduce((sum, [key]) => sum + c[key], 0) !== c.total) return unavailable();

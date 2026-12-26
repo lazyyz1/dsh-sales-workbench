@@ -1,3 +1,5 @@
+import { autoResumeDisposition } from '../disposition/index.mjs';
+import { dispositionEnabled } from '../merge/auto-filing-policy.mjs';
 import { recordArchiveChange } from '../../followup-submissions.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dateInTimezone, validBusinessDate } from '../../business-clock.mjs';
@@ -9,7 +11,7 @@ import { fields, invalid } from './shared.mjs';
 const allowedTags = new Set(['已核规模', '挖出痛点', '已约时间', '未接通', '已接通', '嫌贵', '需商量']);
 
 // 调用方已在客户写事务内验权。重试先查回执，避免首次写入后版本或业务日期变化。
-export function recordQuickNote({ enqueuePrivateReview, storage, queueDossier, id, identity, body, now, version, detail, checkSchedule }) {
+export function recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, queueDossier, id, identity, body, now, version, detail, checkSchedule }) {
   fields(body, ['version', 'text', 'quickTags', 'source', 'nextFollowAt', 'action', 'idempotencyKey']);
   const { source = 'note', quickTags = [], nextFollowAt, idempotencyKey } = body;
   if (typeof body.text !== 'string' || !['note', 'paste'].includes(source) ||
@@ -35,6 +37,10 @@ export function recordQuickNote({ enqueuePrivateReview, storage, queueDossier, i
     const saved = receipts.get(key);
     if (saved?.expiresAt > now) {
       if (saved.digest !== digest) throw new RequestError(409, '该幂等键已用于不同的速记内容', { code: MOBILE_ERROR_CODES.IDEMPOTENCY_KEY_REUSED });
+      if (!dispositionEnabled(sourceEnv, employeeId)) {
+        delete saved.result.customer.disposition;
+        delete saved.result.customer.dispositionVersion;
+      }
       return saved.result;
     }
   }
@@ -73,6 +79,9 @@ export function recordQuickNote({ enqueuePrivateReview, storage, queueDossier, i
   if (source === 'paste' && action !== 'attempt' && enqueuePrivateReview)
     storage.read(db => enqueuePrivateReview(db, { kind:'paste', sourceId:event.id, customerId:id,
       ownerId:employeeId, bindingId:identity.session.bindingId }));
+  if (source === 'paste' && action !== 'attempt' && text)
+    storage.read(db => autoResumeDisposition(db, { sourceEnv, tenantKey:identity.actor.tenantId, corpId:row.body.wecom?.corpId,
+      customerId:id, actorId:employeeId, reason:'new_paste', at:now }));
   const result = detail(row);
   if (receipts) {
     if ((receipts.get('cleanupAt') ?? 0) <= now) {

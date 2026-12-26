@@ -348,6 +348,7 @@
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
       const uploadTotals = !legacy && page?.uploadCounts;
+      const split = useV2UiFlag('disposition') && v2Token?.disposition === true && page?.dispositionCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
       const jobs = useShotJobs();
@@ -408,6 +409,9 @@
             return visButton(label + ' ' + (count ?? '—'), () => pickUpload(k),
               active ? 'on' : '', null, { 'aria-pressed': active, disabled: loading || (k !== 'all' && !uploadTotals), key: k });
           })),
+        split?.waived > 0 && Number.isSafeInteger(split.waived) && Number.isSafeInteger(split.pendingUnuploaded) &&
+          split.pendingUnuploaded >= 0 && split.pendingUnuploaded + split.waived === uploadTotals?.unuploaded &&
+          h('small', { className: 'v-upload-split' }, '未上传中：待处理 ' + split.pendingUnuploaded + ' · 本次无需上传 ' + split.waived),
         !legacy && filters.sort && h('label', { className: 'line v-customer-sort' }, '排序',
           h('select', { 'aria-label': '客户排序', value: filters.sort, disabled: loading,
             onChange: e => onChange({ sort: e.target.value }) },
