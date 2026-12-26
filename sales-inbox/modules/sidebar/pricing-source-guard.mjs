@@ -118,6 +118,23 @@ export function splitAiContext({officialKnowledge=[],customerEvidence=[],interna
   return {officialKnowledge:knowledge,customerEvidence:evidence,internalTactics:tactics,contactPolicy:{...contactPolicy}};
 }
 
+// Never add tactic text to the price or customer indexes. Compare only at the output boundary.
+export function tacticOutputAllowed(internalTactics) {
+  if (!internalTactics) return () => true;
+  const compact = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu,'');
+  const excerpts = internalTactics.flatMap(({text,tags=[]})=>[
+    ...text.split(/[。！？!?；;\n]/u).map(compact).filter(value=>value.length>=6),
+    ...([text,...tags].join(' ').match(/[a-zA-Z][\w-]{7,}/g) ?? []).map(compact),
+  ]);
+  return text=>{
+    const value = compact(text);
+    const normalized = compactText(text).replace(/(?<!确)保效果/g,'保证效果')
+      .replace(/(?:赠|送)(?:给?[您你])?[一二三四五六七八九十\d]+(?:节|堂|次|套)课/g,'赠课');
+    if (normalized!==compactText(text) && scanUnauthorizedPromises(normalized).length) return false;
+    return !/internaltactics|tacticid|caseid/.test(value) && !excerpts.some(part=>value.includes(part));
+  };
+}
+
 // 同一份词表用于正向扫描和跨行缓冲。长词优先，避免把“保证招生”拆成多个命中。
 const phrases = [
   '特批','特批价','特批优惠','特批折扣','内部优惠','内部折扣','内部价','特殊折扣',

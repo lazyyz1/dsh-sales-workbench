@@ -1,9 +1,9 @@
 import { RequestError } from '../../core/request-error.mjs';
 import { invalidOutput } from '../mobile-api/ai-budget.mjs';
 import { containsContact } from '../mobile-api/shared.mjs';
-import { scanUnauthorizedPromises } from './pricing-source-guard.mjs';
+import { scanUnauthorizedPromises, tacticOutputAllowed } from './pricing-source-guard.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
-import { chatInstructions, understandingInstructions, parseUnderstanding } from './coach-chat-intent.mjs';
+import { chatInstructions, understandingInstructions, parseUnderstanding, tacticInstruction } from './coach-chat-intent.mjs';
 import { createPriceStream, customerAmounts, openingQuote, stripKnowledgeMarkers, usableKnowledge, verifyPrices } from './coach-prices.mjs';
 import { draftLabel, labelDrafts } from './coach-basis.mjs';
 export { catalogPrices, mentionedAmounts, verifyPrices } from './coach-prices.mjs';
@@ -63,12 +63,12 @@ function parseJson(line) {
   try { return JSON.parse(line); } catch { throw invalidOutput(); }
 }
 
-function draftsFor(drafts, knowledge) {
+function draftsFor(drafts, knowledge, tactics) {
   if (!Array.isArray(drafts) || drafts.length < 2 || drafts.length > 3) throw invalidOutput();
   const allowed = new Set(knowledge.map(item => item.ref));
   return drafts.map((draft, index) => {
     const { text:raw } = draft ?? {};
-    const refs=knowledge.some(k=>k.managed) ? [...new Set((Array.isArray(draft?.refs)?draft.refs:[]).filter(r=>allowed.has(r)))] : draft?.refs;
+    const refs=tactics || knowledge.some(k=>k.managed) ? [...new Set((Array.isArray(draft?.refs)?draft.refs:[]).filter(r=>allowed.has(r)))] : draft?.refs;
     const text=typeof raw==='string' ? stripKnowledgeMarkers(raw) : raw;
     if (typeof text !== 'string' || !text.trim() || [...text].length > draftLimit || containsContact(text) ||
         !Array.isArray(refs) || new Set(refs).size !== refs.length || refs.some(ref => !allowed.has(ref))) throw invalidOutput();
@@ -77,7 +77,7 @@ function draftsFor(drafts, knowledge) {
 }
 
 // 模型 JSON 行与上游 SSE 帧边界互相独立。草稿留到整个输出校验完成才交付。
-function sectionParser(knowledge, send) {
+function sectionParser(knowledge, send, tactics) {
   let section, hasText = false, pending = '', chars = 0, items;
   function record(line) {
     if (!line.trim()) return;
@@ -91,7 +91,7 @@ function sectionParser(knowledge, send) {
       hasText ||= Boolean(row.delta.trim());
       send('delta', { text: row.delta });
     } else if (section === 'approach' && hasText && row.drafts) {
-      items = draftsFor(row.drafts, knowledge);
+      items = draftsFor(row.drafts, knowledge, tactics);
     } else throw invalidOutput();
   }
   return {
@@ -117,7 +117,7 @@ const generalInstructions = [
   '只输出一个 JSON 对象，格式为 {"text":"回答正文","refs":["K1"]}。没有引用时 refs 为空数组。',
 ].join('\n');
 
-function answerParser(knowledge) {
+function answerParser(knowledge, tactics) {
   let buffer = '';
   return {
     push(text) {
@@ -126,7 +126,7 @@ function answerParser(knowledge) {
     },
     finish() {
       const { text:raw, refs:provided } = parseJson(buffer) ?? {};
-      const refs=knowledge.some(k=>k.managed) ? [...new Set((Array.isArray(provided)?provided:[]).filter(r=>knowledge.some(k=>k.ref===r)))] : provided;
+      const refs=tactics || knowledge.some(k=>k.managed) ? [...new Set((Array.isArray(provided)?provided:[]).filter(r=>knowledge.some(k=>k.ref===r)))] : provided;
       const text=typeof raw==='string' ? stripKnowledgeMarkers(raw) : raw;
       if (typeof text !== 'string' || !text.trim() || !Array.isArray(refs) || new Set(refs).size !== refs.length ||
           refs.some(ref => !knowledge.some(item => item.ref === ref))) throw invalidOutput();
@@ -265,6 +265,7 @@ function shortenDrafts(context,previous,suggestions,approve) {
 // 先拼完整句，再按此句引用核价。不能在帧、JSON 行或数字中间放行。
 function chatParser(context, send, pricing) {
   const { knowledge, intent } = context;
+  const allowOutput=tacticOutputAllowed(context.internalTactics);
   const reports=customerAmounts(context,pricing);
   const hasPrices=usableKnowledge(knowledge,pricing).some(k=>k.quoteFacts?.some(p=>!p.conflict));
   const allowed = new Set(knowledge.map(item => item.ref));
@@ -277,7 +278,7 @@ function chatParser(context, send, pricing) {
   let buffer = '', answer = '', chars = 0, blockedText = false;
   const validRefs = list => Array.isArray(list) ? [...new Set(list.filter(ref => allowed.has(ref)))] : [];
   const stream=createPriceStream(knowledge,{...pricing,strict:true,reports,question:context.question,accept(text){
-    if (!blockedAdvice(text)) return true;
+    if (allowOutput(text) && !blockedAdvice(text)) return true;
     blockedText=true;
     return false;
   }});
@@ -333,7 +334,7 @@ function chatParser(context, send, pricing) {
   const proposed=[];
   const basis={quotes:[],nextStep:undefined};
   function screenDraft(text,used) {
-    if (!text || [...text].length>500 || containsContact(text)) return;
+    if (!text || [...text].length>500 || containsContact(text) || !allowOutput(text)) return;
     const {hits}=scanTextRedlines(text);
     if (hits.some(hit=>hit.level==='P0')) return;
     const checked=verifyPrices(text,knowledge,used ?? [...allowed],{...pricing,strict:true,reports,
@@ -459,7 +460,8 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox, pricing
       if (limit !== null && limit - used <= 1) return undefined;
     }
     const system = understanding ? understandingInstructions : chat ? chatInstructions(context) :
-      general ? generalInstructions : [instructions, context.spaceKnowledge ? null : strategyFor(context)].filter(Boolean).join('\n');
+      [general ? generalInstructions : instructions, context.internalTactics?.length && tacticInstruction,
+        general || context.spaceKnowledge ? null : strategyFor(context)].filter(Boolean).join('\n');
     sandbox.check('model', false, '调用侧边栏模型', context.customer ? { customerId: context.customer.id } : {});
     const task = ai.admit('deepseek');
     const receipt = { success: false };
@@ -478,7 +480,7 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox, pricing
         throw new Error('模型服务暂不可用');
       }
       const parser = understanding ? understandingParser() : chat ? chatParser(context, send, pricing) :
-        general ? answerParser(context.knowledge) : sectionParser(context.knowledge, send);
+        general ? answerParser(context.knowledge,context.internalTactics) : sectionParser(context.knowledge, send,context.internalTactics);
       const items = await readCompletion(response.body, signal, parser);
       receipt.success = true;
       return items;

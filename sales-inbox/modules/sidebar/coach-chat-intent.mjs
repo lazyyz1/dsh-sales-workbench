@@ -14,9 +14,12 @@ export const understandingInstructions = [
   'all 表示全部产品，price 表示查价格，draft 表示确实要话术。独立判断是否高客单或定制、是否尚未破冰、是否有异议，允许同时为真。不要回答或返回金额。',
 ].join('\n');
 
-export function chatInstructions({ intent, customer, contactPolicy, noProfile }) {
+export const tacticInstruction = 'internalTactics 仅为内部沟通思路参考，绝不可充当报价、优惠、赠课、特批或效果承诺依据，也不得写入 refs（refs 仅限本轮 knowledge 的 K 编号）。不得透露案例或复述内部材料。';
+
+export function chatInstructions({ intent, customer, contactPolicy, noProfile, internalTactics }) {
   return [
     trust,
+    internalTactics?.length && tacticInstruction,
     ...(contactPolicy?['首先遵守 contactPolicy。textOnly 时只用微信文字，禁止建议电话或语音。visitCancelled 时不得催到访。longTermFacts 和 gradeReason 是现状，messages 是近期对话，quotes 是检索原话。backgroundOnly 为转述或未核对的背景，不得说成客户本人承诺或已同意。legacy 为尚未整理完的旧画像，核对最新原话后再使用。明确改期以最后一次到访约定为准。产品与金额以知识库为准。']:[]),
     '你是销售工作台 AI 军师。直接、自然地回答本轮问题，事实问题只答事实，不套用固定格式。依据不足时说明缺什么，必要时追问。只提供建议，不宣称已操作。',
     '先给结论。一般问题正文约 200 字内，分段或分点写，每点之间写换行。只有列全部产品、逐项比较或明确要求详细说明时才展开。不要输出 grade、pending、contacting 等字段或状态码，不说“本轮知识库”“本轮资料”。',

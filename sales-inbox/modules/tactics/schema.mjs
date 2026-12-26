@@ -69,6 +69,23 @@ export function ensureTacticSchema(db) {
       INSERT INTO sales_case_audit SELECT NEW.tenant_key,NEW.case_id,NEW.version,'stale','system',
         NEW.stale_reason,NEW.updated_at WHERE NEW.status='stale';
     END;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS sales_private_review_tactics (
+    review_id TEXT NOT NULL REFERENCES sales_private_reviews(id) ON DELETE CASCADE,
+    tenant_key TEXT NOT NULL, case_id TEXT NOT NULL, tactic_id TEXT NOT NULL, case_version INTEGER NOT NULL,
+    PRIMARY KEY(review_id,case_id,tactic_id)
+  );
+  CREATE INDEX IF NOT EXISTS review_tactic_case ON sales_private_review_tactics(tenant_key,case_id);`);
+  for (const event of ['UPDATE','DELETE']) {
+    const when = event==='UPDATE' ? "WHEN NEW.status<>'approved' OR NEW.version<>OLD.version" : '';
+    db.exec(`CREATE TRIGGER IF NOT EXISTS review_tactic_${event} AFTER ${event} ON sales_case_cards
+      ${when} BEGIN
+        UPDATE sales_private_reviews SET status='invalidated',payload_json=NULL,lease=NULL,lease_expires_at=NULL,
+          invalidated_reason='tactic_changed',invalidated_at=round(unixepoch('now','subsec')*1000),
+          updated_at=round(unixepoch('now','subsec')*1000)
+        WHERE status<>'invalidated' AND tenant_key=OLD.tenant_key AND id IN
+          (SELECT review_id FROM sales_private_review_tactics WHERE tenant_key=OLD.tenant_key AND case_id=OLD.case_id);
+      END;`);
+  }
   for (const kind of ['core','evidence','audio','speaker']) installTacticSourceTriggers(db, kind);
 }
 

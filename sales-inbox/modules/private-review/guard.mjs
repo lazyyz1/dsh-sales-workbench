@@ -75,7 +75,7 @@ export function reviewContact(lead,rating,source,now) {
   return { ...source,policy,guard,future,deny,verifyTarget:Boolean(deny('核实意向事项') || refused.length) };
 }
 
-export function guardPrivateReview(raw,{source,knowledge=[],draftsEnabled,...pricing}) {
+export function guardPrivateReview(raw,{source,knowledge=[],draftsEnabled,allowOutput,...pricing}) {
   enforceContact(source);
   validate(raw);
   const {guard,future,deny,verifyTarget} = source;
@@ -84,6 +84,7 @@ export function guardPrivateReview(raw,{source,knowledge=[],draftsEnabled,...pri
   let targetBlocked = verifyTarget;
   let unverified = false;
   function check(text,draft) {
+    if (allowOutput && !allowOutput(text)) return;
     const normalized = compact(text);
     const refs = draft ? [...new Set((draft.refs ?? []).filter(r=>allowed.has(r)))] : undefined;
     const price = verifyPrices(text,knowledge,refs,{...pricing,strict:true,draft:Boolean(draft),reports});

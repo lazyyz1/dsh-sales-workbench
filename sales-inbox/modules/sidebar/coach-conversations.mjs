@@ -41,11 +41,12 @@ export function coachConversations(storage, now) {
     if (!saved) requests.set(key, { hash, conversationId, active:true });
     return {
       conversationId, previous, saved,
-      finish({ events, sourceVersion, batchVersions, knowledgeVersion, searchTurns, history }) {
+      finish({ events, sourceVersion, batchVersions, knowledgeVersion, searchTurns, history, tacticStamps }) {
         const at = now();
         conversations.delete(conversationId);
-        conversations.set(conversationId, { scope, at, conversationId, sourceVersion, batchVersions, history: history.slice(-6) });
-        requests.set(key, { hash, conversationId, sourceVersion, batchVersions, knowledgeVersion, searchTurns, events, at });
+        const proof = tacticStamps?.length ? {tacticStamps} : {};
+        conversations.set(conversationId, { scope, at, conversationId, sourceVersion, batchVersions, history: history.slice(-6), ...proof });
+        requests.set(key, { hash, conversationId, sourceVersion, batchVersions, knowledgeVersion, searchTurns, events, at, ...proof });
       },
       release() {
         running.delete(conversationId);

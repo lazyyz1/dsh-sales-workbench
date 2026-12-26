@@ -1,4 +1,7 @@
 import { enforceContact } from './coach-facts.mjs';
+import { coachTacticsEnabled } from '../merge/auto-filing-policy.mjs';
+import { tacticLinksCurrent } from '../tactics/index.mjs';
+import { currentCoachStamps, officialRefs, selectCoachTactics, stampsCurrent, withCoachTactics } from './coach-tactics.mjs';
 import { randomUUID } from 'node:crypto';
 import { coachConversations, fingerprint, changed } from './coach-conversations.mjs';
 import { batchStampsCurrent, chatMaterials, coachTimeline, latestTranscript, materialsCurrent,
@@ -169,7 +172,11 @@ function createRoute(options, generalOnly, chat = false) {
       return { sourceVersion:fingerprint([lead, history, recordings]), history, recordings };
     }
     const requested = new Set([...batchIds, ...contextBatchIds]);
-    let prepared, knowledgeVersion;
+    let prepared, knowledgeVersion, selection, inheritedStamps;
+    function select(value) {
+      selection = value;
+      checkpoint = undefined;
+    }
     function readBatch(batchId, signal) {
       return identity.session.bindingId && whileActive(signal, () => confirmedBatch({
         personId:identity.person.id, bindingId:identity.session.bindingId, customerId, batchId }));
@@ -208,15 +215,18 @@ function createRoute(options, generalOnly, chat = false) {
       const source = general ? null : chatMaterials(currentLead(),options,promptQuestion);
       enforceContact(source);
       const excluded = [];
+      const stamps = currentCoachStamps(options,pricing,rows);
       const valid = rows.filter(row => {
-        if (materialsCurrent(row,source) && referencesCurrent(row,index) && batchStampsCurrent(row,versions)) return true;
+        if (stampsCurrent(row,stamps) && materialsCurrent(row,source) && referencesCurrent(row,index) && batchStampsCurrent(row,versions)) return true;
         excluded.push(row.answer.messageId);
         return false;
       });
       if (turn.saved && excluded.length) throw changed();
-      const turns = turn.saved ? [] : previousTurns(valid.map(row=>reviewDraftPrices(row,index,pricing)));
+      const turns = turn.saved ? [] : previousTurns(valid.map(row=>reviewDraftPrices(row,index,pricing,stamps)));
       const kept = valid.slice(0,turns.length);
       const carried = turn.saved ? valid : kept;
+      const inherited = new Set(carried.flatMap(row=>row.tacticStamps ?? []));
+      if (inherited.size) inheritedStamps = [...inherited];
       const active = new Set(requested);
       for (const row of carried) for (const id of row.batchVersions.keys()) active.add(id);
       for (const id of batches.keys()) if (!active.has(id)) { batches.delete(id); versions.delete(id); }
@@ -226,7 +236,7 @@ function createRoute(options, generalOnly, chat = false) {
       for (const row of kept) for (const stamp of row.materialStamps ?? []) liveStamps.add(stamp);
       const invalidated = excluded.some(id => !rows[0]?.excluded?.includes(id));
       prepared = { messages:[], ...source, turns, screenshots:screenshotTexts(batches), batchVersions:versions,
-        replay:turn.saved && reviewDraftPrices(turn.saved,index,pricing),
+        replay:turn.saved && reviewDraftPrices(turn.saved,index,pricing,stamps),
         materialStamps, liveStamps:[...liveStamps], excluded, invalidated,
         version:fingerprint([turn.conversationId,materialStamps,[...versions]]) };
       return prepared;
@@ -237,6 +247,7 @@ function createRoute(options, generalOnly, chat = false) {
       const source = materials(currentLead());
       const prior = turn.saved ?? turn.previous;
       let invalidated = prior && prior.sourceVersion !== source.sourceVersion;
+      if (prior?.tacticStamps && !stampsCurrent(prior,currentCoachStamps(options,pricing,[prior]))) invalidated = true;
       const batches = new Map(), batchVersions = new Map();
       const inherited = !invalidated && prior ? prior.batchVersions.keys() : [];
       for (const batchId of new Set([...requested, ...inherited])) {
@@ -252,6 +263,7 @@ function createRoute(options, generalOnly, chat = false) {
         }
       }
       if (invalidated && turn.saved) throw changed();
+      if (!invalidated) inheritedStamps = prior?.tacticStamps;
       if (invalidated) for (const id of batches.keys()) {
         if (!requested.has(id)) { batchVersions.delete(id); batches.delete(id); }
       }
@@ -271,7 +283,21 @@ function createRoute(options, generalOnly, chat = false) {
         coach:{ turns:turn.saved?.searchTurns ?? prepared.turns, screenshots:prepared.screenshots, suggestionId:preset,hasCustomer:!general },
       }));
       // 旧协议按原事件原样重放。守卫或快照变化时拒绝旧回执，不能直接回放旧 delta。
-      knowledgeVersion = fingerprint(['p15a',pricing,result,result.knowledge.evidence,result.knowledge.catalog]);
+      const version = ['p15a',pricing,result,result.knowledge.evidence,result.knowledge.catalog];
+      if (coachTacticsEnabled(options.sourceEnv) && !result.privateQuery && !result.differences?.length &&
+          !(result.hit===false && !canAnswerWithoutLookup({question,turns:prepared.turns}))) {
+        const lead = checkedLead();
+        const customer = lead && crmCardView(lead,chatWorkspace.customerFactsCompact(lead),{now:now()});
+        select(selectCoachTactics(options,pricing,{knowledge:result.knowledge,question,suggestionId:preset,
+          messages:prepared.messages,grade:customer?.grade.grade,stage:customer?.stage,systemTags:customer?.systemTags,
+          intent:{products:result.products},screenshots:prepared.screenshots,pastedText},lead));
+        if (selection) {
+          version.push(selection.links.map(({caseId,version})=>[caseId,version]),selection.stamps);
+          knowledgeVersion = fingerprint(version);
+          return {...result,knowledge:selection.parts.officialKnowledge};
+        }
+      }
+      knowledgeVersion = fingerprint(version);
       return result;
     }
     // 其他连接提交看 data_version，同一连接的提交看 total_changes()。
@@ -279,12 +305,18 @@ function createRoute(options, generalOnly, chat = false) {
     let checkpoint, checkpointDb;
     function checkedLead() {
       const lead = currentLead(true);
-      if (!general) {
+      if ((selection || inheritedStamps) && !coachTacticsEnabled(options.sourceEnv)) throw changed();
+      if (!general || selection || inheritedStamps) {
         const { db, stamp } = storage.read?.(db => ({ db, stamp:db.prepare(
           'SELECT data_version || char(58) || total_changes() AS stamp FROM pragma_data_version').get().stamp })) ?? {};
         if (stamp === undefined || db !== checkpointDb || stamp !== checkpoint) {
+          if (selection && !tacticLinksCurrent(db,pricing.tenantKey,selection.links)) throw changed();
+          if (inheritedStamps) {
+            const proof = {tacticStamps:inheritedStamps};
+            if (!stampsCurrent(proof,currentCoachStamps(options,pricing,[proof]))) throw changed();
+          }
           const fresh = materials(lead);
-          if (chat ? !prepared.liveStamps.every(stamp => fresh.available.has(stamp))
+          if (chat ? !general && !prepared.liveStamps.every(stamp => fresh.available.has(stamp))
             : fresh.sourceVersion !== prepared.sourceVersion) throw changed();
           checkpointDb = db;
           checkpoint = stamp;
@@ -297,7 +329,7 @@ function createRoute(options, generalOnly, chat = false) {
       signal.throwIfAborted();
       checkedLead();
     }
-    async function runChat(context, signal) {
+    async function runChat(context, signal, lead) {
       // 其他进程写入、评级拒联等没有本进程的提交回调，等待上游时也要取消。
       watchdog = setInterval(() => {
         try { currentLead(true); }
@@ -309,7 +341,7 @@ function createRoute(options, generalOnly, chat = false) {
         currentLead(true);
         event(name, data);
       };
-      const result = await answerChat({ options, pricing, input, prepared, turn, context, signal,
+      const result = await answerChat({ options, pricing, input, prepared, turn, context, signal, lead, onSelection:select,
         send, check:() => checkBatches(signal), open });
       await checkBatches(signal);
       return result;
@@ -336,9 +368,13 @@ function createRoute(options, generalOnly, chat = false) {
           return {refs:[],...verifyPrices(text,[],[],pricing)};
         }
         context.mode = meta.mode = 'general';
-        const result = await whileActive(signal, () => generate(context, signal, undefined, () => open(meta)));
+        const result = await whileActive(signal, () => generate(withCoachTactics(context,selection), signal, undefined, () => open(meta)));
+        if (selection) checkedLead();
         // 等完整引用到齐后核价，跨帧金额也不能以原文提前出站。
-        const answer = { refs:result.refs, ...verifyPrices(result.text, knowledge, result.refs,{...pricing,draft:false,partial:true}) };
+        const refs=selection ? officialRefs(result.refs,knowledge) : result.refs;
+        const answer = { refs, ...verifyPrices(result.text, knowledge, refs,
+          {...pricing,draft:false,partial:true,accept:selection?.allowOutput}) };
+        if (selection && !answer.text.trim()) throw new RequestError(422,'回答包含内部材料，请换个问法',{code:'DRAFTS_BLOCKED'});
         for (const ref of answer.priceVerification.citations) cited.add(ref);
         answer.refs=[...new Set([...answer.refs,...cited])];
         supplement();
@@ -360,10 +396,10 @@ function createRoute(options, generalOnly, chat = false) {
         hasIncomingChat: facts?.incomingCount > 0 || history.some(row => row.direction === 'incoming' && row.text?.trim()),
         ...(customer.stage && { stage:customer.stage }), grade:customer.grade.grade, systemTags:customer.systemTags,
         ...(portrait && { portrait }), ...(latestCall && { latestCall }), ...(products?.length && { products }) });
-      if (chat) return runChat(Object.assign(context,prepared.layers), signal);
+      if (chat) return runChat(Object.assign(context,prepared.layers), signal, current);
       Object.assign(meta, { customerId, generation, ...(invalidated && { invalidatedReason:'context_changed' }),
         ...(missingCalls && { missingCalls }), evidenceCoverage:customer.actionBucket.evidenceCoverage, ...(preset && { preset }) });
-      const stream=createPriceStream(knowledge,pricing);
+      const stream=createPriceStream(knowledge,selection ? {...pricing,accept:selection.allowOutput} : pricing);
       function deliver(chunks) {
         for (const {text,priceVerification} of chunks) {
           for (const ref of priceVerification.citations) cited.add(ref);
@@ -384,10 +420,12 @@ function createRoute(options, generalOnly, chat = false) {
         }
         deliver(stream.push(data.text));
       }
-      const items = await whileActive(signal, () => generate(context, signal, send, () => open(meta)));
+      const items = await whileActive(signal, () => generate(withCoachTactics(context,selection), signal, send, () => open(meta)));
       checkedLead();
       flush();
-      const drafts=screenDrafts(items,knowledge,promptQuestion,pricing);
+      const candidates=selection ? items.filter(item=>selection.allowOutput(item.text))
+        .map(({id,text,refs})=>({id,text,refs:officialRefs(refs,knowledge)})) : items;
+      const drafts=screenDrafts(candidates,knowledge,promptQuestion,pricing);
       for (const d of drafts) for (const ref of d.priceVerification.citations) cited.add(ref);
       supplement();
       return { items:drafts };
@@ -425,7 +463,9 @@ function createRoute(options, generalOnly, chat = false) {
         const result = await budget.run(identity.actor, run, { timeoutMs, prepare });
         lifetime.throwIfAborted();
         checkedLead();
+        const tacticStamps = [...new Set([...(inheritedStamps ?? []),...(selection?.stamps ?? [])])];
         if (chat) {
+          if (tacticStamps.length) result.tacticStamps = tacticStamps;
           turn.finish(result, checkedLead);
           event('answer', result.answer);
           event('done', {});
@@ -437,6 +477,7 @@ function createRoute(options, generalOnly, chat = false) {
         const exchange = { question:promptQuestion, answer:truncate(answer, 2000),
           ...(!general && { pastedText, drafts:result.items.map(item => item.text) }) };
         turn.finish({ events, knowledgeVersion, searchTurns:prepared.turns, sourceVersion:prepared.sourceVersion, batchVersions:prepared.batchVersions,
+          tacticStamps,
           history:[...prepared.turns,exchange] });
       } catch (cause) {
         let error = cause;

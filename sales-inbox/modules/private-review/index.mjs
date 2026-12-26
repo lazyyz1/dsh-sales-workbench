@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { immediate } from '../../store/schema.mjs';
 import { privateReviewEnabled, privateReviewWindows } from '../merge/auto-filing-policy.mjs';
 import { readOvernight } from './overnight-card.mjs';
+import { tacticLinksCurrent } from '../tactics/index.mjs';
 import { createReviewAccess } from './access.mjs';
 import { currentMaterials, digest, materialSources, reviewKey } from './materials.mjs';
 
@@ -54,8 +55,13 @@ function enqueue(db, trigger, access, env, now) {
 }
 
 function valid(db,row,{ fields,lead }) {
-  return Object.keys(fields).every(k => fields[k] === row[k]) && reviewKey(row) === row.idempotency_key &&
-    currentMaterials(db,row,lead);
+  if (!Object.keys(fields).every(k => fields[k] === row[k]) || reviewKey(row) !== row.idempotency_key ||
+      !currentMaterials(db,row,lead)) return false;
+  // Shared by desktop detail and overnight reuse. Never look up cases in the original mode.
+  if (!row.rule_version.includes(':tactics') || !['ready','insufficient'].includes(row.status)) return true;
+  const links = db.prepare(`SELECT tenant_key,case_id caseId,tactic_id tacticId,case_version version
+    FROM sales_private_review_tactics WHERE review_id=?`).all(row.id);
+  return links.every(link=>link.tenant_key===row.tenant_key) && tacticLinksCurrent(db,row.tenant_key,links);
 }
 
 export function createPrivateReviews(options) {
@@ -130,7 +136,7 @@ export function createPrivateReviews(options) {
   }
 
   // Workers carry only the lease and version. Interactive callers may also require a live desktop login.
-  function completePrivateReview({ reviewId,lease,expectedIdempotencyKey,status,payload,verifyLive,now:at }) {
+  function completePrivateReview({ reviewId,lease,expectedIdempotencyKey,status,payload,verifyLive,now:at,tactics=[] }) {
     if (!['ready','insufficient'].includes(status)) return false;
     if (!reviewId || !lease || !expectedIdempotencyKey) return false;
     return write(db => {
@@ -155,10 +161,18 @@ export function createPrivateReviews(options) {
       } catch {
         return retire(db,row.id,now,'access_changed');
       }
+      if (tactics.length && (!row.rule_version.includes(':tactics') || tactics.length>3 ||
+          !tacticLinksCurrent(db,row.tenant_key,tactics))) return retire(db,row.id,now,'tactic_changed');
       const json = JSON.stringify(payload ?? null);
-      return db.prepare(`UPDATE sales_private_reviews SET status=?,payload_json=?,updated_at=?,last_error=NULL,
+      const saved = db.prepare(`UPDATE sales_private_reviews SET status=?,payload_json=?,updated_at=?,last_error=NULL,
         lease=NULL,lease_expires_at=NULL WHERE id=? AND status='running' AND lease=? AND lease_expires_at>?
         AND idempotency_key=?`).run(status,json,now,reviewId,lease,now,expectedIdempotencyKey).changes === 1;
+      if (saved && tactics.length) {
+        const insert = db.prepare(`INSERT INTO sales_private_review_tactics
+          (review_id,tenant_key,case_id,tactic_id,case_version) VALUES (?,?,?,?,?)`);
+        for (const link of tactics) insert.run(reviewId,row.tenant_key,link.caseId,link.tacticId,link.version);
+      }
+      return saved;
     });
   }
 

@@ -67,7 +67,9 @@ const instructions = [
 
 export async function generatePrivateReview({signal,...context},modelOptions) {
   const {apiKey,fetchImpl} = modelOptions();
-  const {result} = await completeChatJson(apiKey,instructions,context,{fetchImpl,model:'deepseek-flash',
+  const prompt = context.internalTactics?.length ? instructions +
+    '\ninternalTactics 仅为脱敏内部沟通思路参考，不能作为报价、权益、特批或承诺依据，不得泄露或虚构案例细节。' : instructions;
+  const {result} = await completeChatJson(apiKey,prompt,context,{fetchImpl,model:'deepseek-flash',
     signal,temperature:0,maxTokens:1100,redirect:'error'});
   return result;
 }

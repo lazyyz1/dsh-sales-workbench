@@ -1014,7 +1014,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
-  const coachServices = { storage, pricingSourceGuard:() => pricingSourceGuardEnabled(sourceEnv), mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
+  const coachServices = { storage, sourceEnv, pricingSourceGuard:() => pricingSourceGuardEnabled(sourceEnv), mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
     loadKnowledge: loadCoachKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
   const customerCoach = { ...coachServices, customerFacts, gradeView:chatGrading.view, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
     readProfile, ratingFor:gradeSuggestions.rating, confirmedBatch:config.confirmedBatch ?? mobileEvidence.confirmedBatch,

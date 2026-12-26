@@ -182,7 +182,30 @@ function markStale(db,tenant,caseId,readOnly) {
   }
 }
 
-export function recallApprovedTactics(db,{sourceEnv,tenantKey,productId='',actorTier='',objectionTags=[],scenarioTags=[],limit=3,readOnly=false}={}) {
+// Recheck the exact approved revision and its live originals, including redaction after a name change.
+export function tacticLinksCurrent(db,tenant,links) {
+  const checked = new Map();
+  for (const {caseId,tacticId,version} of links) {
+    if (!checked.has(caseId)) {
+      const card = getCase(db,tenant,caseId);
+      const context = {};
+      if (card?.status!=='approved' || !verifyCaseSources(db,tenant,caseId,context)) return false;
+      try {
+        const {atoms} = readContent(db,card,context.names);
+        checked.set(caseId,{version:card.version,atoms});
+      } catch (error) {
+        if (error instanceof RequestError) return false;
+        throw error;
+      }
+    }
+    const current = checked.get(caseId);
+    if (current.version!==version || !current.atoms.some(a=>a.tacticId===tacticId)) return false;
+  }
+  return true;
+}
+
+export function recallApprovedTactics(db,{sourceEnv,tenantKey,productId='',actorTier='',objectionTags=[],scenarioTags=[],
+  limit=3,readOnly=false,withVersion=false,genericOnly=false}={}) {
   if (!tacticLibraryEnabled(sourceEnv) || typeof tenantKey!=='string' || !tenantKey.trim()) return [];
   if (typeof productId!=='string' || typeof actorTier!=='string' ||
       [objectionTags,scenarioTags].some(tags=>!Array.isArray(tags) || tags.some(t=>typeof t!=='string' || !t.trim()))) return [];
@@ -191,17 +214,18 @@ export function recallApprovedTactics(db,{sourceEnv,tenantKey,productId='',actor
   let wrote = false;
   if (own) db.exec('BEGIN');
   try {
-    const candidates = db.prepare("SELECT a.case_id,a.tactic_id FROM sales_tactic_atoms a "+
+    const candidates = db.prepare("SELECT a.case_id,a.tactic_id,c.version FROM sales_tactic_atoms a "+
       "JOIN sales_case_cards c USING(tenant_key,case_id) WHERE a.tenant_key=$tenant AND c.status='approved' "+
       "AND a.status='approved' AND a.usage_scope='internal_tactic' AND a.product_id IN ('',$product) "+
       "AND a.actor_tier IN ('all',$tier) "+
+      (genericOnly ? "AND a.objection_tag='' AND a.scenario_tag='' " : "")+
       "AND ($objections='[]' OR a.objection_tag IN (SELECT value FROM json_each($objections))) "+
       "AND ($scenarios='[]' OR a.scenario_tag IN (SELECT value FROM json_each($scenarios))) "+
       "ORDER BY (a.product_id=$product) DESC,(a.objection_tag IN (SELECT value FROM json_each($objections))) DESC,"+
       "a.manual_rank,a.tactic_id").all({tenant:tenantKey,product:productId,tier:actorTier,
         objections:JSON.stringify(objectionTags),scenarios:JSON.stringify(scenarioTags)});
     const checked = new Map(), result = [];
-    for (const {case_id:caseId,tactic_id:tacticId} of candidates) {
+    for (const {case_id:caseId,tactic_id:tacticId,version} of candidates) {
       if (!checked.has(caseId)) {
         const context = {};
         checked.set(caseId,null);
@@ -216,7 +240,7 @@ export function recallApprovedTactics(db,{sourceEnv,tenantKey,productId='',actor
       const atom = content?.atoms.find(a=>a.tacticId===tacticId);
       if (!atom) continue;
       const tags = [...new Set([...content.scenarioTags,atom.scenarioTag,atom.objectionTag].filter(Boolean))];
-      result.push({...atom,caseId,usage_scope:'internal_tactic',internalTactic:true,tags});
+      result.push({...atom,caseId,...(withVersion && {version}),usage_scope:'internal_tactic',internalTactic:true,tags});
       if (result.length===size) break;
     }
     if (own) db.exec(wrote ? 'COMMIT' : 'ROLLBACK');

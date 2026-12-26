@@ -1,5 +1,7 @@
-import { pricingSourceGuardEnabled, privateReviewGenerateEnabled, privateReviewDraftsEnabled } from '../merge/auto-filing-policy.mjs';
-import { splitAiContext } from '../sidebar/pricing-source-guard.mjs';
+import { pricingSourceGuardEnabled, privateReviewGenerateEnabled, privateReviewDraftsEnabled, reviewTacticsEnabled } from '../merge/auto-filing-policy.mjs';
+import { matchTactics, tacticLinks } from '../tactics/match.mjs';
+import { splitAiContext, tacticOutputAllowed } from '../sidebar/pricing-source-guard.mjs';
+import { sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
 import { guardPrivateReview, insufficient } from './guard.mjs';
 import { generatePrivateReview, officialKnowledge, reviewSnapshot } from './model.mjs';
 
@@ -30,21 +32,33 @@ export function createPrivateReviewWorker({reviews,sourceEnv,clock=globalThis,no
       if (!snapshot || !allowed()) return reviews.discardClaim(row);
       const pricing={pricingSourceGuard:pricingSourceGuardEnabled(sourceEnv),tenantKey:row.tenant_key};
       const draftsEnabled = privateReviewDraftsEnabled(sourceEnv,owner);
-      let result = insufficient(), knowledge = [];
+      let result = insufficient(), knowledge = [], links = [], allowOutput;
       if (snapshot.enough) {
         const messages = snapshot.source.layers.messages;
         knowledge = await abortable(signal,()=>officialKnowledge(loadKnowledge,messages,pricing));
-        if (!allowed() || !reviews.readClaim(row,()=>true)) return reviews.discardClaim(row);
+        if (!allowed()) return reviews.discardClaim(row);
+        let tactics = [];
+        if (!reviews.readClaim(row,(db,{lead,rating})=>{
+          if (reviewTacticsEnabled(sourceEnv,owner))
+            tactics=matchTactics(db,sourceEnv,pricing.tenantKey,{lead,rating,messages,grade:sabcGradeView(lead.crmV2,now())});
+          return true;
+        })) return reviews.discardClaim(row);
         const {guard,future,verifyTarget} = snapshot.source;
         // No browser ticket, impersonation, model output, or customer text in quota records.
         const bgActor = {realActorId:owner};
         result = await budget.run(bgActor,deadline=>{
           const combined = AbortSignal.any([signal,deadline]);
-          const parts=splitAiContext({officialKnowledge:knowledge,customerEvidence:messages,
+          const parts=splitAiContext({officialKnowledge:knowledge,customerEvidence:messages,internalTactics:tactics,
             contactPolicy:{...guard,future,verifyTarget},tenantKey:pricing.tenantKey});
+          if (parts.internalTactics.length && parts.internalTactics.length===tactics.length &&
+              reviewTacticsEnabled(sourceEnv,owner)) {
+            links=tacticLinks(tactics);
+            allowOutput=tacticOutputAllowed(parts.internalTactics);
+          }
           const selected=pricing.pricingSourceGuard ? parts.officialKnowledge : knowledge;
           const input = {signal:combined,customerEvidence:parts.customerEvidence,contactPolicy:parts.contactPolicy,
             officialKnowledge:selected.map(({ref,title,text})=>({ref,title,text})),
+            ...(links.length && {internalTactics:parts.internalTactics}),
             draftsEnabled:draftsEnabled && !future && !verifyTarget};
           return abortable(combined,()=>generate ? generate(input) : generatePrivateReview(input,modelOptions));
         },{category:'private_review',customerId:row.customer_id,timeoutMs});
@@ -54,12 +68,12 @@ export function createPrivateReviewWorker({reviews,sourceEnv,clock=globalThis,no
         if (!snapshot || !allowed()) return reviews.discardClaim(row);
       }
       const {source,materialAsOf,latestOccurredAt} = snapshot;
-      const checked = guardPrivateReview(result,{...pricing,source,knowledge,draftsEnabled});
+      const checked = guardPrivateReview(result,{...pricing,source,knowledge,draftsEnabled,allowOutput});
       const time = new Date(Date.parse(materialAsOf)+8*3600000).toISOString().slice(11,16);
       const payload = {...checked,materialAsOf,latestOccurredAt,generatedAt:new Date(now()).toISOString(),
         draftsEnabled,disclaimer:'基于截至 '+time+' 已上传材料生成，发送前请核对企微最新聊天'};
       return reviews.completePrivateReview({...identity,expectedIdempotencyKey:row.idempotency_key,
-        status:checked.status,payload});
+        status:checked.status,payload,tactics:links});
     } catch (error) {
       if (signal.aborted) return;
       if (!allowed() || [403,404,409].includes(error?.status)) return reviews.discardClaim(row);

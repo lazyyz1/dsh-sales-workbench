@@ -4,7 +4,7 @@ import { customerTransfers } from '../../customer-transfers.mjs';
 import { isContactRestricted } from '../../purchase-grading.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { assertSalesTenant, missing, tenantForbidden } from '../mobile-api/shared.mjs';
-import { pricingSourceGuardEnabled, privateReviewEnabled, privateReviewDraftsEnabled } from '../merge/auto-filing-policy.mjs';
+import { pricingSourceGuardEnabled, privateReviewEnabled, privateReviewDraftsEnabled, reviewTacticsEnabled } from '../merge/auto-filing-policy.mjs';
 import { followupPool } from '../../followup-pool.mjs';
 import { contactPolicy } from '../../customer-ai-context.mjs';
 import { contactType } from '../../customer-fact-materials.mjs';
@@ -70,7 +70,8 @@ export function createReviewAccess({ storage, accounts, customerAccess, workspac
         ['won','lost'].includes(lead.crmV2.stage)) throw missing();
     // 旧承诺守卫或不同核价模式的回执不能被本人卡、隔夜卡复用。
     const mode = '2:' + (pricingSourceGuardEnabled(sourceEnv) ? 'official:' : 'legacy:') +
-      (privateReviewDraftsEnabled(sourceEnv,personId) ? 'drafts' : 'review');
+      (privateReviewDraftsEnabled(sourceEnv,personId) ? 'drafts' : 'review') +
+      (reviewTacticsEnabled(sourceEnv,personId) ? ':tactics' : '');
     const limits = [lead.contactRestriction,lead.crmV2.nextFollowAt,manual,view?.contactCorrection,
       view?.controls.channel,view?.controls.visit,view?.controls.permission,
       rating?.canProactiveOutreach===false,rating?.globalStop,
