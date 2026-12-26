@@ -79,6 +79,11 @@ function recording(db, scope, input) {
   }
 }
 
+// 与正式定级共用原话资格，材料聚焦只需要知道是否已有可用依据。
+export function hasGradeEvidence(db, scope) {
+  return Boolean(screenshot(db, scope) || recording(db, scope));
+}
+
 // 在验权和版本检查之后、同一写事务里执行。显式引用错误时绝不回退到其他证据。
 export function gradeAnchor(db, scope, grade, input) {
   if (input !== undefined) {

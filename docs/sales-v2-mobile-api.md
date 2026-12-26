@@ -241,6 +241,20 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
 
+## 电脑销售本人今日材料待核（P1-A 本地候选，默认关闭）
+
+`GET /sales/m-api/material-focus/mine` 无参数、无正文，响应 `Cache-Control: no-store`。仅限当前电脑父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom`。请求与返回时复验本人、父会话、租户、客户读写资格和[材料开关](sales-sop-rules.md)。只读同一快照中本人当前主责且可编辑的客户，不产生同事查看记录，不调用模型。
+
+成功返回 `{ schemaVersion: 1, asOf, counts: { total, screenshots, pendingCalls, speakerReviews, recognizing }, items }`。时间为 ISO 字符串。按 `at` 从新到旧稳定排列。前三类待核数之和为 `total`，等于名单长度。识别中只计 `recognizing`。各项仅含 `kind, id, customerId, customerName, at, reason` 和下列分类字段，不含正文、预算、媒体链接及他人身份。
+
+| kind | id 和时间 | 分类字段 |
+| --- | --- | --- |
+| `screenshot` | 待核批次编号、上传时间 | `status: pending_confirmation`、`sameBinding`、`highRisk`。异号不可直接办理，无绑定不返回截图 |
+| `pending_call` | 通话位置编号、位置时间 | `slotStatus` 为 `pending / later / failed`，按客户与位置去重 |
+| `speaker_review` | 材料编号、上传或导入时间 | `materialKind` 为 `audio` 或 `markdown`。每户只列最近一份高优录音，另列未指定客户本人发言的 MD |
+
+非法参数或正文返回 400 `INVALID_ARGUMENT`，未登录 401，非本人电脑销售会话 403 `MOBILE_SCOPE_FORBIDDEN`，撤权沿用会话错误码，未开启或未放行 404，非 GET 拒绝。客户办理沿用原详情和核对权限。
+
 ## 证据、截图与红线
 
 以下路径以 `/sales/m-api` 开头，异步上传按识别状态返回 HTTP 200 或 202，其余成功为 HTTP 200。证据与截图使用企微客户卡的规范 `WECOM-…` ID。销售会话的租户和企微绑定、客户卡的企微主体以及当前负责人权限均由服务端核对。

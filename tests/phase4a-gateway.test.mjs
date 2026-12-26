@@ -133,6 +133,60 @@ test('4A 双重投影只保留受控计数，时间错误、负数、分母不�
 });
 
 
+test('P1-A 独立网关精确放行本人材料 GET，电脑父会话、岗位、名单与开关逐次复核', async t => {
+  const path = '/sales/m-api/material-focus/mine';
+  assert.equal(desktopSalesRoute(path,'GET').mobile, true);
+  assert.equal(desktopSalesRoute(path,'POST'), null);
+  assert.equal(desktopSalesRoute(path+'/extra','GET'), null);
+  const f = await createSalesFixture(t, { salesBoss:true });
+  const { sourceEnv:env, cookies } = f;
+  const focus = (token, cookie = cookies.seller, suffix = '') => f.send(path + suffix, cookie, undefined, {token});
+  const off = await f.issue();
+  assert.equal(Object.hasOwn(off,'materialFocus'), false);
+  assert.equal((await focus(off.token)).status, 404);
+  env.DSH_SALES_MATERIAL_FOCUS = '1';
+  for (const role of ['seller','unbound','admin']) {
+    const ticket = await f.issue(cookies[role]);
+    const boss = role === 'admin';
+    assert.equal(ticket.materialFocus, boss ? undefined : true);
+    assert.equal(ticket.cohortReviewFor, undefined);
+    const res = await focus(ticket.token, cookies[role]);
+    assert.equal(res.status, boss ? 403 : 200);
+    assert.match(res.headers.get('cache-control'), /no-store/);
+    if (boss) assert.equal((await res.json()).code, 'MOBILE_SCOPE_FORBIDDEN');
+    else assert.equal((await res.json()).counts.total, 0);
+  }
+  const {token} = await f.issue();
+  for (const res of [await focus(f.mobileToken()), await focus(token,cookies.peer)]) {
+    assert.equal(res.status,403);
+    assert.equal((await res.json()).code,'MOBILE_SCOPE_FORBIDDEN');
+  }
+  const bad = await focus(token,cookies.seller,'?ownerId=');
+  assert.equal((await f.send(path,cookies.seller,{}, {token})).status,405);
+  assert.equal(await new Promise((resolve,reject) => {
+    const req = request(new URL(path,f.root), { method:'GET',headers:{'content-length':2} }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error',reject);
+    req.end('{}');
+  }),400);
+  assert.equal(bad.status,400);
+  assert.equal((await bad.json()).code,'INVALID_ARGUMENT');
+  for (const list of ['', f.people.seller + ',wrong', f.people.peer]) {
+    env.DSH_SALES_MATERIAL_FOCUS_EMPLOYEES = list;
+    assert.equal((await focus(token)).status,404);
+    assert.equal(Object.hasOwn(await f.issue(),'materialFocus'),false);
+  }
+  env.DSH_SALES_MATERIAL_FOCUS_EMPLOYEES = f.people.seller;
+  assert.equal((await focus(token)).status,200);
+  env.DSH_SALES_MATERIAL_FOCUS = '0';
+  assert.equal((await focus(token)).status,404);
+  env.DSH_SALES_MATERIAL_FOCUS = '1';
+  f.revoke();
+  assert.ok([401,403].includes((await focus(token)).status));
+});
+
 const minePath='/sales/m-api/customers/cohort-review/mine';
 async function requestFor(f,role='seller') {
   const cookie=f.cookies[role], {token}=await f.issue(cookie);

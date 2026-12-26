@@ -1,5 +1,14 @@
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      .sales-visual .leftTop .v-material-focus {
+        display:flex; align-items:center; justify-content:center; gap:8px; width:100%;
+        min-height:26px; margin:0 0 8px; padding:3px 8px; border-radius:14px;
+        color:var(--blue); background:var(--surface-hover); font-size:12px; white-space:nowrap;
+      }
+      .sales-visual .v-material-focus small { color:var(--muted); font-size:11px; }
+      .sales-visual .v-material-items button { flex-wrap:wrap; }
+      .sales-visual .v-material-items b { max-width:15em; }
+      .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
       ${v10Ui ? `
 
       /* 本人待核对 · 零挤压悬浮灵动浮岛。仅占顶部极轻浮标位，展开列表悬空浮层，不挤压下方三栏高度。 */

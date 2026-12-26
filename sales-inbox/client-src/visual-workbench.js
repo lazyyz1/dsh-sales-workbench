@@ -271,14 +271,47 @@
         }));
     }
 
+    function materialFocusEntry(focus, onOpen) {
+      if (!focus) return null;
+      const { total, recognizing } = focus.counts;
+      if (!total && !recognizing) return null;
+      const close = () => focus.setExpanded(false);
+      const progress = recognizing > 0 && h('small', null, '识别中 ' + recognizing);
+      if (!total) return h('div', { className:'v-material-focus', role:'status' }, '今日材料', progress);
+      return h(Fragment, null,
+        visButton(h(Fragment, null, '今日材料待核 ' + total, progress), () => focus.setExpanded(true),
+          'v-material-focus plain', null, { 'aria-haspopup':'dialog' }),
+        focus.expanded && h(Modal, { title:'今日材料待核', onClose:close },
+          h('div', { className:'line' }, h('h2', null, '今日材料待核 ' + total), h(CloseButton, { onClose:close })),
+          h('ul', { className:'v-shot-jobs v-material-items' }, ...focus.items.map(item => {
+            const shot = item.kind === 'screenshot';
+            const disabled = shot && item.sameBinding === false;
+            return h('li', { key:JSON.stringify([item.kind,item.customerId,item.id]) },
+              h('button', { type:'button', disabled, onClick:() => {
+                if (disabled || !focus.current()) return;
+                close();
+                if (shot) shotJobs.want(item.id);
+                onOpen(item.customerId, null, item.kind === 'speaker_review' ? { customerId:item.customerId, id:item.id } : null);
+              } },
+              h('b', { className:'cut' }, item.customerName),
+              h('span', { className:item.highRisk ? 'orange' : '' }, item.reason),
+              h('small', { className:'push' }, crmStamp(item.at)),
+              disabled && h('small', null, '请切换到上传截图的企微号')));
+          }))));
+    }
+
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
+      focusOwner, focusRevision,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
       const uploadTotals = !legacy && page?.uploadCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
-      for (const job of useShotJobs()) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
+      const jobs = useShotJobs();
+      for (const job of jobs) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
+      const focus = useMaterialFocus(focusOwner, JSON.stringify([account, focusRevision,
+        jobs.map(job => [job.pendingBatchId, job.status, job.sameBinding])]));
       const group = filters.planBucket || 'all';
       const uploadState = filters.uploadState || 'all';
       const pickUpload = key => onChange({ planBucket: 'all', uploadState: key, bucket: 'ALL' });
@@ -294,7 +327,8 @@
           h('div', { className: 'seg' },
             visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
             visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
-          (accounts.length > 0 || onShotJob || onPendingCall) && h('div', { className: 'v-list-tools' },
+          (accounts.length > 0 || (!focus && (onShotJob || onPendingCall)) ||
+            (focus && receptionState && receptionState !== 'exempt' && onReception)) && h('div', { className: 'v-list-tools' },
             receptionState && receptionState !== 'exempt' && onReception && visButton(
               receptionState === 'missing' ? '核验接待号' : receptionState === 'conflict' ? '接待号待复核' :
               accounts.some(a => a.canEditRestriction && a.restriction?.reminder) ? '限加提醒' : '接待与交接',
@@ -310,8 +344,9 @@
               const key = a.corpId + ':' + a.userId;
               return h('option', { key, value: key }, accountName(a));
             })),
-            onShotJob && h(ShotJobsTray, { onOpen: onShotJob }),
-            onPendingCall && visTool('phone-incoming', '待补录音', onPendingCall)),
+            !focus && onShotJob && h(ShotJobsTray, { onOpen: onShotJob }),
+            !focus && onPendingCall && visTool('phone-incoming', '待补录音', onPendingCall)),
+          materialFocusEntry(focus, onOpen),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
               h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',

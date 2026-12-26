@@ -135,6 +135,7 @@ export const DEFAULT_LIMITS = Object.freeze({
 
 const mobile = path => MOBILE_API_PREFIX + path;
 export const COHORT_REVIEW_PATH = mobile('/customers/cohort-review/mine');
+export const MATERIAL_FOCUS_PATH = mobile('/material-focus/mine');
 const customer = mobile('/customers/:id');
 const route = (method, path, auth, options) => Object.freeze({ method, path, auth, ...options });
 const group = (id, owner, ...routes) => Object.freeze({ id, owner, routes: Object.freeze(routes) });
@@ -175,6 +176,7 @@ export const API_CONTRACTS = Object.freeze([
   group('evidence', 'A', route('GET', customer + '/evidence', 'mobile_bearer'), route('GET', customer + '/recording-media', 'signed_mobile_bearer'),
     route('GET', customer + '/screenshot-media', 'signed_mobile_bearer'), route('POST', customer + '/recordings', sales),
     route('POST', customer + '/speaker-review', sales),
+    route('GET', MATERIAL_FOCUS_PATH, 'mobile_bearer'),
     route('POST', customer + '/call-positions', sales), route('GET', mobile('/pending-calls'), sales)),
   group('screenshots', 'A', route('POST', customer + '/screenshots', sales), route('POST', customer + '/screenshots/confirm', sales),
     route('GET', customer + '/screenshots/pending', sales), route('GET', mobile('/screenshot-jobs'), sales),

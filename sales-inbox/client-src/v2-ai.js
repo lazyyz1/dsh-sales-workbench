@@ -113,7 +113,7 @@
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
-          mdBatch: data.mdBatch === true };
+          mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
@@ -138,6 +138,8 @@
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (path === '/material-focus/mine' && (controller.signal.aborted || v2Token?.materialFocus !== true))
+            throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (reviewOwner && v2Token?.cohortReviewFor !== reviewOwner)
             throw v2Error('MOBILE_ACCESS_REVOKED', 403);
           const headers = new Headers(init.headers);

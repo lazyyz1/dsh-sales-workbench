@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { desktopSalesRoute, discardRecordingTail } from '../../sales-inbox/sales-team-gateway.mjs';
 import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
-import { DEFAULT_LIMITS, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
+import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { uploadStream } from '../../sales-inbox/node-http.mjs';
 
@@ -62,6 +62,8 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     if (res.destroyed) return;
     if (current.status === 'unavailable') return fail(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对销售资格');
     if (current.status !== 'ok') {
+      if (path === MATERIAL_FOCUS_PATH && current.denied && current.code === 'MOBILE_ACCESS_REVOKED')
+        return fail(res,403,'MOBILE_SCOPE_FORBIDDEN','仅限本人电脑销售会话');
       if (current.denied) return fail(res,403,current.code || 'PLUGIN_DENIED','当前登录无销售访问权限');
       if (page && method === 'GET') return redirect(res, '/office-login?next=' + encodeURIComponent(salesWorkbenchPath(params)));
       return fail(res,401,current.code || 'LOGIN_REQUIRED','请先通过公司飞书登录');
@@ -70,7 +72,7 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     if (!identity.desktopVerified || !identity.pluginRoles.sales || (route?.mobile && !identity.pcVerified))
       return fail(res,403,'PLUGIN_DENIED','缺少销售入口权限');
     if (req.headers['x-sales-employee-id'] !== undefined && req.headers['x-sales-employee-id'] !== identity.personId)
-      return fail(res,403,'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
+      return fail(res,403,path === MATERIAL_FOCUS_PATH ? 'MOBILE_SCOPE_FORBIDDEN' : 'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
     if (checkPilot && !checkPilot(identity)) return;
 
     if (page && params.get('bind') === '1')

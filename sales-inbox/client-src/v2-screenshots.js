@@ -272,7 +272,14 @@
         },
         originals, warnings,
         // 从任务入口点进来的批次：打开该客户后直接弹出核对。
-        want(id) { if (id !== undefined) want = id; return want; },
+        want(id) {
+          if (id !== undefined) {
+            want = id;
+            // 聚焦入口也可能选中当前正在看的客户，此时不会重新挂载核对区。
+            if (id && v2Token?.materialFocus) for (const listener of listeners) listener([...items]);
+          }
+          return want;
+        },
       };
     })();
     function useShotJobs() {
@@ -345,9 +352,11 @@
       const jobs = useShotJobs();
       const mine = jobs.filter(item => item.customerId === lead.id && item.sameBinding !== false);
       const running = mine.find(item => item.status === 'recognizing');
-      const ready = mine.find(item => item.status === 'pending_confirmation');
+      const wantedBatch = v2Token?.materialFocus ? shotJobs.want() : '';
+      const ready = (wantedBatch && mine.find(item => item.pendingBatchId === wantedBatch && item.status === 'pending_confirmation')) ||
+        mine.find(item => item.status === 'pending_confirmation');
       const live = useRef({});
-      live.current = { running, ready };
+      live.current = { running, ready, draft, reviewOpen };
       const loaded = useRef('');
       const receiveBatch = useRef(null);
       const [failed, setFailed] = useState(null);
@@ -388,11 +397,16 @@
           if (wanted && embedded) { shotJobs.want(''); setReviewOpen(true); }
           return;
         }
-        if (draft || loaded.current === ready.pendingBatchId) return;
+        const picked = wanted && embedded && wantedBatch === ready.pendingBatchId;
+        if (picked && draft) {
+          shotJobs.want('');
+          if (reviewOpen) return;
+        }
+        if (!picked && (draft || loaded.current === ready.pendingBatchId)) return;
         loaded.current = ready.pendingBatchId;
         setNotice(cur => cur?.submitted ? null : cur);
-        void loadPending(ready.pendingBatchId, wanted);
-      }, [ready?.pendingBatchId, draft?.pendingBatchId, busy]);
+        void loadPending(ready.pendingBatchId, wanted, picked ? draft : null);
+      }, [ready?.pendingBatchId, draft?.pendingBatchId, busy, wantedBatch, reviewOpen]);
       receiveBatch.current = (customerId, id, item, terminal) => {
         if (customerId !== lead.id || scope.current?.signal.aborted) return;
         if (item) return showPending(id, item, false);
@@ -406,25 +420,27 @@
         onSaved?.(terminal);
       };
 
-      async function loadPending(id, open) {
+      async function loadPending(id, open, replace = null) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted) return;
         try {
           const data = await v2Request(path + '/pending', { signal, timeoutMs: 20000 });
-          if (signal.aborted) return;
+          if (signal.aborted || loaded.current !== id) return;
           const item = (data?.items || []).find(entry => entry.pendingBatchId === id);
-          if (item) showPending(id, item, open);
+          if (item) showPending(id, item, open, replace);
           else setNotice(cur => cur?.submitted?.includes(id) ? null : cur);
         } catch (error) {
           if (!signal.aborted) setNotice({ error: true, text: error.message });
         }
       }
-      function showPending(id, item, open) {
+      function showPending(id, item, open, replace = null) {
+        // 等待新批次期间仍可继续核对旧草稿。仅替换点选时那份仍收起的草稿。
+        if (replace && (live.current.draft !== replace || live.current.reviewOpen)) return;
         if (item.status === 'failed') {
           setNotice(null);
           return setFailed(item);
         }
-        if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
+        if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || (pending.current && !replace)) return;
         const files = shotJobs.originals.get(id);
         const next = { ...item, targetId: lead.id, warnings: shotJobs.warnings.get(id), ...screenshotDraftImages(item, files) };
         const nextRows = shotDraftRows(item.messages);
@@ -432,7 +448,7 @@
         shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
         setFailed(null);
         setDraft(next); setRows(nextRows); setOriginal(null); setExpanded(false);
-        if (open) shotJobs.want('');
+        if (open && shotJobs.want() === id) shotJobs.want('');
         if (embedded) setReviewOpen(open);
         setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
       }

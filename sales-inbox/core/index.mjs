@@ -67,6 +67,7 @@ import { checkPromisesFromRedlines } from '../modules/merge/callbacks.mjs';
 import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
+import { materialFocusEnabled } from '../modules/merge/auto-filing-policy.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute } from '../modules/sidebar/coach-route.mjs';
@@ -834,6 +835,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       // UI hint only. The read still checks this ticket, its parent and live ownership.
       return { ...issued,
         ...(cohortReviewEnabled(sourceEnv, session.person.id) && { cohortReviewFor: session.person.id }),
+        ...(materialFocusEnabled(sourceEnv, session.person.id) && { materialFocus: true }),
         ...(sourceEnv.DSH_SALES_MATERIAL_REVIEW_UI === '1' && { materialReviewUi: true }),
         ...(sourceEnv.DSH_SALES_MD_BATCH === '1' && { mdBatch: true }) };
     },
@@ -1008,6 +1010,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       }) }),
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
     ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant,
+      sourceEnv, matchesDesktopLogin,
       customerAccess, recordingLinks, screenshotLinks, ratingFor: gradeSuggestions.rating, now,recordings,
       async analyzeSpeakers(actor,source,lead,contacts,signal) {
         if(pauseAi || !hasModel() || sandbox.settings().enabled)return;

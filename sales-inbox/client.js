@@ -3954,6 +3954,15 @@ function screenshotDraftImages(item, localFiles) {
     `;
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      .sales-visual .leftTop .v-material-focus {
+        display:flex; align-items:center; justify-content:center; gap:8px; width:100%;
+        min-height:26px; margin:0 0 8px; padding:3px 8px; border-radius:14px;
+        color:var(--blue); background:var(--surface-hover); font-size:12px; white-space:nowrap;
+      }
+      .sales-visual .v-material-focus small { color:var(--muted); font-size:11px; }
+      .sales-visual .v-material-items button { flex-wrap:wrap; }
+      .sales-visual .v-material-items b { max-width:15em; }
+      .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
       ${v10Ui ? `
 
       /* 本人待核对 · 零挤压悬浮灵动浮岛。仅占顶部极轻浮标位，展开列表悬空浮层，不挤压下方三栏高度。 */
@@ -8978,7 +8987,7 @@ function screenshotDraftImages(item, localFiles) {
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
-          mdBatch: data.mdBatch === true };
+          mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
@@ -9003,6 +9012,8 @@ function screenshotDraftImages(item, localFiles) {
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (path === '/material-focus/mine' && (controller.signal.aborted || v2Token?.materialFocus !== true))
+            throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (reviewOwner && v2Token?.cohortReviewFor !== reviewOwner)
             throw v2Error('MOBILE_ACCESS_REVOKED', 403);
           const headers = new Headers(init.headers);
@@ -10511,7 +10522,14 @@ function screenshotDraftImages(item, localFiles) {
         },
         originals, warnings,
         // 从任务入口点进来的批次：打开该客户后直接弹出核对。
-        want(id) { if (id !== undefined) want = id; return want; },
+        want(id) {
+          if (id !== undefined) {
+            want = id;
+            // 聚焦入口也可能选中当前正在看的客户，此时不会重新挂载核对区。
+            if (id && v2Token?.materialFocus) for (const listener of listeners) listener([...items]);
+          }
+          return want;
+        },
       };
     })();
     function useShotJobs() {
@@ -10584,9 +10602,11 @@ function screenshotDraftImages(item, localFiles) {
       const jobs = useShotJobs();
       const mine = jobs.filter(item => item.customerId === lead.id && item.sameBinding !== false);
       const running = mine.find(item => item.status === 'recognizing');
-      const ready = mine.find(item => item.status === 'pending_confirmation');
+      const wantedBatch = v2Token?.materialFocus ? shotJobs.want() : '';
+      const ready = (wantedBatch && mine.find(item => item.pendingBatchId === wantedBatch && item.status === 'pending_confirmation')) ||
+        mine.find(item => item.status === 'pending_confirmation');
       const live = useRef({});
-      live.current = { running, ready };
+      live.current = { running, ready, draft, reviewOpen };
       const loaded = useRef('');
       const receiveBatch = useRef(null);
       const [failed, setFailed] = useState(null);
@@ -10627,11 +10647,16 @@ function screenshotDraftImages(item, localFiles) {
           if (wanted && embedded) { shotJobs.want(''); setReviewOpen(true); }
           return;
         }
-        if (draft || loaded.current === ready.pendingBatchId) return;
+        const picked = wanted && embedded && wantedBatch === ready.pendingBatchId;
+        if (picked && draft) {
+          shotJobs.want('');
+          if (reviewOpen) return;
+        }
+        if (!picked && (draft || loaded.current === ready.pendingBatchId)) return;
         loaded.current = ready.pendingBatchId;
         setNotice(cur => cur?.submitted ? null : cur);
-        void loadPending(ready.pendingBatchId, wanted);
-      }, [ready?.pendingBatchId, draft?.pendingBatchId, busy]);
+        void loadPending(ready.pendingBatchId, wanted, picked ? draft : null);
+      }, [ready?.pendingBatchId, draft?.pendingBatchId, busy, wantedBatch, reviewOpen]);
       receiveBatch.current = (customerId, id, item, terminal) => {
         if (customerId !== lead.id || scope.current?.signal.aborted) return;
         if (item) return showPending(id, item, false);
@@ -10645,25 +10670,27 @@ function screenshotDraftImages(item, localFiles) {
         onSaved?.(terminal);
       };
 
-      async function loadPending(id, open) {
+      async function loadPending(id, open, replace = null) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted) return;
         try {
           const data = await v2Request(path + '/pending', { signal, timeoutMs: 20000 });
-          if (signal.aborted) return;
+          if (signal.aborted || loaded.current !== id) return;
           const item = (data?.items || []).find(entry => entry.pendingBatchId === id);
-          if (item) showPending(id, item, open);
+          if (item) showPending(id, item, open, replace);
           else setNotice(cur => cur?.submitted?.includes(id) ? null : cur);
         } catch (error) {
           if (!signal.aborted) setNotice({ error: true, text: error.message });
         }
       }
-      function showPending(id, item, open) {
+      function showPending(id, item, open, replace = null) {
+        // 等待新批次期间仍可继续核对旧草稿。仅替换点选时那份仍收起的草稿。
+        if (replace && (live.current.draft !== replace || live.current.reviewOpen)) return;
         if (item.status === 'failed') {
           setNotice(null);
           return setFailed(item);
         }
-        if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
+        if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || (pending.current && !replace)) return;
         const files = shotJobs.originals.get(id);
         const next = { ...item, targetId: lead.id, warnings: shotJobs.warnings.get(id), ...screenshotDraftImages(item, files) };
         const nextRows = shotDraftRows(item.messages);
@@ -10671,7 +10698,7 @@ function screenshotDraftImages(item, localFiles) {
         shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
         setFailed(null);
         setDraft(next); setRows(nextRows); setOriginal(null); setExpanded(false);
-        if (open) shotJobs.want('');
+        if (open && shotJobs.want() === id) shotJobs.want('');
         if (embedded) setReviewOpen(open);
         setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
       }
@@ -11929,14 +11956,47 @@ function screenshotDraftImages(item, localFiles) {
         }));
     }
 
+    function materialFocusEntry(focus, onOpen) {
+      if (!focus) return null;
+      const { total, recognizing } = focus.counts;
+      if (!total && !recognizing) return null;
+      const close = () => focus.setExpanded(false);
+      const progress = recognizing > 0 && h('small', null, '识别中 ' + recognizing);
+      if (!total) return h('div', { className:'v-material-focus', role:'status' }, '今日材料', progress);
+      return h(Fragment, null,
+        visButton(h(Fragment, null, '今日材料待核 ' + total, progress), () => focus.setExpanded(true),
+          'v-material-focus plain', null, { 'aria-haspopup':'dialog' }),
+        focus.expanded && h(Modal, { title:'今日材料待核', onClose:close },
+          h('div', { className:'line' }, h('h2', null, '今日材料待核 ' + total), h(CloseButton, { onClose:close })),
+          h('ul', { className:'v-shot-jobs v-material-items' }, ...focus.items.map(item => {
+            const shot = item.kind === 'screenshot';
+            const disabled = shot && item.sameBinding === false;
+            return h('li', { key:JSON.stringify([item.kind,item.customerId,item.id]) },
+              h('button', { type:'button', disabled, onClick:() => {
+                if (disabled || !focus.current()) return;
+                close();
+                if (shot) shotJobs.want(item.id);
+                onOpen(item.customerId, null, item.kind === 'speaker_review' ? { customerId:item.customerId, id:item.id } : null);
+              } },
+              h('b', { className:'cut' }, item.customerName),
+              h('span', { className:item.highRisk ? 'orange' : '' }, item.reason),
+              h('small', { className:'push' }, crmStamp(item.at)),
+              disabled && h('small', null, '请切换到上传截图的企微号')));
+          }))));
+    }
+
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
+      focusOwner, focusRevision,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
       const uploadTotals = !legacy && page?.uploadCounts;
       // 截图后台识别的状态挂在客户行上：待核对优先于识别中。
       const shots = new Map();
-      for (const job of useShotJobs()) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
+      const jobs = useShotJobs();
+      for (const job of jobs) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
+      const focus = useMaterialFocus(focusOwner, JSON.stringify([account, focusRevision,
+        jobs.map(job => [job.pendingBatchId, job.status, job.sameBinding])]));
       const group = filters.planBucket || 'all';
       const uploadState = filters.uploadState || 'all';
       const pickUpload = key => onChange({ planBucket: 'all', uploadState: key, bucket: 'ALL' });
@@ -11952,7 +12012,8 @@ function screenshotDraftImages(item, localFiles) {
           h('div', { className: 'seg' },
             visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
             visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
-          (accounts.length > 0 || onShotJob || onPendingCall) && h('div', { className: 'v-list-tools' },
+          (accounts.length > 0 || (!focus && (onShotJob || onPendingCall)) ||
+            (focus && receptionState && receptionState !== 'exempt' && onReception)) && h('div', { className: 'v-list-tools' },
             receptionState && receptionState !== 'exempt' && onReception && visButton(
               receptionState === 'missing' ? '核验接待号' : receptionState === 'conflict' ? '接待号待复核' :
               accounts.some(a => a.canEditRestriction && a.restriction?.reminder) ? '限加提醒' : '接待与交接',
@@ -11968,8 +12029,9 @@ function screenshotDraftImages(item, localFiles) {
               const key = a.corpId + ':' + a.userId;
               return h('option', { key, value: key }, accountName(a));
             })),
-            onShotJob && h(ShotJobsTray, { onOpen: onShotJob }),
-            onPendingCall && visTool('phone-incoming', '待补录音', onPendingCall)),
+            !focus && onShotJob && h(ShotJobsTray, { onOpen: onShotJob }),
+            !focus && onPendingCall && visTool('phone-incoming', '待补录音', onPendingCall)),
+          materialFocusEntry(focus, onOpen),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
               h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',
@@ -13366,6 +13428,65 @@ function screenshotDraftImages(item, localFiles) {
         window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
     }
 
+    function useMaterialFocus(owner, revision) {
+      const enabled = useV2UiFlag('materialFocus') === true && Boolean(owner);
+      const [result, setResult] = useState(null);
+      const [expanded, setExpanded] = useState(false);
+      const clearEpoch = useRef(0);
+      const readRef = useRef(null);
+      useEffect(() => {
+        if (!enabled) return;
+        let controller, denied = null;
+        function clear() {
+          ++clearEpoch.current;
+          controller?.abort();
+          setResult(null);
+          setExpanded(false);
+        }
+        async function read() {
+          const ticket = v2Token;
+          if (ticket === denied || ticket?.materialFocus !== true) return;
+          controller?.abort();
+          controller = new AbortController();
+          const { signal } = controller;
+          try {
+            const data = await v2Request('/material-focus/mine', { signal });
+            if (signal.aborted || ticket !== v2Token) return;
+            if (data?.schemaVersion !== 1 || !Array.isArray(data.items) || data.counts?.total !== data.items.length)
+              return clear();
+            if (!data.items.length) setExpanded(false);
+            setResult({ owner, ticket, epoch:clearEpoch.current, data });
+          } catch (error) {
+            if (signal.aborted || ticket !== v2Token) return;
+            if ([401,403,404].includes(error.status) || v2Revocation(error.code)) denied = ticket;
+            clear();
+          }
+        }
+        function switchAccount() {
+          clear();
+          void read();
+        }
+        const events = { 'sales-customer-updated':read, 'sales-account-changed':switchAccount,
+          focus:read, online:read, pageshow:read, pagehide:clear };
+        for (const [name, fn] of Object.entries(events)) window.addEventListener(name, fn);
+        v2SessionListeners.add(switchAccount);
+        reviewInvalidations.add(read);
+        readRef.current = read;
+        return () => {
+          readRef.current = null;
+          for (const [name, fn] of Object.entries(events)) window.removeEventListener(name, fn);
+          v2SessionListeners.delete(switchAccount);
+          reviewInvalidations.delete(read);
+          clear();
+        };
+      }, [enabled, owner]);
+      // 首次读取和普通刷新共用入口。仅清空清单时作废已展示行的点击回调。
+      useEffect(() => { void readRef.current?.(); }, [enabled, owner, revision]);
+      if (!enabled || result?.owner !== owner || result.ticket !== v2Token) return null;
+      return { ...result.data, expanded, setExpanded,
+        current: () => clearEpoch.current === result.epoch && result.ticket === v2Token };
+    }
+
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
@@ -13400,6 +13521,18 @@ function screenshotDraftImages(item, localFiles) {
       const [queue, setQueue] = useState(null);
       const [legacy, setLegacy] = useState(false);
       const [sessionRevoked, setSessionRevoked] = useState(false);
+      const [materialJump, setMaterialJump] = useState(null);
+      useEffect(() => {
+        if (!materialJump) return;
+        const forget = () => setMaterialJump(null);
+        if (sessionRevoked || !v2Token?.materialFocus) return forget();
+        window.addEventListener('sales-account-changed', forget);
+        v2SessionListeners.add(forget);
+        return () => {
+          window.removeEventListener('sales-account-changed', forget);
+          v2SessionListeners.delete(forget);
+        };
+      }, [materialJump, sessionRevoked, tools.personId]);
       const cycle = useRef(null);
       const requestedFilters = useRef(filters);
       const listSeqRef = useRef(0);
@@ -13420,7 +13553,8 @@ function screenshotDraftImages(item, localFiles) {
           return next;
         });
       }
-      function open(id, task) {
+      function open(id, task, material = null) {
+        setMaterialJump(material);
         setTaskFocus(task || null);
         setSelectedId(id);
         onSelectCustomer?.(id);
@@ -13682,6 +13816,7 @@ function screenshotDraftImages(item, localFiles) {
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             receptionState: tools.receptionState, onReception: tools.onAccounts,
+            focusOwner: sessionRevoked ? null : tools.personId, focusRevision: [revision, planRevision],
             onPendingCall: openPendingCalls,
             onShotJob: tools.canQueryShots === false ? null : job => {
               if (!job.call) shotJobs.want(job.pendingBatchId);
@@ -13689,6 +13824,7 @@ function screenshotDraftImages(item, localFiles) {
             } }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
+            materialJump: materialJump?.customerId === activeId ? materialJump : null,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
             onPlanChanged: changed, onChanged: changed, onGone: releaseGoneCustomer,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
@@ -14263,7 +14399,7 @@ function screenshotDraftImages(item, localFiles) {
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onGone, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onGone, onArchiveSettings, focusTask, materialJump, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -14359,6 +14495,10 @@ function screenshotDraftImages(item, localFiles) {
       const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
       const factsProfile = useCustomerFactsProfile(id, profileRevision);
+      useEffect(() => {
+        if (materialJump && mayWrite && !gone && v2Token?.materialFocus)
+          locate({ id:materialJump.id, sourceType:'material' });
+      }, [materialJump, mayWrite, gone]);
       // 从军师页点「原文」过来：客户详情就绪后定位一次
       useEffect(() => {
         if (!coachReturn?.source || !detail || gone) return;
@@ -16166,8 +16306,9 @@ function callPendingList({request,signal,onSelect,customerId}) {
         return { hint: '未找到对应速记原文，可能已撤回或超出最近记录范围。' };
       }
       const rec = /^recording:(.+):\d+$/.exec(id);
-      if (rec || jump.sourceType === 'phone_asr') {
+      if (rec || jump.sourceType === 'phone_asr' || jump.sourceType === 'material') {
         const row = rows.find(item => item.rec?.recordingId === (rec?.[1] || id));
+        if (jump.sourceType === 'material' && row) return { key:row.key, hint:'已定位待核材料，请查看转写并核对发言人。' };
         if (row) return { key: row.key, hint: '已定位原录音，请播放核对。' };
         if (rec) return { hint: '对应录音已不可用，请核对最新材料。' };
       }
@@ -16319,7 +16460,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
         } else if (rec?.kind==='markdown') {
-          content.push(h('div',{...props,className:'internal call-position'},
+          content.push(h('div',{...props,className:'internal call-position' + (match && jump?.sourceType === 'material' ? ' v-match' : '')},
             h('div',{className:'call-line'},visIcon('file'),h('b',null,rec.phoneTranscript?'MD · 通话转录（按通话去重）':'MD 转写文档 · 未计通话'),visualTime(rec.occurredAt),
               h('button',{type:'button',className:'txt',onClick:()=>onTranscript(rec)},'查看转写'))));
         } else if (rec) {

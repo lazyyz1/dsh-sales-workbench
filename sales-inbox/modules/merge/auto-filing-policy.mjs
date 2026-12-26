@@ -13,6 +13,12 @@ export function parseEmployeeAllowlist(raw) {
   return employees;
 }
 
+export function materialFocusEnabled(env, personId) {
+  if (env?.DSH_SALES_MATERIAL_FOCUS !== '1' || typeof personId !== 'string' || !personId.trim()) return false;
+  const list = env.DSH_SALES_MATERIAL_FOCUS_EMPLOYEES;
+  return list === undefined || parseEmployeeAllowlist(list)?.has(personId) === true;
+}
+
 export function parseSinceMs(raw) {
   if (typeof raw !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(raw)) return NaN;

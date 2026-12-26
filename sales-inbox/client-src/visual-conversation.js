@@ -171,8 +171,9 @@
         return { hint: '未找到对应速记原文，可能已撤回或超出最近记录范围。' };
       }
       const rec = /^recording:(.+):\d+$/.exec(id);
-      if (rec || jump.sourceType === 'phone_asr') {
+      if (rec || jump.sourceType === 'phone_asr' || jump.sourceType === 'material') {
         const row = rows.find(item => item.rec?.recordingId === (rec?.[1] || id));
+        if (jump.sourceType === 'material' && row) return { key:row.key, hint:'已定位待核材料，请查看转写并核对发言人。' };
         if (row) return { key: row.key, hint: '已定位原录音，请播放核对。' };
         if (rec) return { hint: '对应录音已不可用，请核对最新材料。' };
       }
@@ -324,7 +325,7 @@
             h('div', { className: 'row quiet' }, visIcon('lock'), '内部记录 · ' + time + (note.actor ? ' · ' + note.actor : '')),
             [note.text, ...(note.quickTags || [])].filter(Boolean).join(' · ')));
         } else if (rec?.kind==='markdown') {
-          content.push(h('div',{...props,className:'internal call-position'},
+          content.push(h('div',{...props,className:'internal call-position' + (match && jump?.sourceType === 'material' ? ' v-match' : '')},
             h('div',{className:'call-line'},visIcon('file'),h('b',null,rec.phoneTranscript?'MD · 通话转录（按通话去重）':'MD 转写文档 · 未计通话'),visualTime(rec.occurredAt),
               h('button',{type:'button',className:'txt',onClick:()=>onTranscript(rec)},'查看转写'))));
         } else if (rec) {

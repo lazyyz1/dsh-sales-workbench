@@ -7,11 +7,12 @@ import { customerFlags } from '../mobile-api/customer-access.mjs';
 import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
 import { assertSalesTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
-import { DEFAULT_LIMITS, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
+import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, MOBILE_API_PREFIX, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
+import { collectMaterialFocus, pendingCallSlots } from './material-focus.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
 function operation(path, method, contentType, bodyLimit) {
-  const full = '/sales/m-api/' + path;
+  const full = path.startsWith('/') ? path : MOBILE_API_PREFIX + '/' + path;
   return { path: full, kind: 'exact', transport: 'web', access: 'team', methods: [method],
     matcher: new RegExp('^' + full.replace(':id', '([A-Za-z0-9_.-]{1,128})') + '$'),
     ...(contentType && { contentType, bodyLimit }) };
@@ -20,6 +21,7 @@ const evidence = operation('customers/:id/evidence', 'GET');
 const speakers = operation('customers/:id/speaker-review','POST','application/json',DEFAULT_LIMITS.speakerReviewMaxBytes);
 const changeCall = operation('customers/:id/call-positions', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const pendingCalls = operation('pending-calls', 'GET');
+const materialFocus = operation(MATERIAL_FOCUS_PATH, 'GET');
 const upload = operation('customers/:id/screenshots', 'POST', 'multipart/form-data', DEFAULT_LIMITS.screenshotRequestMaxBytes);
 const pendingShots = operation('customers/:id/screenshots/pending', 'GET');
 const shotJobs = operation('screenshot-jobs', 'GET');
@@ -27,7 +29,7 @@ const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'applicat
 const discard = operation('customers/:id/screenshots/discard', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const alerts = operation('redline/alerts', 'GET');
 const resolve = operation('redline/alerts/:id/resolve', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
-export const evidenceRouteSpecs = [evidence, speakers, changeCall, pendingCalls, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
+export const evidenceRouteSpecs = [evidence, speakers, changeCall, pendingCalls, materialFocus, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
 
 function pageLimit(value) {
   if (value === undefined) return undefined;
@@ -35,14 +37,20 @@ function pageLimit(value) {
   return Number(value);
 }
 
-export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now }) {
+export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, ratingFor, now,
+  sourceEnv, matchesDesktopLogin }) {
   async function handle(spec, request) {
     const url = new URL(request.url);
     const match = spec.matcher.exec(url.pathname);
     if (!match) throw missing();
     if (!spec.methods.includes(request.method)) throw wrongMethod();
     const review = spec === alerts || spec === resolve;
-    const identity = { ...mobileAuth(request, { customer: !review }), customerAccess };
+    const identity = { ...mobileAuth(request, { customer: !review && spec !== materialFocus }), customerAccess };
+    if (spec === materialFocus) {
+      parameters(url.searchParams, []);
+      return collectMaterialFocus({ mobile, storage, identity, sourceEnv, ratingFor, now,
+        matchesLogin: () => matchesDesktopLogin(request.headers.get('cookie'), identity.session) });
+    }
     const actor = evidenceActor(identity);
     const tenant = tenantKey();
     const { db, redline, screenshots, jobs, evidence: store } = mobile.services();
@@ -91,18 +99,8 @@ export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio
         assertSalesTenant(identity);
         const { access } = customerAccess.snapshot(identity);
         const items = [];
-        const candidates = db.prepare(`SELECT id FROM customers WHERE owner_id=? AND id IN (
-          SELECT customer_id FROM evidence_messages
-          WHERE tenant_key=? AND source='screenshot_vlm' AND revoked_at IS NULL AND content LIKE '%通话%'
-          UNION SELECT customer FROM call_positions WHERE tenant=?)`).all(actor.realActorId,tenant,tenant);
-        for (const { id } of candidates) {
-          const lead = storage.getCustomer(id)?.body;
-          if (!lead || lead.owner?.id !== actor.realActorId || !access(lead)?.canEdit) continue;
-          const slots = callPositions(db, { tenantId:tenant,corpId:lead.wecom.corpId,customerId:id });
-          for (const slot of slots) if (['pending','later','failed'].includes(slot.status)) {
-            items.push({ customerId:id, name:lead.name, ...slot });
-          }
-        }
+        for (const { lead, slot } of pendingCallSlots(db, storage, tenant, actor.realActorId, access))
+          items.push({ customerId:lead.id, name:lead.name, ...slot });
         return { items:items.sort((a,b) => b.at.localeCompare(a.at)) };
       });
     }

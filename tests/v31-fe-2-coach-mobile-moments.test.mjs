@@ -29,6 +29,178 @@ const findAll = (node, match, out = []) => {
 };
 const buttonOf = (tree, label) => findAll(tree, n => n.tag === 'button' && textOf(n) === label)[0];
 
+function focusList(t, respond, flags = () => ({ materialFocus:true })) {
+  const f = pc(['VisualList','v2Session','v2ResetSession','shotJobs','ShotJobsTray','Modal'],respond,flags);
+  t.after(f.dispose);
+  const opened = [];
+  const draw = (props = {}) => f.draw('VisualList',{ page:{}, items:[], filters:{scope:'mine'}, focusOwner:'P-one',
+    onShotJob() {}, onPendingCall() {}, onOpen:(...args) => opened.push(plain(args)), ...props });
+  return { ...f, draw, opened };
+}
+const focusItems = [
+  ['screenshot','甲','高风险截图待核对'],['screenshot','乙','待核对截图'],
+  ['pending_call','丙','通话待补录音'],['speaker_review','丁','多人录音待核说话人'],
+  ['speaker_review','戊','MD 待确认客户本人发言'],
+].map(([kind,customerName,reason],i) => ({kind,customerName,reason,id:'item'+i,customerId:'c'+i,
+  at:'2026-12-25T02:00:00Z',sameBinding:i!==1,materialKind:i===4?'markdown':'audio'}));
+const focusResponse = (items = focusItems, recognizing = 0) =>
+  Response.json({ schemaVersion:1, counts:{total:items.length,recognizing}, items });
+
+test('P1-A 关态零请求，空清单不占位，识别中单独展示，失权立即收起', async t => {
+  let flag = false, response = () => focusResponse([]);
+  const f = focusList(t, () => response(), () => ({materialFocus:flag}));
+  await f.api.v2Session();
+  const old = f.draw();
+  assert.equal(findAll(old,n=>n.tag===f.api.ShotJobsTray).length,1);
+  assert.equal(findAll(old,n=>n.props?.['aria-label']==='待补录音').length,1);
+  f.events.dispatchEvent(new Event('focus'));
+  assert.doesNotMatch(textOf(f.draw()),/今日材料/);
+  assert.equal(f.calls.length,0);
+  flag = true;
+  await f.api.v2Session(true);
+  f.draw();
+  await settle();
+  assert.doesNotMatch(textOf(f.draw()),/今日材料/);
+  assert.deepEqual(f.calls.map(c=>c.path),['/material-focus/mine']);
+  response = () => focusResponse([],2);
+  f.events.dispatchEvent(new Event('sales-customer-updated'));
+  await settle();
+  assert.match(textOf(f.draw()),/今日材料识别中 2/);
+  assert.doesNotMatch(textOf(f.draw()),/今日材料待核/);
+  assert.doesNotMatch(textOf(f.draw({focusOwner:null})),/今日材料/);
+  assert.equal(f.calls.length,2);
+});
+
+test('P1-A 单入口弹层合并提醒，异号禁用，截图、补录、音频及 MD 跳到原客户', async t => {
+  const f = focusList(t, () => focusResponse());
+  await f.api.v2Session();
+  f.draw();
+  await settle();
+  for (const i of [1,0,2,3,4]) {
+    const list = f.draw();
+    assert.equal(findAll(list,n=>n.tag===f.api.ShotJobsTray || n.props?.['aria-label']==='待补录音').length,0);
+    buttonOf(list,'今日材料待核 5').props.onClick();
+    const modal = findAll(f.draw(),n=>n.tag===f.api.Modal)[0];
+    assert.match(textOf(modal),/切换到上传截图的企微号/);
+    const row = findAll(modal,n=>n.tag==='li')[i].children[0];
+    assert.match(textOf(row),/2026-12-25 10:00/);
+    assert.equal(row.props.disabled,i===1);
+    row.props.onClick();
+    if (i===1) { assert.equal(f.opened.length,0); continue; }
+    assert.equal(findAll(f.draw(),n=>n.tag===f.api.Modal).length,0);
+    assert.deepEqual(f.opened.at(-1),['c'+i,null,i>=3?{customerId:'c'+i,id:'item'+i}:null]);
+    if (!i) assert.equal(f.api.shotJobs.want(),'item0');
+  }
+  assert.deepEqual(f.calls.map(c=>[c.path,c.method]),[['/material-focus/mine','GET']]);
+});
+
+test('P1-A 客户更新、截图轮询和账号筛选静默刷新，弹层不闪退且在途可点，空清单收起', async t => {
+  const reads = [];
+  const f = focusList(t, path => {
+    if (path === '/screenshot-jobs') return Response.json({items:[{pendingBatchId:'shot0',status:'recognizing'}]});
+    const gate = Promise.withResolvers();
+    reads.push(gate);
+    return gate.promise;
+  });
+  const props = {focusRevision:1};
+  const draw = () => f.draw(props);
+  function checkOpen(tree) {
+    assert.equal(findAll(tree,n=>n.tag===f.api.ShotJobsTray || n.props?.['aria-label']==='待补录音').length,0);
+    const modal = findAll(tree,n=>n.tag===f.api.Modal)[0];
+    assert.match(textOf(modal),/高风险截图待核对/);
+    return findAll(modal,n=>n.tag==='li')[0].children[0];
+  }
+  await f.api.v2Session();
+  draw();
+  await settle();
+  assert.equal(reads.length,1);
+  reads[0].resolve(focusResponse());
+  await settle();
+  buttonOf(draw(),'今日材料待核 5').props.onClick();
+  const row = checkOpen(draw());
+  props.focusRevision++;
+  checkOpen(draw());
+  await settle();
+  checkOpen(draw());
+  assert.equal(reads.length,2);
+  reads[1].resolve(focusResponse());
+  await settle();
+  checkOpen(draw());
+  await f.api.shotJobs.kick(true);
+  checkOpen(draw());
+  await settle();
+  assert.equal(reads.length,3);
+  checkOpen(draw()).props.onClick();
+  assert.deepEqual(f.opened,[['c0',null,null]]);
+  buttonOf(draw(),'今日材料待核 5').props.onClick();
+  props.account = 'corp:user';
+  checkOpen(draw());
+  await settle();
+  assert.equal(reads.length,4);
+  reads[3].resolve(focusResponse([]));
+  reads[2].resolve(focusResponse());
+  await settle();
+  assert.doesNotMatch(textOf(draw()),/今日材料/);
+  f.events.dispatchEvent(new Event('focus'));
+  await settle();
+  reads[4].resolve(focusResponse());
+  await settle();
+  assert.equal(findAll(draw(),n=>n.tag===f.api.Modal).length,0);
+  f.events.dispatchEvent(new Event('pagehide'));
+  row.props.onClick();
+  assert.equal(f.opened.length,1);
+});
+
+test('P1-A 换账号、刷新、重置、迟到响应和错误均不能恢复旧清单', async t => {
+  const reads = [];
+  const f = focusList(t, (path,json,calls,init)=>new Promise(resolve=>reads.push({resolve,signal:init.signal})));
+  const fire = async name => { f.events.dispatchEvent(new Event(name)); await settle(); };
+  await f.api.v2Session();
+  f.draw();
+  await settle();
+  await fire('online');
+  assert.equal(reads[0].signal.aborted,true);
+  reads[1].resolve(focusResponse());
+  await settle();
+  buttonOf(f.draw(),'今日材料待核 5').props.onClick();
+  const stale = findAll(f.draw(),n=>n.tag==='li')[0].children[0];
+  await fire('sales-account-changed');
+  assert.doesNotMatch(textOf(f.draw()),/今日材料|高风险截图/);
+  stale.props.onClick();
+  assert.equal(f.opened.length,0);
+  reads[2].resolve(focusResponse([focusItems[2]]));
+  reads[0].resolve(focusResponse());
+  await settle();
+  assert.match(textOf(f.draw()),/今日材料待核 1/);
+  for (const status of [401,403,404]) {
+    await fire('focus');
+    reads.at(-1).resolve(Response.json({}, {status}));
+    await settle();
+    assert.doesNotMatch(textOf(f.draw()),/今日材料/);
+    const count = reads.length;
+    await fire('online');
+    f.draw({focusRevision:count});
+    await settle();
+    f.draw({focusRevision:count,account:'corp:user'});
+    await settle();
+    f.draw();
+    await settle();
+    assert.equal(reads.length,count);
+    await f.api.v2Session(true);
+    await settle();
+    assert.equal(reads.length,count+1);
+    reads.at(-1).resolve(focusResponse());
+    await settle();
+    assert.match(textOf(f.draw()),/今日材料待核 5/);
+  }
+  await fire('focus');
+  f.api.v2ResetSession();
+  assert.ok(reads.at(-1).signal.aborted);
+  reads.at(-1).resolve(focusResponse());
+  await settle();
+  assert.doesNotMatch(textOf(f.draw()),/今日材料/);
+});
+
 // 在隔离环境里跑电脑端真实组件，状态和副作用跨重绘保留。
 function pc(exportNames, respond, sessionFields = () => ({})) {
   let factory;
@@ -266,7 +438,7 @@ const image = name => new File(['图片' + name], name, { type: 'image/png' });
 const message = (index, more = {}) => ({ index, imageIndex: 0, direction: 'incoming', content: '第' + index + '句', occurredAt: '2026-12-20T02:00:00.000Z', ...more });
 function shots(respond, more = {}, sessionFields) {
   const triggerUploadRef = {}, seen = { reused: [], saved: [], revoked: [] };
-  const f = pc(['ScreenshotImport', 'v2Session', 'v2ResetSession'], respond, sessionFields);
+  const f = pc(['ScreenshotImport', 'v2Session', 'v2ResetSession', 'shotJobs'], respond, sessionFields);
   const props = { lead: { id: customer, name: '张校长' }, compact: true, triggerUploadRef,
     onReuse: ids => seen.reused.push(...plain(ids)), onSaved: row => seen.saved.push(row), onEvidenceRevoked: id => seen.revoked.push(id), ...more };
   const draw = () => f.draw('ScreenshotImport', props);
@@ -277,6 +449,69 @@ function shots(respond, more = {}, sessionFields) {
 const materialOn = () => ({ materialReviewUi: true });
 const reviewRows = tree => findAll(tree, n => n.props?.className === 'sales-shot-row');
 const reviewBubbles = tree => findAll(tree, n => n.tag?.name === 'ShotBubble');
+async function focusShots(t, waitForSwitch) {
+  const jobs = ['shot0','shot1'].map(pendingBatchId => ({pendingBatchId,customerId:customer,
+    sameBinding:true,status:'pending_confirmation'}));
+  const f = shots(async (path, json, calls) => {
+    if (path === '/screenshot-jobs') return Response.json({items:jobs});
+    assert.equal(path,'/customers/'+customer+'/screenshots/pending');
+    if (calls.filter(c=>c.path===path).length === 2) await waitForSwitch;
+    return Response.json({items:jobs.map((job,i)=>({...job,messages:[message(i)]}))});
+  }, {embedded:true,shotDrafts:{current:new Map()}}, () => ({materialFocus:true}));
+  t.after(f.dispose);
+  await f.api.shotJobs.kick(true);
+  f.draw();
+  await settle();
+  assert.match(textOf(f.draw()),/继续核对截图/);
+  f.pick = async id => {
+    f.api.shotJobs.want(id);
+    f.draw();
+    await settle();
+    const view = f.draw();
+    assert.equal(f.api.shotJobs.want(),'');
+    return reviewBubbles(view)[0].props;
+  };
+  return f;
+}
+
+test('P1-A 同户自动载入 shot0 后可点选 shot1 并再次打开同一批次', async t => {
+  const f = await focusShots(t);
+  assert.equal((await f.pick('shot1')).value,'第1句');
+  buttonOf(f.draw(),'稍后核对').props.onClick();
+  assert.match(textOf(f.draw()),/继续核对截图/);
+  assert.equal((await f.pick('shot1')).value,'第1句');
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/pending')).length,2);
+});
+
+test('P1-A 同户 shot0 核对中点选 shot1 不覆盖未保存编辑，也不延迟跳转', async t => {
+  const f = await focusShots(t);
+  const bubble = await f.pick('shot0');
+  assert.equal(bubble.value,'第0句');
+  bubble.onChange('尚未保存的修订');
+  f.draw();
+  assert.equal((await f.pick('shot1')).value,'尚未保存的修订');
+  buttonOf(f.draw(),'稍后核对').props.onClick();
+  f.draw();
+  assert.equal((await f.pick('shot0')).value,'尚未保存的修订');
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/pending')).length,1);
+});
+
+test('P1-A 同户切换在途重新打开 shot0，迟到的 shot1 不覆盖编辑', async t => {
+  const gate = Promise.withResolvers();
+  const f = await focusShots(t,gate.promise);
+  f.api.shotJobs.want('shot1');
+  f.draw();
+  await settle();
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/pending')).length,2);
+  buttonOf(f.draw(),'继续核对截图 · 1 条待确认').props.onClick();
+  reviewBubbles(f.draw())[0].props.onChange('重新打开后修订');
+  f.draw();
+  gate.resolve();
+  await settle();
+  assert.equal(reviewBubbles(f.draw())[0].props.value,'重新打开后修订');
+  assert.equal(f.api.shotJobs.want(),'');
+});
+
 const reviewPanel = tree => findAll(tree, n => n.tag?.name === 'VisualShotOriginals')[0];
 const reviewMessages = () => Array.from({length:9}, (_, i) => message(i, {
   content: i === 2 ? '报价 120 元' : i === 6 ? '明天回电' : '收到',

@@ -765,6 +765,65 @@
         window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
     }
 
+    function useMaterialFocus(owner, revision) {
+      const enabled = useV2UiFlag('materialFocus') === true && Boolean(owner);
+      const [result, setResult] = useState(null);
+      const [expanded, setExpanded] = useState(false);
+      const clearEpoch = useRef(0);
+      const readRef = useRef(null);
+      useEffect(() => {
+        if (!enabled) return;
+        let controller, denied = null;
+        function clear() {
+          ++clearEpoch.current;
+          controller?.abort();
+          setResult(null);
+          setExpanded(false);
+        }
+        async function read() {
+          const ticket = v2Token;
+          if (ticket === denied || ticket?.materialFocus !== true) return;
+          controller?.abort();
+          controller = new AbortController();
+          const { signal } = controller;
+          try {
+            const data = await v2Request('/material-focus/mine', { signal });
+            if (signal.aborted || ticket !== v2Token) return;
+            if (data?.schemaVersion !== 1 || !Array.isArray(data.items) || data.counts?.total !== data.items.length)
+              return clear();
+            if (!data.items.length) setExpanded(false);
+            setResult({ owner, ticket, epoch:clearEpoch.current, data });
+          } catch (error) {
+            if (signal.aborted || ticket !== v2Token) return;
+            if ([401,403,404].includes(error.status) || v2Revocation(error.code)) denied = ticket;
+            clear();
+          }
+        }
+        function switchAccount() {
+          clear();
+          void read();
+        }
+        const events = { 'sales-customer-updated':read, 'sales-account-changed':switchAccount,
+          focus:read, online:read, pageshow:read, pagehide:clear };
+        for (const [name, fn] of Object.entries(events)) window.addEventListener(name, fn);
+        v2SessionListeners.add(switchAccount);
+        reviewInvalidations.add(read);
+        readRef.current = read;
+        return () => {
+          readRef.current = null;
+          for (const [name, fn] of Object.entries(events)) window.removeEventListener(name, fn);
+          v2SessionListeners.delete(switchAccount);
+          reviewInvalidations.delete(read);
+          clear();
+        };
+      }, [enabled, owner]);
+      // 首次读取和普通刷新共用入口。仅清空清单时作废已展示行的点击回调。
+      useEffect(() => { void readRef.current?.(); }, [enabled, owner, revision]);
+      if (!enabled || result?.owner !== owner || result.ticket !== v2Token) return null;
+      return { ...result.data, expanded, setExpanded,
+        current: () => clearEpoch.current === result.epoch && result.ticket === v2Token };
+    }
+
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
@@ -799,6 +858,18 @@
       const [queue, setQueue] = useState(null);
       const [legacy, setLegacy] = useState(false);
       const [sessionRevoked, setSessionRevoked] = useState(false);
+      const [materialJump, setMaterialJump] = useState(null);
+      useEffect(() => {
+        if (!materialJump) return;
+        const forget = () => setMaterialJump(null);
+        if (sessionRevoked || !v2Token?.materialFocus) return forget();
+        window.addEventListener('sales-account-changed', forget);
+        v2SessionListeners.add(forget);
+        return () => {
+          window.removeEventListener('sales-account-changed', forget);
+          v2SessionListeners.delete(forget);
+        };
+      }, [materialJump, sessionRevoked, tools.personId]);
       const cycle = useRef(null);
       const requestedFilters = useRef(filters);
       const listSeqRef = useRef(0);
@@ -819,7 +890,8 @@
           return next;
         });
       }
-      function open(id, task) {
+      function open(id, task, material = null) {
+        setMaterialJump(material);
         setTaskFocus(task || null);
         setSelectedId(id);
         onSelectCustomer?.(id);
@@ -1081,6 +1153,7 @@
             showAgenda: schedule, agendaCount: scheduleData?.counts?.active ?? null, legacy, currentLabel,
             account: wecomAccount, accounts: tools.accounts || [], onAccount: tools.onAccount,
             receptionState: tools.receptionState, onReception: tools.onAccounts,
+            focusOwner: sessionRevoked ? null : tools.personId, focusRevision: [revision, planRevision],
             onPendingCall: openPendingCalls,
             onShotJob: tools.canQueryShots === false ? null : job => {
               if (!job.call) shotJobs.want(job.pendingBatchId);
@@ -1088,6 +1161,7 @@
             } }),
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
+            materialJump: materialJump?.customerId === activeId ? materialJump : null,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
             onPlanChanged: changed, onChanged: changed, onGone: releaseGoneCustomer,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
@@ -1662,7 +1736,7 @@
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onGone, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onGone, onArchiveSettings, focusTask, materialJump, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -1758,6 +1832,10 @@
       const mayWrite = Boolean(!revokedWrite && canEdit && detail && detail.canEdit !== false && !detail.readOnly &&
         !detail.customer?.readOnly && detail.customer?.canEdit !== false);
       const factsProfile = useCustomerFactsProfile(id, profileRevision);
+      useEffect(() => {
+        if (materialJump && mayWrite && !gone && v2Token?.materialFocus)
+          locate({ id:materialJump.id, sourceType:'material' });
+      }, [materialJump, mayWrite, gone]);
       // 从军师页点「原文」过来：客户详情就绪后定位一次
       useEffect(() => {
         if (!coachReturn?.source || !detail || gone) return;
