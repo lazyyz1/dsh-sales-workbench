@@ -13,7 +13,22 @@
         originalTime: message.occurredAt,
         direction: message.direction === 'incoming' || message.direction === 'outgoing' ? message.direction : '',
         content: message.content || '', time: shotLocalTime(message.occurredAt), timeText: message.timeText || '',
-        estimated: message.timeEstimated === true }));
+        estimated: message.timeEstimated === true, cut: message.cut === true }));
+    }
+    function shotReviewHotspots(rows) {
+      const hits = [], byKey = new Map();
+      const counts = { unknown: 0, estimated: 0, attention: 0 };
+      for (const row of rows) {
+        const unknown = !row.direction, estimated = row.estimated === true;
+        const attention = row.cut === true || /[0-9０-９￥¥$]|[零〇一二三四五六七八九十百千万亿两]+(?:元|块钱|月|日|号)|引用消息|聊天记录|转发自|撤回了一条/.test(row.content);
+        if (!unknown && !estimated && !attention) continue;
+        if (unknown) counts.unknown++;
+        if (estimated) counts.estimated++;
+        if (attention) counts.attention++;
+        hits.push(row);
+        byKey.set(row.key, { unknown, estimated, attention });
+      }
+      return { hits, byKey, counts };
     }
     function shotPayload(rows, schema) {
       return rows.map(row => ({ content: row.content.trim(), direction: row.direction,
@@ -311,6 +326,21 @@
       const [timing, setTiming] = useState('');
       // 正在对照的原图序号；null 表示没打开原图面板。
       const [original, setOriginal] = useState(null);
+      const materialReviewUi = useV2UiFlag('materialReviewUi');
+      const [focusOnly, setFocusOnly] = useState(false);
+      const [editing, setEditing] = useState('');
+      const bubbleList = useRef(null);
+      const hotspots = materialReviewUi ? shotReviewHotspots(rows) : null;
+      const hits = hotspots?.hits || [];
+      const filtered = focusOnly && hits.length > 0;
+      const hiddenHighRisk = draft?.highRisk === true && filtered && hits.length < rows.length;
+      useEffect(() => {
+        setFocusOnly(false); setEditing('');
+        if (materialReviewUi) { setSelected(''); setTiming(''); }
+      }, [lead.id, draft?.pendingBatchId, materialReviewUi]);
+      useEffect(() => {
+        if (!hits.length && !editing) setFocusOnly(false);
+      }, [hits.length, editing]);
       // 后台识别：这位客户在本企微号下识别中、待核对的批次；识别失败的批次单独提示。
       const jobs = useShotJobs();
       const mine = jobs.filter(item => item.customerId === lead.id && item.sameBinding !== false);
@@ -481,7 +511,8 @@
           }
           if (!result?.pendingBatchId || !Array.isArray(result.messages)) throw new Error('无法读取截图批次，请重新识别。');
           setExpanded(false);
-          const draft = { ...result, warnings: receipt.warnings, multiImage: files.length > 1, targetId: lead.id, ...(embedded && { originals: files }) };
+          const draft = { ...result, warnings: receipt.warnings, multiImage: files.length > 1, targetId: lead.id,
+            ...((embedded || v2Token?.materialReviewUi) && { originals: files }) };
           const rows = shotDraftRows(result.messages);
           shotDrafts?.current?.set(lead.id, { draft, rows });
           setDraft(draft); setRows(rows); setOriginal(null);
@@ -500,6 +531,7 @@
         const problem = shotProblem(rows, draft);
         if (problem) return setNotice({ error: true, text: problem });
         const highRisk = draft.highRisk === true;
+        if (highRisk && hiddenHighRisk) return setFocusOnly(false);
         if (highRisk && !draft.riskChecked) return setNotice({ error: true, text: '请逐条核对消息，并勾选确认后再保存。' });
         const schema = highRisk ? 2 : draft.confirmationSchema;
         setBusy('saving');
@@ -569,11 +601,19 @@
         if (id) await v2Request(path + '/discard', { method: 'POST', json: { pendingBatchId: id }, signal: scope.current.signal }).catch(() => undefined);
         if (id) void shotJobs.kick();
       }
-      const change = (key, patch) => setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
+      function invalidateRiskCheck() {
+        if (materialReviewUi && draft?.highRisk && draft.riskChecked)
+          setDraft(current => current && { ...current, riskChecked: false });
+      }
+      const change = (key, patch) => {
+        invalidateRiskCheck();
+        setRows(list => list.map(row => row.key === key ? { ...row, ...patch } : row));
+      };
       const remove = key => {
         const next = rows.filter(item => item.key !== key);
         const problem = shotMappingProblem(next, draft);
         if (problem) return setNotice({ error: true, text: problem });
+        invalidateRiskCheck();
         setRows(next);
         setNotice(null);
       };
@@ -624,7 +664,11 @@
           quietButton('展开核对', { disabled: Boolean(busy), onClick: () => setExpanded(true) }),
           quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() })));
 
-      const unknown = rows.filter(row => !row.direction).length;
+      // 只过滤渲染列表。编辑、删除、校验和提交始终使用完整 rows。
+      // 连续输入时即便暂时删光数字，也不要卸载正在编辑的气泡或时间框。
+      const visibleRows = !filtered ? rows : !editing || hotspots.byKey.has(editing) ? hits
+        : rows.filter(row => row.key === editing || hotspots.byKey.has(row.key));
+      const unknown = hotspots?.counts.unknown ?? rows.filter(row => !row.direction).length;
       const locked = busy === 'saving';
       const calls = rows.filter(row => screenshotCall(row.content));
       const batch = files => batchCalls({rows,files,signal:scope.current.signal,stage:(row,callDraft)=>change(row.key,{callDraft})});
@@ -635,15 +679,38 @@
           context:[rows[rows.indexOf(row)-1]?.content,rows[rows.indexOf(row)+1]?.content].filter(Boolean).map(t=>t.slice(0,80)).join(' / '),
           staged:row.callDraft,stage:callDraft=>change(row.key,{callDraft})});
       }
-      const originals = embedded && Array.isArray(draft.originals) ? draft.originals : [];
+      const originals = (embedded || materialReviewUi) && Array.isArray(draft.originals) ? draft.originals : [];
       const viewing = Number.isInteger(original) && original >= 0 && original < originals.length ? original : null;
+      const hasOriginal = index => Number.isInteger(index) && index >= 0 && index < originals.length && !!originals[index];
+      const selectedRow = rows.find(row => row.key === selected);
       // 点别的消息时收起上一条的改时间框。
       const select = key => { setSelected(key); if (timing !== key) setTiming(''); };
+      function locate(row) {
+        select(row.key);
+        if (viewing !== null && hasOriginal(row.imageIndex)) setOriginal(row.imageIndex);
+        requestAnimationFrame(() => bubbleList.current?.querySelector('[data-position="' + row.position + '"]')
+          ?.scrollIntoView({ block: 'center' }));
+      }
+      function reviewNavigation() {
+        const { unknown, estimated, attention } = hotspots.counts;
+        const next = hits.findIndex(row => row.position > (selectedRow?.position ?? -1));
+        const index = next < 0 ? 0 : next;
+        return h('div', { className: 'sales-shot-nav', role: 'group', 'aria-label': '重点核对导航' },
+          h('span', null, hits.length
+            ? '待重点核对 ' + hits.length + ' 处：方向待选 ' + unknown + ' · 时间待核 ' + estimated + ' · 含数字/特殊内容 ' + attention
+            : '未发现方向、时间或数字重点项，可核对原图后保存'),
+          hits.length > 0 && h('div', { className: 'sales-actions' },
+            quietButton('全部 ' + rows.length + ' 条', { 'aria-pressed': !filtered, onClick: () => setFocusOnly(false) }),
+            quietButton('仅看重点 ' + hits.length + ' 条', { 'aria-pressed': filtered, onClick: () => setFocusOnly(true) }),
+            quietButton('定位下一处（' + (index + 1) + '/' + hits.length + '）', { onClick: () => locate(hits[index]) })),
+          hiddenHighRisk && h('strong', { role: 'alert' }, '高风险批次提交前请切回「全部消息」逐条核对'));
+      }
       // 微信式左右气泡：客户在左，我方在右；时间相同的连续消息只显示一次时间条。
       function shotBubbleRows() {
         const items = [];
         let lastTime = null;
-        for (const row of rows) {
+        for (const row of visibleRows) {
+          const hotspot = hotspots?.byKey.get(row.key);
           if (row.time !== lastTime || row.estimated) {
             items.push(h('li', { key: 'time:' + row.key, className: 'sales-shot-time', 'data-estimated': row.estimated || undefined },
               h('button', { type: 'button', disabled: locked, 'aria-label': '修改时间：' + shotTimeLabel(row),
@@ -654,12 +721,17 @@
           const flip = side === 'in' ? 'outgoing' : 'incoming';
           const swap = () => { change(row.key, { direction: flip }); setSelected(row.key); };
           items.push(h('li', { key: row.key, className: 'sales-shot-row', 'data-side': side,
+            ...(materialReviewUi && { 'data-position': row.position,
+              onFocus: e => { if (e.target.isContentEditable || e.target.type === 'datetime-local') setEditing(row.key); },
+              onBlur: () => setEditing('') }),
             'data-selected': selected === row.key || undefined, onClick: () => select(row.key) },
             side !== 'unknown' && h('button', { type: 'button', className: 'sales-shot-avatar', disabled: locked,
               'aria-label': '换成' + (side === 'in' ? '我方' : '客户') + '说的', onClick: swap }, side === 'in' ? '客' : '我'),
             h('div', { className: 'sales-shot-body' },
               h('div', { className: 'sales-shot-meta' },
                 side === 'unknown' && h('small', { 'data-warn': true }, '没认出是谁说的'),
+                hotspot?.estimated && h('small', { 'data-warn': true }, '时间待核'),
+                hotspot?.attention && h('small', { 'data-warn': true }, '含数字/特殊内容'),
                 draft.multiImage && (Number.isInteger(row.imageIndex) && originals[row.imageIndex]
                   // 点「图 N」直接在左侧打开这条消息所在的原图。
                   ? h('button', { type: 'button', className: 'sales-shot-imgtag', 'data-on': viewing === row.imageIndex || undefined,
@@ -703,9 +775,11 @@
         h('h3', { className: 'sales-card-title' }, (embedded ? lead.name + ' · ' : '') + '核对识别结果 · ' + rows.length + ' 条'),
         viewing !== null && h(VisualShotOriginals, { customerId:lead.id, files: originals, duplicate: draft.duplicateImages, index: viewing,
           onPick: setOriginal, onClose: () => setOriginal(null) }),
-        h('div', { className: 'sales-shot-main' },
+        h('div', { className: 'sales-shot-main', 'data-review-ui': materialReviewUi || undefined },
         originals.length > 0 && viewing === null && h('div', { className: 'sales-shot-originals' },
-          ...originals.map((file, i) => h('button', { type: 'button', key: i, title: file?.name, disabled: !file, onClick: () => setOriginal(i) },
+          materialReviewUi ? quietButton('分栏对照原图', { disabled: !originals.some(Boolean),
+            onClick: () => setOriginal(hasOriginal(selectedRow?.imageIndex) ? selectedRow.imageIndex : originals.findIndex(Boolean)) })
+          : originals.map((file, i) => h('button', { type: 'button', key: i, title: file?.name, disabled: !file, onClick: () => setOriginal(i) },
             '查看原图' + (originals.length > 1 ? ' ' + (i + 1) : '') + (draft.duplicateImages?.includes(i) ? ' · 重复' : '')))),
         ...(draft.warnings || []).map(text => caption(text + '。', { key: text, role: 'alert', className: 'sales-feedback', 'data-error': true })),
         draft.highRisk === true && caption(shotRiskText(draft.riskReasons), { role: 'alert', className: 'sales-feedback', 'data-error': true }),
@@ -722,11 +796,16 @@
           quietButton('定位下一条',{disabled:locked,onClick:e=>{
             const index = calls.findIndex(r=>r.key===selected);
             const next = (index+1)%calls.length;
+            if (materialReviewUi) {
+              if (filtered && !hotspots.byKey.has(calls[next].key)) setFocusOnly(false);
+              return locate(calls[next]);
+            }
             select(calls[next].key);
             e.currentTarget.closest('.sales-shot-main')?.querySelectorAll('.call-drop')[next]?.scrollIntoView({block:'center'});
           }}),
           quietButton('批量添加录音',{disabled:locked,onClick:()=>batch()})),
-        h('ol', { className: 'sales-shot-rows' }, ...shotBubbleRows()),
+        materialReviewUi && reviewNavigation(),
+        h('ol', { className: 'sales-shot-rows', ref: bubbleList }, ...shotBubbleRows()),
         unknown > 0 && caption('有 ' + unknown + ' 条没认出是谁说的，请点「客户说的」或「我方说的」。', { className: 'sales-warning' }),
         h('small', { className:'quiet' }, '新增聊天截图确认后计入上传日的有效沟通，同一客户每天一次。'),
         h('label', { className: 'sales-nset-ctrl', style: { fontSize: '12px', color: 'var(--muted)', cursor: 'pointer' } },
@@ -734,14 +813,20 @@
             onChange: event => { const checked = event.target.checked; setDraft(current => current && { ...current, painPoint: checked }); } }),
           '这批聊天里挖出了客户痛点'),
         draft.highRisk === true && h('label', { className: 'sales-nset-ctrl', style: { fontSize: '12px', color: 'var(--ink)', cursor: 'pointer' } },
-          h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.riskChecked), disabled: busy === 'saving',
+          h('input', { type: 'checkbox', className: 'sales-switch-input', checked: Boolean(draft.riskChecked), disabled: locked || hiddenHighRisk,
             onChange: event => { const checked = event.target.checked; setDraft(current => current && { ...current, riskChecked: checked }); } }),
           '我已逐条核对全部消息，确认属于当前客户'),
         notice && caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
         h('div', { className: 'sales-actions' },
-          button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length || (draft.highRisk === true && !draft.riskChecked), onClick: () => void save() }),
+          button(busy === 'saving' ? '正在保存…' : '保存到聊天记录', { className: 'sales-button sales-primary', disabled: Boolean(busy) || !rows.length || hiddenHighRisk || (draft.highRisk === true && !draft.riskChecked), onClick: () => void save() }),
           embedded && quietButton('稍后核对', { disabled: Boolean(busy), onClick: () => setReviewOpen(false) }),
           quietButton('放弃这批', { disabled: Boolean(busy), onClick: () => void discard() }))));
-      return embedded ? h(Modal, { title: '核对截图识别结果', variant: viewing !== null ? 'shot-review-split' : 'shot-review',
-        onClose: () => { if (!busy) setReviewOpen(false); } }, editor) : editor;
+      // 军师页平时内嵌核对，展开原图时复用同一个宽弹窗。
+      if (!embedded && viewing === null) return editor;
+      return h(Modal, { title: '核对截图识别结果', variant: viewing !== null ? 'shot-review-split' : 'shot-review',
+        onClose: () => {
+          if (busy) return;
+          if (embedded) setReviewOpen(false);
+          else setOriginal(null);
+        } }, editor);
     }

@@ -262,6 +262,8 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 ### 截图后台识别
 
+启用[电脑端材料核对](sales-sop-rules.md)时，电脑销售读取待核对批次详情，拼接后仍疑似截断且保留了识别标记的消息可带 `cut: true`。该提示不参与确认请求，缺少标记也不能据此认定内容完整。
+
 新页面提交 `POST /sales/m-api/customers/:id/screenshots?async=1`。同一个 FormData 内原图按选择顺序重复传 `images`，段的文件字段名为 `segment.<image>.<part>.<parts>.<top>.<height>`。所有文件均带 filename，二进制直传。下面的例子可直接使用浏览器切图结果。
 
 ```js

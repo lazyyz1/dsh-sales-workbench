@@ -830,10 +830,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const salesTeam = accounts && createSalesTeam({
     issuePcSession(session, parentToken) {
       const issued = mobileLogin.issuePcSession(session, parentToken);
-      if (!['sales_pc','sales_wecom'].includes(issued.sessionKind) ||
-          !cohortReviewEnabled(sourceEnv, session.person.id)) return issued;
+      if (!['sales_pc','sales_wecom'].includes(issued.sessionKind)) return issued;
       // UI hint only. The read still checks this ticket, its parent and live ownership.
-      return { ...issued, cohortReviewFor: session.person.id };
+      return { ...issued,
+        ...(cohortReviewEnabled(sourceEnv, session.person.id) && { cohortReviewFor: session.person.id }),
+        ...(sourceEnv.DSH_SALES_MATERIAL_REVIEW_UI === '1' && { materialReviewUi: true }) };
     },
     customersFor: actor => customerAccess.forTeam(actor, mobileTenant, id => accounts.directory.get(id)?.feishu_tenant),
     accounts, daily, chatWorkspace, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,

@@ -6,6 +6,8 @@
 
 沿用 `POST /sales/team-api/pc-mobile-session`。仅当签发电脑销售会话且员工命中[本人查询开关及名单](sales-v4-accounts.md)时，响应附带可选字段 `cohortReviewFor`，值为本次登录的工作台员工编号。老板会话、关闭和未放行时省略。提示仅用于控制渲染和发起查询，不能作为授权。未返回或与当前页面身份不一致时隐藏卡片，不请求名单。续票再次核对，当前登录与父会话不一致时不得重用旧名单。不会向查询传入员工编号。
 
+独立的[电脑端材料核对](sales-sop-rules.md)开启时，同一接口仅对 `sales_pc`、`sales_wecom` 附加 `materialReviewUi: true`。关闭或签发老板会话时省略。客户端按最新票据刷新提示，登出、撤权或重置时清除。该字段不授予读写权限。
+
 ## 手机 HTTP 契约
 
 认证路由均返回 `Cache-Control: no-store`。企微和飞书授权失败时返回中文 HTML，CSP 为 `default-src 'none'; base-uri 'none'; frame-ancestors 'none'`。企微应用变更和沙箱拦截会在错误页显示业务码。交换与登出的业务错误返回 JSON，包含 `error`，有业务错误码时同时包含 `code`。

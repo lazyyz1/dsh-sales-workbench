@@ -30,7 +30,8 @@ async function stop(server) {
 // The only network destinations are the ephemeral HTTP listeners below. Even
 // browser requests for the simulated public origin are fulfilled via loopback.
 export async function createSalesFixture(t, { standaloneSales = true, standaloneBossBoard = false, standaloneRollout, v10Rollout,
-  customerFacts = { mode:'on' }, createPool, startAt, cohortEnabled = false, reviewEnabled = false, reviewEmployees, intakeMaster, multiAccount = false, salesBoss = false } = {}) {
+  customerFacts = { mode:'on' }, createPool, startAt, cohortEnabled = false, reviewEnabled = false, reviewEmployees,
+  materialReviewUi, intakeMaster, multiAccount = false, salesBoss = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'phase2c-sales-'));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   const storage = initializeWorkbench(folder);
@@ -120,6 +121,7 @@ export async function createSalesFixture(t, { standaloneSales = true, standalone
         mobileAi:{enabled:true}, screenshotVlm:{apiBaseUrl:'https://offline.invalid', apiKey:'synthetic',model:'fixture'},
         env:{ DSH_SALES_CONFIG_KEY:randomBytes(32).toString('hex'), DSH_OFFICE_PUBLIC_ORIGIN:origin, DEEPSEEK_API_KEY:'synthetic',
           ...(reviewEnabled && {DSH_SALES_COHORT_REVIEW:'1'}),
+          ...(materialReviewUi !== undefined && {DSH_SALES_MATERIAL_REVIEW_UI:materialReviewUi}),
           ...(reviewEmployees && {DSH_SALES_COHORT_REVIEW_EMPLOYEES:reviewEmployees(people)}),
           ...(cohortEnabled && { DSH_SALES_COHORT:'1' }) },
         createFeishuLogin:options=>({...createSalesFeishuLogin({...options,getApp:()=>({id:appId,secret:'synthetic'}),renderQr:()=>''}),teamAppId:()=>appId}) },

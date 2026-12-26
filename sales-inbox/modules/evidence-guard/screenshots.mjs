@@ -223,7 +223,7 @@ function requireMessages(rows) {
   return rows;
 }
 
-function messageRows(messages, context, mediaRefs, at, imageCount) {
+function messageRows(messages, context, mediaRefs, at, imageCount, keepCut) {
   const visible = requireMessages((Array.isArray(messages) ? messages : []).filter(message => {
     const content = message?.content ?? message?.text;
     return content != null && (typeof content !== 'string' || content.trim());
@@ -243,6 +243,7 @@ function messageRows(messages, context, mediaRefs, at, imageCount) {
     const imageIndex = Number.isInteger(candidate) && candidate >= 0 && candidate < imageCount ? candidate : null;
     return { ...context, id: context.batchId + '-' + String(index).padStart(8, '0'), source: 'screenshot_vlm',
       direction, content, msgType: message.msgType ?? 'text', confidence: message.confidence ?? null,
+      ...(keepCut && ['t', 'b', true].includes(message.cut) && { cut: true }),
       mediaRef: mediaRefs[imageIndex] ?? null,
       index, imageIndex, ...times[index], observedAt: new Date(at).toISOString() };
   });
@@ -365,12 +366,13 @@ async function ignoreMissing(operation) {
   try { return await operation(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-function draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages, alreadyUploaded, expiresAt, rows }) {
+function draftResponse({ batchId, name, partnerTitle, mismatchReason, duplicateImages, alreadyUploaded, expiresAt, rows, includeCut = false }) {
   return { status: 'pending_confirmation', confirmationSchema: 2, mismatchWarning: Boolean(mismatchReason), duplicateImages,
     alreadyUploaded, ...(mismatchReason && { code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH }),
     pendingBatchId: batchId, expiresAt: new Date(expiresAt).toISOString(), partnerTitle, customerName: name, mismatchReason,
-    messages: rows.map(({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence, alreadyUploaded }) =>
+    messages: rows.map(({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence, alreadyUploaded, cut }) =>
       ({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence,
+        ...(includeCut && cut === true && { cut: true }),
         ...(alreadyUploaded && { alreadyUploaded }) })) };
 }
 
@@ -384,12 +386,12 @@ export function restoreScreenshotRisk(row) {
   return risk ?? reviewRisk(row.batch_id, row.mismatch_reason);
 }
 
-export function restoreScreenshotDraft(row) {
+export function restoreScreenshotDraft(row, { includeCut = false } = {}) {
   const rows = JSON.parse(row.payload_json);
   const meta = JSON.parse(row.upload_json ?? '{}');
   return { ...restoreScreenshotRisk(row), ...draftResponse({ batchId: row.batch_id, name: row.customer_name, partnerTitle: row.partner_title,
     mismatchReason: row.mismatch_reason || null, duplicateImages: meta.duplicateImages ?? [],
-    alreadyUploaded: meta.alreadyUploaded ?? rows.some(message => message.alreadyUploaded), expiresAt: row.expires_at, rows }) };
+    alreadyUploaded: meta.alreadyUploaded ?? rows.some(message => message.alreadyUploaded), expiresAt: row.expires_at, rows, includeCut }) };
 }
 
 export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, canRead, storageDir, requireAutomaticGuard = false, limits = DEFAULT_LIMITS,
@@ -594,10 +596,10 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     await removeImages(storageDir, 'screenshot-' + batchId, mediaRefs);
   }
 
-  function extract(batch, result, { seamsMerged = false } = {}) {
+  function extract(batch, result, { seamsMerged = false, keepCut = false } = {}) {
     const { batchId, tenantKey, corpId, customerId, externalUserid, mediaRefs, at, hashes } = batch;
     const rows = messageRows(result?.messages, { batchId, tenantKey, corpId, customerId, externalUserid,
-      ...(seamsMerged && { seamsMerged }) }, mediaRefs, at, hashes.length);
+      ...(seamsMerged && { seamsMerged }) }, mediaRefs, at, hashes.length, keepCut);
     return { rows, partnerTitle: typeof result?.chatPartnerTitle === 'string' ? result.chatPartnerTitle : '',
       titleConflict: result?.titleConflict === true };
   }

@@ -57,6 +57,12 @@
       .sales-visual .sales-modal-box[data-variant^="shot-review"] .sales-shot-import { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
       .sales-visual .sales-shot-main { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
       .sales-visual .sales-shot-originals { display: flex; flex-wrap: wrap; gap: 6px; }
+      .sales-shot-main[data-review-ui=true] { overflow: auto; overscroll-behavior: contain; }
+      .sales-shot-main[data-review-ui=true] .sales-shot-meta { flex-wrap: wrap; }
+      .sales-shot-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 12px; }
+      .sales-shot-nav .sales-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+      .sales-shot-nav button[aria-pressed=true] { color: var(--focus); background: var(--blue-soft); border-color: var(--blue-stroke); }
+      .sales-shot-nav strong { color: var(--orange); }
       /* 打开原图：左原图、右核对；长截图在左栏按宽度铺满、上下滚动 */
       .sales-visual .sales-modal-box .sales-shot-import[data-split=true] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px 16px; }
       .sales-visual .sales-modal-box .sales-shot-import[data-split=true] > h3 { grid-column: 1 / -1; }
@@ -491,6 +497,8 @@
       const wecom = wecomCustomerId(id);
       const canShot = wecom && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
       const canRecord = actions?.uploadRecording !== false;
+      const materialReviewUi = useV2UiFlag('materialReviewUi');
+      const batchWithNote = useRef(false);
       const name = visName(card).name;
       const flow = useRef(null);
       const allPicker = useRef(null);
@@ -591,6 +599,7 @@
         if (photos.length && (review || shotDrafts?.current?.has(id))) return setReport('请先核对上一批截图，或将这批截图移出草稿。');
         if (photos.length && !images.current || clips.length && !audio.current) return setReport('上传组件正在准备，请稍后重试。');
         submitting.current = true;
+        batchWithNote.current = !retryKey && Boolean(text || hasNoteTags);
         setSaving(true);
         setReport('');
         try {
@@ -628,6 +637,14 @@
       const choose = (ref, iconName, title) => h('button', { type: 'button', className: 'ico', 'aria-label': title, title,
         disabled: busy, onClick: () => ref.current?.click() }, visIcon(iconName));
       const submitDisabled = busy || !(draft.text.trim() || hasNoteTags || draft.files.length);
+      // 速记先保存并清空，混合批次在附件上传期间仍显示“保存中”。
+      const withNote = busy ? batchWithNote.current : draft.text.trim() || hasNoteTags;
+      const submitLabel = !materialReviewUi || !draft.files.length ? (busy ? '保存中…' : '记录跟进')
+        : withNote ? (busy ? '保存中…' : '上传并记录') : (busy ? '上传中…' : '上传存档');
+      const placeholder = materialReviewUi && canShot && canRecord
+        ? '粘贴聊天截图、拖入录音或 MD 转写，也可顺手记一条内部速记…'
+        : canShot && canRecord ? '记下跟进内容，或粘贴截图、拖入录音…'
+        : canShot ? '记下跟进内容，或粘贴截图…' : canRecord ? '记下跟进内容，或拖入录音…' : '记下跟进内容…';
       const filesOnly = feed === 'files';
       const readOnly = !editable || draft.id !== id;
       const failed = draft.files.find(row => row.status === 'failed' || row.status === 'invalid');
@@ -677,8 +694,7 @@
                 remove: () => { patch({ files: current.current.files.filter(row => row.key !== item.key) }); setReport(''); },
               }))),
               h('textarea', { rows: 2, maxLength: 500, 'aria-label': '内部跟进记录', 'data-v-memo': true,
-                disabled: saving, value: draft.text, placeholder: canShot && canRecord ? '记下跟进内容，或粘贴截图、拖入录音…'
-                  : canShot ? '记下跟进内容，或粘贴截图…' : canRecord ? '记下跟进内容，或拖入录音…' : '记下跟进内容…',
+                disabled: saving, value: draft.text, placeholder,
                 onChange: event => patch({ text: event.target.value }), onKeyDown: event => {
                   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
                       !event.nativeEvent?.isComposing && !event.isComposing && event.keyCode !== 229) {
@@ -701,7 +717,7 @@
                     title: '把这段文字提取成计划草稿，原文仍保留在输入框', onClick: () => onDraftPlan(draft.text.trim()) }, visIcon('sparkles'), '提取计划')
                   : h('span', { className: 'push quiet mono desk' }, 'Ctrl ↵'),
                 h('button', { type: 'button', className: 'primary v-submit', disabled: submitDisabled,
-                  onClick: () => void save() }, busy ? '保存中…' : '记录跟进'))),
+                  onClick: () => void save() }, submitLabel))),
             local && h(VisualFilePreview, { entry: local, name, close: () => setLocal(null),
               setTime: busy || local.status !== 'draft' ? null : value => {
                 const at = Date.parse(value);

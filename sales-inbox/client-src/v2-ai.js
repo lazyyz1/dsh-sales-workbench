@@ -72,6 +72,16 @@
     let v2TokenRead = null;
     let v2SessionGeneration = 0;
     const v2SessionListeners = new Set();
+    function useV2UiFlag(name) {
+      const [enabled, setEnabled] = useState(() => v2Token?.[name] === true);
+      useEffect(() => {
+        const sync = () => setEnabled(v2Token?.[name] === true);
+        v2SessionListeners.add(sync);
+        sync();
+        return () => v2SessionListeners.delete(sync);
+      }, [name]);
+      return enabled;
+    }
     function v2ResetSession() {
       v2SessionGeneration += 1;
       v2Token = null;
@@ -96,10 +106,13 @@
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
         if (generation !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
-        if (!response.ok || typeof data.token !== 'string') throw v2Error(data.code, response.status, data.error);
+        if (!response.ok || typeof data.token !== 'string') {
+          if (response.status === 401 || (response.status === 403 && v2Revocation(data.code) === 'session')) v2ResetSession();
+          throw v2Error(data.code, response.status, data.error);
+        }
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
-          cohortReviewFor: data.cohortReviewFor };
+          cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {

@@ -28,7 +28,7 @@ const findAll = (node, match, out = []) => {
 const buttonOf = (tree, label) => findAll(tree, n => n.tag === 'button' && textOf(n) === label)[0];
 
 // 在隔离环境里跑电脑端真实组件，状态和副作用跨重绘保留。
-function pc(exportNames, respond) {
+function pc(exportNames, respond, sessionFields = () => ({})) {
   let factory;
   const events = new EventTarget();
   const calls = [];
@@ -36,10 +36,11 @@ function pc(exportNames, respond) {
     '    if (teamMode) return { SalesPanel, ' + exportNames.join(', ') + ' };');
   runInNewContext(code, {
     URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, TextDecoder, TextEncoder, FormData, Uint8Array, crypto, CustomEvent,
+    requestAnimationFrame: fn => fn(),
     setTimeout: (fn, ms, ...args) => { const timer = setTimeout(fn, ms, ...args); timer.unref?.(); return timer; }, clearTimeout,
     fetch: async (url, init = {}) => {
       const path = String(url).replace('/sales/m-api', '');
-      if (path.includes('pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'a'.repeat(43), expiresAt: Date.now() + 600000 });
+      if (path.includes('pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'a'.repeat(43), expiresAt: Date.now() + 600000, ...sessionFields() });
       const json = typeof init.body === 'string' ? JSON.parse(init.body) : null;
       calls.push({ path, method: init.method || 'GET', json, body: init.body });
       return respond(path, json, calls, init);
@@ -260,15 +261,235 @@ test('勿扰客户和同事只读客户只提示限制，不会自动改为无�
 
 const image = name => new File(['图片' + name], name, { type: 'image/png' });
 const message = (index, more = {}) => ({ index, imageIndex: 0, direction: 'incoming', content: '第' + index + '句', occurredAt: '2026-12-20T02:00:00.000Z', ...more });
-function shots(respond, more = {}) {
+function shots(respond, more = {}, sessionFields) {
   const triggerUploadRef = {}, seen = { reused: [], saved: [], revoked: [] };
-  const f = pc(['ScreenshotImport'], respond);
+  const f = pc(['ScreenshotImport', 'v2Session', 'v2ResetSession'], respond, sessionFields);
   const props = { lead: { id: customer, name: '张校长' }, compact: true, triggerUploadRef,
     onReuse: ids => seen.reused.push(...plain(ids)), onSaved: row => seen.saved.push(row), onEvidenceRevoked: id => seen.revoked.push(id), ...more };
   const draw = () => f.draw('ScreenshotImport', props);
   draw();
   return { ...f, seen, draw, upload: async files => { await triggerUploadRef.current(files); await settle(); return draw(); } };
 }
+
+const materialOn = () => ({ materialReviewUi: true });
+const reviewRows = tree => findAll(tree, n => n.props?.className === 'sales-shot-row');
+const reviewBubbles = tree => findAll(tree, n => n.tag?.name === 'ShotBubble');
+const reviewPanel = tree => findAll(tree, n => n.tag?.name === 'VisualShotOriginals')[0];
+const reviewMessages = () => Array.from({length:9}, (_, i) => message(i, {
+  content: i === 2 ? '报价 120 元' : i === 6 ? '明天回电' : '收到',
+  imageIndex: i < 5 ? 0 : 1, timeEstimated: i === 6,
+}));
+async function reviewBatch(t, { messages = reviewMessages(), highRisk = false, fields = materialOn } = {}) {
+  const f = shots(path => Response.json(path.endsWith('/confirm') ? { insertedCount: messages.length }
+    : path.includes('?async=1') ? { pendingBatchId:'review', confirmationSchema:2, messages, highRisk, riskVersion:7 }
+    : {items:[]}), {embedded:true}, fields);
+  t.after(f.dispose);
+  await f.upload([image('a.png'), image('b.png')]);
+  return f;
+}
+
+test('P0.5-D 重点位按行去重、分类独立计数，保留原顺序和疑似截断', t => {
+  const f = pc(['shotReviewHotspots', 'shotDraftRows']);
+  t.after(f.dispose);
+  const rows = f.api.shotDraftRows(['好','￥300','12月3日','引用消息','聊天记录','转发自','撤回了一条消息','半句','稍后','收到','一万元','十二月三日']
+    .map((content, i) => message(i, {content, cut:i === 7, timeEstimated:i === 1 || i === 8,
+      direction: i === 1 || i === 9 ? 'unknown' : 'incoming'})));
+  const before = plain(rows);
+  const { hits, counts, byKey } = f.api.shotReviewHotspots(rows);
+  assert.deepEqual(plain(hits.map(row => row.sourceIndex)), [1,2,3,4,5,6,7,8,9,10,11]);
+  assert.deepEqual(plain(counts), {unknown:2, estimated:2, attention:9});
+  assert.deepEqual(plain(byKey.get(rows[1].key)), {unknown:true, estimated:true, attention:true});
+  assert.deepEqual(plain(rows), before);
+});
+
+test('P0.5-D 关态保留旧核对框，续票更新，重置清除筛选且草稿完整', async t => {
+  let fields = {};
+  const f = await reviewBatch(t, {fields:() => fields});
+  const legacy = () => {
+    const view = f.draw();
+    assert.doesNotMatch(textOf(view), /重点|定位下一处|分栏对照原图|含数字\/特殊内容/);
+    assert.ok(buttonOf(view,'查看原图 1'));
+    assert.equal(reviewRows(view).length,9);
+  };
+  legacy();
+  fields = materialOn();
+  await f.api.v2Session(true);
+  buttonOf(f.draw(),'仅看重点 2 条').props.onClick();
+  assert.equal(reviewRows(f.draw()).length,2);
+  fields = {materialReviewUi:'true'};
+  await f.api.v2Session(true);
+  legacy();
+  fields = materialOn();
+  await f.api.v2Session(true);
+  assert.match(textOf(f.draw()), /待重点核对/);
+  f.api.v2ResetSession();
+  legacy();
+});
+
+test('P0.5-D 循环定位与分栏原图联动，筛选编辑时间和内容后提交全部九条原始行号', async t => {
+  const f = await reviewBatch(t);
+  const view = f.draw();
+  assert.match(textOf(view), /待重点核对 2 处：方向待选 0 · 时间待核 1 · 含数字\/特殊内容 1/);
+  const scrolled = [];
+  findAll(view, n => n.tag === 'ol')[0].props.ref.current = {
+    querySelector: selector => ({ scrollIntoView: opt => scrolled.push([selector,opt.block]) }),
+  };
+  buttonOf(view, '分栏对照原图').props.onClick();
+  for (const [n, position, source] of [[1,2,0],[2,6,1],[1,2,0]]) {
+    buttonOf(f.draw(),'定位下一处（' + n + '/2）').props.onClick();
+    const moved = f.draw();
+    assert.equal(reviewRows(moved)[position].props['data-selected'], true);
+    assert.equal(reviewPanel(moved).props.index,source);
+    assert.deepEqual(scrolled.at(-1), ['[data-position="' + position + '"]','center']);
+  }
+  reviewPanel(f.draw()).props.onClose();
+  assert.equal(reviewPanel(f.draw()), undefined);
+  buttonOf(f.draw(),'仅看重点 2 条').props.onClick();
+  assert.equal(reviewRows(f.draw()).length,2);
+  reviewBubbles(f.draw())[0].props.onChange('报价 125 元');
+  reviewRows(f.draw())[1].props.onClick();
+  buttonOf(f.draw(), '分栏对照原图').props.onClick();
+  assert.equal(reviewPanel(f.draw()).props.index,1);
+  buttonOf(f.draw(),'改时间').props.onClick({stopPropagation(){}});
+  const time = '2026-12-20T14:30';
+  findAll(f.draw(), n => n.props?.type === 'datetime-local')[0].props.onChange({target:{value:time}});
+  assert.equal(reviewRows(f.draw()).length,1);
+  buttonOf(f.draw(),'保存到聊天记录').props.onClick();
+  await settle();
+  const body = f.calls.find(c => c.path.endsWith('/confirm')).json;
+  assert.equal(body.confirmationSchema,2);
+  assert.deepEqual(body.messages, reviewMessages().map((m, i) => ({
+    sourceIndex:i, direction:m.direction, content:i === 2 ? '报价 125 元' : m.content,
+    occurredAt:i === 6 ? new Date(time).toISOString() : m.occurredAt,
+  })));
+});
+
+test('P0.5-D 仅看重点按原 key 删除，隐藏行校验不通过仍禁止保存', async t => {
+  const messages = reviewMessages();
+  messages[4].content = ' ';
+  const f = await reviewBatch(t, {messages});
+  buttonOf(f.draw(),'仅看重点 2 条').props.onClick();
+  reviewRows(f.draw())[1].props.onClick();
+  buttonOf(f.draw(),'删除').props.onClick({stopPropagation(){}});
+  buttonOf(f.draw(),'保存到聊天记录').props.onClick();
+  assert.match(textOf(f.draw()), /有消息内容是空的/);
+  assert.ok(!f.calls.some(c => c.path.endsWith('/confirm')));
+  buttonOf(f.draw(),'全部 8 条').props.onClick();
+  reviewBubbles(f.draw())[4].props.onChange('补齐');
+  buttonOf(f.draw(),'保存到聊天记录').props.onClick();
+  await settle();
+  assert.deepEqual(f.calls.find(c => c.path.endsWith('/confirm')).json.messages.map(m => m.sourceIndex), [0,1,2,3,4,5,7,8]);
+});
+
+test('P0.5-D 高风险隐藏行时锁定确认与提交，返回全部后仍要求勾选和完整协议', async t => {
+  const f = await reviewBatch(t, {highRisk:true});
+  const check = () => findAll(f.draw(), n => n.props?.type === 'checkbox').at(-1).props;
+  const save = () => buttonOf(f.draw(),'保存到聊天记录').props;
+  buttonOf(f.draw(),'仅看重点 2 条').props.onClick();
+  assert.match(textOf(f.draw()), /高风险批次提交前请切回「全部消息」逐条核对/);
+  assert.ok(check().disabled && save().disabled);
+  buttonOf(f.draw(),'全部 9 条').props.onClick();
+  assert.ok(save().disabled);
+  save().onClick();
+  assert.match(textOf(f.draw()), /勾选确认后再保存/);
+  check().onChange({target:{checked:true}});
+  buttonOf(f.draw(),'仅看重点 2 条').props.onClick();
+  assert.ok(save().disabled);
+  save().onClick();
+  assert.ok(!f.calls.some(c => c.path.endsWith('/confirm')));
+  assert.equal(reviewRows(f.draw()).length,9);
+  reviewBubbles(f.draw())[2].props.onChange('报价 125 元');
+  assert.equal(check().checked,false);
+  assert.ok(save().disabled);
+  check().onChange({target:{checked:true}});
+  save().onClick();
+  await settle();
+  const body = f.calls.find(c => c.path.endsWith('/confirm')).json;
+  assert.deepEqual([body.highRiskConfirmed,body.riskVersion,body.confirmationSchema,body.messages.length], [true,7,2,9]);
+});
+
+test('P0.5-D 军师页单张长图展开分栏后可收起，筛选修改后保留超过两百条完整消息', async t => {
+  const messages = Array.from({length:241}, (_, i) => message(i, {content:i === 221 ? '有 2 个问题' : '收到'}));
+  const f = shots(path => Response.json(path.endsWith('/confirm') ? {insertedCount:241}
+    : {pendingBatchId:'long',confirmationSchema:2,messages}), {}, materialOn);
+  t.after(f.dispose);
+  buttonOf(await f.upload([image('long.png')]), '展开核对').props.onClick();
+  buttonOf(f.draw(),'分栏对照原图').props.onClick();
+  assert.equal(f.draw().props.variant,'shot-review-split');
+  reviewPanel(f.draw()).props.onClose();
+  buttonOf(f.draw(),'仅看重点 1 条').props.onClick();
+  reviewBubbles(f.draw())[0].props.onChange('有 3 个问题');
+  buttonOf(f.draw(),'保存到聊天记录').props.onClick();
+  await settle();
+  const sent = f.calls.find(c => c.path.endsWith('/confirm')).json.messages;
+  assert.deepEqual(sent.map(row => row.sourceIndex),messages.map(row => row.index));
+  assert.equal(sent[221].content,'有 3 个问题');
+});
+
+test('P0.5-D 无重点不显示定位按钮，未知方向仍须选择，非法图号不切换原图', async t => {
+  const f = await reviewBatch(t, {messages:[message(0,{direction:'unknown',content:'你好',imageIndex:9})]});
+  buttonOf(f.draw(),'分栏对照原图').props.onClick();
+  buttonOf(f.draw(),'定位下一处（1/1）').props.onClick();
+  assert.equal(reviewPanel(f.draw()).props.index,0);
+  buttonOf(f.draw(),'保存到聊天记录').props.onClick();
+  assert.match(textOf(f.draw()), /没选是谁说的/);
+  buttonOf(f.draw(),'← 客户说的').props.onClick();
+  assert.match(textOf(f.draw()), /未发现方向、时间或数字重点项/);
+  assert.doesNotMatch(textOf(f.draw()), /定位下一处|仅看重点/);
+});
+
+test('P0.5-D 上传区随会话、文字、标签和附件变化，撤权立即恢复关态，只读无输入区', async t => {
+  const f = pc(['VisualConversation','v2Session','v2Request'],
+    () => Response.json({code:'MOBILE_SALES_REVOKED'}, {status:403}), materialOn);
+  t.after(f.dispose);
+  const props = { id:customer, card:{}, editable:true, feed:'chat' };
+  const draw = more => f.draw('VisualConversation', {...props,...more});
+  const memo = () => findAll(draw(), n => n.tag === 'textarea')[0].props;
+  const label = more => textOf(findAll(draw(more), n => n.props?.className === 'primary v-submit')[0]);
+  const attach = () => findAll(draw(), n => n.tag === 'input' && n.props.type === 'file')[0].props
+    .onChange({target:{files:[image('a.png')]}});
+  assert.equal(memo().placeholder,'记下跟进内容，或粘贴截图、拖入录音…');
+  attach();
+  assert.equal(label(),'记录跟进');
+  memo().onChange({target:{value:'文字'}});
+  assert.equal(label(),'记录跟进');
+  await f.api.v2Session();
+  assert.equal(memo().placeholder,'粘贴聊天截图、拖入录音或 MD 转写，也可顺手记一条内部速记…');
+  assert.equal(label(),'上传并记录');
+  memo().onChange({target:{value:'   '}});
+  assert.equal(label(),'上传存档');
+  assert.equal(label({hasNoteTags:true}),'上传并记录');
+  findAll(draw(), n => n.tag?.name === 'VisualAttachment')[0].props.remove();
+  assert.equal(label({hasNoteTags:true}),'记录跟进');
+  memo().onChange({target:{value:'文字'}});
+  assert.equal(label(),'记录跟进');
+  attach();
+  assert.equal(label(),'上传并记录');
+  await assert.rejects(f.api.v2Request('/customers'), {code:'MOBILE_SALES_REVOKED'});
+  assert.equal(label(),'记录跟进');
+  assert.equal(findAll(draw({editable:false}), n => n.tag === 'textarea' || n.props?.className === 'primary v-submit').length,0);
+});
+
+test('P0.5-D 附件上传中与混合保存中文案在速记先清空后仍正确，关闭时保持原样', async t => {
+  for (const [enabled, text, expected] of [[true,'','上传中…'],[true,'已跟进','保存中…'],[false,'','保存中…']]) {
+    const f = pc(['VisualConversation','v2Session'], undefined, () => ({materialReviewUi:enabled}));
+    t.after(f.dispose);
+    await f.api.v2Session();
+    const draftStore = {current:new Map([[customer,{text,files:[{key:'a',name:'a.png',status:'draft',image:true,file:image('a.png')}]}]])};
+    const draw = () => f.draw('VisualConversation', {id:customer, card:{}, editable:true, feed:'chat', draftStore,
+      onSubmitNote:async () => true, setFeed:() => {}});
+    const submit = () => findAll(draw(),n => n.props?.className === 'primary v-submit')[0];
+    const gate = Promise.withResolvers();
+    findAll(draw(),n => n.tag?.name === 'ScreenshotImport')[0].props.triggerUploadRef.current = () => gate.promise;
+    submit().props.onClick();
+    await settle();
+    assert.equal(textOf(submit()),expected);
+    assert.equal(submit().props.disabled,true);
+    gate.resolve(true);
+    await settle();
+    assert.equal(textOf(submit()),'记录跟进');
+  }
+});
 
 test('截图全部复用时不再核对，历史批次交给军师，跨客户和工作号风险醒目提示', async t => {
   const f = shots(path => Response.json(path.includes('?async=1') ? { status: 'all_reused', coachReuseEligible: true, coachContextBatchIds: ['b1', 'b1'],

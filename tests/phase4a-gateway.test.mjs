@@ -29,6 +29,27 @@ async function batch(f) {
   }
 }
 
+test('P0.5-D 仅本实例精确开启时提示电脑销售会话，独立于本人核对名单和老板会话', async t => {
+  const off = await createSalesFixture(t, { reviewEnabled:true, reviewEmployees:p=>p.seller });
+  const on = await createSalesFixture(t, { materialReviewUi:'1', salesBoss:true, reviewEnabled:true, reviewEmployees:p=>p.seller });
+  const invalid = await createSalesFixture(t, { materialReviewUi:'true' });
+  const legacy = await off.issue();
+  assert.equal(legacy.cohortReviewFor, off.people.seller);
+  assert.equal(Object.hasOwn(legacy, 'materialReviewUi'), false);
+  assert.equal(Object.hasOwn(await invalid.issue(), 'materialReviewUi'), false);
+  const bound = await on.issue();
+  assert.equal(bound.sessionKind, 'sales_wecom');
+  assert.equal(bound.cohortReviewFor, on.people.seller);
+  assert.equal(bound.materialReviewUi, true);
+  const unbound = await on.issue(on.cookies.unbound);
+  assert.equal(unbound.sessionKind, 'sales_pc');
+  assert.equal(unbound.materialReviewUi, true);
+  assert.equal(Object.hasOwn(unbound, 'cohortReviewFor'), false);
+  const boss = await on.issue(on.cookies.admin);
+  assert.equal(boss.sessionKind, 'boss_feishu');
+  assert.equal(Object.hasOwn(boss, 'materialReviewUi'), false);
+});
+
 test('4A 独立看板经网关到 Core：同批四类互斥，跟进后重算，22 点换批，权限和旧视图保持隔离',async t => {
   const f = await createSalesFixture(t, settings);
   await batch(f);

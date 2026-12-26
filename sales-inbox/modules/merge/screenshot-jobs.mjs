@@ -224,7 +224,9 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
       readSnapshot(storage, verify);
       const results = db.prepare('SELECT result_json FROM screenshot_job_segments WHERE batch_id=? ORDER BY ordinal')
         .all(id).map(row => JSON.parse(row.result_json));
-      const parsed = screenshots.extract(batch, mergeSegments(batch.segments, results), { seamsMerged: true });
+      // 仅保留拼接后仍有截断标记的行，供电脑端人工核对。上传与确认协议不变。
+      const parsed = screenshots.extract(batch, mergeSegments(batch.segments, results), {
+        seamsMerged: true, keepCut: env?.DSH_SALES_MATERIAL_REVIEW_UI === '1' });
       let stagedActor;
       const result = await screenshots.stage(batch, parsed, () => {
         const { actor, customer } = verify();
@@ -414,7 +416,8 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
         progress: { total: row.total, completed: row.completed ?? row.total } };
       if (!row.state) {
         Object.assign(item, { status: 'pending_confirmation', expiresAt: iso(row.expires_at) },
-          detail && restoreScreenshotDraft(row));
+          detail && restoreScreenshotDraft(row, { includeCut: env?.DSH_SALES_MATERIAL_REVIEW_UI === '1' &&
+            identity.session.origin === 'pc' && ['sales_pc', 'sales_wecom'].includes(identity.session.sessionKind) }));
         if (detail && signOriginals) {
           item.originalUrls = signOriginals(lead, identity, row);
           item.originalCount = item.originalUrls.length;

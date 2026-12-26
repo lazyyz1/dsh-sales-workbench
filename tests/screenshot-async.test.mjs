@@ -67,6 +67,28 @@ function setup(t, screenshotFetch, { env, modelQuota, transcribe, archive, ...sc
   return f;
 }
 
+test('P0.5-D 分段拼接后仍截断的消息仅向开启核对界面的电脑销售返回标记', async t => {
+  const env = { DSH_SALES_MATERIAL_REVIEW_UI: '1' };
+  const f = setup(t, () => compact([['i','开头不全','昨天 10:20','t'], ['o','正常'], ['i','末尾不全',null,'b']]), { env });
+  const id = f.lead('cut'), pending = path(id) + '/pending';
+  const identity = { userId:'seller', name:'seller', tenantKey:'tenant', appId:'app', openId:'ou_seller' };
+  const cookie = f.accounts.loginCompanyFeishu(identity, identity).headers.get('set-cookie').split(';')[0];
+  const origin = 'https://offline.example';
+  const dispatch = request => f.core.routes.get(routeFor(new URL(request.url).pathname).path)(request);
+  const exchange = new Request(origin + '/sales/team-api/pc-mobile-session', {
+    method:'POST', body:'{}', headers:{cookie, origin, 'content-type':'application/json'} });
+  const ticket = await (await dispatch(exchange)).json();
+  assert.equal(ticket.materialReviewUi, true);
+  await f.upload(id);
+  await until(() => drafts(f).length === 1);
+  const read = async () => (await (await dispatch(new Request(origin + '/sales/m-api/' + pending, {
+    headers: { cookie, authorization:'Bearer ' + ticket.token } }))).json()).items[0].messages;
+  assert.deepEqual((await read()).map(row => row.cut), [true, undefined, true]);
+  assert.ok((await f.http(pending)).items[0].messages.every(row => !Object.hasOwn(row,'cut')));
+  env.DSH_SALES_MATERIAL_REVIEW_UI = '0';
+  assert.ok((await read()).every(row => !Object.hasOwn(row,'cut')));
+});
+
 test('上传回执关闭时仍校验 batchId，合法值只返回 items', async t => {
   const f = setup(t, success, { env: { DSH_SALES_UPLOAD_FEEDBACK: '0' } });
   const pending = path(f.lead('feedback-off')) + '/pending?batchId=';
