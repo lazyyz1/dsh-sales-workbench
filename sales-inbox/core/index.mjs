@@ -12,6 +12,7 @@ import { noContactPermission, readWeComSyncState as readSyncState } from '../sta
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { withFactPortrait } from '../customer-dossier.mjs';
 import { createCustomerFacts } from '../customer-facts.mjs';
+import { autoCallFactsAllowed } from '../modules/merge/auto-filing-policy.mjs';
 import { createDossierQueue } from '../modules/dossier-queue.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
@@ -345,7 +346,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       for (const row of calls) {
         const by=editor.get(row.id,row.transcriptVersion)?.editor;
         if (!by || by==='system') row.speakerReviewPending=true;
-        if (by==='system' && process.env.DSH_AUTO_CALL_FACTS==='1') row.autoOrganization=true;
+        // This flag participates in material versions. Leave out-of-scope turns byte-for-byte unchanged.
+        if (by==='system' && autoCallFactsAllowed({ config:config.customerFacts, env:sourceEnv, recording:row })) {
+          row.autoOrganization=true;
+        }
       }
     });
     return materialsFor(lead,calls);

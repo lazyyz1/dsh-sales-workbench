@@ -1,3 +1,5 @@
+const employeeId = /^P-[A-Za-z0-9_-]{1,120}$/;
+
 export function parseEmployeeAllowlist(raw) {
   const entries = typeof raw === 'string' ? raw.split(',') : raw;
   if (!Array.isArray(entries) || !entries.length) return null;
@@ -5,10 +7,36 @@ export function parseEmployeeAllowlist(raw) {
   for (const entry of entries) {
     if (typeof entry !== 'string') return null;
     const id = entry.trim();
-    if (!/^P-[A-Za-z0-9_-]{1,120}$/.test(id)) return null;
+    if (!employeeId.test(id)) return null;
     employees.add(id);
   }
   return employees;
+}
+
+export function parseSinceMs(raw) {
+  if (typeof raw !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(raw)) return NaN;
+  // Check the written calendar day before applying the offset. Date.parse can roll February 30 into March.
+  const day = raw.slice(0, 10);
+  const midnight = Date.parse(day + 'T00:00:00Z');
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== day) return NaN;
+  return Date.parse(raw);
+}
+
+export function autoCallFactsAllowed({ config, env, recording }) {
+  const explicit = config?.autoCallFacts === true;
+  if (config?.autoCallFacts === false || (!explicit && env?.DSH_AUTO_CALL_FACTS !== '1')) return false;
+  if (!recording || recording.revokedAt || recording.revoked || recording.state === 'revoked' ||
+      typeof recording.uploadedBy !== 'string' || !employeeId.test(recording.uploadedBy)) return false;
+  const uploadedMs = parseSinceMs(recording.uploadedAt);
+  if (!Number.isFinite(uploadedMs)) return false;
+
+  const employees = explicit ? config.autoCallFactsEmployees : env.DSH_AUTO_CALL_FACTS_EMPLOYEES;
+  if ((!explicit || employees !== undefined) && !parseEmployeeAllowlist(employees)?.has(recording.uploadedBy)) return false;
+  const since = explicit ? config.autoCallFactsSince : env.DSH_AUTO_CALL_FACTS_SINCE;
+  if (explicit && since === undefined) return true;
+  const sinceMs = parseSinceMs(since);
+  return Number.isFinite(sinceMs) && uploadedMs >= sinceMs;
 }
 
 export function autoScreenshotsEnabled({ config, env, personId }) {
