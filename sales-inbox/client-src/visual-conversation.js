@@ -492,12 +492,61 @@
           disabled, onClick: remove }, visIcon('x')));
     }
 
+    const mdBatchBusy = '当前有 MD 文档正在顺序核对，请先完成或结束本批';
+    async function reviewMdBatch({ id, files, controller, onSaved, setReport }) {
+      const { signal } = controller;
+      const total = files.length;
+      const missing = [];
+      let saved = 0;
+      let lastFailure = '';
+      const request = async (path, options) => {
+        try { return await v2Request(path, options); }
+        catch (error) {
+          if (!signal.aborted && (error.status === 401 || error.status === 403 || v2Revocation(error.code))) {
+            setReport('当前无法核实写入权限，已停止本批 MD 核对。');
+            controller.abort();
+          }
+          throw error;
+        }
+      };
+      for (const [i, file] of files.entries()) {
+        if (signal.aborted) return;
+        // 推进点只有弹窗移除后的回调，预览、冲突重载和入档各自使用这一份的原协议。
+        const result = await new Promise(resolve => openSpeakerReview({
+          id, file, request, signal, batch: { index: i + 1, total }, onFinish: resolve,
+        }));
+        if (signal.aborted || result.status === 'aborted') return;
+        if (result.status === 'saved') {
+          saved++;
+          onSaved('audio');
+          continue;
+        }
+        missing.push(file.name);
+        const next = files[i + 1];
+        const problem = result.reason ? '（' + result.reason + '）' : '';
+        if (!next) { lastFailure = result.reason || ''; break; }
+        if (!await pageConfirm(file.name + ' 未入档' + problem + '，是否继续核对下一份（' +
+            (i + 2) + '/' + total + '：' + next.name + '）？', {
+          okLabel: '继续下一份', cancelLabel: '结束剩余队列', signal,
+        })) break;
+      }
+      if (signal.aborted) return;
+      const remaining = total - saved - missing.length;
+      setReport('本批 ' + total + ' 份 MD ' + (remaining ? '提前结束' : '处理完成') +
+        '：已入档 ' + saved + ' 份，未入档 ' + missing.length + ' 份' +
+        (missing.length ? '（' + missing.join('、') + '）' : '') +
+        (remaining ? '，已停止剩余 ' + remaining + ' 份' : '') +
+        (lastFailure ? '。最后一份未入档原因：' + lastFailure : ''));
+    }
+
     function VisualConversation({ id, card, editable, actions, feed, setFeed, heading, children, evidenceRevision,
       draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
       const wecom = wecomCustomerId(id);
       const canShot = wecom && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
       const canRecord = actions?.uploadRecording !== false;
       const materialReviewUi = useV2UiFlag('materialReviewUi');
+      const mdBatch = useV2UiFlag('mdBatch');
+      const mdQueue = useRef(null);
       const batchWithNote = useRef(false);
       const name = visName(card).name;
       const flow = useRef(null);
@@ -530,13 +579,62 @@
         else draftStore?.current?.delete(id);
         setDraft(value);
       }
+      async function startMdBatch(files) {
+        const parent = scope.current;
+        const controller = new AbortController();
+        mdQueue.current = controller;
+        const stop = () => controller.abort();
+        const checkSession = () => {
+          if (v2Token?.mdBatch === true) return;
+          setReport('会话或开关已变化，已停止本批 MD 核对。');
+          stop();
+        };
+        // 原生弹窗挂在对话区外面。阻止拖入的文件让浏览器跳走，也在当前弹窗内提示。
+        const blockFiles = event => {
+          const data = event.dataTransfer || event.clipboardData;
+          if (!data?.files?.length && !data?.types?.includes('Files')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.type === 'dragover') return;
+          setReport(mdBatchBusy);
+          const dialog = event.target?.closest?.('dialog[open]');
+          if (!dialog || dialog.querySelector('.md-batch-warning')) return;
+          const warning = document.createElement('small');
+          warning.className = 'md-batch-warning';
+          warning.setAttribute('role', 'alert');
+          warning.textContent = mdBatchBusy;
+          (dialog.querySelector('.sp-status') || dialog).append(warning);
+        };
+        for (const type of ['dragover', 'drop', 'paste']) {
+          window.addEventListener(type, blockFiles, { capture:true, signal:controller.signal });
+        }
+        parent.addEventListener('abort', stop, { once: true });
+        controller.signal.addEventListener('abort', () => {
+          parent.removeEventListener('abort', stop);
+          v2SessionListeners.delete(checkSession);
+          if (mdQueue.current === controller) mdQueue.current = null;
+        }, { once: true });
+        v2SessionListeners.add(checkSession);
+        setReport('');
+        try {
+          await reviewMdBatch({ id, files, controller, onSaved, setReport });
+        } catch (error) {
+          if (!controller.signal.aborted) setReport('本批 MD 已停止，请核对入档记录。' + error.message);
+        } finally { stop(); }
+      }
       function add(files) {
-        if (!editable || scope.current?.aborted || !files.length) return;
+        if (!editable || !scope.current || scope.current.aborted || current.current?.id !== id || !files.length) return;
+        if (mdQueue.current) return setReport(mdBatchBusy);
         if (submitting.current || sending(current.current.files)) return setReport('本批正在保存，请完成后再添加附件。');
         if (!canRecord && Array.from(files).some(file => !/^image\//.test(file.type))) return setReport('当前不可上传录音。');
         const docs=Array.from(files).filter(file=>/\.md$/i.test(file.name));
         if(docs.length) {
-          if(files.length!==1)return setReport('请逐份核对 MD 文档，音频和图片请分开添加。');
+          if (files.length !== 1) {
+            if (!mdBatch || v2Token?.mdBatch !== true) return setReport('请逐份核对 MD 文档，音频和图片请分开添加。');
+            if (docs.length !== files.length) return setReport('请将 MD 文档与图片、录音分开添加');
+            if (docs.length > 10) return setReport('单次最多顺序核对 10 份 MD 文档，请分批添加');
+            return void startMdBatch(docs);
+          }
           return openSpeakerReview({id,request:v2Request,signal:scope.current,file:docs[0],onSaved:()=>onSaved('audio')});
         }
         const next = visualFiles(current.current.files, files, canShot);
@@ -556,8 +654,12 @@
         setReport(''); setSaving(false); setLocal(null); setDragging(false);
         setReview(!!shotDrafts?.current?.has(id));
         submitting.current = false;
+        return () => controller.abort();
+      }, [id, editable, canShot, canRecord, draftStore, shotDrafts]);
+      useEffect(() => {
+        if (!editable) return;
         const paste = event => {
-          if (controller.signal.aborted || event.defaultPrevented || inDialog(event) ||
+          if (event.defaultPrevented || inDialog(event) ||
               event.target?.closest?.('input,select,textarea:not([data-v-memo]),[contenteditable=true]')) return;
           const files = Array.from(event.clipboardData?.files || []);
           if (!files.length) for (const item of Array.from(event.clipboardData?.items || [])) {
@@ -568,12 +670,9 @@
           event.preventDefault();
           add(files);
         };
-        if (editable) window.addEventListener('paste', paste);
-        return () => {
-          controller.abort();
-          if (editable) window.removeEventListener('paste', paste);
-        };
-      }, [id, editable, canShot, canRecord, draftStore, shotDrafts]);
+        window.addEventListener('paste', paste);
+        return () => window.removeEventListener('paste', paste);
+      }, [id, editable, canShot, canRecord, draftStore, mdBatch]);
       useEffect(() => { onDraftChange?.(id, hasData); }, [id, hasData]);
       useEffect(() => {
         if (feed !== 'chat' && flow.current) flow.current.scrollTop = 0;
@@ -663,7 +762,7 @@
           setDragging(false);
           if (!event.dataTransfer?.files?.length) return;
           event.preventDefault();
-          if (!readOnly && !inDialog(event)) add(Array.from(event.dataTransfer.files));
+          if (!readOnly && (mdQueue.current || !inDialog(event))) add(Array.from(event.dataTransfer.files));
         } },
         heading,
         h('div', { className: 'scroll v-flow', ref: flow, 'aria-label': filesOnly ? '附件' : feed === 'activity' ? '全部动态' : '聊天与录音' },

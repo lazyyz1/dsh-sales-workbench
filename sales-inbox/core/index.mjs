@@ -834,7 +834,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       // UI hint only. The read still checks this ticket, its parent and live ownership.
       return { ...issued,
         ...(cohortReviewEnabled(sourceEnv, session.person.id) && { cohortReviewFor: session.person.id }),
-        ...(sourceEnv.DSH_SALES_MATERIAL_REVIEW_UI === '1' && { materialReviewUi: true }) };
+        ...(sourceEnv.DSH_SALES_MATERIAL_REVIEW_UI === '1' && { materialReviewUi: true }),
+        ...(sourceEnv.DSH_SALES_MD_BATCH === '1' && { mdBatch: true }) };
     },
     customersFor: actor => customerAccess.forTeam(actor, mobileTenant, id => accounts.directory.get(id)?.feishu_tenant),
     accounts, daily, chatWorkspace, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,

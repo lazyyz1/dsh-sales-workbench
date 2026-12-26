@@ -112,7 +112,8 @@
         }
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
-          cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true };
+          cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
+          mdBatch: data.mdBatch === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {

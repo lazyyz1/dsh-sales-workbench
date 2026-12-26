@@ -964,8 +964,9 @@ function speakerQuickConfirmModel(preview, lines, { initialIndex = null, staged 
   };
 }
 
-function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,stage,listen,initialIndex,staged}) {
-  if(signal?.aborted)return;
+function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,stage,listen,initialIndex,staged,batch,onFinish}) {
+  if(signal?.aborted){onFinish?.({status:'aborted'});return;}
+  let outcome={status:'skipped'};
   const path='/customers/'+encodeURIComponent(id)+'/speaker-review';
   const sides=['我方','客户方','第三方','待确认'];
   const scenes=['客户沟通','内部复盘','无关内容'];
@@ -991,9 +992,10 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
     return node;
   }
   const dialog=el('dialog',null,'sp-review');
-  dialog.setAttribute('aria-label','核对发言人');
+  const heading=batch ? '核对发言人 · 第 '+batch.index+'/'+batch.total+' 份 · '+file.name : '核对发言人';
+  dialog.setAttribute('aria-label',heading);
   const head=el('div',null,'sp-head');
-  const title=el('strong','核对发言人','sp-title');
+  const title=el('strong',heading,'sp-title');
   const close=button('✕',closeReview,'sp-close');
   close.setAttribute('aria-label','关闭');
   head.append(title,close);
@@ -1027,12 +1029,13 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
   dialog.append(el('style',spReviewStyles()),head,scroll,panel,pickBar,foot);
   (document.querySelector('.sales-native')||document.body).append(dialog);
   const controller=new AbortController();
-  const leave=()=>dialog.close();
+  const leave=()=>{controller.abort();dialog.close();};
   signal?.addEventListener('abort',leave,{once:true});
   dialog.addEventListener('close',()=>{
     signal?.removeEventListener('abort',leave);
     controller.abort();
     dialog.remove();
+    onFinish?.(signal?.aborted ? {status:'aborted'} : outcome);
   },{once:true});
   // Esc goes through the same check as the close button; nothing is saved until confirm.
   dialog.addEventListener('cancel',e=>{e.preventDefault();closeReview();});
@@ -1086,6 +1089,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       if(file && (!isTranscriptFile(file)||!file.size||file.size>1024*1024))
         throw Object.assign(Error('请选择不超过 1 MB 的 UTF-8 转写 MD 文档。'),{code:'TRANSCRIPT_FORMAT'});
       source=staged?.source || (file ? {markdown:await file.text()} : {recordingId});
+      if(controller.signal.aborted || !dialog.open)return;
       preview=staged?.preview || await api({action:'preview',...source});
       if(controller.signal.aborted)return;
       if(preview.recordingId)source={recordingId:preview.recordingId};
@@ -1106,6 +1110,11 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       if(target!=null)reveal(target);
     }catch(e){
       if(controller.signal.aborted)return;
+      if(batch){
+        outcome={status:'failed',reason:e.message || '读取转写失败'};
+        dialog.close();
+        return;
+      }
       // A bad file stays bad; network, timeout and server hiccups can be retried in place.
       const box=el('div',null,'sp-state');
       box.append(el('p',e.message || '读取转写失败，请重试','sp-state-title sp-alert'));
@@ -1192,7 +1201,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
   function renderList(){
     const top=scroll.scrollTop;
     const parts=sections();
-    title.textContent='核对发言人 · '+lines.length+' 段 · '+groups().length+' 位发言人';
+    title.textContent=heading+' · '+lines.length+' 段 · '+groups().length+' 位发言人';
     const quick=quickMode && !edit && !history.length ? speakerQuickConfirmModel(preview,lines) : null;
     if(quickMode && !quick) quickMode=false;
     if(quick){
@@ -1532,7 +1541,7 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
   }
   // 一键确认时页面已写明「是客户本人」，录音和 MD 的本人原话可参与评级。
   async function submit(quick=false){
-    if(submitting || !!edit || !preview)return;
+    if(controller.signal.aborted || !dialog.open || submitting || !!edit || !preview)return;
     error.textContent='';resolve.hidden=true;
     const issue=timeIssue();
     if(issue){
@@ -1553,7 +1562,9 @@ function openSpeakerReview({id,request,signal,file,recordingId,onSaved,position,
       if(stage)stage({source,preview,lines:decided,when:when.value,input});
       else {
         const receipt=await api(input);
-        if(!controller.signal.aborted)onSaved?.(receipt);
+        if(controller.signal.aborted)return;
+        outcome={status:'saved'};
+        onSaved?.(receipt);
       }
       dialog.close();
     }catch(e){
@@ -1614,7 +1625,7 @@ dialog.sp-review::backdrop{background:rgba(17,19,24,.32)}
 .sp-review button:disabled{opacity:.45;cursor:not-allowed}
 .sp-review p{margin:0}
 .sp-review .sp-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px 10px}
-.sp-review .sp-title{font-size:15.5px;font-weight:600;color:var(--heading,var(--ink))}
+.sp-review .sp-title{font-size:15.5px;font-weight:600;color:var(--heading,var(--ink));overflow-wrap:anywhere}
 .sp-review .sp-close{width:28px;height:28px;flex:none;padding:0;border-radius:7px;border:1px solid var(--line,#e6e9ef);background:transparent;color:var(--muted,#5c6370);font-size:12px}
 .sp-review .sp-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:32px;padding:0 12px;border-radius:7px;
   border:1px solid var(--line-strong,#d5dae3);background:var(--bg,#fff);color:var(--heading,var(--ink));font-size:12.5px;font-weight:500;white-space:nowrap}

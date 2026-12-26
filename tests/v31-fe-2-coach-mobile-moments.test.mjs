@@ -4,6 +4,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { buildClient } from '../scripts/build-client.mjs';
+import { fixture as mobileFixture } from './fixtures/b1-mobile.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { MOBILE_ERROR_CODES } from '../sales-inbox/modules/shared/contracts.mjs';
 import { coachChatBuildRequest, coachChatCreateTurn, coachChatReduce, coachChatRetryRequest } from '../mobile-client/src/coach-logic.js';
 import { errorMessages } from '../mobile-client/src/errors.js';
@@ -35,6 +37,7 @@ function pc(exportNames, respond, sessionFields = () => ({})) {
   const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportNames.join(', ') + ' };');
   runInNewContext(code, {
+    document: globalThis.document, setInterval, clearInterval,
     URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, TextDecoder, TextEncoder, FormData, Uint8Array, crypto, CustomEvent,
     requestAnimationFrame: fn => fn(),
     setTimeout: (fn, ms, ...args) => { const timer = setTimeout(fn, ms, ...args); timer.unref?.(); return timer; }, clearTimeout,
@@ -1493,6 +1496,252 @@ test('手机端请求和回执：重试沿用编号，会话错配/键冲突换�
 });
 
 // 只实现页面用到的节点能力。
+const mdFile = (name, text = '> **2026-12-09 | 10:01**\n销售：您好\n客户：' + name) => new File([text], name);
+const mdFiles = () => ['a.md', 'b.md', 'c.MD'].map(name => mdFile(name));
+
+async function mdDesk(t, { fields = { mdBatch:true }, id = customer, respond } = {}) {
+  const { body } = fakeDom(t);
+  const saved = [];
+  const f = pc(['VisualConversation','v2Session','v2ResetSession'], respond || ((path,json) => Response.json(
+    json.action === 'preview' ? {document:true, mode:'rules', token:json.markdown, version:0, occurredAt:'2026-12-09T02:01:00Z',
+      lines:[{name:'小陈', label:'小陈', text:'您好', side:'客户方', scene:'客户沟通'}]} : {recordingId:'saved'}
+  )), () => fields);
+  t.after(f.dispose);
+  const props = { id, card:{}, editable:true, feed:'chat', onSaved:type => saved.push(type) };
+  const draw = (extra = {}) => f.draw('VisualConversation', Object.assign(props,extra));
+  draw();
+  await f.api.v2Session();
+  const pick = files => findAll(draw(), n => n.props?.type === 'file')[0].props.onChange({target:{files}});
+  const drop = files => draw().props.onDrop({dataTransfer:{files},preventDefault(){},target:{}});
+  const dialog = (cls = 'sp-review') => {
+    assert.equal(body.children.length,1,'同一时间只能有一个弹窗');
+    const node = body.children[0];
+    assert.equal(node.className,cls);
+    assert.equal(node.open,true);
+    return node;
+  };
+  const click = async label => {
+    const button = dialog(body.children[0]?.className).button(label);
+    assert.ok(button && !button.disabled, '按钮不可用：' + label);
+    button.click();
+    await settle(0);
+  };
+  return {...f, body, saved, draw, pick, drop, dialog, click, report:() => textOf(draw())};
+}
+
+test('P0.5-E 关闭或非布尔提示沿用旧拦截，开启时混传、超限和重入不拆批，单份仍一次核对', async t => {
+  const fields = {};
+  const f = await mdDesk(t,{fields});
+  const files = mdFiles();
+  const old = /请逐份核对 MD 文档，音频和图片请分开添加。/;
+  f.pick(files);
+  assert.match(f.report(),old);
+  fields.mdBatch = 'true';
+  await f.api.v2Session(true);
+  f.drop([files[0],image('1.png')]);
+  assert.match(f.report(),old);
+  fields.mdBatch = true;
+  await f.api.v2Session(true);
+  for (const other of [image('1.png'),new File(['wav'],'call.wav',{type:'audio/wav'})]) {
+    f.drop([files[0],other]);
+    assert.match(f.report(),/请将 MD 文档与图片、录音分开添加/);
+    assert.equal(findAll(f.draw(),n=>n.tag?.name==='VisualAttachment').length,0);
+  }
+  f.pick(Array(11).fill(files[0]));
+  assert.match(f.report(),/单次最多顺序核对 10 份 MD 文档，请分批添加/);
+  assert.equal(f.body.children.length,0);
+  assert.equal(f.calls.length,0);
+  f.pick([files[0]]);
+  await settle(0);
+  assert.equal(f.dialog().attributes['aria-label'],'核对发言人');
+  await f.click('确认并入档 →');
+  assert.equal(f.body.children.length,0);
+  assert.deepEqual(f.saved,['audio']);
+  f.pick(Array(10).fill(files[1]));
+  const dropEvent = () => Object.assign(new Event('drop',{cancelable:true}),{dataTransfer:{files}});
+  f.events.closest = () => f.dialog();
+  assert.equal(f.events.dispatchEvent(dropEvent()),false);
+  assert.match(f.dialog().textContent,/当前有 MD 文档正在顺序核对，请先完成或结束本批/);
+  f.pick([image('2.png')]);
+  assert.match(f.report(),/当前有 MD 文档正在顺序核对，请先完成或结束本批/);
+  assert.match(f.dialog().textContent,/第 1\/10 份/);
+  f.api.v2ResetSession();
+  assert.equal(f.body.children.length,0);
+  assert.equal(f.events.dispatchEvent(dropEvent()),true,'中止后移除拖入拦截');
+  f.pick(files);
+  assert.match(f.report(),old);
+});
+
+test('P0.5-E 电脑组件串行调用真实隔离核对路由，第二份格式失败后继续，第三份保存，不重复入档', async t => {
+  const db = mobileFixture(t);
+  const id = weComCustomerId(db.corp,'md-batch');
+  db.customer(id,db.seller,{wecom:{corpId:db.corp,memberId:db.seller.name,externalId:'md-batch'}});
+  const files = mdFiles();
+  files[1] = mdFile('b.md','# 空白文件');
+  const f = await mdDesk(t,{id,respond:async(path,body) => {
+    const status = body.markdown === '# 空白文件' ? 422 : 200;
+    return Response.json(await db.http(path.slice(1),{body,status}),{status});
+  }});
+  f.drop(files);
+  await settle(0);
+  assert.match(f.dialog().textContent,/第 1\/3 份 · a.md/);
+  assert.equal(f.calls.length,1);
+  await f.click('确认并入档 →');
+  assert.deepEqual(f.saved,['audio']);
+  assert.match(f.dialog('page-dialog').textContent,/b.md 未入档.*3\/3：c.MD/);
+  assert.equal(f.calls.length,3);
+  await f.click('继续下一份');
+  assert.match(f.dialog().textContent,/第 3\/3 份 · c.MD/);
+  assert.equal(f.calls.length,4);
+  await f.click('确认并入档 →');
+  assert.equal(f.body.children.length,0);
+  assert.deepEqual(f.saved,['audio','audio']);
+  assert.match(f.report(),/本批 3 份 MD 处理完成：已入档 2 份，未入档 1 份（b.md）/);
+  const [a,b,c] = await Promise.all(files.map(file=>file.text()));
+  assert.deepEqual(f.calls.map(({json})=>[json.action,json.markdown]),[
+    ['preview',a],['confirm',a],['preview',b],['preview',c],['confirm',c]]);
+  assert.ok(f.calls.every(call=>call.path==='/customers/'+id+'/speaker-review' && call.method==='POST' && !call.json.position));
+  assert.notEqual(f.calls[1].json.token,f.calls[4].json.token);
+  const evidence = () => db.http('customers/'+id+'/evidence');
+  const initial = await evidence();
+  assert.equal(initial.recordings.length,2);
+  const recordingId = initial.recordings[0].recordingId;
+  const stamp = new Date(db.now()).toISOString();
+  db.write(conn => conn.prepare(`INSERT INTO evidence_messages
+    (id,tenant_key,corp_id,customer_id,direction,content,source,observed_at,occurred_at)
+    VALUES ('anchor','tenant',?,?,'incoming','语音通话 00:31','screenshot_vlm',?,?)`).run(db.corp,id,stamp,stamp));
+  await db.http('customers/'+id+'/call-positions',{body:{action:'link',id:'shot:anchor',version:0,recordingId}});
+  const before = await evidence();
+  assert.deepEqual(before.positions[0].recordingIds,[recordingId]);
+  f.pick([files[0],files[2]]);
+  await settle(0);
+  for (const i of [0,1]) {
+    assert.match(f.dialog().textContent,/该文档已入档/);
+    await f.click('确认并入档 →');
+  }
+  const after = await evidence();
+  const ids = page => page.recordings.map(row=>row.recordingId).sort();
+  assert.deepEqual(ids(after),ids(before));
+  assert.deepEqual(after.positions,before.positions);
+});
+
+test('P0.5-E 第二份手动关闭后选择结束，第三份不读不弹；空文件和读取失败可以继续',async t=>{
+  const f = await mdDesk(t);
+  const files = mdFiles();
+  let reads = 0;
+  files[2].text = async () => { reads++; return '不应读取第三份'; };
+  f.pick(files);
+  await settle(0);
+  await f.click('确认并入档 →');
+  assert.match(f.dialog().textContent,/第 2\/3 份/);
+  await f.click('✕');
+  assert.match(f.dialog('page-dialog').textContent,/b.md 未入档/);
+  await f.click('结束剩余队列');
+  assert.equal(reads,0);
+  assert.equal(f.body.children.length,0);
+  assert.equal(f.calls.length,3);
+  assert.match(f.report(),/提前结束：已入档 1 份，未入档 1 份（b.md），已停止剩余 1 份/);
+  f.pick([mdFile('empty.md',''),{size:1,name:'bad.md',text:async()=>{throw Error('读取失败');}},files[0]]);
+  await settle(0);
+  assert.match(f.dialog('page-dialog').textContent,/empty.md 未入档/);
+  await f.click('继续下一份');
+  assert.match(f.dialog('page-dialog').textContent,/读取失败/);
+  await f.click('继续下一份');
+  await f.click('确认并入档 →');
+  assert.match(f.report(),/已入档 1 份，未入档 2 份（empty.md、bad.md）/);
+});
+
+test('P0.5-E 网络失败后选继续，下一份人工跳过，最后一份失败仍能看到原因',async t=>{
+  const f = await mdDesk(t,{respond:()=>{ throw new Error('offline'); }});
+  const files = mdFiles();
+  const read = Promise.withResolvers();
+  files[1].text = () => read.promise;
+  f.pick([files[0],files[1],mdFile('empty.md','')]);
+  await settle(0);
+  assert.match(f.dialog('page-dialog').textContent,/网络连接失败/);
+  await f.click('继续下一份');
+  await f.click('取消');
+  assert.match(f.dialog('page-dialog').textContent,/b.md 未入档/);
+  await f.click('继续下一份');
+  read.resolve('忽略已取消的读取');
+  await settle(0);
+  assert.equal(f.body.children.length,0);
+  assert.equal(f.calls.length,1);
+  assert.match(f.report(),/已入档 0 份，未入档 3 份（a.md、b.md、empty.md）.*UTF-8/);
+});
+
+test('P0.5-E 切客、变只读、卸载、续票关停与撤权均终止队列，旧按钮不得提交', async t => {
+  const fields = {mdBatch:true};
+  const f = await mdDesk(t,{fields});
+  for (const change of [{id:'WECOM-other'},{editable:false},'off','reset','dispose']) {
+    f.pick(mdFiles());
+    await settle(0);
+    const old = f.dialog().button('确认并入档 →');
+    const count = f.calls.length;
+    if (change==='reset') f.api.v2ResetSession();
+    else if (change==='off') {fields.mdBatch=false; await f.api.v2Session(true);}
+    else if (change==='dispose') f.dispose();
+    else f.draw(change);
+    assert.equal(f.body.children.length,0);
+    old.click();
+    await settle(0);
+    assert.equal(f.calls.length,count);
+    assert.deepEqual(f.saved,[]);
+    if (change!=='dispose') {
+      fields.mdBatch=true;
+      await f.api.v2Session(true);
+      f.draw({editable:true,id:customer});
+    }
+  }
+});
+
+test('P0.5-E 在途读文件、继续提示、提交迟到以及服务端拒绝写入都不能越过中止', async t => {
+  const gate = Promise.withResolvers();
+  const f = await mdDesk(t,{respond:async(path,json)=> {
+    if (json.action==='confirm') return gate.promise;
+    if (json.markdown==='deny') return Response.json({code:'READ_ONLY'},{status:403});
+    if (json.markdown==='revoked') return Response.json({code:'MOBILE_SALES_REVOKED'},{status:403});
+    return Response.json({mode:'rules',document:true,occurredAt:'2026-12-09T02:01:00Z',lines:[],version:0,token:'test'});
+  }});
+  const read = Promise.withResolvers();
+  f.pick([{name:'slow.md',size:5,text:()=>read.promise},...mdFiles()]);
+  f.draw({editable:false});
+  read.resolve('迟到');
+  await settle(0);
+  assert.equal(f.calls.length,0);
+  f.draw({editable:true});
+  f.pick(mdFiles());
+  await f.click('✕');
+  const next = f.dialog('page-dialog').button('继续下一份');
+  f.api.v2ResetSession();
+  next.click();
+  await settle(0);
+  assert.equal(f.body.children.length,0);
+  await f.api.v2Session();
+  f.pick([mdFile('deny.md','deny'),...mdFiles()]);
+  await settle(0);
+  assert.equal(f.body.children.length,0);
+  assert.match(f.report(),/无法核实写入权限/);
+  f.pick([mdFile('revoke.md','revoked'),...mdFiles()]);
+  await settle(0);
+  assert.equal(f.body.children.length,0);
+  f.pick(mdFiles());
+  assert.match(f.report(),/请逐份核对 MD 文档/);
+  await f.api.v2Session();
+  f.pick(mdFiles());
+  await settle(0);
+  await f.click('确认并入档 →');
+  const count = f.calls.length;
+  assert.equal(f.calls.at(-1).json.action,'confirm');
+  f.draw({id:'WECOM-other'});
+  gate.resolve(Response.json({recordingId:'late'}));
+  await settle(0);
+  assert.equal(f.calls.length,count);
+  assert.equal(f.body.children.length,0);
+  assert.deepEqual(f.saved,[]);
+  assert.doesNotMatch(f.report(),/本批/);
+});
+
 function fakeDom(t) {
   class Node extends EventTarget {
     constructor(tag) {
@@ -1500,7 +1749,13 @@ function fakeDom(t) {
       Object.assign(this, { tag, children: [], dataset: {}, attributes: {}, value: '', text: '', isConnected: true, classList: new Set() });
       this.classList.toggle = (key, on) => on ? this.classList.add(key) : this.classList.delete(key);
     }
-    append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
+    append(...nodes) {
+      for (const item of nodes) {
+        const node = typeof item === 'string' ? Object.assign(new Node('#text'), {text:item}) : item;
+        node.parent = this;
+        this.children.push(node);
+      }
+    }
     add(node) { this.append(node); }
     prepend(...nodes) { this.children.unshift(...nodes); }
     replaceChildren(...nodes) { this.text = ''; this.children = nodes; }

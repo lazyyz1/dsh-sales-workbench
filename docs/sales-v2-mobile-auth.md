@@ -8,6 +8,8 @@
 
 独立的[电脑端材料核对](sales-sop-rules.md)开启时，同一接口仅对 `sales_pc`、`sales_wecom` 附加 `materialReviewUi: true`。关闭或签发老板会话时省略。客户端按最新票据刷新提示，登出、撤权或重置时清除。该字段不授予读写权限。
 
+同一签发接口仅在[多份 MD 顺序核对](sales-sop-rules.md)开启时给 `sales_pc`、`sales_wecom` 附加 `mdBatch: true`。默认关闭，关闭或老板会话省略该字段。此提示独立于 `cohortReviewFor` 和 `materialReviewUi`，不授予权限。续票以新值为准，登出、撤权或重置会话时清除并中止本批。每份文档仍独立走[发言人核对](sales-v2-mobile-api.md)的预览与人工确认。
+
 ## 手机 HTTP 契约
 
 认证路由均返回 `Cache-Control: no-store`。企微和飞书授权失败时返回中文 HTML，CSP 为 `default-src 'none'; base-uri 'none'; frame-ancestors 'none'`。企微应用变更和沙箱拦截会在错误页显示业务码。交换与登出的业务错误返回 JSON，包含 `error`，有业务错误码时同时包含 `code`。

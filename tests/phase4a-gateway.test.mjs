@@ -50,6 +50,28 @@ test('P0.5-D 仅本实例精确开启时提示电脑销售会话，独立于本�
   assert.equal(Object.hasOwn(boss, 'materialReviewUi'), false);
 });
 
+test('P0.5-E 多份 MD 仅本实例严格开启的电脑销售票可见，与材料核对和本人名单独立', async t => {
+  const on = await createSalesFixture(t, { mdBatch:'1', salesBoss:true });
+  for (const mdBatch of [undefined, 'true', ' 1', 1]) {
+    const other = await createSalesFixture(t, { mdBatch, materialReviewUi:'1', reviewEnabled:true, reviewEmployees:p=>p.seller });
+    const ticket = await other.issue();
+    assert.equal(ticket.materialReviewUi, true);
+    assert.equal(ticket.cohortReviewFor, other.people.seller);
+    assert.equal(Object.hasOwn(ticket, 'mdBatch'), false);
+  }
+  for (const [role, kind] of [['seller','sales_wecom'], ['unbound','sales_pc'], ['admin','boss_feishu']]) {
+    const ticket = await on.issue(on.cookies[role]);
+    assert.equal(ticket.sessionKind, kind);
+    assert.equal(Object.hasOwn(ticket, 'materialReviewUi'), false);
+    assert.equal(Object.hasOwn(ticket, 'cohortReviewFor'), false);
+    if (role === 'admin') assert.equal(Object.hasOwn(ticket, 'mdBatch'), false);
+    else assert.equal(ticket.mdBatch, true);
+  }
+  const all = await createSalesFixture(t, { mdBatch:'1', materialReviewUi:'1', reviewEnabled:true, reviewEmployees:p=>p.seller });
+  const ticket = await all.issue();
+  assert.deepEqual([ticket.mdBatch,ticket.materialReviewUi,ticket.cohortReviewFor],[true,true,all.people.seller]);
+});
+
 test('4A 独立看板经网关到 Core：同批四类互斥，跟进后重算，22 点换批，权限和旧视图保持隔离',async t => {
   const f = await createSalesFixture(t, settings);
   await batch(f);
