@@ -12,6 +12,8 @@
 
 同一签发接口仅对获准使用[今日材料待核](sales-sop-rules.md)的电脑销售会话（`sales_pc` 或已绑定的 `sales_wecom`）附带 `materialFocus: true`。默认关闭，未放行或老板会话省略。该提示独立于 `cohortReviewFor`、`materialReviewUi` 和 `mdBatch`，仅控制入口和查询。服务端逐次复验。切换账号、登出、撤权或重置时清空旧名单，续票以新提示为准。
 
+`issuePcSession` 仅对获准使用[私人复盘](sales-sop-rules.md)的 `sales_pc` 或已绑定的电脑 `sales_wecom` 附带 `privateReview: true`。默认关闭，老板或未放行会话省略。提示独立于上述四项，仅允许客户端尝试查询本人可写客户。服务端仍核对父会话、派生票和当前主责。切换客户、只读、撤权、换号、登出、续票关闭和离页时清空私评并中止请求，不缓存正文。
+
 ## 手机 HTTP 契约
 
 认证路由均返回 `Cache-Control: no-store`。企微和飞书授权失败时返回中文 HTML，CSP 为 `default-src 'none'; base-uri 'none'; frame-ancestors 'none'`。企微应用变更和沙箱拦截会在错误页显示业务码。交换与登出的业务错误返回 JSON，包含 `error`，有业务错误码时同时包含 `code`。

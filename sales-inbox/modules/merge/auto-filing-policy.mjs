@@ -25,6 +25,14 @@ export function privateReviewEnabled(env, personId) {
   return list === undefined || parseEmployeeAllowlist(list)?.has(personId) === true;
 }
 
+export function privateReviewGenerateEnabled(env, personId) {
+  return privateReviewEnabled(env, personId) && env?.DSH_SALES_PRIVATE_REVIEW_GENERATE === '1';
+}
+
+export function privateReviewDraftsEnabled(env, personId) {
+  return privateReviewGenerateEnabled(env, personId) && env?.DSH_SALES_PRIVATE_REVIEW_DRAFTS === '1';
+}
+
 function limit(raw, fallback) {
   if (raw === undefined) return fallback;
   return typeof raw === 'string' && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0;

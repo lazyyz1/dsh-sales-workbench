@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { pc } from './fixtures/pc-component.mjs';
 import { buildClient } from '../scripts/build-client.mjs';
 import { fixture as mobileFixture } from './fixtures/b1-mobile.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -200,54 +200,6 @@ test('P1-A 换账号、刷新、重置、迟到响应和错误均不能恢复旧
   await settle();
   assert.doesNotMatch(textOf(f.draw()),/今日材料/);
 });
-
-// 在隔离环境里跑电脑端真实组件，状态和副作用跨重绘保留。
-function pc(exportNames, respond, sessionFields = () => ({})) {
-  let factory;
-  const events = new EventTarget();
-  const calls = [];
-  const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
-    '    if (teamMode) return { SalesPanel, ' + exportNames.join(', ') + ' };');
-  runInNewContext(code, {
-    document: globalThis.document, setInterval, clearInterval,
-    URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, TextDecoder, TextEncoder, FormData, Uint8Array, crypto, CustomEvent,
-    requestAnimationFrame: fn => fn(),
-    setTimeout: (fn, ms, ...args) => { const timer = setTimeout(fn, ms, ...args); timer.unref?.(); return timer; }, clearTimeout,
-    fetch: async (url, init = {}) => {
-      const path = String(url).replace('/sales/m-api', '');
-      if (path.includes('pc-mobile-session')) return Response.json({ token: 'dsh_m_' + 'a'.repeat(43), expiresAt: Date.now() + 600000, ...sessionFields() });
-      const json = typeof init.body === 'string' ? JSON.parse(init.body) : null;
-      calls.push({ path, method: init.method || 'GET', json, body: init.body });
-      return respond(path, json, calls, init);
-    },
-    window: { location: new URL('https://office.example/sales/team'), addEventListener: events.addEventListener.bind(events),
-      removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events),
-      [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; } },
-  });
-  const states = [], refs = [], effects = [];
-  let cursor, queue;
-  const api = factory(() => ({
-    Fragment: 'fragment',
-    useState(init) {
-      const i = cursor.state++;
-      if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
-      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
-    },
-    useRef(init) { const i = cursor.ref++; return refs[i] ??= { current: init }; },
-    useEffect(fn, deps) {
-      const i = cursor.effect++, old = effects[i];
-      if (!old || !deps || deps.some((dep, k) => !Object.is(dep, old.deps?.[k]))) queue.push({ i, fn, deps });
-    },
-    createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
-  }), { team: true });
-  const draw = (name, props = {}) => {
-    cursor = { state: 0, ref: 0, effect: 0 }; queue = [];
-    const tree = api[name](props);
-    for (const { i, fn, deps } of queue) { effects[i]?.cleanup?.(); effects[i] = { deps, cleanup: fn() }; }
-    return tree;
-  };
-  return { api, calls, events, draw, dispose() { for (const effect of effects) effect?.cleanup?.(); } };
-}
 
 test('无客户对话走统一 /coach/chat，只发问题和编号（不带客户与批次），支持粘贴文本，未核价回答不可复制', async t => {
   const answers = [
@@ -2199,4 +2151,118 @@ test('推荐问题先问这位客户的顾虑和空缺，不带服务端场景�
   const answered = railProfile();
   answered.groups.obstacles.concerns.items[0].answered = true;
   assert.equal(f.api.coachProfileQuestions(answered).length, 1, '已答复的顾虑不再推荐');
+});
+
+const privatePayload = { schemaVersion:1, status:'ready', payload:{
+  summary:'CANARY-PRIV-9F42A1', observations:[{text:'提到开课日期'}],nextFocus:'核实日期', draftsEnabled:true,
+  disclaimer:'基于截至 13:00 已上传材料生成，发送前请核对企微最新聊天',
+  drafts:[{id:'d1',text:'晨露坊收费3160元/人',copyAllowed:true,priceVerification:{priceUnverified:false}},
+    {id:'d2',text:'课程费用［待核价］',copyAllowed:true,priceVerification:{priceUnverified:false}}] }};
+async function reviewDesktop(t, respond=()=>Response.json(privatePayload), enabled=true) {
+  const copies=[];
+  const fields={privateReview:enabled};
+  const f=pc(['PrivateReviewCard','v2Session','v2ResetSession','v2Request'],respond,()=>fields,
+    {navigator:{clipboard:{writeText:text=>copies.push(text)}}});
+  t.after(f.dispose);
+  await f.api.v2Session();
+  const draw=(props={})=>f.draw('PrivateReviewCard',{id:customer,card:{id:customer},liveEditable:true,revision:1,...props});
+  return {...f,draw,copies,fields};
+}
+
+test('P1-CD 关态与只读、失效、勿扰、结案零请求零占位，关态直调也本地拒绝',async t=>{
+  const off=await reviewDesktop(t,()=>assert.fail(),false);
+  assert.equal(off.draw(),null);
+  await assert.rejects(off.api.v2Request('/customers/'+customer+'/private-review'),{status:403});
+  assert.equal(off.calls.length,0);
+  const f=await reviewDesktop(t,()=>assert.fail());
+  for(const props of [{liveEditable:false},{gone:true},...[
+    {readOnly:true},{contactRestricted:true},{terminalType:'lost'},{stage:'won'},{removed:true}].map(p=>({card:{id:customer,...p}}))])
+    assert.equal(f.draw(props),null);
+  await settle();
+  assert.equal(f.calls.length,0);
+});
+
+test('P1-CD 仅复制已核实话术，禁复制未核价及未授权话术，绝不发送',async t=>{
+  for(const patch of [{},{text:'未授权',copyAllowed:false},{text:'未核实',priceVerification:{priceUnverified:true}}]){
+    const data=structuredClone(privatePayload);
+    Object.assign(data.payload.drafts[1],patch);
+    const f=await reviewDesktop(t,()=>Response.json(data));
+    f.draw(); await settle();
+    const tree=f.draw();
+    assert.match(textOf(tree),/私人复盘 · 仅本人可见.*企微最新聊天.*CANARY-PRIV.*提到开课日期.*核实日期.*3160.*不可一键复制/);
+    const buttons=findAll(tree,n=>n.tag==='button');
+    assert.equal(buttons.length,1);
+    await buttonOf(tree,'复制话术').props.onClick();
+    assert.deepEqual(f.copies,['晨露坊收费3160元/人']);
+    assert.deepEqual(f.calls.map(r=>r.method),['GET']);
+    f.api.v2ResetSession();
+    await buttons[0].props.onClick();
+    assert.equal(f.copies.length,1);
+    assert.equal(f.draw(),null);
+  }
+});
+
+test('P1-CD 静默收起且同票不反复请求，排队与运行中仅轻提示，续票关停清空',async t=>{
+  for(const status of [401,403,404,409,'none','queued','running','ready']){
+    const f=await reviewDesktop(t,()=>typeof status==='number'?Response.json({},{status}):
+      Response.json(status==='ready'?privatePayload:{schemaVersion:1,status}));
+    f.draw(); await settle();
+    if(status==='ready') assert.match(textOf(f.draw()),/CANARY/);
+    else if(typeof status==='number'||status==='none'){
+      assert.equal(f.draw(),null);
+      f.draw({liveEditable:false}); f.draw(); await settle();
+      assert.equal(f.calls.length,1);
+    } else assert.equal(textOf(f.draw()),'正在整理私人复盘…');
+    f.fields.privateReview=false;
+    await f.api.v2Session(true);
+    assert.equal(f.draw(),null);
+    assert.doesNotMatch(JSON.stringify(f.state()),/CANARY/);
+  }
+});
+
+test('P1-CD 排队和运行共用12次轮询上限，更新、切版本或重签后重新计数',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const tick=async ms=>{
+    t.mock.timers.tick(ms);
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  const f=await reviewDesktop(t,(_path,_body,calls)=>Response.json({
+    schemaVersion:1,status:calls.length%2?'queued':'running',
+  }));
+  for (const trigger of [
+    ()=>f.draw(),
+    ()=>f.events.dispatchEvent(new CustomEvent('sales-customer-updated',{detail:{id:customer}})),
+    ()=>f.draw({revision:2}),
+    ()=>f.api.v2Session(true),
+  ]) {
+    const before=f.calls.length;
+    await trigger();
+    await tick(0);
+    assert.equal(f.calls.length,before+1);
+    for(let i=0;i<12;i++) await tick(8000);
+    assert.equal(f.calls.length,before+13);
+    await tick(80000);
+    assert.equal(f.calls.length,before+13);
+  }
+  assert.equal(f.draw({revision:2}),null);
+});
+
+test('P1-CD ⑪ 切户、只读、切号、重置、续票关停和离页中止在途，迟到成功不可复活',async t=>{
+  for(const event of ['switch','readonly','sales-account-changed','reset','renew','pagehide']){
+    const started=Promise.withResolvers(),late=Promise.withResolvers();
+    const f=await reviewDesktop(t,(_path,_body,_calls,init)=>{started.resolve(init.signal);return late.promise;});
+    f.draw();
+    const signal=await started.promise;
+    let props={};
+    if(event==='switch') props={id:'other',card:{id:'other',readOnly:true}};
+    else if(event==='readonly') props={liveEditable:false};
+    else if(event==='reset') f.api.v2ResetSession();
+    else if(event==='renew'){f.fields.privateReview=false;await f.api.v2Session(true);}
+    else f.events.dispatchEvent(new Event(event));
+    assert.equal(f.draw(props),null);
+    assert.ok(signal.aborted,event);
+    late.resolve(Response.json(privatePayload));await settle();
+    assert.equal(f.draw(props),null);
+    assert.doesNotMatch(JSON.stringify(f.state()),/CANARY/);
+  }
 });

@@ -241,11 +241,22 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
 
-## 电脑销售本人私人复盘（P1-B 本地候选，默认关闭）
+## 电脑销售本人私人复盘（P1-B 至 P1-D 本地候选，默认关闭）
 
 `GET /sales/m-api/customers/:id/private-review` 只接受无查询参数、无正文的请求，响应 `Cache-Control: no-store`。须同时携带当前电脑登录 Cookie 与该父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。按[私人复盘规则](sales-sop-rules.md)在读取和返回时核验本人主责、任期、公司、编辑资格、绑定与材料版本。无同事查看留痕，不触发生成或公共档案发布。
 
 成功返回 `{ schemaVersion: 1, status }`。状态为 `none`、`queued`、`running`、`ready` 或 `insufficient`，仅后两种带 `payload`。无有效版本、材料撤销、任务过时或失败时只返回 `none`，不回退到旧正文。不返回依赖、租约、内部错误和他人身份。
+
+| payload 字段 | 含义 |
+|---|---|
+| `status`、`summary`、`nextFocus` | 与外层一致的状态、本次客观摘要（最多 140 字）、下一步关注点（最多 120 字，不创建任务） |
+| `observations` | 1 至 3 条 `{ text, backgroundOnly? }`。背景材料不能当客户原话。材料不足仅 1 条 |
+| `priceVerification` | 正文的核价结果，`priceUnverified` 表示含待核报价 |
+| `draftsEnabled`、`drafts` | 话术功能是否启用及最多两条参考话术。关闭、材料不足或不许主动联系时返回空数组 |
+| `materialAsOf`、`latestOccurredAt`、`generatedAt` | ISO 时间，分别为最新入档、最近实际沟通（未知为 null）、本次生成。历史补传不代表刚发生沟通 |
+| `disclaimer` | 以北京时间提示材料截止时刻，发送前须核对企微最新聊天 |
+
+每条话术为 `{ id, text, refs, priceVerification: { priceUnverified, citations }, copyAllowed }`。每条最多两句、合计不超过 180 字，引用编号仅来自官方知识，核价依据由服务端核定。只有 `copyAllowed` 为真、未标记待核价且文字不含「［待核价］」时才允许复制到剪贴板。无自动发送操作。话术模式切换或有效未来计划变更会使旧版本失效。
 
 参数或正文返回 400 `INVALID_ARGUMENT`，非 GET 返回 405 `METHOD_NOT_ALLOWED`。手机、老板、父会话不符或同事访问返回 403 `MOBILE_SCOPE_FORBIDDEN`，勿扰返回 409 `CONTACT_RESTRICTED`。开关关闭或不在名单内返回 404 `CUSTOMER_NOT_FOUND`。失效票据沿用会话错误。
 

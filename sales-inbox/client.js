@@ -3963,6 +3963,15 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .v-material-items button { flex-wrap:wrap; }
       .sales-visual .v-material-items b { max-width:15em; }
       .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
+      .sales-visual .private-review {
+        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere;
+        padding: 11px 12px; border-radius: var(--ui-r-card, 12px); border: 1px solid var(--line); background: var(--surface);
+      }
+      .sales-visual .private-review summary { cursor: pointer; font-weight: 600; }
+      .sales-visual .private-review p { margin: 6px 0 0; }
+      .sales-visual .private-review-draft { margin-top: 8px; border-top: 1px solid var(--line); }
+      .sales-visual .private-review-draft small { color: var(--muted); }
+      .sales-visual .private-review[hidden] { display:none; }
       ${v10Ui ? `
 
       /* 本人待核对 · 零挤压悬浮灵动浮岛。仅占顶部极轻浮标位，展开列表悬空浮层，不挤压下方三栏高度。 */
@@ -8946,6 +8955,11 @@ function screenshotDraftImages(item, localFiles) {
     let v2TokenRead = null;
     let v2SessionGeneration = 0;
     const v2SessionListeners = new Set();
+    const privateReviewClears = new Set();
+    function clearPrivateReview() {
+      if (v2Token) v2Token.privateReview = false;
+      for (const clear of privateReviewClears) clear();
+    }
     function useV2UiFlag(name) {
       const [enabled, setEnabled] = useState(() => v2Token?.[name] === true);
       useEffect(() => {
@@ -8968,7 +8982,7 @@ function screenshotDraftImages(item, localFiles) {
         return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
       }
       if (!force && v2Token && v2Token.expiresAt - Date.now() > 120000) return Promise.resolve(v2Token.token);
-      if (force) v2Token = null;
+      if (force) { clearPrivateReview(); v2Token = null; }
       if (v2TokenRead && v2TokenRead.generation === expectedGeneration) return v2TokenRead.promise;
       const generation = expectedGeneration;
       const promise = (async () => {
@@ -8987,7 +9001,8 @@ function screenshotDraftImages(item, localFiles) {
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
-          mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true };
+          mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true,
+          privateReview: data.privateReview === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
@@ -8998,6 +9013,8 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     async function v2Fetch(path, init, signal, timeoutMs, reviewOwner) {
+      const privateRead = /^\/customers\/[^/?]+\/private-review(?:[?#]|$)/.test(path);
+      if (privateRead && v2Token?.privateReview !== true) throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
@@ -9012,6 +9029,8 @@ function screenshotDraftImages(item, localFiles) {
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (privateRead && (controller.signal.aborted || v2Token?.privateReview !== true))
+            throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (path === '/material-focus/mine' && (controller.signal.aborted || v2Token?.materialFocus !== true))
             throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (reviewOwner && v2Token?.cohortReviewFor !== reviewOwner)
@@ -9027,9 +9046,11 @@ function screenshotDraftImages(item, localFiles) {
           // R-02: 仅允许同一代次内明确的短期令牌到期（MOBILE_SESSION_EXPIRED）透明换票重发；
           // 跨标签页视角切换（可能返回 MOBILE_SESSION_INVALID 或 MOBILE_SESSION_VIEW_CHANGED）、登出或撤权一律立即作废旧令牌并终止，绝不重发业务 POST
           if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
+            if (v2Token?.token === token) clearPrivateReview();
             if (v2Token?.token === token) v2Token = null;
             continue;
           }
+          if (response.status === 401 && v2Token?.token === token) clearPrivateReview();
           if (v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
             if (v2Token?.token === token || reqGeneration === v2SessionGeneration) v2ResetSession();
           }
@@ -13428,6 +13449,98 @@ function screenshotDraftImages(item, localFiles) {
         window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
     }
 
+    function PrivateReviewCard({ id, liveEditable, gone, card, revision }) {
+      const enabled = useV2UiFlag('privateReview') === true && liveEditable === true && !gone &&
+        card?.id === id && !card.readOnly && !card.contactRestricted && card.planBucket !== 'stop' &&
+        !card.terminalType && !['won', 'lost', '已结束'].includes(card.stage) && !card.removed;
+      const current = useRef(null);
+      const root = useRef(null);
+      const [, refresh] = useState(0);
+      const redraw = () => refresh(n => n + 1);
+      useEffect(() => {
+        if (!enabled) return;
+        let timer, controller, hidden = false, polls = 0;
+        function clear() {
+          clearTimeout(timer);
+          controller?.abort();
+          current.current = null;
+          if (root.current) root.current.hidden = true;
+          redraw();
+        }
+        function leave() { hidden = true; clear(); }
+        async function read() {
+          const ticket = v2Token;
+          if (hidden || ticket?.privateReview !== true || ticket.reviewDenied?.has(id) ||
+              (ticket.reviewEmpty?.has(id) && ticket.reviewEmpty.get(id) === revision)) return;
+          controller?.abort();
+          controller = new AbortController();
+          const { signal } = controller;
+          try {
+            const data = await v2Request('/customers/' + encodeURIComponent(id) + '/private-review', { signal });
+            if (signal.aborted || ticket !== v2Token) return;
+            if (data?.schemaVersion !== 1 || !['queued','running','ready','insufficient'].includes(data.status)) {
+              (ticket.reviewEmpty ??= new Map()).set(id, revision);
+              return clear();
+            }
+            if (['queued','running'].includes(data.status)) {
+              if (polls >= 12) return clear();
+              polls++;
+              timer = setTimeout(read, 8000);
+            }
+            current.current = { id, ticket, revision, data };
+            if (root.current) root.current.hidden = false;
+            redraw();
+          } catch (error) {
+            if (signal.aborted || ticket !== v2Token) return;
+            if ([403,404,409].includes(error.status)) (ticket.reviewDenied ??= new Set()).add(id);
+            clear();
+          }
+        }
+        function reload() { polls = 0; clear(); void read(); }
+        function updated(event) {
+          if (event.detail?.id !== id) return;
+          v2Token?.reviewEmpty?.delete(id);
+          reload();
+        }
+        const events = { 'sales-account-changed':leave, pagehide:leave, 'sales-customer-updated':updated };
+        for (const [name, fn] of Object.entries(events)) window.addEventListener(name, fn);
+        v2SessionListeners.add(reload);
+        privateReviewClears.add(clear);
+        void read();
+        return () => {
+          for (const [name, fn] of Object.entries(events)) window.removeEventListener(name, fn);
+          v2SessionListeners.delete(reload);
+          privateReviewClears.delete(clear);
+          leave();
+        };
+      }, [enabled, id, revision]);
+      const shown = current.current;
+      if (!enabled || !shown || shown.ticket !== v2Token || shown.id !== id || shown.revision !== revision) return null;
+      const { status, payload } = shown.data;
+      if (status === 'queued' || status === 'running')
+        return h('div', { ref:root, className:'fine', role:'status' }, '正在整理私人复盘…');
+      if (!payload) return null;
+      async function copy(draft) {
+        if (current.current !== shown || shown.ticket !== v2Token) return;
+        let message;
+        try { await navigator.clipboard.writeText(draft.text); message = '已复制'; }
+        catch { message = '请手动复制'; }
+        if (current.current === shown) { shown.feedback = { id:draft.id, message }; redraw(); }
+      }
+      return h('details', { ref:root, className:'private-review', open:true },
+        h('summary', null, '私人复盘 · 仅本人可见'),
+        h('p', { className:'fine' }, payload.disclaimer),
+        h('p', null, payload.summary),
+        ...(payload.observations || []).map((o,i) => h('p', { key:i }, o.backgroundOnly ? '背景待核 · ' : '· ', o.text)),
+        h('p', null, h('strong', null, '下一步关注 '), payload.nextFocus),
+        ...(status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0,2).map(draft =>
+          h('div', { key:draft.id, className:'private-review-draft' },
+            h('p', null, draft.text),
+            draft.copyAllowed === true && !draft.priceVerification?.priceUnverified && !draft.text.includes('［待核价］')
+              ? quietButton(shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术', { onClick:() => copy(draft) })
+              : h('small', null, '含［待核价］，请先核对官方报价，不可一键复制'))));
+    }
+
     function useMaterialFocus(owner, revision) {
       const enabled = useV2UiFlag('materialFocus') === true && Boolean(owner);
       const [result, setResult] = useState(null);
@@ -14952,6 +15065,8 @@ function screenshotDraftImages(item, localFiles) {
             : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
           card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
           ...crmGradeMarks(card.grade)));
+      const privateCard = h(PrivateReviewCard, { id, liveEditable, gone, card,
+        revision: detail.version + '/' + evidenceRevision });
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
           h('div', { className: 'name' },
@@ -14994,6 +15109,7 @@ function screenshotDraftImages(item, localFiles) {
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰', 'red') : visPill('可跟进', 'green'),
             setDrawer && visTool('x', '收起情报栏', () => setDrawer(typeof window !== 'undefined' && window.innerWidth <= 1160 ? '' : 'hideR'), 'plain'))),
         h('div', { className: 'scroll dos-scroll' },
+          privateCard,
           h('section', { className: 'dos-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '推进阶段与状态')),
             stageOverview),
@@ -15108,6 +15224,7 @@ function screenshotDraftImages(item, localFiles) {
               h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
                 onSave: save, onCancel: () => setEditor(null) })),
           centerFeed === 'profile' && h('div', { className: 'v-profile-tab', 'aria-label': '画像与跟进计划' },
+            !v10Ui && privateCard,
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
             renderProfileSection(true)),

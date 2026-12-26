@@ -72,6 +72,11 @@
     let v2TokenRead = null;
     let v2SessionGeneration = 0;
     const v2SessionListeners = new Set();
+    const privateReviewClears = new Set();
+    function clearPrivateReview() {
+      if (v2Token) v2Token.privateReview = false;
+      for (const clear of privateReviewClears) clear();
+    }
     function useV2UiFlag(name) {
       const [enabled, setEnabled] = useState(() => v2Token?.[name] === true);
       useEffect(() => {
@@ -94,7 +99,7 @@
         return Promise.reject(v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。'));
       }
       if (!force && v2Token && v2Token.expiresAt - Date.now() > 120000) return Promise.resolve(v2Token.token);
-      if (force) v2Token = null;
+      if (force) { clearPrivateReview(); v2Token = null; }
       if (v2TokenRead && v2TokenRead.generation === expectedGeneration) return v2TokenRead.promise;
       const generation = expectedGeneration;
       const promise = (async () => {
@@ -113,7 +118,8 @@
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
-          mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true };
+          mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true,
+          privateReview: data.privateReview === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
@@ -124,6 +130,8 @@
     }
 
     async function v2Fetch(path, init, signal, timeoutMs, reviewOwner) {
+      const privateRead = /^\/customers\/[^/?]+\/private-review(?:[?#]|$)/.test(path);
+      if (privateRead && v2Token?.privateReview !== true) throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
@@ -138,6 +146,8 @@
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (privateRead && (controller.signal.aborted || v2Token?.privateReview !== true))
+            throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (path === '/material-focus/mine' && (controller.signal.aborted || v2Token?.materialFocus !== true))
             throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (reviewOwner && v2Token?.cohortReviewFor !== reviewOwner)
@@ -153,9 +163,11 @@
           // R-02: 仅允许同一代次内明确的短期令牌到期（MOBILE_SESSION_EXPIRED）透明换票重发；
           // 跨标签页视角切换（可能返回 MOBILE_SESSION_INVALID 或 MOBILE_SESSION_VIEW_CHANGED）、登出或撤权一律立即作废旧令牌并终止，绝不重发业务 POST
           if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
+            if (v2Token?.token === token) clearPrivateReview();
             if (v2Token?.token === token) v2Token = null;
             continue;
           }
+          if (response.status === 401 && v2Token?.token === token) clearPrivateReview();
           if (v2Revocation(data?.code) === 'session' && [401, 403].includes(response.status)) {
             if (v2Token?.token === token || reqGeneration === v2SessionGeneration) v2ResetSession();
           }

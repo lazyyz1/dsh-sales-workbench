@@ -4,7 +4,13 @@ import { customerTransfers } from '../../customer-transfers.mjs';
 import { isContactRestricted } from '../../purchase-grading.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { assertSalesTenant, missing, tenantForbidden } from '../mobile-api/shared.mjs';
-import { privateReviewEnabled } from '../merge/auto-filing-policy.mjs';
+import { privateReviewEnabled, privateReviewDraftsEnabled } from '../merge/auto-filing-policy.mjs';
+import { followupPool } from '../../followup-pool.mjs';
+import { contactPolicy } from '../../customer-ai-context.mjs';
+import { contactType } from '../../customer-fact-materials.mjs';
+import { dateInTimezone, instantForDate } from '../../business-clock.mjs';
+import { planInputs } from '../mobile-api/followup-plan-store.mjs';
+import { projectPlans } from '../mobile-api/followup-plan-logic.mjs';
 import { digest } from './materials.mjs';
 
 const forbidden = () => new RequestError(403,'仅限本人电脑销售会话',{ code:'MOBILE_SCOPE_FORBIDDEN' });
@@ -20,7 +26,16 @@ function bindingVersion(db, owner, session, bindingId) {
   return binding.id + ':' + digest([owner,binding.corp_id,binding.user_id,binding.bound_at,binding.is_primary]);
 }
 
-export function createReviewAccess({ storage, accounts, customerAccess, workspaceTenant, ratingFor, sourceEnv, mobileAuth }) {
+function futurePlans(db, tenant, lead, rating, at) {
+  const today = dateInTimezone(at);
+  const input = planInputs(db,tenant,[lead]).get(lead.id);
+  const { items } = projectPlans({...input,rating},at,today);
+  return items.filter(item => item.state==='open' && (item.day>today ||
+    (item.day===today && item.start && instantForDate(item.day,item.start)>at)))
+    .map(item => [item.id,item.version,item.day,item.start,item.end]);
+}
+
+export function createReviewAccess({ storage, accounts, customerAccess, workspaceTenant, ratingFor, contactView, sourceEnv, mobileAuth, now = Date.now }) {
   const ownerTenantFor = id => accounts.directory.get(id)?.feishu_tenant;
   function scope(db, customerId, personId, identity, bindingId) {
     const person = accounts.directory.get(personId);
@@ -41,16 +56,29 @@ export function createReviewAccess({ storage, accounts, customerAccess, workspac
       workspaceTenant,ownerTenantFor);
     if (!access.access(lead)?.canEdit) throw forbidden();
     const rating = ratingFor?.(lead);
-    if (isContactRestricted(lead,rating))
+    const view = contactView?.(lead);
+    const manual = view?.fields.contact.manual ? view.fields.contact.value : '';
+    const policy = contactPolicy(lead.contactRestriction,{value:manual,correction:view?.contactCorrection});
+    if (isContactRestricted(lead,rating) || view?.controls.permission?.kind==='stop' ||
+        (!rating?.active?.restriction?.allowance && (policy.stopped || contactType(lead.contactRestriction)==='stop' ||
+          contactType(manual)==='stop' || lead.grade==='D' || rating?.legacy?.grade==='D')))
       throw new RequestError(409,'客户已设勿扰',{code:'CONTACT_RESTRICTED'});
-    if (lead.queueOverride === 'closed' || lead.stage === '已结束' || lead.crmV2.terminalType ||
+    if (!followupPool(storage)(lead) || lead.queueOverride === 'closed' || lead.stage === '已结束' || lead.crmV2.terminalType ||
         ['won','lost'].includes(lead.crmV2.stage)) throw missing();
-    return { lead, fields:{
+    const mode = privateReviewDraftsEnabled(sourceEnv,personId) ? '1:drafts' : '1:review';
+    const limits = [lead.contactRestriction,lead.crmV2.nextFollowAt,manual,view?.contactCorrection,
+      view?.controls.channel,view?.controls.visit,view?.controls.permission,
+      rating?.canProactiveOutreach===false,rating?.globalStop,
+      ...(rating?.items ?? []).map(item => [item.id,item.name,item.permittedOutreach,item.restriction])];
+    const plans = futurePlans(db,person.feishu_tenant,lead,rating,now());
+    if (plans.length) limits.push(plans);
+    return { lead, rating, hasFuturePlan:plans.length>0, fields:{
       tenant_key:person.feishu_tenant, corp_id:lead.wecom.corpId, owner_person_id:personId,
       creator_person_id:personId, employment_epoch:JSON.stringify([person.sales_epoch, credential]),
       customer_id:customerId, owner_relation_version:digest([personId,customerTransfers(lead)]),
       binding_version:bindingVersion(db,personId,session,bindingId),
-      purchase_id:rating?.active?.id ?? '', prompt_version:'1', rule_version:'1', knowledge_version:'1',
+      purchase_id:rating?.active?.id ?? '', prompt_version:'1',
+      rule_version:limits.some(Boolean) ? mode + ':' + digest(limits) : mode, knowledge_version:'1',
     } };
   }
   function desktop(db, request, customerId) {

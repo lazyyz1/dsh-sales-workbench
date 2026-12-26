@@ -9,6 +9,15 @@
       .sales-visual .v-material-items button { flex-wrap:wrap; }
       .sales-visual .v-material-items b { max-width:15em; }
       .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
+      .sales-visual .private-review {
+        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere;
+        padding: 11px 12px; border-radius: var(--ui-r-card, 12px); border: 1px solid var(--line); background: var(--surface);
+      }
+      .sales-visual .private-review summary { cursor: pointer; font-weight: 600; }
+      .sales-visual .private-review p { margin: 6px 0 0; }
+      .sales-visual .private-review-draft { margin-top: 8px; border-top: 1px solid var(--line); }
+      .sales-visual .private-review-draft small { color: var(--muted); }
+      .sales-visual .private-review[hidden] { display:none; }
       ${v10Ui ? `
 
       /* 本人待核对 · 零挤压悬浮灵动浮岛。仅占顶部极轻浮标位，展开列表悬空浮层，不挤压下方三栏高度。 */

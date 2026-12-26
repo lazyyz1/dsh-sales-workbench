@@ -68,7 +68,8 @@ import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
-import { materialFocusEnabled, privateReviewLimits } from '../modules/merge/auto-filing-policy.mjs';
+import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs';
+import { materialFocusEnabled, privateReviewEnabled, privateReviewLimits } from '../modules/merge/auto-filing-policy.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute } from '../modules/sidebar/coach-route.mjs';
@@ -831,6 +832,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     refreshSalesProfile: person => offboarding.refreshProfile(person, { force: true }),
     settings: { ...oauth, mobileRedirect }, officeCallback: url => office.mobileCallback(url) });
   const privateReviews = createPrivateReviews({ storage, accounts, customerAccess, workspaceTenant:mobileTenant,
+    contactView:lead=>customerFacts.enabled(lead) ? dossiers.view(lead) : undefined,
     mobileAuth:mobileLogin.mobileAuth, ratingFor:gradeSuggestions.rating, sourceEnv, now, logger });
   const salesTeam = accounts && createSalesTeam({
     issuePcSession(session, parentToken) {
@@ -840,6 +842,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return { ...issued,
         ...(cohortReviewEnabled(sourceEnv, session.person.id) && { cohortReviewFor: session.person.id }),
         ...(materialFocusEnabled(sourceEnv, session.person.id) && { materialFocus: true }),
+        ...(privateReviewEnabled(sourceEnv, session.person.id) && { privateReview: true }),
         ...(sourceEnv.DSH_SALES_MATERIAL_REVIEW_UI === '1' && { materialReviewUi: true }),
         ...(sourceEnv.DSH_SALES_MD_BATCH === '1' && { mdBatch: true }) };
     },
@@ -872,10 +875,18 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const recordingLinks = createRecordingLinks({ storage, now, recordings, signingKey: settings.recordingSigningKey });
   const screenshotLinks = createScreenshotLinks({ storage, now, directory: join(folder, 'sales-screenshots'), signingKey: settings.screenshotSigningKey });
+  const privateReviewAvailable = () => !pauseAi && !portraitAcceptance && !config.pauseAi &&
+    sourceEnv.DSH_SALES_PAUSE_AI !== '1' && sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && !sandbox.settings().enabled;
   const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now,
-    ...privateReviewLimits(sourceEnv),
-    privateReviewAvailable: () => !pauseAi && sourceEnv.DSH_SALES_PAUSE_AI !== '1' &&
-      sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && !sandbox.settings().enabled });
+    ...privateReviewLimits(sourceEnv),privateReviewAvailable });
+  // The queue owns retries. Do not multiply one charged attempt by transport retries.
+  const reviewFetch = sandbox.guard(ai.wrapModel(rawFetch,{attempts:1,timeoutMs:25000}));
+  const reviewWorker = createPrivateReviewWorker({ reviews:privateReviews, sourceEnv, clock, now,
+    budget:mobileAiBudget, modelOptions:()=>({...modelOptions(),fetchImpl:reviewFetch}),
+    generate:config.generatePrivateReview, loadKnowledge:loadCoachKnowledge,
+    materials:{chatWorkspace,readRecordings:factMaterials,customerFacts,dossiers,gradeView:chatGrading.view},
+    available:()=>privateReviewAvailable() && config.mobileAi?.enabled===true &&
+      (typeof config.generatePrivateReview==='function' || hasModel()) });
   const planModel = createPlanModel({ modelOptions, budget: mobileAiBudget,
     latest: lead => customerAnalysis.latest(lead), signature: lead => customerAnalysis.signature(lead),
     available: () => config.mobileAi?.enabled === true && !pauseAi && !sandbox.settings().enabled && hasModel() });
@@ -1279,6 +1290,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     recordings.resume();
     daemon.start();
     scheduler.start();
+    reviewWorker.start();
     externalDelivery?.start();
     const services = [...(config.alertDeliveryServices ?? [])];
     if (onRedlineAlert) services.push({ retryPendingAlerts: mobileEvidence.services().redline.retryPendingAlerts });
@@ -1293,6 +1305,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function quiesce() {
     active = false;
+    reviewWorker.stop();
     coachKnowledge.stop();
     return Promise.all([externalDelivery?.stop(), mobileEvidence.stop(), alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
   }

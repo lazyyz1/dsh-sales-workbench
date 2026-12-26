@@ -61,6 +61,31 @@ export function createPrivateReviews(options) {
   const { storage, sourceEnv, now:clock = Date.now, logger = console } = options;
   const access = createReviewAccess(options);
   const write = fn => storage.transaction(() => storage.read(fn));
+  function snapshot(read) {
+    return storage.read(db => {
+      const run = () => storage.runOn(db,() => read(db));
+      if (db.isTransaction) return run();
+      db.exec('BEGIN');
+      try { return run(); } finally { db.exec('END'); }
+    });
+  }
+
+  function readClaim(row, project) {
+    return snapshot(db => {
+      const claimed = db.prepare(`SELECT * FROM sales_private_reviews WHERE id=? AND status='running'
+        AND lease=? AND lease_expires_at>? AND idempotency_key=?`).get(row.id,row.lease,clock(),row.idempotency_key);
+      if (!claimed) return null;
+      const current = access.forCommit(db,claimed);
+      return valid(db,claimed,current) ? project(db,current) : null;
+    });
+  }
+
+  function discardClaim(row) {
+    return write(db => {
+      if (db.prepare("SELECT 1 FROM sales_private_reviews WHERE id=? AND status='running' AND lease=?")
+          .get(row.id,row.lease)) retire(db,row.id,clock(),'access_changed',row.idempotency_key);
+    });
+  }
 
   function enqueuePrivateReview(db,trigger) {
     // Restore the old queue item and its dependencies together on any partial failure.
@@ -86,8 +111,10 @@ export function createPrivateReviews(options) {
 
   function claimDuePrivateReview(now = clock(), { leaseMs = 60000, maxAttempts = 3 } = {}) {
     if (![leaseMs,maxAttempts].every(n => Number.isSafeInteger(n) && n > 0)) throw new RangeError('无效租约或重试次数');
+    const due = "((status='queued' AND due_at<=?) OR (status='running' AND lease_expires_at<=?))";
+    // The idle poll need not take SQLite's writer lock. Selection and leasing are repeated atomically below.
+    if (!storage.read(db=>db.prepare(`SELECT 1 FROM sales_private_reviews WHERE ${due} LIMIT 1`).get(now,now))) return null;
     return write(db => {
-      const due = "((status='queued' AND due_at<=?) OR (status='running' AND lease_expires_at<=?))";
       db.prepare(`UPDATE sales_private_reviews SET status='failed',lease=NULL,lease_expires_at=NULL,
         last_error='attempt_limit',updated_at=? WHERE ${due} AND attempts>=?`).run(now,now,now,maxAttempts);
       const row = db.prepare(`SELECT * FROM sales_private_reviews WHERE ${due} ORDER BY due_at,id LIMIT 1`).get(now,now);
@@ -163,17 +190,13 @@ export function createPrivateReviews(options) {
       }
       return result;
     }
-    const result = storage.read(db => {
-      const snapshot = () => storage.runOn(db,() => read(db));
-      if (db.isTransaction) return snapshot();
-      db.exec('BEGIN');
-      try { return snapshot(); } finally { db.exec('END'); }
-    });
+    const result = snapshot(read);
     // A queued row can absorb new material under the same id after the snapshot ends.
     if (stale && !storage.readOnly)
       write(db => retire(db,stale.id,clock(),'version_changed',stale.idempotency_key));
     return result;
   }
 
-  return { enqueuePrivateReview,claimDuePrivateReview,completePrivateReview,failPrivateReview,readPrivateReview };
+  return { enqueuePrivateReview,claimDuePrivateReview,completePrivateReview,failPrivateReview,readPrivateReview,
+    readClaim,discardClaim };
 }

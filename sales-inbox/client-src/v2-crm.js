@@ -765,6 +765,98 @@
         window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
     }
 
+    function PrivateReviewCard({ id, liveEditable, gone, card, revision }) {
+      const enabled = useV2UiFlag('privateReview') === true && liveEditable === true && !gone &&
+        card?.id === id && !card.readOnly && !card.contactRestricted && card.planBucket !== 'stop' &&
+        !card.terminalType && !['won', 'lost', '已结束'].includes(card.stage) && !card.removed;
+      const current = useRef(null);
+      const root = useRef(null);
+      const [, refresh] = useState(0);
+      const redraw = () => refresh(n => n + 1);
+      useEffect(() => {
+        if (!enabled) return;
+        let timer, controller, hidden = false, polls = 0;
+        function clear() {
+          clearTimeout(timer);
+          controller?.abort();
+          current.current = null;
+          if (root.current) root.current.hidden = true;
+          redraw();
+        }
+        function leave() { hidden = true; clear(); }
+        async function read() {
+          const ticket = v2Token;
+          if (hidden || ticket?.privateReview !== true || ticket.reviewDenied?.has(id) ||
+              (ticket.reviewEmpty?.has(id) && ticket.reviewEmpty.get(id) === revision)) return;
+          controller?.abort();
+          controller = new AbortController();
+          const { signal } = controller;
+          try {
+            const data = await v2Request('/customers/' + encodeURIComponent(id) + '/private-review', { signal });
+            if (signal.aborted || ticket !== v2Token) return;
+            if (data?.schemaVersion !== 1 || !['queued','running','ready','insufficient'].includes(data.status)) {
+              (ticket.reviewEmpty ??= new Map()).set(id, revision);
+              return clear();
+            }
+            if (['queued','running'].includes(data.status)) {
+              if (polls >= 12) return clear();
+              polls++;
+              timer = setTimeout(read, 8000);
+            }
+            current.current = { id, ticket, revision, data };
+            if (root.current) root.current.hidden = false;
+            redraw();
+          } catch (error) {
+            if (signal.aborted || ticket !== v2Token) return;
+            if ([403,404,409].includes(error.status)) (ticket.reviewDenied ??= new Set()).add(id);
+            clear();
+          }
+        }
+        function reload() { polls = 0; clear(); void read(); }
+        function updated(event) {
+          if (event.detail?.id !== id) return;
+          v2Token?.reviewEmpty?.delete(id);
+          reload();
+        }
+        const events = { 'sales-account-changed':leave, pagehide:leave, 'sales-customer-updated':updated };
+        for (const [name, fn] of Object.entries(events)) window.addEventListener(name, fn);
+        v2SessionListeners.add(reload);
+        privateReviewClears.add(clear);
+        void read();
+        return () => {
+          for (const [name, fn] of Object.entries(events)) window.removeEventListener(name, fn);
+          v2SessionListeners.delete(reload);
+          privateReviewClears.delete(clear);
+          leave();
+        };
+      }, [enabled, id, revision]);
+      const shown = current.current;
+      if (!enabled || !shown || shown.ticket !== v2Token || shown.id !== id || shown.revision !== revision) return null;
+      const { status, payload } = shown.data;
+      if (status === 'queued' || status === 'running')
+        return h('div', { ref:root, className:'fine', role:'status' }, '正在整理私人复盘…');
+      if (!payload) return null;
+      async function copy(draft) {
+        if (current.current !== shown || shown.ticket !== v2Token) return;
+        let message;
+        try { await navigator.clipboard.writeText(draft.text); message = '已复制'; }
+        catch { message = '请手动复制'; }
+        if (current.current === shown) { shown.feedback = { id:draft.id, message }; redraw(); }
+      }
+      return h('details', { ref:root, className:'private-review', open:true },
+        h('summary', null, '私人复盘 · 仅本人可见'),
+        h('p', { className:'fine' }, payload.disclaimer),
+        h('p', null, payload.summary),
+        ...(payload.observations || []).map((o,i) => h('p', { key:i }, o.backgroundOnly ? '背景待核 · ' : '· ', o.text)),
+        h('p', null, h('strong', null, '下一步关注 '), payload.nextFocus),
+        ...(status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0,2).map(draft =>
+          h('div', { key:draft.id, className:'private-review-draft' },
+            h('p', null, draft.text),
+            draft.copyAllowed === true && !draft.priceVerification?.priceUnverified && !draft.text.includes('［待核价］')
+              ? quietButton(shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术', { onClick:() => copy(draft) })
+              : h('small', null, '含［待核价］，请先核对官方报价，不可一键复制'))));
+    }
+
     function useMaterialFocus(owner, revision) {
       const enabled = useV2UiFlag('materialFocus') === true && Boolean(owner);
       const [result, setResult] = useState(null);
@@ -2289,6 +2381,8 @@
             : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
           card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
           ...crmGradeMarks(card.grade)));
+      const privateCard = h(PrivateReviewCard, { id, liveEditable, gone, card,
+        revision: detail.version + '/' + evidenceRevision });
       const heading = h('div', { className: 'chatTop' },
         h('div', { className: 'line' },
           h('div', { className: 'name' },
@@ -2331,6 +2425,7 @@
             !editable ? visPill('只读') : card.contactRestricted ? visPill('勿扰', 'red') : visPill('可跟进', 'green'),
             setDrawer && visTool('x', '收起情报栏', () => setDrawer(typeof window !== 'undefined' && window.innerWidth <= 1160 ? '' : 'hideR'), 'plain'))),
         h('div', { className: 'scroll dos-scroll' },
+          privateCard,
           h('section', { className: 'dos-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '推进阶段与状态')),
             stageOverview),
@@ -2445,6 +2540,7 @@
               h(CrmEditor, { key: editor.type, type: editor.type, card, suggestion: editor.suggestion, busy,
                 onSave: save, onCancel: () => setEditor(null) })),
           centerFeed === 'profile' && h('div', { className: 'v-profile-tab', 'aria-label': '画像与跟进计划' },
+            !v10Ui && privateCard,
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) }),
             renderProfileSection(true)),

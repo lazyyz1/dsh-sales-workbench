@@ -24,6 +24,11 @@ export function reportedValues(context,scan) {
         if (!amount.key) continue;
         const prefix=line.slice(amount.prefixStart,amount.start);
         const role=other.test(prefix)?'other':incoming || attribution.test(prefix)?'customer':null;
+        if (context.budgetOnly) {
+          if (incoming && role==='customer' && budgetPrefix(prefix) && !amount.units.length)
+            evidence.add('budget'+reportedKey(amount,line.slice(amount.end)));
+          continue;
+        }
         if (role) evidence.add(role+reportedKey(amount,line.slice(amount.end)));
       }
     }
@@ -46,6 +51,7 @@ export function reportedValues(context,scan) {
 
 // 正文省略“客户说”时，只认整句都在讲客户预算、流水或以往花费的分句，不能带出售卖含义。
 const ownFigure=/(?:预算|年流水|年营收|年收入|营业额)(?:上限|大概|大约|差不多|最多|顶多|不超过|不到|控制|只有|是|为|在|有|约|到|[：:])*$/;
+const budgetPrefix=prefix=>ownFigure.exec(prefix.replace(/\s/g,''))?.[0].startsWith('预算');
 const pastSpend=/(?:花(?:了|过|掉)|(?:去年|前年|之前|以前|此前|上次|上回|曾经?|早前)[^，,。；;]{0,12}(?:投|交|付)(?:了|过))$/;
 const figureEnd=/^(?:多|左右|上下|以内|之内|出头)?$/;
 const selling=/就能|就可|能报|报名|正好|刚好|够|适合|推荐|套餐|只要|只需|拿下|成交/;
@@ -61,7 +67,11 @@ const refusalToMatch=/^(?:我们|我方|咱们|我)?(?:不|不会|不能|不要|
 export function reportedMatch(reports,amount,prefix,tail,line,draft) {
   if (!reports?.length || amount.units.length || amount.from) return false;
   const role=other.test(prefix)?'other':attribution.test(prefix) || !draft && impliedCustomer(prefix,tail)?'customer':null;
-  if (!role || draft && role==='other' || !reports.includes(role+reportedKey(amount,tail))) return false;
+  if (!role || draft && role==='other') return false;
+  const key=reportedKey(amount,tail);
+  // 私评的预算依据只匹配紧邻该金额的预算陈述，不能由上半句的“您提到”放行后面的收费。
+  if (!reports.includes(role+key) && !(role==='customer' && reports.includes('budget'+key) &&
+      budgetPrefix(prefix) && impliedCustomer(prefix,tail))) return false;
   const marked=line.slice(0,amount.start)+'#'+line.slice(amount.end);
   return marked.split(/[，,。！？!?\n]/).every(clause=>{
     const part=clause.replace(/\s/g,'').replace(/可以(?=理解|体谅|明白)/g,'');
