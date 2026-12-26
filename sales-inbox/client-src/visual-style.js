@@ -1,5 +1,17 @@
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      .sales-visual .v-upload-split { padding:6px 14px 0; color:var(--muted); font-size:12px; }
+      .sales-visual .v-disposition { margin-top:8px; padding:8px 12px; border:1px solid var(--line);
+        background:var(--bg); border-radius:8px; font-size:12px; flex-wrap:wrap; gap:8px; }
+      .sales-visual .v-disposition fieldset { padding:0; margin:0; border:0; min-width:0; }
+      .sales-visual .v-disposition label { display:inline-flex; gap:5px; align-items:center; margin:6px 14px 0 0; }
+      .sales-visual .v-disposition input[type=radio] { width:14px; height:14px; margin:0; }
+      .sales-visual .v-disposition textarea { width:100%; margin:8px 0; padding:6px; border:1px solid var(--line); resize:vertical; }
+      .sales-visual .v-disposition-note { overflow-wrap:anywhere; white-space:pre-wrap; max-height:5em; overflow:auto; }
+      .sales-visual .v-disposition [role=alert] { color:var(--warn); }
+      .sales-visual .v-disposition button, .sales-visual .v-disposition-open { padding:3px 8px; font-size:12px; }
+      .sales-visual .v-disposition button[type=submit] { background:var(--blue); color:var(--bg); border-radius:6px; }
+      .sales-visual .v-disposition-open { margin-top:5px; }
       .sales-visual .leftTop .v-material-focus {
         display:flex; align-items:center; justify-content:center; gap:8px; width:100%;
         min-height:26px; margin:0 0 8px; padding:3px 8px; border-radius:14px;

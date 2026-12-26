@@ -101,6 +101,12 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 
 只有 status 为 ok 时计数有效。partial 表示覆盖不足，unavailable 表示暂不可用。二者均返回 total、followed、actionable 为 null 且 items 为空数组，不能提示已完成。点击、阅读与计划不计沟通，原卡变更后重新查询。
 
+本人核对成功时可按[处置规则](sales-sop-rules.md)追加三个字段。未启用同批对账或生效规则时全部省略，缺省不表示零。
+
+- `waived` 为本批本人主责范围内当前有效的“本次无需上传”户数，介于 0 与 total 之间，可与各证据状态重叠。
+- `actionableRuleVersion` 为 `legacy-v1` 时保留原 actionable 与 items，同时给出 `shadowActionable`，即原名单去掉有效标记后的户数，介于 0 与 actionable 之间。
+- `actionableRuleVersion` 为 `disposition-v1` 时 actionable 和 items 已排除有效标记，省略 shadowActionable。两种版本均与老板同批汇总采用相同的逐户判定，名单不带处置原因或备注。
+
 ## 列表与翻页
 
 证据分页使用独立游标，见下方「证据、截图与红线」。
@@ -136,6 +142,8 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 - 撤销传 `{action:"resume", expectedVersion?, idempotencyKey?}`。无有效标记时不重复写入。成功返回 200 `{status, version, disposition}`，状态为 `waived` 或 `resumed`，当前周期从无处置时为 `null`、版本为 0。版本只属于本次进线及主责关系下的处置，独立于客户版本。
 - `expectedVersion` 为可选非负整数，实际变更前检查，冲突返回 409 `VERSION_CONFLICT`。幂等键非空且最多 128 字符，同租户、本人、客户和键在 24 小时内重放同一请求返回原回执，内容不同返回 409 `IDEMPOTENCY_KEY_REUSED`。参数非法返回 400 `INVALID_ARGUMENT`。
 - 对已开放的读取人，客户详情的 `customer.disposition` 及列表卡片的 `disposition` 仅展示当前周期、当前主责的有效标记 `{status:"waived", reasonCode, note, markedAt, markedBy, version}`，其余为 `null`。时间为 Unix 毫秒，标记人为员工编号。自动恢复条件见[销售 SOP](sales-sop-rules.md)。
+- 已放行的电脑销售票可带 `disposition: true`，只用于界面提示。具备处置写权且未结案、未勿扰的本人详情另带 `customer.dispositionVersion`，从未处置为 0，恢复后仍保留递增版本。电脑端将该值作为 expectedVersion，不能用客户版本代替。每次提交带独立幂等键，重试同一内容复用原键，服务端重新核验权限。
+- 对已放行的未迁移客户详情，`capabilities.followups` 为 false，电脑端跳过该户不适用的计划请求。原 CRM 编辑权限不变。
 - 列表另带 `dispositionCounts: {waived, pendingUnuploaded}`。普通与计划列表均按原上传计数的跨页范围统计，`waived` 只计未上传中的有效标记，`pendingUnuploaded = uploadCounts.unuploaded - waived`。原上传数、筛选、排序和游标不变。未开放时省略上述新增字段。
 
 ## 写入与错误处理

@@ -1,5 +1,5 @@
 import { dispositionEnabled } from '../merge/auto-filing-policy.mjs';
-import { setDisposition, waivedDispositions } from '../disposition/index.mjs';
+import { dispositionDetail, setDisposition, waivedDispositions } from '../disposition/index.mjs';
 import { COHORT_REVIEW_PATH } from '../shared/contracts.mjs';
 import { filterFinancial } from '../../customer-finance.mjs';
 import { followupPool } from '../../followup-pool.mjs';
@@ -22,7 +22,7 @@ import { createFollowupPlans } from './followup-plan.mjs';
 import { planInputs } from './followup-plan-store.mjs';
 import { projectPlans } from './followup-plan-logic.mjs';
 import { createFollowupTranscript } from './followup-transcript.mjs';
-import { customerPlanList, planBuckets, planPage, planSorts, uploadedCustomerIds, uploadStates } from './followup-plan-board.mjs';
+import { customerPlanList, mayReadPlans, planBuckets, planPage, planSorts, uploadedCustomerIds, uploadStates } from './followup-plan-board.mjs';
 import { recordQuickNote } from './quick-note.mjs';
 import { gradeAnchor } from './grade-evidence.mjs';
 import { createProfileRoute } from './customer-profile.mjs';
@@ -260,8 +260,11 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
     const flags = customerFlags(result);
     const lead = forDisplay(row.body, now());
     const customer = card(lead);
-    if (identity && dispositionEnabled(sourceEnv, identity.actor.realActorId))
-      customer.disposition = storage.read(db => waivedDispositions(db, identity.actor.tenantId, [row.body]).get(lead.id) ?? null);
+    const capabilities = { quickNoteAction: 1 };
+    if (identity && dispositionEnabled(sourceEnv, identity.actor.realActorId)) {
+      Object.assign(customer, storage.read(db => dispositionDetail(db, identity.actor.tenantId, row.body, result.writable, ratingFor)));
+      if (!mayReadPlans(identity.actor, row.body, result)) capabilities.followups = false;
+    }
     const events = timeline(lead);
     if (identity && screenshotLinks) {
       events.push(...screenshotLinks.events(lead, identity));
@@ -278,7 +281,7 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
     const progress = archive?.progress;
     const verifiedUrl = progress?.state==='synced' && typeof progress.url==='string' &&
       /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(progress.url);
-    return { version: row.version, ...flags, capabilities: { quickNoteAction: 1 }, portraitSummary,
+    return { version: row.version, ...flags, capabilities, portraitSummary,
       customer: { ...customer, version: row.version, ...flags, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
         ...(transfer && { transfer }), ...(archive && (archive.status !== 'unbound' || progress) && { archive:{status:archive.status,checks:archive.checks,
           ...(progress && {progress:progress.state, at:progress.verifiedAt || progress.at}),

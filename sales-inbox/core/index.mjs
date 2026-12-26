@@ -12,7 +12,7 @@ import { noContactPermission, readWeComSyncState as readSyncState } from '../sta
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { withFactPortrait } from '../customer-dossier.mjs';
 import { createCustomerFacts } from '../customer-facts.mjs';
-import { autoCallFactsAllowed } from '../modules/merge/auto-filing-policy.mjs';
+import { autoCallFactsAllowed, dispositionEnabled } from '../modules/merge/auto-filing-policy.mjs';
 import { createDossierQueue } from '../modules/dossier-queue.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
@@ -841,6 +841,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       // UI hint only. The read still checks this ticket, its parent and live ownership.
       return { ...issued,
         ...(cohortReviewEnabled(sourceEnv, session.person.id) && { cohortReviewFor: session.person.id }),
+        ...(dispositionEnabled(sourceEnv, session.person.id) && { disposition: true }),
         ...(materialFocusEnabled(sourceEnv, session.person.id) && { materialFocus: true }),
         ...(overnightCardEnabled(sourceEnv, session.person.id) && { overnightCard: true }),
         ...(privateReviewEnabled(sourceEnv, session.person.id) && { privateReview: true }),
@@ -893,7 +894,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     available: () => config.mobileAi?.enabled === true && !pauseAi && !sandbox.settings().enabled && hasModel() });
   function cohortOptions(at) {
     const profile = readProfile();
-    return { storage, tenantKey:companyIdentity()?.tenantKey, at, profile, date:lastCompletedDate(at,profile),
+    return { storage, sourceEnv, tenantKey:companyIdentity()?.tenantKey, at, profile, date:lastCompletedDate(at,profile),
       accounts, configuredCorps:configuredCorps(), customerAccess, ratingFor:gradeSuggestions.rating,
       checkpoint:cohortSync.checkpoint() };
   }

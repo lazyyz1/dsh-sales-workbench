@@ -93,9 +93,20 @@ function resume(db, row, reason, actor, at) {
   return updated;
 }
 
+function closed(lead) {
+  return ['won','lost'].includes(lead.crmV2?.terminalType) || ['won','lost'].includes(lead.crmV2?.stage) ||
+    lead.queueOverride === 'closed' || ['已结束','已成交'].includes(lead.stage);
+}
+
+// 撤销与自动恢复也会递增版本。标记为 null 时不能把版本推断成 0。
+export function dispositionDetail(db, tenant, lead, writable, ratingFor) {
+  const row = currentRow(db, scope(db, tenant, lead));
+  const allowed = writable && !closed(lead) && !isContactRestricted(lead, ratingFor?.(lead));
+  return { disposition: projection(row), ...(allowed && { dispositionVersion: row?.version ?? 0 }) };
+}
+
 function waive(db, key, lead, ratingFor, reasonCode, note, actor, at) {
-  if (['won','lost'].includes(lead.crmV2?.terminalType) || ['won','lost'].includes(lead.crmV2?.stage) ||
-      lead.queueOverride === 'closed' || ['已结束','已成交'].includes(lead.stage))
+  if (closed(lead))
     throw new RequestError(409, '客户已结案，请使用原结案流程', { code: 'CUSTOMER_CLOSED' });
   if (isContactRestricted(lead, ratingFor?.(lead)))
     throw new RequestError(409, '客户已设勿扰，请使用原联系限制流程', { code: 'CONTACT_RESTRICTED' });

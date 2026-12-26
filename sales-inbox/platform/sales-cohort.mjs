@@ -8,6 +8,8 @@ import { isContactRestricted, purchasePlanApplies } from '../purchase-grading.mj
 import { readSnapshot, missing } from '../modules/mobile-api/shared.mjs';
 import { planInputs } from '../modules/mobile-api/followup-plan-store.mjs';
 import { projectPlans } from '../modules/mobile-api/followup-plan-logic.mjs';
+import { waivedDispositions } from '../modules/disposition/index.mjs';
+import { dispositionApplyEnabled, dispositionShadowEnabled } from '../modules/merge/auto-filing-policy.mjs';
 
 const fields = ['total','first','unknownFirst','followed','attemptOnly','noEvidence','timePending',
   'transferred','restricted','closed','outOfPool','unassigned','actionable'];
@@ -187,12 +189,18 @@ function readCohort(db, options, window, identity) {
     (a.lead.id<b.lead.id?-1:a.lead.id>b.lead.id?1:0));
 
   const leads = rows.map(row => row.lead);
+  const apply = dispositionApplyEnabled(options.sourceEnv);
+  const shadow = !apply && dispositionShadowEnabled(options.sourceEnv);
+  const waived = apply || shadow ? waivedDispositions(db, tenantKey, leads) : null;
   const plans = planInputs(db, tenantKey, leads.filter(lead => lead.crmV2));
   const calls = windowRecordings(db, tenantKey, window.start, at + 1, leads.map(l=>l.id));
   const shots = screenshotTimes(db,tables,tenantKey,leads,window.start,at);
   const inPool = followupPool(storage);
   const nowDay = dateInTimezone(at,profile.timezone);
   const totals = counts(0), items=[];
+  // 交叉标签覆盖整批。影子数只从原本可办理的客户中扣除有效标记。
+  const disposition = waived ? { waived:0, ...(shadow && { shadowActionable:0 }),
+    actionableRuleVersion:apply ? 'disposition-v1' : 'legacy-v1' } : null;
   for (const {lead, result, flags, editable} of rows) {
     const {winner} = result;
     const current = lead.owner?.id;
@@ -212,6 +220,8 @@ function readCohort(db, options, window, identity) {
     totals.first += Number(result.first);
     totals.unknownFirst += Number(result.unknownFirst);
     totals[state]++;
+    const marked = waived?.has(lead.id);
+    if (marked) disposition.waived++;
     if (transferred) totals.transferred++;
     if (restricted) totals.restricted++;
     if (closed) totals.closed++;
@@ -220,11 +230,13 @@ function readCohort(db, options, window, identity) {
     if (!editable || globalBlock || unassigned || lead.wecom.transferReview || closed || excluded) continue;
     const reason=reviewReason(state,plan,rating,at,nowDay);
     if (!reason) continue;
+    if (apply && marked) continue;
+    if (shadow && !marked) disposition.shadowActionable++;
     totals.actionable++;
     if (identity) items.push({customerId:lead.id,customerName:lead.name || lead.id,reason});
   }
-  if (identity) return personalResult(meta,'ok',totals,items);
-  return { ...meta, status:partial ? 'partial' : 'ok', ...totals };
+  if (identity) return { ...personalResult(meta,'ok',totals,items), ...disposition };
+  return { ...meta, status:partial ? 'partial' : 'ok', ...totals, ...disposition };
 }
 
 function snapshot(options, identity) {
@@ -263,7 +275,7 @@ export function collectMyCohort(identity, env, getOptions) {
   check();
   const options=getOptions();
   if (!options.tenantKey || options.tenantKey!==actor.tenantId) throw missing();
-  const result=snapshot(options,identity);
+  const result=snapshot({ ...options, sourceEnv:options.sourceEnv ?? env },identity);
   check();
   return result;
 }

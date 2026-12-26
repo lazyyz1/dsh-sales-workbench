@@ -37,7 +37,10 @@ export function recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, queu
     const saved = receipts.get(key);
     if (saved?.expiresAt > now) {
       if (saved.digest !== digest) throw new RequestError(409, '该幂等键已用于不同的速记内容', { code: MOBILE_ERROR_CODES.IDEMPOTENCY_KEY_REUSED });
-      if (!dispositionEnabled(sourceEnv, employeeId)) delete saved.result.customer.disposition;
+      if (!dispositionEnabled(sourceEnv, employeeId)) {
+        delete saved.result.customer.disposition;
+        delete saved.result.customer.dispositionVersion;
+      }
       return saved.result;
     }
   }
