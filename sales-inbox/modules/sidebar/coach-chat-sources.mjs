@@ -109,14 +109,14 @@ export function materialsCurrent(row, source) {
   return Array.isArray(row.materialStamps) && row.materialStamps.every(stamp => source.available.has(stamp));
 }
 
-export async function reviewReferences(rows, load, wait) {
+export async function reviewReferences(rows, load, wait, options) {
   const urls = new Set();
   for (const row of rows) {
     const refs = new Map(row.references);
     for (const { ref,url } of row.meta.knowledge) if (refs.has(ref) && url) urls.add(url);
   }
   if (!urls.size) return new Map();
-  try { return await wait(() => reviewCoachKnowledge(load, urls)); }
+  try { return await wait(() => reviewCoachKnowledge(load, urls, options)); }
   catch { return new Map(); }
 }
 

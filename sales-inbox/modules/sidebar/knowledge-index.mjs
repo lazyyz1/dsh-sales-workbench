@@ -1,3 +1,4 @@
+import { certifyOfficialKnowledge, isOfficialPricingSource, projectKnowledge, readableKnowledge } from './pricing-source-guard.mjs';
 import { catalogPrices, hasAmountEvidence, isPriceColumn, mentionedAmounts } from './coach-prices.mjs';
 import { fingerprint } from './coach-conversations.mjs';
 
@@ -201,7 +202,12 @@ export function asksPrivate(value) {
 }
 
 export function buildKnowledgeIndex(pages,scope) {
-  const products=catalogOf(pages,scope), match=productMatcher(products);
+  const auth={tenantKey:scope.tenantKey ?? scope.tenant};
+  // 在提取别名、归属和冲突之前过滤，防止被排除的行改变其他官方段落的解析。
+  const allowed=row=>isOfficialPricingSource(row,auth);
+  pages=pages.filter(page=>readableKnowledge(page,auth) && page.official!==false).map(page=>({...page,
+    content:{...page.content,rows:page.content.rows.filter(allowed)}}));
+  const products=certifyOfficialKnowledge(catalogOf(pages.filter(p=>allowed(p) && !/案例|实战经验|复盘/.test(p.path)),scope),auth), match=productMatcher(products);
   const blocks=[],directory=[],byUrl=new Map(),postings=new Map(),rules=[],prices=new Map(),conflicts=new Map();
   const byAmount=new Map(),searchText=new Map(),priceRows=new Map(),headings=new Set(),details=new Set();
   const bands=new Map();
@@ -270,16 +276,18 @@ export function buildKnowledgeIndex(pages,scope) {
       // 按原行识别价目，不能因交付边界中出现“不得”等字样就把整行当成通用制度。
       // 失效页和非官方价格表没有可核价的 quoteFacts，仍须按表头和行内容识别。
       const priceRow=column>=0 && row.headers.some(isPriceColumn);
-      const official=!page.stale && !principle && !/话术|算账|案例|复盘|示例/.test(path) &&
+      const official=allowed(page) && !principle && !/话术|算账|案例|实战经验|复盘|示例/.test(path) &&
         (pricing || campaigns.test(row.section+' '+row.text) || priceRow ||
           owners.length===1 && /(?:单家|联报|单年级|全阶|起步价).{0,12}\d/.test(row.text));
       for (const excerpt of sections(row.text)) {
-        const block={...meta,url,section:row.section,excerpt,official,pricingProducts:owners,
+        const block={...meta,url,section:row.section,excerpt,pricingProducts:owners,
           productRow:first.length===1 || first.length>1 && (shared || /同价|统一价|均为/.test(row.text)),shared,
           firstCell:row.firstCell,paragraphHash:fingerprint([row.text,excerpt])};
         const band=staffBand(row.sectionPath?.at(-1) || row.section) || staffBand(row.text);
         if (band) bands.set(block,band);
-        block.quoteFacts=row.heading && (!pricing || first.length!==1) ? [] : catalogPrices(block,products,row);
+        block.quoteFacts=row.heading && (!pricing || first.length!==1) ? [] : catalogPrices({...block,official},products,row);
+        // 官方说明中的流水、学费类比可以按原用途核实。它们没有报价事实，不能反推售价。
+        block.official=official || allowed(page) && !/案例|复盘|实战经验/.test(path) && hasAmountEvidence(block);
         if (row.heading) headings.add(block);
         if (inDetail) details.add(block);
         if (!inDetail && block.quoteFacts.length) block.pricingProducts=[...new Set(block.quoteFacts.map(f=>products.find(p=>p.productId===f.product)))];
@@ -424,7 +432,7 @@ export function buildKnowledgeIndex(pages,scope) {
       for (const b of priceRows.keys()) if (b.quoteFacts.length) add(b);
     // 固定随问答带入规则，不参与“本题有无命中”的判断。
     rules.forEach(add);
-    const candidates=[...selected].map((item,i)=>({...item,ref:'K'+(i+1)}));
+    const candidates=[...selected].map((item,i)=>projectKnowledge(item,{...item,ref:'K'+(i+1)},auth));
     const refs=new Map([...selected].map((b,i)=>[b,'K'+(i+1)]));
     const differences=disputed.map(group=>group.map(({block,fact})=>({
       ref:refs.get(block),name:products.find(p=>p.productId===fact.product).name,tier:fact.tier+(fact.per?'每家':''),
@@ -432,8 +440,9 @@ export function buildKnowledgeIndex(pages,scope) {
     })));
     return {candidates,products:ids,hit,overview,differences};
   }
+  certifyOfficialKnowledge(blocks.filter(b=>b.official),auth);
   const review=urls=>[...urls].flatMap(url=>byUrl.get(url) || []).filter(b=>!b.stale);
   // 独立于检索排名，仅在同步时建立一次。受限页面在进入索引前已整棵排除。
-  const evidence=blocks.filter(b=>!b.outline && !b.stale && hasAmountEvidence(b));
+  const evidence=blocks.filter(b=>b.official && hasAmountEvidence(b));
   return {search,products,review,evidence};
 }

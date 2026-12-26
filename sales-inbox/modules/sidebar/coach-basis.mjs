@@ -2,6 +2,7 @@
 import { containsContact } from '../mobile-api/shared.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { unsafeAdvice } from './coach-facts.mjs';
+import { scanUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { verifyPrices } from './coach-prices.mjs';
 
 const maxQuotes = 2;
@@ -66,7 +67,7 @@ export function verifyNextStep(raw, source) {
   if (typeof raw !== 'string') return;
   const text = raw.replace(/\s+/g,' ').trim();
   if (text.length < 4 || [...text].length > 60 || /待核价|\[K\d+\]/.test(text) || containsContact(text) ||
-      scanTextRedlines(text).hits.some(hit => hit.level === 'P0') || unsafeAdvice(source,text,true) ||
+      scanUnauthorizedPromises(text).length || scanTextRedlines(text).hits.some(hit => hit.level === 'P0') || unsafeAdvice(source,text,true) ||
       verifyPrices(text,[],[],{strict:true}).priceVerification.priceUnverified) return;
   return text;
 }
@@ -74,7 +75,7 @@ export function verifyNextStep(raw, source) {
 export function draftLabel(raw) {
   if (typeof raw !== 'string') return;
   const label = raw.trim();
-  if (/^[\p{Script=Han}A-Za-z]{2,8}$/u.test(label) && !scanTextRedlines(label).hits.length) return label;
+  if (/^[\p{Script=Han}A-Za-z]{2,8}$/u.test(label) && !scanUnauthorizedPromises(label).length && !scanTextRedlines(label).hits.length) return label;
 }
 
 // 重名的用途名分不清是哪条，只留第一个。

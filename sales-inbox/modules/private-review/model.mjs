@@ -45,15 +45,15 @@ export function reviewSnapshot(db,row,{lead,rating,hasFuturePlan},options,now) {
 
 // The index marks official price paragraphs before sidebarKnowledge projects its DTO.
 // Drop the loader's generic fallback evidence and catalog; the review can only cite selected sources.
-export async function officialKnowledge(load,messages) {
+export async function officialKnowledge(load,messages,pricing={}) {
   const {knowledge} = await sidebarKnowledge(async (...args)=>{
     const result = await load(...args);
-    const candidates = usableKnowledge([...result.candidates]).filter(k=>
+    const candidates = usableKnowledge([...result.candidates],pricing).filter(k=>
       (k.official===true || k.official!==false && (k.usage_scope==='official' || k.usageScope==='official')) &&
       (!k.usage_scope || k.usage_scope==='official') && (!k.usageScope || k.usageScope==='official') &&
       !k.internalTactic && !k.caseId && !/案例|复盘|实战经验/.test(k.title) && /^K\d+$/.test(k.ref));
     return {candidates,status:result.status,readCount:result.readCount,failedCount:result.failedCount};
-  },{messages,question:'如何根据客户沟通核对产品和官方报价',coach:{hasCustomer:true}});
+  },{...pricing,messages,question:'如何根据客户沟通核对产品和官方报价',coach:{hasCustomer:true}});
   return knowledge;
 }
 

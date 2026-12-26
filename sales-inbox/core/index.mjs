@@ -69,7 +69,7 @@ import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
 import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs';
-import { materialFocusEnabled, overnightCardEnabled, privateReviewEnabled, privateReviewLimits } from '../modules/merge/auto-filing-policy.mjs';
+import { materialFocusEnabled, overnightCardEnabled, privateReviewEnabled, privateReviewLimits, pricingSourceGuardEnabled } from '../modules/merge/auto-filing-policy.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute } from '../modules/sidebar/coach-route.mjs';
@@ -1013,7 +1013,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
-  const coachServices = { storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
+  const coachServices = { storage, pricingSourceGuard:() => pricingSourceGuardEnabled(sourceEnv), mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
     loadKnowledge: loadCoachKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
   const customerCoach = { ...coachServices, customerFacts, gradeView:chatGrading.view, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
     readProfile, ratingFor:gradeSuggestions.rating, confirmedBatch:config.confirmedBatch ?? mobileEvidence.confirmedBatch,

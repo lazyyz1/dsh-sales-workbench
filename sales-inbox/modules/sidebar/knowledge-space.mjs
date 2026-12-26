@@ -1,5 +1,6 @@
 import { fingerprint } from './coach-conversations.mjs';
 import { spaceReader, readIssue, hasSectionPaths } from './knowledge-reader.mjs';
+import { projectKnowledge } from './pricing-source-guard.mjs';
 import { buildKnowledgeIndex } from './knowledge-index.mjs';
 import { parseWikiNodeToken } from '../../followup-feishu.mjs';
 
@@ -191,15 +192,15 @@ export function createCoachKnowledge({storage,config,tenant,application,app,now=
       syncedAt:data.at!=null ? iso(data.pages.reduce((min,p)=>Math.min(min,p.at),data.at)) : null,
       attemptedAt:iso(data.attempt),pages:data.pages.length,issues:data.issues,
       tables:data.pages.flatMap(p=>(p.content.counts || []).map(t=>({title:p.path,...t,stale:staleAll || !!p.stale})))};
-    return {index:expired?null:saved.index,status,staleAll};
+    return {index:expired?null:saved.index,status,staleAll,tenant:scope.tenant};
   }
   function load(input,options={}) {
-    const {index,status,staleAll}=current();
+    const {index,status,staleAll,tenant}=current();
     const sync={state:status.state,syncedAt:status.syncedAt ?? null};
     if (!index) return {candidates:[],status:status.state==='unconfigured'?'unconfigured':'failed',sync,
       ...(config()?.knowledge && {hit:false})};
     // 时效是展示时的判断，不写入段落指纹。个别页临时失败时不影响其他刚核实的报价。
-    const mark=item=>status.state==='stale' ? {...item,priceStale:staleAll || !!item.stale} : item;
+    const mark=item=>status.state==='stale' ? projectKnowledge(item,{...item,priceStale:staleAll || !!item.stale},{tenantKey:tenant}) : item;
     if (options.reviewUrls) return {candidates:index.review(options.reviewUrls).map(mark),sync};
     const result=index.search(input.messages,options.coach);
     const selected=new Set(result.candidates.map(k=>k.url+'#'+k.paragraphHash));

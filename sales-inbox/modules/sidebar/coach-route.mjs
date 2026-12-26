@@ -16,6 +16,7 @@ import { beginChat, previousTurns } from './coach-chat-store.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 import { canAnswerWithoutLookup } from './coach-chat-intent.mjs';
 import { answerChat, batchesCurrent, parseChat, privateQueryNotice, reviewDraftPrices, whileActive } from './coach-chat.mjs';
+import { isOfficialPricingSource, pricingOptions, scanUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { createPriceStream, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { assertSalesTenant, boundedText, fields, invalid, jsonBody, missing, mobileTenantRoute, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 
@@ -58,15 +59,15 @@ function coachPortrait(view) {
     [key, { value: truncate(value, 60), state }]));
 }
 
-function screenDrafts(items, knowledge, question) {
+function screenDrafts(items, knowledge, question, pricing) {
   const safe = [];
   const relatedTexts=[question,...items.map(item=>item.text)];
   for (const item of items) {
     const text=stripKnowledgeMarkers(item.text);
     const { hits } = scanTextRedlines(text);
-    if (hits.some(hit => hit.level === 'P0')) continue;
+    if (hits.some(hit => hit.level === 'P0') || scanUnauthorizedPromises(text).length) continue;
     const redline = hits.map(({ level, category }) => ({ level, category }));
-    const checked = verifyPrices(text, knowledge, item.refs,{relatedTexts});
+    const checked = verifyPrices(text, knowledge, item.refs,{...pricing,relatedTexts});
     const refs=[...new Set([...item.refs,...checked.priceVerification.citations])];
     safe.push({ ...item, refs, ...checked, ...(redline.length && { redline }) });
   }
@@ -104,6 +105,7 @@ function createRoute(options, generalOnly, chat = false) {
     parameters(url.searchParams, []);
     const body = await jsonBody(request, coachRouteSpec.bodyLimit);
     const input = chat ? parseChat(body) : parseInput(body, generalOnly);
+    const pricing=pricingOptions(options,identity.actor.tenantId);
     const general = generalOnly || chat && !input.customerId;
     const { customerId, corpId, externalId, pastedText = '', question, batchIds = [], contextBatchIds = [],
       preset, generation, requestId } = input;
@@ -201,7 +203,7 @@ function createRoute(options, generalOnly, chat = false) {
       }
       currentLead();
       const reviewSignal = AbortSignal.any([signal,AbortSignal.timeout(5000)]);
-      const index = await reviewReferences(rows,loadKnowledge,work => whileActive(reviewSignal,work));
+      const index = await reviewReferences(rows,loadKnowledge,work => whileActive(reviewSignal,work),pricing);
       signal.throwIfAborted();
       const source = general ? null : chatMaterials(currentLead(),options,promptQuestion);
       enforceContact(source);
@@ -212,7 +214,7 @@ function createRoute(options, generalOnly, chat = false) {
         return false;
       });
       if (turn.saved && excluded.length) throw changed();
-      const turns = turn.saved ? [] : previousTurns(valid.map(row=>reviewDraftPrices(row,index)));
+      const turns = turn.saved ? [] : previousTurns(valid.map(row=>reviewDraftPrices(row,index,pricing)));
       const kept = valid.slice(0,turns.length);
       const carried = turn.saved ? valid : kept;
       const active = new Set(requested);
@@ -224,7 +226,7 @@ function createRoute(options, generalOnly, chat = false) {
       for (const row of kept) for (const stamp of row.materialStamps ?? []) liveStamps.add(stamp);
       const invalidated = excluded.some(id => !rows[0]?.excluded?.includes(id));
       prepared = { messages:[], ...source, turns, screenshots:screenshotTexts(batches), batchVersions:versions,
-        replay:turn.saved && reviewDraftPrices(turn.saved,index),
+        replay:turn.saved && reviewDraftPrices(turn.saved,index,pricing),
         materialStamps, liveStamps:[...liveStamps], excluded, invalidated,
         version:fingerprint([turn.conversationId,materialStamps,[...versions]]) };
       return prepared;
@@ -265,10 +267,11 @@ function createRoute(options, generalOnly, chat = false) {
     async function knowledgeFor(signal) {
       const result = general && asksPrivate(question) ? {knowledgeStatus:'no-match',knowledge:[],privateQuery:true} :
         await whileActive(signal, () => sidebarKnowledge(loadKnowledge, {
-        messages:prepared.messages, pastedText, question,
+        ...pricing, messages:prepared.messages, pastedText, question,
         coach:{ turns:turn.saved?.searchTurns ?? prepared.turns, screenshots:prepared.screenshots, suggestionId:preset,hasCustomer:!general },
       }));
-      knowledgeVersion = fingerprint([result,result.knowledge.evidence]);
+      // 旧协议按原事件原样重放。守卫或快照变化时拒绝旧回执，不能直接回放旧 delta。
+      knowledgeVersion = fingerprint(['p15a',pricing,result,result.knowledge.evidence,result.knowledge.catalog]);
       return result;
     }
     // 其他连接提交看 data_version，同一连接的提交看 total_changes()。
@@ -306,7 +309,7 @@ function createRoute(options, generalOnly, chat = false) {
         currentLead(true);
         event(name, data);
       };
-      const result = await answerChat({ options, input, prepared, turn, context, signal,
+      const result = await answerChat({ options, pricing, input, prepared, turn, context, signal,
         send, check:() => checkBatches(signal), open });
       await checkBatches(signal);
       return result;
@@ -330,12 +333,12 @@ function createRoute(options, generalOnly, chat = false) {
           const text=privateQuery ? privateQueryNotice : '当前可读的知识资料没有命中，请核对资料范围。';
           open(meta);
           event('delta',{text});
-          return {refs:[],...verifyPrices(text,[],[])};
+          return {refs:[],...verifyPrices(text,[],[],pricing)};
         }
         context.mode = meta.mode = 'general';
         const result = await whileActive(signal, () => generate(context, signal, undefined, () => open(meta)));
         // 等完整引用到齐后核价，跨帧金额也不能以原文提前出站。
-        const answer = { refs:result.refs, ...verifyPrices(result.text, knowledge, result.refs,{draft:false,partial:true}) };
+        const answer = { refs:result.refs, ...verifyPrices(result.text, knowledge, result.refs,{...pricing,draft:false,partial:true}) };
         for (const ref of answer.priceVerification.citations) cited.add(ref);
         answer.refs=[...new Set([...answer.refs,...cited])];
         supplement();
@@ -352,7 +355,7 @@ function createRoute(options, generalOnly, chat = false) {
       const optional = read => { try { return read(); } catch { return undefined; } };
       const portrait = chat ? prepared.portrait : optional(() => coachPortrait((dossiers?.legacyView ?? dossiers?.view)?.(current)));
       const latestCall = chat ? prepared.latestCall : optional(() => latestTranscript(recordings.filter(row => !sequence.linked.has(row.id))));
-      const products = !chat && (loadKnowledge.catalog?.() ?? readProfile?.()?.products)?.map(product => product?.name).filter(name => typeof name === 'string' && name.trim());
+      const products = !chat && (loadKnowledge.catalog?.() ?? readProfile?.()?.products)?.filter(p=>isOfficialPricingSource(p,pricing)).map(product => product?.name).filter(name => typeof name === 'string' && name.trim());
       Object.assign(context, { customer, messages, pastedText, screenshots,
         hasIncomingChat: facts?.incomingCount > 0 || history.some(row => row.direction === 'incoming' && row.text?.trim()),
         ...(customer.stage && { stage:customer.stage }), grade:customer.grade.grade, systemTags:customer.systemTags,
@@ -360,7 +363,7 @@ function createRoute(options, generalOnly, chat = false) {
       if (chat) return runChat(Object.assign(context,prepared.layers), signal);
       Object.assign(meta, { customerId, generation, ...(invalidated && { invalidatedReason:'context_changed' }),
         ...(missingCalls && { missingCalls }), evidenceCoverage:customer.actionBucket.evidenceCoverage, ...(preset && { preset }) });
-      const stream=createPriceStream(knowledge);
+      const stream=createPriceStream(knowledge,pricing);
       function deliver(chunks) {
         for (const {text,priceVerification} of chunks) {
           for (const ref of priceVerification.citations) cited.add(ref);
@@ -384,7 +387,7 @@ function createRoute(options, generalOnly, chat = false) {
       const items = await whileActive(signal, () => generate(context, signal, send, () => open(meta)));
       checkedLead();
       flush();
-      const drafts=screenDrafts(items,knowledge,promptQuestion);
+      const drafts=screenDrafts(items,knowledge,promptQuestion,pricing);
       for (const d of drafts) for (const ref of d.priceVerification.citations) cited.add(ref);
       supplement();
       return { items:drafts };

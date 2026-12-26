@@ -1,3 +1,4 @@
+import { isOfficialPricingSource, projectKnowledge, readableKnowledge } from './modules/sidebar/pricing-source-guard.mjs';
 import { contextHash } from './customer-ai-context.mjs';
 import { defaultBusinessProfile, legacyProducts, retiredProducts } from './business-profile.mjs';
 
@@ -376,14 +377,15 @@ function paragraphStamp(item) {
   return contextHash(proof);
 }
 
-export async function reviewCoachKnowledge(load, reviewUrls) {
+export async function reviewCoachKnowledge(load, reviewUrls, options={}) {
   if (!reviewUrls.size) return new Map();
   const { candidates, status, sync } = await load({ messages:[] }, { reviewUrls });
   if (status === 'failed') return new Map();
-  return new Map(candidates.map(item => [paragraphStamp(item), { ...item, text:item.excerpt, sync }]));
+  return new Map(candidates.filter(item=>readableKnowledge(item,options)).map(item =>
+    [paragraphStamp(item), projectKnowledge(item,{...item,text:item.excerpt,sync},options)]));
 }
 
-export async function sidebarKnowledge(fetchSources, { messages, pastedText, question, coach }) {
+export async function sidebarKnowledge(fetchSources, { messages, pastedText, question, coach, ...options }) {
   const recent = messages.slice(-30);
   for (const text of [clean(pastedText), clean(question)]) {
     if (text) recent.push({ direction: 'incoming', text });
@@ -393,20 +395,28 @@ export async function sidebarKnowledge(fetchSources, { messages, pastedText, que
       evidence=[],priceCatalog } = await fetchSources(
       { messages:coach ? messages.slice(-30) : recent }, { limit:5, coach:coach && { ...coach, question, pastedText } });
     const knowledgeStatus = readCount > 0 && failedCount > 0 ? 'partial' : status;
-    const knowledge = candidates.map(({ ref, title, url, excerpt, section, sectionTitle, version, product, productId, pricingProducts, productRow, managed, rule, quoteFacts, priceStale }) => ({
-      ref, title, url, text: excerpt, ...((sectionTitle || section) && { sectionTitle: sectionTitle || section }),
-      ...(managed && {managed,rule,quoteFacts,...(priceStale!==undefined && {priceStale})}),
-      ...(version != null && { version }), ...(product && { product }), ...(productId && { productId }),
-      ...(pricingProducts?.length && { pricingProducts }), ...(productRow && { productRow }),
-    }));
+    const valid=item=>isOfficialPricingSource(item,options);
+    const selected=candidates.filter(item=>readableKnowledge(item,options));
+    const knowledge = selected.map(item=>{
+      const { ref, title, url, excerpt, section, sectionTitle, version, product, productId, pricingProducts, productRow, managed, rule, quoteFacts, priceStale }=item;
+      const approved=valid(item);
+      return projectKnowledge(item,{
+        ref, title, url, text: excerpt, ...((sectionTitle || section) && { sectionTitle: sectionTitle || section }),
+        ...(!approved && {official:false}),
+        ...(managed && {managed,rule,quoteFacts:approved ? quoteFacts : [],...(priceStale!==undefined && {priceStale})}),
+        ...(version != null && { version }), ...(product && { product }), ...(productId && { productId }),
+        ...(pricingProducts?.length && { pricingProducts:pricingProducts.filter(valid) }), ...(productRow && { productRow }),
+      },options);
+    });
     // 军师的后备核价段落只供服务器使用，不把整库文本放进模型 JSON。
-    const extra=evidence.map((item,i)=>({...item,ref:'K'+(knowledge.length+i+1)}));
+    const lastRef=Math.max(0,...candidates.map(k=>Number(k.ref?.slice(1)) || 0));
+    const extra=evidence.filter(valid).map((item,i)=>projectKnowledge(item,{...item,ref:'K'+(lastRef+i+1)},options));
     if (priceCatalog && !privateQuery) Object.defineProperties(knowledge,{
-      evidence:{value:extra},catalog:{value:priceCatalog}
+      evidence:{value:extra},catalog:{value:priceCatalog.filter(valid)}
     });
     return { knowledgeStatus, knowledge, ...(coach && { version, products }),
       ...(sync && { sync,differences,overview,hit,privateQuery }),
-      ...(coach?.intent && { stamps:[...candidates,...extra].map(item => [item.ref, paragraphStamp(item)]) }) };
+      ...(coach?.intent && { stamps:[...selected,...extra].map(item => [item.ref, paragraphStamp(item)]) }) };
   } catch {
     return { knowledgeStatus: 'failed', knowledge: [] };
   }

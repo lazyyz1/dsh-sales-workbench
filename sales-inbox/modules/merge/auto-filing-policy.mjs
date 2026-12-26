@@ -35,6 +35,22 @@ export function privateReviewGenerateEnabled(env, personId) {
   return privateReviewEnabled(env, personId) && env?.DSH_SALES_PRIVATE_REVIEW_GENERATE === '1';
 }
 
+export function pricingSourceGuardEnabled(env) {
+  return env?.DSH_SALES_PRICING_SOURCE_GUARD === '1';
+}
+
+export function tacticLibraryEnabled(env) {
+  return pricingSourceGuardEnabled(env) && env?.DSH_SALES_TACTIC_LIBRARY === '1';
+}
+
+export function reviewTacticsEnabled(env, personId) {
+  return tacticLibraryEnabled(env) && privateReviewGenerateEnabled(env, personId) && env?.DSH_SALES_REVIEW_TACTICS === '1';
+}
+
+export function coachTacticsEnabled(env) {
+  return tacticLibraryEnabled(env) && env?.DSH_SALES_COACH_TACTICS === '1';
+}
+
 export function privateReviewDraftsEnabled(env, personId) {
   return privateReviewGenerateEnabled(env, personId) && env?.DSH_SALES_PRIVATE_REVIEW_DRAFTS === '1';
 }

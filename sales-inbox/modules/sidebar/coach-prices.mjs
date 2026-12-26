@@ -1,3 +1,4 @@
+import { customerInputs, isOfficialPricingSource, unfinishedPromise, scanUnauthorizedPromises, screenUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { derivedEvidence, factEvidence, factRole, rejectsPricing, reportedMatch, reportedValues } from './coach-amount-evidence.mjs';
 
 const amount = new RegExp([
@@ -233,7 +234,7 @@ function prices(text, lookup, source, strict = false) {
 // 用同一个金额解析器识别问句中的价格指代，数字本身不能充当报价依据。
 const scan=text=>prices(text,()=>new Set(),undefined,true);
 export const hasAmountEvidence=item=>item.quoteFacts.length>0 || factEvidence([item],scan).size>0;
-export const customerAmounts=context=>reportedValues(context,scan);
+export const customerAmounts=(context,options={})=>reportedValues(customerInputs(context,options.tenantKey),scan);
 
 export function mentionedAmounts(text) {
   const amounts=prices(text,()=>new Set(),undefined,true);
@@ -368,6 +369,7 @@ const promotion=/折扣|折后|打(?:完|过|了)?折|[零一二三四五六七�
 const specialRate=/(?:内部|内购|关系|员工|特批|熟人|活动|打包|友情|朋友|亲友|渠道|特殊|私下|专属|福利|体验|限时|团购|秒杀|促销|特供|会员|底)(?:专享|特惠|优惠|结算|折扣|申请|起步|福利|报价|批发)?价|(?:内部|特批|关系|员工)(?:名额|标准|折让)|(?:全部|所有|整套|全套)(?:的)?(?:课|课程|产品).{0,6}(?:打包|全包|只要|一口价)|(?:打包|学完|通学|包含|包揽|涵盖)(?:全部|所有)(?:的)?(?:课|课程|产品)|一口价全包/;
 const refusalOfRate=/(?:没有|不存在|无|不提供|不给|不设|不走|不能|禁止|不允许|不得|严禁|不要|不是)(?:任何|承诺|申请|私下|擅自|给出|提供|所谓的|办理|用|走)*$/;
 function specialOffer(text) {
+  if (scanUnauthorizedPromises(text).length) return true;
   const compact=normalizeProduct(text);
   for (const rate of compact.matchAll(new RegExp(specialRate.source,'g'))) {
     if (!refusalOfRate.test(compact.slice(0,rate.index))) return true;
@@ -414,16 +416,18 @@ function sourcePrices(knowledge,lookup) {
 }
 
 // 一个回合只用一份快照。候选段落之外的核价依据不进入模型提示词。
-export function usableKnowledge(knowledge) {
-  const rows=[...knowledge,...(knowledge.evidence || [])];
+export function usableKnowledge(knowledge,options={}) {
+  const valid = row=>isOfficialPricingSource(row,options);
+  const rows=[...knowledge,...(knowledge.evidence || [])].filter(row=>valid(row) &&
+    (!row.pricingProducts || row.pricingProducts.every(valid)) &&
+    (typeof row.product!=='object' || !row.product || valid(row.product)));
   const versions=new Map();
   for (const {url,version} of rows) if (url && version!=null) {
     const doc=url.split('#')[0];
     const prior=versions.get(doc);
     versions.set(doc,prior===undefined || prior===String(version)?String(version):null);
   }
-  return rows.filter(row=>!row.stale && !row.priceStale && !row.revoked && !row.revokedAt &&
-    !row.isolated && !row.excluded && !row.conflict && versions.get(row.url?.split('#')[0])!==null);
+  return rows.filter(row=>versions.get(row.url?.split('#')[0])!==null);
 }
 
 function consistent(amount,price,context) {
@@ -504,18 +508,21 @@ function maskPrices(text,amounts,offsets) {
 
 // 流式解析只把已经结束、可核实的片段交付给上层。
 export function createPriceStream(knowledge,{strict=false,accept=()=>true,reports=[],draft=false,
-    relatedTexts=[],productIds=[],question='',replay=false}={}) {
-  const valid=usableKnowledge(knowledge);
-  const catalog=knowledge.catalog ?? knowledge.find(k=>k.catalog)?.catalog ??
+    relatedTexts=[],productIds=[],question='',replay=false,tenantKey,pricingSourceGuard=false,strictAllowlist=false}={}) {
+  const options={tenantKey,pricingSourceGuard,strictAllowlist};
+  const valid=usableKnowledge(knowledge,options);
+  const supplied=knowledge.catalog ?? valid.find(k=>k.catalog)?.catalog ?? [];
+  const approved=supplied.filter(p=>isOfficialPricingSource(p,options));
+  const catalog=approved.length ? approved :
     [...new Map(valid.flatMap(productsOf).map(p=>[p.productId || p.name,p])).values()];
   const lookup=productLookup([{catalog}]);
-  const managed=knowledge.some(k=>k.managed) || !!knowledge.evidence;
+  const managed=valid.some(k=>k.managed) || !!knowledge.evidence;
   if (!managed)
     lookup.mentions=text=>[...lookup(text)].map(product=>({product,terms:''}));
   const facts=factEvidence(valid,scan);
   const sources=sourcePrices(valid,lookup);
   const scoped=managed || sources.some(p=>p.product);
-  strict ||= managed;
+  strict ||= managed || pricingSourceGuard || strictAllowlist;
   const byKey=new Map();
   for (const p of sources) {
     if (!byKey.has(p.key)) byKey.set(p.key,[]);
@@ -650,7 +657,9 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
       else {missing.push(a);pair=[];}
     }
     if (/[。！？!?]\s*$/.test(plain)) tuition=false;
-    return {text:maskPrices(text,missing,offsets),masked:maskPrices(text,amounts,offsets),
+    const masked=maskPrices(text,amounts,offsets);
+    const safe=maskPrices(text,missing,offsets);
+    return {text:screenUnauthorizedPromises(safe),masked:screenUnauthorizedPromises(masked),
       refs:refs || [],priceVerification:{priceUnverified:!!missing.length || text.includes('［待核价］'),citations:[...citations]}};
   }
 
@@ -773,6 +782,7 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
         pending+=part;
         for (const ref of refs || []) pendingRefs.add(ref);
         const insideMarker=/[;；]$/.test(part) && /[\[【［(（]\s*[KＫ][0-9０-９]+[\s,，、;；/KＫ0-9０-９]*$/i.test(pending);
+        if (part.endsWith('\n') && unfinishedPromise(pending)) continue;
         if (!insideMarker && stop.test(part) && (!pending.includes('|') && !pending.includes('｜') || part.endsWith('\n'))) {
           complete(output,refs!==undefined);
         }

@@ -11,7 +11,8 @@ import { assertSalesTenant, boundedText, fields, invalid, missing, mobileTenantR
 import { fingerprint } from './coach-conversations.mjs';
 import { listChats, readChat } from './coach-chat-store.mjs';
 import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
-import { matchingStrategies } from './coach-model.mjs';
+import { isOfficialPricingSource, pricingOptions, projectKnowledge, scanUnauthorizedPromises, screenUnauthorizedPromises } from './pricing-source-guard.mjs';
+import { matchingStrategies, screensCoachStream } from './coach-model.mjs';
 import { customerAmounts, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 import { attachBasis } from './coach-basis.mjs';
@@ -65,35 +66,43 @@ function snapshotParts(row) {
   return {body:suffix ? text.slice(0,-suffix.length) : text,note};
 }
 
+function safeAdvice(answer) {
+  const {nextStep,...rest}=answer;
+  return {...rest,...(nextStep && !scanUnauthorizedPromises(nextStep).length && {nextStep}),
+    drafts:(answer.drafts ?? []).filter(d=>!scanUnauthorizedPromises(d.text).length && !scanUnauthorizedPromises(d.label).length)};
+}
+
 // 生成完成后，快照可能在下次查看或重试前越过 5 分钟。只改变展示，不覆盖原始回执。
-export function reviewDraftPrices(row,index) {
+export function reviewDraftPrices(row,index,pricing={}) {
   const reports=row.reports || [];
   const used=(row.references ?? []).flatMap(([ref,stamp])=>{
     const source=index.get(stamp);
-    return source ? [{...source,ref}] : [];
+    return source ? [projectKnowledge(source,{...source,ref},pricing)] : [];
   });
   const sync=used.find(source=>source.priceStale)?.sync;
   const fresh=used.filter(source=>!source.priceStale);
   // 只复核落库时已核准的引用，不能从别的句子、别的草稿或后续轮次借用依据。
-  const relatedTexts=[row.answer.text,...row.answer.drafts.map(d=>d.text)];
-  const drafts=row.answer.drafts.map(draft=>({...draft,...verifyPrices(draft.text,fresh,
-    draft.priceVerification.citations,{strict:true,reports,replay:true,productIds:row.products,question:row.user?.text,relatedTexts})}));
+  const answer=safeAdvice(row.answer);
+  const relatedTexts=[answer.text,...answer.drafts.map(d=>d.text)];
+  const drafts=answer.drafts.map(draft=>({...draft,...verifyPrices(draft.text,fresh,
+    draft.priceVerification.citations,{...pricing,strict:true,reports,replay:true,productIds:row.products,question:row.user?.text,relatedTexts})}));
   const {body,note}=snapshotParts(row);
   // 受控的冲突提示展示各方原价，不可作为已核价的报价或草稿。
-  const reviewed=row.conflict ? {text:stripKnowledgeMarkers(body)} :
-    verifyPrices(body,used,row.answer.priceVerification.citations,{strict:true,partial:true,reports,replay:true,question:row.user?.text});
+  const reviewed=row.conflict && !pricing.pricingSourceGuard ? {text:screenUnauthorizedPromises(stripKnowledgeMarkers(body))} :
+    verifyPrices(body,used,row.answer.priceVerification.citations,{...pricing,strict:true,partial:true,reports,replay:true,question:row.user?.text});
   const text=reviewed.text+(sync ? snapshotNote(sync) : note);
   return {...row,meta:sync ? {...row.meta,knowledgeSync:sync} : row.meta,
-    answer:{...row.answer,...reviewed,text,drafts}};
+    answer:{...answer,...reviewed,text,drafts}};
 }
 
 export const privateQueryNotice='军师不提供客户档案查询，请到客户档案里按权限查看。';
 
-export async function answerChat({ options, input, prepared, turn, context, signal, send, check, open }) {
+export async function answerChat({ options, pricing=pricingOptions(options), input, prepared, turn, context, signal, send, check, open }) {
   const { generate, loadKnowledge, readProfile, understandingMs = 4500, timeoutMs = 60000 } = options;
   const { question, pastedText, customerId, suggestionId, generation, requestId } = input;
   const { messages, screenshots, turns, invalidated, version } = prepared;
-  const products = loadKnowledge.catalog?.() ?? readProfile?.()?.products?.map(({ name, productId, aliases }) => ({ name,productId,aliases })) ?? [];
+  const products = (loadKnowledge.catalog?.() ?? readProfile?.()?.products ?? [])
+    .filter(item=>isOfficialPricingSource(item,pricing)).map(({name,productId,aliases})=>({name,productId,aliases}));
   const privateQuery = !customerId && asksPrivate(question || pastedText);
   // 没有任何客户材料时照常查知识库，提示模型不要因缺画像拒答，并附上参考话术。
   const noProfile = !!customerId && !messages.length && !screenshots.length && !pastedText && !prepared.latestCall &&
@@ -115,7 +124,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const intent = resolveIntent(context, model, !model && customerId ? matchingStrategies(context) : []);
   status('searching');
   const result = privateQuery ? {knowledge:[],knowledgeStatus:'no-match'} : await whileActive(signal, () => sidebarKnowledge(loadKnowledge, {
-    messages, question, pastedText, coach:{ turns, screenshots, suggestionId, intent,hasCustomer:!!customerId },
+    ...pricing, messages, question, pastedText, coach:{ turns, screenshots, suggestionId, intent,hasCustomer:!!customerId },
   }));
   await check();
   const { knowledge, knowledgeStatus, sync, differences } = result;
@@ -129,27 +138,37 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   status('answering');
   Object.assign(context, { knowledge, knowledgeStatus, knowledgeSync:sync && {state:sync.state}, intent:{ ...intent, products:result.products || [] } });
   let answer;
-  const buffer=prepared.guard?.textOnly || prepared.guard?.visitCancelled;
+  const screened=screensCoachStream(generate);
+  const buffer=!screened || prepared.guard?.textOnly || prepared.guard?.visitCancelled;
   const missingFact=result.hit===false && !customerId && !intent.required && !canAnswerWithoutLookup(context);
   if (privateQuery || result.privateQuery || missingFact || differences?.length) {
     const refs=[...new Set((differences || []).flat().map(row=>row.ref))];
     const text=privateQuery || result.privateQuery ? privateQueryNotice :
+      refs.length && pricing.pricingSourceGuard ? '知识库中同一条件有不同报价，请先核对出处，暂不要对客报价。［待核价］' :
       refs.length ? '知识库中同一条件有不同报价，请先核对出处，暂不要对客报价。\n'+
       differences.map(group=>group.map(row=>row.name+' '+row.tier+' '+row.amount+'元'+(row.project?'（按工程量核定）':'')).join('，')).join('\n') :
       !privateQuery && sync && !['ready','partial','stale'].includes(sync.state) ? '知识库尚未就绪，暂时无法核实，请联系管理员检查同步状态。' :
       !privateQuery && sync?.state==='partial' ? '本次可读资料中没有查到，部分知识来源暂时无法读取。' : '本次可用的知识资料中没有查到。';
-    if (!buffer) await send('delta',{text});
-    answer={text,refs,drafts:[],priceVerification:{priceUnverified:!!refs.length,citations:refs}};
+    const safe=screenUnauthorizedPromises(text);
+    if (!buffer) await send('delta',{text:safe});
+    answer={text:safe,refs,drafts:[],priceVerification:{priceUnverified:!!refs.length,citations:refs}};
   } else {
-    // Delay only when an unsafe action could otherwise leak across stream chunks.
+    // 只有内置逐句审核器可以边生成边发出正文。
     const deliver=buffer ? (name,data)=>name==='delta'?Promise.resolve():send(name,data) : send;
-    answer=await whileActive(signal, () => generate(boundedContext(context), signal, deliver, () => {}));
+    answer=await whileActive(signal, () => generate(boundedContext(context), signal, deliver, () => {},pricing));
+    if (!screened) {
+      const settings={...pricing,strict:true,reports:customerAmounts(context,pricing),question};
+      const checkText=(item,partial)=>{
+        const checked=verifyPrices(item.text,knowledge,item.refs ?? [],{...settings,partial});
+        const refs=[...new Set([...(item.refs ?? []),...checked.priceVerification.citations])];
+        return {...item,...checked,refs};
+      };
+      answer={...checkText(answer,true),drafts:safeAdvice(answer).drafts.map(d=>checkText(d,false))};
+    }
   }
-  answer=attachBasis(prepared,answer);
-  if (prepared.guard) {
-    answer=screenAnswer(prepared,answer);
-    if (buffer) await send('delta',{text:answer.text});
-  }
+  answer=safeAdvice(attachBasis(prepared,answer));
+  if (prepared.guard) answer=screenAnswer(prepared,answer);
+  if (buffer) await send('delta',{text:answer.text});
   if (sync?.state==='stale' && !result.privateQuery) {
     const text=snapshotNote(sync);
     await send('delta',{text});
@@ -166,7 +185,7 @@ export async function answerChat({ options, input, prepared, turn, context, sign
   const references = (result.stamps ?? []).filter(([ref]) => used.has(ref));
   return { meta, user, answer:{ messageId:randomUUID(), ...answer }, excluded:prepared.excluded,
     ...(differences?.length && {conflict:true}),
-    products:result.products, references, reports:customerAmounts(context),
+    products:result.products, references, reports:customerAmounts(context,pricing),
     materialStamps:prepared.materialStamps, batchVersions:prepared.batchVersions };
 }
 
@@ -178,21 +197,21 @@ export async function batchesCurrent(row, identity, customerId, confirmedBatch, 
   return true;
 }
 
-function historyAnswer(row, stale, index) {
+export function historyAnswer(row, stale, index, pricing={}) {
   const { answer, at, meta } = row;
   const shown = { ...answer, role:'assistant', at, knowledge:meta.knowledge };
   const knowledgeChanged = !referencesCurrent(row,index);
-  if (!stale && !knowledgeChanged) return {...shown,...reviewDraftPrices(row,index).answer};
+  if (!stale && !knowledgeChanged) return safeAdvice({...shown,...reviewDraftPrices(row,index,pricing).answer});
   // 材料或依据变了，原话和下一步也不再作数。
   delete shown.quotes;
   delete shown.nextStep;
   const {body,note}=snapshotParts(row);
-  shown.text=stripKnowledgeMarkers(body);
+  shown.text=screenUnauthorizedPromises(stripKnowledgeMarkers(body));
   // 已失效的建议不再提供可操作草稿。无法复核当时知识版本时也不展示旧金额。
-  if (knowledgeChanged || row.reports?.length) {
+  if (knowledgeChanged || row.reports?.length || pricing.pricingSourceGuard) {
     const remaining = (row.references ?? []).filter(([,stamp]) => index.has(stamp))
-      .map(([ref,stamp]) => ({ ...index.get(stamp),ref }));
-    Object.assign(shown, verifyPrices(body,remaining,answer.priceVerification.citations,{ strict:true, partial:true,
+      .map(([ref,stamp]) => projectKnowledge(index.get(stamp),{...index.get(stamp),ref},pricing));
+    Object.assign(shown, verifyPrices(body,remaining,answer.priceVerification.citations,{ ...pricing, strict:true, partial:true,
       reports:stale?[]:row.reports,replay:true }));
     shown.priceVerification.priceUnverified ||= answer.priceVerification.priceUnverified;
   }
@@ -254,7 +273,8 @@ export function chatReadRoutes(options) {
     const { rows, customerId } = read();
     const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
     const wait = work => whileActive(deadline,work);
-    const index = await reviewReferences(rows,loadKnowledge,wait);
+    const pricing=pricingOptions(options,identity.actor.tenantId);
+    const index = await reviewReferences(rows,loadKnowledge,wait,pricing);
     const versions = new Map();
     for (const row of rows) {
       for (const batchId of row.batchVersions.keys()) {
@@ -268,7 +288,7 @@ export function chatReadRoutes(options) {
     const source = lead && chatMaterials(lead,options);
     const messages = current.flatMap(row => {
       const stale = !materialsCurrent(row,source) || !batchStampsCurrent(row,versions);
-      return [{ ...row.user, at:row.at }, historyAnswer(row,stale,index)];
+      return [{ ...row.user, at:row.at }, historyAnswer(row,stale,index,pricing)];
     });
     return reply(200, { ...info, messages });
   });

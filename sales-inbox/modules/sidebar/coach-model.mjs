@@ -1,6 +1,7 @@
 import { RequestError } from '../../core/request-error.mjs';
 import { invalidOutput } from '../mobile-api/ai-budget.mjs';
 import { containsContact } from '../mobile-api/shared.mjs';
+import { scanUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { chatInstructions, understandingInstructions, parseUnderstanding } from './coach-chat-intent.mjs';
 import { createPriceStream, customerAmounts, openingQuote, stripKnowledgeMarkers, usableKnowledge, verifyPrices } from './coach-prices.mjs';
@@ -262,10 +263,10 @@ function shortenDrafts(context,previous,suggestions,approve) {
 }
 
 // 先拼完整句，再按此句引用核价。不能在帧、JSON 行或数字中间放行。
-function chatParser(context, send) {
+function chatParser(context, send, pricing) {
   const { knowledge, intent } = context;
-  const reports=customerAmounts(context);
-  const hasPrices=usableKnowledge(knowledge).some(k=>k.quoteFacts?.some(p=>!p.conflict));
+  const reports=customerAmounts(context,pricing);
+  const hasPrices=usableKnowledge(knowledge,pricing).some(k=>k.quoteFacts?.some(p=>!p.conflict));
   const allowed = new Set(knowledge.map(item => item.ref));
   const refs = new Set(), citations = new Set();
   let drafts = [];
@@ -275,7 +276,7 @@ function chatParser(context, send) {
   let sentences=0,ended=false;
   let buffer = '', answer = '', chars = 0, blockedText = false;
   const validRefs = list => Array.isArray(list) ? [...new Set(list.filter(ref => allowed.has(ref)))] : [];
-  const stream=createPriceStream(knowledge,{strict:true,reports,question:context.question,accept(text){
+  const stream=createPriceStream(knowledge,{...pricing,strict:true,reports,question:context.question,accept(text){
     if (!blockedAdvice(text)) return true;
     blockedText=true;
     return false;
@@ -335,8 +336,12 @@ function chatParser(context, send) {
     if (!text || [...text].length>500 || containsContact(text)) return;
     const {hits}=scanTextRedlines(text);
     if (hits.some(hit=>hit.level==='P0')) return;
-    const checked=verifyPrices(text,knowledge,used ?? [...allowed],{strict:true,reports,
+    const checked=verifyPrices(text,knowledge,used ?? [...allowed],{...pricing,strict:true,reports,
       productIds:intent.products,question:context.question,relatedTexts:[answer,...proposed.map(d=>d.text)]});
+    if (scanUnauthorizedPromises(text).length) {
+      if (!checked.priceVerification.priceUnverified) return;
+      return {refs:[],text:'［待核价］',priceVerification:{priceUnverified:true,citations:[]}};
+    }
     return {refs:[...new Set([...(used || []),...checked.priceVerification.citations])],...checked,
       ...(hits.length && {warnings:hits.map(({level,category})=>({level,category}))})};
   }
@@ -436,8 +441,12 @@ async function readCompletion(body, signal, parser) {
   throw invalidOutput();
 }
 
-export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox }) {
-  return async (context, signal, send, ready) => {
+// 仅本模块的逐句解析器可以直接发送已审核增量。其他生成器由 answerChat 在最终输出时统一审核。
+const screenedModels=new WeakSet();
+export const screensCoachStream = generate=>screenedModels.has(generate);
+
+export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox, pricingSourceGuard, tenantKey }) {
+  const generate=async (context, signal, send, ready, pricing={pricingSourceGuard,tenantKey}) => {
     const { apiKey, model } = modelOptions();
     if (!apiKey) throw new Error('未配置模型');
     signal.throwIfAborted();
@@ -468,7 +477,7 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox }) {
         await response.body?.cancel();
         throw new Error('模型服务暂不可用');
       }
-      const parser = understanding ? understandingParser() : chat ? chatParser(context, send) :
+      const parser = understanding ? understandingParser() : chat ? chatParser(context, send, pricing) :
         general ? answerParser(context.knowledge) : sectionParser(context.knowledge, send);
       const items = await readCompletion(response.body, signal, parser);
       receipt.success = true;
@@ -481,4 +490,6 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox }) {
       ai.settle(task, receipt);
     }
   };
+  screenedModels.add(generate);
+  return generate;
 }

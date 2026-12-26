@@ -1,4 +1,5 @@
-import { privateReviewGenerateEnabled, privateReviewDraftsEnabled } from '../merge/auto-filing-policy.mjs';
+import { pricingSourceGuardEnabled, privateReviewGenerateEnabled, privateReviewDraftsEnabled } from '../merge/auto-filing-policy.mjs';
+import { splitAiContext } from '../sidebar/pricing-source-guard.mjs';
 import { guardPrivateReview, insufficient } from './guard.mjs';
 import { generatePrivateReview, officialKnowledge, reviewSnapshot } from './model.mjs';
 
@@ -27,29 +28,33 @@ export function createPrivateReviewWorker({reviews,sourceEnv,clock=globalThis,no
     try {
       let snapshot = read();
       if (!snapshot || !allowed()) return reviews.discardClaim(row);
+      const pricing={pricingSourceGuard:pricingSourceGuardEnabled(sourceEnv),tenantKey:row.tenant_key};
       const draftsEnabled = privateReviewDraftsEnabled(sourceEnv,owner);
       let result = insufficient(), knowledge = [];
       if (snapshot.enough) {
         const messages = snapshot.source.layers.messages;
-        knowledge = await abortable(signal,()=>officialKnowledge(loadKnowledge,messages));
+        knowledge = await abortable(signal,()=>officialKnowledge(loadKnowledge,messages,pricing));
         if (!allowed() || !reviews.readClaim(row,()=>true)) return reviews.discardClaim(row);
         const {guard,future,verifyTarget} = snapshot.source;
         // No browser ticket, impersonation, model output, or customer text in quota records.
         const bgActor = {realActorId:owner};
         result = await budget.run(bgActor,deadline=>{
           const combined = AbortSignal.any([signal,deadline]);
-          const input = {signal:combined,customerEvidence:messages,contactPolicy:{...guard,future,verifyTarget},
-            officialKnowledge:knowledge.map(({ref,title,text})=>({ref,title,text})),
+          const parts=splitAiContext({officialKnowledge:knowledge,customerEvidence:messages,
+            contactPolicy:{...guard,future,verifyTarget},tenantKey:pricing.tenantKey});
+          const selected=pricing.pricingSourceGuard ? parts.officialKnowledge : knowledge;
+          const input = {signal:combined,customerEvidence:parts.customerEvidence,contactPolicy:parts.contactPolicy,
+            officialKnowledge:selected.map(({ref,title,text})=>({ref,title,text})),
             draftsEnabled:draftsEnabled && !future && !verifyTarget};
           return abortable(combined,()=>generate ? generate(input) : generatePrivateReview(input,modelOptions));
         },{category:'private_review',customerId:row.customer_id,timeoutMs});
         if (!allowed()) return reviews.discardClaim(row);
-        knowledge = await abortable(signal,()=>officialKnowledge(loadKnowledge,messages));
+        knowledge = await abortable(signal,()=>officialKnowledge(loadKnowledge,messages,pricing));
         snapshot = read();
         if (!snapshot || !allowed()) return reviews.discardClaim(row);
       }
       const {source,materialAsOf,latestOccurredAt} = snapshot;
-      const checked = guardPrivateReview(result,{source,knowledge,draftsEnabled});
+      const checked = guardPrivateReview(result,{...pricing,source,knowledge,draftsEnabled});
       const time = new Date(Date.parse(materialAsOf)+8*3600000).toISOString().slice(11,16);
       const payload = {...checked,materialAsOf,latestOccurredAt,generatedAt:new Date(now()).toISOString(),
         draftsEnabled,disclaimer:'基于截至 '+time+' 已上传材料生成，发送前请核对企微最新聊天'};

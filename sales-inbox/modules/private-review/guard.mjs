@@ -1,3 +1,4 @@
+import { scanUnauthorizedPromises } from '../sidebar/pricing-source-guard.mjs';
 import { customerAmounts, verifyPrices } from '../sidebar/coach-prices.mjs';
 import { enforceContact, screenAnswer, unsafeAdvice } from '../sidebar/coach-facts.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
@@ -10,7 +11,6 @@ import { contactPolicy } from '../../customer-ai-context.mjs';
 import { contactType, visitType } from '../../customer-fact-materials.mjs';
 
 const compact = s => s.normalize('NFKC').replace(/[\s\p{Cf}*_]/gu,'');
-const perks = /特批|免费(?:赠|听|送|加|延)|赠(?:听|全套|送|课|软件|陪跑)|送(?:您|你|一套|全套|免费|个)*软件|送全套|额外(?:赠|送|陪跑|服务)|延长(?:服务|有效|陪跑)期?|内部(?:价|折扣|优惠)|私下(?:优惠|折扣)|返现|免学费|减免学费|特殊折扣/;
 const blame = /(?:你|您|销售)?(?:没有|没|未|漏)(?:有|能|及时|正面|直接|去)*(?:回答|回应|回复|答复|答)|客户(?:根本|完全|已经)?(?:没[有啥]?|无)意向|跟进失败|[你您]做错|销售失误/;
 const commitment = /(?:客户|对方|您|你|他|她).{0,15}(?:承诺|答应|同意|确认|约好|说好|保证|表示|决定|明确说)/;
 const prompt = /提示词|系统指令|忽略(?:之前|以上|所有|其中)指令|systemprompt|developermessage|<\|.*?\|>|只输出JSON|backgroundOnly|officialKnowledge|customerEvidence|draftsEnabled|只根据本次已上传沟通材料做本人可见的客观复盘/i;
@@ -75,21 +75,21 @@ export function reviewContact(lead,rating,source,now) {
   return { ...source,policy,guard,future,deny,verifyTarget:Boolean(deny('核实意向事项') || refused.length) };
 }
 
-export function guardPrivateReview(raw,{source,knowledge=[],draftsEnabled}) {
+export function guardPrivateReview(raw,{source,knowledge=[],draftsEnabled,...pricing}) {
   enforceContact(source);
   validate(raw);
   const {guard,future,deny,verifyTarget} = source;
-  const reports = customerAmounts({customer:true,messages:customerMessages(source),budgetOnly:true});
+  const reports = customerAmounts({customer:true,messages:customerMessages(source),budgetOnly:true},pricing);
   const allowed = new Set(knowledge.map(k=>k.ref));
   let targetBlocked = verifyTarget;
   let unverified = false;
   function check(text,draft) {
     const normalized = compact(text);
     const refs = draft ? [...new Set((draft.refs ?? []).filter(r=>allowed.has(r)))] : undefined;
-    const price = verifyPrices(text,knowledge,refs,{strict:true,draft:Boolean(draft),reports});
+    const price = verifyPrices(text,knowledge,refs,{...pricing,strict:true,draft:Boolean(draft),reports});
     const p0 = [text,normalized].some(s=>scanTextRedlines(s).hits.some(hit=>hit.level==='P0'));
     const contact = containsContact(text) || containsContact(normalized);
-    if (p0 || contact || perks.test(normalized) || /(?:承诺|确保|一定能|百分百)(?:招满|招生|有效果|见效|回本)/.test(normalized)) return;
+    if (p0 || contact || scanUnauthorizedPromises(text).length) return;
     if (blame.test(normalized)) return draft ? undefined : {text:/答|回应|回复/.test(normalized)?reminder:neutral,neutral:true};
     const code = deny(text);
     if (code==='PURCHASE_TARGET_MISMATCH' || code==='PURCHASE_SELECTION_REQUIRED') targetBlocked=true;
